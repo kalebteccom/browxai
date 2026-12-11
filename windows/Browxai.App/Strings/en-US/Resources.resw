@@ -2182,10 +2182,10 @@
     <value>Allow Browxai to control additional Android devices, apps, links, or higher input limits.</value>
   </data>
   <data name="windows.settings.err.mcp-toml-invalid" xml:space="preserve">
-    <value>The Codex configuration file has invalid or unsupported TOML syntax. Fix it before connecting Browxai.</value>
+    <value>The Codex configuration file has invalid or unsupported syntax. Fix the file before connecting Browxai.</value>
   </data>
   <data name="windows.settings.err.mcp-launcher-invalid" xml:space="preserve">
-    <value>Browxai refused to write the client entry because the launcher binary must be a verified local executable.</value>
+    <value>Browxai refused to write the client entry because the Browxai app program must be a verified local executable.</value>
   </data>
   <data name="windows.settings.err.config-path-missing" xml:space="preserve">
     <value>Could not locate the user configuration folder for this PC.</value>
@@ -2194,7 +2194,7 @@
     <value>No saved capability restriction needs repair in your user config file.</value>
   </data>
   <data name="windows.settings.err.repair-failed" xml:space="preserve">
-    <value>Could not update the user config file safely. Check the file format and try again.</value>
+    <value>Could not update the user config file. Check the file format and try again.</value>
   </data>
   <data name="windows.settings.err.invalid-url" xml:space="preserve">
     <value>Enter a valid URL using the required scheme and host.</value>
@@ -2209,13 +2209,13 @@
     <value>The workspace folder cannot be your entire user profile folder or a parent folder. Pick a dedicated subfolder.</value>
   </data>
   <data name="windows.settings.storage.err-invalid-path" xml:space="preserve">
-    <value>Enter an absolute local folder path with no links, wildcards, or relative segments.</value>
+    <value>Enter an absolute local folder path with no shortcuts, wildcards, or relative segments.</value>
   </data>
   <data name="windows.settings.diagnostics.err-log-missing" xml:space="preserve">
     <value>The Browxai log folder or log file does not exist yet. Start the service first.</value>
   </data>
   <data name="windows.settings.diagnostics.err-log-refused" xml:space="preserve">
-    <value>Browxai refused to open that log location because it failed containment or link safety checks.</value>
+    <value>Browxai refused to open that log location because it did not pass folder safety checks.</value>
   </data>
   <data name="windows.settings.diagnostics.err-explorer-failed" xml:space="preserve">
     <value>Windows Explorer could not be opened for the log folder right now.</value>
@@ -2224,7 +2224,7 @@
     <value>Enter a valid lowercase npm package name such as @scope/plugin or plugin-name.</value>
   </data>
   <data name="windows.settings.general.err-startup-failed" xml:space="preserve">
-    <value>Could not update the Windows startup setting. Check Windows Startup Apps and try again.</value>
+    <value>Could not update Start at logon. Check Windows Startup Apps and try again.</value>
   </data>
   <data name="windows.settings.common.save-now" xml:space="preserve">
     <value>Save now</value>
@@ -2237,6 +2237,9 @@
   </data>
   <data name="windows.settings.common.default-option" xml:space="preserve">
     <value>Default</value>
+  </data>
+  <data name="windows.settings.common.loading" xml:space="preserve">
+    <value>Loading...</value>
   </data>
   <data name="windows.settings.overview.intro" xml:space="preserve">
     <value>See live status for the Browxai background service, desktop helper, approval channel, and pending edits.</value>
@@ -2278,10 +2281,13 @@
     <value>Open Desktop Apps</value>
   </data>
   <data name="windows.settings.health.intro" xml:space="preserve">
-    <value>Review local health checks for your PC and copy a value-free report for troubleshooting.</value>
+    <value>Review local health checks for your PC and copy a private-data-free report for troubleshooting.</value>
   </data>
   <data name="windows.settings.health.all-clear" xml:space="preserve">
     <value>All local health checks look good.</value>
+  </data>
+  <data name="windows.settings.health.fallback-notice" xml:space="preserve">
+    <value>Saved settings could not be verified right now. Start the background service and refresh before relying on these checks.</value>
   </data>
   <data name="windows.settings.health.refresh" xml:space="preserve">
     <value>Refresh checks</value>
@@ -2311,34 +2317,145 @@
     <value>Start service</value>
   </data>
   <data name="windows.settings.capabilities.intro" xml:space="preserve">
-    <value>Choose which capabilities connected AI tools may use. Turning on high-reach or approval-gate capabilities requires confirmation.</value>
+    <value>Choose what connected AI tools are allowed to do. Broad-access and approval-gate options ask for confirmation before saving.</value>
   </data>
   <data name="windows.settings.capabilities.tier-default" xml:space="preserve">
-    <value>Default capability</value>
+    <value>On by default</value>
   </data>
   <data name="windows.settings.capabilities.tier-standard" xml:space="preserve">
-    <value>Standard capability</value>
+    <value>Standard access</value>
   </data>
   <data name="windows.settings.capabilities.tier-high-reach" xml:space="preserve">
-    <value>High-reach capability</value>
+    <value>Broad access</value>
   </data>
   <data name="windows.settings.capabilities.tier-human-gate" xml:space="preserve">
-    <value>Human approval gate</value>
+    <value>Approval check (requires Windows Hello)</value>
   </data>
-  <data name="windows.settings.capabilities.risk-high-reach" xml:space="preserve">
-    <value>Enabling this grants AI agents broader access to browser data, local files, or native controls.</value>
+  <data name="windows.settings.cap.read.title" xml:space="preserve">
+    <value>Read web pages</value>
   </data>
-  <data name="windows.settings.capabilities.risk-human-gate" xml:space="preserve">
-    <value>Enabling this weakens or bypasses live human approval gates and requires Windows Hello confirmation.</value>
+  <data name="windows.settings.cap.read.desc" xml:space="preserve">
+    <value>Allows AI tools to read text, layout, and screenshots of open browser pages.</value>
   </data>
-  <data name="windows.settings.capabilities.risk-standard" xml:space="preserve">
-    <value>Enabling this expands the tools available to connected AI agents.</value>
+  <data name="windows.settings.cap.navigation.title" xml:space="preserve">
+    <value>Navigate between pages</value>
+  </data>
+  <data name="windows.settings.cap.navigation.desc" xml:space="preserve">
+    <value>Allows AI tools to open URLs, switch tabs, and move back or forward in the browser.</value>
+  </data>
+  <data name="windows.settings.cap.action.title" xml:space="preserve">
+    <value>Click, type, and interact</value>
+  </data>
+  <data name="windows.settings.cap.action.desc" xml:space="preserve">
+    <value>Allows AI tools to click buttons, fill forms, scroll, and press keys inside web pages.</value>
+  </data>
+  <data name="windows.settings.cap.human.title" xml:space="preserve">
+    <value>Ask you for help</value>
+  </data>
+  <data name="windows.settings.cap.human.desc" xml:space="preserve">
+    <value>Allows AI tools to pause and ask you to complete a sign-in or manual step in the browser.</value>
+  </data>
+  <data name="windows.settings.cap.eval.title" xml:space="preserve">
+    <value>Run scripts in web pages</value>
+  </data>
+  <data name="windows.settings.cap.eval.desc" xml:space="preserve">
+    <value>Allows AI tools to run JavaScript directly inside open web pages, which can read or change anything on those pages.</value>
+  </data>
+  <data name="windows.settings.cap.byob-attach.title" xml:space="preserve">
+    <value>Attach to your browser</value>
+  </data>
+  <data name="windows.settings.cap.byob-attach.desc" xml:space="preserve">
+    <value>Allows AI tools to connect to an already open browser window on your PC and interact with its tabs.</value>
+  </data>
+  <data name="windows.settings.cap.file-io.title" xml:space="preserve">
+    <value>Download and upload files</value>
+  </data>
+  <data name="windows.settings.cap.file-io.desc" xml:space="preserve">
+    <value>Allows AI tools to save downloaded files and upload files from your Browxai workspace folder.</value>
+  </data>
+  <data name="windows.settings.cap.network-body.title" xml:space="preserve">
+    <value>Read network traffic bodies</value>
+  </data>
+  <data name="windows.settings.cap.network-body.desc" xml:space="preserve">
+    <value>Allows AI tools to inspect full web request and response payloads, which may include private account data.</value>
+  </data>
+  <data name="windows.settings.cap.clipboard.title" xml:space="preserve">
+    <value>Read and write the clipboard</value>
+  </data>
+  <data name="windows.settings.cap.clipboard.desc" xml:space="preserve">
+    <value>Allows AI tools to copy text to and paste text from the Windows clipboard.</value>
+  </data>
+  <data name="windows.settings.cap.secrets.title" xml:space="preserve">
+    <value>Use masked session values</value>
+  </data>
+  <data name="windows.settings.cap.secrets.desc" xml:space="preserve">
+    <value>Allows AI tools to fill masked secret placeholders into pages without exposing raw secret text in logs.</value>
+  </data>
+  <data name="windows.settings.cap.extensions.title" xml:space="preserve">
+    <value>Load browser extensions</value>
+  </data>
+  <data name="windows.settings.cap.extensions.desc" xml:space="preserve">
+    <value>Allows AI tools to launch browser sessions with unpacked extensions from your configured extensions folder.</value>
+  </data>
+  <data name="windows.settings.cap.stealth.title" xml:space="preserve">
+    <value>Reduce automation signals</value>
+  </data>
+  <data name="windows.settings.cap.stealth.desc" xml:space="preserve">
+    <value>Adjusts browser launch flags to reduce common automated-browser detection signals.</value>
+  </data>
+  <data name="windows.settings.cap.device-emulation.title" xml:space="preserve">
+    <value>Simulate phones and screens</value>
+  </data>
+  <data name="windows.settings.cap.device-emulation.desc" xml:space="preserve">
+    <value>Allows AI tools to emulate mobile screen sizes, touch input, geolocation, and locale in the browser.</value>
+  </data>
+  <data name="windows.settings.cap.diagnostics.title" xml:space="preserve">
+    <value>Record troubleshooting logs</value>
+  </data>
+  <data name="windows.settings.cap.diagnostics.desc" xml:space="preserve">
+    <value>Allows AI tools to record structured call traces and notes inside your workspace for debugging.</value>
+  </data>
+  <data name="windows.settings.cap.canvas.title" xml:space="preserve">
+    <value>Inspect canvas drawings</value>
+  </data>
+  <data name="windows.settings.cap.canvas.desc" xml:space="preserve">
+    <value>Allows AI tools to capture and compare HTML canvas snapshots and coordinate mappings.</value>
+  </data>
+  <data name="windows.settings.cap.replay.title" xml:space="preserve">
+    <value>Record session replays</value>
+  </data>
+  <data name="windows.settings.cap.replay.desc" xml:space="preserve">
+    <value>Allows AI tools to record and export interactive browser session replays to your workspace.</value>
+  </data>
+  <data name="windows.settings.cap.native-device.title" xml:space="preserve">
+    <value>Control connected phones</value>
+  </data>
+  <data name="windows.settings.cap.native-device.desc" xml:space="preserve">
+    <value>Allows AI tools to open apps and send taps or typing to connected Android devices.</value>
+  </data>
+  <data name="windows.settings.cap.native-desktop.title" xml:space="preserve">
+    <value>Control Windows apps</value>
+  </data>
+  <data name="windows.settings.cap.native-desktop.desc" xml:space="preserve">
+    <value>Allows AI tools to read windows and send real mouse or keyboard input to desktop apps you allow.</value>
+  </data>
+  <data name="windows.settings.cap.self-approval.title" xml:space="preserve">
+    <value>Auto-approve routine prompts</value>
+  </data>
+  <data name="windows.settings.cap.self-approval.desc" xml:space="preserve">
+    <value>Allows AI tools to approve certain confirmation prompts automatically without pausing to ask you.</value>
+  </data>
+  <data name="windows.settings.cap.human-gate-override.title" xml:space="preserve">
+    <value>Skip pause-for-human checks</value>
+  </data>
+  <data name="windows.settings.cap.human-gate-override.desc" xml:space="preserve">
+    <value>Allows AI tools to bypass manual human-approval pauses in supported flows.</value>
   </data>
   <data name="windows.settings.capabilities.repair-title" xml:space="preserve">
     <value>Saved user config capability list</value>
   </data>
   <data name="windows.settings.capabilities.repair-desc" xml:space="preserve">
-    <value>An older saved user config list can narrow the capabilities enabled above. You can add missing entries or remove the saved list cleanly.</value>
+    <value>An older saved user config list can narrow the saved capabilities above. You can add missing entries from your saved settings or remove the saved list.</value>
   </data>
   <data name="windows.settings.capabilities.repair-add-missing" xml:space="preserve">
     <value>Add missing capabilities</value>
@@ -2358,8 +2475,32 @@
   <data name="windows.settings.capabilities.repair-done" xml:space="preserve">
     <value>Updated the saved user config capability list.</value>
   </data>
+  <data name="windows.settings.capabilities.repair-confirm-add-title" xml:space="preserve">
+    <value>Add missing capabilities to user config?</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-confirm-add-body" xml:space="preserve">
+    <value>Browxai will update user.capabilities in your user config to include: {items}. Every server reading that file will apply it on next start.</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-confirm-remove-title" xml:space="preserve">
+    <value>Remove saved capability list?</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-confirm-remove-body" xml:space="preserve">
+    <value>Browxai will remove user.capabilities from your user config, which restores: {items}. Every server reading that file will apply it on next start.</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-confirm-remove-empty-body" xml:space="preserve">
+    <value>Browxai will remove user.capabilities from your user config. Every server reading that file will apply it on next start.</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-confirm-auth-note" xml:space="preserve">
+    <value>Because this restores an approval-gate capability, Windows Hello or your Windows password will confirm this change.</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-confirm-button" xml:space="preserve">
+    <value>Update config</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-auth-reason" xml:space="preserve">
+    <value>update saved Browxai capability settings</value>
+  </data>
   <data name="windows.settings.browser.intro" xml:space="preserve">
-    <value>Configure the browser engine, channels, safety flags, selectors, and per-session defaults.</value>
+    <value>Configure the browser engine, channels, isolation options, selectors, and per-session defaults.</value>
   </data>
   <data name="windows.settings.browser.core-section" xml:space="preserve">
     <value>Engine and launch options</value>
@@ -2367,20 +2508,47 @@
   <data name="windows.settings.browser.security-section" xml:space="preserve">
     <value>Browser isolation and security</value>
   </data>
+  <data name="windows.settings.browser.engine-chromium" xml:space="preserve">
+    <value>Chromium</value>
+  </data>
+  <data name="windows.settings.browser.engine-firefox" xml:space="preserve">
+    <value>Firefox</value>
+  </data>
+  <data name="windows.settings.browser.engine-webkit" xml:space="preserve">
+    <value>WebKit</value>
+  </data>
+  <data name="windows.settings.browser.engine-electron" xml:space="preserve">
+    <value>Electron app</value>
+  </data>
+  <data name="windows.settings.browser.ff-channel-moz" xml:space="preserve">
+    <value>Mozilla Firefox</value>
+  </data>
+  <data name="windows.settings.browser.sandbox-auto" xml:space="preserve">
+    <value>Automatic (recommended)</value>
+  </data>
+  <data name="windows.settings.browser.sandbox-on" xml:space="preserve">
+    <value>Always on</value>
+  </data>
+  <data name="windows.settings.browser.sandbox-off" xml:space="preserve">
+    <value>Off (not recommended)</value>
+  </data>
   <data name="windows.settings.browser.sandbox-warning" xml:space="preserve">
-    <value>Turning off the Chromium OS sandbox disables browser process isolation and requires owner confirmation.</value>
+    <value>Turning off browser process isolation removes OS sandboxing for web pages and requires Windows Hello or password confirmation.</value>
   </data>
   <data name="windows.settings.browser.web-security-warning" xml:space="preserve">
-    <value>Disabling web security turns off browser same-origin protections and requires owner confirmation.</value>
+    <value>Disabling web security turns off browser same-origin protections and requires Windows Hello or password confirmation.</value>
   </data>
-  <data name="windows.settings.browser.selectors-section" xml:space="preserve">
-    <value>Test attributes and overlays</value>
+  <data name="windows.settings.browser.test-attrs-desc" xml:space="preserve">
+    <value>HTML attribute names (such as data-testid) preferred when identifying page elements.</value>
+  </data>
+  <data name="windows.settings.browser.overlays-desc" xml:space="preserve">
+    <value>CSS selectors for cookie banners or floating overlays to hide during page snapshots.</value>
   </data>
   <data name="windows.settings.browser.session-section" xml:space="preserve">
-    <value>Session defaults (user config)</value>
+    <value>Session defaults (saved immediately)</value>
   </data>
   <data name="windows.settings.browser.session-note" xml:space="preserve">
-    <value>These settings save directly to your user config and take effect on the next session without restarting the background service.</value>
+    <value>Saved immediately for the next browser session, separate from the service settings above. No service restart is needed.</value>
   </data>
   <data name="windows.settings.browser.viewport-width" xml:space="preserve">
     <value>Default viewport width (px)</value>
@@ -2389,43 +2557,52 @@
     <value>Default viewport height (px)</value>
   </data>
   <data name="windows.settings.browser.session-saved" xml:space="preserve">
-    <value>Saved session default. It takes effect on the next session.</value>
+    <value>Saved session default. It takes effect on the next browser session.</value>
   </data>
   <data name="windows.settings.attach.intro" xml:space="preserve">
-    <value>Configure attaching to an existing Chromium browser session, connection pooling, and Android WebView targets.</value>
+    <value>Configure connecting to an existing browser window, connection reuse limits, and Android WebView targets.</value>
   </data>
   <data name="windows.settings.attach.cdp-section" xml:space="preserve">
     <value>Browser attach endpoint</value>
   </data>
   <data name="windows.settings.attach.pool-section" xml:space="preserve">
-    <value>Pool and lease limits</value>
+    <value>Connection reuse and timeouts</value>
   </data>
   <data name="windows.settings.attach.android-section" xml:space="preserve">
     <value>Android attach targets</value>
   </data>
   <data name="windows.settings.attach.claim-risk" xml:space="preserve">
-    <value>Claiming an existing browser lets AI agents interact with tabs already open in that browser.</value>
+    <value>Taking over existing tabs lets AI agents interact with pages already open in that browser.</value>
   </data>
   <data name="windows.settings.phones.intro" xml:space="preserve">
     <value>Configure mobile device automation settings and per-session safety limits.</value>
   </data>
   <data name="windows.settings.phones.ios-title" xml:space="preserve">
-    <value>iOS devices and simulators (macOS only)</value>
+    <value>iPhone and iOS simulators (macOS only)</value>
   </data>
   <data name="windows.settings.phones.ios-macos-only" xml:space="preserve">
-    <value>iOS simulator and iPhone automation tools require macOS and Xcode. iOS settings are disabled on Windows.</value>
+    <value>iPhone and iOS simulator automation requires macOS and Xcode, so iOS options are not available on Windows.</value>
   </data>
   <data name="windows.settings.phones.android-title" xml:space="preserve">
-    <value>Android devices (ADB)</value>
+    <value>Android devices (USB or wireless debugging)</value>
   </data>
   <data name="windows.settings.phones.android-risk" xml:space="preserve">
     <value>Adding Android devices, apps, or link schemes expands what AI agents can control on connected phones.</value>
+  </data>
+  <data name="windows.settings.phones.android-allowlist-desc" xml:space="preserve">
+    <value>Physical Android device serial numbers allowed for automation sessions.</value>
+  </data>
+  <data name="windows.settings.phones.android-apps-desc" xml:space="preserve">
+    <value>Android app package names that AI agents are allowed to launch or control.</value>
+  </data>
+  <data name="windows.settings.phones.android-schemes-desc" xml:space="preserve">
+    <value>Deep-link URL schemes that AI agents are allowed to open on connected Android devices.</value>
   </data>
   <data name="windows.settings.phones.limits-expander" xml:space="preserve">
     <value>Android per-session safety limits</value>
   </data>
   <data name="windows.settings.credentials.intro" xml:space="preserve">
-    <value>Configure password manager providers, site mappings, captcha helpers, and saved secret names.</value>
+    <value>Configure password manager tools, site mappings, captcha helpers, and saved secret names.</value>
   </data>
   <data name="windows.settings.credentials.vault-section" xml:space="preserve">
     <value>Password manager and site mapping</value>
@@ -2437,19 +2614,49 @@
     <value>Captcha solver</value>
   </data>
   <data name="windows.settings.credentials.secrets-section" xml:space="preserve">
-    <value>Saved secret presence</value>
+    <value>Saved secret status</value>
   </data>
-  <data name="windows.settings.credentials.secrets-note" xml:space="preserve">
-    <value>Secret values are never displayed or edited here. Only whether each secret is set or not set is shown.</value>
+  <data name="windows.settings.credentials.secrets-presence-note" xml:space="preserve">
+    <value>Shows whether your authenticator seeds and captcha key are set or not set. Secret values are never displayed or edited here.</value>
+  </data>
+  <data name="windows.settings.credentials.native-names-desc" xml:space="preserve">
+    <value>Names of saved secrets that Browxai may fill into password fields when requested.</value>
   </data>
   <data name="windows.settings.credentials.origins-hint" xml:space="preserve">
     <value>One entry per line as account=https://example.com (separate multiple origins with spaces).</value>
+  </data>
+  <data name="windows.settings.credentials.origins-placeholder" xml:space="preserve">
+    <value>account=https://example.com</value>
   </data>
   <data name="windows.settings.credentials.masked-risk" xml:space="preserve">
     <value>Turning off masked input allows typing saved secrets into non-password text fields.</value>
   </data>
   <data name="windows.settings.credentials.provider-risk" xml:space="preserve">
     <value>Changing password manager or captcha providers grants access to external credential tools.</value>
+  </data>
+  <data name="windows.settings.credentials.provider-none" xml:space="preserve">
+    <value>None</value>
+  </data>
+  <data name="windows.settings.credentials.provider-oathtool" xml:space="preserve">
+    <value>Oathtool (TOTP codes)</value>
+  </data>
+  <data name="windows.settings.credentials.provider-1password" xml:space="preserve">
+    <value>1Password CLI</value>
+  </data>
+  <data name="windows.settings.credentials.provider-bitwarden" xml:space="preserve">
+    <value>Bitwarden CLI</value>
+  </data>
+  <data name="windows.settings.credentials.provider-lastpass" xml:space="preserve">
+    <value>LastPass CLI</value>
+  </data>
+  <data name="windows.settings.credentials.captcha-2captcha" xml:space="preserve">
+    <value>2Captcha</value>
+  </data>
+  <data name="windows.settings.credentials.captcha-capmonster" xml:space="preserve">
+    <value>CapMonster</value>
+  </data>
+  <data name="windows.settings.credentials.value-unknown" xml:space="preserve">
+    <value>unknown (start service to check)</value>
   </data>
   <data name="windows.settings.credentials.status-format" xml:space="preserve">
     <value>{name}: {status}</value>
@@ -2467,13 +2674,13 @@
     <value>Changing the extensions directory loads browser extensions from a different local folder.</value>
   </data>
   <data name="windows.settings.storage.profile-hint" xml:space="preserve">
-    <value>Optional absolute path to a dedicated browser profile directory.</value>
+    <value>Optional profile name or absolute path to a dedicated browser profile directory.</value>
   </data>
   <data name="windows.settings.diagnostics.intro" xml:space="preserve">
-    <value>Manage log retention and open Browxai's local log folder safely in Windows Explorer.</value>
+    <value>Manage log retention and open Browxai's local log folder in Windows Explorer.</value>
   </data>
   <data name="windows.settings.diagnostics.retention-hint" xml:space="preserve">
-    <value>Number of days to keep diagnostic logs (0 disables automatic cleanup).</value>
+    <value>Days to keep diagnostic logs, from 0 to 3650 (default 30; 0 disables automatic cleanup).</value>
   </data>
   <data name="windows.settings.diagnostics.log-section" xml:space="preserve">
     <value>Background service logs</value>
@@ -2496,6 +2703,21 @@
   <data name="windows.settings.tools.profile-section" xml:space="preserve">
     <value>Tool exposure and extraction</value>
   </data>
+  <data name="windows.settings.tools.list-all" xml:space="preserve">
+    <value>All tools</value>
+  </data>
+  <data name="windows.settings.tools.list-enabled" xml:space="preserve">
+    <value>Only enabled capabilities</value>
+  </data>
+  <data name="windows.settings.tools.profile-full" xml:space="preserve">
+    <value>Full tool set</value>
+  </data>
+  <data name="windows.settings.tools.profile-core" xml:space="preserve">
+    <value>Core tools only</value>
+  </data>
+  <data name="windows.settings.tools.profile-agy-compact" xml:space="preserve">
+    <value>Antigravity compact profile</value>
+  </data>
   <data name="windows.settings.tools.plugins-section" xml:space="preserve">
     <value>Plugins (npm package names)</value>
   </data>
@@ -2503,22 +2725,28 @@
     <value>Each entry must be an npm package name, such as @scope/plugin or plugin-name.</value>
   </data>
   <data name="windows.settings.tools.plugins-risk" xml:space="preserve">
-    <value>Adding plugins loads third-party npm packages into the Browxai service and requires owner confirmation.</value>
+    <value>Adding plugins loads third-party npm packages into the Browxai service and requires Windows Hello or password confirmation.</value>
+  </data>
+  <data name="windows.settings.tools.plugins-info-title" xml:space="preserve">
+    <value>Workspace and environment plugin notes</value>
   </data>
   <data name="windows.settings.tools.plugins-json-readable" xml:space="preserve">
     <value>Workspace plugins.json file detected with {count} configured entries (read-only info).</value>
   </data>
   <data name="windows.settings.tools.plugins-json-unreadable" xml:space="preserve">
-    <value>Workspace plugins.json file detected, but it could not be read safely.</value>
+    <value>Workspace plugins.json file detected, but it could not be read.</value>
   </data>
   <data name="windows.settings.tools.plugins-env-note" xml:space="preserve">
     <value>Inherited from launch environment: {items}</value>
   </data>
   <data name="windows.settings.mcp.intro" xml:space="preserve">
-    <value>Connect or remove Browxai's local bridge in your Windows AI clients. Other servers and their secrets are never read or displayed.</value>
+    <value>Connect or remove Browxai's local bridge in your Windows AI clients. Only connection status, config file path, and recommended tool profiles are shown here.</value>
   </data>
   <data name="windows.settings.mcp.refresh" xml:space="preserve">
     <value>Refresh clients</value>
+  </data>
+  <data name="windows.settings.mcp.empty" xml:space="preserve">
+    <value>No supported Windows AI clients were detected on this PC.</value>
   </data>
   <data name="windows.settings.mcp.connect" xml:space="preserve">
     <value>Connect</value>
@@ -2554,10 +2782,16 @@
     <value>Recommended tool profile: {profile}</value>
   </data>
   <data name="windows.settings.mcp.action-updated" xml:space="preserve">
-    <value>Updated {client} configuration safely.</value>
+    <value>Updated {client} configuration.</value>
   </data>
   <data name="windows.settings.mcp.action-removed" xml:space="preserve">
     <value>Removed Browxai from {client}.</value>
+  </data>
+  <data name="windows.settings.mcp.action-updated-refresh-failed" xml:space="preserve">
+    <value>Updated {client} configuration, but could not refresh the status list right now. Click Refresh clients to check.</value>
+  </data>
+  <data name="windows.settings.mcp.action-removed-refresh-failed" xml:space="preserve">
+    <value>Removed Browxai from {client}, but could not refresh the status list right now. Click Refresh clients to check.</value>
   </data>
   <data name="windows.settings.mcp.action-no-change" xml:space="preserve">
     <value>No changes were needed for {client}.</value>
@@ -2574,11 +2808,14 @@
   <data name="windows.settings.general.startup-desc" xml:space="preserve">
     <value>Start Browxai automatically when you sign in to Windows.</value>
   </data>
+  <data name="windows.settings.general.startup-readonly-note" xml:space="preserve">
+    <value>This setting controls Windows sign-in startup directly and stays available even when Browxai config is in read-only mode.</value>
+  </data>
   <data name="windows.settings.general.startup-consent-title" xml:space="preserve">
     <value>Enable Start at logon?</value>
   </data>
   <data name="windows.settings.general.startup-consent-body" xml:space="preserve">
-    <value>Because this copy is running unpackaged, Browxai will register a standard-user Task Scheduler logon entry for your account. You can remove it here anytime without administrator access.</value>
+    <value>Because this is a standalone copy, Browxai will register a standard-user Task Scheduler logon entry for your account. You can remove it here anytime without administrator access.</value>
   </data>
   <data name="windows.settings.general.startup-consent-confirm" xml:space="preserve">
     <value>Confirm and enable</value>
@@ -2608,7 +2845,7 @@
     <value>Updates</value>
   </data>
   <data name="windows.settings.general.updates-desc" xml:space="preserve">
-    <value>Updates are managed by Microsoft Store when installed from the Store. Manual update checks are not available in this build.</value>
+    <value>Updates depend on how you installed this copy of Browxai. Automatic in-app update checks are not available in this build.</value>
   </data>
   <data name="windows.settings.title.capabilities-enabled" xml:space="preserve">
     <value>Capabilities</value>

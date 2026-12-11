@@ -1044,4 +1044,51 @@ public sealed class WindowsW3b3AdaptersTests
             CleanupDir(root, juncBin);
         }
     }
+
+    [WindowsOnlyFact]
+    [SupportedOSPlatform("windows")]
+    public void LiveWin32ApplyTimeStorageValidationRefusesSwappedJunctionIntoBrowxaiState()
+    {
+        var root = CreateTempRoot("browxai-w3c2-apply-storage");
+        var localState = Path.Combine(root, "LocalBrowxaiState");
+        var roamingState = Path.Combine(root, "RoamingBrowxaiState");
+        var profileRoot = Path.Combine(root, "FakeUserProfile");
+        var stagedWorkspace = Path.Combine(root, "StagedWorkspace");
+        Directory.CreateDirectory(localState);
+        Directory.CreateDirectory(roamingState);
+        Directory.CreateDirectory(profileRoot);
+        Directory.CreateDirectory(stagedWorkspace);
+        try
+        {
+            var proposed = new DaemonSettings
+            {
+                Version = DaemonSettings.VersionV2,
+                Settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+                {
+                    ["storage.workspace"] = SettingValue.FromString(stagedWorkspace),
+                },
+            };
+
+            // 1. At staging time, the plain directory outside Browxai state / user profile passes.
+            var beforeSwap = SafeLogRevealAdapter.ValidateProposedStorageSettingsForApply(
+                proposed, localState, roamingState, profileRoot);
+            Assert.True(beforeSwap.Allowed, beforeSwap.ErrorCode);
+
+            // 2. Attacker swaps the staged directory for an NTFS junction into Browxai state before Apply.
+            Directory.Delete(stagedWorkspace);
+            RunMklink("/J", stagedWorkspace, localState);
+
+            // 3. Apply-time re-validation refuses the swapped junction fail-closed.
+            var afterSwap = SafeLogRevealAdapter.ValidateProposedStorageSettingsForApply(
+                proposed, localState, roamingState, profileRoot);
+            Assert.False(afterSwap.Allowed);
+            Assert.True(
+                afterSwap.ErrorCode is "reparse-point-refused" or "workspace-overlaps-browxai-state",
+                $"Unexpected error code: {afterSwap.ErrorCode}");
+        }
+        finally
+        {
+            CleanupDir(root, stagedWorkspace);
+        }
+    }
 }

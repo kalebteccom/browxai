@@ -13,10 +13,12 @@ namespace Browxai.App.Settings.Panes;
 /// <summary>
 /// WinUI 3 Settings &gt; General pane (RFC 0023 / RFC 0028 W3c2, S17):
 /// Pane title is "General" (never "Settings" inside "Browxai Settings").
-/// Wires Start-at-logon to <see cref="Browxai.Platform.Windows.StartupRegistration"/> (explicit consent
-/// before unpackaged Task Scheduler registration + <c>ms-settings:startupapps</c> link),
-/// in-memory EN/ES (<c>tú</c>) language selector (usable even under H5 read-only), and honest
-/// non-promising rows for guided setup and Store-managed updates.
+/// Wires Start-at-logon to <see cref="Browxai.Platform.Windows.StartupRegistration"/> (stays outside
+/// H5 config-readonly lock per design §2.5, documented in plain copy; explicit consent dialog inside
+/// try/catch before standalone Task Scheduler registration; single-flight guard; always resets UI
+/// toggle to real observed state on cancel/failure; <c>ms-settings:startupapps</c> link),
+/// in-memory EN/ES (<c>tú</c>) language selector (disabled while any pane has an in-flight operation),
+/// and honest non-promising rows for guided setup and updates.
 /// </summary>
 public sealed partial class GeneralSettingsPane : UserControl
 {
@@ -30,7 +32,10 @@ public sealed partial class GeneralSettingsPane : UserControl
     private SettingsHostSnapshot? _snapshot;
     private nint _parentHwnd;
     private bool _suppressEvents;
-    private bool _startupBusy;
+    private bool _startupToggleInFlight;
+    private bool _languageSwitchAllowed = true;
+
+    public event Action<bool>? BusyChanged;
 
     public GeneralSettingsPane(ISettingsHostBridge bridge)
     {
@@ -38,14 +43,17 @@ public sealed partial class GeneralSettingsPane : UserControl
         _strings = bridge.Strings;
         InitializeComponent();
 
-        PaneTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.pane.general");
+        var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.general");
+        PaneTitleText.Text = paneTitle;
         PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.general.intro");
+        SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
         var (startupRow, startupToggle) = SettingsPaneHelpers.MakeToggleRow(
             _strings,
             LocalizedAppStrings.Render(_strings, "windows.settings.general.startup-title"),
             LocalizedAppStrings.Render(_strings, "windows.settings.general.startup-desc"),
-            null,
+            LocalizedAppStrings.Render(_strings, "windows.settings.general.startup-readonly-note"),
             desired => SettingsPaneHelpers.ObserveUiTask(HandleStartupToggledAsync(desired)));
         _startupToggle = startupToggle;
 
@@ -98,22 +106,31 @@ public sealed partial class GeneralSettingsPane : UserControl
         _suppressEvents = true;
         try
         {
-            var presentation = StartupTaskModel.MapState(snapshot.StartupMode, snapshot.StartupState, _startupBusy, strings: _strings);
+            var presentation = StartupTaskModel.MapState(snapshot.StartupMode, snapshot.StartupState, _startupToggleInFlight, strings: _strings);
             _startupToggle.IsOn = presentation.IsEnabled;
-            _startupToggle.IsEnabled = presentation.ToggleInteractive && !snapshot.IsConfigReadOnly && !snapshot.IsFallbackRead;
+            // Design §2.5 / Item #6: Start at logon controls Windows sign-in startup directly and
+            // remains available outside the H5 BROWX_CONFIG_READONLY config lock.
+            _startupToggle.IsEnabled = presentation.ToggleInteractive;
             _startupDetailText.Text = OperatorPromptModel.SanitizeOneLine(presentation.DetailText, 240);
             _openStartupSettingsBtn.IsEnabled = true;
 
-            // H5 invariant: in-memory language selection stays usable even under read-only mode.
+            // H5 invariant: in-memory language selection stays usable even under read-only mode,
+            // disabled only while an async pane operation is in flight (Item #7).
             SettingsPaneHelpers.SelectComboOption(_languageCombo, _bridge.CurrentLanguageCode);
-            _languageCombo.IsEnabled = true;
+            _languageCombo.IsEnabled = _languageSwitchAllowed && !_startupToggleInFlight;
         }
         finally { _suppressEvents = false; }
     }
 
+    public void SetLanguageSwitchEnabled(bool enabled)
+    {
+        _languageSwitchAllowed = enabled;
+        _languageCombo.IsEnabled = _languageSwitchAllowed && !_startupToggleInFlight;
+    }
+
     private void OnLanguageChanged(string? code)
     {
-        if (_suppressEvents || string.IsNullOrWhiteSpace(code)) return;
+        if (_suppressEvents || !_languageSwitchAllowed || _startupToggleInFlight || string.IsNullOrWhiteSpace(code)) return;
         _bridge.SetLanguage(code);
     }
 
@@ -125,50 +142,61 @@ public sealed partial class GeneralSettingsPane : UserControl
         }
         catch (Exception)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "generic");
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "generic"), isWarningOrError: true);
         }
     }
 
     private async Task HandleStartupToggledAsync(bool desiredEnabled)
     {
-        if (_suppressEvents || _startupBusy || _snapshot is null) return;
-        if (_snapshot.IsConfigReadOnly)
+        if (_suppressEvents || _snapshot is null) return;
+        // Security item #7: single-flight guard against overlapping toggle invocations.
+        if (_startupToggleInFlight)
         {
-            RevertStartupToggle();
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
+            RevertStartupToggleToObserved();
             return;
         }
 
-        // S17: explicit user consent dialog before unpackaged Task Scheduler registration.
-        if (desiredEnabled && _snapshot.StartupMode == StartupRegistrationMode.UnpackagedTaskScheduler)
-        {
-            var consented = await ConfirmUnpackagedStartupConsentAsync();
-            if (!consented)
-            {
-                RevertStartupToggle();
-                return;
-            }
-        }
-
-        _startupBusy = true;
+        _startupToggleInFlight = true;
+        BusyChanged?.Invoke(true);
         _startupToggle.IsEnabled = false;
+        _languageCombo.IsEnabled = false;
         try
         {
+            // S17 / Item #6: explicit consent dialog INSIDE try block so any failure cleanly resets UI.
+            if (desiredEnabled && _snapshot.StartupMode == StartupRegistrationMode.UnpackagedTaskScheduler)
+            {
+                var consented = await ConfirmUnpackagedStartupConsentAsync();
+                if (!consented)
+                {
+                    RevertStartupToggleToObserved();
+                    return;
+                }
+            }
+
+            SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
             var result = await _bridge.ApplyStartupToggleAsync(desiredEnabled, _parentHwnd);
             _snapshot = _snapshot with { StartupState = result.ResultingState };
-            FeedbackText.Text = result.Succeeded
-                ? string.Empty
-                : (!string.IsNullOrWhiteSpace(result.ErrorCode)
+            if (result.Succeeded)
+            {
+                SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
+            }
+            else
+            {
+                var errMsg = !string.IsNullOrWhiteSpace(result.ErrorCode)
                     ? SettingsLocalizationModel.FormatUserFacingError(_strings, result.ErrorCode)
-                    : OperatorPromptModel.SanitizeOneLine(result.Decision.Message, 240));
+                    : OperatorPromptModel.SanitizeOneLine(result.Decision.Message, 240);
+                SettingsPaneHelpers.SetFeedback(FeedbackText, errMsg, isWarningOrError: true);
+            }
         }
         catch (Exception)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "task-scheduler-register-failed");
+            RevertStartupToggleToObserved();
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "task-scheduler-register-failed"), isWarningOrError: true);
         }
         finally
         {
-            _startupBusy = false;
+            _startupToggleInFlight = false;
+            BusyChanged?.Invoke(false);
             if (_snapshot is not null)
             {
                 BindState(_snapshot, _parentHwnd);
@@ -176,13 +204,14 @@ public sealed partial class GeneralSettingsPane : UserControl
         }
     }
 
-    private void RevertStartupToggle()
+    private void RevertStartupToggleToObserved()
     {
         if (_snapshot is null) return;
         _suppressEvents = true;
         try
         {
-            _startupToggle.IsOn = _snapshot.StartupState is WindowsStartupState.Enabled or WindowsStartupState.EnabledByPolicy;
+            var observed = StartupTaskModel.MapState(_snapshot.StartupMode, _snapshot.StartupState, busy: false, strings: _strings);
+            _startupToggle.IsOn = observed.IsEnabled;
         }
         finally { _suppressEvents = false; }
     }

@@ -11,6 +11,7 @@ using Browxai.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Windows.System;
 
 namespace Browxai.App.Settings.Panes;
 
@@ -25,6 +26,39 @@ internal static class SettingsPaneHelpers
     public sealed record ComboOption(string? Value, string Label)
     {
         public override string ToString() => Label;
+    }
+
+    public static void ConfigurePaneScrollViewer(ScrollViewer scrollViewer, string paneTitle)
+    {
+        scrollViewer.IsTabStop = true;
+        AutomationProperties.SetName(scrollViewer, OperatorPromptModel.SanitizeOneLine(paneTitle, 120));
+    }
+
+    public static void SetFeedback(TextBlock feedbackText, string? message, bool isWarningOrError = false)
+    {
+        feedbackText.MinHeight = 36;
+        feedbackText.Text = string.IsNullOrWhiteSpace(message)
+            ? string.Empty
+            : OperatorPromptModel.SanitizeOneLine(message, 320);
+        feedbackText.Foreground = SettingsUiHelpers.ResolveBrush(
+            isWarningOrError ? "BrowxaiStatusWarningBrush" : "TextFillColorSecondaryBrush");
+    }
+
+    /// <summary>
+    /// Creates a consistent flat non-closable warning <see cref="InfoBar"/> for widening notices.
+    /// </summary>
+    public static InfoBar MakeWideningInfoBar(string message, bool isOpen = true)
+    {
+        var safe = OperatorPromptModel.SanitizeOneLine(message, 320);
+        var bar = new InfoBar
+        {
+            Severity = InfoBarSeverity.Warning,
+            IsClosable = false,
+            IsOpen = isOpen,
+            Message = safe,
+        };
+        AutomationProperties.SetName(bar, safe);
+        return bar;
     }
 
     public static Border MakeSectionCard(string? title, string? subtitle, params UIElement[] children)
@@ -64,7 +98,7 @@ internal static class SettingsPaneHelpers
         };
     }
 
-    public static StackPanel MakeKeyValueRow(string label, string value, bool selectable = false)
+    public static (StackPanel Row, TextBlock ValueText) MakeKeyValueRow(string label, string value, bool selectable = false)
     {
         var panel = new StackPanel { Spacing = 2 };
         panel.Children.Add(new TextBlock
@@ -74,14 +108,15 @@ internal static class SettingsPaneHelpers
             Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
             TextWrapping = TextWrapping.Wrap,
         });
-        panel.Children.Add(new TextBlock
+        var valueBlock = new TextBlock
         {
             Text = OperatorPromptModel.SanitizeOneLine(value, 320),
             Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle"),
             TextWrapping = TextWrapping.Wrap,
             IsTextSelectionEnabled = selectable,
-        });
-        return panel;
+        };
+        panel.Children.Add(valueBlock);
+        return (panel, valueBlock);
     }
 
     public static (Grid Row, ToggleSwitch Toggle) MakeToggleRow(
@@ -363,6 +398,7 @@ internal static class SettingsPaneHelpers
 /// <summary>
 /// Reusable accessible string-list editor (add textbox + button + item rows with Remove buttons).
 /// Renders inside a <see cref="StackPanel"/> (never a nested <see cref="ListView"/> inside <see cref="ScrollViewer"/>).
+/// Supports Escape key to clear the pending input draft and inline error cleanly.
 /// </summary>
 internal sealed class StringListEditorControl
 {
@@ -405,18 +441,33 @@ internal sealed class StringListEditorControl
         var content = new StackPanel { Spacing = 8 };
         if (!string.IsNullOrWhiteSpace(riskHelpText))
         {
-            content.Children.Add(new TextBlock
+            if (isWarningRisk)
             {
-                Text = OperatorPromptModel.SanitizeOneLine(riskHelpText, 280),
-                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-                Foreground = SettingsUiHelpers.ResolveBrush(isWarningRisk ? "BrowxaiStatusWarningBrush" : "TextFillColorSecondaryBrush"),
-                TextWrapping = TextWrapping.Wrap,
-            });
+                content.Children.Add(SettingsPaneHelpers.MakeWideningInfoBar(riskHelpText));
+            }
+            else
+            {
+                content.Children.Add(new TextBlock
+                {
+                    Text = OperatorPromptModel.SanitizeOneLine(riskHelpText, 280),
+                    Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
+                    Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
+                    TextWrapping = TextWrapping.Wrap,
+                });
+            }
         }
 
         var addGrid = new Grid { ColumnSpacing = 8 };
         addGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         addGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _errorLabel = new TextBlock
+        {
+            MinHeight = 36,
+            Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
+            Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"),
+            TextWrapping = TextWrapping.Wrap,
+        };
 
         _inputBox = new TextBox
         {
@@ -428,6 +479,15 @@ internal sealed class StringListEditorControl
         {
             AutomationProperties.SetHelpText(_inputBox, OperatorPromptModel.SanitizeOneLine(riskHelpText, 280));
         }
+        _inputBox.KeyDown += (_, args) =>
+        {
+            if (args.Key == VirtualKey.Escape)
+            {
+                _inputBox.Text = string.Empty;
+                _errorLabel.Text = string.Empty;
+                args.Handled = true;
+            }
+        };
         Grid.SetColumn(_inputBox, 0);
         addGrid.Children.Add(_inputBox);
 
@@ -436,13 +496,6 @@ internal sealed class StringListEditorControl
         addGrid.Children.Add(_addButton);
         content.Children.Add(addGrid);
 
-        _errorLabel = new TextBlock
-        {
-            MinHeight = 18,
-            Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-            Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"),
-            TextWrapping = TextWrapping.Wrap,
-        };
         content.Children.Add(_errorLabel);
 
         _emptyLabel = new TextBlock
@@ -460,20 +513,14 @@ internal sealed class StringListEditorControl
         RootCard = SettingsPaneHelpers.MakeSectionCard(_title, description, content);
     }
 
-    public void Bind(IReadOnlyList<string> items, bool canEdit, string? extraNotice = null)
+    public void Bind(IReadOnlyList<string> items, bool canEdit)
     {
         _items = items.ToList();
         _canEdit = canEdit;
         _inputBox.IsEnabled = canEdit;
         _addButton.IsEnabled = canEdit;
-        if (extraNotice is not null)
-        {
-            _errorLabel.Text = OperatorPromptModel.SanitizeOneLine(extraNotice, 280);
-        }
         RenderItems();
     }
-
-    public void ClearError() => _errorLabel.Text = string.Empty;
 
     private void OnAddClicked()
     {

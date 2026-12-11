@@ -53,7 +53,9 @@ public sealed partial class ApprovalsPane : UserControl
 
     private void BuildStaticUi()
     {
-        PaneTitleText.Text = LocalizedAppStrings.Render(_strings, "approvals.pane.title");
+        var paneTitle = LocalizedAppStrings.Render(_strings, "approvals.pane.title");
+        PaneTitleText.Text = paneTitle;
+        SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "approvals.pane.intro");
         var onText = LocalizedAppStrings.Render(_strings, "tray.a11y.toggle-on");
         var offText = LocalizedAppStrings.Render(_strings, "tray.a11y.toggle-off");

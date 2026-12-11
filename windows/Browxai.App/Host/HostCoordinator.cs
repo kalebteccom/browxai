@@ -945,6 +945,9 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             enforcedPermaban: () => _supervisor?.LastEnforcedPermaban ?? [],
             getDaemonState: () => _daemonState,
             getHelperState: () => _helperState,
+            isServiceRegistered: () => _packagingMode == StartupRegistrationMode.MsixStartupTask
+                ? _startupState is WindowsStartupState.Enabled or WindowsStartupState.EnabledByPolicy
+                : _startupState == WindowsStartupState.Enabled || HasBundledRuntime(),
             getOperatorChannelState: () => (_boundOperatorServer?.IsReady == true, _boundOperatorServer is not null),
             queryStartupState: QueryStartupStateForUiAsync,
             applyStartupToggle: ApplyStartupToggleForSettingsAsync,
@@ -1146,6 +1149,17 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         bool restartDaemon,
         CancellationToken ct)
     {
+        // Item #5 / S10: Apply-time re-validation of storage paths (catches imported UNC/overlap paths
+        // and junctions swapped between staging and Apply before touching disk or TPM).
+        var storageCheck = SafeLogRevealAdapter.ValidateProposedStorageSettingsForApply(proposed, _stateDirectory);
+        if (!storageCheck.Allowed)
+        {
+            return new SettingsSaveOutcome(
+                DaemonSettingsWriteResult.Fail(storageCheck.ErrorCode ?? "invalid-workspace-path"),
+                DaemonRestarted: false,
+                LivePushed: false);
+        }
+
         using var lease = _settingsWriterSlot.AcquireLease();
         if (lease is null)
         {

@@ -350,6 +350,101 @@ public sealed class SafeLogRevealAdapter
             pathResolver: pathResolver);
     }
 
+    private static readonly System.Text.RegularExpressions.Regex SafeProfileNameRegex =
+        new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Apply-time validation for <c>storage.workspace</c>, <c>storage.extensionsDir</c>, and
+    /// <c>storage.defaultProfile</c> across both staged edits and imported settings (RFC 0028 S10/S13):
+    /// re-resolves junctions/reparse points right before commit so a junction swapped between
+    /// staging and Apply, or an imported UNC/device/overlap path, is refused fail-closed.
+    /// </summary>
+    public static PathGuardResult ValidateProposedStorageSettingsForApply(
+        DaemonSettings proposed,
+        string? localAppDataBrowxaiDir,
+        string? appDataBrowxaiDir,
+        string? userProfileDir,
+        IWindowsPathResolver? pathResolver = null)
+    {
+        ArgumentNullException.ThrowIfNull(proposed);
+
+        foreach (var id in new[] { "storage.workspace", "storage.extensionsDir" })
+        {
+            if (proposed.Settings.TryGetValue(id, out var val) && !string.IsNullOrWhiteSpace(val.StringValue))
+            {
+                var check = ResolveAndValidateStorageWorkspacePath(
+                    candidatePath: val.StringValue,
+                    localAppDataBrowxaiDir: localAppDataBrowxaiDir,
+                    appDataBrowxaiDir: appDataBrowxaiDir,
+                    userProfileDir: userProfileDir,
+                    pathResolver: pathResolver);
+                if (!check.Allowed)
+                {
+                    return check;
+                }
+            }
+        }
+
+        if (proposed.Settings.TryGetValue("storage.defaultProfile", out var profVal)
+            && !string.IsNullOrWhiteSpace(profVal.StringValue))
+        {
+            var raw = profVal.StringValue.Trim();
+            if (raw.StartsWith(@"\\", StringComparison.Ordinal) || raw.Contains("..", StringComparison.Ordinal))
+            {
+                return PathGuardResult.Refuse("invalid-workspace-path");
+            }
+            var isSingleRelativeName = !raw.Contains('\\') && !raw.Contains('/') && !raw.Contains(':');
+            if (isSingleRelativeName)
+            {
+                if (!SafeProfileNameRegex.IsMatch(raw) || raw is "." or "..")
+                {
+                    return PathGuardResult.Refuse("invalid-workspace-path");
+                }
+            }
+            else
+            {
+                var profCheck = ResolveAndValidateStorageWorkspacePath(
+                    candidatePath: raw,
+                    localAppDataBrowxaiDir: localAppDataBrowxaiDir,
+                    appDataBrowxaiDir: appDataBrowxaiDir,
+                    userProfileDir: userProfileDir,
+                    pathResolver: pathResolver);
+                if (!profCheck.Allowed)
+                {
+                    return profCheck;
+                }
+            }
+        }
+
+        return PathGuardResult.Ok("ok");
+    }
+
+    public static PathGuardResult ValidateProposedStorageSettingsForApply(
+        DaemonSettings proposed,
+        string? fallbackLocalAppDataBrowxaiDir = null,
+        IWindowsPathResolver? pathResolver = null)
+    {
+        var localAppDataBrowxai = OperatingSystem.IsWindows()
+            ? WindowsPathResolver.GetCanonicalLocalAppDataBrowxaiDir()
+            : fallbackLocalAppDataBrowxaiDir;
+        var roamingBase = OperatingSystem.IsWindows()
+            ? WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdRoamingAppData)
+            : Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var appDataBrowxai = string.IsNullOrWhiteSpace(roamingBase)
+            ? null
+            : Path.Combine(roamingBase.TrimEnd('\\', '/'), "browxai");
+        var userProfile = OperatingSystem.IsWindows()
+            ? WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdProfile)
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        return ValidateProposedStorageSettingsForApply(
+            proposed,
+            localAppDataBrowxai,
+            appDataBrowxai,
+            userProfile,
+            pathResolver);
+    }
+
     [SupportedOSPlatform("windows")]
     private SafeLogRevealResolution ResolveSafeLogRevealTargetWin32(string canonicalTargetInput, string canonicalRootInput)
     {

@@ -47,7 +47,9 @@ public sealed partial class AdvancedPane : UserControl
 
     private void ApplyLocalizedStaticLabels()
     {
-        PaneTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.pane.advanced");
+        var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.advanced");
+        PaneTitleText.Text = paneTitle;
+        SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.intro");
         TpmResetTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.banner-title");
         TpmResetBodyText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.banner-body");

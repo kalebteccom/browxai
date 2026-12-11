@@ -137,6 +137,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
     private readonly Func<IReadOnlyList<string>> _enforcedPermaban;
     private readonly Func<DaemonRuntimeState> _getDaemonState;
     private readonly Func<DesktopHelperRuntimeState> _getHelperState;
+    private readonly Func<bool> _isServiceRegistered;
     private readonly Func<(bool Connected, bool Enabled)> _getOperatorChannelState;
     private readonly string _appVersion;
     private readonly StartupRegistrationMode _startupMode;
@@ -178,6 +179,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         Func<IReadOnlyList<string>> enforcedPermaban,
         Func<DaemonRuntimeState> getDaemonState,
         Func<DesktopHelperRuntimeState> getHelperState,
+        Func<bool> isServiceRegistered,
         Func<(bool Connected, bool Enabled)> getOperatorChannelState,
         Func<CancellationToken, Task<WindowsStartupState>> queryStartupState,
         Func<bool, nint, CancellationToken, Task<StartupApplyResult>> applyStartupToggle,
@@ -204,6 +206,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         _enforcedPermaban = enforcedPermaban;
         _getDaemonState = getDaemonState;
         _getHelperState = getHelperState;
+        _isServiceRegistered = isServiceRegistered;
         _getOperatorChannelState = getOperatorChannelState;
         _queryStartupState = queryStartupState;
         _applyStartupToggle = applyStartupToggle;
@@ -338,8 +341,18 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         DaemonSettings proposed,
         OwnerAuthProof? ownerProof,
         bool restartDaemon,
-        CancellationToken ct = default) =>
-        _writeSettings(expectedBeforeBytes, proposed, ownerProof, restartDaemon, ct);
+        CancellationToken ct = default)
+    {
+        var storageCheck = SafeLogRevealAdapter.ValidateProposedStorageSettingsForApply(proposed, _stateDirectory);
+        if (!storageCheck.Allowed)
+        {
+            return Task.FromResult(new SettingsSaveOutcome(
+                DaemonSettingsWriteResult.Fail(storageCheck.ErrorCode ?? "invalid-workspace-path"),
+                DaemonRestarted: false,
+                LivePushed: false));
+        }
+        return _writeSettings(expectedBeforeBytes, proposed, ownerProof, restartDaemon, ct);
+    }
 
     public Task<HelperSealStatusOutcome?> ProbeSealStatusAsync(CancellationToken ct = default) =>
         _probeSealStatus(ct);
@@ -487,7 +500,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
             Platform = DoctorFindingPlatform.Windows,
             InstallKind = DoctorInstallKind.App,
             AppInstalled = true,
-            ServiceRegistered = true,
+            ServiceRegistered = _isServiceRegistered(),
             ServiceRunning = daemonState.Status == DaemonRuntimeStatus.Running,
             ServiceAnswering = daemonState.Status == DaemonRuntimeStatus.Running,
             CapabilitiesEffective = effectiveCaps,

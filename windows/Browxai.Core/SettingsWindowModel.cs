@@ -157,6 +157,14 @@ public static class SettingsWindowModel
 {
     public const string ConfigReadOnlyEnvKey = "BROWX_CONFIG_READONLY";
     public const int MaxCanonicalIdentityDisplayChars = 1024;
+    public const int MaxDiagnosticsRetentionDays = 3650;
+
+    /// <summary>
+    /// Returns true when a pane-triggered refresh (health probe, config.json repair, store-only save)
+    /// must preserve the active <see cref="SettingsEditSession"/> instead of discarding staged edits.
+    /// </summary>
+    public static bool ShouldPreservePendingSessionOnPaneRefresh(SettingsEditSession? session) =>
+        session is { HasPendingChanges: true };
 
     public static readonly PhonesPlatformSupport WindowsPhonesSupport =
         new(IosSupported: false, IosMacosOnly: true, AndroidSupported: true);
@@ -629,6 +637,20 @@ public sealed class SettingsEditSession
             var err = SettingsValidators.ValidateTypedValue(spec.Validator, value);
             if (err is not null) return SettingsStageResult.Fail(err);
         }
+        if (value is not null && string.Equals(settingId, "tools.plugins", StringComparison.Ordinal) && value.StringListValue is not null)
+        {
+            foreach (var pkg in value.StringListValue)
+            {
+                var pkgErr = SettingsValidators.ValidateNpmPackageName(pkg);
+                if (pkgErr is not null) return SettingsStageResult.Fail(pkgErr);
+            }
+        }
+        if (value is not null && string.Equals(settingId, "diagnostics.retentionDays", StringComparison.Ordinal)
+            && value.Kind == SettingValueKind.Int
+            && (value.IntValue < 0 || value.IntValue > SettingsWindowModel.MaxDiagnosticsRetentionDays))
+        {
+            return SettingsStageResult.Fail("invalid-non-negative-int");
+        }
 
         var baselineHas = _baseline.Settings.TryGetValue(settingId, out var baselineVal);
         if ((value is null && !baselineHas) || (value is not null && baselineHas && value.Equals(baselineVal)))
@@ -719,6 +741,20 @@ public sealed class SettingsEditSession
             {
                 var err = SettingsValidators.ValidateTypedValue(spec.Validator, value);
                 if (err is not null) return SettingsStageResult.Fail(err);
+            }
+            if (string.Equals(id, "tools.plugins", StringComparison.Ordinal) && value.StringListValue is not null)
+            {
+                foreach (var pkg in value.StringListValue)
+                {
+                    var pkgErr = SettingsValidators.ValidateNpmPackageName(pkg);
+                    if (pkgErr is not null) return SettingsStageResult.Fail(pkgErr);
+                }
+            }
+            if (string.Equals(id, "diagnostics.retentionDays", StringComparison.Ordinal)
+                && value.Kind == SettingValueKind.Int
+                && (value.IntValue < 0 || value.IntValue > SettingsWindowModel.MaxDiagnosticsRetentionDays))
+            {
+                return SettingsStageResult.Fail("invalid-non-negative-int");
             }
         }
 

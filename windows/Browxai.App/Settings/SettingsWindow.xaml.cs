@@ -78,6 +78,9 @@ public sealed partial class SettingsWindow : Window
     private SettingsWindowPane _currentPane;
     private bool _dialogOpen;
     private bool _allowCloseNow;
+    private int _busyPaneCount;
+
+    private bool IsAnyPaneBusy => _busyPaneCount > 0;
 
     public nint WindowHandle => WindowNative.GetWindowHandle(this);
 
@@ -107,15 +110,16 @@ public sealed partial class SettingsWindow : Window
 
         _overviewPane = new OverviewPane(_bridge);
         _overviewPane.NavigateRequested += SelectPane;
-        _overviewPane.ApplyRequested += () => ObserveUiTask(OpenApplyDialogAsync());
 
         _healthPane = new HealthPane(_bridge);
         _healthPane.NavigateRequested += SelectPane;
-        _healthPane.ReloadRequested += () => ObserveUiTask(ReloadSnapshotAsync());
+        _healthPane.ReloadRequested += () => ObserveUiTask(RefreshNonEditSnapshotAsync());
+        _healthPane.BusyChanged += OnPaneBusyChanged;
 
         _capabilitiesPane = new CapabilitiesPane(_bridge);
         _capabilitiesPane.PendingStateChanged += UpdatePendingBar;
-        _capabilitiesPane.ReloadRequested += () => ObserveUiTask(ReloadSnapshotAsync());
+        _capabilitiesPane.ReloadRequested += () => ObserveUiTask(RefreshNonEditSnapshotAsync());
+        _capabilitiesPane.BusyChanged += OnPaneBusyChanged;
 
         _desktopAppsPane = new DesktopAppsPane(_bridge);
         _desktopAppsPane.PendingStateChanged += UpdatePendingBar;
@@ -130,7 +134,8 @@ public sealed partial class SettingsWindow : Window
 
         _browserPane = new BrowserPane(_bridge);
         _browserPane.PendingStateChanged += UpdatePendingBar;
-        _browserPane.ReloadRequested += () => ObserveUiTask(ReloadSnapshotAsync());
+        _browserPane.ReloadRequested += () => ObserveUiTask(RefreshNonEditSnapshotAsync());
+        _browserPane.BusyChanged += OnPaneBusyChanged;
 
         _attachPane = new AttachPane(_bridge);
         _attachPane.PendingStateChanged += UpdatePendingBar;
@@ -151,8 +156,11 @@ public sealed partial class SettingsWindow : Window
         _toolsPane.PendingStateChanged += UpdatePendingBar;
 
         _mcpClientsPane = new McpClientsPane(_bridge);
+        _mcpClientsPane.BusyChanged += OnPaneBusyChanged;
 
         _generalSettingsPane = new GeneralSettingsPane(_bridge);
+        _generalSettingsPane.BusyChanged += OnPaneBusyChanged;
+        _generalSettingsPane.SetLanguageSwitchEnabled(!IsAnyPaneBusy);
 
         _advancedPane = new AdvancedPane(_bridge);
         _advancedPane.PendingStateChanged += UpdatePendingBar;
@@ -184,8 +192,15 @@ public sealed partial class SettingsWindow : Window
         PaneHostGrid.Children.Add(control);
     }
 
+    private void OnPaneBusyChanged(bool isBusy)
+    {
+        _busyPaneCount = Math.Max(0, _busyPaneCount + (isBusy ? 1 : -1));
+        _generalSettingsPane?.SetLanguageSwitchEnabled(!IsAnyPaneBusy);
+    }
+
     private void OnBridgeLanguageChanged()
     {
+        if (IsAnyPaneBusy) return;
         _strings = _bridge.Strings;
         BindLocalizedChrome();
         BuildNavigationItems();
@@ -209,6 +224,42 @@ public sealed partial class SettingsWindow : Window
 
     public Task ReloadSnapshotIfCleanAsync() =>
         _session is { HasPendingChanges: true } ? Task.CompletedTask : ReloadSnapshotAsync();
+
+    public async Task RefreshNonEditSnapshotAsync()
+    {
+        try
+        {
+            var fresh = await _bridge.LoadSnapshotAsync();
+            if (_snapshot is not null && SettingsWindowModel.ShouldPreservePendingSessionOnPaneRefresh(_session))
+            {
+                _snapshot = fresh with
+                {
+                    FileSettings = _snapshot.FileSettings,
+                    ExpectedBeforeBytes = _snapshot.ExpectedBeforeBytes,
+                };
+            }
+            else
+            {
+                _snapshot = fresh;
+                _session = new SettingsEditSession(
+                    fresh.FileSettings,
+                    fresh.SealVerification,
+                    fresh.IsConfigReadOnly || fresh.IsFallbackRead);
+            }
+
+            UpdateReadOnlyBanner(_snapshot.IsConfigReadOnly);
+            UpdateFallbackBanner(_snapshot.IsFallbackRead);
+            if (!string.IsNullOrWhiteSpace(_snapshot.ReadErrorCode))
+                StatusBannerText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, _snapshot.ReadErrorCode);
+            BindActivePanes();
+            UpdatePendingBar();
+        }
+        catch (Exception)
+        {
+            UpdateFallbackBanner(isFallback: true);
+            StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "settings-write.file-unusable");
+        }
+    }
 
     public async Task ReloadSnapshotAsync()
     {
@@ -336,7 +387,7 @@ public sealed partial class SettingsWindow : Window
         if (_snapshot is null || _session is null) return;
         _overviewPane.BindState(_snapshot, _session);
         _healthPane.BindState(_snapshot);
-        _capabilitiesPane.BindState(_snapshot, _session);
+        _capabilitiesPane.BindState(_snapshot, _session, WindowHandle);
         _desktopAppsPane.BindState(_snapshot, _session);
         _approvalsPane.BindState(_snapshot, _session);
         _sitesPane.BindState(_snapshot, _session);

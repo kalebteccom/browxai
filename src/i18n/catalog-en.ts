@@ -1159,15 +1159,15 @@ export const EN = {
   "windows.settings.widen.phones":
     "Allow Browxai to control additional Android devices, apps, links, or higher input limits.",
   "windows.settings.err.mcp-toml-invalid":
-    "The Codex configuration file has invalid or unsupported TOML syntax. Fix it before connecting Browxai.",
+    "The Codex configuration file has invalid or unsupported syntax. Fix the file before connecting Browxai.",
   "windows.settings.err.mcp-launcher-invalid":
-    "Browxai refused to write the client entry because the launcher binary must be a verified local executable.",
+    "Browxai refused to write the client entry because the Browxai app program must be a verified local executable.",
   "windows.settings.err.config-path-missing":
     "Could not locate the user configuration folder for this PC.",
   "windows.settings.err.nothing-to-repair":
     "No saved capability restriction needs repair in your user config file.",
   "windows.settings.err.repair-failed":
-    "Could not update the user config file safely. Check the file format and try again.",
+    "Could not update the user config file. Check the file format and try again.",
   "windows.settings.err.invalid-url": "Enter a valid URL using the required scheme and host.",
   "windows.settings.err.invalid-number": "Enter a valid whole number within the supported range.",
   "windows.settings.storage.err-overlap-state":
@@ -1175,21 +1175,22 @@ export const EN = {
   "windows.settings.storage.err-overlap-profile":
     "The workspace folder cannot be your entire user profile folder or a parent folder. Pick a dedicated subfolder.",
   "windows.settings.storage.err-invalid-path":
-    "Enter an absolute local folder path with no links, wildcards, or relative segments.",
+    "Enter an absolute local folder path with no shortcuts, wildcards, or relative segments.",
   "windows.settings.diagnostics.err-log-missing":
     "The Browxai log folder or log file does not exist yet. Start the service first.",
   "windows.settings.diagnostics.err-log-refused":
-    "Browxai refused to open that log location because it failed containment or link safety checks.",
+    "Browxai refused to open that log location because it did not pass folder safety checks.",
   "windows.settings.diagnostics.err-explorer-failed":
     "Windows Explorer could not be opened for the log folder right now.",
   "windows.settings.tools.err-invalid-plugin":
     "Enter a valid lowercase npm package name such as @scope/plugin or plugin-name.",
   "windows.settings.general.err-startup-failed":
-    "Could not update the Windows startup setting. Check Windows Startup Apps and try again.",
+    "Could not update Start at logon. Check Windows Startup Apps and try again.",
   "windows.settings.common.save-now": "Save now",
   "windows.settings.common.add-placeholder": "Enter a value to add",
   "windows.settings.common.list-empty": "No entries set.",
   "windows.settings.common.default-option": "Default",
+  "windows.settings.common.loading": "Loading...",
   "windows.settings.overview.intro":
     "See live status for the Browxai background service, desktop helper, approval channel, and pending edits.",
   "windows.settings.overview.service-label": "Background service",
@@ -1205,8 +1206,10 @@ export const EN = {
   "windows.settings.overview.open-health": "Open Health",
   "windows.settings.overview.open-desktop": "Open Desktop Apps",
   "windows.settings.health.intro":
-    "Review local health checks for your PC and copy a value-free report for troubleshooting.",
+    "Review local health checks for your PC and copy a private-data-free report for troubleshooting.",
   "windows.settings.health.all-clear": "All local health checks look good.",
+  "windows.settings.health.fallback-notice":
+    "Saved settings could not be verified right now. Start the background service and refresh before relying on these checks.",
   "windows.settings.health.refresh": "Refresh checks",
   "windows.settings.health.copy-report": "Copy redacted report",
   "windows.settings.health.copy-note":
@@ -1218,20 +1221,74 @@ export const EN = {
   "windows.settings.health.fix-open-pane": "Open {pane}",
   "windows.settings.health.fix-start-service": "Start service",
   "windows.settings.capabilities.intro":
-    "Choose which capabilities connected AI tools may use. Turning on high-reach or approval-gate capabilities requires confirmation.",
-  "windows.settings.capabilities.tier-default": "Default capability",
-  "windows.settings.capabilities.tier-standard": "Standard capability",
-  "windows.settings.capabilities.tier-high-reach": "High-reach capability",
-  "windows.settings.capabilities.tier-human-gate": "Human approval gate",
-  "windows.settings.capabilities.risk-high-reach":
-    "Enabling this grants AI agents broader access to browser data, local files, or native controls.",
-  "windows.settings.capabilities.risk-human-gate":
-    "Enabling this weakens or bypasses live human approval gates and requires Windows Hello confirmation.",
-  "windows.settings.capabilities.risk-standard":
-    "Enabling this expands the tools available to connected AI agents.",
+    "Choose what connected AI tools are allowed to do. Broad-access and approval-gate options ask for confirmation before saving.",
+  "windows.settings.capabilities.tier-default": "On by default",
+  "windows.settings.capabilities.tier-standard": "Standard access",
+  "windows.settings.capabilities.tier-high-reach": "Broad access",
+  "windows.settings.capabilities.tier-human-gate": "Approval check (requires Windows Hello)",
+  "windows.settings.cap.read.title": "Read web pages",
+  "windows.settings.cap.read.desc":
+    "Allows AI tools to read text, layout, and screenshots of open browser pages.",
+  "windows.settings.cap.navigation.title": "Navigate between pages",
+  "windows.settings.cap.navigation.desc":
+    "Allows AI tools to open URLs, switch tabs, and move back or forward in the browser.",
+  "windows.settings.cap.action.title": "Click, type, and interact",
+  "windows.settings.cap.action.desc":
+    "Allows AI tools to click buttons, fill forms, scroll, and press keys inside web pages.",
+  "windows.settings.cap.human.title": "Ask you for help",
+  "windows.settings.cap.human.desc":
+    "Allows AI tools to pause and ask you to complete a sign-in or manual step in the browser.",
+  "windows.settings.cap.eval.title": "Run scripts in web pages",
+  "windows.settings.cap.eval.desc":
+    "Allows AI tools to run JavaScript directly inside open web pages, which can read or change anything on those pages.",
+  "windows.settings.cap.byob-attach.title": "Attach to your browser",
+  "windows.settings.cap.byob-attach.desc":
+    "Allows AI tools to connect to an already open browser window on your PC and interact with its tabs.",
+  "windows.settings.cap.file-io.title": "Download and upload files",
+  "windows.settings.cap.file-io.desc":
+    "Allows AI tools to save downloaded files and upload files from your Browxai workspace folder.",
+  "windows.settings.cap.network-body.title": "Read network traffic bodies",
+  "windows.settings.cap.network-body.desc":
+    "Allows AI tools to inspect full web request and response payloads, which may include private account data.",
+  "windows.settings.cap.clipboard.title": "Read and write the clipboard",
+  "windows.settings.cap.clipboard.desc":
+    "Allows AI tools to copy text to and paste text from the Windows clipboard.",
+  "windows.settings.cap.secrets.title": "Use masked session values",
+  "windows.settings.cap.secrets.desc":
+    "Allows AI tools to fill masked secret placeholders into pages without exposing raw secret text in logs.",
+  "windows.settings.cap.extensions.title": "Load browser extensions",
+  "windows.settings.cap.extensions.desc":
+    "Allows AI tools to launch browser sessions with unpacked extensions from your configured extensions folder.",
+  "windows.settings.cap.stealth.title": "Reduce automation signals",
+  "windows.settings.cap.stealth.desc":
+    "Adjusts browser launch flags to reduce common automated-browser detection signals.",
+  "windows.settings.cap.device-emulation.title": "Simulate phones and screens",
+  "windows.settings.cap.device-emulation.desc":
+    "Allows AI tools to emulate mobile screen sizes, touch input, geolocation, and locale in the browser.",
+  "windows.settings.cap.diagnostics.title": "Record troubleshooting logs",
+  "windows.settings.cap.diagnostics.desc":
+    "Allows AI tools to record structured call traces and notes inside your workspace for debugging.",
+  "windows.settings.cap.canvas.title": "Inspect canvas drawings",
+  "windows.settings.cap.canvas.desc":
+    "Allows AI tools to capture and compare HTML canvas snapshots and coordinate mappings.",
+  "windows.settings.cap.replay.title": "Record session replays",
+  "windows.settings.cap.replay.desc":
+    "Allows AI tools to record and export interactive browser session replays to your workspace.",
+  "windows.settings.cap.native-device.title": "Control connected phones",
+  "windows.settings.cap.native-device.desc":
+    "Allows AI tools to open apps and send taps or typing to connected Android devices.",
+  "windows.settings.cap.native-desktop.title": "Control Windows apps",
+  "windows.settings.cap.native-desktop.desc":
+    "Allows AI tools to read windows and send real mouse or keyboard input to desktop apps you allow.",
+  "windows.settings.cap.self-approval.title": "Auto-approve routine prompts",
+  "windows.settings.cap.self-approval.desc":
+    "Allows AI tools to approve certain confirmation prompts automatically without pausing to ask you.",
+  "windows.settings.cap.human-gate-override.title": "Skip pause-for-human checks",
+  "windows.settings.cap.human-gate-override.desc":
+    "Allows AI tools to bypass manual human-approval pauses in supported flows.",
   "windows.settings.capabilities.repair-title": "Saved user config capability list",
   "windows.settings.capabilities.repair-desc":
-    "An older saved user config list can narrow the capabilities enabled above. You can add missing entries or remove the saved list cleanly.",
+    "An older saved user config list can narrow the saved capabilities above. You can add missing entries from your saved settings or remove the saved list.",
   "windows.settings.capabilities.repair-add-missing": "Add missing capabilities",
   "windows.settings.capabilities.repair-remove-list": "Remove saved list",
   "windows.settings.capabilities.repair-status-none":
@@ -1241,52 +1298,93 @@ export const EN = {
   "windows.settings.capabilities.repair-status-project":
     "A project config capability list is also present and takes priority for that project.",
   "windows.settings.capabilities.repair-done": "Updated the saved user config capability list.",
+  "windows.settings.capabilities.repair-confirm-add-title":
+    "Add missing capabilities to user config?",
+  "windows.settings.capabilities.repair-confirm-add-body":
+    "Browxai will update user.capabilities in your user config to include: {items}. Every server reading that file will apply it on next start.",
+  "windows.settings.capabilities.repair-confirm-remove-title": "Remove saved capability list?",
+  "windows.settings.capabilities.repair-confirm-remove-body":
+    "Browxai will remove user.capabilities from your user config, which restores: {items}. Every server reading that file will apply it on next start.",
+  "windows.settings.capabilities.repair-confirm-remove-empty-body":
+    "Browxai will remove user.capabilities from your user config. Every server reading that file will apply it on next start.",
+  "windows.settings.capabilities.repair-confirm-auth-note":
+    "Because this restores an approval-gate capability, Windows Hello or your Windows password will confirm this change.",
+  "windows.settings.capabilities.repair-confirm-button": "Update config",
+  "windows.settings.capabilities.repair-auth-reason": "update saved Browxai capability settings",
   "windows.settings.browser.intro":
-    "Configure the browser engine, channels, safety flags, selectors, and per-session defaults.",
+    "Configure the browser engine, channels, isolation options, selectors, and per-session defaults.",
   "windows.settings.browser.core-section": "Engine and launch options",
   "windows.settings.browser.security-section": "Browser isolation and security",
+  "windows.settings.browser.engine-chromium": "Chromium",
+  "windows.settings.browser.engine-firefox": "Firefox",
+  "windows.settings.browser.engine-webkit": "WebKit",
+  "windows.settings.browser.engine-electron": "Electron app",
+  "windows.settings.browser.ff-channel-moz": "Mozilla Firefox",
+  "windows.settings.browser.sandbox-auto": "Automatic (recommended)",
+  "windows.settings.browser.sandbox-on": "Always on",
+  "windows.settings.browser.sandbox-off": "Off (not recommended)",
   "windows.settings.browser.sandbox-warning":
-    "Turning off the Chromium OS sandbox disables browser process isolation and requires owner confirmation.",
+    "Turning off browser process isolation removes OS sandboxing for web pages and requires Windows Hello or password confirmation.",
   "windows.settings.browser.web-security-warning":
-    "Disabling web security turns off browser same-origin protections and requires owner confirmation.",
-  "windows.settings.browser.selectors-section": "Test attributes and overlays",
-  "windows.settings.browser.session-section": "Session defaults (user config)",
+    "Disabling web security turns off browser same-origin protections and requires Windows Hello or password confirmation.",
+  "windows.settings.browser.test-attrs-desc":
+    "HTML attribute names (such as data-testid) preferred when identifying page elements.",
+  "windows.settings.browser.overlays-desc":
+    "CSS selectors for cookie banners or floating overlays to hide during page snapshots.",
+  "windows.settings.browser.session-section": "Session defaults (saved immediately)",
   "windows.settings.browser.session-note":
-    "These settings save directly to your user config and take effect on the next session without restarting the background service.",
+    "Saved immediately for the next browser session, separate from the service settings above. No service restart is needed.",
   "windows.settings.browser.viewport-width": "Default viewport width (px)",
   "windows.settings.browser.viewport-height": "Default viewport height (px)",
   "windows.settings.browser.session-saved":
-    "Saved session default. It takes effect on the next session.",
+    "Saved session default. It takes effect on the next browser session.",
   "windows.settings.attach.intro":
-    "Configure attaching to an existing Chromium browser session, connection pooling, and Android WebView targets.",
+    "Configure connecting to an existing browser window, connection reuse limits, and Android WebView targets.",
   "windows.settings.attach.cdp-section": "Browser attach endpoint",
-  "windows.settings.attach.pool-section": "Pool and lease limits",
+  "windows.settings.attach.pool-section": "Connection reuse and timeouts",
   "windows.settings.attach.android-section": "Android attach targets",
   "windows.settings.attach.claim-risk":
-    "Claiming an existing browser lets AI agents interact with tabs already open in that browser.",
+    "Taking over existing tabs lets AI agents interact with pages already open in that browser.",
   "windows.settings.phones.intro":
     "Configure mobile device automation settings and per-session safety limits.",
-  "windows.settings.phones.ios-title": "iOS devices and simulators (macOS only)",
+  "windows.settings.phones.ios-title": "iPhone and iOS simulators (macOS only)",
   "windows.settings.phones.ios-macos-only":
-    "iOS simulator and iPhone automation tools require macOS and Xcode. iOS settings are disabled on Windows.",
-  "windows.settings.phones.android-title": "Android devices (ADB)",
+    "iPhone and iOS simulator automation requires macOS and Xcode, so iOS options are not available on Windows.",
+  "windows.settings.phones.android-title": "Android devices (USB or wireless debugging)",
   "windows.settings.phones.android-risk":
     "Adding Android devices, apps, or link schemes expands what AI agents can control on connected phones.",
+  "windows.settings.phones.android-allowlist-desc":
+    "Physical Android device serial numbers allowed for automation sessions.",
+  "windows.settings.phones.android-apps-desc":
+    "Android app package names that AI agents are allowed to launch or control.",
+  "windows.settings.phones.android-schemes-desc":
+    "Deep-link URL schemes that AI agents are allowed to open on connected Android devices.",
   "windows.settings.phones.limits-expander": "Android per-session safety limits",
   "windows.settings.credentials.intro":
-    "Configure password manager providers, site mappings, captcha helpers, and saved secret names.",
+    "Configure password manager tools, site mappings, captcha helpers, and saved secret names.",
   "windows.settings.credentials.vault-section": "Password manager and site mapping",
   "windows.settings.credentials.binaries-section": "Provider command paths",
   "windows.settings.credentials.captcha-section": "Captcha solver",
-  "windows.settings.credentials.secrets-section": "Saved secret presence",
-  "windows.settings.credentials.secrets-note":
-    "Secret values are never displayed or edited here. Only whether each secret is set or not set is shown.",
+  "windows.settings.credentials.secrets-section": "Saved secret status",
+  "windows.settings.credentials.secrets-presence-note":
+    "Shows whether your authenticator seeds and captcha key are set or not set. Secret values are never displayed or edited here.",
+  "windows.settings.credentials.native-names-desc":
+    "Names of saved secrets that Browxai may fill into password fields when requested.",
   "windows.settings.credentials.origins-hint":
     "One entry per line as account=https://example.com (separate multiple origins with spaces).",
+  "windows.settings.credentials.origins-placeholder": "account=https://example.com",
   "windows.settings.credentials.masked-risk":
     "Turning off masked input allows typing saved secrets into non-password text fields.",
   "windows.settings.credentials.provider-risk":
     "Changing password manager or captcha providers grants access to external credential tools.",
+  "windows.settings.credentials.provider-none": "None",
+  "windows.settings.credentials.provider-oathtool": "Oathtool (TOTP codes)",
+  "windows.settings.credentials.provider-1password": "1Password CLI",
+  "windows.settings.credentials.provider-bitwarden": "Bitwarden CLI",
+  "windows.settings.credentials.provider-lastpass": "LastPass CLI",
+  "windows.settings.credentials.captcha-2captcha": "2Captcha",
+  "windows.settings.credentials.captcha-capmonster": "CapMonster",
+  "windows.settings.credentials.value-unknown": "unknown (start service to check)",
   "windows.settings.credentials.status-format": "{name}: {status}",
   "windows.settings.storage.intro":
     "Choose where Browxai stores workspace files, default browser profiles, and browser extensions.",
@@ -1297,11 +1395,11 @@ export const EN = {
   "windows.settings.storage.extensions-risk":
     "Changing the extensions directory loads browser extensions from a different local folder.",
   "windows.settings.storage.profile-hint":
-    "Optional absolute path to a dedicated browser profile directory.",
+    "Optional profile name or absolute path to a dedicated browser profile directory.",
   "windows.settings.diagnostics.intro":
-    "Manage log retention and open Browxai's local log folder safely in Windows Explorer.",
+    "Manage log retention and open Browxai's local log folder in Windows Explorer.",
   "windows.settings.diagnostics.retention-hint":
-    "Number of days to keep diagnostic logs (0 disables automatic cleanup).",
+    "Days to keep diagnostic logs, from 0 to 3650 (default 30; 0 disables automatic cleanup).",
   "windows.settings.diagnostics.log-section": "Background service logs",
   "windows.settings.diagnostics.log-path-label": "Log location: {path}",
   "windows.settings.diagnostics.open-explorer": "Open in Explorer",
@@ -1311,19 +1409,26 @@ export const EN = {
   "windows.settings.tools.intro":
     "Control which MCP tools are exposed, strict extraction mode, and enabled npm plugins.",
   "windows.settings.tools.profile-section": "Tool exposure and extraction",
+  "windows.settings.tools.list-all": "All tools",
+  "windows.settings.tools.list-enabled": "Only enabled capabilities",
+  "windows.settings.tools.profile-full": "Full tool set",
+  "windows.settings.tools.profile-core": "Core tools only",
+  "windows.settings.tools.profile-agy-compact": "Antigravity compact profile",
   "windows.settings.tools.plugins-section": "Plugins (npm package names)",
   "windows.settings.tools.plugins-hint":
     "Each entry must be an npm package name, such as @scope/plugin or plugin-name.",
   "windows.settings.tools.plugins-risk":
-    "Adding plugins loads third-party npm packages into the Browxai service and requires owner confirmation.",
+    "Adding plugins loads third-party npm packages into the Browxai service and requires Windows Hello or password confirmation.",
+  "windows.settings.tools.plugins-info-title": "Workspace and environment plugin notes",
   "windows.settings.tools.plugins-json-readable":
     "Workspace plugins.json file detected with {count} configured entries (read-only info).",
   "windows.settings.tools.plugins-json-unreadable":
-    "Workspace plugins.json file detected, but it could not be read safely.",
+    "Workspace plugins.json file detected, but it could not be read.",
   "windows.settings.tools.plugins-env-note": "Inherited from launch environment: {items}",
   "windows.settings.mcp.intro":
-    "Connect or remove Browxai's local bridge in your Windows AI clients. Other servers and their secrets are never read or displayed.",
+    "Connect or remove Browxai's local bridge in your Windows AI clients. Only connection status, config file path, and recommended tool profiles are shown here.",
   "windows.settings.mcp.refresh": "Refresh clients",
+  "windows.settings.mcp.empty": "No supported Windows AI clients were detected on this PC.",
   "windows.settings.mcp.connect": "Connect",
   "windows.settings.mcp.update": "Update bridge",
   "windows.settings.mcp.remove": "Remove",
@@ -1335,8 +1440,12 @@ export const EN = {
   "windows.settings.mcp.status-disabled": "Disabled in client config",
   "windows.settings.mcp.status-unreadable": "Config file unreadable or malformed",
   "windows.settings.mcp.profile-tip": "Recommended tool profile: {profile}",
-  "windows.settings.mcp.action-updated": "Updated {client} configuration safely.",
+  "windows.settings.mcp.action-updated": "Updated {client} configuration.",
   "windows.settings.mcp.action-removed": "Removed Browxai from {client}.",
+  "windows.settings.mcp.action-updated-refresh-failed":
+    "Updated {client} configuration, but could not refresh the status list right now. Click Refresh clients to check.",
+  "windows.settings.mcp.action-removed-refresh-failed":
+    "Removed Browxai from {client}, but could not refresh the status list right now. Click Refresh clients to check.",
   "windows.settings.mcp.action-no-change": "No changes were needed for {client}.",
   "windows.settings.mcp.config-path": "Config file: {path}",
   "windows.settings.general.intro":
@@ -1344,9 +1453,11 @@ export const EN = {
   "windows.settings.general.startup-title": "Start at logon",
   "windows.settings.general.startup-desc":
     "Start Browxai automatically when you sign in to Windows.",
+  "windows.settings.general.startup-readonly-note":
+    "This setting controls Windows sign-in startup directly and stays available even when Browxai config is in read-only mode.",
   "windows.settings.general.startup-consent-title": "Enable Start at logon?",
   "windows.settings.general.startup-consent-body":
-    "Because this copy is running unpackaged, Browxai will register a standard-user Task Scheduler logon entry for your account. You can remove it here anytime without administrator access.",
+    "Because this is a standalone copy, Browxai will register a standard-user Task Scheduler logon entry for your account. You can remove it here anytime without administrator access.",
   "windows.settings.general.startup-consent-confirm": "Confirm and enable",
   "windows.settings.general.startup-open-windows": "Open Windows Startup Apps",
   "windows.settings.general.language-title": "Display language",
@@ -1359,7 +1470,7 @@ export const EN = {
     "Guided first-run setup is not available in this build yet.",
   "windows.settings.general.updates-title": "Updates",
   "windows.settings.general.updates-desc":
-    "Updates are managed by Microsoft Store when installed from the Store. Manual update checks are not available in this build.",
+    "Updates depend on how you installed this copy of Browxai. Automatic in-app update checks are not available in this build.",
   "windows.settings.title.capabilities-enabled": "Capabilities",
   "windows.settings.title.approvals-confirm-required": "Confirmation checks",
   "windows.settings.title.sites-allowed-origins": "Allowed sites",

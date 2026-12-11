@@ -73,7 +73,9 @@ public sealed partial class DesktopAppsPane : UserControl
 
     private void BuildStaticUi()
     {
-        PaneTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.pane.desktop-apps");
+        var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.desktop-apps");
+        PaneTitleText.Text = paneTitle;
+        SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         AllowTitleText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.title");
         AllowSubtitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.allow-subtitle");
         AllowEmptyText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.empty");

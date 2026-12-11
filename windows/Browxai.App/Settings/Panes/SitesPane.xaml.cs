@@ -5,7 +5,6 @@ using System.Collections.Generic;
 using System.Linq;
 using Browxai.App.Host;
 using Browxai.Core;
-using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
@@ -13,7 +12,7 @@ namespace Browxai.App.Settings.Panes;
 
 /// <summary>
 /// WinUI 3 Settings &gt; Sites pane (RFC 0023 / RFC 0028 W3c2):
-/// Manages <c>sites.allowedOrigins</c> (with explicit <c>emptyWidens</c> warning),
+/// Manages <c>sites.allowedOrigins</c> (with reserved-space <c>emptyWidens</c> warning InfoBar),
 /// <c>sites.blockedOrigins</c>, and <c>sites.extraSchemes</c> validated via <see cref="SettingsValidators"/>.
 /// </summary>
 public sealed partial class SitesPane : UserControl
@@ -33,8 +32,10 @@ public sealed partial class SitesPane : UserControl
         _strings = bridge.Strings;
         InitializeComponent();
 
-        PaneTitleText.Text = LocalizedAppStrings.Render(_strings, "sites.pane.title");
+        var paneTitle = LocalizedAppStrings.Render(_strings, "sites.pane.title");
+        PaneTitleText.Text = paneTitle;
         PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "sites.pane.intro");
+        SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
 
         var emptyWidenText = LocalizedAppStrings.Render(_strings, "sites.allowed.empty-widen-risk");
         EmptyAllowlistWarningBar.Message = emptyWidenText;
@@ -97,9 +98,8 @@ public sealed partial class SitesPane : UserControl
 
         var baselineHadAllowed = session.SeededBaseline.Settings.TryGetValue("sites.allowedOrigins", out var baseVal)
             && baseVal.StringListValue is { Count: > 0 };
-        var showEmptyWiden = baselineHadAllowed && allowed.Count == 0;
-        EmptyAllowlistWarningBar.IsOpen = showEmptyWiden;
-        EmptyAllowlistWarningBar.Visibility = showEmptyWiden ? Visibility.Visible : Visibility.Collapsed;
+        // Keep the container slot reserved (no Visibility collapse jump) and toggle InfoBar.IsOpen.
+        EmptyAllowlistWarningBar.IsOpen = baselineHadAllowed && allowed.Count == 0;
     }
 
     private (bool Accepted, string? ErrorCode) StageListAdd(string settingId, IReadOnlyList<string> current, string candidate)

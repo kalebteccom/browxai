@@ -123,6 +123,15 @@ public static class SettingsValidators
     public const int MaxSettingListItems = 64;
     public const long MaxSafeSettingInt = 9_007_199_254_740_991L;
 
+    /// <summary>
+    /// Validate a single npm package name using <see cref="IsValidNpmPackageName"/>,
+    /// returning <c>null</c> when valid or <c>"invalid-npm-package-name"</c> when invalid.
+    /// </summary>
+    public static string? ValidateNpmPackageName(string? value)
+        => !string.IsNullOrEmpty(value) && IsValidNpmPackageName(value)
+            ? null
+            : "invalid-npm-package-name";
+
     private static readonly HashSet<string> HardLineCapabilities = new(StringComparer.Ordinal)
     {
         "operator-channel",

@@ -9,7 +9,7 @@
                 <TextBlock x:Name="PaneTitleText" Style="{ThemeResource TitleTextBlockStyle}" TextWrapping="Wrap" />
                 <TextBlock x:Name="PaneIntroText" Style="{ThemeResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
             </StackPanel>
-            <TextBlock x:Name="FeedbackText" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource BrowxaiStatusWarningBrush}" TextWrapping="Wrap" />
+            <TextBlock x:Name="FeedbackText" MinHeight="36" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
             <StackPanel x:Name="TopActionsPanel" Orientation="Horizontal" Spacing="10" />
             <StackPanel x:Name="ClientsPanel" Spacing="10" />
         </StackPanel>

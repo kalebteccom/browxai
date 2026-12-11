@@ -161,8 +161,65 @@ public static class SettingsLocalizationModel
         };
     }
 
+    public static readonly IReadOnlyDictionary<string, (string TitleKey, string DescKey)> CapabilityCatalogKeys =
+        new Dictionary<string, (string TitleKey, string DescKey)>(StringComparer.Ordinal)
+        {
+            ["read"] = ("windows.settings.cap.read.title", "windows.settings.cap.read.desc"),
+            ["navigation"] = ("windows.settings.cap.navigation.title", "windows.settings.cap.navigation.desc"),
+            ["action"] = ("windows.settings.cap.action.title", "windows.settings.cap.action.desc"),
+            ["human"] = ("windows.settings.cap.human.title", "windows.settings.cap.human.desc"),
+            ["eval"] = ("windows.settings.cap.eval.title", "windows.settings.cap.eval.desc"),
+            ["byob-attach"] = ("windows.settings.cap.byob-attach.title", "windows.settings.cap.byob-attach.desc"),
+            ["file-io"] = ("windows.settings.cap.file-io.title", "windows.settings.cap.file-io.desc"),
+            ["network-body"] = ("windows.settings.cap.network-body.title", "windows.settings.cap.network-body.desc"),
+            ["clipboard"] = ("windows.settings.cap.clipboard.title", "windows.settings.cap.clipboard.desc"),
+            ["secrets"] = ("windows.settings.cap.secrets.title", "windows.settings.cap.secrets.desc"),
+            ["extensions"] = ("windows.settings.cap.extensions.title", "windows.settings.cap.extensions.desc"),
+            ["stealth"] = ("windows.settings.cap.stealth.title", "windows.settings.cap.stealth.desc"),
+            ["device-emulation"] = ("windows.settings.cap.device-emulation.title", "windows.settings.cap.device-emulation.desc"),
+            ["diagnostics"] = ("windows.settings.cap.diagnostics.title", "windows.settings.cap.diagnostics.desc"),
+            ["canvas"] = ("windows.settings.cap.canvas.title", "windows.settings.cap.canvas.desc"),
+            ["replay"] = ("windows.settings.cap.replay.title", "windows.settings.cap.replay.desc"),
+            ["native-device"] = ("windows.settings.cap.native-device.title", "windows.settings.cap.native-device.desc"),
+            ["native-desktop"] = ("windows.settings.cap.native-desktop.title", "windows.settings.cap.native-desktop.desc"),
+            ["self-approval"] = ("windows.settings.cap.self-approval.title", "windows.settings.cap.self-approval.desc"),
+            ["human-gate-override"] = ("windows.settings.cap.human-gate-override.title", "windows.settings.cap.human-gate-override.desc"),
+        };
+
+    public static string FormatCapabilityDisplayName(AppStrings strings, string capName)
+    {
+        ArgumentNullException.ThrowIfNull(strings);
+        return CapabilityCatalogKeys.TryGetValue(capName, out var keys)
+            ? strings.Text(keys.TitleKey)
+            : OperatorPromptModel.SanitizeOneLine(capName, 80);
+    }
+
+    public static string FormatCapabilityDescription(AppStrings strings, string capName)
+    {
+        ArgumentNullException.ThrowIfNull(strings);
+        return CapabilityCatalogKeys.TryGetValue(capName, out var keys)
+            ? strings.Text(keys.DescKey)
+            : string.Empty;
+    }
+
+    public static string FormatToolProfileDisplayName(AppStrings strings, string? profile)
+    {
+        ArgumentNullException.ThrowIfNull(strings);
+        return profile switch
+        {
+            "full" => strings.Text("windows.settings.tools.profile-full"),
+            "core" => strings.Text("windows.settings.tools.profile-core"),
+            "agy-compact" => strings.Text("windows.settings.tools.profile-agy-compact"),
+            _ => OperatorPromptModel.SanitizeOneLine(profile ?? string.Empty, 80),
+        };
+    }
+
     public static string FormatListElement(AppStrings strings, string? settingId, string rawValue)
     {
+        if (string.Equals(settingId, "capabilities.enabled", StringComparison.Ordinal))
+        {
+            return FormatCapabilityDisplayName(strings, rawValue);
+        }
         if (string.Equals(settingId, "approvals.confirmRequired", StringComparison.Ordinal))
         {
             return rawValue switch

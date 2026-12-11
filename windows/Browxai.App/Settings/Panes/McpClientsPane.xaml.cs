@@ -14,18 +14,21 @@ namespace Browxai.App.Settings.Panes;
 
 /// <summary>
 /// WinUI 3 Settings &gt; MCP Clients pane (RFC 0023 / RFC 0028 W3c2, S8/S10/S13):
-/// Displays Windows MCP client cards (Claude Desktop, Claude Code, Cursor, Codex, and Antigravity
-/// when detected) backed strictly by <see cref="McpClientConfigAdapter"/> using SHA-256 TOCTOU checks
-/// (never exposing raw secret-bearing client config bytes), zero PATH process spawning,
-/// .cmd/.bat refusal, and H5 read-only enforcement.
+/// Displays Windows MCP client cards backed strictly by <see cref="McpClientConfigAdapter"/>
+/// using SHA-256 TOCTOU checks, isolated post-write re-inspection error handling (so a refresh
+/// failure never masks a committed write), explicit loading/empty states, focus restoration,
+/// localized tool profile tips, and H5 read-only enforcement.
 /// </summary>
 public sealed partial class McpClientsPane : UserControl
 {
     private readonly ISettingsHostBridge _bridge;
     private readonly AppStrings _strings;
+    private readonly Button _refreshButton;
     private SettingsHostSnapshot? _snapshot;
     private IReadOnlyList<McpClientInspectionOutcome> _clients = [];
     private bool _busy;
+
+    public event Action<bool>? BusyChanged;
 
     public McpClientsPane(ISettingsHostBridge bridge)
     {
@@ -33,12 +36,16 @@ public sealed partial class McpClientsPane : UserControl
         _strings = bridge.Strings;
         InitializeComponent();
 
-        PaneTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.pane.mcp-clients");
+        var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.mcp-clients");
+        PaneTitleText.Text = paneTitle;
         PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.mcp.intro");
+        SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
-        TopActionsPanel.Children.Add(SettingsPaneHelpers.MakeButton(
+        _refreshButton = SettingsPaneHelpers.MakeButton(
             LocalizedAppStrings.Render(_strings, "windows.settings.mcp.refresh"),
-            () => SettingsPaneHelpers.ObserveUiTask(RefreshClientsAsync())));
+            () => SettingsPaneHelpers.ObserveUiTask(RefreshClientsAsync()));
+        TopActionsPanel.Children.Add(_refreshButton);
     }
 
     public void BindState(SettingsHostSnapshot snapshot)
@@ -48,18 +55,44 @@ public sealed partial class McpClientsPane : UserControl
         RenderCards();
     }
 
-    private void RenderCards()
+    private void RenderCards(WindowsMcpClientId? restoreFocusClient = null)
     {
         ClientsPanel.Children.Clear();
+        _refreshButton.IsEnabled = !_busy;
         var canMutate = _snapshot is not null && !_snapshot.IsConfigReadOnly && !_snapshot.IsFallbackRead && !_busy;
 
+        if (_clients.Count == 0)
+        {
+            ClientsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
+                null,
+                null,
+                new TextBlock
+                {
+                    Text = LocalizedAppStrings.Render(_strings, "windows.settings.mcp.empty"),
+                    Style = SettingsUiHelpers.ResolveStyle("BodyTextBlockStyle"),
+                    Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
+                    TextWrapping = TextWrapping.Wrap,
+                }));
+            return;
+        }
+
+        Button? focusTarget = null;
         foreach (var client in _clients)
         {
-            ClientsPanel.Children.Add(BuildClientCard(client, canMutate));
+            var (card, primaryBtn) = BuildClientCard(client, canMutate);
+            ClientsPanel.Children.Add(card);
+            if (restoreFocusClient.HasValue && client.Descriptor.Id == restoreFocusClient.Value)
+            {
+                focusTarget = primaryBtn;
+            }
+        }
+        if (focusTarget is { IsEnabled: true })
+        {
+            focusTarget.Focus(FocusState.Programmatic);
         }
     }
 
-    private Border BuildClientCard(McpClientInspectionOutcome outcome, bool canMutate)
+    private (Border Card, Button PrimaryButton) BuildClientCard(McpClientInspectionOutcome outcome, bool canMutate)
     {
         var statusKey = outcome.Status.Kind switch
         {
@@ -108,15 +141,13 @@ public sealed partial class McpClientsPane : UserControl
 
         if (!string.IsNullOrWhiteSpace(outcome.Descriptor.RecommendedToolProfile))
         {
+            var friendlyProfile = SettingsLocalizationModel.FormatToolProfileDisplayName(_strings, outcome.Descriptor.RecommendedToolProfile);
             items.Add(new TextBlock
             {
                 Text = LocalizedAppStrings.Render(
                     _strings,
                     "windows.settings.mcp.profile-tip",
-                    new Dictionary<string, string>(StringComparer.Ordinal)
-                    {
-                        ["profile"] = outcome.Descriptor.RecommendedToolProfile,
-                    }),
+                    new Dictionary<string, string>(StringComparer.Ordinal) { ["profile"] = friendlyProfile }),
                 Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
                 Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
                 TextWrapping = TextWrapping.Wrap,
@@ -164,26 +195,29 @@ public sealed partial class McpClientsPane : UserControl
         buttons.Children.Add(removeBtn);
 
         items.Add(buttons);
-        return SettingsPaneHelpers.MakeSectionCard(outcome.Descriptor.DisplayName, null, items.ToArray());
+        return (SettingsPaneHelpers.MakeSectionCard(outcome.Descriptor.DisplayName, null, items.ToArray()), connectBtn);
     }
 
     private async Task RefreshClientsAsync()
     {
         if (_busy) return;
         _busy = true;
+        BusyChanged?.Invoke(true);
         RenderCards();
+        SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
         try
         {
             _clients = await _bridge.InspectMcpClientsAsync();
-            FeedbackText.Text = string.Empty;
+            SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
         }
         catch (Exception)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "file-read-failed");
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "file-read-failed"), isWarningOrError: true);
         }
         finally
         {
             _busy = false;
+            BusyChanged?.Invoke(false);
             RenderCards();
         }
     }
@@ -193,49 +227,87 @@ public sealed partial class McpClientsPane : UserControl
         if (_busy || _snapshot is null) return;
         if (_snapshot.IsConfigReadOnly)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly"), isWarningOrError: true);
             return;
         }
         _busy = true;
+        BusyChanged?.Invoke(true);
         RenderCards();
+        SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
+        McpClientWriteResult? writeResult = null;
         try
         {
-            var result = await _bridge.ApplyMcpClientOperationAsync(
-                outcome.Descriptor.Id,
-                operation,
-                outcome.ContentSha256Hex);
-            if (!result.Ok)
+            try
             {
-                FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, result.ErrorCode);
+                writeResult = await _bridge.ApplyMcpClientOperationAsync(
+                    outcome.Descriptor.Id,
+                    operation,
+                    outcome.ContentSha256Hex);
             }
-            else if (!result.Changed)
+            catch (Exception)
             {
-                FeedbackText.Text = LocalizedAppStrings.Render(
-                    _strings,
-                    "windows.settings.mcp.action-no-change",
-                    new Dictionary<string, string>(StringComparer.Ordinal) { ["client"] = outcome.Descriptor.DisplayName });
+                SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "file-replace-failed"), isWarningOrError: true);
+                return;
+            }
+
+            // Security item #4: isolate post-write re-inspection in its own try/catch so a refresh
+            // error NEVER falsely reports "file-replace-failed" after a committed write.
+            var refreshFailed = false;
+            try
+            {
+                _clients = await _bridge.InspectMcpClientsAsync();
+            }
+            catch (Exception)
+            {
+                refreshFailed = true;
+            }
+
+            if (!writeResult.Ok)
+            {
+                SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, writeResult.ErrorCode), isWarningOrError: true);
+            }
+            else if (!writeResult.Changed)
+            {
+                SettingsPaneHelpers.SetFeedback(
+                    FeedbackText,
+                    LocalizedAppStrings.Render(
+                        _strings,
+                        "windows.settings.mcp.action-no-change",
+                        new Dictionary<string, string>(StringComparer.Ordinal) { ["client"] = outcome.Descriptor.DisplayName }),
+                    isWarningOrError: false);
+            }
+            else if (refreshFailed)
+            {
+                var key = operation == McpConfigOperation.Remove
+                    ? "windows.settings.mcp.action-removed-refresh-failed"
+                    : "windows.settings.mcp.action-updated-refresh-failed";
+                SettingsPaneHelpers.SetFeedback(
+                    FeedbackText,
+                    LocalizedAppStrings.Render(
+                        _strings,
+                        key,
+                        new Dictionary<string, string>(StringComparer.Ordinal) { ["client"] = outcome.Descriptor.DisplayName }),
+                    isWarningOrError: true);
             }
             else
             {
                 var key = operation == McpConfigOperation.Remove
                     ? "windows.settings.mcp.action-removed"
                     : "windows.settings.mcp.action-updated";
-                FeedbackText.Text = LocalizedAppStrings.Render(
-                    _strings,
-                    key,
-                    new Dictionary<string, string>(StringComparer.Ordinal) { ["client"] = outcome.Descriptor.DisplayName });
+                SettingsPaneHelpers.SetFeedback(
+                    FeedbackText,
+                    LocalizedAppStrings.Render(
+                        _strings,
+                        key,
+                        new Dictionary<string, string>(StringComparer.Ordinal) { ["client"] = outcome.Descriptor.DisplayName }),
+                    isWarningOrError: false);
             }
-
-            _clients = await _bridge.InspectMcpClientsAsync();
-        }
-        catch (Exception)
-        {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "file-replace-failed");
         }
         finally
         {
             _busy = false;
-            RenderCards();
+            BusyChanged?.Invoke(false);
+            RenderCards(restoreFocusClient: outcome.Descriptor.Id);
         }
     }
 }

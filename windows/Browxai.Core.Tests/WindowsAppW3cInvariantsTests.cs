@@ -754,4 +754,262 @@ public sealed class WindowsAppW3cInvariantsTests
             Assert.DoesNotContain(code, rendered, StringComparison.OrdinalIgnoreCase);
         }
     }
+
+    [Fact]
+    public void NpmPackageNameValidatorAndToolsPluginsStageRejectAllSixCases()
+    {
+        var invalidCases = new[]
+        {
+            @"..\..\x",
+            "file:../x",
+            "https://evil.example/pkg",
+            "@scope//x",
+            "UppercasePkg",
+        };
+
+        var baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
+        var session = new SettingsEditSession(baseline, DesktopSealVerification.NoAllowsToSeal, isConfigReadOnly: false);
+
+        foreach (var bad in invalidCases)
+        {
+            Assert.Equal("invalid-npm-package-name", SettingsValidators.ValidateNpmPackageName(bad));
+            var json = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new[] { bad }));
+            var jsonRes = SettingsValidators.ValidateJsonValue("npm-package-name-list", json.RootElement);
+            Assert.False(jsonRes.IsValid, $"Expected JSON validator rejection for {bad}");
+            Assert.Equal("invalid-npm-package-name", jsonRes.ErrorCode);
+
+            var stageRes = session.StageSetting("tools.plugins", SettingValue.FromStringList([bad]));
+            Assert.False(stageRes.Accepted, $"Expected StageSetting rejection for {bad}");
+            Assert.Equal("invalid-npm-package-name", stageRes.ErrorCode);
+
+            var imported = new DaemonSettings
+            {
+                Version = DaemonSettings.VersionV2,
+                Settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+                {
+                    ["tools.plugins"] = SettingValue.FromStringList([bad]),
+                },
+            };
+            var importRes = session.StageImportedSettings(imported);
+            Assert.False(importRes.Accepted, $"Expected StageImportedSettings rejection for {bad}");
+            Assert.Equal("invalid-npm-package-name", importRes.ErrorCode);
+        }
+
+        // Valid scoped and unscoped npm package names succeed across all paths.
+        foreach (var good in new[] { "@scope/valid-pkg", "valid-pkg" })
+        {
+            Assert.Null(SettingsValidators.ValidateNpmPackageName(good));
+            var json = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new[] { good }));
+            Assert.True(SettingsValidators.ValidateJsonValue("npm-package-name-list", json.RootElement).IsValid);
+        }
+
+        var okStage = session.StageSetting("tools.plugins", SettingValue.FromStringList(["@scope/valid-pkg", "valid-pkg"]));
+        Assert.True(okStage.Accepted, okStage.ErrorCode);
+        Assert.Equal(["@scope/valid-pkg", "valid-pkg"], session.BuildProposedSettings().Settings["tools.plugins"].StringListValue);
+    }
+
+    [Fact]
+    public void PaneTriggeredRefreshPreservesPendingEditsAndRoutesToNonEditRefresh()
+    {
+        var baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
+        var session = new SettingsEditSession(baseline, DesktopSealVerification.NoAllowsToSeal, isConfigReadOnly: false);
+
+        Assert.False(SettingsWindowModel.ShouldPreservePendingSessionOnPaneRefresh(null));
+        Assert.False(SettingsWindowModel.ShouldPreservePendingSessionOnPaneRefresh(session));
+
+        Assert.True(session.StageSetting("browser.headless", SettingValue.FromBool(true)).Accepted);
+        Assert.True(SettingsWindowModel.ShouldPreservePendingSessionOnPaneRefresh(session));
+        Assert.True(session.HasPendingChanges);
+        Assert.True(session.BuildProposedSettings().Settings["browser.headless"].BoolValue);
+
+        var winCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "SettingsWindow.xaml.cs")));
+        Assert.Contains("_healthPane.ReloadRequested += () => ObserveUiTask(RefreshNonEditSnapshotAsync());", winCs, StringComparison.Ordinal);
+        Assert.Contains("_capabilitiesPane.ReloadRequested += () => ObserveUiTask(RefreshNonEditSnapshotAsync());", winCs, StringComparison.Ordinal);
+        Assert.Contains("_browserPane.ReloadRequested += () => ObserveUiTask(RefreshNonEditSnapshotAsync());", winCs, StringComparison.Ordinal);
+        Assert.Contains("SettingsWindowModel.ShouldPreservePendingSessionOnPaneRefresh(_session)", winCs, StringComparison.Ordinal);
+        Assert.Contains("FileSettings = _snapshot.FileSettings", winCs, StringComparison.Ordinal);
+        Assert.Contains("ExpectedBeforeBytes = _snapshot.ExpectedBeforeBytes", winCs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CapabilitiesPaneUsesSavedBaselineRfc0020ConfirmationOwnerAuthAndCoversAllTwentyCapabilities()
+    {
+        var en = AppStrings.EnglishFallback;
+        var esDoc = XDocument.Load(Path.Combine(AppDir, "Strings", "es-ES", "Resources.resw"));
+        var esDict = esDoc.Root!.Elements("data")
+            .ToDictionary(d => d.Attribute("name")!.Value, d => d.Element("value")!.Value, StringComparer.Ordinal);
+        var es = AppStrings.FromReswTable(esDict);
+
+        // Every single one of the 20 offered capabilities has explicit EN & ES display names and plain descriptions.
+        var allCapabilities = Capabilities.TierTable.Where(e => e.Tier.OfferedInPane()).Select(e => e.Name).ToList();
+        Assert.Equal(20, allCapabilities.Count);
+        foreach (var cap in allCapabilities)
+        {
+            Assert.True(SettingsLocalizationModel.CapabilityCatalogKeys.TryGetValue(cap, out var keys), $"Missing CapabilityCatalogKeys for {cap}");
+            Assert.True(AppStrings.EnglishFallbackTable.ContainsKey(keys.TitleKey), $"Missing EN title key {keys.TitleKey}");
+            Assert.True(AppStrings.EnglishFallbackTable.ContainsKey(keys.DescKey), $"Missing EN desc key {keys.DescKey}");
+
+            var enTitle = SettingsLocalizationModel.FormatCapabilityDisplayName(en, cap);
+            var enDesc = SettingsLocalizationModel.FormatCapabilityDescription(en, cap);
+            var esTitle = SettingsLocalizationModel.FormatCapabilityDisplayName(es, cap);
+            var esDesc = SettingsLocalizationModel.FormatCapabilityDescription(es, cap);
+
+            Assert.False(string.IsNullOrWhiteSpace(enTitle));
+            Assert.False(string.IsNullOrWhiteSpace(enDesc));
+            Assert.False(string.IsNullOrWhiteSpace(esTitle));
+            Assert.False(string.IsNullOrWhiteSpace(esDesc));
+            Assert.NotEqual(cap, enTitle);
+            Assert.NotEqual(cap, esTitle);
+            Assert.NotEqual(enDesc, esDesc);
+        }
+
+        // CapabilitiesPane repairs strictly from SeededBaseline (never unsaved toggles), confirms per RFC 0020 §5.2,
+        // and calls AuthenticateOwner before unmasking HumanGate capabilities per RFC 0020 §9.1.
+        var capCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "CapabilitiesPane.xaml.cs")));
+        var repairIdx = capCs.IndexOf("private async Task RunRepairAsync", StringComparison.Ordinal);
+        Assert.True(repairIdx > 0);
+        var repairBody = capCs.Substring(repairIdx);
+        Assert.Contains("_session.SeededBaseline.Capabilities", repairBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("BuildProposedSettings", repairBody, StringComparison.Ordinal);
+        Assert.Contains("ConfirmRepairDialogAsync", repairBody, StringComparison.Ordinal);
+        Assert.Contains("unmasksHumanGate", repairBody, StringComparison.Ordinal);
+        Assert.Contains("_bridge.AuthenticateOwner(", repairBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void McpClientsPaneIsolatesPostWriteRefreshFromWriteErrorHandling()
+    {
+        var mcpCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "McpClientsPane.xaml.cs")));
+        var applyIdx = mcpCs.IndexOf("ApplyMcpClientOperationAsync(", StringComparison.Ordinal);
+        var inspectIdx = mcpCs.IndexOf("InspectMcpClientsAsync(", applyIdx, StringComparison.Ordinal);
+        Assert.True(applyIdx > 0 && inspectIdx > applyIdx);
+        var between = mcpCs.Substring(applyIdx, inspectIdx - applyIdx);
+        Assert.Contains("catch (Exception)", between, StringComparison.Ordinal);
+        Assert.Contains("windows.settings.mcp.action-updated-refresh-failed", mcpCs, StringComparison.Ordinal);
+        Assert.Contains("windows.settings.mcp.action-removed-refresh-failed", mcpCs, StringComparison.Ordinal);
+        Assert.Contains("windows.settings.mcp.empty", mcpCs, StringComparison.Ordinal);
+        Assert.Contains("windows.settings.common.loading", mcpCs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ApplyTimeStorageValidationRefusesImportedBadPathsAndIsWiredInBridgeAndCoordinator()
+    {
+        const string localState = @"C:\Users\tester\AppData\Local\Browxai";
+        const string roamingState = @"C:\Users\tester\AppData\Roaming\browxai";
+        const string profileDir = @"C:\Users\tester";
+
+        // Imported UNC, device, Browxai state overlap, user-profile overlap, extensionsDir overlap, and profile traversal fail closed.
+        var badCases = new (string SettingId, string Value)[]
+        {
+            ("storage.workspace", @"\\evil-server\share\ws"),
+            ("storage.workspace", @"\\?\C:\Work\ws"),
+            ("storage.workspace", @"\\.\C:\Work\ws"),
+            ("storage.workspace", @"C:\Users\tester\AppData\Local\Browxai\sub"),
+            ("storage.workspace", @"C:\Users\tester\AppData\Roaming\browxai\sub"),
+            ("storage.workspace", @"C:\Users\tester"),
+            ("storage.extensionsDir", @"\\evil-server\share\ext"),
+            ("storage.extensionsDir", @"C:\Users\tester\AppData\Local\Browxai"),
+            ("storage.defaultProfile", "../escape"),
+            ("storage.defaultProfile", @"\\evil-server\share\prof"),
+        };
+
+        foreach (var (settingId, badValue) in badCases)
+        {
+            var proposed = new DaemonSettings
+            {
+                Version = DaemonSettings.VersionV2,
+                Settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+                {
+                    [settingId] = SettingValue.FromString(badValue),
+                },
+            };
+            var check = Browxai.Platform.Windows.SafeLogRevealAdapter.ValidateProposedStorageSettingsForApply(
+                proposed, localState, roamingState, profileDir);
+            Assert.False(check.Allowed, $"Expected refusal for {settingId}={badValue}");
+        }
+
+        // Clean isolated workspace + extensions dir + safe profile name succeed.
+        var okProposed = new DaemonSettings
+        {
+            Version = DaemonSettings.VersionV2,
+            Settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+            {
+                ["storage.workspace"] = SettingValue.FromString(@"C:\Work\browxai-ws"),
+                ["storage.extensionsDir"] = SettingValue.FromString(@"C:\Work\browxai-ext"),
+                ["storage.defaultProfile"] = SettingValue.FromString("work-profile"),
+            },
+        };
+        var okCheck = Browxai.Platform.Windows.SafeLogRevealAdapter.ValidateProposedStorageSettingsForApply(
+            okProposed, localState, roamingState, profileDir);
+        Assert.True(okCheck.Allowed, okCheck.ErrorCode);
+
+        // Both SettingsHostBridge and HostCoordinator run Apply-time storage validation right before writing.
+        var bridgeCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "SettingsHostBridge.cs")));
+        var coordCs = StripComments(File.ReadAllText(Path.Combine(AppDir, "Host", "HostCoordinator.cs")));
+        Assert.Contains("ValidateProposedStorageSettingsForApply(", bridgeCs, StringComparison.Ordinal);
+        Assert.Contains("ValidateProposedStorageSettingsForApply(", coordCs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void W3c2ReviewSecurityAndUxInvariantsHoldAcrossAllSixteenPanes()
+    {
+        // 1. diagnostics.retentionDays enforces upper bound (3650).
+        var baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
+        var session = new SettingsEditSession(baseline, DesktopSealVerification.NoAllowsToSeal, isConfigReadOnly: false);
+        Assert.False(session.StageSetting("diagnostics.retentionDays", SettingValue.FromInt(3651)).Accepted);
+        Assert.True(session.StageSetting("diagnostics.retentionDays", SettingValue.FromInt(3650)).Accepted);
+        Assert.True(session.StageSetting("diagnostics.retentionDays", SettingValue.FromInt(0)).Accepted);
+
+        // 2. SettingsHostBridge wires real ServiceRegistered (not hardcoded true).
+        var bridgeCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "SettingsHostBridge.cs")));
+        Assert.DoesNotContain("ServiceRegistered = true", bridgeCs, StringComparison.Ordinal);
+        Assert.Contains("ServiceRegistered = _isServiceRegistered()", bridgeCs, StringComparison.Ordinal);
+
+        // 3. SettingsWindow tracks in-flight busy pane count and guards language switching.
+        var winCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "SettingsWindow.xaml.cs")));
+        Assert.Contains("_busyPaneCount", winCs, StringComparison.Ordinal);
+        Assert.Contains("SetLanguageSwitchEnabled(!IsAnyPaneBusy)", winCs, StringComparison.Ordinal);
+        Assert.Contains("if (IsAnyPaneBusy) return;", winCs, StringComparison.Ordinal);
+
+        // 4. GeneralSettingsPane: single-flight guard, consent inside try, startup outside H5 read-only, SetLanguageSwitchEnabled.
+        var generalCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "GeneralSettingsPane.xaml.cs")));
+        Assert.Contains("_startupToggleInFlight", generalCs, StringComparison.Ordinal);
+        Assert.Contains("SetLanguageSwitchEnabled(", generalCs, StringComparison.Ordinal);
+        Assert.Contains("windows.settings.general.startup-readonly-note", generalCs, StringComparison.Ordinal);
+        var startupMethodIdx = generalCs.IndexOf("HandleStartupToggledAsync(", StringComparison.Ordinal);
+        Assert.True(startupMethodIdx > 0);
+        var tryIdx = generalCs.IndexOf("try", startupMethodIdx, StringComparison.Ordinal);
+        var consentIdx = generalCs.IndexOf("ConfirmUnpackagedStartupConsentAsync", tryIdx, StringComparison.Ordinal);
+        Assert.True(tryIdx > 0 && consentIdx > tryIdx, "ConfirmUnpackagedStartupConsentAsync must execute inside try block.");
+
+        // 5. CredentialsPane displays localized "unknown" when EffectiveRecord is null and distinct nativeSecretNames description.
+        var credCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "CredentialsPane.xaml.cs")));
+        Assert.Contains("windows.settings.credentials.value-unknown", credCs, StringComparison.Ordinal);
+        Assert.Contains("windows.settings.credentials.native-names-desc", credCs, StringComparison.Ordinal);
+
+        // 6. PhonesPane uses theme disabled brush (no Opacity hardcode); OverviewPane has no duplicate Apply button;
+        //    HealthPane checks IsFallbackRead before showing all-clear; StoragePane clears refused paths.
+        var phonesCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "PhonesPane.xaml.cs")));
+        Assert.DoesNotContain("Opacity", phonesCs, StringComparison.Ordinal);
+
+        var overviewCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "OverviewPane.xaml.cs")));
+        Assert.DoesNotContain("ApplyRequested", overviewCs, StringComparison.Ordinal);
+
+        var healthCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "HealthPane.xaml.cs")));
+        Assert.Contains("snapshot.IsFallbackRead", healthCs, StringComparison.Ordinal);
+        Assert.Contains("windows.settings.health.fallback-notice", healthCs, StringComparison.Ordinal);
+
+        var storageCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "StoragePane.xaml.cs")));
+        Assert.Contains("ClearRefusedInput(", storageCs, StringComparison.Ordinal);
+
+        // 7. All 16 panes set AutomationProperties.Name on their ScrollViewer via ConfigurePaneScrollViewer.
+        foreach (var paneCs in Directory.EnumerateFiles(Path.Combine(SettingsDir, "Panes"), "*Pane.xaml.cs"))
+        {
+            var code = StripComments(File.ReadAllText(paneCs));
+            var rel = Path.GetFileName(paneCs);
+            Assert.True(
+                code.Contains("ConfigurePaneScrollViewer(PaneScrollViewer,", StringComparison.Ordinal),
+                $"{rel} must set AutomationProperties.Name on PaneScrollViewer via ConfigurePaneScrollViewer.");
+        }
+    }
 }

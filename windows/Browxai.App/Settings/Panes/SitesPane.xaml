@@ -9,7 +9,9 @@
                 <TextBlock x:Name="PaneTitleText" Style="{ThemeResource TitleTextBlockStyle}" TextWrapping="Wrap" />
                 <TextBlock x:Name="PaneIntroText" Style="{ThemeResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
             </StackPanel>
-            <InfoBar x:Name="EmptyAllowlistWarningBar" Severity="Warning" IsClosable="False" IsOpen="False" Visibility="Collapsed" />
+            <Grid MinHeight="52">
+                <InfoBar x:Name="EmptyAllowlistWarningBar" Severity="Warning" IsClosable="False" IsOpen="False" />
+            </Grid>
             <StackPanel x:Name="SectionsPanel" Spacing="12" />
         </StackPanel>
     </ScrollViewer>

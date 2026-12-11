@@ -7,18 +7,16 @@ using System.Linq;
 using System.Threading.Tasks;
 using Browxai.App.Host;
 using Browxai.Core;
-using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Browxai.App.Settings.Panes;
 
 /// <summary>
 /// WinUI 3 Settings &gt; Browser pane (RFC 0023 / RFC 0028 W3c2):
-/// Engine, channels, headless, automation flag, Chromium sandbox (with widening warning),
-/// disable web security (with widening warning), test attributes, overlay selectors, plus
-/// the 3 store-only operational keys (<c>actionTimeoutMs</c>, <c>defaultDevice</c>,
-/// <c>defaultViewport</c>) persisted through <see cref="Browxai.Platform.Windows.ConfigJsonRepairAdapter"/>
-/// with a session-restart-free notice and H5 read-only enforcement.
+/// Plain localized dropdown labels for engine/channel/isolation, reserved widening InfoBars,
+/// helpful selector descriptions, plus the 3 store-only operational keys (<c>actionTimeoutMs</c>,
+/// <c>defaultDevice</c>, <c>defaultViewport</c>) in a clearly explained immediate-save card
+/// backed by <see cref="Browxai.Platform.Windows.ConfigJsonRepairAdapter"/>.
 /// </summary>
 public sealed partial class BrowserPane : UserControl
 {
@@ -42,6 +40,7 @@ public sealed partial class BrowserPane : UserControl
     private readonly TextBox _vpWidthBox;
     private readonly TextBox _vpHeightBox;
     private readonly Button _saveViewportBtn;
+    private readonly TextBlock _sessionFeedbackText;
 
     private SettingsHostSnapshot? _snapshot;
     private SettingsEditSession? _session;
@@ -50,6 +49,7 @@ public sealed partial class BrowserPane : UserControl
 
     public event Action? PendingStateChanged;
     public event Action? ReloadRequested;
+    public event Action<bool>? BusyChanged;
 
     public BrowserPane(ISettingsHostBridge bridge)
     {
@@ -57,8 +57,11 @@ public sealed partial class BrowserPane : UserControl
         _strings = bridge.Strings;
         InitializeComponent();
 
-        PaneTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.pane.browser");
+        var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.browser");
+        PaneTitleText.Text = paneTitle;
         PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.browser.intro");
+        SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
         var defaultOpt = LocalizedAppStrings.Render(_strings, "windows.settings.common.default-option");
         var saveNowLabel = LocalizedAppStrings.Render(_strings, "windows.settings.common.save-now");
@@ -69,10 +72,10 @@ public sealed partial class BrowserPane : UserControl
             null,
             [
                 new(null, defaultOpt),
-                new("chromium", "chromium"),
-                new("firefox", "firefox"),
-                new("webkit", "webkit"),
-                new("electron", "electron"),
+                new("chromium", LocalizedAppStrings.Render(_strings, "windows.settings.browser.engine-chromium")),
+                new("firefox", LocalizedAppStrings.Render(_strings, "windows.settings.browser.engine-firefox")),
+                new("webkit", LocalizedAppStrings.Render(_strings, "windows.settings.browser.engine-webkit")),
+                new("electron", LocalizedAppStrings.Render(_strings, "windows.settings.browser.engine-electron")),
             ],
             val => StageOptionalString("browser.engine", val ?? string.Empty));
         _engineCombo = engineCombo;
@@ -90,7 +93,10 @@ public sealed partial class BrowserPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "browser.firefoxChannel"),
             null,
             null,
-            [new(null, defaultOpt), new("moz-firefox", "moz-firefox")],
+            [
+                new(null, defaultOpt),
+                new("moz-firefox", LocalizedAppStrings.Render(_strings, "windows.settings.browser.ff-channel-moz")),
+            ],
             val => StageOptionalString("browser.firefoxChannel", val ?? string.Empty));
         _firefoxChannelCombo = ffCombo;
 
@@ -119,10 +125,14 @@ public sealed partial class BrowserPane : UserControl
         var (sandboxRow, sandboxCombo) = SettingsPaneHelpers.MakeComboRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "browser.chromiumSandbox"),
             null,
-            sandboxRisk,
-            [new("auto", "auto"), new("on", "on"), new("off", "off")],
-            val => StageOptionalString("browser.chromiumSandbox", val ?? "auto"),
-            isWarningRisk: true);
+            null,
+            [
+                new("auto", LocalizedAppStrings.Render(_strings, "windows.settings.browser.sandbox-auto")),
+                new("on", LocalizedAppStrings.Render(_strings, "windows.settings.browser.sandbox-on")),
+                new("off", LocalizedAppStrings.Render(_strings, "windows.settings.browser.sandbox-off")),
+            ],
+            val => StageOptionalString("browser.chromiumSandbox", val ?? "auto"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(sandboxCombo, sandboxRisk);
         _sandboxCombo = sandboxCombo;
 
         var webSecRisk = LocalizedAppStrings.Render(_strings, "windows.settings.browser.web-security-warning");
@@ -130,15 +140,18 @@ public sealed partial class BrowserPane : UserControl
             _strings,
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "browser.disableWebSecurity"),
             null,
-            webSecRisk,
-            val => StageBool("browser.disableWebSecurity", val),
-            isWarningRisk: true);
+            null,
+            val => StageBool("browser.disableWebSecurity", val));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(webSecToggle, webSecRisk);
         _disableWebSecToggle = webSecToggle;
 
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.browser.security-section"),
             null,
-            sandboxRow, webSecRow));
+            SettingsPaneHelpers.MakeWideningInfoBar(sandboxRisk),
+            sandboxRow,
+            SettingsPaneHelpers.MakeWideningInfoBar(webSecRisk),
+            webSecRow));
 
         var addLabel = LocalizedAppStrings.Render(_strings, "sites.button.add");
         var addPlaceholder = LocalizedAppStrings.Render(_strings, "windows.settings.common.add-placeholder");
@@ -147,7 +160,7 @@ public sealed partial class BrowserPane : UserControl
         _testAttrsEditor = new StringListEditorControl(
             _strings,
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "browser.testAttributes"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.browser.selectors-section"),
+            LocalizedAppStrings.Render(_strings, "windows.settings.browser.test-attrs-desc"),
             addPlaceholder,
             addLabel,
             emptyLabel,
@@ -159,7 +172,7 @@ public sealed partial class BrowserPane : UserControl
         _overlaysEditor = new StringListEditorControl(
             _strings,
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "browser.hideOverlaySelectors"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.browser.selectors-section"),
+            LocalizedAppStrings.Render(_strings, "windows.settings.browser.overlays-desc"),
             addPlaceholder,
             addLabel,
             emptyLabel,
@@ -222,9 +235,18 @@ public sealed partial class BrowserPane : UserControl
             () => SettingsPaneHelpers.ObserveUiTask(SaveViewportAsync()));
         _saveViewportBtn.Content = saveNowLabel;
 
+        _sessionFeedbackText = new TextBlock
+        {
+            MinHeight = 36,
+            Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
+            Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
+            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
+        };
+
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.browser.session-section"),
             LocalizedAppStrings.Render(_strings, "windows.settings.browser.session-note"),
+            _sessionFeedbackText,
             timeoutRow, _saveTimeoutBtn,
             deviceRow, _saveDeviceBtn,
             vpInputs, _saveViewportBtn));
@@ -281,7 +303,7 @@ public sealed partial class BrowserPane : UserControl
     {
         if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         var res = _session.StageSetting(settingId, SettingValue.FromBool(value));
-        FeedbackText.Text = res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode), isWarningOrError: !res.Accepted);
         if (res.Accepted) PendingStateChanged?.Invoke();
     }
 
@@ -289,7 +311,7 @@ public sealed partial class BrowserPane : UserControl
     {
         if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         var res = SettingsPaneHelpers.StageOptionalString(_session, settingId, value);
-        FeedbackText.Text = res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode), isWarningOrError: !res.Accepted);
         if (res.Accepted) PendingStateChanged?.Invoke();
     }
 
@@ -325,7 +347,7 @@ public sealed partial class BrowserPane : UserControl
         {
             if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var ms))
             {
-                FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "invalid-action-timeout");
+                SettingsPaneHelpers.SetFeedback(_sessionFeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "invalid-action-timeout"), isWarningOrError: true);
                 return;
             }
             value = SettingValue.FromInt(ms);
@@ -350,7 +372,7 @@ public sealed partial class BrowserPane : UserControl
             if (!int.TryParse(rawW, NumberStyles.None, CultureInfo.InvariantCulture, out var w)
                 || !int.TryParse(rawH, NumberStyles.None, CultureInfo.InvariantCulture, out var h))
             {
-                FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "invalid-viewport");
+                SettingsPaneHelpers.SetFeedback(_sessionFeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "invalid-viewport"), isWarningOrError: true);
                 return;
             }
             value = SettingValue.FromViewport(w, h);
@@ -363,28 +385,31 @@ public sealed partial class BrowserPane : UserControl
         if (_storeWriteBusy || _snapshot is null) return;
         if (_snapshot.IsConfigReadOnly)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
+            SettingsPaneHelpers.SetFeedback(_sessionFeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly"), isWarningOrError: true);
             return;
         }
         _storeWriteBusy = true;
+        BusyChanged?.Invoke(true);
+        SettingsPaneHelpers.SetFeedback(_sessionFeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
         try
         {
             var result = await _bridge.WriteStoreOnlyOperationalKeyAsync(_snapshot.UserConfig?.RawBytes, key, value);
             if (!result.Ok)
             {
-                FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, result.ErrorCode);
+                SettingsPaneHelpers.SetFeedback(_sessionFeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, result.ErrorCode), isWarningOrError: true);
                 return;
             }
-            FeedbackText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.browser.session-saved");
+            SettingsPaneHelpers.SetFeedback(_sessionFeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.browser.session-saved"), isWarningOrError: false);
             ReloadRequested?.Invoke();
         }
         catch (Exception)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "repair-failed");
+            SettingsPaneHelpers.SetFeedback(_sessionFeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "repair-failed"), isWarningOrError: true);
         }
         finally
         {
             _storeWriteBusy = false;
+            BusyChanged?.Invoke(false);
         }
     }
 }

@@ -14,17 +14,21 @@ namespace Browxai.App.Settings.Panes;
 /// <summary>
 /// WinUI 3 Settings &gt; Health pane (RFC 0024 / RFC 0028 W3c2):
 /// Displays live <see cref="DoctorFindingsModel"/> rows with localized titles/guidance,
-/// safe local one-click navigation/service fixes, and value-free redacted Health report copy
-/// via <see cref="SettingsWindowModel.BuildRedactedHealthReport"/> (remains usable under H5 read-only).
+/// safe local one-click navigation/service fixes, fallback-read guard (never showing "all clear"
+/// when saved settings could not be verified), and value-free redacted report copy
+/// via <see cref="SettingsWindowModel.BuildRedactedHealthReport"/> (usable under H5 read-only).
 /// </summary>
 public sealed partial class HealthPane : UserControl
 {
     private readonly ISettingsHostBridge _bridge;
     private readonly AppStrings _strings;
+    private readonly Button _refreshButton;
     private SettingsHostSnapshot? _snapshot;
+    private bool _busy;
 
     public event Action<SettingsWindowPane>? NavigateRequested;
     public event Action? ReloadRequested;
+    public event Action<bool>? BusyChanged;
 
     public HealthPane(ISettingsHostBridge bridge)
     {
@@ -32,13 +36,21 @@ public sealed partial class HealthPane : UserControl
         _strings = bridge.Strings;
         InitializeComponent();
 
-        PaneTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.pane.health");
+        var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.health");
+        PaneTitleText.Text = paneTitle;
         PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.health.intro");
         CopyNoteText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.health.copy-note");
+        SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
-        ActionsPanel.Children.Add(SettingsPaneHelpers.MakeButton(
+        _refreshButton = SettingsPaneHelpers.MakeButton(
             LocalizedAppStrings.Render(_strings, "windows.settings.health.refresh"),
-            () => ReloadRequested?.Invoke()));
+            () =>
+            {
+                SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
+                ReloadRequested?.Invoke();
+            });
+        ActionsPanel.Children.Add(_refreshButton);
         ActionsPanel.Children.Add(SettingsPaneHelpers.MakeButton(
             LocalizedAppStrings.Render(_strings, "windows.settings.health.copy-report"),
             OnCopyRedactedReport,
@@ -50,7 +62,13 @@ public sealed partial class HealthPane : UserControl
         _snapshot = snapshot;
         FindingsPanel.Children.Clear();
 
-        if (snapshot.HealthFindings.Count == 0)
+        if (snapshot.IsFallbackRead)
+        {
+            FindingsPanel.Children.Add(SettingsPaneHelpers.MakeWideningInfoBar(
+                LocalizedAppStrings.Render(_strings, "windows.settings.health.fallback-notice")));
+        }
+
+        if (snapshot.HealthFindings.Count == 0 && !snapshot.IsFallbackRead)
         {
             FindingsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
                 null,
@@ -119,9 +137,11 @@ public sealed partial class HealthPane : UserControl
         if (fix is null) return null;
         if (fix is DoctorAppFixAction.ServiceStart or DoctorAppFixAction.ServiceRestart)
         {
-            return SettingsPaneHelpers.MakeButton(
+            var btn = SettingsPaneHelpers.MakeButton(
                 LocalizedAppStrings.Render(_strings, "windows.settings.health.fix-start-service"),
                 () => SettingsPaneHelpers.ObserveUiTask(StartServiceFromHealthAsync()));
+            btn.IsEnabled = !_busy;
+            return btn;
         }
 
         var target = fix switch
@@ -158,17 +178,31 @@ public sealed partial class HealthPane : UserControl
 
     private async Task StartServiceFromHealthAsync()
     {
+        if (_busy) return;
+        _busy = true;
+        _refreshButton.IsEnabled = false;
+        BusyChanged?.Invoke(true);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
         try
         {
             var ok = await _bridge.StartDaemonAsync();
-            FeedbackText.Text = ok
-                ? LocalizedAppStrings.Render(_strings, "tray.row.detail.running")
-                : LocalizedAppStrings.Render(_strings, "tray.feedback.service-start-failed");
+            SettingsPaneHelpers.SetFeedback(
+                FeedbackText,
+                ok
+                    ? LocalizedAppStrings.Render(_strings, "tray.row.detail.running")
+                    : LocalizedAppStrings.Render(_strings, "tray.feedback.service-start-failed"),
+                isWarningOrError: !ok);
             ReloadRequested?.Invoke();
         }
         catch (Exception)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "generic");
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "generic"), isWarningOrError: true);
+        }
+        finally
+        {
+            _busy = false;
+            _refreshButton.IsEnabled = true;
+            BusyChanged?.Invoke(false);
         }
     }
 
@@ -187,11 +221,11 @@ public sealed partial class HealthPane : UserControl
             var pkg = new DataPackage();
             pkg.SetText(report);
             Clipboard.SetContent(pkg);
-            FeedbackText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.health.copied");
+            SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.health.copied"), isWarningOrError: false);
         }
         catch (Exception)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "generic");
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "generic"), isWarningOrError: true);
         }
     }
 }

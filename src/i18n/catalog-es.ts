@@ -1191,15 +1191,15 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.widen.phones":
     "Permite que Browxai controle más dispositivos Android, apps, enlaces o límites de entrada más altos.",
   "windows.settings.err.mcp-toml-invalid":
-    "El archivo de configuración de Codex tiene sintaxis TOML no válida o no compatible. Corrígelo antes de conectar Browxai.",
+    "El archivo de configuración de Codex tiene una sintaxis no válida o no compatible. Corrígelo antes de conectar Browxai.",
   "windows.settings.err.mcp-launcher-invalid":
-    "Browxai rechazó escribir la entrada del cliente porque el programa iniciador debe ser un ejecutable local verificado.",
+    "Browxai rechazó escribir la entrada del cliente porque el programa de Browxai debe ser un ejecutable local verificado.",
   "windows.settings.err.config-path-missing":
     "No se pudo localizar la carpeta de configuración de usuario en este equipo.",
   "windows.settings.err.nothing-to-repair":
     "No hay ninguna restricción guardada de capacidades que necesite reparación en tu archivo de configuración.",
   "windows.settings.err.repair-failed":
-    "No se pudo actualizar el archivo de configuración de usuario de forma segura. Revisa el formato del archivo e inténtalo de nuevo.",
+    "No se pudo actualizar el archivo de configuración de usuario. Revisa el formato del archivo e inténtalo de nuevo.",
   "windows.settings.err.invalid-url":
     "Introduce una URL válida con el esquema y el servidor requeridos.",
   "windows.settings.err.invalid-number":
@@ -1209,21 +1209,22 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.storage.err-overlap-profile":
     "La carpeta de espacio de trabajo no puede ser toda tu carpeta de perfil de usuario ni una carpeta superior. Elige una subcarpeta dedicada.",
   "windows.settings.storage.err-invalid-path":
-    "Introduce una ruta de carpeta local absoluta sin enlaces, comodines ni segmentos relativos.",
+    "Introduce una ruta de carpeta local absoluta sin accesos directos, comodines ni segmentos relativos.",
   "windows.settings.diagnostics.err-log-missing":
     "La carpeta o el archivo de registros de Browxai aún no existe. Inicia primero el servicio.",
   "windows.settings.diagnostics.err-log-refused":
-    "Browxai rechazó abrir esa ubicación de registros porque no superó las comprobaciones de contención o enlaces.",
+    "Browxai rechazó abrir esa ubicación de registros porque no superó las comprobaciones de seguridad de carpeta.",
   "windows.settings.diagnostics.err-explorer-failed":
     "No se pudo abrir el Explorador de Windows en la carpeta de registros ahora mismo.",
   "windows.settings.tools.err-invalid-plugin":
     "Introduce un nombre de paquete npm válido en minúsculas, como @scope/plugin o nombre-plugin.",
   "windows.settings.general.err-startup-failed":
-    "No se pudo actualizar el inicio con Windows. Revisa Aplicaciones de inicio en Windows e inténtalo de nuevo.",
+    "No se pudo actualizar Iniciar con Windows. Revisa Aplicaciones de inicio en Windows e inténtalo de nuevo.",
   "windows.settings.common.save-now": "Guardar ahora",
   "windows.settings.common.add-placeholder": "Escribe un valor para añadir",
   "windows.settings.common.list-empty": "No hay entradas definidas.",
   "windows.settings.common.default-option": "Predeterminado",
+  "windows.settings.common.loading": "Cargando...",
   "windows.settings.overview.intro":
     "Consulta el estado en vivo del servicio en segundo plano de Browxai, el asistente de escritorio, el canal de aprobaciones y los cambios pendientes.",
   "windows.settings.overview.service-label": "Servicio en segundo plano",
@@ -1241,32 +1242,88 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.health.intro":
     "Revisa las comprobaciones locales de salud de tu equipo y copia un informe sin datos privados para diagnóstico.",
   "windows.settings.health.all-clear": "Todas las comprobaciones locales de salud están bien.",
+  "windows.settings.health.fallback-notice":
+    "No se pudieron verificar tus ajustes guardados ahora mismo. Inicia el servicio en segundo plano y actualiza antes de confiar en estas comprobaciones.",
   "windows.settings.health.refresh": "Actualizar comprobaciones",
-  "windows.settings.health.copy-report": "Copiar informe censurado",
+  "windows.settings.health.copy-report": "Copiar informe con datos ocultos",
   "windows.settings.health.copy-note":
-    "Los informes censurados solo incluyen versiones, estados y códigos de comprobación. No incluyen claves, rutas, sitios ni nombres de apps.",
-  "windows.settings.health.copied": "Informe de salud censurado copiado al portapapeles.",
+    "Los informes con datos ocultos solo incluyen versiones, estados y códigos de comprobación. No incluyen tokens, rutas, sitios ni nombres de apps.",
+  "windows.settings.health.copied": "Informe de salud con datos ocultos copiado al portapapeles.",
   "windows.settings.health.severity-blocking": "Bloqueante",
   "windows.settings.health.severity-attention": "Atención",
   "windows.settings.health.severity-info": "Información",
   "windows.settings.health.fix-open-pane": "Abrir {pane}",
   "windows.settings.health.fix-start-service": "Iniciar servicio",
   "windows.settings.capabilities.intro":
-    "Elige qué capacidades pueden usar las herramientas de IA conectadas. Activar capacidades de acceso amplio o de control humano requiere confirmación.",
-  "windows.settings.capabilities.tier-default": "Capacidad predeterminada",
-  "windows.settings.capabilities.tier-standard": "Capacidad estándar",
-  "windows.settings.capabilities.tier-high-reach": "Capacidad de acceso amplio",
-  "windows.settings.capabilities.tier-human-gate": "Control de aprobación humana",
-  "windows.settings.capabilities.risk-high-reach":
-    "Activarla otorga a los agentes de IA un acceso más amplio a datos del navegador, archivos locales o controles nativos.",
-  "windows.settings.capabilities.risk-human-gate":
-    "Activarla debilita u omite los controles de aprobación humana en vivo y requiere confirmación con Windows Hello.",
-  "windows.settings.capabilities.risk-standard":
-    "Activarla amplía las herramientas disponibles para los agentes de IA conectados.",
+    "Elige qué pueden hacer las herramientas de IA conectadas. Las opciones de acceso amplio y de control humano piden confirmación antes de guardar.",
+  "windows.settings.capabilities.tier-default": "Activado por defecto",
+  "windows.settings.capabilities.tier-standard": "Acceso estándar",
+  "windows.settings.capabilities.tier-high-reach": "Acceso amplio",
+  "windows.settings.capabilities.tier-human-gate": "Control de aprobación (requiere Windows Hello)",
+  "windows.settings.cap.read.title": "Leer páginas web",
+  "windows.settings.cap.read.desc":
+    "Permite a las herramientas de IA leer texto, estructura y capturas de las páginas abiertas.",
+  "windows.settings.cap.navigation.title": "Navegar entre páginas",
+  "windows.settings.cap.navigation.desc":
+    "Permite a las herramientas de IA abrir direcciones, cambiar de pestaña y avanzar o retroceder.",
+  "windows.settings.cap.action.title": "Hacer clic, escribir e interactuar",
+  "windows.settings.cap.action.desc":
+    "Permite a las herramientas de IA pulsar botones, rellenar formularios, desplazarse y escribir en páginas web.",
+  "windows.settings.cap.human.title": "Pedirte ayuda",
+  "windows.settings.cap.human.desc":
+    "Permite a las herramientas de IA pausar y pedirte que completes un inicio de sesión o paso manual.",
+  "windows.settings.cap.eval.title": "Ejecutar código en páginas web",
+  "windows.settings.cap.eval.desc":
+    "Permite ejecutar JavaScript directamente en páginas abiertas, lo que puede leer o cambiar cualquier contenido de esas páginas.",
+  "windows.settings.cap.byob-attach.title": "Conectar con tu navegador",
+  "windows.settings.cap.byob-attach.desc":
+    "Permite a las herramientas de IA conectarse a una ventana de navegador ya abierta en tu equipo y usar sus pestañas.",
+  "windows.settings.cap.file-io.title": "Descargar y subir archivos",
+  "windows.settings.cap.file-io.desc":
+    "Permite guardar descargas y subir archivos desde tu carpeta de espacio de trabajo de Browxai.",
+  "windows.settings.cap.network-body.title": "Leer contenido de red",
+  "windows.settings.cap.network-body.desc":
+    "Permite inspeccionar el contenido completo de solicitudes y respuestas web, que puede incluir datos privados de cuentas.",
+  "windows.settings.cap.clipboard.title": "Leer y escribir en el portapapeles",
+  "windows.settings.cap.clipboard.desc":
+    "Permite a las herramientas de IA copiar texto al portapapeles de Windows y leer lo que contiene.",
+  "windows.settings.cap.secrets.title": "Usar valores ocultos en sesión",
+  "windows.settings.cap.secrets.desc":
+    "Permite rellenar valores secretos ocultos en páginas sin mostrar el texto real en los registros.",
+  "windows.settings.cap.extensions.title": "Cargar extensiones del navegador",
+  "windows.settings.cap.extensions.desc":
+    "Permite iniciar el navegador con extensiones cargadas desde tu carpeta configurada de extensiones.",
+  "windows.settings.cap.stealth.title": "Reducir señales de automatización",
+  "windows.settings.cap.stealth.desc":
+    "Ajusta las opciones de inicio del navegador para reducir las señales habituales de navegador automatizado.",
+  "windows.settings.cap.device-emulation.title": "Simular teléfonos y pantallas",
+  "windows.settings.cap.device-emulation.desc":
+    "Permite simular tamaños de pantalla móvil, gestos táctiles, ubicación e idioma en el navegador.",
+  "windows.settings.cap.diagnostics.title": "Grabar registros de diagnóstico",
+  "windows.settings.cap.diagnostics.desc":
+    "Permite guardar registros detallados de llamadas y notas en tu espacio de trabajo para diagnóstico.",
+  "windows.settings.cap.canvas.title": "Inspeccionar dibujos en lienzo",
+  "windows.settings.cap.canvas.desc":
+    "Permite capturar y comparar gráficos en elementos canvas de páginas web.",
+  "windows.settings.cap.replay.title": "Grabar repeticiones de sesiones",
+  "windows.settings.cap.replay.desc":
+    "Permite grabar y exportar repeticiones interactivas de sesiones del navegador en tu espacio de trabajo.",
+  "windows.settings.cap.native-device.title": "Controlar teléfonos conectados",
+  "windows.settings.cap.native-device.desc":
+    "Permite abrir apps y enviar toques o texto a teléfonos Android conectados a tu equipo.",
+  "windows.settings.cap.native-desktop.title": "Controlar apps de Windows",
+  "windows.settings.cap.native-desktop.desc":
+    "Permite leer ventanas y enviar acciones reales de ratón o teclado a las apps de escritorio que permitas.",
+  "windows.settings.cap.self-approval.title": "Aprobar avisos de rutina sin preguntar",
+  "windows.settings.cap.self-approval.desc":
+    "Permite aprobar automáticamente ciertos avisos de confirmación sin detenerse a preguntarte.",
+  "windows.settings.cap.human-gate-override.title": "Saltar pausas de confirmación humana",
+  "windows.settings.cap.human-gate-override.desc":
+    "Permite omitir pausas manuales de aprobación humana en los flujos compatibles.",
   "windows.settings.capabilities.repair-title":
     "Lista guardada de capacidades en configuración de usuario",
   "windows.settings.capabilities.repair-desc":
-    "Una lista guardada anterior en tu configuración de usuario puede restringir las capacidades activadas arriba. Puedes añadir las faltantes o quitar la lista guardada de forma segura.",
+    "Una lista guardada anterior en tu configuración de usuario puede restringir tus capacidades guardadas arriba. Puedes añadir las faltantes desde tus ajustes guardados o quitar la lista guardada.",
   "windows.settings.capabilities.repair-add-missing": "Añadir capacidades faltantes",
   "windows.settings.capabilities.repair-remove-list": "Quitar lista guardada",
   "windows.settings.capabilities.repair-status-none":
@@ -1277,38 +1334,70 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "También existe una lista de capacidades de proyecto que tiene prioridad para ese proyecto.",
   "windows.settings.capabilities.repair-done":
     "Se actualizó la lista guardada de capacidades en la configuración de usuario.",
+  "windows.settings.capabilities.repair-confirm-add-title":
+    "¿Añadir capacidades faltantes a tu configuración de usuario?",
+  "windows.settings.capabilities.repair-confirm-add-body":
+    "Browxai actualizará user.capabilities en tu configuración de usuario para incluir: {items}. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.",
+  "windows.settings.capabilities.repair-confirm-remove-title":
+    "¿Quitar la lista guardada de capacidades?",
+  "windows.settings.capabilities.repair-confirm-remove-body":
+    "Browxai quitará user.capabilities de tu configuración de usuario, lo que restaura: {items}. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.",
+  "windows.settings.capabilities.repair-confirm-remove-empty-body":
+    "Browxai quitará user.capabilities de tu configuración de usuario. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.",
+  "windows.settings.capabilities.repair-confirm-auth-note":
+    "Como esto restaura una opción de control de aprobación, Windows Hello o tu contraseña de Windows confirmarán este cambio.",
+  "windows.settings.capabilities.repair-confirm-button": "Actualizar configuración",
+  "windows.settings.capabilities.repair-auth-reason":
+    "actualizar los ajustes guardados de capacidades de Browxai",
   "windows.settings.browser.intro":
-    "Configura el motor del navegador, canales, opciones de seguridad, selectores y valores predeterminados por sesión.",
+    "Configura el motor del navegador, canales, opciones de aislamiento, selectores y valores predeterminados por sesión.",
   "windows.settings.browser.core-section": "Motor y opciones de inicio",
   "windows.settings.browser.security-section": "Aislamiento y seguridad del navegador",
+  "windows.settings.browser.engine-chromium": "Chromium",
+  "windows.settings.browser.engine-firefox": "Firefox",
+  "windows.settings.browser.engine-webkit": "WebKit",
+  "windows.settings.browser.engine-electron": "App Electron",
+  "windows.settings.browser.ff-channel-moz": "Mozilla Firefox",
+  "windows.settings.browser.sandbox-auto": "Automático (recomendado)",
+  "windows.settings.browser.sandbox-on": "Siempre activado",
+  "windows.settings.browser.sandbox-off": "Desactivado (no recomendado)",
   "windows.settings.browser.sandbox-warning":
-    "Desactivar el entorno aislado de Chromium deshabilita el aislamiento de procesos del navegador y requiere confirmación del propietario.",
+    "Desactivar el aislamiento de procesos del navegador quita la protección del sistema para páginas web y requiere confirmación con Windows Hello o tu contraseña.",
   "windows.settings.browser.web-security-warning":
-    "Desactivar la seguridad web quita las protecciones de mismo origen del navegador y requiere confirmación del propietario.",
-  "windows.settings.browser.selectors-section": "Atributos de prueba y superposiciones",
+    "Desactivar la seguridad web quita las protecciones de mismo origen del navegador y requiere confirmación con Windows Hello o tu contraseña.",
+  "windows.settings.browser.test-attrs-desc":
+    "Nombres de atributos HTML (como data-testid) preferidos para localizar elementos en páginas.",
+  "windows.settings.browser.overlays-desc":
+    "Selectores CSS de avisos de cookies o capas flotantes para ocultar durante las capturas.",
   "windows.settings.browser.session-section":
-    "Valores predeterminados de sesión (configuración de usuario)",
+    "Valores predeterminados de sesión (se guardan al instante)",
   "windows.settings.browser.session-note":
-    "Estos ajustes se guardan directamente en tu configuración de usuario y se aplican en la siguiente sesión sin reiniciar el servicio en segundo plano.",
-  "windows.settings.browser.viewport-width": "Ancho predeterminado del área visible (px)",
-  "windows.settings.browser.viewport-height": "Alto predeterminado del área visible (px)",
+    "Se guardan de inmediato para la siguiente sesión del navegador, por separado de los ajustes del servicio arriba. No hace falta reiniciar el servicio.",
+  "windows.settings.browser.viewport-width": "Ancho predeterminado de ventana visible (px)",
+  "windows.settings.browser.viewport-height": "Alto predeterminado de ventana visible (px)",
   "windows.settings.browser.session-saved":
-    "Valor predeterminado de sesión guardado. Se aplica en la siguiente sesión.",
+    "Valor predeterminado de sesión guardado. Se aplica en la siguiente sesión del navegador.",
   "windows.settings.attach.intro":
-    "Configura la conexión a una sesión existente de Chromium, los límites de grupo y los destinos Android WebView.",
+    "Configura la conexión a una ventana de navegador existente, la reutilización de conexiones y los destinos Android WebView.",
   "windows.settings.attach.cdp-section": "Punto de conexión del navegador",
-  "windows.settings.attach.pool-section": "Límites de grupo y concesión",
+  "windows.settings.attach.pool-section": "Reutilización de conexiones y tiempos límite",
   "windows.settings.attach.android-section": "Destinos de conexión en Android",
   "windows.settings.attach.claim-risk":
-    "Tomar una sesión existente permite a los agentes de IA interactuar con pestañas ya abiertas en ese navegador.",
+    "Usar pestañas ya abiertas permite a los agentes de IA interactuar con páginas que ya tienes abiertas en ese navegador.",
   "windows.settings.phones.intro":
     "Configura la automatización de dispositivos móviles y los límites de seguridad por sesión.",
-  "windows.settings.phones.ios-title": "Dispositivos y simuladores iOS (solo macOS)",
+  "windows.settings.phones.ios-title": "iPhone y simuladores iOS (solo macOS)",
   "windows.settings.phones.ios-macos-only":
-    "Las herramientas de automatización para simuladores iOS y iPhone requieren macOS y Xcode. Los ajustes de iOS están desactivados en Windows.",
-  "windows.settings.phones.android-title": "Dispositivos Android (ADB)",
+    "La automatización de iPhone y simuladores iOS requiere macOS y Xcode, por lo que las opciones de iOS no están disponibles en Windows.",
+  "windows.settings.phones.android-title": "Dispositivos Android (USB o depuración inalámbrica)",
   "windows.settings.phones.android-risk":
     "Añadir dispositivos Android, apps o esquemas de enlace amplía lo que los agentes de IA pueden controlar en teléfonos conectados.",
+  "windows.settings.phones.android-allowlist-desc":
+    "Números de serie de teléfonos Android físicos permitidos para sesiones de automatización.",
+  "windows.settings.phones.android-apps-desc":
+    "Nombres de paquete de apps de Android que los agentes de IA pueden abrir o controlar.",
+  "windows.settings.phones.android-schemes-desc":
+    "Esquemas de enlaces profundos que los agentes de IA pueden abrir en dispositivos Android conectados.",
   "windows.settings.phones.limits-expander": "Límites de seguridad por sesión en Android",
   "windows.settings.credentials.intro":
     "Configura gestores de contraseñas, asignaciones de sitios, resolutores de captcha y nombres de secretos guardados.",
@@ -1316,14 +1405,25 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.credentials.binaries-section": "Rutas de comandos del proveedor",
   "windows.settings.credentials.captcha-section": "Resolutor de captcha",
   "windows.settings.credentials.secrets-section": "Estado de secretos guardados",
-  "windows.settings.credentials.secrets-note":
-    "Los valores secretos nunca se muestran ni se editan aquí. Solo se indica si cada secreto está definido o sin definir.",
+  "windows.settings.credentials.secrets-presence-note":
+    "Muestra si tus códigos de autenticación y tu clave de captcha están definidos o sin definir. Los valores secretos nunca se muestran ni se editan aquí.",
+  "windows.settings.credentials.native-names-desc":
+    "Nombres de secretos guardados que Browxai puede escribir en campos de contraseña cuando se solicite.",
   "windows.settings.credentials.origins-hint":
     "Una entrada por línea como cuenta=https://example.com (separa varios orígenes con espacios).",
+  "windows.settings.credentials.origins-placeholder": "cuenta=https://example.com",
   "windows.settings.credentials.masked-risk":
     "Desactivar la entrada oculta permite escribir secretos guardados en campos de texto normales.",
   "windows.settings.credentials.provider-risk":
     "Cambiar el gestor de contraseñas o el resolutor de captcha concede acceso a herramientas externas de credenciales.",
+  "windows.settings.credentials.provider-none": "Ninguno",
+  "windows.settings.credentials.provider-oathtool": "Oathtool (códigos TOTP)",
+  "windows.settings.credentials.provider-1password": "1Password CLI",
+  "windows.settings.credentials.provider-bitwarden": "Bitwarden CLI",
+  "windows.settings.credentials.provider-lastpass": "LastPass CLI",
+  "windows.settings.credentials.captcha-2captcha": "2Captcha",
+  "windows.settings.credentials.captcha-capmonster": "CapMonster",
+  "windows.settings.credentials.value-unknown": "desconocido (inicia el servicio para comprobar)",
   "windows.settings.credentials.status-format": "{name}: {status}",
   "windows.settings.storage.intro":
     "Elige dónde guarda Browxai los archivos del espacio de trabajo, perfiles de navegador predeterminados y extensiones.",
@@ -1334,11 +1434,11 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.storage.extensions-risk":
     "Cambiar la carpeta de extensiones carga extensiones del navegador desde otra carpeta local.",
   "windows.settings.storage.profile-hint":
-    "Ruta absoluta opcional a una carpeta dedicada de perfil de navegador.",
+    "Nombre de perfil o ruta absoluta opcional a una carpeta dedicada de perfil de navegador.",
   "windows.settings.diagnostics.intro":
-    "Gestiona la retención de registros y abre la carpeta local de registros de Browxai de forma segura en el Explorador de Windows.",
+    "Gestiona la retención de registros y abre la carpeta local de registros de Browxai en el Explorador de Windows.",
   "windows.settings.diagnostics.retention-hint":
-    "Número de días para conservar los registros de diagnóstico (0 desactiva la limpieza automática).",
+    "Días para conservar los registros de diagnóstico, de 0 a 3650 (predeterminado 30; 0 desactiva la limpieza automática).",
   "windows.settings.diagnostics.log-section": "Registros del servicio en segundo plano",
   "windows.settings.diagnostics.log-path-label": "Ubicación de registros: {path}",
   "windows.settings.diagnostics.open-explorer": "Abrir en el Explorador",
@@ -1349,19 +1449,26 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.tools.intro":
     "Controla qué herramientas MCP se muestran, el modo de extracción estricta y los complementos npm habilitados.",
   "windows.settings.tools.profile-section": "Exposición de herramientas y extracción",
+  "windows.settings.tools.list-all": "Todas las herramientas",
+  "windows.settings.tools.list-enabled": "Solo capacidades activadas",
+  "windows.settings.tools.profile-full": "Conjunto completo de herramientas",
+  "windows.settings.tools.profile-core": "Solo herramientas básicas",
+  "windows.settings.tools.profile-agy-compact": "Perfil compacto de Antigravity",
   "windows.settings.tools.plugins-section": "Complementos (nombres de paquetes npm)",
   "windows.settings.tools.plugins-hint":
     "Cada entrada debe ser un nombre de paquete npm, como @scope/plugin o nombre-plugin.",
   "windows.settings.tools.plugins-risk":
-    "Añadir complementos carga paquetes npm de terceros en el servicio de Browxai y requiere confirmación del propietario.",
+    "Añadir complementos carga paquetes npm de terceros en el servicio de Browxai y requiere confirmación con Windows Hello o tu contraseña.",
+  "windows.settings.tools.plugins-info-title": "Notas del espacio de trabajo y entorno",
   "windows.settings.tools.plugins-json-readable":
     "Se detectó un archivo plugins.json en el espacio de trabajo con {count} entradas configuradas (solo información).",
   "windows.settings.tools.plugins-json-unreadable":
-    "Se detectó un archivo plugins.json en el espacio de trabajo, pero no se pudo leer de forma segura.",
+    "Se detectó un archivo plugins.json en el espacio de trabajo, pero no se pudo leer.",
   "windows.settings.tools.plugins-env-note": "Heredados del entorno de inicio: {items}",
   "windows.settings.mcp.intro":
-    "Conecta o quita el puente local de Browxai en tus clientes de IA en Windows. Otros servidores y sus secretos nunca se leen ni se muestran.",
+    "Conecta o quita el puente local de Browxai en tus clientes de IA en Windows. Aquí solo se muestran el estado de conexión, la ruta del archivo de configuración y el perfil recomendado.",
   "windows.settings.mcp.refresh": "Actualizar clientes",
+  "windows.settings.mcp.empty": "No se detectaron clientes de IA compatibles en este equipo.",
   "windows.settings.mcp.connect": "Conectar",
   "windows.settings.mcp.update": "Actualizar puente",
   "windows.settings.mcp.remove": "Quitar",
@@ -1373,19 +1480,24 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.mcp.status-disabled": "Desactivado en la configuración del cliente",
   "windows.settings.mcp.status-unreadable": "Archivo de configuración ilegible o dañado",
   "windows.settings.mcp.profile-tip": "Perfil de herramientas recomendado: {profile}",
-  "windows.settings.mcp.action-updated":
-    "Se actualizó de forma segura la configuración de {client}.",
+  "windows.settings.mcp.action-updated": "Se actualizó la configuración de {client}.",
   "windows.settings.mcp.action-removed": "Se quitó Browxai de {client}.",
+  "windows.settings.mcp.action-updated-refresh-failed":
+    "Se actualizó la configuración de {client}, pero no se pudo actualizar la lista de estados ahora mismo. Pulsa Actualizar clientes para comprobarlo.",
+  "windows.settings.mcp.action-removed-refresh-failed":
+    "Se quitó Browxai de {client}, pero no se pudo actualizar la lista de estados ahora mismo. Pulsa Actualizar clientes para comprobarlo.",
   "windows.settings.mcp.action-no-change": "No hicieron falta cambios para {client}.",
   "windows.settings.mcp.config-path": "Archivo de configuración: {path}",
   "windows.settings.general.intro":
-    "Gestiona el inicio al entrar en Windows, el idioma de la interfaz y el estado de la app.",
-  "windows.settings.general.startup-title": "Iniciar al entrar en Windows",
+    "Gestiona el inicio con Windows, el idioma de la interfaz y el estado de la app.",
+  "windows.settings.general.startup-title": "Iniciar con Windows",
   "windows.settings.general.startup-desc":
     "Inicia Browxai automáticamente cuando entras en tu cuenta de Windows.",
-  "windows.settings.general.startup-consent-title": "¿Activar Inicio al entrar en Windows?",
+  "windows.settings.general.startup-readonly-note":
+    "Este ajuste controla el inicio con Windows directamente y sigue disponible incluso cuando la configuración de Browxai está en modo de solo lectura.",
+  "windows.settings.general.startup-consent-title": "¿Activar Iniciar con Windows?",
   "windows.settings.general.startup-consent-body":
-    "Como esta copia se ejecuta sin empaquetar, Browxai registrará una tarea de inicio de sesión de usuario estándar en el Programador de tareas para tu cuenta. Puedes quitarla aquí en cualquier momento sin permisos de administrador.",
+    "Como esta es una copia independiente, Browxai registrará una tarea de inicio de sesión de usuario estándar en el Programador de tareas para tu cuenta. Puedes quitarla aquí en cualquier momento sin permisos de administrador.",
   "windows.settings.general.startup-consent-confirm": "Confirmar y activar",
   "windows.settings.general.startup-open-windows": "Abrir Aplicaciones de inicio en Windows",
   "windows.settings.general.language-title": "Idioma de la interfaz",
@@ -1398,7 +1510,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "La configuración inicial guiada aún no está disponible en esta compilación.",
   "windows.settings.general.updates-title": "Actualizaciones",
   "windows.settings.general.updates-desc":
-    "Las actualizaciones se gestionan mediante Microsoft Store cuando se instala desde la tienda. La búsqueda manual de actualizaciones no está disponible en esta compilación.",
+    "Las actualizaciones dependen de cómo instalaste esta copia de Browxai. La búsqueda automática de actualizaciones dentro de la app no está disponible en esta compilación.",
   "windows.settings.title.capabilities-enabled": "Capacidades",
   "windows.settings.title.approvals-confirm-required": "Comprobaciones de confirmación",
   "windows.settings.title.sites-allowed-origins": "Sitios permitidos",

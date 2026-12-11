@@ -10,8 +10,8 @@ namespace Browxai.App.Settings.Panes;
 
 /// <summary>
 /// WinUI 3 Settings &gt; Diagnostics pane (RFC 0023 / RFC 0028 W3c2, S12):
-/// Manages log retention days (<c>diagnostics.retentionDays</c>), displays the daemon log path,
-/// and provides containment-verified "Open in Explorer" strictly through
+/// Manages log retention days (<c>diagnostics.retentionDays</c>, default placeholder 30, bounded 0..3650),
+/// displays the daemon log path, and provides containment-verified "Open in Explorer" strictly through
 /// <see cref="Browxai.Platform.Windows.SafeLogRevealAdapter.RevealLogTarget"/> (never ShellExecute;
 /// remains usable under H5 read-only mode).
 /// </summary>
@@ -35,13 +35,16 @@ public sealed partial class DiagnosticsPane : UserControl
         _strings = bridge.Strings;
         InitializeComponent();
 
-        PaneTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.pane.diagnostics");
+        var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.diagnostics");
+        PaneTitleText.Text = paneTitle;
         PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.diagnostics.intro");
+        SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
         var (retRow, retBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "diagnostics.retentionDays"),
             LocalizedAppStrings.Render(_strings, "windows.settings.diagnostics.retention-hint"),
-            "7",
+            "30",
             null,
             StageRetentionDays,
             maxWidth: 200);
@@ -73,7 +76,6 @@ public sealed partial class DiagnosticsPane : UserControl
         _suppressEvents = true;
         try
         {
-            FeedbackText.Text = string.Empty;
             var canEdit = !snapshot.IsConfigReadOnly && !snapshot.IsFallbackRead;
             var proposed = session.BuildProposedSettings();
 
@@ -99,7 +101,7 @@ public sealed partial class DiagnosticsPane : UserControl
     {
         if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         var res = SettingsPaneHelpers.StageOptionalInt(_session, "diagnostics.retentionDays", raw);
-        FeedbackText.Text = res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode), isWarningOrError: !res.Accepted);
         if (res.Accepted) PendingStateChanged?.Invoke();
     }
 
@@ -108,13 +110,18 @@ public sealed partial class DiagnosticsPane : UserControl
         try
         {
             var outcome = _bridge.RevealDiagnosticsLog();
-            FeedbackText.Text = outcome.Ok
-                ? LocalizedAppStrings.Render(_strings, "windows.settings.diagnostics.explorer-opened")
-                : SettingsLocalizationModel.FormatUserFacingError(_strings, outcome.ErrorCode);
+            if (outcome.Ok)
+            {
+                SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.diagnostics.explorer-opened"), isWarningOrError: false);
+            }
+            else
+            {
+                SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, outcome.ErrorCode), isWarningOrError: true);
+            }
         }
         catch (Exception)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "shell-open-failed");
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "shell-open-failed"), isWarningOrError: true);
         }
     }
 }

@@ -4,19 +4,24 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 using Browxai.App.Host;
 using Browxai.Core;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Browxai.App.Settings.Panes;
 
 /// <summary>
 /// WinUI 3 Settings &gt; Capabilities pane (RFC 0020 / RFC 0023 / RFC 0028 W3c2):
-/// Renders offered capability switches with risk tiers (<see cref="Microsoft.UI.Xaml.Automation.AutomationProperties.HelpTextProperty"/>
-/// on widening capabilities) plus surgical <c>config.json</c> narrowing repair wired to
-/// <see cref="Browxai.Platform.Windows.ConfigJsonRepairAdapter"/> honoring H5 read-only mode.
+/// Renders all 20 offered capabilities with localized EN/ES (<c>tú</c>) display names,
+/// one plain sentence explaining what each capability allows, and risk tier badges.
+/// Surgical <c>config.json</c> narrowing repair uses strictly <see cref="SettingsEditSession.SeededBaseline"/>
+/// (never unsaved toggles), requires RFC 0020 §5.2 confirmation, and enforces RFC 0020 §9.1
+/// HWND-parented Windows Hello / password authentication when unmasking a human-gate capability.
 /// </summary>
 public sealed partial class CapabilitiesPane : UserControl
 {
@@ -30,11 +35,13 @@ public sealed partial class CapabilitiesPane : UserControl
 
     private SettingsHostSnapshot? _snapshot;
     private SettingsEditSession? _session;
+    private nint _parentHwnd;
     private bool _suppressEvents;
     private bool _repairBusy;
 
     public event Action? PendingStateChanged;
     public event Action? ReloadRequested;
+    public event Action<bool>? BusyChanged;
 
     public CapabilitiesPane(ISettingsHostBridge bridge)
     {
@@ -42,8 +49,11 @@ public sealed partial class CapabilitiesPane : UserControl
         _strings = bridge.Strings;
         InitializeComponent();
 
-        PaneTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.pane.capabilities");
+        var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.capabilities");
+        PaneTitleText.Text = paneTitle;
         PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.intro");
+        SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
         _repairStatusText = new TextBlock
         {
@@ -90,35 +100,34 @@ public sealed partial class CapabilitiesPane : UserControl
                 CapabilityTier.HumanGate => "windows.settings.capabilities.tier-human-gate",
                 _ => "windows.settings.capabilities.tier-standard",
             };
-            string? riskText = entry.Tier switch
-            {
-                CapabilityTier.HumanGate => LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.risk-human-gate"),
-                CapabilityTier.HighReach => LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.risk-high-reach"),
-                CapabilityTier.Standard => LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.risk-standard"),
-                _ => null,
-            };
 
             var capName = entry.Name;
+            var displayName = SettingsLocalizationModel.FormatCapabilityDisplayName(_strings, capName);
+            var plainDesc = SettingsLocalizationModel.FormatCapabilityDescription(_strings, capName);
+            var tierLabel = LocalizedAppStrings.Render(_strings, tierKey);
+            var isRisky = entry.Tier is CapabilityTier.HighReach or CapabilityTier.HumanGate;
+
             var (row, toggle) = SettingsPaneHelpers.MakeToggleRow(
                 _strings,
-                capName,
-                LocalizedAppStrings.Render(_strings, tierKey),
-                riskText,
+                displayName,
+                plainDesc,
+                tierLabel,
                 isOn => OnCapabilityToggled(capName, isOn),
-                isWarningRisk: entry.Tier is CapabilityTier.HighReach or CapabilityTier.HumanGate);
+                isWarningRisk: isRisky);
+            AutomationProperties.SetHelpText(toggle, $"{tierLabel}. {plainDesc}");
             _toggles[capName] = toggle;
             CapabilitiesPanel.Children.Add(SettingsUiHelpers.MakeFlatCard(row, "CardBackgroundFillColorDefaultBrush"));
         }
     }
 
-    public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session)
+    public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session, nint parentHwnd)
     {
         _snapshot = snapshot;
         _session = session;
+        _parentHwnd = parentHwnd;
         _suppressEvents = true;
         try
         {
-            FeedbackText.Text = string.Empty;
             var canEdit = !snapshot.IsConfigReadOnly && !snapshot.IsFallbackRead;
             var proposed = session.BuildProposedSettings();
             var enabled = new HashSet<string>(proposed.Capabilities ?? Capabilities.Defaults, StringComparer.Ordinal);
@@ -183,7 +192,7 @@ public sealed partial class CapabilitiesPane : UserControl
             _suppressEvents = true;
             if (_toggles.TryGetValue(capabilityName, out var t)) t.IsOn = true;
             _suppressEvents = false;
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "empty-list");
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "empty-list"), isWarningOrError: true);
             return;
         }
 
@@ -191,10 +200,10 @@ public sealed partial class CapabilitiesPane : UserControl
         var stage = _session.StageCapabilities(ordered);
         if (!stage.Accepted)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, stage.ErrorCode);
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, stage.ErrorCode), isWarningOrError: true);
             return;
         }
-        FeedbackText.Text = string.Empty;
+        SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
         PendingStateChanged?.Invoke();
     }
 
@@ -203,37 +212,150 @@ public sealed partial class CapabilitiesPane : UserControl
         if (_repairBusy || _snapshot is null || _session is null) return;
         if (_snapshot.IsConfigReadOnly)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly"), isWarningOrError: true);
             return;
         }
+
+        // Security item #3: use strictly the verified/scrubbed on-disk baseline capabilities
+        // (NEVER unsaved BuildProposedSettings toggles!).
+        var savedBaselineCeiling = _session.SeededBaseline.Capabilities ?? Capabilities.Defaults;
+        var currentUserList = _snapshot.UserConfig?.Lists?.User ?? [];
+        var missingNames = savedBaselineCeiling
+            .Where(name => !currentUserList.Contains(name, StringComparer.Ordinal))
+            .ToList();
+
+        if (mode == CapabilityRepairMode.AddMissing && missingNames.Count == 0)
+        {
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "nothing-to-repair"), isWarningOrError: false);
+            return;
+        }
+
+        var unmasksHumanGate = missingNames.Any(name => Capabilities.TierOf(name)?.TurningOnNeedsOwnerAuth() == true);
+
         _repairBusy = true;
+        BusyChanged?.Invoke(true);
         BindRepairSection(_snapshot, canEdit: false);
         try
         {
-            var ceiling = _session.BuildProposedSettings().Capabilities ?? Capabilities.Defaults;
+            // RFC 0020 §5.2: confirm before modifying/removing user.capabilities in config.json.
+            var confirmed = await ConfirmRepairDialogAsync(mode, missingNames, unmasksHumanGate);
+            if (!confirmed)
+            {
+                return;
+            }
+
+            // RFC 0020 §9.1: removing/repairing a saved list that leaves out a human-gate name
+            // held by the ceiling requires owner authentication (Windows Hello / password).
+            if (unmasksHumanGate)
+            {
+                var repairDigest = ComputeRepairDigest(mode, _snapshot.UserConfig?.RawBytes, savedBaselineCeiling);
+                var authReason = LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-auth-reason");
+                var auth = await Task.Run(() => _bridge.AuthenticateOwner(_parentHwnd, authReason, repairDigest));
+                if (!auth.IsAuthenticated || auth.Proof is null || !auth.Proof.Consume(repairDigest))
+                {
+                    SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "owner-auth-required"), isWarningOrError: true);
+                    return;
+                }
+            }
+
+            SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
             var result = await _bridge.RepairUserConfigCapabilitiesAsync(
                 _snapshot.UserConfig?.RawBytes,
-                ceiling,
+                savedBaselineCeiling,
                 mode);
             if (!result.Ok)
             {
-                FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, result.ErrorCode);
+                SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, result.ErrorCode), isWarningOrError: true);
                 return;
             }
-            FeedbackText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-done");
+            SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-done"), isWarningOrError: false);
             ReloadRequested?.Invoke();
         }
         catch (Exception)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "repair-failed");
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "repair-failed"), isWarningOrError: true);
         }
         finally
         {
             _repairBusy = false;
+            BusyChanged?.Invoke(false);
             if (_snapshot is not null)
             {
                 BindRepairSection(_snapshot, !_snapshot.IsConfigReadOnly && !_snapshot.IsFallbackRead);
             }
         }
+    }
+
+    private async Task<bool> ConfirmRepairDialogAsync(
+        CapabilityRepairMode mode,
+        IReadOnlyList<string> missingNames,
+        bool unmasksHumanGate)
+    {
+        if (XamlRoot is null) return false;
+
+        var title = LocalizedAppStrings.Render(
+            _strings,
+            mode == CapabilityRepairMode.AddMissing
+                ? "windows.settings.capabilities.repair-confirm-add-title"
+                : "windows.settings.capabilities.repair-confirm-remove-title");
+
+        var displayItems = string.Join(
+            ", ",
+            missingNames.Select(n => SettingsLocalizationModel.FormatCapabilityDisplayName(_strings, n)));
+
+        string body;
+        if (mode == CapabilityRepairMode.AddMissing)
+        {
+            body = LocalizedAppStrings.Render(
+                _strings,
+                "windows.settings.capabilities.repair-confirm-add-body",
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["items"] = displayItems },
+                maxCharsPerParam: 320);
+        }
+        else if (missingNames.Count > 0)
+        {
+            body = LocalizedAppStrings.Render(
+                _strings,
+                "windows.settings.capabilities.repair-confirm-remove-body",
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["items"] = displayItems },
+                maxCharsPerParam: 320);
+        }
+        else
+        {
+            body = LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-confirm-remove-empty-body");
+        }
+
+        var content = new StackPanel { Spacing = 8 };
+        content.Children.Add(new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap });
+        if (unmasksHumanGate)
+        {
+            content.Children.Add(SettingsPaneHelpers.MakeWideningInfoBar(
+                LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-confirm-auth-note")));
+        }
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = title,
+            Content = content,
+            PrimaryButtonText = LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-confirm-button"),
+            CloseButtonText = LocalizedAppStrings.Render(_strings, "settings-write.sheet.cancel"),
+            DefaultButton = ContentDialogButton.Close,
+            Background = SettingsUiHelpers.ResolveBrush("SolidBackgroundFillColorSecondaryBrush"),
+            BorderBrush = SettingsUiHelpers.ResolveBrush("CardStrokeColorDefaultBrush"),
+            BorderThickness = new Thickness(1),
+        };
+        AutomationProperties.SetName(dialog, title);
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private static string ComputeRepairDigest(
+        CapabilityRepairMode mode,
+        byte[]? beforeBytes,
+        IReadOnlyList<string> ceiling)
+    {
+        var beforeHash = beforeBytes is null ? "absent" : Convert.ToHexStringLower(SHA256.HashData(beforeBytes));
+        var payload = $"browxai-config-repair-v1\nmode:{mode}\nbefore:{beforeHash}\nceiling:{string.Join(",", ceiling)}\n";
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
     }
 }

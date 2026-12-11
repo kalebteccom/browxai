@@ -13,9 +13,10 @@ namespace Browxai.App.Settings.Panes;
 
 /// <summary>
 /// WinUI 3 Settings &gt; Tools pane (RFC 0023 / RFC 0028 W3c2, S10):
-/// Manages tool list, tool profile, extract strict toggle, and plugins editor (validated via
-/// <see cref="SettingsValidators"/> with explicit npm package name guidance, read-only workspace
-/// <c>plugins.json</c> summary when present, and inherited launch-environment plugin labels).
+/// Plain localized dropdown labels for tool list &amp; tool profile, extract strict toggle,
+/// strict defense-in-depth <see cref="SettingsValidators.ValidateNpmPackageName"/> validation on
+/// <c>tools.plugins</c>, and a standard card displaying read-only workspace <c>plugins.json</c>
+/// summary and inherited launch-environment plugin labels.
 /// </summary>
 public sealed partial class ToolsPane : UserControl
 {
@@ -24,6 +25,7 @@ public sealed partial class ToolsPane : UserControl
     private readonly ComboBox _toolProfileCombo;
     private readonly ToggleSwitch _extractStrictToggle;
     private readonly StringListEditorControl _pluginsEditor;
+    private readonly Border _notesCard;
     private readonly TextBlock _workspacePluginsNote;
     private readonly TextBlock _inheritedPluginsNote;
 
@@ -38,14 +40,20 @@ public sealed partial class ToolsPane : UserControl
         _strings = bridge.Strings;
         InitializeComponent();
 
-        PaneTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.pane.tools");
+        var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.tools");
+        PaneTitleText.Text = paneTitle;
         PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.tools.intro");
+        SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
         var (listRow, listCombo) = SettingsPaneHelpers.MakeComboRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "tools.toolList"),
             null,
             null,
-            [new("all", "all"), new("enabled", "enabled")],
+            [
+                new("all", LocalizedAppStrings.Render(_strings, "windows.settings.tools.list-all")),
+                new("enabled", LocalizedAppStrings.Render(_strings, "windows.settings.tools.list-enabled")),
+            ],
             v => StageString("tools.toolList", v ?? "all"));
         _toolListCombo = listCombo;
 
@@ -53,7 +61,11 @@ public sealed partial class ToolsPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "tools.toolProfile"),
             null,
             null,
-            [new("full", "full"), new("core", "core"), new("agy-compact", "agy-compact")],
+            [
+                new("full", LocalizedAppStrings.Render(_strings, "windows.settings.tools.profile-full")),
+                new("core", LocalizedAppStrings.Render(_strings, "windows.settings.tools.profile-core")),
+                new("agy-compact", LocalizedAppStrings.Render(_strings, "windows.settings.tools.profile-agy-compact")),
+            ],
             v => StageString("tools.toolProfile", v ?? "full"));
         _toolProfileCombo = profCombo;
 
@@ -97,8 +109,13 @@ public sealed partial class ToolsPane : UserControl
             TextWrapping = TextWrapping.Wrap,
             Visibility = Visibility.Collapsed,
         };
-        SectionsPanel.Children.Add(_workspacePluginsNote);
-        SectionsPanel.Children.Add(_inheritedPluginsNote);
+        _notesCard = SettingsPaneHelpers.MakeSectionCard(
+            LocalizedAppStrings.Render(_strings, "windows.settings.tools.plugins-info-title"),
+            null,
+            _workspacePluginsNote,
+            _inheritedPluginsNote);
+        _notesCard.Visibility = Visibility.Collapsed;
+        SectionsPanel.Children.Add(_notesCard);
     }
 
     public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session)
@@ -108,7 +125,6 @@ public sealed partial class ToolsPane : UserControl
         _suppressEvents = true;
         try
         {
-            FeedbackText.Text = string.Empty;
             var canEdit = !snapshot.IsConfigReadOnly && !snapshot.IsFallbackRead;
             var proposed = session.BuildProposedSettings();
 
@@ -123,8 +139,10 @@ public sealed partial class ToolsPane : UserControl
             _pluginsEditor.Bind(SettingsPaneHelpers.GetStringListSetting(proposed, "tools.plugins"), canEdit);
 
             var ws = snapshot.WorkspacePlugins;
+            var hasNotes = false;
             if (ws.Exists)
             {
+                hasNotes = true;
                 _workspacePluginsNote.Visibility = Visibility.Visible;
                 _workspacePluginsNote.Text = ws.Readable
                     ? LocalizedAppStrings.Render(
@@ -143,6 +161,7 @@ public sealed partial class ToolsPane : UserControl
 
             if (snapshot.InheritedEnvPlugins.Count > 0)
             {
+                hasNotes = true;
                 _inheritedPluginsNote.Visibility = Visibility.Visible;
                 var sanitized = string.Join(", ", snapshot.InheritedEnvPlugins.Select(p => OperatorPromptModel.SanitizeOneLine(p, 80)));
                 _inheritedPluginsNote.Text = LocalizedAppStrings.Render(
@@ -155,6 +174,8 @@ public sealed partial class ToolsPane : UserControl
             {
                 _inheritedPluginsNote.Visibility = Visibility.Collapsed;
             }
+
+            _notesCard.Visibility = hasNotes ? Visibility.Visible : Visibility.Collapsed;
         }
         finally { _suppressEvents = false; }
     }
@@ -163,7 +184,7 @@ public sealed partial class ToolsPane : UserControl
     {
         if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         var res = _session.StageSetting(id, SettingValue.FromBool(value));
-        FeedbackText.Text = res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode), isWarningOrError: !res.Accepted);
         if (res.Accepted) PendingStateChanged?.Invoke();
     }
 
@@ -171,13 +192,16 @@ public sealed partial class ToolsPane : UserControl
     {
         if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         var res = SettingsPaneHelpers.StageOptionalString(_session, id, raw);
-        FeedbackText.Text = res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode), isWarningOrError: !res.Accepted);
         if (res.Accepted) PendingStateChanged?.Invoke();
     }
 
     private (bool Accepted, string? ErrorCode) StageListAdd(string settingId, IReadOnlyList<string> cur, string candidate)
     {
         if (_session is null || _snapshot is null) return (false, "generic");
+        // Security item #1: fail-closed npm package name check before staging.
+        var pkgErr = SettingsValidators.ValidateNpmPackageName(candidate);
+        if (pkgErr is not null) return (false, pkgErr);
         if (cur.Contains(candidate, StringComparer.Ordinal)) return (false, "duplicate-item");
         var res = _session.StageSetting(settingId, SettingValue.FromStringList(cur.Append(candidate).ToList()));
         if (!res.Accepted) return (false, res.ErrorCode);

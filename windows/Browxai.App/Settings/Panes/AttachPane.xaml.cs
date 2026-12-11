@@ -3,6 +3,7 @@
 using System;
 using Browxai.App.Host;
 using Browxai.Core;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Browxai.App.Settings.Panes;
@@ -10,7 +11,8 @@ namespace Browxai.App.Settings.Panes;
 /// <summary>
 /// WinUI 3 Settings &gt; Attach pane (RFC 0023 / RFC 0028 W3c2):
 /// Manages CDP endpoint (<c>attach.cdpEndpoint</c>), claim existing (<c>attach.claimExisting</c>),
-/// pool/lease settings, and Android attach targets with <see cref="SettingsValidators"/> validation.
+/// connection reuse/timeout limits (default placeholders: 8 and 300000), and Android attach targets
+/// validated via <see cref="SettingsValidators"/>.
 /// </summary>
 public sealed partial class AttachPane : UserControl
 {
@@ -35,8 +37,11 @@ public sealed partial class AttachPane : UserControl
         _strings = bridge.Strings;
         InitializeComponent();
 
-        PaneTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.pane.attach");
+        var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.attach");
+        PaneTitleText.Text = paneTitle;
         PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.attach.intro");
+        SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
         var (cdpRow, cdpBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "attach.cdpEndpoint"),
@@ -46,24 +51,27 @@ public sealed partial class AttachPane : UserControl
             v => StageString("attach.cdpEndpoint", v));
         _cdpEndpointBox = cdpBox;
 
+        var claimRisk = LocalizedAppStrings.Render(_strings, "windows.settings.attach.claim-risk");
         var (claimRow, claimToggle) = SettingsPaneHelpers.MakeToggleRow(
             _strings,
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "attach.claimExisting"),
             null,
-            LocalizedAppStrings.Render(_strings, "windows.settings.attach.claim-risk"),
-            v => StageBool("attach.claimExisting", v),
-            isWarningRisk: true);
+            null,
+            v => StageBool("attach.claimExisting", v));
+        AutomationProperties.SetHelpText(claimToggle, claimRisk);
         _claimExistingToggle = claimToggle;
 
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.attach.cdp-section"),
             null,
-            cdpRow, claimRow));
+            cdpRow,
+            SettingsPaneHelpers.MakeWideningInfoBar(claimRisk),
+            claimRow));
 
         var (poolRow, poolBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "attach.poolMax"),
             null,
-            "4",
+            "8",
             null,
             v => StageInt("attach.poolMax", v),
             maxWidth: 200);
@@ -72,7 +80,7 @@ public sealed partial class AttachPane : UserControl
         var (leaseRow, leaseBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "attach.leaseTtlMs"),
             null,
-            "60000",
+            "300000",
             null,
             v => StageInt("attach.leaseTtlMs", v),
             maxWidth: 200);
@@ -131,7 +139,6 @@ public sealed partial class AttachPane : UserControl
         _suppressEvents = true;
         try
         {
-            FeedbackText.Text = string.Empty;
             var canEdit = !snapshot.IsConfigReadOnly && !snapshot.IsFallbackRead;
             var proposed = session.BuildProposedSettings();
 
@@ -160,7 +167,7 @@ public sealed partial class AttachPane : UserControl
     {
         if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         var res = _session.StageSetting(id, SettingValue.FromBool(value));
-        FeedbackText.Text = res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode), isWarningOrError: !res.Accepted);
         if (res.Accepted) PendingStateChanged?.Invoke();
     }
 
@@ -168,7 +175,7 @@ public sealed partial class AttachPane : UserControl
     {
         if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         var res = SettingsPaneHelpers.StageOptionalString(_session, id, raw);
-        FeedbackText.Text = res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode), isWarningOrError: !res.Accepted);
         if (res.Accepted) PendingStateChanged?.Invoke();
     }
 
@@ -176,7 +183,7 @@ public sealed partial class AttachPane : UserControl
     {
         if (_suppressEvents || _session is null || _snapshot is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead) return;
         var res = SettingsPaneHelpers.StageOptionalInt(_session, id, raw);
-        FeedbackText.Text = res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, res.Accepted ? string.Empty : SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode), isWarningOrError: !res.Accepted);
         if (res.Accepted) PendingStateChanged?.Invoke();
     }
 }
