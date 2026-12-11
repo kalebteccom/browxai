@@ -244,7 +244,29 @@ public static class SettingsLocalizationModel
     public static string FormatUserFacingError(AppStrings strings, string? errorCode)
     {
         ArgumentNullException.ThrowIfNull(strings);
-        var normalized = (errorCode ?? string.Empty).Trim().ToLowerInvariant();
+        var trimmed = (errorCode ?? string.Empty).Trim();
+        const string StorageSettingPrefix = "storage-setting:";
+        if (trimmed.StartsWith(StorageSettingPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = trimmed[StorageSettingPrefix.Length..];
+            var sep = rest.IndexOf(':');
+            if (sep > 0 && sep + 1 < rest.Length)
+            {
+                var settingId = rest[..sep];
+                var innerCode = rest[(sep + 1)..];
+                var settingTitle = ResolveSettingTitle(strings, settingId);
+                var reason = FormatUserFacingError(strings, innerCode);
+                return strings.Text(
+                    "windows.settings.storage.err-setting-failed",
+                    new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["setting"] = settingTitle,
+                        ["reason"] = reason,
+                    });
+            }
+        }
+
+        var normalized = trimmed.ToLowerInvariant();
         return normalized switch
         {
             "config-readonly" => strings.Text("settings-write.readonly.refused"),

@@ -2329,7 +2329,7 @@
     <value>Acceso amplio</value>
   </data>
   <data name="windows.settings.capabilities.tier-human-gate" xml:space="preserve">
-    <value>Control de aprobación (requiere Windows Hello)</value>
+    <value>Alto impacto: activarlo requiere inicio de sesión</value>
   </data>
   <data name="windows.settings.cap.read.title" xml:space="preserve">
     <value>Leer páginas web</value>
@@ -2365,7 +2365,7 @@
     <value>Conectar con tu navegador</value>
   </data>
   <data name="windows.settings.cap.byob-attach.desc" xml:space="preserve">
-    <value>Permite a las herramientas de IA conectarse a una ventana de navegador ya abierta en tu equipo y usar sus pestañas.</value>
+    <value>Permite a las herramientas de IA conectarse a un navegador o app que ya tienes abiertos, con tus cookies e inicios de sesión reales.</value>
   </data>
   <data name="windows.settings.cap.file-io.title" xml:space="preserve">
     <value>Descargar y subir archivos</value>
@@ -2389,7 +2389,7 @@
     <value>Usar valores ocultos en sesión</value>
   </data>
   <data name="windows.settings.cap.secrets.desc" xml:space="preserve">
-    <value>Permite rellenar valores secretos ocultos en páginas sin mostrar el texto real en los registros.</value>
+    <value>Permite mantener los secretos registrados fuera de la salida de herramientas y escribir los valores reales en páginas, pero las capturas de pantalla no se ocultan.</value>
   </data>
   <data name="windows.settings.cap.extensions.title" xml:space="preserve">
     <value>Cargar extensiones del navegador</value>
@@ -2440,16 +2440,16 @@
     <value>Permite leer ventanas y enviar acciones reales de ratón o teclado a las apps de escritorio que permitas.</value>
   </data>
   <data name="windows.settings.cap.self-approval.title" xml:space="preserve">
-    <value>Aprobar avisos de rutina sin preguntar</value>
+    <value>Aprobar sus propios avisos de confirmación</value>
   </data>
   <data name="windows.settings.cap.self-approval.desc" xml:space="preserve">
-    <value>Permite aprobar automáticamente ciertos avisos de confirmación sin detenerse a preguntarte.</value>
+    <value>Permite al agente aprobar los avisos de confirmación que detienen sus propias acciones sin esperar tu respuesta.</value>
   </data>
   <data name="windows.settings.cap.human-gate-override.title" xml:space="preserve">
-    <value>Saltar pausas de confirmación humana</value>
+    <value>Anular políticas de permisos y selectores</value>
   </data>
   <data name="windows.settings.cap.human-gate-override.desc" xml:space="preserve">
-    <value>Permite omitir pausas manuales de aprobación humana en los flujos compatibles.</value>
+    <value>Permite al agente configurar políticas de permisos, selector de archivos y notificaciones para permitir sin preguntarte.</value>
   </data>
   <data name="windows.settings.capabilities.repair-title" xml:space="preserve">
     <value>Lista guardada de capacidades en configuración de usuario</value>
@@ -2479,16 +2479,16 @@
     <value>¿Añadir capacidades faltantes a tu configuración de usuario?</value>
   </data>
   <data name="windows.settings.capabilities.repair-confirm-add-body" xml:space="preserve">
-    <value>Browxai actualizará user.capabilities en tu configuración de usuario para incluir: {items}. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.</value>
+    <value>Browxai actualizará user.capabilities en {path} para incluir: {items}. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.</value>
   </data>
   <data name="windows.settings.capabilities.repair-confirm-remove-title" xml:space="preserve">
     <value>¿Quitar la lista guardada de capacidades?</value>
   </data>
   <data name="windows.settings.capabilities.repair-confirm-remove-body" xml:space="preserve">
-    <value>Browxai quitará user.capabilities de tu configuración de usuario, lo que restaura: {items}. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.</value>
+    <value>Browxai quitará user.capabilities de {path}, lo que restaura: {items}. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.</value>
   </data>
   <data name="windows.settings.capabilities.repair-confirm-remove-empty-body" xml:space="preserve">
-    <value>Browxai quitará user.capabilities de tu configuración de usuario. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.</value>
+    <value>Browxai quitará user.capabilities de {path}. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.</value>
   </data>
   <data name="windows.settings.capabilities.repair-confirm-auth-note" xml:space="preserve">
     <value>Como esto restaura una opción de control de aprobación, Windows Hello o tu contraseña de Windows confirmarán este cambio.</value>
@@ -2675,6 +2675,9 @@
   </data>
   <data name="windows.settings.storage.profile-hint" xml:space="preserve">
     <value>Nombre de perfil o ruta absoluta opcional a una carpeta dedicada de perfil de navegador.</value>
+  </data>
+  <data name="windows.settings.storage.err-setting-failed" xml:space="preserve">
+    <value>{setting}: {reason}</value>
   </data>
   <data name="windows.settings.diagnostics.intro" xml:space="preserve">
     <value>Gestiona la retención de registros y abre la carpeta local de registros de Browxai en el Explorador de Windows.</value>

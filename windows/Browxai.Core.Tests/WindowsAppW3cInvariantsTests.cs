@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using System.Xml.Linq;
 using Browxai.Core;
 using Xunit;
@@ -760,6 +761,8 @@ public sealed class WindowsAppW3cInvariantsTests
     {
         var invalidCases = new[]
         {
+            "..",
+            "../x",
             @"..\..\x",
             "file:../x",
             "https://evil.example/pkg",
@@ -795,17 +798,17 @@ public sealed class WindowsAppW3cInvariantsTests
             Assert.Equal("invalid-npm-package-name", importRes.ErrorCode);
         }
 
-        // Valid scoped and unscoped npm package names succeed across all paths.
-        foreach (var good in new[] { "@scope/valid-pkg", "valid-pkg" })
+        // Valid scoped, unscoped, and internal-dot npm package names (exact TS/Swift parity, including a..b) succeed.
+        foreach (var good in new[] { "@scope/valid-pkg", "valid-pkg", "a..b" })
         {
             Assert.Null(SettingsValidators.ValidateNpmPackageName(good));
             var json = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new[] { good }));
             Assert.True(SettingsValidators.ValidateJsonValue("npm-package-name-list", json.RootElement).IsValid);
         }
 
-        var okStage = session.StageSetting("tools.plugins", SettingValue.FromStringList(["@scope/valid-pkg", "valid-pkg"]));
+        var okStage = session.StageSetting("tools.plugins", SettingValue.FromStringList(["@scope/valid-pkg", "valid-pkg", "a..b"]));
         Assert.True(okStage.Accepted, okStage.ErrorCode);
-        Assert.Equal(["@scope/valid-pkg", "valid-pkg"], session.BuildProposedSettings().Settings["tools.plugins"].StringListValue);
+        Assert.Equal(["@scope/valid-pkg", "valid-pkg", "a..b"], session.BuildProposedSettings().Settings["tools.plugins"].StringListValue);
     }
 
     [Fact]
@@ -863,17 +866,120 @@ public sealed class WindowsAppW3cInvariantsTests
             Assert.NotEqual(enDesc, esDesc);
         }
 
-        // CapabilitiesPane repairs strictly from SeededBaseline (never unsaved toggles), confirms per RFC 0020 §5.2,
-        // and calls AuthenticateOwner before unmasking HumanGate capabilities per RFC 0020 §9.1.
+        // CapabilitiesPane repairs strictly from SeededBaseline (never unsaved toggles), confirms per RFC 0020 §5.2
+        // naming %USERPROFILE%\.browxai\config.json and verbatim HumanGate warnings, and passes an unconsumed
+        // OwnerAuthProof to the host/bridge for atomic host-side consumption per RFC 0020 §9.1.
         var capCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "CapabilitiesPane.xaml.cs")));
         var repairIdx = capCs.IndexOf("private async Task RunRepairAsync", StringComparison.Ordinal);
         Assert.True(repairIdx > 0);
         var repairBody = capCs.Substring(repairIdx);
         Assert.Contains("_session.SeededBaseline.Capabilities", repairBody, StringComparison.Ordinal);
         Assert.DoesNotContain("BuildProposedSettings", repairBody, StringComparison.Ordinal);
+        Assert.DoesNotContain(".Consume(", repairBody, StringComparison.Ordinal);
         Assert.Contains("ConfirmRepairDialogAsync", repairBody, StringComparison.Ordinal);
-        Assert.Contains("unmasksHumanGate", repairBody, StringComparison.Ordinal);
+        Assert.Contains(@"%USERPROFILE%\.browxai\config.json", repairBody, StringComparison.Ordinal);
+        Assert.Contains("FormatCapabilityDescription(_strings, cap)", repairBody, StringComparison.Ordinal);
+        Assert.Contains("ComputeCapabilityRepairDigest(", repairBody, StringComparison.Ordinal);
         Assert.Contains("_bridge.AuthenticateOwner(", repairBody, StringComparison.Ordinal);
+
+        // Capability risk wording parity against src/util/capabilities.ts CAPABILITY_WARNINGS.
+        var capTs = File.ReadAllText(Path.Combine(RepoRoot, "src", "util", "capabilities.ts"));
+        Assert.Contains("with your real cookies and logins", capTs, StringComparison.Ordinal);
+        Assert.Contains("screenshots are not masked", capTs, StringComparison.Ordinal);
+        Assert.Contains("approve the confirmation prompts that hold its own actions", capTs, StringComparison.Ordinal);
+        Assert.Contains("permission, file-picker and notification policies", capTs, StringComparison.Ordinal);
+
+        var byobDesc = SettingsLocalizationModel.FormatCapabilityDescription(en, "byob-attach");
+        Assert.Contains("real cookies and logins", byobDesc, StringComparison.OrdinalIgnoreCase);
+
+        var secretsDesc = SettingsLocalizationModel.FormatCapabilityDescription(en, "secrets");
+        Assert.Contains("screenshots are not masked", secretsDesc, StringComparison.OrdinalIgnoreCase);
+
+        var selfApproveTitle = SettingsLocalizationModel.FormatCapabilityDisplayName(en, "self-approval");
+        var selfApproveDesc = SettingsLocalizationModel.FormatCapabilityDescription(en, "self-approval");
+        Assert.DoesNotContain("routine", selfApproveTitle, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("routine", selfApproveDesc, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("confirmation prompts that hold its own actions", selfApproveDesc, StringComparison.OrdinalIgnoreCase);
+
+        var humanGateDesc = SettingsLocalizationModel.FormatCapabilityDescription(en, "human-gate-override");
+        Assert.Contains("permission", humanGateDesc, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("file-picker", humanGateDesc, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("notification", humanGateDesc, StringComparison.OrdinalIgnoreCase);
+
+        var tierHumanGate = AppStrings.EnglishFallbackTable["windows.settings.capabilities.tier-human-gate"];
+        Assert.Contains("turning on", tierHumanGate, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Approval check", tierHumanGate, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private sealed class PassOwnerAuthenticator : IOwnerAuthenticator
+    {
+        public OwnerAuthenticationResult Authenticate(string reason) => OwnerAuthenticationResult.Authenticated;
+    }
+
+    [Fact]
+    public async Task HostConfigJsonRepairEnforcesOwnerAuthProofForHumanGateUnmasking()
+    {
+        var tempDir = Path.Combine(GoldenFixtures.GetCanonicalTempPath(), "browxai-w3c2-proof-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var cfgPath = Path.Combine(tempDir, "config.json");
+            var initialBytes = System.Text.Encoding.UTF8.GetBytes("{\"user\":{\"capabilities\":[\"read\",\"navigation\"]}}\n");
+            var fileStore = new Browxai.Platform.Windows.WindowsPrivateSettingsFileStore(
+                ownerSidProvider: null, afterReplaceBeforePostDaclHook: null, rollbackOverride: null, requireParentDpDacl: false);
+            fileStore.WriteAtomicWithBackup(cfgPath, backupPath: null, initialBytes);
+
+            var adapter = new Browxai.Platform.Windows.ConfigJsonRepairAdapter(
+                cfgPath,
+                isConfigReadOnlyProvider: () => false,
+                fileStore: fileStore);
+
+            var authenticator = new PassOwnerAuthenticator();
+            IReadOnlyList<string> ceiling = ["read", "navigation", "self-approval"];
+            var unmasked = ConfigJsonRepairModel.ComputeUnmaskedCapabilities(["read", "navigation"], ceiling);
+            var expectedDigest = ConfigJsonRepairModel.ComputeCapabilityRepairDigest(cfgPath, CapabilityRepairMode.AddMissing, unmasked);
+
+            // 1. Null proof refused fail-closed with zero disk mutation.
+            var nullRes = await adapter.RepairCapabilitiesAsync(initialBytes, ceiling, CapabilityRepairMode.AddMissing, ownerAuthProof: null);
+            Assert.False(nullRes.Ok);
+            Assert.Equal("owner-auth-required", nullRes.ErrorCode);
+            Assert.Equal(initialBytes, File.ReadAllBytes(cfgPath));
+
+            // 2. Mismatched digest proof refused fail-closed with zero disk mutation.
+            var wrongProof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(authenticator, "repair", "wrong-digest").Proof!;
+            var wrongRes = await adapter.RepairCapabilitiesAsync(initialBytes, ceiling, CapabilityRepairMode.AddMissing, ownerAuthProof: wrongProof);
+            Assert.False(wrongRes.Ok);
+            Assert.Equal("owner-auth-required", wrongRes.ErrorCode);
+            Assert.Equal(initialBytes, File.ReadAllBytes(cfgPath));
+
+            // 3. Expired proof refused fail-closed with zero disk mutation.
+            long fakeClockMs = 1_000;
+            var expiredProof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(
+                authenticator, "repair", expectedDigest, monotonicNowMs: () => fakeClockMs, ttlMs: 1_000).Proof!;
+            fakeClockMs = 5_000;
+            var expRes = await adapter.RepairCapabilitiesAsync(initialBytes, ceiling, CapabilityRepairMode.AddMissing, ownerAuthProof: expiredProof);
+            Assert.False(expRes.Ok);
+            Assert.Equal("owner-auth-required", expRes.ErrorCode);
+            Assert.Equal(initialBytes, File.ReadAllBytes(cfgPath));
+
+            // 4. Valid bound proof succeeds ONCE and atomically consumes the proof.
+            var validProof = OwnerAuthAndGateModel.AuthenticateForOwnerProof(authenticator, "repair", expectedDigest).Proof!;
+            var okRes = await adapter.RepairCapabilitiesAsync(initialBytes, ceiling, CapabilityRepairMode.AddMissing, ownerAuthProof: validProof);
+            Assert.True(okRes.Ok, okRes.ErrorCode);
+            Assert.True(validProof.IsConsumed);
+            Assert.Contains("\"self-approval\"", File.ReadAllText(cfgPath), StringComparison.Ordinal);
+
+            // 5. Replaying the exact same consumed proof on a restored file fails closed with zero mutation.
+            fileStore.WriteAtomicWithBackup(cfgPath, backupPath: null, initialBytes);
+            var replayRes = await adapter.RepairCapabilitiesAsync(initialBytes, ceiling, CapabilityRepairMode.AddMissing, ownerAuthProof: validProof);
+            Assert.False(replayRes.Ok);
+            Assert.Equal("owner-auth-required", replayRes.ErrorCode);
+            Assert.Equal(initialBytes, File.ReadAllBytes(cfgPath));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
     }
 
     [Fact]
@@ -926,7 +1032,37 @@ public sealed class WindowsAppW3cInvariantsTests
             var check = Browxai.Platform.Windows.SafeLogRevealAdapter.ValidateProposedStorageSettingsForApply(
                 proposed, localState, roamingState, profileDir);
             Assert.False(check.Allowed, $"Expected refusal for {settingId}={badValue}");
+            Assert.Equal(settingId, check.FailedSettingId);
+
+            // User-facing error names the localized setting title + plain reason with zero raw IDs/codes.
+            var formatted = SettingsLocalizationModel.FormatUserFacingError(AppStrings.EnglishFallback, check.ToUserFacingErrorCode());
+            var expectedTitle = SettingsLocalizationModel.ResolveSettingTitle(AppStrings.EnglishFallback, settingId);
+            Assert.Contains(expectedTitle, formatted, StringComparison.Ordinal);
+            Assert.DoesNotContain(settingId, formatted, StringComparison.Ordinal);
+            Assert.DoesNotContain("storage-setting:", formatted, StringComparison.Ordinal);
         }
+
+        // Unchanged pre-existing CLI-set workspace in baseline NEVER blocks unrelated settings Applies!
+        var cliBaseline = new DaemonSettings
+        {
+            Version = DaemonSettings.VersionV2,
+            Settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+            {
+                ["storage.workspace"] = SettingValue.FromString(profileDir),
+            },
+        };
+        var unrelatedProposed = new DaemonSettings
+        {
+            Version = DaemonSettings.VersionV2,
+            Settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+            {
+                ["storage.workspace"] = SettingValue.FromString(profileDir),
+                ["browser.headless"] = SettingValue.FromBool(true),
+            },
+        };
+        var unrelatedCheck = Browxai.Platform.Windows.SafeLogRevealAdapter.ValidateProposedStorageSettingsForApply(
+            unrelatedProposed, localState, roamingState, profileDir, baselineSettings: cliBaseline);
+        Assert.True(unrelatedCheck.Allowed, unrelatedCheck.ErrorCode);
 
         // Clean isolated workspace + extensions dir + safe profile name succeed.
         var okProposed = new DaemonSettings
@@ -960,16 +1096,31 @@ public sealed class WindowsAppW3cInvariantsTests
         Assert.True(session.StageSetting("diagnostics.retentionDays", SettingValue.FromInt(3650)).Accepted);
         Assert.True(session.StageSetting("diagnostics.retentionDays", SettingValue.FromInt(0)).Accepted);
 
-        // 2. SettingsHostBridge wires real ServiceRegistered (not hardcoded true).
+        // 2. SettingsHostBridge & HostCoordinator wire real StartupRegistration-backed ServiceRegistered (never HasBundledRuntime or true).
         var bridgeCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "SettingsHostBridge.cs")));
         Assert.DoesNotContain("ServiceRegistered = true", bridgeCs, StringComparison.Ordinal);
-        Assert.Contains("ServiceRegistered = _isServiceRegistered()", bridgeCs, StringComparison.Ordinal);
+        Assert.Contains("ServiceRegistered = startupState == WindowsStartupState.Unknown", bridgeCs, StringComparison.Ordinal);
+        Assert.Contains("RepairUserConfigCapabilitiesAsync(", bridgeCs, StringComparison.Ordinal);
+        Assert.Contains("OwnerAuthProof? ownerAuthProof", bridgeCs, StringComparison.Ordinal);
 
-        // 3. SettingsWindow tracks in-flight busy pane count and guards language switching.
+        var coordCs = StripComments(File.ReadAllText(Path.Combine(AppDir, "Host", "HostCoordinator.cs")));
+        Assert.Contains("RepairUserConfigCapabilitiesForUiAsync", coordCs, StringComparison.Ordinal);
+        var svcRegIdx = coordCs.IndexOf("isServiceRegistered:", StringComparison.Ordinal);
+        Assert.True(svcRegIdx > 0);
+        var svcRegLine = coordCs.Substring(svcRegIdx, Math.Min(180, coordCs.Length - svcRegIdx));
+        Assert.DoesNotContain("HasBundledRuntime", svcRegLine, StringComparison.Ordinal);
+
+        // 3. SettingsWindow tracks in-flight busy pane count (including ApplyConfirmationDialog) and guards language switching.
         var winCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "SettingsWindow.xaml.cs")));
         Assert.Contains("_busyPaneCount", winCs, StringComparison.Ordinal);
         Assert.Contains("SetLanguageSwitchEnabled(!IsAnyPaneBusy)", winCs, StringComparison.Ordinal);
         Assert.Contains("if (IsAnyPaneBusy) return;", winCs, StringComparison.Ordinal);
+        var applyMethodIdx = winCs.IndexOf("private async Task OpenApplyDialogAsync", StringComparison.Ordinal);
+        var nextMethodIdx = winCs.IndexOf("private async Task OpenTpmResetDialogAsync", applyMethodIdx, StringComparison.Ordinal);
+        Assert.True(applyMethodIdx > 0 && nextMethodIdx > applyMethodIdx);
+        var applyMethodBody = winCs.Substring(applyMethodIdx, nextMethodIdx - applyMethodIdx);
+        Assert.Contains("OnPaneBusyChanged(true)", applyMethodBody, StringComparison.Ordinal);
+        Assert.Contains("OnPaneBusyChanged(false)", applyMethodBody, StringComparison.Ordinal);
 
         // 4. GeneralSettingsPane: single-flight guard, consent inside try, startup outside H5 read-only, SetLanguageSwitchEnabled.
         var generalCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "GeneralSettingsPane.xaml.cs")));

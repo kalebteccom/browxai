@@ -945,9 +945,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             enforcedPermaban: () => _supervisor?.LastEnforcedPermaban ?? [],
             getDaemonState: () => _daemonState,
             getHelperState: () => _helperState,
-            isServiceRegistered: () => _packagingMode == StartupRegistrationMode.MsixStartupTask
-                ? _startupState is WindowsStartupState.Enabled or WindowsStartupState.EnabledByPolicy
-                : _startupState == WindowsStartupState.Enabled || HasBundledRuntime(),
+            isServiceRegistered: () => _startupState is WindowsStartupState.Enabled or WindowsStartupState.EnabledByPolicy,
             getOperatorChannelState: () => (_boundOperatorServer?.IsReady == true, _boundOperatorServer is not null),
             queryStartupState: QueryStartupStateForUiAsync,
             applyStartupToggle: ApplyStartupToggleForSettingsAsync,
@@ -958,7 +956,8 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             writeSettings: WriteSettingsForUiAsync,
             resetKeyFamily: ResetTpmKeyFamilyForUiAsync,
             authenticateOwner: AuthenticateOwnerForUi,
-            readUsage: () => _usageStore?.Read().Usage ?? DesktopAppUsage.Empty);
+            readUsage: () => _usageStore?.Read().Usage ?? DesktopAppUsage.Empty,
+            repairUserConfig: RepairUserConfigCapabilitiesForUiAsync);
 
         var window = new SettingsWindow(bridge, initialPane);
         window.Closed += (_, _) =>
@@ -1142,6 +1141,28 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         return await sealClient.GetStatusAsync(ct).ConfigureAwait(false);
     }
 
+    private Task<ConfigJsonRepairWriteResult> RepairUserConfigCapabilitiesForUiAsync(
+        byte[]? expectedBeforeBytes,
+        IReadOnlyList<string> ceiling,
+        CapabilityRepairMode mode,
+        OwnerAuthProof? ownerAuthProof,
+        CancellationToken ct)
+    {
+        if (_supervisor?.IsConfigReadOnly == true)
+        {
+            return Task.FromResult(ConfigJsonRepairWriteResult.Fail("config-readonly"));
+        }
+        var defaultConfigPath = ConfigJsonRepairAdapter.ResolveDefaultUserConfigPath();
+        if (string.IsNullOrWhiteSpace(defaultConfigPath))
+        {
+            return Task.FromResult(ConfigJsonRepairWriteResult.Fail("missing-config-root"));
+        }
+        var adapter = new ConfigJsonRepairAdapter(
+            defaultConfigPath,
+            isConfigReadOnlyProvider: () => _supervisor?.IsConfigReadOnly == true);
+        return adapter.RepairCapabilitiesAsync(expectedBeforeBytes, ceiling, mode, ct, ownerAuthProof);
+    }
+
     private async Task<SettingsSaveOutcome> WriteSettingsForUiAsync(
         byte[]? expectedBeforeBytes,
         DaemonSettings proposed,
@@ -1149,13 +1170,17 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         bool restartDaemon,
         CancellationToken ct)
     {
-        // Item #5 / S10: Apply-time re-validation of storage paths (catches imported UNC/overlap paths
-        // and junctions swapped between staging and Apply before touching disk or TPM).
-        var storageCheck = SafeLogRevealAdapter.ValidateProposedStorageSettingsForApply(proposed, _stateDirectory);
+        // Item #5 / S10: Apply-time re-validation of changed storage paths (catches imported UNC/overlap paths
+        // and junctions swapped between staging and Apply without blocking unrelated Applies on unchanged CLI paths).
+        var baseline = SafeLogRevealAdapter.TryParseBaselineSettings(expectedBeforeBytes);
+        var storageCheck = SafeLogRevealAdapter.ValidateProposedStorageSettingsForApply(
+            proposed,
+            fallbackLocalAppDataBrowxaiDir: _stateDirectory,
+            baselineSettings: baseline);
         if (!storageCheck.Allowed)
         {
             return new SettingsSaveOutcome(
-                DaemonSettingsWriteResult.Fail(storageCheck.ErrorCode ?? "invalid-workspace-path"),
+                DaemonSettingsWriteResult.Fail(storageCheck.ToUserFacingErrorCode()),
                 DaemonRestarted: false,
                 LivePushed: false);
         }

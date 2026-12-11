@@ -71,6 +71,7 @@ public interface ISettingsHostBridge
     string CurrentLanguageCode { get; }
     WindowsRuntimeSelfIdentity? SelfIdentity { get; }
     bool IsConfigReadOnly { get; }
+    string? UserConfigPath { get; }
     event Action<bool>? DesktopListsOutOfSyncChanged;
     event Action? LanguageChanged;
 
@@ -98,6 +99,7 @@ public interface ISettingsHostBridge
         byte[]? expectedBeforeBytes,
         IReadOnlyList<string> ceiling,
         CapabilityRepairMode mode,
+        OwnerAuthProof? ownerAuthProof = null,
         CancellationToken ct = default);
     Task<ConfigJsonStoreOnlyWriteResult> WriteStoreOnlyOperationalKeyAsync(
         byte[]? expectedBeforeBytes,
@@ -151,6 +153,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
     private readonly Func<OwnerAuthProof, TpmResetAuthorizationPlan, CancellationToken, Task<SealResetResult>> _resetKeyFamily;
     private readonly Func<nint, string, string, OwnerAuthProofResult> _authenticateOwner;
     private readonly Func<DesktopAppUsage> _readUsage;
+    private readonly Func<byte[]?, IReadOnlyList<string>, CapabilityRepairMode, OwnerAuthProof?, CancellationToken, Task<ConfigJsonRepairWriteResult>>? _repairUserConfig;
 
     private readonly ConfigJsonRepairAdapter? _configRepairAdapter;
     private readonly McpClientConfigAdapter _mcpClientAdapter;
@@ -161,6 +164,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
     public string CurrentLanguageCode => _getLanguageCode();
     public WindowsRuntimeSelfIdentity? SelfIdentity { get; }
     public bool IsConfigReadOnly => _isConfigReadOnly();
+    public string? UserConfigPath => _configRepairAdapter?.ConfigPath;
     public event Action<bool>? DesktopListsOutOfSyncChanged;
     public event Action? LanguageChanged;
 
@@ -190,7 +194,8 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         Func<byte[]?, DaemonSettings, OwnerAuthProof?, bool, CancellationToken, Task<SettingsSaveOutcome>> writeSettings,
         Func<OwnerAuthProof, TpmResetAuthorizationPlan, CancellationToken, Task<SealResetResult>> resetKeyFamily,
         Func<nint, string, string, OwnerAuthProofResult> authenticateOwner,
-        Func<DesktopAppUsage> readUsage)
+        Func<DesktopAppUsage> readUsage,
+        Func<byte[]?, IReadOnlyList<string>, CapabilityRepairMode, OwnerAuthProof?, CancellationToken, Task<ConfigJsonRepairWriteResult>>? repairUserConfig = null)
     {
         _getStrings = getStrings;
         _getLanguageCode = getLanguageCode;
@@ -218,6 +223,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         _resetKeyFamily = resetKeyFamily;
         _authenticateOwner = authenticateOwner;
         _readUsage = readUsage;
+        _repairUserConfig = repairUserConfig;
 
         var defaultConfigPath = ConfigJsonRepairAdapter.ResolveDefaultUserConfigPath();
         _configRepairAdapter = !string.IsNullOrWhiteSpace(defaultConfigPath)
@@ -293,6 +299,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
             mcpClients,
             daemonState,
             helperState,
+            startupState,
             opConnected,
             opEnabled,
             effectiveFallback);
@@ -343,11 +350,15 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         bool restartDaemon,
         CancellationToken ct = default)
     {
-        var storageCheck = SafeLogRevealAdapter.ValidateProposedStorageSettingsForApply(proposed, _stateDirectory);
+        var baseline = SafeLogRevealAdapter.TryParseBaselineSettings(expectedBeforeBytes);
+        var storageCheck = SafeLogRevealAdapter.ValidateProposedStorageSettingsForApply(
+            proposed,
+            fallbackLocalAppDataBrowxaiDir: _stateDirectory,
+            baselineSettings: baseline);
         if (!storageCheck.Allowed)
         {
             return Task.FromResult(new SettingsSaveOutcome(
-                DaemonSettingsWriteResult.Fail(storageCheck.ErrorCode ?? "invalid-workspace-path"),
+                DaemonSettingsWriteResult.Fail(storageCheck.ToUserFacingErrorCode()),
                 DaemonRestarted: false,
                 LivePushed: false));
         }
@@ -390,17 +401,22 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         byte[]? expectedBeforeBytes,
         IReadOnlyList<string> ceiling,
         CapabilityRepairMode mode,
+        OwnerAuthProof? ownerAuthProof = null,
         CancellationToken ct = default)
     {
         if (_isConfigReadOnly())
         {
             return Task.FromResult(ConfigJsonRepairWriteResult.Fail("config-readonly"));
         }
+        if (_repairUserConfig is not null)
+        {
+            return _repairUserConfig(expectedBeforeBytes, ceiling, mode, ownerAuthProof, ct);
+        }
         if (_configRepairAdapter is null)
         {
             return Task.FromResult(ConfigJsonRepairWriteResult.Fail("missing-config-root"));
         }
-        return _configRepairAdapter.RepairCapabilitiesAsync(expectedBeforeBytes, ceiling, mode, ct);
+        return _configRepairAdapter.RepairCapabilitiesAsync(expectedBeforeBytes, ceiling, mode, ct, ownerAuthProof);
     }
 
     public Task<ConfigJsonStoreOnlyWriteResult> WriteStoreOnlyOperationalKeyAsync(
@@ -469,6 +485,7 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         IReadOnlyList<McpClientInspectionOutcome> mcpClients,
         DaemonRuntimeState daemonState,
         DesktopHelperRuntimeState helperState,
+        WindowsStartupState startupState,
         bool opConnected,
         bool opEnabled,
         bool isFallbackRead)
@@ -500,7 +517,9 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
             Platform = DoctorFindingPlatform.Windows,
             InstallKind = DoctorInstallKind.App,
             AppInstalled = true,
-            ServiceRegistered = _isServiceRegistered(),
+            ServiceRegistered = startupState == WindowsStartupState.Unknown
+                ? _isServiceRegistered()
+                : startupState is WindowsStartupState.Enabled or WindowsStartupState.EnabledByPolicy,
             ServiceRunning = daemonState.Status == DaemonRuntimeStatus.Running,
             ServiceAnswering = daemonState.Status == DaemonRuntimeStatus.Running,
             CapabilitiesEffective = effectiveCaps,

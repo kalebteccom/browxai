@@ -159,13 +159,15 @@ public sealed class ConfigJsonRepairAdapter
     /// <summary>
     /// Surgically repair <c>user.capabilities</c> (<see cref="CapabilityRepairMode.AddMissing"/> or
     /// <see cref="CapabilityRepairMode.RemoveList"/>) with H5 read-only enforcement, reparse/owner checks,
-    /// compare-before-write TOCTOU verification, and atomic <c>D:P</c> NTFS replace + <c>.bak</c>.
+    /// compare-before-write TOCTOU verification, RFC 0020 §9.1 host-side <see cref="OwnerAuthProof"/>
+    /// enforcement when unmasking any <c>HumanGate</c> capability, and atomic <c>D:P</c> NTFS replace + <c>.bak</c>.
     /// </summary>
     public async Task<ConfigJsonRepairWriteResult> RepairCapabilitiesAsync(
         byte[]? expectedBeforeBytes,
         IReadOnlyList<string> ceiling,
         CapabilityRepairMode mode,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        OwnerAuthProof? ownerAuthProof = null)
     {
         ArgumentNullException.ThrowIfNull(ceiling);
 
@@ -209,6 +211,25 @@ public sealed class ConfigJsonRepairAdapter
             {
                 var refusal = planned.Refusal ?? CapabilityRepairRefusal.EditFailed;
                 return ConfigJsonRepairWriteResult.Fail(refusal.Code, refusal.Detail, refusal.ShapeError);
+            }
+
+            // RFC 0020 §9.1 host-side proof enforcement: compute whether this repair unmasks any
+            // HumanGate capability directly from the real on-disk config.json + ceiling, and
+            // atomically consume the bound OwnerAuthProof BEFORE committing any bytes to disk.
+            var parsedDisk = ConfigJsonRepairModel.ParseSavedConfig(currentDiskBytes);
+            if (!parsedDisk.IsSuccess || parsedDisk.Lists is null)
+            {
+                return ConfigJsonRepairWriteResult.Fail("malformed", parsedDisk.Error?.Location, parsedDisk.Error);
+            }
+            var unmasked = ConfigJsonRepairModel.ComputeUnmaskedCapabilities(parsedDisk.Lists.User, ceiling);
+            var unmaskedHumanGates = ConfigJsonRepairModel.ComputeUnmaskedHumanGateCapabilities(parsedDisk.Lists.User, ceiling);
+            if (unmaskedHumanGates.Count > 0)
+            {
+                var expectedDigest = ConfigJsonRepairModel.ComputeCapabilityRepairDigest(_configPath, mode, unmasked);
+                if (ownerAuthProof is null || !ownerAuthProof.Consume(expectedDigest))
+                {
+                    return ConfigJsonRepairWriteResult.Fail("owner-auth-required");
+                }
             }
 
             var (ok, errorCode, warningCode) = CommitAtomicBytes(planned.Plan.Bytes);

@@ -544,6 +544,7 @@ public sealed partial class SettingsWindow : Window
         }
 
         _dialogOpen = true;
+        OnPaneBusyChanged(true);
         try
         {
             var dialog = new ApplyConfirmationDialog(
@@ -564,7 +565,11 @@ public sealed partial class SettingsWindow : Window
                 await ReloadSnapshotAsync();
             }
         }
-        finally { _dialogOpen = false; }
+        finally
+        {
+            _dialogOpen = false;
+            OnPaneBusyChanged(false);
+        }
     }
 
     private async Task OpenTpmResetDialogAsync()

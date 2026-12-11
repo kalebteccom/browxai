@@ -1259,7 +1259,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.capabilities.tier-default": "Activado por defecto",
   "windows.settings.capabilities.tier-standard": "Acceso estándar",
   "windows.settings.capabilities.tier-high-reach": "Acceso amplio",
-  "windows.settings.capabilities.tier-human-gate": "Control de aprobación (requiere Windows Hello)",
+  "windows.settings.capabilities.tier-human-gate":
+    "Alto impacto: activarlo requiere inicio de sesión",
   "windows.settings.cap.read.title": "Leer páginas web",
   "windows.settings.cap.read.desc":
     "Permite a las herramientas de IA leer texto, estructura y capturas de las páginas abiertas.",
@@ -1277,7 +1278,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Permite ejecutar JavaScript directamente en páginas abiertas, lo que puede leer o cambiar cualquier contenido de esas páginas.",
   "windows.settings.cap.byob-attach.title": "Conectar con tu navegador",
   "windows.settings.cap.byob-attach.desc":
-    "Permite a las herramientas de IA conectarse a una ventana de navegador ya abierta en tu equipo y usar sus pestañas.",
+    "Permite a las herramientas de IA conectarse a un navegador o app que ya tienes abiertos, con tus cookies e inicios de sesión reales.",
   "windows.settings.cap.file-io.title": "Descargar y subir archivos",
   "windows.settings.cap.file-io.desc":
     "Permite guardar descargas y subir archivos desde tu carpeta de espacio de trabajo de Browxai.",
@@ -1289,7 +1290,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Permite a las herramientas de IA copiar texto al portapapeles de Windows y leer lo que contiene.",
   "windows.settings.cap.secrets.title": "Usar valores ocultos en sesión",
   "windows.settings.cap.secrets.desc":
-    "Permite rellenar valores secretos ocultos en páginas sin mostrar el texto real en los registros.",
+    "Permite mantener los secretos registrados fuera de la salida de herramientas y escribir los valores reales en páginas, pero las capturas de pantalla no se ocultan.",
   "windows.settings.cap.extensions.title": "Cargar extensiones del navegador",
   "windows.settings.cap.extensions.desc":
     "Permite iniciar el navegador con extensiones cargadas desde tu carpeta configurada de extensiones.",
@@ -1314,12 +1315,12 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.cap.native-desktop.title": "Controlar apps de Windows",
   "windows.settings.cap.native-desktop.desc":
     "Permite leer ventanas y enviar acciones reales de ratón o teclado a las apps de escritorio que permitas.",
-  "windows.settings.cap.self-approval.title": "Aprobar avisos de rutina sin preguntar",
+  "windows.settings.cap.self-approval.title": "Aprobar sus propios avisos de confirmación",
   "windows.settings.cap.self-approval.desc":
-    "Permite aprobar automáticamente ciertos avisos de confirmación sin detenerse a preguntarte.",
-  "windows.settings.cap.human-gate-override.title": "Saltar pausas de confirmación humana",
+    "Permite al agente aprobar los avisos de confirmación que detienen sus propias acciones sin esperar tu respuesta.",
+  "windows.settings.cap.human-gate-override.title": "Anular políticas de permisos y selectores",
   "windows.settings.cap.human-gate-override.desc":
-    "Permite omitir pausas manuales de aprobación humana en los flujos compatibles.",
+    "Permite al agente configurar políticas de permisos, selector de archivos y notificaciones para permitir sin preguntarte.",
   "windows.settings.capabilities.repair-title":
     "Lista guardada de capacidades en configuración de usuario",
   "windows.settings.capabilities.repair-desc":
@@ -1337,13 +1338,13 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.capabilities.repair-confirm-add-title":
     "¿Añadir capacidades faltantes a tu configuración de usuario?",
   "windows.settings.capabilities.repair-confirm-add-body":
-    "Browxai actualizará user.capabilities en tu configuración de usuario para incluir: {items}. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.",
+    "Browxai actualizará user.capabilities en {path} para incluir: {items}. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.",
   "windows.settings.capabilities.repair-confirm-remove-title":
     "¿Quitar la lista guardada de capacidades?",
   "windows.settings.capabilities.repair-confirm-remove-body":
-    "Browxai quitará user.capabilities de tu configuración de usuario, lo que restaura: {items}. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.",
+    "Browxai quitará user.capabilities de {path}, lo que restaura: {items}. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.",
   "windows.settings.capabilities.repair-confirm-remove-empty-body":
-    "Browxai quitará user.capabilities de tu configuración de usuario. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.",
+    "Browxai quitará user.capabilities de {path}. Cada servidor que lea ese archivo lo aplicará al volver a iniciarse.",
   "windows.settings.capabilities.repair-confirm-auth-note":
     "Como esto restaura una opción de control de aprobación, Windows Hello o tu contraseña de Windows confirmarán este cambio.",
   "windows.settings.capabilities.repair-confirm-button": "Actualizar configuración",
@@ -1435,6 +1436,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Cambiar la carpeta de extensiones carga extensiones del navegador desde otra carpeta local.",
   "windows.settings.storage.profile-hint":
     "Nombre de perfil o ruta absoluta opcional a una carpeta dedicada de perfil de navegador.",
+  "windows.settings.storage.err-setting-failed": "{setting}: {reason}",
   "windows.settings.diagnostics.intro":
     "Gestiona la retención de registros y abre la carpeta local de registros de Browxai en el Explorador de Windows.",
   "windows.settings.diagnostics.retention-hint":

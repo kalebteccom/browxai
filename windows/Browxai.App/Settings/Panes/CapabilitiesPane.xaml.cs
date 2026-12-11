@@ -4,8 +4,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading.Tasks;
 using Browxai.App.Host;
 using Browxai.Core;
@@ -219,10 +217,9 @@ public sealed partial class CapabilitiesPane : UserControl
         // Security item #3: use strictly the verified/scrubbed on-disk baseline capabilities
         // (NEVER unsaved BuildProposedSettings toggles!).
         var savedBaselineCeiling = _session.SeededBaseline.Capabilities ?? Capabilities.Defaults;
-        var currentUserList = _snapshot.UserConfig?.Lists?.User ?? [];
-        var missingNames = savedBaselineCeiling
-            .Where(name => !currentUserList.Contains(name, StringComparer.Ordinal))
-            .ToList();
+        var currentUserList = _snapshot.UserConfig?.Lists?.User;
+        var missingNames = ConfigJsonRepairModel.ComputeUnmaskedCapabilities(currentUserList, savedBaselineCeiling);
+        var unmaskedHumanGates = ConfigJsonRepairModel.ComputeUnmaskedHumanGateCapabilities(currentUserList, savedBaselineCeiling);
 
         if (mode == CapabilityRepairMode.AddMissing && missingNames.Count == 0)
         {
@@ -230,39 +227,43 @@ public sealed partial class CapabilitiesPane : UserControl
             return;
         }
 
-        var unmasksHumanGate = missingNames.Any(name => Capabilities.TierOf(name)?.TurningOnNeedsOwnerAuth() == true);
-
         _repairBusy = true;
         BusyChanged?.Invoke(true);
         BindRepairSection(_snapshot, canEdit: false);
         try
         {
-            // RFC 0020 §5.2: confirm before modifying/removing user.capabilities in config.json.
-            var confirmed = await ConfirmRepairDialogAsync(mode, missingNames, unmasksHumanGate);
+            // RFC 0020 §5.2: confirm before modifying/removing user.capabilities in %USERPROFILE%\.browxai\config.json,
+            // including verbatim risk warnings for any unmasked HumanGate capabilities.
+            var confirmed = await ConfirmRepairDialogAsync(mode, missingNames, unmaskedHumanGates);
             if (!confirmed)
             {
                 return;
             }
 
-            // RFC 0020 §9.1: removing/repairing a saved list that leaves out a human-gate name
-            // held by the ceiling requires owner authentication (Windows Hello / password).
-            if (unmasksHumanGate)
+            // RFC 0020 §9.1: obtain an owner proof bound to the canonical repair digest and pass it
+            // unconsumed to the host/bridge so HostCoordinator + ConfigJsonRepairAdapter enforce and
+            // atomically consume the proof under the write lock before modifying config.json.
+            OwnerAuthProof? ownerProof = null;
+            if (unmaskedHumanGates.Count > 0)
             {
-                var repairDigest = ComputeRepairDigest(mode, _snapshot.UserConfig?.RawBytes, savedBaselineCeiling);
+                var configPath = _bridge.UserConfigPath ?? ConfigDisplayPath;
+                var repairDigest = ConfigJsonRepairModel.ComputeCapabilityRepairDigest(configPath, mode, missingNames);
                 var authReason = LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-auth-reason");
                 var auth = await Task.Run(() => _bridge.AuthenticateOwner(_parentHwnd, authReason, repairDigest));
-                if (!auth.IsAuthenticated || auth.Proof is null || !auth.Proof.Consume(repairDigest))
+                if (!auth.IsAuthenticated || auth.Proof is null)
                 {
                     SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "owner-auth-required"), isWarningOrError: true);
                     return;
                 }
+                ownerProof = auth.Proof;
             }
 
             SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
             var result = await _bridge.RepairUserConfigCapabilitiesAsync(
                 _snapshot.UserConfig?.RawBytes,
                 savedBaselineCeiling,
-                mode);
+                mode,
+                ownerProof);
             if (!result.Ok)
             {
                 SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, result.ErrorCode), isWarningOrError: true);
@@ -286,10 +287,12 @@ public sealed partial class CapabilitiesPane : UserControl
         }
     }
 
+    private const string ConfigDisplayPath = @"%USERPROFILE%\.browxai\config.json";
+
     private async Task<bool> ConfirmRepairDialogAsync(
         CapabilityRepairMode mode,
         IReadOnlyList<string> missingNames,
-        bool unmasksHumanGate)
+        IReadOnlyList<string> unmaskedHumanGates)
     {
         if (XamlRoot is null) return false;
 
@@ -309,7 +312,11 @@ public sealed partial class CapabilitiesPane : UserControl
             body = LocalizedAppStrings.Render(
                 _strings,
                 "windows.settings.capabilities.repair-confirm-add-body",
-                new Dictionary<string, string>(StringComparer.Ordinal) { ["items"] = displayItems },
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["path"] = ConfigDisplayPath,
+                    ["items"] = displayItems,
+                },
                 maxCharsPerParam: 320);
         }
         else if (missingNames.Count > 0)
@@ -317,17 +324,31 @@ public sealed partial class CapabilitiesPane : UserControl
             body = LocalizedAppStrings.Render(
                 _strings,
                 "windows.settings.capabilities.repair-confirm-remove-body",
-                new Dictionary<string, string>(StringComparer.Ordinal) { ["items"] = displayItems },
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["path"] = ConfigDisplayPath,
+                    ["items"] = displayItems,
+                },
                 maxCharsPerParam: 320);
         }
         else
         {
-            body = LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-confirm-remove-empty-body");
+            body = LocalizedAppStrings.Render(
+                _strings,
+                "windows.settings.capabilities.repair-confirm-remove-empty-body",
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["path"] = ConfigDisplayPath },
+                maxCharsPerParam: 320);
         }
 
         var content = new StackPanel { Spacing = 8 };
         content.Children.Add(new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap });
-        if (unmasksHumanGate)
+        foreach (var cap in unmaskedHumanGates)
+        {
+            var capName = SettingsLocalizationModel.FormatCapabilityDisplayName(_strings, cap);
+            var capWarning = SettingsLocalizationModel.FormatCapabilityDescription(_strings, cap);
+            content.Children.Add(SettingsPaneHelpers.MakeWideningInfoBar($"{capName}: {capWarning}"));
+        }
+        if (unmaskedHumanGates.Count > 0)
         {
             content.Children.Add(SettingsPaneHelpers.MakeWideningInfoBar(
                 LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-confirm-auth-note")));
@@ -347,15 +368,5 @@ public sealed partial class CapabilitiesPane : UserControl
         };
         AutomationProperties.SetName(dialog, title);
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
-    }
-
-    private static string ComputeRepairDigest(
-        CapabilityRepairMode mode,
-        byte[]? beforeBytes,
-        IReadOnlyList<string> ceiling)
-    {
-        var beforeHash = beforeBytes is null ? "absent" : Convert.ToHexStringLower(SHA256.HashData(beforeBytes));
-        var payload = $"browxai-config-repair-v1\nmode:{mode}\nbefore:{beforeHash}\nceiling:{string.Join(",", ceiling)}\n";
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
     }
 }

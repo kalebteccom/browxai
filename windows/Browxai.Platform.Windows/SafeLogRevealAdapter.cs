@@ -353,75 +353,106 @@ public sealed class SafeLogRevealAdapter
     private static readonly System.Text.RegularExpressions.Regex SafeProfileNameRegex =
         new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
+    public sealed record StorageApplyValidationResult(
+        bool Allowed,
+        string? FailedSettingId = null,
+        string? ErrorCode = null)
+    {
+        public static StorageApplyValidationResult Ok() => new(true);
+
+        public static StorageApplyValidationResult Refuse(string settingId, string errorCode) =>
+            new(false, settingId, errorCode);
+
+        public string ToUserFacingErrorCode() =>
+            string.IsNullOrWhiteSpace(FailedSettingId)
+                ? (ErrorCode ?? "invalid-workspace-path")
+                : $"storage-setting:{FailedSettingId}:{ErrorCode ?? "invalid-workspace-path"}";
+    }
+
     /// <summary>
-    /// Apply-time validation for <c>storage.workspace</c>, <c>storage.extensionsDir</c>, and
-    /// <c>storage.defaultProfile</c> across both staged edits and imported settings (RFC 0028 S10/S13):
-    /// re-resolves junctions/reparse points right before commit so a junction swapped between
-    /// staging and Apply, or an imported UNC/device/overlap path, is refused fail-closed.
+    /// Apply-time validation for changed <c>storage.workspace</c>, <c>storage.extensionsDir</c>, and
+    /// <c>storage.defaultProfile</c> values across staged edits and imported settings (RFC 0028 S10/S13):
+    /// compares against <paramref name="baselineSettings"/> so unchanged pre-existing CLI-set paths
+    /// never block unrelated settings Applies, while any changed or newly imported UNC, device,
+    /// overlap, or swapped-junction path fails closed and reports which setting failed.
+    /// Note: the daemon's <c>resolveWorkspacePath</c> remains the authoritative runtime enforcement.
     /// </summary>
-    public static PathGuardResult ValidateProposedStorageSettingsForApply(
+    public static StorageApplyValidationResult ValidateProposedStorageSettingsForApply(
         DaemonSettings proposed,
         string? localAppDataBrowxaiDir,
         string? appDataBrowxaiDir,
         string? userProfileDir,
+        DaemonSettings? baselineSettings = null,
         IWindowsPathResolver? pathResolver = null)
     {
         ArgumentNullException.ThrowIfNull(proposed);
 
+        static string? GetTrimmedString(DaemonSettings? settings, string id) =>
+            settings is not null
+            && settings.Settings.TryGetValue(id, out var val)
+            && !string.IsNullOrWhiteSpace(val.StringValue)
+                ? val.StringValue.Trim()
+                : null;
+
         foreach (var id in new[] { "storage.workspace", "storage.extensionsDir" })
         {
-            if (proposed.Settings.TryGetValue(id, out var val) && !string.IsNullOrWhiteSpace(val.StringValue))
+            var proposedVal = GetTrimmedString(proposed, id);
+            var baselineVal = GetTrimmedString(baselineSettings, id);
+            if (proposedVal is null || string.Equals(proposedVal, baselineVal, StringComparison.Ordinal))
             {
-                var check = ResolveAndValidateStorageWorkspacePath(
-                    candidatePath: val.StringValue,
-                    localAppDataBrowxaiDir: localAppDataBrowxaiDir,
-                    appDataBrowxaiDir: appDataBrowxaiDir,
-                    userProfileDir: userProfileDir,
-                    pathResolver: pathResolver);
-                if (!check.Allowed)
-                {
-                    return check;
-                }
+                continue;
+            }
+
+            var check = ResolveAndValidateStorageWorkspacePath(
+                candidatePath: proposedVal,
+                localAppDataBrowxaiDir: localAppDataBrowxaiDir,
+                appDataBrowxaiDir: appDataBrowxaiDir,
+                userProfileDir: userProfileDir,
+                pathResolver: pathResolver);
+            if (!check.Allowed)
+            {
+                return StorageApplyValidationResult.Refuse(id, check.ErrorCode ?? "invalid-workspace-path");
             }
         }
 
-        if (proposed.Settings.TryGetValue("storage.defaultProfile", out var profVal)
-            && !string.IsNullOrWhiteSpace(profVal.StringValue))
+        var proposedProfile = GetTrimmedString(proposed, "storage.defaultProfile");
+        var baselineProfile = GetTrimmedString(baselineSettings, "storage.defaultProfile");
+        if (proposedProfile is not null && !string.Equals(proposedProfile, baselineProfile, StringComparison.Ordinal))
         {
-            var raw = profVal.StringValue.Trim();
-            if (raw.StartsWith(@"\\", StringComparison.Ordinal) || raw.Contains("..", StringComparison.Ordinal))
+            if (proposedProfile.StartsWith(@"\\", StringComparison.Ordinal) || proposedProfile.Contains("..", StringComparison.Ordinal))
             {
-                return PathGuardResult.Refuse("invalid-workspace-path");
+                return StorageApplyValidationResult.Refuse("storage.defaultProfile", "invalid-workspace-path");
             }
-            var isSingleRelativeName = !raw.Contains('\\') && !raw.Contains('/') && !raw.Contains(':');
+            var isSingleRelativeName = !proposedProfile.Contains('\\') && !proposedProfile.Contains('/') && !proposedProfile.Contains(':');
             if (isSingleRelativeName)
             {
-                if (!SafeProfileNameRegex.IsMatch(raw) || raw is "." or "..")
+                if (!SafeProfileNameRegex.IsMatch(proposedProfile) || proposedProfile is "." or "..")
                 {
-                    return PathGuardResult.Refuse("invalid-workspace-path");
+                    return StorageApplyValidationResult.Refuse("storage.defaultProfile", "invalid-workspace-path");
                 }
             }
             else
             {
                 var profCheck = ResolveAndValidateStorageWorkspacePath(
-                    candidatePath: raw,
+                    candidatePath: proposedProfile,
                     localAppDataBrowxaiDir: localAppDataBrowxaiDir,
                     appDataBrowxaiDir: appDataBrowxaiDir,
                     userProfileDir: userProfileDir,
                     pathResolver: pathResolver);
                 if (!profCheck.Allowed)
                 {
-                    return profCheck;
+                    return StorageApplyValidationResult.Refuse("storage.defaultProfile", profCheck.ErrorCode ?? "invalid-workspace-path");
                 }
             }
         }
 
-        return PathGuardResult.Ok("ok");
+        return StorageApplyValidationResult.Ok();
     }
 
-    public static PathGuardResult ValidateProposedStorageSettingsForApply(
+    public static StorageApplyValidationResult ValidateProposedStorageSettingsForApply(
         DaemonSettings proposed,
         string? fallbackLocalAppDataBrowxaiDir = null,
+        DaemonSettings? baselineSettings = null,
         IWindowsPathResolver? pathResolver = null)
     {
         var localAppDataBrowxai = OperatingSystem.IsWindows()
@@ -442,7 +473,22 @@ public sealed class SafeLogRevealAdapter
             localAppDataBrowxai,
             appDataBrowxai,
             userProfile,
+            baselineSettings,
             pathResolver);
+    }
+
+    /// <summary>
+    /// Parse the scrubbed baseline <see cref="DaemonSettings"/> from <paramref name="expectedBeforeBytes"/>
+    /// (returning <c>null</c> when absent or unreadable) for Apply-time changed-value comparison.
+    /// </summary>
+    public static DaemonSettings? TryParseBaselineSettings(byte[]? expectedBeforeBytes)
+    {
+        if (expectedBeforeBytes is null || expectedBeforeBytes.Length == 0)
+        {
+            return null;
+        }
+        var parsed = DaemonSettingsParser.Parse(expectedBeforeBytes);
+        return parsed.Error is null ? parsed.Settings : null;
     }
 
     [SupportedOSPlatform("windows")]

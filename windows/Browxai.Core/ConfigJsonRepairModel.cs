@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -101,6 +102,57 @@ public static class ConfigJsonRepairModel
         ("toolProfile", ["full", "core", "agy-compact"]),
         ("chromiumSandbox", ["auto", "on", "off"]),
     ];
+
+    /// <summary>
+    /// Compute the sorted capability names in <paramref name="ceiling"/> that are currently masked
+    /// (absent) from <paramref name="currentUserCapabilities"/> and will be unmasked by a repair.
+    /// </summary>
+    public static IReadOnlyList<string> ComputeUnmaskedCapabilities(
+        IReadOnlyList<string>? currentUserCapabilities,
+        IReadOnlyList<string> ceiling)
+    {
+        ArgumentNullException.ThrowIfNull(ceiling);
+        if (currentUserCapabilities is null)
+        {
+            return [];
+        }
+        var existing = new HashSet<string>(currentUserCapabilities, StringComparer.Ordinal);
+        return ceiling
+            .Where(name => !string.IsNullOrWhiteSpace(name) && !existing.Contains(name))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Filter <see cref="ComputeUnmaskedCapabilities"/> to the <c>HumanGate</c> capabilities whose
+    /// unmasking requires owner authentication (RFC 0020 §9.1).
+    /// </summary>
+    public static IReadOnlyList<string> ComputeUnmaskedHumanGateCapabilities(
+        IReadOnlyList<string>? currentUserCapabilities,
+        IReadOnlyList<string> ceiling) =>
+        ComputeUnmaskedCapabilities(currentUserCapabilities, ceiling)
+            .Where(name => Capabilities.TierOf(name)?.TurningOnNeedsOwnerAuth() == true)
+            .ToList();
+
+    /// <summary>
+    /// Deterministic SHA-256 change digest binding a host-verified <see cref="OwnerAuthProof"/> to
+    /// a specific <c>config.json</c> capability repair target, mode, and set of unmasked capabilities.
+    /// </summary>
+    public static string ComputeCapabilityRepairDigest(
+        string configPath,
+        CapabilityRepairMode mode,
+        IReadOnlyList<string> unmaskedCapabilities)
+    {
+        ArgumentNullException.ThrowIfNull(unmaskedCapabilities);
+        var normalizedPath = (configPath ?? string.Empty).Trim().Replace('/', '\\').ToLowerInvariant();
+        var sortedUnmasked = unmaskedCapabilities
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(name => name, StringComparer.Ordinal);
+        var payload = $"browxai-config-repair-v1\npath:{normalizedPath}\nmode:{mode}\nunmasked:{string.Join(",", sortedUnmasked)}\n";
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+    }
 
     public static SavedConfigParseResult ParseSavedConfig(string text) =>
         ParseSavedConfig(Encoding.UTF8.GetBytes(text));

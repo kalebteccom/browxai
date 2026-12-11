@@ -19,13 +19,13 @@ namespace Browxai.Core;
 /// </summary>
 public sealed class AppStrings
 {
-    public const int KeyCount = 1221;
+    public const int KeyCount = 1222;
 
     /// <summary>
     /// Maps each original catalog ID to its MakePRI-safe .resw &lt;data name="..."&gt; key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToReswKey =
-        new Dictionary<string, string>(1221, StringComparer.Ordinal)
+        new Dictionary<string, string>(1222, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor.install.node-too-old.title",
             ["doctor.install.node-too-old.body"] = "doctor.install.node-too-old.body",
@@ -899,6 +899,7 @@ public sealed class AppStrings
             ["windows.settings.storage.workspace-hint"] = "windows.settings.storage.workspace-hint",
             ["windows.settings.storage.extensions-risk"] = "windows.settings.storage.extensions-risk",
             ["windows.settings.storage.profile-hint"] = "windows.settings.storage.profile-hint",
+            ["windows.settings.storage.err-setting-failed"] = "windows.settings.storage.err-setting-failed",
             ["windows.settings.diagnostics.intro"] = "windows.settings.diagnostics.intro",
             ["windows.settings.diagnostics.retention-hint"] = "windows.settings.diagnostics.retention-hint",
             ["windows.settings.diagnostics.log-section"] = "windows.settings.diagnostics.log-section",
@@ -1254,7 +1255,7 @@ public sealed class AppStrings
     /// Maps each original catalog ID to its MRT Core ResourceLoader.GetString(...) forward-slash key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToResourceLoaderKey =
-        new Dictionary<string, string>(1221, StringComparer.Ordinal)
+        new Dictionary<string, string>(1222, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor/install/node-too-old/title",
             ["doctor.install.node-too-old.body"] = "doctor/install/node-too-old/body",
@@ -2128,6 +2129,7 @@ public sealed class AppStrings
             ["windows.settings.storage.workspace-hint"] = "windows/settings/storage/workspace-hint",
             ["windows.settings.storage.extensions-risk"] = "windows/settings/storage/extensions-risk",
             ["windows.settings.storage.profile-hint"] = "windows/settings/storage/profile-hint",
+            ["windows.settings.storage.err-setting-failed"] = "windows/settings/storage/err-setting-failed",
             ["windows.settings.diagnostics.intro"] = "windows/settings/diagnostics/intro",
             ["windows.settings.diagnostics.retention-hint"] = "windows/settings/diagnostics/retention-hint",
             ["windows.settings.diagnostics.log-section"] = "windows/settings/diagnostics/log-section",
@@ -2493,7 +2495,7 @@ public sealed class AppStrings
     /// Always matches windows/Browxai.App/Strings/en-US/Resources.resw 1:1.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> EnglishFallbackTable =
-        new Dictionary<string, string>(1221, StringComparer.Ordinal)
+        new Dictionary<string, string>(1222, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "Node is too old",
             ["doctor.install.node-too-old.body"] = "browxai needs Node 22 or later.",
@@ -3251,7 +3253,7 @@ public sealed class AppStrings
             ["windows.settings.capabilities.tier-default"] = "On by default",
             ["windows.settings.capabilities.tier-standard"] = "Standard access",
             ["windows.settings.capabilities.tier-high-reach"] = "Broad access",
-            ["windows.settings.capabilities.tier-human-gate"] = "Approval check (requires Windows Hello)",
+            ["windows.settings.capabilities.tier-human-gate"] = "High impact: turning on requires sign-in",
             ["windows.settings.cap.read.title"] = "Read web pages",
             ["windows.settings.cap.read.desc"] = "Allows AI tools to read text, layout, and screenshots of open browser pages.",
             ["windows.settings.cap.navigation.title"] = "Navigate between pages",
@@ -3263,7 +3265,7 @@ public sealed class AppStrings
             ["windows.settings.cap.eval.title"] = "Run scripts in web pages",
             ["windows.settings.cap.eval.desc"] = "Allows AI tools to run JavaScript directly inside open web pages, which can read or change anything on those pages.",
             ["windows.settings.cap.byob-attach.title"] = "Attach to your browser",
-            ["windows.settings.cap.byob-attach.desc"] = "Allows AI tools to connect to an already open browser window on your PC and interact with its tabs.",
+            ["windows.settings.cap.byob-attach.desc"] = "Allows AI tools to attach to a browser or app you already run, with your real cookies and logins.",
             ["windows.settings.cap.file-io.title"] = "Download and upload files",
             ["windows.settings.cap.file-io.desc"] = "Allows AI tools to save downloaded files and upload files from your Browxai workspace folder.",
             ["windows.settings.cap.network-body.title"] = "Read network traffic bodies",
@@ -3271,7 +3273,7 @@ public sealed class AppStrings
             ["windows.settings.cap.clipboard.title"] = "Read and write the clipboard",
             ["windows.settings.cap.clipboard.desc"] = "Allows AI tools to copy text to and paste text from the Windows clipboard.",
             ["windows.settings.cap.secrets.title"] = "Use masked session values",
-            ["windows.settings.cap.secrets.desc"] = "Allows AI tools to fill masked secret placeholders into pages without exposing raw secret text in logs.",
+            ["windows.settings.cap.secrets.desc"] = "Allows AI tools to keep registered secrets out of tool output and type real values into pages, but screenshots are not masked.",
             ["windows.settings.cap.extensions.title"] = "Load browser extensions",
             ["windows.settings.cap.extensions.desc"] = "Allows AI tools to launch browser sessions with unpacked extensions from your configured extensions folder.",
             ["windows.settings.cap.stealth.title"] = "Reduce automation signals",
@@ -3288,10 +3290,10 @@ public sealed class AppStrings
             ["windows.settings.cap.native-device.desc"] = "Allows AI tools to open apps and send taps or typing to connected Android devices.",
             ["windows.settings.cap.native-desktop.title"] = "Control Windows apps",
             ["windows.settings.cap.native-desktop.desc"] = "Allows AI tools to read windows and send real mouse or keyboard input to desktop apps you allow.",
-            ["windows.settings.cap.self-approval.title"] = "Auto-approve routine prompts",
-            ["windows.settings.cap.self-approval.desc"] = "Allows AI tools to approve certain confirmation prompts automatically without pausing to ask you.",
-            ["windows.settings.cap.human-gate-override.title"] = "Skip pause-for-human checks",
-            ["windows.settings.cap.human-gate-override.desc"] = "Allows AI tools to bypass manual human-approval pauses in supported flows.",
+            ["windows.settings.cap.self-approval.title"] = "Approve its own confirmation prompts",
+            ["windows.settings.cap.self-approval.desc"] = "Allows the agent to approve the confirmation prompts that hold its own actions without waiting for you.",
+            ["windows.settings.cap.human-gate-override.title"] = "Override permission and picker policies",
+            ["windows.settings.cap.human-gate-override.desc"] = "Allows the agent to set permission, file-picker, and notification policies to allow without asking you.",
             ["windows.settings.capabilities.repair-title"] = "Saved user config capability list",
             ["windows.settings.capabilities.repair-desc"] = "An older saved user config list can narrow the saved capabilities above. You can add missing entries from your saved settings or remove the saved list.",
             ["windows.settings.capabilities.repair-add-missing"] = "Add missing capabilities",
@@ -3301,10 +3303,10 @@ public sealed class AppStrings
             ["windows.settings.capabilities.repair-status-project"] = "A project config capability list is also present and takes priority for that project.",
             ["windows.settings.capabilities.repair-done"] = "Updated the saved user config capability list.",
             ["windows.settings.capabilities.repair-confirm-add-title"] = "Add missing capabilities to user config?",
-            ["windows.settings.capabilities.repair-confirm-add-body"] = "Browxai will update user.capabilities in your user config to include: {items}. Every server reading that file will apply it on next start.",
+            ["windows.settings.capabilities.repair-confirm-add-body"] = "Browxai will update user.capabilities in {path} to include: {items}. Every server reading that file will apply it on next start.",
             ["windows.settings.capabilities.repair-confirm-remove-title"] = "Remove saved capability list?",
-            ["windows.settings.capabilities.repair-confirm-remove-body"] = "Browxai will remove user.capabilities from your user config, which restores: {items}. Every server reading that file will apply it on next start.",
-            ["windows.settings.capabilities.repair-confirm-remove-empty-body"] = "Browxai will remove user.capabilities from your user config. Every server reading that file will apply it on next start.",
+            ["windows.settings.capabilities.repair-confirm-remove-body"] = "Browxai will remove user.capabilities from {path}, which restores: {items}. Every server reading that file will apply it on next start.",
+            ["windows.settings.capabilities.repair-confirm-remove-empty-body"] = "Browxai will remove user.capabilities from {path}. Every server reading that file will apply it on next start.",
             ["windows.settings.capabilities.repair-confirm-auth-note"] = "Because this restores an approval-gate capability, Windows Hello or your Windows password will confirm this change.",
             ["windows.settings.capabilities.repair-confirm-button"] = "Update config",
             ["windows.settings.capabilities.repair-auth-reason"] = "update saved Browxai capability settings",
@@ -3367,6 +3369,7 @@ public sealed class AppStrings
             ["windows.settings.storage.workspace-hint"] = "Must be a dedicated local folder that does not overlap Browxai data or your entire user profile folder.",
             ["windows.settings.storage.extensions-risk"] = "Changing the extensions directory loads browser extensions from a different local folder.",
             ["windows.settings.storage.profile-hint"] = "Optional profile name or absolute path to a dedicated browser profile directory.",
+            ["windows.settings.storage.err-setting-failed"] = "{setting}: {reason}",
             ["windows.settings.diagnostics.intro"] = "Manage log retention and open Browxai's local log folder in Windows Explorer.",
             ["windows.settings.diagnostics.retention-hint"] = "Days to keep diagnostic logs, from 0 to 3650 (default 30; 0 disables automatic cleanup).",
             ["windows.settings.diagnostics.log-section"] = "Background service logs",
