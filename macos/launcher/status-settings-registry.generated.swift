@@ -429,7 +429,7 @@ private func settingSpecsPart2() -> [SettingSpec] {
         gate: .owner, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .desktopApps, control: "app-list",
-        title: "Allowed desktop apps", keywords: ["desktop", "apps", "bundle", "allowlist"],
+        title: "Apps that open without asking", keywords: ["desktop", "apps", "bundle", "prompt", "skip", "allow"],
         exportable: false, status: .settable, hardLine: nil),
     SettingSpec(
         id: "desktop.permaban", env: "BROWX_DESKTOP_PERMABAN", configKey: nil, fileKey: .desktopPermaban,
@@ -1175,7 +1175,7 @@ private func settingSpecsPart9() -> [SettingSpec] {
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: nil, control: nil,
-        title: "Launcher handoff of file-sourced allowed desktop apps", keywords: [],
+        title: "Launcher handoff of file-sourced desktop apps that open without asking", keywords: [],
         exportable: false, status: .notASetting, hardLine: nil),
     SettingSpec(
         id: "internal.desktopAppsTeams", env: "BROWX_DESKTOP_APPS_TEAMS", configKey: nil, fileKey: nil,
@@ -1184,7 +1184,7 @@ private func settingSpecsPart9() -> [SettingSpec] {
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: nil, control: nil,
-        title: "Launcher handoff of verified signer team IDs for allowed desktop apps", keywords: [],
+        title: "Launcher handoff of verified signer team IDs for desktop apps that open without asking", keywords: [],
         exportable: false, status: .notASetting, hardLine: nil),
     SettingSpec(
         id: "internal.desktopAppsExpires", env: "BROWX_DESKTOP_APPS_EXPIRES", configKey: nil, fileKey: nil,

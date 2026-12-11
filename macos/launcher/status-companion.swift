@@ -970,6 +970,8 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         stack.addArrangedSubview(fixedWidth(allowHeader, width))
         stack.addArrangedSubview(fixedWidth(
             wrapped(lists.allowSubtitle, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
+        stack.addArrangedSubview(fixedWidth(
+            wrapped(lists.allowRuleText, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
 
         if lists.allowRows.isEmpty {
             let emptyText = lists.totalAllowCount == 0
@@ -982,6 +984,8 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
             stack.addArrangedSubview(groupedCard(lists.allowRows.map { row in
                 var meta: [String] = []
                 if let signer = row.signerLine { meta.append(signer) }
+                if let riskTag = row.riskTag { meta.append(riskTag) }
+                if let stillAsksTag = row.stillAsksTag { meta.append(stillAsksTag) }
                 if let envTag = row.envTag { meta.append(envTag) }
                 if let conflictTag = row.conflictTag { meta.append(conflictTag) }
                 if let needsVerifyTag = row.needsVerifyTag { meta.append(needsVerifyTag) }

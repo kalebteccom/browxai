@@ -650,11 +650,11 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Pregunta cuando un agente quiere usar una app del teléfono fuera de tu lista. Al desactivarlo, las apps no listadas se rechazan sin preguntar.",
   "approvals.hook.native-device-app.on-risk":
     "Activar esto cambia las apps no listadas del teléfono de rechazo automático a una solicitud de aprobación.",
-  "approvals.hook.native-desktop-app.title": "Apps de Mac fuera de tu lista",
+  "approvals.hook.native-desktop-app.title": "Apps de Mac que necesitan tu visto bueno",
   "approvals.hook.native-desktop-app.desc":
-    "Pregunta cuando un agente quiere usar una app de Mac fuera de tu lista permitida. Al desactivarlo, las apps no listadas o de acceso amplio se rechazan sin preguntar.",
+    "Pregunta cuando un agente quiere usar una app de Mac que no está en tu lista de apps que se abren sin preguntar. Al desactivarlo, esas apps se rechazan sin preguntar.",
   "approvals.hook.native-desktop-app.on-risk":
-    "Activar esto cambia las apps de Mac no listadas de rechazo automático a una solicitud de aprobación.",
+    "Activar esto cambia las apps de Mac que no están en tu lista de rechazo automático a una solicitud de aprobación.",
   "approvals.hook.native-secret-type.title": "Escribir contraseñas guardadas",
   "approvals.hook.native-secret-type.desc":
     "Pregunta antes de rellenar una contraseña guardada en un campo de tu Mac o teléfono.",

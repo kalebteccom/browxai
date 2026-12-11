@@ -12,6 +12,8 @@ extension StatusModelCheck {
         checkDesktopListsPickerFiltering()
         checkDesktopListsMutationsAndAuth()
         checkDesktopListsIOAndLiveSync()
+        checkDesktopListsArcNoPromptEntry()
+        checkDesktopListsNaming()
     }
 
     static func checkDesktopListsPaneViewModel() {
@@ -202,7 +204,7 @@ extension StatusModelCheck {
             bundleId: "com.example.Acme", displayName: "Acme", bundlePath: "/Applications/Acme.app",
             signer: .identifiedDeveloper(name: "Acme", teamID: "ABCDE12345"))
         if case .success(let prep) = prepareDesktopListsChange(.addAllow(acme), input: input, strings: .englishFallback, now: now) {
-            check(prep.needsOwnerAuthentication && prep.authenticationReason == "always allow Acme", "mutation addAllow: requires owner auth")
+            check(prep.needsOwnerAuthentication && prep.authenticationReason == "stop asking for Acme", "mutation addAllow: requires owner auth")
             check(prep.authorizedAllowIds == ["com.example.Acme"], "mutation addAllow: authorizes exact bundleId")
             let added = prep.nextSettings.desktopAlwaysAllow?.last
             check(added?.via == .settings && added?.teamId == "ABCDE12345", "mutation addAllow: records via=settings and teamId")
@@ -216,7 +218,7 @@ extension StatusModelCheck {
             signer: .identifiedDeveloper(name: "Bank", teamID: "BBBBB11111"))
         if case .success(let prepConflict) = prepareDesktopListsChange(.addAllow(bank), input: input, strings: .englishFallback, now: now) {
             check(
-                prepConflict.confirmation.paragraphs.contains { $0.contains("currently blocked") },
+                prepConflict.confirmation.paragraphs.contains { $0.contains("is blocked, so it stays blocked") },
                 "mutation addAllow conflict: shows conflict note")
             check(
                 prepConflict.nextSettings.permabannedDesktopIds == ["com.example.Bank"],
@@ -248,8 +250,8 @@ extension StatusModelCheck {
         if case .success(let prepTerm) = prepareDesktopListsChange(.addAllow(terminal), input: input, strings: .englishFallback, now: now) {
             check(
                 prepTerm.needsOwnerAuthentication && prepTerm.warns && prepTerm.allowHighReach
-                    && prepTerm.authenticationReason == "always allow Terminal"
-                    && prepTerm.confirmation.paragraphs.first == "Terminal is a terminal. Stays allowed until removed; notifies on use."
+                    && prepTerm.authenticationReason == "stop asking for Terminal"
+                    && prepTerm.confirmation.paragraphs.first == "Terminal is a terminal. Agents will open it with no prompt."
                     && prepTerm.nextSettings.desktopAlwaysAllow?.last == DesktopAlwaysAllowEntry(id: "com.apple.Terminal", added: ts, via: .settings, teamId: "apple"),
                 "mutation addAllow P8: prepares signed table-listed Terminal with warning, owner auth, and verified teamId")
         } else {
@@ -329,7 +331,7 @@ extension StatusModelCheck {
             bundleId: "com.apple.Notes", displayName: "Notes", bundlePath: "/System/Applications/Notes.app", signer: .apple)
         if case .success(let prepBan) = prepareDesktopListsChange(.addBan(notesCand), input: input, strings: .englishFallback, now: now) {
             check(!prepBan.needsOwnerAuthentication, "mutation addBan: requires NO owner auth")
-            check(prepBan.confirmation.paragraphs.contains { $0.contains("Always Allowed") }, "mutation addBan: shows overridesAllow conflict note")
+            check(prepBan.confirmation.paragraphs.contains { $0.contains("opens without asking") }, "mutation addBan: shows overridesAllow conflict note")
             check(prepBan.nextSettings.desktopApp == nil, "mutation addBan: clears default app if newly banned")
             check(prepBan.nextSettings.allowedDesktopIds == ["com.apple.Notes"], "mutation addBan: keeps allow list entry (Permaban wins in R3)")
         } else {
@@ -356,7 +358,7 @@ extension StatusModelCheck {
                 runDesktopListsChangeGate(prepAdd, confirm: { _ in true }, authenticator: auth, strings: .englishFallback) {
                     gateResult = $0
                 }
-                check(auth.reasons == ["always allow Acme"], "gate (\(authOutcome)): calls authenticator with localized reason")
+                check(auth.reasons == ["stop asking for Acme"], "gate (\(authOutcome)): calls authenticator with localized reason")
                 auth.finish(authOutcome)
                 if case .refused = gateResult {
                     check(true, "gate (\(authOutcome)): refuses without writing")
@@ -560,5 +562,190 @@ extension StatusModelCheck {
         check(
             pushed.last == OperatorDesktopLists(alwaysAllow: [], permaban: [], alwaysAllowTeams: [:]),
             "lists IO: revokeAll pushes empty file allows and empty teams")
+    }
+
+    /// A high-reach app (Arc, a browser) goes onto the no-prompt list from Settings:
+    /// picker offers it, the sheet says the plain risk, one owner authentication bound
+    /// to this exact change signs it, the entry records via settings with the signer
+    /// team, and the live frame carries it. Replays and TOCTOU swaps still fail closed.
+    static func checkDesktopListsArcNoPromptEntry() {
+        let fm = FileManager.default
+        guard let basePath = makeTempHome("p7-lists-arc") else {
+            check(false, "arc: temp home")
+            return
+        }
+        defer { try? fm.removeItem(atPath: basePath) }
+        chmod(basePath, 0o700)
+        try? fm.createDirectory(
+            atPath: basePath + "/Library/Application Support",
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+
+        let arcId = "company.thebrowser.Browser"
+        let arcSigner = DesktopAppSigner.identifiedDeveloper(name: "The Browser Company", teamID: "ARCDE12345")
+        let now = Date(timeIntervalSince1970: 1_796_724_120)
+        let fixedKey = Data(repeating: 0x77, count: desktopSealKeyBytes)
+        let kc = InMemoryDesktopSealKeychainStore(.missing)
+        let fakeFacts = FakeDesktopAppFactsProvider()
+        fakeFacts.factsByBundleID[arcId] = DesktopAppFacts(
+            displayName: "Arc", signer: arcSigner, bundlePath: "/Applications/Arc.app")
+        let queue = DispatchQueue(label: "test.p7.arc.auth")
+        let arc = InstalledAppCandidate(
+            bundleId: arcId, displayName: "Arc", bundlePath: "/Applications/Arc.app", signer: arcSigner)
+
+        check(arc.highReachCategory == "browser", "arc: classified as a browser (high-reach)")
+        check(
+            filterInstalledAppsForAllowPicker(candidates: [arc], existingFileAllows: []).map(\.bundleId) == [arcId],
+            "arc: the no-prompt list picker offers Arc by default")
+        check(
+            desktopPickerItemTitle(arc, strings: .englishFallback) == "Arc (a web browser, By The Browser Company.)",
+            "arc: picker title names the risk class and signer, no bundle id")
+
+        let input0 = readDesktopListsPaneInput(
+            environment: [:], keychain: kc, facts: fakeFacts, liveChannelConnected: true, home: basePath)
+        guard case .success(let prep) = prepareDesktopListsChange(.addAllow(arc), input: input0, strings: .englishFallback, now: now)
+        else {
+            check(false, "arc: addAllow prepares from Settings")
+            return
+        }
+        check(prep.needsOwnerAuthentication && prep.warns && prep.allowHighReach, "arc: widening, warns, owner authentication required")
+        check(prep.authorizedAllowIds == [arcId], "arc: authorizes exactly Arc")
+        check(
+            prep.changeDigest == desktopListsChangeDigest(
+                operation: "addAllow", targetIds: [arcId], expectedTeams: [arcId: "ARCDE12345"]),
+            "arc: owner authentication is bound to this exact change")
+        check(
+            prep.confirmation.paragraphs == [
+                "Arc is a web browser. Agents will open it with no prompt.",
+                "Agents can control it and read what is on its screen, which can reach other apps and signed-in accounts.",
+                "It stays on the list until you remove it. Each use shows a notice and is logged.",
+                "Next, confirm with Touch ID, your Apple Watch, or your Mac password.",
+            ] && prep.confirmation.title == "Skip asking for Arc?"
+                && prep.confirmation.confirmLabel == "Add to list",
+            "arc: confirm sheet states the plain risk before authentication")
+        let entry = prep.nextSettings.desktopAlwaysAllow?.last
+        check(
+            entry?.id == arcId && entry?.via == .settings && entry?.teamId == "ARCDE12345",
+            "arc: entry is recorded via settings with the verified signer team")
+
+        func mintProof(_ prepared: PreparedDesktopListsChange) -> OwnerAuthProof? {
+            let auth = FakeApprovalAuthenticator(queue: queue)
+            var out: DesktopListsChangeGateOutcome?
+            runDesktopListsChangeGate(prepared, confirm: { _ in true }, authenticator: auth, strings: .englishFallback) {
+                out = $0
+            }
+            check(auth.reasons == ["stop asking for Arc"], "arc: Touch ID reason names the change")
+            auth.finish(.authenticated)
+            if case .proceed(let proof) = out { return proof }
+            return nil
+        }
+
+        // No proof writes nothing.
+        let noProof = performDesktopListsWrite(
+            prep, authProof: nil, facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: basePath, now: now, generateKey: { fixedKey }, sendLiveLists: { _ in true })
+        check(
+            noProof == .refused("Verification is required before saving this change.")
+                && readDaemonSettings(home: basePath) == .absent,
+            "arc: no owner proof writes nothing")
+
+        // A bundle swapped to a different signer between the picker and the write is refused.
+        fakeFacts.factsByBundleID[arcId] = DesktopAppFacts(
+            displayName: "Arc", signer: .identifiedDeveloper(name: "Other", teamID: "OTHER12345"),
+            bundlePath: "/Applications/Arc.app")
+        let swapped = performDesktopListsWrite(
+            prep, authProof: mintProof(prep), facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: basePath, now: now, generateKey: { fixedKey }, sendLiveLists: { _ in true })
+        check(
+            swapped == .refused("Could not verify Arc's app signature. Nothing was saved.")
+                && readDaemonSettings(home: basePath) == .absent,
+            "arc: signer swapped before the write is refused")
+        fakeFacts.factsByBundleID[arcId] = DesktopAppFacts(
+            displayName: "Arc", signer: arcSigner, bundlePath: "/Applications/Arc.app")
+
+        let proof = mintProof(prep)
+        var pushed: [OperatorDesktopLists] = []
+        let saved = performDesktopListsWrite(
+            prep, authProof: proof, facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
+            sendLiveLists: { lists in pushed.append(lists); return true })
+        check(saved == .saved(liveSynced: true) && proof?.isConsumed == true, "arc: saved with one single-use proof")
+        check(
+            pushed.last == OperatorDesktopLists(
+                alwaysAllow: [arcId], permaban: [], alwaysAllowTeams: [arcId: "ARCDE12345"]),
+            "arc: live frame carries Arc and its signer team so the daemon allows it as a saved high-reach app")
+        let replay = performDesktopListsWrite(
+            prep, authProof: proof, facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: basePath, now: now, generateKey: { fixedKey }, sendLiveLists: { _ in true })
+        check(replay == .refused("Verification is required before saving this change."), "arc: a used proof cannot be replayed")
+
+        // The pane shows it with its risk and no "still asks" tag; the same app from the environment only still asks.
+        let input1 = readDesktopListsPaneInput(
+            environment: [:], keychain: kc, facts: fakeFacts, liveChannelConnected: true, home: basePath)
+        let pane = buildDesktopListsPane(input1, strings: .englishFallback)
+        check(
+            pane.allowRows.count == 1 && pane.allowRows[0].displayName == "Arc"
+                && pane.allowRows[0].riskTag == "Broad access: a web browser"
+                && pane.allowRows[0].stillAsksTag == nil && pane.allowRows[0].removeButton != nil,
+            "arc: pane row shows the risk class, no still-asks tag, and Remove")
+        let envOnly = readDesktopListsPaneInput(
+            environment: [desktopAppsEnvKey: arcId], keychain: InMemoryDesktopSealKeychainStore(.missing), facts: fakeFacts,
+            liveChannelConnected: true, home: basePath + "/none")
+        let envPane = buildDesktopListsPane(envOnly, strings: .englishFallback)
+        check(
+            envPane.allowRows.count == 1 && envPane.allowRows[0].fromEnv && !envPane.allowRows[0].fromFile
+                && envPane.allowRows[0].stillAsksTag == "Still asks each time",
+            "arc: environment-only high-reach row says it still asks each time")
+
+        // Adding it twice is a duplicate; a person's block on the same app still shows and still wins.
+        check(
+            prepareDesktopListsChange(.addAllow(arc), input: input1, strings: .englishFallback, now: now) == .failure(.duplicate),
+            "arc: adding it twice is a duplicate")
+        var bannedInput = input1
+        bannedInput.inheritedBans = [arcId]
+        if case .success(let removal) = prepareDesktopListsChange(
+            .removeAllow(bundleId: arcId, facts: nil), input: bannedInput, strings: .englishFallback, now: now)
+        {
+            check(!removal.needsOwnerAuthentication, "arc: removing from the list narrows, no owner authentication")
+        } else {
+            check(false, "arc: removeAllow prepares")
+        }
+        check(
+            buildDesktopListsPane(bannedInput, strings: .englishFallback).allowRows.first?.isConflicted == true,
+            "arc: a blocked app on the list shows the conflict and the block still wins")
+    }
+
+    /// The pane says what the list is for, in plain words, in both languages.
+    static func checkDesktopListsNaming() {
+        let input = DesktopListsPaneInput(
+            settingsFile: .absent, keychain: .missing, usage: nil,
+            inheritedAllows: [], inheritedBans: [], appFacts: [:], liveChannelConnected: true)
+        let en = buildDesktopListsPane(input, strings: .englishFallback)
+        check(en.allowTitle == "Apps that open without asking", "naming: English list title")
+        check(en.allowSubtitle == "Agents open these apps with no prompt and no Touch ID.", "naming: English subtitle")
+        check(
+            en.allowRuleText == "Every other app is still allowed, but Browxai asks you first. Blocked apps stay blocked.",
+            "naming: English rule line says other apps ask and blocked apps stay blocked")
+        check(en.addAllowButton.title == "Add to list", "naming: English add button")
+        let table = readStringsTable("macos/launcher/es.lproj/Localizable.strings")
+        let es = buildDesktopListsPane(input, strings: AppStrings.fromTable(table))
+        check(es.allowTitle == "Apps que se abren sin preguntar", "naming: Spanish list title")
+        check(
+            es.allowRuleText.contains("también están permitidas") && es.allowRuleText.contains("siguen bloqueadas"),
+            "naming: Spanish rule line")
+        let everyText = [en.allowTitle, en.allowSubtitle, en.allowRuleText, en.allowEmptyText, en.addAllowButton.title,
+            es.allowTitle, es.allowSubtitle, es.allowRuleText, es.allowEmptyText, es.addAllowButton.title]
+        check(
+            !everyText.contains { $0.lowercased().contains("always allow") || $0.lowercased().contains("siempre permitida") },
+            "naming: no pane text calls the list always allowed")
+        let refusals: [DesktopListsChangeRefusal] = [
+            .unsignedNotAllowed, .duplicate, .highReachNotAllowed, .builtInBan, .tooManyEntries, .fileUnusable,
+        ]
+        let messages = Set(refusals.map { desktopListsRefusalMessage($0, strings: .englishFallback) })
+        check(messages.count == refusals.count, "naming: each fixable refusal has its own plain sentence")
+        check(
+            desktopListsRefusalMessage(.busy, strings: .englishFallback)
+                == "Could not apply that desktop app change. Reload and try again.",
+            "naming: stale-state refusal keeps the reload line")
     }
 }

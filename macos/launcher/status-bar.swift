@@ -1702,8 +1702,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             return
         }
         switch prepareDesktopListsChange(mutation, input: input, strings: strings) {
-        case .failure:
-            lastFeedback = ActionFeedback(message: strings.text("settings.desktopApps.applyFailed"))
+        case .failure(let refusal):
+            lastFeedback = ActionFeedback(message: desktopListsRefusalMessage(refusal, strings: strings))
             renderCurrentState()
         case .success(let prepared):
             runDesktopListsChangeGate(

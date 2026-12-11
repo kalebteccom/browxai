@@ -132,8 +132,8 @@ extension StatusModelCheck {
         check(enAlert.title == "Let AI use Notes?" && esAlert.title == "¿Permitir usar Notes?", "app strings: localized prompt titles")
         check(enAlert.buttons == ["Deny", "Allow"] && esAlert.buttons == ["Rechazar", "Permitir"], "app strings: localized buttons")
         check(
-            enAlert.alwaysLabel == "Always allow Notes" && esAlert.alwaysLabel == "Permitir siempre Notes",
-            "app strings: localized Always allow label")
+            enAlert.alwaysLabel == "Don't ask again for Notes" && esAlert.alwaysLabel == "No preguntar por Notes",
+            "app strings: localized no-prompt checkbox label")
         check(
             !enAlert.informative.contains("com.example.Notes") && !esAlert.informative.contains("com.example.Notes"),
             "app strings: bundle ID never appears in English or Spanish prompt")

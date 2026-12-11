@@ -1021,13 +1021,13 @@
     <value>Turning this on changes unlisted phone apps from automatic refusal to an approval prompt.</value>
   </data>
   <data name="approvals.hook.native-desktop-app.title" xml:space="preserve">
-    <value>Mac apps off your list</value>
+    <value>Mac apps that need your OK</value>
   </data>
   <data name="approvals.hook.native-desktop-app.desc" xml:space="preserve">
-    <value>Asks when an agent wants a Mac app not on your always allowed list. When off, unlisted or broad-access Mac apps are refused with no prompt.</value>
+    <value>Asks when an agent wants a Mac app that is not on your list of apps that open without asking. When off, those apps are refused with no prompt.</value>
   </data>
   <data name="approvals.hook.native-desktop-app.on-risk" xml:space="preserve">
-    <value>Turning this on changes unlisted Mac apps from automatic refusal to an approval prompt.</value>
+    <value>Turning this on changes Mac apps not on your list from automatic refusal to an approval prompt.</value>
   </data>
   <data name="approvals.hook.native-secret-type.title" xml:space="preserve">
     <value>Typing saved passwords</value>
@@ -3364,13 +3364,13 @@
     <value>Touch ID, Apple Watch, or Mac password confirms Allow.</value>
   </data>
   <data name="prompt.desktop.always.label" xml:space="preserve">
-    <value>Always allow {appName}</value>
+    <value>Don't ask again for {appName}</value>
   </data>
   <data name="prompt.desktop.always.help" xml:space="preserve">
-    <value>Skip future prompts for {appName}. Remove anytime in {settingsPlace}.</value>
+    <value>Adds {appName} to Apps that open without asking. Remove it in {settingsPlace}.</value>
   </data>
   <data name="prompt.desktop.always.helpHighReach" xml:space="preserve">
-    <value>AI can open {appName} without asking. Remove in {settingsPlace}. Notices on use.</value>
+    <value>AI opens {appName} with no prompt. Each use is noted. Remove in {settingsPlace}.</value>
   </data>
   <data name="prompt.button.deny" xml:space="preserve">
     <value>Deny</value>
@@ -3385,7 +3385,7 @@
     <value>let AI open {appName}</value>
   </data>
   <data name="prompt.desktop.authReason.always" xml:space="preserve">
-    <value>always allow {appName}</value>
+    <value>stop asking for {appName}</value>
   </data>
   <data name="prompt.appNameFallback" xml:space="preserve">
     <value>an unnamed app</value>
@@ -3613,16 +3613,25 @@
     <value>Settings &gt; Desktop Apps</value>
   </data>
   <data name="settings.desktopApps.allow.title" xml:space="preserve">
-    <value>Always Allowed Apps</value>
+    <value>Apps that open without asking</value>
   </data>
   <data name="settings.desktopApps.allow.subtitle" xml:space="preserve">
-    <value>AI agents can open these apps without asking or needing Touch ID.</value>
+    <value>Agents open these apps with no prompt and no Touch ID.</value>
+  </data>
+  <data name="settings.desktopApps.allow.rule" xml:space="preserve">
+    <value>Every other app is still allowed, but Browxai asks you first. Blocked apps stay blocked.</value>
   </data>
   <data name="settings.desktopApps.allow.empty" xml:space="preserve">
-    <value>No apps here yet. Browxai will ask you each time an agent wants to use an app.</value>
+    <value>No apps here yet. Browxai asks you before an agent opens any app. Add one you trust to skip that.</value>
   </data>
   <data name="settings.desktopApps.allow.row" xml:space="preserve">
-    <value>{appName} is always allowed.</value>
+    <value>{appName} opens without asking.</value>
+  </data>
+  <data name="settings.desktopApps.allow.riskTag" xml:space="preserve">
+    <value>Broad access: {riskClass}</value>
+  </data>
+  <data name="settings.desktopApps.allow.stillAsksTag" xml:space="preserve">
+    <value>Still asks each time</value>
   </data>
   <data name="settings.desktopApps.allow.envTag" xml:space="preserve">
     <value>From environment</value>
@@ -3640,16 +3649,22 @@
     <value>Asks until verified</value>
   </data>
   <data name="settings.desktopApps.allow.add.title" xml:space="preserve">
-    <value>Always allow {appName}?</value>
+    <value>Skip asking for {appName}?</value>
   </data>
   <data name="settings.desktopApps.allow.add.body" xml:space="preserve">
-    <value>AI agents will be able to use {appName} anytime without asking you first.</value>
+    <value>Agents will open {appName} with no prompt. Every other app still asks.</value>
   </data>
   <data name="settings.desktopApps.allow.add.bodyHighReach" xml:space="preserve">
-    <value>{appName} is {riskClass}. Stays allowed until removed; notifies on use.</value>
+    <value>{appName} is {riskClass}. Agents will open it with no prompt.</value>
+  </data>
+  <data name="settings.desktopApps.allow.add.riskLine" xml:space="preserve">
+    <value>Agents can control it and read what is on its screen, which can reach other apps and signed-in accounts.</value>
+  </data>
+  <data name="settings.desktopApps.allow.add.staysLine" xml:space="preserve">
+    <value>It stays on the list until you remove it. Each use shows a notice and is logged.</value>
   </data>
   <data name="settings.desktopApps.allow.add.conflictNote" xml:space="preserve">
-    <value>{appName} is currently blocked, so it stays blocked until you unblock it.</value>
+    <value>{appName} is blocked, so it stays blocked until you unblock it.</value>
   </data>
   <data name="settings.desktopApps.allow.add.authNote" xml:space="preserve">
     <value>Next, confirm with Touch ID, your Apple Watch, or your Mac password.</value>
@@ -3658,13 +3673,13 @@
     <value>Cancel</value>
   </data>
   <data name="settings.desktopApps.allow.add.confirm" xml:space="preserve">
-    <value>Always Allow</value>
+    <value>Add to list</value>
   </data>
   <data name="settings.desktopApps.allow.remove.title" xml:space="preserve">
     <value>Remove {appName}?</value>
   </data>
   <data name="settings.desktopApps.allow.remove.body" xml:space="preserve">
-    <value>Browxai will ask for your approval next time an agent wants to use {appName}.</value>
+    <value>Browxai will ask before an agent opens {appName} again.</value>
   </data>
   <data name="settings.desktopApps.allow.remove.envStillActive" xml:space="preserve">
     <value>{appName} is also set by your environment, so that rule stays active.</value>
@@ -3676,13 +3691,13 @@
     <value>Remove</value>
   </data>
   <data name="settings.desktopApps.allow.revokeAll.title" xml:space="preserve">
-    <value>Remove all always allowed apps?</value>
+    <value>Remove every app from this list?</value>
   </data>
   <data name="settings.desktopApps.allow.revokeAll.body.one" xml:space="preserve">
-    <value>This removes {count} saved app. Browxai will ask before an agent opens it again.</value>
+    <value>This removes {count} app from the list. Browxai will ask before an agent opens it again.</value>
   </data>
   <data name="settings.desktopApps.allow.revokeAll.body.other" xml:space="preserve">
-    <value>This removes {count} saved apps. Browxai will ask before an agent opens them again.</value>
+    <value>This removes {count} apps from the list. Browxai will ask before an agent opens them again.</value>
   </data>
   <data name="settings.desktopApps.allow.revokeAll.cancel" xml:space="preserve">
     <value>Cancel</value>
@@ -3715,7 +3730,7 @@
     <value>AI agents won't be able to open {appName}, and Browxai won't prompt you for it.</value>
   </data>
   <data name="settings.desktopApps.ban.add.overridesAllow" xml:space="preserve">
-    <value>{appName} is on Always Allowed. Blocking it takes priority right away.</value>
+    <value>{appName} opens without asking today. Blocking it wins right away.</value>
   </data>
   <data name="settings.desktopApps.ban.add.cancel" xml:space="preserve">
     <value>Cancel</value>
@@ -3739,7 +3754,7 @@
     <value>Unblock</value>
   </data>
   <data name="settings.desktopApps.authReason.allowAdd" xml:space="preserve">
-    <value>always allow {appName}</value>
+    <value>stop asking for {appName}</value>
   </data>
   <data name="settings.desktopApps.authReason.banRemove" xml:space="preserve">
     <value>unblock {appName}</value>
@@ -3751,7 +3766,7 @@
     <value>Saved app permissions were paused</value>
   </data>
   <data name="settings.desktopApps.sealBroken.body" xml:space="preserve">
-    <value>Browxai couldn't verify your saved Always Allowed list. Blocked apps still apply.</value>
+    <value>Browxai couldn't verify your list of apps that open without asking. Blocked apps still apply.</value>
   </data>
   <data name="settings.desktopApps.sealBroken.button" xml:space="preserve">
     <value>Review</value>
@@ -3782,6 +3797,24 @@
   </data>
   <data name="settings.desktopApps.pickerEmpty" xml:space="preserve">
     <value>No eligible installed apps found.</value>
+  </data>
+  <data name="settings.desktopApps.refused.unsigned" xml:space="preserve">
+    <value>Browxai can only add apps with a verified developer signature. Nothing was changed.</value>
+  </data>
+  <data name="settings.desktopApps.refused.duplicate" xml:space="preserve">
+    <value>That app is already on the list. Nothing was changed.</value>
+  </data>
+  <data name="settings.desktopApps.refused.devTool" xml:space="preserve">
+    <value>Developer tools keep asking each time, so this app can't be added. Nothing was changed.</value>
+  </data>
+  <data name="settings.desktopApps.refused.builtIn" xml:space="preserve">
+    <value>Browxai always blocks that app for safety, so it can't be added.</value>
+  </data>
+  <data name="settings.desktopApps.refused.full" xml:space="preserve">
+    <value>The list is full. Remove an app first.</value>
+  </data>
+  <data name="settings.desktopApps.refused.fileUnusable" xml:space="preserve">
+    <value>The settings file can't be used right now. Nothing was changed.</value>
   </data>
   <data name="settings.capability.turnOn.title" xml:space="preserve">
     <value>Turn on {featureName}?</value>
@@ -3871,10 +3904,10 @@
     <value>Allowed {appName} once, but couldn't save it. Next time will ask.</value>
   </data>
   <data name="prompt.desktop.persistSaved" xml:space="preserve">
-    <value>{appName} was added to Always Allowed Apps.</value>
+    <value>{appName} now opens without asking.</value>
   </data>
   <data name="prompt.desktop.alwaysUsed.self" xml:space="preserve">
-    <value>An AI agent opened {appName} using your Always Allowed setting.</value>
+    <value>An AI agent opened {appName} without asking (it is on your list).</value>
     <comment>MakePRI .self suffix for colliding parent key prompt.desktop.alwaysUsed</comment>
   </data>
   <data name="prompt.desktop.alwaysUsed.action" xml:space="preserve">

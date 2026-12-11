@@ -638,11 +638,11 @@ export const EN = {
     "Asks when an agent wants a phone app not on your allowed device apps list. When off, unlisted phone apps are refused with no prompt.",
   "approvals.hook.native-device-app.on-risk":
     "Turning this on changes unlisted phone apps from automatic refusal to an approval prompt.",
-  "approvals.hook.native-desktop-app.title": "Mac apps off your list",
+  "approvals.hook.native-desktop-app.title": "Mac apps that need your OK",
   "approvals.hook.native-desktop-app.desc":
-    "Asks when an agent wants a Mac app not on your always allowed list. When off, unlisted or broad-access Mac apps are refused with no prompt.",
+    "Asks when an agent wants a Mac app that is not on your list of apps that open without asking. When off, those apps are refused with no prompt.",
   "approvals.hook.native-desktop-app.on-risk":
-    "Turning this on changes unlisted Mac apps from automatic refusal to an approval prompt.",
+    "Turning this on changes Mac apps not on your list from automatic refusal to an approval prompt.",
   "approvals.hook.native-secret-type.title": "Typing saved passwords",
   "approvals.hook.native-secret-type.desc":
     "Asks before filling a saved password into a field on your Mac or phone.",

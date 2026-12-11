@@ -1021,13 +1021,13 @@
     <value>Activar esto cambia las apps no listadas del teléfono de rechazo automático a una solicitud de aprobación.</value>
   </data>
   <data name="approvals.hook.native-desktop-app.title" xml:space="preserve">
-    <value>Apps de Mac fuera de tu lista</value>
+    <value>Apps de Mac que necesitan tu visto bueno</value>
   </data>
   <data name="approvals.hook.native-desktop-app.desc" xml:space="preserve">
-    <value>Pregunta cuando un agente quiere usar una app de Mac fuera de tu lista permitida. Al desactivarlo, las apps no listadas o de acceso amplio se rechazan sin preguntar.</value>
+    <value>Pregunta cuando un agente quiere usar una app de Mac que no está en tu lista de apps que se abren sin preguntar. Al desactivarlo, esas apps se rechazan sin preguntar.</value>
   </data>
   <data name="approvals.hook.native-desktop-app.on-risk" xml:space="preserve">
-    <value>Activar esto cambia las apps de Mac no listadas de rechazo automático a una solicitud de aprobación.</value>
+    <value>Activar esto cambia las apps de Mac que no están en tu lista de rechazo automático a una solicitud de aprobación.</value>
   </data>
   <data name="approvals.hook.native-secret-type.title" xml:space="preserve">
     <value>Escribir contraseñas guardadas</value>
@@ -3364,13 +3364,13 @@
     <value>Touch ID, Apple Watch o contraseña confirman Permitir.</value>
   </data>
   <data name="prompt.desktop.always.label" xml:space="preserve">
-    <value>Permitir siempre {appName}</value>
+    <value>No preguntar por {appName}</value>
   </data>
   <data name="prompt.desktop.always.help" xml:space="preserve">
-    <value>No preguntar más por {appName}. Quítalo en {settingsPlace}.</value>
+    <value>Añade {appName} a la lista sin preguntar. Quítala en {settingsPlace}.</value>
   </data>
   <data name="prompt.desktop.always.helpHighReach" xml:space="preserve">
-    <value>La IA abre {appName} sin preguntar. Quítala en {settingsPlace}. Con avisos.</value>
+    <value>La IA abre {appName} sin preguntar y lo avisa. Quítala en {settingsPlace}.</value>
   </data>
   <data name="prompt.button.deny" xml:space="preserve">
     <value>Rechazar</value>
@@ -3385,7 +3385,7 @@
     <value>abrir {appName} una vez</value>
   </data>
   <data name="prompt.desktop.authReason.always" xml:space="preserve">
-    <value>permitir siempre {appName}</value>
+    <value>no preguntar por {appName}</value>
   </data>
   <data name="prompt.appNameFallback" xml:space="preserve">
     <value>una app sin nombre</value>
@@ -3613,16 +3613,25 @@
     <value>Ajustes &gt; Apps de escritorio</value>
   </data>
   <data name="settings.desktopApps.allow.title" xml:space="preserve">
-    <value>Apps siempre permitidas</value>
+    <value>Apps que se abren sin preguntar</value>
   </data>
   <data name="settings.desktopApps.allow.subtitle" xml:space="preserve">
-    <value>Los agentes de IA pueden abrir estas apps sin preguntar ni pedir Touch ID.</value>
+    <value>Los agentes abren estas apps sin preguntar y sin pedir Touch ID.</value>
+  </data>
+  <data name="settings.desktopApps.allow.rule" xml:space="preserve">
+    <value>Las demás apps también están permitidas, pero Browxai te pregunta antes. Las bloqueadas siguen bloqueadas.</value>
   </data>
   <data name="settings.desktopApps.allow.empty" xml:space="preserve">
-    <value>Aún no hay apps aquí. Browxai te preguntará cada vez que un agente quiera usar una app.</value>
+    <value>Aún no hay apps aquí. Browxai te pregunta antes de que un agente abra cualquier app. Añade una de confianza para evitarlo.</value>
   </data>
   <data name="settings.desktopApps.allow.row" xml:space="preserve">
-    <value>{appName} siempre está permitida.</value>
+    <value>{appName} se abre sin preguntar.</value>
+  </data>
+  <data name="settings.desktopApps.allow.riskTag" xml:space="preserve">
+    <value>Acceso amplio: {riskClass}</value>
+  </data>
+  <data name="settings.desktopApps.allow.stillAsksTag" xml:space="preserve">
+    <value>Sigue preguntando cada vez</value>
   </data>
   <data name="settings.desktopApps.allow.envTag" xml:space="preserve">
     <value>Del entorno</value>
@@ -3640,16 +3649,22 @@
     <value>Pregunta hasta verificar</value>
   </data>
   <data name="settings.desktopApps.allow.add.title" xml:space="preserve">
-    <value>¿Permitir siempre {appName}?</value>
+    <value>¿No preguntar por {appName}?</value>
   </data>
   <data name="settings.desktopApps.allow.add.body" xml:space="preserve">
-    <value>Los agentes de IA podrán usar {appName} en cualquier momento sin preguntarte.</value>
+    <value>Los agentes abrirán {appName} sin preguntar. Las demás apps siguen preguntando.</value>
   </data>
   <data name="settings.desktopApps.allow.add.bodyHighReach" xml:space="preserve">
-    <value>{appName} es {riskClass}. Sigue permitida hasta quitarla; avisa al usarla.</value>
+    <value>{appName} es {riskClass}. Los agentes la abrirán sin preguntar.</value>
+  </data>
+  <data name="settings.desktopApps.allow.add.riskLine" xml:space="preserve">
+    <value>Los agentes pueden controlarla y leer lo que muestra su pantalla, lo que puede llegar a otras apps y cuentas abiertas.</value>
+  </data>
+  <data name="settings.desktopApps.allow.add.staysLine" xml:space="preserve">
+    <value>Sigue en la lista hasta que la quites. Cada uso muestra un aviso y queda registrado.</value>
   </data>
   <data name="settings.desktopApps.allow.add.conflictNote" xml:space="preserve">
-    <value>{appName} está bloqueada ahora, así que seguirá bloqueada hasta desbloquearla.</value>
+    <value>{appName} está bloqueada, así que seguirá bloqueada hasta que la desbloquees.</value>
   </data>
   <data name="settings.desktopApps.allow.add.authNote" xml:space="preserve">
     <value>A continuación, confirma con Touch ID, tu Apple Watch o tu contraseña del Mac.</value>
@@ -3658,13 +3673,13 @@
     <value>Cancelar</value>
   </data>
   <data name="settings.desktopApps.allow.add.confirm" xml:space="preserve">
-    <value>Permitir siempre</value>
+    <value>Añadir a la lista</value>
   </data>
   <data name="settings.desktopApps.allow.remove.title" xml:space="preserve">
     <value>¿Quitar {appName}?</value>
   </data>
   <data name="settings.desktopApps.allow.remove.body" xml:space="preserve">
-    <value>Browxai te pedirá permiso la próxima vez que un agente quiera usar {appName}.</value>
+    <value>Browxai preguntará antes de que un agente vuelva a abrir {appName}.</value>
   </data>
   <data name="settings.desktopApps.allow.remove.envStillActive" xml:space="preserve">
     <value>{appName} también viene del entorno, así que esa regla seguirá activa.</value>
@@ -3676,13 +3691,13 @@
     <value>Quitar</value>
   </data>
   <data name="settings.desktopApps.allow.revokeAll.title" xml:space="preserve">
-    <value>¿Quitar todas las apps permitidas?</value>
+    <value>¿Quitar todas las apps de esta lista?</value>
   </data>
   <data name="settings.desktopApps.allow.revokeAll.body.one" xml:space="preserve">
-    <value>Esto quitará {count} app guardada. Browxai preguntará antes de abrirla de nuevo.</value>
+    <value>Esto quita {count} app de la lista. Browxai preguntará antes de que un agente la abra de nuevo.</value>
   </data>
   <data name="settings.desktopApps.allow.revokeAll.body.other" xml:space="preserve">
-    <value>Esto quitará {count} apps guardadas. Browxai preguntará antes de abrirlas de nuevo.</value>
+    <value>Esto quita {count} apps de la lista. Browxai preguntará antes de que un agente las abra de nuevo.</value>
   </data>
   <data name="settings.desktopApps.allow.revokeAll.cancel" xml:space="preserve">
     <value>Cancelar</value>
@@ -3715,7 +3730,7 @@
     <value>Los agentes de IA no podrán abrir {appName} y Browxai no te preguntará por ella.</value>
   </data>
   <data name="settings.desktopApps.ban.add.overridesAllow" xml:space="preserve">
-    <value>{appName} está en siempre permitidas. Bloquearla tiene prioridad de inmediato.</value>
+    <value>{appName} se abre sin preguntar hoy. Bloquearla gana de inmediato.</value>
   </data>
   <data name="settings.desktopApps.ban.add.cancel" xml:space="preserve">
     <value>Cancelar</value>
@@ -3739,7 +3754,7 @@
     <value>Desbloquear</value>
   </data>
   <data name="settings.desktopApps.authReason.allowAdd" xml:space="preserve">
-    <value>permitir siempre {appName}</value>
+    <value>no preguntar por {appName}</value>
   </data>
   <data name="settings.desktopApps.authReason.banRemove" xml:space="preserve">
     <value>desbloquear {appName}</value>
@@ -3751,7 +3766,7 @@
     <value>Se pausaron los permisos guardados</value>
   </data>
   <data name="settings.desktopApps.sealBroken.body" xml:space="preserve">
-    <value>Browxai no pudo verificar tu lista de permitidas. Las apps bloqueadas siguen activas.</value>
+    <value>Browxai no pudo verificar tu lista de apps que se abren sin preguntar. Las apps bloqueadas siguen activas.</value>
   </data>
   <data name="settings.desktopApps.sealBroken.button" xml:space="preserve">
     <value>Revisar</value>
@@ -3782,6 +3797,24 @@
   </data>
   <data name="settings.desktopApps.pickerEmpty" xml:space="preserve">
     <value>No se encontraron apps instaladas elegibles.</value>
+  </data>
+  <data name="settings.desktopApps.refused.unsigned" xml:space="preserve">
+    <value>Browxai solo puede añadir apps con una firma de desarrollador verificada. No se cambió nada.</value>
+  </data>
+  <data name="settings.desktopApps.refused.duplicate" xml:space="preserve">
+    <value>Esa app ya está en la lista. No se cambió nada.</value>
+  </data>
+  <data name="settings.desktopApps.refused.devTool" xml:space="preserve">
+    <value>Las herramientas de desarrollo siguen preguntando cada vez, así que no se puede añadir. No se cambió nada.</value>
+  </data>
+  <data name="settings.desktopApps.refused.builtIn" xml:space="preserve">
+    <value>Browxai bloquea siempre esa app por seguridad, así que no se puede añadir.</value>
+  </data>
+  <data name="settings.desktopApps.refused.full" xml:space="preserve">
+    <value>La lista está llena. Quita antes alguna app.</value>
+  </data>
+  <data name="settings.desktopApps.refused.fileUnusable" xml:space="preserve">
+    <value>El archivo de ajustes no se puede usar ahora mismo. No se cambió nada.</value>
   </data>
   <data name="settings.capability.turnOn.title" xml:space="preserve">
     <value>¿Activar {featureName}?</value>
@@ -3871,10 +3904,10 @@
     <value>Se permitió {appName} una vez, pero no se guardó. Pedirá de nuevo.</value>
   </data>
   <data name="prompt.desktop.persistSaved" xml:space="preserve">
-    <value>Se añadió {appName} a Apps siempre permitidas.</value>
+    <value>{appName} ahora se abre sin preguntar.</value>
   </data>
   <data name="prompt.desktop.alwaysUsed.self" xml:space="preserve">
-    <value>Un agente de IA abrió {appName} usando tu permiso permanente.</value>
+    <value>Un agente de IA abrió {appName} sin preguntar (está en tu lista).</value>
     <comment>MakePRI .self suffix for colliding parent key prompt.desktop.alwaysUsed</comment>
   </data>
   <data name="prompt.desktop.alwaysUsed.action" xml:space="preserve">

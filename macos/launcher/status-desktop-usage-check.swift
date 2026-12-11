@@ -116,8 +116,8 @@ extension StatusModelCheck {
         check(desktopOpenNeedsPassiveNotice(r5), "passive notice: R5 high-reach needs passive notice")
         let enLine = buildDesktopOpenPassiveNotice(r5, facts: DesktopAppFacts(displayName: "Arc"), strings: en) ?? ""
         let esLine = buildDesktopOpenPassiveNotice(r5, facts: DesktopAppFacts(displayName: "Arc"), strings: es) ?? ""
-        check(enLine == "An AI agent opened Arc using your Always Allowed setting.", "passive notice: English R5 copy")
-        check(esLine == "Un agente de IA abrió Arc usando tu permiso permanente.", "passive notice: Spanish R5 copy")
+        check(enLine == "An AI agent opened Arc without asking (it is on your list).", "passive notice: English R5 copy")
+        check(esLine == "Un agente de IA abrió Arc sin preguntar (está en tu lista).", "passive notice: Spanish R5 copy")
 
         // Defense in depth: high-reach bundle ID still shows passive notice even if via says always-allow.
         let spoofedVia = OperatorDesktopOpenNotice(app: "com.apple.Terminal", via: .alwaysAllow)
@@ -145,7 +145,7 @@ extension StatusModelCheck {
         {
             check(
                 enPayload.appName == "Arc"
-                    && enPayload.message == "An AI agent opened Arc using your Always Allowed setting."
+                    && enPayload.message == "An AI agent opened Arc without asking (it is on your list)."
                     && enPayload.actionTitle == "Open Settings"
                     && enPayload.notificationTitle == "Browxai"
                     && enPayload.notificationBody == enPayload.message
@@ -161,7 +161,7 @@ extension StatusModelCheck {
             r5, facts: DesktopAppFacts(displayName: "Terminal"), strings: es)
         {
             check(
-                esPayload.message == "Un agente de IA abrió Terminal usando tu permiso permanente."
+                esPayload.message == "Un agente de IA abrió Terminal sin preguntar (está en tu lista)."
                     && esPayload.actionTitle == "Abrir Ajustes"
                     && !esPayload.message.contains("com.apple.Terminal"),
                 "passive notice P8: Spanish payload localized cleanly")
@@ -325,7 +325,7 @@ extension StatusModelCheck {
             "notice coordinator P8: passive status line and macOS notification fire on EVERY R5 open (never suppressed by 60s coalescer)")
         check(
             userNotifier.posted.allSatisfy {
-                $0.notificationBody == "An AI agent opened Arc using your Always Allowed setting."
+                $0.notificationBody == "An AI agent opened Arc without asking (it is on your list)."
                     && $0.actionTitle == "Open Settings"
                     && !$0.notificationBody.contains("company.thebrowser.Browser")
             },
