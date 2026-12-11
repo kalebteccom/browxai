@@ -3291,6 +3291,186 @@
   <data name="windows.wizard.command.path-too-long" xml:space="preserve">
     <value>Couldn't add browxai because your combined command list would exceed the Windows 32,767-character limit.</value>
   </data>
+  <data name="updates.check-button" xml:space="preserve">
+    <value>Check for Updates...</value>
+  </data>
+  <data name="updates.open-release-page" xml:space="preserve">
+    <value>Open release page</value>
+  </data>
+  <data name="updates.hint.available" xml:space="preserve">
+    <value>Update available: {version}</value>
+  </data>
+  <data name="updates.auto-check.title" xml:space="preserve">
+    <value>Check for updates automatically</value>
+  </data>
+  <data name="updates.auto-check.on-detail" xml:space="preserve">
+    <value>Browxai asks GitHub once a day whether a newer version exists. It sends nothing about you. A new version shows up a day after its release, or at once when you press Check for Updates...</value>
+  </data>
+  <data name="updates.auto-check.off-detail" xml:space="preserve">
+    <value>Browxai makes no update request until you press Check for Updates...</value>
+  </data>
+  <data name="updates.auto-check.locked-detail" xml:space="preserve">
+    <value>Fix or remove the update state file to change this.</value>
+  </data>
+  <data name="updates.auto-install.title" xml:space="preserve">
+    <value>Install updates automatically</value>
+  </data>
+  <data name="updates.auto-install.detail" xml:space="preserve">
+    <value>Not available yet. This version of Browxai can check for updates but can't install them.</value>
+  </data>
+  <data name="updates.available.detail" xml:space="preserve">
+    <value>This version of Browxai can't install updates yet. Download {version} from the release page, then replace Browxai in Applications.</value>
+  </data>
+  <data name="updates.available.detail-url" xml:space="preserve">
+    <value>This version of Browxai can't install updates yet. Download {version} from {url}, then replace Browxai in Applications.</value>
+  </data>
+  <data name="updates.available.released" xml:space="preserve">
+    <value>Released {date}.</value>
+  </data>
+  <data name="updates.status.checking" xml:space="preserve">
+    <value>Checking for updates...</value>
+  </data>
+  <data name="updates.status.available" xml:space="preserve">
+    <value>Browxai {version} is available.</value>
+  </data>
+  <data name="updates.status.downloading" xml:space="preserve">
+    <value>Downloading {version}...</value>
+  </data>
+  <data name="updates.status.verifying" xml:space="preserve">
+    <value>Verifying {version}...</value>
+  </data>
+  <data name="updates.status.ready" xml:space="preserve">
+    <value>{version} is ready to install.</value>
+  </data>
+  <data name="updates.status.installing" xml:space="preserve">
+    <value>Installing {version}...</value>
+  </data>
+  <data name="updates.last-checked" xml:space="preserve">
+    <value>Last checked {time}.</value>
+  </data>
+  <data name="updates.status.up-to-date" xml:space="preserve">
+    <value>Browxai {version} is up to date.</value>
+  </data>
+  <data name="updates.status.stale-available" xml:space="preserve">
+    <value>Not checked since Browxai started. The last check, at {time}, found a newer version.</value>
+  </data>
+  <data name="updates.status.last-failed" xml:space="preserve">
+    <value>The last check, at {time}, got no answer.</value>
+  </data>
+  <data name="updates.status.state-problem" xml:space="preserve">
+    <value>Automatic checks are off because the update state file could not be used.</value>
+  </data>
+  <data name="updates.status.auto-off" xml:space="preserve">
+    <value>Automatic checks are off. Not checked yet.</value>
+  </data>
+  <data name="updates.status.not-checked" xml:space="preserve">
+    <value>Not checked yet. Browxai checks once a day.</value>
+  </data>
+  <data name="updates.status.already-ran" xml:space="preserve">
+    <value>A newer version than {version} has already run on this Mac, so Browxai does not offer it again.</value>
+  </data>
+  <data name="updates.status.rate-limited-until" xml:space="preserve">
+    <value>GitHub asked Browxai to wait. The next check can run after {time}.</value>
+  </data>
+  <data name="updates.status.rate-limited" xml:space="preserve">
+    <value>GitHub asked Browxai to wait.</value>
+  </data>
+  <data name="updates.failure.unreachable" xml:space="preserve">
+    <value>Could not reach GitHub.</value>
+  </data>
+  <data name="updates.failure.tls" xml:space="preserve">
+    <value>The secure connection to GitHub was refused.</value>
+  </data>
+  <data name="updates.failure.redirect" xml:space="preserve">
+    <value>GitHub sent Browxai to an address it does not accept.</value>
+  </data>
+  <data name="updates.failure.too-large" xml:space="preserve">
+    <value>GitHub's answer was larger than Browxai accepts.</value>
+  </data>
+  <data name="updates.failure.sign-in" xml:space="preserve">
+    <value>GitHub asked for a sign-in, which Browxai does not do.</value>
+  </data>
+  <data name="updates.failure.mismatch" xml:space="preserve">
+    <value>GitHub's answer did not match the request.</value>
+  </data>
+  <data name="updates.failure.server" xml:space="preserve">
+    <value>GitHub had a problem and could not answer.</value>
+  </data>
+  <data name="updates.failure.not-found" xml:space="preserve">
+    <value>GitHub could not find the latest release.</value>
+  </data>
+  <data name="updates.failure.refused" xml:space="preserve">
+    <value>GitHub refused the request.</value>
+  </data>
+  <data name="updates.failure.unexpected" xml:space="preserve">
+    <value>GitHub gave an answer Browxai does not understand.</value>
+  </data>
+  <data name="updates.failure.network" xml:space="preserve">
+    <value>A network error stopped the check.</value>
+  </data>
+  <data name="updates.failure.own-version" xml:space="preserve">
+    <value>Browxai could not read its own version.</value>
+  </data>
+  <data name="updates.failure.own-mac" xml:space="preserve">
+    <value>Browxai could not tell which kind of Mac this is.</value>
+  </data>
+  <data name="updates.failure.no-download" xml:space="preserve">
+    <value>A newer version of Browxai was released, but it has no download for this Mac that Browxai accepts.</value>
+  </data>
+  <data name="updates.failure.unreadable" xml:space="preserve">
+    <value>GitHub's answer about the latest release could not be read.</value>
+  </data>
+  <data name="updates.failure.generic" xml:space="preserve">
+    <value>The update check did not finish.</value>
+  </data>
+  <data name="updates.advice.connection" xml:space="preserve">
+    <value>Check your internet connection, then try again.</value>
+  </data>
+  <data name="updates.advice.secure" xml:space="preserve">
+    <value>Check any VPN or proxy and your Mac's date and time, then try again.</value>
+  </data>
+  <data name="updates.advice.retry" xml:space="preserve">
+    <value>Try again in a few minutes.</value>
+  </data>
+  <data name="updates.advice.release-page" xml:space="preserve">
+    <value>Open the release page to look for a newer version yourself.</value>
+  </data>
+  <data name="updates.advice.check-again" xml:space="preserve">
+    <value>Press Check for Updates... to see where things stand now.</value>
+  </data>
+  <data name="updates.refusal.busy" xml:space="preserve">
+    <value>A check is already running.</value>
+  </data>
+  <data name="updates.refusal.too-soon" xml:space="preserve">
+    <value>Browxai checked less than a minute ago. Try again after {time}.</value>
+  </data>
+  <data name="updates.refusal.rate-limited" xml:space="preserve">
+    <value>GitHub asked Browxai to wait. Try again after {time}.</value>
+  </data>
+  <data name="updates.toggle.on" xml:space="preserve">
+    <value>Automatic update checks are on.</value>
+  </data>
+  <data name="updates.toggle.off" xml:space="preserve">
+    <value>Automatic update checks are off. Browxai makes no update request until you check by hand.</value>
+  </data>
+  <data name="updates.notes.empty" xml:space="preserve">
+    <value>This release has no notes.</value>
+  </data>
+  <data name="updates.notes.unreadable" xml:space="preserve">
+    <value>Browxai cannot show these notes.</value>
+  </data>
+  <data name="updates.notes.truncated" xml:space="preserve">
+    <value>Browxai shortened these notes.</value>
+  </data>
+  <data name="updates.notes.full-hint" xml:space="preserve">
+    <value>The release page has all of them.</value>
+  </data>
+  <data name="updates.notes.accessibility" xml:space="preserve">
+    <value>Release notes for Browxai {version}</value>
+  </data>
+  <data name="updates.months" xml:space="preserve">
+    <value>Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec</value>
+  </data>
   <data name="prompt.desktop.ask.open.title" xml:space="preserve">
     <value>Let AI use {appName}?</value>
   </data>
