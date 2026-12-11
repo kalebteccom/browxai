@@ -1,0 +1,328 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Browxai.App.Host;
+using Browxai.App.Settings.Panes;
+using Browxai.Core;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Windows.Graphics;
+using WinRT.Interop;
+
+namespace Browxai.App.Settings;
+
+/// <summary>
+/// Single-instance WinUI 3 Companion Settings window (RFC 0023 / RFC 0025 / RFC 0028 W3c1).
+/// Flat solid <c>SolidBackgroundFillColorSecondaryBrush</c> shell (zero backdrop blur, zero embedded browser),
+/// 16 <see cref="SettingsWindowModel.Panes"/>, sidebar search, H5 <c>BROWX_CONFIG_READONLY</c> banner,
+/// batched Apply/Discard via <see cref="SettingsEditSession"/>, and real Win32 <see cref="WindowHandle"/>.
+/// </summary>
+public sealed partial class SettingsWindow : Window
+{
+    private sealed record SearchSuggestionEntry(SettingsSearchHit Hit, string DisplayText)
+    {
+        public override string ToString() => DisplayText;
+    }
+
+    private static readonly IReadOnlyDictionary<SettingsWindowPane, string> PaneTitleKeys = new Dictionary<SettingsWindowPane, string>
+    {
+        [SettingsWindowPane.Overview] = "windows.settings.pane.overview",
+        [SettingsWindowPane.Health] = "windows.settings.pane.health",
+        [SettingsWindowPane.Capabilities] = "windows.settings.pane.capabilities",
+        [SettingsWindowPane.DesktopApps] = "windows.settings.pane.desktop-apps",
+        [SettingsWindowPane.Approvals] = "approvals.pane.title",
+        [SettingsWindowPane.Sites] = "sites.pane.title",
+        [SettingsWindowPane.Browser] = "windows.settings.pane.browser",
+        [SettingsWindowPane.Attach] = "windows.settings.pane.attach",
+        [SettingsWindowPane.Phones] = "windows.settings.pane.phones",
+        [SettingsWindowPane.Credentials] = "windows.settings.pane.credentials",
+        [SettingsWindowPane.Storage] = "windows.settings.pane.storage",
+        [SettingsWindowPane.Diagnostics] = "windows.settings.pane.diagnostics",
+        [SettingsWindowPane.Tools] = "windows.settings.pane.tools",
+        [SettingsWindowPane.McpClients] = "windows.settings.pane.mcp-clients",
+        [SettingsWindowPane.GeneralSettings] = "windows.settings.pane.general",
+        [SettingsWindowPane.Advanced] = "windows.settings.pane.advanced",
+    };
+
+    private readonly ISettingsHostBridge _bridge;
+    private readonly AppStrings _strings;
+    private readonly Dictionary<SettingsWindowPane, NavigationViewItem> _navItems = new();
+    private readonly DesktopAppsPane _desktopAppsPane;
+    private readonly ApprovalsPane _approvalsPane;
+    private readonly AdvancedPane _advancedPane;
+
+    private SettingsHostSnapshot? _snapshot;
+    private SettingsEditSession? _session;
+    private SettingsWindowPane _currentPane;
+    private bool _dialogOpen;
+
+    public nint WindowHandle => WindowNative.GetWindowHandle(this);
+
+    public SettingsWindow(ISettingsHostBridge bridge, SettingsWindowPane initialPane = SettingsWindowPane.DesktopApps)
+    {
+        _bridge = bridge;
+        _strings = bridge.Strings;
+        _currentPane = initialPane;
+        InitializeComponent();
+
+        _desktopAppsPane = new DesktopAppsPane(_bridge);
+        _desktopAppsPane.PendingStateChanged += UpdatePendingBar;
+        _desktopAppsPane.OpenTpmResetRequested += () => ObserveUiTask(OpenTpmResetDialogAsync());
+        _desktopAppsPane.FeedbackRequested += msg => StatusBannerText.Text = OperatorPromptModel.SanitizeOneLine(msg, 180);
+
+        _approvalsPane = new ApprovalsPane(_bridge);
+        _approvalsPane.PendingStateChanged += UpdatePendingBar;
+
+        _advancedPane = new AdvancedPane(_bridge);
+        _advancedPane.PendingStateChanged += UpdatePendingBar;
+        _advancedPane.OpenTpmResetRequested += () => ObserveUiTask(OpenTpmResetDialogAsync());
+        _advancedPane.ApplyRequested += () => ObserveUiTask(OpenApplyDialogAsync());
+
+        PaneHostGrid.Children.Add(_desktopAppsPane);
+        PaneHostGrid.Children.Add(_approvalsPane);
+        PaneHostGrid.Children.Add(_advancedPane);
+
+        ConfigureWindow();
+        BindLocalizedChrome();
+        BuildNavigationItems();
+        SelectPane(_currentPane);
+        ObserveUiTask(ReloadSnapshotAsync());
+    }
+
+    public void SelectPane(SettingsWindowPane pane)
+    {
+        _currentPane = pane;
+        if (_navItems.TryGetValue(pane, out var item)) NavView.SelectedItem = item;
+        ShowActivePane(pane);
+    }
+
+    public async Task ReloadSnapshotAsync()
+    {
+        try
+        {
+            var snap = await _bridge.LoadSnapshotAsync();
+            _snapshot = snap;
+            _session = new SettingsEditSession(snap.FileSettings, snap.SealVerification, snap.IsConfigReadOnly);
+            UpdateReadOnlyBanner(snap.IsConfigReadOnly);
+            if (!string.IsNullOrWhiteSpace(snap.ReadErrorCode))
+                StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "settings-write.file-unusable");
+            BindActivePanes();
+            UpdatePendingBar();
+        }
+        catch { StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "settings-write.file-unusable"); }
+    }
+
+    private void ConfigureWindow()
+    {
+        if (AppWindow.Presenter is OverlappedPresenter p)
+        {
+            p.IsResizable = true;
+            p.IsMaximizable = true;
+            p.IsMinimizable = true;
+            p.IsAlwaysOnTop = false;
+        }
+        var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        var width = Math.Clamp(1040, 720, Math.Max(720, work.Width - 48));
+        var height = Math.Clamp(740, 540, Math.Max(540, work.Height - 48));
+        AppWindow.MoveAndResize(new RectInt32(work.X + Math.Max(0, (work.Width - width) / 2), work.Y + Math.Max(0, (work.Height - height) / 2), width, height));
+    }
+
+    private void BindLocalizedChrome()
+    {
+        var windowTitle = LocalizedAppStrings.Render(_strings, "windows.settings.window-title");
+        Title = windowTitle;
+        AutomationProperties.SetName(NavView, windowTitle);
+
+        var searchPh = LocalizedAppStrings.Render(_strings, "windows.settings.search.placeholder");
+        SidebarSearchBox.PlaceholderText = searchPh;
+        AutomationProperties.SetName(SidebarSearchBox, searchPh);
+
+        var reloadText = LocalizedAppStrings.Render(_strings, "settings-write.reload");
+        var discardText = LocalizedAppStrings.Render(_strings, "windows.settings.button.discard");
+        var applyText = LocalizedAppStrings.Render(_strings, "windows.settings.button.apply");
+        ReloadButton.Content = reloadText;
+        DiscardButton.Content = discardText;
+        ApplyButton.Content = applyText;
+        AutomationProperties.SetName(ReloadButton, reloadText);
+        AutomationProperties.SetName(DiscardButton, discardText);
+        AutomationProperties.SetName(ApplyButton, applyText);
+
+        UpdateReadOnlyBanner(_bridge.IsConfigReadOnly);
+    }
+
+    private void UpdateReadOnlyBanner(bool isReadOnly)
+    {
+        var roTitle = LocalizedAppStrings.Render(_strings, "windows.settings.readonly.title");
+        var roMsg = LocalizedAppStrings.Render(_strings, "windows.settings.readonly.banner",
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["envVar"] = SettingsWindowModel.ConfigReadOnlyEnvKey });
+        ReadOnlyInfoBar.Title = roTitle;
+        ReadOnlyInfoBar.Message = roMsg;
+        ReadOnlyInfoBar.IsOpen = isReadOnly;
+        ReadOnlyInfoBar.Visibility = isReadOnly ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(ReadOnlyInfoBar, $"{roTitle}: {roMsg}");
+    }
+
+    private void BuildNavigationItems()
+    {
+        NavView.MenuItems.Clear();
+        _navItems.Clear();
+        foreach (var desc in SettingsWindowModel.Panes)
+        {
+            var title = LocalizedPaneTitle(desc.Pane);
+            var item = new NavigationViewItem { Content = title, Tag = desc.Pane, MinHeight = 44 };
+            AutomationProperties.SetName(item, title);
+            NavView.MenuItems.Add(item);
+            _navItems[desc.Pane] = item;
+        }
+    }
+
+    private string LocalizedPaneTitle(SettingsWindowPane pane) =>
+        LocalizedAppStrings.Render(_strings, PaneTitleKeys.TryGetValue(pane, out var k) ? k : "windows.settings.pane.advanced");
+
+    private void OnNavSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        if (args.SelectedItem is NavigationViewItem { Tag: SettingsWindowPane pane })
+        {
+            _currentPane = pane;
+            ShowActivePane(pane);
+        }
+    }
+
+    private void ShowActivePane(SettingsWindowPane pane)
+    {
+        _desktopAppsPane.Visibility = pane == SettingsWindowPane.DesktopApps ? Visibility.Visible : Visibility.Collapsed;
+        _approvalsPane.Visibility = pane == SettingsWindowPane.Approvals ? Visibility.Visible : Visibility.Collapsed;
+        _advancedPane.Visibility = pane == SettingsWindowPane.Advanced ? Visibility.Visible : Visibility.Collapsed;
+
+        var isLive = pane is SettingsWindowPane.DesktopApps or SettingsWindowPane.Approvals or SettingsWindowPane.Advanced;
+        PlaceholderScrollViewer.Visibility = isLive ? Visibility.Collapsed : Visibility.Visible;
+        if (!isLive)
+        {
+            var paneTitle = LocalizedPaneTitle(pane);
+            PlaceholderTitleText.Text = paneTitle;
+            PlaceholderBodyText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.placeholder.body",
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["pane"] = paneTitle });
+        }
+    }
+
+    private void BindActivePanes()
+    {
+        if (_snapshot is null || _session is null) return;
+        _desktopAppsPane.BindState(_snapshot, _session);
+        _approvalsPane.BindState(_snapshot, _session);
+        _advancedPane.BindState(_snapshot, _session, WindowHandle);
+    }
+
+    private void UpdatePendingBar()
+    {
+        var canMutate = _session is { CanMutate: true };
+        var diffs = _session?.BuildDiffSummary() ?? [];
+        var hasPending = _session is { HasPendingChanges: true };
+        ApplyButton.IsEnabled = canMutate && hasPending;
+        DiscardButton.IsEnabled = canMutate && hasPending;
+        if (!hasPending) { PendingSummaryText.Text = string.Empty; return; }
+
+        var count = Math.Max(1, diffs.Count);
+        PendingSummaryText.Text = LocalizedAppStrings.Render(
+            _strings,
+            count == 1 ? "windows.settings.pending.summary.one" : "windows.settings.pending.summary.other",
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["count"] = count.ToString() });
+    }
+
+    private void OnSearchTextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    {
+        if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
+        var hits = SettingsWindowModel.SearchSettings(sender.Text);
+        if (hits.Count == 0 && !string.IsNullOrWhiteSpace(sender.Text))
+        {
+            sender.ItemsSource = new[] { LocalizedAppStrings.Render(_strings, "windows.settings.search.no-results") };
+            return;
+        }
+        sender.ItemsSource = hits.Take(12).Select(h => new SearchSuggestionEntry(h, $"{OperatorPromptModel.SanitizeOneLine(h.Title, 64)} ({LocalizedPaneTitle(h.Pane)})")).ToList();
+    }
+
+    private void OnSearchSuggestionChosen(AutoSuggestBox sender, AutoSuggestBoxSuggestionChosenEventArgs args)
+    {
+        if (args.SelectedItem is SearchSuggestionEntry entry) SelectPane(entry.Hit.Pane);
+    }
+
+    private void OnSearchQuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+    {
+        if (args.ChosenSuggestion is SearchSuggestionEntry chosen) { SelectPane(chosen.Hit.Pane); return; }
+        var hits = SettingsWindowModel.SearchSettings(args.QueryText);
+        if (hits.Count > 0) SelectPane(hits[0].Pane);
+    }
+
+    private async void OnReloadClick(object sender, RoutedEventArgs e)
+    {
+        StatusBannerText.Text = string.Empty;
+        await ReloadSnapshotAsync();
+    }
+
+    private void OnDiscardClick(object sender, RoutedEventArgs e)
+    {
+        if (_session is null) return;
+        _session.Discard();
+        StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "settings-write.no-change");
+        BindActivePanes();
+        UpdatePendingBar();
+    }
+
+    private async void OnApplyClick(object sender, RoutedEventArgs e) => await OpenApplyDialogAsync();
+
+    private async Task OpenApplyDialogAsync()
+    {
+        if (_dialogOpen || _snapshot is null || _session is null || !_session.HasPendingChanges || RootGrid.XamlRoot is null) return;
+        if (_snapshot.IsConfigReadOnly) { StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "settings-write.readonly.refused"); return; }
+
+        _dialogOpen = true;
+        try
+        {
+            var dialog = new ApplyConfirmationDialog(
+                _bridge, WindowHandle, _snapshot.ExpectedBeforeBytes,
+                _session.BuildProposedSettings(),
+                _session.EvaluatePendingGate(DoctorFindingPlatform.Windows, _bridge.SelfIdentity),
+                _session.BuildDiffSummary())
+            { XamlRoot = RootGrid.XamlRoot };
+
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary && dialog.WriteResult is { Ok: true })
+            {
+                StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.saved");
+                await ReloadSnapshotAsync();
+            }
+        }
+        finally { _dialogOpen = false; }
+    }
+
+    private async Task OpenTpmResetDialogAsync()
+    {
+        if (_dialogOpen || _snapshot is null || _snapshot.TpmResetObserved is null || RootGrid.XamlRoot is null) return;
+        _dialogOpen = true;
+        try
+        {
+            var dialog = new TpmResetDialog(
+                _bridge, WindowHandle, _snapshot.TpmResetObserved,
+                _snapshot.FileSettings.PermabannedDesktopIds, _snapshot.InheritedEnvPermaban)
+            { XamlRoot = RootGrid.XamlRoot };
+
+            var res = await dialog.ShowAsync();
+            if (res == ContentDialogResult.Primary && dialog.ResetResult is { Ok: true })
+            {
+                StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.success");
+                await ReloadSnapshotAsync();
+            }
+            else if (dialog.ResetResult is not null) await ReloadSnapshotAsync();
+        }
+        finally { _dialogOpen = false; }
+    }
+
+    private static void ObserveUiTask(Task task) =>
+        task.ContinueWith(static t => t.Exception?.Handle(static _ => true), CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+}

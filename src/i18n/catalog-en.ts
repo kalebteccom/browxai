@@ -924,6 +924,153 @@ export const EN = {
   "windows.toast.opened-title": "Browxai opened an app",
   "windows.toast.opened-body": "An AI agent opened {appName} using your Always Allowed setting.",
 
+  // Windows Companion Settings window (W3c1)
+  "windows.settings.window-title": "Browxai Settings",
+  "windows.settings.search.placeholder": "Search settings",
+  "windows.settings.search.no-results": "No matching settings",
+  "windows.settings.readonly.title": "Read-only mode",
+  "windows.settings.readonly.banner":
+    "Read-only mode is set by {envVar} in your launch environment. You can inspect settings, but changes are disabled.",
+  "windows.settings.pending.summary.one": "{count} unsaved change",
+  "windows.settings.pending.summary.other": "{count} unsaved changes",
+  "windows.settings.button.apply": "Apply changes",
+  "windows.settings.button.discard": "Discard",
+  "windows.settings.pane.overview": "Overview",
+  "windows.settings.pane.health": "Health",
+  "windows.settings.pane.capabilities": "Capabilities",
+  "windows.settings.pane.desktop-apps": "Desktop Apps",
+  "windows.settings.pane.browser": "Browser",
+  "windows.settings.pane.attach": "Attach",
+  "windows.settings.pane.phones": "Phones",
+  "windows.settings.pane.credentials": "Credentials",
+  "windows.settings.pane.storage": "Storage",
+  "windows.settings.pane.diagnostics": "Diagnostics",
+  "windows.settings.pane.tools": "Tools",
+  "windows.settings.pane.mcp-clients": "MCP Clients",
+  "windows.settings.pane.general": "Settings",
+  "windows.settings.pane.advanced": "Advanced",
+  "windows.settings.placeholder.body":
+    "Controls for {pane} arrive in the next update. You can already inspect effective values in Advanced.",
+  "windows.settings.apply.title": "Apply settings changes?",
+  "windows.settings.apply.subtitle.one": "Review {count} pending change before saving.",
+  "windows.settings.apply.subtitle.other": "Review {count} pending changes before saving.",
+  "windows.settings.apply.diff-row": "{before} -> {after}",
+  "windows.settings.apply.widening-note":
+    "Some changes widen what AI agents can access. Review carefully before saving.",
+  "windows.settings.apply.owner-auth-note":
+    "Windows Hello or your Windows password will confirm this change.",
+  "windows.settings.apply.restart-daemon":
+    "Saving restarts the Browxai background service to apply these changes.",
+  "windows.settings.apply.restart-session":
+    "These changes apply to new sessions without restarting the service.",
+  "windows.settings.apply.auth-reason": "save Browxai settings changes",
+  "windows.settings.apply.auth-unavailable":
+    "Windows Hello and password verification are unavailable. Nothing was saved.",
+  "windows.settings.apply.confirm": "Save changes",
+  "windows.settings.tpm-reset.title": "Reset security seal key?",
+  "windows.settings.tpm-reset.body":
+    "Both seal files are missing while TPM keys still exist. Resetting deletes the Browxai TPM key family, clears saved Always Allowed entries, and resets the seal counter to generation 1.",
+  "windows.settings.tpm-reset.bans-note":
+    "Blocked apps on disk, from your launch environment, or built into Browxai stay enforced until you save them again.",
+  "windows.settings.tpm-reset.auth-note":
+    "Windows Hello or your Windows password and the OS security prompt will confirm this reset.",
+  "windows.settings.tpm-reset.auth-reason": "reset Browxai security seal keys",
+  "windows.settings.tpm-reset.confirm": "Reset key family",
+  "windows.settings.tpm-reset.wait-hint": "Wait a moment before confirming.",
+  "windows.settings.tpm-reset.working": "Resetting TPM key family...",
+  "windows.settings.tpm-reset.success":
+    "Security seal keys were reset. Your next save creates a fresh seal.",
+  "windows.settings.tpm-reset.partial":
+    "The key family was partly reset ({code}). Try resetting again.",
+  "windows.settings.tpm-reset.indeterminate":
+    "Reset timed out and may have changed keys ({code}). Check status and retry.",
+  "windows.settings.tpm-reset.failed": "Could not reset security seal keys ({code}).",
+  "windows.settings.tpm-reset.not-eligible":
+    "Security seal key reset is not required right now ({code}).",
+  "windows.settings.tpm-reset.banner-title": "Security seal needs recovery",
+  "windows.settings.tpm-reset.banner-body":
+    "Saved app seal files are missing while TPM keys remain. Reset the key family to recover sealed writes.",
+  "windows.settings.tpm-reset.open-button": "Reset security seal key...",
+  "windows.settings.picker.title-allow": "Add always allowed app",
+  "windows.settings.picker.title-ban": "Block a desktop app",
+  "windows.settings.picker.search-placeholder": "Filter installed apps",
+  "windows.settings.picker.loading": "Scanning installed Windows apps...",
+  "windows.settings.picker.truncated":
+    "Showing the first {count} installed apps. Filter to narrow results.",
+  "windows.settings.picker.badge-allowed": "Already allowed",
+  "windows.settings.picker.badge-banned": "Blocked",
+  "windows.settings.picker.badge-high-reach": "Broad access",
+  "windows.settings.picker.select-confirm": "Select app",
+  "windows.settings.desktop.allow-subtitle":
+    "AI agents can open these apps without asking or needing Windows Hello.",
+  "windows.settings.desktop.add-allow": "Add app...",
+  "windows.settings.desktop.add-ban": "Block app...",
+  "windows.settings.desktop.builtin-line":
+    "Browxai, Windows Settings, and Windows security dialogs are always blocked for safety.",
+  "windows.settings.desktop.unverified-ban-tag": "Unverified on disk",
+  "windows.settings.desktop.default-app-title": "Default desktop app",
+  "windows.settings.desktop.default-app-none": "None selected",
+  "windows.settings.desktop.ax-tree-title": "Read web pages inside apps",
+  "windows.settings.desktop.ax-tree-desc":
+    "Allow reading web pages inside selected always allowed apps.",
+  "windows.settings.desktop.behavior-title": "Behavior and limits",
+  "windows.settings.desktop.quit-on-close": "Quit launched app when session closes",
+  "windows.settings.desktop.idle-pause": "Human-first idle pause (ms)",
+  "windows.settings.desktop.limits-expander": "Rate and snapshot limits",
+  "windows.settings.desktop.max-inputs-sec": "Max inputs per second",
+  "windows.settings.desktop.max-inputs": "Max inputs per session",
+  "windows.settings.desktop.max-launches": "Max launches per session",
+  "windows.settings.desktop.max-focus": "Max focus calls per session",
+  "windows.settings.desktop.max-nodes": "Tree max nodes",
+  "windows.settings.desktop.max-snapshot-ms": "Tree snapshot deadline (ms)",
+  "windows.settings.desktop.seal-title": "Security seal status",
+  "windows.settings.desktop.seal-summary": "Key strength: {strength} | Key ACL: {acl}",
+  "windows.settings.desktop.out-of-sync":
+    "Saved app lists could not be pushed live yet. Restart the service or wait for reconnect to apply.",
+  "windows.settings.desktop.persist-warning": "Last save reported a security warning ({code}).",
+  "windows.settings.desktop.rollback-warning": "Last save was rolled back to the backup ({code}).",
+  "windows.settings.approvals.desktop-title": "Windows apps off your list",
+  "windows.settings.approvals.desktop-desc":
+    "Asks when an agent wants a Windows app not on your always allowed list. When off, unlisted or broad-access apps are refused with no prompt.",
+  "windows.settings.approvals.desktop-on-risk":
+    "Turning this on changes unlisted Windows apps from automatic refusal to an approval prompt.",
+  "windows.settings.approvals.secret-desc":
+    "Asks before filling a saved password into a field on your PC or phone.",
+  "windows.settings.approvals.reverse-badge": "On asks; off refuses",
+  "windows.settings.approvals.standard-badge": "On asks before acting",
+  "windows.settings.advanced.intro":
+    "Inspect effective runtime values, manage launch environment overrides, and import or export shareable settings.",
+  "windows.settings.advanced.meta-title": "Settings file and seal posture",
+  "windows.settings.advanced.meta-summary":
+    "Status: {status} | Version: {version} | Seal: {strength} | Key ACL: {acl}",
+  "windows.settings.advanced.meta-path": "File: {path}",
+  "windows.settings.advanced.meta-last-write": "Last saved: {timestamp}",
+  "windows.settings.advanced.meta-unavailable":
+    "Effective runtime data is not available yet. Start the Browxai service to inspect it.",
+  "windows.settings.advanced.table-title": "Effective settings",
+  "windows.settings.advanced.filter-placeholder": "Filter effective settings",
+  "windows.settings.advanced.override-tag": "Launch environment override",
+  "windows.settings.advanced.ps-unset-hint": "PowerShell: {command}",
+  "windows.settings.advanced.adopt": "Adopt",
+  "windows.settings.advanced.adopt-all": "Adopt all",
+  "windows.settings.advanced.adopt-none": "No adoptable launch environment overrides found.",
+  "windows.settings.advanced.adopt-staged.one":
+    "Staged {count} setting from launch environment. Review and apply to save.",
+  "windows.settings.advanced.adopt-staged.other":
+    "Staged {count} settings from launch environment. Review and apply to save.",
+  "windows.settings.advanced.transfer-title": "Import and export",
+  "windows.settings.advanced.transfer-desc":
+    "Exports omit secrets, private entries, and machine seal data. Imports refuse non-exportable and read-only keys.",
+  "windows.settings.advanced.export-button": "Export settings...",
+  "windows.settings.advanced.import-button": "Import settings...",
+  "windows.settings.advanced.export-ok":
+    "Exported settings to {file}. Omitted {count} private entries.",
+  "windows.settings.advanced.import-staged":
+    "Loaded settings from {file}. Review and apply to save.",
+  "windows.settings.advanced.import-failed": "Import refused ({code}). Nothing was changed.",
+  "windows.settings.advanced.value-set": "set",
+  "windows.settings.advanced.value-not-set": "not set",
+
   ...DESKTOP_EN,
 } as const satisfies Readonly<Record<string, string>>;
 

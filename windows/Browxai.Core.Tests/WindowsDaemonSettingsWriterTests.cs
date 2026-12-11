@@ -1271,7 +1271,8 @@ public sealed class WindowsDaemonSettingsWriterTests
             string.Empty);
 
         Assert.Contains("AlwaysAllowOfferRuntimeGate.Evaluate", code, StringComparison.Ordinal);
-        Assert.Contains("desktopAppsPaneWired: false", code, StringComparison.Ordinal);
+        Assert.Contains("desktopAppsPaneWired: true", code, StringComparison.Ordinal);
+        Assert.DoesNotContain("alwaysAllowOfferEnabled: true", code, StringComparison.Ordinal);
         Assert.Contains("highReachAlwaysAllowEnabled: OperatorPromptModel.DesktopHighReachAlwaysAllowEnabled", code, StringComparison.Ordinal);
         Assert.Contains("alwaysAllowOfferEnabledProvider: EvaluateAlwaysAllowOfferEnabled", code, StringComparison.Ordinal);
         Assert.Contains("AlwaysAllowPersistenceCoordinator", code, StringComparison.Ordinal);

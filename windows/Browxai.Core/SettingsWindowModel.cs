@@ -274,6 +274,60 @@ public static class SettingsWindowModel
     public static string? BuildPowerShellUnsetHint(string? envVar) =>
         string.IsNullOrWhiteSpace(envVar) ? null : $"Remove-Item Env:{envVar}";
 
+    /// <summary>
+    /// Parse an effective launch-environment string value into a validated typed
+    /// <see cref="SettingValue"/> for safe Advanced pane Adopt / Adopt all. Refuses
+    /// secrets, hard-line keys, top-level file keys, read-only mode, and invalid values.
+    /// </summary>
+    public static SettingValidationResult TryParseAdoptSettingValue(
+        SettingSpec spec,
+        string? rawEnvValue,
+        bool isConfigReadOnly)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        if (isConfigReadOnly) return SettingValidationResult.Invalid("config-readonly");
+        if (!CanAdoptSetting(spec, isConfigReadOnly)) return SettingValidationResult.Invalid("not-adoptable");
+        if (rawEnvValue is null || spec.Validator is null) return SettingValidationResult.Invalid("invalid-value");
+
+        SettingValue? candidate;
+        switch (spec.Type)
+        {
+            case SettingType.Bool:
+            {
+                var lower = rawEnvValue.Trim().ToLowerInvariant();
+                if (lower is "1" or "true") candidate = SettingValue.FromBool(true);
+                else if (lower is "0" or "false") candidate = SettingValue.FromBool(false);
+                else return SettingValidationResult.Invalid("invalid-bool");
+                break;
+            }
+            case SettingType.Int:
+            {
+                if (!int.TryParse(rawEnvValue.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n))
+                    return SettingValidationResult.Invalid("invalid-int");
+                candidate = SettingValue.FromInt(n);
+                break;
+            }
+            case SettingType.String:
+            case SettingType.Enum:
+            case SettingType.Path:
+            case SettingType.Url:
+                candidate = SettingValue.FromString(rawEnvValue);
+                break;
+            case SettingType.List:
+            case SettingType.BundleIdList:
+            case SettingType.OriginList:
+            case SettingType.SchemeList:
+            case SettingType.NameList:
+                candidate = SettingValue.FromStringList(DaemonEnvHandoffModel.SplitEnvDesktopList(rawEnvValue));
+                break;
+            default:
+                return SettingValidationResult.Invalid("unsupported-adopt-type");
+        }
+
+        var err = SettingsValidators.ValidateTypedValue(spec.Validator, candidate);
+        return err is null ? SettingValidationResult.Valid(candidate) : SettingValidationResult.Invalid(err);
+    }
+
     public static AdvancedPaneSnapshot BuildAdvancedSnapshot(
         DaemonEffectiveRecord? record,
         bool isConfigReadOnly,
@@ -440,11 +494,20 @@ public sealed class SettingsEditSession
     private IReadOnlyList<DesktopAlwaysAllowEntry>? _pendingAlwaysAllow;
     private bool _permabanEdited;
     private IReadOnlyList<DesktopPermabanEntry>? _pendingPermaban;
+    private bool _defaultAppEdited;
+    private string? _pendingDefaultApp;
+    private bool _axTreeAppsEdited;
+    private IReadOnlyList<string>? _pendingAxTreeApps;
 
     public bool IsConfigReadOnly { get; }
     public bool CanMutate => !IsConfigReadOnly;
     public bool HasPendingChanges =>
-        _pendingSettings.Count > 0 || _capabilitiesEdited || _alwaysAllowEdited || _permabanEdited;
+        _pendingSettings.Count > 0
+        || _capabilitiesEdited
+        || _alwaysAllowEdited
+        || _permabanEdited
+        || _defaultAppEdited
+        || _axTreeAppsEdited;
 
     /// <summary>
     /// Seed an edit session strictly through <see cref="DaemonSettingsWriteModel.ScrubUnverifiedSettings"/>
@@ -516,6 +579,29 @@ public sealed class SettingsEditSession
         return SettingsStageResult.Ok;
     }
 
+    public SettingsStageResult StageDesktopDefaultApp(string? defaultApp)
+    {
+        if (IsConfigReadOnly) return SettingsStageResult.Fail("config-readonly");
+        var normalized = string.IsNullOrWhiteSpace(defaultApp) ? null : defaultApp.Trim();
+        if (string.Equals(normalized, _baseline.DesktopApp, StringComparison.OrdinalIgnoreCase))
+        {
+            _defaultAppEdited = false;
+            _pendingDefaultApp = null;
+            return SettingsStageResult.Ok;
+        }
+        _defaultAppEdited = true;
+        _pendingDefaultApp = normalized;
+        return SettingsStageResult.Ok;
+    }
+
+    public SettingsStageResult StageDesktopAxTreeApps(IReadOnlyList<string>? axTreeApps)
+    {
+        if (IsConfigReadOnly) return SettingsStageResult.Fail("config-readonly");
+        _axTreeAppsEdited = true;
+        _pendingAxTreeApps = axTreeApps is { Count: > 0 } ? axTreeApps.ToList() : null;
+        return SettingsStageResult.Ok;
+    }
+
     public void Discard()
     {
         _pendingSettings.Clear();
@@ -525,6 +611,10 @@ public sealed class SettingsEditSession
         _pendingAlwaysAllow = null;
         _permabanEdited = false;
         _pendingPermaban = null;
+        _defaultAppEdited = false;
+        _pendingDefaultApp = null;
+        _axTreeAppsEdited = false;
+        _pendingAxTreeApps = null;
     }
 
     public DaemonSettings BuildProposedSettings()
@@ -535,6 +625,8 @@ public sealed class SettingsEditSession
         if (_capabilitiesEdited) proposed.Capabilities = _pendingCapabilities?.ToList();
         if (_alwaysAllowEdited) proposed.DesktopAlwaysAllow = _pendingAlwaysAllow?.ToList();
         if (_permabanEdited) proposed.DesktopPermaban = _pendingPermaban?.ToList();
+        if (_defaultAppEdited) proposed.DesktopApp = _pendingDefaultApp;
+        if (_axTreeAppsEdited) proposed.AxTreeApps = _pendingAxTreeApps?.ToList();
         foreach (var (id, val) in _pendingSettings)
         {
             if (val is null)
@@ -557,6 +649,66 @@ public sealed class SettingsEditSession
     public IReadOnlyList<SettingsDiffItem> BuildDiffSummary()
     {
         var diffs = new List<SettingsDiffItem>();
+        if (_capabilitiesEdited)
+        {
+            var spec = SettingsRegistry.BySettingId("capabilities.enabled");
+            diffs.Add(new SettingsDiffItem(
+                "capabilities.enabled",
+                spec?.Title ?? "Capabilities",
+                SettingsWindowPane.Capabilities,
+                FormatListDiff(_baseline.Capabilities),
+                FormatListDiff(_pendingCapabilities),
+                Redacted: false,
+                spec?.Restart ?? SettingRestart.Daemon));
+        }
+        if (_alwaysAllowEdited)
+        {
+            var spec = SettingsRegistry.BySettingId("desktop.apps");
+            diffs.Add(new SettingsDiffItem(
+                "desktop.apps",
+                spec?.Title ?? "Allowed desktop apps",
+                SettingsWindowPane.DesktopApps,
+                FormatDesktopIdsDiff(_baseline.DesktopAlwaysAllow?.Select(e => e.Id)),
+                FormatDesktopIdsDiff(_pendingAlwaysAllow?.Select(e => e.Id)),
+                Redacted: false,
+                spec?.Restart ?? SettingRestart.Daemon));
+        }
+        if (_permabanEdited)
+        {
+            var spec = SettingsRegistry.BySettingId("desktop.permaban");
+            diffs.Add(new SettingsDiffItem(
+                "desktop.permaban",
+                spec?.Title ?? "Blocked desktop apps",
+                SettingsWindowPane.DesktopApps,
+                FormatDesktopIdsDiff(_baseline.DesktopPermaban?.Select(e => e.Id)),
+                FormatDesktopIdsDiff(_pendingPermaban?.Select(e => e.Id)),
+                Redacted: false,
+                spec?.Restart ?? SettingRestart.Daemon));
+        }
+        if (_defaultAppEdited)
+        {
+            var spec = SettingsRegistry.BySettingId("desktop.defaultApp");
+            diffs.Add(new SettingsDiffItem(
+                "desktop.defaultApp",
+                spec?.Title ?? "Default desktop app",
+                SettingsWindowPane.DesktopApps,
+                FormatSingleDesktopId(_baseline.DesktopApp),
+                FormatSingleDesktopId(_pendingDefaultApp),
+                Redacted: false,
+                spec?.Restart ?? SettingRestart.Daemon));
+        }
+        if (_axTreeAppsEdited)
+        {
+            var spec = SettingsRegistry.BySettingId("desktop.axTreeApps");
+            diffs.Add(new SettingsDiffItem(
+                "desktop.axTreeApps",
+                spec?.Title ?? "Web accessibility tree apps",
+                SettingsWindowPane.DesktopApps,
+                FormatDesktopIdsDiff(_baseline.AxTreeApps),
+                FormatDesktopIdsDiff(_pendingAxTreeApps),
+                Redacted: false,
+                spec?.Restart ?? SettingRestart.Daemon));
+        }
         foreach (var (id, nextVal) in _pendingSettings.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
             var spec = SettingsRegistry.BySettingId(id);
@@ -579,6 +731,26 @@ public sealed class SettingsEditSession
                 spec.Restart ?? SettingRestart.Daemon));
         }
         return diffs;
+    }
+
+    private static string FormatListDiff(IReadOnlyList<string>? items) =>
+        items is { Count: > 0 } ? string.Join(", ", items) : "default";
+
+    private static string FormatSingleDesktopId(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return "none";
+        var formatted = OperatorPromptModel.FormatWindowsCanonicalIdentity(id) ?? id;
+        return OperatorPromptModel.SanitizeOneLine(formatted, 60);
+    }
+
+    private static string FormatDesktopIdsDiff(IEnumerable<string>? ids)
+    {
+        if (ids is null) return "none";
+        var items = ids
+            .Select(id => OperatorPromptModel.SanitizeOneLine(OperatorPromptModel.FormatWindowsCanonicalIdentity(id) ?? id, 40))
+            .Where(s => !string.IsNullOrEmpty(s))
+            .ToList();
+        return items.Count == 0 ? "none" : string.Join(", ", items);
     }
 }
 

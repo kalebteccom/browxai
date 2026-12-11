@@ -100,7 +100,7 @@ public sealed class AppStringsTests
         Assert.Equal("text/microsoft-resx", esHeaders["resmimetype"]);
         Assert.Equal("2.0", esHeaders["version"]);
 
-        Assert.Equal(740, AppStrings.KeyCount);
+        Assert.Equal(854, AppStrings.KeyCount);
         Assert.Equal(AppStrings.KeyCount, AppStrings.CatalogToReswKey.Count);
         Assert.Equal(AppStrings.KeyCount, AppStrings.CatalogToResourceLoaderKey.Count);
         Assert.Equal(AppStrings.KeyCount, AppStrings.EnglishFallbackTable.Count);

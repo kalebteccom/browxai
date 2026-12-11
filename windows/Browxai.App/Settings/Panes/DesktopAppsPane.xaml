@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Browxai.App.Settings.Panes.DesktopAppsPane"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer x:Name="PaneScrollViewer" IsTabStop="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="14" Padding="0,0,0,24">
+            <TextBlock x:Name="PaneTitleText" Style="{ThemeResource TitleTextBlockStyle}" TextWrapping="Wrap" />
+            <InfoBar x:Name="OutOfSyncInfoBar" Severity="Warning" IsClosable="False" IsOpen="False" Visibility="Collapsed" />
+            <InfoBar x:Name="PersistWarningInfoBar" Severity="Warning" IsClosable="False" IsOpen="False" Visibility="Collapsed" />
+            <InfoBar x:Name="RollbackWarningInfoBar" Severity="Error" IsClosable="False" IsOpen="False" Visibility="Collapsed" />
+
+            <Border x:Name="TpmResetCard" Padding="14" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource BrowxaiStatusWarningBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Visibility="Collapsed">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="TpmResetTitleText" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="TpmResetBodyText" Style="{ThemeResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    <Button x:Name="OpenTpmResetButton" MinHeight="44" Style="{StaticResource BrowxaiBrandButtonStyle}" Click="OnOpenTpmResetClick" />
+                </StackPanel>
+            </Border>
+
+            <Border Padding="14" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <StackPanel Spacing="10">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock x:Name="AllowTitleText" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="AllowSubtitleText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button x:Name="AddAllowButton" Grid.Column="1" MinHeight="44" Click="OnAddAllowClick" />
+                        <Button x:Name="RevokeAllButton" Grid.Column="2" MinHeight="44" Click="OnRevokeAllClick" />
+                    </Grid>
+                    <TextBlock x:Name="AllowEmptyText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                    <StackPanel x:Name="AllowListPanel" Spacing="8" />
+                </StackPanel>
+            </Border>
+
+            <Border Padding="14" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <StackPanel Spacing="10">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock x:Name="BanTitleText" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="BanSubtitleText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button x:Name="AddBanButton" Grid.Column="1" MinHeight="44" Click="OnAddBanClick" />
+                    </Grid>
+                    <TextBlock x:Name="BuiltInBanSummaryText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="BanEmptyText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                    <StackPanel x:Name="BanListPanel" Spacing="8" />
+                </StackPanel>
+            </Border>
+
+            <Border Padding="14" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <StackPanel Spacing="10">
+                    <TextBlock x:Name="DefaultAppLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                    <ComboBox x:Name="DefaultAppComboBox" MinHeight="44" MinWidth="260" HorizontalAlignment="Stretch" SelectionChanged="OnDefaultAppSelectionChanged" />
+                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                    <TextBlock x:Name="AxTreeTitleText" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="AxTreeDescText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    <StackPanel x:Name="AxTreePanel" Spacing="6" />
+                </StackPanel>
+            </Border>
+
+            <Border Padding="14" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <StackPanel Spacing="10">
+                    <TextBlock x:Name="BehaviorTitleText" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                    <ToggleSwitch x:Name="QuitOnCloseToggle" MinHeight="44" Toggled="OnQuitOnCloseToggled" />
+                    <StackPanel Spacing="4">
+                        <TextBlock x:Name="IdlePauseLabel" Style="{ThemeResource BodyTextBlockStyle}" TextWrapping="Wrap" />
+                        <TextBox x:Name="IdlePauseBox" MinHeight="44" MaxWidth="200" HorizontalAlignment="Left" LostFocus="OnNumericSettingLostFocus" />
+                    </StackPanel>
+                    <Expander x:Name="LimitsExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                        <StackPanel x:Name="LimitsFieldsPanel" Spacing="10" Padding="0,8,0,0" />
+                    </Expander>
+                </StackPanel>
+            </Border>
+
+            <Border Padding="14" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <StackPanel Spacing="4">
+                    <TextBlock x:Name="SealTitleText" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="SealSummaryText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
