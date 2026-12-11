@@ -11,6 +11,19 @@ surface" covers.
 ### Added
 
 - Windows native app foundations: hardened named pipe, sealed key store, tray host, and prompts added as shared libraries and an app project (not yet released as an installable app).
+- `Browxai.app` Diagnostics and Tools settings panes (RFC 0023 Slices S9 Tools and S11 Diagnostics):
+  - **Diagnostics pane:** manage session diagnostic log retention (`BROWX_DIAGNOSTICS_RETENTION_DAYS`, in days, with `0` keeping all diagnostic folders) and view the read-only daemon log file path with symlink-safe Reveal in Finder and Copy path buttons.
+  - **Tools pane:** choose the MCP tool listing profile (`full`, `core`, or `agy-compact`), tool list mode (`enabled` or `all`), strict `extract` source hint key validation (`BROWX_EXTRACT_STRICT`), and enabled plugin npm package names (`BROWX_PLUGINS`) with workspace `plugins.json` visibility, inherited launch-environment attribution in confirmation sheets, and owner authentication (`OwnerAuthProof`) for adding plugins.
+  - Both panes use the existing v2 HMAC-sealed `daemon-settings.json` writer, fresh PID-matched `daemon-effective.json` launch-environment resolution, `BROWX_CONFIG_READONLY` fail-closed guards, and localized English and Spanish (`tú`) catalogs.
+
+### Changed
+
+- The macOS setup wizard, command-line tool step, first-run state, and Health view now follow the app language in English and Spanish (169 localized strings in `wizard.*`, `first-run.*`, and `health.*`).
+
+### Fixed
+
+- On macOS, when `daemon-settings.json` fails closed (unreadable or invalid), the launcher now preserves an inherited `BROWX_CAPABILITIES` value that is equal to or stricter than the default capability set (`read,navigation,action,human`), instead of resetting it to the full default set. Absent, wider, retired, or invalid inherited `BROWX_CAPABILITIES` values still reset to defaults.
+- Enforced strict lowercase npm package-name validation (`npm-package-name-list`) for `tools.plugins`, `BROWX_PLUGINS`, and `<workspace>/plugins.json` across both `Browxai.app` and the daemon plugin loader (`src/plugin/resolver.ts` and `src/plugin/validate.ts`), rejecting path traversal (`..`), absolute paths, backslashes, and non-package specifiers (`file:`, `git+`, `https:`) fail-closed.
 
 ### Security
 

@@ -497,16 +497,45 @@ describe("startPluginRuntime — apiVersion + dep-version checks", () => {
 });
 
 describe("startPluginRuntime — workspace escape attempts", () => {
-  it("does not traverse outside the workspace's plugin dir", async () => {
-    // Even if plugins.json names something with path traversal, the
-    // resolver only joins against the install dir → never escapes.
-    writeDecl(workspaceRoot, ["../../etc-passwd"]);
-    const r = await startPluginRuntime({
+  it("refuses traversal names from plugins.json and extraDeclared even when a plugin exists outside node_modules", async () => {
+    // Plant a real plugin at `<workspace>/escaped-plugin` (two levels above
+    // `<workspace>/plugins/node_modules`) that would throw if imported.
+    const escapedDir = join(workspaceRoot, "escaped-plugin");
+    mkdirSync(escapedDir, { recursive: true });
+    writeFileSync(
+      join(escapedDir, "package.json"),
+      JSON.stringify({
+        name: "escaped-plugin",
+        version: "1.0.0",
+        browxai: { apiVersion: "1.0.0", namespace: "esc", register: "index.js" },
+      }),
+    );
+    writeFileSync(
+      join(escapedDir, "index.js"),
+      "throw new Error('escaped plugin should never be imported');",
+    );
+
+    // 1. From plugins.json: invalid names are dropped by readDeclaration.
+    writeDecl(workspaceRoot, ["../../escaped-plugin"]);
+    const fromFile = await startPluginRuntime({
       workspaceRoot,
       enabledCapabilities: new Set(["read"] as never),
       host: makeHost(host),
     });
-    expect(r.plugins[0]?.status).toBe("load-error");
-    expect(r.plugins[0]?.statusReason).toMatch(/not installed/);
+    expect(fromFile.plugins).toEqual([]);
+
+    // 2. From extraDeclared (BROWX_PLUGINS / config.json): rejected fail-closed as load-error.
+    writeDecl(workspaceRoot, []);
+    const fromEnv = await startPluginRuntime({
+      workspaceRoot,
+      enabledCapabilities: new Set(["read"] as never),
+      host: makeHost(host),
+      extraDeclared: ["../../escaped-plugin", "file:../../escaped-plugin"],
+    });
+    expect(fromEnv.plugins).toHaveLength(2);
+    for (const p of fromEnv.plugins) {
+      expect(p.status).toBe("load-error");
+      expect(p.statusReason).toMatch(/invalid plugin package name/i);
+    }
   });
 });

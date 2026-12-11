@@ -17,6 +17,7 @@
 // module never imports or executes plugin entry modules.
 
 import { log } from "../util/logging.js";
+import { isValidNpmPackageName } from "../util/npm-package-name.js";
 import { PACKAGE_VERSION } from "../util/version.js";
 import { capabilitiesWith, type Capability } from "../util/capabilities.js";
 import { isApiVersionCompatible, RUNTIME_API_VERSION, satisfiesRange } from "./manifest.js";
@@ -63,21 +64,52 @@ export function validatePlugins(opts: RuntimeStartOptions): ValidatedPlan {
   // collision.
   const known = new Set(fromFile.map((d) => d.name));
   const merged = [...fromFile];
+  const earlyDisabled: PluginRecord[] = [];
+  const declaredAt = new Date().toISOString();
   for (const name of opts.extraDeclared ?? []) {
+    if (!isValidNpmPackageName(name)) {
+      log.warn("plugin runtime: rejecting invalid plugin package name from config/env", { name });
+      if (!known.has(name)) {
+        known.add(name);
+        earlyDisabled.push({
+          manifest: {
+            name,
+            version: "0.0.0",
+            path: "",
+            entryPath: "",
+            trust: "community",
+            browxai: {
+              apiVersion: "",
+              namespace: "",
+              register: "",
+              capabilities: [],
+              dependsOn: [],
+            },
+          },
+          status: "load-error",
+          tools: [],
+          transitiveDeps: [],
+          statusReason: `invalid plugin package name ${JSON.stringify(name)}: must be a valid lowercase npm package name`,
+          declaredCapabilities: [],
+          declaredAt,
+        });
+      }
+      continue;
+    }
     if (!known.has(name)) {
       merged.push({ name, enabled: true });
       known.add(name);
     }
   }
   const declared = merged;
-  if (declared.length === 0) {
+  if (declared.length === 0 && earlyDisabled.length === 0) {
     log.info("plugin runtime: no plugins declared", { declarationFile: paths.declarationFile });
     return {
       validResolved: new Map(),
       earlyDisabled: [],
       depResult: { loadOrder: [], transitiveDeps: new Map() },
       capFail: new Map(),
-      declaredAt: new Date().toISOString(),
+      declaredAt,
       declaredCount: 0,
     };
   }
@@ -91,9 +123,7 @@ export function validatePlugins(opts: RuntimeStartOptions): ValidatedPlan {
   // Stage 2: filter to fully-resolved + validate namespace uniqueness +
   // apiVersion + dep targets. Anything that fails is downgraded to a
   // load-error record we'll surface at the end.
-  const earlyDisabled: PluginRecord[] = [];
   const validResolved = new Map<string, ResolvedManifest>();
-  const declaredAt = new Date().toISOString();
 
   for (const [name, res] of resolved) {
     if (res.kind === "not-installed") {
@@ -287,6 +317,6 @@ export function validatePlugins(opts: RuntimeStartOptions): ValidatedPlan {
     depResult,
     capFail,
     declaredAt,
-    declaredCount: declared.length,
+    declaredCount: known.size,
   };
 }

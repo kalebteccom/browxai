@@ -183,7 +183,7 @@
       "fileKey": null,
       "kind": ["widening"],
       "type": "list",
-      "validator": "non-empty-string-list",
+      "validator": "npm-package-name-list",
       "default": [],
       "widens": "add",
       "widensExceptions": [],

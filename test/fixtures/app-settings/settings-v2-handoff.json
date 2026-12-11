@@ -785,6 +785,45 @@
         "BROWX_ATTACH_POOL_MAX": "4"
       },
       "expectedLogLines": []
+    },
+    {
+      "name": "whole-file fail-closed preserves stricter inherited BROWX_CAPABILITIES subset",
+      "fileText": "{",
+      "keychain": {
+        "state": "missing"
+      },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_CAPABILITIES": "read,navigation",
+        "BROWX_WORKSPACE": "/tmp/custom-ws"
+      },
+      "expectedOutcome": "failClosed:invalid-json",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_CAPABILITIES": "read,navigation"
+      },
+      "expectedLogLines": [
+        "the settings file ~/Library/Application Support/Browxai/daemon-settings.json cannot be used (invalid-json). The daemon starts with the default capabilities and no desktop app until it is fixed."
+      ]
+    },
+    {
+      "name": "whole-file fail-closed resets invalid inherited BROWX_CAPABILITIES to defaults",
+      "fileText": "{",
+      "keychain": {
+        "state": "missing"
+      },
+      "inheritedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_CAPABILITIES": "read,not-a-capability"
+      },
+      "expectedOutcome": "failClosed:invalid-json",
+      "expectedEnv": {
+        "PATH": "/usr/bin:/bin",
+        "BROWX_CAPABILITIES": "read,navigation,action,human"
+      },
+      "expectedLogLines": [
+        "the settings file ~/Library/Application Support/Browxai/daemon-settings.json cannot be used (invalid-json). The daemon starts with the default capabilities and no desktop app until it is fixed."
+      ]
     }
   ]
 }

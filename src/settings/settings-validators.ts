@@ -11,6 +11,7 @@ import { dirname, resolve as resolvePosixPath } from "node:path";
 import { ALL_CAPABILITIES, ALL_CONFIRM_HOOKS } from "../util/capabilities.js";
 import { CHROMIUM_SANDBOX_MODES } from "../util/chromium-sandbox.js";
 import { ACCOUNT_RE, ALL_PROVIDERS } from "../util/credentials-contract.js";
+import { isValidNpmPackageName } from "../util/npm-package-name.js";
 import { parseScopeEntry } from "../util/secret-scope.js";
 import { TOOL_LIST_MODES } from "../util/tool-list.js";
 import { TOOL_PROFILES } from "../util/tool-profile.js";
@@ -48,6 +49,7 @@ export const SETTING_VALIDATORS = [
   "positive-int",
   "non-empty-string",
   "non-empty-string-list",
+  "npm-package-name-list",
   "absolute-path",
   "workspace-path",
   "profile-dir-path",
@@ -605,6 +607,10 @@ export function validateSettingValue(
     case "non-empty-string-list":
       return checkStringArray(value, (s) =>
         isTrimmedNonEmpty(s) && !s.includes(",") ? null : "invalid-list-item",
+      );
+    case "npm-package-name-list":
+      return checkStringArray(value, (s) =>
+        isValidNpmPackageName(s) ? null : "invalid-npm-package-name",
       );
     case "absolute-path":
       return checkPath(value, "absolute");

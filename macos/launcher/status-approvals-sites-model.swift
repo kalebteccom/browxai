@@ -90,6 +90,8 @@ func effectiveLaunchEnvironment(
     let trackedSpecs =
         settingSpecsForPane(.approvals)
         + settingSpecsForPane(.sites)
+        + settingSpecsForPane(.diagnostics)
+        + settingSpecsForPane(.tools)
         + (settingSpec(id: "advanced.configReadonly").map { [$0] } ?? [])
 
     for spec in trackedSpecs {
@@ -134,6 +136,8 @@ struct SettingsPaneInput: Equatable {
     var daemonState: DaemonState = .stopped
     var busy: Bool = false
     var lastNotice: String? = nil
+    /// Count of enabled valid npm package names in `<workspace>/plugins.json`, or nil when absent/unreadable.
+    var workspacePluginsJsonCount: Int? = nil
 
     var configReadonly: Bool {
         if configReadonlyFromEnvironment(environment) { return true }
@@ -390,7 +394,7 @@ private func parseInheritedStringList(
         hasRaw: true, strictValid: items, lenientDisplay: nil, invalidCode: nil)
 }
 
-private func inspectSettingsFileForPane(
+func inspectSettingsFileForPane(
     _ input: SettingsPaneInput
 ) -> (settings: DaemonSettings?, expectedBytes: Data?, seal: DesktopSealVerification, fileUnusable: Bool) {
     switch daemonSettingsState(input.settingsFile) {
@@ -596,7 +600,7 @@ private func confirmHookCopy(
     }
 }
 
-private func commonPaneNotices(
+func commonPaneNotices(
     input: SettingsPaneInput,
     fileUnusable: Bool,
     seal: DesktopSealVerification,
@@ -1039,7 +1043,7 @@ private func wideningRiskParagraphs(
     }
 }
 
-private func mergeWideningChanges(
+func mergeWideningChanges(
     _ primary: [SettingsGateChange],
     _ secondary: [SettingsGateChange]
 ) -> [SettingsGateChange] {

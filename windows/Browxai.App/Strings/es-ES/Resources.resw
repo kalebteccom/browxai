@@ -477,6 +477,513 @@
   <data name="wizard.command.installing" xml:space="preserve">
     <value>Instalando...</value>
   </data>
+  <data name="wizard.window.title" xml:space="preserve">
+    <value>Configurar Browxai</value>
+  </data>
+  <data name="wizard.loading" xml:space="preserve">
+    <value>Comprobando Browxai...</value>
+  </data>
+  <data name="wizard.badge.optional" xml:space="preserve">
+    <value>Opcional</value>
+  </data>
+  <data name="wizard.action.copy" xml:space="preserve">
+    <value>Copiar</value>
+  </data>
+  <data name="wizard.action.copied" xml:space="preserve">
+    <value>Copiado al portapapeles</value>
+  </data>
+  <data name="wizard.step.welcome" xml:space="preserve">
+    <value>Bienvenida</value>
+  </data>
+  <data name="wizard.step.service" xml:space="preserve">
+    <value>Servicio en segundo plano</value>
+  </data>
+  <data name="wizard.step.clients" xml:space="preserve">
+    <value>Conecta tu herramienta de IA</value>
+  </data>
+  <data name="wizard.step.consent" xml:space="preserve">
+    <value>Lo que pueden hacer los agentes</value>
+  </data>
+  <data name="wizard.step.permissions" xml:space="preserve">
+    <value>Permisos de escritorio</value>
+  </data>
+  <data name="wizard.step.command" xml:space="preserve">
+    <value>Herramienta de línea de comandos</value>
+  </data>
+  <data name="wizard.step.done" xml:space="preserve">
+    <value>Listo</value>
+  </data>
+  <data name="wizard.language.system" xml:space="preserve">
+    <value>Seguir el sistema</value>
+  </data>
+  <data name="wizard.language.english" xml:space="preserve">
+    <value>English</value>
+  </data>
+  <data name="wizard.language.spanish" xml:space="preserve">
+    <value>Español</value>
+  </data>
+  <data name="wizard.welcome.title" xml:space="preserve">
+    <value>Te damos la bienvenida a Browxai</value>
+  </data>
+  <data name="wizard.welcome.summary" xml:space="preserve">
+    <value>Browxai permite que tus herramientas de IA usen un navegador y, con tu permiso, las apps de este Mac.</value>
+  </data>
+  <data name="wizard.welcome.update-card-title" xml:space="preserve">
+    <value>Búsqueda automática de actualizaciones</value>
+  </data>
+  <data name="wizard.welcome.update-disclosure" xml:space="preserve">
+    <value>Browxai consulta a GitHub una vez al día si existe una versión más reciente y no envía ningún dato sobre ti. Puedes desactivarlo en Ajustes.</value>
+  </data>
+  <data name="wizard.welcome.language-label" xml:space="preserve">
+    <value>Idioma</value>
+  </data>
+  <data name="wizard.service.card-title" xml:space="preserve">
+    <value>Servicio de Browxai</value>
+  </data>
+  <data name="wizard.service.status.running" xml:space="preserve">
+    <value>En marcha</value>
+  </data>
+  <data name="wizard.service.detail.running" xml:space="preserve">
+    <value>El servicio en segundo plano está en marcha y listo para tus herramientas de IA.</value>
+  </data>
+  <data name="wizard.service.status.needs-approval" xml:space="preserve">
+    <value>Necesita tu aprobación</value>
+  </data>
+  <data name="wizard.service.detail.needs-approval" xml:space="preserve">
+    <value>macOS te pide permitir Browxai en Ítems de inicio para que el servicio en segundo plano pueda iniciarse.</value>
+  </data>
+  <data name="wizard.service.action.open-login-items" xml:space="preserve">
+    <value>Abrir Ítems de inicio</value>
+  </data>
+  <data name="wizard.service.status.not-responding" xml:space="preserve">
+    <value>No responde</value>
+  </data>
+  <data name="wizard.service.detail.not-responding" xml:space="preserve">
+    <value>El servicio en segundo plano está en marcha, pero aún no respondió.</value>
+  </data>
+  <data name="wizard.service.action.restart" xml:space="preserve">
+    <value>Reiniciar</value>
+  </data>
+  <data name="wizard.service.action.restarting" xml:space="preserve">
+    <value>Reiniciando...</value>
+  </data>
+  <data name="wizard.service.status.not-running" xml:space="preserve">
+    <value>Detenido</value>
+  </data>
+  <data name="wizard.service.status.starting" xml:space="preserve">
+    <value>Iniciando...</value>
+  </data>
+  <data name="wizard.service.detail.not-running" xml:space="preserve">
+    <value>Inicia el servicio en segundo plano para que tus herramientas de IA puedan conectarse a Browxai.</value>
+  </data>
+  <data name="wizard.service.action.start" xml:space="preserve">
+    <value>Iniciar</value>
+  </data>
+  <data name="wizard.service.polling-note" xml:space="preserve">
+    <value>Comprobando automáticamente hasta que el servicio esté listo.</value>
+  </data>
+  <data name="wizard.clients.intro" xml:space="preserve">
+    <value>Conecta Browxai a una herramienta de IA instalada en este Mac o copia un comando de abajo. Nada cambia hasta que confirmes.</value>
+  </data>
+  <data name="wizard.clients.terminal-commands" xml:space="preserve">
+    <value>COMANDOS DE TERMINAL</value>
+  </data>
+  <data name="wizard.clients.snippet.run-once" xml:space="preserve">
+    <value>Ejecuta esto una vez en Terminal.</value>
+  </data>
+  <data name="wizard.consent.defaults-title" xml:space="preserve">
+    <value>Automatización de navegador (activada por defecto)</value>
+  </data>
+  <data name="wizard.consent.defaults-summary" xml:space="preserve">
+    <value>Por defecto, los agentes pueden leer páginas, navegar, hacer clic y escribir, y pedirte ayuda.</value>
+  </data>
+  <data name="wizard.consent.desktop-title" xml:space="preserve">
+    <value>Apps de escritorio</value>
+  </data>
+  <data name="wizard.consent.desktop-subtitle" xml:space="preserve">
+    <value>Permite que los agentes lean y controlen las apps del Mac que autorices. Al activarlo te pedirá confirmación y abrirá Permisos de escritorio después.</value>
+  </data>
+  <data name="wizard.consent.approvals-title" xml:space="preserve">
+    <value>Aprobaciones</value>
+  </data>
+  <data name="wizard.consent.approvals-line-1" xml:space="preserve">
+    <value>Browxai te pregunta antes de que un agente abra una app de escritorio o realice una acción delicada.</value>
+  </data>
+  <data name="wizard.consent.approvals-line-2" xml:space="preserve">
+    <value>Algunas respuestas y ajustes piden Touch ID, Apple Watch o tu contraseña del Mac.</value>
+  </data>
+  <data name="wizard.consent.show-example" xml:space="preserve">
+    <value>Mostrar un ejemplo</value>
+  </data>
+  <data name="wizard.consent.save-failed" xml:space="preserve">
+    <value>No se pudo guardar el cambio de ajustes. No se cambió nada.</value>
+  </data>
+  <data name="wizard.example.sample-session" xml:space="preserve">
+    <value>Asistente de ejemplo</value>
+  </data>
+  <data name="wizard.example.sample-summary" xml:space="preserve">
+    <value>Abrir Notas para leer tu lista de la reunión</value>
+  </data>
+  <data name="wizard.example.sample-app" xml:space="preserve">
+    <value>Notas</value>
+  </data>
+  <data name="wizard.permissions.summary" xml:space="preserve">
+    <value>Los avisos de macOS nombran a "Browxai Desktop Helper". Permite cada permiso abajo.</value>
+  </data>
+  <data name="wizard.permissions.helper-note" xml:space="preserve">
+    <value>El aviso de macOS nombra a "Browxai Desktop Helper".</value>
+  </data>
+  <data name="wizard.permissions.accessibility" xml:space="preserve">
+    <value>Accesibilidad</value>
+  </data>
+  <data name="wizard.permissions.screen-recording" xml:space="preserve">
+    <value>Grabación de pantalla</value>
+  </data>
+  <data name="wizard.permissions.status.helper-not-running" xml:space="preserve">
+    <value>El asistente no está en marcha</value>
+  </data>
+  <data name="wizard.permissions.action.start-helper" xml:space="preserve">
+    <value>Iniciar asistente</value>
+  </data>
+  <data name="wizard.permissions.status.allowed" xml:space="preserve">
+    <value>Permitido</value>
+  </data>
+  <data name="wizard.permissions.status.needs-relaunch" xml:space="preserve">
+    <value>Necesita reiniciar el asistente</value>
+  </data>
+  <data name="wizard.permissions.relaunch-hint" xml:space="preserve">
+    <value>Permitiste Grabación de pantalla. Reinicia Browxai Desktop Helper para que surta efecto.</value>
+  </data>
+  <data name="wizard.permissions.action.restart-helper" xml:space="preserve">
+    <value>Reiniciar asistente</value>
+  </data>
+  <data name="wizard.permissions.status.denied" xml:space="preserve">
+    <value>No permitido</value>
+  </data>
+  <data name="wizard.permissions.action.open-settings" xml:space="preserve">
+    <value>Abrir Ajustes</value>
+  </data>
+  <data name="wizard.permissions.status.not-asked" xml:space="preserve">
+    <value>Aún no permitido</value>
+  </data>
+  <data name="wizard.permissions.action.allow" xml:space="preserve">
+    <value>Permitir</value>
+  </data>
+  <data name="wizard.permissions.action.asking" xml:space="preserve">
+    <value>Pidiendo...</value>
+  </data>
+  <data name="wizard.permissions.screen-recording-denied-note" xml:space="preserve">
+    <value>Si ya permitiste Grabación de pantalla en Ajustes del Sistema, reinicia Browxai Desktop Helper.</value>
+  </data>
+  <data name="wizard.permissions.polling-note" xml:space="preserve">
+    <value>Esta página se actualiza automáticamente a medida que permites cada permiso.</value>
+  </data>
+  <data name="wizard.command.headline" xml:space="preserve">
+    <value>Usa browxai en Terminal</value>
+  </data>
+  <data name="wizard.command.status.shadowed" xml:space="preserve">
+    <value>Otro browxai aparece primero en tu PATH.</value>
+  </data>
+  <data name="wizard.command.status.linked" xml:space="preserve">
+    <value>browxai funciona en Terminal.</value>
+  </data>
+  <data name="wizard.command.status.not-linked" xml:space="preserve">
+    <value>Aún no instalado.</value>
+  </data>
+  <data name="wizard.command.action.install" xml:space="preserve">
+    <value>Instalar</value>
+  </data>
+  <data name="wizard.command.dir.homebrew" xml:space="preserve">
+    <value>en tu carpeta de Homebrew</value>
+  </data>
+  <data name="wizard.command.dir.personal" xml:space="preserve">
+    <value>en tu carpeta bin personal</value>
+  </data>
+  <data name="wizard.command.dir.local" xml:space="preserve">
+    <value>en tu carpeta bin local</value>
+  </data>
+  <data name="wizard.command.dir.path" xml:space="preserve">
+    <value>en una carpeta de tu PATH</value>
+  </data>
+  <data name="wizard.command.dir.on-path" xml:space="preserve">
+    <value>en tu PATH</value>
+  </data>
+  <data name="wizard.command.old.app" xml:space="preserve">
+    <value>una copia anterior de Browxai.app</value>
+  </data>
+  <data name="wizard.command.old.runtime" xml:space="preserve">
+    <value>el entorno de línea de comandos de Browxai</value>
+  </data>
+  <data name="wizard.command.old.npm" xml:space="preserve">
+    <value>una instalación de browxai por npm</value>
+  </data>
+  <data name="wizard.command.old.fallback" xml:space="preserve">
+    <value>otra instalación de browxai</value>
+  </data>
+  <data name="wizard.command.post-replace-hint" xml:space="preserve">
+    <value>Si una terminal abierta sigue usando la copia anterior, ejecuta hash -r.</value>
+  </data>
+  <data name="wizard.command.fallback-path-note" xml:space="preserve">
+    <value>Esto se aplica a las terminales nuevas.</value>
+  </data>
+  <data name="wizard.command.step.already-linked" xml:space="preserve">
+    <value>browxai está listo para ejecutarse en Terminal ({location}).</value>
+  </data>
+  <data name="wizard.command.step.cask-managed" xml:space="preserve">
+    <value>Homebrew gestiona el comando browxai en esta instalación.</value>
+  </data>
+  <data name="wizard.command.step.link" xml:space="preserve">
+    <value>Añade el comando browxai {location}.</value>
+  </data>
+  <data name="wizard.command.step.replace" xml:space="preserve">
+    <value>Reemplaza el enlace de browxai {location} que apunta a {oldInstall}.</value>
+  </data>
+  <data name="wizard.command.step.replace-confirm-body" xml:space="preserve">
+    <value>El enlace de browxai {location} apunta actualmente a {oldInstall}. Browxai puede reemplazarlo para que apunte a esta app. {hint}</value>
+  </data>
+  <data name="wizard.command.step.shadowed-file" xml:space="preserve">
+    <value>Hay otro archivo browxai {location}, así que Browxai lo dejó igual.</value>
+  </data>
+  <data name="wizard.command.step.shadowed-foreign" xml:space="preserve">
+    <value>Hay un enlace browxai de otra herramienta {location}, así que Browxai lo dejó igual.</value>
+  </data>
+  <data name="wizard.command.step.shadowed-unsafe" xml:space="preserve">
+    <value>Hay otro browxai {location} que Browxai no puede cambiar de forma segura.</value>
+  </data>
+  <data name="wizard.command.step.shadowed-detail" xml:space="preserve">
+    <value>Quita o mueve esa entrada antes de instalar la herramienta de línea de comandos.</value>
+  </data>
+  <data name="wizard.command.step.no-safe-dir" xml:space="preserve">
+    <value>Ninguna carpeta de tu PATH es segura para escribir. Instalar coloca browxai en tu carpeta bin personal.</value>
+  </data>
+  <data name="wizard.command.step.no-safe-dir-detail" xml:space="preserve">
+    <value>Pega esta línea en Terminal para usar browxai de inmediato.</value>
+  </data>
+  <data name="wizard.done.title.all-set" xml:space="preserve">
+    <value>Todo listo</value>
+  </data>
+  <data name="wizard.done.title.almost-there" xml:space="preserve">
+    <value>Ya casi está</value>
+  </data>
+  <data name="wizard.done.subtitle.all-set" xml:space="preserve">
+    <value>Browxai está listo para tus herramientas de IA.</value>
+  </data>
+  <data name="wizard.done.subtitle.almost-there" xml:space="preserve">
+    <value>Termina los elementos pendientes de abajo para completar la configuración.</value>
+  </data>
+  <data name="wizard.done.open-item-body" xml:space="preserve">
+    <value>Termina este paso para completar la configuración.</value>
+  </data>
+  <data name="wizard.done.open-item-action" xml:space="preserve">
+    <value>Ir a {step}</value>
+  </data>
+  <data name="wizard.done.open-item-fix" xml:space="preserve">
+    <value>Corregir</value>
+  </data>
+  <data name="wizard.done.review-setup" xml:space="preserve">
+    <value>Revisar configuración</value>
+  </data>
+  <data name="wizard.done.finish" xml:space="preserve">
+    <value>Finalizar</value>
+  </data>
+  <data name="wizard.done.close" xml:space="preserve">
+    <value>Cerrar</value>
+  </data>
+  <data name="wizard.footer.position" xml:space="preserve">
+    <value>Paso {step} de {total}</value>
+  </data>
+  <data name="wizard.footer.back" xml:space="preserve">
+    <value>Atrás</value>
+  </data>
+  <data name="wizard.footer.get-started" xml:space="preserve">
+    <value>Comenzar</value>
+  </data>
+  <data name="wizard.footer.continue" xml:space="preserve">
+    <value>Continuar</value>
+  </data>
+  <data name="wizard.footer.skip" xml:space="preserve">
+    <value>Omitir por ahora</value>
+  </data>
+  <data name="wizard.footer.finish-later" xml:space="preserve">
+    <value>Terminar después</value>
+  </data>
+  <data name="wizard.resume.banner" xml:space="preserve">
+    <value>Retomado en el paso {step}. Los pasos 1 a {last} están hechos.</value>
+  </data>
+  <data name="first-run.headline" xml:space="preserve">
+    <value>Termina de configurar Browxai</value>
+  </data>
+  <data name="first-run.status.done" xml:space="preserve">
+    <value>Hecho</value>
+  </data>
+  <data name="first-run.status.done-in-cli" xml:space="preserve">
+    <value>Hecho en la línea de comandos</value>
+  </data>
+  <data name="first-run.status.done-in-cli-on" xml:space="preserve">
+    <value>Hecho en la línea de comandos el {date}</value>
+  </data>
+  <data name="first-run.status.done-in-app" xml:space="preserve">
+    <value>Hecho en la app Browxai</value>
+  </data>
+  <data name="first-run.status.not-set-up" xml:space="preserve">
+    <value>Aún sin configurar</value>
+  </data>
+  <data name="first-run.status.skipped" xml:space="preserve">
+    <value>Omitido por ahora</value>
+  </data>
+  <data name="first-run.status.needs-attention" xml:space="preserve">
+    <value>Necesita atención</value>
+  </data>
+  <data name="first-run.approvals.before-start" xml:space="preserve">
+    <value>Aprobaciones: listas al iniciar Browxai</value>
+  </data>
+  <data name="first-run.client.not-added" xml:space="preserve">
+    <value>Aún sin añadir</value>
+  </data>
+  <data name="first-run.client.not-connected" xml:space="preserve">
+    <value>Sin conectar</value>
+  </data>
+  <data name="first-run.consent.desktop-on" xml:space="preserve">
+    <value>Apps de escritorio activadas</value>
+  </data>
+  <data name="first-run.consent.desktop-off" xml:space="preserve">
+    <value>Apps de escritorio desactivadas</value>
+  </data>
+  <data name="first-run.progress.step" xml:space="preserve">
+    <value>Terminar configuración (paso {step} de {total})</value>
+  </data>
+  <data name="first-run.progress.plain" xml:space="preserve">
+    <value>Terminar configuración</value>
+  </data>
+  <data name="first-run.date.day-month" xml:space="preserve">
+    <value>{day} de {month}</value>
+  </data>
+  <data name="first-run.month.1" xml:space="preserve">
+    <value>enero</value>
+  </data>
+  <data name="first-run.month.2" xml:space="preserve">
+    <value>febrero</value>
+  </data>
+  <data name="first-run.month.3" xml:space="preserve">
+    <value>marzo</value>
+  </data>
+  <data name="first-run.month.4" xml:space="preserve">
+    <value>abril</value>
+  </data>
+  <data name="first-run.month.5" xml:space="preserve">
+    <value>mayo</value>
+  </data>
+  <data name="first-run.month.6" xml:space="preserve">
+    <value>junio</value>
+  </data>
+  <data name="first-run.month.7" xml:space="preserve">
+    <value>julio</value>
+  </data>
+  <data name="first-run.month.8" xml:space="preserve">
+    <value>agosto</value>
+  </data>
+  <data name="first-run.month.9" xml:space="preserve">
+    <value>septiembre</value>
+  </data>
+  <data name="first-run.month.10" xml:space="preserve">
+    <value>octubre</value>
+  </data>
+  <data name="first-run.month.11" xml:space="preserve">
+    <value>noviembre</value>
+  </data>
+  <data name="first-run.month.12" xml:space="preserve">
+    <value>diciembre</value>
+  </data>
+  <data name="health.finding.fallback.title" xml:space="preserve">
+    <value>Browxai necesita tu atención</value>
+  </data>
+  <data name="health.finding.fallback.body" xml:space="preserve">
+    <value>Revisa Detalles para ver el código del hallazgo.</value>
+  </data>
+  <data name="health.overview.finish-setup" xml:space="preserve">
+    <value>Terminar configuración</value>
+  </data>
+  <data name="health.overview.all-good" xml:space="preserve">
+    <value>Todo en orden</value>
+  </data>
+  <data name="health.detail.code" xml:space="preserve">
+    <value>Código: {code}</value>
+  </data>
+  <data name="health.fix.download-app" xml:space="preserve">
+    <value>Descargar Browxai</value>
+  </data>
+  <data name="health.fix.move-to-applications" xml:space="preserve">
+    <value>Mover a Aplicaciones</value>
+  </data>
+  <data name="health.fix.install-command-line-tool" xml:space="preserve">
+    <value>Instalar herramienta de línea de comandos</value>
+  </data>
+  <data name="health.fix.show-command-installs" xml:space="preserve">
+    <value>Mostrar instalaciones del comando</value>
+  </data>
+  <data name="health.fix.service-turn-on" xml:space="preserve">
+    <value>Activar</value>
+  </data>
+  <data name="health.fix.open-login-items" xml:space="preserve">
+    <value>Abrir Ítems de inicio</value>
+  </data>
+  <data name="health.fix.service-start" xml:space="preserve">
+    <value>Iniciar</value>
+  </data>
+  <data name="health.fix.service-restart" xml:space="preserve">
+    <value>Reiniciar</value>
+  </data>
+  <data name="health.fix.helper-start" xml:space="preserve">
+    <value>Iniciar asistente</value>
+  </data>
+  <data name="health.fix.helper-restart" xml:space="preserve">
+    <value>Reiniciar asistente</value>
+  </data>
+  <data name="health.fix.request-accessibility" xml:space="preserve">
+    <value>Permitir</value>
+  </data>
+  <data name="health.fix.request-screen-recording" xml:space="preserve">
+    <value>Permitir</value>
+  </data>
+  <data name="health.fix.app-restart" xml:space="preserve">
+    <value>Reiniciar Browxai</value>
+  </data>
+  <data name="health.fix.show-other-copy" xml:space="preserve">
+    <value>Mostrar otra copia</value>
+  </data>
+  <data name="health.fix.open-touch-id-settings" xml:space="preserve">
+    <value>Abrir Touch ID y contraseña</value>
+  </data>
+  <data name="health.fix.connect-client" xml:space="preserve">
+    <value>Conecta tu herramienta de IA</value>
+  </data>
+  <data name="health.fix.repair-client-entry" xml:space="preserve">
+    <value>Reparar entrada</value>
+  </data>
+  <data name="health.fix.use-service-entry" xml:space="preserve">
+    <value>Usar el servicio de Browxai</value>
+  </data>
+  <data name="health.fix.review-consent" xml:space="preserve">
+    <value>Revisar lo que pueden hacer los agentes</value>
+  </data>
+  <data name="health.fix.open-advanced" xml:space="preserve">
+    <value>Abrir Avanzado</value>
+  </data>
+  <data name="health.fix.repair-saved-list" xml:space="preserve">
+    <value>Reparar</value>
+  </data>
+  <data name="health.fix.open-chrome-download" xml:space="preserve">
+    <value>Instalar Chrome</value>
+  </data>
+  <data name="health.fix.open-storage" xml:space="preserve">
+    <value>Abrir Almacenamiento</value>
+  </data>
+  <data name="health.fix.open-desktop-apps" xml:space="preserve">
+    <value>Añadir una app</value>
+  </data>
+  <data name="health.fix.open-credentials" xml:space="preserve">
+    <value>Abrir Credenciales</value>
+  </data>
   <data name="approvals.pane.title" xml:space="preserve">
     <value>Aprobaciones</value>
   </data>
@@ -652,6 +1159,168 @@
     <value>Esa entrada ya está en la lista.</value>
   </data>
   <data name="sites.validation.too-many" xml:space="preserve">
+    <value>Esta lista alcanzó el número máximo de entradas.</value>
+  </data>
+  <data name="diagnostics.pane.title" xml:space="preserve">
+    <value>Diagnóstico</value>
+  </data>
+  <data name="diagnostics.pane.intro" xml:space="preserve">
+    <value>Gestiona cuánto tiempo se conservan los registros de diagnóstico de sesión y abre el archivo de registro del servicio de Browxai.</value>
+  </data>
+  <data name="diagnostics.retention.title" xml:space="preserve">
+    <value>Retención de diagnóstico</value>
+  </data>
+  <data name="diagnostics.retention.desc" xml:space="preserve">
+    <value>Días que se conservan las carpetas de sesión JSONL de diagnóstico antes de limpiarlas. Usa 0 para conservar todos los archivos de diagnóstico.</value>
+  </data>
+  <data name="diagnostics.retention.keep-all" xml:space="preserve">
+    <value>Conservar todo (0 días)</value>
+  </data>
+  <data name="diagnostics.retention.days.one" xml:space="preserve">
+    <value>{count} día</value>
+  </data>
+  <data name="diagnostics.retention.days.other" xml:space="preserve">
+    <value>{count} días</value>
+  </data>
+  <data name="diagnostics.retention.change-button" xml:space="preserve">
+    <value>Cambiar...</value>
+  </data>
+  <data name="diagnostics.retention.prompt-title" xml:space="preserve">
+    <value>Establecer retención de diagnóstico</value>
+  </data>
+  <data name="diagnostics.retention.prompt-body" xml:space="preserve">
+    <value>Introduce el número de días para conservar las carpetas de diagnóstico de sesión, o 0 para conservar todos los archivos.</value>
+  </data>
+  <data name="diagnostics.retention.placeholder" xml:space="preserve">
+    <value>30</value>
+  </data>
+  <data name="diagnostics.retention.validation-invalid" xml:space="preserve">
+    <value>Introduce un número entero de días (0 o mayor).</value>
+  </data>
+  <data name="diagnostics.log.section" xml:space="preserve">
+    <value>REGISTRO DEL SERVICIO</value>
+  </data>
+  <data name="diagnostics.log.title" xml:space="preserve">
+    <value>Archivo de registro del servicio</value>
+  </data>
+  <data name="diagnostics.log.desc" xml:space="preserve">
+    <value>Ruta de solo lectura donde el servicio en segundo plano de Browxai escribe su registro.</value>
+  </data>
+  <data name="diagnostics.log.reveal-button" xml:space="preserve">
+    <value>Mostrar en Finder</value>
+  </data>
+  <data name="diagnostics.log.copy-button" xml:space="preserve">
+    <value>Copiar ruta</value>
+  </data>
+  <data name="diagnostics.log.copied" xml:space="preserve">
+    <value>Ruta del registro del servicio copiada.</value>
+  </data>
+  <data name="diagnostics.log.missing" xml:space="preserve">
+    <value>El archivo de registro del servicio todavía no se ha creado.</value>
+  </data>
+  <data name="tools.pane.title" xml:space="preserve">
+    <value>Herramientas</value>
+  </data>
+  <data name="tools.pane.intro" xml:space="preserve">
+    <value>Configura qué herramientas ven los clientes MCP, la validación estricta de esquemas para extract y los complementos habilitados.</value>
+  </data>
+  <data name="tools.section.listing" xml:space="preserve">
+    <value>LISTA DE HERRAMIENTAS</value>
+  </data>
+  <data name="tools.profile.title" xml:space="preserve">
+    <value>Perfil de herramientas</value>
+  </data>
+  <data name="tools.profile.desc" xml:space="preserve">
+    <value>Elige cuántas herramientas se muestran a los clientes MCP. Las herramientas fuera del perfil siguen disponibles por su nombre.</value>
+  </data>
+  <data name="tools.profile.option.full" xml:space="preserve">
+    <value>Completo (todas las herramientas)</value>
+  </data>
+  <data name="tools.profile.option.core" xml:space="preserve">
+    <value>Básico (conjunto esencial y catálogo)</value>
+  </data>
+  <data name="tools.profile.option.agy-compact" xml:space="preserve">
+    <value>Compacto (descripciones breves)</value>
+  </data>
+  <data name="tools.list.title" xml:space="preserve">
+    <value>Modo de lista de herramientas</value>
+  </data>
+  <data name="tools.list.desc" xml:space="preserve">
+    <value>Elige si se listan solo las herramientas ejecutables o todas las registradas, incluidas las desactivadas.</value>
+  </data>
+  <data name="tools.list.option.enabled" xml:space="preserve">
+    <value>Solo herramientas habilitadas</value>
+  </data>
+  <data name="tools.list.option.all" xml:space="preserve">
+    <value>Todas las herramientas registradas</value>
+  </data>
+  <data name="tools.section.behavior" xml:space="preserve">
+    <value>COMPORTAMIENTO</value>
+  </data>
+  <data name="tools.extract-strict.title" xml:space="preserve">
+    <value>Claves estrictas en extract</value>
+  </data>
+  <data name="tools.extract-strict.desc" xml:space="preserve">
+    <value>Convierte las advertencias por claves de origen desconocidas en extract en rechazos.</value>
+  </data>
+  <data name="tools.extract-strict.value.on" xml:space="preserve">
+    <value>Activado</value>
+  </data>
+  <data name="tools.extract-strict.value.off" xml:space="preserve">
+    <value>Desactivado</value>
+  </data>
+  <data name="tools.plugins.title" xml:space="preserve">
+    <value>Complementos habilitados</value>
+  </data>
+  <data name="tools.plugins.desc" xml:space="preserve">
+    <value>Nombres de paquetes npm que la configuración guardada puede cargar al iniciar el servicio. Los complementos ejecutan código dentro del servicio de Browxai.</value>
+  </data>
+  <data name="tools.plugins.empty" xml:space="preserve">
+    <value>No hay complementos habilitados.</value>
+  </data>
+  <data name="tools.plugins.add-button" xml:space="preserve">
+    <value>Añadir complemento...</value>
+  </data>
+  <data name="tools.plugins.add-title" xml:space="preserve">
+    <value>Añadir complemento habilitado</value>
+  </data>
+  <data name="tools.plugins.add-body" xml:space="preserve">
+    <value>Introduce un nombre de paquete npm en minúsculas para permitir al inicio, como @acme/audit o acme-audit. Se rechazan rutas, URL y segmentos de recorrido.</value>
+  </data>
+  <data name="tools.plugins.placeholder" xml:space="preserve">
+    <value>@acme/audit</value>
+  </data>
+  <data name="tools.plugins.widen-risk" xml:space="preserve">
+    <value>Cada entrada es un paquete npm cuyo código se ejecuta dentro del servicio de Browxai al iniciarse.</value>
+  </data>
+  <data name="tools.plugins.workspace-note.generic" xml:space="preserve">
+    <value>Los complementos declarados en el archivo plugins.json de tu espacio de trabajo también se cargan al iniciar el servicio.</value>
+  </data>
+  <data name="tools.plugins.workspace-note.one" xml:space="preserve">
+    <value>{count} complemento declarado en el archivo plugins.json de tu espacio de trabajo también se carga al iniciar el servicio.</value>
+  </data>
+  <data name="tools.plugins.workspace-note.other" xml:space="preserve">
+    <value>{count} complementos declarados en el archivo plugins.json de tu espacio de trabajo también se cargan al iniciar el servicio.</value>
+  </data>
+  <data name="tools.plugins.inherited-item-tag" xml:space="preserve">
+    <value>{name} (del entorno de inicio)</value>
+  </data>
+  <data name="tools.plugins.inherited-carried-note" xml:space="preserve">
+    <value>También guarda {items} del entorno de inicio en los ajustes de Browxai.</value>
+  </data>
+  <data name="tools.button.add" xml:space="preserve">
+    <value>Añadir</value>
+  </data>
+  <data name="tools.button.remove" xml:space="preserve">
+    <value>Quitar</value>
+  </data>
+  <data name="tools.validation.invalid-plugin" xml:space="preserve">
+    <value>Introduce un nombre de paquete npm válido en minúsculas, como acme-audit o @acme/audit. No se permiten rutas, URL ni segmentos de recorrido.</value>
+  </data>
+  <data name="tools.validation.duplicate" xml:space="preserve">
+    <value>Ese complemento ya está en la lista.</value>
+  </data>
+  <data name="tools.validation.too-many" xml:space="preserve">
     <value>Esta lista alcanzó el número máximo de entradas.</value>
   </data>
   <data name="settings-write.source.file" xml:space="preserve">

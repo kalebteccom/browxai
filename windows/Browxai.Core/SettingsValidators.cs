@@ -112,13 +112,14 @@ public enum SettingDiagnosticAction { Ignored, Strictest }
 public sealed record SettingDiagnostic(string Id, string Code, SettingDiagnosticAction Action);
 
 /// <summary>
-/// Implements the closed set of 36 named validators from <c>src/settings/settings-validators.ts</c>
+/// Implements the closed set of 37 named validators from <c>src/settings/settings-validators.ts</c>
 /// and <c>macos/launcher/status-settings-validator-model.swift</c> with identical acceptance rules,
 /// refusal codes, length/item caps, and env serialization.
 /// </summary>
 public static class SettingsValidators
 {
     public const int MaxSettingStringLength = 4096;
+    public const int MaxNpmPackageNameLength = 214;
     public const int MaxSettingListItems = 64;
     public const long MaxSafeSettingInt = 9_007_199_254_740_991L;
 
@@ -298,6 +299,54 @@ public static class SettingsValidators
             }
         }
         return true;
+    }
+
+    private static bool IsValidNpmNameSegment(ReadOnlySpan<char> s)
+    {
+        if (s.Length == 0)
+        {
+            return false;
+        }
+        var f = s[0];
+        if (!(IsLowerAlpha(f) || IsAsciiDigit(f) || f == '-' || f == '~'))
+        {
+            return false;
+        }
+        for (var i = 1; i < s.Length; i++)
+        {
+            var c = s[i];
+            if (!(IsLowerAlpha(c) || IsAsciiDigit(c) || c == '-' || c == '.' || c == '_' || c == '~'))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static bool IsValidNpmPackageName(string s)
+    {
+        if (s.Length == 0 || s.Length > MaxNpmPackageNameLength)
+        {
+            return false;
+        }
+        var span = s.AsSpan();
+        if (span[0] == '@')
+        {
+            var rest = span[1..];
+            var slash = rest.IndexOf('/');
+            if (slash < 0)
+            {
+                return false;
+            }
+            var scope = rest[..slash];
+            var name = rest[(slash + 1)..];
+            if (name.IndexOf('/') >= 0)
+            {
+                return false;
+            }
+            return IsValidNpmNameSegment(scope) && IsValidNpmNameSegment(name);
+        }
+        return IsValidNpmNameSegment(span);
     }
 
     private static bool IsValidCredentialAccount(string s)
@@ -932,6 +981,9 @@ public static class SettingsValidators
             case "non-empty-string-list":
                 return ValidateStringArray(raw, s =>
                     IsTrimmedNonEmpty(s) && !s.Contains(',') ? null : "invalid-list-item");
+            case "npm-package-name-list":
+                return ValidateStringArray(raw, s =>
+                    IsValidNpmPackageName(s) ? null : "invalid-npm-package-name");
             case "absolute-path":
                 return ValidatePathValue(raw, "absolute");
             case "workspace-path":

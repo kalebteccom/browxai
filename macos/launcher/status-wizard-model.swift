@@ -66,16 +66,20 @@ enum AppWizardStep: String, CaseIterable, Equatable {
         }
     }
 
-    var title: String {
+    func title(strings: AppStrings = .englishFallback) -> String {
         switch self {
-        case .welcome: return "Welcome"
-        case .service: return "Background service"
-        case .clients: return "Connect your AI tool"
-        case .consent: return "What agents may do"
-        case .permissions: return "Desktop permissions"
-        case .command: return "Command line tool"
-        case .done: return "Done"
+        case .welcome: return strings.text("wizard.step.welcome")
+        case .service: return strings.text("wizard.step.service")
+        case .clients: return strings.text("wizard.step.clients")
+        case .consent: return strings.text("wizard.step.consent")
+        case .permissions: return strings.text("wizard.step.permissions")
+        case .command: return strings.text("wizard.step.command")
+        case .done: return strings.text("wizard.step.done")
         }
+    }
+
+    var title: String {
+        title(strings: .englishFallback)
     }
 
     /// Whether this step must be done before Done shows "You're all set" and sets
@@ -96,12 +100,16 @@ enum AppWizardLanguageChoice: Equatable, CaseIterable {
     case english
     case spanish
 
-    var label: String {
+    func label(strings: AppStrings = .englishFallback) -> String {
         switch self {
-        case .system: return "Follow system"
-        case .english: return "English"
-        case .spanish: return "Español"
+        case .system: return strings.text("wizard.language.system")
+        case .english: return strings.text("wizard.language.english")
+        case .spanish: return strings.text("wizard.language.spanish")
         }
+    }
+
+    var label: String {
+        label(strings: .englishFallback)
     }
 
     var setupLanguage: SetupLanguage? {
@@ -340,7 +348,8 @@ func evaluateAppWizardSteps(
     facts: AppWizardFacts,
     record: SetupRecord?,
     defaultsVersion: Int = setupConsentDefaultsVersion,
-    timeZone: TimeZone = .current
+    timeZone: TimeZone = .current,
+    strings: AppStrings = .englishFallback
 ) -> (steps: [AppWizardStepStatus], allFindings: [DoctorFindingSpec]) {
     let applicable = appWizardApplicableSteps(facts: facts)
     let doctorFacts = appWizardDoctorFacts(
@@ -382,19 +391,19 @@ func evaluateAppWizardSteps(
 
         let label: String
         if done {
-            label = setupDoneLabel(recordState.doneBy, viewedFrom: .app, timeZone: timeZone)
+            label = setupDoneLabel(recordState.doneBy, viewedFrom: .app, timeZone: timeZone, strings: strings)
         } else if skipped {
-            label = firstRunSkippedLabel
+            label = strings.text("first-run.status.skipped")
         } else if phase == .setUp && step.isRequired {
-            label = firstRunNeedsAttentionLabel
+            label = strings.text("first-run.status.needs-attention")
         } else {
-            label = firstRunNotSetUpLabel
+            label = strings.text("first-run.status.not-set-up")
         }
 
         evaluated.append(
             AppWizardStepStatus(
                 step: step,
-                title: step.title,
+                title: step.title(strings: strings),
                 required: step.isRequired,
                 done: done,
                 skipped: skipped,
@@ -408,12 +417,16 @@ func evaluateAppWizardSteps(
     evaluated.append(
         AppWizardStepStatus(
             step: .done,
-            title: requiredDone ? "You're all set" : "Almost there",
+            title: requiredDone
+                ? strings.text("wizard.done.title.all-set")
+                : strings.text("wizard.done.title.almost-there"),
             required: false,
             done: requiredDone,
             skipped: false,
             findings: [],
-            statusLabel: requiredDone ? "Done" : "Almost there"
+            statusLabel: requiredDone
+                ? strings.text("first-run.status.done")
+                : strings.text("wizard.done.title.almost-there")
         )
     )
     return (evaluated, allFindings)
@@ -528,6 +541,7 @@ func runWizardDesktopAppsToggleGate(
     inheritedCapabilities: [String]? = nil,
     confirm: (AppWizardDesktopAppsProposal) -> Bool,
     authenticator: OwnerAuthenticator,
+    strings: AppStrings = .englishFallback,
     authenticating: () -> Void = {},
     completion: @escaping (CapabilityChangeGateOutcome, AppWizardDesktopAppsProposal) -> Void
 ) {
@@ -539,7 +553,7 @@ func runWizardDesktopAppsToggleGate(
     let decision = proposal.decision
     if decision.invalidCode != nil || proposal.proposedAfterBytes == nil {
         completion(
-            .refused("The Browxai settings file cannot be updated safely. Nothing was changed."),
+            .refused(strings.text("wizard.consent.cannot-update")),
             proposal
         )
         return
@@ -585,11 +599,11 @@ struct AppWizardExamplePrompt: Equatable {
 func buildWizardExamplePrompt(strings: AppStrings = .englishFallback) -> AppWizardExamplePrompt {
     let sampleRequest = OperatorRequest(
         id: "wizard-example",
-        session: "Example assistant",
+        session: strings.text("wizard.example.sample-session"),
         kind: .approval,
         scope: "native_desktop_app",
         tool: "desktop_launch",
-        summary: "Open Notes to read your meeting checklist",
+        summary: strings.text("wizard.example.sample-summary"),
         prompt: "",
         choices: [],
         answers: [.approve, .deny],
@@ -597,7 +611,7 @@ func buildWizardExamplePrompt(strings: AppStrings = .englishFallback) -> AppWiza
         truncated: false,
         omittedChoices: 0,
         daemonTimeoutMs: 60_000,
-        app: "Notes",
+        app: strings.text("wizard.example.sample-app"),
         category: "",
         rememberable: false
     )
@@ -784,7 +798,8 @@ private func isDetectedClientCard(_ card: McpClientCard) -> Bool {
 private func buildWizardClientCards(
     facts: AppWizardFacts,
     phase: FirstRunPhase,
-    pendingAction: PendingAction?
+    pendingAction: PendingAction?,
+    strings: AppStrings
 ) -> [McpClientCard] {
     var all =
         buildMcpClientCards(
@@ -798,7 +813,7 @@ private func buildWizardClientCards(
             pendingAction: pendingAction
         )
     if phase == .firstRun {
-        let neutral = firstRunUnconnectedClientCard(.firstRun)
+        let neutral = firstRunUnconnectedClientCard(.firstRun, strings: strings)
         all = all.map { card in
             if card.headline == "Not connected" {
                 return McpClientCard(
@@ -818,17 +833,18 @@ private func buildWizardClientCards(
     return detected + undetected
 }
 
-private func buildWizardTerminalSnippets(facts: AppWizardFacts) -> [McpSnippet] {
+private func buildWizardTerminalSnippets(facts: AppWizardFacts, strings: AppStrings) -> [McpSnippet] {
     if facts.commandOnPath == true {
+        let subtitle = strings.text("wizard.clients.snippet.run-once")
         return [
             McpSnippet(
                 title: "Claude Code",
-                subtitle: "Run this once in Terminal.",
+                subtitle: subtitle,
                 text: "claude mcp add --scope user browxai -- browxai bridge"
             ),
             McpSnippet(
                 title: "Codex",
-                subtitle: "Run this once in Terminal.",
+                subtitle: subtitle,
                 text: "codex mcp add browxai -- browxai bridge"
             ),
         ]
@@ -842,20 +858,22 @@ private func buildWizardTerminalSnippets(facts: AppWizardFacts) -> [McpSnippet] 
 private func buildWizardServiceContent(
     facts: AppWizardFacts,
     stepStatus: AppWizardStepStatus,
-    state: AppWizardSessionState
+    state: AppWizardSessionState,
+    strings: AppStrings
 ) -> AppWizardServiceContent {
     let busy = state.pendingAction != nil
     let codes = stepStatus.findings.map(\.code)
     let feedbackText = state.serviceFeedback.flatMap { $0.message.isEmpty ? nil : $0.message }
     let feedbackActionTitle = feedbackText == nil ? nil : state.serviceFeedback?.actionTitle
     let feedbackAction = feedbackActionTitle == nil ? MenuRow.Action.none : (state.serviceFeedback?.action ?? .none)
+    let stepTitle = AppWizardStep.service.title(strings: strings)
 
     if stepStatus.done {
         return AppWizardServiceContent(
-            title: AppWizardStep.service.title,
+            title: stepTitle,
             state: .ok,
-            statusLabel: "Running",
-            detail: "The background service is running and ready for your AI tools.",
+            statusLabel: strings.text("wizard.service.status.running"),
+            detail: strings.text("wizard.service.detail.running"),
             actionTitle: nil,
             action: .none,
             actionEnabled: false,
@@ -869,11 +887,11 @@ private func buildWizardServiceContent(
 
     if facts.snapshot.loginItem == .requiresApproval || codes.contains("service.needs-approval") {
         return AppWizardServiceContent(
-            title: AppWizardStep.service.title,
+            title: stepTitle,
             state: .warning,
-            statusLabel: "Needs your approval",
-            detail: "macOS asks you to allow Browxai in Login Items so the background service can start.",
-            actionTitle: startAgentApprovalButtonTitle,
+            statusLabel: strings.text("wizard.service.status.needs-approval"),
+            detail: strings.text("wizard.service.detail.needs-approval"),
+            actionTitle: strings.text("wizard.service.action.open-login-items"),
             action: .openLoginItemsSettings,
             actionEnabled: true,
             needsPolling: true,
@@ -885,12 +903,14 @@ private func buildWizardServiceContent(
     }
 
     if codes.contains("service.not-answering") {
-        let title = state.pendingAction == .daemonRestart ? "Restarting..." : "Restart"
+        let title = state.pendingAction == .daemonRestart
+            ? strings.text("wizard.service.action.restarting")
+            : strings.text("wizard.service.action.restart")
         return AppWizardServiceContent(
-            title: AppWizardStep.service.title,
+            title: stepTitle,
             state: .warning,
-            statusLabel: "Not responding",
-            detail: "The background service is running but did not answer yet.",
+            statusLabel: strings.text("wizard.service.status.not-responding"),
+            detail: strings.text("wizard.service.detail.not-responding"),
             actionTitle: title,
             action: .daemonRestart,
             actionEnabled: !busy,
@@ -904,11 +924,15 @@ private func buildWizardServiceContent(
 
     let starting = state.pendingAction == .daemonStart
     return AppWizardServiceContent(
-        title: AppWizardStep.service.title,
+        title: stepTitle,
         state: .off,
-        statusLabel: starting ? "Starting..." : "Not running",
-        detail: "Start the background service so your AI tools can connect to Browxai.",
-        actionTitle: starting ? "Starting..." : "Start",
+        statusLabel: starting
+            ? strings.text("wizard.service.status.starting")
+            : strings.text("wizard.service.status.not-running"),
+        detail: strings.text("wizard.service.detail.not-running"),
+        actionTitle: starting
+            ? strings.text("wizard.service.status.starting")
+            : strings.text("wizard.service.action.start"),
         action: .daemonStart,
         actionEnabled: !busy,
         needsPolling: starting,
@@ -921,10 +945,11 @@ private func buildWizardServiceContent(
 
 private func buildWizardPermissionsContent(
     facts: AppWizardFacts,
-    state: AppWizardSessionState
+    state: AppWizardSessionState,
+    strings: AppStrings
 ) -> AppWizardPermissionsContent {
     let busy = state.pendingAction != nil
-    let helperNote = "The macOS prompt names \"Browxai Desktop Helper\"."
+    let helperNote = strings.text("wizard.permissions.helper-note")
 
     func row(
         kind: AppWizardPermissionKind,
@@ -939,10 +964,12 @@ private func buildWizardPermissionsContent(
                 kind: kind,
                 title: title,
                 status: .helperNotRunning,
-                statusLabel: "Helper not running",
+                statusLabel: strings.text("wizard.permissions.status.helper-not-running"),
                 helperPromptNote: helperNote,
                 relaunchHint: nil,
-                actionTitle: state.pendingAction == .startHelper ? "Starting..." : "Start helper",
+                actionTitle: state.pendingAction == .startHelper
+                    ? strings.text("wizard.service.status.starting")
+                    : strings.text("wizard.permissions.action.start-helper"),
                 action: .startHelper,
                 actionEnabled: !busy
             )
@@ -951,7 +978,7 @@ private func buildWizardPermissionsContent(
                 kind: kind,
                 title: title,
                 status: .granted,
-                statusLabel: "Allowed",
+                statusLabel: strings.text("wizard.permissions.status.allowed"),
                 helperPromptNote: helperNote,
                 relaunchHint: nil,
                 actionTitle: nil,
@@ -964,10 +991,10 @@ private func buildWizardPermissionsContent(
                     kind: kind,
                     title: title,
                     status: .needsRelaunch,
-                    statusLabel: "Needs helper restart",
+                    statusLabel: strings.text("wizard.permissions.status.needs-relaunch"),
                     helperPromptNote: helperNote,
-                    relaunchHint: "You allowed Screen Recording. Restart Browxai Desktop Helper so it takes effect.",
-                    actionTitle: "Restart helper",
+                    relaunchHint: strings.text("wizard.permissions.relaunch-hint"),
+                    actionTitle: strings.text("wizard.permissions.action.restart-helper"),
                     action: .restartHelper,
                     actionEnabled: !busy
                 )
@@ -977,10 +1004,10 @@ private func buildWizardPermissionsContent(
                     kind: kind,
                     title: title,
                     status: .denied,
-                    statusLabel: "Not allowed",
+                    statusLabel: strings.text("wizard.permissions.status.denied"),
                     helperPromptNote: helperNote,
                     relaunchHint: nil,
-                    actionTitle: "Open Settings",
+                    actionTitle: strings.text("wizard.permissions.action.open-settings"),
                     action: .openSettings(kind),
                     actionEnabled: true
                 )
@@ -989,10 +1016,12 @@ private func buildWizardPermissionsContent(
                 kind: kind,
                 title: title,
                 status: .notAsked,
-                statusLabel: "Not allowed yet",
+                statusLabel: strings.text("wizard.permissions.status.not-asked"),
                 helperPromptNote: helperNote,
                 relaunchHint: nil,
-                actionTitle: state.pendingAction == .requestPermissions ? "Asking..." : "Allow",
+                actionTitle: state.pendingAction == .requestPermissions
+                    ? strings.text("wizard.permissions.action.asking")
+                    : strings.text("wizard.permissions.action.allow"),
                 action: .request(kind),
                 actionEnabled: !busy
             )
@@ -1018,14 +1047,14 @@ private func buildWizardPermissionsContent(
     let rows = [
         row(
             kind: .accessibility,
-            title: "Accessibility",
+            title: strings.text("wizard.permissions.accessibility"),
             granted: accessibilityGranted,
             denied: facts.accessibilityDenied,
             needsRelaunch: false
         ),
         row(
             kind: .screenRecording,
-            title: "Screen Recording",
+            title: strings.text("wizard.permissions.screen-recording"),
             granted: screenRecordingGranted,
             denied: facts.screenRecordingDenied,
             needsRelaunch: facts.screenRecordingNeedsRelaunch
@@ -1033,8 +1062,8 @@ private func buildWizardPermissionsContent(
     ]
     let needsPolling = rows.contains { $0.status != .granted }
     return AppWizardPermissionsContent(
-        title: AppWizardStep.permissions.title,
-        helperPromptSummary: "macOS prompts name \"Browxai Desktop Helper\". Allow each permission below.",
+        title: AppWizardStep.permissions.title(strings: strings),
+        helperPromptSummary: strings.text("wizard.permissions.summary"),
         rows: rows,
         needsPolling: needsPolling
     )
@@ -1042,7 +1071,8 @@ private func buildWizardPermissionsContent(
 
 private func buildWizardCommandContent(
     facts: AppWizardFacts,
-    state: AppWizardSessionState
+    state: AppWizardSessionState,
+    strings: AppStrings
 ) -> AppWizardCommandContent {
     let busy = state.pendingAction != nil
     let status: AppWizardCommandStatus
@@ -1050,21 +1080,21 @@ private func buildWizardCommandContent(
     let actionTitle: String?
     if facts.commandShadowed == true {
         status = .shadowed
-        statusLabel = "Another browxai comes first on your PATH."
+        statusLabel = strings.text("wizard.command.status.shadowed")
         actionTitle = nil
     } else if facts.commandOnPath == true {
         status = .linked
-        statusLabel = "browxai runs in Terminal."
+        statusLabel = strings.text("wizard.command.status.linked")
         actionTitle = nil
     } else {
         status = .notLinked
-        statusLabel = "Not installed yet."
-        actionTitle = "Install"
+        statusLabel = strings.text("wizard.command.status.not-linked")
+        actionTitle = strings.text("wizard.command.action.install")
     }
     return AppWizardCommandContent(
-        title: AppWizardStep.command.title,
+        title: AppWizardStep.command.title(strings: strings),
         optional: true,
-        headline: "Use browxai in Terminal",
+        headline: strings.text("wizard.command.headline"),
         targetDescription: facts.commandTargetDescription,
         status: status,
         statusLabel: statusLabel,
@@ -1074,7 +1104,10 @@ private func buildWizardCommandContent(
     )
 }
 
-private func buildWizardDoneContent(steps: [AppWizardStepStatus]) -> AppWizardDoneContent {
+private func buildWizardDoneContent(
+    steps: [AppWizardStepStatus],
+    strings: AppStrings
+) -> AppWizardDoneContent {
     let openRequiredSteps = steps.filter { $0.required && !$0.done }
     var openItems: [AppWizardOpenItem] = []
     for stepStatus in openRequiredSteps {
@@ -1084,15 +1117,16 @@ private func buildWizardDoneContent(steps: [AppWizardStepStatus]) -> AppWizardDo
                     step: stepStatus.step,
                     findingCode: nil,
                     title: stepStatus.title,
-                    body: "Finish this step to complete setup.",
-                    actionTitle: "Go to \(stepStatus.title)",
+                    body: strings.text("wizard.done.open-item-body"),
+                    actionTitle: strings.text("wizard.done.open-item-action", ["step": stepStatus.title]),
                     appFix: nil
                 )
             )
         } else {
             for spec in stepStatus.findings {
-                let copy = healthFindingCopy(for: spec.code)
-                let fixTitle = spec.appFix.map(healthAppFixTitle) ?? "Fix"
+                let copy = healthFindingCopy(for: spec.code, strings: strings)
+                let fixTitle = spec.appFix.map { healthAppFixTitle($0, strings: strings) }
+                    ?? strings.text("wizard.done.open-item-fix")
                 openItems.append(
                     AppWizardOpenItem(
                         step: stepStatus.step,
@@ -1110,13 +1144,17 @@ private func buildWizardDoneContent(steps: [AppWizardStepStatus]) -> AppWizardDo
     let allRequiredDone = openRequiredSteps.isEmpty
     return AppWizardDoneContent(
         allRequiredStepsDone: allRequiredDone,
-        title: allRequiredDone ? "You're all set" : "Almost there",
+        title: allRequiredDone
+            ? strings.text("wizard.done.title.all-set")
+            : strings.text("wizard.done.title.almost-there"),
         subtitle: allRequiredDone
-            ? "Browxai is ready for your AI tools."
-            : "Finish the open items below to complete setup.",
+            ? strings.text("wizard.done.subtitle.all-set")
+            : strings.text("wizard.done.subtitle.almost-there"),
         openItems: openItems,
-        reviewSetupTitle: "Review setup",
-        finishButtonTitle: allRequiredDone ? "Finish" : "Close",
+        reviewSetupTitle: strings.text("wizard.done.review-setup"),
+        finishButtonTitle: allRequiredDone
+            ? strings.text("wizard.done.finish")
+            : strings.text("wizard.done.close"),
         shouldWriteCompletedOnce: allRequiredDone
     )
 }
@@ -1134,7 +1172,8 @@ func buildAppWizardViewModel(
         facts: facts,
         record: record,
         defaultsVersion: defaultsVersion,
-        timeZone: timeZone
+        timeZone: timeZone,
+        strings: strings
     )
     let orderedSteps = evaluated.map(\.step)
     let resolvedStep = orderedSteps.contains(state.currentStep) ? state.currentStep : (orderedSteps.first ?? .welcome)
@@ -1146,34 +1185,36 @@ func buildAppWizardViewModel(
     let title: String
     switch resolvedStep {
     case .welcome:
-        title = AppWizardStep.welcome.title
+        title = AppWizardStep.welcome.title(strings: strings)
         content = .welcome(
             AppWizardWelcomeContent(
-                title: "Welcome to Browxai",
-                summary: "Browxai lets your AI tools use a browser, and with permission, the apps on this Mac.",
-                updateDisclosure: onboardingUpdateCheckNote,
+                title: strings.text("wizard.welcome.title"),
+                summary: strings.text("wizard.welcome.summary"),
+                updateDisclosure: strings.text("wizard.welcome.update-disclosure"),
                 selectedLanguage: AppWizardLanguageChoice(recordLanguage: record?.language?.value),
                 languageOptions: AppWizardLanguageChoice.allCases
             )
         )
     case .service:
-        title = AppWizardStep.service.title
-        content = .service(buildWizardServiceContent(facts: facts, stepStatus: currentStatus, state: state))
+        title = AppWizardStep.service.title(strings: strings)
+        content = .service(
+            buildWizardServiceContent(facts: facts, stepStatus: currentStatus, state: state, strings: strings))
     case .clients:
-        title = AppWizardStep.clients.title
+        title = AppWizardStep.clients.title(strings: strings)
         content = .clients(
             AppWizardClientsContent(
-                title: AppWizardStep.clients.title,
+                title: title,
                 optional: true,
-                cards: buildWizardClientCards(facts: facts, phase: phase, pendingAction: state.pendingAction),
+                cards: buildWizardClientCards(
+                    facts: facts, phase: phase, pendingAction: state.pendingAction, strings: strings),
                 selectedClientIDs: state.draft.selectedClients,
                 usesShortCommand: facts.commandOnPath == true,
-                terminalSnippets: buildWizardTerminalSnippets(facts: facts),
+                terminalSnippets: buildWizardTerminalSnippets(facts: facts, strings: strings),
                 feedback: state.clientsFeedback
             )
         )
     case .consent:
-        title = AppWizardStep.consent.title
+        title = AppWizardStep.consent.title(strings: strings)
         let desktopOn = appWizardConsentSwitchState(facts: facts, draft: state.draft)
         let proposal = evaluateWizardDesktopAppsToggle(
             currentSettingsData: facts.currentSettingsData,
@@ -1182,19 +1223,18 @@ func buildAppWizardViewModel(
         )
         let recordedConsent = effectiveSetupConsent(record, defaultsVersion: defaultsVersion)
         let recordedLabel = recordedConsent.map {
-            setupDoneLabel($0.stamp, viewedFrom: .app, timeZone: timeZone)
+            setupDoneLabel($0.stamp, viewedFrom: .app, timeZone: timeZone, strings: strings)
         }
         content = .consent(
             AppWizardConsentContent(
-                title: AppWizardStep.consent.title,
-                defaultsSummary:
-                    "By default, agents can read pages, navigate, click and type, and ask you for help.",
+                title: title,
+                defaultsSummary: strings.text("wizard.consent.defaults-summary"),
                 defaultCapabilities: defaultCapabilityNames,
                 desktopAppsEnabled: desktopOn,
                 desktopAppsGateDecision: proposal.decision,
                 approvalsSummaryLines: [
-                    "Browxai asks you before an agent opens a desktop app or takes a sensitive action.",
-                    "Some answers and settings ask for Touch ID, Apple Watch, or your Mac password.",
+                    strings.text("wizard.consent.approvals-line-1"),
+                    strings.text("wizard.consent.approvals-line-2"),
                 ],
                 showingExamplePrompt: state.showingExamplePrompt,
                 examplePrompt: state.showingExamplePrompt ? buildWizardExamplePrompt(strings: strings) : nil,
@@ -1204,13 +1244,13 @@ func buildAppWizardViewModel(
             )
         )
     case .permissions:
-        title = AppWizardStep.permissions.title
-        content = .permissions(buildWizardPermissionsContent(facts: facts, state: state))
+        title = AppWizardStep.permissions.title(strings: strings)
+        content = .permissions(buildWizardPermissionsContent(facts: facts, state: state, strings: strings))
     case .command:
-        title = AppWizardStep.command.title
-        content = .command(buildWizardCommandContent(facts: facts, state: state))
+        title = AppWizardStep.command.title(strings: strings)
+        content = .command(buildWizardCommandContent(facts: facts, state: state, strings: strings))
     case .done:
-        let doneContent = buildWizardDoneContent(steps: evaluated)
+        let doneContent = buildWizardDoneContent(steps: evaluated, strings: strings)
         title = doneContent.title
         content = .done(doneContent)
     }
@@ -1222,34 +1262,38 @@ func buildAppWizardViewModel(
     switch resolvedStep {
     case .welcome:
         canGoNext = true
-        nextTitle = "Get started"
+        nextTitle = strings.text("wizard.footer.get-started")
     case .consent:
         canGoNext = true
-        nextTitle = "Continue"
+        nextTitle = strings.text("wizard.footer.continue")
     case .clients, .command:
         canGoNext = true
-        nextTitle = "Continue"
+        nextTitle = strings.text("wizard.footer.continue")
     case .service, .permissions:
         canGoNext = currentStatus.done
-        nextTitle = "Continue"
+        nextTitle = strings.text("wizard.footer.continue")
     case .done:
         canGoNext = true
-        nextTitle = allRequiredDone ? "Finish" : "Close"
+        nextTitle = allRequiredDone
+            ? strings.text("wizard.done.finish")
+            : strings.text("wizard.done.close")
     }
 
     let canSkip = resolvedStep != .welcome && resolvedStep != .done && !currentStatus.done
     let footer = AppWizardFooter(
         stepNumber: stepIndex + 1,
         totalSteps: orderedSteps.count,
-        positionText: "Step \(stepIndex + 1) of \(orderedSteps.count)",
+        positionText: strings.text(
+            "wizard.footer.position",
+            ["step": String(stepIndex + 1), "total": String(orderedSteps.count)]),
         canGoBack: canGoBack,
-        backTitle: "Back",
+        backTitle: strings.text("wizard.footer.back"),
         canGoNext: canGoNext,
         nextTitle: nextTitle,
         canSkip: canSkip,
-        skipTitle: "Skip for now",
+        skipTitle: strings.text("wizard.footer.skip"),
         canFinishLater: true,
-        finishLaterTitle: "Finish later"
+        finishLaterTitle: strings.text("wizard.footer.finish-later")
     )
 
     return AppWizardViewModel(
@@ -1272,7 +1316,8 @@ func openAppWizard(
     record: SetupRecord?,
     mode: AppWizardOpenMode = .firstLaunch,
     defaultsVersion: Int = setupConsentDefaultsVersion,
-    timeZone: TimeZone = .current
+    timeZone: TimeZone = .current,
+    strings: AppStrings = .englishFallback
 ) -> AppWizardSessionState {
     let savedDraft = setupDraftChoices(record, surface: .app, defaultsVersion: defaultsVersion)
     let draft = AppWizardDraftState(
@@ -1283,7 +1328,8 @@ func openAppWizard(
         facts: facts,
         record: record,
         defaultsVersion: defaultsVersion,
-        timeZone: timeZone
+        timeZone: timeZone,
+        strings: strings
     )
     let steps = evaluated.map(\.step)
 
@@ -1316,7 +1362,9 @@ func openAppWizard(
     {
         let priorDoneCount = evaluated.prefix(targetIndex).filter(\.done).count
         if priorDoneCount == targetIndex && targetIndex >= 2 {
-            resumeNotice = "Picked up at step \(targetIndex + 1). Steps 1 to \(targetIndex) are done."
+            resumeNotice = strings.text(
+                "wizard.resume.banner",
+                ["step": String(targetIndex + 1), "last": String(targetIndex)])
         }
     }
 
@@ -1408,19 +1456,20 @@ func wizardConfirmConsent(
     desktopApps: Bool,
     outcome: AppWizardConsentOutcome,
     at: String,
-    defaultsVersion: Int = setupConsentDefaultsVersion
+    defaultsVersion: Int = setupConsentDefaultsVersion,
+    strings: AppStrings = .englishFallback
 ) -> AppWizardTransition {
     var next = state
     next.showingExamplePrompt = false
     switch outcome {
     case .cancelled(let message):
         next.currentStep = .consent
-        next.consentFeedback = message ?? "Nothing was changed."
+        next.consentFeedback = message ?? strings.text("wizard.consent.cancelled")
         return AppWizardTransition(state: next, effect: AppWizardRecordEffect())
     case .failed(let message):
         next.currentStep = .consent
         next.consentFeedback =
-            message.isEmpty ? "The settings change could not be saved. Nothing was changed." : message
+            message.isEmpty ? strings.text("wizard.consent.save-failed") : message
         return AppWizardTransition(state: next, effect: AppWizardRecordEffect())
     case .proceed:
         next.draft.desktopApps = desktopApps

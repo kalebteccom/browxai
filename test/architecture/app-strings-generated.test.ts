@@ -72,8 +72,12 @@ describe("generated macOS Localizable.strings", () => {
     const enGenerated = generateStringsFile(EN, "en");
     const doctorKeys = Object.keys(EN).filter((k) => k.startsWith("doctor."));
     const wizardKeys = Object.keys(EN).filter((k) => k.startsWith("wizard."));
+    const firstRunKeys = Object.keys(EN).filter((k) => k.startsWith("first-run."));
+    const healthKeys = Object.keys(EN).filter((k) => k.startsWith("health."));
     const approvalsKeys = Object.keys(EN).filter((k) => k.startsWith("approvals."));
     const sitesKeys = Object.keys(EN).filter((k) => k.startsWith("sites."));
+    const diagnosticsKeys = Object.keys(EN).filter((k) => k.startsWith("diagnostics."));
+    const toolsKeys = Object.keys(EN).filter((k) => k.startsWith("tools."));
     const settingsWriteKeys = Object.keys(EN).filter((k) => k.startsWith("settings-write."));
     const popoverKeys = Object.keys(EN).filter((k) => k.startsWith("popover."));
     const trayKeys = Object.keys(EN).filter((k) => k.startsWith("tray."));
@@ -82,9 +86,13 @@ describe("generated macOS Localizable.strings", () => {
     const agentKeys = Object.keys(DESKTOP_EN).filter((k) => k.startsWith("agent."));
 
     expect(doctorKeys.length).toBeGreaterThan(0);
-    expect(wizardKeys.length).toBe(44);
+    expect(wizardKeys.length).toBe(155);
+    expect(firstRunKeys.length).toBe(28);
+    expect(healthKeys.length).toBe(30);
     expect(approvalsKeys.length).toBe(25);
     expect(sitesKeys.length).toBe(34);
+    expect(diagnosticsKeys.length).toBe(19);
+    expect(toolsKeys.length).toBe(35);
     expect(settingsWriteKeys.length).toBe(42);
     expect(popoverKeys.length).toBe(4);
     expect(trayKeys.length).toBe(58);
@@ -95,8 +103,12 @@ describe("generated macOS Localizable.strings", () => {
     for (const k of [
       ...doctorKeys,
       ...wizardKeys,
+      ...firstRunKeys,
+      ...healthKeys,
       ...approvalsKeys,
       ...sitesKeys,
+      ...diagnosticsKeys,
+      ...toolsKeys,
       ...settingsWriteKeys,
       ...popoverKeys,
       ...trayKeys,
@@ -150,7 +162,7 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     expect(read(CSHARP_APP_STRINGS_PATH)).toBe(generateAppStringsCSharp(EN, ES));
   });
 
-  it("has zero MakePRI dotted parent/leaf collisions, exact 517-key parity, and excludes agent.*", () => {
+  it("has zero MakePRI dotted parent/leaf collisions, exact 740-key parity, and excludes agent.*", () => {
     const enXml = read(RESW_PATHS.en);
     const esXml = read(RESW_PATHS.es);
     const cs = read(CSHARP_APP_STRINGS_PATH);
@@ -160,8 +172,8 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     const enKeys = enEntries.map((entry) => entry.name);
     const esKeys = esEntries.map((entry) => entry.name);
 
-    expect(enEntries.length).toBe(517);
-    expect(esEntries.length).toBe(517);
+    expect(enEntries.length).toBe(740);
+    expect(esEntries.length).toBe(740);
     expect(enKeys).toEqual(esKeys);
     expect(findMakePriCollisions(enKeys)).toEqual([]);
     expect(findMakePriCollisions(esKeys)).toEqual([]);
@@ -170,7 +182,7 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.self");
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.action");
     expect(enKeys).not.toContain("prompt.desktop.alwaysUsed");
-    expect(cs).toContain("public const int KeyCount = 517;");
+    expect(cs).toContain("public const int KeyCount = 740;");
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt.desktop.alwaysUsed.self",');
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt/desktop/alwaysUsed/self",');
     expect(cs).toContain(

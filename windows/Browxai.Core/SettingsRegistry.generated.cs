@@ -153,7 +153,7 @@ public static class SettingsRegistry
             Exportable: true, Status: SettingStatus.Settable, HardLine: null),
         new SettingSpec(
             Id: "tools.plugins", Env: "BROWX_PLUGINS", ConfigKey: "plugins", FileKey: null,
-            Kind: [SettingKind.Widening], Type: SettingType.List, Validator: "non-empty-string-list",
+            Kind: [SettingKind.Widening], Type: SettingType.List, Validator: "npm-package-name-list",
             DefaultValue: SettingDefault.FromStringList([]), Widens: SettingWidens.Add, WidensExceptions: [], EmptyWidens: false,
             Gate: SettingGate.Owner, OwnerValues: [],
             OnInvalid: SettingOnInvalid.FailClosed, Restart: SettingRestart.Daemon,

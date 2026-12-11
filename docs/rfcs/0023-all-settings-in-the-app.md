@@ -80,7 +80,7 @@ Column values:
 | `defaultViewport`                                      | Viewport for new sessions.                                                               | operational | store    | Browser, width and height fields     | none | session |
 | `BROWX_EXTRACT_STRICT`                                 | `1` turns `extract` unknown-key warnings into refusals.                                  | operational | env-only | Tools, switch                        | none | daemon  |
 | `BROWX_TOOL_LIST`, `toolList`                          | `enabled` lists only runnable tools; `all` lists every tool.                             | operational | both     | Tools, picker                        | none | daemon  |
-| `BROWX_TOOL_PROFILE`, `toolProfile`                    | `full` or `core` tool list.                                                              | operational | both     | Tools, picker                        | none | daemon  |
+| `BROWX_TOOL_PROFILE`, `toolProfile`                    | `full`, `core`, or `agy-compact` tool list.                                              | operational | both     | Tools, picker                        | none | daemon  |
 | `unstable`                                             | Feature-flag bag; nothing reads a key today.                                             | operational | store    | None until a key exists              | n/a  | n/a     |
 
 ### 1.3 Workspace, profile, extensions, diagnostics

@@ -485,6 +485,21 @@ enum ApprovalsSitesAction: Equatable {
     case removeExtraScheme(String)
 }
 
+/// Actions emitted by controls in the Diagnostics and Tools panes (RFC 0023 S9 Tools, S11 Diagnostics).
+enum DiagnosticsToolsAction: Equatable {
+    case reloadDiagnostics
+    case promptSetRetentionDays
+    case revealDaemonLog
+    case copyDaemonLogPath
+    case reloadTools
+    case selectToolProfile(String)
+    case selectToolList(String)
+    case toggleExtractStrict(on: Bool)
+    case promptAddPlugin
+    case removePlugin(String)
+    case resetSetting(String)
+}
+
 struct MenuRow: Equatable {
     enum Action: Equatable {
         case none
@@ -527,6 +542,8 @@ struct MenuRow: Equatable {
         case capabilitySetting(CapabilityPaneAction)
         /// A control in the Approvals or Sites pane (RFC 0023 Slice S7). Every change asks first.
         case approvalsSitesSetting(ApprovalsSitesAction)
+        /// A control in the Diagnostics or Tools pane (RFC 0023 S9 Tools, S11 Diagnostics). Every write asks first.
+        case diagnosticsToolsSetting(DiagnosticsToolsAction)
         /// Re-read the read-only Advanced pane (effective record, settings file, store config).
         case reloadAdvanced
         case quit
