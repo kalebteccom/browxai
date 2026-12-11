@@ -16,27 +16,23 @@ Writes keystone tests that exercise tools against real headless Chromium. The re
 - Any capability-gate change.
 - Any change to ActionResult shape composition.
 
-## Workflow
+## Goal
 
-1. **Pick a fixture page.** Use the existing fixture infrastructure under `test/` (or add a new fixture HTML file).
-2. **Drive the tool against real Chromium.** Use the `browxai` SDK with the relevant capabilities granted. Headless mode is the default.
-3. **Assert on the ActionResult shape.** Real values, not mocked. If the tool returns a DOM-derived structure, assert against actual page state.
-4. **Add the capability-denial test.** Drive the tool with the capability *not* granted; assert the structured `capability-denied` error envelope.
-5. **Verify the false-positive check.** Change an expected value to a wrong value; the test must fail. Revert.
+A keystone test that drives the tool through the `browxai` SDK against real headless Chromium (existing fixture infrastructure under `test/`, or a new fixture HTML file), with the relevant capabilities granted. It asserts real values on the ActionResult shape. If the tool returns a DOM-derived structure, it asserts against actual page state. A second case drives the tool with the capability not granted and asserts the structured `capability-denied` error envelope.
 
 ## Success criteria
 
 - `pnpm test:keystone` exits 0 and the new test exercises real Chromium.
-- The test fails when the page-side function is broken (stringify it temporarily; the test should catch it).
+- The test fails when an expected value is wrong, and when the page-side function is broken (stringified, for example).
 - The capability-denial path is covered.
 - No `mock.calls` assertions, no shorthand mocks of `evaluate` / `locator.evaluate`.
 
-## What NOT to do
+## What not to do
 
-- Do NOT mock `page.evaluate` — that's a unit test, not a keystone test.
-- Do NOT import production constants for assertions on user-facing values; inline them.
-- Do NOT use `.mock.calls` — capture observable end state.
-- Do NOT skip the false-positive check.
+- Do not mock `page.evaluate`: that is a unit test, not a keystone test.
+- Do not import production constants for assertions on user-facing values; inline them.
+- Do not use `.mock.calls`; capture observable end state.
+- Do not skip the check that the test fails when an expected value is wrong.
 
 ## Reference
 

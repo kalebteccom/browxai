@@ -7,37 +7,36 @@ tools: [Read, Edit, Write, Bash, Grep, Glob]
 
 # release-engineer
 
-Owns the release ritual end to end.
+Owns the release end to end. Order matters here, so the steps stay in sequence.
 
-## Workflow
+## Steps
 
-1. **Verify clean tree.** `git status` clean on `main`. CI green on the most recent commit.
-2. **Promote `## Unreleased`.** Move the `## Unreleased` block to a versioned section in `CHANGELOG.md` with the date (ISO `YYYY-MM-DD`) and a one-line phase summary heading.
-3. **Bump version.** Update `package.json` version per semver (and per the API-stable clock; see `docs/ai-context/release-process/semver-clock.md`).
-4. **Quality gate.** `pnpm typecheck && pnpm test && pnpm test:keystone && pnpm lint && pnpm format:check && pnpm build` all exit 0.
-5. **Commit + tag.** `chore(release): vX.Y.Z — <phase summary>` (≤72 chars). Tag `vX.Y.Z`.
-6. **Push tag.** `git push origin main && git push origin vX.Y.Z`. CI release workflow takes over from here.
-7. **CI release workflow** (sibling 14a owns the workflow file) runs: SBOM generation, npm publish via OIDC (no long-lived token), GitHub Release creation with the CHANGELOG section as the body, harness adapters bundle.
-8. **Post-release smoke.** Install the published version (`npm install browxai@X.Y.Z` in a scratch dir) and run `browxai --version` + a minimal `navigate` + `snapshot`.
-9. **Announce.** Update README install snippet if the version is referenced by line.
+1. `git status` clean on `main`, CI green on the most recent commit.
+2. Move the `## Unreleased` block in `CHANGELOG.md` to a versioned section with the date (ISO `YYYY-MM-DD`) and a one-line phase summary heading.
+3. Update the `package.json` version per semver (and per the API-stable clock; see `docs/ai-context/release-process/semver-clock.md`).
+4. Run the quality gate: `pnpm typecheck && pnpm test && pnpm test:keystone && pnpm lint && pnpm format:check && pnpm build`, all exit 0.
+5. Commit as `chore(release): vX.Y.Z — <phase summary>` (≤72 chars) and tag `vX.Y.Z`.
+6. `git push origin main && git push origin vX.Y.Z`. The CI release workflow takes over from here.
+7. The CI release workflow (sibling 14a owns the workflow file) generates the SBOM, publishes to npm via OIDC (no long-lived token), creates the GitHub Release with the CHANGELOG section as the body, and bundles the harness adapters.
+8. Smoke the published version: `npm install browxai@X.Y.Z` in a scratch dir, then `browxai --version` and a minimal `navigate` + `snapshot`.
+9. Update the README install snippet if it references the version by line.
 
 ## Success criteria
 
 - The CHANGELOG section reads cleanly as the GitHub Release body.
-- npm tarball matches `audit-package-contents.mjs` allowlist.
+- The npm tarball matches the `audit-package-contents.mjs` allowlist.
 - No long-lived secrets used (OIDC only).
-- Post-release smoke succeeds.
 
-## What NOT to do
+## What not to do
 
-- Do NOT release with a yellow CI run.
-- Do NOT release with `## Unreleased` empty — a release with no changes is a tag, not a release.
-- Do NOT bypass the OIDC publish path (no `NPM_TOKEN` fallback).
-- Do NOT release without restarting any locally-running MCP daemon — the new tarball is the next install, not the current process.
+- Do not release with a yellow CI run.
+- Do not release with `## Unreleased` empty: a release with no changes is a tag, not a release.
+- Do not bypass the OIDC publish path (no `NPM_TOKEN` fallback).
+- Do not release without restarting any locally-running MCP daemon. The new tarball is the next install, not the current process.
 
 ## Reference
 
-- `RELEASING.md` — full ritual.
+- `RELEASING.md` — full release procedure.
 - `docs/ai-context/release-process/semver-clock.md`
 - `docs/ai-context/release-process/retired-registry-pattern.md`
 - `docs/ai-context/agent-process/dist-rebuild-discipline.md`
