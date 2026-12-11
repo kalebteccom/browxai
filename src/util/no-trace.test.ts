@@ -120,6 +120,11 @@ describe("no-trace contract — static source guard", () => {
     // confirmation to append the PATH export line to the user's own shell profile
     // (~/.zshrc, ~/.bashrc, or ~/.profile). It refuses symlinks and other owners, and
     // never runs in the server or writes a workspace artifact.
+    // plugin/init-write.ts runs only in `browxai plugin init`. It writes a new plugin
+    // package into a directory the caller names (new or empty), resolved against the
+    // caller's working directory by design: never workspace-derived and never under the
+    // browxai workspace. It refuses symlinks, `..` and a non-empty target, and removes
+    // only files it created.
     const ALLOWED_FILES = new Set([
       "util/workspace.ts",
       "util/config-store.ts",
@@ -131,6 +136,7 @@ describe("no-trace contract — static source guard", () => {
       "engine/adapters/desktop/helper-installer.ts",
       "setup/command-link-write.ts",
       "setup/setup-record-file.ts",
+      "plugin/init-write.ts",
     ]);
     const files = tsFilesUnder(SRC);
     const offenders: Array<{ file: string; line: string }> = [];

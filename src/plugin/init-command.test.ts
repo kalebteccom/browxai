@@ -168,6 +168,11 @@ describe("plugin init: arguments", () => {
     expect(readdirSync(cwd)).toEqual([]);
   });
 
+  it("refuses to run without a working directory", async () => {
+    expect(await runPlugin(["init", "browxai-plugin-notes"])).toBe(2);
+    expect(stderr.join("")).toMatch(/no working directory/);
+  });
+
   it("lists init in the plugin help", async () => {
     expect(await runPlugin(["help"], cwd)).toBe(0);
     expect(stdout.join("")).toMatch(/init <name>/);

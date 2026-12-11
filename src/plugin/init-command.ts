@@ -87,7 +87,7 @@ const fail = (message: string, code: number): number => {
 };
 
 /** The `init` verb handler: 0 on success, 2 for a bad argument or name, 1 for a refused or failed write. */
-export function runPluginInit(rest: ReadonlyArray<string>, cwd: string = process.cwd()): number {
+export function runPluginInit(rest: ReadonlyArray<string>, cwd: string | undefined): number {
   const parsed = parseInitArgs(rest);
   if (parsed.kind === "help") {
     out(INIT_USAGE);
@@ -97,6 +97,9 @@ export function runPluginInit(rest: ReadonlyArray<string>, cwd: string = process
     process.stderr.write(`browxai plugin init: ${parsed.error}\n${INIT_USAGE}`);
     return 2;
   }
+  // The CLI entry passes its working directory. A caller without one gets a refusal,
+  // since the target is resolved against the caller's directory and nothing else.
+  if (cwd === undefined) return fail("no working directory was given", 2);
   const { name, dir, namespace } = parsed.args;
   const planned = planScaffold(name, namespace);
   if (!planned.ok) return fail(planned.error, 2);
