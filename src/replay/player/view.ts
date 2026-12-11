@@ -268,3 +268,16 @@ export function renderError(shell: Shell, message: string): void {
   setState(shell, "error");
   shell.banners.replaceChildren(banner("error", "Could not open this artifact.", message));
 }
+
+/** A notice beside whatever banners the artifact earned, for a problem that does
+ *  not stop the replay. One at a time: a new notice replaces the last. */
+export function renderNotice(shell: Shell, title: string, detail: string): void {
+  clearNotice(shell);
+  const node = banner("panels", title, detail);
+  node.classList.add("banner-notice");
+  shell.banners.append(node);
+}
+
+export function clearNotice(shell: Shell): void {
+  for (const node of Array.from(shell.banners.querySelectorAll(".banner-notice"))) node.remove();
+}

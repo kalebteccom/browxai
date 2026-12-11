@@ -17,22 +17,38 @@
 // bundle and optionally the artifact itself are all inlined, and nothing is
 // fetched at runtime.
 
-import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { readdir, readFile, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 import { rrwebBundleSource } from "../src/replay/dom-capture.js";
+import {
+  embedPanels,
+  panelFingerprint,
+  PanelRefusedError,
+  serializePanels,
+} from "../src/replay/panel-loader.js";
+import { parsePanelManifest, type PanelManifest } from "../src/replay/panel-manifest.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PLAYER_SRC = join(REPO_ROOT, "src", "replay", "player");
 
 export const PLAYER_OUTPUT = join(REPO_ROOT, "dist", "player", "browxai-replay-player.html");
 
+/** Panel sources: one directory per panel, holding `panel.json` (the manifest
+ *  without `entry`), `panel.js` and optionally `panel.css`. */
+export const PANELS_DIR = join(REPO_ROOT, "examples", "replay-panels");
+/** Panels every player carries. The rest of `PANELS_DIR` are examples, written
+ *  next to the player as droppable `.json` files. */
+export const DEFAULT_PANEL_IDS: readonly string[] = ["element-targets"];
+export const PANELS_OUTPUT = join(REPO_ROOT, "dist", "player", "panels");
+
 const STYLE_SLOT = "/*__BROWX_STYLE__*/";
 const RRWEB_SLOT = "/*__BROWX_RRWEB__*/";
 const PLAYER_SLOT = "/*__BROWX_PLAYER__*/";
 const ARTIFACT_SLOT = "/*__BROWX_ARTIFACT__*/";
+const PANELS_SLOT = "/*__PLAYER_PANELS__*/";
 
 /** `</script>` inside an inlined script ends the tag, whatever the JS parser
  *  thinks. Every inlined blob goes through this. */
@@ -40,8 +56,12 @@ function escapeForScript(source: string): string {
   return source.replace(/<\/script/gi, "<\\/script").replace(/<!--/g, "<\\!--");
 }
 
-async function bundlePlayer(): Promise<string> {
+/** `pinned` is the fingerprint list of the panels browxai ships. It is compiled
+ *  into the bundle as `__FIRST_PARTY_FINGERPRINTS__`, so a panel added to a built file
+ *  afterwards cannot put itself on it and skips the reviewer's confirmation. */
+async function bundlePlayer(pinned: readonly string[]): Promise<string> {
   const result = await build({
+    define: { __FIRST_PARTY_FINGERPRINTS__: JSON.stringify(pinned) },
     entryPoints: [join(PLAYER_SRC, "main.ts")],
     bundle: true,
     format: "iife",
@@ -56,18 +76,56 @@ async function bundlePlayer(): Promise<string> {
   return out.text;
 }
 
-/** The empty shell: opens, then waits for an artifact to be dropped on it. */
-export async function buildPlayerHtml(): Promise<string> {
+/** Assemble one panel from its source directory and validate it. A refused
+ *  panel stops the build with the field-by-field reasons. */
+export async function loadPanelDirectory(dir: string): Promise<PanelManifest> {
+  const read = (name: string): Promise<string | undefined> =>
+    readFile(join(dir, name), "utf8").catch(() => undefined);
+  const [json, script, style] = await Promise.all([
+    read("panel.json"),
+    read("panel.js"),
+    read("panel.css"),
+  ]);
+  if (json === undefined || script === undefined) {
+    throw new Error(`replay player: ${dir} needs a panel.json and a panel.js`);
+  }
+  const result = parsePanelManifest({
+    ...(JSON.parse(json) as Record<string, unknown>),
+    entry: { script, ...(style !== undefined ? { style } : {}) },
+  });
+  if (!result.ok) throw new PanelRefusedError([{ name: dir, errors: result.errors }]);
+  return result.manifest;
+}
+
+/** Every panel under `PANELS_DIR`, in id order. */
+export async function loadExamplePanels(root = PANELS_DIR): Promise<PanelManifest[]> {
+  const entries = await readdir(root, { withFileTypes: true });
+  const dirs = entries
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name)
+    .sort();
+  return Promise.all(dirs.map((name) => loadPanelDirectory(join(root, name))));
+}
+
+/** The empty shell: opens, then waits for an artifact to be dropped on it. It
+ *  carries the default panels, plus any `extraPanels` the caller adds. */
+export async function buildPlayerHtml(
+  options: { extraPanels?: readonly PanelManifest[] } = {},
+): Promise<string> {
+  const examples = await loadExamplePanels();
+  const defaults = examples.filter((p) => DEFAULT_PANEL_IDS.includes(p.id));
   const [shell, css, player] = await Promise.all([
     readFile(join(PLAYER_SRC, "shell.html"), "utf8"),
     readFile(join(PLAYER_SRC, "player.css"), "utf8"),
-    bundlePlayer(),
+    bundlePlayer(defaults.map(panelFingerprint)),
   ]);
-  return shell
+  const html = shell
     .replace(STYLE_SLOT, () => css)
     .replace(RRWEB_SLOT, () => escapeForScript(rrwebBundleSource()))
     .replace(PLAYER_SLOT, () => escapeForScript(player))
-    .replace(ARTIFACT_SLOT, () => "");
+    .replace(ARTIFACT_SLOT, () => "")
+    .replace(PANELS_SLOT, () => serializePanels([]));
+  return embedPanels(html, [...defaults, ...(options.extraPanels ?? [])]);
 }
 
 /**
@@ -84,10 +142,24 @@ export function packPlayerHtml(shellHtml: string, artifact: Uint8Array): string 
   return shellHtml.slice(0, at + marker.length) + base64 + shellHtml.slice(close);
 }
 
+/** Each example panel as a single manifest file, which is what a reviewer drops
+ *  onto the player to add the tab. */
+export async function writeExamplePanels(target = PANELS_OUTPUT): Promise<string[]> {
+  await mkdir(target, { recursive: true });
+  const written: string[] = [];
+  for (const manifest of await loadExamplePanels()) {
+    const file = join(target, `${manifest.id}.json`);
+    await writeFile(file, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    written.push(file);
+  }
+  return written;
+}
+
 export async function writePlayer(target = PLAYER_OUTPUT): Promise<string> {
   const html = await buildPlayerHtml();
   await mkdir(dirname(target), { recursive: true });
   await writeFile(target, html, "utf8");
+  await writeExamplePanels(join(dirname(target), "panels"));
   return target;
 }
 

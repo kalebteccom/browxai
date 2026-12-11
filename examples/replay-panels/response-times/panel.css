@@ -1,0 +1,45 @@
+.empty {
+  margin: 0;
+  padding: 12px;
+  color: #8b98a5;
+}
+
+.response-row {
+  display: grid;
+  grid-template-columns: 5rem 3rem 1fr;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  align-items: center;
+  padding: 4px 10px;
+  border: 0;
+  border-bottom: 1px solid #1c232a;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.response-row:hover {
+  background: #1b222a;
+}
+
+.response-row:focus-visible {
+  outline: 2px solid #4493f8;
+  outline-offset: -2px;
+}
+
+.response-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.response-url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.response-row[data-past] {
+  opacity: 0.6;
+}

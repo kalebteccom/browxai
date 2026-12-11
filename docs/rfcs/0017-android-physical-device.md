@@ -1,7 +1,7 @@
 # RFC 0017: The `android-app` engine on a physical Android device
 
 **Date:** 2026-11-30
-**Status:** Accepted. Decisions D1 to D16 are signed off with their recommended defaults. Design only. No code, build or test is part of this change.
+**Status:** Accepted. Decisions D1 to D16 are signed off with their recommended defaults. S1 (the emulator-only gate) shipped in 0.23.0 and S2 (the opt-in guarded physical-device path) in 0.24.0, unverified on hardware. S3 (manual hardware keystone and evidence run) is open.
 **Trigger:** An audit of the `android-app` engine found that `pickSerial` leases any serial `adb devices` reports in state `device`, so a plugged-in physical Android phone is driven with no guard rails beyond an emulator. Closing that gap first with an emulator-only gate (S1) and then with an opt-in guarded physical-device path (S2 and S3) requires a signed design record mirroring [RFC 0014](0014-ios-real-device-engine.md).
 
 ## What this is for

@@ -1,4 +1,4 @@
-// `browxai plugin` CLI subcommands — install, remove, list, info,
+// `browxai plugin` CLI subcommands: init, install, remove, list, info,
 // upgrade, sync. Shells out to a package manager against the
 // workspace-rooted install dir: `pnpm` when available (the project's
 // native manager), falling back to `npm` for adopters who installed
@@ -23,6 +23,7 @@ import { resolveWorkspace } from "../util/workspace.js";
 import { pluginPaths, type PluginPaths } from "./resolver.js";
 import { registerPluginCommand, pluginCommandFor } from "./command-registry.js";
 import { parseFileSpec } from "./file-spec.js";
+import { runPluginInit } from "./init-command.js";
 import { type LockEntry, readLock, writeLock, sha256OfPackage } from "./lock-store.js";
 import { checkPmTarget, runPm } from "./pm-runner.js";
 import { readRegistryIntegrity } from "./registry-integrity.js";
@@ -341,8 +342,9 @@ function help(): number {
       `  list              list declared plugins\n` +
       `  info <pkg>        full manifest + lock entry for one plugin\n` +
       `  upgrade [<pkg>]   upgrade one plugin (or all when omitted)\n` +
-      `  sync              reconcile installed node_modules with plugins.json\n\n` +
-      `Every command writes to <workspace>/. Plugins are loaded once, when the\n` +
+      `  sync              reconcile installed node_modules with plugins.json\n` +
+      `  init <name>       scaffold a new plugin package (writes files, installs nothing)\n\n` +
+      `Every command except init writes to <workspace>/. Plugins are loaded once, when the\n` +
       `server starts, so restart the server after any change.\n`,
   );
   return 0;
@@ -377,6 +379,9 @@ registerPluginCommand("info", (rest) => {
 });
 registerPluginCommand("upgrade", (rest) => cmdUpgrade(rest[0]));
 registerPluginCommand("sync", () => cmdSync());
+// `init` writes a new package into the caller's directory. It never touches the
+// workspace, the package manager or the network.
+registerPluginCommand("init", (rest, cwd) => runPluginInit(rest, cwd));
 
 /** CLI dispatcher — invoked by `src/cli.ts` for the `plugin` subcommand. The
  *  help branch (no verb / `help` / `--help` / `-h`) and the unknown-verb

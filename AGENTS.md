@@ -44,7 +44,8 @@ Enforcement is idiomatic per harness: hard-blocks in [`.codex/rules/default.rule
 - `src/server.ts`: MCP server, tool registry composition, capability gates wired in here.
 - `src/tools/`: the `host.register` call for every MCP tool, grouped by area (`*-tools.ts`), plus the `ToolHost` seam.
 - `src/engine/`: engine registry, per-engine capability declarations (`capabilities.ts`) and adapters.
-- `src/replay/`: `.browx` session-replay capture and player.
+- `src/replay/`: `.browx` session-replay capture and player. Third-party player panels load through `panel-loader.ts` and run in a sandboxed frame (`player/panels/panel-sandbox.ts`).
+- `examples/replay-panels/`: the replay panel sources (`panel.json`, `panel.js`, `panel.css` per panel). `scripts/build-replay-player.ts` assembles them.
 - `src/page/`: per-tool handlers and page-side functions (`actions.ts`, `dom-export.ts`, `bbox.ts`, `compose.ts`, `archive.ts`, `coverage.ts`, …). One tool = one file. Page-side functions run inside the browser context.
 - `src/session/`: session lifecycle, managed profiles, BYOB attach, persistent vs. incognito modes.
 - `src/util/`: capability gate (`capabilities.ts`), workspace path resolution (`workspace.ts`), secrets masking (`secrets.ts`), config store, deadlines, url sanitizer, no-trace contract.
@@ -56,7 +57,7 @@ Enforcement is idiomatic per harness: hard-blocks in [`.codex/rules/default.rule
 - `deploy/`: reference deployment artifacts for adopters (`Dockerfile`). Keep the Playwright base-image tag aligned with the exact `playwright-core` version in `package.json`.
 - `packages/plugins/{example, figma, tldraw, excalidraw}/`: workspace plugins demonstrating the v0.7 plugin contract.
 - `packages/capability-testbed/`: a multi-surface web app plus an agentic harness that drives every tool against it, and a `dogfood/` runner that hands the same missions to a real agent over MCP. Deliberately outside CI (heavy: real browsers, every off-by-default capability enabled) and run on demand. `reports/FULL-REPORT.md` holds the latest full pass. This is the lane that finds defects unit tests structurally cannot. The last run took 181/196 to 196/196 and surfaced six real bugs (`clock` virtual-time race, `cookies_delete` path filter, `extract` array leaf, `text_search` visibility filter, `drop_files` page-function serialization, `set_locale`).
-- `docs/`: public adopter contract (tool-reference, threat-model, plugin-authoring, plugins, plugins-first-party, plugin-governance, security-best-practices-for-adopters, agent-guidance), published via the Astro + Starlight site in `website/` (Netlify).
+- `docs/`: public adopter contract (tool-reference, threat-model, plugin-authoring, plugins, plugins-first-party, plugins-community, plugin-governance, security-best-practices-for-adopters, agent-guidance), published via the Astro + Starlight site in `website/` (Netlify).
 - `docs/ai-context/`: agent-facing routing layer. Discipline, architecture notes, lessons captured. Not published to the docs site. Read before touching the corresponding area.
 - `docs/rfcs/`: numbered design RFCs.
 - `test/`: keystone tests (real Chromium), architecture fitness tests and SDK tests.

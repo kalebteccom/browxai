@@ -19,6 +19,7 @@ const SOURCES: Record<string, string> = {
   "plugins/first-party": "plugins-first-party.md",
   "plugins/authoring": "plugin-authoring.md",
   "plugins/governance": "plugin-governance.md",
+  "plugins/community": "plugins-community.md",
 };
 
 export const onRequest = defineRouteMiddleware((context) => {

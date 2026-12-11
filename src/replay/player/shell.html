@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="frame-src about:; form-action 'none'" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>browxai session replay</title>
     <style>
@@ -26,7 +27,12 @@
           </p>
           <div id="dropzone">
             <p>Drop a <code>.browx</code> artifact here</p>
-            <input id="file-picker" type="file" accept=".browx,application/zip" />
+            <p class="dropzone-hint">A panel manifest (<code>.json</code>) adds a tab.</p>
+            <input
+              id="file-picker"
+              type="file"
+              accept=".browx,.json,application/zip,application/json"
+            />
           </div>
         </section>
 
@@ -64,6 +70,9 @@
       <span id="progress"></span>
     </footer>
 
+    <script type="application/json" id="browx-panels">
+      /*__PLAYER_PANELS__*/
+    </script>
     <script type="application/octet-stream;base64" id="browx-embedded-artifact">
       /*__BROWX_ARTIFACT__*/
     </script>

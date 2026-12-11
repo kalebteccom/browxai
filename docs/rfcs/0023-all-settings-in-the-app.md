@@ -1,8 +1,8 @@
 # RFC 0023: Every daemon setting in the Browxai.app window
 
 **Date:** 2026-12-06
-**Status:** Draft. Design only, no code. Defaults are taken for every open question in section 9.
-**Amended by:** [RFC 0025](0025-desktop-app-permissions.md) (2026-12-07, draft): three new settings file keys for the desktop lists, a version bump, a gate per list write, and one sentence added to H6.
+**Status:** Draft, partly built. S1 in part (the `axTreeApps` key and handoff, RFC 0020 S6), S2 to S4 and S6 shipped in 0.29.0 and S7 (Approvals and Sites panes) in 0.29.1. The Tools part of S9 and the Diagnostics part of S11 are merged and unreleased. The Desktop Apps lists pane shipped under [RFC 0025](0025-desktop-app-permissions.md) P7, and the rest of S5 is not verified. No code was found for S8, S10, S12 to S15, or the Browser and Storage panes. Defaults are taken for every open question in section 9.
+**Amended by:** [RFC 0025](0025-desktop-app-permissions.md) (2026-12-07, slices P1 to P8 shipped in 0.29.0): three new settings file keys for the desktop lists, a version bump, a gate per list write, and one sentence added to H6.
 **Extends:** [RFC 0020](0020-app-capability-settings.md) (the app-owned settings file, the launcher handoff, the safe writer, owner authentication, the section 10 web accessibility tree amendment), [RFC 0012](0012-signed-macos-app.md) (the app and its login agent), [RFC 0022](0022-app-update-check.md) (the Settings pane and its Updates section).
 
 ---

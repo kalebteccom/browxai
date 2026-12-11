@@ -1,7 +1,7 @@
 # RFC 0006: Flow files as connectors (typed inputs, outputs, assertions, compile to MCP)
 
 **Date:** 2026-09-09
-**Status:** Draft proposal. Depends on a prerequisite that has not landed.
+**Status:** Draft proposal. Prerequisite 1 (record the reads) has landed. Prerequisite 2 (a locator stability contract), the format additions and the compile targets are not built, and `src/` has no flow compiler.
 **Trigger:** [`2026-09-09-rowin-profile.md`](../ai-context/adopter-reports/2026-09-09-rowin-profile.md) item 7. An adopter drove a dozen platforms daily for six months, exported a recording successfully, and found the export could not express the thing the session was actually for.
 
 ## The gap

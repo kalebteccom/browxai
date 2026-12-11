@@ -22,6 +22,7 @@ const DOCS = [
   "plugins-first-party",
   "plugin-authoring",
   "plugin-governance",
+  "plugins-community",
   "roadmap",
   "agent-guidance",
 ];

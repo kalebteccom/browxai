@@ -1,7 +1,7 @@
 # RFC 0009: A Page-free session port
 
 **Date:** 2026-09-16
-**Status:** Draft. Design only, nothing built.
+**Status:** Draft, partly built. P1 to P3 shipped in 0.11.0 (`TargetSubstrate`, `ElementSubstrate`, and the capture, action, emulation and network widenings). P4 (`EventSubstrate`) and P5 (`page()` leaves `BrowserSession`) are not built: `BrowserSession` still declares `page?()`.
 **Trigger:** Owner directive, 2026-09-16, on the native-engine port: "restructure how we work so we don't rely on a `Page`, but rather a better interface that doesn't care about the concrete implementation and is extensible."
 
 ## What this is for

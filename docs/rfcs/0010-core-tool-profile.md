@@ -1,7 +1,7 @@
 # RFC 0010: A core tool profile
 
 **Date:** 2026-11-16
-**Status:** Accepted, built opt-in. The maintainer approved the 24-tool core set without `open_session`, the default staying `full`, and plugin tools staying listed. The discovery tool is `tool_catalog`, as proposed below.
+**Status:** Accepted, built opt-in (0.18.0). The maintainer approved the 24-tool core set without `open_session`, the default staying `full`, and plugin tools staying listed. The discovery tool is `tool_catalog`, as proposed below. The `agy-compact` profile for tight-budget clients was added in 0.29.0.
 **Trigger:** The roadmap entry for a lean core tool profile. The `toolList` setting shipped in 0.17.0 and cut the listing by what the server cannot run. This RFC is about cutting what a client is unlikely to need.
 
 ## What this is for

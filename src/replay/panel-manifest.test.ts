@@ -267,3 +267,40 @@ describe("parsePanelManifest: size caps", () => {
     expect(errorsOf(parsePanelManifest(m))).toEqual(["title: must be at most 40 characters"]);
   });
 });
+
+describe("bidirectional and invisible characters", () => {
+  const CHARS = [
+    ["left-to-right mark", "\u200e"],
+    ["right-to-left mark", "\u200f"],
+    ["embedding start", "\u202a"],
+    ["override", "\u202e"],
+    ["isolate", "\u2066"],
+    ["pop isolate", "\u2069"],
+    ["line separator", "\u2028"],
+    ["paragraph separator", "\u2029"],
+    ["byte order mark", "\ufeff"],
+  ] as const;
+
+  for (const [name, char] of CHARS) {
+    it(`refuses a ${name} in the title, the author and the description`, () => {
+      for (const field of ["title", "author", "description"]) {
+        const m = { ...valid(), [field]: `Safe${char}name` };
+        const errors = errorsOf(parsePanelManifest(m));
+        expect(
+          errors.some((e) => e.startsWith(`${field}:`)),
+          `${field} with ${name}`,
+        ).toBe(true);
+      }
+    });
+  }
+
+  it("still accepts ordinary non-ascii text and a newline in the description", () => {
+    const m = {
+      ...valid(),
+      title: "R\u00e9sum\u00e9",
+      author: "Se\u00f1or \u4f8b",
+      description: "line one\nline two",
+    };
+    expect(parsePanelManifest(m).ok).toBe(true);
+  });
+});

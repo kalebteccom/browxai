@@ -276,7 +276,7 @@ describe("first-run documented-paths facts", () => {
     expect(c.flags).not.toContain("--with-deps");
     expect(c.flags).not.toContain("--remote-debugging-port");
     expect(c.flags).not.toContain("--disable-web-security");
-    expect(c.pluginSubs).toEqual(["install", "remove", "list", "info", "upgrade", "sync"]);
+    expect(c.pluginSubs).toEqual(["install", "remove", "list", "info", "upgrade", "sync", "init"]);
     expect(c.doctorAreas).toContain("attach");
     expect(c.socketMode).toBe("0600");
   });

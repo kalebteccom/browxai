@@ -7,6 +7,7 @@
 // (what a CI job hands a reviewer to double-click), or it is dropped onto the
 // page. Both land in the same `load()`.
 
+import { PANELS_SLOT_ID } from "../panel-loader.js";
 import { openArtifact, type OpenProgress } from "./artifact-open.js";
 import {
   buildTimeline,
@@ -21,7 +22,10 @@ import { consolePanel } from "./panels/console-panel.js";
 import { coveragePanel } from "./panels/coverage-panel.js";
 import { indexEvents } from "./panels/event-index.js";
 import { networkPanel } from "./panels/network-panel.js";
+import { createPanelIntake, type PanelIntake } from "./panel-intake.js";
+import { askConsent } from "./panels/panel-consent.js";
 import { mountPanels, type PanelHost } from "./panels/panel-host.js";
+import { sandboxedPanel } from "./panels/sandbox-panel.js";
 import { wsPanel } from "./panels/ws-panel.js";
 import { ReplayStage } from "./replay-stage.js";
 import {
@@ -31,6 +35,8 @@ import {
   renderError,
   renderMeta,
   renderPlayhead,
+  clearNotice,
+  renderNotice,
   renderProgress,
   renderStepDetail,
   renderSteps,
@@ -49,6 +55,28 @@ interface Session {
   panels: PanelHost | undefined;
   t: number;
   skipIdle: boolean;
+}
+
+/** The fingerprints of the panels browxai ships, compiled in by the player
+ *  build. A manifest panel not on this list asks the reviewer before it runs. */
+declare const __FIRST_PARTY_FINGERPRINTS__: readonly string[];
+
+/** The open session, so a panel dropped after load can join it. */
+let current: Session | undefined;
+
+let intake: PanelIntake | undefined;
+
+function panelIntake(shell: Shell): PanelIntake {
+  intake ??= createPanelIntake({
+    // A bundle built without the define has no first-party panels: every manifest
+    // panel then asks before it runs.
+    pinned: typeof __FIRST_PARTY_FINGERPRINTS__ === "undefined" ? [] : __FIRST_PARTY_FINGERPRINTS__,
+    ask: askConsent,
+    toDef: (manifest) => sandboxedPanel(manifest),
+    notice: (text) => (text ? renderNotice(shell, text.title, text.detail) : clearNotice(shell)),
+    progress: (text) => renderProgress(shell, text),
+  });
+  return intake;
 }
 
 function decodeBase64(text: string): Uint8Array {
@@ -166,6 +194,12 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
     onProgress: (p) => renderProgress(shell, progressText(p)),
   });
   const model = buildTimeline(artifact.events, { malformed: artifact.malformed });
+  // A second artifact replaces the first: its panels, their frames and their
+  // message listeners go before the new ones mount.
+  const previous = current;
+  previous?.panels?.dispose();
+  const panelsIn = panelIntake(shell);
+  panelsIn.detach();
   const session: Session = {
     model,
     stage: undefined,
@@ -212,14 +246,37 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
   wireSteps(shell, session);
   wireTransport(shell, session);
   seek(shell, session, 0);
+  current = session;
   renderProgress(shell, `${artifact.events.length.toLocaleString()} events`);
   shell.dropzone.hidden = true;
-  setState(shell, "ready");
+  // Manifest panels mount a task later. The DOM replay above has just built its
+  // frame and rendered into it, and a second frame added in the same task keeps
+  // Chromium from finishing the first one: the page never fires `load`, and a
+  // navigation that waits for it times out. One task is enough, so the panels
+  // come in right after, and the player reports `ready` once they are there.
+  setTimeout(() => {
+    if (current !== session || !session.panels) return;
+    for (const manifest of panelsIn.firstParty()) session.panels.add(sandboxedPanel(manifest));
+    void panelsIn.attach(session.panels);
+    setState(shell, "ready");
+  }, 0);
 }
 
 function wireInput(shell: Shell): void {
   const take = (file: File | undefined): void => {
     if (!file) return;
+    if (/\.json$/i.test(file.name)) {
+      void panelIntake(shell)
+        .takeFile(file)
+        .catch((err: unknown) =>
+          renderNotice(
+            shell,
+            "Could not read that panel.",
+            err instanceof Error ? err.message : String(err),
+          ),
+        );
+      return;
+    }
     void file
       .arrayBuffer()
       .then((buf) => load(shell, new Uint8Array(buf)))
@@ -245,6 +302,7 @@ function wireInput(shell: Shell): void {
 export function start(): void {
   const shell = bindShell();
   wireInput(shell);
+  panelIntake(shell).loadEmbedded(document.getElementById(PANELS_SLOT_ID)?.textContent ?? "");
   const embedded = embeddedArtifact();
   if (!embedded) {
     setState(shell, "empty");

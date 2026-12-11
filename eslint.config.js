@@ -1032,6 +1032,15 @@ export default tseslint.config(
       "@typescript-eslint/no-explicit-any": "off",
     },
   },
+  // Replay panel scripts run in a sandboxed browser frame, not in node. They get
+  // the browser globals and the `registerPanel` the player defines for them.
+  {
+    files: ["examples/replay-panels/**/*.js"],
+    languageOptions: {
+      sourceType: "script",
+      globals: { ...globals.browser, registerPanel: "readonly" },
+    },
+  },
   // Config files.
   {
     files: ["*.config.{ts,js,mjs}", "vitest.*.config.ts", "eslint.config.js"],

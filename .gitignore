@@ -20,6 +20,7 @@ website/src/content/docs/plugins/overview.md
 website/src/content/docs/plugins/first-party.md
 website/src/content/docs/plugins/authoring.md
 website/src/content/docs/plugins/governance.md
+website/src/content/docs/plugins/community.md
 # Transient state lives in $BROWX_WORKSPACE (~/.browxai/), NOT here. Guardrail
 # entries below catch anything that would accidentally land in-tree.
 .browxai/

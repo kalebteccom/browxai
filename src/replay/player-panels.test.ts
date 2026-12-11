@@ -505,6 +505,9 @@ interface FakeNode {
   replaceChildren: (...nodes: FakeNode[]) => void;
   setAttribute: (name: string, value: string) => void;
   addEventListener: () => void;
+  removeEventListener: () => void;
+  remove: () => void;
+  removed: boolean;
 }
 
 function fakeNode(tagName: string): FakeNode {
@@ -524,6 +527,11 @@ function fakeNode(tagName: string): FakeNode {
       node.attrs[name] = value;
     },
     addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    removed: false,
+    remove: () => {
+      node.removed = true;
+    },
   };
   return node;
 }
@@ -617,6 +625,62 @@ describe("panel host", () => {
       host.seek(200);
       expect(healthySeeks).toBe(2);
       expect(body.children[1]?.dataset.failed).toBeUndefined();
+    });
+  });
+
+  it("mounts a panel added after open, last in the tab bar, and ignores a repeated id", () => {
+    withFakeDocument(() => {
+      const mounts: string[] = [];
+      const make = (id: string): PanelDef => ({
+        id,
+        title: id,
+        eventTypes: ["console/message"],
+        mount(_container, api) {
+          mounts.push(id);
+          api.onSeek(() => undefined);
+        },
+      });
+      const { tabs, body, host } = mountFake([make("first")]);
+      host.add(make("late"));
+      host.add(make("late"));
+      expect(mounts).toEqual(["first", "late"]);
+      expect(tabs.children.map((t) => t.dataset.panelId)).toEqual(["first", "late"]);
+      expect(body.children).toHaveLength(2);
+      // The first panel stays the open one: adding a tab does not steal the view.
+      expect(host.activeId()).toBe("first");
+      host.select("late");
+      expect(host.activeId()).toBe("late");
+    });
+  });
+
+  it("disposes every panel and removes its tab and section when the artifact is replaced", () => {
+    withFakeDocument(() => {
+      const disposed: string[] = [];
+      const make = (id: string, throws = false): PanelDef => ({
+        id,
+        title: id,
+        eventTypes: ["console/message"],
+        mount: () => undefined,
+        dispose: () => {
+          disposed.push(id);
+          if (throws) throw new Error("cleanup failed");
+        },
+      });
+      const { tabs, body, host } = mountFake([make("first", true), make("second")]);
+      host.dispose();
+      expect(disposed).toEqual(["first", "second"]);
+      expect(tabs.children.every((t) => t.removed)).toBe(true);
+      expect(body.children.every((s) => s.removed)).toBe(true);
+      expect(host.activeId()).toBe("");
+    });
+  });
+
+  it("opens an empty host on the first panel added to it", () => {
+    withFakeDocument(() => {
+      const { host } = mountFake([]);
+      expect(host.activeId()).toBe("");
+      host.add({ id: "only", title: "Only", eventTypes: [], mount: () => undefined });
+      expect(host.activeId()).toBe("only");
     });
   });
 

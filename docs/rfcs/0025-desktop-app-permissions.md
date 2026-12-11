@@ -1,7 +1,7 @@
 # RFC 0025: Desktop app permissions model
 
 **Date:** 2026-12-07
-**Status:** Draft. Design only, no code. Written for a zero-trust review before any slice starts. Defaults are taken for every open question in section 11. Section 1.1 records the reversal of an earlier invariant; the owner confirmed it on 2026-12-07, with no expiry on a saved high-reach allow, and slice P8 is no longer held on that confirmation.
+**Status:** Implemented. Slices P1 to P8 are merged and shipped in 0.29.0 (built-in ban list, prompt catalogs, verdict table v2 and `BROWX_DESKTOP_PERMABAN`, v2 settings keys with the HMAC seal, owner-authenticated prompt, live lists and usage file, the Desktop Apps lists pane, high-reach Always allow with no expiry). P9 (docs) is partly in place and not verified complete. No live Mac run of P2 to P8 is recorded in the repo. Section 1.1 records the reversal of an earlier invariant; the owner confirmed it on 2026-12-07, with no expiry on a saved high-reach allow.
 **Extends:** [RFC 0016](0016-native-desktop-engines.md) (the desktop engines, `BROWX_DESKTOP_APPS`, D4 to D6, G1 to G4, G9), [RFC 0020](0020-app-capability-settings.md) (the app-owned settings file, the safe writer, owner authentication, T4 and T5), [RFC 0023](0023-all-settings-in-the-app.md) (the version 2 file, the registry, hard lines H1 to H7). It also leans on [RFC 0024](0024-first-run-experience.md) section 6.4 for the string catalogs.
 **Release:** Lands after v0.28.0. Nothing in v0.28.0 changes.
 

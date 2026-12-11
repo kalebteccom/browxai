@@ -1,7 +1,7 @@
 # RFC 0014: The `ios-app` engine on a real iPhone
 
 **Date:** 2026-11-26
-**Status:** Proposed, awaiting reviewer sign-off. Design only. No code, build or test is part of this change.
+**Status:** Implemented. S1 to S3 shipped in 0.22.0 (`device_list` rows, the `ios-device` doctor group, an `ios-app` session on one allowlisted iPhone, and its guard rails). S4 (manual keystone, runbook additions, evidence row) is open. Device mode is off by default and unverified on hardware: only the WebDriverAgent probe has run on a real iPhone ([RFC 0008](0008-native-app-control.md) section 10.10).
 **Trigger:** [RFC 0008](0008-native-app-control.md) section 10.5 lists the code a device lane needs and leaves it to a later PR. Roadmap item 7 names that PR as the next step. This RFC is the spec for it, written for sign-off before anything is built.
 
 ## What this is for

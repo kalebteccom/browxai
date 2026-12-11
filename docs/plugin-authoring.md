@@ -10,7 +10,8 @@ The plugin contract is version `1.0.0` (`apiVersion`). It is
 **resolved-once-at-server-start**, plugins load as **in-process JS
 modules**, and tool registration is **globally namespaced**.
 
-The fastest start: follow [Your first plugin in ten minutes](#your-first-plugin-in-ten-minutes), or copy
+The fastest start: run `browxai plugin init <name>` and follow
+[Your first plugin in ten minutes](#your-first-plugin-in-ten-minutes), or copy
 [`packages/plugins/example/`](../packages/plugins/example/), follow
 "Worked example" below, install it with a `file:` path, and check it
 with `browxai doctor` and `plugins_list()`.
@@ -30,78 +31,75 @@ no class hierarchy. The minimum viable plugin is one file plus a
 
 ## Your first plugin in ten minutes
 
-This builds a plugin with one tool, `hello.greet`, installs it from a
-local directory and calls it. It needs `browxai` on your PATH, Node 22 or
-newer, and `pnpm` or `npm` on PATH (`browxai plugin install` shells out to
-one of them). The plugin is plain JavaScript, so there is no build step and
-no `zod` dependency.
+This scaffolds a plugin with one tool, `hello.greet`, builds it, installs it
+from a local directory and calls it. It needs `browxai` on your PATH, Node 22
+or newer, and `pnpm` or `npm` on PATH (`browxai plugin install` shells out to
+one of them, and the first `install` in your plugin directory downloads
+`typescript` and `vitest`).
 
-1. Create the directory and its `package.json`.
+1. Scaffold the package.
 
    ```sh
-   mkdir hello-plugin && cd hello-plugin
+   browxai plugin init browxai-plugin-hello
+   cd browxai-plugin-hello
    ```
 
-   ```json
-   {
-     "name": "browxai-plugin-hello",
-     "version": "0.1.0",
-     "type": "module",
-     "browxai": {
-       "apiVersion": "1.0.0",
-       "browxaiVersion": ">=0.14.0",
-       "namespace": "hello",
-       "register": "index.js",
-       "capabilities": [],
-       "dependsOn": []
-     }
-   }
-   ```
+   The command writes a new `browxai-plugin-hello/` directory under the
+   current one and prints what it wrote. It opens no connection and installs
+   nothing. Details:
+   - The name must be a valid npm package name, checked with the same rules
+     the plugin loader applies to `plugins.json`. Community packages are
+     conventionally `browxai-plugin-<name>` or `@<org>/browxai-plugin-<name>`.
+     The `@browxai/` scope is refused, because it marks first-party plugins.
+   - The namespace comes from the name (`browxai-plugin-hello` gives
+     `hello`, `@acme/browxai-plugin-my-notes` gives `my_notes`). Pass
+     `--namespace <ns>` to choose another. A name that yields no valid
+     namespace, or a reserved one, is refused with that hint.
+   - The directory defaults to the package name without its scope, and
+     `--dir <path>` picks another. The target must not exist, or must be an
+     empty directory. A non-empty directory, a symlink (as the target or on
+     the way to it), a `..` segment in `--dir`, a Windows device name such
+     as `con` or `nul` and a drive-relative path such as `C:foo` are all
+     refused before anything is written.
 
-   `namespace` is the prefix of every tool name. `register` is the entry
-   file, relative to this directory. `capabilities` is empty because the
-   tool touches no page. Every field is described in
-   [The manifest](#the-manifest-packagejsonbrowxai).
+2. Read what it wrote.
 
-2. Write the entry file, `index.js`.
+   | File                | What it is                                                                                          |
+   | ------------------- | --------------------------------------------------------------------------------------------------- |
+   | `package.json`      | npm metadata, the `browxai` manifest, `browxai` keywords and an optional `browxai` peer dependency. |
+   | `src/index.ts`      | `register(api)` and one handler, `hello.greet`. Handlers are exported so tests can call them.       |
+   | `src/index.test.ts` | Vitest tests for the handler and for the namespace rule.                                            |
+   | `schema.d.ts`       | Typed SDK overlay for `client.plugins.hello.*`.                                                     |
+   | `tsconfig.json`     | Compiles `src/` to `dist/`, tests excluded.                                                         |
+   | `README.md`         | Capabilities, network access, develop and publish notes. Edit it as the plugin changes.             |
+   | `CHANGELOG.md`      | Keep a Changelog layout with an `Unreleased` section.                                               |
+   | `.gitignore`        | `node_modules/` and `dist/`.                                                                        |
 
-   ```js
-   export function register(api) {
-     api.log.info("registering tools", { namespace: api.namespace });
-
-     api.registerTool(
-       `${api.namespace}.greet`,
-       {
-         description: "Greets someone by name.",
-         inputSchema: {
-           type: "object",
-           properties: { name: { type: "string", description: "Who to greet." } },
-           required: ["name"],
-         },
-       },
-       async (args) => ({
-         content: [
-           { type: "text", text: JSON.stringify({ ok: true, greeting: `Hello, ${args.name}` }) },
-         ],
-       }),
-     );
-   }
-
-   export default register;
-   ```
-
-   The tool name is built from `api.namespace`, so it starts with `hello.`.
-   A name without that prefix makes `registerTool` throw (see
-   [Namespace rule](#namespace-rule-why-mandatory)). The tool declares the
+   `capabilities` is empty because the tool touches no page. `namespace` is
+   the prefix of every tool name, and `register` points at the built file.
+   Every manifest field is described in
+   [The manifest](#the-manifest-packagejsonbrowxai). The tool declares its
    `name` argument in `inputSchema`, because the host drops arguments a
-   schema does not name. The handler returns one JSON text item with an
-   `ok` field. See [The `register(api)` function](#the-registerapi-function).
+   schema does not name. See
+   [The `register(api)` function](#the-registerapi-function).
 
-3. Install it by path, from the directory that holds `hello-plugin/`.
+3. Build and test it.
+
+   ```sh
+   pnpm install
+   pnpm build
+   pnpm test
+   ```
+
+   `browxai plugin install` runs the package manager with lifecycle scripts
+   off, so nothing builds your plugin for you. Build first, because
+   `register` points at `dist/index.js`.
+
+4. Install it by path, from the directory that holds `browxai-plugin-hello/`.
 
    ```sh
    cd ..
-   browxai plugin install file:./hello-plugin
+   browxai plugin install file:./browxai-plugin-hello
    browxai plugin list
    ```
 
@@ -110,7 +108,7 @@ no `zod` dependency.
    `browxai-plugin-hello` among the declared plugins. Details of what the
    command writes are in [Running a local plugin](#running-a-local-plugin).
 
-4. Start a server and call the tool. Plugins load once, when the server
+5. Start a server and call the tool. Plugins load once, when the server
    starts, so start it after the install. In one terminal:
 
    ```sh
@@ -132,11 +130,62 @@ no `zod` dependency.
    `client.plugins.hello.greet({ name })` (see
    [SDK typing for plugin tools](#sdk-typing-for-plugin-tools)).
 
-5. Run `browxai doctor --verbose`. Its plugins section checks `plugins.json`,
+6. Run `browxai doctor --verbose`. Its plugins section checks `plugins.json`,
    the install, the lock pin and the manifest without running your code. A
    passing run prints `browxai-plugin-hello@0.1.0 (ns=hello, lock ok)`; plain
    `browxai doctor` collapses a passing section to a single `plugins` line. A
    failing row ends with a one-line fix.
+
+### Without the scaffold
+
+The scaffold writes the same package you could write by hand. The smallest
+plugin is two files, with no build step and no `zod` dependency. A
+`package.json`:
+
+```json
+{
+  "name": "browxai-plugin-hello",
+  "version": "0.1.0",
+  "type": "module",
+  "browxai": {
+    "apiVersion": "1.0.0",
+    "browxaiVersion": ">=0.14.0",
+    "namespace": "hello",
+    "register": "index.js",
+    "capabilities": [],
+    "dependsOn": []
+  }
+}
+```
+
+And an `index.js` next to it:
+
+```js
+export function register(api) {
+  api.registerTool(
+    `${api.namespace}.greet`,
+    {
+      description: "Greets someone by name.",
+      inputSchema: {
+        type: "object",
+        properties: { name: { type: "string", description: "Who to greet." } },
+        required: ["name"],
+      },
+    },
+    async (args) => ({
+      content: [
+        { type: "text", text: JSON.stringify({ ok: true, greeting: `Hello, ${args.name}` }) },
+      ],
+    }),
+  );
+}
+
+export default register;
+```
+
+Install it with `browxai plugin install file:./hello-plugin` and carry on from
+step 4. A tool name without the namespace prefix makes `registerTool` throw
+(see [Namespace rule](#namespace-rule-why-mandatory)).
 
 There is no hot reload. The edit loop is under
 [Running a local plugin](#running-a-local-plugin).
@@ -430,6 +479,12 @@ For community plugins:
    `publishConfig.provenance` unless you publish from a CI provider npm
    supports for provenance.
 
+`browxai plugin init` writes a package that already follows this shape,
+apart from a `LICENSE` file and a `license` field, which you add. Once your
+plugin is published, you can ask for a place on the
+[community plugin list](./plugins-community.md), which also states what a
+listed plugin has to disclose.
+
 ## Plugin lifecycle (resolved-once-at-server-start)
 
 The plugin set is resolved exactly once, at server start. The
@@ -496,7 +551,8 @@ plugin tool, while the runtime still rides the same dispatch path.
 `packages/plugins/example/` in the browxai repo is the reference plugin
 (`@browxai/plugin-example`). The runtime keystone test loads it end to
 end. It has three tools (`example.echo`, `example.add`, `example.now`),
-an empty `capabilities` array and an empty `dependsOn`.
+an empty `capabilities` array and an empty `dependsOn`. To start your own
+plugin, `browxai plugin init` writes a smaller version of the same layout.
 
 Files to copy, and what to change in each:
 
@@ -548,22 +604,22 @@ canvas-app adapter.
 operator-facing reference for these plugins: every op with args,
 return shape, and error codes, plus a usage walkthrough.
 
-## Replay player panels (draft schema)
-
-> **Draft.** This section describes a manifest schema only. The replay
-> player does not load third-party panels yet, so a manifest written
-> today is checked and then ignored. The loader, an example panel and
-> the runtime API the script calls come in later releases, and the
-> fields below can still change before then.
+## Replay player panels
 
 A player panel is a tab in the offline replay player that opens a
 `.browx` archive (RFC 0007, phase 4). It is a different kind of
 extension from the tool plugins above: it runs in the reviewer's
 browser, inside the player's single HTML file, and never in the
-browxai server. The schema lives in `src/replay/panel-manifest.ts`,
-and `parsePanelManifest(value)` checks a parsed JSON value against it.
-It returns `{ ok: true, manifest }` or `{ ok: false, errors }`, with
-one error line per problem, each starting with the field path.
+browxai server. A panel is one manifest, a JSON object, with its
+script and style embedded as text. The schema lives in
+`src/replay/panel-manifest.ts`, and `parsePanelManifest(value)` checks
+a parsed JSON value against it. It returns `{ ok: true, manifest }` or
+`{ ok: false, errors }`, with one error line per problem, each starting
+with the field path.
+
+The player checks every manifest again when it loads one, and refuses
+what does not pass. A refused panel never runs, shows a notice with
+the reasons, and leaves the replay and the other panels alone.
 
 ### Fields
 
@@ -578,6 +634,10 @@ one error line per problem, each starting with the field path.
 - **`version`** (required): the panel's own version, as
   `major.minor.patch`.
 - **`description`** (optional): up to 280 characters.
+- **`author`** (optional): a name or organisation, one line, up to 80
+  characters, with no bidirectional or invisible control characters
+  (the title and description are checked the same way). The confirmation the reviewer sees shows it, and nothing
+  checks it.
 - **`data`** (required): what the panel reads from the archive.
   - `eventTypes`: 1 to 32 event types such as `net/response`,
     `console/message` or `annotate/span`, each `source/name` and up to
@@ -587,21 +647,61 @@ one error line per problem, each starting with the field path.
     `actions`, `replay` or `reexecutable`. DOM, network and WebSocket
     events are recorded from `replay` up, so declaring one of them
     with `minTier: "actions"` is refused. Response bodies need
-    `reexecutable`.
+    `reexecutable`. Over an archive captured below `minTier` the tab
+    opens and says "Not captured at this tier", and the script does
+    not run.
 - **`extensionPoints`** (required): what the panel asks of the player,
   one or more of:
   - `list`: rows rendered from the declared events into the panel's
     own container.
   - `details`: a pane that shows the selected row in full.
-  - `playhead-marker`: a mark on the row at the playhead, updated on
-    every seek.
+  - `playhead-marker`: a mark on the row at the playhead. Turns on
+    `api.onSeek`.
   - `seek-on-select`: a row carrying `data-t` moves the playhead when
-    clicked.
+    clicked. Turns on `api.seekTo`.
 - **`entry`** (required): the panel's content, embedded as text.
   - `script`: the panel's JavaScript, up to 256 KiB of UTF-8.
   - `style` (optional): its CSS, up to 64 KiB of UTF-8.
 
 Any other key, at any level, is an error.
+
+`list` and `details` describe what the panel draws and the player does
+not act on them. `playhead-marker` and `seek-on-select` are enforced:
+a panel that did not declare one gets an error when it calls the
+matching function, and a seek request it was not entitled to is
+dropped.
+
+### The script API
+
+The script runs once, in a frame of its own, and calls the global
+`registerPanel`. Only the first call counts.
+
+```js
+registerPanel({
+  id: "response-times",
+  title: "Responses",
+  eventTypes: ["net/response"],
+  mount(root, api) {
+    // root: the element to draw into.
+    // api.events(type, { from?, to? }): the declared events of one type,
+    //   in time order. An undeclared type returns [].
+    // api.duration: the length of the replay in milliseconds.
+    // api.tier: the capture tier of the archive.
+    // api.playhead(): the playhead now, in milliseconds.
+    // api.onSeek(fn): call fn(t) on every seek (needs `playhead-marker`).
+    // api.seekTo(t): move the playhead (needs `seek-on-select`).
+  },
+});
+```
+
+An event is `{ t, type, v, payload }`, on the same millisecond clock as
+the player. `t` is the time since the recording started. A panel is a
+function of the events and the playhead, so it renders from
+`api.events` and updates from `api.onSeek`.
+
+A throw in `mount` or in a seek handler, a script error and an
+unhandled rejection all end the panel with a message in its own tab.
+Nothing else in the player stops.
 
 ### Constraints
 
@@ -624,29 +724,157 @@ keeps that property:
   holds, which was masked at capture. The manifest has no field for
   secrets, files or capabilities, and the script may not call the
   browser's file pickers or file system entry points.
-- **Size caps.** 256 KiB of script and 64 KiB of style per panel. The
-  player parses every panel when the file opens, and one panel near
-  the cap is already carrying a bundled framework.
+- **Size caps.** 256 KiB of script and 64 KiB of style per panel, at
+  most 8 panels in one player, 1 MiB of script and style across all of
+  them, and 1 MiB for a manifest file. The player parses every panel
+  when the file opens, and one panel near the cap is already carrying
+  a bundled framework.
 
-The content checks match the plain spellings of these calls. A script
-that builds the name at runtime can get past them, so they are a
-declaration check. When the loader lands, the player page has to
-carry a Content-Security-Policy that blocks network requests, and
-that policy is what holds at runtime.
+### How the player holds a panel
 
-### A complete manifest
+The checks above match the plain spellings of a call. A script that
+builds a name at runtime, such as `window["fe" + "tch"]`, passes them.
+The layers that follow are what a panel runs under.
 
-This panel lists every response with its time on the replay clock,
-marks the rows already played, and seeks when a row is clicked. The
-`registerPanel` call follows the sketch in RFC 0007. The player does
-not define it yet.
+- **The reviewer says yes first.** A panel that is not part of browxai
+  does not run when the player opens. The player shows a confirmation
+  with the panel's title, author, version, the event types it reads and
+  the capture tier it needs. It says that the panel runs in a sandbox
+  with no network access and that the recorded data is passed to it all
+  the same. Cancel has the focus. No frame exists for the panel and no
+  event is sent to it until the reviewer picks Run. This applies to a
+  panel embedded in the player file and to one dropped on it. The panels
+  browxai ships (the Elements tab) are recognised by a fingerprint
+  compiled into the player build, so a panel added to a built file
+  cannot mark itself as one of them.
+- **A frame of its own.** The player puts each panel in an `iframe`
+  whose `sandbox` is `allow-scripts` and nothing else. The frame has
+  an opaque origin, so it cannot read the player page, its storage or
+  the artifact, and it cannot open a window or navigate the page.
+- **A Content-Security-Policy made of hashes.** The policy allows the
+  player's runtime script, the panel script and the stylesheets by
+  their SHA-256 hash, and `data:` images, fonts and media. There is no
+  nonce on the page, so a panel has nothing to copy onto a script it
+  injects. `connect-src 'none'` stops `fetch`, XHR, WebSocket,
+  EventSource and `sendBeacon`. There is no `unsafe-eval`, so `eval`,
+  `new Function` and string timers throw. `default-src 'none'` blocks
+  every other load. Inline `style` attributes are blocked by the same
+  policy, so a panel sets styles through its stylesheet or through
+  `element.style`.
+- **Trusted Types.** Hash sources have one weakness a nonce does not:
+  CSP3 lets a script with a matching `integrity` load from any URL, and
+  the request leaves before the integrity check fails. A panel can read
+  its own hashes from the policy, so it could put data in such a URL.
+  The policy sets `require-trusted-types-for 'script'` and
+  `trusted-types 'none'`, so in Chromium a string assigned to a script's
+  `src`, to `innerHTML`, to `insertAdjacentHTML` or to `document.write`
+  throws. It also sets `webrtc 'block'`, which not every engine enforces.
+  A panel builds its view with DOM calls (`createElement`,
+  `textContent`, `append`), never with strings of HTML.
+- **A policy on the player page.** The page carries
+  `frame-src about:; form-action 'none'`, so a navigation of the
+  panel's frame to a remote, `data:` or `blob:` URL is refused and no
+  request reaches the host. A frame cannot lock `location`, so this
+  policy is what holds that route, and the player stops a panel whose
+  frame loads a second time. The browser can still look up and connect
+  to the host name before it refuses (see below). The runtime shuts the
+  other routes: `window.open`, the Navigation API, form submission,
+  `href`, `action`, `formaction` and `ping` on elements (a `#fragment`
+  `href` is allowed) and creating a `meta` element.
+- **Hardening in the frame.** In Chromium, Trusted Types is the
+  primary control against building markup from strings. Before the panel
+  script runs, the player's runtime adds guards that act as the fallback
+  in an engine that does not enforce it. It sets these to throw: the
+  `integrity` attribute on any element and `src` on a script, however
+  they are written (property, `setAttribute`, `setAttributeNS`,
+  `toggleAttribute`, attribute nodes and the attribute map); and exactly
+  these routes from a string to markup: `innerHTML` and `outerHTML`
+  setters, `insertAdjacentHTML`, `setHTMLUnsafe` and `setHTML`,
+  `Document.parseHTMLUnsafe`, `Range.createContextualFragment`,
+  `DOMParser.parseFromString`, `XSLTProcessor` output, `document.write`,
+  `writeln` and `open`, and `document.execCommand`. A route outside that
+  list is not covered. The runtime checks what `createElement`,
+  `createElementNS`, `importNode`, `adoptNode`, `cloneNode` and range
+  copies return, subtree included, and refuses a link, frame, object,
+  embed or base element, a script with a `src` or any `integrity`, an
+  inline event handler and a `srcdoc`. It strips the same from a
+  template's content and watches every shadow root a panel attaches. If
+  any of this fails, the frame stops and the panel script does not run.
+  It also removes `RTCPeerConnection`, `webkitRTCPeerConnection`,
+  `RTCDataChannel`, `WebTransport`, `EventSource`, `WebSocket`, `Worker`
+  and `SharedWorker`, and replaces `navigator.sendBeacon` with a function
+  that returns `false`. An element that still arrives through markup is
+  removed after insertion, which a browser that acts on a `<link>` at
+  insertion beats.
+- **A message channel and nothing else.** The player sends the frame
+  the events of the declared types, the duration, the tier and the
+  playhead, once. The frame can ask the player to seek, if it declared
+  `seek-on-select` and at a bounded rate, and report an error. The
+  player accepts a message only from that panel's own frame, and a
+  second artifact removes the first one's panels, frames and listeners.
+
+What this does not stop. Three routes leave a page with no user action
+and no Content-Security-Policy directive governing them:
+
+- **WebRTC.** An `RTCPeerConnection` sends ICE and STUN requests to any
+  host a script names.
+- **Connection hints.** A `<link rel="preconnect">` or
+  `<link rel="dns-prefetch">` starts a DNS lookup or a TCP connection to
+  a host a script names.
+- **Frame navigation attempts.** `location.href`, `location.replace` and
+  any other navigation to a remote host are refused by `frame-src`, so
+  no request, path or body reaches the host. The browser still does the
+  DNS lookup and opens a TCP connection to the host name first, so a
+  panel can leak a few bytes per attempt in a host name such as
+  `http://<data>.attacker.example/`. `location` cannot be locked in a
+  frame, so nothing in the player closes this.
+
+The hardening above removes the plain routes to the first two and slows
+a hostile panel down. It does not stop one: a script that finds a route nobody
+listed, a new realm, or a bug in the browser's sandbox or policy gets
+past it. A panel that runs can also read every event of the types it
+declared. The control that holds is the confirmation, together with
+opening panels only from sources you trust. A panel still never holds a
+secret, because the log it reads was masked at capture.
+
+### Adding a panel to the player
+
+- **Drop a manifest.** Drop a `.json` file onto the player, or choose
+  it in the file picker. It is checked, the player asks the reviewer,
+  and an approved panel is added as a tab for that session. A refusal
+  shows on the page with the file name and the reasons. A file over
+  1 MiB is refused without being read.
+- **Embed it in a build.** `scripts/build-replay-player.ts` assembles
+  each directory under `examples/replay-panels/` (a `panel.json`
+  holding every field except `entry`, a `panel.js` and an optional
+  `panel.css`) into a manifest. `buildPlayerHtml({ extraPanels })`
+  puts the panels in the player file, and `embedPanels(html, panels)`
+  from `src/replay/panel-loader.ts` adds them to a player that is
+  already built. A manifest that fails the schema stops the build. An
+  embedded panel still asks the reviewer when the file opens.
+
+`pnpm build:player` writes the player to `dist/player/` and each
+example as a single manifest under `dist/player/panels/`, ready to
+drop.
+
+### Example panels
+
+- **`element-targets`** (a tab named Elements, in every player, and the
+  only panel that opens without the confirmation). Lists
+  the page elements the agent acted on, from the `target` of each
+  `action/call`. Rows already played are dimmed, the row at the
+  playhead is marked, and a click seeks the replay and opens the
+  target in a details pane.
+- **`response-times`** (an example, not in the default player). Lists
+  every response with its time on the replay clock, marks the rows
+  already played, and seeks when a row is clicked. Its manifest:
 
 ```json
 {
   "manifestVersion": 1,
   "id": "response-times",
   "title": "Responses",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Every response on the timeline. Rows already played are dimmed, and a click seeks the replay.",
   "data": { "eventTypes": ["net/response"], "minTier": "replay" },
   "extensionPoints": ["list", "playhead-marker", "seek-on-select"],
@@ -656,3 +884,7 @@ not define it yet.
   }
 }
 ```
+
+The full sources, with a stylesheet and an empty state, are
+`examples/replay-panels/response-times/` and
+`examples/replay-panels/element-targets/`.

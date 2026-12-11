@@ -56,10 +56,21 @@ export interface PanelDef {
    *  types are context (coverage reads results to fill a span). */
   countType?: string;
   mount(container: HTMLElement, api: PanelApi): void;
+  /** Release what `mount` took outside the container, such as a window
+   *  listener. The host calls it when the artifact the panel was mounted for is
+   *  replaced. */
+  dispose?(): void;
 }
 
 export interface PanelHost {
+  /** Mount one more panel after the host opened, for a manifest panel the
+   *  reviewer drops on the player. The tab bar keeps its order, new panels
+   *  last. An id already mounted is ignored. */
+  add(def: PanelDef): void;
   seek(t: number): void;
+  /** Remove every panel and listener, calling each panel's `dispose`. For when
+   *  a second artifact opens in the same page. */
+  dispose(): void;
   select(id: string): void;
   activeId(): string;
 }
@@ -149,7 +160,8 @@ export function mountPanels(opts: PanelHostOptions): PanelHost {
     if (entry) notify(entry);
   };
 
-  for (const def of opts.panels) {
+  const add = (def: PanelDef): void => {
+    if (mounted.some((m) => m.def.id === def.id)) return;
     const count = countFor(opts.index, def);
     const tab = makeTab(def, count);
     const section = el("section", `panel panel-${def.id}`);
@@ -170,26 +182,45 @@ export function mountPanels(opts: PanelHostOptions): PanelHost {
         onSeek: (handler) => entry.listeners.push(handler),
       }),
     );
-  }
+    if (mounted.length === 1) select(def.id);
+  };
 
-  opts.tabs.addEventListener("click", (ev) => {
+  for (const def of opts.panels) add(def);
+
+  const onTabClick = (ev: Event): void => {
     const tab = (ev.target as HTMLElement | null)?.closest<HTMLElement>(".panel-tab");
     const id = tab?.dataset.panelId;
     if (id !== undefined) select(id);
-  });
-
-  opts.body.addEventListener("click", (ev) => {
+  };
+  const onBodyClick = (ev: Event): void => {
     const node = (ev.target as HTMLElement | null)?.closest<HTMLElement>("[data-t]");
     const t = node?.dataset.t;
     if (t === undefined) return;
     const ms = Number(t);
     if (Number.isFinite(ms)) opts.seekTo(ms);
-  });
+  };
+  opts.tabs.addEventListener("click", onTabClick);
+  opts.body.addEventListener("click", onBodyClick);
 
-  const first = mounted[0];
-  if (first) select(first.def.id);
+  const dispose = (): void => {
+    opts.tabs.removeEventListener("click", onTabClick);
+    opts.body.removeEventListener("click", onBodyClick);
+    for (const entry of mounted) {
+      try {
+        entry.def.dispose?.();
+      } catch {
+        /* a panel that fails to clean up does not stop the others */
+      }
+      entry.tab.remove();
+      entry.section.remove();
+    }
+    mounted.length = 0;
+    current = 0;
+  };
 
   return {
+    add,
+    dispose,
     seek: (t: number) => {
       playhead = t;
       const entry = mounted[current];
