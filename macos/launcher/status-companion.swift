@@ -48,6 +48,13 @@ private final class CompanionContentController: NSViewController {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
+        // The window draws under its toolbar (`.fullSizeContentView`). The scroll view starts at the
+        // toolbar's bottom edge, the top of the safe area, so the pane title is never under the
+        // toolbar. With the automatic content inset on, the scroll position and the inset could
+        // disagree after a render (the pane re-renders every few seconds, and its height changes
+        // when the notes or the status line change), and the first lines sat beneath the toolbar.
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets = NSEdgeInsetsZero
         scroll.translatesAutoresizingMaskIntoConstraints = false
         document.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = document
@@ -82,7 +89,7 @@ private final class CompanionContentController: NSViewController {
         let height = statusBar.heightAnchor.constraint(equalToConstant: 0)
         statusHeight = height
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: root.topAnchor),
+            scroll.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
