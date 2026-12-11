@@ -237,13 +237,7 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
     tabs: shell.panelTabs,
     body: shell.panelBody,
     index: indexEvents(artifact.events),
-    panels: [
-      networkPanel(),
-      wsPanel(),
-      consolePanel(),
-      coveragePanel(),
-      ...panelsIn.firstParty().map((manifest) => sandboxedPanel(manifest)),
-    ],
+    panels: [networkPanel(), wsPanel(), consolePanel(), coveragePanel()],
     seekTo: (t) => seek(shell, session, t),
     tier: artifact.manifest.tier,
   });
@@ -253,10 +247,19 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
   wireTransport(shell, session);
   seek(shell, session, 0);
   current = session;
-  if (session.panels) void panelsIn.attach(session.panels);
   renderProgress(shell, `${artifact.events.length.toLocaleString()} events`);
   shell.dropzone.hidden = true;
-  setState(shell, "ready");
+  // Manifest panels mount a task later. The DOM replay above has just built its
+  // frame and rendered into it, and a second frame added in the same task keeps
+  // Chromium from finishing the first one: the page never fires `load`, and a
+  // navigation that waits for it times out. One task is enough, so the panels
+  // come in right after, and the player reports `ready` once they are there.
+  setTimeout(() => {
+    if (current !== session || !session.panels) return;
+    for (const manifest of panelsIn.firstParty()) session.panels.add(sandboxedPanel(manifest));
+    void panelsIn.attach(session.panels);
+    setState(shell, "ready");
+  }, 0);
 }
 
 function wireInput(shell: Shell): void {

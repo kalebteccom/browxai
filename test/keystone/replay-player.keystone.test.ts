@@ -574,17 +574,22 @@ async function packPlayer(
 
 /** The packed player in a page of its own, driven through Playwright. A manifest
  *  panel runs in a sandboxed frame with an opaque origin, which `eval_js` from
- *  the player page cannot reach and a frame locator can. */
+ *  the player page cannot reach and a frame locator can.
+ *
+ *  The page lives in a fresh browser context. The default context still carries
+ *  the init script the capture half installed, and that script keeps recording
+ *  every page and frame opened in it, including the replay frame and the panel
+ *  frames, which is not what a reviewer's browser does. */
 async function openPlayerPage(url: string): Promise<{ page: Page; done: () => Promise<void> }> {
   const browser = await chromium.connectOverCDP(endpoint);
-  const context = browser.contexts()[0] as BrowserContext;
+  const context = await browser.newContext();
   const page = await context.newPage();
   await page.goto(url);
   await page.waitForSelector('body[data-player-state="ready"]', { timeout: 30_000 });
   return {
     page,
     done: async () => {
-      await page.close().catch(() => undefined);
+      await context.close().catch(() => undefined);
       await browser.close().catch(() => undefined);
     },
   };
@@ -1638,7 +1643,7 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       const before = { tcp: leak.tcpConnections, udp: leak.datagrams, paths: leak.paths.length };
       const browser = await chromium.connectOverCDP(endpoint);
       try {
-        const page = await (browser.contexts()[0] as BrowserContext).newPage();
+        const page = await (await browser.newContext()).newPage();
         await page.goto(url);
         await waitFor(
           () => {
