@@ -1,7 +1,7 @@
 # RFC 0020: Capability and desktop app settings in the Browxai.app companion window
 
 **Date:** 2026-12-04
-**Status:** Accepted. Owner decisions in section 9 are settled and the slices S1 to S4 and the Q2 owner authentication are written, not yet run on a Mac. Section 10 (2026-12-06) amends it with a per-app web accessibility tree switch, slices S6 to S10. S6 shipped as RFC 0023 S1 (the `axTreeApps` settings key and handoff, 0.29.0). The pane switch (S7 to S10) has no code in the repo.
+**Status:** Accepted. Owner decisions in section 9 are settled and the slices S1 to S4 and the Q2 owner authentication are written, not yet run on a Mac. Section 10 (2026-12-06) amends it with a per-app web accessibility tree switch, slices S6 to S10. S6 shipped as RFC 0023 S1 (the `axTreeApps` settings key and handoff, 0.29.0). The pane switch (S7 to S10) has no model or view; only the confirmation sheet strings (`settings.axTree.sheet.*`, en and es) exist.
 **Amended by:** [RFC 0025](0025-desktop-app-permissions.md) (2026-12-07, slices P1 to P8 shipped in 0.29.0): `desktopApps` becomes the Permanent Allow list with a Permaban list and a seal, T4's self refusal becomes a built-in ban family, and the Q3 replace rule becomes a union for the two desktop lists.
 **Extends:** [RFC 0012](0012-signed-macos-app.md) (the app and its login agent), [RFC 0013](0013-stdio-socket-bridge.md) (the bridge and the shared daemon), [RFC 0016](0016-native-desktop-engines.md) (`native-desktop` and `BROWX_DESKTOP_APPS`).
 
