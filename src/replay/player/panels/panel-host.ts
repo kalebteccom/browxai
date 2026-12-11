@@ -56,6 +56,10 @@ export interface PanelDef {
    *  types are context (coverage reads results to fill a span). */
   countType?: string;
   mount(container: HTMLElement, api: PanelApi): void;
+  /** Release what `mount` took outside the container, such as a window
+   *  listener. The host calls it when the artifact the panel was mounted for is
+   *  replaced. */
+  dispose?(): void;
 }
 
 export interface PanelHost {
@@ -64,6 +68,9 @@ export interface PanelHost {
    *  last. An id already mounted is ignored. */
   add(def: PanelDef): void;
   seek(t: number): void;
+  /** Remove every panel and listener, calling each panel's `dispose`. For when
+   *  a second artifact opens in the same page. */
+  dispose(): void;
   select(id: string): void;
   activeId(): string;
 }
@@ -180,22 +187,40 @@ export function mountPanels(opts: PanelHostOptions): PanelHost {
 
   for (const def of opts.panels) add(def);
 
-  opts.tabs.addEventListener("click", (ev) => {
+  const onTabClick = (ev: Event): void => {
     const tab = (ev.target as HTMLElement | null)?.closest<HTMLElement>(".panel-tab");
     const id = tab?.dataset.panelId;
     if (id !== undefined) select(id);
-  });
-
-  opts.body.addEventListener("click", (ev) => {
+  };
+  const onBodyClick = (ev: Event): void => {
     const node = (ev.target as HTMLElement | null)?.closest<HTMLElement>("[data-t]");
     const t = node?.dataset.t;
     if (t === undefined) return;
     const ms = Number(t);
     if (Number.isFinite(ms)) opts.seekTo(ms);
-  });
+  };
+  opts.tabs.addEventListener("click", onTabClick);
+  opts.body.addEventListener("click", onBodyClick);
+
+  const dispose = (): void => {
+    opts.tabs.removeEventListener("click", onTabClick);
+    opts.body.removeEventListener("click", onBodyClick);
+    for (const entry of mounted) {
+      try {
+        entry.def.dispose?.();
+      } catch {
+        /* a panel that fails to clean up does not stop the others */
+      }
+      entry.tab.remove();
+      entry.section.remove();
+    }
+    mounted.length = 0;
+    current = 0;
+  };
 
   return {
     add,
+    dispose,
     seek: (t: number) => {
       playhead = t;
       const entry = mounted[current];

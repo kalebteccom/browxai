@@ -2,32 +2,46 @@
 // building with no DOM access, so the Content-Security-Policy, the frame
 // attributes and the document layout are asserted in unit tests.
 //
-// The boundary has three layers, and none of them trusts the manifest scan in
-// `../../panel-manifest.ts`, which only matches the plain spellings of a network
-// call:
+// The manifest scan in `../../panel-manifest.ts` only matches the plain
+// spellings of a network call, so the boundary is built from these layers:
 //   1. The frame is sandboxed with `allow-scripts` and nothing else. Without
 //      `allow-same-origin` it gets an opaque origin, so it cannot read the
 //      player, its storage or the artifact. Without the navigation and popup
 //      tokens it cannot open a window or move the top page.
-//   2. The document carries a Content-Security-Policy that allows exactly two
-//      things, the runtime and the panel script, each by nonce, plus the panel
-//      stylesheet by nonce and `data:` images and fonts. `connect-src 'none'`
-//      stops fetch, XHR, WebSocket, EventSource and `sendBeacon`. No
-//      `unsafe-eval` means `eval`, `new Function` and string timers throw.
-//      `default-src 'none'` blocks every other load: scripts, frames, objects,
-//      workers, media and remote images.
+//   2. The document carries a Content-Security-Policy. `script-src` and
+//      `style-src` list the SHA-256 hash of each inline script and style the
+//      player wrote, and nothing else: no nonce, so there is no value on the
+//      page for a panel to copy onto a script it injects, and no
+//      `unsafe-eval`, so `eval`, `new Function` and string timers throw.
+//      `connect-src 'none'` stops fetch, XHR, WebSocket, EventSource and
+//      `sendBeacon`. `default-src 'none'` blocks every other load.
 //   3. The player page forbids the frame from navigating anywhere but
 //      `about:`, see `PLAYER_FRAME_POLICY`, so a panel cannot load a URL by
 //      assigning `location`.
+//   4. The runtime in the frame (`./panel-runtime.ts`) removes the network
+//      constructors and the beacon and refuses link and frame elements before
+//      the panel script runs.
+//   5. The player asks the reviewer before it mounts any panel that is not
+//      first-party (`./panel-consent.ts`). No event reaches a frame before then.
 //
-// Known limit, said plainly in the docs: CSP does not cover every way a page can
-// leak, for example a `<link rel=prefetch>` or `<a ping>` the user then
-// triggers. The panel never gets a secret to leak, because it reads only the
-// event log the player already masked, but the claim is "no network access
-// from the frame", and a browser bug in CSP or sandbox would weaken it.
+// What these layers do not cover, and the docs say so too: two channels leave
+// a page with no user action and no CSP directive governing them.
+//   - WebRTC. An `RTCPeerConnection` makes ICE and STUN requests to any host a
+//     script names. The runtime deletes the constructors, and a script that
+//     reaches an unhardened constructor, for example from a new realm, is
+//     not stopped by the policy.
+//   - Connection hints. A `<link rel="preconnect">` or `rel="dns-prefetch">`
+//     starts a DNS lookup or a TCP connection to a host the script names.
+//     The runtime refuses to create the element and removes one added through
+//     markup, after insertion, so a hint may already have started.
+// The runtime hardening slows a hostile panel and does not stop one. Layers 1
+// to 3 hold network access that goes through fetch, navigation and the other
+// directives, and layer 5 is what protects the reviewer from a panel they did
+// not choose. A panel that runs can still read every event type it declared.
 
 import type { CaptureTier } from "../../schema.js";
 import { PANEL_CAPTURE_TIERS, type PanelManifest } from "../../panel-manifest.js";
+import { sha256Base64 } from "../../sha256.js";
 import { panelRuntime } from "./panel-runtime.js";
 
 /** Envelope version on every message between the player and a panel frame. */
@@ -36,31 +50,25 @@ export const PANEL_CHANNEL = 1;
 /** The only sandbox token a panel frame gets. */
 export const PANEL_SANDBOX = "allow-scripts";
 
-/** A nonce is 128 random bits, base64url encoded. */
-const NONCE_PATTERN = /^[A-Za-z0-9_-]{22,}$/;
-
-export function isValidNonce(nonce: string): boolean {
-  return NONCE_PATTERN.test(nonce);
+/** A CSP hash source for one inline element, from the exact text it holds. */
+export function hashSource(text: string): string {
+  return `'sha256-${sha256Base64(text)}'`;
 }
 
-/** A fresh nonce. `fill` is `crypto.getRandomValues` in the player, and a stub
- *  in a test. */
-export function makeNonce(fill: (bytes: Uint8Array) => Uint8Array): string {
-  const bytes = fill(new Uint8Array(16));
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-/** The Content-Security-Policy of a panel document. Every directive that takes
- *  a source list is either `'none'`, a nonce, or `data:`. */
-export function panelCsp(nonce: string): string {
-  if (!isValidNonce(nonce)) throw new Error("panel sandbox: the nonce is not 128 random bits");
-  const n = `'nonce-${nonce}'`;
+/** The Content-Security-Policy of a panel document. `scriptHashes` and
+ *  `styleHashes` are hash sources from `hashSource`: the only inline code and
+ *  styles the document may run. Every other directive that takes a source list
+ *  is `'none'` or `data:`. */
+export function panelCsp(scriptHashes: readonly string[], styleHashes: readonly string[]): string {
+  const valid = (list: readonly string[]): boolean =>
+    list.length > 0 && list.every((h) => /^'sha256-[A-Za-z0-9+/]{43}='$/.test(h));
+  if (!valid(scriptHashes) || (styleHashes.length > 0 && !valid(styleHashes))) {
+    throw new Error("panel sandbox: a policy hash is not a sha256 source");
+  }
   return [
     "default-src 'none'",
-    `script-src ${n}`,
-    `style-src ${n}`,
+    `script-src ${scriptHashes.join(" ")}`,
+    styleHashes.length > 0 ? `style-src ${styleHashes.join(" ")}` : "style-src 'none'",
     "img-src data:",
     "font-src data:",
     "media-src data:",
@@ -110,22 +118,35 @@ body { background: #151a1f; color: #e6edf3; font: 13px/1.45 ui-sans-serif, syste
 
 export interface PanelDocumentInput {
   readonly manifest: PanelManifest;
-  readonly nonce: string;
+}
+
+/** What the HTML parser makes of script and style text: CR and CRLF become LF
+ *  and NUL becomes U+FFFD. The hash has to be of the text the parser yields, so
+ *  the text is put in that form before it is hashed and written. */
+function parsed(text: string): string {
+  return text.replace(/\r\n?/g, "\n").split("\u0000").join("\ufffd");
 }
 
 /** The whole document, as the `srcdoc` of the sandboxed frame. The policy meta
  *  is the first element, ahead of every script and style, so it is in force for
- *  all of them. */
-export function buildPanelDocument({ manifest, nonce }: PanelDocumentInput): string {
-  const csp = panelCsp(nonce);
+ *  all of them. Each inline script and style is allowed by the hash of its own
+ *  text, so no value on the page lets a script add another one. */
+export function buildPanelDocument({ manifest }: PanelDocumentInput): string {
   const points = new Set<string>(manifest.extensionPoints);
   const config = {
     channel: PANEL_CHANNEL,
     seek: points.has("seek-on-select"),
     marker: points.has("playhead-marker"),
   };
-  const runtime = `(${RUNTIME_SOURCE})(${JSON.stringify(config)});`;
-  const style = manifest.entry.style === undefined ? "" : inertForStyle(manifest.entry.style);
+  const runtime = parsed(inertForScript(`(${RUNTIME_SOURCE})(${JSON.stringify(config)});`));
+  const script = parsed(inertForScript(manifest.entry.script));
+  const base = parsed(BASE_STYLE);
+  const style =
+    manifest.entry.style === undefined ? "" : parsed(inertForStyle(manifest.entry.style));
+  const csp = panelCsp(
+    [hashSource(runtime), hashSource(script)],
+    [hashSource(base), ...(style === "" ? [] : [hashSource(style)])],
+  );
   return [
     "<!doctype html>",
     '<html lang="en">',
@@ -133,13 +154,13 @@ export function buildPanelDocument({ manifest, nonce }: PanelDocumentInput): str
     '<meta charset="utf-8">',
     `<meta http-equiv="Content-Security-Policy" content="${csp}">`,
     `<title>${escapeText(manifest.title)}</title>`,
-    `<style nonce="${nonce}">${BASE_STYLE}</style>`,
-    `<style nonce="${nonce}">${style}</style>`,
+    `<style>${base}</style>`,
+    ...(style === "" ? [] : [`<style>${style}</style>`]),
     "</head>",
     "<body>",
     '<div id="root"></div>',
-    `<script nonce="${nonce}">${inertForScript(runtime)}</script>`,
-    `<script nonce="${nonce}">${inertForScript(manifest.entry.script)}</script>`,
+    `<script>${runtime}</script>`,
+    `<script>${script}</script>`,
     "</body>",
     "</html>",
   ].join("\n");

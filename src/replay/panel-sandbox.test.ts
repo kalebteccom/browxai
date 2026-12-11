@@ -3,21 +3,20 @@
 // `vm` with a fake window. What a vm cannot prove, that a real browser enforces
 // the policy and the sandbox, is the replay player keystone's job.
 
+import { createHash } from "node:crypto";
 import { createContext, runInContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { parsePanelManifest, type PanelManifest } from "./panel-manifest.js";
 import {
   buildPanelDocument,
-  isValidNonce,
-  makeNonce,
+  hashSource,
   PANEL_CHANNEL,
   PANEL_SANDBOX,
   panelCsp,
   PLAYER_FRAME_POLICY,
   tierSatisfies,
 } from "./player/panels/panel-sandbox.js";
-
-const NONCE = "AAAAAAAAAAAAAAAAAAAAAA";
+import { sha256Base64, sha256Hex } from "./sha256.js";
 
 function manifest(overrides: Record<string, unknown> = {}): PanelManifest {
   const result = parsePanelManifest({
@@ -43,39 +42,41 @@ function directives(csp: string): Map<string, string> {
   );
 }
 
-describe("nonce", () => {
-  it("is 128 random bits as base64url, and a fixed fill gives a fixed value", () => {
-    const nonce = makeNonce((bytes) => bytes.fill(0));
-    expect(nonce).toBe(NONCE);
-    expect(isValidNonce(nonce)).toBe(true);
-  });
+const HASH_A = hashSource("a");
+const HASH_B = hashSource("b");
 
-  it("differs between calls with real randomness", () => {
-    const fill = (bytes: Uint8Array): Uint8Array => globalThis.crypto.getRandomValues(bytes);
-    expect(makeNonce(fill)).not.toBe(makeNonce(fill));
-  });
+/** The text of each inline script and style, as the HTML parser reads it. */
+function inline(doc: string, tag: "script" | "style"): string[] {
+  return [...doc.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g"))].map((m) => m[1] ?? "");
+}
 
-  it("refuses a nonce that could break out of the attribute or the policy", () => {
-    for (const bad of [
+describe("sha256", () => {
+  it("matches node's sha256 for every padding length and for non-ascii text", () => {
+    const samples = [
       "",
-      "short",
-      `${NONCE}"`,
-      `${NONCE}' 'unsafe-inline`,
-      `${NONCE};`,
-      `${NONCE} x`,
-    ]) {
-      expect(isValidNonce(bad)).toBe(false);
-      expect(() => panelCsp(bad)).toThrow(/nonce/);
+      "a",
+      "abc",
+      "x".repeat(55),
+      "x".repeat(56),
+      "x".repeat(63),
+      "x".repeat(64),
+    ];
+    samples.push("x".repeat(1000), "héllo € \u{1F600}");
+    for (const text of samples) {
+      const hash = createHash("sha256").update(text, "utf8");
+      expect(sha256Hex(text), JSON.stringify(text.slice(0, 8))).toBe(hash.copy().digest("hex"));
+      expect(sha256Base64(text)).toBe(hash.digest("base64"));
     }
   });
 });
 
 describe("panel CSP", () => {
-  const csp = directives(panelCsp(NONCE));
+  const csp = directives(panelCsp([HASH_A, HASH_B], [HASH_A]));
 
-  it("allows scripts and styles by nonce only", () => {
-    expect(csp.get("script-src")).toBe(`'nonce-${NONCE}'`);
-    expect(csp.get("style-src")).toBe(`'nonce-${NONCE}'`);
+  it("allows inline scripts and styles by hash only, and has no nonce", () => {
+    expect(csp.get("script-src")).toBe(`${HASH_A} ${HASH_B}`);
+    expect(csp.get("style-src")).toBe(HASH_A);
+    expect(panelCsp([HASH_A], [HASH_A])).not.toContain("nonce");
   });
 
   it("denies everything else by default, including every network directive", () => {
@@ -99,38 +100,54 @@ describe("panel CSP", () => {
     expect(csp.get("media-src")).toBe("data:");
   });
 
-  it("has no way to run string code or inline script", () => {
-    const text = panelCsp(NONCE);
-    for (const loose of [
-      "unsafe-eval",
-      "unsafe-inline",
-      "wasm-unsafe-eval",
-      "unsafe-hashes",
+  it("has no way to run string code or inline script without a hash", () => {
+    const text = panelCsp([HASH_A], [HASH_A]);
+    const loose = ["unsafe-eval", "unsafe-inline", "wasm-unsafe-eval", "unsafe-hashes"];
+    loose.push("strict-dynamic", "*", "http:", "https:", "blob:");
+    for (const source of loose) expect(text, source).not.toContain(source);
+  });
+
+  it("closes style-src with no panel style, and refuses a source that is not a hash", () => {
+    expect(directives(panelCsp([HASH_A], [])).get("style-src")).toBe("'none'");
+    for (const bad of [
+      "'unsafe-inline'",
+      "'nonce-AAAAAAAAAAAAAAAAAAAAAA'",
       "*",
-      "http:",
-      "https:",
-      "blob:",
+      "'sha256-short'",
     ]) {
-      expect(text, loose).not.toContain(loose);
+      expect(() => panelCsp([bad], [HASH_A])).toThrow(/sha256/);
     }
+    expect(() => panelCsp([], [])).toThrow(/sha256/);
   });
 });
 
 describe("panel document", () => {
-  const doc = buildPanelDocument({ manifest: manifest(), nonce: NONCE });
+  const doc = buildPanelDocument({ manifest: manifest() });
 
   it("carries the policy as the first element after the charset, ahead of every script and style", () => {
     const meta = doc.indexOf('http-equiv="Content-Security-Policy"');
     expect(meta).toBeGreaterThan(0);
-    expect(doc).toContain(`content="${panelCsp(NONCE)}"`);
     expect(meta).toBeLessThan(doc.indexOf("<style"));
     expect(meta).toBeLessThan(doc.indexOf("<script"));
   });
 
-  it("puts the nonce on every script and style, and has no other script or style element", () => {
+  it("names the hash of each inline script and style, matching the text the page holds", () => {
+    const csp = directives(/content="([^"]+)"/.exec(doc)?.[1] ?? "");
+    const scripts = inline(doc, "script");
+    const styles = inline(doc, "style");
+    expect(scripts).toHaveLength(2);
+    expect(styles).toHaveLength(2);
+    expect(csp.get("script-src")).toBe(scripts.map(hashSource).join(" "));
+    expect(csp.get("style-src")).toBe(styles.map(hashSource).join(" "));
+  });
+
+  it("has no nonce on the page, so there is nothing for a panel to copy onto a script it injects", () => {
+    expect(doc).not.toMatch(/nonce/i);
+  });
+
+  it("has only hashed inline script and style elements, with no attributes", () => {
     const tags = doc.match(/<(?:script|style)\b[^>]*>/g) ?? [];
-    expect(tags).toHaveLength(4);
-    for (const tag of tags) expect(tag).toContain(`nonce="${NONCE}"`);
+    expect(tags).toEqual(["<style>", "<style>", "<script>", "<script>"]);
   });
 
   it("has no src, href, import or inline event handler", () => {
@@ -141,14 +158,22 @@ describe("panel document", () => {
   });
 
   it("runs the runtime before the panel script, and the panel script is the manifest's text", () => {
-    const scripts = [...doc.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? "");
-    expect(scripts).toHaveLength(2);
+    const scripts = inline(doc, "script");
     expect(scripts[0]).toContain("registerPanel");
     expect(scripts[1]).toBe("registerPanel({ id: 'probe', mount() {} });");
   });
 
+  it("hashes the text the parser yields: carriage returns and NUL are normalised first", () => {
+    const html = buildPanelDocument({
+      manifest: manifest({ entry: { script: "var a = 1;\r\nvar b = 2;\rvar c = '\u0000';" } }),
+    });
+    const script = inline(html, "script")[1] ?? "";
+    expect(script).toBe("var a = 1;\nvar b = 2;\nvar c = '�';");
+    expect(html).toContain(hashSource(script));
+  });
+
   it("escapes a title instead of letting it open a tag", () => {
-    const html = buildPanelDocument({ manifest: manifest({ title: "a<b>&c" }), nonce: NONCE });
+    const html = buildPanelDocument({ manifest: manifest({ title: "a<b>&c" }) });
     expect(html).toContain("<title>a&lt;b&gt;&amp;c</title>");
   });
 
@@ -157,24 +182,21 @@ describe("panel document", () => {
       manifest: manifest({
         entry: { script: "var a = '<!--';", style: "/* <!-- */ .x { color: red; }" },
       }),
-      nonce: NONCE,
     });
     expect(html).not.toContain("<!--");
   });
 
-  it("omits the panel style element body when the manifest has none", () => {
+  it("omits the panel style element when the manifest has none", () => {
     const html = buildPanelDocument({
       manifest: manifest({ entry: { script: "registerPanel({});" } }),
-      nonce: NONCE,
     });
-    expect(html).toContain(`<style nonce="${NONCE}"></style>`);
+    expect(inline(html, "style")).toHaveLength(1);
+    const csp = directives(/content="([^"]+)"/.exec(html)?.[1] ?? "");
+    expect(csp.get("style-src")).toBe(hashSource(inline(html, "style")[0] ?? ""));
   });
 
   it("passes the declared extension points to the runtime and nothing else", () => {
-    const some = buildPanelDocument({
-      manifest: manifest({ extensionPoints: ["list"] }),
-      nonce: NONCE,
-    });
+    const some = buildPanelDocument({ manifest: manifest({ extensionPoints: ["list"] }) });
     expect(some).toContain(`{"channel":${PANEL_CHANNEL},"seek":false,"marker":false}`);
     expect(doc).toContain(`{"channel":${PANEL_CHANNEL},"seek":true,"marker":true}`);
   });
@@ -225,8 +247,12 @@ interface Frame {
 
 /** The two inline scripts of a built document, run in a vm that stands in for
  *  the frame: a `window` with a parent, and just enough of a `document`. */
-function runFrame(m: PanelManifest, root: unknown = { id: "root" }): Frame {
-  const html = buildPanelDocument({ manifest: m, nonce: NONCE });
+function runFrame(
+  m: PanelManifest,
+  root: unknown = { id: "root" },
+  extra: { globals?: Record<string, unknown>; documentProto?: object } = {},
+): Frame {
+  const html = buildPanelDocument({ manifest: m });
   const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((x) => x[1] ?? "");
   const posted: Posted[] = [];
   const parent = {
@@ -244,11 +270,12 @@ function runFrame(m: PanelManifest, root: unknown = { id: "root" }): Frame {
   const context: Record<string, unknown> = {
     parent,
     Element: FakeElement,
-    document: {
+    document: Object.assign(Object.create(extra.documentProto ?? null) as object, {
       readyState: "complete",
       getElementById: (id: string) => (id === "root" ? root : null),
       addEventListener: on(documentHandlers),
-    },
+    }),
+    ...extra.globals,
   };
   context.window = context;
   context.addEventListener = on(windowHandlers);
@@ -445,5 +472,81 @@ describe("the runtime in the frame", () => {
   it("posts to the parent with a wildcard target, because the frame and a file page share no origin", () => {
     const frame = runFrame(mountingManifest("registerPanel({ mount() {} });"));
     expect(frame.posted.every((p) => p.target === "*")).toBe(true);
+  });
+});
+
+describe("runtime hardening", () => {
+  const CONSTRUCTORS = [
+    "RTCPeerConnection",
+    "webkitRTCPeerConnection",
+    "RTCDataChannel",
+    "WebTransport",
+    "EventSource",
+    "WebSocket",
+    "Worker",
+    "SharedWorker",
+  ];
+
+  /** A panel script that runs at load, tries each route, and leaves the tally
+   *  on the window for the test to read. */
+  const PROBE = `
+    var out = {};
+    ${JSON.stringify(CONSTRUCTORS)}.forEach(function (name) {
+      try { new window[name](); out[name] = 'constructed'; } catch (e) { out[name] = 'blocked'; }
+    });
+    try { window.WebSocket = function () {}; } catch (e) {}
+    try { new window.WebSocket(); out.reassigned = 'constructed'; } catch (e) { out.reassigned = 'blocked'; }
+    out.beacon = navigator['send' + 'Beacon']('x', 'y');
+    ['link', 'iframe', 'frame', 'frameset', 'object', 'embed', 'base'].forEach(function (tag) {
+      try { document.createElement(tag); out[tag] = 'created'; } catch (e) { out[tag] = 'blocked'; }
+    });
+    try { document.createElementNS('ns', 'LINK'); out.linkNS = 'created'; } catch (e) { out.linkNS = 'blocked'; }
+    out.div = document.createElement('div').tag;
+    window.__out = out;
+  `;
+
+  function probe(): Record<string, unknown> {
+    const globals: Record<string, unknown> = {
+      navigator: Object.create({ sendBeacon: () => true }) as object,
+    };
+    for (const name of CONSTRUCTORS) {
+      globals[name] = function Native(): void {
+        /* stands in for the browser's constructor */
+      };
+    }
+    const documentProto = {
+      createElement: (tag: string) => ({ tag }),
+      createElementNS: (_ns: string, tag: string) => ({ tag }),
+    };
+    const frame = runFrame(mountingManifest(PROBE), undefined, { globals, documentProto });
+    const tally = runInContext("JSON.stringify(window.__out)", frame.context) as string;
+    return JSON.parse(tally) as Record<string, unknown>;
+  }
+
+  it("takes away every network constructor before the panel script runs, and keeps them gone", () => {
+    const out = probe();
+    for (const name of CONSTRUCTORS) expect(out[name], name).toBe("blocked");
+    expect(out.reassigned).toBe("blocked");
+  });
+
+  it("makes sendBeacon report that nothing was queued", () => {
+    expect(probe().beacon).toBe(false);
+  });
+
+  it("refuses to create link, frame and embedding elements, and still creates the rest", () => {
+    const out = probe();
+    for (const tag of [
+      "link",
+      "iframe",
+      "frame",
+      "frameset",
+      "object",
+      "embed",
+      "base",
+      "linkNS",
+    ]) {
+      expect(out[tag], tag).toBe("blocked");
+    }
+    expect(out.div).toBe("div");
   });
 });

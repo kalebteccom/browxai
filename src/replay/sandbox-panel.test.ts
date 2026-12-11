@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { parsePanelManifest, type PanelManifest } from "./panel-manifest.js";
 import type { PanelApi } from "./player/panels/panel-host.js";
 import { PANEL_CHANNEL, PANEL_SANDBOX } from "./player/panels/panel-sandbox.js";
-import { sandboxedPanel } from "./player/panels/sandbox-panel.js";
+import { SEEK_LIMIT, sandboxedPanel } from "./player/panels/sandbox-panel.js";
 import type { ReplayEvent } from "./schema.js";
 
 class FakeNode {
@@ -44,6 +44,10 @@ class FakeNode {
   fire(type: string): void {
     for (const fn of this.listeners.get(type) ?? []) fn();
   }
+  removed = false;
+  remove(): void {
+    this.removed = true;
+  }
 }
 
 type MessageHandler = (ev: { source: unknown; data: unknown }) => void;
@@ -56,6 +60,10 @@ function withDom<T>(run: (messages: MessageHandler[]) => T): T {
   g.window = {
     addEventListener: (type: string, fn: MessageHandler) => {
       if (type === "message") handlers.push(fn);
+    },
+    removeEventListener: (type: string, fn: MessageHandler) => {
+      const at = handlers.indexOf(fn);
+      if (type === "message" && at >= 0) handlers.splice(at, 1);
     },
   };
   try {
@@ -133,18 +141,11 @@ describe("sandboxedPanel", () => {
       expect(frame.attrs.referrerpolicy).toBe("no-referrer");
       expect(frame.attrs.src).toBeUndefined();
       expect(frame.srcdoc).toContain('http-equiv="Content-Security-Policy"');
-      expect(frame.srcdoc).toMatch(/script-src 'nonce-[A-Za-z0-9_-]{22,}'/);
+      expect(frame.srcdoc).toMatch(
+        /script-src 'sha256-[A-Za-z0-9+/]{43}=' 'sha256-[A-Za-z0-9+/]{43}='/,
+      );
+      expect(frame.srcdoc).not.toMatch(/nonce/i);
       expect(section.dataset.sandboxed).toBe("true");
-    });
-  });
-
-  it("uses a fresh nonce for every mount", () => {
-    withDom(() => {
-      const nonceOf = (): string =>
-        /script-src 'nonce-([^']+)'/.exec(
-          mount(manifest(["list"]), harness("replay")).frame.srcdoc,
-        )?.[1] ?? "";
-      expect(nonceOf()).not.toBe(nonceOf());
     });
   });
 
@@ -251,6 +252,89 @@ describe("sandboxedPanel", () => {
       frame.fire("load");
       expect(section.children.some((c) => c.tag === "iframe")).toBe(false);
       expect(JSON.stringify(section.children)).toContain("moved its frame");
+    });
+  });
+});
+
+describe("sandboxedPanel hygiene", () => {
+  function open(
+    m: PanelManifest,
+    h: Harness,
+    now: () => number = () => 0,
+  ): { def: ReturnType<typeof sandboxedPanel>; section: FakeNode; frame: FakeNode } {
+    const def = sandboxedPanel(m, { now });
+    const section = new FakeNode("section");
+    def.mount(section as unknown as HTMLElement, h.api);
+    return { def, section, frame: section.children[0] as FakeNode };
+  }
+
+  it("copies the log into the frame once, however often the frame says ready", () => {
+    withDom((handlers) => {
+      const { frame } = open(manifest(["list"]), harness("replay"));
+      for (let i = 0; i < 50; i++) {
+        for (const fn of handlers)
+          fn({ source: frame.contentWindow, data: msg({ kind: "ready" }) });
+      }
+      expect(frame.sent.filter((s) => s.message.kind === "init")).toHaveLength(1);
+      expect(frame.sent).toHaveLength(2);
+    });
+  });
+
+  it("drops seek requests over the rate limit and starts a fresh window after it", () => {
+    withDom((handlers) => {
+      let clock = 0;
+      const h = harness("replay");
+      const { frame } = open(manifest(["list", "seek-on-select"]), h, () => clock);
+      const seek = (t: number): void => {
+        for (const fn of handlers) {
+          fn({ source: frame.contentWindow, data: msg({ kind: "seek-to", t }) });
+        }
+      };
+      for (let i = 0; i < SEEK_LIMIT.perWindow + 30; i++) seek(i);
+      expect(h.seeks).toHaveLength(SEEK_LIMIT.perWindow);
+      clock += SEEK_LIMIT.windowMs;
+      seek(999);
+      expect(h.seeks.at(-1)).toBe(999);
+      expect(h.seeks).toHaveLength(SEEK_LIMIT.perWindow + 1);
+    });
+  });
+
+  it("only puts a known verb in the error title, whatever the panel sent", () => {
+    withDom((handlers) => {
+      const { section, frame } = open(manifest(["list"]), harness("replay"));
+      for (const fn of handlers) {
+        fn({
+          source: frame.contentWindow,
+          data: msg({ kind: "error", what: "<img src=x> then more text", message: "m" }),
+        });
+      }
+      const text = JSON.stringify(section.children);
+      expect(text).toContain("This panel could not run.");
+      expect(text).not.toContain("<img");
+    });
+  });
+
+  it("removes its listener and its frame on dispose", () => {
+    withDom((handlers) => {
+      const { def, frame } = open(manifest(["list"]), harness("replay"));
+      expect(handlers).toHaveLength(1);
+      def.dispose?.();
+      expect(handlers).toHaveLength(0);
+      expect(frame.removed).toBe(true);
+      def.dispose?.();
+    });
+  });
+
+  it("removes the listener of a panel that failed", () => {
+    withDom((handlers) => {
+      const { frame } = open(manifest(["list"]), harness("replay"));
+      for (const fn of handlers) {
+        fn({
+          source: frame.contentWindow,
+          data: msg({ kind: "error", what: "run", message: "x" }),
+        });
+      }
+      expect(handlers).toHaveLength(0);
     });
   });
 });

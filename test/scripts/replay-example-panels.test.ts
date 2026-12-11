@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { readPanels } from "../../src/replay/panel-loader.js";
+import { embedPanels, panelFingerprint, readPanels } from "../../src/replay/panel-loader.js";
 import type { PanelManifest } from "../../src/replay/panel-manifest.js";
 import {
   buildPlayerHtml,
@@ -141,6 +141,25 @@ describe("the default player", () => {
     expect(set.refused).toEqual([]);
     expect(set.panels.map((p) => p.id)).toEqual([...DEFAULT_PANEL_IDS]);
     expect(DEFAULT_PANEL_IDS).toEqual(["element-targets"]);
+  });
+
+  it("pins the fingerprint of the element panel, and only that one, into the bundle", async () => {
+    const html = await buildPlayerHtml();
+    expect(html).not.toContain("__BROWX_FIRST_PARTY__");
+    const examples = await loadExamplePanels();
+    for (const panel of examples) {
+      const pinned = html.includes(panelFingerprint(panel));
+      expect(pinned, panel.id).toBe(DEFAULT_PANEL_IDS.includes(panel.id));
+    }
+  });
+
+  it("does not pin a panel that is only embedded afterwards", async () => {
+    const extra = (await loadExamplePanels()).find((p) => p.id === "response-times");
+    if (!extra) throw new Error("the response-times example is missing");
+    const first = await buildPlayerHtml();
+    const embedded = embedPanels(first, [extra]);
+    const slotless = embedded.replace(/id="browx-panels">[\s\S]*?<\/script>/, "");
+    expect(slotless).not.toContain(panelFingerprint(extra));
   });
 
   it("adds a panel the caller passes, after the default", async () => {

@@ -23,7 +23,12 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 import { rrwebBundleSource } from "../src/replay/dom-capture.js";
-import { embedPanels, PanelRefusedError, serializePanels } from "../src/replay/panel-loader.js";
+import {
+  embedPanels,
+  panelFingerprint,
+  PanelRefusedError,
+  serializePanels,
+} from "../src/replay/panel-loader.js";
 import { parsePanelManifest, type PanelManifest } from "../src/replay/panel-manifest.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -51,8 +56,12 @@ function escapeForScript(source: string): string {
   return source.replace(/<\/script/gi, "<\\/script").replace(/<!--/g, "<\\!--");
 }
 
-async function bundlePlayer(): Promise<string> {
+/** `pinned` is the fingerprint list of the panels browxai ships. It is compiled
+ *  into the bundle as `__BROWX_FIRST_PARTY__`, so a panel added to a built file
+ *  afterwards cannot put itself on it and skips the reviewer's confirmation. */
+async function bundlePlayer(pinned: readonly string[]): Promise<string> {
   const result = await build({
+    define: { __BROWX_FIRST_PARTY__: JSON.stringify(pinned) },
     entryPoints: [join(PLAYER_SRC, "main.ts")],
     bundle: true,
     format: "iife",
@@ -103,13 +112,13 @@ export async function loadExamplePanels(root = PANELS_DIR): Promise<PanelManifes
 export async function buildPlayerHtml(
   options: { extraPanels?: readonly PanelManifest[] } = {},
 ): Promise<string> {
-  const [shell, css, player, examples] = await Promise.all([
+  const examples = await loadExamplePanels();
+  const defaults = examples.filter((p) => DEFAULT_PANEL_IDS.includes(p.id));
+  const [shell, css, player] = await Promise.all([
     readFile(join(PLAYER_SRC, "shell.html"), "utf8"),
     readFile(join(PLAYER_SRC, "player.css"), "utf8"),
-    bundlePlayer(),
-    loadExamplePanels(),
+    bundlePlayer(defaults.map(panelFingerprint)),
   ]);
-  const defaults = examples.filter((p) => DEFAULT_PANEL_IDS.includes(p.id));
   const html = shell
     .replace(STYLE_SLOT, () => css)
     .replace(RRWEB_SLOT, () => escapeForScript(rrwebBundleSource()))

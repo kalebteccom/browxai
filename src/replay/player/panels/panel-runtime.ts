@@ -40,6 +40,81 @@ export function panelRuntime(config: PanelRuntimeConfig): void {
     post({ kind: "error", what, message: describe(err) });
   };
 
+  // Hardening that runs before any panel code. The policy on this document
+  // cannot cover every route out of a page (WebRTC ICE and STUN traffic, and
+  // DNS or TCP preconnect from a `<link>`, need no user action and no CSP
+  // directive governs them), so the runtime takes away what a panel would reach
+  // for: the constructors and the beacon, and the elements that start a hint or
+  // a nested realm. This slows a hostile panel down. It does not stop one: a
+  // script that finds a route nobody listed, or a browser bug, gets past it.
+  // The control that holds is the reviewer's consent before the panel runs.
+  const unavailable = (name: string) =>
+    function (): never {
+      throw new TypeError(`${name} is not available to a replay panel`);
+    };
+  const ownerOf = (start: object | null, key: string): object | null => {
+    let node = start;
+    while (node !== null && !Object.prototype.hasOwnProperty.call(node, key)) {
+      node = Object.getPrototypeOf(node) as object | null;
+    }
+    return node;
+  };
+  const replace = (target: object | null, key: string, value: unknown): void => {
+    if (target === null) return;
+    try {
+      Object.defineProperty(target, key, { configurable: false, writable: false, value });
+    } catch {
+      /* already non-configurable: the original stays */
+    }
+  };
+  for (const name of [
+    "RTCPeerConnection",
+    "webkitRTCPeerConnection",
+    "RTCDataChannel",
+    "WebTransport",
+    "EventSource",
+    "WebSocket",
+    "Worker",
+    "SharedWorker",
+  ]) {
+    try {
+      delete (window as unknown as Record<string, unknown>)[name];
+    } catch {
+      /* not configurable here */
+    }
+    replace(window, name, unavailable(name));
+  }
+  const nav: object | null = typeof navigator === "object" ? navigator : null;
+  const noBeacon = (): boolean => false;
+  replace(nav, "sendBeacon", noBeacon);
+  replace(ownerOf(nav, "sendBeacon"), "sendBeacon", noBeacon);
+  const blockedTags = new Set(["link", "iframe", "frame", "frameset", "object", "embed", "base"]);
+  for (const key of ["createElement", "createElementNS"]) {
+    const owner = ownerOf(typeof document === "object" ? document : null, key);
+    const original = owner === null ? undefined : (owner as Record<string, unknown>)[key];
+    if (typeof original !== "function") continue;
+    replace(owner, key, function (this: unknown, ...args: unknown[]): unknown {
+      const tag = String(args[args.length - 1]).toLowerCase();
+      if (blockedTags.has(tag)) throw new TypeError(`<${tag}> is not available to a replay panel`);
+      return (original as (...a: unknown[]) => unknown).apply(this, args);
+    });
+  }
+  if (typeof MutationObserver === "function") {
+    // Markup assigned through innerHTML or insertAdjacentHTML skips
+    // createElement, so added nodes are checked too. This runs after the
+    // insertion, so it is a second line.
+    const unwanted = "link,iframe,frame,frameset,object,embed,base,meta[http-equiv]";
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const added of Array.from(record.addedNodes)) {
+          if (!(added instanceof Element)) continue;
+          if (added.matches(unwanted)) added.remove();
+          for (const inner of Array.from(added.querySelectorAll(unwanted))) inner.remove();
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+  }
+
   interface PanelDefinition {
     mount?: (root: HTMLElement, api: Record<string, unknown>) => void;
   }

@@ -827,3 +827,64 @@ input.panel-filter {
     border-bottom: 1px solid var(--line);
   }
 }
+
+/* The confirmation before a panel that is not part of browxai runs. */
+.panel-consent {
+  width: min(560px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.panel-consent::backdrop {
+  background: rgba(5, 7, 10, 0.8);
+}
+
+.panel-consent-title {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+
+.panel-consent-text,
+.panel-consent-note {
+  margin: 0 0 10px;
+}
+
+.panel-consent-note {
+  color: var(--dim);
+}
+
+.panel-consent-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0 0 14px;
+}
+
+.panel-consent-facts dt {
+  color: var(--dim);
+}
+
+.panel-consent-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.panel-consent-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.panel-consent-buttons button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 16px;
+}
+
+.panel-consent-buttons button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

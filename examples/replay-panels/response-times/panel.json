@@ -3,6 +3,7 @@
   "id": "response-times",
   "title": "Responses",
   "version": "1.0.0",
+  "author": "browxai",
   "description": "Every response on the timeline. Rows already played are dimmed, and a click seeks the replay.",
   "data": { "eventTypes": ["net/response"], "minTier": "replay" },
   "extensionPoints": ["list", "playhead-marker", "seek-on-select"]

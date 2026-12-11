@@ -60,6 +60,7 @@ export const RESERVED_PANEL_IDS: ReadonlySet<string> = new Set([
  *  - id 32: it becomes a CSS class and a data attribute.
  *  - title 40: it is a tab label next to the built-in tabs.
  *  - description 280: one or two sentences for a tooltip or a listing.
+ *  - author 80: a name or an organisation, one line, shown in the confirmation.
  *  - 32 event types of 64 characters: the log defines about 25 types today.
  *  - script 256 KiB and style 64 KiB: the player inlines every panel into one
  *    HTML file and parses them all when the file opens. A panel near the cap is
@@ -69,6 +70,7 @@ export const PANEL_MANIFEST_LIMITS = {
   idMax: 32,
   titleMax: 40,
   descriptionMax: 280,
+  authorMax: 80,
   eventTypesMax: 32,
   eventTypeMax: 64,
   scriptBytes: 256 * 1024,
@@ -251,6 +253,15 @@ export const panelManifestSchema = z.strictObject(
       .regex(VERSION_PATTERN, "must be a semver version such as 1.0.0"),
     description: scanned(
       z.string().max(L.descriptionMax, `must be at most ${L.descriptionMax} characters`),
+    ).optional(),
+    // Shown to the reviewer in the confirmation before a panel runs. It is the
+    // panel's own claim and nothing checks it.
+    author: scanned(
+      z
+        .string(required("a string"))
+        .min(1, "must not be empty")
+        .max(L.authorMax, `must be at most ${L.authorMax} characters`)
+        .refine((a) => !hasControlChar(a), "must be one line with no control characters"),
     ).optional(),
     data: dataSchema,
     extensionPoints: z

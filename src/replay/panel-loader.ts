@@ -8,6 +8,7 @@
 // panel never stops the others, and none of them stops the player opening.
 
 import { parsePanelManifest, type PanelManifest } from "./panel-manifest.js";
+import { sha256Hex } from "./sha256.js";
 
 /** Caps on what a player carries, on top of the per-field caps in the schema.
  *  - 1 MiB of manifest text: the schema allows 256 KiB of script and 64 KiB of
@@ -45,15 +46,8 @@ function utf8Bytes(text: string): number {
 
 /** Parse and validate one manifest from its JSON text. Never throws. */
 export function loadPanelText(text: string): PanelTextResult {
-  const size = utf8Bytes(text);
-  if (size > PANEL_LOAD_LIMITS.manifestTextBytes) {
-    return {
-      ok: false,
-      errors: [
-        `manifest: ${size} bytes is over the ${PANEL_LOAD_LIMITS.manifestTextBytes} byte limit for a panel file`,
-      ],
-    };
-  }
+  const tooBig = panelFileSizeError(utf8Bytes(text));
+  if (tooBig !== undefined) return { ok: false, errors: [tooBig] };
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -177,4 +171,26 @@ export function embedPanels(playerHtml: string, panels: readonly PanelManifest[]
   );
   if (merged.refused.length > 0) throw new PanelRefusedError(merged.refused);
   return playerHtml.slice(0, start) + serializePanels(merged.panels) + playerHtml.slice(close);
+}
+
+/** What identifies a panel: the whole validated manifest, so a changed script,
+ *  style, event type or extension point is a different panel. The schema parse
+ *  writes keys in a fixed order, which keeps the text stable. */
+export function panelFingerprint(manifest: PanelManifest): string {
+  return sha256Hex(JSON.stringify(manifest));
+}
+
+/** True for a panel whose fingerprint the player build pinned: the panels
+ *  browxai ships, which mount without asking. The list is compiled into the
+ *  player bundle, so a panel added to a built file cannot put itself on it. */
+export function isFirstParty(manifest: PanelManifest, pinned: readonly string[]): boolean {
+  return pinned.includes(panelFingerprint(manifest));
+}
+
+/** The refusal for a manifest file over the text cap, from its size alone, so
+ *  the player does not read a file it will refuse. */
+export function panelFileSizeError(bytes: number): string | undefined {
+  return bytes > PANEL_LOAD_LIMITS.manifestTextBytes
+    ? `manifest: ${bytes} bytes is over the ${PANEL_LOAD_LIMITS.manifestTextBytes} byte limit for a panel file`
+    : undefined;
 }

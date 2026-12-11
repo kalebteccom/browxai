@@ -505,6 +505,9 @@ interface FakeNode {
   replaceChildren: (...nodes: FakeNode[]) => void;
   setAttribute: (name: string, value: string) => void;
   addEventListener: () => void;
+  removeEventListener: () => void;
+  remove: () => void;
+  removed: boolean;
 }
 
 function fakeNode(tagName: string): FakeNode {
@@ -524,6 +527,11 @@ function fakeNode(tagName: string): FakeNode {
       node.attrs[name] = value;
     },
     addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    removed: false,
+    remove: () => {
+      node.removed = true;
+    },
   };
   return node;
 }
@@ -642,6 +650,28 @@ describe("panel host", () => {
       expect(host.activeId()).toBe("first");
       host.select("late");
       expect(host.activeId()).toBe("late");
+    });
+  });
+
+  it("disposes every panel and removes its tab and section when the artifact is replaced", () => {
+    withFakeDocument(() => {
+      const disposed: string[] = [];
+      const make = (id: string, throws = false): PanelDef => ({
+        id,
+        title: id,
+        eventTypes: ["console/message"],
+        mount: () => undefined,
+        dispose: () => {
+          disposed.push(id);
+          if (throws) throw new Error("cleanup failed");
+        },
+      });
+      const { tabs, body, host } = mountFake([make("first", true), make("second")]);
+      host.dispose();
+      expect(disposed).toEqual(["first", "second"]);
+      expect(tabs.children.every((t) => t.removed)).toBe(true);
+      expect(body.children.every((s) => s.removed)).toBe(true);
+      expect(host.activeId()).toBe("");
     });
   });
 
