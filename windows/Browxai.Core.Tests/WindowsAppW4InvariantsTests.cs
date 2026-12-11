@@ -253,6 +253,11 @@ public sealed class WindowsAppW4InvariantsTests
             "windows.wizard.command.repaired",
             "windows.wizard.command.unavailable",
             "windows.wizard.command.shadowed-summary",
+            "windows.wizard.command.rollback-incomplete",
+            "windows.wizard.command.remove-partial",
+            "windows.wizard.command.machine-path-unreadable",
+            "windows.wizard.command.path-length-warning",
+            "windows.wizard.command.path-too-long",
         })
         {
             var enVal = AppStrings.EnglishFallback.Text(key);

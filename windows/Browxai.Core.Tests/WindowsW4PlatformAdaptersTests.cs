@@ -21,6 +21,7 @@ public sealed class WindowsW4PlatformAdaptersTests
     private sealed class FakeUserEnvironmentPathStore : IUserEnvironmentPathStore
     {
         public string MachinePath { get; set; }
+        public bool MachinePathReadable { get; set; } = true;
         public string PathExt { get; set; }
         public bool UserPathExists { get; set; }
         public string UserPathRaw { get; set; }
@@ -48,7 +49,13 @@ public sealed class WindowsW4PlatformAdaptersTests
             PathExt = pathExt;
         }
 
-        public string GetMachinePath() => MachinePath;
+        public string GetMachinePath() => MachinePathReadable ? MachinePath : string.Empty;
+        public UserEnvironmentPathSnapshot ReadMachinePathRaw() =>
+            new(
+                Exists: MachinePathReadable && !string.IsNullOrEmpty(MachinePath),
+                RawValue: MachinePathReadable ? MachinePath : string.Empty,
+                ValueKind: UserEnvironmentPathValueKind.ExpandString,
+                Readable: MachinePathReadable);
         public string GetPathExt() => PathExt;
 
         public UserEnvironmentPathSnapshot ReadUserPathRaw() =>
@@ -494,6 +501,7 @@ public sealed class WindowsW4PlatformAdaptersTests
                 pathResolver: new StubPathResolver());
             var expandInstall = expandAdapter.InstallUserCommandLink(launcherExe);
             Assert.True(expandInstall.Ok, expandInstall.ErrorCode);
+            Assert.Equal("combined-path-exceeds-2048", expandInstall.WarningCode);
             Assert.Equal(UserEnvironmentPathValueKind.ExpandString, expandStore.LastWrittenKind);
             Assert.StartsWith(@"%USERPROFILE%\.local\bin;", expandStore.UserPathRaw, StringComparison.Ordinal);
             Assert.DoesNotContain(";;", expandStore.UserPathRaw, StringComparison.Ordinal);
@@ -727,6 +735,266 @@ public sealed class WindowsW4PlatformAdaptersTests
             Assert.False(foreignUninstall.Ok);
             Assert.Equal("foreign-file-refused", foreignUninstall.ErrorCode);
             Assert.Equal(foreignScript, File.ReadAllText(v1Install.InstalledPath!));
+        }
+        finally
+        {
+            try { Directory.Delete(sandbox, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class FailRestoreFileStore(
+        IPrivateSettingsFileStore inner,
+        bool throwOnSecondWrite,
+        bool rollbackOutcomeOnSecondWrite) : IPrivateSettingsFileStore
+    {
+        private int _writes;
+
+        public PrivateFileReadResult ReadBounded(string filePath, int maxBytes) =>
+            inner.ReadBounded(filePath, maxBytes);
+
+        public PrivateFileWriteResult WriteAtomicWithBackup(string filePath, string? backupPath, ReadOnlySpan<byte> data)
+        {
+            _writes++;
+            if (_writes >= 2)
+            {
+                if (throwOnSecondWrite)
+                {
+                    throw new IOException("Simulated restore failure.");
+                }
+                if (rollbackOutcomeOnSecondWrite)
+                {
+                    return new PrivateFileWriteResult(PostReplaceDaclOutcomeKind.RolledBackToBackup, "post-replace-dacl-rolled-back");
+                }
+            }
+            return inner.WriteAtomicWithBackup(filePath, backupPath, data);
+        }
+    }
+
+    [Fact]
+    public void WindowsCommandLinkHandlesUninstallOrderRollbackErrorsMoreDataUnreadableMachinePathAndLengthLimits()
+    {
+        var sandbox = CreateTempSandbox("cmd-r2-delta");
+        try
+        {
+            var appBin = Path.Combine(sandbox, "App", "Resources", "bin");
+            Directory.CreateDirectory(appBin);
+            var launcherV1 = Path.Combine(appBin, "browxai-v1.exe");
+            var launcherV2 = Path.Combine(appBin, "browxai-v2.exe");
+            File.WriteAllBytes(launcherV1, [0x4D, 0x5A]);
+            File.WriteAllBytes(launcherV2, [0x4D, 0x5A]);
+
+            // 1a. Uninstall updates User PATH FIRST: if PATH update fails, the managed shim stays intact on disk.
+            var localAppData1 = Path.Combine(sandbox, "Local1");
+            Directory.CreateDirectory(localAppData1);
+            var uninstallFailPathStore = new FakeUserEnvironmentPathStore(
+                machinePath: @"C:\Windows\System32",
+                userPath: @"%USERPROFILE%\bin");
+            var uninstallAdapter1 = new WindowsCommandLinkAdapter(
+                localAppDataDir: localAppData1,
+                windowsDir: @"C:\Windows",
+                programFilesDir: @"C:\Program Files",
+                tempDir: @"C:\NonMatchingTempRoot",
+                pathStore: uninstallFailPathStore,
+                pathResolver: new StubPathResolver());
+            var inst1 = uninstallAdapter1.InstallUserCommandLink(launcherV1);
+            Assert.True(inst1.Ok, inst1.ErrorCode);
+
+            uninstallFailPathStore.FailWrites = true;
+            var failUninstall = uninstallAdapter1.UninstallUserCommandLink();
+            Assert.False(failUninstall.Ok);
+            Assert.False(failUninstall.RemovedShim);
+            Assert.False(failUninstall.UserPathUpdated);
+            Assert.Equal("user-path-update-failed", failUninstall.ErrorCode);
+            Assert.True(File.Exists(inst1.InstalledPath!));
+
+            // 1b. Uninstall: if User PATH removal succeeds but shim deletion fails, report partial state accurately!
+            uninstallFailPathStore.FailWrites = false;
+            var partialUninstallAdapter = new WindowsCommandLinkAdapter(
+                localAppDataDir: localAppData1,
+                windowsDir: @"C:\Windows",
+                programFilesDir: @"C:\Program Files",
+                tempDir: @"C:\NonMatchingTempRoot",
+                pathStore: uninstallFailPathStore,
+                pathResolver: new StubPathResolver(),
+                deleteOwnedShimFile: _ => false);
+            var partialUninstall = partialUninstallAdapter.UninstallUserCommandLink();
+            Assert.False(partialUninstall.Ok);
+            Assert.True(partialUninstall.UserPathUpdated);
+            Assert.False(partialUninstall.RemovedShim);
+            Assert.Equal("shim-remove-partial", partialUninstall.ErrorCode);
+            Assert.Equal(@"%USERPROFILE%\bin", uninstallFailPathStore.UserPathRaw);
+
+            // 2a. Install rollback failure when deleting newly created shim surfaces explicit rollback-incomplete!
+            var localAppData2a = Path.Combine(sandbox, "Local2a");
+            Directory.CreateDirectory(localAppData2a);
+            var failStore2a = new FakeUserEnvironmentPathStore(machinePath: @"C:\Windows\System32", userPath: @"C:\Tools")
+            {
+                FailWrites = true,
+            };
+            var rollbackDeleteFailAdapter = new WindowsCommandLinkAdapter(
+                localAppDataDir: localAppData2a,
+                windowsDir: @"C:\Windows",
+                programFilesDir: @"C:\Program Files",
+                tempDir: @"C:\NonMatchingTempRoot",
+                pathStore: failStore2a,
+                pathResolver: new StubPathResolver(),
+                deleteOwnedShimFile: _ => false);
+            var rbDeleteRes = rollbackDeleteFailAdapter.InstallUserCommandLink(launcherV1);
+            Assert.False(rbDeleteRes.Ok);
+            Assert.Equal("rollback-incomplete", rbDeleteRes.ErrorCode);
+
+            // 2b. Repair rollback failure when restore throws surfaces rollback-incomplete!
+            var localAppData2b = Path.Combine(sandbox, "Local2b");
+            Directory.CreateDirectory(localAppData2b);
+            var store2b = new FakeUserEnvironmentPathStore(machinePath: @"C:\Windows\System32", userPath: @"C:\Tools");
+            var seedAdapter2b = new WindowsCommandLinkAdapter(
+                localAppDataDir: localAppData2b,
+                windowsDir: @"C:\Windows",
+                programFilesDir: @"C:\Program Files",
+                tempDir: @"C:\NonMatchingTempRoot",
+                pathStore: store2b,
+                pathResolver: new StubPathResolver());
+            Assert.True(seedAdapter2b.InstallUserCommandLink(launcherV1).Ok);
+            // Force UserBinDir off PATH so repair needs a registry write, then fail registry write AND restore write!
+            store2b.UserPathRaw = @"C:\Tools";
+            store2b.FailWrites = true;
+            var repairThrowAdapter = new WindowsCommandLinkAdapter(
+                localAppDataDir: localAppData2b,
+                windowsDir: @"C:\Windows",
+                programFilesDir: @"C:\Program Files",
+                tempDir: @"C:\NonMatchingTempRoot",
+                pathStore: store2b,
+                fileStore: new FailRestoreFileStore(WindowsPrivateSettingsFileStore.Default, throwOnSecondWrite: true, rollbackOutcomeOnSecondWrite: false),
+                pathResolver: new StubPathResolver());
+            var rbThrowRes = repairThrowAdapter.RepairUserCommandLink(launcherV2);
+            Assert.False(rbThrowRes.Ok);
+            Assert.Equal("rollback-incomplete", rbThrowRes.ErrorCode);
+
+            // 2c. Repair rollback failure when restore returns RolledBackToBackup surfaces rollback-incomplete!
+            var repairRbOutcomeAdapter = new WindowsCommandLinkAdapter(
+                localAppDataDir: localAppData2b,
+                windowsDir: @"C:\Windows",
+                programFilesDir: @"C:\Program Files",
+                tempDir: @"C:\NonMatchingTempRoot",
+                pathStore: store2b,
+                fileStore: new FailRestoreFileStore(WindowsPrivateSettingsFileStore.Default, throwOnSecondWrite: false, rollbackOutcomeOnSecondWrite: true),
+                pathResolver: new StubPathResolver());
+            var rbOutcomeRes = repairRbOutcomeAdapter.RepairUserCommandLink(launcherV2);
+            Assert.False(rbOutcomeRes.Ok);
+            Assert.Equal("rollback-incomplete", rbOutcomeRes.ErrorCode);
+
+            // 3. RegQueryValueExW ERROR_MORE_DATA (234) retry loop + raw byte compare-before-write!
+            var grownPayload = Encoding.Unicode.GetBytes(@"%USERPROFILE%\bin;C:\GrownTool\bin" + "\0");
+            var callIndex = 0;
+            var moreDataSnap = WindowsRegistryUserEnvironmentPathStore.ReadRegistryPathWithRetry(
+                (out uint valueType, byte[]? buffer, ref uint byteLen) =>
+                {
+                    callIndex++;
+                    valueType = 2u; // REG_EXPAND_SZ
+                    if (buffer is null)
+                    {
+                        byteLen = 16; // initial smaller size before concurrent growth
+                        return 0; // ERROR_SUCCESS
+                    }
+                    if (buffer.Length < grownPayload.Length)
+                    {
+                        byteLen = (uint)grownPayload.Length;
+                        return 234; // ERROR_MORE_DATA
+                    }
+                    grownPayload.CopyTo(buffer, 0);
+                    byteLen = (uint)grownPayload.Length;
+                    return 0; // ERROR_SUCCESS
+                });
+            Assert.True(moreDataSnap.Readable);
+            Assert.True(moreDataSnap.Exists);
+            Assert.Equal(UserEnvironmentPathValueKind.ExpandString, moreDataSnap.ValueKind);
+            Assert.Equal(@"%USERPROFILE%\bin;C:\GrownTool\bin", moreDataSnap.RawValue);
+            Assert.Equal(grownPayload, moreDataSnap.RawBytes);
+            Assert.Equal(3, callIndex);
+
+            // Perpetual ERROR_MORE_DATA exhausts retries cleanly -> Readable = false.
+            var perpetualMoreData = WindowsRegistryUserEnvironmentPathStore.ReadRegistryPathWithRetry(
+                (out uint valueType, byte[]? buffer, ref uint byteLen) =>
+                {
+                    valueType = 2u;
+                    byteLen = (buffer?.Length ?? 0) == 0 ? 16u : (uint)(buffer!.Length + 32);
+                    return buffer is null ? 0 : 234;
+                },
+                maxAttempts: 3);
+            Assert.False(perpetualMoreData.Readable);
+
+            // Byte-exact compare-before-write detects raw NUL/byte differences AND value kind differences!
+            var rawOneNull = Encoding.Unicode.GetBytes(@"C:\Tools" + "\0");
+            var rawTwoNulls = Encoding.Unicode.GetBytes(@"C:\Tools" + "\0\0");
+            var snapA = new UserEnvironmentPathSnapshot(true, @"C:\Tools", UserEnvironmentPathValueKind.ExpandString, true, rawOneNull);
+            var snapB = new UserEnvironmentPathSnapshot(true, @"C:\Tools", UserEnvironmentPathValueKind.ExpandString, true, rawTwoNulls);
+            var snapKindDiff = new UserEnvironmentPathSnapshot(true, @"C:\Tools", UserEnvironmentPathValueKind.String, true, rawOneNull);
+            Assert.True(snapA.MatchesForCompareBeforeWrite(snapA));
+            Assert.False(snapA.MatchesForCompareBeforeWrite(snapB));
+            Assert.False(snapA.MatchesForCompareBeforeWrite(snapKindDiff));
+
+            // 4. Unreadable HKLM Machine PATH never silently skips shadow check; surfaces cannot-verify-shadowing warning!
+            var localAppData4 = Path.Combine(sandbox, "Local4");
+            Directory.CreateDirectory(localAppData4);
+            var unreadableMachineStore = new FakeUserEnvironmentPathStore(
+                machinePath: @"C:\Windows\System32",
+                userPath: @"C:\UserTools")
+            {
+                MachinePathReadable = false,
+            };
+            var unreadableMachineAdapter = new WindowsCommandLinkAdapter(
+                localAppDataDir: localAppData4,
+                windowsDir: @"C:\Windows",
+                programFilesDir: @"C:\Program Files",
+                tempDir: @"C:\NonMatchingTempRoot",
+                pathStore: unreadableMachineStore,
+                pathResolver: new StubPathResolver());
+            var unreadableInspect = unreadableMachineAdapter.Inspect(launcherV1);
+            Assert.Equal(WindowsCommandLinkStatusKind.CanInstallUserBinShim, unreadableInspect.Kind);
+            Assert.Equal("cannot-verify-shadowing", unreadableInspect.WarningCode);
+            var unreadableInstall = unreadableMachineAdapter.InstallUserCommandLink(launcherV1);
+            Assert.True(unreadableInstall.Ok, unreadableInstall.ErrorCode);
+            Assert.Equal("cannot-verify-shadowing", unreadableInstall.WarningCode);
+
+            // 5. Combined PATH length > 32767 refuses fail-closed and rolls back the newly created shim!
+            var localAppData5 = Path.Combine(sandbox, "Local5");
+            Directory.CreateDirectory(localAppData5);
+            var hugeMachinePath = string.Join(';', System.Linq.Enumerable.Range(1, 1300).Select(i => $@"C:\SystemPackages\LongSegment{i:D4}\bin"));
+            Assert.True(hugeMachinePath.Length > WindowsCommandLinkAdapter.CombinedPathHardLimitLength);
+            var hugeStore = new FakeUserEnvironmentPathStore(
+                machinePath: hugeMachinePath,
+                userPath: @"C:\UserTools");
+            var hugeAdapter = new WindowsCommandLinkAdapter(
+                localAppDataDir: localAppData5,
+                windowsDir: @"C:\Windows",
+                programFilesDir: @"C:\Program Files",
+                tempDir: @"C:\NonMatchingTempRoot",
+                pathStore: hugeStore,
+                pathResolver: new StubPathResolver());
+            var hugeRes = hugeAdapter.InstallUserCommandLink(launcherV1);
+            Assert.False(hugeRes.Ok);
+            Assert.Equal("combined-path-too-long", hugeRes.ErrorCode);
+            Assert.Equal(0, hugeStore.UserPathWriteCount);
+            Assert.False(File.Exists(Path.Combine(hugeAdapter.UserBinDir!, CommandLinkModel.WindowsShimFileName)));
+
+            // Verify EN and ES plain user-facing strings for all new error/warning codes (zero raw codes or PATH jargon).
+            foreach (var code in new[]
+            {
+                "rollback-incomplete",
+                "shim-remove-partial",
+                "cannot-verify-shadowing",
+                "combined-path-exceeds-2048",
+                "combined-path-too-long",
+            })
+            {
+                var enMsg = SettingsLocalizationModel.FormatUserFacingError(AppStrings.EnglishFallback, code);
+                var esMsg = SettingsLocalizationModel.FormatUserFacingError(AppStrings.SpanishFallback, code);
+                Assert.NotEqual(AppStrings.EnglishFallback.Text("windows.settings.err.generic"), enMsg);
+                Assert.NotEqual(AppStrings.SpanishFallback.Text("windows.settings.err.generic"), esMsg);
+                Assert.DoesNotContain(code, enMsg, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("PATH", enMsg, StringComparison.Ordinal);
+                Assert.DoesNotContain("PATH", esMsg, StringComparison.Ordinal);
+            }
         }
         finally
         {

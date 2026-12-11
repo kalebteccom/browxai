@@ -826,4 +826,32 @@ public sealed class WizardAndSetupRecordGoldenTests
         }
         return defaults.TryGetProperty(prop, out var def) && def.GetBoolean();
     }
+
+    [Fact]
+    public void RemoveDirectoryFromUserPathPreservesKeptEntriesOddSpacingAndEmptySegmentsVerbatim()
+    {
+        const string target = @"C:\Users\Ada\AppData\Local\Browxai\bin";
+        const string rawWithOddSpacingAndEmpty =
+            @"  C:\Tools ;; %USERPROFILE%\.local\bin ;C:\Users\Ada\AppData\Local\Browxai\bin\; C:\Other Tools  ;";
+        var (updated, changed) = CommandLinkModel.RemoveDirectoryFromUserPath(rawWithOddSpacingAndEmpty, target);
+        Assert.True(changed);
+        Assert.Equal(
+            @"  C:\Tools ;; %USERPROFILE%\.local\bin ; C:\Other Tools  ;",
+            updated);
+
+        // Unexpanded %LOCALAPPDATA%\Browxai\bin removed while surrounding empty segments and spacing stay verbatim.
+        const string rawWithEnvVar = @";;  %LOCALAPPDATA%\Other ;%LOCALAPPDATA%\Browxai\bin;  C:\Keep  ;;";
+        var (updatedEnv, changedEnv) = CommandLinkModel.RemoveDirectoryFromUserPath(
+            rawWithEnvVar,
+            target,
+            s => s.Replace("%LOCALAPPDATA%", @"C:\Users\Ada\AppData\Local", StringComparison.OrdinalIgnoreCase));
+        Assert.True(changedEnv);
+        Assert.Equal(@";;  %LOCALAPPDATA%\Other ;  C:\Keep  ;;", updatedEnv);
+
+        // No match returns exact original string untouched.
+        const string noMatch = @"  C:\A ;; C:\B  ;";
+        var (untouched, changedNone) = CommandLinkModel.RemoveDirectoryFromUserPath(noMatch, target);
+        Assert.False(changedNone);
+        Assert.Equal(noMatch, untouched);
+    }
 }

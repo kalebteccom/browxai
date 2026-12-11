@@ -3276,6 +3276,21 @@
   <data name="windows.wizard.command.shadowed-summary" xml:space="preserve">
     <value>Another browxai command already takes priority in your terminal, so Browxai left it alone.</value>
   </data>
+  <data name="windows.wizard.command.rollback-incomplete" xml:space="preserve">
+    <value>Couldn't finish updating your terminal command list, and Browxai couldn't clean up the command file. A browxai command file may still remain in your personal Browxai folder.</value>
+  </data>
+  <data name="windows.wizard.command.remove-partial" xml:space="preserve">
+    <value>Removed Browxai from your terminal command list, but couldn't delete the command file in your personal Browxai folder. Try removing it again.</value>
+  </data>
+  <data name="windows.wizard.command.machine-path-unreadable" xml:space="preserve">
+    <value>Couldn't read the system command list, so Browxai couldn't check whether another browxai command takes priority.</value>
+  </data>
+  <data name="windows.wizard.command.path-length-warning" xml:space="preserve">
+    <value>Installed browxai, but your combined command list is over 2,048 characters. Some older tools may not find commands near the end.</value>
+  </data>
+  <data name="windows.wizard.command.path-too-long" xml:space="preserve">
+    <value>Couldn't add browxai because your combined command list would exceed the Windows 32,767-character limit.</value>
+  </data>
   <data name="prompt.desktop.ask.open.title" xml:space="preserve">
     <value>Let AI use {appName}?</value>
   </data>

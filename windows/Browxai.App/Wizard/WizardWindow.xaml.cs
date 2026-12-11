@@ -1103,6 +1103,17 @@ public sealed partial class WizardWindow : Window
             TextWrapping = TextWrapping.Wrap,
         });
 
+        if (!string.IsNullOrWhiteSpace(inspect.WarningCode))
+        {
+            cardStack.Children.Add(new TextBlock
+            {
+                Text = SettingsLocalizationModel.FormatUserFacingError(_strings, inspect.WarningCode),
+                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
+                Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"),
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+
         if (inspect.Kind == WindowsCommandLinkStatusKind.Shadowed)
         {
             cardStack.Children.Add(new TextBlock
@@ -1491,11 +1502,24 @@ public sealed partial class WizardWindow : Window
                 ? await _bridge.RepairCommandLinkAsync()
                 : await _bridge.InstallCommandLinkAsync();
             var okKey = isRepair ? "windows.wizard.command.repaired" : "windows.wizard.command.installed";
+            string feedback;
+            if (res.Ok)
+            {
+                feedback = !string.IsNullOrWhiteSpace(res.WarningCode)
+                    ? SettingsLocalizationModel.FormatUserFacingError(_strings, res.WarningCode)
+                    : LocalizedAppStrings.Render(_strings, okKey);
+            }
+            else if (res.ErrorCode is "rollback-incomplete" or "combined-path-too-long")
+            {
+                feedback = SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode);
+            }
+            else
+            {
+                feedback = LocalizedAppStrings.Render(_strings, "wizard.command.install-failed");
+            }
             _session = _session with
             {
-                CommandFeedback = res.Ok
-                    ? LocalizedAppStrings.Render(_strings, okKey)
-                    : LocalizedAppStrings.Render(_strings, "wizard.command.install-failed"),
+                CommandFeedback = feedback,
             };
             await ReloadAndRenderAsync(initializeSession: false, preserveFocusKey: "command.install-or-repair");
         }

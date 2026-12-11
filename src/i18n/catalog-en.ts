@@ -1646,6 +1646,16 @@ export const EN = {
     "The bundled browxai launcher was not found in this copy of Browxai. Reinstall Browxai or check your installation folder, then try again.",
   "windows.wizard.command.shadowed-summary":
     "Another browxai command already takes priority in your terminal, so Browxai left it alone.",
+  "windows.wizard.command.rollback-incomplete":
+    "Couldn't finish updating your terminal command list, and Browxai couldn't clean up the command file. A browxai command file may still remain in your personal Browxai folder.",
+  "windows.wizard.command.remove-partial":
+    "Removed Browxai from your terminal command list, but couldn't delete the command file in your personal Browxai folder. Try removing it again.",
+  "windows.wizard.command.machine-path-unreadable":
+    "Couldn't read the system command list, so Browxai couldn't check whether another browxai command takes priority.",
+  "windows.wizard.command.path-length-warning":
+    "Installed browxai, but your combined command list is over 2,048 characters. Some older tools may not find commands near the end.",
+  "windows.wizard.command.path-too-long":
+    "Couldn't add browxai because your combined command list would exceed the Windows 32,767-character limit.",
 
   ...DESKTOP_EN,
 } as const satisfies Readonly<Record<string, string>>;

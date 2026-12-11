@@ -1703,6 +1703,16 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "No se encontró el lanzador integrado de browxai en esta copia de Browxai. Reinstala Browxai o revisa tu carpeta de instalación e inténtalo de nuevo.",
   "windows.wizard.command.shadowed-summary":
     "Otro comando browxai ya tiene prioridad en tu terminal, así que Browxai no lo modificó.",
+  "windows.wizard.command.rollback-incomplete":
+    "No se pudo terminar de actualizar tu lista de comandos de terminal y Browxai no pudo limpiar el archivo del comando. Puede quedar un archivo del comando browxai en tu carpeta personal de Browxai.",
+  "windows.wizard.command.remove-partial":
+    "Se quitó Browxai de tu lista de comandos de terminal, pero no se pudo borrar el archivo del comando en tu carpeta personal de Browxai. Intenta quitarlo de nuevo.",
+  "windows.wizard.command.machine-path-unreadable":
+    "No se pudo leer la lista de comandos del sistema, así que Browxai no pudo comprobar si otro comando browxai tiene prioridad.",
+  "windows.wizard.command.path-length-warning":
+    "Se instaló browxai, pero tu lista combinada de comandos supera los 2048 caracteres. Algunas herramientas antiguas podrían no encontrar los comandos del final.",
+  "windows.wizard.command.path-too-long":
+    "No se pudo añadir browxai porque tu lista combinada de comandos superaría el límite de 32 767 caracteres de Windows.",
 
   ...DESKTOP_ES,
 };

@@ -163,7 +163,8 @@ public sealed record WindowsCommandLinkInspection(
     string? ResolvedCommandPath,
     string? TargetBinDirectory,
     string? ShadowingDirectory,
-    string? ErrorCode = null);
+    string? ErrorCode = null,
+    string? WarningCode = null);
 
 /// <summary>
 /// Pure PATH command-link decision rule matching <c>src/setup/command-link.ts</c>,
@@ -643,10 +644,7 @@ public static class CommandLinkModel
                 removedAny = true;
                 continue;
             }
-            if (!string.IsNullOrWhiteSpace(raw))
-            {
-                kept.Add(raw.Trim());
-            }
+            kept.Add(raw);
         }
         if (!removedAny)
         {

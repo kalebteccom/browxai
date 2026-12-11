@@ -3276,6 +3276,21 @@
   <data name="windows.wizard.command.shadowed-summary" xml:space="preserve">
     <value>Otro comando browxai ya tiene prioridad en tu terminal, así que Browxai no lo modificó.</value>
   </data>
+  <data name="windows.wizard.command.rollback-incomplete" xml:space="preserve">
+    <value>No se pudo terminar de actualizar tu lista de comandos de terminal y Browxai no pudo limpiar el archivo del comando. Puede quedar un archivo del comando browxai en tu carpeta personal de Browxai.</value>
+  </data>
+  <data name="windows.wizard.command.remove-partial" xml:space="preserve">
+    <value>Se quitó Browxai de tu lista de comandos de terminal, pero no se pudo borrar el archivo del comando en tu carpeta personal de Browxai. Intenta quitarlo de nuevo.</value>
+  </data>
+  <data name="windows.wizard.command.machine-path-unreadable" xml:space="preserve">
+    <value>No se pudo leer la lista de comandos del sistema, así que Browxai no pudo comprobar si otro comando browxai tiene prioridad.</value>
+  </data>
+  <data name="windows.wizard.command.path-length-warning" xml:space="preserve">
+    <value>Se instaló browxai, pero tu lista combinada de comandos supera los 2048 caracteres. Algunas herramientas antiguas podrían no encontrar los comandos del final.</value>
+  </data>
+  <data name="windows.wizard.command.path-too-long" xml:space="preserve">
+    <value>No se pudo añadir browxai porque tu lista combinada de comandos superaría el límite de 32 767 caracteres de Windows.</value>
+  </data>
   <data name="prompt.desktop.ask.open.title" xml:space="preserve">
     <value>¿Permitir usar {appName}?</value>
   </data>

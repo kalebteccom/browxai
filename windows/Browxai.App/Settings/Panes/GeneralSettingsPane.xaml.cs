@@ -239,10 +239,33 @@ public sealed partial class GeneralSettingsPane : UserControl
             var res = await _bridge.InstallOrRepairCommandLinkAsync();
             var fresh = await _bridge.LoadSnapshotAsync();
             _snapshot = fresh;
-            var msgKey = res.Ok
-                ? (res.Repaired ? "windows.wizard.command.repaired" : "windows.wizard.command.installed")
-                : "wizard.command.install-failed";
-            SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, msgKey), isWarningOrError: !res.Ok);
+            string feedback;
+            bool isWarningOrError;
+            if (res.Ok)
+            {
+                if (!string.IsNullOrWhiteSpace(res.WarningCode))
+                {
+                    feedback = SettingsLocalizationModel.FormatUserFacingError(_strings, res.WarningCode);
+                    isWarningOrError = true;
+                }
+                else
+                {
+                    var msgKey = res.Repaired ? "windows.wizard.command.repaired" : "windows.wizard.command.installed";
+                    feedback = LocalizedAppStrings.Render(_strings, msgKey);
+                    isWarningOrError = false;
+                }
+            }
+            else if (res.ErrorCode is "rollback-incomplete" or "combined-path-too-long")
+            {
+                feedback = SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode);
+                isWarningOrError = true;
+            }
+            else
+            {
+                feedback = LocalizedAppStrings.Render(_strings, "wizard.command.install-failed");
+                isWarningOrError = true;
+            }
+            SettingsPaneHelpers.SetFeedback(FeedbackText, feedback, isWarningOrError: isWarningOrError);
         }
         catch (Exception)
         {
@@ -271,8 +294,12 @@ public sealed partial class GeneralSettingsPane : UserControl
             var res = await _bridge.UninstallCommandLinkAsync();
             var fresh = await _bridge.LoadSnapshotAsync();
             _snapshot = fresh;
-            var msgKey = res.Ok ? "windows.wizard.command.removed" : "windows.wizard.command.remove-failed";
-            SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, msgKey), isWarningOrError: !res.Ok);
+            var feedback = res.Ok
+                ? LocalizedAppStrings.Render(_strings, "windows.wizard.command.removed")
+                : (res.ErrorCode == "shim-remove-partial"
+                    ? SettingsLocalizationModel.FormatUserFacingError(_strings, res.ErrorCode)
+                    : LocalizedAppStrings.Render(_strings, "windows.wizard.command.remove-failed"));
+            SettingsPaneHelpers.SetFeedback(FeedbackText, feedback, isWarningOrError: !res.Ok);
         }
         catch (Exception)
         {

@@ -19,13 +19,13 @@ namespace Browxai.Core;
 /// </summary>
 public sealed class AppStrings
 {
-    public const int KeyCount = 1271;
+    public const int KeyCount = 1276;
 
     /// <summary>
     /// Maps each original catalog ID to its MakePRI-safe .resw &lt;data name="..."&gt; key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToReswKey =
-        new Dictionary<string, string>(1271, StringComparer.Ordinal)
+        new Dictionary<string, string>(1276, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor.install.node-too-old.title",
             ["doctor.install.node-too-old.body"] = "doctor.install.node-too-old.body",
@@ -1099,6 +1099,11 @@ public sealed class AppStrings
             ["windows.wizard.command.action-remove"] = "windows.wizard.command.action-remove",
             ["windows.wizard.command.unavailable"] = "windows.wizard.command.unavailable",
             ["windows.wizard.command.shadowed-summary"] = "windows.wizard.command.shadowed-summary",
+            ["windows.wizard.command.rollback-incomplete"] = "windows.wizard.command.rollback-incomplete",
+            ["windows.wizard.command.remove-partial"] = "windows.wizard.command.remove-partial",
+            ["windows.wizard.command.machine-path-unreadable"] = "windows.wizard.command.machine-path-unreadable",
+            ["windows.wizard.command.path-length-warning"] = "windows.wizard.command.path-length-warning",
+            ["windows.wizard.command.path-too-long"] = "windows.wizard.command.path-too-long",
             ["prompt.desktop.ask.open.title"] = "prompt.desktop.ask.open.title",
             ["prompt.desktop.ask.launch.title"] = "prompt.desktop.ask.launch.title",
             ["prompt.desktop.ask.open.body"] = "prompt.desktop.ask.open.body",
@@ -1304,7 +1309,7 @@ public sealed class AppStrings
     /// Maps each original catalog ID to its MRT Core ResourceLoader.GetString(...) forward-slash key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToResourceLoaderKey =
-        new Dictionary<string, string>(1271, StringComparer.Ordinal)
+        new Dictionary<string, string>(1276, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor/install/node-too-old/title",
             ["doctor.install.node-too-old.body"] = "doctor/install/node-too-old/body",
@@ -2378,6 +2383,11 @@ public sealed class AppStrings
             ["windows.wizard.command.action-remove"] = "windows/wizard/command/action-remove",
             ["windows.wizard.command.unavailable"] = "windows/wizard/command/unavailable",
             ["windows.wizard.command.shadowed-summary"] = "windows/wizard/command/shadowed-summary",
+            ["windows.wizard.command.rollback-incomplete"] = "windows/wizard/command/rollback-incomplete",
+            ["windows.wizard.command.remove-partial"] = "windows/wizard/command/remove-partial",
+            ["windows.wizard.command.machine-path-unreadable"] = "windows/wizard/command/machine-path-unreadable",
+            ["windows.wizard.command.path-length-warning"] = "windows/wizard/command/path-length-warning",
+            ["windows.wizard.command.path-too-long"] = "windows/wizard/command/path-too-long",
             ["prompt.desktop.ask.open.title"] = "prompt/desktop/ask/open/title",
             ["prompt.desktop.ask.launch.title"] = "prompt/desktop/ask/launch/title",
             ["prompt.desktop.ask.open.body"] = "prompt/desktop/ask/open/body",
@@ -2593,7 +2603,7 @@ public sealed class AppStrings
     /// Always matches windows/Browxai.App/Strings/en-US/Resources.resw 1:1.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> EnglishFallbackTable =
-        new Dictionary<string, string>(1271, StringComparer.Ordinal)
+        new Dictionary<string, string>(1276, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "Node is too old",
             ["doctor.install.node-too-old.body"] = "browxai needs Node 22 or later.",
@@ -3667,6 +3677,11 @@ public sealed class AppStrings
             ["windows.wizard.command.action-remove"] = "Remove",
             ["windows.wizard.command.unavailable"] = "The bundled browxai launcher was not found in this copy of Browxai. Reinstall Browxai or check your installation folder, then try again.",
             ["windows.wizard.command.shadowed-summary"] = "Another browxai command already takes priority in your terminal, so Browxai left it alone.",
+            ["windows.wizard.command.rollback-incomplete"] = "Couldn't finish updating your terminal command list, and Browxai couldn't clean up the command file. A browxai command file may still remain in your personal Browxai folder.",
+            ["windows.wizard.command.remove-partial"] = "Removed Browxai from your terminal command list, but couldn't delete the command file in your personal Browxai folder. Try removing it again.",
+            ["windows.wizard.command.machine-path-unreadable"] = "Couldn't read the system command list, so Browxai couldn't check whether another browxai command takes priority.",
+            ["windows.wizard.command.path-length-warning"] = "Installed browxai, but your combined command list is over 2,048 characters. Some older tools may not find commands near the end.",
+            ["windows.wizard.command.path-too-long"] = "Couldn't add browxai because your combined command list would exceed the Windows 32,767-character limit.",
             ["prompt.desktop.ask.open.title"] = "Let AI use {appName}?",
             ["prompt.desktop.ask.launch.title"] = "Let AI open {appName}?",
             ["prompt.desktop.ask.open.body"] = "An AI wants to use {appName}.",

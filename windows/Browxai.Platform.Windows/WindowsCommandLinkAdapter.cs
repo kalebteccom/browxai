@@ -18,13 +18,25 @@ public sealed record WindowsCommandLinkInstallResult(
     string? InstalledPath = null,
     bool UserPathUpdated = false,
     bool Repaired = false,
-    string? ErrorCode = null)
+    string? ErrorCode = null,
+    string? WarningCode = null)
 {
-    public static WindowsCommandLinkInstallResult AlreadyReady(string path) =>
-        new(true, Changed: false, AlreadyInstalled: true, InstalledPath: path);
+    public static WindowsCommandLinkInstallResult AlreadyReady(string path, string? warningCode = null) =>
+        new(true, Changed: false, AlreadyInstalled: true, InstalledPath: path, WarningCode: warningCode);
 
-    public static WindowsCommandLinkInstallResult Installed(string path, bool userPathUpdated, bool repaired = false) =>
-        new(true, Changed: true, AlreadyInstalled: false, InstalledPath: path, UserPathUpdated: userPathUpdated, Repaired: repaired);
+    public static WindowsCommandLinkInstallResult Installed(
+        string path,
+        bool userPathUpdated,
+        bool repaired = false,
+        string? warningCode = null) =>
+        new(
+            true,
+            Changed: true,
+            AlreadyInstalled: false,
+            InstalledPath: path,
+            UserPathUpdated: userPathUpdated,
+            Repaired: repaired,
+            WarningCode: warningCode);
 
     public static WindowsCommandLinkInstallResult Fail(string errorCode) =>
         new(false, Changed: false, AlreadyInstalled: false, ErrorCode: errorCode);
@@ -38,6 +50,9 @@ public sealed record WindowsCommandLinkUninstallResult(
 {
     public static WindowsCommandLinkUninstallResult Success(bool removedShim, bool userPathUpdated) =>
         new(true, removedShim, userPathUpdated, null);
+
+    public static WindowsCommandLinkUninstallResult Partial(bool removedShim, bool userPathUpdated, string errorCode) =>
+        new(false, removedShim, userPathUpdated, errorCode);
 
     public static WindowsCommandLinkUninstallResult Fail(string errorCode) =>
         new(false, false, false, errorCode);
@@ -53,13 +68,29 @@ public enum UserEnvironmentPathValueKind
 }
 
 /// <summary>
-/// Raw unexpanded snapshot of <c>HKCU\Environment\Path</c> preserving its exact value kind.
+/// Raw unexpanded snapshot of <c>HKCU\Environment\Path</c> preserving its exact value kind
+/// and exact raw UTF-16LE registry bytes for byte-level compare-before-write.
 /// </summary>
 public sealed record UserEnvironmentPathSnapshot(
     bool Exists,
     string RawValue,
     UserEnvironmentPathValueKind ValueKind,
-    bool Readable = true);
+    bool Readable = true,
+    byte[]? RawBytes = null)
+{
+    public bool MatchesForCompareBeforeWrite(UserEnvironmentPathSnapshot other)
+    {
+        if (Exists != other.Exists || ValueKind != other.ValueKind)
+        {
+            return false;
+        }
+        if (RawBytes is not null && other.RawBytes is not null)
+        {
+            return RawBytes.AsSpan().SequenceEqual(other.RawBytes.AsSpan());
+        }
+        return string.Equals(RawValue, other.RawValue, StringComparison.Ordinal);
+    }
+}
 
 public sealed record UserEnvironmentPathWriteResult(
     bool Ok,
@@ -82,6 +113,7 @@ public sealed record UserEnvironmentPathWriteResult(
 public interface IUserEnvironmentPathStore
 {
     string GetMachinePath();
+    UserEnvironmentPathSnapshot ReadMachinePathRaw();
     string GetPathExt();
     UserEnvironmentPathSnapshot ReadUserPathRaw();
     UserEnvironmentPathWriteResult CompareAndWriteUserPath(
@@ -207,21 +239,35 @@ public sealed class WindowsRegistryUserEnvironmentPathStore : IUserEnvironmentPa
     private const uint KeySetValue = 0x0002;
     private const int ErrorSuccess = 0;
     private const int ErrorFileNotFound = 2;
+    private const int ErrorMoreData = 234;
+    private const int MaxRegQueryRetries = 4;
     private const uint RegSz = 1;
     private const uint RegExpandSz = 2;
     private const uint MaxPathRegistryBytes = 65536;
+
+    internal delegate int RegQueryValueDelegate(out uint valueType, byte[]? buffer, ref uint byteLen);
 
     private const nint HwndBroadcast = 0xFFFF;
     private const uint WmSettingChange = 0x001A;
     private const uint SmtoAbortIfHung = 0x0002;
 
-    public string GetMachinePath()
+    public UserEnvironmentPathSnapshot ReadMachinePathRaw()
     {
         if (!OperatingSystem.IsWindows())
         {
-            return string.Empty;
+            return new UserEnvironmentPathSnapshot(
+                Exists: false,
+                RawValue: string.Empty,
+                ValueKind: UserEnvironmentPathValueKind.ExpandString,
+                Readable: true,
+                RawBytes: Array.Empty<byte>());
         }
-        var snap = ReadRegistryPathRawWin32(HKeyLocalMachine, MachineEnvironmentSubKey);
+        return ReadRegistryPathRawWin32(HKeyLocalMachine, MachineEnvironmentSubKey);
+    }
+
+    public string GetMachinePath()
+    {
+        var snap = ReadMachinePathRaw();
         return snap.Readable && snap.Exists ? snap.RawValue : string.Empty;
     }
 
@@ -294,20 +340,30 @@ public sealed class WindowsRegistryUserEnvironmentPathStore : IUserEnvironmentPa
     }
 
     [SupportedOSPlatform("windows")]
-    private static UserEnvironmentPathSnapshot ReadPathFromOpenKeyWin32(IntPtr hKey)
+    private static UserEnvironmentPathSnapshot ReadPathFromOpenKeyWin32(IntPtr hKey) =>
+        ReadRegistryPathWithRetry(
+            (out uint valueType, byte[]? buffer, ref uint byteLen) =>
+                RegQueryValueExW(hKey, PathValueName, IntPtr.Zero, out valueType, buffer, ref byteLen),
+            MaxPathRegistryBytes,
+            MaxRegQueryRetries);
+
+    internal static UserEnvironmentPathSnapshot ReadRegistryPathWithRetry(
+        RegQueryValueDelegate queryFn,
+        uint maxBytes = MaxPathRegistryBytes,
+        int maxAttempts = MaxRegQueryRetries)
     {
-        uint valueType = 0;
         uint byteLen = 0;
-        var probeRc = RegQueryValueExW(hKey, PathValueName, IntPtr.Zero, out valueType, null, ref byteLen);
+        var probeRc = queryFn(out var valueType, null, ref byteLen);
         if (probeRc == ErrorFileNotFound)
         {
             return new UserEnvironmentPathSnapshot(
                 Exists: false,
                 RawValue: string.Empty,
                 ValueKind: UserEnvironmentPathValueKind.ExpandString,
-                Readable: true);
+                Readable: true,
+                RawBytes: Array.Empty<byte>());
         }
-        if (probeRc != ErrorSuccess || byteLen > MaxPathRegistryBytes)
+        if ((probeRc != ErrorSuccess && probeRc != ErrorMoreData) || byteLen > maxBytes)
         {
             return new UserEnvironmentPathSnapshot(
                 Exists: true,
@@ -329,26 +385,68 @@ public sealed class WindowsRegistryUserEnvironmentPathStore : IUserEnvironmentPa
             : UserEnvironmentPathValueKind.ExpandString;
         if (byteLen == 0)
         {
-            return new UserEnvironmentPathSnapshot(Exists: true, RawValue: string.Empty, ValueKind: kind, Readable: true);
-        }
-
-        var data = new byte[byteLen];
-        var readRc = RegQueryValueExW(hKey, PathValueName, IntPtr.Zero, out valueType, data, ref byteLen);
-        if (readRc != ErrorSuccess || valueType is not (RegSz or RegExpandSz))
-        {
             return new UserEnvironmentPathSnapshot(
                 Exists: true,
                 RawValue: string.Empty,
-                ValueKind: UserEnvironmentPathValueKind.ExpandString,
-                Readable: false);
+                ValueKind: kind,
+                Readable: true,
+                RawBytes: Array.Empty<byte>());
         }
 
-        kind = valueType == RegSz
-            ? UserEnvironmentPathValueKind.String
-            : UserEnvironmentPathValueKind.ExpandString;
-        var decodedLen = checked((int)byteLen) & ~1;
-        var raw = Encoding.Unicode.GetString(data, 0, decodedLen).TrimEnd('\0');
-        return new UserEnvironmentPathSnapshot(Exists: true, RawValue: raw, ValueKind: kind, Readable: true);
+        var attempts = Math.Max(1, maxAttempts);
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            if (byteLen > maxBytes)
+            {
+                break;
+            }
+            var allocLen = checked((int)byteLen);
+            var data = new byte[allocLen];
+            var queryLen = byteLen;
+            var readRc = queryFn(out valueType, data, ref queryLen);
+            if (readRc == ErrorMoreData)
+            {
+                if (queryLen == 0 || queryLen > maxBytes)
+                {
+                    break;
+                }
+                byteLen = queryLen > byteLen ? queryLen : Math.Min(maxBytes, byteLen + 512u);
+                continue;
+            }
+            if (readRc == ErrorFileNotFound)
+            {
+                return new UserEnvironmentPathSnapshot(
+                    Exists: false,
+                    RawValue: string.Empty,
+                    ValueKind: UserEnvironmentPathValueKind.ExpandString,
+                    Readable: true,
+                    RawBytes: Array.Empty<byte>());
+            }
+            if (readRc != ErrorSuccess || valueType is not (RegSz or RegExpandSz) || queryLen > (uint)data.Length || queryLen > maxBytes)
+            {
+                break;
+            }
+
+            kind = valueType == RegSz
+                ? UserEnvironmentPathValueKind.String
+                : UserEnvironmentPathValueKind.ExpandString;
+            var actualLen = checked((int)queryLen);
+            var rawBytes = actualLen == data.Length ? data : data[..actualLen];
+            var decodedLen = actualLen & ~1;
+            var raw = Encoding.Unicode.GetString(rawBytes, 0, decodedLen).TrimEnd('\0');
+            return new UserEnvironmentPathSnapshot(
+                Exists: true,
+                RawValue: raw,
+                ValueKind: kind,
+                Readable: true,
+                RawBytes: rawBytes);
+        }
+
+        return new UserEnvironmentPathSnapshot(
+            Exists: true,
+            RawValue: string.Empty,
+            ValueKind: UserEnvironmentPathValueKind.ExpandString,
+            Readable: false);
     }
 
     [SupportedOSPlatform("windows")]
@@ -369,15 +467,17 @@ public sealed class WindowsRegistryUserEnvironmentPathStore : IUserEnvironmentPa
         }
         try
         {
-            // Compare-before-write: re-read raw value and kind immediately before RegSetValueExW.
+            // Compare-before-write: re-read raw value kind and exact raw registry bytes
+            // immediately before RegSetValueExW. Win32 Registry offers no atomic value
+            // compare-and-swap primitive, so an unavoidable narrow TOCTOU window remains
+            // between this final RegQueryValueExW and RegSetValueExW; any drift observed
+            // here fails closed with ConcurrentModification so callers retry cleanly.
             var current = ReadPathFromOpenKeyWin32(hKey);
             if (!current.Readable)
             {
                 return UserEnvironmentPathWriteResult.Fail("user-path-unreadable");
             }
-            if (current.Exists != expectedSnapshot.Exists
-                || current.ValueKind != expectedSnapshot.ValueKind
-                || !string.Equals(current.RawValue, expectedSnapshot.RawValue, StringComparison.Ordinal))
+            if (!current.MatchesForCompareBeforeWrite(expectedSnapshot))
             {
                 return UserEnvironmentPathWriteResult.ConcurrentModification;
             }
@@ -476,6 +576,8 @@ public sealed class WindowsCommandLinkAdapter
 {
     public const int MaxShimBytes = 4096;
     public const int MaxUserPathWriteAttempts = 3;
+    public const int CombinedPathLegacyWarnLength = 2048;
+    public const int CombinedPathHardLimitLength = 32767;
 
     private readonly string? _localAppDataDir;
     private readonly string? _windowsDir;
@@ -487,6 +589,7 @@ public sealed class WindowsCommandLinkAdapter
     private readonly IPrivateSettingsFileStore _fileStore;
     private readonly IWindowsPathResolver _pathResolver;
     private readonly Func<string, string> _expandEnvVars;
+    private readonly Func<string, bool> _deleteOwnedShimFile;
 
     public string? WindowsAppsDir =>
         string.IsNullOrWhiteSpace(_localAppDataDir)
@@ -508,7 +611,8 @@ public sealed class WindowsCommandLinkAdapter
         IWindowsAppExecutionAliasInspector? aliasInspector = null,
         IPrivateSettingsFileStore? fileStore = null,
         IWindowsPathResolver? pathResolver = null,
-        Func<string, string>? expandEnvVars = null)
+        Func<string, string>? expandEnvVars = null,
+        Func<string, bool>? deleteOwnedShimFile = null)
     {
         _localAppDataDir = localAppDataDir ?? ResolveKnownLocalAppData();
         _windowsDir = windowsDir ?? ResolveKnownWindowsDir();
@@ -522,6 +626,7 @@ public sealed class WindowsCommandLinkAdapter
         _fileStore = fileStore ?? WindowsPrivateSettingsFileStore.Default;
         _pathResolver = pathResolver ?? WindowsPathResolver.Default;
         _expandEnvVars = expandEnvVars ?? DefaultExpandEnvVars;
+        _deleteOwnedShimFile = deleteOwnedShimFile ?? TryDeleteOwnedShimFile;
     }
 
     public WindowsCommandLinkInspection Inspect(string? expectedBridgeExePath, string? workspaceDir = null)
@@ -529,12 +634,17 @@ public sealed class WindowsCommandLinkAdapter
         var windowsAppsDir = WindowsAppsDir;
         var userBinDir = UserBinDir;
         var pathExts = CommandLinkModel.ParseWindowsPathExt(_pathStore.GetPathExt());
+        var machinePathSnap = _pathStore.ReadMachinePathRaw();
+        var machineWarning = machinePathSnap.Readable ? null : "cannot-verify-shadowing";
+        var machineRawPath = machinePathSnap.Readable && machinePathSnap.Exists
+            ? machinePathSnap.RawValue
+            : string.Empty;
         var userPathSnap = _pathStore.ReadUserPathRaw();
         var userRawPath = userPathSnap.Readable ? userPathSnap.RawValue : string.Empty;
 
         // Walk effective PATH in exact Windows lookup order (Machine PATH then User PATH),
         // expanding %VAR% strictly for lookup (never writing expanded strings back to registry).
-        var orderedDirs = CollectOrderedPathDirectories(_pathStore.GetMachinePath(), userRawPath, _expandEnvVars);
+        var orderedDirs = CollectOrderedPathDirectories(machineRawPath, userRawPath, _expandEnvVars);
         foreach (var dir in orderedDirs)
         {
             if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
@@ -563,7 +673,8 @@ public sealed class WindowsCommandLinkAdapter
                         CommandShadowed: false,
                         ResolvedCommandPath: candidate,
                         TargetBinDirectory: windowsAppsDir,
-                        ShadowingDirectory: null);
+                        ShadowingDirectory: null,
+                        WarningCode: machineWarning);
                 }
 
                 // 2. Browxai-managed shim in %LOCALAPPDATA%\Browxai\bin\browxai.cmd
@@ -582,7 +693,8 @@ public sealed class WindowsCommandLinkAdapter
                             ResolvedCommandPath: candidate,
                             TargetBinDirectory: userBinDir,
                             ShadowingDirectory: null,
-                            ErrorCode: launcherErr ?? "missing-launcher");
+                            ErrorCode: launcherErr ?? "missing-launcher",
+                            WarningCode: machineWarning);
                     }
 
                     if (CommandLinkModel.IsCurrentManagedWindowsCmdShim(shimContent, canonicalLauncher))
@@ -593,7 +705,8 @@ public sealed class WindowsCommandLinkAdapter
                             CommandShadowed: false,
                             ResolvedCommandPath: candidate,
                             TargetBinDirectory: userBinDir,
-                            ShadowingDirectory: null);
+                            ShadowingDirectory: null,
+                            WarningCode: machineWarning);
                     }
 
                     return new WindowsCommandLinkInspection(
@@ -603,7 +716,8 @@ public sealed class WindowsCommandLinkAdapter
                         ResolvedCommandPath: candidate,
                         TargetBinDirectory: userBinDir,
                         ShadowingDirectory: null,
-                        ErrorCode: "shim-needs-repair");
+                        ErrorCode: "shim-needs-repair",
+                        WarningCode: machineWarning);
                 }
 
                 // 3. Anything else named browxai.<PATHEXT> earlier on PATH shadows our install: leave it alone!
@@ -614,7 +728,8 @@ public sealed class WindowsCommandLinkAdapter
                     ResolvedCommandPath: candidate,
                     TargetBinDirectory: userBinDir,
                     ShadowingDirectory: dir,
-                    ErrorCode: "command-shadowed");
+                    ErrorCode: "command-shadowed",
+                    WarningCode: machineWarning);
             }
         }
 
@@ -628,7 +743,8 @@ public sealed class WindowsCommandLinkAdapter
                 ResolvedCommandPath: null,
                 TargetBinDirectory: null,
                 ShadowingDirectory: null,
-                ErrorCode: "missing-local-appdata");
+                ErrorCode: "missing-local-appdata",
+                WarningCode: machineWarning);
         }
 
         if (CommandLinkModel.IsForbiddenWindowsTargetDirectory(
@@ -645,7 +761,8 @@ public sealed class WindowsCommandLinkAdapter
                 ResolvedCommandPath: null,
                 TargetBinDirectory: userBinDir,
                 ShadowingDirectory: null,
-                ErrorCode: "unsafe-target-directory");
+                ErrorCode: "unsafe-target-directory",
+                WarningCode: machineWarning);
         }
 
         // Refuse if any foreign browxai.<PATHEXT> or unmanaged browxai.cmd already sits in userBinDir.
@@ -658,7 +775,8 @@ public sealed class WindowsCommandLinkAdapter
                 ResolvedCommandPath: Path.Combine(userBinDir, CommandLinkModel.WindowsShimFileName),
                 TargetBinDirectory: userBinDir,
                 ShadowingDirectory: userBinDir,
-                ErrorCode: "foreign-file-refused");
+                ErrorCode: "foreign-file-refused",
+                WarningCode: machineWarning);
         }
 
         var (canonicalExe, exeErr) = ValidateLauncherExecutable(expectedBridgeExePath);
@@ -671,7 +789,8 @@ public sealed class WindowsCommandLinkAdapter
                 ResolvedCommandPath: null,
                 TargetBinDirectory: userBinDir,
                 ShadowingDirectory: null,
-                ErrorCode: exeErr ?? "missing-launcher");
+                ErrorCode: exeErr ?? "missing-launcher",
+                WarningCode: machineWarning);
         }
 
         var existingShimPath = Path.Combine(userBinDir, CommandLinkModel.WindowsShimFileName);
@@ -684,7 +803,8 @@ public sealed class WindowsCommandLinkAdapter
                 ResolvedCommandPath: existingShimPath,
                 TargetBinDirectory: userBinDir,
                 ShadowingDirectory: null,
-                ErrorCode: "shim-needs-repair");
+                ErrorCode: "shim-needs-repair",
+                WarningCode: machineWarning);
         }
 
         return new WindowsCommandLinkInspection(
@@ -693,7 +813,8 @@ public sealed class WindowsCommandLinkAdapter
             CommandShadowed: false,
             ResolvedCommandPath: null,
             TargetBinDirectory: userBinDir,
-            ShadowingDirectory: null);
+            ShadowingDirectory: null,
+            WarningCode: machineWarning);
     }
 
     /// <summary>
@@ -711,7 +832,9 @@ public sealed class WindowsCommandLinkAdapter
         if (inspection.Kind is WindowsCommandLinkStatusKind.AppExecutionAliasReady
             or WindowsCommandLinkStatusKind.UserBinShimReady)
         {
-            return WindowsCommandLinkInstallResult.AlreadyReady(inspection.ResolvedCommandPath ?? string.Empty);
+            return WindowsCommandLinkInstallResult.AlreadyReady(
+                inspection.ResolvedCommandPath ?? string.Empty,
+                warningCode: inspection.WarningCode);
         }
         if (inspection.Kind == WindowsCommandLinkStatusKind.Shadowed)
         {
@@ -803,30 +926,56 @@ public sealed class WindowsCommandLinkAdapter
             return WindowsCommandLinkInstallResult.Fail("shim-write-failed");
         }
 
-        var (pathOk, pathChanged, pathErr) = UpdateUserPathWithRetries(
-            raw => CommandLinkModel.AppendDirectoryToUserPath(raw, targetDir, _expandEnvVars));
+        var machinePathSnap = _pathStore.ReadMachinePathRaw();
+        var machineWarning = inspection.WarningCode ?? (machinePathSnap.Readable ? null : "cannot-verify-shadowing");
+        var machineRawForLength = machinePathSnap.Readable && machinePathSnap.Exists
+            ? machinePathSnap.RawValue
+            : string.Empty;
+
+        var (pathOk, pathChanged, pathErr, pathWarning) = UpdateUserPathWithRetries(
+            raw => CommandLinkModel.AppendDirectoryToUserPath(raw, targetDir, _expandEnvVars),
+            validateCombinedLength: true,
+            machineRawPath: machineRawForLength);
         if (!pathOk)
         {
-            // Roll back the shim write cleanly if the registry PATH update failed.
+            // Roll back the shim write cleanly if the registry PATH update failed,
+            // surfacing rollback-incomplete if cleanup or restore itself fails.
+            var rollbackOk = true;
             if (!existedBefore)
             {
-                TryDeleteOwnedShimFile(shimPath);
+                if (!_deleteOwnedShimFile(shimPath))
+                {
+                    rollbackOk = false;
+                }
             }
             else if (priorManagedBytes is not null)
             {
                 try
                 {
-                    _ = _fileStore.WriteAtomicWithBackup(shimPath, backupPath: null, priorManagedBytes);
+                    var restoreOutcome = _fileStore.WriteAtomicWithBackup(shimPath, backupPath: null, priorManagedBytes);
+                    if (restoreOutcome.Kind == PostReplaceDaclOutcomeKind.RolledBackToBackup)
+                    {
+                        rollbackOk = false;
+                    }
                 }
                 catch
                 {
-                    // Best-effort restore of previous managed shim.
+                    rollbackOk = false;
                 }
+            }
+            if (!rollbackOk)
+            {
+                return WindowsCommandLinkInstallResult.Fail("rollback-incomplete");
             }
             return WindowsCommandLinkInstallResult.Fail(pathErr ?? "user-path-update-failed");
         }
 
-        return WindowsCommandLinkInstallResult.Installed(shimPath, pathChanged, repaired: isRepair);
+        var combinedWarning = machineWarning ?? pathWarning;
+        return WindowsCommandLinkInstallResult.Installed(
+            shimPath,
+            pathChanged,
+            repaired: isRepair,
+            warningCode: combinedWarning);
     }
 
     /// <summary>
@@ -838,9 +987,9 @@ public sealed class WindowsCommandLinkAdapter
         InstallUserCommandLink(bridgeExePath, workspaceDir);
 
     /// <summary>
-    /// Remove ONLY our Browxai-managed <c>browxai.cmd</c> shim inside
-    /// <c>%LOCALAPPDATA%\Browxai\bin</c> and ONLY our own directory entry from
-    /// <c>HKCU\Environment\Path</c>. Never touches foreign scripts or foreign PATH entries.
+    /// Remove ONLY our own directory entry from <c>HKCU\Environment\Path</c> FIRST,
+    /// then delete ONLY our Browxai-managed <c>browxai.cmd</c> shim inside
+    /// <c>%LOCALAPPDATA%\Browxai\bin</c>. Never touches foreign scripts or foreign PATH entries.
     /// </summary>
     public WindowsCommandLinkUninstallResult UninstallUserCommandLink()
     {
@@ -850,46 +999,74 @@ public sealed class WindowsCommandLinkAdapter
             return WindowsCommandLinkUninstallResult.Fail("missing-local-appdata");
         }
 
-        var removedShim = false;
         var shimPath = Path.Combine(userBinDir, CommandLinkModel.WindowsShimFileName);
-        if (File.Exists(shimPath))
+        if (File.Exists(shimPath) && !TryReadManagedShimContent(shimPath, out _))
         {
-            if (!TryReadManagedShimContent(shimPath, out _))
-            {
-                return WindowsCommandLinkUninstallResult.Fail("foreign-file-refused");
-            }
-            if (!TryDeleteOwnedShimFile(shimPath))
-            {
-                return WindowsCommandLinkUninstallResult.Fail("shim-remove-failed");
-            }
-            removedShim = true;
+            return WindowsCommandLinkUninstallResult.Fail("foreign-file-refused");
         }
 
-        var (pathOk, pathChanged, pathErr) = UpdateUserPathWithRetries(
-            raw => CommandLinkModel.RemoveDirectoryFromUserPath(raw, userBinDir, _expandEnvVars));
+        // 1. Update User PATH first so a registry failure never leaves the shim deleted while PATH still points at it.
+        var (pathOk, pathChanged, pathErr, _) = UpdateUserPathWithRetries(
+            raw => CommandLinkModel.RemoveDirectoryFromUserPath(raw, userBinDir, _expandEnvVars),
+            validateCombinedLength: false,
+            machineRawPath: null);
         if (!pathOk)
         {
             return WindowsCommandLinkUninstallResult.Fail(pathErr ?? "user-path-update-failed");
         }
 
+        // 2. Delete the managed shim after User PATH removal, reporting partial state if deletion fails.
+        var removedShim = false;
+        if (File.Exists(shimPath))
+        {
+            if (!TryReadManagedShimContent(shimPath, out _))
+            {
+                return pathChanged
+                    ? WindowsCommandLinkUninstallResult.Partial(removedShim: false, userPathUpdated: true, errorCode: "shim-remove-partial")
+                    : WindowsCommandLinkUninstallResult.Fail("foreign-file-refused");
+            }
+            if (!_deleteOwnedShimFile(shimPath))
+            {
+                return pathChanged
+                    ? WindowsCommandLinkUninstallResult.Partial(removedShim: false, userPathUpdated: true, errorCode: "shim-remove-partial")
+                    : WindowsCommandLinkUninstallResult.Fail("shim-remove-failed");
+            }
+            removedShim = true;
+        }
+
         return WindowsCommandLinkUninstallResult.Success(removedShim, pathChanged);
     }
 
-    private (bool Ok, bool Changed, string? ErrorCode) UpdateUserPathWithRetries(
-        Func<string, (string UpdatedPath, bool Changed)> transform)
+    private (bool Ok, bool Changed, string? ErrorCode, string? WarningCode) UpdateUserPathWithRetries(
+        Func<string, (string UpdatedPath, bool Changed)> transform,
+        bool validateCombinedLength,
+        string? machineRawPath)
     {
         for (var attempt = 0; attempt < MaxUserPathWriteAttempts; attempt++)
         {
             var snap = _pathStore.ReadUserPathRaw();
             if (!snap.Readable)
             {
-                return (false, false, "user-path-unreadable");
+                return (false, false, "user-path-unreadable", null);
             }
 
             var (updatedPath, changed) = transform(snap.RawValue);
+            string? lengthWarning = null;
+            if (validateCombinedLength)
+            {
+                var combinedLen = ComputeEffectiveCombinedPathLength(machineRawPath, updatedPath, _expandEnvVars);
+                if (combinedLen > CombinedPathHardLimitLength || updatedPath.Length > CombinedPathHardLimitLength)
+                {
+                    return (false, false, "combined-path-too-long", null);
+                }
+                if (combinedLen > CombinedPathLegacyWarnLength)
+                {
+                    lengthWarning = "combined-path-exceeds-2048";
+                }
+            }
             if (!changed)
             {
-                return (true, false, null);
+                return (true, false, null, lengthWarning);
             }
 
             var targetKind = snap.Exists
@@ -899,14 +1076,34 @@ public sealed class WindowsCommandLinkAdapter
             if (writeResult.Ok)
             {
                 _pathStore.BroadcastEnvironmentChange();
-                return (true, true, null);
+                return (true, true, null, lengthWarning);
             }
             if (!writeResult.ConcurrentChange)
             {
-                return (false, false, writeResult.ErrorCode ?? "user-path-update-failed");
+                return (false, false, writeResult.ErrorCode ?? "user-path-update-failed", null);
             }
         }
-        return (false, false, "user-path-changed-concurrently");
+        return (false, false, "user-path-changed-concurrently", null);
+    }
+
+    private static int ComputeEffectiveCombinedPathLength(
+        string? machineRaw,
+        string userRaw,
+        Func<string, string> expandEnvVars)
+    {
+        var mRaw = (machineRaw ?? string.Empty).TrimEnd(';');
+        var uRaw = userRaw ?? string.Empty;
+        var combinedRawLen = mRaw.Length > 0 && uRaw.Length > 0
+            ? mRaw.Length + 1 + uRaw.Length
+            : mRaw.Length + uRaw.Length;
+
+        var mExp = mRaw.Contains('%') ? expandEnvVars(mRaw).TrimEnd(';') : mRaw;
+        var uExp = uRaw.Contains('%') ? expandEnvVars(uRaw) : uRaw;
+        var combinedExpLen = mExp.Length > 0 && uExp.Length > 0
+            ? mExp.Length + 1 + uExp.Length
+            : mExp.Length + uExp.Length;
+
+        return Math.Max(combinedRawLen, combinedExpLen);
     }
 
     private bool IsVerifiedOwnAppExecutionAlias(string aliasPath)
