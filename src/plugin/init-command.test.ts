@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { format, resolveConfig } from "prettier";
 import { isValidNpmPackageName } from "../util/npm-package-name.js";
 import { runPlugin } from "./cli.js";
+import { shellQuote } from "./init-write.js";
 import { parseManifestField } from "./manifest.js";
 import { deriveNamespace, planScaffold } from "./scaffold.js";
 
@@ -369,10 +370,102 @@ describe("plugin init: output directory refusals", () => {
   });
 });
 
+describe("plugin init: Windows-hostile and shell-hostile names", () => {
+  it.each([
+    "con",
+    "CON",
+    "nul",
+    "prn",
+    "aux",
+    "com1",
+    "COM9",
+    "lpt1",
+    "lpt9",
+    "nul.txt",
+    "con.d.ts",
+    "aux ",
+    "a/con",
+    "a\\nul.log",
+    "con/sub",
+  ])("refuses the device name in --dir %j", async (dir) => {
+    expect(await init("browxai-plugin-notes", "--dir", dir)).toBe(1);
+    expect(stderr.join("")).toMatch(/reserved device name/);
+    expect(readdirSync(cwd)).toEqual([]);
+  });
+
+  it("refuses an absolute --dir whose last segment is a device name", async () => {
+    expect(await init("browxai-plugin-notes", "--dir", join(cwd, "com3"))).toBe(1);
+    expect(readdirSync(cwd)).toEqual([]);
+  });
+
+  it.each(["con", "@acme/nul", "lpt1.txt"])(
+    "refuses the default directory for package %s",
+    async (name) => {
+      expect(await init(name, "--namespace", "ok")).toBe(1);
+      expect(stderr.join("")).toMatch(/reserved device name/);
+      expect(readdirSync(cwd)).toEqual([]);
+    },
+  );
+
+  it.each(["com10", "console", "con-plugin", "nullable", "lpt"])(
+    "accepts %s as a directory name",
+    async (dir) => {
+      expect(await init("browxai-plugin-notes", "--dir", dir)).toBe(0);
+      expect(readdirSync(join(cwd, dir)).length).toBeGreaterThan(0);
+    },
+  );
+
+  it.each(["C:foo", "c:", "Z:plugin/sub", "D:..\\x"])(
+    "refuses the drive-relative --dir %j",
+    async (dir) => {
+      expect(await init("browxai-plugin-notes", "--dir", dir)).toBe(1);
+      expect(stderr.join("")).toMatch(/drive-relative|"\.\." segment/);
+      expect(readdirSync(cwd)).toEqual([]);
+    },
+  );
+
+  it.each(["~", "@acme/~"])("refuses the package name %s", async (name) => {
+    expect(await init(name, "--namespace", "ok")).toBe(2);
+    expect(stderr.join("")).toMatch(/home directory/);
+    expect(readdirSync(cwd)).toEqual([]);
+  });
+
+  it("quotes a target with a space and a quote in the printed commands", async () => {
+    expect(await init("browxai-plugin-notes", "--dir", "my dir's $HOME")).toBe(0);
+    const text = stdout.join("");
+    const target = join(cwd, "my dir's $HOME");
+    expect(text).toContain(`  cd ${shellQuote(target)}\n`);
+    expect(text).toContain(`'${target.replace(/'/g, "'\\''")}'`);
+    expect(text).toContain(`browxai plugin install '${`file:${target}`.replace(/'/g, "'\\''")}'`);
+  });
+
+  it("leaves a plain target unquoted", async () => {
+    expect(await init("browxai-plugin-notes")).toBe(0);
+    expect(stdout.join("")).toMatch(/\n {2}cd [^'"\n]+browxai-plugin-notes\n/);
+  });
+
+  it.each([
+    ["/tmp/plain/dir-1", "linux", "/tmp/plain/dir-1"],
+    ["/tmp/my dir", "linux", "'/tmp/my dir'"],
+    ["/tmp/it's", "linux", "'/tmp/it'\\''s'"],
+    ["/tmp/$(x);y", "linux", "'/tmp/$(x);y'"],
+    ["/tmp/a\\b", "linux", "'/tmp/a\\b'"],
+    ["C:\\work\\plugin", "win32", "C:\\work\\plugin"],
+    ["C:\\my work\\plugin", "win32", '"C:\\my work\\plugin"'],
+  ] as const)("shellQuote(%j, %s)", (path, platform, expected) => {
+    expect(shellQuote(path, platform)).toBe(expected);
+  });
+});
+
 describe("plugin init: stays offline", () => {
   it("imports no process, network or package manager module", () => {
     const here = dirname(fileURLToPath(import.meta.url));
-    for (const file of ["init-command.ts", "scaffold.ts", "scaffold-templates.ts"]) {
+    for (const file of [
+      "init-command.ts",
+      "init-write.ts",
+      "scaffold.ts",
+      "scaffold-templates.ts",
+    ]) {
       const source = readFileSync(join(here, file), "utf8");
       expect(source, file).not.toMatch(
         /from "node:(child_process|net|http|https|http2|dgram|dns|tls|worker_threads)"/,

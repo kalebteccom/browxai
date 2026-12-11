@@ -4,27 +4,16 @@
 // no connection, spawns no process and runs no package manager. It prints the
 // install and build commands for the author to run.
 //
-// Target directory rules, checked before any byte is written:
-//   - a `..` segment in `--dir` is refused;
-//   - the target and every existing directory between the base (the working
-//     directory, or the parent of an absolute `--dir`) and the target must not
-//     be a symlink;
-//   - an existing target must be an empty directory.
-// Files are created with the exclusive flag, so a path that appears between the
-// check and the write is never overwritten or followed. A failed write removes
-// the files and directories this run created.
+// Target directory rules and the writer live in `./init-write.ts`.
 
+import { planScaffold, unscopedName } from "./scaffold.js";
 import {
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  rmdirSync,
-  unlinkSync,
-  writeFileSync,
-  type Stats,
-} from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { planScaffold, unscopedName, type ScaffoldPlan } from "./scaffold.js";
+  resolveTarget,
+  shellQuote,
+  targetIdentity,
+  targetProblem,
+  writePlan,
+} from "./init-write.js";
 
 export const INIT_USAGE =
   `Usage: browxai plugin init <name> [--dir <path>] [--namespace <ns>]\n\n` +
@@ -32,7 +21,9 @@ export const INIT_USAGE =
   `  --dir <path>      directory to create (default: ./<name without its scope>); must be new or empty\n` +
   `  --namespace <ns>  tool prefix (default: derived from the name)\n\n` +
   `Writes package.json, tsconfig.json, schema.d.ts, src/index.ts, src/index.test.ts,\n` +
-  `README.md, CHANGELOG.md and .gitignore. Opens no connection and installs nothing.\n`;
+  `README.md, CHANGELOG.md and .gitignore. Opens no connection and installs nothing.\n` +
+  `Refuses a non-empty directory, a symlink, a ".." segment, a Windows device name and a\n` +
+  `drive-relative path.\n`;
 
 interface InitArgs {
   readonly name: string;
@@ -87,91 +78,6 @@ export function parseInitArgs(rest: ReadonlyArray<string>): ParsedArgs {
   return { kind: "run", args: { name, dir, namespace } };
 }
 
-/** A refusal reason, or the resolved absolute target and the base the symlink walk starts at. */
-type TargetResult =
-  | { readonly ok: true; readonly target: string; readonly base: string }
-  | { readonly ok: false; readonly error: string };
-
-function resolveTarget(dirArg: string, cwd: string): TargetResult {
-  if (dirArg.includes("\0")) return { ok: false, error: "--dir contains a NUL byte" };
-  if (dirArg.split(/[\\/]+/).includes("..")) {
-    return { ok: false, error: `--dir ${JSON.stringify(dirArg)} contains a ".." segment` };
-  }
-  const target = resolve(cwd, dirArg);
-  // An absolute path names its own parent as trusted: only the target itself is checked.
-  const base = isAbsolute(dirArg) ? dirname(target) : cwd;
-  return { ok: true, target, base };
-}
-
-function lstatOrUndefined(path: string): Stats | undefined {
-  try {
-    return lstatSync(path);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw err;
-  }
-}
-
-/** Refusal reason for `target`, or `undefined` when it is safe to write into. */
-export function targetProblem(target: string, base: string): string | undefined {
-  const paths: string[] = [];
-  let current = base;
-  const rel = relative(base, target);
-  for (const part of rel === "" ? [] : rel.split(sep)) {
-    current = join(current, part);
-    paths.push(current);
-  }
-  if (paths.length === 0) paths.push(base);
-  for (const path of paths) {
-    const st = lstatOrUndefined(path);
-    if (st === undefined) return undefined;
-    if (st.isSymbolicLink()) return `${path} is a symlink: refusing to write through it`;
-    if (!st.isDirectory()) return `${path} exists and is not a directory`;
-  }
-  if (readdirSync(target).length > 0) {
-    return `${target} already exists and is not empty: refusing to overwrite it`;
-  }
-  return undefined;
-}
-
-/** Writes the plan under `target`. Returns an error message and removes what it created, or `undefined`. */
-function writePlan(plan: ScaffoldPlan, target: string): string | undefined {
-  const createdFiles: string[] = [];
-  const createdDirs: string[] = [];
-  const ensureDir = (dir: string): void => {
-    if (lstatOrUndefined(dir) !== undefined) return;
-    ensureDir(dirname(dir));
-    mkdirSync(dir);
-    createdDirs.push(dir);
-  };
-  try {
-    ensureDir(target);
-    for (const [path, content] of plan.files) {
-      const full = join(target, ...path.split("/"));
-      ensureDir(dirname(full));
-      writeFileSync(full, content, { encoding: "utf8", flag: "wx", mode: 0o644 });
-      createdFiles.push(full);
-    }
-    return undefined;
-  } catch (err) {
-    for (const file of createdFiles.reverse()) {
-      try {
-        unlinkSync(file);
-      } catch {
-        /* best effort */
-      }
-    }
-    for (const dir of createdDirs.reverse()) {
-      try {
-        rmdirSync(dir);
-      } catch {
-        /* best effort */
-      }
-    }
-    return err instanceof Error ? err.message : String(err);
-  }
-}
-
 const out = (text: string): void => {
   process.stdout.write(text);
 };
@@ -200,7 +106,12 @@ export function runPluginInit(rest: ReadonlyArray<string>, cwd: string = process
   if (!resolved.ok) return fail(resolved.error, 1);
   const problem = targetProblem(resolved.target, resolved.base);
   if (problem !== undefined) return fail(problem, 1);
-  const writeError = writePlan(plan, resolved.target);
+  const writeError = writePlan(
+    plan,
+    resolved.target,
+    resolved.base,
+    targetIdentity(resolved.target),
+  );
   if (writeError !== undefined) return fail(`could not write the package: ${writeError}`, 1);
 
   out(`browxai plugin: created ${plan.name} (namespace ${plan.namespace}) in ${resolved.target}\n`);
@@ -212,11 +123,11 @@ export function runPluginInit(rest: ReadonlyArray<string>, cwd: string = process
   }
   out(
     `\nNext, nothing has been installed or run:\n` +
-      `  cd ${resolved.target}\n` +
+      `  cd ${shellQuote(resolved.target)}\n` +
       `  pnpm install\n` +
       `  pnpm build\n` +
       `  pnpm test\n` +
-      `  browxai plugin install file:${resolved.target}\n`,
+      `  browxai plugin install ${shellQuote(`file:${resolved.target}`)}\n`,
   );
   return 0;
 }

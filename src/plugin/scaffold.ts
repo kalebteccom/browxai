@@ -78,6 +78,12 @@ export function planScaffold(name: string, namespaceOverride?: string): Scaffold
       error: `the ${FIRST_PARTY_SCOPE.slice(0, -1)} scope belongs to first-party plugins: pick another name`,
     };
   }
+  if (unscopedName(name) === "~") {
+    return {
+      ok: false,
+      error: `${JSON.stringify(name)} would name a directory "~", which a shell reads as the home directory: pick another name`,
+    };
+  }
   const namespace = namespaceOverride ?? deriveNamespace(name);
   if (namespace === "") {
     return {
