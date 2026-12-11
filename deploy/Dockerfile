@@ -30,11 +30,14 @@ RUN mkdir -p /workspace && chown pwuser:pwuser /workspace
 USER pwuser
 WORKDIR /home/pwuser
 
-# No install scripts: browxai has none, and the flag makes that a property of the
-# build rather than a claim. Pass --build-arg BROWXAI_VERSION=X.Y.Z for a
-# reproducible image. deploy/compose.yaml requires it. With no argument the build
-# takes whatever the registry calls `latest`.
-ARG BROWXAI_VERSION=latest
+# No install scripts: browxai has none, and the flag turns that into a property of
+# the build. The browxai version is required: pass --build-arg BROWXAI_VERSION=X.Y.Z
+# and the build stops with a message when it is missing. deploy/compose.yaml
+# requires it too. There is no lockfile here, so browxai's own tarball is checked
+# against the registry's integrity hash and its dependencies resolve to whatever
+# their ranges allow on the day of the build.
+ARG BROWXAI_VERSION
+RUN test -n "$BROWXAI_VERSION" || { echo "BROWXAI_VERSION is not set. Build with --build-arg BROWXAI_VERSION=X.Y.Z" >&2; exit 1; }
 RUN npm install --ignore-scripts --no-save "browxai@${BROWXAI_VERSION}"
 
 # The installed command on PATH, so a read-only container can run `browxai`

@@ -46,6 +46,10 @@ interface Service {
   cap_drop: string[];
   cap_add?: string[];
   security_opt: string[];
+  pids_limit: number;
+  mem_limit: string;
+  shm_size: string;
+  logging: { driver: string; options: Record<string, string> };
   privileged?: boolean;
   ports?: string[];
   entrypoint: string[];
@@ -73,8 +77,36 @@ describe("deploy/compose.yaml", () => {
     expect(service.cap_add).toBeUndefined();
     expect(service.security_opt).toEqual(["no-new-privileges:true"]);
     expect(service.privileged).toBeUndefined();
-    expect(service.tmpfs).toEqual(["/tmp:size=512m,mode=1777"]);
+    expect(service.tmpfs).toEqual(["/tmp:noexec,nosuid,nodev,size=512m,mode=1777"]);
     expect(service.volumes).toEqual(["workspace:/workspace"]);
+  });
+
+  it("limits processes, memory, shared memory and log size", () => {
+    expect(service.pids_limit).toBe(512);
+    expect(service.mem_limit).toBe("2g");
+    expect(service.shm_size).toBe("1g");
+    expect(service.logging).toEqual({ driver: "local", options: { "max-size": "10m" } });
+  });
+
+  it("mounts the scratch directory with noexec, nosuid and nodev", () => {
+    for (const t of service.tmpfs) {
+      for (const opt of ["noexec", "nosuid", "nodev"]) expect(t, t).toContain(opt);
+    }
+  });
+
+  it("says plainly what the off sandbox exposes and what to do about it", () => {
+    const t = text(COMPOSE);
+    for (const needle of [
+      "same user as",
+      "browxai.sock",
+      "169.254.169.254",
+      "other compose services",
+      "bounds only the escape to the host",
+      "no route to internal services",
+      "only the capabilities the job",
+    ]) {
+      expect(t.replace(/\n\s*#\s*/g, " "), needle).toContain(needle);
+    }
   });
 
   it("publishes no port and mounts nothing from the host", () => {
@@ -133,8 +165,16 @@ describe("deploy/Dockerfile", () => {
     expect(dockerfile).toContain(`playwright:v${pin}-noble@sha256:`);
   });
 
-  it("takes the browxai version as a build argument and puts the command on PATH", () => {
-    expect(dockerfile).toMatch(/^ARG BROWXAI_VERSION=latest$/m);
+  it("requires the browxai version as a build argument and puts the command on PATH", () => {
+    expect(dockerfile).toMatch(/^ARG BROWXAI_VERSION$/m);
+    expect(dockerfile).not.toMatch(/^ARG BROWXAI_VERSION=/m);
+    expect(dockerfile).not.toMatch(/\blatest\b/);
+    const check = dockerfile.match(
+      /^RUN test -n "\$BROWXAI_VERSION" \|\| \{ echo "([^"]+)" >&2; exit 1; \}$/m,
+    );
+    expect(check, "no RUN test -n check").not.toBeNull();
+    expect(check![1]).toContain("--build-arg BROWXAI_VERSION=X.Y.Z");
+    expect(dockerfile.indexOf("RUN test -n")).toBeLessThan(dockerfile.indexOf("RUN npm install"));
     expect(dockerfile).toContain(
       'npm install --ignore-scripts --no-save "browxai@${BROWXAI_VERSION}"',
     );
@@ -204,10 +244,20 @@ describe("the smoke scripts", () => {
     flag("--cap-drop ALL");
     flag(`--security-opt ${service.security_opt[0]}`);
     flag(`--tmpfs ${service.tmpfs[0]}`);
+    flag(`--pids-limit ${service.pids_limit}`);
+    flag(`--memory ${service.mem_limit}`);
+    flag(`--shm-size ${service.shm_size}`);
+    flag("--network none");
     flag(`-e BROWX_CAPABILITIES=${service.environment.BROWX_CAPABILITIES}`);
     flag(`-e BROWX_CHROMIUM_SANDBOX=${service.environment.BROWX_CHROMIUM_SANDBOX}`);
     flag(`-e HOME=${service.environment.HOME}`);
-    expect(sh).not.toMatch(/--privileged|--cap-add|--network|-p\s|--publish|docker\.sock/);
+    expect(sh).not.toMatch(/--privileged|--cap-add|-p\s|--publish|docker\.sock/);
+    // The one --network flag is `--network none`: the page is served on loopback.
+    expect(
+      codeLines(SMOKE)
+        .join("\n")
+        .match(/--network\S*\s+\S+/g),
+    ).toEqual(["--network none"]);
   });
 
   it("builds from the published npm version and checks the Playwright pin first", () => {
@@ -215,6 +265,10 @@ describe("the smoke scripts", () => {
     expect(sh).toContain("https://registry.npmjs.org/browxai/$VERSION");
     expect(sh.indexOf("registry.npmjs.org")).toBeLessThan(sh.indexOf("docker build"));
     expect(sh).toContain("playwright-core");
+    // The pin comes from the parsed JSON, in a fixed order, not from a pattern match.
+    expect(sh).toContain("JSON.parse");
+    expect(sh).toContain('["dependencies", "devDependencies", "peerDependencies"]');
+    expect(sh).not.toMatch(/sed[^\n]*playwright-core/);
     expect(sh).toContain('--build-arg "BROWXAI_VERSION=$VERSION"');
   });
 
@@ -241,6 +295,19 @@ describe("the smoke scripts", () => {
       expect(r.err).toMatch(/^reference-deployment-smoke: /);
       expect(r.err).not.toContain("Traceback");
     }
+  });
+
+  it("refuses a version with a newline in it", () => {
+    for (const version of ["1.2.3\nx", "x\n1.2.3", "1.2.3\n", "1.2.3\n4.5.6", "1.2.3 "]) {
+      const r = run("bash", [SMOKE, "--version", version]);
+      expect(r.code, JSON.stringify(version)).toBe(1);
+      expect(r.err, JSON.stringify(version)).toContain("is not X.Y.Z");
+    }
+  });
+
+  it("validates the version with a bash regex test, not grep", () => {
+    expect(text(SMOKE)).toContain("[[ $VERSION =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]");
+    expect(text(SMOKE)).not.toMatch(/grep[^\n]*VERSION/);
   });
 
   it("reads no secret", () => {

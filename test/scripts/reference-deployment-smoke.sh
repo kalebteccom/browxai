@@ -41,9 +41,12 @@ while [ $# -gt 0 ]; do
   shift 2
 done
 [ -n "$VERSION" ] || die "usage: reference-deployment-smoke.sh --version X.Y.Z"
-printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "version '$VERSION' is not X.Y.Z"
+# A bash test, not grep: grep checks line by line, so a value with a newline in it
+# could pass. `$` here matches only at the end of the whole value.
+[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version '$VERSION' is not X.Y.Z"
 command -v docker >/dev/null 2>&1 || die "docker is not installed"
 command -v curl >/dev/null 2>&1 || die "curl is not installed"
+command -v node >/dev/null 2>&1 || die "node is not installed (it reads the registry JSON)"
 [ -f "$REPO/deploy/Dockerfile" ] || die "no deploy/Dockerfile in $REPO"
 
 WORK="$(mktemp -d)"
@@ -69,8 +72,25 @@ note "checking that browxai@$VERSION is on the npm registry"
 curl -fsS --max-time 30 "https://registry.npmjs.org/browxai/$VERSION" -o "$WORK/registry.json" \
   || die "browxai@$VERSION is not served by the registry yet. It takes about 8 minutes after a release."
 
-want="$(sed -n 's/.*"playwright-core":"\([0-9][0-9.]*\)".*/\1/p' "$WORK/registry.json" | head -n 1)"
-[ -n "$want" ] || die "browxai@$VERSION lists no playwright-core dependency"
+# The pin is read from the parsed JSON, looking in dependencies, then devDependencies,
+# then peerDependencies, and the first field that names playwright-core wins. The
+# output is "<field> <version>".
+found="$(node -e '
+const doc = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
+  const value = doc !== null && typeof doc === "object" ? doc[field]?.["playwright-core"] : undefined;
+  if (typeof value === "string") {
+    process.stdout.write(field + " " + value);
+    process.exit(0);
+  }
+}
+process.exit(1);
+' "$WORK/registry.json")" || die "browxai@$VERSION lists no playwright-core in dependencies, devDependencies or peerDependencies"
+field="${found%% *}"
+want="${found#* }"
+[[ $want =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+  || die "browxai@$VERSION lists playwright-core '$want' in $field, which is not an exact version"
+note "playwright-core $want comes from $field"
 have="$(sed -n 's#^FROM mcr\.microsoft\.com/playwright:v\([0-9][0-9.]*\)-noble@sha256:[0-9a-f]\{64\}$#\1#p' "$REPO/deploy/Dockerfile")"
 [ -n "$have" ] || die "deploy/Dockerfile has no pinned mcr.microsoft.com/playwright FROM line"
 [ "$have" = "$want" ] \
@@ -97,16 +117,21 @@ docker build --build-arg "BROWXAI_VERSION=$VERSION" -t "$IMAGE" "$REPO/deploy" \
 
 # The same settings as deploy/compose.yaml. The workspace is a tmpfs here because the
 # container is thrown away, and the harness is mounted read-only into the home directory
-# so `import "browxai"` resolves.
+# so `import "browxai"` resolves. The one difference the other way is `--network none`:
+# the page is served on loopback inside the container, so the run needs no network.
 note "starting container $CONTAINER from $IMAGE"
 STARTED=1
 if ! docker run --name "$CONTAINER" \
+  --network none \
   --init \
   --user pwuser \
   --read-only \
   --cap-drop ALL \
   --security-opt no-new-privileges:true \
-  --tmpfs /tmp:size=512m,mode=1777 \
+  --pids-limit 512 \
+  --memory 2g \
+  --shm-size 1g \
+  --tmpfs /tmp:noexec,nosuid,nodev,size=512m,mode=1777 \
   --tmpfs /workspace:size=256m,mode=1777 \
   -e HOME=/tmp \
   -e BROWX_CAPABILITIES=read,navigation,action,human \

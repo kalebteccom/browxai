@@ -14,7 +14,8 @@
 # No secret lives in this file. The one image is built from the npm package at the
 # version you name, on Playwright's own image pinned by digest in deploy/Dockerfile.
 # Nothing publishes a port: the only listener is the socket inside the workspace
-# volume, mode 0600, owned by the container's non-root user.
+# volume, mode 0600, owned by the container's non-root user. The Chromium sandbox is
+# off in this container: read the BROWX_CHROMIUM_SANDBOX note below before use.
 
 name: browxai-reference
 
@@ -37,9 +38,21 @@ services:
     # workspace volume or to the tmpfs scratch below.
     read_only: true
     tmpfs:
-      - /tmp:size=512m,mode=1777
+      - /tmp:noexec,nosuid,nodev,size=512m,mode=1777
     volumes:
       - workspace:/workspace
+
+    # Limits. 512 processes leaves room for several Chromium sessions and stops a
+    # fork bomb. 2 GB is for one or two ordinary pages (not measured here, raise it
+    # for heavy ones). 1 GB of /dev/shm replaces Docker's 64 MB default. The local
+    # log driver with a 10 MB cap keeps a chatty page from filling the disk.
+    pids_limit: 512
+    mem_limit: 2g
+    shm_size: 1g
+    logging:
+      driver: local
+      options:
+        max-size: 10m
 
     # No extra capabilities, and nothing that gains privilege after start.
     cap_drop:
@@ -69,8 +82,17 @@ services:
       # and prints one warning, so "off" says that is on purpose. "on" refuses a
       # launch that cannot start the sandbox, and this container grants nothing
       # extra to start one with (no capabilities, Docker's default seccomp profile),
-      # so it is not verified here. The container is the boundary around page
-      # content. See "Sandbox flags and shared memory" in the guide.
+      # so it is not verified here.
+      #
+      # With the sandbox off, a renderer exploit runs as pwuser, the same user as
+      # the daemon. It can connect to /workspace/browxai.sock and drive every
+      # enabled capability, read the profiles, cookies and downloads in /workspace,
+      # and reach any network this container can: the host's LAN, the cloud
+      # metadata address 169.254.169.254 on a cloud runner, other compose services.
+      # The container bounds only the escape to the host. So run it on a network
+      # with no route to internal services (an egress firewall, or an `internal`
+      # network when the pages are local), and give it only the capabilities the
+      # job needs. See "Sandbox flags and shared memory" in the guide.
       BROWX_CHROMIUM_SANDBOX: "off"
       # Where `browxai bridge`, `tools` and `call` find the daemon.
       BROWX_SOCKET: /workspace/browxai.sock
