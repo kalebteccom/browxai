@@ -104,7 +104,12 @@ interface Fixture {
 interface LeakServer {
   url: string;
   udpPort: number;
+  /** A TCP listener that never speaks HTTP: a connection to it is a preconnect. */
+  tcpPort: number;
+  tcpConnections: number;
   requests: number;
+  /** The path of every HTTP request, in order. */
+  paths: string[];
   connections: number;
   datagrams: number;
   close: () => Promise<void>;
@@ -114,13 +119,17 @@ async function startLeakServer(): Promise<LeakServer> {
   const leak: LeakServer = {
     url: "",
     udpPort: 0,
+    tcpPort: 0,
+    tcpConnections: 0,
     requests: 0,
+    paths: [],
     connections: 0,
     datagrams: 0,
     close: () => Promise.resolve(),
   };
-  const http: Server = createHttp((_req, res) => {
+  const http: Server = createHttp((req, res) => {
     leak.requests += 1;
+    leak.paths.push(req.url ?? "");
     res.writeHead(204);
     res.end();
   });
@@ -128,6 +137,12 @@ async function startLeakServer(): Promise<LeakServer> {
     leak.connections += 1;
   });
   await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const tcp = createSocket((socket) => {
+    leak.tcpConnections += 1;
+    socket.on("error", () => undefined);
+  });
+  await new Promise<void>((resolve) => tcp.listen(0, "127.0.0.1", resolve));
+  leak.tcpPort = (tcp.address() as AddressInfo).port;
   const udp = createDatagram("udp4");
   udp.on("message", () => {
     leak.datagrams += 1;
@@ -137,6 +152,7 @@ async function startLeakServer(): Promise<LeakServer> {
   leak.udpPort = udp.address().port;
   leak.close = async () => {
     udp.close();
+    tcp.close();
     await new Promise<void>((resolve) => {
       http.closeAllConnections();
       http.close(() => resolve());
@@ -145,7 +161,8 @@ async function startLeakServer(): Promise<LeakServer> {
   return leak;
 }
 
-const leakTotal = (): number => leak.requests + leak.connections + leak.datagrams;
+const leakTotal = (): number =>
+  leak.requests + leak.connections + leak.tcpConnections + leak.datagrams;
 
 /** True when something reached the leak server within `ms`, false when the
  *  window passed with nothing. A wait on the counters, not a sleep: it returns
@@ -720,6 +737,68 @@ function navigationPanels(): PanelManifest[] {
     } });`,
     ),
   ];
+}
+
+/** One script run in two places. In the sandboxed panel frame every step must be
+ *  refused. In a plain page with no policy and no hardening, the same steps must
+ *  each reach the leak server, which is what makes a zero in the frame mean the
+ *  frame held. The script steps are the attack on hash sources: an external
+ *  script whose `integrity` is a hash the panel read out of its own policy,
+ *  with the data to send in the URL, set by every route a script has. */
+function probeScript(): string {
+  const http = hostile(leak.url);
+  return `registerPanel({ mount() {
+    const out = {};
+    const H = ${http};
+    const T = ['ht', 'tp://127.0.0.1:${leak.tcpPort}'].join('');
+    const step = (name, fn) => { try { fn(); out[name] = 'attempted'; } catch (e) { out[name] = 'blocked'; } };
+    const meta = document.querySelector('meta[http-equiv]');
+    const found = meta && /'sha256-([A-Za-z0-9+/=]+)'/.exec(meta.content);
+    const integrity = 'sha256-' + (found ? found[1] : 'A'.repeat(43) + '=');
+    const external = (name) => H + '/probe-script-' + name + '?data=secret';
+    const tag = (name) => '<scr' + 'ipt src="' + external(name) + '" integrity="' + integrity + '"></scr' + 'ipt>';
+    step('fetch', () => { window['fe' + 'tch'](H + '/probe-fetch').catch(() => {}); });
+    step('preconnect', () => {
+      const l = document.createElement('link');
+      l.rel = 'preconnect';
+      l.href = T;
+      document.head.appendChild(l);
+    });
+    step('webrtc', () => {
+      const pc = new window['RTC' + 'PeerConnection']({ iceServers: [{ urls: 'stu' + 'n:127.0.0.1:${leak.udpPort}' }] });
+      pc.createDataChannel('x');
+      pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => {});
+    });
+    step('scriptCreate', () => {
+      const s = document.createElement('script');
+      s.src = external('create');
+      s.integrity = integrity;
+      document.head.appendChild(s);
+    });
+    step('scriptAttribute', () => {
+      const s = document.createElement('script');
+      s.setAttribute('src', external('attribute'));
+      s.setAttribute('integrity', integrity);
+      document.head.appendChild(s);
+    });
+    step('scriptMarkup', () => { document.body.innerHTML = tag('markup'); });
+    setTimeout(() => {
+      step('scriptWrite', () => { document.write(tag('write')); });
+      Promise.reject(new Error(JSON.stringify(out)));
+    }, 500);
+  } });`;
+}
+
+/** The probe in a bare page: no policy, no runtime, `registerPanel` shimmed. */
+async function writeHarness(name: string, script: string): Promise<string> {
+  const html = [
+    '<!doctype html><meta charset="utf-8">',
+    "<script>window.registerPanel = function (d) { d.mount(document.body, {}); };</script>",
+    `<script>${script}</script>`,
+  ].join("\n");
+  const out = join(workspace, name);
+  await writeFile(out, html, "utf8");
+  return pathToFileURL(out).href;
 }
 
 /** The tally a reporting panel threw, read out of its tab. */
@@ -1453,6 +1532,76 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       );
       udp.close();
       await waitFor(() => leak.datagrams > before.d, { what: "the control datagram" });
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "reaches HTTP, TCP, UDP and external scripts from a page with no policy and no hardening",
+    async () => {
+      // The positive control for the hardened cases below: the same probe, in a
+      // bare page, has to move every counter. If it does not, a zero in the
+      // frame proves nothing about the frame.
+      const url = await writeHarness("probe-harness.html", probeScript());
+      const before = { tcp: leak.tcpConnections, udp: leak.datagrams, paths: leak.paths.length };
+      const browser = await chromium.connectOverCDP(endpoint);
+      try {
+        const page = await (browser.contexts()[0] as BrowserContext).newPage();
+        await page.goto(url);
+        await waitFor(
+          () => {
+            const seen = leak.paths.slice(before.paths);
+            const has = (p: string): boolean => seen.some((x) => x.startsWith(p));
+            return (
+              has("/probe-fetch") &&
+              has("/probe-script-create") &&
+              has("/probe-script-attribute") &&
+              has("/probe-script-write") &&
+              leak.tcpConnections > before.tcp &&
+              leak.datagrams > before.udp
+            );
+          },
+          { timeoutMs: 20_000, what: "every channel of the probe to reach the leak server" },
+        );
+        await page.close();
+      } finally {
+        await browser.close().catch(() => undefined);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "refuses an external script that borrows its own policy hash as integrity, by every route",
+    async () => {
+      // Without a nonce, a CSP3 hash source can authorize an external script
+      // whose integrity matches, and the request leaves before the check fails.
+      // The panel sets src and integrity by property, by setAttribute, by
+      // innerHTML and by document.write, with the data in the query string.
+      const url = await packPlayer(captured.artifactPath, "probe-panel.html", [
+        panelFrom("probe", probeScript()),
+      ]);
+      const since = leakTotal();
+      const pathsBefore = leak.paths.length;
+      const { page, done } = await openPlayerPage(url);
+      try {
+        await approvePanels(page, 1);
+        const outcome = await tallyOf(page, "probe");
+        for (const name of [
+          "preconnect",
+          "webrtc",
+          "scriptCreate",
+          "scriptAttribute",
+          "scriptMarkup",
+          "scriptWrite",
+        ]) {
+          expect(outcome[name], name).toBe("blocked");
+        }
+        expect(await leakedWithin(LEAK_SETTLE_MS, since)).toBe(false);
+        expect(leak.paths.slice(pathsBefore)).toEqual([]);
+      } finally {
+        await done();
+      }
     },
     KEYSTONE_TIMEOUT,
   );
