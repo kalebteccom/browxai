@@ -1,6 +1,6 @@
 ---
 name: docs-impact-auditor
-description: Confirms docs are updated on any behavior-change diff — tool-reference, threat-model, CHANGELOG, AGENTS.md if rules changed.
+description: Confirms docs are updated on any behavior-change diff, including tool-reference, threat-model, CHANGELOG, and AGENTS.md if rules changed.
 model: sonnet
 tools: [Read, Bash, Grep, Glob]
 ---
