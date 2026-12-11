@@ -141,31 +141,48 @@ export function panelRuntime(config: PanelRuntimeConfig): void {
     lock(nav, "sendBeacon", noBeacon);
     lock(ownerOf(nav, "sendBeacon"), "sendBeacon", noBeacon);
 
-    // Elements that start a hint, load a document or open a realm, checked on
-    // the node a call returned, so a prefix, an options argument or a different
-    // namespace cannot hide the name.
+    // Elements that start a hint, load a document, open a realm or carry script
+    // in from a parsed copy. They are checked on the node a call returned, so a
+    // prefix, an options argument or a different namespace cannot hide the name,
+    // and on its whole subtree, so a script cloned or imported out of parsed
+    // markup is refused wherever it sits.
     const blockedTags = new Set(["link", "iframe", "frame", "frameset", "object", "embed", "base"]);
     const blockedSelector = "link,iframe,frame,frameset,object,embed,base";
     const isElement = (node: unknown): node is Element =>
       typeof Element === "function" && node instanceof Element;
+    /** An element a panel has no business holding: one that loads or connects,
+     *  a script with a `src` or any `integrity`, an inline event handler, or a
+     *  `srcdoc`. */
+    const isUnwanted = (el: Element): boolean => {
+      const tag = el.localName.toLowerCase();
+      if (blockedTags.has(tag)) return true;
+      for (const attr of Array.from(el.attributes ?? [])) {
+        const name = attr.name.toLowerCase();
+        if (name === "integrity" || name === "srcdoc" || name.startsWith("on")) return true;
+        if (name === "src" && tag === "script") return true;
+      }
+      return false;
+    };
+    const elementsIn = (node: unknown): Element[] => {
+      const found: Element[] = isElement(node) ? [node] : [];
+      const all = read(node as object | null, "querySelectorAll");
+      if (typeof all === "function") {
+        found.push(...Array.from((all as (s: string) => ArrayLike<Element>).call(node, "*")));
+      }
+      return found;
+    };
     const scrub = (node: unknown): unknown => {
-      if (isElement(node) && blockedTags.has(node.localName.toLowerCase())) {
-        deny(`<${node.localName}>`);
-      }
-      const find = read(node as object | null, "querySelector");
-      if (
-        typeof find === "function" &&
-        (find as (s: string) => unknown).call(node, blockedSelector)
-      ) {
-        deny("an element that loads or connects");
-      }
+      for (const el of elementsIn(node)) if (isUnwanted(el)) deny(`<${el.localName}>`);
       return node;
     };
     const documentProto = typeof document === "object" ? ownerOf(document, "createElement") : null;
-    for (const key of ["createElement", "createElementNS", "importNode"]) {
+    for (const key of ["createElement", "createElementNS", "importNode", "adoptNode"]) {
       wrap(documentProto, key, () => undefined, scrub);
     }
     wrap(typeof Node === "function" ? Node.prototype : null, "cloneNode", () => undefined, scrub);
+    // Range-based copies hand back a fragment of existing nodes.
+    wrap(protoOf("Range"), "cloneContents", () => undefined, scrub);
+    wrap(protoOf("Range"), "extractContents", () => undefined, scrub);
     // Markup already inside a template is removed from the fragment on read.
     const templateProto = protoOf("HTMLTemplateElement");
     const content =
@@ -179,8 +196,8 @@ export function panelRuntime(config: PanelRuntimeConfig): void {
         configurable: false,
         enumerable: content.enumerable === true,
         get(this: unknown): unknown {
-          const fragment = getContent.call(this) as Element;
-          for (const bad of Array.from(fragment.querySelectorAll(blockedSelector))) bad.remove();
+          const fragment = getContent.call(this) as unknown;
+          for (const el of elementsIn(fragment)) if (isUnwanted(el)) el.remove();
           return fragment;
         },
       });
@@ -195,37 +212,51 @@ export function panelRuntime(config: PanelRuntimeConfig): void {
         deny("a script src");
       }
     };
+    /** An attribute node made on its own has no owner to look at, so `src` and
+     *  `integrity` are refused outright: it could be put on a script later. */
+    const checkDetached = (name: unknown): void => {
+      const attribute = String(name).toLowerCase().split(":").pop();
+      if (attribute === "integrity" || attribute === "src")
+        deny(`an attribute node for ${attribute}`);
+    };
     const elementProto = protoOf("Element");
     wrap(elementProto, "setAttribute", (self, args) => checkAttribute(self, args[0]));
     wrap(elementProto, "setAttributeNS", (self, args) => checkAttribute(self, args[1]));
     wrap(elementProto, "toggleAttribute", (self, args) => checkAttribute(self, args[0]));
-    const nodeAttribute = (self: unknown, args: unknown[]): void =>
-      checkAttribute(self, (args[0] as { name?: unknown } | undefined)?.name);
-    wrap(elementProto, "setAttributeNode", nodeAttribute);
-    wrap(elementProto, "setAttributeNodeNS", nodeAttribute);
-    wrap(protoOf("NamedNodeMap"), "setNamedItem", (_self, args) =>
-      checkAttribute(null, (args[0] as { name?: unknown } | undefined)?.name),
-    );
-    wrap(protoOf("NamedNodeMap"), "setNamedItemNS", (_self, args) =>
-      checkAttribute(null, (args[0] as { name?: unknown } | undefined)?.name),
-    );
-    wrap(documentProto, "createAttribute", (_self, args) => checkAttribute(null, args[0]));
-    wrap(documentProto, "createAttributeNS", (_self, args) => checkAttribute(null, args[1]));
+    const nodeName = (args: unknown[]): unknown =>
+      (args[0] as { name?: unknown } | undefined)?.name;
+    wrap(elementProto, "setAttributeNode", (self, args) => checkAttribute(self, nodeName(args)));
+    wrap(elementProto, "setAttributeNodeNS", (self, args) => checkAttribute(self, nodeName(args)));
+    wrap(protoOf("NamedNodeMap"), "setNamedItem", (_self, args) => checkDetached(nodeName(args)));
+    wrap(protoOf("NamedNodeMap"), "setNamedItemNS", (_self, args) => checkDetached(nodeName(args)));
+    wrap(documentProto, "createAttribute", (_self, args) => checkDetached(args[0]));
+    wrap(documentProto, "createAttributeNS", (_self, args) => checkDetached(args[1]));
     lockSetter(protoOf("HTMLScriptElement"), "src");
     lockSetter(protoOf("HTMLScriptElement"), "integrity");
     lockSetter(protoOf("HTMLLinkElement"), "integrity");
 
-    // Every way to turn a string into markup or a document. A panel builds its
-    // view with DOM calls. Chromium enforces the same through Trusted Types.
+    // Every way to turn a string into markup or a document: the HTML setters,
+    // insertAdjacentHTML, setHTMLUnsafe and setHTML on an element and a shadow
+    // root, Document.parseHTMLUnsafe, createContextualFragment, DOMParser,
+    // XSLTProcessor output, document.write, writeln and open, and execCommand
+    // (insertHTML and insertText write into the document). A panel builds its
+    // view with DOM calls. Chromium enforces the same for the script sinks
+    // through Trusted Types, which is the primary control there. These guards
+    // are the fallback for an engine that does not.
     lockSetter(elementProto, "innerHTML");
     lockSetter(elementProto, "outerHTML");
     lockSetter(protoOf("ShadowRoot"), "innerHTML");
-    lockMethod(elementProto, "insertAdjacentHTML");
-    lockMethod(elementProto, "setHTMLUnsafe");
-    lockMethod(protoOf("Range"), "createContextualFragment");
-    lockMethod(protoOf("DOMParser"), "parseFromString");
-    lockMethod(documentProto, "write");
-    lockMethod(documentProto, "writeln");
+    const ctorOf = (name: string): object | null => globals[name] ?? null;
+    const sinks: Array<[object | null, string[]]> = [
+      [elementProto, ["insertAdjacentHTML", "setHTMLUnsafe", "setHTML"]],
+      [protoOf("ShadowRoot"), ["setHTMLUnsafe", "setHTML"]],
+      [protoOf("Range"), ["createContextualFragment"]],
+      [protoOf("DOMParser"), ["parseFromString"]],
+      [protoOf("XSLTProcessor"), ["transformToFragment", "transformToDocument"]],
+      [documentProto, ["write", "writeln", "open", "execCommand"]],
+      [ctorOf("Document"), ["parseHTMLUnsafe"]],
+    ];
+    for (const [owner, keys] of sinks) for (const key of keys) lockMethod(owner, key);
 
     // Anything that still arrives, from an engine path nobody listed, is removed
     // after insertion, in the document and in every shadow root.

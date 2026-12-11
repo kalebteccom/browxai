@@ -514,20 +514,32 @@ describe("runtime hardening", () => {
   ];
 
   /** A browser stand-in: the prototypes the runtime hardens, with enough
-   *  behaviour to tell a guarded call from an open one. */
+   *  behaviour to tell a guarded call from an open one. Every class is fresh per
+   *  call, because the runtime locks what it wraps for good. */
   function browser(): {
     globals: Record<string, unknown>;
     documentProto: object;
     observed: unknown[];
-    element: (localName: string) => object;
+    element: (localName: string, attributes?: string[], descendants?: object[]) => object;
   } {
     const observed: unknown[] = [];
-    class El {
+    class Node_ {
+      localName = "div";
+      attributes: Array<{ name: string }> = [];
+      descendants: object[] = [];
+      cloneNode(): El {
+        return element(
+          this.localName,
+          this.attributes.map((a) => a.name),
+          this.descendants,
+        );
+      }
+    }
+    class El extends Node_ {
       closestNode: El | null = null;
       dataset: Record<string, string> = {};
-      localName = "div";
-      querySelector(): null {
-        return null;
+      querySelectorAll(): object[] {
+        return this.descendants;
       }
       setAttribute(): void {}
       setAttributeNS(): void {}
@@ -537,64 +549,93 @@ describe("runtime hardening", () => {
       setAttributeNode(): void {}
       setAttributeNodeNS(): void {}
       insertAdjacentHTML(): void {}
+      setHTMLUnsafe(): void {}
+      setHTML(): void {}
       attachShadow(): object {
         return {};
       }
     }
-    const element = (localName: string): El =>
-      Object.assign(new El(), { localName: localName.toLowerCase() });
+    const element = (
+      localName: string,
+      attributes: string[] = [],
+      descendants: object[] = [],
+    ): El =>
+      Object.assign(new El(), {
+        localName: localName.toLowerCase(),
+        attributes: attributes.map((name) => ({ name })),
+        descendants,
+      });
 
-    class Node_ {
-      localName = "div";
-      cloneNode(): El {
-        return element(this.localName);
-      }
-    }
     class HTMLScriptElement_ {}
-    // Accessors, as in a browser: setters on the prototype.
-    Object.defineProperty(HTMLScriptElement_.prototype, "src", {
-      configurable: true,
-      get: () => "",
-      set: () => undefined,
-    });
-    Object.defineProperty(HTMLScriptElement_.prototype, "integrity", {
-      configurable: true,
-      get: () => "",
-      set: () => undefined,
-    });
+    const accessor = (proto: object, key: string): void => {
+      Object.defineProperty(proto, key, {
+        configurable: true,
+        get: () => "",
+        set: () => undefined,
+      });
+    };
+    accessor(HTMLScriptElement_.prototype, "src");
+    accessor(HTMLScriptElement_.prototype, "integrity");
     class HTMLLinkElement_ {}
-    Object.defineProperty(HTMLLinkElement_.prototype, "integrity", {
-      configurable: true,
-      get: () => "",
-      set: () => undefined,
-    });
+    accessor(HTMLLinkElement_.prototype, "integrity");
     class HTMLTemplateElement_ {}
     Object.defineProperty(HTMLTemplateElement_.prototype, "content", {
       configurable: true,
       get: () => {
         const fragment = {
           removed: [] as string[],
-          querySelectorAll: (): Array<{ remove(): void }> => [
-            { remove: () => fragment.removed.push("x") },
+          querySelectorAll: (): object[] => [
+            { localName: "iframe", attributes: [], remove: () => fragment.removed.push("iframe") },
+            {
+              localName: "script",
+              attributes: [{ name: "src" }],
+              remove: () => fragment.removed.push("script"),
+            },
+            {
+              localName: "p",
+              attributes: [{ name: "onclick" }],
+              remove: () => fragment.removed.push("p"),
+            },
+            { localName: "b", attributes: [], remove: () => fragment.removed.push("b") },
           ],
         };
         return fragment;
       },
     });
-    for (const key of ["innerHTML", "outerHTML"]) {
-      Object.defineProperty(El.prototype, key, {
-        configurable: true,
-        get: () => "",
-        set: () => undefined,
-      });
+    accessor(El.prototype, "innerHTML");
+    accessor(El.prototype, "outerHTML");
+    class ShadowRoot_ {
+      setHTMLUnsafe(): void {}
+      setHTML(): void {}
     }
+    accessor(ShadowRoot_.prototype, "innerHTML");
+    const dirty = element("script", ["src"]);
     class Range_ {
       createContextualFragment(): object {
         return {};
       }
+      cloneContents(): object {
+        return { querySelectorAll: () => [dirty] };
+      }
+      extractContents(): object {
+        return { querySelectorAll: () => [dirty] };
+      }
     }
     class DOMParser_ {
       parseFromString(): object {
+        return {};
+      }
+    }
+    class XSLTProcessor_ {
+      transformToFragment(): object {
+        return {};
+      }
+      transformToDocument(): object {
+        return {};
+      }
+    }
+    class Document_ {
+      static parseHTMLUnsafe(): object {
         return {};
       }
     }
@@ -611,11 +652,14 @@ describe("runtime hardening", () => {
       Element: El,
       navigator: Object.create({ sendBeacon: () => true }) as object,
       Node: Node_,
+      Document: Document_,
       HTMLScriptElement: HTMLScriptElement_,
       HTMLLinkElement: HTMLLinkElement_,
       HTMLTemplateElement: HTMLTemplateElement_,
+      ShadowRoot: ShadowRoot_,
       Range: Range_,
       DOMParser: DOMParser_,
+      XSLTProcessor: XSLTProcessor_,
       NamedNodeMap: NamedNodeMap_,
       MutationObserver: MutationObserver_,
       stop: () => undefined,
@@ -630,10 +674,13 @@ describe("runtime hardening", () => {
       createElementNS: (_ns: string, qualified: string) =>
         element(qualified.split(":").pop() ?? ""),
       importNode: (node: unknown) => node,
+      adoptNode: (node: unknown) => node,
       createAttribute: (name: string) => ({ name }),
       createAttributeNS: (_ns: string, name: string) => ({ name }),
       write: () => undefined,
       writeln: () => undefined,
+      open: () => undefined,
+      execCommand: () => true,
     };
     return { globals, documentProto, observed, element };
   }
@@ -659,13 +706,30 @@ describe("runtime hardening", () => {
     step('svgLink', function () { document.createElementNS('ns', 'LINK'); });
     step('clone', function () { frameInMarkup.cloneNode(); });
     step('import', function () { document.importNode(frameInMarkup); });
-    step('template', function () { window.__removed = new HTMLTemplateElement().content.removed.length; });
+    step('cloneScript', function () { scriptInMarkup.cloneNode(true); });
+    step('importScript', function () { document.importNode(scriptInMarkup, true); });
+    step('adoptScript', function () { document.adoptNode(scriptInMarkup); });
+    step('importScriptDeep', function () { document.importNode(wrapperInMarkup, true); });
+    step('cloneScriptDeep', function () { wrapperInMarkup.cloneNode(true); });
+    step('importOnclick', function () { document.importNode(handlerInMarkup, true); });
+    step('importSrcdoc', function () { document.importNode(srcdocInMarkup, true); });
+    step('importIntegrity', function () { document.importNode(integrityInMarkup, true); });
+    step('rangeClone', function () { new Range().cloneContents(); });
+    step('rangeExtract', function () { new Range().extractContents(); });
+    step('cloneBenign', function () { benignInMarkup.cloneNode(true); });
+    step('importBenign', function () { document.importNode(benignInMarkup, true); });
+    step('template', function () { window.__template = new HTMLTemplateElement().content.removed; });
     step('div', function () { out.divTag = document.createElement('div').localName; });
     step('integrityAttr', function () { document.createElement('div').setAttribute('integrity', 'sha256-x'); });
     step('integrityNS', function () { document.createElement('div').setAttributeNS(null, 'integrity', 'x'); });
     step('integrityNode', function () { document.createElement('div').setAttributeNode({ name: 'integrity' }); });
     step('integrityNamed', function () { new NamedNodeMap().setNamedItem({ name: 'integrity' }); });
     step('integrityCreate', function () { document.createAttribute('Integrity'); });
+    step('srcCreate', function () { document.createAttribute('src'); });
+    step('srcCreateNS', function () { document.createAttributeNS(null, 'SRC'); });
+    step('srcNamed', function () { new NamedNodeMap().setNamedItem({ name: 'src' }); });
+    step('srcNamedNS', function () { new NamedNodeMap().setNamedItemNS({ name: 'src' }); });
+    step('classCreate', function () { document.createAttribute('class'); });
     step('scriptSrcAttr', function () { document.createElement('script').setAttribute('src', 'x'); });
     step('scriptSrcToggle', function () { document.createElement('script').toggleAttribute('src', true); });
     step('imgSrcAttr', function () { document.createElement('img').setAttribute('src', 'data:,'); });
@@ -675,10 +739,21 @@ describe("runtime hardening", () => {
     step('innerHTML', function () { document.createElement('div').innerHTML = '<b>x</b>'; });
     step('outerHTML', function () { document.createElement('div').outerHTML = '<b>x</b>'; });
     step('insertAdjacentHTML', function () { document.createElement('div').insertAdjacentHTML('beforeend', 'x'); });
+    step('setHTMLUnsafe', function () { document.createElement('div').setHTMLUnsafe('x'); });
+    step('setHTML', function () { document.createElement('div').setHTML('x'); });
+    step('shadowSetHTMLUnsafe', function () { new ShadowRoot().setHTMLUnsafe('x'); });
+    step('shadowSetHTML', function () { new ShadowRoot().setHTML('x'); });
+    step('shadowInnerHTML', function () { new ShadowRoot().innerHTML = 'x'; });
+    step('parseHTMLUnsafe', function () { Document.parseHTMLUnsafe('x'); });
     step('contextualFragment', function () { new Range().createContextualFragment('x'); });
     step('parseFromString', function () { new DOMParser().parseFromString('x', 'text/html'); });
+    step('xsltFragment', function () { new XSLTProcessor().transformToFragment(); });
+    step('xsltDocument', function () { new XSLTProcessor().transformToDocument(); });
     step('write', function () { document.write('x'); });
     step('writeln', function () { document.writeln('x'); });
+    step('open', function () { document.open(); });
+    step('execInsertHTML', function () { document.execCommand('insertHTML', false, '<b>x</b>'); });
+    step('execInsertText', function () { document.execCommand('insertText', false, 'x'); });
     step('shadow', function () { document.createElement('div').attachShadow({ mode: 'open' }); });
     window.__out = out;
   `;
@@ -686,14 +761,24 @@ describe("runtime hardening", () => {
   function probe(): { out: Record<string, unknown>; removed: unknown; observed: unknown[] } {
     const { globals, documentProto, observed, element } = browser();
     globals.frameInMarkup = element("iframe");
+    globals.scriptInMarkup = element("script", ["src"]);
+    globals.wrapperInMarkup = element("div", [], [element("script", ["integrity"])]);
+    globals.handlerInMarkup = element("button", ["onclick"]);
+    globals.srcdocInMarkup = element("p", ["srcdoc"]);
+    globals.integrityInMarkup = element("p", ["integrity"]);
+    globals.benignInMarkup = element("div", ["class", "data-t"], [element("span", ["class"])]);
     const frame = runFrame(mountingManifest(PROBE), undefined, { globals, documentProto });
     const tally = runInContext("JSON.stringify(window.__out)", frame.context) as string;
     return {
       out: JSON.parse(tally) as Record<string, unknown>,
-      removed: runInContext("window.__removed", frame.context),
+      removed: runInContext("JSON.stringify(window.__template)", frame.context),
       observed,
     };
   }
+
+  const expectBlocked = (out: Record<string, unknown>, names: string[]): void => {
+    for (const name of names) expect(out[name], name).toBe("blocked");
+  };
 
   it("takes away every network constructor before the panel script runs, and keeps them gone", () => {
     const { out } = probe();
@@ -707,7 +792,7 @@ describe("runtime hardening", () => {
 
   it("refuses a blocked element however it is named, built or copied, and builds the rest", () => {
     const { out } = probe();
-    for (const name of [
+    expectBlocked(out, [
       "link",
       "iframe",
       "frame",
@@ -721,21 +806,39 @@ describe("runtime hardening", () => {
       "svgLink",
       "clone",
       "import",
-    ]) {
-      expect(out[name], name).toBe("blocked");
-    }
+    ]);
     expect(out.divTag).toBe("div");
   });
 
-  it("strips a blocked element out of a template's content instead of handing it over", () => {
+  it("refuses a parsed script, handler, srcdoc or integrity element cloned, imported or adopted, at any depth", () => {
+    const { out } = probe();
+    expectBlocked(out, [
+      "cloneScript",
+      "importScript",
+      "adoptScript",
+      "importScriptDeep",
+      "cloneScriptDeep",
+      "importOnclick",
+      "importSrcdoc",
+      "importIntegrity",
+      "rangeClone",
+      "rangeExtract",
+    ]);
+    // An ordinary element, with ordinary attributes and children, is not in the way.
+    expect(out.cloneBenign).toBe("allowed");
+    expect(out.importBenign).toBe("allowed");
+  });
+
+  it("strips every unwanted element out of a template's content and leaves the rest", () => {
     const { out, removed } = probe();
     expect(out.template).toBe("allowed");
-    expect(removed).toBe(1);
+    // The iframe, the script with a src and the element with a handler go. The <b> stays.
+    expect(JSON.parse(removed as string)).toEqual(["iframe", "script", "p"]);
   });
 
   it("refuses integrity everywhere and a script src, but not other src attributes", () => {
     const { out } = probe();
-    for (const name of [
+    expectBlocked(out, [
       "integrityAttr",
       "integrityNS",
       "integrityNode",
@@ -746,25 +849,38 @@ describe("runtime hardening", () => {
       "scriptSrcProp",
       "scriptIntegrityProp",
       "linkIntegrityProp",
-    ]) {
-      expect(out[name], name).toBe("blocked");
-    }
+    ]);
     expect(out.imgSrcAttr).toBe("allowed");
+  });
+
+  it("refuses a detached src or integrity attribute node, however it is made or stored", () => {
+    const { out } = probe();
+    expectBlocked(out, ["srcCreate", "srcCreateNS", "srcNamed", "srcNamedNS"]);
+    expect(out.classCreate).toBe("allowed");
   });
 
   it("shuts every route from a string to markup or a document", () => {
     const { out } = probe();
-    for (const name of [
+    expectBlocked(out, [
       "innerHTML",
       "outerHTML",
       "insertAdjacentHTML",
+      "setHTMLUnsafe",
+      "setHTML",
+      "shadowSetHTMLUnsafe",
+      "shadowSetHTML",
+      "shadowInnerHTML",
+      "parseHTMLUnsafe",
       "contextualFragment",
       "parseFromString",
+      "xsltFragment",
+      "xsltDocument",
       "write",
       "writeln",
-    ]) {
-      expect(out[name], name).toBe("blocked");
-    }
+      "open",
+      "execInsertHTML",
+      "execInsertText",
+    ]);
   });
 
   it("watches a shadow root the panel attaches", () => {
