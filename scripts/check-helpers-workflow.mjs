@@ -31,37 +31,11 @@
 //     Release in `draft: true`.
 
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseDocument } from "yaml";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-
-function loadYamlModule() {
-  const req = createRequire(import.meta.url);
-  const candidates = [
-    () => req("yaml"),
-    () => createRequire(req.resolve("vitest"))("yaml"),
-    () => createRequire(req.resolve("prettier"))("yaml"),
-    () => createRequire(req.resolve("eslint"))("yaml"),
-    () => req(join(ROOT, "node_modules", ".pnpm", "node_modules", "yaml")),
-  ];
-  for (const load of candidates) {
-    try {
-      const mod = load();
-      if (mod && typeof mod.parseDocument === "function") {
-        return mod;
-      }
-    } catch {
-      // Try next installed resolution path.
-    }
-  }
-  throw new Error(
-    "unable to load installed `yaml` parser; run `pnpm install --frozen-lockfile --ignore-scripts`",
-  );
-}
-
-const YAML = loadYamlModule();
 
 const ALLOWED_ACTIONS = new Set([
   "actions/checkout",
@@ -339,7 +313,7 @@ export function validateHelpersWorkflow(text) {
   let doc;
   let parsed;
   try {
-    doc = YAML.parseDocument(text, { merge: true, uniqueKeys: true });
+    doc = parseDocument(text, { merge: true, uniqueKeys: true });
     if (doc.errors && doc.errors.length > 0) {
       for (const err of doc.errors) {
         issues.push(`YAML parse error: ${err.message}`);
