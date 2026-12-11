@@ -237,6 +237,7 @@ export default defineConfig({
             { label: "First-party plugins", slug: "plugins/first-party" },
             { label: "Authoring", slug: "plugins/authoring" },
             { label: "Governance", slug: "plugins/governance" },
+            { label: "Community plugins", slug: "plugins/community" },
           ],
         },
       ],

@@ -6,7 +6,9 @@ For the per-tool reference on the shipped first-party plugins, see
 [`docs/plugins-first-party.md`](./plugins-first-party.md).
 
 Four plugins exist today: the reference plugin and three canvas-app
-adapters. All four ship from this repo.
+adapters. All four ship from this repo. The list, and how to add a
+plugin of your own to it, is in
+[`docs/plugins-community.md`](./plugins-community.md).
 
 ## Quick start
 
@@ -137,7 +139,13 @@ browxai plugin info <pkg>                 # full manifest + lock entry
 browxai plugin remove <pkg>               # uninstall
 browxai plugin upgrade [<pkg>]            # upgrade one plugin, or all
 browxai plugin sync                       # reconcile installed dir with plugins.json
+browxai plugin init <name>                # scaffold a new plugin package in ./<name>
 ```
+
+`init` is the one verb that writes outside the workspace: it creates a new
+directory under your current one, refuses a non-empty directory, a symlink and
+a `..` in `--dir`, opens no connection and installs nothing. It is described in
+[Authoring plugins](./plugin-authoring.md).
 
 ## MCP introspection
 
@@ -160,8 +168,16 @@ envelopes, and a usage walkthrough.** The one-line summary:
 | [`@browxai/plugin-tldraw`](../packages/plugins/tldraw/)         | `kalebtec` | Tldraw canvas-app adapter: shapes/viewport/create/delete/select (`tldraw.get_selected_shapes`, `tldraw.get_viewport`, `tldraw.create_shape`, `tldraw.delete_shape`, `tldraw.select_shapes`). Capabilities `eval` + `canvas`.                                |
 | [`@browxai/plugin-excalidraw`](../packages/plugins/excalidraw/) | `kalebtec` | Excalidraw canvas-app adapter: scene state, viewport, element add/delete, scroll (`excalidraw.get_scene_state`, `excalidraw.get_viewport`, `excalidraw.add_element`, `excalidraw.delete_element`, `excalidraw.set_scroll`). Capabilities `eval` + `canvas`. |
 
-The reference plugin is the starting point for new plugin authors and
-the fixture the runtime keystone test loads.
+The reference plugin is the fixture the runtime keystone test loads, and
+`browxai plugin init` writes a new plugin in the same layout.
+
+## Community plugins
+
+[`docs/plugins-community.md`](./plugins-community.md) lists plugins in a fixed
+entry format. It states what a listed plugin has to disclose (capabilities,
+network access, install scripts, dependencies) and how to submit one with a
+pull request. No third-party plugin is listed yet. A listing does not change a
+plugin's trust tier.
 
 ## Trust tiers
 

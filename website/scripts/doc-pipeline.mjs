@@ -34,6 +34,7 @@ export const linkMap = [
   [/\]\(\.\/plugins-first-party\.md\)/g, "](/plugins/first-party/)"],
   [/\]\(\.\/plugin-authoring\.md\)/g, "](/plugins/authoring/)"],
   [/\]\(\.\/plugin-governance\.md\)/g, "](/plugins/governance/)"],
+  [/\]\(\.\/plugins-community\.md\)/g, "](/plugins/community/)"],
   [/\]\(\/plugins\/?\)/g, "](/plugins/overview/)"],
   [/\]\(\/plugins-first-party\/?\)/g, "](/plugins/first-party/)"],
   [/\]\(\/plugin-authoring\/?\)/g, "](/plugins/authoring/)"],
@@ -101,6 +102,13 @@ export const htmlPages = [
     title: "Plugin governance",
     description: "How browxai plugins are reviewed, trust-tagged, and maintained over time.",
   },
+  {
+    src: "plugins-community.md",
+    out: "plugins/community.md",
+    title: "Community plugins",
+    description:
+      "The browxai plugin list: entry format, what a listed plugin has to disclose, and how to submit one by pull request.",
+  },
 ];
 
 // Agent-facing pages. These never render as HTML and are not in the human
@@ -128,6 +136,7 @@ const pageLinks = {
   "plugins-first-party.md": ["First-party plugins", "/plugins/first-party/"],
   "plugin-authoring.md": ["Authoring plugins", "/plugins/authoring/"],
   "plugin-governance.md": ["Plugin governance", "/plugins/governance/"],
+  "plugins-community.md": ["Community plugins", "/plugins/community/"],
   "agent-guidance.md": ["Agent guidance", `${GITHUB}/blob/main/docs/agent-guidance.md`],
 };
 

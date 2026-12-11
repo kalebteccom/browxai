@@ -344,7 +344,7 @@ function help(): number {
       `  upgrade [<pkg>]   upgrade one plugin (or all when omitted)\n` +
       `  sync              reconcile installed node_modules with plugins.json\n` +
       `  init <name>       scaffold a new plugin package (writes files, installs nothing)\n\n` +
-      `Every command writes to <workspace>/. Plugins are loaded once, when the\n` +
+      `Every command except init writes to <workspace>/. Plugins are loaded once, when the\n` +
       `server starts, so restart the server after any change.\n`,
   );
   return 0;

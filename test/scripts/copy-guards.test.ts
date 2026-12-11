@@ -16,6 +16,7 @@ const DOCS = [
   "agent-guidance",
   "plugin-authoring",
   "plugin-governance",
+  "plugins-community",
   "plugins-first-party",
   "plugins",
   "roadmap",

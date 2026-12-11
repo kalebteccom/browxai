@@ -26,6 +26,7 @@ const PUBLISHED_DOCS = [
   "agent-guidance.md",
   "plugin-authoring.md",
   "plugin-governance.md",
+  "plugins-community.md",
   "plugins-first-party.md",
   "plugins.md",
   "roadmap.md",
