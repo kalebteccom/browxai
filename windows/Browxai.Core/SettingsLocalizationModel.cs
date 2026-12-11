@@ -340,6 +340,16 @@ public static class SettingsLocalizationModel
                 strings.Text("windows.settings.err.export-failed"),
             "file-replace-failed" or "file-read-failed" =>
                 strings.Text("windows.settings.err.file-io"),
+            "rollback-incomplete" =>
+                strings.Text("windows.wizard.command.rollback-incomplete"),
+            "shim-remove-partial" =>
+                strings.Text("windows.wizard.command.remove-partial"),
+            "cannot-verify-shadowing" =>
+                strings.Text("windows.wizard.command.machine-path-unreadable"),
+            "combined-path-exceeds-2048" =>
+                strings.Text("windows.wizard.command.path-length-warning"),
+            "combined-path-too-long" =>
+                strings.Text("windows.wizard.command.path-too-long"),
             _ => strings.Text("windows.settings.err.generic"),
         };
     }

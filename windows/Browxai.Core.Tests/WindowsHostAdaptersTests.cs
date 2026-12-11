@@ -833,6 +833,13 @@ public sealed class WindowsHostAdaptersTests
             {
                 ["PATH"] = @"C:\Windows\System32",
                 ["NODE_OPTIONS"] = "--require C:\\evil\\preload.js",
+                ["NODE_EXTRA_CA_CERTS"] = @"C:\evil\ca.pem",
+                ["NODE_TLS_REJECT_UNAUTHORIZED"] = "0",
+                ["NODE_PATH"] = @"C:\evil\modules",
+                ["NODE_REPL_EXTERNAL_MODULE"] = @"C:\evil\repl.js",
+                ["NODE_DEBUG"] = "http,tls",
+                ["NODE_DEBUG_NATIVE"] = "fs",
+                ["node_debug_extra"] = "net",
                 ["BROWX_OPERATOR_TOKEN"] = "old-stolen-token-should-be-dropped",
                 ["BROWX_OPERATOR_SOCKET"] = @"\\.\pipe\evil-operator",
                 ["BROWX_DESKTOP_APPS_SOURCE"] = @"path:C:\Spoof\app.exe",
@@ -883,10 +890,33 @@ public sealed class WindowsHostAdaptersTests
 
             // Scrubbing checks (S10, S16):
             Assert.False(launcher.LastEnvSnapshot!.ContainsKey("NODE_OPTIONS"));
+            Assert.False(launcher.LastEnvSnapshot.ContainsKey("NODE_EXTRA_CA_CERTS"));
+            Assert.False(launcher.LastEnvSnapshot.ContainsKey("NODE_TLS_REJECT_UNAUTHORIZED"));
+            Assert.False(launcher.LastEnvSnapshot.ContainsKey("NODE_PATH"));
+            Assert.False(launcher.LastEnvSnapshot.ContainsKey("NODE_REPL_EXTERNAL_MODULE"));
+            Assert.False(launcher.LastEnvSnapshot.ContainsKey("NODE_DEBUG"));
+            Assert.False(launcher.LastEnvSnapshot.ContainsKey("NODE_DEBUG_NATIVE"));
+            Assert.False(launcher.LastEnvSnapshot.ContainsKey("node_debug_extra"));
             Assert.False(launcher.LastEnvSnapshot.ContainsKey("BROWX_DESKTOP_APPS_SOURCE"));
             Assert.False(launcher.LastEnvSnapshot.ContainsKey("BROWX_DESKTOP_APPS_TEAMS"));
             Assert.False(launcher.LastEnvSnapshot.ContainsKey("BROWX_CAPTCHA_API_KEY"));
             Assert.Equal("1", launcher.LastEnvSnapshot["BROWX_CONFIG_READONLY"]);
+
+            // Defense-in-depth Node env stripper parity with cli_shim.rs:
+            var directEnv = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["PATH"] = @"C:\Windows\System32",
+                ["node_options"] = "--require x",
+                ["NODE_EXTRA_CA_CERTS"] = @"C:\ca.pem",
+                ["Node_Tls_Reject_Unauthorized"] = "0",
+                ["NODE_PATH"] = @"C:\mod",
+                ["node_repl_external_module"] = @"C:\repl.js",
+                ["NODE_DEBUG"] = "http",
+                ["node_debug_custom"] = "net",
+            };
+            DaemonSupervisor.StripDangerousNodeEnv(directEnv);
+            Assert.Single(directEnv);
+            Assert.Equal(@"C:\Windows\System32", directEnv["PATH"]);
             Assert.Contains(@"path:C:\Inherited\ban.exe", launcher.LastEnvSnapshot["BROWX_DESKTOP_PERMABAN"]);
             Assert.Contains(@"path:C:\Mirrored\ban.exe", launcher.LastEnvSnapshot["BROWX_DESKTOP_PERMABAN"]);
 

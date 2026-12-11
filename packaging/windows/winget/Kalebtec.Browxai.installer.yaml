@@ -1,0 +1,17 @@
+# Template ONLY: optional winget installer manifest (RFC 0028 sections 8.4 and 12.2 Q8).
+# Replace every placeholder locally ONLY after a Store listing or signed release exists.
+# Never commit real Store PackageFamilyName overrides, certificates, or unverified hashes.
+PackageIdentifier: Kalebtec.Browxai.Placeholder
+PackageVersion: 0.0.0-placeholder
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.19041.0
+InstallerType: msstore
+Installers:
+  - Architecture: x64
+    InstallerType: msstore
+    MSStoreProductIdentifier: "000000000000"
+    PackageFamilyName: Kalebtec.Browxai.Placeholder_0000000000000
+    InstallerSha256: "0000000000000000000000000000000000000000000000000000000000000000"
+ManifestType: installer
+ManifestVersion: 1.6.0

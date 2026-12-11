@@ -661,11 +661,12 @@ public sealed class TrayFlyoutAndPromptTests
         Assert.Contains("Service: Running (PID 4242)", runningVm.FooterTooltipText, StringComparison.Ordinal);
         Assert.Contains("Seal store: cng-ksp", runningVm.FooterTooltipText, StringComparison.Ordinal);
 
-        // Right-click native fallback menu includes Stop Service, Open Browxai, Stop Desktop Helper (G13), Quit.
+        // Right-click native fallback menu includes Stop Service, Open Browxai, Set up again, Stop Desktop Helper (G13), Quit.
         var menu = TrayFlyoutModel.BuildNativeContextMenu(runningSnap);
         Assert.Equal(
-            [TrayActionKind.StopDaemon, TrayActionKind.OpenBrowxai, TrayActionKind.StopDesktopHelper, TrayActionKind.Quit],
+            [TrayActionKind.StopDaemon, TrayActionKind.OpenBrowxai, TrayActionKind.OpenWizard, TrayActionKind.StopDesktopHelper, TrayActionKind.Quit],
             menu.Select(m => m.Action).ToArray());
+        Assert.Equal("Set up again", menu[2].Label);
 
         // Stopped daemon + helper off -> Stopped red icon, Start Service, no Stop Desktop Helper item.
         var stoppedSnap = runningSnap with
@@ -676,7 +677,7 @@ public sealed class TrayFlyoutAndPromptTests
         Assert.Equal(TrayIconStatus.Stopped, TrayFlyoutModel.ComputeIconStatus(stoppedSnap));
         var stoppedMenu = TrayFlyoutModel.BuildNativeContextMenu(stoppedSnap);
         Assert.Equal(
-            [TrayActionKind.StartDaemon, TrayActionKind.OpenBrowxai, TrayActionKind.Quit],
+            [TrayActionKind.StartDaemon, TrayActionKind.OpenBrowxai, TrayActionKind.OpenWizard, TrayActionKind.Quit],
             stoppedMenu.Select(m => m.Action).ToArray());
 
         // Seal failure triggers Warning amber icon.

@@ -1,0 +1,24 @@
+# Template ONLY: optional winget default locale manifest (RFC 0028 section 8.4).
+PackageIdentifier: Kalebtec.Browxai.Placeholder
+PackageVersion: 0.0.0-placeholder
+PackageLocale: en-US
+Publisher: Kalebtec (Placeholder)
+PublisherUrl: https://browxai.com
+PublisherSupportUrl: https://github.com/kalebteccom/browxai/issues
+PrivacyUrl: https://browxai.com/privacy
+PackageName: Browxai
+PackageUrl: https://browxai.com
+License: MIT
+LicenseUrl: https://github.com/kalebteccom/browxai/blob/main/LICENSE
+ShortDescription: Browser control for AI agents, hosted by a native Windows app.
+Description: >-
+  Browxai is an MCP-native browser and desktop control server with a native
+  Windows system tray host, owner-authenticated approvals, and companion
+  Settings window.
+Tags:
+  - mcp
+  - browser-automation
+  - ai-agent
+  - developer-tools
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

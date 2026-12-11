@@ -18,6 +18,7 @@ import { pinFor } from "./helper-pins-data.js";
 import {
   connectVerifiedWindowsPipe,
   isValidWindowsPipeHelperPin,
+  PACKAGED_WINDOWS_HELPER_REL_PATH,
   readVerifiedWindowsPipeEndpoint,
   readVerifiedWindowsPipeEndpointSync,
   resolveInstalledWindowsPipeHelper,
@@ -28,6 +29,7 @@ import {
   WINDOWS_PIPE_VERIFIED_MARKER,
   type WindowsPipeHelperPin,
 } from "./windows-pipe-client.js";
+import { STAGED_DESKTOP_HELPER_REL_PATH } from "../../scripts/windows/verify-msix-payload.mjs";
 import { formatHardenedWindowsPipeName } from "./windows-pipe.js";
 import { serializePipeEndpointJson } from "./windows-pipe-endpoint.js";
 
@@ -175,6 +177,44 @@ describe("connectVerifiedWindowsPipe", () => {
     expect(verifyHelperPinSync(staged!.path, pin)).toBe(true);
     staged!.cleanup();
     expect(existsSync(staged!.path)).toBe(false);
+  });
+
+  it("resolves the MSIX staged helper path matching verify-msix-payload from both package root and Resources/app", () => {
+    expect(PACKAGED_WINDOWS_HELPER_REL_PATH).toBe(STAGED_DESKTOP_HELPER_REL_PATH);
+    expect(PACKAGED_WINDOWS_HELPER_REL_PATH).toBe("Resources/helpers/browxai-desktop-helper.exe");
+
+    const msixRoot = mkdtempSync(join(tmpdir(), "browxai-msix-helper-"));
+    tempDirs.push(msixRoot);
+    const emptyHome = mkdtempSync(join(tmpdir(), "browxai-empty-home-"));
+    tempDirs.push(emptyHome);
+
+    const stagedHelper = join(msixRoot, ...PACKAGED_WINDOWS_HELPER_REL_PATH.split("/"));
+    mkdirSync(join(msixRoot, "Resources", "helpers"), { recursive: true });
+    mkdirSync(join(msixRoot, "Resources", "app"), { recursive: true });
+    const payload = Buffer.from("msix-bundled-desktop-helper-binary");
+    writeFileSync(stagedHelper, payload);
+    const pin: WindowsPipeHelperPin = {
+      sha256: createHash("sha256").update(payload).digest("hex"),
+      bytes: payload.byteLength,
+    };
+
+    // Direct MSIX package root lookup
+    expect(
+      resolveInstalledWindowsPipeHelper({
+        home: emptyHome,
+        packageRoot: msixRoot,
+        expectedPin: pin,
+      }),
+    ).toBe(stagedHelper);
+
+    // Bundled Node CLI lookup (pkgRoot = <msixRoot>/Resources/app)
+    expect(
+      resolveInstalledWindowsPipeHelper({
+        home: emptyHome,
+        packageRoot: join(msixRoot, "Resources", "app"),
+        expectedPin: pin,
+      }),
+    ).toBe(stagedHelper);
   });
 
   it("refuses malformed, remote, or traversal pipe paths before spawning anything", async () => {

@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Browxai Windows MSIX package manifest template (RFC 0028 sections 7.1, 7.2, 8.2, 8.5).
+
+  Placeholder identity ONLY:
+  - Identity Name, Publisher, PublisherDisplayName, and Version hold clearly fake
+    placeholders in version control.
+  - scripts/windows/build-msix-unsigned.ps1 stamps the 4-part MSIX version from
+    package.json and keeps the placeholder identity for CI/dev builds unless a
+    release operator supplies Store-reserved values locally during submission.
+  - NEVER commit a real Microsoft Store Publisher CN, certificate, .pfx, .cer,
+    thumbprint, or Partner Center credential to this repository.
+
+  Embedded-browser exclusion:
+  - Zero embedded browser engine dependencies, extensions, or runtime components
+    are declared or shipped by Browxai.App.
+
+  Minimal capability justification (RFC 0028 sections 7.2 and 8.5):
+  - rescap:runFullTrust: REQUIRED so the medium-integrity (asInvoker) Browxai tray
+    and daemon host can spawn bundled Resources\node\node.exe, user-installed
+    browsers, adb, and the desktop helper, and host owner-only local named pipes.
+  - No broadFileSystemAccess, no unvirtualizedResources, no webcam, no microphone,
+    no location, and no internetClientServer or privateNetworkClientServer
+    capabilities are declared.
+  - Standard MSIX package-private AppData virtualization is kept enabled (no
+    FileSystemWriteVirtualization bypass and no unvirtualizedResources capability).
+    Every process inside the MSIX package (Browxai.App.exe, the Rust desktop
+    helper, bundled Resources\node\node.exe, and Resources\bin\browxai.exe via
+    AppExecutionAlias) shares a consistent transparently-virtualized view of
+    %LOCALAPPDATA% and %APPDATA% under the package LocalCache, while outside-
+    package tools see the unpackaged tree. browxai.exe (AppExecutionAlias) is
+    the supported CLI entry point for reaching a packaged daemon.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap5 desktop rescap">
+
+  <Identity
+    Name="Kalebtec.Browxai.Placeholder"
+    Publisher="CN=PlaceholderPublisher"
+    Version="0.0.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Browxai</DisplayName>
+    <PublisherDisplayName>Kalebtec (Placeholder)</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily
+      Name="Windows.Desktop"
+      MinVersion="10.0.19041.0"
+      MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+    <Resource Language="es-ES" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="BrowxaiApp"
+      Executable="Browxai.App.exe"
+      EntryPoint="Windows.FullTrustApplication">
+
+      <uap:VisualElements
+        DisplayName="Browxai"
+        Description="Browser control for AI agents"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+
+      <Extensions>
+        <desktop:Extension
+          Category="windows.startupTask"
+          Executable="Browxai.App.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask
+            TaskId="BrowxaiStartupTask"
+            Enabled="false"
+            DisplayName="Browxai" />
+        </desktop:Extension>
+
+        <uap5:Extension
+          Category="windows.appExecutionAlias"
+          Executable="Resources\bin\browxai.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="browxai.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

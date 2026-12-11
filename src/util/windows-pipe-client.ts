@@ -23,7 +23,7 @@ import {
 import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { pinFor } from "./helper-pins-data.js";
@@ -45,6 +45,9 @@ export const WINDOWS_PIPE_CLIENT_UNAVAILABLE =
 const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
 const HELPER_EXE_NAME = "browxai-desktop-helper.exe";
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+/** Canonical POSIX relative path of the bundled desktop helper inside the Windows MSIX package. */
+export const PACKAGED_WINDOWS_HELPER_REL_PATH = `Resources/helpers/${HELPER_EXE_NAME}`;
 
 /** SHA-256 digest + exact byte length pin for the Windows pipe verifier binary. */
 export interface WindowsPipeHelperPin {
@@ -314,11 +317,22 @@ export function resolveInstalledWindowsPipeHelper(
 
   // Never read process.env.LOCALAPPDATA or BROWX_DESKTOP_HELPER_PATH here;
   // derive known user-local paths exclusively from OS homedir() and package root.
-  const candidates: string[] = [
+  const packagedRelParts = PACKAGED_WINDOWS_HELPER_REL_PATH.split("/");
+  const candidates: string[] = [join(pkgRoot, ...packagedRelParts)];
+  if (
+    basename(pkgRoot).toLowerCase() === "app" &&
+    basename(dirname(pkgRoot)).toLowerCase() === "resources"
+  ) {
+    // Inside an MSIX install, import.meta.url sits under <msixRoot>/Resources/app/dist/,
+    // so pkgRoot is <msixRoot>/Resources/app and the sibling helper lives at
+    // <msixRoot>/Resources/helpers/browxai-desktop-helper.exe.
+    candidates.push(join(resolve(pkgRoot, "..", ".."), ...packagedRelParts));
+  }
+  candidates.push(
     join(pkgRoot, "helpers", "desktop", "bin", HELPER_EXE_NAME),
     join(home, ".browxai-helpers", "bin", HELPER_EXE_NAME),
     join(home, "AppData", "Local", "Browxai", "bin", HELPER_EXE_NAME),
-  ];
+  );
   for (const candidate of candidates) {
     if (checkPin(candidate, pin)) return candidate;
   }
