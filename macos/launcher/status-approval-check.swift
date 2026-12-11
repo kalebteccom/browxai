@@ -179,10 +179,10 @@ extension StatusModelCheck {
             approvalRequest(app: "company.thebrowser.Browser", category: "browser", session: "research", tool: "desktop_app_launch", rememberable: true),
             facts: sampleArcFacts, strings: .englishFallback)
         check(
-            launchRem.canRemember && launchRem.alwaysLabel == "Always allow Arc"
-                && launchRem.alwaysHelp == "AI can open Arc without asking. Remove in Settings > Desktop Apps. Notices on use."
+            launchRem.canRemember && launchRem.alwaysLabel == "Don't ask again for Arc"
+                && launchRem.alwaysHelp == "AI opens Arc with no prompt. Each use is noted. Remove in Settings > Desktop Apps."
                 && launchRem.informative.contains("Arc is a browser. AI can see pages and your signed-in accounts."),
-            "tool launch: P8 signed high-reach browser with rememberable offers Always allow with risk warning and high-reach help")
+            "tool launch: P8 signed high-reach browser with rememberable offers the no-prompt checkbox with risk warning and high-reach help")
 
         // Normal app launch STILL requires owner authentication in P5!
         let offList = buildApprovalAlert(
@@ -191,9 +191,9 @@ extension StatusModelCheck {
         check(
             offList.title == "Let AI open Notes?" && offList.needsOwnerAuthentication
                 && offList.authenticationReason == "let AI open Notes"
-                && offList.alwaysAuthenticationReason == "always allow Notes",
+                && offList.alwaysAuthenticationReason == "stop asking for Notes",
             "tool launch: normal app still requires owner auth and has always reason")
-        check(offList.canRemember && offList.alwaysLabel == "Always allow Notes", "tool launch: signed normal app offers Always allow")
+        check(offList.canRemember && offList.alwaysLabel == "Don't ask again for Notes", "tool launch: signed normal app offers the no-prompt checkbox")
         check(!offList.informative.contains("com.example.Notes"), "tool launch: bundle ID never appears in prompt")
 
         for r in [OwnerAuthenticationResult.cancelled, .failed, .unavailable] {
@@ -273,8 +273,8 @@ extension StatusModelCheck {
             check(content.needsOwnerAuthentication, "category: \(category) needs owner authentication")
             check(
                 content.canRemember
-                    && content.alwaysHelp == "AI can open Example without asking. Remove in Settings > Desktop Apps. Notices on use.",
-                "category: \(category) offers Always allow with high-reach help in P8")
+                    && content.alwaysHelp == "AI opens Example with no prompt. Each use is noted. Remove in Settings > Desktop Apps.",
+                "category: \(category) offers the no-prompt checkbox with high-reach help in P8")
             let preP8 = buildApprovalAlert(
                 approvalRequest(app: "com.example.App", category: category, rememberable: true),
                 facts: exampleFacts, strings: .englishFallback, highReachAlwaysAllowEnabled: false)
@@ -393,7 +393,7 @@ extension StatusModelCheck {
         }
         check(approvalAuthenticationNotice(.authenticated, strings: .englishFallback) == nil, "notice: authenticated says nothing")
         check(
-            desktopPersistSavedNotice(appName: "Notes", strings: .englishFallback) == "Notes was added to Always Allowed Apps."
+            desktopPersistSavedNotice(appName: "Notes", strings: .englishFallback) == "Notes now opens without asking."
                 && desktopPersistFailedNotice(appName: "Notes", strings: .englishFallback) == "Allowed Notes once, but couldn't save it. Next time will ask.",
             "notice: persist saved and persist failed match catalog")
         check(
@@ -432,15 +432,15 @@ extension StatusModelCheck {
         check(approvalCanRemember(normalRem, facts: devFacts, alwaysAllowOfferEnabled: true), "rememberable: Developer ID normal app is rememberable")
         let offered = buildApprovalAlert(normalRem, facts: devFacts, strings: .englishFallback, alwaysAllowOfferEnabled: true)
         check(
-            offered.canRemember && offered.alwaysLabel == "Always allow Notes"
-                && offered.alwaysHelp == "Skip future prompts for Notes. Remove anytime in Settings > Desktop Apps."
-                && offered.alwaysAuthenticationReason == "always allow Notes",
+            offered.canRemember && offered.alwaysLabel == "Don't ask again for Notes"
+                && offered.alwaysHelp == "Adds Notes to Apps that open without asking. Remove it in Settings > Desktop Apps."
+                && offered.alwaysAuthenticationReason == "stop asking for Notes",
             "rememberable: checkbox label, help, and always Touch ID reason are filled")
         let offeredContent = promptContent(fromApproval: offered)
         check(
             offeredContent.accessory == .alwaysAllow(
-                label: "Always allow Notes",
-                help: "Skip future prompts for Notes. Remove anytime in Settings > Desktop Apps."),
+                label: "Don't ask again for Notes",
+                help: "Adds Notes to Apps that open without asking. Remove it in Settings > Desktop Apps."),
             "rememberable: PromptContent carries alwaysAllow accessory")
 
         // HARD INVARIANT: unsigned / ad-hoc / invalid / missing app MUST NEVER be rememberable!
@@ -599,7 +599,7 @@ extension StatusModelCheck {
         f = flow()
         _ = f.present(notes)
         check(
-            f.alertReturned(id: "n", .allowAlways) == [.authenticate(id: "n", reason: "always allow Notes")],
+            f.alertReturned(id: "n", .allowAlways) == [.authenticate(id: "n", reason: "stop asking for Notes")],
             "flow: Always allow uses the always Touch ID reason")
         check(
             f.authenticationFinished(id: "n", .authenticated) == [.persistAlwaysAllow(id: "n", bundleID: "com.example.Notes")],
@@ -608,7 +608,7 @@ extension StatusModelCheck {
         check(
             f.persistenceFinished(id: "n", .saved) == [
                 .answer(id: "n", OperatorUIAnswer(decision: .approve, remember: .saved)),
-                .notice("Notes was added to Always Allowed Apps."),
+                .notice("Notes now opens without asking."),
             ],
             "flow: persist saved answers approve with remember=saved and saved notice")
         check(f.phase == .idle, "flow: returns to idle after persist saved")
@@ -679,7 +679,7 @@ extension StatusModelCheck {
         _ = f.authenticationFinished(id: "n", .authenticated)
         _ = f.dismissed(id: "n", cause: .daemonTimeout)
         check(
-            f.persistenceFinished(id: "n", .saved) == [.notice("Notes was added to Always Allowed Apps.")] && f.phase == .idle,
+            f.persistenceFinished(id: "n", .saved) == [.notice("Notes now opens without asking.")] && f.phase == .idle,
             "flow: committed late persist after abandon still emits saved notice with no duplicate answer")
 
         // (c) Abandoned while authenticating -> cancels auth, NEVER starts persist!
@@ -830,7 +830,7 @@ extension StatusModelCheck {
         // Simulate committed-before-cancel late .saved arrival: must still post saved notice, with ZERO answers sent!
         fakeWriter.finish(.saved)
         check(
-            answers.isEmpty && notices.last == "Notes was added to Always Allowed Apps.",
+            answers.isEmpty && notices.last == "Notes now opens without asking.",
             "coordinator cancel: committed late save posts visible notice and sends no duplicate answer")
     }
 
@@ -977,7 +977,7 @@ extension StatusModelCheck {
         check(ui.sync { presenter.shown.last?.canRemember } == true, "e2e always saved: checkbox offered for signed normal app")
         ui.sync { presenter.press(.allowAlways) }
         check(eventually { ui.sync { auth.isUp } }, "e2e always saved: Always allow asks for Touch ID")
-        check(ui.sync { auth.reasons.last } == "always allow Notes", "e2e always saved: uses always Touch ID reason")
+        check(ui.sync { auth.reasons.last } == "stop asking for Notes", "e2e always saved: uses always Touch ID reason")
         ui.sync { auth.finish(.authenticated) }
         expectAnswer("req_e6", "approve", remember: "saved", "Always allow sends remember=saved after sealed write")
         if case .valid(let savedSettings) = readDaemonSettings(home: settingsHome) {
@@ -988,7 +988,7 @@ extension StatusModelCheck {
         } else {
             check(false, "e2e always saved: sealed settings file exists on disk")
         }
-        check(eventually { ui.sync { notices.last } == "Notes was added to Always Allowed Apps." }, "e2e always saved: saved notice recorded")
+        check(eventually { ui.sync { notices.last } == "Notes now opens without asking." }, "e2e always saved: saved notice recorded")
 
         // 7. Write-then-answer failure: locked keychain -> approve with remember: "failed" + persistFailed notice!
         keychain.readState = .locked
@@ -1034,12 +1034,12 @@ extension StatusModelCheck {
         check(
             ui.sync { presenter.shown.last?.accessory }
                 == .alwaysAllow(
-                    label: "Always allow Arc",
-                    help: "AI can open Arc without asking. Remove in Settings > Desktop Apps. Notices on use."),
+                    label: "Don't ask again for Arc",
+                    help: "AI opens Arc with no prompt. Each use is noted. Remove in Settings > Desktop Apps."),
             "e2e p8 high-reach: uses high-reach help line")
         ui.sync { presenter.press(.allowAlways) }
         check(eventually { ui.sync { auth.isUp } }, "e2e p8 high-reach: Always allow asks for Touch ID")
-        check(ui.sync { auth.reasons.last } == "always allow Arc", "e2e p8 high-reach: uses always Touch ID reason")
+        check(ui.sync { auth.reasons.last } == "stop asking for Arc", "e2e p8 high-reach: uses always Touch ID reason")
         ui.sync { auth.finish(.authenticated) }
         expectAnswer("req_e10_hr", "approve", remember: "saved", "P8 high-reach Always allow sends remember=saved after sealed write")
         if case .valid(let savedAfterHR) = readDaemonSettings(home: settingsHome) {

@@ -871,7 +871,7 @@ public sealed class SettingsEditSession
                 platform);
             diffs.Add(new SettingsDiffItem(
                 "desktop.apps",
-                TitleOf("desktop.apps", spec?.Title ?? "Allowed desktop apps"),
+                TitleOf("desktop.apps", "Apps that open without asking"),
                 SettingsWindowPane.DesktopApps,
                 FormatDesktopIdsDiff(_baseline.DesktopAlwaysAllow?.Select(e => e.Id), strings),
                 FormatDesktopIdsDiff(_pendingAlwaysAllow?.Select(e => e.Id), strings),

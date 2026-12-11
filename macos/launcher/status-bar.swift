@@ -183,7 +183,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
         runner.onCheckStarted = { [weak self] in self?.renderCurrentState() }
         runner.onManualRefused = { [weak self] decision in
-            guard let self = self, let line = updateRefusalMessage(decision, now: Date()) else { return }
+            guard let self = self, let line = updateRefusalMessage(decision, now: Date(), strings: self.currentAppStrings())
+            else { return }
             self.lastFeedback = ActionFeedback(message: line)
         }
         runner.start()
@@ -1131,7 +1132,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         runner.setAutoCheck(on) { [weak self] result in
             guard let self = self else { return }
             self.updateSavingToggle = false
-            self.lastFeedback = ActionFeedback(message: updateAutoCheckMessage(result, on: on))
+            self.lastFeedback = ActionFeedback(
+                message: updateAutoCheckMessage(result, on: on, strings: self.currentAppStrings()))
             self.renderCurrentState()
         }
     }
@@ -1228,7 +1230,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         companion.update(
             overview: buildCompanionOverview(
                 snapshot, pendingAction: pendingAction, feedback: lastFeedback,
-                updateHint: updateAvailableHint(updateModel),
+                updateHint: updateAvailableHint(updateModel, strings: currentAppStrings()),
                 finishSetupLine: currentFinishSetupLine(snapshot: snapshot)),
             cards: buildPermissionCards(snapshot, pendingAction: pendingAction),
             snippets: buildMcpSnippets(
@@ -1241,7 +1243,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             settings: buildCompanionSettings(
                 snapshot, pendingAction: pendingAction,
                 macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-                updates: updateSectionInput()),
+                updates: updateSectionInput(), strings: currentAppStrings()),
             capabilities: capabilityFiles.map {
                 buildCapabilityPane($0, busy: pendingAction != nil, report: lastCapabilityReport)
             },
@@ -1702,8 +1704,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             return
         }
         switch prepareDesktopListsChange(mutation, input: input, strings: strings) {
-        case .failure:
-            lastFeedback = ActionFeedback(message: strings.text("settings.desktopApps.applyFailed"))
+        case .failure(let refusal):
+            lastFeedback = ActionFeedback(message: desktopListsRefusalMessage(refusal, strings: strings))
             renderCurrentState()
         case .success(let prepared):
             runDesktopListsChangeGate(
@@ -1850,7 +1852,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         if let snapshot = lastSnapshot {
             model = buildPopoverModel(
                 snapshot, pendingAction: pendingAction, feedback: lastFeedback,
-                updateHint: updateAvailableHint(updateModel),
+                updateHint: updateAvailableHint(updateModel, strings: strings),
                 finishSetupLine: currentFinishSetupLine(snapshot: snapshot),
                 strings: strings)
         } else {

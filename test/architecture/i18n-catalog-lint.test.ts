@@ -459,8 +459,8 @@ describe("CLI catalogs: copy rules", () => {
 });
 
 describe("RFC 0025 desktop/prompt/settings catalogs (Section 5.3)", () => {
-  it("contains all 208 desktop/prompt/settings/agent keys with 1:1 en/es parity", () => {
-    expect(DESKTOP_KEYS.length).toBe(208);
+  it("contains all 219 desktop/prompt/settings/agent keys with 1:1 en/es parity", () => {
+    expect(DESKTOP_KEYS.length).toBe(219);
     expect(Object.keys(DESKTOP_ES).sort()).toEqual([...DESKTOP_KEYS].sort());
   });
 
@@ -576,6 +576,22 @@ describe("RFC 0025 desktop/prompt/settings catalogs (Section 5.3)", () => {
           ).toBeLessThanOrEqual(600);
         }
       }
+    },
+  );
+
+  it.each(["en", "es"] as const)(
+    "%s no person-facing desktop string calls the no-prompt list an allow list",
+    (lang) => {
+      // The list holds apps that open without asking. Every other app is still allowed.
+      const allowWording =
+        /\b(?:always[- ]allow(?:ed)?|permanent allow|permitir siempre|siempre permitid[oa]s?)\b/i;
+      const hits = DESKTOP_KEYS.filter(
+        (k) => !k.startsWith("agent.") && allowWording.test(CATALOGS[lang][k]!),
+      );
+      expect(hits).toEqual([]);
+      expect(CATALOGS[lang]["settings.desktopApps.allow.title"]).toBe(
+        lang === "en" ? "Apps that open without asking" : "Apps que se abren sin preguntar",
+      );
     },
   );
 

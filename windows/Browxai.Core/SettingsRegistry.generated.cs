@@ -374,7 +374,7 @@ public static class SettingsRegistry
             Gate: SettingGate.Owner, OwnerValues: [],
             OnInvalid: SettingOnInvalid.FailClosed, Restart: SettingRestart.Daemon,
             Pane: SettingPane.DesktopApps, Control: "app-list",
-            Title: "Allowed desktop apps", Keywords: ["desktop", "apps", "bundle", "allowlist"],
+            Title: "Apps that open without asking", Keywords: ["desktop", "apps", "bundle", "prompt", "skip", "allow"],
             Exportable: false, Status: SettingStatus.Settable, HardLine: null),
         new SettingSpec(
             Id: "desktop.permaban", Env: "BROWX_DESKTOP_PERMABAN", ConfigKey: null, FileKey: SettingTopLevelFileKey.DesktopPermaban,
@@ -1085,7 +1085,7 @@ public static class SettingsRegistry
             Gate: SettingGate.None, OwnerValues: [],
             OnInvalid: SettingOnInvalid.FailClosed, Restart: SettingRestart.Daemon,
             Pane: null, Control: null,
-            Title: "Launcher handoff of file-sourced allowed desktop apps", Keywords: [],
+            Title: "Launcher handoff of file-sourced desktop apps that open without asking", Keywords: [],
             Exportable: false, Status: SettingStatus.NotASetting, HardLine: null),
         new SettingSpec(
             Id: "internal.desktopAppsTeams", Env: "BROWX_DESKTOP_APPS_TEAMS", ConfigKey: null, FileKey: null,
@@ -1094,7 +1094,7 @@ public static class SettingsRegistry
             Gate: SettingGate.None, OwnerValues: [],
             OnInvalid: SettingOnInvalid.FailClosed, Restart: SettingRestart.Daemon,
             Pane: null, Control: null,
-            Title: "Launcher handoff of verified signer team IDs for allowed desktop apps", Keywords: [],
+            Title: "Launcher handoff of verified signer team IDs for desktop apps that open without asking", Keywords: [],
             Exportable: false, Status: SettingStatus.NotASetting, HardLine: null),
         new SettingSpec(
             Id: "internal.desktopAppsExpires", Env: "BROWX_DESKTOP_APPS_EXPIRES", ConfigKey: null, FileKey: null,

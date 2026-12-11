@@ -23,6 +23,13 @@
 //
 // Built-in bans (desktop-permaban.ts) and person bans (BROWX_DESKTOP_PERMABAN)
 // apply in every mode and override Permanent Allow with no prompt.
+//
+// What "Permanent Allow" means to a person: the app shows it as "Apps that open
+// without asking". It never decides whether an app is allowed. Every app that is
+// not blocked is allowed; the list only decides whether a person is asked first.
+// A high-reach app the person added from Settings (R5) opens with no prompt, an
+// audit line and a passive notice; one listed only through the environment (R7)
+// still asks.
 
 import type { DesktopAppVerb, DesktopAppVerdict, DesktopPlatform } from "../../desktop-types.js";
 import { APPS_ENV, notAllowlistedError, onDesktopList } from "./desktop-config.js";

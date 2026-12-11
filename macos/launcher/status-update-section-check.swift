@@ -45,6 +45,7 @@ extension StatusModelCheck {
         checkUpdateSectionHints()
         checkUpdateSectionToggleWrite()
         checkUpdateSectionCopy()
+        checkUpdateStates()
     }
 
     // MARK: - The command
@@ -95,9 +96,9 @@ extension StatusModelCheck {
             ("file: not modified", sectionModel(.idle, lastCheck: UpdateLastCheck(at: parseUpdateTimestamp("2026-12-05T08:30:00Z")!, result: .notModified, failures: 0)), false,
                 "Browxai 0.26.3 is up to date. Last checked 08:30."),
             ("file: available", sectionModel(.idle, lastCheck: UpdateLastCheck(at: parseUpdateTimestamp("2026-12-05T08:30:00Z")!, result: .available, failures: 0)), false,
-                "The last check at 08:30 found a newer version. Check again to see it."),
+                "Not checked since Browxai started. The last check, at 08:30, found a newer version."),
             ("file: failed", sectionModel(.idle, lastCheck: UpdateLastCheck(at: parseUpdateTimestamp("2026-12-05T08:30:00Z")!, result: .failed, failures: 2)), false,
-                "The last check at 08:30 got no answer."),
+                "The last check, at 08:30, got no answer."),
             ("available", sectionModel(.available(version: "0.27.0")), false, "Browxai 0.27.0 is available."),
             ("downloading", sectionModel(.downloading(version: "0.27.0")), false, "Downloading 0.27.0..."),
             ("verifying", sectionModel(.verifying(version: "0.27.0")), false, "Verifying 0.27.0..."),
@@ -109,9 +110,9 @@ extension StatusModelCheck {
                 "Could not reach GitHub. Last checked 11:02."),
             ("offline, no report", sectionModel(.failed(code: "offline")), false, "Could not reach GitHub."),
             ("http 500", sectionModel(.failed(code: "http-500"), report: sectionReport(.failed(.status(500)), phase: .failed(code: "http-500"))), false,
-                "The update check failed: GitHub answered with status 500. Last checked 11:02."),
+                "GitHub had a problem and could not answer. Last checked 11:02."),
             ("tls", sectionModel(.failed(code: "tls"), report: sectionReport(.failed(.transport(.tls)), phase: .failed(code: "tls"))), false,
-                "The update check failed: the secure connection to GitHub was refused. Last checked 11:02."),
+                "The secure connection to GitHub was refused. Last checked 11:02."),
             ("rate limited", sectionModel(.failed(code: "rate-limited"), report: sectionReport(.rateLimited(until: parseUpdateTimestamp("2026-12-05T13:00:00Z")!), phase: .failed(code: "rate-limited"))), false,
                 "GitHub asked Browxai to wait. The next check can run after 13:00."),
             ("rate limited, no report", sectionModel(.failed(code: "rate-limited")), false, "GitHub asked Browxai to wait."),
@@ -121,28 +122,37 @@ extension StatusModelCheck {
             check(got == expected, "status line: \(name), got \(got)")
         }
 
-        let reasons: [(String, String)] = [
-            ("offline", "GitHub could not be reached"),
-            ("timed-out", "GitHub could not be reached"),
-            ("tls", "the secure connection to GitHub was refused"),
-            ("redirect-refused", "GitHub sent Browxai to an address it does not accept"),
-            ("too-large", "the answer was larger than 1 MB"),
-            ("authentication-required", "GitHub asked for a sign-in"),
-            ("bad-url", "the request address was not https"),
-            ("unexpected-not-modified", "GitHub's answer did not match the request"),
-            ("running-unknown", "this copy's version could not be read"),
-            ("unknown-architecture", "this copy's architecture could not be read"),
-            ("http-404", "GitHub answered with status 404"),
-            ("network-7", "network error 7"),
-            ("something-new", "error something-new"),
+        let reasons: [(String, String, String?)] = [
+            ("offline", "Could not reach GitHub.", "Check your internet connection, then try again."),
+            ("timed-out", "Could not reach GitHub.", "Check your internet connection, then try again."),
+            ("tls", "The secure connection to GitHub was refused.", "Check any VPN or proxy and your Mac's date and time, then try again."),
+            ("redirect-refused", "GitHub sent Browxai to an address it does not accept.", "Open the release page to look for a newer version yourself."),
+            ("too-large", "GitHub's answer was larger than Browxai accepts.", "Open the release page to look for a newer version yourself."),
+            ("authentication-required", "GitHub asked for a sign-in, which Browxai does not do.", "Open the release page to look for a newer version yourself."),
+            ("bad-url", "GitHub's answer did not match the request.", "Try again in a few minutes."),
+            ("unexpected-not-modified", "GitHub's answer did not match the request.", "Try again in a few minutes."),
+            ("running-unknown", "Browxai could not read its own version.", "Open the release page to look for a newer version yourself."),
+            ("unknown-architecture", "Browxai could not tell which kind of Mac this is.", "Open the release page to look for a newer version yourself."),
+            ("http-404", "GitHub could not find the latest release.", "Open the release page to look for a newer version yourself."),
+            ("http-500", "GitHub had a problem and could not answer.", "Try again in a few minutes."),
+            ("http-503", "GitHub had a problem and could not answer.", "Try again in a few minutes."),
+            ("http-403", "GitHub refused the request.", "Try again in a few minutes."),
+            ("http-418", "GitHub gave an answer Browxai does not understand.", "Open the release page to look for a newer version yourself."),
+            ("network-7", "A network error stopped the check.", "Check your internet connection, then try again."),
+            ("no-download", "A newer version of Browxai was released, but it has no download for this Mac that Browxai accepts.", "Open the release page to look for a newer version yourself."),
+            ("unreadable", "GitHub's answer about the latest release could not be read.", "Open the release page to look for a newer version yourself."),
+            ("something-new", "The update check did not finish.", "Try again in a few minutes."),
         ]
-        for (code, expected) in reasons {
-            check(updateFailureReason(code) == expected, "status line: reason for \(code)")
+        for (code, sentence, advice) in reasons {
+            let copy = updateFailureCopy(code)
+            check(copy.sentence == sentence && copy.advice == advice, "status line: words for \(code), got \(copy)")
+            // No code, status number or error name in what a person reads.
+            check(!copy.sentence.contains(code) && !copy.sentence.unicodeScalars.contains { $0.properties.numericType != nil }, "status line: \(code) shows no raw code or number")
         }
         // Every transport failure code has words of its own.
-        let failures: [UpdateTransportFailure] = [.offline, .timedOut, .tls, .redirectRefused, .tooLarge, .authenticationRequired, .badURL]
+        let failures: [UpdateTransportFailure] = [.offline, .timedOut, .tls, .redirectRefused, .tooLarge, .authenticationRequired, .badURL, .other(9)]
         for f in failures {
-            check(!updateFailureReason(f.code).hasPrefix("error "), "status line: \(f.code) is named")
+            check(updateFailureCopy(f.code).sentence != "The update check did not finish.", "status line: \(f.code) is named")
         }
 
         check(updateTimeText(fetchNow, now: fetchNow, timeZone: sectionUTC) == "12:00", "time: today is the clock only")
@@ -172,8 +182,8 @@ extension StatusModelCheck {
         let section = buildUpdateSection(sectionInput(model))
         check(currentUpdateOffer(model) == offer, "offer: the current offer is the report's")
         check(section.availableVersion == "0.27.0", "offer: the version is shown")
-        check(section.availableDetail == "This version cannot install updates. The release page has the download.", "offer: the short line")
-        check(section.releaseNotes?.viewOnGitHub == CompanionButton(title: "View on GitHub", action: .openReleaseNotes(tag: "v0.27.0"), enabled: true), "offer: View on GitHub opens the pinned page")
+        check(section.availableDetail == "This version of Browxai can't install updates yet. Download 0.27.0 from the release page, then replace Browxai in Applications.", "offer: what to do, in a line")
+        check(section.releaseNotes?.viewOnGitHub == CompanionButton(title: "Open release page", action: .openReleaseNotes(tag: "v0.27.0"), enabled: true), "offer: Open release page opens the pinned page")
         check(section.releaseNotes?.text == "Notes." && section.releaseNotes?.note == nil, "offer: the notes are shown as text")
         check(section.installAction == nil, "offer: no install action in this version")
         check(releaseNotesURL(tag: "v0.27.0") == "https://github.com/kalebteccom/browxai/releases/tag/v0.27.0", "offer: the tag's pinned page")
@@ -188,6 +198,7 @@ extension StatusModelCheck {
         forged.htmlURL = "https://example.invalid/releases/tag/v0.27.0"
         let forgedSection = buildUpdateSection(sectionInput(sectionModel(phase, report: sectionReport(.answered(.offer(forged), notModified: false), phase: phase))))
         check(forgedSection.availableVersion == "0.27.0" && forgedSection.releaseNotes?.viewOnGitHub == nil, "offer: a forged html_url gets no link")
+        check(forgedSection.availableDetail == "This version of Browxai can't install updates yet. Download 0.27.0 from \(releaseNotesURLString), then replace Browxai in Applications.", "offer: with no button the page is shown as text")
         // A tag the latest channel refuses never becomes a link.
         var odd = offer
         odd.tag = "v0.27.0-next.1"
@@ -220,14 +231,14 @@ extension StatusModelCheck {
         check(on.autoCheck.title == "Check for updates automatically", "toggle: title")
         check(on.autoCheck.isOn && on.autoCheck.enabled, "toggle: on and enabled")
         check(on.autoCheck.action == .setUpdateAutoCheck(false), "toggle: flipping on asks for off")
-        check(on.autoCheck.detail == updateAutoCheckOnDetail, "toggle: on detail")
+        check(on.autoCheck.detail == "Browxai asks GitHub once a day whether a newer version exists. It sends nothing about you. A new version shows up a day after its release, or at once when you press Check for Updates...", "toggle: on detail")
         let off = buildUpdateSection(sectionInput(sectionModel(.idle, autoCheck: false)))
         check(!off.autoCheck.isOn && off.autoCheck.enabled, "toggle: off and enabled")
         check(off.autoCheck.action == .setUpdateAutoCheck(true), "toggle: flipping off asks for on")
-        check(off.autoCheck.detail == updateAutoCheckOffDetail, "toggle: off detail")
+        check(off.autoCheck.detail == "Browxai makes no update request until you press Check for Updates...", "toggle: off detail")
         let problem = buildUpdateSection(sectionInput(sectionModel(.idle, autoCheck: false, problem: "The update state file could not be used.")))
         check(!problem.autoCheck.isOn && !problem.autoCheck.enabled && problem.autoCheck.action == .none, "toggle: a state file problem locks it off")
-        check(problem.autoCheck.detail == updateAutoCheckLockedDetail, "toggle: locked detail")
+        check(problem.autoCheck.detail == "Fix or remove the update state file to change this.", "toggle: locked detail")
         check(problem.problem == "The update state file could not be used.", "toggle: the problem is shown in full")
         check(on.problem == nil, "toggle: no problem row with a good file")
         let saving = buildUpdateSection(sectionInput(sectionModel(.idle), saving: true))
@@ -240,7 +251,7 @@ extension StatusModelCheck {
         for s in [on, off, problem, saving, early] {
             check(s.autoInstall.title == "Install updates automatically", "auto install: title")
             check(!s.autoInstall.isOn && !s.autoInstall.enabled && s.autoInstall.action == .none, "auto install: off and disabled")
-            check(s.autoInstall.detail == "Not available yet. This version can check for updates but cannot install them.", "auto install: the reason")
+            check(s.autoInstall.detail == "Not available yet. This version of Browxai can check for updates but can't install them.", "auto install: the reason")
         }
     }
 
@@ -378,16 +389,17 @@ extension StatusModelCheck {
 
         check(onboardingUpdateCheckNote.contains("once a day") && onboardingUpdateCheckNote.contains("nothing about you") && onboardingUpdateCheckNote.contains("Settings"), "welcome: the update line says what, how often and where to turn it off")
 
+        let section = buildUpdateSection(sectionInput(sectionModel(.idle)))
         var texts = [
-            updateCheckButtonTitle, updateAutoCheckTitle, updateAutoInstallTitle, updateAutoCheckOnDetail,
-            updateAutoCheckOffDetail, updateAutoCheckLockedDetail, updateAutoInstallDetail, updateAvailableDetail,
-            onboardingUpdateCheckNote, updateAutoCheckRefusal,
+            updateCheckButtonTitle, section.autoCheck.title, section.autoInstall.title, section.autoCheck.detail,
+            section.autoInstall.detail, onboardingUpdateCheckNote, updateAutoCheckRefusal,
         ]
         for kind in UpdatePhaseKind.allCases {
             texts.append(updateStatusLine(sectionInput(sectionModel(samplePhase(kind)))))
         }
-        for code in ["offline", "tls", "http-500", "rate-limited"] {
+        for code in ["offline", "tls", "http-500", "rate-limited", "no-download", "unreadable"] {
             texts.append(updateStatusLine(sectionInput(sectionModel(.failed(code: code)))))
+            texts.append(contentsOf: [updateFailureCopy(code).sentence, updateFailureCopy(code).advice ?? ""])
         }
         let pressure = ["\u{2014}", "rather than", "not just", "now!", "urgent", "important", "recommended", "should update", "out of date", "outdated"]
         for text in texts {

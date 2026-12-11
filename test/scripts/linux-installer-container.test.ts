@@ -100,6 +100,8 @@ describe("the container scripts", () => {
       "is already installed",
       "upgrade from",
       "corrupted tarball",
+      "install without libatomic",
+      "apt-get install -y -qq --no-install-recommends libatomic1",
       "failed provenance",
       "no gh on PATH",
       "stamped installer",

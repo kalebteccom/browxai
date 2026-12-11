@@ -475,12 +475,13 @@ func buildCompanionSettings(
     pendingAction: PendingAction? = nil,
     macOSVersion: String,
     homeDirectory: String = NSHomeDirectory(),
-    updates: UpdateSectionInput? = nil
+    updates: UpdateSectionInput? = nil,
+    strings: AppStrings = .englishFallback
 ) -> CompanionSettings {
     let popover = buildPopoverModel(snapshot, pendingAction: pendingAction)
     let diagnostics = buildDiagnostics(snapshot, macOSVersion: macOSVersion, homeDirectory: homeDirectory)
     return CompanionSettings(
-        updates: updates.map(buildUpdateSection),
+        updates: updates.map { buildUpdateSection($0, strings: strings) },
         loginRow: popover.rows.first { $0.title == "Start at login" },
         buttons: [
             CompanionButton(title: "Set up again", action: .showOnboarding, enabled: true),

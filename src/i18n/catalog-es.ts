@@ -337,6 +337,12 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "installer.archive-unsafe": "El archivo contiene una ruta insegura. No se instaló nada.",
   "installer.archive-invalid": "No se pudo descomprimir el archivo descargado. No se instaló nada.",
   "installer.node-missing": "browxai necesita Node 22 o posterior. Instala Node 22 primero.",
+  "installer.node-library-atomic":
+    "El Node incluido necesita libatomic.so.1, que esta máquina no tiene. Instala libatomic1 en Debian o Ubuntu, o libatomic en Fedora o RHEL, y vuelve a ejecutar este instalador. No se instaló nada.",
+  "installer.node-library-missing":
+    "El Node incluido necesita la biblioteca del sistema {library}, que esta máquina no tiene. Instala el paquete que la ofrece y vuelve a ejecutar este instalador. No se instaló nada.",
+  "installer.node-wont-start":
+    "El Node incluido no arranca en esta máquina. Necesita un Linux basado en glibc (glibc 2.28 o posterior), así que Alpine no es compatible. No se instaló nada.",
   "installer.existing-non-browxai":
     "Una ruta que browxai necesita ya existe y no fue creada por browxai. No se cambió nada.",
   "installer.installed": "browxai {version} instalado en {dir}",
@@ -650,11 +656,11 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Pregunta cuando un agente quiere usar una app del teléfono fuera de tu lista. Al desactivarlo, las apps no listadas se rechazan sin preguntar.",
   "approvals.hook.native-device-app.on-risk":
     "Activar esto cambia las apps no listadas del teléfono de rechazo automático a una solicitud de aprobación.",
-  "approvals.hook.native-desktop-app.title": "Apps de Mac fuera de tu lista",
+  "approvals.hook.native-desktop-app.title": "Apps de Mac que necesitan tu visto bueno",
   "approvals.hook.native-desktop-app.desc":
-    "Pregunta cuando un agente quiere usar una app de Mac fuera de tu lista permitida. Al desactivarlo, las apps no listadas o de acceso amplio se rechazan sin preguntar.",
+    "Pregunta cuando un agente quiere usar una app de Mac que no está en tu lista de apps que se abren sin preguntar. Al desactivarlo, esas apps se rechazan sin preguntar.",
   "approvals.hook.native-desktop-app.on-risk":
-    "Activar esto cambia las apps de Mac no listadas de rechazo automático a una solicitud de aprobación.",
+    "Activar esto cambia las apps de Mac que no están en tu lista de rechazo automático a una solicitud de aprobación.",
   "approvals.hook.native-secret-type.title": "Escribir contraseñas guardadas",
   "approvals.hook.native-secret-type.desc":
     "Pregunta antes de rellenar una contraseña guardada en un campo de tu Mac o teléfono.",
@@ -946,7 +952,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.toast.pending-title": "Browxai necesita tu decisión",
   "windows.toast.pending-fallback": "Se solicitó aprobación",
   "windows.toast.opened-title": "Browxai abrió una app",
-  "windows.toast.opened-body": "Un agente de IA abrió {appName} con tu ajuste de Permitir siempre.",
+  "windows.toast.opened-body":
+    "Un agente de IA abrió {appName} sin preguntar, según tu lista de Apps de escritorio.",
 
   // Ventana de Ajustes de Windows (W3c1, español internacional con tuteo)
   "windows.settings.window-title": "Ajustes de Browxai",
@@ -1025,7 +1032,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.widen.generic-setting": "Amplía el acceso controlado por {setting}.",
   "windows.settings.tpm-reset.title": "¿Restablecer la protección de apps guardadas?",
   "windows.settings.tpm-reset.body":
-    "Faltan tus archivos de protección de seguridad mientras aún hay claves antiguas almacenadas en este equipo. Al restablecer se borran esas claves antiguas y se limpia tu lista de Siempre permitidas para que Browxai cree una protección nueva en tu próximo guardado.",
+    "Faltan tus archivos de protección de seguridad mientras aún hay claves antiguas almacenadas en este equipo. Al restablecer se borran esas claves antiguas y se limpia tu lista de apps que se abren sin preguntar para que Browxai cree una protección nueva en tu próximo guardado.",
   "windows.settings.tpm-reset.bans-note":
     "Las apps bloqueadas en disco, del entorno de inicio o integradas en Browxai siguen bloqueadas hasta que las vuelvas a guardar.",
   "windows.settings.tpm-reset.auth-note":
@@ -1060,11 +1067,11 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.seal.plain-unavailable":
     "No se pudo verificar la protección de permisos guardados en este momento.",
   "windows.settings.seal.always-allow-hidden-banner":
-    "La opción Permitir siempre se oculta en las solicitudes de aprobación hasta que la protección de seguridad de tu equipo esté sana. Aún puedes aprobar solicitudes una por una.",
+    "Guardar apps para abrirlas sin preguntar se oculta en las solicitudes de aprobación hasta que la protección de seguridad de tu equipo esté sana. Aún puedes aprobar solicitudes una por una.",
   "windows.settings.fallback.banner":
     "Browxai no pudo verificar tus ajustes guardados ahora mismo, por lo que la edición está desactivada para evitar sobrescribir tu archivo. Inicia el servicio en segundo plano y recarga.",
   "windows.settings.technical-details": "Detalles técnicos",
-  "windows.settings.picker.title-allow": "Añadir app siempre permitida",
+  "windows.settings.picker.title-allow": "Añadir app para abrir sin preguntar",
   "windows.settings.picker.title-ban": "Bloquear una app de escritorio",
   "windows.settings.picker.search-placeholder": "Filtrar apps instaladas",
   "windows.settings.picker.loading": "Buscando apps instaladas de Windows...",
@@ -1072,14 +1079,14 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "No se pudo leer la lista de apps instaladas. Inténtalo de nuevo.",
   "windows.settings.picker.truncated":
     "Mostrando las primeras {count} apps instaladas. Filtra para acotar resultados.",
-  "windows.settings.picker.badge-allowed": "Ya permitida",
+  "windows.settings.picker.badge-allowed": "Abre sin preguntar",
   "windows.settings.picker.badge-banned": "Bloqueada",
   "windows.settings.picker.badge-high-reach": "Acceso amplio",
   "windows.settings.picker.high-reach-warning":
-    "{appName} es {category}. Permitirla otorga a los agentes de IA un acceso amplio en tu equipo.",
+    "{appName} es {category}. Añadirla aquí permite que los agentes de IA la abran sin preguntar cada vez y da acceso amplio en tu equipo, con un aviso al usarla.",
   "windows.settings.picker.select-confirm": "Seleccionar app",
   "windows.settings.desktop.allow-subtitle":
-    "Los agentes de IA pueden abrir estas apps sin preguntar ni pedir Windows Hello.",
+    "Los agentes de IA pueden abrir estas apps sin preguntar ni pedir Windows Hello. Cualquier otra app que no esté bloqueada sigue permitida y te pide permiso cada vez que un agente intenta abrirla.",
   "windows.settings.desktop.add-allow": "Añadir app...",
   "windows.settings.desktop.revoke-all": "Quitar todas",
   "windows.settings.desktop.add-ban": "Bloquear app...",
@@ -1090,7 +1097,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.desktop.default-app-none": "Ninguna seleccionada",
   "windows.settings.desktop.ax-tree-title": "Leer páginas web dentro de apps",
   "windows.settings.desktop.ax-tree-desc":
-    "Permite leer páginas web dentro de las apps siempre permitidas seleccionadas.",
+    "Permite leer páginas web dentro de las apps seleccionadas que se abren sin preguntar.",
   "windows.settings.desktop.behavior-title": "Comportamiento y límites",
   "windows.settings.desktop.quit-on-close": "Cerrar la app abierta al terminar la sesión",
   "windows.settings.desktop.idle-pause": "Pausa por actividad humana (ms)",
@@ -1111,7 +1118,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Windows no pudo proteger el archivo guardado, así que Browxai restauró tu copia de seguridad anterior. Revisa los permisos de la carpeta e inténtalo de nuevo.",
   "windows.settings.approvals.desktop-title": "Apps de Windows fuera de tu lista",
   "windows.settings.approvals.desktop-desc":
-    "Pregunta cuando un agente quiere usar una app de Windows fuera de tu lista permitida. Al desactivarlo, las apps no listadas o de acceso amplio se rechazan sin preguntar.",
+    "Pregunta cuando un agente quiere usar una app de Windows que no está configurada para abrir sin preguntar. Al desactivarlo, las apps fuera de esa lista se rechazan sin preguntar.",
   "windows.settings.approvals.desktop-on-risk":
     "Activar esto cambia las apps de Windows no listadas de rechazo automático a una solicitud de aprobación.",
   "windows.settings.approvals.secret-desc":
@@ -1158,7 +1165,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.err.seal-unreadable":
     "Browxai no pudo verificar la protección de permisos guardados. Inicia el servicio en segundo plano, recarga e inténtalo de nuevo.",
   "windows.settings.err.seal-degraded":
-    "No se puede guardar Permitir siempre mientras la protección básica de Windows está activa. Comprueba el chip de seguridad de tu equipo e inténtalo de nuevo.",
+    "No se pueden guardar apps para abrir sin preguntar mientras la protección básica de Windows está activa. Comprueba el chip de seguridad de tu equipo e inténtalo de nuevo.",
   "windows.settings.err.seal-needs-reset":
     "La protección de permisos guardados necesita recuperación antes de guardar. Usa Restablecer protección e inténtalo de nuevo.",
   "windows.settings.err.seal-stale":
@@ -1517,7 +1524,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Gestiona el comando browxai para nuevas ventanas de terminal.",
   "windows.settings.general.updates-title": "Actualizaciones",
   "windows.settings.general.updates-desc":
-    "Las actualizaciones dependen de cómo instalaste esta copia de Browxai. La búsqueda automática de actualizaciones dentro de la app no está disponible en esta compilación.",
+    "Las instalaciones de Microsoft Store se actualizan automáticamente desde la Store. Las copias independientes mantienen la versión que instalaste.",
   "windows.settings.title.capabilities-enabled": "Capacidades",
   "windows.settings.title.approvals-confirm-required": "Comprobaciones de confirmación",
   "windows.settings.title.sites-allowed-origins": "Sitios permitidos",
@@ -1548,7 +1555,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.title.attach-claim-existing": "Reclamar pestañas existentes al conectar",
   "windows.settings.title.attach-pool-max": "Límite del grupo de conexión",
   "windows.settings.title.attach-lease-ttl-ms": "Tiempo de concesión de conexión (ms)",
-  "windows.settings.title.desktop-apps": "Apps de escritorio siempre permitidas",
+  "windows.settings.title.desktop-apps": "Apps que se abren sin preguntar",
   "windows.settings.title.desktop-permaban": "Apps de escritorio bloqueadas",
   "windows.settings.title.desktop-default-app": "App de escritorio predeterminada",
   "windows.settings.title.desktop-ax-tree-apps": "Leer páginas web dentro de apps de escritorio",
@@ -1713,6 +1720,84 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Se instaló browxai, pero tu lista combinada de comandos supera los 2048 caracteres. Algunas herramientas antiguas podrían no encontrar los comandos del final.",
   "windows.wizard.command.path-too-long":
     "No se pudo añadir browxai porque tu lista combinada de comandos superaría el límite de 32 767 caracteres de Windows.",
+
+  // updates.*: the Settings pane's Updates section (the check, its notes and its messages).
+  "updates.check-button": "Buscar actualizaciones...",
+  "updates.open-release-page": "Abrir página de la versión",
+  "updates.hint.available": "Actualización disponible: {version}",
+  "updates.auto-check.title": "Buscar actualizaciones automáticamente",
+  "updates.auto-check.on-detail":
+    "Browxai consulta a GitHub una vez al día si existe una versión más reciente. No envía nada sobre ti. Una versión nueva aparece un día después de publicarse, o al instante si pulsas Buscar actualizaciones...",
+  "updates.auto-check.off-detail":
+    "Browxai no hace ninguna petición de actualización hasta que pulses Buscar actualizaciones...",
+  "updates.auto-check.locked-detail":
+    "Arregla o elimina el archivo de estado de actualizaciones para cambiar esto.",
+  "updates.auto-install.title": "Instalar actualizaciones automáticamente",
+  "updates.auto-install.detail":
+    "Todavía no está disponible. Esta versión de Browxai puede buscar actualizaciones, pero no instalarlas.",
+  "updates.available.detail":
+    "Esta versión de Browxai todavía no puede instalar actualizaciones. Descarga la versión {version} desde la página de la versión y sustituye Browxai en Aplicaciones.",
+  "updates.available.detail-url":
+    "Esta versión de Browxai todavía no puede instalar actualizaciones. Descarga la versión {version} desde {url} y sustituye Browxai en Aplicaciones.",
+  "updates.available.released": "Publicada el {date}.",
+  "updates.status.checking": "Buscando actualizaciones...",
+  "updates.status.available": "Browxai {version} está disponible.",
+  "updates.status.downloading": "Descargando {version}...",
+  "updates.status.verifying": "Verificando {version}...",
+  "updates.status.ready": "{version} está lista para instalar.",
+  "updates.status.installing": "Instalando {version}...",
+  "updates.last-checked": "Última comprobación: {time}.",
+  "updates.status.up-to-date": "Browxai {version} está al día.",
+  "updates.status.stale-available":
+    "No se ha comprobado desde que Browxai se abrió. La última comprobación ({time}) encontró una versión más reciente.",
+  "updates.status.last-failed": "La última comprobación ({time}) no obtuvo respuesta.",
+  "updates.status.state-problem":
+    "La búsqueda automática está desactivada porque no se pudo usar el archivo de estado de actualizaciones.",
+  "updates.status.auto-off": "La búsqueda automática está desactivada. Aún no se ha comprobado.",
+  "updates.status.not-checked": "Aún no se ha comprobado. Browxai busca una vez al día.",
+  "updates.status.already-ran":
+    "Ya se ejecutó en este Mac una versión más reciente que la {version}, así que Browxai no la ofrece otra vez.",
+  "updates.status.rate-limited-until":
+    "GitHub pidió a Browxai que espere. La próxima comprobación puede hacerse después de {time}.",
+  "updates.status.rate-limited": "GitHub pidió a Browxai que espere.",
+  "updates.failure.unreachable": "No se pudo conectar con GitHub.",
+  "updates.failure.tls": "Se rechazó la conexión segura con GitHub.",
+  "updates.failure.redirect": "GitHub envió a Browxai a una dirección que no acepta.",
+  "updates.failure.too-large": "La respuesta de GitHub era más grande de lo que Browxai acepta.",
+  "updates.failure.sign-in": "GitHub pidió iniciar sesión, algo que Browxai no hace.",
+  "updates.failure.mismatch": "La respuesta de GitHub no coincidía con la petición.",
+  "updates.failure.server": "GitHub tuvo un problema y no pudo responder.",
+  "updates.failure.not-found": "GitHub no encontró la última versión.",
+  "updates.failure.refused": "GitHub rechazó la petición.",
+  "updates.failure.unexpected": "GitHub dio una respuesta que Browxai no entiende.",
+  "updates.failure.network": "Un error de red detuvo la comprobación.",
+  "updates.failure.own-version": "Browxai no pudo leer la versión de esta copia.",
+  "updates.failure.own-mac": "Browxai no pudo saber qué tipo de Mac es este.",
+  "updates.failure.no-download":
+    "Se publicó una versión más reciente de Browxai, pero no tiene una descarga para este Mac que Browxai acepte.",
+  "updates.failure.unreadable": "No se pudo leer la respuesta de GitHub sobre la última versión.",
+  "updates.failure.generic": "La comprobación de actualizaciones no terminó.",
+  "updates.advice.connection": "Revisa tu conexión a internet y vuelve a intentarlo.",
+  "updates.advice.secure":
+    "Revisa cualquier VPN o proxy y la fecha y hora de tu Mac, y vuelve a intentarlo.",
+  "updates.advice.retry": "Vuelve a intentarlo en unos minutos.",
+  "updates.advice.release-page":
+    "Abre la página de la versión para buscar una versión más reciente por tu cuenta.",
+  "updates.advice.check-again": "Pulsa Buscar actualizaciones... para ver cómo está ahora.",
+  "updates.refusal.busy": "Ya hay una comprobación en curso.",
+  "updates.refusal.too-soon":
+    "Browxai comprobó hace menos de un minuto. Vuelve a intentarlo después de {time}.",
+  "updates.refusal.rate-limited":
+    "GitHub pidió a Browxai que espere. Vuelve a intentarlo después de {time}.",
+  "updates.toggle.on": "La búsqueda automática de actualizaciones está activada.",
+  "updates.toggle.off":
+    "La búsqueda automática de actualizaciones está desactivada. Browxai no hace ninguna petición de actualización hasta que busques a mano.",
+  "updates.notes.empty": "Esta versión no tiene notas.",
+  "updates.notes.unreadable": "Browxai no puede mostrar estas notas.",
+  "updates.notes.truncated": "Browxai acortó estas notas.",
+  "updates.notes.full-hint": "La página de la versión las tiene todas.",
+  "updates.notes.accessibility": "Notas de la versión de Browxai {version}",
+  "updates.months": "ene,feb,mar,abr,may,jun,jul,ago,sep,oct,nov,dic",
 
   ...DESKTOP_ES,
 };

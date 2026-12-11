@@ -1021,13 +1021,13 @@
     <value>Activar esto cambia las apps no listadas del teléfono de rechazo automático a una solicitud de aprobación.</value>
   </data>
   <data name="approvals.hook.native-desktop-app.title" xml:space="preserve">
-    <value>Apps de Mac fuera de tu lista</value>
+    <value>Apps de Mac que necesitan tu visto bueno</value>
   </data>
   <data name="approvals.hook.native-desktop-app.desc" xml:space="preserve">
-    <value>Pregunta cuando un agente quiere usar una app de Mac fuera de tu lista permitida. Al desactivarlo, las apps no listadas o de acceso amplio se rechazan sin preguntar.</value>
+    <value>Pregunta cuando un agente quiere usar una app de Mac que no está en tu lista de apps que se abren sin preguntar. Al desactivarlo, esas apps se rechazan sin preguntar.</value>
   </data>
   <data name="approvals.hook.native-desktop-app.on-risk" xml:space="preserve">
-    <value>Activar esto cambia las apps de Mac no listadas de rechazo automático a una solicitud de aprobación.</value>
+    <value>Activar esto cambia las apps de Mac que no están en tu lista de rechazo automático a una solicitud de aprobación.</value>
   </data>
   <data name="approvals.hook.native-secret-type.title" xml:space="preserve">
     <value>Escribir contraseñas guardadas</value>
@@ -1684,7 +1684,7 @@
     <value>Browxai abrió una app</value>
   </data>
   <data name="windows.toast.opened-body" xml:space="preserve">
-    <value>Un agente de IA abrió {appName} con tu ajuste de Permitir siempre.</value>
+    <value>Un agente de IA abrió {appName} sin preguntar, según tu lista de Apps de escritorio.</value>
   </data>
   <data name="windows.settings.window-title" xml:space="preserve">
     <value>Ajustes de Browxai</value>
@@ -1861,7 +1861,7 @@
     <value>¿Restablecer la protección de apps guardadas?</value>
   </data>
   <data name="windows.settings.tpm-reset.body" xml:space="preserve">
-    <value>Faltan tus archivos de protección de seguridad mientras aún hay claves antiguas almacenadas en este equipo. Al restablecer se borran esas claves antiguas y se limpia tu lista de Siempre permitidas para que Browxai cree una protección nueva en tu próximo guardado.</value>
+    <value>Faltan tus archivos de protección de seguridad mientras aún hay claves antiguas almacenadas en este equipo. Al restablecer se borran esas claves antiguas y se limpia tu lista de apps que se abren sin preguntar para que Browxai cree una protección nueva en tu próximo guardado.</value>
   </data>
   <data name="windows.settings.tpm-reset.bans-note" xml:space="preserve">
     <value>Las apps bloqueadas en disco, del entorno de inicio o integradas en Browxai siguen bloqueadas hasta que las vuelvas a guardar.</value>
@@ -1921,7 +1921,7 @@
     <value>No se pudo verificar la protección de permisos guardados en este momento.</value>
   </data>
   <data name="windows.settings.seal.always-allow-hidden-banner" xml:space="preserve">
-    <value>La opción Permitir siempre se oculta en las solicitudes de aprobación hasta que la protección de seguridad de tu equipo esté sana. Aún puedes aprobar solicitudes una por una.</value>
+    <value>Guardar apps para abrirlas sin preguntar se oculta en las solicitudes de aprobación hasta que la protección de seguridad de tu equipo esté sana. Aún puedes aprobar solicitudes una por una.</value>
   </data>
   <data name="windows.settings.fallback.banner" xml:space="preserve">
     <value>Browxai no pudo verificar tus ajustes guardados ahora mismo, por lo que la edición está desactivada para evitar sobrescribir tu archivo. Inicia el servicio en segundo plano y recarga.</value>
@@ -1930,7 +1930,7 @@
     <value>Detalles técnicos</value>
   </data>
   <data name="windows.settings.picker.title-allow" xml:space="preserve">
-    <value>Añadir app siempre permitida</value>
+    <value>Añadir app para abrir sin preguntar</value>
   </data>
   <data name="windows.settings.picker.title-ban" xml:space="preserve">
     <value>Bloquear una app de escritorio</value>
@@ -1948,7 +1948,7 @@
     <value>Mostrando las primeras {count} apps instaladas. Filtra para acotar resultados.</value>
   </data>
   <data name="windows.settings.picker.badge-allowed" xml:space="preserve">
-    <value>Ya permitida</value>
+    <value>Abre sin preguntar</value>
   </data>
   <data name="windows.settings.picker.badge-banned" xml:space="preserve">
     <value>Bloqueada</value>
@@ -1957,13 +1957,13 @@
     <value>Acceso amplio</value>
   </data>
   <data name="windows.settings.picker.high-reach-warning" xml:space="preserve">
-    <value>{appName} es {category}. Permitirla otorga a los agentes de IA un acceso amplio en tu equipo.</value>
+    <value>{appName} es {category}. Añadirla aquí permite que los agentes de IA la abran sin preguntar cada vez y da acceso amplio en tu equipo, con un aviso al usarla.</value>
   </data>
   <data name="windows.settings.picker.select-confirm" xml:space="preserve">
     <value>Seleccionar app</value>
   </data>
   <data name="windows.settings.desktop.allow-subtitle" xml:space="preserve">
-    <value>Los agentes de IA pueden abrir estas apps sin preguntar ni pedir Windows Hello.</value>
+    <value>Los agentes de IA pueden abrir estas apps sin preguntar ni pedir Windows Hello. Cualquier otra app que no esté bloqueada sigue permitida y te pide permiso cada vez que un agente intenta abrirla.</value>
   </data>
   <data name="windows.settings.desktop.add-allow" xml:space="preserve">
     <value>Añadir app...</value>
@@ -1990,7 +1990,7 @@
     <value>Leer páginas web dentro de apps</value>
   </data>
   <data name="windows.settings.desktop.ax-tree-desc" xml:space="preserve">
-    <value>Permite leer páginas web dentro de las apps siempre permitidas seleccionadas.</value>
+    <value>Permite leer páginas web dentro de las apps seleccionadas que se abren sin preguntar.</value>
   </data>
   <data name="windows.settings.desktop.behavior-title" xml:space="preserve">
     <value>Comportamiento y límites</value>
@@ -2041,7 +2041,7 @@
     <value>Apps de Windows fuera de tu lista</value>
   </data>
   <data name="windows.settings.approvals.desktop-desc" xml:space="preserve">
-    <value>Pregunta cuando un agente quiere usar una app de Windows fuera de tu lista permitida. Al desactivarlo, las apps no listadas o de acceso amplio se rechazan sin preguntar.</value>
+    <value>Pregunta cuando un agente quiere usar una app de Windows que no está configurada para abrir sin preguntar. Al desactivarlo, las apps fuera de esa lista se rechazan sin preguntar.</value>
   </data>
   <data name="windows.settings.approvals.desktop-on-risk" xml:space="preserve">
     <value>Activar esto cambia las apps de Windows no listadas de rechazo automático a una solicitud de aprobación.</value>
@@ -2134,7 +2134,7 @@
     <value>Browxai no pudo verificar la protección de permisos guardados. Inicia el servicio en segundo plano, recarga e inténtalo de nuevo.</value>
   </data>
   <data name="windows.settings.err.seal-degraded" xml:space="preserve">
-    <value>No se puede guardar Permitir siempre mientras la protección básica de Windows está activa. Comprueba el chip de seguridad de tu equipo e inténtalo de nuevo.</value>
+    <value>No se pueden guardar apps para abrir sin preguntar mientras la protección básica de Windows está activa. Comprueba el chip de seguridad de tu equipo e inténtalo de nuevo.</value>
   </data>
   <data name="windows.settings.err.seal-needs-reset" xml:space="preserve">
     <value>La protección de permisos guardados necesita recuperación antes de guardar. Usa Restablecer protección e inténtalo de nuevo.</value>
@@ -2860,7 +2860,7 @@
     <value>Actualizaciones</value>
   </data>
   <data name="windows.settings.general.updates-desc" xml:space="preserve">
-    <value>Las actualizaciones dependen de cómo instalaste esta copia de Browxai. La búsqueda automática de actualizaciones dentro de la app no está disponible en esta compilación.</value>
+    <value>Las instalaciones de Microsoft Store se actualizan automáticamente desde la Store. Las copias independientes mantienen la versión que instalaste.</value>
   </data>
   <data name="windows.settings.title.capabilities-enabled" xml:space="preserve">
     <value>Capacidades</value>
@@ -2953,7 +2953,7 @@
     <value>Tiempo de concesión de conexión (ms)</value>
   </data>
   <data name="windows.settings.title.desktop-apps" xml:space="preserve">
-    <value>Apps de escritorio siempre permitidas</value>
+    <value>Apps que se abren sin preguntar</value>
   </data>
   <data name="windows.settings.title.desktop-permaban" xml:space="preserve">
     <value>Apps de escritorio bloqueadas</value>
@@ -3291,6 +3291,186 @@
   <data name="windows.wizard.command.path-too-long" xml:space="preserve">
     <value>No se pudo añadir browxai porque tu lista combinada de comandos superaría el límite de 32 767 caracteres de Windows.</value>
   </data>
+  <data name="updates.check-button" xml:space="preserve">
+    <value>Buscar actualizaciones...</value>
+  </data>
+  <data name="updates.open-release-page" xml:space="preserve">
+    <value>Abrir página de la versión</value>
+  </data>
+  <data name="updates.hint.available" xml:space="preserve">
+    <value>Actualización disponible: {version}</value>
+  </data>
+  <data name="updates.auto-check.title" xml:space="preserve">
+    <value>Buscar actualizaciones automáticamente</value>
+  </data>
+  <data name="updates.auto-check.on-detail" xml:space="preserve">
+    <value>Browxai consulta a GitHub una vez al día si existe una versión más reciente. No envía nada sobre ti. Una versión nueva aparece un día después de publicarse, o al instante si pulsas Buscar actualizaciones...</value>
+  </data>
+  <data name="updates.auto-check.off-detail" xml:space="preserve">
+    <value>Browxai no hace ninguna petición de actualización hasta que pulses Buscar actualizaciones...</value>
+  </data>
+  <data name="updates.auto-check.locked-detail" xml:space="preserve">
+    <value>Arregla o elimina el archivo de estado de actualizaciones para cambiar esto.</value>
+  </data>
+  <data name="updates.auto-install.title" xml:space="preserve">
+    <value>Instalar actualizaciones automáticamente</value>
+  </data>
+  <data name="updates.auto-install.detail" xml:space="preserve">
+    <value>Todavía no está disponible. Esta versión de Browxai puede buscar actualizaciones, pero no instalarlas.</value>
+  </data>
+  <data name="updates.available.detail" xml:space="preserve">
+    <value>Esta versión de Browxai todavía no puede instalar actualizaciones. Descarga la versión {version} desde la página de la versión y sustituye Browxai en Aplicaciones.</value>
+  </data>
+  <data name="updates.available.detail-url" xml:space="preserve">
+    <value>Esta versión de Browxai todavía no puede instalar actualizaciones. Descarga la versión {version} desde {url} y sustituye Browxai en Aplicaciones.</value>
+  </data>
+  <data name="updates.available.released" xml:space="preserve">
+    <value>Publicada el {date}.</value>
+  </data>
+  <data name="updates.status.checking" xml:space="preserve">
+    <value>Buscando actualizaciones...</value>
+  </data>
+  <data name="updates.status.available" xml:space="preserve">
+    <value>Browxai {version} está disponible.</value>
+  </data>
+  <data name="updates.status.downloading" xml:space="preserve">
+    <value>Descargando {version}...</value>
+  </data>
+  <data name="updates.status.verifying" xml:space="preserve">
+    <value>Verificando {version}...</value>
+  </data>
+  <data name="updates.status.ready" xml:space="preserve">
+    <value>{version} está lista para instalar.</value>
+  </data>
+  <data name="updates.status.installing" xml:space="preserve">
+    <value>Instalando {version}...</value>
+  </data>
+  <data name="updates.last-checked" xml:space="preserve">
+    <value>Última comprobación: {time}.</value>
+  </data>
+  <data name="updates.status.up-to-date" xml:space="preserve">
+    <value>Browxai {version} está al día.</value>
+  </data>
+  <data name="updates.status.stale-available" xml:space="preserve">
+    <value>No se ha comprobado desde que Browxai se abrió. La última comprobación ({time}) encontró una versión más reciente.</value>
+  </data>
+  <data name="updates.status.last-failed" xml:space="preserve">
+    <value>La última comprobación ({time}) no obtuvo respuesta.</value>
+  </data>
+  <data name="updates.status.state-problem" xml:space="preserve">
+    <value>La búsqueda automática está desactivada porque no se pudo usar el archivo de estado de actualizaciones.</value>
+  </data>
+  <data name="updates.status.auto-off" xml:space="preserve">
+    <value>La búsqueda automática está desactivada. Aún no se ha comprobado.</value>
+  </data>
+  <data name="updates.status.not-checked" xml:space="preserve">
+    <value>Aún no se ha comprobado. Browxai busca una vez al día.</value>
+  </data>
+  <data name="updates.status.already-ran" xml:space="preserve">
+    <value>Ya se ejecutó en este Mac una versión más reciente que la {version}, así que Browxai no la ofrece otra vez.</value>
+  </data>
+  <data name="updates.status.rate-limited-until" xml:space="preserve">
+    <value>GitHub pidió a Browxai que espere. La próxima comprobación puede hacerse después de {time}.</value>
+  </data>
+  <data name="updates.status.rate-limited" xml:space="preserve">
+    <value>GitHub pidió a Browxai que espere.</value>
+  </data>
+  <data name="updates.failure.unreachable" xml:space="preserve">
+    <value>No se pudo conectar con GitHub.</value>
+  </data>
+  <data name="updates.failure.tls" xml:space="preserve">
+    <value>Se rechazó la conexión segura con GitHub.</value>
+  </data>
+  <data name="updates.failure.redirect" xml:space="preserve">
+    <value>GitHub envió a Browxai a una dirección que no acepta.</value>
+  </data>
+  <data name="updates.failure.too-large" xml:space="preserve">
+    <value>La respuesta de GitHub era más grande de lo que Browxai acepta.</value>
+  </data>
+  <data name="updates.failure.sign-in" xml:space="preserve">
+    <value>GitHub pidió iniciar sesión, algo que Browxai no hace.</value>
+  </data>
+  <data name="updates.failure.mismatch" xml:space="preserve">
+    <value>La respuesta de GitHub no coincidía con la petición.</value>
+  </data>
+  <data name="updates.failure.server" xml:space="preserve">
+    <value>GitHub tuvo un problema y no pudo responder.</value>
+  </data>
+  <data name="updates.failure.not-found" xml:space="preserve">
+    <value>GitHub no encontró la última versión.</value>
+  </data>
+  <data name="updates.failure.refused" xml:space="preserve">
+    <value>GitHub rechazó la petición.</value>
+  </data>
+  <data name="updates.failure.unexpected" xml:space="preserve">
+    <value>GitHub dio una respuesta que Browxai no entiende.</value>
+  </data>
+  <data name="updates.failure.network" xml:space="preserve">
+    <value>Un error de red detuvo la comprobación.</value>
+  </data>
+  <data name="updates.failure.own-version" xml:space="preserve">
+    <value>Browxai no pudo leer la versión de esta copia.</value>
+  </data>
+  <data name="updates.failure.own-mac" xml:space="preserve">
+    <value>Browxai no pudo saber qué tipo de Mac es este.</value>
+  </data>
+  <data name="updates.failure.no-download" xml:space="preserve">
+    <value>Se publicó una versión más reciente de Browxai, pero no tiene una descarga para este Mac que Browxai acepte.</value>
+  </data>
+  <data name="updates.failure.unreadable" xml:space="preserve">
+    <value>No se pudo leer la respuesta de GitHub sobre la última versión.</value>
+  </data>
+  <data name="updates.failure.generic" xml:space="preserve">
+    <value>La comprobación de actualizaciones no terminó.</value>
+  </data>
+  <data name="updates.advice.connection" xml:space="preserve">
+    <value>Revisa tu conexión a internet y vuelve a intentarlo.</value>
+  </data>
+  <data name="updates.advice.secure" xml:space="preserve">
+    <value>Revisa cualquier VPN o proxy y la fecha y hora de tu Mac, y vuelve a intentarlo.</value>
+  </data>
+  <data name="updates.advice.retry" xml:space="preserve">
+    <value>Vuelve a intentarlo en unos minutos.</value>
+  </data>
+  <data name="updates.advice.release-page" xml:space="preserve">
+    <value>Abre la página de la versión para buscar una versión más reciente por tu cuenta.</value>
+  </data>
+  <data name="updates.advice.check-again" xml:space="preserve">
+    <value>Pulsa Buscar actualizaciones... para ver cómo está ahora.</value>
+  </data>
+  <data name="updates.refusal.busy" xml:space="preserve">
+    <value>Ya hay una comprobación en curso.</value>
+  </data>
+  <data name="updates.refusal.too-soon" xml:space="preserve">
+    <value>Browxai comprobó hace menos de un minuto. Vuelve a intentarlo después de {time}.</value>
+  </data>
+  <data name="updates.refusal.rate-limited" xml:space="preserve">
+    <value>GitHub pidió a Browxai que espere. Vuelve a intentarlo después de {time}.</value>
+  </data>
+  <data name="updates.toggle.on" xml:space="preserve">
+    <value>La búsqueda automática de actualizaciones está activada.</value>
+  </data>
+  <data name="updates.toggle.off" xml:space="preserve">
+    <value>La búsqueda automática de actualizaciones está desactivada. Browxai no hace ninguna petición de actualización hasta que busques a mano.</value>
+  </data>
+  <data name="updates.notes.empty" xml:space="preserve">
+    <value>Esta versión no tiene notas.</value>
+  </data>
+  <data name="updates.notes.unreadable" xml:space="preserve">
+    <value>Browxai no puede mostrar estas notas.</value>
+  </data>
+  <data name="updates.notes.truncated" xml:space="preserve">
+    <value>Browxai acortó estas notas.</value>
+  </data>
+  <data name="updates.notes.full-hint" xml:space="preserve">
+    <value>La página de la versión las tiene todas.</value>
+  </data>
+  <data name="updates.notes.accessibility" xml:space="preserve">
+    <value>Notas de la versión de Browxai {version}</value>
+  </data>
+  <data name="updates.months" xml:space="preserve">
+    <value>ene,feb,mar,abr,may,jun,jul,ago,sep,oct,nov,dic</value>
+  </data>
   <data name="prompt.desktop.ask.open.title" xml:space="preserve">
     <value>¿Permitir usar {appName}?</value>
   </data>
@@ -3364,13 +3544,13 @@
     <value>Touch ID, Apple Watch o contraseña confirman Permitir.</value>
   </data>
   <data name="prompt.desktop.always.label" xml:space="preserve">
-    <value>Permitir siempre {appName}</value>
+    <value>No preguntar por {appName}</value>
   </data>
   <data name="prompt.desktop.always.help" xml:space="preserve">
-    <value>No preguntar más por {appName}. Quítalo en {settingsPlace}.</value>
+    <value>Añade {appName} a la lista sin preguntar. Quítala en {settingsPlace}.</value>
   </data>
   <data name="prompt.desktop.always.helpHighReach" xml:space="preserve">
-    <value>La IA abre {appName} sin preguntar. Quítala en {settingsPlace}. Con avisos.</value>
+    <value>La IA abre {appName} sin preguntar y lo avisa. Quítala en {settingsPlace}.</value>
   </data>
   <data name="prompt.button.deny" xml:space="preserve">
     <value>Rechazar</value>
@@ -3385,7 +3565,7 @@
     <value>abrir {appName} una vez</value>
   </data>
   <data name="prompt.desktop.authReason.always" xml:space="preserve">
-    <value>permitir siempre {appName}</value>
+    <value>no preguntar por {appName}</value>
   </data>
   <data name="prompt.appNameFallback" xml:space="preserve">
     <value>una app sin nombre</value>
@@ -3613,16 +3793,25 @@
     <value>Ajustes &gt; Apps de escritorio</value>
   </data>
   <data name="settings.desktopApps.allow.title" xml:space="preserve">
-    <value>Apps siempre permitidas</value>
+    <value>Apps que se abren sin preguntar</value>
   </data>
   <data name="settings.desktopApps.allow.subtitle" xml:space="preserve">
-    <value>Los agentes de IA pueden abrir estas apps sin preguntar ni pedir Touch ID.</value>
+    <value>Los agentes abren estas apps sin preguntar y sin pedir Touch ID.</value>
+  </data>
+  <data name="settings.desktopApps.allow.rule" xml:space="preserve">
+    <value>Las demás apps también están permitidas, pero Browxai te pregunta antes. Las bloqueadas siguen bloqueadas.</value>
   </data>
   <data name="settings.desktopApps.allow.empty" xml:space="preserve">
-    <value>Aún no hay apps aquí. Browxai te preguntará cada vez que un agente quiera usar una app.</value>
+    <value>Aún no hay apps aquí. Browxai te pregunta antes de que un agente abra cualquier app. Añade una de confianza para evitarlo.</value>
   </data>
   <data name="settings.desktopApps.allow.row" xml:space="preserve">
-    <value>{appName} siempre está permitida.</value>
+    <value>{appName} se abre sin preguntar.</value>
+  </data>
+  <data name="settings.desktopApps.allow.riskTag" xml:space="preserve">
+    <value>Acceso amplio: {riskClass}</value>
+  </data>
+  <data name="settings.desktopApps.allow.stillAsksTag" xml:space="preserve">
+    <value>Sigue preguntando cada vez</value>
   </data>
   <data name="settings.desktopApps.allow.envTag" xml:space="preserve">
     <value>Del entorno</value>
@@ -3640,16 +3829,22 @@
     <value>Pregunta hasta verificar</value>
   </data>
   <data name="settings.desktopApps.allow.add.title" xml:space="preserve">
-    <value>¿Permitir siempre {appName}?</value>
+    <value>¿No preguntar por {appName}?</value>
   </data>
   <data name="settings.desktopApps.allow.add.body" xml:space="preserve">
-    <value>Los agentes de IA podrán usar {appName} en cualquier momento sin preguntarte.</value>
+    <value>Los agentes abrirán {appName} sin preguntar. Las demás apps siguen preguntando.</value>
   </data>
   <data name="settings.desktopApps.allow.add.bodyHighReach" xml:space="preserve">
-    <value>{appName} es {riskClass}. Sigue permitida hasta quitarla; avisa al usarla.</value>
+    <value>{appName} es {riskClass}. Los agentes la abrirán sin preguntar.</value>
+  </data>
+  <data name="settings.desktopApps.allow.add.riskLine" xml:space="preserve">
+    <value>Los agentes pueden controlarla y leer lo que muestra su pantalla, lo que puede llegar a otras apps y cuentas abiertas.</value>
+  </data>
+  <data name="settings.desktopApps.allow.add.staysLine" xml:space="preserve">
+    <value>Sigue en la lista hasta que la quites. Cada uso muestra un aviso y queda registrado.</value>
   </data>
   <data name="settings.desktopApps.allow.add.conflictNote" xml:space="preserve">
-    <value>{appName} está bloqueada ahora, así que seguirá bloqueada hasta desbloquearla.</value>
+    <value>{appName} está bloqueada, así que seguirá bloqueada hasta que la desbloquees.</value>
   </data>
   <data name="settings.desktopApps.allow.add.authNote" xml:space="preserve">
     <value>A continuación, confirma con Touch ID, tu Apple Watch o tu contraseña del Mac.</value>
@@ -3658,13 +3853,13 @@
     <value>Cancelar</value>
   </data>
   <data name="settings.desktopApps.allow.add.confirm" xml:space="preserve">
-    <value>Permitir siempre</value>
+    <value>Añadir a la lista</value>
   </data>
   <data name="settings.desktopApps.allow.remove.title" xml:space="preserve">
     <value>¿Quitar {appName}?</value>
   </data>
   <data name="settings.desktopApps.allow.remove.body" xml:space="preserve">
-    <value>Browxai te pedirá permiso la próxima vez que un agente quiera usar {appName}.</value>
+    <value>Browxai preguntará antes de que un agente vuelva a abrir {appName}.</value>
   </data>
   <data name="settings.desktopApps.allow.remove.envStillActive" xml:space="preserve">
     <value>{appName} también viene del entorno, así que esa regla seguirá activa.</value>
@@ -3676,13 +3871,13 @@
     <value>Quitar</value>
   </data>
   <data name="settings.desktopApps.allow.revokeAll.title" xml:space="preserve">
-    <value>¿Quitar todas las apps permitidas?</value>
+    <value>¿Quitar todas las apps de esta lista?</value>
   </data>
   <data name="settings.desktopApps.allow.revokeAll.body.one" xml:space="preserve">
-    <value>Esto quitará {count} app guardada. Browxai preguntará antes de abrirla de nuevo.</value>
+    <value>Esto quita {count} app de la lista. Browxai preguntará antes de que un agente la abra de nuevo.</value>
   </data>
   <data name="settings.desktopApps.allow.revokeAll.body.other" xml:space="preserve">
-    <value>Esto quitará {count} apps guardadas. Browxai preguntará antes de abrirlas de nuevo.</value>
+    <value>Esto quita {count} apps de la lista. Browxai preguntará antes de que un agente las abra de nuevo.</value>
   </data>
   <data name="settings.desktopApps.allow.revokeAll.cancel" xml:space="preserve">
     <value>Cancelar</value>
@@ -3715,7 +3910,7 @@
     <value>Los agentes de IA no podrán abrir {appName} y Browxai no te preguntará por ella.</value>
   </data>
   <data name="settings.desktopApps.ban.add.overridesAllow" xml:space="preserve">
-    <value>{appName} está en siempre permitidas. Bloquearla tiene prioridad de inmediato.</value>
+    <value>{appName} se abre sin preguntar hoy. Bloquearla gana de inmediato.</value>
   </data>
   <data name="settings.desktopApps.ban.add.cancel" xml:space="preserve">
     <value>Cancelar</value>
@@ -3739,7 +3934,7 @@
     <value>Desbloquear</value>
   </data>
   <data name="settings.desktopApps.authReason.allowAdd" xml:space="preserve">
-    <value>permitir siempre {appName}</value>
+    <value>no preguntar por {appName}</value>
   </data>
   <data name="settings.desktopApps.authReason.banRemove" xml:space="preserve">
     <value>desbloquear {appName}</value>
@@ -3751,7 +3946,7 @@
     <value>Se pausaron los permisos guardados</value>
   </data>
   <data name="settings.desktopApps.sealBroken.body" xml:space="preserve">
-    <value>Browxai no pudo verificar tu lista de permitidas. Las apps bloqueadas siguen activas.</value>
+    <value>Browxai no pudo verificar tu lista de apps que se abren sin preguntar. Las apps bloqueadas siguen activas.</value>
   </data>
   <data name="settings.desktopApps.sealBroken.button" xml:space="preserve">
     <value>Revisar</value>
@@ -3782,6 +3977,24 @@
   </data>
   <data name="settings.desktopApps.pickerEmpty" xml:space="preserve">
     <value>No se encontraron apps instaladas elegibles.</value>
+  </data>
+  <data name="settings.desktopApps.refused.unsigned" xml:space="preserve">
+    <value>Browxai solo puede añadir apps con una firma de desarrollador verificada. No se cambió nada.</value>
+  </data>
+  <data name="settings.desktopApps.refused.duplicate" xml:space="preserve">
+    <value>Esa app ya está en la lista. No se cambió nada.</value>
+  </data>
+  <data name="settings.desktopApps.refused.devTool" xml:space="preserve">
+    <value>Las herramientas de desarrollo siguen preguntando cada vez, así que no se puede añadir. No se cambió nada.</value>
+  </data>
+  <data name="settings.desktopApps.refused.builtIn" xml:space="preserve">
+    <value>Browxai bloquea siempre esa app por seguridad, así que no se puede añadir.</value>
+  </data>
+  <data name="settings.desktopApps.refused.full" xml:space="preserve">
+    <value>La lista está llena. Quita antes alguna app.</value>
+  </data>
+  <data name="settings.desktopApps.refused.fileUnusable" xml:space="preserve">
+    <value>El archivo de ajustes no se puede usar ahora mismo. No se cambió nada.</value>
   </data>
   <data name="settings.capability.turnOn.title" xml:space="preserve">
     <value>¿Activar {featureName}?</value>
@@ -3871,10 +4084,10 @@
     <value>Se permitió {appName} una vez, pero no se guardó. Pedirá de nuevo.</value>
   </data>
   <data name="prompt.desktop.persistSaved" xml:space="preserve">
-    <value>Se añadió {appName} a Apps siempre permitidas.</value>
+    <value>{appName} ahora se abre sin preguntar.</value>
   </data>
   <data name="prompt.desktop.alwaysUsed.self" xml:space="preserve">
-    <value>Un agente de IA abrió {appName} usando tu permiso permanente.</value>
+    <value>Un agente de IA abrió {appName} sin preguntar (está en tu lista).</value>
     <comment>MakePRI .self suffix for colliding parent key prompt.desktop.alwaysUsed</comment>
   </data>
   <data name="prompt.desktop.alwaysUsed.action" xml:space="preserve">

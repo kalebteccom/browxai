@@ -19,7 +19,8 @@
 // the download verification rules (status-update-verify-check.swift),
 // the update check itself with a fake transport (status-update-fetch-check.swift),
 // the Settings pane's Updates section (status-update-section-check.swift),
-// the release notes it shows (status-update-notes-check.swift),
+// the release notes it shows (status-update-notes-check.swift), their Markdown reader
+// (status-update-markdown-check.swift), what it says after a check (status-update-states-check.swift),
 // the Browxai application menu with its update command (status-app-menu-check.swift)
 // and the app's side of the operator channel: the wire rules against
 // test/fixtures/operator-channel/ (status-operator-protocol-check.swift), the state
@@ -87,7 +88,9 @@
 //     macos/launcher/status-update-scheduler-model.swift macos/launcher/status-update-state-io.swift \
 //     macos/launcher/status-update-session-io.swift macos/launcher/status-update-coordinator.swift \
 //     macos/launcher/status-update-check.swift macos/launcher/status-update-fetch-check.swift \
+//     macos/launcher/status-update-markdown-model.swift macos/launcher/status-update-markdown-check.swift \
 //     macos/launcher/status-update-notes-model.swift macos/launcher/status-update-notes-check.swift \
+//     macos/launcher/status-update-states-check.swift \
 //     macos/launcher/status-update-section-model.swift macos/launcher/status-update-section-check.swift \
 //     macos/launcher/status-app-menu-model.swift macos/launcher/status-app-menu-check.swift \
 //     macos/launcher/status-operator-protocol-model.swift macos/launcher/status-operator-server-model.swift \
@@ -1876,6 +1879,7 @@ enum StatusModelCheck {
         checkUpdateSection()
         // The release notes in the Updates section and View on GitHub (status-update-notes-check.swift)
         checkUpdateReleaseNotes()
+        checkUpdateMarkdown()
         // The Browxai menu, the status item row and the checks in flight (status-app-menu-check.swift)
         checkAppMenu()
         // The operator channel's wire rules and golden files (status-operator-protocol-check.swift)

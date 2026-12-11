@@ -138,6 +138,33 @@ check "--dry-run creates nothing under HOME" test "$(tree_of /home/dry)" = "$bef
 check "--dry-run makes no request" test "$(lines "$SERVER_LOG")" = "$reqs"
 check "--dry-run runs no gh" test "$(lines "$GH_LOG")" = "$gh_calls"
 
+# --- 1b. a bare image has no libatomic: the install must refuse, not pretend ------
+# The pinned Node is a glibc build that links libatomic.so.1, which minimal Debian
+# images do not carry. The installer runs the staged node before it moves current.
+
+step "install without libatomic"
+check "the image has no libatomic" bash -c '! ldconfig -p | grep -q "libatomic.so.1"'
+fresh_home bare
+run_installer /home/bare "$INSTALLER" --version "$VERSION"
+[ "$RC" = 1 ] || {
+  printf '%s\n' "$OUT"
+  fail "install without libatomic exited $RC, expected 1"
+}
+ok "install without libatomic exits 1"
+check "the message names the missing library" bash -c \
+  "printf '%s' \"\$1\" | grep -q 'libatomic.so.1'" _ "$OUT"
+check "the message names the Debian and Ubuntu package" bash -c \
+  "printf '%s' \"\$1\" | grep -q 'libatomic1'" _ "$OUT"
+check "the message names the Fedora and RHEL package" bash -c \
+  "printf '%s' \"\$1\" | grep -q 'libatomic on Fedora or RHEL'" _ "$OUT"
+check "no success line is printed" bash -c \
+  "! printf '%s' \"\$1\" | grep -q 'Installed browxai'" _ "$OUT"
+check "nothing is left under the install directory" test ! -e /home/bare/.local/share/browxai
+check "no command link is made" test ! -e /home/bare/.local/bin/browxai
+
+apt-get install -y -qq --no-install-recommends libatomic1 >/dev/null
+check "libatomic is now installed" bash -c 'ldconfig -p | grep -q "libatomic.so.1"'
+
 # --- 2. a clean install, then the installed command -------------------------------
 
 step "clean install"

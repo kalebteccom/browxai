@@ -100,7 +100,7 @@ public sealed class AppStringsTests
         Assert.Equal("text/microsoft-resx", esHeaders["resmimetype"]);
         Assert.Equal("2.0", esHeaders["version"]);
 
-        Assert.Equal(1276, AppStrings.KeyCount);
+        Assert.Equal(1347, AppStrings.KeyCount);
         Assert.Equal(AppStrings.KeyCount, AppStrings.CatalogToReswKey.Count);
         Assert.Equal(AppStrings.KeyCount, AppStrings.CatalogToResourceLoaderKey.Count);
         Assert.Equal(AppStrings.KeyCount, AppStrings.EnglishFallbackTable.Count);
@@ -167,7 +167,7 @@ public sealed class AppStringsTests
         var esStrings = AppStrings.FromReswTable(esDict);
 
         Assert.Equal(
-            "An AI agent opened Notes using your Always Allowed setting.",
+            "An AI agent opened Notes without asking (it is on your list).",
             enStrings.Text("prompt.desktop.alwaysUsed", new Dictionary<string, string> { ["appName"] = "Notes" }));
         Assert.Equal("Open Settings", enStrings.Text("prompt.desktop.alwaysUsed.action"));
         Assert.Equal("Abrir Ajustes", esStrings.Text("prompt.desktop.alwaysUsed.action"));

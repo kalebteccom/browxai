@@ -48,6 +48,13 @@ private final class CompanionContentController: NSViewController {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
+        // The window draws under its toolbar (`.fullSizeContentView`). The scroll view starts at the
+        // toolbar's bottom edge, the top of the safe area, so the pane title is never under the
+        // toolbar. With the automatic content inset on, the scroll position and the inset could
+        // disagree after a render (the pane re-renders every few seconds, and its height changes
+        // when the notes or the status line change), and the first lines sat beneath the toolbar.
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets = NSEdgeInsetsZero
         scroll.translatesAutoresizingMaskIntoConstraints = false
         document.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = document
@@ -82,7 +89,7 @@ private final class CompanionContentController: NSViewController {
         let height = statusBar.heightAnchor.constraint(equalToConstant: 0)
         statusHeight = height
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: root.topAnchor),
+            scroll.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
@@ -970,6 +977,8 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         stack.addArrangedSubview(fixedWidth(allowHeader, width))
         stack.addArrangedSubview(fixedWidth(
             wrapped(lists.allowSubtitle, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
+        stack.addArrangedSubview(fixedWidth(
+            wrapped(lists.allowRuleText, size: 11, color: .secondaryLabelColor, width: width, lines: 3), width))
 
         if lists.allowRows.isEmpty {
             let emptyText = lists.totalAllowCount == 0
@@ -982,6 +991,8 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
             stack.addArrangedSubview(groupedCard(lists.allowRows.map { row in
                 var meta: [String] = []
                 if let signer = row.signerLine { meta.append(signer) }
+                if let riskTag = row.riskTag { meta.append(riskTag) }
+                if let stillAsksTag = row.stillAsksTag { meta.append(stillAsksTag) }
                 if let envTag = row.envTag { meta.append(envTag) }
                 if let conflictTag = row.conflictTag { meta.append(conflictTag) }
                 if let needsVerifyTag = row.needsVerifyTag { meta.append(needsVerifyTag) }

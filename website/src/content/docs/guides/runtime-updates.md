@@ -429,6 +429,25 @@ run from it says so and exits 2. A runtime and the app can live on the same
 machine: client entries name absolute paths, so each entry runs the one it
 names.
 
+### Check for updates in the app
+
+Settings, Updates, has Check for Updates..., which asks GitHub for the latest
+release and says one thing:
+
+- the app is up to date, with its version and when it last checked;
+- a newer version is available, with its version, its release date and its notes
+  (headings, lists, bold and code are drawn, links and HTML are shown as text and
+  open nothing);
+- the check could not finish, in words that say what happened and what to do.
+
+This version of the app cannot install updates yet. When one is available, press
+Open release page, download the zip for your Mac and replace Browxai in
+Applications. The scheduled check runs once a day and shows a new version a day
+after its release. Check for Updates... shows it at once.
+
+A copy built locally as a universal app finds no download that matches it in the
+Apple silicon and Intel releases. It says so, and the release page has the zips.
+
 ## The Linux release tarball
 
 A copy installed by `install.sh` bundles its own Node, which ships no npm, so

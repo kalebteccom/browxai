@@ -86,7 +86,7 @@ public static class HostStringRenderer
         }
         var body = RenderSanitized(
             strings,
-            "prompt.desktop.alwaysUsed",
+            "windows.toast.opened-body",
             new Dictionary<string, string>(StringComparer.Ordinal) { ["appName"] = safeApp });
         var title = strings.Text("windows.toast.opened-title");
         return new PassiveToastNotice(title, body, ToastClickAction.FocusApp);

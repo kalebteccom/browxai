@@ -189,6 +189,8 @@ struct UpdateOffer: Equatable {
     var zipSHA256: String
     var htmlURL: String
     var body: String
+    /// When the release was published. Nil only for an offer built without one.
+    var publishedAt: Date? = nil
 }
 
 enum UpdateDecision: Equatable {
@@ -241,7 +243,7 @@ func evaluateRelease(_ release: GitHubRelease, context: UpdateCheckContext) -> U
     }
     return .offer(UpdateOffer(
         version: version.text, tag: release.tagName, label: label, zip: zip, checksum: checksum,
-        zipSHA256: zipSHA256, htmlURL: release.htmlURL, body: release.body
+        zipSHA256: zipSHA256, htmlURL: release.htmlURL, body: release.body, publishedAt: release.publishedAt
     ))
 }
 

@@ -85,10 +85,21 @@ final class UpdateCheckCoordinator {
         return memory.at > file.at ? memory : file
     }
 
+    /// The last check the schedule counts from. An offer read from the file was
+    /// made by a copy that may have been an older version: after the person
+    /// installs the newer one, "a newer version exists" is stale. Until this
+    /// process has checked once, such a file counts as no check at all, so the
+    /// first scheduled check runs 10 minutes after launch and replaces it.
+    private func scheduleLastCheck(_ state: UpdateState) -> UpdateLastCheck? {
+        if memoryLastCheck == nil, state.lastCheck?.result == .available { return nil }
+        return lastCheck(state)
+    }
+
     private func scheduleDecision(_ state: UpdateState, now: Date) -> ScheduledUpdateDecision {
         let sample = jitterSample
         let due = nextScheduledUpdateCheck(
-            autoCheck: state.autoCheck, launchedAt: launchedAt, lastCheck: lastCheck(state), now: now, random: { sample })
+            autoCheck: state.autoCheck, launchedAt: launchedAt, lastCheck: scheduleLastCheck(state), now: now,
+            random: { sample })
         return scheduledUpdateDecision(
             autoCheck: state.autoCheck, due: due, notBefore: notBefore, inFlight: inFlight || updatePhaseIsBusy(phase), now: now)
     }

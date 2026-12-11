@@ -220,6 +220,23 @@ function makeFixtureTarball(version: string): Buffer {
   ]);
 }
 
+function makeNodeFixtureTarball(version: string, nodeScript: string): Buffer {
+  return makeTarGz([
+    {
+      name: `browxai-${version}/bin/browxai`,
+      mode: 0o755,
+      content: `#!/bin/sh\nprintf 'browxai %s\\n' '${version}'\n`,
+    },
+    { name: `browxai-${version}/node/bin/node`, mode: 0o755, content: nodeScript },
+  ]);
+}
+
+const NODE_OK = "#!/bin/sh\nprintf 'v26.13.1\\n'\n";
+const nodeFails = (stderr: string, code = 127): string =>
+  `#!/bin/sh\nprintf '%s\\n' '${stderr}' >&2\nexit ${code}\n`;
+const LIBATOMIC_ERROR =
+  "node: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory";
+
 interface Sandbox {
   root: string;
   home: string;
@@ -1353,6 +1370,104 @@ exec "$real_stat" "$@"
       expect(existsSync(join(sb.home, ".local", "share", "browxai", "versions", "0.27.0"))).toBe(
         false,
       );
+    });
+
+    it("refuses an install whose bundled node cannot load libatomic and leaves nothing behind", () => {
+      const sb = createSandbox({ os: "Linux", arch: "x86_64", withGh: "absent" });
+      stageRelease(
+        sb,
+        "0.28.0",
+        "x64",
+        makeNodeFixtureTarball("0.28.0", nodeFails(LIBATOMIC_ERROR)),
+      );
+
+      const res = runInstaller(sb, ["--version", "0.28.0"]);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout).toContain(EN["installer.node-library-atomic"]);
+      expect(res.stdout).toContain("libatomic1");
+      expect(res.stdout).toContain("libatomic.so.1");
+      expect(res.stdout).not.toContain("Installed browxai");
+      expect(res.stdout).not.toContain("Linked browxai");
+      expect(existsSync(join(sb.home, ".local", "share", "browxai"))).toBe(false);
+      expect(existsSync(join(sb.localBin, "browxai"))).toBe(false);
+      expect(readdirSync(sb.tmp)).toEqual([]);
+    });
+
+    it("keeps the previous install untouched when the new version's node cannot start", () => {
+      const sb = createSandbox({ os: "Linux", arch: "x86_64", withGh: "absent" });
+      stageRelease(sb, "0.27.0", "x64", makeNodeFixtureTarball("0.27.0", NODE_OK));
+      stageRelease(
+        sb,
+        "0.28.0",
+        "x64",
+        makeNodeFixtureTarball("0.28.0", nodeFails(LIBATOMIC_ERROR)),
+      );
+
+      const first = runInstaller(sb, ["--version", "0.27.0"]);
+      expect(first.status, first.stdout + first.stderr).toBe(0);
+      const dir = join(sb.home, ".local", "share", "browxai");
+
+      const res = runInstaller(sb, ["--version", "0.28.0"]);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout).toContain(EN["installer.node-library-atomic"]);
+      expect(res.stdout).not.toContain("Upgraded browxai");
+      expect(readlinkSync(join(dir, "current"))).toBe("versions/0.27.0");
+      expect(readdirSync(join(dir, "versions"))).toEqual(["0.27.0"]);
+      expect(existsSync(join(dir, ".browxai-managed"))).toBe(true);
+      expect(
+        execFileSync(join(sb.localBin, "browxai"), ["--version"], { encoding: "utf8" }).trim(),
+      ).toBe("browxai 0.27.0");
+      expect(readdirSync(sb.tmp)).toEqual([]);
+    });
+
+    it("names another missing shared library and installs nothing", () => {
+      const sb = createSandbox({ os: "Linux", arch: "x86_64", withGh: "absent" });
+      stageRelease(
+        sb,
+        "0.28.0",
+        "x64",
+        makeNodeFixtureTarball(
+          "0.28.0",
+          nodeFails(
+            "node: error while loading shared libraries: libfoo.so.2: cannot open shared object file",
+          ),
+        ),
+      );
+      const res = runInstaller(sb, ["--version", "0.28.0"]);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout).toContain(
+        EN["installer.node-library-missing"].replace("{library}", "libfoo.so.2"),
+      );
+      expect(existsSync(join(sb.home, ".local", "share", "browxai"))).toBe(false);
+    });
+
+    it("fails the install with node's own message when the node fails for another reason", () => {
+      const sb = createSandbox({ os: "Linux", arch: "x86_64", withGh: "absent" });
+      stageRelease(
+        sb,
+        "0.28.0",
+        "x64",
+        makeNodeFixtureTarball("0.28.0", nodeFails("node: Illegal instruction", 132)),
+      );
+      const res = runInstaller(sb, ["--version", "0.28.0"]);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout).toContain(EN["installer.node-wont-start"]);
+      expect(res.stdout).toContain("node: Illegal instruction");
+      expect(res.stdout).not.toContain("Installed browxai");
+      expect(existsSync(join(sb.home, ".local", "share", "browxai"))).toBe(false);
+    });
+
+    it("speaks Spanish when the bundled node cannot start", () => {
+      const sb = createSandbox({ os: "Linux", arch: "x86_64", withGh: "absent" });
+      stageRelease(
+        sb,
+        "0.28.0",
+        "x64",
+        makeNodeFixtureTarball("0.28.0", nodeFails(LIBATOMIC_ERROR)),
+      );
+      const res = runInstaller(sb, ["--version", "0.28.0", "--lang", "es"]);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout).toContain(ES["installer.node-library-atomic"]);
     });
 
     it("replaces a link to an older browxai runtime atomically and prints the hash -r hint", () => {

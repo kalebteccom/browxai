@@ -16,6 +16,7 @@ extension StatusModelCheck {
         checkReleaseNotesCaps()
         checkReleaseNotesInvariants()
         checkReleaseNotesSection()
+        checkReleaseNotesMarkdown()
     }
 
     static func notes(_ raw: String) -> String { sanitizeReleaseNotes(raw).text }
@@ -213,6 +214,41 @@ extension StatusModelCheck {
         }
     }
 
+    // MARK: - The section's Markdown
+
+    static func checkReleaseNotesMarkdown() {
+        // The body of the real v0.29.1 release, shortened: bold, code spans, headings, bullets.
+        let body = "**Upgrading from 0.29.0.** Default behavior is unchanged. `BROWX_X` is new.\n\n### Added\n- A **runtime** `doctor` line.\n- See [the notes](https://example.invalid/n).\n\n### Fixed\n- <b>tag</b> stays text."
+        guard let offer = notesOffer(body: body), let notes = buildUpdateReleaseNotes(offer) else {
+            check(false, "markdown notes: the fake release makes an offer")
+            return
+        }
+        check(notes.blocks.count == 6, "markdown notes: six blocks, got \(notes.blocks.count)")
+        check(notes.blocks.first == .paragraph([
+            ReleaseNotesRun(text: "Upgrading from 0.29.0.", bold: true),
+            ReleaseNotesRun(text: " Default behavior is unchanged. "),
+            ReleaseNotesRun(text: "BROWX_X", code: true),
+            ReleaseNotesRun(text: " is new."),
+        ]), "markdown notes: the first paragraph has its bold and its code span")
+        let plain = notes.text ?? ""
+        check(!plain.contains("**") && !plain.contains("`") && !plain.contains("###"), "markdown notes: no marker is left in the text")
+        check(plain.contains("See the notes (https://example.invalid/n).") && plain.contains("<b>tag</b> stays text."), "markdown notes: a link shows its address, a tag stays text")
+        check(notes.note == nil, "markdown notes: whole notes have no note")
+
+        // A body that is cut by the Markdown caps says so, with the hint.
+        let many = notesOffer(body: String(repeating: "- x\n", count: maxReleaseNotesBlocks + 5)).flatMap(buildUpdateReleaseNotes)
+        check(many?.blocks.count == maxReleaseNotesBlocks && many?.note == "Browxai shortened these notes. The release page has all of them.", "markdown notes: past the block cap the note says so")
+        let wide = notesOffer(body: String(repeating: "word word word word word\n\n", count: 600)).flatMap(buildUpdateReleaseNotes)
+        check(wide?.note == "Browxai shortened these notes. The release page has all of them.", "markdown notes: past the rendered cap the note says so")
+
+        // One megabyte, with control characters in it, through the whole path.
+        let start = Date()
+        let huge = notesOffer(body: String(repeating: "**a** `b` [c](d) \u{1B}[31m<e>\n", count: 40_000)).flatMap(buildUpdateReleaseNotes)
+        check(Date().timeIntervalSince(start) < 5, "markdown notes: 1 MB takes under five seconds")
+        check(huge?.note == "Browxai shortened these notes. The release page has all of them." && !(huge?.blocks.isEmpty ?? true), "markdown notes: 1 MB is cut and still shows its start")
+        check(!(huge?.text ?? "").contains("\u{1B}"), "markdown notes: no escape character reaches the text")
+    }
+
     // MARK: - The section
 
     static func notesOffer(body: String) -> UpdateOffer? {
@@ -227,23 +263,24 @@ extension StatusModelCheck {
             check(false, "section notes: the fake release makes an offer")
             return
         }
-        let github = CompanionButton(title: "View on GitHub", action: .openReleaseNotes(tag: "v0.27.0"), enabled: true)
+        let github = CompanionButton(title: "Open release page", action: .openReleaseNotes(tag: "v0.27.0"), enabled: true)
         let shown = buildUpdateReleaseNotes(offer)
-        check(shown?.text == "## Added\n- Bold thing", "section notes: the text is sanitized")
+        check(shown?.text == "Added\n- Bold thing", "section notes: the text is sanitized, then read as Markdown")
+        check(shown?.blocks == [.heading(level: 2, runs: [ReleaseNotesRun(text: "Added")]), .bullet(depth: 0, runs: [ReleaseNotesRun(text: "Bold thing")])], "section notes: the blocks are a heading and a bullet")
         check(shown?.note == nil, "section notes: no note for whole notes")
-        check(shown?.viewOnGitHub == github, "section notes: View on GitHub opens the tag's pinned page")
+        check(shown?.viewOnGitHub == github, "section notes: Open release page opens the tag's pinned page")
         check(shown?.accessibilityLabel == "Release notes for Browxai 0.27.0", "section notes: the text view's label")
         check(releaseNotesURL(tag: "v0.27.0") == offer.htmlURL, "section notes: the button's page is the pinned html_url")
 
         // Empty, all removed, shortened.
         let empty = notesOffer(body: "").flatMap(buildUpdateReleaseNotes)
-        check(empty?.text == nil && empty?.note == "This release has no notes." && empty?.viewOnGitHub == github, "section notes: an empty body says so and keeps View on GitHub")
+        check(empty?.text == nil && empty?.blocks == [] && empty?.note == "This release has no notes." && empty?.viewOnGitHub == github, "section notes: an empty body says so and keeps Open release page")
         let invisible = notesOffer(body: "\u{202E}\u{200B}\r\n\t \u{1B}[0m").flatMap(buildUpdateReleaseNotes)
         check(invisible?.text == nil && invisible?.note == "This release has no notes.", "section notes: a body of removed characters is empty")
         let junk = notesOffer(body: String(repeating: "\u{0}", count: maxReleaseNotesInputScalars + 1)).flatMap(buildUpdateReleaseNotes)
-        check(junk?.text == nil && junk?.note == "Browxai cannot show these notes. View on GitHub has all of them.", "section notes: a body that is all removed past the scan cap")
+        check(junk?.text == nil && junk?.note == "Browxai cannot show these notes. The release page has all of them.", "section notes: a body that is all removed past the scan cap")
         let long = notesOffer(body: String(repeating: "x", count: 2_000)).flatMap(buildUpdateReleaseNotes)
-        check(long?.text?.hasSuffix("...") == true && long?.note == "Browxai shortened these notes. View on GitHub has all of them.", "section notes: shortened notes say so")
+        check(long?.text?.hasSuffix("...") == true && long?.note == "Browxai shortened these notes. The release page has all of them.", "section notes: shortened notes say so")
 
         // No pinned page: the text still shows as text, with no button and no pointer to one.
         var forged = offer
@@ -280,8 +317,8 @@ extension StatusModelCheck {
 
         // Copy.
         let texts = [
-            releaseNotesViewOnGitHubTitle, releaseNotesEmptyText, releaseNotesUnreadableText, releaseNotesTruncatedText,
-            releaseNotesFullTextHint, releaseNotesLineCut,
+            "Open release page", "This release has no notes.", "Browxai cannot show these notes.",
+            "Browxai shortened these notes.", "The release page has all of them.", releaseNotesLineCut,
         ]
         let pressure = ["\u{2014}", "rather than", "not just", "now!", "urgent", "important", "recommended", "should update", "out of date", "outdated"]
         for text in texts {

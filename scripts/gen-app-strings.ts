@@ -70,6 +70,7 @@ export function isAppStringKey(key: string): boolean {
   if (key.startsWith("tools.")) return true;
   if (key.startsWith("settings-write.")) return true;
   if (key.startsWith("popover.")) return true;
+  if (key.startsWith("updates.")) return true;
   if (key.startsWith("tray.")) return true;
   if (key.startsWith("windows.")) return true;
   if (DESKTOP_KEYS.has(key) && !key.startsWith("agent.")) return true;

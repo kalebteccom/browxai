@@ -97,7 +97,7 @@ describe("generated macOS Localizable.strings", () => {
     expect(popoverKeys.length).toBe(4);
     expect(trayKeys.length).toBe(59);
     expect(windowsKeys.length).toBe(551);
-    expect(personDesktopKeys.length).toBe(199);
+    expect(personDesktopKeys.length).toBe(210);
     expect(agentKeys.length).toBe(9);
 
     for (const k of [
@@ -162,7 +162,7 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     expect(read(CSHARP_APP_STRINGS_PATH)).toBe(generateAppStringsCSharp(EN, ES));
   });
 
-  it("has zero MakePRI dotted parent/leaf collisions, exact 1276-key parity, and excludes agent.*", () => {
+  it("has zero MakePRI dotted parent/leaf collisions, exact 1347-key parity, and excludes agent.*", () => {
     const enXml = read(RESW_PATHS.en);
     const esXml = read(RESW_PATHS.es);
     const cs = read(CSHARP_APP_STRINGS_PATH);
@@ -172,8 +172,8 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     const enKeys = enEntries.map((entry) => entry.name);
     const esKeys = esEntries.map((entry) => entry.name);
 
-    expect(enEntries.length).toBe(1276);
-    expect(esEntries.length).toBe(1276);
+    expect(enEntries.length).toBe(1347);
+    expect(esEntries.length).toBe(1347);
     expect(enKeys).toEqual(esKeys);
     expect(findMakePriCollisions(enKeys)).toEqual([]);
     expect(findMakePriCollisions(esKeys)).toEqual([]);
@@ -182,7 +182,7 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.self");
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.action");
     expect(enKeys).not.toContain("prompt.desktop.alwaysUsed");
-    expect(cs).toContain("public const int KeyCount = 1276;");
+    expect(cs).toContain("public const int KeyCount = 1347;");
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt.desktop.alwaysUsed.self",');
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt/desktop/alwaysUsed/self",');
     expect(cs).toContain(

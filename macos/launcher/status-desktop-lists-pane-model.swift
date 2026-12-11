@@ -2,14 +2,17 @@
 // (RFC 0025 section 8, Slice P7). No AppKit, no file IO, no Keychain IO.
 //
 // SECURITY:
-// - Two lists: Permanent Allow (`desktopAlwaysAllow` + read-only env
-//   `BROWX_DESKTOP_APPS`) and Permaban (`desktopPermaban` + keychain mirror +
-//   read-only env `BROWX_DESKTOP_PERMABAN`).
+// - Two lists. The person sees them as "Apps that open without asking" (the
+//   no-prompt list: `desktopAlwaysAllow` + read-only env `BROWX_DESKTOP_APPS`)
+//   and "Blocked apps" (`desktopPermaban` + keychain mirror + read-only env
+//   `BROWX_DESKTOP_PERMABAN`). Every other app is still allowed, but asks first.
 // - Adding apps goes ONLY through a picker of verified installed bundles
 //   (`InstalledAppCandidate`), NEVER a free-text identity input.
-// - Permanent Allow picker refuses invalid IDs, built-in Permaban entries
-//   (Browxai self family, System Settings, SecurityAgent, etc.), high-reach apps
-//   (until P8), and unsigned / ad-hoc / unverified apps (`boundTeamId == nil`).
+// - The no-prompt list picker refuses invalid IDs, built-in Permaban entries
+//   (Browxai self family, System Settings, SecurityAgent, etc.), structural-only
+//   developer-tools apps, and unsigned / ad-hoc / unverified apps
+//   (`boundTeamId == nil`). Signed high-reach apps (browsers, terminals, password
+//   managers) CAN be added, with a plain risk sentence in the confirm sheet.
 // - Owner authentication gating (RFC 0025 section 1.3, 3.3 and 8):
 //     * Adding to Permanent Allow -> REQUIRES owner authentication.
 //     * Removing from Permaban -> REQUIRES owner authentication.
@@ -107,6 +110,12 @@ struct DesktopListsAllowRow: Equatable {
     let needsVerifyTag: String?
     let lastUsedText: String
     let detail: String
+    /// Set for a high-reach app (browser, terminal, password manager, ...): the
+    /// row says it has broad access so the person sees why it is on the list.
+    let riskTag: String?
+    /// Set for a high-reach entry that still asks every open: an environment entry
+    /// or a migrated entry nobody confirmed in Settings yet (rows R7).
+    let stillAsksTag: String?
     let removeButton: CompanionButton?
 }
 
@@ -126,6 +135,8 @@ struct DesktopListsPane: Equatable {
     let liveNotice: String?
     let allowTitle: String
     let allowSubtitle: String
+    /// Says every other app is still allowed but asks first, and blocked apps stay blocked.
+    let allowRuleText: String
     let allowEmptyText: String
     let allowSearch: String
     let searchPlaceholder: String
@@ -349,6 +360,19 @@ func buildDesktopListsPane(
         let needsVerifyTag: String? = (fromFile && fileEntry?.teamId == nil)
             ? strings.text("settings.desktopApps.allow.needsVerifyTag")
             : nil
+        // The daemon classifies from the built-in table only, so the row does too.
+        let rowCategory = desktopHighReachCategory(id)
+        let riskTag: String? = rowCategory.map {
+            strings.text(
+                "settings.desktopApps.allow.riskTag",
+                ["riskClass": approvalCategoryLabel($0, strings: strings)])
+        }
+        // R7: an env-only high-reach entry and a migrated high-reach file entry still
+        // prompt on every open until the person adds the app again in Settings.
+        let migratedHighReach = fileEntry?.via == .migrated && rowCategory != nil
+        let stillAsksTag: String? = (rowCategory != nil && (!fromFile || migratedHighReach))
+            ? strings.text("settings.desktopApps.allow.stillAsksTag")
+            : nil
         allAllowRows.append(DesktopListsAllowRow(
             bundleId: id,
             displayName: name,
@@ -363,6 +387,8 @@ func buildDesktopListsPane(
             needsVerifyTag: needsVerifyTag,
             lastUsedText: lastUsed,
             detail: strings.text("settings.desktopApps.allow.row", ["appName": name]),
+            riskTag: riskTag,
+            stillAsksTag: stillAsksTag,
             removeButton: removeBtn))
     }
 
@@ -402,6 +428,7 @@ func buildDesktopListsPane(
         liveNotice: liveNotice,
         allowTitle: strings.text("settings.desktopApps.allow.title"),
         allowSubtitle: strings.text("settings.desktopApps.allow.subtitle"),
+        allowRuleText: strings.text("settings.desktopApps.allow.rule"),
         allowEmptyText: strings.text("settings.desktopApps.allow.empty"),
         allowSearch: input.allowSearch,
         searchPlaceholder: strings.text("settings.desktopApps.searchPlaceholder"),
@@ -432,12 +459,12 @@ func buildDesktopListsPane(
 
 // MARK: - Picker filtering (no free-text identities)
 
-/// Filter discovered installed apps for the **Permanent Allow** picker:
+/// Filter discovered installed apps for the **no-prompt list** picker:
 /// excludes invalid IDs, built-in Permaban entries (Browxai self, System
 /// Settings, SecurityAgent, etc.), unsigned/ad-hoc apps (`boundTeamId == nil`),
-/// and apps already listed with a verified `teamId`. Signed high-reach apps are
-/// included by default in Slice P8 (`allowHighReach: true`) and excluded when
-/// `allowHighReach` is explicitly false.
+/// and apps already listed with a verified `teamId`. Signed high-reach apps (for
+/// example a browser) are included by default (`allowHighReach: true`) and
+/// excluded only when `allowHighReach` is explicitly false.
 /// Entries listed in `unboundFileAllows` (migrated entries without a `teamId` or
 /// migrated high-reach entries) remain selectable so the owner can verify and
 /// bind them with Touch ID.
@@ -521,6 +548,25 @@ enum DesktopListsChangeRefusal: Error, Equatable {
     case nothingToRevoke
     case tooManyEntries
     case encodeFailed(DaemonSettingsError)
+}
+
+/// The plain sentence for a refused Settings > Desktop Apps change. A refusal
+/// that the person can fix names its reason; a stale-state refusal falls back to
+/// the reload line.
+func desktopListsRefusalMessage(
+    _ refusal: DesktopListsChangeRefusal,
+    strings: AppStrings = .mainBundle
+) -> String {
+    switch refusal {
+    case .unsignedNotAllowed: return strings.text("settings.desktopApps.refused.unsigned")
+    case .duplicate: return strings.text("settings.desktopApps.refused.duplicate")
+    case .highReachNotAllowed: return strings.text("settings.desktopApps.refused.devTool")
+    case .builtInBan: return strings.text("settings.desktopApps.refused.builtIn")
+    case .tooManyEntries: return strings.text("settings.desktopApps.refused.full")
+    case .fileUnusable: return strings.text("settings.desktopApps.refused.fileUnusable")
+    case .busy, .invalidBundleId, .notListed, .nothingToRevoke, .encodeFailed:
+        return strings.text("settings.desktopApps.applyFailed")
+    }
 }
 
 struct PreparedDesktopListsChange: Equatable {
@@ -682,9 +728,13 @@ func prepareDesktopListsChange(
         let name = approvalAppName(installedName: app.displayName, strings: strings)
         var paragraphs: [String] = []
         if let category = highReach {
+            // High-reach: the plain risk sentence the owner reads before the
+            // owner authentication that signs this exact change.
             paragraphs.append(strings.text(
                 "settings.desktopApps.allow.add.bodyHighReach",
                 ["appName": name, "riskClass": approvalCategoryLabel(category, strings: strings)]))
+            paragraphs.append(strings.text("settings.desktopApps.allow.add.riskLine"))
+            paragraphs.append(strings.text("settings.desktopApps.allow.add.staysLine"))
         } else {
             paragraphs.append(strings.text("settings.desktopApps.allow.add.body", ["appName": name]))
         }

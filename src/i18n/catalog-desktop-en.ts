@@ -38,16 +38,16 @@ export const DESKTOP_EN = {
   "prompt.desktop.risk.backgroundInput": "Can act inside {appName} in the background.",
   "prompt.agentNameLine": 'Agent label (unverified): "{agentName}"',
   "prompt.authLine": "Touch ID, Apple Watch, or Mac password confirms Allow.",
-  "prompt.desktop.always.label": "Always allow {appName}",
+  "prompt.desktop.always.label": "Don't ask again for {appName}",
   "prompt.desktop.always.help":
-    "Skip future prompts for {appName}. Remove anytime in {settingsPlace}.",
+    "Adds {appName} to Apps that open without asking. Remove it in {settingsPlace}.",
   "prompt.desktop.always.helpHighReach":
-    "AI can open {appName} without asking. Remove in {settingsPlace}. Notices on use.",
+    "AI opens {appName} with no prompt. Each use is noted. Remove in {settingsPlace}.",
   "prompt.button.deny": "Deny",
   "prompt.button.allow": "Allow",
   "prompt.desktop.authReason.once.open": "let AI use {appName}",
   "prompt.desktop.authReason.once.launch": "let AI open {appName}",
-  "prompt.desktop.authReason.always": "always allow {appName}",
+  "prompt.desktop.authReason.always": "stop asking for {appName}",
   "prompt.appNameFallback": "an unnamed app",
   "prompt.desktop.category.browser": "a web browser",
   "prompt.desktop.category.terminal": "a terminal",
@@ -131,42 +131,49 @@ export const DESKTOP_EN = {
   "prompt.abandon.cancelled": "An approval prompt was cancelled by the agent.",
   "prompt.abandon.disconnected": "An approval prompt closed because Browxai disconnected.",
 
-  // 3. Settings: Always Allowed Apps, Blocked Apps, Feature & Web Page Reading Sheets
+  // 3. Settings: Apps that open without asking, Blocked Apps, Feature & Web Page Reading Sheets
   "settings.desktopApps.settingsPlace": "Settings > Desktop Apps",
-  "settings.desktopApps.allow.title": "Always Allowed Apps",
-  "settings.desktopApps.allow.subtitle":
-    "AI agents can open these apps without asking or needing Touch ID.",
+  "settings.desktopApps.allow.title": "Apps that open without asking",
+  "settings.desktopApps.allow.subtitle": "Agents open these apps with no prompt and no Touch ID.",
+  "settings.desktopApps.allow.rule":
+    "Every other app is still allowed, but Browxai asks you first. Blocked apps stay blocked.",
   "settings.desktopApps.allow.empty":
-    "No apps here yet. Browxai will ask you each time an agent wants to use an app.",
-  "settings.desktopApps.allow.row": "{appName} is always allowed.",
+    "No apps here yet. Browxai asks you before an agent opens any app. Add one you trust to skip that.",
+  "settings.desktopApps.allow.row": "{appName} opens without asking.",
+  "settings.desktopApps.allow.riskTag": "Broad access: {riskClass}",
+  "settings.desktopApps.allow.stillAsksTag": "Still asks each time",
   "settings.desktopApps.allow.envTag": "From environment",
   "settings.desktopApps.allow.lastUsed": "Last used {date}",
   "settings.desktopApps.allow.lastUsedNever": "Not used yet",
   "settings.desktopApps.allow.conflictTag": "Always blocked",
   "settings.desktopApps.allow.needsVerifyTag": "Asks until verified",
-  "settings.desktopApps.allow.add.title": "Always allow {appName}?",
+  "settings.desktopApps.allow.add.title": "Skip asking for {appName}?",
   "settings.desktopApps.allow.add.body":
-    "AI agents will be able to use {appName} anytime without asking you first.",
+    "Agents will open {appName} with no prompt. Every other app still asks.",
   "settings.desktopApps.allow.add.bodyHighReach":
-    "{appName} is {riskClass}. Stays allowed until removed; notifies on use.",
+    "{appName} is {riskClass}. Agents will open it with no prompt.",
+  "settings.desktopApps.allow.add.riskLine":
+    "Agents can control it and read what is on its screen, which can reach other apps and signed-in accounts.",
+  "settings.desktopApps.allow.add.staysLine":
+    "It stays on the list until you remove it. Each use shows a notice and is logged.",
   "settings.desktopApps.allow.add.conflictNote":
-    "{appName} is currently blocked, so it stays blocked until you unblock it.",
+    "{appName} is blocked, so it stays blocked until you unblock it.",
   "settings.desktopApps.allow.add.authNote":
     "Next, confirm with Touch ID, your Apple Watch, or your Mac password.",
   "settings.desktopApps.allow.add.cancel": "Cancel",
-  "settings.desktopApps.allow.add.confirm": "Always Allow",
+  "settings.desktopApps.allow.add.confirm": "Add to list",
   "settings.desktopApps.allow.remove.title": "Remove {appName}?",
   "settings.desktopApps.allow.remove.body":
-    "Browxai will ask for your approval next time an agent wants to use {appName}.",
+    "Browxai will ask before an agent opens {appName} again.",
   "settings.desktopApps.allow.remove.envStillActive":
     "{appName} is also set by your environment, so that rule stays active.",
   "settings.desktopApps.allow.remove.cancel": "Cancel",
   "settings.desktopApps.allow.remove.confirm": "Remove",
-  "settings.desktopApps.allow.revokeAll.title": "Remove all always allowed apps?",
+  "settings.desktopApps.allow.revokeAll.title": "Remove every app from this list?",
   "settings.desktopApps.allow.revokeAll.body.one":
-    "This removes {count} saved app. Browxai will ask before an agent opens it again.",
+    "This removes {count} app from the list. Browxai will ask before an agent opens it again.",
   "settings.desktopApps.allow.revokeAll.body.other":
-    "This removes {count} saved apps. Browxai will ask before an agent opens them again.",
+    "This removes {count} apps from the list. Browxai will ask before an agent opens them again.",
   "settings.desktopApps.allow.revokeAll.cancel": "Cancel",
   "settings.desktopApps.allow.revokeAll.confirm": "Remove All",
   "settings.desktopApps.ban.title": "Blocked Apps",
@@ -182,7 +189,7 @@ export const DESKTOP_EN = {
   "settings.desktopApps.ban.add.body":
     "AI agents won't be able to open {appName}, and Browxai won't prompt you for it.",
   "settings.desktopApps.ban.add.overridesAllow":
-    "{appName} is on Always Allowed. Blocking it takes priority right away.",
+    "{appName} opens without asking today. Blocking it wins right away.",
   "settings.desktopApps.ban.add.cancel": "Cancel",
   "settings.desktopApps.ban.add.confirm": "Block App",
   "settings.desktopApps.ban.remove.title": "Unblock {appName}?",
@@ -192,12 +199,12 @@ export const DESKTOP_EN = {
     "Next, confirm with Touch ID, your Apple Watch, or your Mac password.",
   "settings.desktopApps.ban.remove.cancel": "Cancel",
   "settings.desktopApps.ban.remove.confirm": "Unblock",
-  "settings.desktopApps.authReason.allowAdd": "always allow {appName}",
+  "settings.desktopApps.authReason.allowAdd": "stop asking for {appName}",
   "settings.desktopApps.authReason.banRemove": "unblock {appName}",
   "settings.desktopApps.authReason.confirmMigrated": "confirm {appName}",
   "settings.desktopApps.sealBroken.title": "Saved app permissions were paused",
   "settings.desktopApps.sealBroken.body":
-    "Browxai couldn't verify your saved Always Allowed list. Blocked apps still apply.",
+    "Browxai couldn't verify your list of apps that open without asking. Blocked apps still apply.",
   "settings.desktopApps.sealBroken.button": "Review",
   "settings.desktopApps.liveLater": "Saved. This change takes effect the next time Browxai starts.",
   "settings.desktopApps.searchPlaceholder": "Search",
@@ -211,6 +218,16 @@ export const DESKTOP_EN = {
   "settings.desktopApps.signerReverifyFailed":
     "Could not verify {appName}'s app signature. Nothing was saved.",
   "settings.desktopApps.pickerEmpty": "No eligible installed apps found.",
+  "settings.desktopApps.refused.unsigned":
+    "Browxai can only add apps with a verified developer signature. Nothing was changed.",
+  "settings.desktopApps.refused.duplicate": "That app is already on the list. Nothing was changed.",
+  "settings.desktopApps.refused.devTool":
+    "Developer tools keep asking each time, so this app can't be added. Nothing was changed.",
+  "settings.desktopApps.refused.builtIn":
+    "Browxai always blocks that app for safety, so it can't be added.",
+  "settings.desktopApps.refused.full": "The list is full. Remove an app first.",
+  "settings.desktopApps.refused.fileUnusable":
+    "The settings file can't be used right now. Nothing was changed.",
   "settings.capability.turnOn.title": "Turn on {featureName}?",
   "settings.capability.turnOff.title": "Turn off {featureName}?",
   "settings.capability.tier.default":
@@ -258,8 +275,8 @@ export const DESKTOP_EN = {
   // 4. Passive Notices
   "prompt.desktop.persistFailed":
     "Allowed {appName} once, but couldn't save it. Next time will ask.",
-  "prompt.desktop.persistSaved": "{appName} was added to Always Allowed Apps.",
-  "prompt.desktop.alwaysUsed": "An AI agent opened {appName} using your Always Allowed setting.",
+  "prompt.desktop.persistSaved": "{appName} now opens without asking.",
+  "prompt.desktop.alwaysUsed": "An AI agent opened {appName} without asking (it is on your list).",
   "prompt.desktop.alwaysUsed.action": "Open Settings",
   "prompt.desktop.cooldown": "Paused requests for {appName} for {minutes} min after 3 denials.",
   "prompt.desktop.banned": "Blocked an AI agent from opening {appName}.",
@@ -277,7 +294,7 @@ export const DESKTOP_EN = {
   "agent.desktop.permabanned":
     '"{identity}" is on the blocked apps list, so {verb} was refused without prompting ({code}).',
   "agent.desktop.persistFailed":
-    '"{identity}" opened for this request, but Always Allow could not be saved. The next open will ask again.',
+    '"{identity}" opened for this request, but it could not be added to the apps that open without asking. The next open will ask again.',
   "agent.desktop.promptBusy":
     'Another desktop app approval prompt is already waiting ({code}). Wait for it to finish before requesting "{identity}".',
   "agent.desktop.cooldown":

@@ -1196,4 +1196,176 @@ public sealed class WindowsAppW3cInvariantsTests
                 $"{rel} must set AutomationProperties.Name on PaneScrollViewer via ConfigurePaneScrollViewer.");
         }
     }
+
+    [Fact]
+    public void HighReachBrowserStagesIntoNoPromptListWithRiskWarningOwnerProofAndBuiltInPermabansStayRefused()
+    {
+        var en = AppStrings.EnglishFallback;
+        var esDoc = XDocument.Load(Path.Combine(AppDir, "Strings", "es-ES", "Resources.resw"));
+        var esDict = esDoc.Root!.Elements("data")
+            .ToDictionary(d => d.Attribute("name")!.Value, d => d.Element("value")!.Value, StringComparer.Ordinal);
+        var es = AppStrings.FromReswTable(esDict);
+
+        var runtimeSelf = new WindowsRuntimeSelfIdentity(
+            PackageFamilyName: "Example.Browxai_0000000000000",
+            PackageRootPath: @"C:\Program Files\WindowsApps\Example.Browxai_1.0.0.0_x64__0000000000000",
+            InstallRootPath: @"C:\Apps\BrowxaiUnpackaged");
+
+        const string arcExe = @"path:C:\Program Files\BrowserCompany\Arc\Application\arc.exe";
+        const string chromeExe = @"path:C:\Program Files\Google\Chrome\Application\chrome.exe";
+
+        var baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
+        var session = new SettingsEditSession(baseline, DesktopSealVerification.NoAllowsToSeal, isConfigReadOnly: false);
+
+        // High-reach browser stages cleanly into the no-prompt list behind fresh owner proof.
+        var staged = session.StageDesktopAlwaysAllow(
+        [
+            new DesktopAlwaysAllowEntry(arcExe, "2026-12-11T15:00:00Z", DesktopAllowVia.Settings, TeamId: null),
+            new DesktopAlwaysAllowEntry(chromeExe, "2026-12-11T15:00:00Z", DesktopAllowVia.Settings, TeamId: null),
+        ]);
+        Assert.True(staged.Accepted, staged.ErrorCode);
+
+        var gate = session.EvaluatePendingGate(DoctorFindingPlatform.Windows, runtimeSelf);
+        Assert.Null(gate.InvalidCode);
+        Assert.Equal(SettingGate.Owner, gate.Gate);
+        Assert.True(gate.NeedsOwnerAuthentication);
+
+        var encoded = DaemonSettingsWriteModel.EncodeDaemonSettingsV2Only(
+            session.BuildProposedSettings(), DoctorFindingPlatform.Windows, runtimeSelf);
+        Assert.True(encoded.IsSuccess, encoded.Error?.Code);
+
+        // ApplyConfirmationDialog model flags high-reach browser entries with full untruncated canonical IDs.
+        var diffs = session.BuildDiffSummary(en, DoctorFindingPlatform.Windows, runtimeSelf);
+        var allowDiff = Assert.Single(diffs, d => d.SettingId == "desktop.apps");
+        Assert.Equal("Apps that open without asking", allowDiff.Title);
+        Assert.True(allowDiff.IsWidening);
+        Assert.Equal(SettingGate.Owner, allowDiff.ItemGate);
+        Assert.Equal(2, allowDiff.AddedList.Count);
+        foreach (var expectedId in new[] { arcExe, chromeExe })
+        {
+            var line = Assert.Single(allowDiff.AddedList, l => string.Equals(l.CanonicalId, expectedId, StringComparison.Ordinal));
+            Assert.True(line.IsDesktopIdentity);
+            Assert.True(line.IsHighReach);
+            Assert.Equal("browser", line.HighReachCategory);
+            Assert.DoesNotContain("...", line.CanonicalId, StringComparison.Ordinal);
+        }
+
+        // Plain-language risk warnings in EN and ES name browser risk and no-prompt opening without false prompts-every-time claims.
+        var pickerWarnEn = SettingsLocalizationModel.FormatHighReachPickerWarning(en, "Arc", "browser");
+        var pickerWarnEs = SettingsLocalizationModel.FormatHighReachPickerWarning(es, "Arc", "browser");
+        Assert.Contains("browser", pickerWarnEn, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("signed-in accounts", pickerWarnEn, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("without asking", pickerWarnEn, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("asks you first", pickerWarnEn, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("navegador", pickerWarnEs, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("sin preguntarte", pickerWarnEs, StringComparison.OrdinalIgnoreCase);
+
+        var applyWarnEn = SettingsLocalizationModel.FormatHighReachRiskWarning(en, "chrome.exe", "browser");
+        var applyWarnEs = SettingsLocalizationModel.FormatHighReachRiskWarning(es, "chrome.exe", "browser");
+        Assert.Contains("signed-in accounts", applyWarnEn, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("tus cuentas", applyWarnEs, StringComparison.OrdinalIgnoreCase);
+
+        // Windows system-settings category maps to system tool without leaking macOS copy.
+        var sysWarnEn = SettingsLocalizationModel.FormatHighReachPickerWarning(en, "Task Manager", "system-settings");
+        var sysWarnEs = SettingsLocalizationModel.FormatHighReachPickerWarning(es, "Task Manager", "system-settings");
+        Assert.Contains("system tool", sysWarnEn, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Mac", sysWarnEn, StringComparison.Ordinal);
+        Assert.Contains("app del sistema", sysWarnEs, StringComparison.OrdinalIgnoreCase);
+
+        // ApplyConfirmationDialog and DesktopAppsPane wire high-reach risk warning and no-prompt title/badges.
+        var dialogCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "ApplyConfirmationDialog.xaml.cs")));
+        Assert.Contains("FormatHighReachRiskWarning", dialogCs, StringComparison.Ordinal);
+        var desktopCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "DesktopAppsPane.xaml.cs")));
+        Assert.Contains("windows.settings.title.desktop-apps", desktopCs, StringComparison.Ordinal);
+        Assert.Contains("DesktopHighReach.CategoryForWindows", desktopCs, StringComparison.Ordinal);
+
+        // Built-in permabanned apps and Browxai self-app stay refused fail-closed.
+        foreach (var forbiddenId in new[]
+        {
+            @"path:C:\Windows\System32\consent.exe",
+            @"path:C:\Apps\BrowxaiUnpackaged\Resources\helpers\browxai-desktop-helper.exe",
+            "aumid:Example.Browxai_0000000000000!App",
+        })
+        {
+            var badSession = new SettingsEditSession(baseline, DesktopSealVerification.NoAllowsToSeal, isConfigReadOnly: false);
+            Assert.True(badSession.StageDesktopAlwaysAllow(
+                [new DesktopAlwaysAllowEntry(forbiddenId, "2026-12-11T15:00:00Z", DesktopAllowVia.Settings, TeamId: null)]).Accepted);
+            var badGate = badSession.EvaluatePendingGate(DoctorFindingPlatform.Windows, runtimeSelf);
+            Assert.NotNull(badGate.InvalidCode);
+            var badEncode = DaemonSettingsWriteModel.EncodeDaemonSettingsV2Only(
+                badSession.BuildProposedSettings(), DoctorFindingPlatform.Windows, runtimeSelf);
+            Assert.False(badEncode.IsSuccess, $"Expected fail-closed refusal for {forbiddenId}");
+        }
+    }
+
+    [Fact]
+    public void WindowsDesktopAppsCopyUsesNoPromptWordingInEnglishAndSpanishWithZeroContradictions()
+    {
+        var en = AppStrings.EnglishFallback;
+        var esDoc = XDocument.Load(Path.Combine(AppDir, "Strings", "es-ES", "Resources.resw"));
+        var esDict = esDoc.Root!.Elements("data")
+            .ToDictionary(d => d.Attribute("name")!.Value, d => d.Element("value")!.Value, StringComparer.Ordinal);
+        var es = AppStrings.FromReswTable(esDict);
+
+        // List title, intro, picker, toast, approvals, and updates reflect the no-prompt model in EN and ES.
+        Assert.Equal("Apps that open without asking", en.Text("windows.settings.title.desktop-apps"));
+        Assert.Equal("Apps que se abren sin preguntar", es.Text("windows.settings.title.desktop-apps"));
+
+        var allowSubEn = en.Text("windows.settings.desktop.allow-subtitle");
+        var allowSubEs = es.Text("windows.settings.desktop.allow-subtitle");
+        Assert.Contains("without asking", allowSubEn, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("still allowed", allowSubEn, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("asks for your approval", allowSubEn, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("sin preguntar", allowSubEs, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("sigue permitida", allowSubEs, StringComparison.OrdinalIgnoreCase);
+
+        var pickerTitleEn = en.Text("windows.settings.picker.title-allow");
+        var pickerTitleEs = es.Text("windows.settings.picker.title-allow");
+        Assert.Contains("without asking", pickerTitleEn, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("sin preguntar", pickerTitleEs, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Opens without asking", en.Text("windows.settings.picker.badge-allowed"));
+        Assert.Equal("Abre sin preguntar", es.Text("windows.settings.picker.badge-allowed"));
+
+        // Windows updates row honestly states Microsoft Store automatic updates and standalone behavior.
+        var updatesEn = en.Text("windows.settings.general.updates-desc");
+        var updatesEs = es.Text("windows.settings.general.updates-desc");
+        Assert.Contains("Microsoft Store", updatesEn, StringComparison.Ordinal);
+        Assert.Contains("Microsoft Store", updatesEs, StringComparison.Ordinal);
+        Assert.DoesNotContain("in this build", updatesEn, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("esta compilación", updatesEs, StringComparison.OrdinalIgnoreCase);
+
+        // Passive toast uses the Windows no-prompt key cleanly.
+        var toast = Browxai.Platform.Windows.HostStringRenderer.FormatDesktopOpenNotice(en, "Arc");
+        Assert.Contains("without asking", toast.Body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Always Allowed", toast.Body, StringComparison.OrdinalIgnoreCase);
+
+        var checkedKeys = new[]
+        {
+            "windows.toast.opened-body",
+            "windows.settings.title.desktop-apps",
+            "windows.settings.desktop.allow-subtitle",
+            "windows.settings.desktop.ax-tree-desc",
+            "windows.settings.picker.title-allow",
+            "windows.settings.picker.badge-allowed",
+            "windows.settings.picker.high-reach-warning",
+            "windows.settings.approvals.desktop-desc",
+            "windows.settings.tpm-reset.body",
+            "windows.settings.seal.always-allow-hidden-banner",
+            "windows.settings.err.seal-degraded",
+            "windows.settings.widen.allow-app-one",
+            "windows.settings.widen.allow-app-many",
+            "windows.settings.general.updates-desc",
+        };
+        foreach (var key in checkedKeys)
+        {
+            foreach (var text in new[] { en.Text(key), es.Text(key) })
+            {
+                Assert.DoesNotContain("Always Allowed", text, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("siempre permitidas", text, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("every session open asks you first", text, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("\u2013", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("\u2014", text, StringComparison.Ordinal);
+            }
+        }
+    }
 }

@@ -41,15 +41,16 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "prompt.desktop.risk.backgroundInput": "Puede actuar en {appName} en segundo plano.",
   "prompt.agentNameLine": 'Etiqueta del agente (sin verificar): "{agentName}"',
   "prompt.authLine": "Touch ID, Apple Watch o contraseña confirman Permitir.",
-  "prompt.desktop.always.label": "Permitir siempre {appName}",
-  "prompt.desktop.always.help": "No preguntar más por {appName}. Quítalo en {settingsPlace}.",
+  "prompt.desktop.always.label": "No preguntar por {appName}",
+  "prompt.desktop.always.help":
+    "Añade {appName} a la lista sin preguntar. Quítala en {settingsPlace}.",
   "prompt.desktop.always.helpHighReach":
-    "La IA abre {appName} sin preguntar. Quítala en {settingsPlace}. Con avisos.",
+    "La IA abre {appName} sin preguntar y lo avisa. Quítala en {settingsPlace}.",
   "prompt.button.deny": "Rechazar",
   "prompt.button.allow": "Permitir",
   "prompt.desktop.authReason.once.open": "usar {appName} una vez",
   "prompt.desktop.authReason.once.launch": "abrir {appName} una vez",
-  "prompt.desktop.authReason.always": "permitir siempre {appName}",
+  "prompt.desktop.authReason.always": "no preguntar por {appName}",
   "prompt.appNameFallback": "una app sin nombre",
   "prompt.desktop.category.browser": "un navegador web",
   "prompt.desktop.category.terminal": "una terminal",
@@ -136,42 +137,50 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "prompt.abandon.cancelled": "El agente canceló una solicitud de permiso.",
   "prompt.abandon.disconnected": "Una solicitud de permiso se cerró porque Browxai se desconectó.",
 
-  // 3. Settings: Always Allowed Apps, Blocked Apps, Feature & Web Page Reading Sheets
+  // 3. Settings: Apps that open without asking, Blocked Apps, Feature & Web Page Reading Sheets
   "settings.desktopApps.settingsPlace": "Ajustes > Apps de escritorio",
-  "settings.desktopApps.allow.title": "Apps siempre permitidas",
+  "settings.desktopApps.allow.title": "Apps que se abren sin preguntar",
   "settings.desktopApps.allow.subtitle":
-    "Los agentes de IA pueden abrir estas apps sin preguntar ni pedir Touch ID.",
+    "Los agentes abren estas apps sin preguntar y sin pedir Touch ID.",
+  "settings.desktopApps.allow.rule":
+    "Las demás apps también están permitidas, pero Browxai te pregunta antes. Las bloqueadas siguen bloqueadas.",
   "settings.desktopApps.allow.empty":
-    "Aún no hay apps aquí. Browxai te preguntará cada vez que un agente quiera usar una app.",
-  "settings.desktopApps.allow.row": "{appName} siempre está permitida.",
+    "Aún no hay apps aquí. Browxai te pregunta antes de que un agente abra cualquier app. Añade una de confianza para evitarlo.",
+  "settings.desktopApps.allow.row": "{appName} se abre sin preguntar.",
+  "settings.desktopApps.allow.riskTag": "Acceso amplio: {riskClass}",
+  "settings.desktopApps.allow.stillAsksTag": "Sigue preguntando cada vez",
   "settings.desktopApps.allow.envTag": "Del entorno",
   "settings.desktopApps.allow.lastUsed": "Último uso: {date}",
   "settings.desktopApps.allow.lastUsedNever": "Sin uso todavía",
   "settings.desktopApps.allow.conflictTag": "Siempre bloqueada",
   "settings.desktopApps.allow.needsVerifyTag": "Pregunta hasta verificar",
-  "settings.desktopApps.allow.add.title": "¿Permitir siempre {appName}?",
+  "settings.desktopApps.allow.add.title": "¿No preguntar por {appName}?",
   "settings.desktopApps.allow.add.body":
-    "Los agentes de IA podrán usar {appName} en cualquier momento sin preguntarte.",
+    "Los agentes abrirán {appName} sin preguntar. Las demás apps siguen preguntando.",
   "settings.desktopApps.allow.add.bodyHighReach":
-    "{appName} es {riskClass}. Sigue permitida hasta quitarla; avisa al usarla.",
+    "{appName} es {riskClass}. Los agentes la abrirán sin preguntar.",
+  "settings.desktopApps.allow.add.riskLine":
+    "Los agentes pueden controlarla y leer lo que muestra su pantalla, lo que puede llegar a otras apps y cuentas abiertas.",
+  "settings.desktopApps.allow.add.staysLine":
+    "Sigue en la lista hasta que la quites. Cada uso muestra un aviso y queda registrado.",
   "settings.desktopApps.allow.add.conflictNote":
-    "{appName} está bloqueada ahora, así que seguirá bloqueada hasta desbloquearla.",
+    "{appName} está bloqueada, así que seguirá bloqueada hasta que la desbloquees.",
   "settings.desktopApps.allow.add.authNote":
     "A continuación, confirma con Touch ID, tu Apple Watch o tu contraseña del Mac.",
   "settings.desktopApps.allow.add.cancel": "Cancelar",
-  "settings.desktopApps.allow.add.confirm": "Permitir siempre",
+  "settings.desktopApps.allow.add.confirm": "Añadir a la lista",
   "settings.desktopApps.allow.remove.title": "¿Quitar {appName}?",
   "settings.desktopApps.allow.remove.body":
-    "Browxai te pedirá permiso la próxima vez que un agente quiera usar {appName}.",
+    "Browxai preguntará antes de que un agente vuelva a abrir {appName}.",
   "settings.desktopApps.allow.remove.envStillActive":
     "{appName} también viene del entorno, así que esa regla seguirá activa.",
   "settings.desktopApps.allow.remove.cancel": "Cancelar",
   "settings.desktopApps.allow.remove.confirm": "Quitar",
-  "settings.desktopApps.allow.revokeAll.title": "¿Quitar todas las apps permitidas?",
+  "settings.desktopApps.allow.revokeAll.title": "¿Quitar todas las apps de esta lista?",
   "settings.desktopApps.allow.revokeAll.body.one":
-    "Esto quitará {count} app guardada. Browxai preguntará antes de abrirla de nuevo.",
+    "Esto quita {count} app de la lista. Browxai preguntará antes de que un agente la abra de nuevo.",
   "settings.desktopApps.allow.revokeAll.body.other":
-    "Esto quitará {count} apps guardadas. Browxai preguntará antes de abrirlas de nuevo.",
+    "Esto quita {count} apps de la lista. Browxai preguntará antes de que un agente las abra de nuevo.",
   "settings.desktopApps.allow.revokeAll.cancel": "Cancelar",
   "settings.desktopApps.allow.revokeAll.confirm": "Quitar todas",
   "settings.desktopApps.ban.title": "Apps bloqueadas",
@@ -187,7 +196,7 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "settings.desktopApps.ban.add.body":
     "Los agentes de IA no podrán abrir {appName} y Browxai no te preguntará por ella.",
   "settings.desktopApps.ban.add.overridesAllow":
-    "{appName} está en siempre permitidas. Bloquearla tiene prioridad de inmediato.",
+    "{appName} se abre sin preguntar hoy. Bloquearla gana de inmediato.",
   "settings.desktopApps.ban.add.cancel": "Cancelar",
   "settings.desktopApps.ban.add.confirm": "Bloquear app",
   "settings.desktopApps.ban.remove.title": "¿Desbloquear {appName}?",
@@ -197,12 +206,12 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
     "A continuación, confirma con Touch ID, tu Apple Watch o tu contraseña del Mac.",
   "settings.desktopApps.ban.remove.cancel": "Cancelar",
   "settings.desktopApps.ban.remove.confirm": "Desbloquear",
-  "settings.desktopApps.authReason.allowAdd": "permitir siempre {appName}",
+  "settings.desktopApps.authReason.allowAdd": "no preguntar por {appName}",
   "settings.desktopApps.authReason.banRemove": "desbloquear {appName}",
   "settings.desktopApps.authReason.confirmMigrated": "confirmar {appName}",
   "settings.desktopApps.sealBroken.title": "Se pausaron los permisos guardados",
   "settings.desktopApps.sealBroken.body":
-    "Browxai no pudo verificar tu lista de permitidas. Las apps bloqueadas siguen activas.",
+    "Browxai no pudo verificar tu lista de apps que se abren sin preguntar. Las apps bloqueadas siguen activas.",
   "settings.desktopApps.sealBroken.button": "Revisar",
   "settings.desktopApps.liveLater":
     "Guardado. Este cambio se aplicará la próxima vez que se inicie Browxai.",
@@ -217,6 +226,16 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "settings.desktopApps.signerReverifyFailed":
     "No se pudo verificar la firma de {appName}. No se guardó nada.",
   "settings.desktopApps.pickerEmpty": "No se encontraron apps instaladas elegibles.",
+  "settings.desktopApps.refused.unsigned":
+    "Browxai solo puede añadir apps con una firma de desarrollador verificada. No se cambió nada.",
+  "settings.desktopApps.refused.duplicate": "Esa app ya está en la lista. No se cambió nada.",
+  "settings.desktopApps.refused.devTool":
+    "Las herramientas de desarrollo siguen preguntando cada vez, así que no se puede añadir. No se cambió nada.",
+  "settings.desktopApps.refused.builtIn":
+    "Browxai bloquea siempre esa app por seguridad, así que no se puede añadir.",
+  "settings.desktopApps.refused.full": "La lista está llena. Quita antes alguna app.",
+  "settings.desktopApps.refused.fileUnusable":
+    "El archivo de ajustes no se puede usar ahora mismo. No se cambió nada.",
   "settings.capability.turnOn.title": "¿Activar {featureName}?",
   "settings.capability.turnOff.title": "¿Desactivar {featureName}?",
   "settings.capability.tier.default":
@@ -265,8 +284,8 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   // 4. Passive Notices
   "prompt.desktop.persistFailed":
     "Se permitió {appName} una vez, pero no se guardó. Pedirá de nuevo.",
-  "prompt.desktop.persistSaved": "Se añadió {appName} a Apps siempre permitidas.",
-  "prompt.desktop.alwaysUsed": "Un agente de IA abrió {appName} usando tu permiso permanente.",
+  "prompt.desktop.persistSaved": "{appName} ahora se abre sin preguntar.",
+  "prompt.desktop.alwaysUsed": "Un agente de IA abrió {appName} sin preguntar (está en tu lista).",
   "prompt.desktop.alwaysUsed.action": "Abrir Ajustes",
   "prompt.desktop.cooldown": "Solicitudes para {appName} en pausa {minutes} min tras 3 rechazos.",
   "prompt.desktop.banned": "Se impidió que un agente de IA abriera {appName}.",
@@ -284,7 +303,7 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "agent.desktop.permabanned":
     '"{identity}" está en la lista de apps bloqueadas, así que se rechazó {verb} sin preguntar ({code}).',
   "agent.desktop.persistFailed":
-    '"{identity}" se abrió para esta solicitud, pero no se pudo guardar Permitir siempre. La próxima vez volverá a preguntar.',
+    '"{identity}" se abrió para esta solicitud, pero no se pudo añadir a las apps que se abren sin preguntar. La próxima vez volverá a preguntar.',
   "agent.desktop.promptBusy":
     'Ya hay otra solicitud de permiso de app esperando respuesta ({code}). Espera a que termine antes de pedir "{identity}".',
   "agent.desktop.cooldown":

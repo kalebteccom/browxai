@@ -11,6 +11,7 @@
 //   menu.*       the no-argument menu
 //   setup.*      the setup wizard
 //   prompt.*     CLI answer hints plus desktop app, scope, and human prompts
+//   updates.*    the app Settings pane's Updates section: check states, advice and release notes
 //   settings.*   desktop app Settings lists, capability, and web page sheets
 //   agent.*      agent-visible desktop refusal and warning text
 //   errors.*     first-run error texts
@@ -333,6 +334,12 @@ export const EN = {
   "installer.archive-invalid":
     "The downloaded archive could not be unpacked. Nothing was installed.",
   "installer.node-missing": "browxai needs Node 22 or later. Install Node 22 first.",
+  "installer.node-library-atomic":
+    "The bundled Node needs libatomic.so.1, which this machine lacks. Install libatomic1 on Debian or Ubuntu, or libatomic on Fedora or RHEL, then run this installer again. Nothing was installed.",
+  "installer.node-library-missing":
+    "The bundled Node needs the system library {library}, which this machine lacks. Install the package that provides it, then run this installer again. Nothing was installed.",
+  "installer.node-wont-start":
+    "The bundled Node does not start on this machine. It needs a glibc based Linux (glibc 2.28 or later), so Alpine is not supported. Nothing was installed.",
   "installer.existing-non-browxai":
     "A path browxai needs already exists and was not created by browxai. Nothing was changed.",
   "installer.installed": "Installed browxai {version} in {dir}",
@@ -638,11 +645,11 @@ export const EN = {
     "Asks when an agent wants a phone app not on your allowed device apps list. When off, unlisted phone apps are refused with no prompt.",
   "approvals.hook.native-device-app.on-risk":
     "Turning this on changes unlisted phone apps from automatic refusal to an approval prompt.",
-  "approvals.hook.native-desktop-app.title": "Mac apps off your list",
+  "approvals.hook.native-desktop-app.title": "Mac apps that need your OK",
   "approvals.hook.native-desktop-app.desc":
-    "Asks when an agent wants a Mac app not on your always allowed list. When off, unlisted or broad-access Mac apps are refused with no prompt.",
+    "Asks when an agent wants a Mac app that is not on your list of apps that open without asking. When off, those apps are refused with no prompt.",
   "approvals.hook.native-desktop-app.on-risk":
-    "Turning this on changes unlisted Mac apps from automatic refusal to an approval prompt.",
+    "Turning this on changes Mac apps not on your list from automatic refusal to an approval prompt.",
   "approvals.hook.native-secret-type.title": "Typing saved passwords",
   "approvals.hook.native-secret-type.desc":
     "Asks before filling a saved password into a field on your Mac or phone.",
@@ -923,7 +930,8 @@ export const EN = {
   "windows.toast.pending-title": "Browxai needs your decision",
   "windows.toast.pending-fallback": "Approval requested",
   "windows.toast.opened-title": "Browxai opened an app",
-  "windows.toast.opened-body": "An AI agent opened {appName} using your Always Allowed setting.",
+  "windows.toast.opened-body":
+    "An AI agent opened {appName} without asking, as saved in Desktop Apps.",
 
   // Windows Companion Settings window (W3c1)
   "windows.settings.window-title": "Browxai Settings",
@@ -978,9 +986,9 @@ export const EN = {
   "windows.settings.apply.auth-unavailable":
     "Windows Hello and password verification are unavailable. Nothing was saved.",
   "windows.settings.apply.confirm": "Save changes",
-  "windows.settings.widen.allow-app-one": "Let AI agents open {appName} without asking each time.",
+  "windows.settings.widen.allow-app-one": "Lets AI agents open {appName} without asking each time.",
   "windows.settings.widen.allow-app-many":
-    "Let AI agents open {count} added apps without asking each time.",
+    "Lets AI agents open {count} added apps without asking each time.",
   "windows.settings.widen.unblock-app-one":
     "Remove {appName} from Blocked Apps so AI agents can ask to open it again.",
   "windows.settings.widen.unblock-app-many":
@@ -999,7 +1007,7 @@ export const EN = {
   "windows.settings.widen.generic-setting": "Widen access controlled by {setting}.",
   "windows.settings.tpm-reset.title": "Reset saved app protection?",
   "windows.settings.tpm-reset.body":
-    "Your saved security protection files are missing while older security keys are still stored on this PC. Resetting removes those old keys and clears your Always Allowed list so Browxai can create fresh protection on your next save.",
+    "Your saved security protection files are missing while older security keys are still stored on this PC. Resetting removes those old keys and clears your list of apps that open without asking so Browxai can create fresh protection on your next save.",
   "windows.settings.tpm-reset.bans-note":
     "Blocked apps on disk, from your launch environment, or built into Browxai stay enforced until you save them again.",
   "windows.settings.tpm-reset.auth-note":
@@ -1030,25 +1038,25 @@ export const EN = {
   "windows.settings.seal.plain-unavailable":
     "Saved permission protection could not be verified right now.",
   "windows.settings.seal.always-allow-hidden-banner":
-    "The Always Allow option is hidden on approval prompts until your PC's security protection is healthy. You can still approve requests one at a time.",
+    "Saving apps to open without asking is hidden on approval prompts until your PC's security protection is healthy. You can still approve requests one at a time.",
   "windows.settings.fallback.banner":
     "Browxai could not verify your saved settings right now, so editing is disabled to prevent overwriting your file. Start the background service and reload.",
   "windows.settings.technical-details": "Technical details",
-  "windows.settings.picker.title-allow": "Add always allowed app",
+  "windows.settings.picker.title-allow": "Add app to open without asking",
   "windows.settings.picker.title-ban": "Block a desktop app",
   "windows.settings.picker.search-placeholder": "Filter installed apps",
   "windows.settings.picker.loading": "Scanning installed Windows apps...",
   "windows.settings.picker.load-error": "Could not read the list of installed apps. Try again.",
   "windows.settings.picker.truncated":
     "Showing the first {count} installed apps. Filter to narrow results.",
-  "windows.settings.picker.badge-allowed": "Already allowed",
+  "windows.settings.picker.badge-allowed": "Opens without asking",
   "windows.settings.picker.badge-banned": "Blocked",
   "windows.settings.picker.badge-high-reach": "Broad access",
   "windows.settings.picker.high-reach-warning":
-    "{appName} is {category}. Allowing it gives AI agents broad access on your PC.",
+    "{appName} is {category}. Adding it here lets AI agents open it without asking each time and gives broad access on your PC, with a notice on use.",
   "windows.settings.picker.select-confirm": "Select app",
   "windows.settings.desktop.allow-subtitle":
-    "AI agents can open these apps without asking or needing Windows Hello.",
+    "AI agents can open these apps without asking or needing Windows Hello. Any other app not blocked is still allowed and asks for your approval each time an agent tries to open it.",
   "windows.settings.desktop.add-allow": "Add app...",
   "windows.settings.desktop.revoke-all": "Remove all",
   "windows.settings.desktop.add-ban": "Block app...",
@@ -1059,7 +1067,7 @@ export const EN = {
   "windows.settings.desktop.default-app-none": "None selected",
   "windows.settings.desktop.ax-tree-title": "Read web pages inside apps",
   "windows.settings.desktop.ax-tree-desc":
-    "Allow reading web pages inside selected always allowed apps.",
+    "Allow reading web pages inside selected apps that open without asking.",
   "windows.settings.desktop.behavior-title": "Behavior and limits",
   "windows.settings.desktop.quit-on-close": "Quit launched app when session closes",
   "windows.settings.desktop.idle-pause": "Human-first idle pause (ms)",
@@ -1080,7 +1088,7 @@ export const EN = {
     "Windows could not protect the saved file, so Browxai restored your previous backup. Check folder permissions and try again.",
   "windows.settings.approvals.desktop-title": "Windows apps off your list",
   "windows.settings.approvals.desktop-desc":
-    "Asks when an agent wants a Windows app not on your always allowed list. When off, unlisted or broad-access apps are refused with no prompt.",
+    "Asks when an agent wants a Windows app not set to open without asking. When off, apps outside that list are refused with no prompt.",
   "windows.settings.approvals.desktop-on-risk":
     "Turning this on changes unlisted Windows apps from automatic refusal to an approval prompt.",
   "windows.settings.approvals.secret-desc":
@@ -1126,7 +1134,7 @@ export const EN = {
   "windows.settings.err.seal-unreadable":
     "Browxai could not verify saved permission protection. Start the background service, reload, and try again.",
   "windows.settings.err.seal-degraded":
-    "Always Allow cannot be saved while basic Windows protection is active. Check your PC's security chip and try again.",
+    "Apps that open without asking cannot be saved while basic Windows protection is active. Check your PC's security chip and try again.",
   "windows.settings.err.seal-needs-reset":
     "Saved permission protection needs recovery before saving. Use Reset protection and try again.",
   "windows.settings.err.seal-stale":
@@ -1475,7 +1483,7 @@ export const EN = {
   "windows.settings.general.command-desc": "Manage the browxai command for new terminal windows.",
   "windows.settings.general.updates-title": "Updates",
   "windows.settings.general.updates-desc":
-    "Updates depend on how you installed this copy of Browxai. Automatic in-app update checks are not available in this build.",
+    "Microsoft Store installs update automatically through the Store. Standalone copies stay on the version you installed.",
   "windows.settings.title.capabilities-enabled": "Capabilities",
   "windows.settings.title.approvals-confirm-required": "Confirmation checks",
   "windows.settings.title.sites-allowed-origins": "Allowed sites",
@@ -1506,7 +1514,7 @@ export const EN = {
   "windows.settings.title.attach-claim-existing": "Claim existing tabs on attach",
   "windows.settings.title.attach-pool-max": "Attach pool limit",
   "windows.settings.title.attach-lease-ttl-ms": "Attach lease timeout (ms)",
-  "windows.settings.title.desktop-apps": "Always allowed desktop apps",
+  "windows.settings.title.desktop-apps": "Apps that open without asking",
   "windows.settings.title.desktop-permaban": "Blocked desktop apps",
   "windows.settings.title.desktop-default-app": "Default desktop app",
   "windows.settings.title.desktop-ax-tree-apps": "Read web pages inside desktop apps",
@@ -1656,6 +1664,79 @@ export const EN = {
     "Installed browxai, but your combined command list is over 2,048 characters. Some older tools may not find commands near the end.",
   "windows.wizard.command.path-too-long":
     "Couldn't add browxai because your combined command list would exceed the Windows 32,767-character limit.",
+
+  // updates.*: the Settings pane's Updates section (the check, its notes and its messages).
+  "updates.check-button": "Check for Updates...",
+  "updates.open-release-page": "Open release page",
+  "updates.hint.available": "Update available: {version}",
+  "updates.auto-check.title": "Check for updates automatically",
+  "updates.auto-check.on-detail":
+    "Browxai asks GitHub once a day whether a newer version exists. It sends nothing about you. A new version shows up a day after its release, or at once when you press Check for Updates...",
+  "updates.auto-check.off-detail":
+    "Browxai makes no update request until you press Check for Updates...",
+  "updates.auto-check.locked-detail": "Fix or remove the update state file to change this.",
+  "updates.auto-install.title": "Install updates automatically",
+  "updates.auto-install.detail":
+    "Not available yet. This version of Browxai can check for updates but can't install them.",
+  "updates.available.detail":
+    "This version of Browxai can't install updates yet. Download {version} from the release page, then replace Browxai in Applications.",
+  "updates.available.detail-url":
+    "This version of Browxai can't install updates yet. Download {version} from {url}, then replace Browxai in Applications.",
+  "updates.available.released": "Released {date}.",
+  "updates.status.checking": "Checking for updates...",
+  "updates.status.available": "Browxai {version} is available.",
+  "updates.status.downloading": "Downloading {version}...",
+  "updates.status.verifying": "Verifying {version}...",
+  "updates.status.ready": "{version} is ready to install.",
+  "updates.status.installing": "Installing {version}...",
+  "updates.last-checked": "Last checked {time}.",
+  "updates.status.up-to-date": "Browxai {version} is up to date.",
+  "updates.status.stale-available":
+    "Not checked since Browxai started. The last check, at {time}, found a newer version.",
+  "updates.status.last-failed": "The last check, at {time}, got no answer.",
+  "updates.status.state-problem":
+    "Automatic checks are off because the update state file could not be used.",
+  "updates.status.auto-off": "Automatic checks are off. Not checked yet.",
+  "updates.status.not-checked": "Not checked yet. Browxai checks once a day.",
+  "updates.status.already-ran":
+    "A newer version than {version} has already run on this Mac, so Browxai does not offer it again.",
+  "updates.status.rate-limited-until":
+    "GitHub asked Browxai to wait. The next check can run after {time}.",
+  "updates.status.rate-limited": "GitHub asked Browxai to wait.",
+  "updates.failure.unreachable": "Could not reach GitHub.",
+  "updates.failure.tls": "The secure connection to GitHub was refused.",
+  "updates.failure.redirect": "GitHub sent Browxai to an address it does not accept.",
+  "updates.failure.too-large": "GitHub's answer was larger than Browxai accepts.",
+  "updates.failure.sign-in": "GitHub asked for a sign-in, which Browxai does not do.",
+  "updates.failure.mismatch": "GitHub's answer did not match the request.",
+  "updates.failure.server": "GitHub had a problem and could not answer.",
+  "updates.failure.not-found": "GitHub could not find the latest release.",
+  "updates.failure.refused": "GitHub refused the request.",
+  "updates.failure.unexpected": "GitHub gave an answer Browxai does not understand.",
+  "updates.failure.network": "A network error stopped the check.",
+  "updates.failure.own-version": "Browxai could not read its own version.",
+  "updates.failure.own-mac": "Browxai could not tell which kind of Mac this is.",
+  "updates.failure.no-download":
+    "A newer version of Browxai was released, but it has no download for this Mac that Browxai accepts.",
+  "updates.failure.unreadable": "GitHub's answer about the latest release could not be read.",
+  "updates.failure.generic": "The update check did not finish.",
+  "updates.advice.connection": "Check your internet connection, then try again.",
+  "updates.advice.secure": "Check any VPN or proxy and your Mac's date and time, then try again.",
+  "updates.advice.retry": "Try again in a few minutes.",
+  "updates.advice.release-page": "Open the release page to look for a newer version yourself.",
+  "updates.advice.check-again": "Press Check for Updates... to see where things stand now.",
+  "updates.refusal.busy": "A check is already running.",
+  "updates.refusal.too-soon": "Browxai checked less than a minute ago. Try again after {time}.",
+  "updates.refusal.rate-limited": "GitHub asked Browxai to wait. Try again after {time}.",
+  "updates.toggle.on": "Automatic update checks are on.",
+  "updates.toggle.off":
+    "Automatic update checks are off. Browxai makes no update request until you check by hand.",
+  "updates.notes.empty": "This release has no notes.",
+  "updates.notes.unreadable": "Browxai cannot show these notes.",
+  "updates.notes.truncated": "Browxai shortened these notes.",
+  "updates.notes.full-hint": "The release page has all of them.",
+  "updates.notes.accessibility": "Release notes for Browxai {version}",
+  "updates.months": "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec",
 
   ...DESKTOP_EN,
 } as const satisfies Readonly<Record<string, string>>;
