@@ -85,7 +85,8 @@ pub mod win32_listener {
         build_pipe_owner_only_sd, connect_named_pipe_overlapped,
         connect_named_pipe_overlapped_timeout, current_process_creation_time_100ns,
         current_user_sid, generate_nonce_hex, new_manual_event, signal_stop_event, to_wide_nul,
-        verify_client_sid, HandleGuard, OverlappedAcceptOutcome, OverlappedPipeStream,
+        verify_client_sid, verify_pipe_handle_security_descriptor, HandleGuard,
+        OverlappedAcceptOutcome, OverlappedPipeStream,
     };
     use crate::pipe::{pipe_name_for_role, redacted_pipe_label, PipeInstanceMode, PipeRole};
 
@@ -137,7 +138,15 @@ pub mod win32_listener {
                 err.0
             ));
         }
-        Ok(HandleGuard(handle))
+        let guard = HandleGuard(handle);
+        // Verify the live kernel object security descriptor right after creation;
+        // on any mismatch `guard` closes the handle and fails closed.
+        verify_pipe_handle_security_descriptor(
+            guard.0,
+            owner_sid,
+            PipeInstanceMode::MultiInstance,
+        )?;
+        Ok(guard)
     }
 
     fn emit_event(stdout_lock: &Arc<Mutex<()>>, event: &ListenerEvent) -> Result<(), String> {

@@ -206,17 +206,17 @@ public static class WindowsSecurityPrimitives
             : [PipeMultiInstanceAccessMask];
         if (OperatingSystem.IsWindows())
         {
-            return ValidateSddlWin32(sddl, expectedSid.Trim(), allowedMasks, allowOiciFlags: false);
+            return ValidateSddlWin32(sddl, expectedSid.Trim(), allowedMasks);
         }
-        return ValidateSddlPortable(sddl, expectedSid.Trim().ToUpperInvariant(), allowedMasks, allowOiciFlags: false);
+        return ValidateSddlPortable(sddl, expectedSid.Trim().ToUpperInvariant(), allowedMasks);
     }
 
     /// <summary>
     /// Verify an NTFS file or directory SDDL string includes the mandatory owner matching
     /// <paramref name="expectedSid"/> (resolved via Win32 <c>EqualSid</c> on Windows) and
-    /// grants ONLY owner-only <c>D:P</c> (<c>GA</c> or expanded <c>FA</c>, optionally
-    /// with <c>OICI</c> inheritance flags on directories; strictly rejecting missing
-    /// owner, <c>D:PAI</c>, SACLs, deny/audit ACEs, and any non-owner ACEs).
+    /// grants ONLY owner-only <c>D:P</c> (<c>GA</c> or expanded <c>FA</c>, with strict
+    /// <c>AceFlags == 0</c> parity with Rust; rejecting missing owner, <c>OICI</c>,
+    /// <c>D:PAI</c>, SACLs, deny/audit ACEs, and any non-owner ACEs).
     /// </summary>
     public static bool ValidateUserOnlyFsSddl(string sddl, string expectedSid)
     {
@@ -227,9 +227,9 @@ public static class WindowsSecurityPrimitives
         ReadOnlySpan<uint> allowedMasks = [FsGenericAllAccessMask, FsFileAllAccessMask];
         if (OperatingSystem.IsWindows())
         {
-            return ValidateSddlWin32(sddl, expectedSid.Trim(), allowedMasks, allowOiciFlags: true);
+            return ValidateSddlWin32(sddl, expectedSid.Trim(), allowedMasks);
         }
-        return ValidateSddlPortable(sddl, expectedSid.Trim().ToUpperInvariant(), allowedMasks, allowOiciFlags: true);
+        return ValidateSddlPortable(sddl, expectedSid.Trim().ToUpperInvariant(), allowedMasks);
     }
 
     /// <summary>
@@ -254,8 +254,7 @@ public static class WindowsSecurityPrimitives
     private static bool ValidateSddlWin32(
         string sddl,
         string expectedSid,
-        ReadOnlySpan<uint> allowedMasks,
-        bool allowOiciFlags)
+        ReadOnlySpan<uint> allowedMasks)
     {
         if (!NativeMethods.ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl,
@@ -266,7 +265,7 @@ public static class WindowsSecurityPrimitives
             return false;
         }
         using var sdGuard = new SafeLocalAllocHandle(sdPtr);
-        return ValidateSecurityDescriptorWin32(sdPtr, expectedSid, allowedMasks, allowOiciFlags);
+        return ValidateSecurityDescriptorWin32(sdPtr, expectedSid, allowedMasks);
     }
 
     [SupportedOSPlatform("windows")]
@@ -287,7 +286,7 @@ public static class WindowsSecurityPrimitives
     [SupportedOSPlatform("windows")]
     internal static bool ValidateRequiredOwnerSdWin32(IntPtr sdPtr, string expectedSid)
     {
-        if (sdPtr == IntPtr.Zero || !IsValidSid(expectedSid))
+        if (sdPtr == IntPtr.Zero || !IsValidSid(expectedSid) || !NativeMethods.IsValidSecurityDescriptor(sdPtr))
         {
             return false;
         }
@@ -331,10 +330,9 @@ public static class WindowsSecurityPrimitives
     internal static bool ValidateSecurityDescriptorWin32(
         IntPtr sdPtr,
         string expectedSid,
-        ReadOnlySpan<uint> allowedMasks,
-        bool allowOiciFlags)
+        ReadOnlySpan<uint> allowedMasks)
     {
-        if (sdPtr == IntPtr.Zero || !IsValidSid(expectedSid))
+        if (sdPtr == IntPtr.Zero || !IsValidSid(expectedSid) || !NativeMethods.IsValidSecurityDescriptor(sdPtr))
         {
             return false;
         }
@@ -382,7 +380,7 @@ public static class WindowsSecurityPrimitives
         {
             return false;
         }
-        if (!daclPresent || daclDefaulted || daclPtr == IntPtr.Zero)
+        if (!daclPresent || daclDefaulted || daclPtr == IntPtr.Zero || !NativeMethods.IsValidAcl(daclPtr))
         {
             return false;
         }
@@ -405,13 +403,7 @@ public static class WindowsSecurityPrimitives
             return false;
         }
         var header = Marshal.PtrToStructure<NativeMethods.ACE_HEADER>(acePtr);
-        if (header.AceType != NativeMethods.AccessAllowedAceType)
-        {
-            return false;
-        }
-        var validFlags = header.AceFlags == 0
-            || (allowOiciFlags && header.AceFlags == (NativeMethods.ObjectInheritAce | NativeMethods.ContainerInheritAce));
-        if (!validFlags)
+        if (header.AceType != NativeMethods.AccessAllowedAceType || header.AceFlags != 0)
         {
             return false;
         }
@@ -512,8 +504,7 @@ public static class WindowsSecurityPrimitives
     private static bool ValidateSddlPortable(
         string sddl,
         string canonicalSid,
-        ReadOnlySpan<uint> allowedMasks,
-        bool allowOiciFlags)
+        ReadOnlySpan<uint> allowedMasks)
     {
         if (!ValidateRequiredOwnerPrefixPortable(sddl, canonicalSid, out var daclSection))
         {
@@ -534,14 +525,9 @@ public static class WindowsSecurityPrimitives
             return false;
         }
         if (!string.Equals(fields[0], "A", StringComparison.OrdinalIgnoreCase)
+            || fields[1].Length != 0
             || fields[3].Length != 0
             || fields[4].Length != 0)
-        {
-            return false;
-        }
-        var validFlags = fields[1].Length == 0
-            || (allowOiciFlags && string.Equals(fields[1], "OICI", StringComparison.OrdinalIgnoreCase));
-        if (!validFlags)
         {
             return false;
         }
@@ -848,7 +834,7 @@ public static class WindowsSecurityPrimitives
         ReadOnlySpan<uint> allowedMasks = singleInstance
             ? [PipeSingleInstanceAccessMask]
             : [PipeMultiInstanceAccessMask];
-        return ValidateSecurityDescriptorWin32(sdPtr, expectedSid.Trim(), allowedMasks, allowOiciFlags: false);
+        return ValidateSecurityDescriptorWin32(sdPtr, expectedSid.Trim(), allowedMasks);
     }
 
     /// <summary>
@@ -911,7 +897,7 @@ public static class WindowsSecurityPrimitives
             }
             using var sdGuard = new SafeLocalAllocHandle(sdPtr);
             ReadOnlySpan<uint> allowedMasks = [FsGenericAllAccessMask, FsFileAllAccessMask];
-            return ValidateSecurityDescriptorWin32(sdPtr, expectedSid.Trim(), allowedMasks, allowOiciFlags: true);
+            return ValidateSecurityDescriptorWin32(sdPtr, expectedSid.Trim(), allowedMasks);
         }
         catch
         {
@@ -985,7 +971,7 @@ public static class WindowsSecurityPrimitives
             return false;
         }
         using var sdGuard = new SafeLocalAllocHandle(sdPtr);
-        if (ownerPtr == IntPtr.Zero || !NativeMethods.IsValidSid(ownerPtr))
+        if (!NativeMethods.IsValidSecurityDescriptor(sdPtr) || ownerPtr == IntPtr.Zero || !NativeMethods.IsValidSid(ownerPtr))
         {
             return false;
         }
@@ -1019,7 +1005,7 @@ public static class WindowsSecurityPrimitives
         }
         using var sdGuard = new SafeLocalAllocHandle(sdPtr);
         ReadOnlySpan<uint> allowedMasks = [FsGenericAllAccessMask, FsFileAllAccessMask];
-        return ValidateSecurityDescriptorWin32(sdPtr, expectedSid.Trim(), allowedMasks, allowOiciFlags: true);
+        return ValidateSecurityDescriptorWin32(sdPtr, expectedSid.Trim(), allowedMasks);
     }
 
     /// <summary>
@@ -1057,7 +1043,7 @@ public static class WindowsSecurityPrimitives
             return false;
         }
         using var sdGuard = new SafeLocalAllocHandle(sdPtr);
-        if (ownerPtr == IntPtr.Zero || !NativeMethods.IsValidSid(ownerPtr))
+        if (!NativeMethods.IsValidSecurityDescriptor(sdPtr) || ownerPtr == IntPtr.Zero || !NativeMethods.IsValidSid(ownerPtr))
         {
             return false;
         }
@@ -1905,8 +1891,6 @@ public static class WindowsSecurityPrimitives
         internal const ushort SeDaclProtected = 0x1000;
         internal const int AclSizeInformation = 2;
         internal const byte AccessAllowedAceType = 0;
-        internal const byte ObjectInheritAce = 0x01;
-        internal const byte ContainerInheritAce = 0x02;
         internal const int SeFileObject = 1;
         internal const int SeKernelObject = 6;
         internal const uint ProcessQueryLimitedInformation = 0x1000;
@@ -2064,6 +2048,14 @@ public static class WindowsSecurityPrimitives
         [DllImport("advapi32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool IsValidSid(IntPtr pSid);
+
+        [DllImport("advapi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool IsValidSecurityDescriptor(IntPtr pSecurityDescriptor);
+
+        [DllImport("advapi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool IsValidAcl(IntPtr pAcl);
 
         [DllImport("advapi32.dll")]
         internal static extern uint GetLengthSid(IntPtr pSid);

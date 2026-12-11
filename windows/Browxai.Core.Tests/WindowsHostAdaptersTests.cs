@@ -97,7 +97,7 @@ public sealed class WindowsHostAdaptersTests
 
         Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:BAD:P(A;;FA;;;BA)", baSid));
         Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:BAD:P(A;;GA;;;BA)", baSid));
-        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:BAD:P(A;OICI;FA;;;BA)", baSid));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:BAD:P(A;OICI;FA;;;BA)", baSid));
         Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:BAD:P(A;;FA;;;BA)", SampleSid));
         Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:BAD:P(A;;FA;;;BA)", sySid));
         Assert.True(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:BAD:P(A;;0x1f0001;;;BA)", baSid));
@@ -149,6 +149,7 @@ public sealed class WindowsHostAdaptersTests
         var rejectedFs = new[]
         {
             "D:P(A;;FA;;;BA)",
+            "O:BAD:P(A;OICI;FA;;;BA)",
             "O:WDD:P(A;;FA;;;WD)",
             "O:AUD:P(A;;FA;;;AU)",
             "O:BAD:P(A;;FA;;;OW)",
