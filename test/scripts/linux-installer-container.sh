@@ -20,7 +20,10 @@ export LC_ALL=C
 
 HERE="$(cd -P -- "$(dirname -- "$0")" && pwd -P)"
 REPO="$(cd -P -- "$HERE/../.." && pwd -P)"
-IMAGE="debian:bookworm-slim"
+# Pinned by the multi-arch index digest (read from Docker Hub, library/debian,
+# bookworm-slim, 2026-12-11), so a moved tag cannot change what the test runs on.
+# To bump it, take the new index digest of the tag, never a per-arch digest.
+IMAGE="debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
 
 die() {
   printf 'linux-installer-container: %s\n' "$1" >&2
@@ -72,14 +75,6 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
-
-sha256_of() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
-  else
-    shasum -a 256 "$1" | awk '{print $1}'
-  fi
-}
 
 # --- 1. artifact invariants (RFC 0026 section 10.2 step 4) ------------------------
 

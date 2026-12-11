@@ -67,6 +67,14 @@ describe("the container scripts", () => {
     }
   });
 
+  it("pins the container image by digest", () => {
+    const m = text(ORCHESTRATOR).match(/^IMAGE="([^"]+)"$/m);
+    expect(m, "no IMAGE=... line in the orchestrator").not.toBeNull();
+    // PIN NEEDED when this fails: the image reference has no digest. Take the
+    // multi-arch index digest of the tag and write image:tag@sha256:<64 hex>.
+    expect(m![1]).toMatch(/^[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$/);
+  });
+
   it("runs the installer unmodified: no copy, no sed and no origin override", () => {
     const orchestrator = codeLines(ORCHESTRATOR).join("\n");
     expect(orchestrator).toContain('-v "$INSTALLER:/opt/installer/install.sh:ro"');
