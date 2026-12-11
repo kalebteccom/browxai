@@ -1702,6 +1702,7 @@ public sealed class WindowsDaemonSettingsWriterTests
                 {
                     writer1InCritical.TrySetResult();
                     allowWriter1Finish.Task.GetAwaiter().GetResult();
+                    Volatile.Write(ref writer1Done, 1);
                 },
                 sharedWriteLock: slot.SharedWriteLock);
             var writer2 = new DaemonSettingsWriter(
@@ -1725,9 +1726,7 @@ public sealed class WindowsDaemonSettingsWriterTests
             var task1 = Task.Run(async () =>
             {
                 using var l1 = slot.AcquireLease();
-                var r = await AlwaysAllowPersistenceCoordinator.ExecuteAsync(grant1, "req_ser_1", SampleAppA, l1?.Writer, sender, usage);
-                Volatile.Write(ref writer1Done, 1);
-                return r;
+                return await AlwaysAllowPersistenceCoordinator.ExecuteAsync(grant1, "req_ser_1", SampleAppA, l1?.Writer, sender, usage);
             });
 
             await writer1InCritical.Task.WaitAsync(TimeSpan.FromSeconds(3));
