@@ -872,7 +872,7 @@ export const EN = {
   "tray.action.stop-helper": "Stop Desktop Helper",
   "tray.action.quit-app": "Quit Browxai",
   "tray.action.open-startup-settings": "Open Startup Settings",
-  "tray.action.open-wizard": "Setup guide...",
+  "tray.action.open-wizard": "Set up again",
   "tray.row.service": "Background service",
   "tray.row.helper": "Desktop helper",
   "tray.row.startup": "Start at logon",
@@ -902,6 +902,8 @@ export const EN = {
   "tray.feedback.helper-stopped": "Desktop helper stopped.",
   "tray.feedback.service-start-failed": "Couldn't start the Browxai service. Try again.",
   "tray.feedback.channel-rejected": "A background connection was blocked for your safety.",
+  "tray.feedback.setup-record-corrupt":
+    "Saved setup record couldn't be read. Open Set up again to repair it.",
   "tray.a11y.service-toggle": "Toggle Browxai background service",
   "tray.a11y.toggle-on": "On",
   "tray.a11y.toggle-off": "Off",
@@ -1468,7 +1470,9 @@ export const EN = {
   "windows.settings.general.setup-title": "Set up again",
   "windows.settings.general.setup-desc":
     "Walk through the guided Browxai setup again to review the service, AI tools, capabilities, and command line tool.",
-  "windows.settings.general.setup-button": "Open setup wizard",
+  "windows.settings.general.setup-button": "Set up again",
+  "windows.settings.general.command-title": "Command line tool",
+  "windows.settings.general.command-desc": "Manage the browxai command for new terminal windows.",
   "windows.settings.general.updates-title": "Updates",
   "windows.settings.general.updates-desc":
     "Updates depend on how you installed this copy of Browxai. Automatic in-app update checks are not available in this build.",
@@ -1570,6 +1574,18 @@ export const EN = {
   "windows.settings.title.trust-android-pinch-dex-path": "Android helper package override",
 
   // Windows First-Run Experience Wizard (RFC 0024 / RFC 0028 W4)
+  "windows.wizard.window-title-review": "Set up again",
+  "windows.wizard.load-error.title": "Couldn't check Browxai",
+  "windows.wizard.load-error.body":
+    "Browxai couldn't read its current setup state. Try again, or close this window and reopen it from the tray.",
+  "windows.wizard.load-error.retry": "Try again",
+  "windows.wizard.write-error":
+    "Couldn't save your setup progress. Nothing moved forward. Try again.",
+  "windows.wizard.write-retry": "Retry",
+  "windows.wizard.record.corrupt-notice":
+    "Your saved setup record couldn't be read. Continuing will back it up and repair it.",
+  "windows.wizard.record.newer-version-notice":
+    "Your setup record was saved by a newer version of Browxai and will not be overwritten.",
   "windows.wizard.welcome.summary":
     "Browxai lets your AI tools use a browser, and with your permission, the apps on this Windows PC.",
   "windows.wizard.welcome.updates-title": "Updates",
@@ -1577,15 +1593,29 @@ export const EN = {
     "Microsoft Store installs receive updates automatically. Standalone copies stay on the version you installed.",
   "windows.wizard.service.startup-note":
     "Optional: turn on Start at logon so Browxai is ready when you sign in to Windows.",
+  "windows.wizard.service.next-disabled-hint":
+    "Start the background service to continue, or choose Skip for now.",
   "windows.wizard.clients.intro":
     "Connect Browxai to an AI tool installed on this PC. Nothing changes until you choose Connect.",
+  "windows.wizard.clients.status-not-found": "Not found",
+  "windows.wizard.clients.terminal-fallback-title": "Connect from a terminal instead",
+  "windows.wizard.clients.terminal-fallback-body":
+    "If your AI tool isn't detected here, install it first or run this command once in PowerShell:",
+  "windows.wizard.clients.disabled-readonly":
+    "Connect is disabled because Browxai configuration is locked in read-only mode.",
+  "windows.wizard.clients.disabled-no-launcher":
+    "Connect is unavailable because the bundled browxai launcher was not found in this copy of Browxai.",
   "windows.wizard.consent.desktop-subtitle":
     "Let agents ask to read and control Windows apps you allow. Turning this on asks for Windows Hello or your Windows password.",
+  "windows.wizard.consent.applies-on-continue": "Your choice applies when you choose Continue.",
   "windows.wizard.consent.approvals-line-2":
     "Some answers and settings ask for Windows Hello or your Windows password.",
   "windows.wizard.consent.confirm-on-body":
     "Agents connected to Browxai will be able to ask to read or control Windows apps you allow. Browxai still asks before opening an app.",
   "windows.wizard.consent.auth-reason": "confirm turning on Windows desktop apps for Browxai",
+  "windows.wizard.example.sample-app": "Notepad",
+  "windows.wizard.example.sample-session": "Example assistant",
+  "windows.wizard.example.sample-summary": "Open Notepad to read your meeting checklist",
   "windows.wizard.example.title": "Let AI open {appName}?",
   "windows.wizard.example.identity": "notepad.exe (Signed by Example Publisher)",
   "windows.wizard.example.body":
@@ -1595,18 +1625,27 @@ export const EN = {
   "windows.wizard.example.feedback-deny":
     "Example only: you pressed Deny. No request was sent and nothing was saved.",
   "windows.wizard.command.headline": "Use browxai in PowerShell or Command Prompt",
-  "windows.wizard.command.status-alias":
-    "browxai is ready to run in PowerShell through the Windows app alias.",
+  "windows.wizard.command.status-alias": "browxai is ready to run in new terminal windows.",
   "windows.wizard.command.status-user-bin":
-    "browxai is ready to run in PowerShell from your personal Browxai folder.",
+    "browxai is ready to run in new terminal windows from your personal Browxai folder.",
+  "windows.wizard.command.needs-repair":
+    "The browxai command needs repair because it points to an older copy of Browxai.",
   "windows.wizard.command.can-install":
-    "Adds a browxai command in your personal Browxai folder and adds it to your user PATH.",
+    "Adds the browxai command to your personal Browxai folder and makes the browxai command available in new terminals.",
   "windows.wizard.command.installed":
     "Installed browxai in your personal Browxai folder. Open a new terminal window to use it.",
+  "windows.wizard.command.repaired":
+    "Repaired the browxai command for this copy of Browxai. Open a new terminal window to use it.",
+  "windows.wizard.command.removed":
+    "Removed the browxai command from your personal Browxai folder.",
+  "windows.wizard.command.remove-failed":
+    "Couldn't remove the browxai command right now. Try again.",
+  "windows.wizard.command.action-repair": "Repair",
+  "windows.wizard.command.action-remove": "Remove",
   "windows.wizard.command.unavailable":
-    "The bundled browxai launcher was not found in this copy of Browxai.",
+    "The bundled browxai launcher was not found in this copy of Browxai. Reinstall Browxai or check your installation folder, then try again.",
   "windows.wizard.command.shadowed-summary":
-    "Another browxai command already comes first on your PATH, so Browxai left it alone.",
+    "Another browxai command already takes priority in your terminal, so Browxai left it alone.",
 
   ...DESKTOP_EN,
 } as const satisfies Readonly<Record<string, string>>;

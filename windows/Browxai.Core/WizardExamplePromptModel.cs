@@ -76,9 +76,9 @@ public static class WizardExamplePromptModel
     public static WizardExamplePromptViewModel Build(AppStrings? strings = null)
     {
         var s = strings ?? AppStrings.EnglishFallback;
-        var sampleApp = OperatorPromptModel.SanitizeOneLine(s.Text("wizard.example.sample-app"), OperatorPromptModel.AppNameMaxChars);
-        var sampleSession = OperatorPromptModel.SanitizeOneLine(s.Text("wizard.example.sample-session"), 60);
-        var sampleSummary = OperatorPromptModel.SanitizeOneLine(s.Text("wizard.example.sample-summary"), 140);
+        var sampleApp = OperatorPromptModel.SanitizeOneLine(s.Text("windows.wizard.example.sample-app"), OperatorPromptModel.AppNameMaxChars);
+        var sampleSession = OperatorPromptModel.SanitizeOneLine(s.Text("windows.wizard.example.sample-session"), 60);
+        var sampleSummary = OperatorPromptModel.SanitizeOneLine(s.Text("windows.wizard.example.sample-summary"), 140);
 
         var title = s.Text(
             "windows.wizard.example.title",

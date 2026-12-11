@@ -280,13 +280,20 @@ public static class WizardStateModel
     /// <summary>
     /// Whether the Windows app auto-opens the wizard at launch (default-on with zero opt-in flags).
     /// Suppresses auto-open when setup completed once, the person pressed "Finish later" / skipped
-    /// the wizard in a prior run, or an approval prompt is currently on screen (RFC 0024 section 8).
+    /// the wizard in a prior run, an approval prompt is currently on screen, or an existing setup
+    /// record on disk is unreadable/corrupt (never silently reopen a completed wizard; show a
+    /// repair note instead) (RFC 0024 section 8).
     /// </summary>
     public static bool ShouldAutoOpenWizard(
         SetupRecord? record,
         bool finishedLaterLastRun,
-        bool approvalPromptActive)
+        bool approvalPromptActive,
+        bool setupRecordUnreadable = false)
     {
+        if (setupRecordUnreadable)
+        {
+            return false;
+        }
         if (record?.CompletedOnce is not null)
         {
             return false;
@@ -804,7 +811,8 @@ public static class WizardStateModel
         WindowsWizardConsentOutcome outcome,
         string at,
         int defaultsVersion = SetupRecordModel.CurrentConsentDefaultsVersion,
-        AppStrings? strings = null)
+        AppStrings? strings = null,
+        bool? committedDesktopApps = null)
     {
         var s = strings ?? AppStrings.EnglishFallback;
         switch (outcome.Kind)
@@ -812,16 +820,38 @@ public static class WizardStateModel
             case WindowsWizardConsentOutcomeKind.Cancelled:
             {
                 var msg = string.IsNullOrEmpty(outcome.Message) ? s.Text("wizard.consent.cancelled") : outcome.Message;
-                return new WindowsWizardTransition(
-                    state with { CurrentStep = WindowsWizardStep.Consent, ConsentFeedback = msg },
-                    WindowsWizardRecordEffect.None);
+                var revertedDraft = state.Draft with { DesktopApps = committedDesktopApps };
+                var nextState = state with
+                {
+                    CurrentStep = WindowsWizardStep.Consent,
+                    Draft = revertedDraft,
+                    ConsentFeedback = msg,
+                };
+                var effect = state.Draft.DesktopApps != committedDesktopApps
+                    ? new WindowsWizardRecordEffect(RecordUpdate: new SetupRecordUpdate(
+                        By: SetupWriter.App,
+                        At: at,
+                        Draft: SetupDraftChange.Set(revertedDraft.ToSetupDraft(WindowsWizardStep.Consent))))
+                    : WindowsWizardRecordEffect.None;
+                return new WindowsWizardTransition(nextState, effect);
             }
             case WindowsWizardConsentOutcomeKind.Failed:
             {
                 var msg = string.IsNullOrEmpty(outcome.Message) ? s.Text("wizard.consent.save-failed") : outcome.Message;
-                return new WindowsWizardTransition(
-                    state with { CurrentStep = WindowsWizardStep.Consent, ConsentFeedback = msg },
-                    WindowsWizardRecordEffect.None);
+                var revertedDraft = state.Draft with { DesktopApps = committedDesktopApps };
+                var nextState = state with
+                {
+                    CurrentStep = WindowsWizardStep.Consent,
+                    Draft = revertedDraft,
+                    ConsentFeedback = msg,
+                };
+                var effect = state.Draft.DesktopApps != committedDesktopApps
+                    ? new WindowsWizardRecordEffect(RecordUpdate: new SetupRecordUpdate(
+                        By: SetupWriter.App,
+                        At: at,
+                        Draft: SetupDraftChange.Set(revertedDraft.ToSetupDraft(WindowsWizardStep.Consent))))
+                    : WindowsWizardRecordEffect.None;
+                return new WindowsWizardTransition(nextState, effect);
             }
             default:
             {
@@ -990,7 +1020,11 @@ public static class WizardStateModel
         bool enabled,
         string at)
     {
-        var next = state with { Draft = state.Draft with { DesktopApps = enabled } };
+        var next = state with
+        {
+            Draft = state.Draft with { DesktopApps = enabled },
+            ConsentFeedback = null,
+        };
         var update = new SetupRecordUpdate(
             By: SetupWriter.App,
             At: at,
@@ -1077,7 +1111,7 @@ public static class WizardStateModel
             NextTitle: nextTitle,
             CanSkip: canSkip,
             SkipTitle: s.Text("wizard.footer.skip"),
-            CanFinishLater: true,
+            CanFinishLater: currentStatus.Step != WindowsWizardStep.Done,
             FinishLaterTitle: s.Text("wizard.footer.finish-later"));
 
         var recordedConsent = SetupRecordModel.EffectiveConsent(record, defaultsVersion);

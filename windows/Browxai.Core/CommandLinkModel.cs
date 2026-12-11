@@ -144,10 +144,17 @@ public enum WindowsCommandLinkStatusKind
 {
     AppExecutionAliasReady,
     UserBinShimReady,
+    UserBinShimNeedsRepair,
     CanInstallUserBinShim,
     Shadowed,
     Unavailable,
 }
+
+public sealed record WindowsAppExecLinkData(
+    uint Version,
+    string PackageFamilyName,
+    string AppUserModelId,
+    string TargetExecutablePath);
 
 public sealed record WindowsCommandLinkInspection(
     WindowsCommandLinkStatusKind Kind,
@@ -171,7 +178,12 @@ public static class CommandLinkModel
     public const string WindowsShimFileName = "browxai.cmd";
     public const string WindowsAliasFileName = "browxai.exe";
     public const string WindowsManagedShimMarker = ":: browxai-managed-shim-v1";
+    public const string WindowsManagedShimWarningComment =
+        ":: Interactive terminal use only. MCP client configs must invoke the .exe directly.";
+    public const uint IoReparseTagAppExecLink = 0x8000001Bu;
+    public const uint AppExecLinkVersion3 = 3u;
     public const string FallbackExportLine = "export PATH=\"$HOME/.local/bin:$PATH\"";
+    public static readonly IReadOnlyList<string> DefaultWindowsPathExt = [".COM", ".EXE", ".BAT", ".CMD"];
 
     private static readonly string[] PosixTempRoots =
     [
@@ -349,7 +361,13 @@ public static class CommandLinkModel
     /// <summary>
     /// Build deterministic Windows <c>browxai.cmd</c> shim contents invoking a validated
     /// canonical absolute <c>.exe</c> path, stamped with <see cref="WindowsManagedShimMarker"/>
-    /// so later upgrades/checks distinguish Browxai-managed shims from foreign user scripts.
+    /// and guarded with <c>setlocal DisableDelayedExpansion</c> so user-profile
+    /// <c>DelayedExpansion=1</c> settings cannot expand <c>!VAR!</c> tokens in arguments.
+    ///
+    /// Security boundary (BatBadBut class): this <c>.cmd</c> shim is strictly for interactive
+    /// terminal use because <c>cmd.exe</c> re-parses <c>%*</c>. MCP client configs MUST NEVER
+    /// point at <c>.cmd</c>/<c>.bat</c> shims; they always point directly at the canonical
+    /// <c>.exe</c> (<see cref="McpClientsWindowsModel.ValidateBridgeExecutablePath"/> refuses scripts).
     /// Returns null if <paramref name="canonicalBridgeExePath"/> is invalid or contains unsafe cmd chars.
     /// </summary>
     public static string? BuildWindowsCmdShimContent(string? canonicalBridgeExePath)
@@ -363,18 +381,18 @@ public static class CommandLinkModel
         {
             return null;
         }
-        return $"@echo off\r\n{WindowsManagedShimMarker}\r\n\"{canonical}\" %*\r\n";
+        return $"@echo off\r\n{WindowsManagedShimMarker}\r\n{WindowsManagedShimWarningComment}\r\nsetlocal DisableDelayedExpansion\r\n\"{canonical}\" %*\r\n";
     }
 
     /// <summary>
     /// True ONLY when <paramref name="content"/> is a Browxai-managed <c>browxai.cmd</c> shim
     /// carrying <see cref="WindowsManagedShimMarker"/>. Foreign scripts never match, so
-    /// Browxai never overwrites them.
+    /// Browxai never overwrites or removes them.
     /// </summary>
     public static bool IsManagedWindowsCmdShim(string? content)
     {
         if (string.IsNullOrEmpty(content)) return false;
-        var normalized = content.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var normalized = NormalizeLineEndings(content);
         var lines = normalized.Split('\n');
         return lines.Length >= 3
             && string.Equals(lines[0].Trim(), "@echo off", StringComparison.OrdinalIgnoreCase)
@@ -382,23 +400,180 @@ public static class CommandLinkModel
     }
 
     /// <summary>
+    /// True ONLY when <paramref name="content"/> is a Browxai-managed <c>browxai.cmd</c> shim
+    /// whose full normalized content matches <see cref="BuildWindowsCmdShimContent"/> for
+    /// <paramref name="canonicalBridgeExePath"/>. Stale shims pointing at an older/moved copy
+    /// or missing <c>setlocal DisableDelayedExpansion</c> return false so inspection reports
+    /// repair needed.
+    /// </summary>
+    public static bool IsCurrentManagedWindowsCmdShim(string? content, string? canonicalBridgeExePath)
+    {
+        if (string.IsNullOrEmpty(content)) return false;
+        var expected = BuildWindowsCmdShimContent(canonicalBridgeExePath);
+        if (string.IsNullOrEmpty(expected)) return false;
+        return string.Equals(
+            NormalizeLineEndings(content),
+            NormalizeLineEndings(expected),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Parse a Windows <c>PATHEXT</c> string into normalized uppercase extensions (with leading dot)
+    /// in lookup precedence order, falling back to <see cref="DefaultWindowsPathExt"/> when absent.
+    /// </summary>
+    public static IReadOnlyList<string> ParseWindowsPathExt(string? rawPathExt)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(rawPathExt))
+        {
+            foreach (var part in rawPathExt.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var trimmed = part.Trim();
+                if (trimmed.Length == 0) continue;
+                var ext = trimmed.StartsWith('.') ? trimmed : "." + trimmed;
+                if (ext.Length < 2 || ext.IndexOfAny(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) >= 0)
+                {
+                    continue;
+                }
+                var upper = ext.ToUpperInvariant();
+                if (seen.Add(upper))
+                {
+                    result.Add(upper);
+                }
+            }
+        }
+        return result.Count > 0 ? result : DefaultWindowsPathExt;
+    }
+
+    /// <summary>
+    /// Parse a Win32 <c>REPARSE_DATA_BUFFER</c> returned by <c>FSCTL_GET_REPARSE_POINT</c>
+    /// for an MSIX <c>IO_REPARSE_TAG_APPEXECLINK</c> (<c>0x8000001B</c>) execution alias.
+    /// Returns false for any other reparse tag, truncated buffer, or unsupported version.
+    /// </summary>
+    public static bool TryParseAppExecLinkReparseBuffer(ReadOnlySpan<byte> buffer, out WindowsAppExecLinkData? data)
+    {
+        data = null;
+        if (buffer.Length < 12)
+        {
+            return false;
+        }
+        var tag = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(buffer[..4]);
+        if (tag != IoReparseTagAppExecLink)
+        {
+            return false;
+        }
+        var dataLength = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buffer.Slice(4, 2));
+        if (dataLength < 4 || 8 + dataLength > buffer.Length)
+        {
+            return false;
+        }
+        var payload = buffer.Slice(8, dataLength);
+        var version = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(payload[..4]);
+        if (version != AppExecLinkVersion3)
+        {
+            return false;
+        }
+        var strBytes = payload[4..];
+        if ((strBytes.Length & 1) != 0)
+        {
+            return false;
+        }
+
+        var parts = new List<string>(3);
+        var offset = 0;
+        while (offset < strBytes.Length && parts.Count < 3)
+        {
+            var start = offset;
+            var foundNull = false;
+            while (offset + 1 < strBytes.Length)
+            {
+                var ch = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(strBytes.Slice(offset, 2));
+                if (ch == 0)
+                {
+                    var seg = System.Text.Encoding.Unicode.GetString(strBytes.Slice(start, offset - start));
+                    parts.Add(seg);
+                    offset += 2;
+                    foundNull = true;
+                    break;
+                }
+                offset += 2;
+            }
+            if (!foundNull)
+            {
+                return false;
+            }
+        }
+
+        if (parts.Count != 3
+            || string.IsNullOrWhiteSpace(parts[0])
+            || string.IsNullOrWhiteSpace(parts[1])
+            || string.IsNullOrWhiteSpace(parts[2]))
+        {
+            return false;
+        }
+
+        data = new WindowsAppExecLinkData(version, parts[0], parts[1], parts[2]);
+        return true;
+    }
+
+    /// <summary>
+    /// Encode a synthetic <c>IO_REPARSE_TAG_APPEXECLINK</c> v3 reparse buffer for testing.
+    /// </summary>
+    public static byte[] BuildAppExecLinkReparseBuffer(
+        string packageFamilyName,
+        string appUserModelId,
+        string targetExecutablePath)
+    {
+        var pfnBytes = System.Text.Encoding.Unicode.GetBytes(packageFamilyName + "\0");
+        var aumidBytes = System.Text.Encoding.Unicode.GetBytes(appUserModelId + "\0");
+        var targetBytes = System.Text.Encoding.Unicode.GetBytes(targetExecutablePath + "\0");
+        var dataLen = 4 + pfnBytes.Length + aumidBytes.Length + targetBytes.Length;
+        var buf = new byte[8 + dataLen];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0, 4), IoReparseTagAppExecLink);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(4, 2), checked((ushort)dataLen));
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(6, 2), 0);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(8, 4), AppExecLinkVersion3);
+        var pos = 12;
+        pfnBytes.CopyTo(buf, pos);
+        pos += pfnBytes.Length;
+        aumidBytes.CopyTo(buf, pos);
+        pos += aumidBytes.Length;
+        targetBytes.CopyTo(buf, pos);
+        return buf;
+    }
+
+    /// <summary>
     /// Check whether <paramref name="targetDir"/> is already present in a semicolon-delimited
     /// Windows <c>PATH</c> string (case-insensitive, ignoring quotes and trailing backslashes).
+    /// When <paramref name="expandEntry"/> is provided, also checks expanded entries so an
+    /// existing <c>%LOCALAPPDATA%\Browxai\bin</c> entry is recognized without expanding it.
     /// </summary>
-    public static bool WindowsPathContainsDirectory(string? pathValue, string targetDir)
+    public static bool WindowsPathContainsDirectory(
+        string? pathValue,
+        string targetDir,
+        Func<string, string>? expandEntry = null)
     {
         if (string.IsNullOrWhiteSpace(pathValue) || string.IsNullOrWhiteSpace(targetDir))
         {
             return false;
         }
-        var cleanTarget = targetDir.Trim().Trim('"').TrimEnd('\\');
+        var cleanTarget = NormalizeWindowsPathEntry(targetDir);
         if (cleanTarget.Length == 0) return false;
         foreach (var raw in pathValue.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            var entry = raw.Trim().Trim('"').TrimEnd('\\');
+            var entry = NormalizeWindowsPathEntry(raw);
             if (string.Equals(entry, cleanTarget, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
+            }
+            if (expandEntry is not null && entry.Contains('%'))
+            {
+                var expanded = NormalizeWindowsPathEntry(expandEntry(entry));
+                if (string.Equals(expanded, cleanTarget, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
             }
         }
         return false;
@@ -406,27 +581,85 @@ public static class CommandLinkModel
 
     /// <summary>
     /// Append <paramref name="targetDir"/> to a user-scoped Windows <c>PATH</c> string when absent,
-    /// returning the updated string and whether it changed.
+    /// preserving all existing raw <c>%VAR%</c> entries untouched and normalizing trailing semicolons.
     /// </summary>
-    public static (string UpdatedPath, bool Changed) AppendDirectoryToUserPath(string? currentUserPath, string targetDir)
+    public static (string UpdatedPath, bool Changed) AppendDirectoryToUserPath(
+        string? currentUserPath,
+        string targetDir,
+        Func<string, string>? expandEntry = null)
     {
-        var cleanTarget = targetDir.Trim().Trim('"').TrimEnd('\\');
+        var cleanTarget = NormalizeWindowsPathEntry(targetDir);
         if (string.IsNullOrEmpty(cleanTarget))
         {
             return (currentUserPath ?? string.Empty, false);
         }
-        if (WindowsPathContainsDirectory(currentUserPath, cleanTarget))
+        if (WindowsPathContainsDirectory(currentUserPath, cleanTarget, expandEntry))
         {
             return (currentUserPath ?? string.Empty, false);
         }
         var existing = (currentUserPath ?? string.Empty).Trim();
-        if (existing.Length == 0)
+        var trimmedTrailingSemis = existing.TrimEnd(';');
+        if (trimmedTrailingSemis.Length == 0)
         {
             return (cleanTarget, true);
         }
-        var separator = existing.EndsWith(';') ? string.Empty : ";";
-        return ($"{existing}{separator}{cleanTarget}", true);
+        return ($"{trimmedTrailingSemis};{cleanTarget}", true);
     }
+
+    /// <summary>
+    /// Remove ONLY entries matching <paramref name="targetDir"/> from a user-scoped Windows
+    /// <c>PATH</c> string, preserving every other entry (including unexpanded <c>%VAR%</c> entries)
+    /// verbatim and in original order.
+    /// </summary>
+    public static (string UpdatedPath, bool Changed) RemoveDirectoryFromUserPath(
+        string? currentUserPath,
+        string targetDir,
+        Func<string, string>? expandEntry = null)
+    {
+        if (string.IsNullOrWhiteSpace(currentUserPath) || string.IsNullOrWhiteSpace(targetDir))
+        {
+            return (currentUserPath ?? string.Empty, false);
+        }
+        var cleanTarget = NormalizeWindowsPathEntry(targetDir);
+        if (cleanTarget.Length == 0)
+        {
+            return (currentUserPath, false);
+        }
+
+        var parts = currentUserPath.Split(';');
+        var kept = new List<string>(parts.Length);
+        var removedAny = false;
+        foreach (var raw in parts)
+        {
+            var entry = NormalizeWindowsPathEntry(raw);
+            var matches = entry.Length > 0 && string.Equals(entry, cleanTarget, StringComparison.OrdinalIgnoreCase);
+            if (!matches && expandEntry is not null && entry.Contains('%'))
+            {
+                var expanded = NormalizeWindowsPathEntry(expandEntry(entry));
+                matches = string.Equals(expanded, cleanTarget, StringComparison.OrdinalIgnoreCase);
+            }
+            if (matches)
+            {
+                removedAny = true;
+                continue;
+            }
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                kept.Add(raw.Trim());
+            }
+        }
+        if (!removedAny)
+        {
+            return (currentUserPath, false);
+        }
+        return (string.Join(';', kept), true);
+    }
+
+    private static string NormalizeLineEndings(string text) =>
+        text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+
+    private static string NormalizeWindowsPathEntry(string raw) =>
+        raw.Trim().Trim('"').TrimEnd('\\');
 
     /// <summary>
     /// Reject system roots, temporary folders, and workspace paths as Windows command-link targets.

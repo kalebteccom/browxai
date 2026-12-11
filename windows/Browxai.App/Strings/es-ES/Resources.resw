@@ -1543,7 +1543,7 @@
     <value>Abrir inicio en Configuración</value>
   </data>
   <data name="tray.action.open-wizard" xml:space="preserve">
-    <value>Guía de configuración...</value>
+    <value>Configurar de nuevo</value>
   </data>
   <data name="tray.row.service" xml:space="preserve">
     <value>Servicio en segundo plano</value>
@@ -1625,6 +1625,9 @@
   </data>
   <data name="tray.feedback.channel-rejected" xml:space="preserve">
     <value>Se bloqueó una conexión en segundo plano por tu seguridad.</value>
+  </data>
+  <data name="tray.feedback.setup-record-corrupt" xml:space="preserve">
+    <value>No se pudo leer tu archivo de configuración guardado. Abre Configurar de nuevo para repararlo.</value>
   </data>
   <data name="tray.a11y.service-toggle" xml:space="preserve">
     <value>Activar o desactivar el servicio en segundo plano de Browxai</value>
@@ -2845,7 +2848,13 @@
     <value>Repasa la configuración guiada de Browxai para revisar el servicio, las herramientas de IA, las capacidades y la herramienta de línea de comandos.</value>
   </data>
   <data name="windows.settings.general.setup-button" xml:space="preserve">
-    <value>Abrir asistente de configuración</value>
+    <value>Configurar de nuevo</value>
+  </data>
+  <data name="windows.settings.general.command-title" xml:space="preserve">
+    <value>Herramienta de línea de comandos</value>
+  </data>
+  <data name="windows.settings.general.command-desc" xml:space="preserve">
+    <value>Gestiona el comando browxai para nuevas ventanas de terminal.</value>
   </data>
   <data name="windows.settings.general.updates-title" xml:space="preserve">
     <value>Actualizaciones</value>
@@ -3132,6 +3141,30 @@
   <data name="windows.settings.title.trust-android-pinch-dex-path" xml:space="preserve">
     <value>Anulación del paquete ayudante de Android</value>
   </data>
+  <data name="windows.wizard.window-title-review" xml:space="preserve">
+    <value>Configurar de nuevo</value>
+  </data>
+  <data name="windows.wizard.load-error.title" xml:space="preserve">
+    <value>No se pudo comprobar Browxai</value>
+  </data>
+  <data name="windows.wizard.load-error.body" xml:space="preserve">
+    <value>Browxai no pudo leer el estado actual de la configuración. Inténtalo de nuevo o cierra esta ventana y ábrela otra vez desde la bandeja.</value>
+  </data>
+  <data name="windows.wizard.load-error.retry" xml:space="preserve">
+    <value>Intentar de nuevo</value>
+  </data>
+  <data name="windows.wizard.write-error" xml:space="preserve">
+    <value>No se pudo guardar tu progreso de configuración. No se avanzó. Inténtalo de nuevo.</value>
+  </data>
+  <data name="windows.wizard.write-retry" xml:space="preserve">
+    <value>Reintentar</value>
+  </data>
+  <data name="windows.wizard.record.corrupt-notice" xml:space="preserve">
+    <value>No se pudo leer tu archivo de configuración guardado. Al continuar se guardará una copia de seguridad y se reparará.</value>
+  </data>
+  <data name="windows.wizard.record.newer-version-notice" xml:space="preserve">
+    <value>Tu archivo de configuración fue guardado por una versión más nueva de Browxai y no se sobrescribirá.</value>
+  </data>
   <data name="windows.wizard.welcome.summary" xml:space="preserve">
     <value>Browxai permite a tus herramientas de IA usar un navegador y, con tu permiso, las apps de este PC con Windows.</value>
   </data>
@@ -3144,11 +3177,32 @@
   <data name="windows.wizard.service.startup-note" xml:space="preserve">
     <value>Opcional: activa Iniciar al entrar en Windows para que Browxai esté listo al abrir tu sesión.</value>
   </data>
+  <data name="windows.wizard.service.next-disabled-hint" xml:space="preserve">
+    <value>Inicia el servicio en segundo plano para continuar o elige Omitir por ahora.</value>
+  </data>
   <data name="windows.wizard.clients.intro" xml:space="preserve">
     <value>Conecta Browxai a una herramienta de IA instalada en este PC. Nada cambia hasta que eliges Conectar.</value>
   </data>
+  <data name="windows.wizard.clients.status-not-found" xml:space="preserve">
+    <value>No encontrada</value>
+  </data>
+  <data name="windows.wizard.clients.terminal-fallback-title" xml:space="preserve">
+    <value>Conectar desde un terminal</value>
+  </data>
+  <data name="windows.wizard.clients.terminal-fallback-body" xml:space="preserve">
+    <value>Si tu herramienta de IA no aparece detectada aquí, instálala primero o ejecuta este comando una vez en PowerShell:</value>
+  </data>
+  <data name="windows.wizard.clients.disabled-readonly" xml:space="preserve">
+    <value>Conectar está desactivado porque la configuración de Browxai está en modo de solo lectura.</value>
+  </data>
+  <data name="windows.wizard.clients.disabled-no-launcher" xml:space="preserve">
+    <value>Conectar no está disponible porque no se encontró el lanzador integrado de browxai en esta copia de Browxai.</value>
+  </data>
   <data name="windows.wizard.consent.desktop-subtitle" xml:space="preserve">
-    <value>Permite que los agentes pidan leer y controlar las apps de Windows que autorices. Al activar esto te pedirá Windows Hello o tu contraseña de Windows.</value>
+    <value>Permite que los agentes pidan leer y controlar las apps de Windows que autorices. Para activarlo, te pediremos Windows Hello o tu contraseña de Windows.</value>
+  </data>
+  <data name="windows.wizard.consent.applies-on-continue" xml:space="preserve">
+    <value>Tu elección se aplica cuando eliges Continuar.</value>
   </data>
   <data name="windows.wizard.consent.approvals-line-2" xml:space="preserve">
     <value>Algunas respuestas y ajustes te pedirán Windows Hello o tu contraseña de Windows.</value>
@@ -3158,6 +3212,15 @@
   </data>
   <data name="windows.wizard.consent.auth-reason" xml:space="preserve">
     <value>confirmar la activación de apps de escritorio en Windows para Browxai</value>
+  </data>
+  <data name="windows.wizard.example.sample-app" xml:space="preserve">
+    <value>Bloc de notas</value>
+  </data>
+  <data name="windows.wizard.example.sample-session" xml:space="preserve">
+    <value>Asistente de ejemplo</value>
+  </data>
+  <data name="windows.wizard.example.sample-summary" xml:space="preserve">
+    <value>Abrir el Bloc de notas para leer tu lista de reunión</value>
   </data>
   <data name="windows.wizard.example.title" xml:space="preserve">
     <value>¿Dejar que la IA abra {appName}?</value>
@@ -3172,28 +3235,46 @@
     <value>Solo ejemplo: pulsaste Permitir. No se aprobó ninguna solicitud ni se guardó nada.</value>
   </data>
   <data name="windows.wizard.example.feedback-deny" xml:space="preserve">
-    <value>Solo ejemplo: pulsaste Denegar. No se envió ninguna solicitud ni se guardó nada.</value>
+    <value>Solo ejemplo: pulsaste Rechazar. No se envió ninguna solicitud ni se guardó nada.</value>
   </data>
   <data name="windows.wizard.command.headline" xml:space="preserve">
     <value>Usa browxai en PowerShell o Símbolo del sistema</value>
   </data>
   <data name="windows.wizard.command.status-alias" xml:space="preserve">
-    <value>browxai está listo para ejecutarse en PowerShell mediante el alias de app de Windows.</value>
+    <value>browxai está listo para ejecutarse en nuevas ventanas de terminal.</value>
   </data>
   <data name="windows.wizard.command.status-user-bin" xml:space="preserve">
-    <value>browxai está listo para ejecutarse en PowerShell desde tu carpeta personal de Browxai.</value>
+    <value>browxai está listo para ejecutarse en nuevas ventanas de terminal desde tu carpeta personal de Browxai.</value>
+  </data>
+  <data name="windows.wizard.command.needs-repair" xml:space="preserve">
+    <value>El comando browxai necesita reparación porque apunta a una copia anterior de Browxai.</value>
   </data>
   <data name="windows.wizard.command.can-install" xml:space="preserve">
-    <value>Añade un comando browxai en tu carpeta personal de Browxai y lo agrega a tu PATH de usuario.</value>
+    <value>Añade el comando browxai en tu carpeta personal de Browxai para que esté disponible en nuevas ventanas de terminal.</value>
   </data>
   <data name="windows.wizard.command.installed" xml:space="preserve">
     <value>Se instaló browxai en tu carpeta personal de Browxai. Abre una nueva ventana de terminal para usarlo.</value>
   </data>
+  <data name="windows.wizard.command.repaired" xml:space="preserve">
+    <value>Se reparó el comando browxai para esta copia de Browxai. Abre una nueva ventana de terminal para usarlo.</value>
+  </data>
+  <data name="windows.wizard.command.removed" xml:space="preserve">
+    <value>Se quitó el comando browxai de tu carpeta personal de Browxai.</value>
+  </data>
+  <data name="windows.wizard.command.remove-failed" xml:space="preserve">
+    <value>No se pudo quitar el comando browxai en este momento. Inténtalo de nuevo.</value>
+  </data>
+  <data name="windows.wizard.command.action-repair" xml:space="preserve">
+    <value>Reparar</value>
+  </data>
+  <data name="windows.wizard.command.action-remove" xml:space="preserve">
+    <value>Quitar</value>
+  </data>
   <data name="windows.wizard.command.unavailable" xml:space="preserve">
-    <value>No se encontró el lanzador integrado de browxai en esta copia de Browxai.</value>
+    <value>No se encontró el lanzador integrado de browxai en esta copia de Browxai. Reinstala Browxai o revisa tu carpeta de instalación e inténtalo de nuevo.</value>
   </data>
   <data name="windows.wizard.command.shadowed-summary" xml:space="preserve">
-    <value>Otro comando browxai aparece antes en tu PATH, así que Browxai no lo modificó.</value>
+    <value>Otro comando browxai ya tiene prioridad en tu terminal, así que Browxai no lo modificó.</value>
   </data>
   <data name="prompt.desktop.ask.open.title" xml:space="preserve">
     <value>¿Permitir usar {appName}?</value>

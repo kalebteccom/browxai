@@ -6,6 +6,7 @@
     Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
     BorderThickness="1"
+    CloseButtonStyle="{StaticResource BrowxaiDialogButtonStyle}"
     DefaultButton="Close">
     <Grid RowSpacing="12" MaxWidth="460">
         <Grid.RowDefinitions>
@@ -74,6 +75,8 @@
         <StackPanel Grid.Row="5" Spacing="4">
             <TextBlock
                 x:Name="ExampleFeedbackText"
+                MinHeight="36"
+                AutomationProperties.LiveSetting="Polite"
                 Style="{ThemeResource CaptionTextBlockStyle}"
                 Foreground="{ThemeResource BrowxaiStatusActiveBrush}"
                 TextWrapping="Wrap" />

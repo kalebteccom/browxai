@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -67,6 +68,7 @@ public sealed class SetupRecordFileAdapter
 {
     public const string FinishLaterFileName = "wizard-finish-later.json";
     public const int MaxFinishLaterBytes = 4096;
+    public const int MaxConcurrentWriteAttempts = 3;
 
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> FileLocks =
         new(StringComparer.OrdinalIgnoreCase);
@@ -75,6 +77,7 @@ public sealed class SetupRecordFileAdapter
     private readonly string _finishLaterPath;
     private readonly IPrivateSettingsFileStore _fileStore;
     private readonly Func<DateTimeOffset> _utcNowProvider;
+    private readonly Action<int>? _beforeCompareBeforeWriteHook;
 
     public string RecordPath => _recordPath;
     public string FinishLaterPath => _finishLaterPath;
@@ -84,6 +87,16 @@ public sealed class SetupRecordFileAdapter
         string? finishLaterPath = null,
         IPrivateSettingsFileStore? fileStore = null,
         Func<DateTimeOffset>? utcNowProvider = null)
+        : this(recordPath, finishLaterPath, fileStore, utcNowProvider, beforeCompareBeforeWriteHook: null)
+    {
+    }
+
+    internal SetupRecordFileAdapter(
+        string? recordPath,
+        string? finishLaterPath,
+        IPrivateSettingsFileStore? fileStore,
+        Func<DateTimeOffset>? utcNowProvider,
+        Action<int>? beforeCompareBeforeWriteHook)
     {
         _recordPath = !string.IsNullOrWhiteSpace(recordPath)
             ? recordPath
@@ -93,6 +106,7 @@ public sealed class SetupRecordFileAdapter
             : ResolveDefaultFinishLaterPath();
         _fileStore = fileStore ?? WindowsPrivateSettingsFileStore.Default;
         _utcNowProvider = utcNowProvider ?? (() => DateTimeOffset.UtcNow);
+        _beforeCompareBeforeWriteHook = beforeCompareBeforeWriteHook;
     }
 
     public static string ResolveDefaultSetupRecordDirectory()
@@ -168,79 +182,112 @@ public sealed class SetupRecordFileAdapter
         await fileLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var currentRead = ReadCurrent();
-            SetupRecord? baseRecord = null;
-            string? backupPath = null;
-
-            switch (currentRead.State)
+            for (var attempt = 0; attempt < MaxConcurrentWriteAttempts; attempt++)
             {
-                case SetupRecordReadState.Absent:
-                    baseRecord = null;
-                    break;
-                case SetupRecordReadState.Ok:
-                    baseRecord = currentRead.Record;
-                    break;
-                case SetupRecordReadState.Ignored:
-                    if (currentRead.IgnoredReason is "malformed" or "invalid")
-                    {
-                        // Corrupt or schema-invalid record: preserve a private backup before replacing.
+                ct.ThrowIfCancellationRequested();
+
+                var currentRead = ReadCurrent();
+                var beforeExisted = currentRead.State != SetupRecordReadState.Absent;
+                var beforeHash = beforeExisted ? ComputeSha256Hex(currentRead.RawBytes ?? []) : null;
+
+                SetupRecord? baseRecord = null;
+                string? backupPath = null;
+
+                switch (currentRead.State)
+                {
+                    case SetupRecordReadState.Absent:
                         baseRecord = null;
-                        backupPath = BuildBackupPath(_recordPath);
-                    }
-                    else
+                        break;
+                    case SetupRecordReadState.Ok:
+                        baseRecord = currentRead.Record;
+                        break;
+                    case SetupRecordReadState.Ignored:
+                        if (currentRead.IgnoredReason is "malformed" or "invalid")
+                        {
+                            // Corrupt or schema-invalid record: preserve a private backup before replacing.
+                            baseRecord = null;
+                            backupPath = BuildBackupPath(_recordPath);
+                        }
+                        else
+                        {
+                            // Fail closed: never overwrite unsupported future versions, reparse points,
+                            // foreign owners, hardlinks, or oversized files.
+                            return SetupRecordFileWriteOutcome.Fail(currentRead.IgnoredReason ?? "record-refused");
+                        }
+                        break;
+                }
+
+                var merged = SetupRecordModel.Merge(baseRecord, update);
+                var encoded = SetupRecordModel.Encode(merged);
+                if (encoded.Length > SetupRecordModel.MaxBytes)
+                {
+                    return SetupRecordFileWriteOutcome.Fail("record-too-large");
+                }
+                var verify = SetupRecordModel.Parse(encoded);
+                if (!verify.IsOk)
+                {
+                    return SetupRecordFileWriteOutcome.Fail("record-encode-invalid");
+                }
+
+                // Cross-process compare-before-write: re-read existing bytes SHA-256 right before
+                // atomic replace so concurrent CLI edits are never silently overwritten.
+                _beforeCompareBeforeWriteHook?.Invoke(attempt);
+                var preWriteRead = _fileStore.ReadBounded(_recordPath, SetupRecordModel.MaxBytes);
+                if (!preWriteRead.Ok)
+                {
+                    return SetupRecordFileWriteOutcome.Fail(preWriteRead.ErrorCode ?? "file-read-failed");
+                }
+                var preWriteHash = preWriteRead.Exists ? ComputeSha256Hex(preWriteRead.Bytes ?? []) : null;
+                if (preWriteRead.Exists != beforeExisted
+                    || !string.Equals(preWriteHash, beforeHash, StringComparison.Ordinal))
+                {
+                    if (attempt + 1 < MaxConcurrentWriteAttempts)
                     {
-                        // Fail closed: never overwrite unsupported future versions, reparse points,
-                        // foreign owners, hardlinks, or oversized files.
-                        return SetupRecordFileWriteOutcome.Fail(currentRead.IgnoredReason ?? "record-refused");
+                        continue;
                     }
-                    break;
+                    return SetupRecordFileWriteOutcome.Fail("file-changed-concurrently");
+                }
+
+                PrivateFileWriteResult writeResult;
+                try
+                {
+                    writeResult = _fileStore.WriteAtomicWithBackup(_recordPath, backupPath, encoded);
+                }
+                catch (ConcurrentFileCreateException)
+                {
+                    if (attempt + 1 < MaxConcurrentWriteAttempts)
+                    {
+                        continue;
+                    }
+                    return SetupRecordFileWriteOutcome.Fail("file-changed-concurrently");
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    return SetupRecordFileWriteOutcome.Fail("file-acl-or-reparse-refused");
+                }
+                catch (IOException)
+                {
+                    return SetupRecordFileWriteOutcome.Fail("file-write-failed");
+                }
+                catch
+                {
+                    return SetupRecordFileWriteOutcome.Fail("file-write-failed");
+                }
+
+                if (writeResult.Kind == PostReplaceDaclOutcomeKind.RolledBackToBackup)
+                {
+                    return SetupRecordFileWriteOutcome.Fail(writeResult.WarningCode ?? "post-replace-dacl-rolled-back");
+                }
+
+                if (backupPath is not null)
+                {
+                    PruneOldBackups();
+                }
+
+                return SetupRecordFileWriteOutcome.Success(merged, backupPath, writeResult.WarningCode);
             }
 
-            var merged = SetupRecordModel.Merge(baseRecord, update);
-            var encoded = SetupRecordModel.Encode(merged);
-            if (encoded.Length > SetupRecordModel.MaxBytes)
-            {
-                return SetupRecordFileWriteOutcome.Fail("record-too-large");
-            }
-            var verify = SetupRecordModel.Parse(encoded);
-            if (!verify.IsOk)
-            {
-                return SetupRecordFileWriteOutcome.Fail("record-encode-invalid");
-            }
-
-            PrivateFileWriteResult writeResult;
-            try
-            {
-                writeResult = _fileStore.WriteAtomicWithBackup(_recordPath, backupPath, encoded);
-            }
-            catch (ConcurrentFileCreateException)
-            {
-                return SetupRecordFileWriteOutcome.Fail("file-changed-concurrently");
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return SetupRecordFileWriteOutcome.Fail("file-acl-or-reparse-refused");
-            }
-            catch (IOException)
-            {
-                return SetupRecordFileWriteOutcome.Fail("file-write-failed");
-            }
-            catch
-            {
-                return SetupRecordFileWriteOutcome.Fail("file-write-failed");
-            }
-
-            if (writeResult.Kind == PostReplaceDaclOutcomeKind.RolledBackToBackup)
-            {
-                return SetupRecordFileWriteOutcome.Fail(writeResult.WarningCode ?? "post-replace-dacl-rolled-back");
-            }
-
-            if (backupPath is not null)
-            {
-                PruneOldBackups();
-            }
-
-            return SetupRecordFileWriteOutcome.Success(merged, backupPath, writeResult.WarningCode);
+            return SetupRecordFileWriteOutcome.Fail("file-changed-concurrently");
         }
         finally
         {
@@ -347,6 +394,9 @@ public sealed class SetupRecordFileAdapter
             // Best-effort backup pruning.
         }
     }
+
+    private static string ComputeSha256Hex(byte[] bytes) =>
+        Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     private static SemaphoreSlim GetFileLock(string filePath)
     {

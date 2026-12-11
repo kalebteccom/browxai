@@ -326,6 +326,7 @@ public sealed class WizardAndSetupRecordGoldenTests
         Assert.True(doneVm.AllRequiredStepsDone);
         Assert.Equal("You're all set", doneVm.DoneTitle);
         Assert.True(doneVm.ShouldWriteCompletedOnce);
+        Assert.False(doneVm.Footer.CanFinishLater);
         Assert.Empty(doneVm.OpenItems);
     }
 
@@ -582,6 +583,84 @@ public sealed class WizardAndSetupRecordGoldenTests
                 }
             }
         }
+    }
+
+    [Fact]
+    public void ReviewHardeningShimDelayedExpansionConsentResetUnreadableAutoOpenAndWindowsExampleCopyHold()
+    {
+        // 1. BatBadBut / DelayedExpansion shim hardening + strict metacharacter filter.
+        var shim = CommandLinkModel.BuildWindowsCmdShimContent(@"C:\Program Files\Browxai\Resources\bin\browxai.exe");
+        Assert.NotNull(shim);
+        Assert.Contains("@echo off", shim, StringComparison.Ordinal);
+        Assert.Contains(CommandLinkModel.WindowsManagedShimMarker, shim, StringComparison.Ordinal);
+        Assert.Contains("setlocal DisableDelayedExpansion", shim, StringComparison.Ordinal);
+        Assert.Contains("Interactive terminal use only", shim, StringComparison.Ordinal);
+        Assert.True(CommandLinkModel.IsManagedWindowsCmdShim(shim));
+        Assert.True(CommandLinkModel.IsCurrentManagedWindowsCmdShim(shim, @"C:\Program Files\Browxai\Resources\bin\browxai.exe"));
+        Assert.False(CommandLinkModel.IsCurrentManagedWindowsCmdShim(shim, @"C:\Other\browxai.exe"));
+        Assert.Null(CommandLinkModel.BuildWindowsCmdShimContent(@"C:\Bad!Path\browxai.exe"));
+        Assert.Null(CommandLinkModel.BuildWindowsCmdShimContent(@"C:\Bad&Path\browxai.exe"));
+        Assert.Null(CommandLinkModel.BuildWindowsCmdShimContent(@"C:\Bad%Path\browxai.exe"));
+
+        // 2. Cancelled/Failed Consent resets Draft.DesktopApps back to committed state and toggle clears stale feedback.
+        const string t1 = "2026-12-11T10:10:00Z";
+        var initialConsent = new WindowsWizardSessionState(
+            WindowsWizardStep.Consent,
+            new WindowsWizardDraftState([], DesktopApps: true),
+            ConsentFeedback: "Old feedback");
+        var toggled = WizardStateModel.SetDraftDesktopApps(initialConsent, enabled: false, t1);
+        Assert.Null(toggled.State.ConsentFeedback);
+
+        var draftOn = new WindowsWizardSessionState(
+            WindowsWizardStep.Consent,
+            new WindowsWizardDraftState([], DesktopApps: true));
+        var cancelled = WizardStateModel.ConfirmConsent(
+            draftOn,
+            desktopApps: true,
+            WindowsWizardConsentOutcome.Cancelled(),
+            t1,
+            committedDesktopApps: false);
+        Assert.Equal(WindowsWizardStep.Consent, cancelled.State.CurrentStep);
+        Assert.Equal(false, cancelled.State.Draft.DesktopApps);
+        Assert.NotNull(cancelled.Effect.RecordUpdate);
+
+        var failed = WizardStateModel.ConfirmConsent(
+            draftOn,
+            desktopApps: true,
+            WindowsWizardConsentOutcome.Failed("Save failed"),
+            t1,
+            committedDesktopApps: false);
+        Assert.Equal(WindowsWizardStep.Consent, failed.State.CurrentStep);
+        Assert.Equal(false, failed.State.Draft.DesktopApps);
+        Assert.NotNull(failed.Effect.RecordUpdate);
+
+        // 3. Corrupt/unreadable setup record MUST NOT silently reopen a completed wizard.
+        Assert.False(WizardStateModel.ShouldAutoOpenWizard(
+            record: null,
+            finishedLaterLastRun: false,
+            approvalPromptActive: false,
+            setupRecordUnreadable: true));
+
+        // 4. Windows-native example prompt uses Notepad / notepad.exe (never macOS Notes) and ES Rechazar parity!
+        var enExample = new WizardExamplePromptSession(AppStrings.EnglishFallback);
+        Assert.Contains("Notepad", enExample.ViewModel.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("Notes", enExample.ViewModel.Title, StringComparison.Ordinal);
+        Assert.Contains("Notepad", enExample.ViewModel.Informative, StringComparison.Ordinal);
+        Assert.Contains("notepad.exe", enExample.ViewModel.CanonicalIdentityLine, StringComparison.Ordinal);
+        Assert.Contains(enExample.ViewModel.DenyButtonTitle, enExample.PressDeny(), StringComparison.Ordinal);
+        Assert.Contains(enExample.ViewModel.AllowButtonTitle, enExample.PressAllow(), StringComparison.Ordinal);
+
+        var esReswPath = Path.Combine(GoldenFixtures.RepoRoot, "windows", "Browxai.App", "Strings", "es-ES", "Resources.resw");
+        var esDoc = System.Xml.Linq.XDocument.Load(esReswPath);
+        var esTable = esDoc.Root!.Elements("data")
+            .ToDictionary(d => d.Attribute("name")!.Value, d => d.Element("value")!.Value, StringComparer.Ordinal);
+        var esStrings = AppStrings.FromReswTable(esTable);
+        var esExample = new WizardExamplePromptSession(esStrings);
+        Assert.Contains("Bloc de notas", esExample.ViewModel.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("Notes", esExample.ViewModel.Title, StringComparison.Ordinal);
+        Assert.Equal("Rechazar", esExample.ViewModel.DenyButtonTitle);
+        Assert.Contains("Rechazar", esExample.PressDeny(), StringComparison.Ordinal);
+        Assert.Contains("Permitir", esExample.PressAllow(), StringComparison.Ordinal);
     }
 
     // --- Fixture Parsing Helpers ---

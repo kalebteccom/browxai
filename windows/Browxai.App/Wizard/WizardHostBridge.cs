@@ -19,7 +19,8 @@ public sealed record WizardLiveSnapshot(
     bool FinishedLater,
     IReadOnlyList<McpClientInspectionOutcome> McpClients,
     WindowsCommandLinkInspection CommandInspection,
-    string? BridgeExecutablePath);
+    string? BridgeExecutablePath,
+    string? SetupRecordIgnoredReason = null);
 
 /// <summary>
 /// Thin coordinator contract connecting <see cref="WizardWindow"/> to
@@ -49,6 +50,8 @@ public interface IWizardHostBridge
         string? expectedBeforeSha256Hex,
         CancellationToken ct = default);
     Task<WindowsCommandLinkInstallResult> InstallCommandLinkAsync(CancellationToken ct = default);
+    Task<WindowsCommandLinkInstallResult> RepairCommandLinkAsync(CancellationToken ct = default);
+    Task<WindowsCommandLinkUninstallResult> UninstallCommandLinkAsync(CancellationToken ct = default);
 
     /// <summary>
     /// Apply a <c>native-desktop</c> capability change from the wizard Consent step through
@@ -196,7 +199,8 @@ public sealed class WizardHostBridge : IWizardHostBridge
             FinishedLater: finishedLater,
             McpClients: mcpClients,
             CommandInspection: cmdInspect,
-            BridgeExecutablePath: _bridgeExecutablePath);
+            BridgeExecutablePath: _bridgeExecutablePath,
+            SetupRecordIgnoredReason: recordRead.State == SetupRecordReadState.Ignored ? recordRead.IgnoredReason : null);
     }
 
     public async Task<SetupRecordFileWriteOutcome> WriteRecordUpdateAsync(
@@ -263,6 +267,12 @@ public sealed class WizardHostBridge : IWizardHostBridge
 
     public Task<WindowsCommandLinkInstallResult> InstallCommandLinkAsync(CancellationToken ct = default) =>
         Task.Run(() => _commandLinkAdapter.InstallUserCommandLink(_bridgeExecutablePath), ct);
+
+    public Task<WindowsCommandLinkInstallResult> RepairCommandLinkAsync(CancellationToken ct = default) =>
+        Task.Run(() => _commandLinkAdapter.RepairUserCommandLink(_bridgeExecutablePath), ct);
+
+    public Task<WindowsCommandLinkUninstallResult> UninstallCommandLinkAsync(CancellationToken ct = default) =>
+        Task.Run(() => _commandLinkAdapter.UninstallUserCommandLink(), ct);
 
     public async Task<WindowsWizardConsentOutcome> ApplyDesktopAppsToggleAsync(
         WindowsWizardFacts facts,
@@ -374,11 +384,12 @@ public sealed class WizardHostBridge : IWizardHostBridge
 
     private static string? ResolveBridgeExecutablePath()
     {
+        // Strictly resolve the bundled CLI/bridge launcher binary; never fall back to the
+        // companion GUI executable (missing launcher must refuse cleanly with a user-facing error).
         var candidates = new[]
         {
-            Path.Combine(AppContext.BaseDirectory, "Resources", "bin", "browxai.exe"),
-            Path.Combine(AppContext.BaseDirectory, "browxai.exe"),
-            Environment.ProcessPath,
+            Path.Combine(AppContext.BaseDirectory, "Resources", "bin", CommandLinkModel.WindowsAliasFileName),
+            Path.Combine(AppContext.BaseDirectory, CommandLinkModel.WindowsAliasFileName),
         };
         foreach (var candidate in candidates)
         {

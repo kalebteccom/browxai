@@ -56,8 +56,9 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     private WizardWindow? _wizardWindow;
     private WizardHostBridge? _wizardBridge;
     private readonly SetupRecordFileAdapter _setupRecordAdapter = new();
-    private readonly WindowsCommandLinkAdapter _commandLinkAdapter = new();
+    private readonly WindowsCommandLinkAdapter _commandLinkAdapter;
     private SetupRecord? _setupRecord;
+    private string? _setupRecordIgnoredReason;
     private bool _wizardFinishedLater;
     private CancellationTokenSource? _activeFactsCts;
     private readonly DesktopPromptProbeGate _promptProbeGate = new();
@@ -89,6 +90,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         _languageCode = LocalizedAppStrings.DetectInitialLanguageCode();
         _strings = LocalizedAppStrings.CreateDefault();
         (_packagingMode, _selfIdentity) = MsixStartupTaskBackend.DetectPackagingAndSelfIdentity();
+        _commandLinkAdapter = new WindowsCommandLinkAdapter(ownPackageFamilyName: _selfIdentity?.PackageFamilyName);
         _appVersion = ResolveAppVersion();
         _stateDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -172,11 +174,20 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             var recordRead = await Task.Run(() => _setupRecordAdapter.ReadCurrent()).ConfigureAwait(false);
             var finishedLater = await Task.Run(() => _setupRecordAdapter.ReadFinishLaterFlag()).ConfigureAwait(false);
             var loadedRecord = recordRead.State == SetupRecordReadState.Ok ? recordRead.Record : null;
+            var ignoredReason = recordRead.State == SetupRecordReadState.Ignored ? recordRead.IgnoredReason : null;
 
             EnqueueUi(() =>
             {
                 _setupRecord = loadedRecord;
+                _setupRecordIgnoredReason = ignoredReason;
                 _wizardFinishedLater = finishedLater;
+                if (ignoredReason is "malformed" or "invalid")
+                {
+                    _feedback = new TrayActionFeedback(
+                        LocalizedAppStrings.Render(_strings, "tray.feedback.setup-record-corrupt"),
+                        ActionTitle: LocalizedAppStrings.Render(_strings, "tray.action.open-wizard"),
+                        Action: TrayActionKind.OpenWizard);
+                }
                 if (loadedRecord?.Language?.Value is { } savedLang)
                 {
                     SetLanguageForUi(savedLang.WireValue());
@@ -217,7 +228,11 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 return;
             }
             var approvalActive = _activeApprovalWindow is not null || _activeHumanWindow is not null;
-            if (WizardStateModel.ShouldAutoOpenWizard(_setupRecord, _wizardFinishedLater, approvalActive))
+            if (WizardStateModel.ShouldAutoOpenWizard(
+                    _setupRecord,
+                    _wizardFinishedLater,
+                    approvalActive,
+                    setupRecordUnreadable: _setupRecordIgnoredReason is not null))
             {
                 try
                 {
@@ -1022,7 +1037,9 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             readUsage: () => _usageStore?.Read().Usage ?? DesktopAppUsage.Empty,
             repairUserConfig: RepairUserConfigCapabilitiesForUiAsync,
             openSetupWizard: review => EnqueueUi(() => OpenOrActivateWizardWindow(
-                review ? WindowsWizardOpenMode.Review : WindowsWizardOpenMode.Resume)));
+                review ? WindowsWizardOpenMode.Review : WindowsWizardOpenMode.Resume)),
+            commandLinkAdapter: _commandLinkAdapter,
+            setupRecordAdapter: _setupRecordAdapter);
 
         var window = new SettingsWindow(bridge, initialPane);
         window.Closed += (_, _) =>
@@ -1099,6 +1116,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             EnqueueUi(() =>
             {
                 _setupRecord = recordRead.State == SetupRecordReadState.Ok ? recordRead.Record : null;
+                _setupRecordIgnoredReason = recordRead.State == SetupRecordReadState.Ignored ? recordRead.IgnoredReason : null;
                 _wizardFinishedLater = finishedLater;
                 RefreshTrayUi();
             });

@@ -4,6 +4,7 @@ using System;
 using Browxai.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Browxai.App.Wizard;
@@ -52,10 +53,18 @@ public sealed partial class WizardExamplePromptDialog : ContentDialog
     private void OnExampleDenyClick(object sender, RoutedEventArgs e)
     {
         ExampleFeedbackText.Text = _session.PressDeny();
+        RaiseFeedbackLiveAnnouncement();
     }
 
     private void OnExampleAllowClick(object sender, RoutedEventArgs e)
     {
         ExampleFeedbackText.Text = _session.PressAllow();
+        RaiseFeedbackLiveAnnouncement();
+    }
+
+    private void RaiseFeedbackLiveAnnouncement()
+    {
+        var peer = FrameworkElementAutomationPeer.FromElement(ExampleFeedbackText);
+        peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 }

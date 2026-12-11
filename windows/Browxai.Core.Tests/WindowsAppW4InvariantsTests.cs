@@ -211,7 +211,53 @@ public sealed class WindowsAppW4InvariantsTests
         Assert.Contains("WizardStateModel.ShouldAutoOpenWizard(", coordCode, StringComparison.Ordinal);
         Assert.Contains("OpenOrActivateWizardWindow(", coordCode, StringComparison.Ordinal);
         Assert.Contains("new WizardWindow(", coordCode, StringComparison.Ordinal);
+        Assert.Contains("setupRecordUnreadable:", coordCode, StringComparison.Ordinal);
         Assert.DoesNotContain("BROWX_ENABLE_WIZARD", coordCode, StringComparison.Ordinal);
         Assert.DoesNotContain("BROWX_WIZARD", coordCode, StringComparison.Ordinal);
+
+        // WizardHostBridge MUST NEVER fall back to Environment.ProcessPath (GUI exe) as a CLI/bridge launcher!
+        var bridgeCode = StripComments(File.ReadAllText(Path.Combine(WizardDir, "WizardHostBridge.cs")));
+        Assert.DoesNotContain("Environment.ProcessPath", bridgeCode, StringComparison.Ordinal);
+
+        // WizardWindow DPI scaling, focus preservation, live announcements, write failure honesty,
+        // load error recovery, no Remove in first-run wizard, 44px dialog button styles, and a11y headings.
+        var wizardCs = StripComments(File.ReadAllText(Path.Combine(WizardDir, "WizardWindow.xaml.cs")));
+        var wizardXaml = NormalizeLineEndings(File.ReadAllText(Path.Combine(WizardDir, "WizardWindow.xaml")));
+        Assert.Contains("RasterizationScale", wizardCs, StringComparison.Ordinal);
+        Assert.Contains("RenderLoadFailedState(", wizardCs, StringComparison.Ordinal);
+        Assert.Contains("if (!write.Ok)", wizardCs, StringComparison.Ordinal);
+        Assert.Contains("if (!flagOk)", wizardCs, StringComparison.Ordinal);
+        Assert.Contains("AutomationEvents.LiveRegionChanged", wizardCs, StringComparison.Ordinal);
+        Assert.Contains("BrowxaiDialogButtonStyle", wizardCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("McpConfigOperation.Remove", wizardCs, StringComparison.Ordinal);
+        Assert.Contains("AutomationProperties.HeadingLevel=\"Level1\"", wizardXaml, StringComparison.Ordinal);
+        Assert.Contains("AutomationProperties.LiveSetting=\"Polite\"", wizardXaml, StringComparison.Ordinal);
+
+        var exampleXaml = NormalizeLineEndings(File.ReadAllText(Path.Combine(WizardDir, "WizardExamplePromptDialog.xaml")));
+        Assert.Contains("BrowxaiDialogButtonStyle", exampleXaml, StringComparison.Ordinal);
+        Assert.Contains("AutomationProperties.LiveSetting=\"Polite\"", exampleXaml, StringComparison.Ordinal);
+
+        // Copy hygiene: consistent "Set up again" naming and zero "PATH" / "app alias" jargon in Windows command copy.
+        Assert.Equal("Set up again", AppStrings.EnglishFallback.Text("tray.action.open-wizard"));
+        Assert.Equal("Set up again", AppStrings.EnglishFallback.Text("windows.settings.general.setup-title"));
+        Assert.Equal("Set up again", AppStrings.EnglishFallback.Text("windows.settings.general.setup-button"));
+        Assert.Equal("Set up again", AppStrings.EnglishFallback.Text("windows.wizard.window-title-review"));
+
+        foreach (var key in new[]
+        {
+            "windows.wizard.command.status-alias",
+            "windows.wizard.command.status-user-bin",
+            "windows.wizard.command.needs-repair",
+            "windows.wizard.command.can-install",
+            "windows.wizard.command.installed",
+            "windows.wizard.command.repaired",
+            "windows.wizard.command.unavailable",
+            "windows.wizard.command.shadowed-summary",
+        })
+        {
+            var enVal = AppStrings.EnglishFallback.Text(key);
+            Assert.DoesNotContain("PATH", enVal, StringComparison.Ordinal);
+            Assert.DoesNotContain("app alias", enVal, StringComparison.OrdinalIgnoreCase);
+        }
     }
 }
