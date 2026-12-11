@@ -978,6 +978,19 @@ public sealed class WindowsW4PlatformAdaptersTests
             Assert.False(File.Exists(Path.Combine(hugeAdapter.UserBinDir!, CommandLinkModel.WindowsShimFileName)));
 
             // Verify EN and ES plain user-facing strings for all new error/warning codes (zero raw codes or PATH jargon).
+            var esReswPath = Path.Combine(GoldenFixtures.RepoRoot, "windows", "Browxai.App", "Strings", "es-ES", "Resources.resw");
+            var esDoc = System.Xml.Linq.XDocument.Load(esReswPath);
+            var esDict = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var dataEl in esDoc.Root!.Elements("data"))
+            {
+                var name = dataEl.Attribute("name")?.Value;
+                var val = dataEl.Element("value")?.Value;
+                if (!string.IsNullOrEmpty(name) && val is not null)
+                {
+                    esDict[name] = val;
+                }
+            }
+            var esStrings = AppStrings.FromReswTable(esDict);
             foreach (var code in new[]
             {
                 "rollback-incomplete",
@@ -988,9 +1001,9 @@ public sealed class WindowsW4PlatformAdaptersTests
             })
             {
                 var enMsg = SettingsLocalizationModel.FormatUserFacingError(AppStrings.EnglishFallback, code);
-                var esMsg = SettingsLocalizationModel.FormatUserFacingError(AppStrings.SpanishFallback, code);
+                var esMsg = SettingsLocalizationModel.FormatUserFacingError(esStrings, code);
                 Assert.NotEqual(AppStrings.EnglishFallback.Text("windows.settings.err.generic"), enMsg);
-                Assert.NotEqual(AppStrings.SpanishFallback.Text("windows.settings.err.generic"), esMsg);
+                Assert.NotEqual(esStrings.Text("windows.settings.err.generic"), esMsg);
                 Assert.DoesNotContain(code, enMsg, StringComparison.OrdinalIgnoreCase);
                 Assert.DoesNotContain("PATH", enMsg, StringComparison.Ordinal);
                 Assert.DoesNotContain("PATH", esMsg, StringComparison.Ordinal);

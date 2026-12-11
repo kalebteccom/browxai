@@ -468,8 +468,16 @@ mod tests {
             "NODE_DEBUG_NATIVE",
             "node_debug_custom",
         ] {
+            let is_stripped = envs.iter().any(|(k, v)| {
+                v.is_none()
+                    && if cfg!(windows) {
+                        k.to_string_lossy().eq_ignore_ascii_case(stripped)
+                    } else {
+                        *k == std::ffi::OsStr::new(stripped)
+                    }
+            });
             assert!(
-                envs.contains(&(std::ffi::OsStr::new(stripped), None)),
+                is_stripped,
                 "expected {stripped} to be stripped from child env"
             );
         }
