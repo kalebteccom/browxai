@@ -604,22 +604,22 @@ canvas-app adapter.
 operator-facing reference for these plugins: every op with args,
 return shape, and error codes, plus a usage walkthrough.
 
-## Replay player panels (draft schema)
-
-> **Draft.** This section describes a manifest schema only. The replay
-> player does not load third-party panels yet, so a manifest written
-> today is checked and then ignored. The loader, an example panel and
-> the runtime API the script calls come in later releases, and the
-> fields below can still change before then.
+## Replay player panels
 
 A player panel is a tab in the offline replay player that opens a
 `.browx` archive (RFC 0007, phase 4). It is a different kind of
 extension from the tool plugins above: it runs in the reviewer's
 browser, inside the player's single HTML file, and never in the
-browxai server. The schema lives in `src/replay/panel-manifest.ts`,
-and `parsePanelManifest(value)` checks a parsed JSON value against it.
-It returns `{ ok: true, manifest }` or `{ ok: false, errors }`, with
-one error line per problem, each starting with the field path.
+browxai server. A panel is one manifest, a JSON object, with its
+script and style embedded as text. The schema lives in
+`src/replay/panel-manifest.ts`, and `parsePanelManifest(value)` checks
+a parsed JSON value against it. It returns `{ ok: true, manifest }` or
+`{ ok: false, errors }`, with one error line per problem, each starting
+with the field path.
+
+The player checks every manifest again when it loads one, and refuses
+what does not pass. A refused panel never runs, shows a notice with
+the reasons, and leaves the replay and the other panels alone.
 
 ### Fields
 
@@ -643,21 +643,61 @@ one error line per problem, each starting with the field path.
     `actions`, `replay` or `reexecutable`. DOM, network and WebSocket
     events are recorded from `replay` up, so declaring one of them
     with `minTier: "actions"` is refused. Response bodies need
-    `reexecutable`.
+    `reexecutable`. Over an archive captured below `minTier` the tab
+    opens and says "Not captured at this tier", and the script does
+    not run.
 - **`extensionPoints`** (required): what the panel asks of the player,
   one or more of:
   - `list`: rows rendered from the declared events into the panel's
     own container.
   - `details`: a pane that shows the selected row in full.
-  - `playhead-marker`: a mark on the row at the playhead, updated on
-    every seek.
+  - `playhead-marker`: a mark on the row at the playhead. Turns on
+    `api.onSeek`.
   - `seek-on-select`: a row carrying `data-t` moves the playhead when
-    clicked.
+    clicked. Turns on `api.seekTo`.
 - **`entry`** (required): the panel's content, embedded as text.
   - `script`: the panel's JavaScript, up to 256 KiB of UTF-8.
   - `style` (optional): its CSS, up to 64 KiB of UTF-8.
 
 Any other key, at any level, is an error.
+
+`list` and `details` describe what the panel draws and the player does
+not act on them. `playhead-marker` and `seek-on-select` are enforced:
+a panel that did not declare one gets an error when it calls the
+matching function, and a seek request it was not entitled to is
+dropped.
+
+### The script API
+
+The script runs once, in a frame of its own, and calls the global
+`registerPanel`. Only the first call counts.
+
+```js
+registerPanel({
+  id: "response-times",
+  title: "Responses",
+  eventTypes: ["net/response"],
+  mount(root, api) {
+    // root: the element to draw into.
+    // api.events(type, { from?, to? }): the declared events of one type,
+    //   in time order. An undeclared type returns [].
+    // api.duration: the length of the replay in milliseconds.
+    // api.tier: the capture tier of the archive.
+    // api.playhead(): the playhead now, in milliseconds.
+    // api.onSeek(fn): call fn(t) on every seek (needs `playhead-marker`).
+    // api.seekTo(t): move the playhead (needs `seek-on-select`).
+  },
+});
+```
+
+An event is `{ t, type, v, payload }`, on the same millisecond clock as
+the player. `t` is the time since the recording started. A panel is a
+function of the events and the playhead, so it renders from
+`api.events` and updates from `api.onSeek`.
+
+A throw in `mount` or in a seek handler, a script error and an
+unhandled rejection all end the panel with a message in its own tab.
+Nothing else in the player stops.
 
 ### Constraints
 
@@ -680,29 +720,81 @@ keeps that property:
   holds, which was masked at capture. The manifest has no field for
   secrets, files or capabilities, and the script may not call the
   browser's file pickers or file system entry points.
-- **Size caps.** 256 KiB of script and 64 KiB of style per panel. The
-  player parses every panel when the file opens, and one panel near
-  the cap is already carrying a bundled framework.
+- **Size caps.** 256 KiB of script and 64 KiB of style per panel, at
+  most 8 panels in one player, 1 MiB of script and style across all of
+  them, and 1 MiB for a manifest file. The player parses every panel
+  when the file opens, and one panel near the cap is already carrying
+  a bundled framework.
 
-The content checks match the plain spellings of these calls. A script
-that builds the name at runtime can get past them, so they are a
-declaration check. When the loader lands, the player page has to
-carry a Content-Security-Policy that blocks network requests, and
-that policy is what holds at runtime.
+### How the player holds a panel
 
-### A complete manifest
+The checks above match the plain spellings of a call. A script that
+builds a name at runtime, such as `window["fe" + "tch"]`, passes them.
+What holds is the sandbox the panel runs in:
 
-This panel lists every response with its time on the replay clock,
-marks the rows already played, and seeks when a row is clicked. The
-`registerPanel` call follows the sketch in RFC 0007. The player does
-not define it yet.
+- **A frame of its own.** The player puts each panel in an `iframe`
+  whose `sandbox` is `allow-scripts` and nothing else. The frame has
+  an opaque origin, so it cannot read the player page, its storage or
+  the artifact, and it cannot open a window or navigate the page.
+- **A Content-Security-Policy with a fresh nonce per panel, per load.**
+  The policy allows the player's runtime script, the panel script and
+  the panel style, each by nonce, and `data:` images, fonts and media.
+  `connect-src 'none'` stops `fetch`, XHR, WebSocket, EventSource and
+  `sendBeacon`. There is no `unsafe-eval`, so `eval`, `new Function` and
+  string timers throw. `default-src 'none'` blocks every other load.
+  Inline `style` attributes are blocked by the same policy, so a panel
+  sets styles through its stylesheet or through `element.style`.
+- **A policy on the player page.** The page carries
+  `frame-src about:; form-action 'none'`, so a panel cannot send its
+  frame to a remote URL by assigning `location`.
+- **A message channel and nothing else.** The player sends the frame
+  the events of the declared types, the duration, the tier and the
+  playhead. The frame can ask the player to seek, if it declared
+  `seek-on-select`, and report an error. The player accepts a message
+  only from that panel's own frame.
+
+The sandbox is a browser feature, and the claim is no network access
+from the frame. CSP does not cover every route a page can leak by. A
+panel that gets a user to click a link it built is outside this model,
+and a bug in the browser's sandbox or policy would weaken it. A panel
+still never holds a secret, because the log it reads was masked at
+capture.
+
+### Adding a panel to the player
+
+- **Drop a manifest.** Drop a `.json` file onto the player, or choose
+  it in the file picker. It is checked and added as a tab for that
+  session. A refusal shows on the page with the file name and the
+  reasons.
+- **Embed it in a build.** `scripts/build-replay-player.ts` assembles
+  each directory under `examples/replay-panels/` (a `panel.json`
+  holding every field except `entry`, a `panel.js` and an optional
+  `panel.css`) into a manifest. `buildPlayerHtml({ extraPanels })`
+  puts the panels in the player file, and `embedPanels(html, panels)`
+  from `src/replay/panel-loader.ts` adds them to a player that is
+  already built. A manifest that fails the schema stops the build.
+
+`pnpm build:player` writes the player to `dist/player/` and each
+example as a single manifest under `dist/player/panels/`, ready to
+drop.
+
+### Example panels
+
+- **`element-targets`** (a tab named Elements, in every player). Lists
+  the page elements the agent acted on, from the `target` of each
+  `action/call`. Rows already played are dimmed, the row at the
+  playhead is marked, and a click seeks the replay and opens the
+  target in a details pane.
+- **`response-times`** (an example, not in the default player). Lists
+  every response with its time on the replay clock, marks the rows
+  already played, and seeks when a row is clicked. Its manifest:
 
 ```json
 {
   "manifestVersion": 1,
   "id": "response-times",
   "title": "Responses",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Every response on the timeline. Rows already played are dimmed, and a click seeks the replay.",
   "data": { "eventTypes": ["net/response"], "minTier": "replay" },
   "extensionPoints": ["list", "playhead-marker", "seek-on-select"],
@@ -712,3 +804,7 @@ not define it yet.
   }
 }
 ```
+
+The full sources, with a stylesheet and an empty state, are
+`examples/replay-panels/response-times/` and
+`examples/replay-panels/element-targets/`.

@@ -44,7 +44,8 @@ Enforcement is idiomatic per harness: hard-blocks in [`.codex/rules/default.rule
 - `src/server.ts`: MCP server, tool registry composition, capability gates wired in here.
 - `src/tools/`: the `host.register` call for every MCP tool, grouped by area (`*-tools.ts`), plus the `ToolHost` seam.
 - `src/engine/`: engine registry, per-engine capability declarations (`capabilities.ts`) and adapters.
-- `src/replay/`: `.browx` session-replay capture and player.
+- `src/replay/`: `.browx` session-replay capture and player. Third-party player panels load through `panel-loader.ts` and run in a sandboxed frame (`player/panels/panel-sandbox.ts`).
+- `examples/replay-panels/`: the replay panel sources (`panel.json`, `panel.js`, `panel.css` per panel). `scripts/build-replay-player.ts` assembles them.
 - `src/page/`: per-tool handlers and page-side functions (`actions.ts`, `dom-export.ts`, `bbox.ts`, `compose.ts`, `archive.ts`, `coverage.ts`, …). One tool = one file. Page-side functions run inside the browser context.
 - `src/session/`: session lifecycle, managed profiles, BYOB attach, persistent vs. incognito modes.
 - `src/util/`: capability gate (`capabilities.ts`), workspace path resolution (`workspace.ts`), secrets masking (`secrets.ts`), config store, deadlines, url sanitizer, no-trace contract.
