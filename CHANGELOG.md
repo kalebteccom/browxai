@@ -25,12 +25,12 @@ surface" covers.
 
 - On macOS, when `daemon-settings.json` fails closed (unreadable or invalid), the launcher now preserves an inherited `BROWX_CAPABILITIES` value that is equal to or stricter than the default capability set (`read,navigation,action,human`), instead of resetting it to the full default set. Absent, wider, retired, or invalid inherited `BROWX_CAPABILITIES` values still reset to defaults.
 - Enforced strict lowercase npm package-name validation (`npm-package-name-list`) for `tools.plugins`, `BROWX_PLUGINS`, and `<workspace>/plugins.json` across both `Browxai.app` and the daemon plugin loader (`src/plugin/resolver.ts` and `src/plugin/validate.ts`), rejecting path traversal (`..`), absolute paths, backslashes, and non-package specifiers (`file:`, `git+`, `https:`) fail-closed.
-- Aligned Windows `aumid:` identity comparison in the daemon with Windows Shell and `Browxai.Core` so `aumid:` entries fold case for allowlist, permaban, and prompt-cooldown matching while preserving original spelling, backed by a shared cross-runtime golden fixture (`test/fixtures/desktop-identity/cases.json`).
 
 ### Security
 
 - Windows `browxai serve` refuses an unhardened pipe and stays unavailable until a helper pin exists; Windows approval prompts follow the same person-on-every-open rule with Deny as the default action.
 - Windows Always Allow (P8) persistence gated dynamically by live seal store health, Settings UI availability, and read-only lock, backed by single-use digest-bound owner authentication proofs and single-entry persist grants; third-party MCP client config DACLs preserved while backups enforce owner-only NTFS ACLs and hardlink/reparse refusal.
+- Aligned Windows `aumid:` identity parsing and comparison across the daemon (`desktop-identity.ts`) and `Browxai.Core`: tightened both parsers to the ASCII MSIX/AppxManifest grammar (`<PackageName>_<13-char PublisherId>!<ApplicationId>`), unified ASCII-only case folding for allowlist, permaban, settings deduplication, and prompt-cooldown matching while preserving original spelling, and pinned cross-runtime parity with a shared golden fixture (`test/fixtures/desktop-identity/cases.json`).
 
 ## [0.29.1] - 2026-12-10
 

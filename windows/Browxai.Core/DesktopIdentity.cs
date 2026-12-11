@@ -172,7 +172,7 @@ public static class DesktopIdentity
             var rawAumid = identity["aumid:".Length..];
             var bang = rawAumid.IndexOf('!');
             var family = bang >= 0 ? rawAumid[..bang] : rawAumid;
-            return string.IsNullOrEmpty(family) ? null : family.ToLowerInvariant();
+            return string.IsNullOrEmpty(family) ? null : OperatorChannelProtocol.ToAsciiLower(family);
         }
         return null;
     }

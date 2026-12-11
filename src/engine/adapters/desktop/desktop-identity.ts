@@ -32,8 +32,12 @@ export interface DesktopIdentity {
 
 /** Reverse-DNS: at least two dot-separated labels of letters, digits and dashes. */
 const BUNDLE_ID = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
-/** No space, no wildcard. `Package_PublisherId!App`. */
-const AUMID = /^[^\s*?]+![^\s*?]+$/;
+/** MSIX/AppxManifest ASCII AUMID: `<PackageName>_<PublisherId>!<AppId>`.
+ *  PackageName is `[A-Za-z0-9.-]+`, PublisherId is 13 ASCII alphanumerics
+ *  (accepting both lowercase and uppercase so case folding is uniform), and
+ *  Application/@Id (`ST_ApplicationId`) is `[A-Za-z0-9.]+`. Matches C#
+ *  `OperatorChannelProtocol.WindowsAumidPattern`. */
+const AUMID = /^[A-Za-z0-9.-]+_[A-Za-z0-9]{13}![A-Za-z0-9.]+$/;
 /** A drive-letter absolute path (`^[A-Za-z]:\\`). UNC paths, drive-relative
  *  paths (`C:foo`), forward slashes, and any `:` past index 1 (NTFS ADS
  *  `::$DATA` / `:stream`) are refused. */
@@ -42,6 +46,28 @@ const WINDOWS_PATH = /^[A-Za-z]:\\[^*?"<>|/:]+$/;
 const WINDOWS_SHORT_NAME = /~\d+(?:\.[^.]+)?$/;
 /** A desktop file id, `org.gnome.Calculator.desktop`. */
 const DESKTOP_FILE_ID = /^[A-Za-z0-9._-]+\.desktop$/;
+
+/** Fold ASCII uppercase letters (`A`..`Z`) to lowercase (`a`..`z`) only,
+ *  leaving every other code unit unchanged so non-ASCII Unicode case quirks
+ *  (such as Kelvin sign U+212A, Turkish dotted/dotless I, or long s U+017F)
+ *  can never fold into ASCII. Matches C# `OperatorChannelProtocol.ToAsciiLower`. */
+export function toAsciiLower(value: string): string {
+  let out = "";
+  let changed = false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0x41 && code <= 0x5a) {
+      if (!changed) {
+        out = value.slice(0, i);
+        changed = true;
+      }
+      out += String.fromCharCode(code + 0x20);
+    } else if (changed) {
+      out += value[i];
+    }
+  }
+  return changed ? out : value;
+}
 
 /** True when `value` contains any ASCII control character (0x00-0x1f or 0x7f). */
 function hasControlChar(value: string): boolean {
@@ -119,7 +145,7 @@ function canonicalizeLinuxExe(value: string): string | null {
  *  `bundle`, `aumid` and Windows `path` fold case; Linux `exe` and `desktop`
  *  stay exact. */
 function canonicalIdentityValue(id: DesktopIdentity): string {
-  if (id.form === "bundle" || id.form === "aumid") return id.value.toLowerCase();
+  if (id.form === "bundle" || id.form === "aumid") return toAsciiLower(id.value);
   if (id.form === "path") return (canonicalizeWindowsPath(id.value) ?? id.value).toLowerCase();
   if (id.form === "exe") return canonicalizeLinuxExe(id.value) ?? id.value;
   return id.value;
@@ -190,8 +216,8 @@ export function identityBasename(id: DesktopIdentity): string {
  *  `desktop:` file id without `.desktop`. File names match wherever the binary
  *  lives, because the same program is installed in more than one place. */
 export function identityMatchKey(id: DesktopIdentity): string {
-  if (id.form === "bundle") return id.value.toLowerCase();
-  if (id.form === "aumid") return (id.value.split("!")[0] ?? "").toLowerCase();
-  if (id.form === "desktop") return id.value.replace(/\.desktop$/, "").toLowerCase();
+  if (id.form === "bundle") return toAsciiLower(id.value);
+  if (id.form === "aumid") return toAsciiLower(id.value.split("!")[0] ?? "");
+  if (id.form === "desktop") return toAsciiLower(id.value.replace(/\.desktop$/, ""));
   return identityBasename(id);
 }

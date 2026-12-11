@@ -29,6 +29,15 @@
       "matchKey": "testvendor.notes_0000000000000"
     },
     {
+      "name": "Windows AUMID hyphenated package, uppercase publisher id, and dotted app id",
+      "platform": "windows",
+      "raw": "aumid:Contoso-Suite.Mail_1234567890ABC!App.Main",
+      "form": "aumid",
+      "canonicalFormatted": "aumid:Contoso-Suite.Mail_1234567890ABC!App.Main",
+      "comparisonKey": "windows:aumid:contoso-suite.mail_1234567890abc!app.main",
+      "matchKey": "contoso-suite.mail_1234567890abc"
+    },
+    {
       "name": "Windows path mixed case with spaces",
       "platform": "windows",
       "raw": "path:C:\\Program Files\\Contoso\\Mail.exe",
@@ -103,6 +112,13 @@
       "platform": "windows",
       "a": "aumid:testvendor.notes_0000000000000!app",
       "b": "aumid:TESTVENDOR.NOTES_0000000000000!APP",
+      "same": true
+    },
+    {
+      "name": "Windows AUMID uppercase vs lowercase publisher id and dotted app id matches",
+      "platform": "windows",
+      "a": "aumid:Contoso-Suite.Mail_1234567890ABC!App.Main",
+      "b": "aumid:contoso-suite.mail_1234567890abc!app.main",
       "same": true
     },
     {
@@ -282,6 +298,96 @@
       "name": "Windows AUMID with ASCII control character",
       "platform": "windows",
       "raw": "aumid:Contoso.Mail_0000000000000!App\u0007"
+    },
+    {
+      "name": "Windows AUMID with non-ASCII letter",
+      "platform": "windows",
+      "raw": "aumid:Contos\u00f6.Mail_0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with Turkish dotless i",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Ma\u0131l_0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with Turkish dotted I",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Ma\u0130l_0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with Kelvin sign",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!\u212App"
+    },
+    {
+      "name": "Windows AUMID with Latin small letter long s",
+      "platform": "windows",
+      "raw": "aumid:Conto\u017Fo.Mail_0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with bidi override",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail\u202E_0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with bidi isolate",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!\u2066App"
+    },
+    {
+      "name": "Windows AUMID with C1 NEL control character",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!App\u0085"
+    },
+    {
+      "name": "Windows AUMID with C1 CSI control character",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!App\u009B"
+    },
+    {
+      "name": "Windows AUMID with 1-char publisher id",
+      "platform": "windows",
+      "raw": "aumid:A.B_x!App"
+    },
+    {
+      "name": "Windows AUMID with 5-char publisher id",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_12345!App"
+    },
+    {
+      "name": "Windows AUMID with 14-char publisher id",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_12345678901234!App"
+    },
+    {
+      "name": "Windows AUMID missing publisher id",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail!App"
+    },
+    {
+      "name": "Windows AUMID with multiple bang separators",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!App!Extra"
+    },
+    {
+      "name": "Windows AUMID with empty package name",
+      "platform": "windows",
+      "raw": "aumid:_0000000000000!App"
+    },
+    {
+      "name": "Windows AUMID with empty application id",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!"
+    },
+    {
+      "name": "Windows AUMID with underscore in application id",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!App_1"
+    },
+    {
+      "name": "Windows AUMID with hyphen in application id",
+      "platform": "windows",
+      "raw": "aumid:Contoso.Mail_0000000000000!App-1"
     },
     {
       "name": "macOS empty string",

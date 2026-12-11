@@ -50,7 +50,29 @@ const GOLDEN = JSON.parse(
   invalid: InvalidCase[];
 };
 
+const EXPECTED_TOTAL_VALID = 10;
+const EXPECTED_TOTAL_EQUIVALENCE = 12;
+const EXPECTED_TOTAL_INVALID = 55;
+const EXPECTED_WINDOWS_VALID = 6;
+const EXPECTED_WINDOWS_EQUIVALENCE = 7;
+const EXPECTED_WINDOWS_INVALID = 42;
+
 describe("desktop identity shared golden (test/fixtures/desktop-identity/cases.json)", () => {
+  it("pins exact total and Windows golden counts matching C# DesktopIdentityGoldenTests", () => {
+    expect(GOLDEN.valid).toHaveLength(EXPECTED_TOTAL_VALID);
+    expect(GOLDEN.equivalence).toHaveLength(EXPECTED_TOTAL_EQUIVALENCE);
+    expect(GOLDEN.invalid).toHaveLength(EXPECTED_TOTAL_INVALID);
+    expect(GOLDEN.valid.filter((c) => c.platform === "windows")).toHaveLength(
+      EXPECTED_WINDOWS_VALID,
+    );
+    expect(GOLDEN.equivalence.filter((c) => c.platform === "windows")).toHaveLength(
+      EXPECTED_WINDOWS_EQUIVALENCE,
+    );
+    expect(GOLDEN.invalid.filter((c) => c.platform === "windows")).toHaveLength(
+      EXPECTED_WINDOWS_INVALID,
+    );
+  });
+
   it.each(GOLDEN.valid)("valid: $name", (c) => {
     const parsed = parseIdentity(c.platform, c.raw);
     expect(parsed.platform).toBe(c.platform);
