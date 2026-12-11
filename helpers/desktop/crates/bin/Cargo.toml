@@ -10,6 +10,10 @@ publish = false
 name = "browxai-desktop-helper"
 path = "src/main.rs"
 
+[[bin]]
+name = "browxai-cli-shim"
+path = "src/cli_shim.rs"
+
 [dependencies]
 browxai-desktop-core = { path = "../core" }
 browxai-desktop-protocol = { path = "../protocol" }

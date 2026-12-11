@@ -1,0 +1,8 @@
+# Template ONLY: optional winget community manifest (RFC 0028 sections 8.4 and 12.2 Q8).
+# Do NOT submit this file with placeholder values. Once Browxai is published in the
+# Microsoft Store, users can install directly through `winget install --source msstore`.
+PackageIdentifier: Kalebtec.Browxai.Placeholder
+PackageVersion: 0.0.0-placeholder
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.6.0
