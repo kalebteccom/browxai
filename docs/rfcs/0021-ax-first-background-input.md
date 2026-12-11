@@ -1,7 +1,7 @@
 # RFC 0021: Accessibility-first input for `macos-app` sessions in a background window
 
 **Date:** 2026-12-05
-**Status:** Draft. Design only, no code. Every slice waits on the spike gates in section 7.
+**Status:** Draft, partly built. S1 and S2 shipped in 0.27.0 (the helper reads the action list and settable attributes and the daemon falls back only on `desktop-action-unsupported`; `desktop_window_focus` waits for the person). S6 shipped in 0.28.0 (`BROWX_DESKTOP_AX_TREE_APPS`). S3 to S5 (background Accessibility input) and S7 are not built, and they still wait on the spike gates in section 7.
 **Extends:** [RFC 0016](0016-native-desktop-engines.md) (G5, G6, G8, G10, G13 and decision D18), [RFC 0020](0020-app-capability-settings.md) (the app's settings file).
 **Input:** the design note `docs/ai-context/investigations/2026-12-04-macos-agent-window-isolation.md`, recommendations 2 and 3 and its spike checklist.
 

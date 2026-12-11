@@ -1,7 +1,7 @@
 # RFC 0018: Android multi-touch pinch helper (`gesture_pinch` on `android-app`)
 
 **Date:** 2026-12-02
-**Status:** Draft. Security-first design proposal for review before any helper source, build pipeline, or engine wiring is written. Design only; no code, build, or test is part of this change.
+**Status:** Implemented. S1 (helper source, build and pin table), S2 (runtime wiring, physical guards, doctor, stand-in keystone) and S3 (reproducible `d8` CI lane and hardware runbook) shipped in 0.25.0. `ANDROID_PINCH_HELPER_PIN` is `null`, pending hardware runs V1 to V10 and a published helper release.
 **Trigger:** `gesture_pinch` on `android-app` currently refuses with `native-pinch-needs-multitouch-driver` because `adb shell input` exposes no multi-pointer primitive. Enabling real two-finger pinch on Android emulators and opt-in guarded physical Android devices ([RFC 0017](0017-android-physical-device.md)) requires a minimal, reproducible, digest-verified device-side helper with explicit guard rails before any implementation starts.
 
 ## What this is for

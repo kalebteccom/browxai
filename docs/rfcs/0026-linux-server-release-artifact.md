@@ -1,7 +1,7 @@
 # RFC 0026: Linux and server release artifact
 
 **Date:** 2026-12-07
-**Status:** Draft. The release side (slices N2 and N5) is built: `scripts/linux/*`, `packaging/node-pins.json` and the Linux jobs in `.github/workflows/release.yml`. N3, N4 and N6 are not. Where this text and the built jobs differ, sections 4.3, 5, 6 and 9 describe what was built. Closes the open Linux artifact, Node bundling, and release attestation items in [RFC 0024](0024-first-run-experience.md) section 15 and Unverified.
+**Status:** Partly built. The release side (slices N2 and N5) shipped in 0.29.0: `scripts/linux/*`, `packaging/node-pins.json` and the Linux jobs in `.github/workflows/release.yml`. N6 shipped in part in 0.29.1: the `/install.sh` and `/install.sh.sha256` redirects (`website/public/_redirects`, `_headers`, `netlify.toml`) and the getting-started pages. The repository `README.md` does not mention the installer, and no first live release check is recorded. N3 and N4 are not built. Where this text and the built jobs differ, sections 4.3, 5, 6 and 9 describe what was built. Closes the open Linux artifact, Node bundling, and release attestation items in [RFC 0024](0024-first-run-experience.md) section 15 and Unverified.
 **Extends:** [RFC 0012](0012-signed-macos-app.md) (pinned Node bundling), [RFC 0015](0015-runtime-updates.md) (staged npm runtime and provenance pin), [RFC 0024](0024-first-run-experience.md) (section 15 Linux and server installer, slice S19).
 **Release:** Lands after v0.28.0. Nothing in v0.28.0 changes.
 

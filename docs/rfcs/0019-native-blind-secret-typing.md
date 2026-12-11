@@ -1,7 +1,7 @@
 # RFC 0019: Native Blind Secret Typing (`android-app` and `ios-app`)
 
 **Date:** 2026-12-02
-**Status:** Draft (spec only; no code). Pending security review before any implementation slice starts.
+**Status:** Implemented through S3, behind the off-by-default `native-secrets` capability (0.26.0): S1 (policy, gates, sinks), S2 (Android stdin-fed helper) and S3 (iOS WebDriverAgent transport and docs). S4 (hardware runs V1 to V10, evidence rows, helper pin) is open: `ANDROID_PINCH_HELPER_PIN` is `null` and no V1 to V10 result is recorded in the repo.
 **Supersedes / extends:** Extends [RFC 0008](0008-native-app-control.md), [RFC 0014](0014-ios-real-device-engine.md), [RFC 0017](0017-android-physical-device.md), and [RFC 0018](0018-android-multitouch-helper.md) for opt-in password-field entry on mobile engines.
 
 ---

@@ -1,7 +1,7 @@
 # RFC 0015: A staged, auto-updating runtime and launcher for npm installs
 
 **Date:** 2026-11-27
-**Status:** Accepted. Decisions D1 to D21 are signed off with their recommended defaults, and five of them (D1, D2, D3, D5, D15) carry refinements from the sign-off, folded into the text below. Design only. No code, build or test is part of this change.
+**Status:** Shipped in 0.22.0 (runtime directory and launcher, manual and background updater, SLSA provenance pin, major and Playwright holds, rollback, gc, notes, next channel). Decisions D1 to D21 are signed off with their recommended defaults, and five of them (D1, D2, D3, D5, D15) carry refinements from the sign-off, folded into the text below.
 **Trigger:** An npm install of browxai that MCP clients launch by absolute path stays on the version that wrote the client entry. A machine was found running 0.10.0 while 0.21.0 was published, and no part of the product could move it.
 
 ## What this is for

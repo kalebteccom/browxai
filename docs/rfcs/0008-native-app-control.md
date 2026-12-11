@@ -1,7 +1,7 @@
 # RFC 0008: Native app control (iOS simulator and Android emulator as engines)
 
 **Date:** 2026-09-15
-**Status:** Draft. The `ios-app` and `android-app` engines are built, and the tool reference says what ships. Section 10 (2026-11-23) adds the real-device lane plan, which is a manual runbook and a follow-up code change.
+**Status:** Built. The `ios-app` and `android-app` engines ship (0.11.0), and the tool reference says what ships. Section 10 (2026-11-23) planned the real-device lane. It shipped as [RFC 0014](0014-ios-real-device-engine.md) (iOS, 0.22.0) and [RFC 0017](0017-android-physical-device.md) (Android, 0.23.0 and 0.24.0), unverified on hardware beyond the WebDriverAgent probe in section 10.10.
 **Trigger:** Owner directive relayed by the Control+ team, 2026-09-15. Their QA workflow has a stage where an agent exercises the product and a person signs off on the recording. On web that stage is browxai. On native they plan to adopt Callstack's `agent-device`, chosen after a two-platform trial. This RFC also closes [`references/04-decision-matrix.md`](references/04-decision-matrix.md) **D8**, which has sat blocked on exactly this product input since June 2026.
 
 ## What this is for
