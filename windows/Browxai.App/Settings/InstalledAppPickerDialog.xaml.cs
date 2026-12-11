@@ -68,13 +68,14 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
 
     private async void OnDialogOpened(ContentDialog sender, ContentDialogOpenedEventArgs args)
     {
-        StatusText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.picker.loading");
-        EmptyText.Visibility = Visibility.Collapsed;
-        HighReachWarningBar.IsOpen = false;
-        HighReachWarningBar.Visibility = Visibility.Collapsed;
-        IsPrimaryButtonEnabled = false;
         try
         {
+            StatusText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.picker.loading");
+            EmptyText.Visibility = Visibility.Collapsed;
+            HighReachWarningBar.IsOpen = false;
+            HighReachWarningBar.Visibility = Visibility.Collapsed;
+            IsPrimaryButtonEnabled = false;
+
             var result = await _bridge.EnumerateInstalledAppsAsync(_existingAllows, _existingBans, _loadCts.Token);
             _allCandidates = result.Apps;
             StatusText.Text = result.Truncated

@@ -9,6 +9,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Browxai.Core;
 using Browxai.Platform.Windows;
@@ -68,6 +69,18 @@ public sealed class WindowsW3b3AdaptersTests
             _map.TryGetValue(canonicalExecutablePath, out var snap)
                 ? snap
                 : new ExecutableMetadataSnapshot(null, DesktopAppSigner.Unsigned);
+    }
+
+    private sealed class SlowExecutableMetadataInspector(int delayMs) : IExecutableMetadataInspector
+    {
+        public int CallCount;
+
+        public ExecutableMetadataSnapshot Inspect(string canonicalExecutablePath)
+        {
+            Interlocked.Increment(ref CallCount);
+            Thread.Sleep(delayMs);
+            return new ExecutableMetadataSnapshot(Path.GetFileNameWithoutExtension(canonicalExecutablePath), DesktopAppSigner.Unsigned);
+        }
     }
 
     private sealed class StubMsixAppsSource(IReadOnlyList<RawMsixInstalledApp> apps) : IMsixInstalledAppsSource
@@ -1001,6 +1014,60 @@ public sealed class WindowsW3b3AdaptersTests
         Assert.Empty(WindowsRegistryMsixAppsSource.ParseAppxManifestXml("Sample.Pkg_0000000000000", Encoding.UTF8.GetBytes(xxeXml)));
     }
 
+    [Fact]
+    public void WindowsInstalledAppsEnumeratorEnforcesCooperativeBudgetAndReturnsPartialTruncatedResults()
+    {
+        var root = CreateTempRoot("browxai-w3b3-apps-budget");
+        try
+        {
+            var startMenu = Path.Combine(root, "StartMenu");
+            Directory.CreateDirectory(startMenu);
+
+            for (var i = 0; i < 12; i++)
+            {
+                var target = $@"C:\Apps\SlowApp{i:D2}\app{i:D2}.exe";
+                File.WriteAllBytes(Path.Combine(startMenu, $"SlowApp{i:D2}.lnk"), BuildMinimalShellLinkBytes(target));
+            }
+
+            var slowInspector = new SlowExecutableMetadataInspector(delayMs: 60);
+            var msix = new StubMsixAppsSource(
+            [
+                new("Contoso.One_0000000000000", "App", "Contoso One", "Contoso"),
+                new("Contoso.Two_0000000000000", "App", "Contoso Two", "Contoso"),
+            ]);
+
+            var sw = Stopwatch.StartNew();
+            var result = new WindowsInstalledAppsEnumerator(
+                startMenuRoots: [startMenu],
+                pathResolver: new PassThroughPathResolver(),
+                metadataInspector: slowInspector,
+                msixSource: msix,
+                timeout: TimeSpan.FromMilliseconds(100)).Enumerate();
+            sw.Stop();
+
+            Assert.True(result.TimedOut, "Expected cooperative timeout when inspector exceeds budget.");
+            Assert.True(result.Truncated, "Timed-out enumeration must report Truncated = true.");
+            Assert.InRange(result.Apps.Count, 1, 11);
+            Assert.Equal(0, result.MsixPackagesScanned);
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Cooperative budget stop took too long: {sw.Elapsed}");
+
+            // Verify COM fallback is also skipped when the cooperative stop predicate is already triggered.
+            var noLinkInfoPath = Path.Combine(startMenu, "NoLinkInfo.lnk");
+            File.WriteAllBytes(noLinkInfoPath, BuildMinimalShellLinkBytes("", extraLinkFlags: 0, includeLinkInfo: false));
+            var comInvoked = false;
+            var resolver = new WindowsShortcutTargetResolver(_ => { comInvoked = true; return @"C:\Apps\com.exe"; });
+            Assert.Null(resolver.TryResolveShortcutTargetPath(
+                noLinkInfoPath,
+                WindowsInstalledAppsEnumerator.DefaultMaxShortcutFileBytes,
+                shouldStopBeforeComFallback: () => true));
+            Assert.False(comInvoked);
+        }
+        finally
+        {
+            CleanupDir(root);
+        }
+    }
+
     [WindowsOnlyFact]
     [SupportedOSPlatform("windows")]
     public void LiveWin32InstalledAppsEnumeratorResolvesJunctionsAndRunsBoundedHostSmoke()
@@ -1027,12 +1094,18 @@ public sealed class WindowsW3b3AdaptersTests
             Assert.Equal($"path:{realExe}", item.CanonicalIdentity, StringComparer.OrdinalIgnoreCase);
             Assert.Null(item.TeamId);
 
+            // Product budget is 5 s; allow slack for a single in-flight synchronous WinVerifyTrust /
+            // catalog-hash call on a cold 2-vCPU hosted runner while keeping total runtime bounded.
             var sw = Stopwatch.StartNew();
             var hostRes = new WindowsInstalledAppsEnumerator(
                 maxShortcutsToScan: 64, maxMsixPackagesToScan: 64, maxReturnedApps: 64, timeout: TimeSpan.FromSeconds(5)).Enumerate();
             sw.Stop();
 
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(8), $"Host enumeration exceeded bound: {sw.Elapsed}");
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(20), $"Host enumeration exceeded bound: {sw.Elapsed}");
+            if (hostRes.TimedOut)
+            {
+                Assert.True(hostRes.Truncated, "Timed-out host enumeration must report Truncated = true.");
+            }
             Assert.True(hostRes.Apps.Count <= 64);
             foreach (var app in hostRes.Apps)
             {

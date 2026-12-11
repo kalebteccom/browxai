@@ -769,46 +769,73 @@ public sealed class WindowsTpmResetAdapterTests
     [SupportedOSPlatform("windows")]
     public async Task ProcessHelperSealRunnerKillsStalledChildProcessTreeOnCallerCancellationAndTimeout()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"browxai-kill-test-{Guid.NewGuid():N}");
+        var tempDir = Path.Combine(GoldenFixtures.GetCanonicalTempPath(), $"browxai-kill-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
+        var systemDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        var ps51Dir = Path.Combine(systemDir, "WindowsPowerShell", "v1.0");
+        var psExe = Path.Combine(ps51Dir, "powershell.exe");
+        var ps51ModulesDir = Path.Combine(ps51Dir, "Modules");
+        var systemRoot = Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows";
         var env = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["SystemRoot"] = Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows",
-            ["PATH"] = Environment.GetEnvironmentVariable("PATH") ?? @"C:\Windows\System32",
+            ["SystemRoot"] = systemRoot,
+            ["WINDIR"] = systemRoot,
+            ["PATH"] = Environment.GetEnvironmentVariable("PATH") ?? systemDir,
+            ["PSModulePath"] = ps51ModulesDir,
+            ["TEMP"] = tempDir,
+            ["TMP"] = tempDir,
+            ["USERPROFILE"] = tempDir,
         };
         try
         {
             // 1. Caller CancellationToken cancellation kills the stalled helper process tree.
+            // Use pure .NET BCL static calls so cold Windows PowerShell 5.1 does not autoload cmdlet modules,
+            // and allow generous startup headroom on busy 2-vCPU hosted CI VMs while keeping kill assertions strict.
             var pidFile1 = Path.Combine(tempDir, "pid1.txt");
-            var cmd1 = $"Set-Content -Path '{pidFile1}' -Value $PID; Start-Sleep -Seconds 30";
+            var escapedPid1 = pidFile1.Replace("'", "''");
+            var cmd1 = $"[System.IO.File]::WriteAllText('{escapedPid1}', $PID.ToString()); [System.Threading.Thread]::Sleep(60000)";
             using var callerCts = new CancellationTokenSource();
             var run1 = DefaultHelperSealProcessRunner.Instance.RunFixedCommandAsync(
-                "powershell.exe", cmd1, "{}", env, TimeSpan.FromSeconds(25), callerCts.Token);
+                psExe, cmd1, "{}", env, TimeSpan.FromSeconds(60), callerCts.Token);
 
-            var deadline1 = DateTimeOffset.UtcNow.AddSeconds(5);
-            while (!File.Exists(pidFile1) && DateTimeOffset.UtcNow < deadline1)
+            var deadline1 = DateTimeOffset.UtcNow.AddSeconds(30);
+            while (!File.Exists(pidFile1) && !run1.IsCompleted && DateTimeOffset.UtcNow < deadline1)
             {
                 await Task.Delay(50);
             }
-            Assert.True(File.Exists(pidFile1), "Stalled helper child did not start.");
+            if (!File.Exists(pidFile1) && run1.IsCompleted)
+            {
+                var early = await run1;
+                Assert.Fail($"Stalled helper child exited early (rc={early.ExitCode}, timedOut={early.TimedOut}): stdout='{early.Stdout}' stderr='{early.Stderr}'");
+            }
+            Assert.True(File.Exists(pidFile1), "Stalled helper child did not start within 30s.");
             var pid1 = int.Parse(File.ReadAllText(pidFile1).Trim());
 
             callerCts.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-                await run1.WaitAsync(TimeSpan.FromSeconds(5)));
+                await run1.WaitAsync(TimeSpan.FromSeconds(10)));
 
-            await Task.Delay(150);
+            var killDeadline1 = DateTimeOffset.UtcNow.AddSeconds(5);
+            while (IsProcessAlive(pid1) && DateTimeOffset.UtcNow < killDeadline1)
+            {
+                await Task.Delay(50);
+            }
             Assert.False(IsProcessAlive(pid1), $"Helper process {pid1} leaked after caller cancellation.");
 
             // 2. Internal timeout also kills the stalled helper process tree and returns TimedOut = true.
             var pidFile2 = Path.Combine(tempDir, "pid2.txt");
-            var cmd2 = $"Set-Content -Path '{pidFile2}' -Value $PID; Start-Sleep -Seconds 30";
+            var escapedPid2 = pidFile2.Replace("'", "''");
+            var cmd2 = $"[System.IO.File]::WriteAllText('{escapedPid2}', $PID.ToString()); [System.Threading.Thread]::Sleep(60000)";
             var res2 = await DefaultHelperSealProcessRunner.Instance.RunFixedCommandAsync(
-                "powershell.exe", cmd2, "{}", env, TimeSpan.FromMilliseconds(900), CancellationToken.None);
+                psExe, cmd2, "{}", env, TimeSpan.FromSeconds(3), CancellationToken.None);
             Assert.True(res2.TimedOut);
             if (File.Exists(pidFile2) && int.TryParse(File.ReadAllText(pidFile2).Trim(), out var pid2))
             {
-                await Task.Delay(150);
+                var killDeadline2 = DateTimeOffset.UtcNow.AddSeconds(5);
+                while (IsProcessAlive(pid2) && DateTimeOffset.UtcNow < killDeadline2)
+                {
+                    await Task.Delay(50);
+                }
                 Assert.False(IsProcessAlive(pid2), $"Helper process {pid2} leaked after internal timeout.");
             }
         }
