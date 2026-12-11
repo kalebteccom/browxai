@@ -146,6 +146,9 @@ msg_en() {
     "installer.archive-unsafe") printf '%s' "The archive holds an unsafe path. Nothing was installed." ;;
     "installer.archive-invalid") printf '%s' "The downloaded archive could not be unpacked. Nothing was installed." ;;
     "installer.node-missing") printf '%s' "browxai needs Node 22 or later. Install Node 22 first." ;;
+    "installer.node-library-atomic") printf '%s' "The bundled Node needs libatomic.so.1, which this machine lacks. Install libatomic1 on Debian or Ubuntu, or libatomic on Fedora or RHEL, then run this installer again. Nothing was installed." ;;
+    "installer.node-library-missing") printf '%s' "The bundled Node needs the system library {library}, which this machine lacks. Install the package that provides it, then run this installer again. Nothing was installed." ;;
+    "installer.node-wont-start") printf '%s' "The bundled Node does not start on this machine. It needs a glibc based Linux (glibc 2.28 or later), so Alpine is not supported. Nothing was installed." ;;
     "installer.existing-non-browxai") printf '%s' "A path browxai needs already exists and was not created by browxai. Nothing was changed." ;;
     "installer.installed") printf '%s' "Installed browxai {version} in {dir}" ;;
     "installer.upgraded") printf '%s' "Upgraded browxai from {old} to {version} in {dir}" ;;
@@ -209,6 +212,9 @@ msg_es() {
     "installer.archive-unsafe") printf '%s' "El archivo contiene una ruta insegura. No se instaló nada." ;;
     "installer.archive-invalid") printf '%s' "No se pudo descomprimir el archivo descargado. No se instaló nada." ;;
     "installer.node-missing") printf '%s' "browxai necesita Node 22 o posterior. Instala Node 22 primero." ;;
+    "installer.node-library-atomic") printf '%s' "El Node incluido necesita libatomic.so.1, que esta máquina no tiene. Instala libatomic1 en Debian o Ubuntu, o libatomic en Fedora o RHEL, y vuelve a ejecutar este instalador. No se instaló nada." ;;
+    "installer.node-library-missing") printf '%s' "El Node incluido necesita la biblioteca del sistema {library}, que esta máquina no tiene. Instala el paquete que la ofrece y vuelve a ejecutar este instalador. No se instaló nada." ;;
+    "installer.node-wont-start") printf '%s' "El Node incluido no arranca en esta máquina. Necesita un Linux basado en glibc (glibc 2.28 o posterior), así que Alpine no es compatible. No se instaló nada." ;;
     "installer.existing-non-browxai") printf '%s' "Una ruta que browxai necesita ya existe y no fue creada por browxai. No se cambió nada." ;;
     "installer.installed") printf '%s' "browxai {version} instalado en {dir}" ;;
     "installer.upgraded") printf '%s' "browxai actualizado de {old} a {version} en {dir}" ;;
@@ -918,6 +924,42 @@ find_payload_root() {
   if [ "$_fpr_count" -eq 1 ] && [ -e "${_fpr_found}/bin/browxai" ]; then
     printf '%s' "$_fpr_found"
     return 0
+  fi
+  return 1
+}
+
+# Runs the bundled node with --version from the staged version directory, before
+# `current` moves. A node that cannot start (a system library the image lacks, a
+# musl host) fails the install with a plain message and the staged directory goes.
+# Returns 0 when there is no bundled node or it starts.
+verify_bundled_node() {
+  _vbn_dir="$1"
+  _vbn_node="${_vbn_dir}/node/bin/node"
+  [ -x "$_vbn_node" ] || _vbn_node="${_vbn_dir}/bin/node"
+  [ -x "$_vbn_node" ] || return 0
+  _vbn_err="${TMP_DIR}/node-check.err"
+  if "$_vbn_node" --version </dev/null >/dev/null 2>"$_vbn_err"; then
+    return 0
+  fi
+  # musl and other hosts print a loader error that names no library; the shared
+  # library form is "error while loading shared libraries: <lib>: cannot open ...".
+  _vbn_lib=$(sed -n 's/.*error while loading shared libraries: \([^: ]*\):.*/\1/p' "$_vbn_err" | sed -n '1p')
+  case "$_vbn_lib" in
+    *[!A-Za-z0-9._+-]*) _vbn_lib="" ;;
+  esac
+  case "$_vbn_lib" in
+    libatomic.so*)
+      ui_status fail "$(msg "installer.node-library-atomic")"
+      ;;
+    ?*)
+      ui_status fail "$(replace_all "$(msg "installer.node-library-missing")" "{library}" "$_vbn_lib")"
+      ;;
+    *)
+      ui_status fail "$(msg "installer.node-wont-start")"
+      ;;
+  esac
+  if [ -s "$_vbn_err" ]; then
+    ui_note "$(sed -n '1,3p' "$_vbn_err")"
   fi
   return 1
 }
@@ -1983,6 +2025,16 @@ main() {
   fi
   printf '%s\n' "$VERSION" >"${STAGE_VER_DIR}/.version"
   chmod 644 "${STAGE_VER_DIR}/.version"
+
+  # The bundled node must start here before anything points at it. A failure
+  # removes the staged copy and any directory this run made, and leaves a
+  # previous install as it was.
+  if ! verify_bundled_node "$STAGE_VER_DIR"; then
+    rm -rf "$STAGE_VER_DIR"
+    STAGE_VER_DIR=""
+    rmdir "$INSTALL_BIN_DIR" "$VERSIONS_DIR" "$INSTALL_DIR" 2>/dev/null || true
+    exit 1
+  fi
 
   _m_ver_dir_name="${VERSION}"
   if [ -e "${VERSIONS_DIR}/${_m_ver_dir_name}" ] || [ -L "${VERSIONS_DIR}/${_m_ver_dir_name}" ]; then

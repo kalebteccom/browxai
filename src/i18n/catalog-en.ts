@@ -334,6 +334,12 @@ export const EN = {
   "installer.archive-invalid":
     "The downloaded archive could not be unpacked. Nothing was installed.",
   "installer.node-missing": "browxai needs Node 22 or later. Install Node 22 first.",
+  "installer.node-library-atomic":
+    "The bundled Node needs libatomic.so.1, which this machine lacks. Install libatomic1 on Debian or Ubuntu, or libatomic on Fedora or RHEL, then run this installer again. Nothing was installed.",
+  "installer.node-library-missing":
+    "The bundled Node needs the system library {library}, which this machine lacks. Install the package that provides it, then run this installer again. Nothing was installed.",
+  "installer.node-wont-start":
+    "The bundled Node does not start on this machine. It needs a glibc based Linux (glibc 2.28 or later), so Alpine is not supported. Nothing was installed.",
   "installer.existing-non-browxai":
     "A path browxai needs already exists and was not created by browxai. Nothing was changed.",
   "installer.installed": "Installed browxai {version} in {dir}",

@@ -337,6 +337,12 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "installer.archive-unsafe": "El archivo contiene una ruta insegura. No se instaló nada.",
   "installer.archive-invalid": "No se pudo descomprimir el archivo descargado. No se instaló nada.",
   "installer.node-missing": "browxai necesita Node 22 o posterior. Instala Node 22 primero.",
+  "installer.node-library-atomic":
+    "El Node incluido necesita libatomic.so.1, que esta máquina no tiene. Instala libatomic1 en Debian o Ubuntu, o libatomic en Fedora o RHEL, y vuelve a ejecutar este instalador. No se instaló nada.",
+  "installer.node-library-missing":
+    "El Node incluido necesita la biblioteca del sistema {library}, que esta máquina no tiene. Instala el paquete que la ofrece y vuelve a ejecutar este instalador. No se instaló nada.",
+  "installer.node-wont-start":
+    "El Node incluido no arranca en esta máquina. Necesita un Linux basado en glibc (glibc 2.28 o posterior), así que Alpine no es compatible. No se instaló nada.",
   "installer.existing-non-browxai":
     "Una ruta que browxai necesita ya existe y no fue creada por browxai. No se cambió nada.",
   "installer.installed": "browxai {version} instalado en {dir}",
