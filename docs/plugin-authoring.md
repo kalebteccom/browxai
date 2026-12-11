@@ -773,7 +773,12 @@ The layers that follow are what a panel runs under.
   `textContent`, `append`), never with strings of HTML.
 - **A policy on the player page.** The page carries
   `frame-src about:; form-action 'none'`, so a panel cannot send its
-  frame to a remote URL by assigning `location`.
+  frame to a remote URL by assigning `location`. A frame cannot lock
+  `location`, so this policy is what holds that route, and the player
+  stops a panel whose frame loads a second time. The runtime shuts the
+  other routes: `window.open`, the Navigation API, form submission,
+  `href`, `action`, `formaction` and `ping` on elements (a `#fragment`
+  `href` is allowed) and creating a `meta` element.
 - **Hardening in the frame.** In Chromium, Trusted Types is the
   primary control against building markup from strings. Before the panel
   script runs, the player's runtime adds guards that act as the fallback
