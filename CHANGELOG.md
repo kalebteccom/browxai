@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+## [0.30.0] - 2026-12-11
+
+**Upgrading from 0.29.1.** Default tool behavior is unchanged. In `Browxai.app`, the Desktop Apps list is now called "Apps that open without asking". Every other app is still allowed and asks you first, blocked apps stay blocked, and you can now put a high-reach app such as a browser on the list from Settings, behind one authentication for that change. The Updates section draws the release notes as formatted text and says plainly why a check found nothing. The offline replay player can run panels, and a panel that is not part of browxai asks you before it runs. `browxai plugin init <name>` creates a plugin package. The Linux installer now checks that the bundled Node starts and names a missing system library. The Windows app is not released as an installable app yet: this release carries its foundations, settings window, first-run wizard and unsigned packaging templates.
+
 ### Added
 
 - On macOS, a signed high-reach app such as Arc (a browser), a terminal or a password manager can be added to the list of apps that open without asking from Settings > Desktop Apps, through the picker. The sheet says in plain words that agents can control the app and read what is on its screen, and one Touch ID or login password check, bound to that exact change and usable once, signs it. The entry is saved as added from Settings. From then on the app opens with no prompt, and each open writes an audit line and shows a passive notice. A block list entry still wins, and with no human channel the app still refuses with `desktop-app-needs-person`.
