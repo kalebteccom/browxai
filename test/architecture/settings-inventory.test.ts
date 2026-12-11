@@ -97,6 +97,15 @@ const RUST_INTEGRATION_TEST_RE = /^helpers\/(?:.+\/)?tests\//;
 const isRustIntegrationTestPath = (relPath: string): boolean =>
   RUST_INTEGRATION_TEST_RE.test(relPath);
 
+// CI/release helper scripts that intentionally name the test-only control
+// `BROWX_REQUIRE_LIVE_TPM` (guarding against setting it in GitHub-hosted CI and
+// printing the off-CI hardware verification command). Still scanned for all
+// other `BROWX_*` tokens and dynamic env construction.
+const HELPER_RELEASE_TPM_GUARD_SCRIPTS = new Set([
+  "scripts/check-helpers-workflow.mjs",
+  "scripts/render-helper-pins-snippet.mjs",
+]);
+
 function nonTestSourceFiles(roots: readonly string[]): string[] {
   const out: string[] = [];
   for (const r of roots) {
@@ -205,8 +214,14 @@ describe("settings registry inventory", () => {
   it("accounts for every BROWX_* match in src/, macos/, windows/, helpers/, and scripts/ with zero unregistered or stale names", () => {
     const found = new Set<string>();
     for (const full of nonTestSourceFiles(["src", "macos", "windows", "helpers", "scripts"])) {
+      const relPath = rel(full);
       const text = readFileSync(full, "utf8").replace(WILDCARD_ENV_RE, "");
-      for (const m of text.matchAll(/BROWX_[A-Z0-9_]+/g)) found.add(m[0]);
+      for (const m of text.matchAll(/BROWX_[A-Z0-9_]+/g)) {
+        if (m[0] === "BROWX_REQUIRE_LIVE_TPM" && HELPER_RELEASE_TPM_GUARD_SCRIPTS.has(relPath)) {
+          continue;
+        }
+        found.add(m[0]);
+      }
     }
     const unregistered = [...found].filter((name) => !registeredEnvs.has(name)).sort();
     const stale = [...registeredEnvs].filter((name) => !found.has(name)).sort();
