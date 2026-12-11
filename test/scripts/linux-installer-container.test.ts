@@ -224,3 +224,98 @@ describe("scripts/install.sh --signer-workflow value", () => {
     }
   });
 });
+
+describe("check-doctor.py", () => {
+  const CHECK = join(HARNESS, "check-doctor.py");
+  const have = spawnSync("python3", ["--version"]).status === 0;
+  const RUNTIME = {
+    name: "runtime",
+    ok: true,
+    info: true,
+    detail: "Linux release tarball (1.2.3). Upgrade by re-running install.sh.",
+  };
+  const NODE = { name: "node", ok: true, detail: "v26.13.1" };
+  // The rows an installed tarball prints: no `build` row, and a sandbox row that fails
+  // in a bare container.
+  const OTHERS = [
+    { name: "macos-app", ok: true, info: true, detail: "not running from the signed Browxai app." },
+    { name: "workspace", ok: true, detail: "/home/h1/.browxai (writable)" },
+    { name: "chromium-sandbox", ok: false, detail: "user namespaces are off" },
+    { name: "chrome", ok: true, warn: true, detail: "no Google Chrome" },
+  ];
+
+  function check(doc: unknown, version = "1.2.3") {
+    const dir = mkdtempSync(join(tmpdir(), "bx-doctor-"));
+    try {
+      const file = join(dir, "doctor.json");
+      writeFileSync(file, typeof doc === "string" ? doc : JSON.stringify(doc));
+      return run("python3", ["-I", CHECK, file, version]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it.skipIf(!have)("passes the rows of an installed tarball that has no build row", () => {
+    const r = check({ version: "1.2.3", ok: false, checks: [NODE, RUNTIME, ...OTHERS] });
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("info row chromium-sandbox: NOT OK");
+    expect(r.out).toContain("info row chrome: ok (warn)");
+    expect(r.out).not.toContain("row build");
+  });
+
+  it.skipIf(!have)("prints a build row when there is one and never fails on it", () => {
+    const r = check({ checks: [NODE, RUNTIME, { name: "build", ok: false, detail: "x" }] });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("info row build: NOT OK");
+  });
+
+  it.skipIf(!have)("fails with one plain line when a required row is missing or wrong", () => {
+    const cases: Array<[unknown, string]> = [
+      [{ checks: [NODE, ...OTHERS] }, "no runtime row"],
+      [{ checks: [RUNTIME, ...OTHERS] }, "no node row"],
+      [
+        { checks: [NODE, { ...RUNTIME, detail: "not running from a browxai runtime." }] },
+        "runtime row says",
+      ],
+      [{ checks: [NODE, { ...RUNTIME, ok: false }] }, "runtime row is not ok"],
+      [{ checks: [NODE, { ...RUNTIME, enable: "browxai runtime install" }] }, "still suggests"],
+      [{ checks: [{ ...NODE, ok: false }, RUNTIME] }, "node row is not ok"],
+      [{ rows: [] }, "no checks list"],
+      ["not json", "cannot read doctor JSON"],
+    ];
+    for (const [doc, message] of cases) {
+      const r = check(doc);
+      expect(r.code, message).toBe(1);
+      expect(r.err, message).toContain(message);
+      expect(r.err).not.toContain("Traceback");
+      expect(r.err.trim().split("\n")).toHaveLength(1);
+    }
+  });
+
+  it.skipIf(!have)("skips entries that are not rows", () => {
+    expect(check({ checks: [null, 3, { ok: true }, NODE, RUNTIME] }).code).toBe(0);
+  });
+
+  it.skipIf(!have)("checks the version the install reports", () => {
+    expect(check({ checks: [NODE, RUNTIME] }, "9.9.9").code).toBe(1);
+  });
+
+  it("does not index a row that may be missing, here or in the container script", () => {
+    const py = text(CHECK);
+    expect(py).not.toMatch(/\brows\[/);
+    expect(py).not.toMatch(/\b(doc|row|runtime|node)\["/);
+    const sh = text(IN_CONTAINER);
+    expect(sh).toContain('python3 -I /harness/check-doctor.py /tmp/doctor.json "$VERSION"');
+    expect(sh).not.toMatch(/python3[^\n]*<<'?PY/);
+    expect(sh).not.toMatch(/rows\[/);
+  });
+
+  it("gives the stub gh the tag of the version each install asks for", () => {
+    const sh = text(IN_CONTAINER);
+    expect(sh).toContain('GH_STUB_VERSION="${GH_VERSION:-$VERSION}"');
+    expect(sh).toMatch(
+      /GH_VERSION="\$PREV"\nrun_installer \/home\/h2 "\$INSTALLER" --version "\$PREV"/,
+    );
+  });
+});

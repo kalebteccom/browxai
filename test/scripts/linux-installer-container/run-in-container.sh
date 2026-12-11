@@ -37,6 +37,7 @@ GH_LOG=/var/log/n4-gh.log
 ART="browxai-${VERSION}-linux-x64.tar.gz"
 GH_MODE=pass
 GH_ABSENT=0
+GH_VERSION=""
 
 step() { printf '\n== %s\n' "$1"; }
 ok() { printf 'ok   %s\n' "$1"; }
@@ -101,7 +102,7 @@ env_run() {
   local path="$home/.local/bin:/usr/local/bin:/usr/bin:/bin"
   if [ "$GH_ABSENT" = 0 ]; then path="/opt/stub/bin:$path"; fi
   runuser -u tester -- env -i HOME="$home" PATH="$path" LANG=C TERM=dumb \
-    CURL_CA_BUNDLE=/work/pki/ca.pem GH_STUB_LOG="$GH_LOG" GH_STUB_VERSION="$VERSION" \
+    CURL_CA_BUNDLE=/work/pki/ca.pem GH_STUB_LOG="$GH_LOG" GH_STUB_VERSION="${GH_VERSION:-$VERSION}" \
     GH_STUB_MODE="$GH_MODE" "$@"
 }
 
@@ -194,20 +195,11 @@ env_run /home/h1 browxai doctor --json >/tmp/doctor.json 2>/tmp/doctor.err
 doctor_rc=$?
 set -e
 # Rows that depend on the box (browsers, the Chromium sandbox) can fail in a bare
-# container, so the exit code is recorded and the rows this install owns are asserted.
+# container, and an installed package has no build row. check-doctor.py requires the
+# runtime and node rows and only prints the others.
 printf 'doctor exited %s\n' "$doctor_rc"
-python3 -I - "$VERSION" <<'PY'
-import json, sys
-version = sys.argv[1]
-rows = {c["name"]: c for c in json.load(open("/tmp/doctor.json"))["checks"]}
-want = f"Linux release tarball ({version}). Upgrade by re-running install.sh."
-assert rows["runtime"]["detail"] == want, rows["runtime"]
-assert rows["runtime"].get("ok") is True and rows["runtime"].get("info") is True, rows["runtime"]
-assert "enable" not in rows["runtime"], rows["runtime"]
-for name in ("node", "build"):
-    assert rows[name]["ok"] is True, rows[name]
-PY
-ok "doctor --json reports the runtime row as a Linux release tarball, with node and build ok"
+python3 -I /harness/check-doctor.py /tmp/doctor.json "$VERSION"
+ok "doctor --json reports the runtime row as a Linux release tarball and the node row ok"
 [ "$doctor_rc" -le 1 ] || fail "doctor crashed (exit $doctor_rc)"
 
 set +e
@@ -239,7 +231,10 @@ check "re-run keeps one version directory" test "$(ls "$D/versions")" = "$VERSIO
 step "upgrade from $PREV"
 fresh_home h2
 D2=/home/h2/.local/share/browxai
+# The stub gh expects the tag of the version being installed.
+GH_VERSION="$PREV"
 run_installer /home/h2 "$INSTALLER" --version "$PREV"
+GH_VERSION=""
 [ "$RC" = 0 ] || {
   printf '%s\n' "$OUT"
   fail "install of $PREV exited $RC"
