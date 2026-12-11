@@ -4,6 +4,9 @@
 // `current`, `runtime.json`, `node-path` and `updater-errors` and makes no
 // network call.
 //
+// A Linux release tarball install (RFC 0026) gets its own informational row:
+// it updates by re-running install.sh.
+//
 // The row is informational. It warns about an update that waits or is held (a
 // new major version, a Node engines range the runtime's node misses, a
 // Playwright bump on a machine with no Google Chrome, a rollback), a
@@ -18,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { PACKAGE_VERSION } from "../util/version.js";
 import type { Check } from "./doctor.js";
 import { runningAppBundle } from "./macos-app.js";
+import { linuxTarballInstall } from "./linux-tarball.js";
 import { agentFiles } from "./runtime-agent.js";
 import { compareVersions, runtimePaths, type RuntimePaths } from "./runtime-layout.js";
 import { readSettingsFile, resolveAutoUpdate, resolveChannel } from "./runtime-settings.js";
@@ -195,6 +199,16 @@ export function runtimeRow(deps: RuntimeRowDeps = {}): Check {
     };
   }
   const selfCli = deps.selfCli ?? selfCliPath();
+  // The Linux release tarball (RFC 0026) updates by re-running install.sh, and
+  // its bundled node cannot run `browxai runtime install`, so no `enable` here.
+  if (linuxTarballInstall({ env, selfCli })) {
+    return {
+      name: "runtime",
+      ok: true,
+      info: true,
+      detail: `Linux release tarball (${deps.version ?? PACKAGE_VERSION}). Upgrade by re-running install.sh.`,
+    };
+  }
   const root = runtimeRoot(selfCli, env);
   if (!root) {
     return {

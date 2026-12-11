@@ -208,13 +208,40 @@ export function decideCommandLink(input: CommandLinkInput): CommandLinkOutcome {
   };
 }
 
+/** The Linux release tarball install directory, mirroring `resolve_data_home` in
+ *  scripts/install.sh: `$XDG_DATA_HOME/browxai` when that is an absolute path with
+ *  no `..` segment, else `<home>/.local/share/browxai`. Pure. */
+export function linuxTarballInstallDirs(env: { XDG_DATA_HOME?: string }, home: string): string[] {
+  const xdg = (env.XDG_DATA_HOME ?? "").replace(/\/+$/, "");
+  const usable = xdg.startsWith("/") && !xdg.split("/").includes("..");
+  return [`${usable ? xdg : `${home.replace(/\/+$/, "")}/.local/share`}/browxai`];
+}
+
 /** Whether a link target has the shape of a browxai install: the app's bundled
- *  wrapper, the runtime launcher, or the npm package's bin. Shape only, so a
- *  dangling link to a removed install still counts. The app bundle's id is a
- *  probe's check, not this one's. */
-export function isBrowxaiLinkTarget(target: string, runtimeDirs: string[] = []): boolean {
+ *  wrapper, the runtime launcher, the npm package's bin, or the Linux release
+ *  tarball's `bin`, `current/bin` and `versions/<v>/bin` under `installDirs`
+ *  (RFC 0026). Shape only, so a dangling link to a removed install still counts.
+ *  The app bundle's id is a probe's check, not this one's.
+ *
+ *  scripts/install.sh `is_browxai_link_target` answers the same question for the
+ *  same targets, and test/scripts/command-link-parity.test.ts keeps the two in
+ *  step. The Swift and C# ports take no `installDirs`: they never see a Linux
+ *  install. */
+export function isBrowxaiLinkTarget(
+  target: string,
+  runtimeDirs: string[] = [],
+  installDirs: readonly string[] = [],
+): boolean {
   if (/\.app\/Contents\/Resources\/bin\/browxai$/.test(target)) return true;
   if (/\/\.browxai-runtime\/bin\/browxai$/.test(target)) return true;
   if (/\/node_modules\/browxai\/dist\/cli\.js$/.test(target)) return true;
-  return runtimeDirs.some((dir) => target === `${dir.replace(/\/+$/, "")}/bin/browxai`);
+  if (runtimeDirs.some((dir) => target === `${dir.replace(/\/+$/, "")}/bin/browxai`)) return true;
+  return installDirs.some((dir) => {
+    const root = dir.replace(/\/+$/, "");
+    if (target === `${root}/bin/browxai` || target === `${root}/current/bin/browxai`) return true;
+    const prefix = `${root}/versions/`;
+    if (!target.startsWith(prefix)) return false;
+    // `versions/*/bin/browxai` in a shell `case` pattern: `*` crosses `/` and may be empty.
+    return target.slice(prefix.length).endsWith("/bin/browxai");
+  });
 }

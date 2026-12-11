@@ -30,8 +30,9 @@ import {
   type Stats,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { isBrowxaiLinkTarget } from "./command-link.js";
+import { isBrowxaiLinkTarget, linuxTarballInstallDirs } from "./command-link.js";
 
 export const COMMAND_NAME = "browxai";
 
@@ -48,6 +49,9 @@ export interface CommandLinkWrite {
   replaceTarget?: string;
   /** Runtime directories whose launcher counts as browxai's, beyond the default. */
   runtimeDirs?: string[];
+  /** Linux release tarball install directories whose `bin` links count as
+   *  browxai's. Default: the one the installer uses for this user. */
+  installDirs?: string[];
 }
 
 /** Why the writer made no link. Stable codes. */
@@ -241,7 +245,9 @@ function apply(req: CommandLinkWrite, path: string): "created" | "replaced" | "u
   }
   const current = linkTargetAbs(path, now.target);
   if (current === req.target) return "unchanged";
-  if (!isBrowxaiLinkTarget(current, req.runtimeDirs)) throw new Refused("foreign-link");
+  const installDirs = req.installDirs ?? linuxTarballInstallDirs(process.env, homedir());
+  if (!isBrowxaiLinkTarget(current, req.runtimeDirs, installDirs))
+    throw new Refused("foreign-link");
   if (req.replaceTarget === undefined || current !== req.replaceTarget) {
     throw new Refused("changed-since-decision");
   }

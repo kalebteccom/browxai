@@ -63,6 +63,38 @@ describe("browxai runtime: usage and refusals", () => {
     expect(readCurrent(rt.paths)).toBe("0.22.0");
   });
 
+  describe("on a Linux release tarball install", () => {
+    /** A selfCli under <install>/versions/0.28.0/app/dist with the installer's marker. */
+    function tarballCli(): string {
+      const install = join(rt!.home, ".local/share/browxai");
+      mkdirSync(join(install, "versions/0.28.0/app/dist"), { recursive: true });
+      writeFileSync(join(install, ".browxai-managed"), "");
+      return join(install, "versions/0.28.0/app/dist/cli.js");
+    }
+
+    it.each(["status", "update", "rollback", "gc"])(
+      "exits 2 with the installer guidance for %s",
+      async (verb) => {
+        rt = installed();
+        const r = await run([verb], { selfCli: tarballCli() });
+        expect(r.code).toBe(2);
+        expect(r.out).toBe("");
+        expect(r.err).toContain("Linux release tarball install");
+        expect(r.err).toContain("re-running install.sh");
+        expect(r.err).toContain("BROWX_RUNTIME_NODE");
+        expect(readCurrent(rt.paths)).toBe("0.22.0");
+      },
+    );
+
+    it("lets the verbs through when BROWX_RUNTIME_NODE is set", async () => {
+      rt = installed();
+      const ctx = { ...rt.ctx, env: { ...rt.ctx.env, BROWX_RUNTIME_NODE: process.execPath } };
+      const r = await run(["status"], { selfCli: tarballCli(), ctx });
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
+    });
+  });
+
   it("refuses a group-writable runtime and changes nothing", async () => {
     rt = installed();
     const { chmodSync } = await import("node:fs");

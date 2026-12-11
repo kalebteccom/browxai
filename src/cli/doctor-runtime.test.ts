@@ -1,4 +1,6 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { addVersion, tempRuntime, type TempRuntime } from "./__fixtures__/runtime-tree.js";
 import { runtimeRow, span, type RuntimeRowDeps } from "./doctor-runtime.js";
@@ -266,5 +268,53 @@ describe("the runtime row on the next channel", () => {
     expect(rowOn("0.23.0-next.1").detail).toMatch(
       /^0\.23\.0-next\.1 \(channel latest, a prerelease kept until latest passes it\), checked 2h ago/,
     );
+  });
+});
+
+describe("the runtime row on a Linux release tarball", () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  /** <install>/versions/0.28.0/app/dist/cli.js, with the installer's marker unless told not to. */
+  function tarballCli(marker = true): string {
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "bx-tarball-")));
+    const cli = join(dir, "versions/0.28.0/app/dist/cli.js");
+    mkdirSync(join(dir, "versions/0.28.0/app/dist"), { recursive: true });
+    writeFileSync(cli, "");
+    if (marker) writeFileSync(join(dir, ".browxai-managed"), "");
+    return cli;
+  }
+
+  it("reports the install and how it updates, with no runtime install hint", () => {
+    const selfCli = tarballCli();
+    expect(runtimeRow({ env: {}, selfCli, version: "0.28.0", appBundle: () => undefined })).toEqual(
+      {
+        name: "runtime",
+        ok: true,
+        info: true,
+        detail: "Linux release tarball (0.28.0). Upgrade by re-running install.sh.",
+      },
+    );
+  });
+
+  it("recognises the install from the wrapper's variables too", () => {
+    tarballCli();
+    const r = runtimeRow({
+      env: { BROWX_INSTALL_KIND: "linux-tarball", BROWX_INSTALL_DIR: dir! },
+      selfCli: "/somewhere/else/cli.js",
+      version: "0.28.0",
+      appBundle: () => undefined,
+    });
+    expect(r.detail).toBe("Linux release tarball (0.28.0). Upgrade by re-running install.sh.");
+  });
+
+  it("falls back to the plain row without the installer's marker", () => {
+    const selfCli = tarballCli(false);
+    const r = runtimeRow({ env: {}, selfCli, appBundle: () => undefined });
+    expect(r.detail).toContain("not running from a browxai runtime");
+    expect(r.enable).toBe("browxai runtime install");
   });
 });
