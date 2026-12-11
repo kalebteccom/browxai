@@ -634,6 +634,9 @@ the reasons, and leaves the replay and the other panels alone.
 - **`version`** (required): the panel's own version, as
   `major.minor.patch`.
 - **`description`** (optional): up to 280 characters.
+- **`author`** (optional): a name or organisation, one line, up to 80
+  characters. The confirmation the reviewer sees shows it, and nothing
+  checks it.
 - **`data`** (required): what the panel reads from the archive.
   - `eventTypes`: 1 to 32 event types such as `net/response`,
     `console/message` or `annotate/span`, each `source/name` and up to
@@ -730,15 +733,28 @@ keeps that property:
 
 The checks above match the plain spellings of a call. A script that
 builds a name at runtime, such as `window["fe" + "tch"]`, passes them.
-What holds is the sandbox the panel runs in:
+The layers that follow are what a panel runs under.
 
+- **The reviewer says yes first.** A panel that is not part of browxai
+  does not run when the player opens. The player shows a confirmation
+  with the panel's title, author, version, the event types it reads and
+  the capture tier it needs. It says that the panel runs in a sandbox
+  with no network access and that the recorded data is passed to it all
+  the same. Cancel has the focus. No frame exists for the panel and no
+  event is sent to it until the reviewer picks Run. This applies to a
+  panel embedded in the player file and to one dropped on it. The panels
+  browxai ships (the Elements tab) are recognised by a fingerprint
+  compiled into the player build, so a panel added to a built file
+  cannot mark itself as one of them.
 - **A frame of its own.** The player puts each panel in an `iframe`
   whose `sandbox` is `allow-scripts` and nothing else. The frame has
   an opaque origin, so it cannot read the player page, its storage or
   the artifact, and it cannot open a window or navigate the page.
-- **A Content-Security-Policy with a fresh nonce per panel, per load.**
-  The policy allows the player's runtime script, the panel script and
-  the panel style, each by nonce, and `data:` images, fonts and media.
+- **A Content-Security-Policy made of hashes.** The policy allows the
+  player's runtime script, the panel script and the stylesheets by
+  their SHA-256 hash, and `data:` images, fonts and media. There is no
+  nonce on the page, so a panel has nothing to copy onto a script it
+  injects, and a script it adds is not one of the hashed ones.
   `connect-src 'none'` stops `fetch`, XHR, WebSocket, EventSource and
   `sendBeacon`. There is no `unsafe-eval`, so `eval`, `new Function` and
   string timers throw. `default-src 'none'` blocks every other load.
@@ -747,32 +763,53 @@ What holds is the sandbox the panel runs in:
 - **A policy on the player page.** The page carries
   `frame-src about:; form-action 'none'`, so a panel cannot send its
   frame to a remote URL by assigning `location`.
+- **Hardening in the frame.** Before the panel script runs, the player's
+  runtime removes `RTCPeerConnection`, `webkitRTCPeerConnection`,
+  `RTCDataChannel`, `WebTransport`, `EventSource`, `WebSocket`, `Worker`
+  and `SharedWorker`, replaces `navigator.sendBeacon` with a function that
+  returns `false`, refuses to create `link`, `iframe`, `frame`, `object`,
+  `embed` and `base` elements, and removes such elements that arrive
+  through markup. A panel that builds a `<link>` with `innerHTML` can have
+  the browser act on it before the removal runs.
 - **A message channel and nothing else.** The player sends the frame
   the events of the declared types, the duration, the tier and the
-  playhead. The frame can ask the player to seek, if it declared
-  `seek-on-select`, and report an error. The player accepts a message
-  only from that panel's own frame.
+  playhead, once. The frame can ask the player to seek, if it declared
+  `seek-on-select` and at a bounded rate, and report an error. The
+  player accepts a message only from that panel's own frame, and a
+  second artifact removes the first one's panels, frames and listeners.
 
-The sandbox is a browser feature, and the claim is no network access
-from the frame. CSP does not cover every route a page can leak by. A
-panel that gets a user to click a link it built is outside this model,
-and a bug in the browser's sandbox or policy would weaken it. A panel
-still never holds a secret, because the log it reads was masked at
-capture.
+What this does not stop. Two routes leave a page with no user action
+and no Content-Security-Policy directive governing them:
+
+- **WebRTC.** An `RTCPeerConnection` sends ICE and STUN requests to any
+  host a script names.
+- **Connection hints.** A `<link rel="preconnect">` or
+  `<link rel="dns-prefetch">` starts a DNS lookup or a TCP connection to
+  a host a script names.
+
+The hardening above removes the plain routes to both and slows a hostile
+panel down. It does not stop one: a script that finds a route nobody
+listed, a new realm, or a bug in the browser's sandbox or policy gets
+past it. A panel that runs can also read every event of the types it
+declared. The control that holds is the confirmation, together with
+opening panels only from sources you trust. A panel still never holds a
+secret, because the log it reads was masked at capture.
 
 ### Adding a panel to the player
 
 - **Drop a manifest.** Drop a `.json` file onto the player, or choose
-  it in the file picker. It is checked and added as a tab for that
-  session. A refusal shows on the page with the file name and the
-  reasons.
+  it in the file picker. It is checked, the player asks the reviewer,
+  and an approved panel is added as a tab for that session. A refusal
+  shows on the page with the file name and the reasons. A file over
+  1 MiB is refused without being read.
 - **Embed it in a build.** `scripts/build-replay-player.ts` assembles
   each directory under `examples/replay-panels/` (a `panel.json`
   holding every field except `entry`, a `panel.js` and an optional
   `panel.css`) into a manifest. `buildPlayerHtml({ extraPanels })`
   puts the panels in the player file, and `embedPanels(html, panels)`
   from `src/replay/panel-loader.ts` adds them to a player that is
-  already built. A manifest that fails the schema stops the build.
+  already built. A manifest that fails the schema stops the build. An
+  embedded panel still asks the reviewer when the file opens.
 
 `pnpm build:player` writes the player to `dist/player/` and each
 example as a single manifest under `dist/player/panels/`, ready to
@@ -780,7 +817,8 @@ drop.
 
 ### Example panels
 
-- **`element-targets`** (a tab named Elements, in every player). Lists
+- **`element-targets`** (a tab named Elements, in every player, and the
+  only panel that opens without the confirmation). Lists
   the page elements the agent acted on, from the `target` of each
   `action/call`. Rows already played are dimmed, the row at the
   playhead is marked, and a click seeks the replay and opens the
