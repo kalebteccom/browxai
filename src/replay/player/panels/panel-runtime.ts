@@ -43,8 +43,9 @@ export function panelRuntime(config: PanelRuntimeConfig): void {
   // Hardening that runs before any panel code. The policy on this document
   // cannot cover every route out of a page, so the runtime takes away what a
   // panel would reach for. Two channels leave a page with no user action and no
-  // CSP directive governing them: WebRTC ICE and STUN requests, and DNS or TCP
-  // preconnect from a `<link>`. Hash sources in `script-src` and `style-src`
+  // CSP directive governing them: WebRTC ICE and STUN requests, DNS or TCP
+  // preconnect from a `<link>`, and the DNS lookup and TCP connect that a
+  // refused frame navigation (`location.href`) still starts to its host name. Hash sources in `script-src` and `style-src`
   // have a third route: with no nonce, CSP3 lets a script or stylesheet with a
   // matching `integrity` load from any URL, and the request leaves before the
   // integrity check fails. A panel can read its own hashes out of the policy

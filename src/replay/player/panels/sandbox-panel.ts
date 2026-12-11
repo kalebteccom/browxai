@@ -151,7 +151,8 @@ function mountFrame(
     loads += 1;
     // The only load a panel gets is the one this file started. A second one is
     // the frame navigating itself, which the player policy already refuses for
-    // a remote URL. Treat any attempt as the panel misbehaving.
+    // a remote URL, though the browser can still look up the host name.
+    // Treat any attempt as the panel misbehaving.
     if (loads > 1 && !failed) fail("This panel moved its frame and was stopped.");
   });
 

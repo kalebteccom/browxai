@@ -772,10 +772,12 @@ The layers that follow are what a panel runs under.
   A panel builds its view with DOM calls (`createElement`,
   `textContent`, `append`), never with strings of HTML.
 - **A policy on the player page.** The page carries
-  `frame-src about:; form-action 'none'`, so a panel cannot send its
-  frame to a remote URL by assigning `location`. A frame cannot lock
-  `location`, so this policy is what holds that route, and the player
-  stops a panel whose frame loads a second time. The runtime shuts the
+  `frame-src about:; form-action 'none'`, so a navigation of the
+  panel's frame to a remote, `data:` or `blob:` URL is refused and no
+  request reaches the host. A frame cannot lock `location`, so this
+  policy is what holds that route, and the player stops a panel whose
+  frame loads a second time. The browser can still look up and connect
+  to the host name before it refuses (see below). The runtime shuts the
   other routes: `window.open`, the Navigation API, form submission,
   `href`, `action`, `formaction` and `ping` on elements (a `#fragment`
   `href` is allowed) and creating a `meta` element.
@@ -811,7 +813,7 @@ The layers that follow are what a panel runs under.
   player accepts a message only from that panel's own frame, and a
   second artifact removes the first one's panels, frames and listeners.
 
-What this does not stop. Two routes leave a page with no user action
+What this does not stop. Three routes leave a page with no user action
 and no Content-Security-Policy directive governing them:
 
 - **WebRTC.** An `RTCPeerConnection` sends ICE and STUN requests to any
@@ -819,9 +821,16 @@ and no Content-Security-Policy directive governing them:
 - **Connection hints.** A `<link rel="preconnect">` or
   `<link rel="dns-prefetch">` starts a DNS lookup or a TCP connection to
   a host a script names.
+- **Frame navigation attempts.** `location.href`, `location.replace` and
+  any other navigation to a remote host are refused by `frame-src`, so
+  no request, path or body reaches the host. The browser still does the
+  DNS lookup and opens a TCP connection to the host name first, so a
+  panel can leak a few bytes per attempt in a host name such as
+  `http://<data>.attacker.example/`. `location` cannot be locked in a
+  frame, so nothing in the player closes this.
 
-The hardening above removes the plain routes to both and slows a hostile
-panel down. It does not stop one: a script that finds a route nobody
+The hardening above removes the plain routes to the first two and slows
+a hostile panel down. It does not stop one: a script that finds a route nobody
 listed, a new realm, or a bug in the browser's sandbox or policy gets
 past it. A panel that runs can also read every event of the types it
 declared. The control that holds is the confirmation, together with

@@ -22,8 +22,9 @@
 //      `trusted-types 'none'`) shuts the string sinks, and layer 4 shuts the
 //      rest.
 //   3. The player page forbids the frame from navigating anywhere but
-//      `about:`, see `PLAYER_FRAME_POLICY`, so a panel cannot load a URL by
-//      assigning `location`.
+//      `about:`, see `PLAYER_FRAME_POLICY`, so a navigation of the frame to a
+//      remote, `data:` or `blob:` URL is refused and no request reaches the
+//      host. The browser can still look up and connect to the host name.
 //   4. The runtime in the frame (`./panel-runtime.ts`) removes the network
 //      constructors and the beacon, refuses link, frame and embed elements
 //      (checked on the node a call returned), removes every way to set
@@ -33,8 +34,8 @@
 //   5. The player asks the reviewer before it mounts any panel that is not
 //      first-party (`./panel-consent.ts`). No event reaches a frame before then.
 //
-// What these layers do not cover, and the docs say so too: two channels leave
-// a page with no user action and no CSP directive governing them.
+// What these layers do not cover, and the docs say so too: three channels
+// leave a page with no user action and no CSP directive governing them.
 //   - WebRTC. An `RTCPeerConnection` makes ICE and STUN requests to any host a
 //     script names. The runtime deletes the constructors, and a script that
 //     reaches an unhardened constructor, for example from a new realm, is
@@ -43,9 +44,15 @@
 //     starts a DNS lookup or a TCP connection to a host the script names.
 //     The runtime refuses to create the element and removes one added through
 //     markup, after insertion, so a hint may already have started.
+//   - Frame navigation attempts. `location.href = 'http://<data>.host/'` is
+//     refused by the player page's `frame-src`, so no request, path or body
+//     reaches the host, but the browser does the DNS lookup and opens a TCP
+//     connection to the host name first. A panel can leak a few bytes per
+//     attempt in the name. `location` is unforgeable and `navigate-to` is not
+//     supported, so nothing in the frame or the policy closes this.
 // The runtime hardening slows a hostile panel and does not stop one. Layers 1
-// to 3 hold network access that goes through fetch, navigation and the other
-// directives, and layer 5 is what protects the reviewer from a panel they did
+// to 3 refuse the requests that go through fetch, navigation and the other
+// directives, though not the host name lookup that comes first, and layer 5 is what protects the reviewer from a panel they did
 // not choose. A panel that runs can still read every event type it declared.
 
 import type { CaptureTier } from "../../schema.js";
@@ -102,9 +109,10 @@ export function panelCsp(scriptHashes: readonly string[], styleHashes: readonly 
 }
 
 /** Added to the player page. A frame navigation is checked against the
- *  embedding page's `frame-src`, so this is what stops a panel assigning
- *  `location` to a remote or `data:` URL, which would give it a document
- *  without the panel policy. `about:` covers `about:srcdoc`, which the panel
+ *  embedding page's `frame-src`, so this refuses a panel assigning `location`
+ *  to a remote, `data:` or `blob:` URL, which would give it a document
+ *  without the panel policy. The refusal is of the request. The browser can
+ *  still resolve the host name and open a connection before it refuses. `about:` covers `about:srcdoc`, which the panel
  *  frame and the DOM replay frame both use. Nothing else is restricted. */
 export const PLAYER_FRAME_POLICY = "frame-src about:; form-action 'none'";
 
