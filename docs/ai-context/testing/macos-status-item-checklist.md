@@ -566,8 +566,8 @@ get_config` lists native-desktop, and a macos-app session opens on an
       a status line "Not checked yet. Browxai checks once a day.", a Check for
       Updates... button, "Check for updates automatically" switched on and
       enabled, and "Install updates automatically" switched off and disabled
-      with "Not available yet. This version can check for updates but cannot
-      install them." No request is made in the first 10 minutes (check with
+      with "Not available yet. This version of Browxai can check for updates but
+      can't install them." No request is made in the first 10 minutes (check with
       `nettop -p <app pid>` or a proxy).
     - Check for Updates.... Expected: the line reads "Checking for updates..."
       and the button is disabled until the answer arrives. Up to date: "Browxai
@@ -577,8 +577,9 @@ get_config` lists native-desktop, and a macos-app session opens on an
       line reads "Browxai checked less than a minute ago. Try again after
       HH:MM."
     - Offer (lower-version build). Expected: "Browxai 0.27.0 is available.", a
-      row naming the version with "This version cannot install updates. The
-      release page has the download." and a View on GitHub button that opens
+      row naming the version, "Released YYYY-MM-DD.", "This version of Browxai
+      can't install updates yet. Download <version> from the release page, then
+      replace Browxai in Applications." and an Open release page button that opens
       `https://github.com/kalebteccom/browxai/releases/tag/v<version>` in the
       browser. There is no install button. Step 17 covers the notes under it. The Overview Version row reads
       "<version> (Node <node>). Update available: <new version>" with a Details
@@ -588,9 +589,21 @@ get_config` lists native-desktop, and a macos-app session opens on an
     - All release notes, under GENERAL. Expected: opens
       `https://github.com/kalebteccom/browxai/releases`.
     - Offline. Turn Wi-Fi off and press Check for Updates.... Expected: "Could
-      not reach GitHub. Last checked HH:MM." with an orange dot, no alert, no
-      badge on the menu bar icon. Turn Wi-Fi on and check again: the line goes
-      back to up to date or available.
+      not reach GitHub. Last checked HH:MM." with an orange dot, the line
+      "Check your internet connection, then try again." and an Open release page
+      button (the list of every release), no alert, no badge on the menu bar
+      icon. Turn Wi-Fi on and check again: the line goes back to up to date or
+      available.
+    - A copy built as a universal app (the `build-app.sh` default) against a
+      release that has only the arm64 and x64 zips. Expected: "A newer version
+      of Browxai was released, but it has no download for this Mac that Browxai
+      accepts." with an orange dot and Open release page, never "up to date".
+    - After an upgrade. Check for Updates... on an older copy until it offers a
+      version, quit, install that version by hand and launch it. Expected: the
+      line reads "Not checked since Browxai started. The last check, at HH:MM,
+      found a newer version." until the first scheduled check, 10 minutes after
+      launch, or a press of Check for Updates..., then "Browxai <version> is up
+      to date."
     - Toggle off. Switch "Check for updates automatically" off. Expected: the
       bottom line reads "Automatic update checks are off. Browxai makes no
       update request until you check by hand.", `STATE` holds `"autoCheck":
@@ -659,18 +672,22 @@ true` in `STATE`.
     `https://api.github.com/repos/kalebteccom/browxai/releases/latest`.
     - Offer. Open Settings and press Check for Updates.... Expected: under the
       "Browxai <version>" row, a bordered box about 180 pt tall shows the
-      release's notes as raw text: `##` headings and `-` bullets appear as
-      typed, nothing is bold, no image or HTML renders. The row's button reads
-      View on GitHub; there is no Release notes button in the section.
+      release's notes drawn from their Markdown: headings larger and bold,
+      `-` bullets as bullets, `**bold**` bold, `code` in a monospaced font, with
+      none of the marks (`##`, `**`, backticks) left. A `[text](url)` link reads
+      "text (url)" as plain text, and an HTML tag such as `<b>x</b>` shows as
+      typed. No image or HTML renders. The row's button reads Open release page;
+      there is no Release notes button in the section.
     - Read only. Click in the box and type. Expected: nothing changes. Select a
       line and press Cmd+C. Expected: the text is on the clipboard.
-    - Links. Click a URL inside the notes, and hover it. Expected: nothing
-      opens, the pointer stays a text cursor and no link tooltip shows.
+    - Links. Click a URL and a `[text](url)` link inside the notes, and hover
+      them. Expected: nothing opens, the pointer stays a text cursor and no link
+      tooltip shows.
       Right-click the URL without selecting it. Expected: no Open Link item.
     - Scroll and refresh. Scroll halfway, select a word, and wait 10 seconds
       (the window refreshes every 3). Expected: the scroll position and the
       selection stay.
-    - View on GitHub. Expected: the browser opens
+    - Open release page. Expected: the browser opens
       `https://github.com/kalebteccom/browxai/releases/tag/v<version>`.
       All release notes under MORE opens
       `https://github.com/kalebteccom/browxai/releases`.
@@ -679,10 +696,10 @@ true` in `STATE`.
       one line of 5,000 `x` and then 2,000 short lines. Expected: "red" in the
       normal color with no `[31m`, the word in its typed order, no visible
       control glyphs, the long line ending in `...`, at most 1,000 lines, and
-      "Browxai shortened these notes. View on GitHub has all of them." under
+      "Browxai shortened these notes. The release page has all of them." under
       the box.
     - Empty body (proxy, `"body": null` or `""`). Expected: no box, and the
-      line "This release has no notes." with View on GitHub still there.
+      line "This release has no notes." with Open release page still there.
     - Light and Dark appearance, the 640 pt minimum window width, and VoiceOver
       reading the box as "Release notes for Browxai <version>".
 
@@ -834,7 +851,7 @@ OP/operator.token` and `stat -f %i OP/operator.sock` are unchanged.
   the runner have only been type-checked.
 - All of step 17: the release notes box on screen, its scrolling, selection
   and copy, that a URL inside it opens nothing, that its scroll position
-  survives a refresh, and View on GitHub opening the browser. The
+  survives a refresh, and Open release page opening the browser. The
   sanitizing, the caps, the empty and shortened notes and the button rule
   pass the local self-check; the view has only been type-checked.
 - All of step 18: the app hosting the operator channel on a signed build. The

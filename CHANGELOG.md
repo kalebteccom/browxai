@@ -30,10 +30,15 @@ surface" covers.
 ### Changed
 
 - On macOS the Desktop Apps list is now called "Apps that open without asking" (Spanish: "Apps que se abren sin preguntar") everywhere it shows: Settings, the picker, the prompt checkbox ("Don't ask again for <app>"), notices, the approvals text and the settings search. The pane says that every other app is still allowed but asks you first, and that blocked apps stay blocked. The rules did not change. Windows copy that shares these catalog keys picks up the same words.
+- The Updates section in `Browxai.app` Settings draws the release notes instead of showing raw Markdown. Headings, bullet and numbered lists, bold, italic and code spans look as they should and no `**`, `###` or backticks are left. A link shows its text and its address as plain text and opens nothing, an HTML tag stays as typed, and long notes are cut at 8,000 characters with a line that says so. The button that opens the release page now reads "Open release page".
+- The Updates section says where an update stands in plain words, in English and Spanish. An available update shows its version, its release date and what to do: this version of the app cannot install updates yet, so download it from the release page and replace Browxai in Applications. A check that could not finish says what happened and what to do, with no status numbers or error names, and offers the release page.
 - The macOS setup wizard, command-line tool step, first-run state, and Health view now follow the app language in English and Spanish (169 localized strings in `wizard.*`, `first-run.*`, and `health.*`).
 
 ### Fixed
 
+- Check for Updates in `Browxai.app` no longer says "up to date" when it could not tell. A release that is newer but has no download this copy accepts (a copy built as a universal app finds only the Apple silicon and Intel zips), an answer that cannot be read, and a newer version that already ran on this Mac now each say so and offer the release page.
+- After you install a newer version by hand, the Updates section no longer keeps saying that the last check "found a newer version". It says the check is from before this start, and the app checks again 10 minutes after launch.
+- The pane title in the macOS Settings window was partly hidden under the toolbar. The content now starts below it.
 - On macOS, when `daemon-settings.json` fails closed (unreadable or invalid), the launcher now preserves an inherited `BROWX_CAPABILITIES` value that is equal to or stricter than the default capability set (`read,navigation,action,human`), instead of resetting it to the full default set. Absent, wider, retired, or invalid inherited `BROWX_CAPABILITIES` values still reset to defaults.
 - Enforced strict lowercase npm package-name validation (`npm-package-name-list`) for `tools.plugins`, `BROWX_PLUGINS`, and `<workspace>/plugins.json` across both `Browxai.app` and the daemon plugin loader (`src/plugin/resolver.ts` and `src/plugin/validate.ts`), rejecting path traversal (`..`), absolute paths, backslashes, and non-package specifiers (`file:`, `git+`, `https:`) fail-closed.
 
