@@ -637,14 +637,6 @@ public sealed class SettingsEditSession
             var err = SettingsValidators.ValidateTypedValue(spec.Validator, value);
             if (err is not null) return SettingsStageResult.Fail(err);
         }
-        if (value is not null && string.Equals(settingId, "tools.plugins", StringComparison.Ordinal) && value.StringListValue is not null)
-        {
-            foreach (var pkg in value.StringListValue)
-            {
-                var pkgErr = SettingsValidators.ValidateNpmPackageName(pkg);
-                if (pkgErr is not null) return SettingsStageResult.Fail(pkgErr);
-            }
-        }
         if (value is not null && string.Equals(settingId, "diagnostics.retentionDays", StringComparison.Ordinal)
             && value.Kind == SettingValueKind.Int
             && (value.IntValue < 0 || value.IntValue > SettingsWindowModel.MaxDiagnosticsRetentionDays))
@@ -741,14 +733,6 @@ public sealed class SettingsEditSession
             {
                 var err = SettingsValidators.ValidateTypedValue(spec.Validator, value);
                 if (err is not null) return SettingsStageResult.Fail(err);
-            }
-            if (string.Equals(id, "tools.plugins", StringComparison.Ordinal) && value.StringListValue is not null)
-            {
-                foreach (var pkg in value.StringListValue)
-                {
-                    var pkgErr = SettingsValidators.ValidateNpmPackageName(pkg);
-                    if (pkgErr is not null) return SettingsStageResult.Fail(pkgErr);
-                }
             }
             if (string.Equals(id, "diagnostics.retentionDays", StringComparison.Ordinal)
                 && value.Kind == SettingValueKind.Int

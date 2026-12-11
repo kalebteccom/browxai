@@ -741,9 +741,8 @@ mod live_seal_tests {
         use browxai_desktop_backend_windows::seal_store::win32_seal::enumerate_tpm_auth_generations;
         use browxai_desktop_backend_windows::seal_store::KeyAclPosture;
 
-        if !require_live_tpm_or_skip(
-            "live_tpm_delete_both_seal_reset_family_smoke_isolated_prefix",
-        ) {
+        if !require_live_tpm_or_skip("live_tpm_delete_both_seal_reset_family_smoke_isolated_prefix")
+        {
             return;
         }
 
