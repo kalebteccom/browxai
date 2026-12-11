@@ -146,8 +146,17 @@ export function panelRuntime(config: PanelRuntimeConfig): void {
     // prefix, an options argument or a different namespace cannot hide the name,
     // and on its whole subtree, so a script cloned or imported out of parsed
     // markup is refused wherever it sits.
-    const blockedTags = new Set(["link", "iframe", "frame", "frameset", "object", "embed", "base"]);
-    const blockedSelector = "link,iframe,frame,frameset,object,embed,base";
+    const blockedTags = new Set([
+      "link",
+      "iframe",
+      "frame",
+      "frameset",
+      "object",
+      "embed",
+      "base",
+      "meta",
+    ]);
+    const blockedSelector = "link,iframe,frame,frameset,object,embed,base,meta";
     const isElement = (node: unknown): node is Element =>
       typeof Element === "function" && node instanceof Element;
     /** An element a panel has no business holding: one that loads or connects,
@@ -205,23 +214,32 @@ export function panelRuntime(config: PanelRuntimeConfig): void {
 
     // `integrity` is what lets a hash source authorize an external file, and
     // nothing a panel does needs it. `src` on a script is the other half.
-    const checkAttribute = (self: unknown, name: unknown): void => {
-      const attribute = String(name).toLowerCase().split(":").pop();
+    // Attributes that make a navigation or a request when set: a link target, a
+    // form action, a hyperlink ping. A fragment (`#row`) goes nowhere, so it is
+    // allowed in `href`.
+    const navigates = new Set(["href", "action", "formaction", "ping"]);
+    const checkAttribute = (self: unknown, name: unknown, value?: unknown): void => {
+      const attribute = String(name).toLowerCase().split(":").pop() ?? "";
       if (attribute === "integrity") deny("the integrity attribute");
       if (attribute === "src" && isElement(self) && self.localName.toLowerCase() === "script") {
         deny("a script src");
       }
+      if (navigates.has(attribute) && !(attribute === "href" && String(value).startsWith("#"))) {
+        deny(`the ${attribute} attribute`);
+      }
     };
-    /** An attribute node made on its own has no owner to look at, so `src` and
-     *  `integrity` are refused outright: it could be put on a script later. */
+    /** An attribute node made on its own has no owner to look at, so `src`,
+     *  `integrity` and the navigating attributes are refused outright: it could
+     *  be put on a script, a link or a form later. */
     const checkDetached = (name: unknown): void => {
-      const attribute = String(name).toLowerCase().split(":").pop();
-      if (attribute === "integrity" || attribute === "src")
+      const attribute = String(name).toLowerCase().split(":").pop() ?? "";
+      if (attribute === "integrity" || attribute === "src" || navigates.has(attribute)) {
         deny(`an attribute node for ${attribute}`);
+      }
     };
     const elementProto = protoOf("Element");
-    wrap(elementProto, "setAttribute", (self, args) => checkAttribute(self, args[0]));
-    wrap(elementProto, "setAttributeNS", (self, args) => checkAttribute(self, args[1]));
+    wrap(elementProto, "setAttribute", (self, args) => checkAttribute(self, args[0], args[1]));
+    wrap(elementProto, "setAttributeNS", (self, args) => checkAttribute(self, args[1], args[2]));
     wrap(elementProto, "toggleAttribute", (self, args) => checkAttribute(self, args[0]));
     const nodeName = (args: unknown[]): unknown =>
       (args[0] as { name?: unknown } | undefined)?.name;
@@ -234,6 +252,22 @@ export function panelRuntime(config: PanelRuntimeConfig): void {
     lockSetter(protoOf("HTMLScriptElement"), "src");
     lockSetter(protoOf("HTMLScriptElement"), "integrity");
     lockSetter(protoOf("HTMLLinkElement"), "integrity");
+
+    // Navigation. A frame cannot lock `location`, which is unforgeable, so a
+    // panel that assigns it is held by the player page's `frame-src` and by the
+    // tripwire on a second load. Everything else that moves a frame or a window
+    // is shut here: window.open, the Navigation API, form submission, and the
+    // href, action and formaction setters on anchors, areas, forms and buttons.
+    lock(window, "open", unavailable("window.open"));
+    for (const key of ["navigate", "reload", "traverseTo", "back", "forward"]) {
+      lockMethod(protoOf("Navigation"), key);
+    }
+    for (const key of ["submit", "requestSubmit"]) lockMethod(protoOf("HTMLFormElement"), key);
+    lockSetter(protoOf("HTMLAnchorElement"), "href");
+    lockSetter(protoOf("HTMLAreaElement"), "href");
+    lockSetter(protoOf("HTMLFormElement"), "action");
+    lockSetter(protoOf("HTMLButtonElement"), "formAction");
+    lockSetter(protoOf("HTMLInputElement"), "formAction");
 
     // Every way to turn a string into markup or a document: the HTML setters,
     // insertAdjacentHTML, setHTMLUnsafe and setHTML on an element and a shadow

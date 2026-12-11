@@ -639,6 +639,26 @@ describe("runtime hardening", () => {
         return {};
       }
     }
+    class Navigation_ {
+      navigate(): void {}
+      reload(): void {}
+      traverseTo(): void {}
+      back(): void {}
+      forward(): void {}
+    }
+    class HTMLFormElement_ {
+      submit(): void {}
+      requestSubmit(): void {}
+    }
+    accessor(HTMLFormElement_.prototype, "action");
+    class HTMLAnchorElement_ {}
+    accessor(HTMLAnchorElement_.prototype, "href");
+    class HTMLAreaElement_ {}
+    accessor(HTMLAreaElement_.prototype, "href");
+    class HTMLButtonElement_ {}
+    accessor(HTMLButtonElement_.prototype, "formAction");
+    class HTMLInputElement_ {}
+    accessor(HTMLInputElement_.prototype, "formAction");
     class NamedNodeMap_ {
       setNamedItem(): void {}
       setNamedItemNS(): void {}
@@ -661,6 +681,13 @@ describe("runtime hardening", () => {
       DOMParser: DOMParser_,
       XSLTProcessor: XSLTProcessor_,
       NamedNodeMap: NamedNodeMap_,
+      Navigation: Navigation_,
+      HTMLFormElement: HTMLFormElement_,
+      HTMLAnchorElement: HTMLAnchorElement_,
+      HTMLAreaElement: HTMLAreaElement_,
+      HTMLButtonElement: HTMLButtonElement_,
+      HTMLInputElement: HTMLInputElement_,
+      open: () => ({}),
       MutationObserver: MutationObserver_,
       stop: () => undefined,
     };
@@ -697,7 +724,7 @@ describe("runtime hardening", () => {
     });
     step('reassigned', function () { window.WebSocket = function () {}; new window.WebSocket(); });
     out.beacon = navigator['send' + 'Beacon']('x', 'y');
-    ['link', 'iframe', 'frame', 'frameset', 'object', 'embed', 'base'].forEach(function (tag) {
+    ['link', 'iframe', 'frame', 'frameset', 'object', 'embed', 'base', 'meta', 'META'].forEach(function (tag) {
       step(tag, function () { document.createElement(tag); });
     });
     step('upper', function () { document.createElement('IFRAME'); });
@@ -754,6 +781,25 @@ describe("runtime hardening", () => {
     step('open', function () { document.open(); });
     step('execInsertHTML', function () { document.execCommand('insertHTML', false, '<b>x</b>'); });
     step('execInsertText', function () { document.execCommand('insertText', false, 'x'); });
+    step('windowOpen', function () { window.open('x'); });
+    ['navigate', 'reload', 'traverseTo', 'back', 'forward'].forEach(function (key) {
+      step('navigation.' + key, function () { new Navigation()[key]('x'); });
+    });
+    step('formSubmit', function () { new HTMLFormElement().submit(); });
+    step('formRequestSubmit', function () { new HTMLFormElement().requestSubmit(); });
+    step('formActionProp', function () { new HTMLFormElement().action = 'x'; });
+    step('anchorHrefProp', function () { new HTMLAnchorElement().href = 'x'; });
+    step('areaHrefProp', function () { new HTMLAreaElement().href = 'x'; });
+    step('buttonFormActionProp', function () { new HTMLButtonElement().formAction = 'x'; });
+    step('inputFormActionProp', function () { new HTMLInputElement().formAction = 'x'; });
+    step('hrefAttr', function () { document.createElement('a').setAttribute('href', 'ht' + 'tp://x'); });
+    step('hrefAttrNS', function () { document.createElement('a').setAttributeNS(null, 'href', 'x'); });
+    step('actionAttr', function () { document.createElement('form').setAttribute('action', 'x'); });
+    step('formactionAttr', function () { document.createElement('button').setAttribute('formaction', 'x'); });
+    step('pingAttr', function () { document.createElement('a').setAttribute('ping', 'x'); });
+    step('hrefToggle', function () { document.createElement('a').toggleAttribute('href', true); });
+    step('hrefCreate', function () { document.createAttribute('href'); });
+    step('fragmentHref', function () { document.createElement('a').setAttribute('href', '#row'); });
     step('shadow', function () { document.createElement('div').attachShadow({ mode: 'open' }); });
     window.__out = out;
   `;
@@ -800,6 +846,8 @@ describe("runtime hardening", () => {
       "object",
       "embed",
       "base",
+      "meta",
+      "META",
       "upper",
       "options",
       "prefixed",
@@ -857,6 +905,34 @@ describe("runtime hardening", () => {
     const { out } = probe();
     expectBlocked(out, ["srcCreate", "srcCreateNS", "srcNamed", "srcNamedNS"]);
     expect(out.classCreate).toBe("allowed");
+  });
+
+  it("shuts every way a script can move its frame or open a window, except location itself", () => {
+    const { out } = probe();
+    expectBlocked(out, [
+      "windowOpen",
+      "navigation.navigate",
+      "navigation.reload",
+      "navigation.traverseTo",
+      "navigation.back",
+      "navigation.forward",
+      "formSubmit",
+      "formRequestSubmit",
+      "formActionProp",
+      "anchorHrefProp",
+      "areaHrefProp",
+      "buttonFormActionProp",
+      "inputFormActionProp",
+      "hrefAttr",
+      "hrefAttrNS",
+      "actionAttr",
+      "formactionAttr",
+      "pingAttr",
+      "hrefToggle",
+      "hrefCreate",
+    ]);
+    // A fragment goes nowhere, so it is allowed.
+    expect(out.fragmentHref).toBe("allowed");
   });
 
   it("shuts every route from a string to markup or a document", () => {
