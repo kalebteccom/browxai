@@ -620,7 +620,7 @@ public sealed class WindowsTpmResetAdapterTests
                   "version": 2,
                   "desktopAlwaysAllow": [
                     { "id": "path:C:\\Tools\\Editor\\editor.exe", "added": "2026-01-01T00:00:00Z", "via": "settings" },
-                    { "id": "aumid:Contoso.Notes_8wekyb3d8bbwe!App", "added": "2026-01-01T00:00:00Z", "via": "prompt" }
+                    { "id": "aumid:Contoso.Notes_0000000000000!App", "added": "2026-01-01T00:00:00Z", "via": "prompt" }
                   ],
                   "desktopPermaban": [
                     { "id": "path:C:\\Tools\\Banned\\blocked.exe", "added": "2026-01-01T00:00:00Z" }
@@ -637,7 +637,7 @@ public sealed class WindowsTpmResetAdapterTests
             Assert.NotNull(validState.Settings);
             Assert.NotNull(lastWrite);
             Assert.Contains(@"path:C:\Tools\Editor\editor.exe", validState.Settings!.AllowedDesktopIds, StringComparer.OrdinalIgnoreCase);
-            Assert.Contains("aumid:Contoso.Notes_8wekyb3d8bbwe!App", validState.Settings.AllowedDesktopIds, StringComparer.OrdinalIgnoreCase);
+            Assert.Contains("aumid:Contoso.Notes_0000000000000!App", validState.Settings.AllowedDesktopIds, StringComparer.OrdinalIgnoreCase);
             Assert.Contains(@"path:C:\Tools\Banned\blocked.exe", validState.Settings.PermabannedDesktopIds, StringComparer.OrdinalIgnoreCase);
 
             // 2. Self-app path inside current install root is rejected fail-closed as self-app!

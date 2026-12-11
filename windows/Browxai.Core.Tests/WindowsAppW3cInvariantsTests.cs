@@ -521,7 +521,7 @@ public sealed class WindowsAppW3cInvariantsTests
         var enStrings = AppStrings.EnglishFallback;
         var longSegment = new string('a', 70);
         var longSpoofedExplorer = $@"path:C:\Users\Public\{longSegment}\{longSegment}\{longSegment}\explorer.exe";
-        const string fullAumid = "aumid:Contoso.FakeApp_8wekyb3d8bbwe!MaliciousTargetAppId";
+        const string fullAumid = "aumid:Contoso.FakeApp_0000000000000!MaliciousTargetAppId";
         Assert.True(longSpoofedExplorer.Length > 220);
 
         var baseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };

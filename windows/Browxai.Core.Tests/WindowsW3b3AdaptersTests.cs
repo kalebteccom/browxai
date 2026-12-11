@@ -797,7 +797,7 @@ public sealed class WindowsW3b3AdaptersTests
 
         // MSIX PackageRootFolder containment: strictly under %ProgramFiles%\WindowsApps\ or %SystemRoot%\SystemApps\.
         Assert.True(WindowsRegistryMsixAppsSource.IsAllowedMsixPackageRoot(
-            @"C:\Program Files\WindowsApps\Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe", @"C:\Program Files", @"C:\Windows"));
+            @"C:\Program Files\WindowsApps\Contoso.App_1.0.0.0_x64__0000000000000", @"C:\Program Files", @"C:\Windows"));
         Assert.True(WindowsRegistryMsixAppsSource.IsAllowedMsixPackageRoot(
             @"C:\Windows\SystemApps\Microsoft.Windows.Search_cw5n1h2txyewy", @"C:\Program Files", @"C:\Windows"));
         Assert.False(WindowsRegistryMsixAppsSource.IsAllowedMsixPackageRoot(
@@ -920,11 +920,14 @@ public sealed class WindowsW3b3AdaptersTests
                 [consentExe] = new("Consent UI", DesktopAppSigner.Unsigned),
             });
 
+            var highReachTerminalPfn = HighReachTables.Windows
+                .First(r => r.Category == "terminal").Entries
+                .First(e => e.Contains('_', StringComparison.Ordinal));
             var msix = new StubMsixAppsSource(
             [
-                new("Contoso.Reader_8wekyb3d8bbwe", "App", "Contoso\u2066Reader", "Contoso Corp"),
+                new("Contoso.Reader_0000000000000", "App", "Contoso\u2066Reader", "Contoso Corp"),
                 new("Kalebtec.Browxai_1234567890abc", "App", "Browxai Self", "Kalebtec"),
-                new("Microsoft.WindowsTerminal_8wekyb3d8bbwe", "App", "ms-resource:AppDisplayName", "Microsoft"),
+                new(highReachTerminalPfn, "App", "ms-resource:AppDisplayName", "Microsoft"),
             ]);
 
             var self = new WindowsRuntimeSelfIdentity(
@@ -954,13 +957,13 @@ public sealed class WindowsW3b3AdaptersTests
             Assert.Equal(InstalledAppConflictKind.Permabanned, Assert.Single(result.Apps, a => a.CanonicalIdentity.Equals($"path:{bannedExe}", StringComparison.OrdinalIgnoreCase)).Conflict);
             Assert.Equal(InstalledAppConflictKind.BuiltInPermabanned, Assert.Single(result.Apps, a => a.CanonicalIdentity.Equals($"path:{consentExe}", StringComparison.OrdinalIgnoreCase)).Conflict);
 
-            var contoso = Assert.Single(result.Apps, a => a.CanonicalIdentity == "aumid:Contoso.Reader_8wekyb3d8bbwe!App");
+            var contoso = Assert.Single(result.Apps, a => a.CanonicalIdentity == "aumid:Contoso.Reader_0000000000000!App");
             Assert.DoesNotContain('\u2066', contoso.DisplayName);
             Assert.Null(contoso.TeamId);
 
-            var terminal = Assert.Single(result.Apps, a => a.CanonicalIdentity == "aumid:Microsoft.WindowsTerminal_8wekyb3d8bbwe!App");
-            Assert.Equal("Microsoft.WindowsTerminal", terminal.DisplayName);
-            Assert.NotNull(terminal.HighReachCategory);
+            var terminal = Assert.Single(result.Apps, a => a.CanonicalIdentity.Equals($"aumid:{highReachTerminalPfn}!App", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(highReachTerminalPfn.Split('_')[0], terminal.DisplayName, StringComparer.OrdinalIgnoreCase);
+            Assert.Equal("terminal", terminal.HighReachCategory);
         }
         finally
         {
@@ -986,7 +989,7 @@ public sealed class WindowsW3b3AdaptersTests
               </Applications>
             </Package>
             """;
-        var app = Assert.Single(WindowsRegistryMsixAppsSource.ParseAppxManifestXml("Sample.Pkg_8wekyb3d8bbwe", Encoding.UTF8.GetBytes(validXml)));
+        var app = Assert.Single(WindowsRegistryMsixAppsSource.ParseAppxManifestXml("Sample.Pkg_0000000000000", Encoding.UTF8.GetBytes(validXml)));
         Assert.Equal("App", app.ApplicationId);
         Assert.Equal("Sample App", app.DisplayName);
 
@@ -995,7 +998,7 @@ public sealed class WindowsW3b3AdaptersTests
             <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///C:/Windows/win.ini"> ]>
             <Package><Applications><Application Id="App" /></Applications></Package>
             """;
-        Assert.Empty(WindowsRegistryMsixAppsSource.ParseAppxManifestXml("Sample.Pkg_8wekyb3d8bbwe", Encoding.UTF8.GetBytes(xxeXml)));
+        Assert.Empty(WindowsRegistryMsixAppsSource.ParseAppxManifestXml("Sample.Pkg_0000000000000", Encoding.UTF8.GetBytes(xxeXml)));
     }
 
     [WindowsOnlyFact]
