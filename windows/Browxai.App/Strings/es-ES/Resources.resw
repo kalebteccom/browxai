@@ -1752,9 +1752,6 @@
   <data name="windows.settings.pane.advanced" xml:space="preserve">
     <value>Avanzado</value>
   </data>
-  <data name="windows.settings.placeholder.body" xml:space="preserve">
-    <value>Los controles de {pane} todavía no están disponibles en esta vista previa. Puedes consultar los valores efectivos en Avanzado o configurarlos desde la línea de comandos.</value>
-  </data>
   <data name="windows.settings.unsaved.title" xml:space="preserve">
     <value>¿Descartar los cambios sin guardar?</value>
   </data>
@@ -2168,6 +2165,450 @@
   </data>
   <data name="windows.settings.err.generic" xml:space="preserve">
     <value>Ocurrió un problema al completar esa acción. Recarga e inténtalo de nuevo.</value>
+  </data>
+  <data name="windows.settings.widen.plugins" xml:space="preserve">
+    <value>Carga paquetes de complementos adicionales en el servicio en segundo plano de Browxai.</value>
+  </data>
+  <data name="windows.settings.widen.storage" xml:space="preserve">
+    <value>Cambia la carpeta de espacio de trabajo o de extensiones que Browxai lee y escribe.</value>
+  </data>
+  <data name="windows.settings.widen.credentials" xml:space="preserve">
+    <value>Cambia cómo Browxai accede a contraseñas guardadas, nombres de secretos o resolutores de captcha.</value>
+  </data>
+  <data name="windows.settings.widen.attach" xml:space="preserve">
+    <value>Permite que Browxai se conecte a una sesión de navegador existente o a un WebView de Android.</value>
+  </data>
+  <data name="windows.settings.widen.phones" xml:space="preserve">
+    <value>Permite que Browxai controle más dispositivos Android, apps, enlaces o límites de entrada más altos.</value>
+  </data>
+  <data name="windows.settings.err.mcp-toml-invalid" xml:space="preserve">
+    <value>El archivo de configuración de Codex tiene sintaxis TOML no válida o no compatible. Corrígelo antes de conectar Browxai.</value>
+  </data>
+  <data name="windows.settings.err.mcp-launcher-invalid" xml:space="preserve">
+    <value>Browxai rechazó escribir la entrada del cliente porque el programa iniciador debe ser un ejecutable local verificado.</value>
+  </data>
+  <data name="windows.settings.err.config-path-missing" xml:space="preserve">
+    <value>No se pudo localizar la carpeta de configuración de usuario en este equipo.</value>
+  </data>
+  <data name="windows.settings.err.nothing-to-repair" xml:space="preserve">
+    <value>No hay ninguna restricción guardada de capacidades que necesite reparación en tu archivo de configuración.</value>
+  </data>
+  <data name="windows.settings.err.repair-failed" xml:space="preserve">
+    <value>No se pudo actualizar el archivo de configuración de usuario de forma segura. Revisa el formato del archivo e inténtalo de nuevo.</value>
+  </data>
+  <data name="windows.settings.err.invalid-url" xml:space="preserve">
+    <value>Introduce una URL válida con el esquema y el servidor requeridos.</value>
+  </data>
+  <data name="windows.settings.err.invalid-number" xml:space="preserve">
+    <value>Introduce un número entero válido dentro del rango admitido.</value>
+  </data>
+  <data name="windows.settings.storage.err-overlap-state" xml:space="preserve">
+    <value>La carpeta de espacio de trabajo no puede coincidir ni superponerse con la carpeta de datos de Browxai. Elige una carpeta separada.</value>
+  </data>
+  <data name="windows.settings.storage.err-overlap-profile" xml:space="preserve">
+    <value>La carpeta de espacio de trabajo no puede ser toda tu carpeta de perfil de usuario ni una carpeta superior. Elige una subcarpeta dedicada.</value>
+  </data>
+  <data name="windows.settings.storage.err-invalid-path" xml:space="preserve">
+    <value>Introduce una ruta de carpeta local absoluta sin enlaces, comodines ni segmentos relativos.</value>
+  </data>
+  <data name="windows.settings.diagnostics.err-log-missing" xml:space="preserve">
+    <value>La carpeta o el archivo de registros de Browxai aún no existe. Inicia primero el servicio.</value>
+  </data>
+  <data name="windows.settings.diagnostics.err-log-refused" xml:space="preserve">
+    <value>Browxai rechazó abrir esa ubicación de registros porque no superó las comprobaciones de contención o enlaces.</value>
+  </data>
+  <data name="windows.settings.diagnostics.err-explorer-failed" xml:space="preserve">
+    <value>No se pudo abrir el Explorador de Windows en la carpeta de registros ahora mismo.</value>
+  </data>
+  <data name="windows.settings.tools.err-invalid-plugin" xml:space="preserve">
+    <value>Introduce un nombre de paquete npm válido en minúsculas, como @scope/plugin o nombre-plugin.</value>
+  </data>
+  <data name="windows.settings.general.err-startup-failed" xml:space="preserve">
+    <value>No se pudo actualizar el inicio con Windows. Revisa Aplicaciones de inicio en Windows e inténtalo de nuevo.</value>
+  </data>
+  <data name="windows.settings.common.save-now" xml:space="preserve">
+    <value>Guardar ahora</value>
+  </data>
+  <data name="windows.settings.common.add-placeholder" xml:space="preserve">
+    <value>Escribe un valor para añadir</value>
+  </data>
+  <data name="windows.settings.common.list-empty" xml:space="preserve">
+    <value>No hay entradas definidas.</value>
+  </data>
+  <data name="windows.settings.common.default-option" xml:space="preserve">
+    <value>Predeterminado</value>
+  </data>
+  <data name="windows.settings.overview.intro" xml:space="preserve">
+    <value>Consulta el estado en vivo del servicio en segundo plano de Browxai, el asistente de escritorio, el canal de aprobaciones y los cambios pendientes.</value>
+  </data>
+  <data name="windows.settings.overview.service-label" xml:space="preserve">
+    <value>Servicio en segundo plano</value>
+  </data>
+  <data name="windows.settings.overview.helper-label" xml:space="preserve">
+    <value>Asistente de escritorio</value>
+  </data>
+  <data name="windows.settings.overview.channel-label" xml:space="preserve">
+    <value>Canal de aprobaciones</value>
+  </data>
+  <data name="windows.settings.overview.channel-connected" xml:space="preserve">
+    <value>Conectado y autenticado</value>
+  </data>
+  <data name="windows.settings.overview.channel-waiting" xml:space="preserve">
+    <value>Esperando conexión del servicio</value>
+  </data>
+  <data name="windows.settings.overview.channel-off" xml:space="preserve">
+    <value>Inactivo</value>
+  </data>
+  <data name="windows.settings.overview.pending-label" xml:space="preserve">
+    <value>Cambios pendientes</value>
+  </data>
+  <data name="windows.settings.overview.pending-none" xml:space="preserve">
+    <value>Sin cambios sin guardar</value>
+  </data>
+  <data name="windows.settings.overview.version-label" xml:space="preserve">
+    <value>Versión de la app</value>
+  </data>
+  <data name="windows.settings.overview.quick-actions" xml:space="preserve">
+    <value>Acciones rápidas</value>
+  </data>
+  <data name="windows.settings.overview.open-health" xml:space="preserve">
+    <value>Abrir Salud</value>
+  </data>
+  <data name="windows.settings.overview.open-desktop" xml:space="preserve">
+    <value>Abrir Apps de escritorio</value>
+  </data>
+  <data name="windows.settings.health.intro" xml:space="preserve">
+    <value>Revisa las comprobaciones locales de salud de tu equipo y copia un informe sin datos privados para diagnóstico.</value>
+  </data>
+  <data name="windows.settings.health.all-clear" xml:space="preserve">
+    <value>Todas las comprobaciones locales de salud están bien.</value>
+  </data>
+  <data name="windows.settings.health.refresh" xml:space="preserve">
+    <value>Actualizar comprobaciones</value>
+  </data>
+  <data name="windows.settings.health.copy-report" xml:space="preserve">
+    <value>Copiar informe censurado</value>
+  </data>
+  <data name="windows.settings.health.copy-note" xml:space="preserve">
+    <value>Los informes censurados solo incluyen versiones, estados y códigos de comprobación. No incluyen claves, rutas, sitios ni nombres de apps.</value>
+  </data>
+  <data name="windows.settings.health.copied" xml:space="preserve">
+    <value>Informe de salud censurado copiado al portapapeles.</value>
+  </data>
+  <data name="windows.settings.health.severity-blocking" xml:space="preserve">
+    <value>Bloqueante</value>
+  </data>
+  <data name="windows.settings.health.severity-attention" xml:space="preserve">
+    <value>Atención</value>
+  </data>
+  <data name="windows.settings.health.severity-info" xml:space="preserve">
+    <value>Información</value>
+  </data>
+  <data name="windows.settings.health.fix-open-pane" xml:space="preserve">
+    <value>Abrir {pane}</value>
+  </data>
+  <data name="windows.settings.health.fix-start-service" xml:space="preserve">
+    <value>Iniciar servicio</value>
+  </data>
+  <data name="windows.settings.capabilities.intro" xml:space="preserve">
+    <value>Elige qué capacidades pueden usar las herramientas de IA conectadas. Activar capacidades de acceso amplio o de control humano requiere confirmación.</value>
+  </data>
+  <data name="windows.settings.capabilities.tier-default" xml:space="preserve">
+    <value>Capacidad predeterminada</value>
+  </data>
+  <data name="windows.settings.capabilities.tier-standard" xml:space="preserve">
+    <value>Capacidad estándar</value>
+  </data>
+  <data name="windows.settings.capabilities.tier-high-reach" xml:space="preserve">
+    <value>Capacidad de acceso amplio</value>
+  </data>
+  <data name="windows.settings.capabilities.tier-human-gate" xml:space="preserve">
+    <value>Control de aprobación humana</value>
+  </data>
+  <data name="windows.settings.capabilities.risk-high-reach" xml:space="preserve">
+    <value>Activarla otorga a los agentes de IA un acceso más amplio a datos del navegador, archivos locales o controles nativos.</value>
+  </data>
+  <data name="windows.settings.capabilities.risk-human-gate" xml:space="preserve">
+    <value>Activarla debilita u omite los controles de aprobación humana en vivo y requiere confirmación con Windows Hello.</value>
+  </data>
+  <data name="windows.settings.capabilities.risk-standard" xml:space="preserve">
+    <value>Activarla amplía las herramientas disponibles para los agentes de IA conectados.</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-title" xml:space="preserve">
+    <value>Lista guardada de capacidades en configuración de usuario</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-desc" xml:space="preserve">
+    <value>Una lista guardada anterior en tu configuración de usuario puede restringir las capacidades activadas arriba. Puedes añadir las faltantes o quitar la lista guardada de forma segura.</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-add-missing" xml:space="preserve">
+    <value>Añadir capacidades faltantes</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-remove-list" xml:space="preserve">
+    <value>Quitar lista guardada</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-status-none" xml:space="preserve">
+    <value>Ninguna lista guardada de usuario está restringiendo tus ajustes.</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-status-present" xml:space="preserve">
+    <value>La configuración guardada de usuario incluye actualmente {count} capacidades.</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-status-project" xml:space="preserve">
+    <value>También existe una lista de capacidades de proyecto que tiene prioridad para ese proyecto.</value>
+  </data>
+  <data name="windows.settings.capabilities.repair-done" xml:space="preserve">
+    <value>Se actualizó la lista guardada de capacidades en la configuración de usuario.</value>
+  </data>
+  <data name="windows.settings.browser.intro" xml:space="preserve">
+    <value>Configura el motor del navegador, canales, opciones de seguridad, selectores y valores predeterminados por sesión.</value>
+  </data>
+  <data name="windows.settings.browser.core-section" xml:space="preserve">
+    <value>Motor y opciones de inicio</value>
+  </data>
+  <data name="windows.settings.browser.security-section" xml:space="preserve">
+    <value>Aislamiento y seguridad del navegador</value>
+  </data>
+  <data name="windows.settings.browser.sandbox-warning" xml:space="preserve">
+    <value>Desactivar el entorno aislado de Chromium deshabilita el aislamiento de procesos del navegador y requiere confirmación del propietario.</value>
+  </data>
+  <data name="windows.settings.browser.web-security-warning" xml:space="preserve">
+    <value>Desactivar la seguridad web quita las protecciones de mismo origen del navegador y requiere confirmación del propietario.</value>
+  </data>
+  <data name="windows.settings.browser.selectors-section" xml:space="preserve">
+    <value>Atributos de prueba y superposiciones</value>
+  </data>
+  <data name="windows.settings.browser.session-section" xml:space="preserve">
+    <value>Valores predeterminados de sesión (configuración de usuario)</value>
+  </data>
+  <data name="windows.settings.browser.session-note" xml:space="preserve">
+    <value>Estos ajustes se guardan directamente en tu configuración de usuario y se aplican en la siguiente sesión sin reiniciar el servicio en segundo plano.</value>
+  </data>
+  <data name="windows.settings.browser.viewport-width" xml:space="preserve">
+    <value>Ancho predeterminado del área visible (px)</value>
+  </data>
+  <data name="windows.settings.browser.viewport-height" xml:space="preserve">
+    <value>Alto predeterminado del área visible (px)</value>
+  </data>
+  <data name="windows.settings.browser.session-saved" xml:space="preserve">
+    <value>Valor predeterminado de sesión guardado. Se aplica en la siguiente sesión.</value>
+  </data>
+  <data name="windows.settings.attach.intro" xml:space="preserve">
+    <value>Configura la conexión a una sesión existente de Chromium, los límites de grupo y los destinos Android WebView.</value>
+  </data>
+  <data name="windows.settings.attach.cdp-section" xml:space="preserve">
+    <value>Punto de conexión del navegador</value>
+  </data>
+  <data name="windows.settings.attach.pool-section" xml:space="preserve">
+    <value>Límites de grupo y concesión</value>
+  </data>
+  <data name="windows.settings.attach.android-section" xml:space="preserve">
+    <value>Destinos de conexión en Android</value>
+  </data>
+  <data name="windows.settings.attach.claim-risk" xml:space="preserve">
+    <value>Tomar una sesión existente permite a los agentes de IA interactuar con pestañas ya abiertas en ese navegador.</value>
+  </data>
+  <data name="windows.settings.phones.intro" xml:space="preserve">
+    <value>Configura la automatización de dispositivos móviles y los límites de seguridad por sesión.</value>
+  </data>
+  <data name="windows.settings.phones.ios-title" xml:space="preserve">
+    <value>Dispositivos y simuladores iOS (solo macOS)</value>
+  </data>
+  <data name="windows.settings.phones.ios-macos-only" xml:space="preserve">
+    <value>Las herramientas de automatización para simuladores iOS y iPhone requieren macOS y Xcode. Los ajustes de iOS están desactivados en Windows.</value>
+  </data>
+  <data name="windows.settings.phones.android-title" xml:space="preserve">
+    <value>Dispositivos Android (ADB)</value>
+  </data>
+  <data name="windows.settings.phones.android-risk" xml:space="preserve">
+    <value>Añadir dispositivos Android, apps o esquemas de enlace amplía lo que los agentes de IA pueden controlar en teléfonos conectados.</value>
+  </data>
+  <data name="windows.settings.phones.limits-expander" xml:space="preserve">
+    <value>Límites de seguridad por sesión en Android</value>
+  </data>
+  <data name="windows.settings.credentials.intro" xml:space="preserve">
+    <value>Configura gestores de contraseñas, asignaciones de sitios, resolutores de captcha y nombres de secretos guardados.</value>
+  </data>
+  <data name="windows.settings.credentials.vault-section" xml:space="preserve">
+    <value>Gestor de contraseñas y sitios</value>
+  </data>
+  <data name="windows.settings.credentials.binaries-section" xml:space="preserve">
+    <value>Rutas de comandos del proveedor</value>
+  </data>
+  <data name="windows.settings.credentials.captcha-section" xml:space="preserve">
+    <value>Resolutor de captcha</value>
+  </data>
+  <data name="windows.settings.credentials.secrets-section" xml:space="preserve">
+    <value>Estado de secretos guardados</value>
+  </data>
+  <data name="windows.settings.credentials.secrets-note" xml:space="preserve">
+    <value>Los valores secretos nunca se muestran ni se editan aquí. Solo se indica si cada secreto está definido o sin definir.</value>
+  </data>
+  <data name="windows.settings.credentials.origins-hint" xml:space="preserve">
+    <value>Una entrada por línea como cuenta=https://example.com (separa varios orígenes con espacios).</value>
+  </data>
+  <data name="windows.settings.credentials.masked-risk" xml:space="preserve">
+    <value>Desactivar la entrada oculta permite escribir secretos guardados en campos de texto normales.</value>
+  </data>
+  <data name="windows.settings.credentials.provider-risk" xml:space="preserve">
+    <value>Cambiar el gestor de contraseñas o el resolutor de captcha concede acceso a herramientas externas de credenciales.</value>
+  </data>
+  <data name="windows.settings.credentials.status-format" xml:space="preserve">
+    <value>{name}: {status}</value>
+  </data>
+  <data name="windows.settings.storage.intro" xml:space="preserve">
+    <value>Elige dónde guarda Browxai los archivos del espacio de trabajo, perfiles de navegador predeterminados y extensiones.</value>
+  </data>
+  <data name="windows.settings.storage.workspace-risk" xml:space="preserve">
+    <value>Cambiar la carpeta de espacio de trabajo cambia qué carpeta local pueden leer y escribir los agentes de IA.</value>
+  </data>
+  <data name="windows.settings.storage.workspace-hint" xml:space="preserve">
+    <value>Debe ser una carpeta local dedicada que no se superponga con los datos de Browxai ni con toda tu carpeta de perfil de usuario.</value>
+  </data>
+  <data name="windows.settings.storage.extensions-risk" xml:space="preserve">
+    <value>Cambiar la carpeta de extensiones carga extensiones del navegador desde otra carpeta local.</value>
+  </data>
+  <data name="windows.settings.storage.profile-hint" xml:space="preserve">
+    <value>Ruta absoluta opcional a una carpeta dedicada de perfil de navegador.</value>
+  </data>
+  <data name="windows.settings.diagnostics.intro" xml:space="preserve">
+    <value>Gestiona la retención de registros y abre la carpeta local de registros de Browxai de forma segura en el Explorador de Windows.</value>
+  </data>
+  <data name="windows.settings.diagnostics.retention-hint" xml:space="preserve">
+    <value>Número de días para conservar los registros de diagnóstico (0 desactiva la limpieza automática).</value>
+  </data>
+  <data name="windows.settings.diagnostics.log-section" xml:space="preserve">
+    <value>Registros del servicio en segundo plano</value>
+  </data>
+  <data name="windows.settings.diagnostics.log-path-label" xml:space="preserve">
+    <value>Ubicación de registros: {path}</value>
+  </data>
+  <data name="windows.settings.diagnostics.open-explorer" xml:space="preserve">
+    <value>Abrir en el Explorador</value>
+  </data>
+  <data name="windows.settings.diagnostics.open-explorer-help" xml:space="preserve">
+    <value>Abre el Explorador de Windows en la carpeta local verificada de registros de Browxai sin ejecutar archivos.</value>
+  </data>
+  <data name="windows.settings.diagnostics.explorer-opened" xml:space="preserve">
+    <value>Se abrieron los registros de Browxai en el Explorador de Windows.</value>
+  </data>
+  <data name="windows.settings.tools.intro" xml:space="preserve">
+    <value>Controla qué herramientas MCP se muestran, el modo de extracción estricta y los complementos npm habilitados.</value>
+  </data>
+  <data name="windows.settings.tools.profile-section" xml:space="preserve">
+    <value>Exposición de herramientas y extracción</value>
+  </data>
+  <data name="windows.settings.tools.plugins-section" xml:space="preserve">
+    <value>Complementos (nombres de paquetes npm)</value>
+  </data>
+  <data name="windows.settings.tools.plugins-hint" xml:space="preserve">
+    <value>Cada entrada debe ser un nombre de paquete npm, como @scope/plugin o nombre-plugin.</value>
+  </data>
+  <data name="windows.settings.tools.plugins-risk" xml:space="preserve">
+    <value>Añadir complementos carga paquetes npm de terceros en el servicio de Browxai y requiere confirmación del propietario.</value>
+  </data>
+  <data name="windows.settings.tools.plugins-json-readable" xml:space="preserve">
+    <value>Se detectó un archivo plugins.json en el espacio de trabajo con {count} entradas configuradas (solo información).</value>
+  </data>
+  <data name="windows.settings.tools.plugins-json-unreadable" xml:space="preserve">
+    <value>Se detectó un archivo plugins.json en el espacio de trabajo, pero no se pudo leer de forma segura.</value>
+  </data>
+  <data name="windows.settings.tools.plugins-env-note" xml:space="preserve">
+    <value>Heredados del entorno de inicio: {items}</value>
+  </data>
+  <data name="windows.settings.mcp.intro" xml:space="preserve">
+    <value>Conecta o quita el puente local de Browxai en tus clientes de IA en Windows. Otros servidores y sus secretos nunca se leen ni se muestran.</value>
+  </data>
+  <data name="windows.settings.mcp.refresh" xml:space="preserve">
+    <value>Actualizar clientes</value>
+  </data>
+  <data name="windows.settings.mcp.connect" xml:space="preserve">
+    <value>Conectar</value>
+  </data>
+  <data name="windows.settings.mcp.update" xml:space="preserve">
+    <value>Actualizar puente</value>
+  </data>
+  <data name="windows.settings.mcp.remove" xml:space="preserve">
+    <value>Quitar</value>
+  </data>
+  <data name="windows.settings.mcp.status-connected" xml:space="preserve">
+    <value>Conectado</value>
+  </data>
+  <data name="windows.settings.mcp.status-not-connected" xml:space="preserve">
+    <value>Sin conectar</value>
+  </data>
+  <data name="windows.settings.mcp.status-not-installed" xml:space="preserve">
+    <value>Cliente no detectado</value>
+  </data>
+  <data name="windows.settings.mcp.status-own-server" xml:space="preserve">
+    <value>Usa servidor independiente (se recomienda actualizar)</value>
+  </data>
+  <data name="windows.settings.mcp.status-different-path" xml:space="preserve">
+    <value>Apunta a otra ruta de Browxai</value>
+  </data>
+  <data name="windows.settings.mcp.status-disabled" xml:space="preserve">
+    <value>Desactivado en la configuración del cliente</value>
+  </data>
+  <data name="windows.settings.mcp.status-unreadable" xml:space="preserve">
+    <value>Archivo de configuración ilegible o dañado</value>
+  </data>
+  <data name="windows.settings.mcp.profile-tip" xml:space="preserve">
+    <value>Perfil de herramientas recomendado: {profile}</value>
+  </data>
+  <data name="windows.settings.mcp.action-updated" xml:space="preserve">
+    <value>Se actualizó de forma segura la configuración de {client}.</value>
+  </data>
+  <data name="windows.settings.mcp.action-removed" xml:space="preserve">
+    <value>Se quitó Browxai de {client}.</value>
+  </data>
+  <data name="windows.settings.mcp.action-no-change" xml:space="preserve">
+    <value>No hicieron falta cambios para {client}.</value>
+  </data>
+  <data name="windows.settings.mcp.config-path" xml:space="preserve">
+    <value>Archivo de configuración: {path}</value>
+  </data>
+  <data name="windows.settings.general.intro" xml:space="preserve">
+    <value>Gestiona el inicio al entrar en Windows, el idioma de la interfaz y el estado de la app.</value>
+  </data>
+  <data name="windows.settings.general.startup-title" xml:space="preserve">
+    <value>Iniciar al entrar en Windows</value>
+  </data>
+  <data name="windows.settings.general.startup-desc" xml:space="preserve">
+    <value>Inicia Browxai automáticamente cuando entras en tu cuenta de Windows.</value>
+  </data>
+  <data name="windows.settings.general.startup-consent-title" xml:space="preserve">
+    <value>¿Activar Inicio al entrar en Windows?</value>
+  </data>
+  <data name="windows.settings.general.startup-consent-body" xml:space="preserve">
+    <value>Como esta copia se ejecuta sin empaquetar, Browxai registrará una tarea de inicio de sesión de usuario estándar en el Programador de tareas para tu cuenta. Puedes quitarla aquí en cualquier momento sin permisos de administrador.</value>
+  </data>
+  <data name="windows.settings.general.startup-consent-confirm" xml:space="preserve">
+    <value>Confirmar y activar</value>
+  </data>
+  <data name="windows.settings.general.startup-open-windows" xml:space="preserve">
+    <value>Abrir Aplicaciones de inicio en Windows</value>
+  </data>
+  <data name="windows.settings.general.language-title" xml:space="preserve">
+    <value>Idioma de la interfaz</value>
+  </data>
+  <data name="windows.settings.general.language-desc" xml:space="preserve">
+    <value>Cambia de inmediato el idioma de Ajustes de Browxai para esta sesión.</value>
+  </data>
+  <data name="windows.settings.general.language-en" xml:space="preserve">
+    <value>Inglés (English)</value>
+  </data>
+  <data name="windows.settings.general.language-es" xml:space="preserve">
+    <value>Español</value>
+  </data>
+  <data name="windows.settings.general.setup-title" xml:space="preserve">
+    <value>Configurar de nuevo</value>
+  </data>
+  <data name="windows.settings.general.setup-desc" xml:space="preserve">
+    <value>La configuración inicial guiada aún no está disponible en esta compilación.</value>
+  </data>
+  <data name="windows.settings.general.updates-title" xml:space="preserve">
+    <value>Actualizaciones</value>
+  </data>
+  <data name="windows.settings.general.updates-desc" xml:space="preserve">
+    <value>Las actualizaciones se gestionan mediante Microsoft Store cuando se instala desde la tienda. La búsqueda manual de actualizaciones no está disponible en esta compilación.</value>
   </data>
   <data name="windows.settings.title.capabilities-enabled" xml:space="preserve">
     <value>Capacidades</value>

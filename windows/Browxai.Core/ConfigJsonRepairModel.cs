@@ -60,6 +60,12 @@ public sealed record CapabilityRepairResult(CapabilityRepairPlan? Plan, Capabili
 
 public enum StoreOnlyOperationalKey { ActionTimeoutMs, DefaultDevice, DefaultViewport }
 
+public sealed record StoreOnlyOperationalValues(
+    int? ActionTimeoutMs = null,
+    string? DefaultDevice = null,
+    int? DefaultViewportWidth = null,
+    int? DefaultViewportHeight = null);
+
 public sealed record StoreOnlyKeyEditPlan(
     StoreOnlyOperationalKey Key,
     string ConfigKeyName,
@@ -131,6 +137,45 @@ public static class ConfigJsonRepairModel
             if (scope == "user") userCaps = caps; else projectCaps = caps;
         }
         return SavedConfigParseResult.Ok(new SavedCapabilityLists(userCaps, projectCaps));
+    }
+
+    public static StoreOnlyOperationalValues ReadStoreOnlyOperationalValues(ReadOnlySpan<byte> utf8Bytes)
+    {
+        if (utf8Bytes.IsEmpty) return new StoreOnlyOperationalValues();
+        using var doc = ParseStrictSyntaxAllowDuplicateKeys(utf8Bytes);
+        if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object) return new StoreOnlyOperationalValues();
+        var rootProps = LastWinsProperties(doc.RootElement);
+        if (!rootProps.TryGetValue("user", out var rawUser) || rawUser.ValueKind != JsonValueKind.Object)
+            return new StoreOnlyOperationalValues();
+        var userProps = LastWinsProperties(rawUser);
+
+        int? timeoutMs = null;
+        if (userProps.TryGetValue("actionTimeoutMs", out var rawTimeout))
+        {
+            var res = SettingsValidators.ValidateJsonValue("action-timeout-ms", rawTimeout);
+            if (res.IsValid) timeoutMs = res.Value!.IntValue;
+        }
+
+        string? defaultDevice = null;
+        if (userProps.TryGetValue("defaultDevice", out var rawDevice))
+        {
+            var res = SettingsValidators.ValidateJsonValue("non-empty-string", rawDevice);
+            if (res.IsValid) defaultDevice = res.Value!.StringValue;
+        }
+
+        int? vpW = null;
+        int? vpH = null;
+        if (userProps.TryGetValue("defaultViewport", out var rawVp))
+        {
+            var res = SettingsValidators.ValidateJsonValue("viewport", rawVp);
+            if (res.IsValid)
+            {
+                vpW = res.Value!.ViewportWidth;
+                vpH = res.Value!.ViewportHeight;
+            }
+        }
+
+        return new StoreOnlyOperationalValues(timeoutMs, defaultDevice, vpW, vpH);
     }
 
     public static CapabilityRepairResult PlanCapabilityRepair(

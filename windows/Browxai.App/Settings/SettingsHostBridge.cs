@@ -12,9 +12,10 @@ using Browxai.Platform.Windows;
 namespace Browxai.App.Settings;
 
 /// <summary>
-/// Immutable snapshot loaded by <see cref="SettingsWindow"/> and its panes from the
+/// Immutable snapshot loaded by <see cref="SettingsWindow"/> and its 16 panes from the
 /// digest-pinned helper seal store, <c>daemon-settings.json</c>, <c>daemon-effective.json</c>,
-/// and <c>desktop-app-usage.json</c>.
+/// <c>desktop-app-usage.json</c>, <c>config.json</c>, MCP client configs, startup registration,
+/// and live <see cref="DoctorFindingsModel"/> checks.
 /// </summary>
 public sealed record SettingsHostSnapshot(
     DaemonSettings FileSettings,
@@ -35,7 +36,21 @@ public sealed record SettingsHostSnapshot(
     bool DesktopListsOutOfSync,
     string? LastPersistWarningCode,
     string? LastRollbackErrorCode,
-    string? ReadErrorCode);
+    string? ReadErrorCode,
+    DaemonRuntimeState DaemonState,
+    DesktopHelperRuntimeState HelperState,
+    bool OperatorChannelConnected,
+    bool OperatorChannelEnabled,
+    string AppVersion,
+    StartupRegistrationMode StartupMode,
+    WindowsStartupState StartupState,
+    ConfigJsonReadOutcome? UserConfig,
+    StoreOnlyOperationalValues StoreOnlyValues,
+    IReadOnlyList<McpClientInspectionOutcome> McpClients,
+    IReadOnlyList<DoctorFindingSpec> HealthFindings,
+    string DaemonLogPath,
+    WorkspacePluginsJsonSummary WorkspacePlugins,
+    IReadOnlyList<string> InheritedEnvPlugins);
 
 /// <summary>
 /// Result of a settings write including whether the daemon was restarted or live desktop
@@ -48,14 +63,18 @@ public sealed record SettingsSaveOutcome(
 
 /// <summary>
 /// Thin coordinator contract connecting <see cref="SettingsWindow"/>, its dialogs, and
-/// its panes to <see cref="Host.HostCoordinator"/> without duplicating supervisor/writer state.
+/// all 16 panes to <see cref="Host.HostCoordinator"/> and W3b3 platform adapters.
 /// </summary>
 public interface ISettingsHostBridge
 {
     AppStrings Strings { get; }
+    string CurrentLanguageCode { get; }
     WindowsRuntimeSelfIdentity? SelfIdentity { get; }
     bool IsConfigReadOnly { get; }
     event Action<bool>? DesktopListsOutOfSyncChanged;
+    event Action? LanguageChanged;
+
+    void SetLanguage(string languageCode);
     Task<SettingsHostSnapshot> LoadSnapshotAsync(CancellationToken ct = default);
     OwnerAuthProofResult AuthenticateOwner(nint parentHwnd, string reason, string changeDigest);
     Task<SettingsSaveOutcome> WriteSettingsAsync(
@@ -73,21 +92,58 @@ public interface ISettingsHostBridge
         IReadOnlyList<string> existingAlwaysAllowIds,
         IReadOnlyList<string> existingPermabanIds,
         CancellationToken ct = default);
+
+    Task<bool> StartDaemonAsync(CancellationToken ct = default);
+    Task<ConfigJsonRepairWriteResult> RepairUserConfigCapabilitiesAsync(
+        byte[]? expectedBeforeBytes,
+        IReadOnlyList<string> ceiling,
+        CapabilityRepairMode mode,
+        CancellationToken ct = default);
+    Task<ConfigJsonStoreOnlyWriteResult> WriteStoreOnlyOperationalKeyAsync(
+        byte[]? expectedBeforeBytes,
+        StoreOnlyOperationalKey key,
+        SettingValue? newValue,
+        CancellationToken ct = default);
+    PathGuardResult ValidateStorageWorkspacePath(string? candidatePath);
+    SafeLogRevealOutcome RevealDiagnosticsLog();
+    Task<IReadOnlyList<McpClientInspectionOutcome>> InspectMcpClientsAsync(CancellationToken ct = default);
+    Task<McpClientWriteResult> ApplyMcpClientOperationAsync(
+        WindowsMcpClientId clientId,
+        McpConfigOperation operation,
+        string? expectedBeforeSha256Hex,
+        CancellationToken ct = default);
+    Task<StartupApplyResult> ApplyStartupToggleAsync(
+        bool desiredEnabled,
+        nint parentHwnd,
+        CancellationToken ct = default);
+    Task OpenWindowsStartupSettingsAsync(CancellationToken ct = default);
 }
 
 /// <summary>
 /// Production <see cref="ISettingsHostBridge"/> backed by <see cref="Host.HostCoordinator"/>
-/// callbacks so settings reads, sealed writes, TPM resets, and installed-app scans share the
-/// single managed writer slot, authenticator, and daemon lifecycle.
+/// callbacks plus <see cref="ConfigJsonRepairAdapter"/>, <see cref="McpClientConfigAdapter"/>,
+/// <see cref="SafeLogRevealAdapter"/>, and <see cref="StartupRegistration"/>.
 /// </summary>
 public sealed class SettingsHostBridge : ISettingsHostBridge
 {
     private readonly string _stateDirectory;
+    private readonly Func<AppStrings> _getStrings;
+    private readonly Func<string> _getLanguageCode;
+    private readonly Action<string> _setLanguageCode;
     private readonly Func<bool> _isConfigReadOnly;
     private readonly Func<bool> _desktopListsOutOfSync;
     private readonly Func<string?> _lastPersistWarningCode;
     private readonly Func<string?> _lastRollbackErrorCode;
     private readonly Func<IReadOnlyList<string>> _enforcedPermaban;
+    private readonly Func<DaemonRuntimeState> _getDaemonState;
+    private readonly Func<DesktopHelperRuntimeState> _getHelperState;
+    private readonly Func<(bool Connected, bool Enabled)> _getOperatorChannelState;
+    private readonly string _appVersion;
+    private readonly StartupRegistrationMode _startupMode;
+    private readonly Func<CancellationToken, Task<WindowsStartupState>> _queryStartupState;
+    private readonly Func<bool, nint, CancellationToken, Task<StartupApplyResult>> _applyStartupToggle;
+    private readonly Func<CancellationToken, Task> _openWindowsStartupSettings;
+    private readonly Func<CancellationToken, Task<bool>> _startDaemon;
     private readonly Func<CancellationToken, Task<(DaemonSettingsReadOutcome? Outcome, bool IsFallbackRead)>> _readSettings;
     private readonly Func<CancellationToken, Task<HelperSealStatusOutcome?>> _probeSealStatus;
     private readonly Func<byte[]?, DaemonSettings, OwnerAuthProof?, bool, CancellationToken, Task<SettingsSaveOutcome>> _writeSettings;
@@ -95,20 +151,38 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
     private readonly Func<nint, string, string, OwnerAuthProofResult> _authenticateOwner;
     private readonly Func<DesktopAppUsage> _readUsage;
 
-    public AppStrings Strings { get; }
+    private readonly ConfigJsonRepairAdapter? _configRepairAdapter;
+    private readonly McpClientConfigAdapter _mcpClientAdapter;
+    private readonly SafeLogRevealAdapter _logRevealAdapter;
+    private readonly string? _bridgeExecutablePath;
+
+    public AppStrings Strings => _getStrings();
+    public string CurrentLanguageCode => _getLanguageCode();
     public WindowsRuntimeSelfIdentity? SelfIdentity { get; }
     public bool IsConfigReadOnly => _isConfigReadOnly();
     public event Action<bool>? DesktopListsOutOfSyncChanged;
+    public event Action? LanguageChanged;
 
     public SettingsHostBridge(
-        AppStrings strings,
+        Func<AppStrings> getStrings,
+        Func<string> getLanguageCode,
+        Action<string> setLanguageCode,
         string stateDirectory,
         WindowsRuntimeSelfIdentity? selfIdentity,
+        string appVersion,
+        StartupRegistrationMode startupMode,
         Func<bool> isConfigReadOnly,
         Func<bool> desktopListsOutOfSync,
         Func<string?> lastPersistWarningCode,
         Func<string?> lastRollbackErrorCode,
         Func<IReadOnlyList<string>> enforcedPermaban,
+        Func<DaemonRuntimeState> getDaemonState,
+        Func<DesktopHelperRuntimeState> getHelperState,
+        Func<(bool Connected, bool Enabled)> getOperatorChannelState,
+        Func<CancellationToken, Task<WindowsStartupState>> queryStartupState,
+        Func<bool, nint, CancellationToken, Task<StartupApplyResult>> applyStartupToggle,
+        Func<CancellationToken, Task> openWindowsStartupSettings,
+        Func<CancellationToken, Task<bool>> startDaemon,
         Func<CancellationToken, Task<(DaemonSettingsReadOutcome? Outcome, bool IsFallbackRead)>> readSettings,
         Func<CancellationToken, Task<HelperSealStatusOutcome?>> probeSealStatus,
         Func<byte[]?, DaemonSettings, OwnerAuthProof?, bool, CancellationToken, Task<SettingsSaveOutcome>> writeSettings,
@@ -116,42 +190,73 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         Func<nint, string, string, OwnerAuthProofResult> authenticateOwner,
         Func<DesktopAppUsage> readUsage)
     {
-        Strings = strings;
+        _getStrings = getStrings;
+        _getLanguageCode = getLanguageCode;
+        _setLanguageCode = setLanguageCode;
         _stateDirectory = stateDirectory;
         SelfIdentity = selfIdentity;
+        _appVersion = appVersion;
+        _startupMode = startupMode;
         _isConfigReadOnly = isConfigReadOnly;
         _desktopListsOutOfSync = desktopListsOutOfSync;
         _lastPersistWarningCode = lastPersistWarningCode;
         _lastRollbackErrorCode = lastRollbackErrorCode;
         _enforcedPermaban = enforcedPermaban;
+        _getDaemonState = getDaemonState;
+        _getHelperState = getHelperState;
+        _getOperatorChannelState = getOperatorChannelState;
+        _queryStartupState = queryStartupState;
+        _applyStartupToggle = applyStartupToggle;
+        _openWindowsStartupSettings = openWindowsStartupSettings;
+        _startDaemon = startDaemon;
         _readSettings = readSettings;
         _probeSealStatus = probeSealStatus;
         _writeSettings = writeSettings;
         _resetKeyFamily = resetKeyFamily;
         _authenticateOwner = authenticateOwner;
         _readUsage = readUsage;
+
+        var defaultConfigPath = ConfigJsonRepairAdapter.ResolveDefaultUserConfigPath();
+        _configRepairAdapter = !string.IsNullOrWhiteSpace(defaultConfigPath)
+            ? new ConfigJsonRepairAdapter(defaultConfigPath, isConfigReadOnlyProvider: _isConfigReadOnly)
+            : null;
+        _mcpClientAdapter = new McpClientConfigAdapter(isConfigReadOnlyProvider: _isConfigReadOnly);
+        _logRevealAdapter = new SafeLogRevealAdapter(allowedRootDir: _stateDirectory);
+        _bridgeExecutablePath = ResolveBridgeExecutablePath();
     }
 
     internal void NotifyDesktopListsOutOfSyncChanged(bool outOfSync) =>
         DesktopListsOutOfSyncChanged?.Invoke(outOfSync);
 
+    public void SetLanguage(string languageCode)
+    {
+        var normalized = string.Equals(languageCode, "es", StringComparison.OrdinalIgnoreCase) ? "es" : "en";
+        if (string.Equals(_getLanguageCode(), normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        _setLanguageCode(normalized);
+        LanguageChanged?.Invoke();
+    }
+
     public async Task<SettingsHostSnapshot> LoadSnapshotAsync(CancellationToken ct = default)
     {
         var (readOutcome, isFallbackRead) = await _readSettings(ct).ConfigureAwait(false);
         var sealStatus = await _probeSealStatus(ct).ConfigureAwait(false);
+        var startupState = await _queryStartupState(ct).ConfigureAwait(false);
         var effective = ReadEffectiveRecord();
         var usage = _readUsage();
 
         var envPermaban = SplitProcessEnvList(DaemonEnvHandoffModel.DesktopPermabanEnvKey);
         var envAllows = SplitProcessEnvList(DaemonEnvHandoffModel.DesktopAppsEnvKey);
+        var envPlugins = SplitProcessEnvList("BROWX_PLUGINS");
 
         var fileSettings = readOutcome?.ParsedSettings?.Clone()
             ?? new DaemonSettings { Version = DaemonSettings.VersionV2 };
         var sealVerification = readOutcome?.SealVerification ?? DesktopSealVerification.NoAllowsToSeal;
         var health = readOutcome?.SealStoreHealth ?? SealStoreHealthState.MissingOrUnreadableFailClosed;
         var strength = sealStatus?.Strength ?? readOutcome?.SealKeyStrength ?? effective?.SettingsFile.SealKeyStrength;
-        var aclPosture = sealStatus?.KeyAclPosture
-            ?? effective?.SettingsFile.SealKeyAclPosture;
+        var aclPosture = sealStatus?.KeyAclPosture ?? effective?.SettingsFile.SealKeyAclPosture;
 
         var verifiedBans = sealStatus?.VerifiedPermaban
             ?? readOutcome?.VerifiedPermaban
@@ -163,6 +268,31 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
         var onDiskBans = fileSettings.PermabannedDesktopIds;
         var observed = sealStatus?.ToTpmResetObservedStatus(onDiskBans, envPermaban);
         var effectiveFallback = isFallbackRead || readOutcome is null || !readOutcome.Ok;
+
+        var userConfig = _configRepairAdapter?.ReadCurrent();
+        var storeOnly = userConfig is { Ok: true, RawBytes: not null }
+            ? ConfigJsonRepairModel.ReadStoreOnlyOperationalValues(userConfig.RawBytes)
+            : new StoreOnlyOperationalValues();
+
+        var mcpClients = await Task.Run(
+            () => _mcpClientAdapter.InspectAllClients(_bridgeExecutablePath, includeHidden: false),
+            ct).ConfigureAwait(false);
+
+        var daemonState = _getDaemonState();
+        var helperState = _getHelperState();
+        var (opConnected, opEnabled) = _getOperatorChannelState();
+        var logPath = Path.Combine(_stateDirectory, "Logs", "browxai.log");
+        var workspacePlugins = InspectWorkspacePluginsJson(fileSettings, effective);
+        var findings = EvaluateDoctorFindings(
+            fileSettings,
+            effective,
+            userConfig,
+            mcpClients,
+            daemonState,
+            helperState,
+            opConnected,
+            opEnabled,
+            effectiveFallback);
 
         return new SettingsHostSnapshot(
             FileSettings: fileSettings,
@@ -183,7 +313,21 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
             DesktopListsOutOfSync: _desktopListsOutOfSync(),
             LastPersistWarningCode: _lastPersistWarningCode(),
             LastRollbackErrorCode: _lastRollbackErrorCode(),
-            ReadErrorCode: readOutcome is { Ok: false } ? readOutcome.ErrorCode : null);
+            ReadErrorCode: readOutcome is { Ok: false } ? readOutcome.ErrorCode : null,
+            DaemonState: daemonState,
+            HelperState: helperState,
+            OperatorChannelConnected: opConnected,
+            OperatorChannelEnabled: opEnabled,
+            AppVersion: _appVersion,
+            StartupMode: _startupMode,
+            StartupState: startupState,
+            UserConfig: userConfig,
+            StoreOnlyValues: storeOnly,
+            McpClients: mcpClients,
+            HealthFindings: findings,
+            DaemonLogPath: logPath,
+            WorkspacePlugins: workspacePlugins,
+            InheritedEnvPlugins: envPlugins);
     }
 
     public OwnerAuthProofResult AuthenticateOwner(nint parentHwnd, string reason, string changeDigest) =>
@@ -225,6 +369,203 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
                 existingPermabanIds: mergedBans,
                 ct: ct),
             ct);
+    }
+
+    public Task<bool> StartDaemonAsync(CancellationToken ct = default) => _startDaemon(ct);
+
+    public Task<ConfigJsonRepairWriteResult> RepairUserConfigCapabilitiesAsync(
+        byte[]? expectedBeforeBytes,
+        IReadOnlyList<string> ceiling,
+        CapabilityRepairMode mode,
+        CancellationToken ct = default)
+    {
+        if (_isConfigReadOnly())
+        {
+            return Task.FromResult(ConfigJsonRepairWriteResult.Fail("config-readonly"));
+        }
+        if (_configRepairAdapter is null)
+        {
+            return Task.FromResult(ConfigJsonRepairWriteResult.Fail("missing-config-root"));
+        }
+        return _configRepairAdapter.RepairCapabilitiesAsync(expectedBeforeBytes, ceiling, mode, ct);
+    }
+
+    public Task<ConfigJsonStoreOnlyWriteResult> WriteStoreOnlyOperationalKeyAsync(
+        byte[]? expectedBeforeBytes,
+        StoreOnlyOperationalKey key,
+        SettingValue? newValue,
+        CancellationToken ct = default)
+    {
+        if (_isConfigReadOnly())
+        {
+            return Task.FromResult(ConfigJsonStoreOnlyWriteResult.Fail("config-readonly"));
+        }
+        if (_configRepairAdapter is null)
+        {
+            return Task.FromResult(ConfigJsonStoreOnlyWriteResult.Fail("missing-config-root"));
+        }
+        return _configRepairAdapter.WriteStoreOnlyOperationalKeyAsync(expectedBeforeBytes, key, newValue, ct);
+    }
+
+    public PathGuardResult ValidateStorageWorkspacePath(string? candidatePath) =>
+        SafeLogRevealAdapter.ResolveAndValidateWindowsStorageWorkspacePath(
+            candidatePath: candidatePath,
+            fallbackLocalAppDataBrowxaiDir: _stateDirectory);
+
+    public SafeLogRevealOutcome RevealDiagnosticsLog()
+    {
+        var logFile = Path.Combine(_stateDirectory, "Logs", "browxai.log");
+        var fileOutcome = _logRevealAdapter.RevealLogTarget(logFile);
+        if (fileOutcome.Ok || !string.Equals(fileOutcome.ErrorCode, "target-not-found", StringComparison.Ordinal))
+        {
+            return fileOutcome;
+        }
+        var logsDir = Path.Combine(_stateDirectory, "Logs");
+        return _logRevealAdapter.RevealLogTarget(logsDir);
+    }
+
+    public Task<IReadOnlyList<McpClientInspectionOutcome>> InspectMcpClientsAsync(CancellationToken ct = default) =>
+        Task.Run(() => _mcpClientAdapter.InspectAllClients(_bridgeExecutablePath, includeHidden: false), ct);
+
+    public Task<McpClientWriteResult> ApplyMcpClientOperationAsync(
+        WindowsMcpClientId clientId,
+        McpConfigOperation operation,
+        string? expectedBeforeSha256Hex,
+        CancellationToken ct = default)
+    {
+        if (_isConfigReadOnly())
+        {
+            return Task.FromResult(McpClientWriteResult.Fail(clientId, _mcpClientAdapter.ResolveClientConfigPath(clientId), "config-readonly"));
+        }
+        return _mcpClientAdapter.ApplyOperationAsync(clientId, operation, _bridgeExecutablePath, expectedBeforeSha256Hex, ct);
+    }
+
+    public Task<StartupApplyResult> ApplyStartupToggleAsync(
+        bool desiredEnabled,
+        nint parentHwnd,
+        CancellationToken ct = default) =>
+        _applyStartupToggle(desiredEnabled, parentHwnd, ct);
+
+    public Task OpenWindowsStartupSettingsAsync(CancellationToken ct = default) =>
+        _openWindowsStartupSettings(ct);
+
+    private IReadOnlyList<DoctorFindingSpec> EvaluateDoctorFindings(
+        DaemonSettings fileSettings,
+        DaemonEffectiveRecord? effective,
+        ConfigJsonReadOutcome? userConfig,
+        IReadOnlyList<McpClientInspectionOutcome> mcpClients,
+        DaemonRuntimeState daemonState,
+        DesktopHelperRuntimeState helperState,
+        bool opConnected,
+        bool opEnabled,
+        bool isFallbackRead)
+    {
+        var effectiveCaps = fileSettings.Capabilities ?? Capabilities.Defaults;
+        var savedNarrows = userConfig is { Ok: true, Lists.User: not null }
+            && effectiveCaps.Any(c => !userConfig.Lists.User.Contains(c, StringComparer.Ordinal));
+        var connectedClients = mcpClients
+            .Where(c => c.Status.Kind == McpClientConfigStatusKind.Connected)
+            .Select(c => c.Descriptor.DisplayName)
+            .ToList();
+        var staleClients = mcpClients
+            .Where(c => c.Status.Kind is McpClientConfigStatusKind.DifferentPath or McpClientConfigStatusKind.Unreadable)
+            .Select(c => c.Descriptor.DisplayName)
+            .ToList();
+        var ownServerClients = mcpClients
+            .Where(c => c.Status.Kind == McpClientConfigStatusKind.OwnServer)
+            .Select(c => c.Descriptor.DisplayName)
+            .ToList();
+
+        var channelFact = !opEnabled
+            ? DoctorApprovalsChannelFact.OffFailed
+            : opConnected
+                ? DoctorApprovalsChannelFact.Ready
+                : DoctorApprovalsChannelFact.Waiting;
+
+        var facts = new DoctorFacts
+        {
+            Platform = DoctorFindingPlatform.Windows,
+            InstallKind = DoctorInstallKind.App,
+            AppInstalled = true,
+            ServiceRegistered = true,
+            ServiceRunning = daemonState.Status == DaemonRuntimeStatus.Running,
+            ServiceAnswering = daemonState.Status == DaemonRuntimeStatus.Running,
+            CapabilitiesEffective = effectiveCaps,
+            HelperRunning = helperState.Status == DesktopHelperStatus.Running,
+            ApprovalsChannel = channelFact,
+            ClientsConnected = connectedClients,
+            ClientsStale = staleClients,
+            ClientsOwnServer = ownServerClients,
+            SettingsFailedClosed = isFallbackRead || effective?.SettingsFile.HandoffStatus == EffectiveHandoffStatus.FailClosed,
+            SettingsSavedListNarrows = savedNarrows,
+            DesktopAppsListed = fileSettings.AllowedDesktopIds.Count,
+        };
+
+        return DoctorFindingsModel.FindingsFrom(facts, DoctorFindingSurface.App);
+    }
+
+    private WorkspacePluginsJsonSummary InspectWorkspacePluginsJson(
+        DaemonSettings fileSettings,
+        DaemonEffectiveRecord? effective)
+    {
+        string? workspaceDir = null;
+        if (fileSettings.Settings.TryGetValue("storage.workspace", out var wsVal) && !string.IsNullOrWhiteSpace(wsVal.StringValue))
+        {
+            workspaceDir = wsVal.StringValue;
+        }
+        else if (effective is not null
+            && effective.Entries.TryGetValue("storage.workspace", out var effWs)
+            && !effWs.Redacted
+            && !string.IsNullOrWhiteSpace(effWs.Value))
+        {
+            workspaceDir = effWs.Value;
+        }
+
+        if (string.IsNullOrWhiteSpace(workspaceDir))
+        {
+            return new WorkspacePluginsJsonSummary(Exists: false, Readable: false, PluginCount: 0);
+        }
+
+        var pathCheck = ValidateStorageWorkspacePath(workspaceDir);
+        if (!pathCheck.Allowed || string.IsNullOrEmpty(pathCheck.CanonicalPath))
+        {
+            return new WorkspacePluginsJsonSummary(Exists: false, Readable: false, PluginCount: 0);
+        }
+
+        var pluginsPath = Path.Combine(pathCheck.CanonicalPath, "plugins.json");
+        var read = WindowsPrivateSettingsFileStore.Default.ReadBounded(pluginsPath, SettingsWindowModel.MaxWorkspacePluginsJsonBytes);
+        if (!read.Exists)
+        {
+            return new WorkspacePluginsJsonSummary(Exists: false, Readable: false, PluginCount: 0);
+        }
+        if (!read.Ok || read.Bytes is null)
+        {
+            return new WorkspacePluginsJsonSummary(Exists: true, Readable: false, PluginCount: 0, DisplayPath: pluginsPath);
+        }
+        return SettingsWindowModel.ParseWorkspacePluginsJsonSummary(read.Bytes, pluginsPath);
+    }
+
+    private static string? ResolveBridgeExecutablePath()
+    {
+        var candidates = new[]
+        {
+            Path.Combine(AppContext.BaseDirectory, "Resources", "bin", "browxai.exe"),
+            Path.Combine(AppContext.BaseDirectory, "browxai.exe"),
+            Environment.ProcessPath,
+        };
+        foreach (var candidate in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(candidate) || !File.Exists(candidate))
+            {
+                continue;
+            }
+            var (canonical, err) = McpClientsWindowsModel.ValidateBridgeExecutablePath(candidate);
+            if (err is null && canonical is not null)
+            {
+                return canonical;
+            }
+        }
+        return null;
     }
 
     private DaemonEffectiveRecord? ReadEffectiveRecord()

@@ -18,10 +18,11 @@ using WinRT.Interop;
 namespace Browxai.App.Settings;
 
 /// <summary>
-/// Single-instance WinUI 3 Companion Settings window (RFC 0023 / RFC 0025 / RFC 0028 W3c1).
+/// Single-instance WinUI 3 Companion Settings window (RFC 0023 / RFC 0025 / RFC 0028 W3c1 + W3c2).
 /// Flat solid <c>SolidBackgroundFillColorSecondaryBrush</c> shell (zero backdrop blur, zero embedded browser),
-/// 16 <see cref="SettingsWindowModel.Panes"/>, sidebar search, H5 <c>BROWX_CONFIG_READONLY</c> banner,
-/// batched Apply/Discard via <see cref="SettingsEditSession"/>, and real Win32 <see cref="WindowHandle"/>.
+/// all 16 live <see cref="SettingsWindowModel.Panes"/>, sidebar search, H5 <c>BROWX_CONFIG_READONLY</c> banner,
+/// batched Apply/Discard via <see cref="SettingsEditSession"/>, in-memory EN/ES switching, and real Win32
+/// <see cref="WindowHandle"/>.
 /// </summary>
 public sealed partial class SettingsWindow : Window
 {
@@ -51,11 +52,26 @@ public sealed partial class SettingsWindow : Window
     };
 
     private readonly ISettingsHostBridge _bridge;
-    private readonly AppStrings _strings;
     private readonly Dictionary<SettingsWindowPane, NavigationViewItem> _navItems = new();
-    private readonly DesktopAppsPane _desktopAppsPane;
-    private readonly ApprovalsPane _approvalsPane;
-    private readonly AdvancedPane _advancedPane;
+    private readonly Dictionary<SettingsWindowPane, UserControl> _paneControls = new();
+
+    private AppStrings _strings;
+    private OverviewPane _overviewPane = null!;
+    private HealthPane _healthPane = null!;
+    private CapabilitiesPane _capabilitiesPane = null!;
+    private DesktopAppsPane _desktopAppsPane = null!;
+    private ApprovalsPane _approvalsPane = null!;
+    private SitesPane _sitesPane = null!;
+    private BrowserPane _browserPane = null!;
+    private AttachPane _attachPane = null!;
+    private PhonesPane _phonesPane = null!;
+    private CredentialsPane _credentialsPane = null!;
+    private StoragePane _storagePane = null!;
+    private DiagnosticsPane _diagnosticsPane = null!;
+    private ToolsPane _toolsPane = null!;
+    private McpClientsPane _mcpClientsPane = null!;
+    private GeneralSettingsPane _generalSettingsPane = null!;
+    private AdvancedPane _advancedPane = null!;
 
     private SettingsHostSnapshot? _snapshot;
     private SettingsEditSession? _session;
@@ -72,6 +88,35 @@ public sealed partial class SettingsWindow : Window
         _currentPane = initialPane;
         InitializeComponent();
 
+        _bridge.LanguageChanged += OnBridgeLanguageChanged;
+        Closed += (_, _) => _bridge.LanguageChanged -= OnBridgeLanguageChanged;
+
+        BuildAllPanes();
+        ConfigureWindow();
+        AppWindow.Closing += OnAppWindowClosing;
+        BindLocalizedChrome();
+        BuildNavigationItems();
+        SelectPane(_currentPane);
+        ObserveUiTask(ReloadSnapshotAsync());
+    }
+
+    private void BuildAllPanes()
+    {
+        PaneHostGrid.Children.Clear();
+        _paneControls.Clear();
+
+        _overviewPane = new OverviewPane(_bridge);
+        _overviewPane.NavigateRequested += SelectPane;
+        _overviewPane.ApplyRequested += () => ObserveUiTask(OpenApplyDialogAsync());
+
+        _healthPane = new HealthPane(_bridge);
+        _healthPane.NavigateRequested += SelectPane;
+        _healthPane.ReloadRequested += () => ObserveUiTask(ReloadSnapshotAsync());
+
+        _capabilitiesPane = new CapabilitiesPane(_bridge);
+        _capabilitiesPane.PendingStateChanged += UpdatePendingBar;
+        _capabilitiesPane.ReloadRequested += () => ObserveUiTask(ReloadSnapshotAsync());
+
         _desktopAppsPane = new DesktopAppsPane(_bridge);
         _desktopAppsPane.PendingStateChanged += UpdatePendingBar;
         _desktopAppsPane.OpenTpmResetRequested += () => ObserveUiTask(OpenTpmResetDialogAsync());
@@ -80,22 +125,79 @@ public sealed partial class SettingsWindow : Window
         _approvalsPane = new ApprovalsPane(_bridge);
         _approvalsPane.PendingStateChanged += UpdatePendingBar;
 
+        _sitesPane = new SitesPane(_bridge);
+        _sitesPane.PendingStateChanged += UpdatePendingBar;
+
+        _browserPane = new BrowserPane(_bridge);
+        _browserPane.PendingStateChanged += UpdatePendingBar;
+        _browserPane.ReloadRequested += () => ObserveUiTask(ReloadSnapshotAsync());
+
+        _attachPane = new AttachPane(_bridge);
+        _attachPane.PendingStateChanged += UpdatePendingBar;
+
+        _phonesPane = new PhonesPane(_bridge);
+        _phonesPane.PendingStateChanged += UpdatePendingBar;
+
+        _credentialsPane = new CredentialsPane(_bridge);
+        _credentialsPane.PendingStateChanged += UpdatePendingBar;
+
+        _storagePane = new StoragePane(_bridge);
+        _storagePane.PendingStateChanged += UpdatePendingBar;
+
+        _diagnosticsPane = new DiagnosticsPane(_bridge);
+        _diagnosticsPane.PendingStateChanged += UpdatePendingBar;
+
+        _toolsPane = new ToolsPane(_bridge);
+        _toolsPane.PendingStateChanged += UpdatePendingBar;
+
+        _mcpClientsPane = new McpClientsPane(_bridge);
+
+        _generalSettingsPane = new GeneralSettingsPane(_bridge);
+
         _advancedPane = new AdvancedPane(_bridge);
         _advancedPane.PendingStateChanged += UpdatePendingBar;
         _advancedPane.OpenTpmResetRequested += () => ObserveUiTask(OpenTpmResetDialogAsync());
         _advancedPane.ApplyRequested += () => ObserveUiTask(OpenApplyDialogAsync());
         _advancedPane.ConfirmDiscardBeforeImportAsync = ConfirmDiscardUnsavedChangesAsync;
 
-        PaneHostGrid.Children.Add(_desktopAppsPane);
-        PaneHostGrid.Children.Add(_approvalsPane);
-        PaneHostGrid.Children.Add(_advancedPane);
+        RegisterPane(SettingsWindowPane.Overview, _overviewPane);
+        RegisterPane(SettingsWindowPane.Health, _healthPane);
+        RegisterPane(SettingsWindowPane.Capabilities, _capabilitiesPane);
+        RegisterPane(SettingsWindowPane.DesktopApps, _desktopAppsPane);
+        RegisterPane(SettingsWindowPane.Approvals, _approvalsPane);
+        RegisterPane(SettingsWindowPane.Sites, _sitesPane);
+        RegisterPane(SettingsWindowPane.Browser, _browserPane);
+        RegisterPane(SettingsWindowPane.Attach, _attachPane);
+        RegisterPane(SettingsWindowPane.Phones, _phonesPane);
+        RegisterPane(SettingsWindowPane.Credentials, _credentialsPane);
+        RegisterPane(SettingsWindowPane.Storage, _storagePane);
+        RegisterPane(SettingsWindowPane.Diagnostics, _diagnosticsPane);
+        RegisterPane(SettingsWindowPane.Tools, _toolsPane);
+        RegisterPane(SettingsWindowPane.McpClients, _mcpClientsPane);
+        RegisterPane(SettingsWindowPane.GeneralSettings, _generalSettingsPane);
+        RegisterPane(SettingsWindowPane.Advanced, _advancedPane);
+    }
 
-        ConfigureWindow();
-        AppWindow.Closing += OnAppWindowClosing;
+    private void RegisterPane(SettingsWindowPane pane, UserControl control)
+    {
+        _paneControls[pane] = control;
+        PaneHostGrid.Children.Add(control);
+    }
+
+    private void OnBridgeLanguageChanged()
+    {
+        _strings = _bridge.Strings;
         BindLocalizedChrome();
         BuildNavigationItems();
+        BuildAllPanes();
+        if (_snapshot is not null)
+        {
+            UpdateReadOnlyBanner(_snapshot.IsConfigReadOnly);
+            UpdateFallbackBanner(_snapshot.IsFallbackRead);
+        }
+        BindActivePanes();
+        UpdatePendingBar();
         SelectPane(_currentPane);
-        ObserveUiTask(ReloadSnapshotAsync());
     }
 
     public void SelectPane(SettingsWindowPane pane)
@@ -219,26 +321,34 @@ public sealed partial class SettingsWindow : Window
 
     private void ShowActivePane(SettingsWindowPane pane)
     {
-        _desktopAppsPane.Visibility = pane == SettingsWindowPane.DesktopApps ? Visibility.Visible : Visibility.Collapsed;
-        _approvalsPane.Visibility = pane == SettingsWindowPane.Approvals ? Visibility.Visible : Visibility.Collapsed;
-        _advancedPane.Visibility = pane == SettingsWindowPane.Advanced ? Visibility.Visible : Visibility.Collapsed;
-
-        var isLive = pane is SettingsWindowPane.DesktopApps or SettingsWindowPane.Approvals or SettingsWindowPane.Advanced;
-        PlaceholderScrollViewer.Visibility = isLive ? Visibility.Collapsed : Visibility.Visible;
-        if (!isLive)
+        foreach (var (key, control) in _paneControls)
         {
-            var paneTitle = LocalizedPaneTitle(pane);
-            PlaceholderTitleText.Text = paneTitle;
-            PlaceholderBodyText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.placeholder.body",
-                new Dictionary<string, string>(StringComparer.Ordinal) { ["pane"] = paneTitle });
+            control.Visibility = key == pane ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (pane == SettingsWindowPane.Overview && _snapshot is not null && _session is not null)
+        {
+            _overviewPane.BindState(_snapshot, _session);
         }
     }
 
     private void BindActivePanes()
     {
         if (_snapshot is null || _session is null) return;
+        _overviewPane.BindState(_snapshot, _session);
+        _healthPane.BindState(_snapshot);
+        _capabilitiesPane.BindState(_snapshot, _session);
         _desktopAppsPane.BindState(_snapshot, _session);
         _approvalsPane.BindState(_snapshot, _session);
+        _sitesPane.BindState(_snapshot, _session);
+        _browserPane.BindState(_snapshot, _session);
+        _attachPane.BindState(_snapshot, _session);
+        _phonesPane.BindState(_snapshot, _session);
+        _credentialsPane.BindState(_snapshot, _session);
+        _storagePane.BindState(_snapshot, _session);
+        _diagnosticsPane.BindState(_snapshot, _session);
+        _toolsPane.BindState(_snapshot, _session);
+        _mcpClientsPane.BindState(_snapshot);
+        _generalSettingsPane.BindState(_snapshot, WindowHandle);
         _advancedPane.BindState(_snapshot, _session, WindowHandle);
     }
 
@@ -249,6 +359,10 @@ public sealed partial class SettingsWindow : Window
         var hasPending = _session is { HasPendingChanges: true };
         ApplyButton.IsEnabled = canMutate && hasPending;
         DiscardButton.IsEnabled = canMutate && hasPending;
+        if (_snapshot is not null && _session is not null && _currentPane == SettingsWindowPane.Overview)
+        {
+            _overviewPane.BindState(_snapshot, _session);
+        }
         if (!hasPending) { PendingSummaryText.Text = string.Empty; return; }
 
         var count = Math.Max(1, diffs.Count);

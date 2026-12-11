@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Browxai.Core;
 using Browxai.Platform.Windows;
 using Microsoft.Windows.ApplicationModel.Resources;
@@ -17,6 +18,11 @@ namespace Browxai.App.Host;
 /// </summary>
 public static class LocalizedAppStrings
 {
+    public static string DetectInitialLanguageCode() =>
+        CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase)
+            ? "es"
+            : "en";
+
     /// <summary>
     /// Create an <see cref="AppStrings"/> instance backed by MRT Core <see cref="ResourceLoader"/>,
     /// falling back gracefully to <see cref="AppStrings.EnglishFallback"/> when PRI resources are
@@ -43,6 +49,40 @@ public static class LocalizedAppStrings
         catch
         {
             return AppStrings.EnglishFallback;
+        }
+    }
+
+    /// <summary>
+    /// Create an in-memory <see cref="AppStrings"/> bound to an explicit language (<c>"en"</c> or <c>"es"</c>)
+    /// via MRT Core <see cref="ResourceManager"/> + <see cref="ResourceContext"/> so the General pane
+    /// language switch takes effect immediately in memory even under H5 read-only mode.
+    /// </summary>
+    public static AppStrings CreateForLanguage(string languageCode)
+    {
+        var normalized = string.Equals(languageCode, "es", StringComparison.OrdinalIgnoreCase) ? "es-ES" : "en-US";
+        try
+        {
+            var manager = new ResourceManager();
+            var context = manager.CreateResourceContext();
+            context.QualifierValues["Language"] = normalized;
+            var map = manager.MainResourceMap.GetSubtree("Resources");
+            return AppStrings.FromResourceLoader(loaderKey =>
+            {
+                try
+                {
+                    var candidate = map.TryGetValue(loaderKey, context);
+                    var value = candidate?.ValueAsString;
+                    return string.IsNullOrEmpty(value) ? null : value;
+                }
+                catch
+                {
+                    return null;
+                }
+            });
+        }
+        catch
+        {
+            return normalized == "en-US" ? AppStrings.EnglishFallback : CreateDefault();
         }
     }
 

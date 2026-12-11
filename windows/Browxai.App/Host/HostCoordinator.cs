@@ -28,7 +28,8 @@ namespace Browxai.App.Host;
 public sealed class HostCoordinator : IAsyncDisposable, IDisposable
 {
     private readonly DispatcherQueue _dispatcher;
-    private readonly AppStrings _strings;
+    private AppStrings _strings;
+    private string _languageCode;
     private readonly StartupRegistrationMode _packagingMode;
     private readonly WindowsRuntimeSelfIdentity? _selfIdentity;
     private readonly string _appVersion;
@@ -78,6 +79,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
     {
         ArgumentNullException.ThrowIfNull(dispatcher);
         _dispatcher = dispatcher;
+        _languageCode = LocalizedAppStrings.DetectInitialLanguageCode();
         _strings = LocalizedAppStrings.CreateDefault();
         (_packagingMode, _selfIdentity) = MsixStartupTaskBackend.DetectPackagingAndSelfIdentity();
         _appVersion = ResolveAppVersion();
@@ -929,14 +931,25 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         }
 
         var bridge = new SettingsHostBridge(
-            strings: _strings,
+            getStrings: () => _strings,
+            getLanguageCode: () => _languageCode,
+            setLanguageCode: SetLanguageForUi,
             stateDirectory: _stateDirectory,
             selfIdentity: _selfIdentity,
+            appVersion: _appVersion,
+            startupMode: _packagingMode,
             isConfigReadOnly: () => _supervisor?.IsConfigReadOnly == true,
             desktopListsOutOfSync: () => DesktopListsOutOfSync,
             lastPersistWarningCode: () => LastPersistWarningCode,
             lastRollbackErrorCode: () => LastRollbackErrorCode,
             enforcedPermaban: () => _supervisor?.LastEnforcedPermaban ?? [],
+            getDaemonState: () => _daemonState,
+            getHelperState: () => _helperState,
+            getOperatorChannelState: () => (_boundOperatorServer?.IsReady == true, _boundOperatorServer is not null),
+            queryStartupState: QueryStartupStateForUiAsync,
+            applyStartupToggle: ApplyStartupToggleForSettingsAsync,
+            openWindowsStartupSettings: _ => OpenWindowsSettingsUriAsync(StartupTaskModel.WindowsStartupSettingsUri),
+            startDaemon: _ => StartDaemonActionAsync(),
             readSettings: ReadSettingsForUiAsync,
             probeSealStatus: ProbeSealStatusForUiAsync,
             writeSettings: WriteSettingsForUiAsync,
@@ -956,6 +969,83 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         _settingsBridge = bridge;
         _settingsWindow = window;
         window.Activate();
+    }
+
+    private void SetLanguageForUi(string languageCode)
+    {
+        var normalized = string.Equals(languageCode, "es", StringComparison.OrdinalIgnoreCase) ? "es" : "en";
+        _languageCode = normalized;
+        _strings = LocalizedAppStrings.CreateForLanguage(normalized);
+        RefreshTrayUi();
+    }
+
+    private async Task<WindowsStartupState> QueryStartupStateForUiAsync(CancellationToken ct)
+    {
+        if (_startupRegistration is null)
+        {
+            return _startupState;
+        }
+        var state = await _startupRegistration.QueryStateAsync(ct).ConfigureAwait(false);
+        EnqueueUi(() =>
+        {
+            _startupState = state;
+            RefreshTrayUi();
+        });
+        return state;
+    }
+
+    private async Task<StartupApplyResult> ApplyStartupToggleForSettingsAsync(
+        bool desiredEnabled,
+        nint parentHwnd,
+        CancellationToken ct)
+    {
+        if (_startupRegistration is null || _authenticator is null)
+        {
+            var unavailableDecision = StartupTaskModel.PlanToggle(_packagingMode, _startupState, desiredEnabled, strings: _strings);
+            return new StartupApplyResult(false, _startupState, unavailableDecision, "msix-backend-unavailable");
+        }
+
+        OwnerAuthProof? proof = null;
+        string? exePath = null;
+        if (_packagingMode == StartupRegistrationMode.UnpackagedTaskScheduler && desiredEnabled)
+        {
+            exePath = Environment.ProcessPath;
+            var resolved = string.IsNullOrWhiteSpace(exePath)
+                ? null
+                : WindowsPathResolver.Default.ResolveFinalCanonicalPath(exePath);
+            if (resolved is null || !resolved.Ok || string.IsNullOrEmpty(resolved.CanonicalPath))
+            {
+                var pathDecision = StartupTaskModel.PlanToggle(_packagingMode, _startupState, desiredEnabled, explicitUserOptIn: true, unpackagedExecutablePath: null, strings: _strings);
+                return new StartupApplyResult(false, _startupState, pathDecision, "invalid-executable-path");
+            }
+            exePath = resolved.CanonicalPath;
+
+            var digest = StartupTaskModel.ComputeUnpackagedEnableDigest(exePath);
+            var authResult = await Task.Run(() => _authenticator.AuthenticateForOwnerProof(
+                parentHwnd,
+                StartupTaskModel.UnpackagedEnableAuthReason,
+                digest), ct).ConfigureAwait(false);
+            if (!authResult.IsAuthenticated || authResult.Proof is null)
+            {
+                var authDecision = StartupTaskModel.PlanToggle(_packagingMode, _startupState, desiredEnabled, explicitUserOptIn: true, unpackagedExecutablePath: exePath, ownerAuthProof: null, strings: _strings);
+                return new StartupApplyResult(false, _startupState, authDecision, "owner-auth-required");
+            }
+            proof = authResult.Proof;
+        }
+
+        var result = await _startupRegistration.ApplyToggleAsync(
+            desiredEnabled: desiredEnabled,
+            explicitUserOptIn: true,
+            unpackagedExecutablePath: exePath,
+            ownerAuthProof: proof,
+            ct: ct).ConfigureAwait(false);
+
+        EnqueueUi(() =>
+        {
+            _startupState = result.ResultingState;
+            RefreshTrayUi();
+        });
+        return result;
     }
 
     private OwnerAuthProofResult AuthenticateOwnerForUi(nint parentHwnd, string reason, string changeDigest)

@@ -61,17 +61,44 @@ public sealed class WindowsAppW3cInvariantsTests
             "InstalledAppPickerDialog.xaml",
             "InstalledAppPickerDialog.xaml.cs",
             "SettingsHostBridge.cs",
+            Path.Combine("Panes", "SettingsPaneHelpers.cs"),
+            Path.Combine("Panes", "OverviewPane.xaml"),
+            Path.Combine("Panes", "OverviewPane.xaml.cs"),
+            Path.Combine("Panes", "HealthPane.xaml"),
+            Path.Combine("Panes", "HealthPane.xaml.cs"),
+            Path.Combine("Panes", "CapabilitiesPane.xaml"),
+            Path.Combine("Panes", "CapabilitiesPane.xaml.cs"),
             Path.Combine("Panes", "DesktopAppsPane.xaml"),
             Path.Combine("Panes", "DesktopAppsPane.xaml.cs"),
             Path.Combine("Panes", "ApprovalsPane.xaml"),
             Path.Combine("Panes", "ApprovalsPane.xaml.cs"),
+            Path.Combine("Panes", "SitesPane.xaml"),
+            Path.Combine("Panes", "SitesPane.xaml.cs"),
+            Path.Combine("Panes", "BrowserPane.xaml"),
+            Path.Combine("Panes", "BrowserPane.xaml.cs"),
+            Path.Combine("Panes", "AttachPane.xaml"),
+            Path.Combine("Panes", "AttachPane.xaml.cs"),
+            Path.Combine("Panes", "PhonesPane.xaml"),
+            Path.Combine("Panes", "PhonesPane.xaml.cs"),
+            Path.Combine("Panes", "CredentialsPane.xaml"),
+            Path.Combine("Panes", "CredentialsPane.xaml.cs"),
+            Path.Combine("Panes", "StoragePane.xaml"),
+            Path.Combine("Panes", "StoragePane.xaml.cs"),
+            Path.Combine("Panes", "DiagnosticsPane.xaml"),
+            Path.Combine("Panes", "DiagnosticsPane.xaml.cs"),
+            Path.Combine("Panes", "ToolsPane.xaml"),
+            Path.Combine("Panes", "ToolsPane.xaml.cs"),
+            Path.Combine("Panes", "McpClientsPane.xaml"),
+            Path.Combine("Panes", "McpClientsPane.xaml.cs"),
+            Path.Combine("Panes", "GeneralSettingsPane.xaml"),
+            Path.Combine("Panes", "GeneralSettingsPane.xaml.cs"),
             Path.Combine("Panes", "AdvancedPane.xaml"),
             Path.Combine("Panes", "AdvancedPane.xaml.cs"),
         };
 
         foreach (var rel in requiredFiles)
         {
-            Assert.True(File.Exists(Path.Combine(SettingsDir, rel)), $"Missing W3c1 file: Settings/{rel}");
+            Assert.True(File.Exists(Path.Combine(SettingsDir, rel)), $"Missing W3c1/W3c2 file: Settings/{rel}");
         }
 
         var hexColorRx = new Regex(@"#[0-9A-Fa-f]{6,8}\b", RegexOptions.CultureInvariant);
@@ -605,5 +632,126 @@ public sealed class WindowsAppW3cInvariantsTests
 
         Assert.True(AppStrings.EnglishFallbackTable.ContainsKey("windows.settings.advanced.machine-env-hint"));
         Assert.Contains("System properties", AppStrings.EnglishFallbackTable["windows.settings.advanced.machine-env-hint"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AllSixteenPanesAreLiveWithZeroPlaceholdersAndEnforceW3c2SecurityAndUxInvariants()
+    {
+        var winXaml = File.ReadAllText(Path.Combine(SettingsDir, "SettingsWindow.xaml"));
+        var winCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "SettingsWindow.xaml.cs")));
+
+        // Zero W3c2 placeholders remain anywhere in SettingsWindow or AppStrings.
+        Assert.DoesNotContain("PlaceholderScrollViewer", winXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("PlaceholderTitleText", winXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("PlaceholderBodyText", winXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("windows.settings.placeholder.body", winCs, StringComparison.Ordinal);
+        Assert.False(AppStrings.EnglishFallbackTable.ContainsKey("windows.settings.placeholder.body"));
+
+        // Every single one of the 16 SettingsWindowPane enum values is registered live.
+        foreach (var pane in Enum.GetValues<SettingsWindowPane>())
+        {
+            Assert.Contains($"RegisterPane(SettingsWindowPane.{pane},", winCs, StringComparison.Ordinal);
+        }
+
+        // Diagnostics & MCP Clients panes never call ShellExecute or Process.Start directly.
+        foreach (var rel in new[] { "DiagnosticsPane.xaml.cs", "McpClientsPane.xaml.cs", "StoragePane.xaml.cs", "CapabilitiesPane.xaml.cs" })
+        {
+            var code = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", rel)));
+            Assert.DoesNotContain("ShellExecute", code, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Process.Start", code, StringComparison.Ordinal);
+            Assert.DoesNotContain("cmd.exe", code, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Credentials pane strictly shows H3 "set"/"not set" and never stages hard-line secrets.
+        var credCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "CredentialsPane.xaml.cs")));
+        Assert.Contains("FormatCredentialPresence", credCs, StringComparison.Ordinal);
+        Assert.Contains("windows.settings.advanced.value-set", credCs, StringComparison.Ordinal);
+        Assert.Contains("windows.settings.advanced.value-not-set", credCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("StageString(\"credentials.oathtoolSeeds\"", credCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("StageString(\"credentials.captchaApiKey\"", credCs, StringComparison.Ordinal);
+
+        // Phones pane explicitly marks iOS macOS-only on Windows and provides Android limits Expander.
+        var phonesCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "PhonesPane.xaml.cs")));
+        Assert.Contains("windows.settings.phones.ios-macos-only", phonesCs, StringComparison.Ordinal);
+        Assert.Contains("new Expander", phonesCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("StageString(\"phones.ios", phonesCs, StringComparison.Ordinal);
+
+        // General pane requires explicit consent for unpackaged startup and never promises "the next update".
+        var generalCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "Panes", "GeneralSettingsPane.xaml.cs")));
+        Assert.Contains("ConfirmUnpackagedStartupConsentAsync", generalCs, StringComparison.Ordinal);
+        Assert.Contains("OpenWindowsStartupSettingsAsync", generalCs, StringComparison.Ordinal);
+        Assert.Contains("SetLanguage", generalCs, StringComparison.Ordinal);
+        foreach (var val in AppStrings.EnglishFallbackTable.Values)
+        {
+            Assert.DoesNotContain("the next update", val, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // SettingsHostBridge wires ConfigJsonRepairAdapter, McpClientConfigAdapter (both with explicit
+        // isConfigReadOnlyProvider), SafeLogRevealAdapter, and DoctorFindingsModel.
+        var bridgeCs = StripComments(File.ReadAllText(Path.Combine(SettingsDir, "SettingsHostBridge.cs")));
+        Assert.Contains("new ConfigJsonRepairAdapter(defaultConfigPath, isConfigReadOnlyProvider:", bridgeCs, StringComparison.Ordinal);
+        Assert.Contains("new McpClientConfigAdapter(isConfigReadOnlyProvider:", bridgeCs, StringComparison.Ordinal);
+        Assert.Contains("new SafeLogRevealAdapter(", bridgeCs, StringComparison.Ordinal);
+        Assert.Contains("ResolveAndValidateWindowsStorageWorkspacePath(", bridgeCs, StringComparison.Ordinal);
+        Assert.Contains("DoctorFindingsModel.FindingsFrom(", bridgeCs, StringComparison.Ordinal);
+
+        // Every pane XAML has zero nested ListView inside ScrollViewer.
+        foreach (var xamlFile in SettingsFiles(".xaml"))
+        {
+            var text = File.ReadAllText(xamlFile);
+            if (text.Contains("<ScrollViewer", StringComparison.Ordinal))
+            {
+                Assert.DoesNotContain("<ListView", text, StringComparison.Ordinal);
+            }
+        }
+    }
+
+    [Fact]
+    public void StoreOnlyOperationalReaderWorkspacePluginsSummaryAndW3c2ErrorMappingsWorkCleanly()
+    {
+        var cfgJson = System.Text.Encoding.UTF8.GetBytes(
+            """{ "user": { "actionTimeoutMs": 15000, "defaultDevice": "Desktop Chrome", "defaultViewport": { "width": 1440, "height": 900 } } }""");
+        var sv = ConfigJsonRepairModel.ReadStoreOnlyOperationalValues(cfgJson);
+        Assert.Equal(15000, sv.ActionTimeoutMs);
+        Assert.Equal("Desktop Chrome", sv.DefaultDevice);
+        Assert.Equal(1440, sv.DefaultViewportWidth);
+        Assert.Equal(900, sv.DefaultViewportHeight);
+
+        var malformedSv = ConfigJsonRepairModel.ReadStoreOnlyOperationalValues(System.Text.Encoding.UTF8.GetBytes("{not-json"));
+        Assert.Null(malformedSv.ActionTimeoutMs);
+        Assert.Null(malformedSv.DefaultDevice);
+
+        var pluginsReadable = SettingsWindowModel.ParseWorkspacePluginsJsonSummary(
+            System.Text.Encoding.UTF8.GetBytes("""{ "plugins": ["a", "b", "c"] }"""));
+        Assert.True(pluginsReadable.Exists);
+        Assert.True(pluginsReadable.Readable);
+        Assert.Equal(3, pluginsReadable.PluginCount);
+
+        var pluginsBad = SettingsWindowModel.ParseWorkspacePluginsJsonSummary(
+            System.Text.Encoding.UTF8.GetBytes("not-json"));
+        Assert.True(pluginsBad.Exists);
+        Assert.False(pluginsBad.Readable);
+
+        var en = AppStrings.EnglishFallback;
+        var extraCodes = new[]
+        {
+            "invalid-toml",
+            "script-shim-refused",
+            "nothing-to-repair",
+            "workspace-overlaps-browxai-state",
+            "workspace-overlaps-user-profile",
+            "outside-log-root",
+            "target-not-found",
+            "shell-open-failed",
+            "invalid-npm-package-name",
+            "invalid-action-timeout",
+            "task-scheduler-register-failed",
+        };
+        foreach (var code in extraCodes)
+        {
+            var rendered = SettingsLocalizationModel.FormatUserFacingError(en, code);
+            Assert.False(string.IsNullOrWhiteSpace(rendered));
+            Assert.DoesNotContain(code, rendered, StringComparison.OrdinalIgnoreCase);
+        }
     }
 }

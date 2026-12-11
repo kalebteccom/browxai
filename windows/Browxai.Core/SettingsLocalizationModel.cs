@@ -207,10 +207,52 @@ public static class SettingsLocalizationModel
             "seal-reset-indeterminate-timeout" => strings.Text("windows.settings.tpm-reset.indeterminate"),
             "post-replace-dacl-rolled-back" => strings.Text("windows.settings.desktop.rollback-warning"),
             "post-replace-dacl-warning" => strings.Text("windows.settings.desktop.persist-warning"),
-            "reparse-point-refused" or "file-acl-or-reparse-refused" or "file-owner-mismatch" =>
+            "reparse-point-refused" or "file-acl-or-reparse-refused" or "file-owner-mismatch" or "hardlink-refused" or "owner-mismatch" =>
                 strings.Text("windows.settings.err.file-safety"),
-            "file-too-large" or "invalid-json" or "invalid-file" or "unsupported-version" or "unknown-key" =>
+            "file-too-large" or "invalid-json" or "invalid-file" or "unsupported-version" or "unknown-key" or "malformed" or "root-not-object" or "servers-not-object" or "duplicate-key" =>
                 strings.Text("windows.settings.err.import-invalid"),
+            "invalid-toml" or "unsupported-toml-layout" or "duplicate-section" =>
+                strings.Text("windows.settings.err.mcp-toml-invalid"),
+            "script-shim-refused" or "non-exe-launcher-refused" or "invalid-launcher-path" or "missing-launcher" =>
+                strings.Text("windows.settings.err.mcp-launcher-invalid"),
+            "missing-config-root" or "invalid-config-path" =>
+                strings.Text("windows.settings.err.config-path-missing"),
+            "nothing-to-repair" or "nothing-to-change" =>
+                strings.Text("windows.settings.err.nothing-to-repair"),
+            "unknown-ceiling-name" or "edit-failed" or "transform-failed" =>
+                strings.Text("windows.settings.err.repair-failed"),
+            "workspace-overlaps-browxai-state" =>
+                strings.Text("windows.settings.storage.err-overlap-state"),
+            "workspace-overlaps-user-profile" =>
+                strings.Text("windows.settings.storage.err-overlap-profile"),
+            "invalid-workspace-path" or "path-not-absolute" or "path-not-normalized" or "path-too-broad" or "invalid-path" =>
+                strings.Text("windows.settings.storage.err-invalid-path"),
+            "invalid-log-path" or "target-not-found" or "target-open-failed" or "target-stat-failed" =>
+                strings.Text("windows.settings.diagnostics.err-log-missing"),
+            "outside-log-root" or "target-not-allowlisted" or "invalid-target-kind" or "reveal-refused" =>
+                strings.Text("windows.settings.diagnostics.err-log-refused"),
+            "shell-open-failed" or "com-init-failed" or "pidl-create-failed" or "pidl-child-failed" or "final-path-query-failed" =>
+                strings.Text("windows.settings.diagnostics.err-explorer-failed"),
+            "invalid-scope-origin" =>
+                strings.Text("sites.validation.invalid-origin"),
+            "url-userinfo-not-allowed" =>
+                strings.Text("sites.validation.userinfo"),
+            "invalid-scheme" =>
+                strings.Text("sites.validation.invalid-scheme"),
+            "invalid-url" or "non-loopback-host" or "loopback-host" or "https-required" =>
+                strings.Text("windows.settings.err.invalid-url"),
+            "duplicate-item" =>
+                strings.Text("sites.validation.duplicate"),
+            "too-many-items" =>
+                strings.Text("sites.validation.too-many"),
+            "invalid-npm-package-name" =>
+                strings.Text("windows.settings.tools.err-invalid-plugin"),
+            "invalid-action-timeout" or "invalid-viewport" or "invalid-positive-int" or "invalid-non-negative-int" =>
+                strings.Text("windows.settings.err.invalid-number"),
+            "invalid-android-package" or "invalid-secret-name" or "invalid-account" or "invalid-channel" or "invalid-firefox-channel" or "empty-string" or "empty-list" or "string-too-long" or "invalid-list-item" or "not-a-list" or "not-an-object" or "not-a-boolean" =>
+                strings.Text("windows.settings.err.invalid-value"),
+            "task-scheduler-register-failed" or "task-scheduler-remove-failed" or "msix-backend-unavailable" or "invalid-executable-path" or "elevation-refused" or "invalid-user-sid" =>
+                strings.Text("windows.settings.general.err-startup-failed"),
             "hard-line-key" or "non-exportable-key" =>
                 strings.Text("windows.settings.err.import-restricted"),
             "invalid-int" or "invalid-setting-value" or "invalid-proposal" =>
@@ -261,6 +303,14 @@ public static class SettingsLocalizationModel
                 strings.Text("windows.settings.widen.sites"),
             "desktop.humanIdleMs" or "desktop.maxInputsPerSecond" or "desktop.maxInputs" or "desktop.maxLaunches" or "desktop.maxFocus" =>
                 strings.Text("windows.settings.widen.desktop-limits"),
+            "tools.plugins" => strings.Text("windows.settings.widen.plugins"),
+            "storage.workspace" or "storage.extensionsDir" => strings.Text("windows.settings.widen.storage"),
+            "credentials.provider" or "credentials.origins" or "credentials.oathtoolBin" or "credentials.onePasswordBin" or "credentials.bitwardenBin" or "credentials.lastpassBin" or "credentials.captchaProvider" or "credentials.captchaApiBase" or "credentials.nativeSecretNames" or "credentials.requireMaskedInput" =>
+                strings.Text("windows.settings.widen.credentials"),
+            "attach.cdpEndpoint" or "attach.claimExisting" or "attach.androidWebviewApp" =>
+                strings.Text("windows.settings.widen.attach"),
+            "phones.androidDeviceAllowlist" or "phones.androidDeviceApps" or "phones.androidDeviceUrlSchemes" or "phones.androidDeviceMaxInstalls" or "phones.androidDeviceMaxLaunches" or "phones.androidDeviceMaxDeepLinks" or "phones.androidDeviceMaxInputs" or "phones.androidDeviceMaxInputsPerSecond" =>
+                strings.Text("windows.settings.widen.phones"),
             _ => strings.Text(
                 "windows.settings.widen.generic-setting",
                 new Dictionary<string, string>(StringComparer.Ordinal)

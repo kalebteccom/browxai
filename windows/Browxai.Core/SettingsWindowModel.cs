@@ -142,6 +142,12 @@ public sealed record PhonesPlatformSupport(
     bool IosMacosOnly,
     bool AndroidSupported);
 
+public sealed record WorkspacePluginsJsonSummary(
+    bool Exists,
+    bool Readable,
+    int PluginCount,
+    string? DisplayPath = null);
+
 /// <summary>
 /// Pure state, search, diff, H5 read-only lock, Desktop Apps, Advanced, Storage,
 /// Diagnostics, Credentials, Phones, and Health models for the W3 Windows Companion
@@ -522,6 +528,42 @@ public static class SettingsWindowModel
     {
         var cleaned = OperatorPromptModel.SanitizeOneLine(raw, 64);
         return string.IsNullOrEmpty(cleaned) ? "unknown" : cleaned;
+    }
+
+    public const int MaxWorkspacePluginsJsonBytes = 256 * 1024;
+    public const int MaxReportedWorkspacePluginCount = 256;
+
+    /// <summary>
+    /// Parse a bounded workspace <c>plugins.json</c> payload strictly for read-only
+    /// informational display in Tools (returns exists + bounded count when readable;
+    /// fails closed to <c>Readable: false</c> on malformed or oversized payloads).
+    /// </summary>
+    public static WorkspacePluginsJsonSummary ParseWorkspacePluginsJsonSummary(
+        ReadOnlySpan<byte> utf8Bytes,
+        string? displayPath = null)
+    {
+        if (utf8Bytes.IsEmpty || utf8Bytes.Length > MaxWorkspacePluginsJsonBytes)
+            return new WorkspacePluginsJsonSummary(Exists: true, Readable: false, PluginCount: 0, DisplayPath: displayPath);
+        using var doc = StrictJson.ParseStrict(utf8Bytes);
+        if (doc is null)
+            return new WorkspacePluginsJsonSummary(Exists: true, Readable: false, PluginCount: 0, DisplayPath: displayPath);
+
+        if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            var count = Math.Min(doc.RootElement.GetArrayLength(), MaxReportedWorkspacePluginCount);
+            return new WorkspacePluginsJsonSummary(Exists: true, Readable: true, PluginCount: count, DisplayPath: displayPath);
+        }
+        if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object)
+        {
+            if (doc.RootElement.TryGetProperty("plugins", out var pluginsEl)
+                && pluginsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                var count = Math.Min(pluginsEl.GetArrayLength(), MaxReportedWorkspacePluginCount);
+                return new WorkspacePluginsJsonSummary(Exists: true, Readable: true, PluginCount: count, DisplayPath: displayPath);
+            }
+            return new WorkspacePluginsJsonSummary(Exists: true, Readable: true, PluginCount: 0, DisplayPath: displayPath);
+        }
+        return new WorkspacePluginsJsonSummary(Exists: true, Readable: false, PluginCount: 0, DisplayPath: displayPath);
     }
 }
 

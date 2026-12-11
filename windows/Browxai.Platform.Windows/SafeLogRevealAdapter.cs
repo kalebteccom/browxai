@@ -319,6 +319,37 @@ public sealed class SafeLogRevealAdapter
             isReparsePoint: isReparse);
     }
 
+    /// <summary>
+    /// Resolve canonical Windows known-folder roots via <c>SHGetKnownFolderPath</c>
+    /// (never trusting spoofable environment variables) and validate <paramref name="candidatePath"/>
+    /// via <see cref="ResolveAndValidateStorageWorkspacePath"/>.
+    /// </summary>
+    public static PathGuardResult ResolveAndValidateWindowsStorageWorkspacePath(
+        string? candidatePath,
+        string? fallbackLocalAppDataBrowxaiDir = null,
+        IWindowsPathResolver? pathResolver = null)
+    {
+        var localAppDataBrowxai = OperatingSystem.IsWindows()
+            ? WindowsPathResolver.GetCanonicalLocalAppDataBrowxaiDir()
+            : fallbackLocalAppDataBrowxaiDir;
+        var roamingBase = OperatingSystem.IsWindows()
+            ? WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdRoamingAppData)
+            : Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var appDataBrowxai = string.IsNullOrWhiteSpace(roamingBase)
+            ? null
+            : Path.Combine(roamingBase.TrimEnd('\\', '/'), "browxai");
+        var userProfile = OperatingSystem.IsWindows()
+            ? WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdProfile)
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        return ResolveAndValidateStorageWorkspacePath(
+            candidatePath: candidatePath,
+            localAppDataBrowxaiDir: localAppDataBrowxai,
+            appDataBrowxaiDir: appDataBrowxai,
+            userProfileDir: userProfile,
+            pathResolver: pathResolver);
+    }
+
     [SupportedOSPlatform("windows")]
     private SafeLogRevealResolution ResolveSafeLogRevealTargetWin32(string canonicalTargetInput, string canonicalRootInput)
     {
