@@ -453,63 +453,56 @@ pub fn validate_user_only_pipe_sddl(
             validate_sddl_portable(sddl, sid, &[expected_mask], true)
         }
     };
-    ok.map_err(|_| {
-        "refusing non-owner-only or wrong-mode pipe SDDL (expected strict narrowed protected D:P DACL)."
-            .to_string()
-    })
+    ok.map_err(|detail| format!("refusing non-owner-only or wrong-mode pipe SDDL ({detail})"))
 }
 
-/// Verify an SDDL string grants access exclusively to `expected_sid` with a
-/// protected (`D:P`, never `D:PAI`) DACL and no wildcard/group/secondary ACEs.
+/// Verify an SDDL string includes an explicit owner matching `expected_sid` and
+/// grants access exclusively to `expected_sid` with a protected (`D:P`, never
+/// `D:PAI`) DACL and no wildcard/group/secondary ACEs.
 pub fn validate_user_only_sddl(sddl: &str, expected_sid: &str) -> Result<(), String> {
-    if validate_user_only_pipe_sddl(sddl, expected_sid, PipeInstanceMode::SingleInstance).is_ok()
-        || validate_user_only_pipe_sddl(sddl, expected_sid, PipeInstanceMode::MultiInstance).is_ok()
-    {
-        return Ok(());
-    }
     let sid = expected_sid.trim();
     if !is_valid_sid(sid) {
         return Err("invalid expected Windows SID.".to_string());
     }
+    let allowed_masks = [
+        PIPE_SINGLE_INSTANCE_ACCESS_MASK,
+        PIPE_MULTI_INSTANCE_ACCESS_MASK,
+        FS_GENERIC_ALL_ACCESS_MASK,
+    ];
     let ok = {
         #[cfg(windows)]
         {
-            server::validate_sddl_via_win32(sddl, sid, &[FS_GENERIC_ALL_ACCESS_MASK], false)
+            server::validate_sddl_via_win32(sddl, sid, &allowed_masks, true)
         }
         #[cfg(not(windows))]
         {
-            validate_sddl_portable(sddl, sid, &[FS_GENERIC_ALL_ACCESS_MASK], false)
+            validate_sddl_portable(sddl, sid, &allowed_masks, true)
         }
     };
-    ok.map_err(|_| {
-        "refusing non-owner-only pipe SDDL (expected strict protected D:P DACL).".to_string()
-    })
+    ok.map_err(|detail| format!("refusing non-owner-only pipe SDDL ({detail})"))
 }
 
-/// Verify an NTFS file/directory read-back SDDL string grants access exclusively
-/// to `expected_sid` with a protected (`D:P`, never `D:PAI`) DACL and no
+/// Verify an NTFS file/directory read-back SDDL string includes an explicit owner
+/// matching `expected_sid` and grants access exclusively to `expected_sid` with a
+/// protected (`D:P`, never `D:PAI`) DACL (`GA` or `FA`, `AceFlags == 0`) and no
 /// inherited, wildcard, group, or secondary ACEs.
 pub fn validate_user_only_fs_sddl(sddl: &str, expected_sid: &str) -> Result<(), String> {
-    if validate_user_only_sddl(sddl, expected_sid).is_ok() {
-        return Ok(());
-    }
     let sid = expected_sid.trim();
     if !is_valid_sid(sid) {
         return Err("invalid expected Windows SID.".to_string());
     }
+    let allowed_masks = [FS_GENERIC_ALL_ACCESS_MASK, FS_FILE_ALL_ACCESS_MASK];
     let ok = {
         #[cfg(windows)]
         {
-            server::validate_sddl_via_win32(sddl, sid, &[FS_FILE_ALL_ACCESS_MASK], false)
+            server::validate_sddl_via_win32(sddl, sid, &allowed_masks, true)
         }
         #[cfg(not(windows))]
         {
-            validate_sddl_portable(sddl, sid, &[FS_FILE_ALL_ACCESS_MASK], false)
+            validate_sddl_portable(sddl, sid, &allowed_masks, true)
         }
     };
-    ok.map_err(|_| {
-        "refusing non-owner-only NTFS SDDL (expected strict protected D:P DACL).".to_string()
-    })
+    ok.map_err(|detail| format!("refusing non-owner-only NTFS SDDL ({detail})"))
 }
 
 /// Constant-format check that the connecting peer's SID equals our user SID.
@@ -647,12 +640,13 @@ pub mod server {
     use windows::Win32::Security::{
         AclSizeInformation, EqualSid, GetAce, GetAclInformation, GetLengthSid,
         GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
-        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
-        TokenHasRestrictions, TokenIntegrityLevel, TokenIsAppContainer, TokenUser,
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
-        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-        SE_DACL_AUTO_INHERITED, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_DEFAULTED, SE_DACL_PRESENT,
-        SE_DACL_PROTECTED, SE_SACL_PRESENT, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidAcl,
+        IsValidSecurityDescriptor, IsValidSid, TokenHasRestrictions, TokenIntegrityLevel,
+        TokenIsAppContainer, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION,
+        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+        SECURITY_ATTRIBUTES, SE_DACL_AUTO_INHERITED, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_DEFAULTED,
+        SE_DACL_PRESENT, SE_DACL_PROTECTED, SE_SACL_PRESENT, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+        TOKEN_USER,
     };
     use windows::Win32::Storage::FileSystem::{
         FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
@@ -687,9 +681,10 @@ pub mod server {
 
     const ACCESS_ALLOWED_ACE_TYPE_VALUE: u8 = 0;
 
-    /// Validate a binary Win32 `SECURITY_DESCRIPTOR` directly using `EqualSid`,
-    /// `GetSecurityDescriptorControl`, `GetSecurityDescriptorOwner`,
-    /// `GetSecurityDescriptorDacl`, `GetAclInformation`, and `GetAce`.
+    /// Validate a binary Win32 `SECURITY_DESCRIPTOR` directly using
+    /// `IsValidSecurityDescriptor`, `EqualSid`, `GetSecurityDescriptorControl`,
+    /// `GetSecurityDescriptorOwner`, `GetSecurityDescriptorDacl`, `IsValidAcl`,
+    /// `GetAclInformation`, and `GetAce`.
     ///
     /// Enforces:
     /// - `SE_DACL_PRESENT` and `SE_DACL_PROTECTED` (`D:P`)
@@ -708,6 +703,10 @@ pub mod server {
     ) -> Result<(), String> {
         if sd.0.is_null() {
             return Err("security descriptor pointer is null.".to_string());
+        }
+        // SAFETY: `sd` is non-null; validate structural integrity before querying any field.
+        if !unsafe { IsValidSecurityDescriptor(sd) }.as_bool() {
+            return Err("security descriptor failed IsValidSecurityDescriptor.".to_string());
         }
         let trimmed = expected_sid.trim();
         if !is_valid_sid(trimmed) {
@@ -773,6 +772,10 @@ pub mod server {
         .map_err(|_| "GetSecurityDescriptorDacl failed.".to_string())?;
         if !dacl_present.as_bool() || dacl_defaulted.as_bool() || dacl_ptr.is_null() {
             return Err("security descriptor DACL is absent, defaulted, or null.".to_string());
+        }
+        // SAFETY: `dacl_ptr` is non-null inside `sd`; validate ACL structure before walking ACEs.
+        if !unsafe { IsValidAcl(dacl_ptr) }.as_bool() {
+            return Err("security descriptor DACL failed IsValidAcl.".to_string());
         }
 
         let mut size_info = ACL_SIZE_INFORMATION::default();
@@ -877,9 +880,7 @@ pub mod server {
             &[FS_GENERIC_ALL_ACCESS_MASK, FS_FILE_ALL_ACCESS_MASK],
             true,
         )
-        .map_err(|_| {
-            "refusing non-owner-only NTFS SDDL (expected strict protected D:P DACL).".to_string()
-        })
+        .map_err(|detail| format!("refusing non-owner-only NTFS SDDL ({detail})"))
     }
 
     /// Query a live named-pipe kernel handle via `GetSecurityInfo` and verify its
@@ -912,12 +913,8 @@ pub mod server {
             PipeInstanceMode::SingleInstance => PIPE_SINGLE_INSTANCE_ACCESS_MASK,
             PipeInstanceMode::MultiInstance => PIPE_MULTI_INSTANCE_ACCESS_MASK,
         };
-        verify_security_descriptor_against_sid(sd, expected_sid, &[expected_mask], true).map_err(
-            |_| {
-                "refusing non-owner-only or wrong-mode pipe SDDL (expected strict narrowed protected D:P DACL)."
-                    .to_string()
-            },
-        )
+        verify_security_descriptor_against_sid(sd, expected_sid, &[expected_mask], true)
+            .map_err(|detail| format!("refusing non-owner-only or wrong-mode pipe SDDL ({detail})"))
     }
 
     pub(crate) fn to_wide_nul(s: &str) -> Vec<u16> {
@@ -1663,6 +1660,9 @@ pub mod server {
             ));
         }
         let _pipe_guard = HandleGuard(pipe);
+        // Verify the live kernel object security descriptor right after creation;
+        // on any mismatch `_pipe_guard` closes the handle and fails closed.
+        verify_pipe_handle_security_descriptor(pipe, &own_sid, PipeInstanceMode::SingleInstance)?;
 
         eprintln!("browxai-desktop-helper: listening ({label})");
 
@@ -2064,8 +2064,13 @@ mod tests {
     fn builds_protected_user_only_sddl_and_rejects_inherited_and_broad_grants() {
         let dacl = build_user_only_sddl(SAMPLE_SID).unwrap();
         assert_eq!(dacl, format!("D:P(A;;GA;;;{SAMPLE_SID})"));
-        assert!(validate_user_only_sddl(&dacl, SAMPLE_SID).is_ok());
-        assert!(validate_user_only_fs_sddl(&dacl, SAMPLE_SID).is_ok());
+        // Missing O:<sid> owner prefix is refused by both validators (parity with C#).
+        let err_missing_owner = validate_user_only_sddl(&dacl, SAMPLE_SID).unwrap_err();
+        assert!(err_missing_owner.contains("owner"));
+        assert!(!err_missing_owner.contains(SAMPLE_SID));
+        let err_fs_missing_owner = validate_user_only_fs_sddl(&dacl, SAMPLE_SID).unwrap_err();
+        assert!(err_fs_missing_owner.contains("owner"));
+        assert!(!err_fs_missing_owner.contains(SAMPLE_SID));
 
         let owned = build_owner_and_dacl_sddl(SAMPLE_SID).unwrap();
         assert_eq!(owned, format!("O:{SAMPLE_SID}D:P(A;;GA;;;{SAMPLE_SID})"));
@@ -2074,27 +2079,49 @@ mod tests {
 
         let owned_fa = format!("O:{SAMPLE_SID}D:P(A;;FA;;;{SAMPLE_SID})");
         assert!(validate_user_only_fs_sddl(&owned_fa, SAMPLE_SID).is_ok());
-        assert!(validate_user_only_sddl(&owned_fa, SAMPLE_SID).is_err());
+        let err_fa_on_pipe = validate_user_only_sddl(&owned_fa, SAMPLE_SID).unwrap_err();
+        assert_ne!(err_fa_on_pipe, err_missing_owner);
+        assert!(!err_fa_on_pipe.contains(SAMPLE_SID));
+
+        // Distinct failure reasons must be preserved without leaking raw SIDs.
+        let err_multi_ace = validate_user_only_fs_sddl(
+            &format!("O:{SAMPLE_SID}D:P(A;;FA;;;{SAMPLE_SID})(A;;FA;;;WD)"),
+            SAMPLE_SID,
+        )
+        .unwrap_err();
+        let err_oici = validate_user_only_fs_sddl(
+            &format!("O:{SAMPLE_SID}D:P(A;OICI;FA;;;{SAMPLE_SID})"),
+            SAMPLE_SID,
+        )
+        .unwrap_err();
+        assert_ne!(err_fs_missing_owner, err_multi_ace);
+        assert_ne!(err_multi_ace, err_oici);
+        assert!(!err_multi_ace.contains(SAMPLE_SID));
+        assert!(!err_oici.contains(SAMPLE_SID));
 
         let rejected = [
+            format!("D:P(A;;GA;;;{SAMPLE_SID})"),
+            format!("D:P(A;;FA;;;{SAMPLE_SID})"),
             format!("D:PAI(A;;GA;;;{SAMPLE_SID})"),
             format!("O:{SAMPLE_SID}D:PAI(A;;GA;;;{SAMPLE_SID})"),
             format!("O:{SAMPLE_SID}D:PAI(A;;FA;;;{SAMPLE_SID})"),
-            format!("D:(A;;GA;;;{SAMPLE_SID})"),
-            format!("D:P(A;;GA;;;{SAMPLE_SID})(A;;GA;;;WD)"),
-            format!("D:P(A;;GA;;;{SAMPLE_SID})(A;;GA;;;BU)"),
-            format!("D:P(A;;GA;;;{SAMPLE_SID})(A;;GA;;;BA)"),
-            format!("D:P(A;;GA;;;{SAMPLE_SID})(A;;GA;;;SY)"),
-            format!("D:P(A;;GA;;;{SAMPLE_SID})(A;;GA;;;AU)"),
+            format!("O:{SAMPLE_SID}D:(A;;GA;;;{SAMPLE_SID})"),
+            format!("O:{SAMPLE_SID}D:P(A;;GA;;;{SAMPLE_SID})(A;;GA;;;WD)"),
+            format!("O:{SAMPLE_SID}D:P(A;;GA;;;{SAMPLE_SID})(A;;GA;;;BU)"),
+            format!("O:{SAMPLE_SID}D:P(A;;GA;;;{SAMPLE_SID})(A;;GA;;;BA)"),
+            format!("O:{SAMPLE_SID}D:P(A;;GA;;;{SAMPLE_SID})(A;;GA;;;SY)"),
+            format!("O:{SAMPLE_SID}D:P(A;;GA;;;{SAMPLE_SID})(A;;GA;;;AU)"),
             format!("O:BAD:P(A;;GA;;;{SAMPLE_SID})"),
             format!("O:SYD:P(A;;GA;;;{SAMPLE_SID})"),
-            "D:P(A;;GA;;;S-1-5-21-1-2-3-9999)".to_string(),
-            format!("D:P(A;OICI;GA;;;{SAMPLE_SID})"),
+            "O:S-1-5-21-1-2-3-9999D:P(A;;GA;;;S-1-5-21-1-2-3-9999)".to_string(),
+            format!("O:{SAMPLE_SID}D:P(A;OICI;GA;;;{SAMPLE_SID})"),
+            format!("O:{SAMPLE_SID}D:P(A;OICI;FA;;;{SAMPLE_SID})"),
         ];
         for bad in rejected {
             let err_pipe = validate_user_only_sddl(&bad, SAMPLE_SID).unwrap_err();
             assert!(!err_pipe.contains(SAMPLE_SID));
-            assert!(validate_user_only_fs_sddl(&bad, SAMPLE_SID).is_err());
+            let err_fs = validate_user_only_fs_sddl(&bad, SAMPLE_SID).unwrap_err();
+            assert!(!err_fs.contains(SAMPLE_SID));
         }
 
         assert!(build_user_only_sddl("S-1-5-21-1)(A;;GA;;;WD").is_err());
@@ -2521,6 +2548,8 @@ mod tests {
             );
         }
         for bad_fs in [
+            "D:P(A;;FA;;;LA)",
+            "O:LAD:P(A;OICI;FA;;;LA)",
             "O:LAD:P(A;;FA;;;LA)(A;;FA;;;WD)",
             "O:LAD:P(A;;FA;;;OW)",
             "O:LAD:(A;;FA;;;LA)",
@@ -2535,5 +2564,22 @@ mod tests {
                 "expected FS validator to refuse {bad_fs}"
             );
         }
+
+        // Verify IsValidSecurityDescriptor rejects an invalid/corrupt binary SD fail-closed.
+        let mut invalid_sd_bytes = [0u8; 64];
+        let invalid_sd = windows::Win32::Security::PSECURITY_DESCRIPTOR(
+            invalid_sd_bytes.as_mut_ptr().cast::<std::ffi::c_void>(),
+        );
+        let invalid_err = server::verify_security_descriptor_against_sid(
+            invalid_sd,
+            &local_admin_sid,
+            &[FS_FILE_ALL_ACCESS_MASK],
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            invalid_err.contains("IsValidSecurityDescriptor"),
+            "expected IsValidSecurityDescriptor failure, got {invalid_err}"
+        );
     }
 }

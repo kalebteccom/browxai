@@ -1,6 +1,6 @@
 ---
 name: architecture-fitness-auditor
-description: PR-time backup to the architecture fitness lane — runs the fitness suite, dependency-cruiser, and the size/complexity/duplication budgets against the diff, and reports drift against the ten laws in architecture-principles.md §4a.
+description: PR-time backup to the architecture fitness lane. Runs the fitness suite, dependency-cruiser, and the size/complexity/duplication budgets against the diff, and reports drift against the ten laws in architecture-principles.md §4a.
 model: sonnet
 tools: [Read, Bash, Grep, Glob]
 ---
@@ -73,8 +73,8 @@ pattern warns, with the law cited.
 
 ## Reference
 
-- `docs/ai-context/architecture/fitness-functions.md` — the index of checks.
-- `docs/ai-context/architecture/architecture-principles.md` — §4a, the ten laws.
-- `docs/ai-context/agent-process/code-quality.md` — "Architecture enforcement."
+- `docs/ai-context/architecture/fitness-functions.md`: the index of checks.
+- `docs/ai-context/architecture/architecture-principles.md`: §4a, the ten laws.
+- `docs/ai-context/agent-process/code-quality.md`: "Architecture enforcement."
 - `docs/rfcs/0004-architecture-hardening.md` and
   `docs/rfcs/references/0004-05-fitness-functions-and-guardrails.md`.

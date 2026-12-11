@@ -1,20 +1,21 @@
-# browxai — agent operating guide
+# browxai: agent operating guide
 
-Authoritative, agent-agnostic working rules for this repository. Every harness loads this file (Claude Code via `CLAUDE.md`, Cursor via `.cursor/rules/00-substrate.mdc`, Codex via `.codex/config.toml`, and any AGENTS.md-conformant harness directly). Per-harness pointers reference this file and never duplicate its content. When a rule changes here, every harness picks it up on the next session — no per-harness edits required.
+Authoritative, agent-agnostic working rules for this repository. Every harness loads this file (Claude Code via `CLAUDE.md`, Cursor via `.cursor/rules/00-substrate.mdc`, Codex via `.codex/config.toml`, and any AGENTS.md-conformant harness directly). Per-harness pointers reference this file and never duplicate its content. When a rule changes here, every harness picks it up on the next session, with no per-harness edits required.
 
 ## Substrate at a glance
 
-browxai is an MCP-native, model-agnostic, agentic-first browser-control server on Playwright/CDP. It owns the full Playwright/CDP transport — managed profiles, attach-to-existing-Chrome (BYOB), authenticated sessions, headed and headless — and exposes a **curated** agent-first tool surface, not raw Playwright. Single npm package with a workspace plugins layer (`packages/plugins/*`); the public site is published from `docs/`.
+browxai is an MCP-native, model-agnostic, agentic-first browser-control server on Playwright/CDP. It owns the full Playwright/CDP transport (managed profiles, attach-to-existing-Chrome (BYOB), authenticated sessions, headed and headless) and exposes a **curated** agent-first tool surface, not raw Playwright. Single npm package with a workspace plugins layer (`packages/plugins/*`); the public site is published from `docs/`.
 
 ## Operating rules
 
 - **Commits.** Conventional-commit subjects (`type(scope): subject` or `type: subject`), **≤72 characters**. A body is optional and trailers are optional. The `.githooks/commit-msg` hook and the `.claude/hooks/block-long-commits.sh` hook enforce the subject rules. Merge commits are exempt. Allowed types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, `test`.
 - **Package manager.** Use `pnpm` (≥9). Never `npm` or `yarn`. The repo declares `packageManager: "pnpm@9.0.0"` via Corepack.
 - **Filenames.** kebab-case for all new files and directories.
-- **Preserve user work.** Never run `git reset`, `git checkout <path>`, `git clean`, or `git revert` without explicit user request. If a working tree looks broken, surface it — don't sweep it.
+- **Punctuation.** Use commas or full stops instead of em dashes or en dashes in all prose, docs, commit messages, and UI copy.
+- **Preserve user work.** Never run `git reset`, `git checkout <path>`, `git clean`, or `git revert` without explicit user request. If a working tree looks broken, surface it. Do not sweep it.
 - **Search with `rg`.** Prefer `rg` / `rg --files` over `grep` / `find` for searching.
-- **Code is the source of truth.** Before naming an API, import, schema field, config key, or generated type — read the file. Plan snippets, memory, and old review notes can be stale. Hallucinated APIs are a recurring failure mode.
-- **No internal tracker IDs in source or comments.** Ticket / plan / round / PR refs (`W-X#`, `Round-N`, `ask #N`, `TICKET-N`, `JIRA-N`, `#1234`) are project-management artifacts, not code context — they rot, mean nothing to a future reader, and belong in the commit/PR body. State the actual reason instead: write _why_ the code is the way it is, not _which ticket asked for it_. Exception: load-bearing identifier schemes tied to enforcing tests (e.g. `INV-N`-style invariant tags) — an identifier whose literal text a test reads is code, not provenance, and stays.
+- **Code is the source of truth.** Before naming an API, import, schema field, config key, or generated type, read the file. Plan snippets, memory, and old review notes can be stale. Hallucinated APIs are a recurring failure mode.
+- **No internal tracker IDs in source or comments.** Ticket / plan / round / PR refs (`W-X#`, `Round-N`, `ask #N`, `TICKET-N`, `JIRA-N`, `#1234`) are project-management artifacts, not code context. They rot, mean nothing to a future reader, and belong in the commit/PR body. State the actual reason instead: write _why_ the code is the way it is, not _which ticket asked for it_. Exception: load-bearing identifier schemes tied to enforcing tests (e.g. `INV-N`-style invariant tags), because an identifier whose literal text a test reads is code, not provenance, and stays.
 
 ## Commands the agent must not run
 
@@ -25,7 +26,7 @@ Agents reading this file must not invoke the commands below unless the operator 
 | `pnpm publish`, `npm publish`                                       | forbidden      | Releases go through OIDC trusted publishing in `release.yml`. No human or agent runs publish locally.                              |
 | `npm install -g <anything>`                                         | prompt         | Global installs are a typosquat vector and route around the project lockfile.                                                      |
 | `git push --force` (and `--force-with-lease` to protected branches) | forbidden      | Branch ruleset rejects this server-side; the agent layer is defense-in-depth.                                                      |
-| `pnpm install-browser`                                              | explicit allow | Documented Playwright/Chromium fetch — the legit exception to `--ignore-scripts`. Must not be blocked by any blanket install rule. |
+| `pnpm install-browser`                                              | explicit allow | Documented Playwright/Chromium fetch, the needed exception to `--ignore-scripts`. Must not be blocked by any blanket install rule. |
 | `gh pr merge --admin`                                               | forbidden      | Bypasses branch protection and CODEOWNERS review.                                                                                  |
 | `curl <url> \| bash`, `wget <url> \| bash`                          | forbidden      | Unverified pipe-to-shell is the Codecov-2021 class. Fetch + SHA-256 verify instead.                                                |
 | `git reset --hard`                                                  | forbidden      | Never discard local work. Use a targeted revert if asked.                                                                          |
@@ -35,35 +36,35 @@ Agents reading this file must not invoke the commands below unless the operator 
 
 The Linux installer (`scripts/install.sh`) exists for people at a terminal; the pipe-to-shell rule above is unchanged and still binds agents and CI.
 
-Enforcement is idiomatic per harness: hard-blocks in [`.codex/rules/default.rules`](.codex/rules/default.rules) (Codex DSL) and [`.claude/hooks/block-forbidden-commands.sh`](.claude/hooks/block-forbidden-commands.sh) (Claude `PreToolUse`); advisory in [`.cursor/rules/01-forbidden-commands.mdc`](.cursor/rules/01-forbidden-commands.mdc) (Cursor has no hook system — the model is expected to respect the rule).
+Enforcement is idiomatic per harness: hard-blocks in [`.codex/rules/default.rules`](.codex/rules/default.rules) (Codex DSL) and [`.claude/hooks/block-forbidden-commands.sh`](.claude/hooks/block-forbidden-commands.sh) (Claude `PreToolUse`); advisory in [`.cursor/rules/01-forbidden-commands.mdc`](.cursor/rules/01-forbidden-commands.mdc) (Cursor has no hook system, so the model is expected to respect the rule).
 
 ## Repo map
 
-- `src/cli.ts`, `src/cli/` — the `browxai` bin and subcommands.
-- `src/server.ts` — MCP server, tool registry composition, capability gates wired in here.
+- `src/cli.ts`, `src/cli/`: the `browxai` bin and subcommands.
+- `src/server.ts`: MCP server, tool registry composition, capability gates wired in here.
 - `src/tools/`: the `host.register` call for every MCP tool, grouped by area (`*-tools.ts`), plus the `ToolHost` seam.
 - `src/engine/`: engine registry, per-engine capability declarations (`capabilities.ts`) and adapters.
 - `src/replay/`: `.browx` session-replay capture and player.
-- `src/page/` — per-tool handlers and page-side functions (`actions.ts`, `dom-export.ts`, `bbox.ts`, `compose.ts`, `archive.ts`, `coverage.ts`, …). One tool = one file. Page-side functions run inside the browser context.
-- `src/session/` — session lifecycle, managed profiles, BYOB attach, persistent vs. incognito modes.
-- `src/util/` — capability gate (`capabilities.ts`), workspace path resolution (`workspace.ts`), secrets masking (`secrets.ts`), config store, deadlines, url sanitizer, no-trace contract.
-- `src/plugin/` — plugin runtime (loader, namespace registry, dependsOn resolver, capability composition).
-- `src/sdk/` — typed SDK surface (in-process, stdio-child, socket-attached transports).
-- `src/helper/` — shared internals for handlers.
-- `src/policy/` — origin allow/blocklist, confirmation hooks, capability lattice.
-- `harness/` — `driving-browxai/SKILL.md` (portable "drive browxai well" agent skill) + per-harness adapters (`adapters/claude-code/`, `adapters/codex/`, `adapters/pi/`).
-- `deploy/` — reference deployment artifacts for adopters (`Dockerfile`). Keep the Playwright base-image tag aligned with the exact `playwright-core` version in `package.json`.
-- `packages/plugins/{example, figma, tldraw, excalidraw}/` — workspace plugins demonstrating the v0.7 plugin contract.
-- `packages/capability-testbed/` — a multi-surface web app plus an agentic harness that drives every tool against it, and a `dogfood/` runner that hands the same missions to a real agent over MCP. Deliberately outside CI (heavy: real browsers, every off-by-default capability enabled) and run on demand. `reports/FULL-REPORT.md` holds the latest full pass. This is the lane that finds defects unit tests structurally cannot — the last run took 181/196 to 196/196 and surfaced six real bugs (`clock` virtual-time race, `cookies_delete` path filter, `extract` array leaf, `text_search` visibility filter, `drop_files` page-function serialization, `set_locale`).
-- `docs/` — public adopter contract (tool-reference, threat-model, plugin-authoring, plugins, plugins-first-party, plugin-governance, security-best-practices-for-adopters, agent-guidance), published via the Astro + Starlight site in `website/` (Netlify).
-- `docs/ai-context/` — agent-facing routing layer. Discipline, architecture notes, lessons captured. Not published to the docs site. Read before touching the corresponding area.
-- `docs/rfcs/` — numbered design RFCs.
-- `test/` — keystone tests (real Chromium), architecture fitness tests and SDK tests.
-- `dist/` — build output; the `browxai` bin is `dist/cli.js`. Built by `pnpm build`.
+- `src/page/`: per-tool handlers and page-side functions (`actions.ts`, `dom-export.ts`, `bbox.ts`, `compose.ts`, `archive.ts`, `coverage.ts`, …). One tool = one file. Page-side functions run inside the browser context.
+- `src/session/`: session lifecycle, managed profiles, BYOB attach, persistent vs. incognito modes.
+- `src/util/`: capability gate (`capabilities.ts`), workspace path resolution (`workspace.ts`), secrets masking (`secrets.ts`), config store, deadlines, url sanitizer, no-trace contract.
+- `src/plugin/`: plugin runtime (loader, namespace registry, dependsOn resolver, capability composition).
+- `src/sdk/`: typed SDK surface (in-process, stdio-child, socket-attached transports).
+- `src/helper/`: shared internals for handlers.
+- `src/policy/`: origin allow/blocklist, confirmation hooks, capability lattice.
+- `harness/`: `driving-browxai/SKILL.md` (portable "drive browxai well" agent skill) + per-harness adapters (`adapters/claude-code/`, `adapters/codex/`, `adapters/pi/`).
+- `deploy/`: reference deployment artifacts for adopters (`Dockerfile`). Keep the Playwright base-image tag aligned with the exact `playwright-core` version in `package.json`.
+- `packages/plugins/{example, figma, tldraw, excalidraw}/`: workspace plugins demonstrating the v0.7 plugin contract.
+- `packages/capability-testbed/`: a multi-surface web app plus an agentic harness that drives every tool against it, and a `dogfood/` runner that hands the same missions to a real agent over MCP. Deliberately outside CI (heavy: real browsers, every off-by-default capability enabled) and run on demand. `reports/FULL-REPORT.md` holds the latest full pass. This is the lane that finds defects unit tests structurally cannot. The last run took 181/196 to 196/196 and surfaced six real bugs (`clock` virtual-time race, `cookies_delete` path filter, `extract` array leaf, `text_search` visibility filter, `drop_files` page-function serialization, `set_locale`).
+- `docs/`: public adopter contract (tool-reference, threat-model, plugin-authoring, plugins, plugins-first-party, plugin-governance, security-best-practices-for-adopters, agent-guidance), published via the Astro + Starlight site in `website/` (Netlify).
+- `docs/ai-context/`: agent-facing routing layer. Discipline, architecture notes, lessons captured. Not published to the docs site. Read before touching the corresponding area.
+- `docs/rfcs/`: numbered design RFCs.
+- `test/`: keystone tests (real Chromium), architecture fitness tests and SDK tests.
+- `dist/`: build output; the `browxai` bin is `dist/cli.js`. Built by `pnpm build`.
 
 ## Capability posture map
 
-Safe by default — no auto-broadening. Every off-by-default capability has a per-tool keystone test asserting the gate blocks when the capability is not granted.
+Safe by default, with no auto-broadening. Every off-by-default capability has a per-tool keystone test asserting the gate blocks when the capability is not granted.
 
 | State           | Capability            | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | --------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -88,7 +89,7 @@ Safe by default — no auto-broadening. Every off-by-default capability has a pe
 | OFF + loud-warn | `native-device`       | the ten `device_*` / `app_*` tools, and the `ios-app` / `android-app` engines at `open_session`: install and launch apps, drive OS-level input; a real iPhone also needs `BROWX_IOS_TARGET=device` and both allowlists                                                                                                                                                                                                                                                                             |
 | OFF + loud-warn | `native-desktop`      | the five `desktop_*` tools, and the `macos-app` / `windows-app` / `linux-app` engines at `open_session`: a plain desktop app through the OS accessibility API and OS input; a session also needs the app on env-only `BROWX_DESKTOP_APPS`. macOS (`macos/desktop-helper/`), Linux X11 + AT-SPI2 (`backend-linux`, verified on Xvfb CI), and Windows UIA (`backend-windows`, unverified on Windows hardware) helpers ship; Linux/Windows D20 release pins stay empty until signed binaries publish. |
 | OFF + loud-warn | `native-secrets`      | a native `fill` may take a registered `<NAME>` alias for a verified password field; needs `secrets`, `native-device`, env-only `BROWX_NATIVE_SECRET_NAMES`, an `app://` scope and the person-only `native_secret_type` hook on a real phone. `ios-app` types through WebDriverAgent and `android-app` over a stdin-fed helper (never `input text`), in chunks with focus re-checked                                                                                                                |
-| OFF + loud-warn | `self-approval`       | `approve_actions` — the agent pre-approves the confirm hooks that hold its own actions                                                                                                                                                                                                                                                                                                                                                                                                             |
+| OFF + loud-warn | `self-approval`       | `approve_actions`: the agent pre-approves the confirm hooks that hold its own actions                                                                                                                                                                                                                                                                                                                                                                                                              |
 | OFF + loud-warn | `human-gate-override` | `set_*_policy` may move a policy off `ask-human`; `grant_permissions` may grant what it holds                                                                                                                                                                                                                                                                                                                                                                                                      |
 | OFF + loud-warn | `operator-channel`    | `await_human` and the confirm hooks go to the host daemon's Unix socket, and only its answer counts                                                                                                                                                                                                                                                                                                                                                                                                |
 | OFF + loud-warn | `live-view`           | the socket's daemon can stream browser pixels to the operator (needs `operator-channel`)                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -104,19 +105,19 @@ Per-capability rationale, ActionResult shape, and threat-model rows live in [`do
 - A change to the stable surface resets the "API stable ~1 week" clock. Capability-gated or behaviour-only changes do not.
 - Config-input deprecation is graceful via the `RETIRED_*` registry pattern (canonical implementation: `RETIRED_CAPABILITIES` in `src/util/capabilities.ts`). The parser accepts the retired value, ignores it, and emits a non-fatal deprecation warning that says what to do instead. Genuine typos still error loudly. Full removal only at a major version bump with a CHANGELOG entry. See [`docs/ai-context/release-process/retired-registry-pattern.md`](docs/ai-context/release-process/retired-registry-pattern.md).
 
-## Build + run discipline — the dist-rebuild trap
+## Build + run discipline: the dist-rebuild trap
 
 The MCP server runs the compiled `dist/cli.js`. Source changes are not live until `pnpm build`. A stale `dist/` that predates a config-parser change can crash the server at MCP handshake.
 
 - After any source change, rebuild `dist/`.
-- A running Claude Code / Codex / Pi session holds the daemon process in memory — Node's `import()` is one-shot at boot. Any `dist/` rebuild after the daemon started means the running daemon is executing stale code. Restart the daemon and tell the operator the new PID before calling the change verified.
-- Before pushing: `pnpm typecheck && pnpm test && pnpm test:keystone && pnpm lint && pnpm format:check && pnpm build` — all exit 0. CI runs the same gate.
+- A running Claude Code / Codex / Pi session holds the daemon process in memory because Node's `import()` is one-shot at boot. Any `dist/` rebuild after the daemon started means the running daemon is executing stale code. Restart the daemon and tell the operator the new PID before calling the change verified.
+- Before pushing: `pnpm typecheck && pnpm test && pnpm test:keystone && pnpm lint && pnpm format:check && pnpm build`. All must exit 0. CI runs the same gate.
 
 See [`docs/ai-context/agent-process/dist-rebuild-discipline.md`](docs/ai-context/agent-process/dist-rebuild-discipline.md).
 
 ## Page-side function pattern
 
-Server-owned, fixed in-page functions only — agent-supplied JS is gated behind `eval_js` capability and never the default path. A page-side function must be a real TypeScript function literal with `/// <reference lib="dom" />` at the file head, not a stringified arrow expression.
+Server-owned, fixed in-page functions only. Agent-supplied JS is gated behind `eval_js` capability and never the default path. A page-side function must be a real TypeScript function literal with `/// <reference lib="dom" />` at the file head, not a stringified arrow expression.
 
 The dom*export / element_export bug class is the root-cause lesson: a stringified arrow expression evaluates to a function \_value*, CDP cannot serialize functions across the boundary, and the return becomes `undefined`. Keystone tests against real Chromium are the regression gate. Unit tests with a mocked `locator.evaluate` silently pass when the page-side code is broken.
 
@@ -126,14 +127,14 @@ Do not loosen the keystone gate. See [`docs/ai-context/page-side-functions/dom-e
 
 Adding a new MCP tool is done when it has:
 
-- Gate definition — Zod schema for input + output in the tool handler file.
-- Capability — set `capability` (and `batchable` / `deep` where they apply) in the `host.register` metadata. The central capability, batch and deep maps are derived from it, and so is the attached-session hold: a tool under `action`, `navigation`, `eval`, `file-io`, `clipboard`, `canvas`, `extensions` or `device-emulation` waits on `byob_action` in an attached session. Set `byobConfirm: false`, with a reason comment, only for a tool that changes nothing in the browser, and pin it in `test/architecture/byob-hold-completeness.test.ts`. Set `byobConfirm: true`, pinned the same way, for a tool under another capability whose result carries the attached browser's cookie values or stored app data (web storage, IndexedDB).
-- Handler implementation — under `src/page/<tool>.ts` (page-touching) or `src/session/` (session-scope). Returns an `ActionResult`.
-- Registry — put the `host.register` call in the matching `src/tools/<area>-tools.ts` module. `src/server.ts` composes those modules and holds no registrations.
-- Threat-model row — `docs/threat-model.md`.
-- Keystone test — real Chromium, asserting both success and capability-blocked paths.
-- Tool reference — `docs/tool-reference.md` row.
-- CHANGELOG entry — `## Unreleased ### Added`.
+- Gate definition: Zod schema for input + output in the tool handler file.
+- Capability: set `capability` (and `batchable` / `deep` where they apply) in the `host.register` metadata. The central capability, batch and deep maps are derived from it, and so is the attached-session hold: a tool under `action`, `navigation`, `eval`, `file-io`, `clipboard`, `canvas`, `extensions` or `device-emulation` waits on `byob_action` in an attached session. Set `byobConfirm: false`, with a reason comment, only for a tool that changes nothing in the browser, and pin it in `test/architecture/byob-hold-completeness.test.ts`. Set `byobConfirm: true`, pinned the same way, for a tool under another capability whose result carries the attached browser's cookie values or stored app data (web storage, IndexedDB).
+- Handler implementation: under `src/page/<tool>.ts` (page-touching) or `src/session/` (session-scope). Returns an `ActionResult`.
+- Registry: put the `host.register` call in the matching `src/tools/<area>-tools.ts` module. `src/server.ts` composes those modules and holds no registrations.
+- Threat-model row: `docs/threat-model.md`.
+- Keystone test: real Chromium, asserting both success and capability-blocked paths.
+- Tool reference: `docs/tool-reference.md` row.
+- CHANGELOG entry: `## Unreleased ### Added`.
 
 See [`docs/ai-context/tool-registration/server-tool-registry.md`](docs/ai-context/tool-registration/server-tool-registry.md).
 
@@ -141,9 +142,9 @@ See [`docs/ai-context/tool-registration/server-tool-registry.md`](docs/ai-contex
 
 Every architectural invariant in the doctrine
 ([`docs/ai-context/architecture/architecture-principles.md`](docs/ai-context/architecture/architecture-principles.md)
-§4a) has a machine that fails on regression — a fitness function, a custom lint
-rule, or a CI gate; prose is not a guard. The hexagonal layer map and the words it
-is shaped in — where new code goes, what to call it — are
+§4a) has a machine that fails on regression: a fitness function, a custom lint
+rule, or a CI gate. Prose is not a guard. The hexagonal layer map and the words it
+is shaped in (where new code goes, what to call it) are in
 [`docs/ai-context/architecture/hexagonal-and-ddd.md`](docs/ai-context/architecture/hexagonal-and-ddd.md);
 the one-reason-to-change file/module size budget, and the ratchet rule that tightens
 it only as modules shrink, are
@@ -191,9 +192,9 @@ Parallel agents that modify the same working tree collide. Dispatch multi-agent 
 
 Three doc surfaces with distinct contracts:
 
-- **`docs/`** — public adopter contract. Published to browxai.com by Netlify via the Astro + Starlight site in `website/` (which syncs an allowlisted set of `docs/*.md` at build time). Every public behavior change updates `docs/tool-reference.md`, `docs/threat-model.md`, `docs/plugin-authoring.md`, `docs/plugins.md`, etc.
-- **`docs/ai-context/`** — agent-facing routing layer. Discipline + architecture notes + lessons. Not published. Read before touching the relevant area. Subtree IA: `agent-process/`, `architecture/`, `tool-registration/`, `page-side-functions/`, `recorder-and-replay/`, `plugin-runtime/`, `secrets-and-egress/`, `testing/`, `release-process/`, `adopter-reports/`, `investigations/`. The macro-layer architecture doctrine (dependency direction, proven-seam test, performance budgets) is `architecture/architecture-principles.md` — read it with `agent-process/code-quality.md` for any boundary, world-touching-surface, or hot-path change.
-- **Colocated `README.md`** — per-package and per-subdirectory internal contracts (e.g. `packages/plugins/<name>/README.md`).
+- **`docs/`**: public adopter contract. Published to browxai.com by Netlify via the Astro + Starlight site in `website/` (which syncs an allowlisted set of `docs/*.md` at build time). Every public behavior change updates `docs/tool-reference.md`, `docs/threat-model.md`, `docs/plugin-authoring.md`, `docs/plugins.md`, etc.
+- **`docs/ai-context/`**: agent-facing routing layer. Discipline + architecture notes + lessons. Not published. Read before touching the relevant area. Subtree IA: `agent-process/`, `architecture/`, `tool-registration/`, `page-side-functions/`, `recorder-and-replay/`, `plugin-runtime/`, `secrets-and-egress/`, `testing/`, `release-process/`, `adopter-reports/`, `investigations/`. The macro-layer architecture doctrine (dependency direction, proven-seam test, performance budgets) is `architecture/architecture-principles.md`. Read it with `agent-process/code-quality.md` for any boundary, world-touching-surface, or hot-path change.
+- **Colocated `README.md`**: per-package and per-subdirectory internal contracts (e.g. `packages/plugins/<name>/README.md`).
 
 Every behavior-change diff includes a docs-impact pass: update `docs/tool-reference.md`, the relevant `docs/threat-model.md` row, the relevant capability table, AGENTS.md if a rule changed, and CHANGELOG. See [`docs/ai-context/agent-process/docs-impact.md`](docs/ai-context/agent-process/docs-impact.md).
 
@@ -214,8 +215,8 @@ Current reports: see [`docs/ai-context/adopter-reports/`](docs/ai-context/adopte
 
 `AGENTS.md` is the single source of truth. Per-harness pointer files reference this file and never duplicate content:
 
-- **Claude Code:** `CLAUDE.md` at repo root — three-line pointer to `AGENTS.md`. Claude-Code-specific addenda (hooks, Skills) live under `.claude/`.
-- **Cursor:** `.cursor/rules/00-substrate.mdc` — MDC frontmatter with `alwaysApply: true`, body `@AGENTS.md`.
+- **Claude Code:** `CLAUDE.md` at repo root, a three-line pointer to `AGENTS.md`. Claude-Code-specific addenda (hooks, Skills) live under `.claude/`.
+- **Cursor:** `.cursor/rules/00-substrate.mdc`, MDC frontmatter with `alwaysApply: true`, body `@AGENTS.md`.
 - **Codex:** `.codex/config.toml` references `AGENTS.md` as the canonical rules file. Expert agent definitions live in `.codex/agents/`.
 - **AGENTS.md-conformant harnesses** (future): load `AGENTS.md` directly. No further config needed.
 - **Shared skills:** `.agents/skills/` holds per-domain skill definitions reusable across every harness adapter.
@@ -226,9 +227,9 @@ Adding a new harness: place a pointer file in the harness's discovery location, 
 
 Repository-bundled expert agent definitions live in three mirrored locations:
 
-- `.claude/agents/<name>.md` — Claude Code subagent registry.
-- `.codex/agents/<name>.md` — Codex agent registry (format under iteration; see directory README).
-- `.agents/skills/<name>.md` — cross-harness source of truth for non-harness-specific role logic.
+- `.claude/agents/<name>.md`: Claude Code subagent registry.
+- `.codex/agents/<name>.md`: Codex agent registry (format under iteration; see directory README).
+- `.agents/skills/<name>.md`: cross-harness source of truth for non-harness-specific role logic.
 
 Current agents: `tool-author`, `plugin-author`, `keystone-writer`, `capability-gate-auditor`, `security-reviewer`, `docs-impact-auditor`, `release-engineer`, `tracker-id-auditor`, `architecture-fitness-auditor`.
 
@@ -260,7 +261,7 @@ New Playwright specs follow the Kalebtec E2E component-object standard: scoped L
 
 ## Related
 
-- [`SECURITY.md`](SECURITY.md) — vulnerability reporting + threat model summary.
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — contributor workflow + DCO/CLA posture.
-- [`RELEASING.md`](RELEASING.md) — release ritual.
-- [`docs/ai-context/README.md`](docs/ai-context/README.md) — agent-facing routing layer index.
+- [`SECURITY.md`](SECURITY.md): vulnerability reporting + threat model summary.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): contributor workflow + DCO/CLA posture.
+- [`RELEASING.md`](RELEASING.md): release ritual.
+- [`docs/ai-context/README.md`](docs/ai-context/README.md): agent-facing routing layer index.

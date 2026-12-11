@@ -1134,7 +1134,7 @@ public sealed class WindowsLiveIntegrationTests
         Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyPipeSddl("O:LAD:P(A;;FRFW;;;LA)", localAdminSid, singleInstance: true));
         Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;;FA;;;LA)", localAdminSid));
         Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;;GA;;;LA)", localAdminSid));
-        Assert.True(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;OICI;FA;;;LA)", localAdminSid));
+        Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl("O:LAD:P(A;OICI;FA;;;LA)", localAdminSid));
         Assert.True(WindowsSecurityPrimitives.ValidateRequiredOwnerSid("O:LAD:P(A;;0x1f0001;;;LA)", localAdminSid));
 
         // Refused for any other user SID, including a foreign domain RID-500 SID, BA, SY, and current user if non-500.
@@ -1181,6 +1181,8 @@ public sealed class WindowsLiveIntegrationTests
 
         var badLaFs = new[]
         {
+            "D:P(A;;FA;;;LA)",
+            "O:LAD:P(A;OICI;FA;;;LA)",
             "O:LAD:P(A;;FA;;;LA)(A;;FA;;;WD)",
             "O:LAD:P(A;;FA;;;OW)",
             "O:LAD:(A;;FA;;;LA)",
@@ -1193,6 +1195,27 @@ public sealed class WindowsLiveIntegrationTests
         foreach (var bad in badLaFs)
         {
             Assert.False(WindowsSecurityPrimitives.ValidateUserOnlyFsSddl(bad, localAdminSid));
+        }
+
+        // Verify IsValidSecurityDescriptor rejects an invalid/corrupt binary SD fail-closed.
+        var invalidSdBuf = Marshal.AllocHGlobal(64);
+        try
+        {
+            for (var i = 0; i < 64; i++)
+            {
+                Marshal.WriteByte(invalidSdBuf, i, 0);
+            }
+            Assert.False(WindowsSecurityPrimitives.ValidateSecurityDescriptorWin32(
+                invalidSdBuf,
+                localAdminSid,
+                [WindowsSecurityPrimitives.FsFileAllAccessMask]));
+            Assert.False(WindowsSecurityPrimitives.ValidateRequiredOwnerSdWin32(
+                invalidSdBuf,
+                localAdminSid));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(invalidSdBuf);
         }
     }
 }

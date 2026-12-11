@@ -1,6 +1,6 @@
 ---
 name: plugin-author
-description: Scaffolds a workspace plugin under packages/plugins/<name>/ per the v0.7 plugin contract — manifest, schema, register(api), README, tests, CHANGELOG.
+description: Scaffolds a workspace plugin under packages/plugins/<name>/ per the v0.7 plugin contract, covering manifest, schema, register(api), README, tests, and CHANGELOG.
 model: opus
 tools: [Read, Edit, Write, Bash, Grep, Glob]
 ---
@@ -38,7 +38,7 @@ A plugin in `packages/plugins/<name>/` (kebab-case) that has:
 
 ## Reference
 
-- `docs/plugin-authoring.md` — public adopter contract.
+- `docs/plugin-authoring.md`: public adopter contract.
 - `docs/ai-context/plugin-runtime/lifecycle-and-namespacing.md`
-- `packages/plugins/example/` — minimal reference implementation.
-- `packages/plugins/figma/`, `tldraw/`, `excalidraw/` — first-party adapters.
+- `packages/plugins/example/`: minimal reference implementation.
+- `packages/plugins/figma/`, `tldraw/`, `excalidraw/`: first-party adapters.

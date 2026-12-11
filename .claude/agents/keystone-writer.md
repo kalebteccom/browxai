@@ -1,6 +1,6 @@
 ---
 name: keystone-writer
-description: Writes regression-gate keystone tests against real Chromium for page-side function changes — specifically catches the dom_export / element_export trap class.
+description: Writes regression-gate keystone tests against real Chromium for page-side function changes, specifically catching the dom_export / element_export trap class.
 model: opus
 tools: [Read, Edit, Write, Bash, Grep, Glob]
 ---
