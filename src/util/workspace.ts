@@ -68,69 +68,130 @@ function isUnderPrivateWin32Root(
   return roots.some((root) => isSameOrWithinPath(dir, resolve(root), "win32"));
 }
 
-function isSafeWin32PrincipalPart(value: string): boolean {
-  if (!value) return false;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return false;
-  }
-  return !/[:*\\/()"]/.test(value);
-}
-
 type ExecIcaclsFn = (
   file: string,
   args: readonly string[],
   opts: { stdio: "ignore"; timeout: number; windowsHide: true },
 ) => unknown;
 
+type ExecWhoamiFn = (
+  file: string,
+  args: readonly string[],
+  opts: { encoding: "utf8"; timeout: number; windowsHide: true },
+) => string;
+
+/** A Windows security identifier as `whoami /user` prints it. */
+const WIN32_SID_RE = /^S-1-\d+(?:-\d+)+$/;
+
+/** The SID in `whoami.exe /user /fo csv /nh` output
+ *  (`"DOMAIN\user","S-1-5-21-..."`), or undefined when there is none. */
+export function parseWhoamiUserSid(out: string): string | undefined {
+  const line = out.split(/\r?\n/).find((l) => l.trim().length > 0);
+  const fields = line?.match(/"([^"]*)"/g)?.map((f) => f.slice(1, -1).trim());
+  const sid = fields?.[fields.length - 1];
+  return sid !== undefined && WIN32_SID_RE.test(sid) ? sid : undefined;
+}
+
+/** The current user's SID, read from System32 `whoami.exe`. The SID comes from
+ *  the process token, so an edited `USERNAME` or `USERDOMAIN` cannot redirect
+ *  the grant. Undefined when `whoami.exe` fails or prints no SID. */
+export function currentWin32UserSid(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  exec: ExecWhoamiFn = (file, args, opts) => execFileSync(file, [...args], opts),
+): string | undefined {
+  try {
+    const out = exec(windowsSystemToolPath("whoami.exe", env), ["/user", "/fo", "csv", "/nh"], {
+      encoding: "utf8",
+      timeout: ICACLS_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    return parseWhoamiUserSid(out);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Restrict a newly created Windows directory outside `%USERPROFILE%` and
- *  `%LOCALAPPDATA%` using validated `%SystemRoot%\System32\icacls.exe`, or emit
- *  an actionable warning if `icacls.exe` cannot run. */
+ *  `%LOCALAPPDATA%` to the current user's SID with System32 `icacls.exe`. Best
+ *  effort: when the SID cannot be read, `icacls` does not run at all (removing
+ *  inheritance without a grant would lock the user out), and when either step
+ *  fails the start continues with a warning that gives the command to run. */
 function restrictWin32PrivateDir(
   label: string,
   dir: string,
   env: Readonly<Record<string, string | undefined>>,
   warn: (message: string) => void,
   execIcacls: ExecIcaclsFn,
+  userSid: () => string | undefined,
 ): void {
-  const rawUser = getEnvValue(env, "USERNAME", "win32")?.trim() ?? "";
-  const rawDomain = getEnvValue(env, "USERDOMAIN", "win32")?.trim() ?? "";
-  if (isSafeWin32PrincipalPart(rawUser)) {
-    const principal = isSafeWin32PrincipalPart(rawDomain) ? `${rawDomain}\\${rawUser}` : rawUser;
+  const sid = userSid();
+  if (sid !== undefined) {
     const icaclsPath = windowsSystemToolPath("icacls.exe", env);
     try {
-      execIcacls(icaclsPath, [dir, "/inheritance:r", "/grant:r", `${principal}:(OI)(CI)F`], {
+      execIcacls(icaclsPath, [dir, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`], {
         stdio: "ignore",
         timeout: ICACLS_TIMEOUT_MS,
         windowsHide: true,
       });
       return;
     } catch {
-      /* fall through to actionable warning */
+      /* fall through to the warning */
     }
   }
   warn(
-    `${label} ${dir} is outside %USERPROFILE% and %LOCALAPPDATA% and its Windows ACL ` +
-      `could not be restricted automatically; browser profiles hold cookies and saved logins, ` +
-      `run icacls "${dir}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"`,
+    `${label} ${dir} is outside %USERPROFILE% and %LOCALAPPDATA% and browxai could not ` +
+      `restrict its Windows ACL to your user. Browser profiles hold cookies and saved logins. ` +
+      `Run icacls "${dir}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"`,
   );
 }
 
-export function resolveWorkspace(env: NodeJS.ProcessEnv = process.env): Workspace {
+/** Warn that an existing Windows directory outside the user's profile folders
+ *  keeps whatever ACL it has. browxai does not change the ACL of a directory it
+ *  did not create. */
+function warnExistingWin32Dir(label: string, dir: string, warn: (message: string) => void): void {
+  warn(
+    `${label} ${dir} is outside %USERPROFILE% and %LOCALAPPDATA% on Windows and browxai ` +
+      `left its ACL as it is. Browser profiles hold cookies and saved logins, so check that ` +
+      `only your user can read it, for example with icacls "${dir}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"`,
+  );
+}
+
+/** Workspace directories already warned about in this process. */
+const warnedWin32Workspaces = new Set<string>();
+
+export interface WorkspaceDeps {
+  readonly platform?: NodeJS.Platform;
+  readonly home?: string;
+  readonly warn?: (message: string) => void;
+  readonly execFileSync?: ExecIcaclsFn;
+  readonly userSid?: () => string | undefined;
+}
+
+export function resolveWorkspace(
+  env: NodeJS.ProcessEnv = process.env,
+  deps: WorkspaceDeps = {},
+): Workspace {
+  const platform = deps.platform ?? process.platform;
+  const home = deps.home ?? homedir();
+  const warn = deps.warn ?? ((message: string) => log.warn(message));
   const raw = env.BROWX_WORKSPACE?.trim();
-  const home = homedir();
-  const root = raw ? resolve(expandTilde(raw, home)) : DEFAULT_WORKSPACE;
+  const root = raw ? resolve(expandTilde(raw, home, platform)) : DEFAULT_WORKSPACE;
+  const outsideUserRoots = platform === "win32" && !isUnderPrivateWin32Root(root, home, env);
   if (!existsSync(root)) {
     mkdirSync(root, { recursive: true });
-    if (process.platform === "win32" && !isUnderPrivateWin32Root(root, home, env)) {
+    if (outsideUserRoots) {
       restrictWin32PrivateDir(
         "BROWX_WORKSPACE",
         root,
         env,
-        (message) => log.warn(message),
-        (file, args, opts) => execFileSync(file, [...args], opts),
+        warn,
+        deps.execFileSync ?? ((file, args, opts) => execFileSync(file, [...args], opts)),
+        deps.userSid ?? (() => currentWin32UserSid(env)),
       );
     }
+  } else if (outsideUserRoots && !warnedWin32Workspaces.has(root)) {
+    warnedWin32Workspaces.add(root);
+    warnExistingWin32Dir("BROWX_WORKSPACE", root, warn);
   }
   const sub = (name: string): string => {
     const p = join(root, name);
@@ -164,6 +225,7 @@ export interface DefaultProfileDeps {
   readonly fchmodSync?: typeof fchmodSync;
   readonly closeSync?: typeof closeSync;
   readonly execFileSync?: ExecIcaclsFn;
+  readonly userSid?: () => string | undefined;
   readonly warn?: (message: string) => void;
 }
 
@@ -182,6 +244,7 @@ export function resolveDefaultProfileDir(
   const execIcacls: ExecIcaclsFn =
     deps.execFileSync ?? ((file, args, opts) => execFileSync(file, [...args], opts));
   const warn = deps.warn ?? ((message: string) => log.warn(message));
+  const userSid = deps.userSid ?? (() => currentWin32UserSid(env));
   const fail = (why: string): never => {
     throw new Error(`BROWX_DEFAULT_PROFILE: ${why} (got "${raw}")`);
   };
@@ -208,11 +271,7 @@ export function resolveDefaultProfileDir(
     // profile sits outside user-private roots (%USERPROFILE% / %LOCALAPPDATA%).
     if (platform === "win32") {
       if (!isUnderPrivateWin32Root(dir, home, env)) {
-        warn(
-          `BROWX_DEFAULT_PROFILE ${dir} is outside %USERPROFILE% and %LOCALAPPDATA% on Windows; ` +
-            `a browser profile holds cookies and saved logins, verify its NTFS ACL restricts access to your user ` +
-            `(e.g. icacls "${dir}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F")`,
-        );
+        warnExistingWin32Dir("BROWX_DEFAULT_PROFILE", dir, warn);
       }
     } else if ((st.mode & 0o077) !== 0) {
       warn(
@@ -236,7 +295,7 @@ export function resolveDefaultProfileDir(
   // Windows restricts ACLs via System32 icacls.exe when outside user-private roots.
   if (platform === "win32") {
     if (!isUnderPrivateWin32Root(dir, home, env)) {
-      restrictWin32PrivateDir("BROWX_DEFAULT_PROFILE", dir, env, warn, execIcacls);
+      restrictWin32PrivateDir("BROWX_DEFAULT_PROFILE", dir, env, warn, execIcacls, userSid);
     }
   } else {
     const fd = open(

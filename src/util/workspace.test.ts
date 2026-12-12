@@ -16,6 +16,8 @@ import {
   assertReadableWorkspacePath,
   assertWritableWorkspacePath,
   assertWriteStaysInside,
+  currentWin32UserSid,
+  parseWhoamiUserSid,
   protectedFileCopy,
   resolveDefaultProfileDir,
   resolveWorkspace,
@@ -161,6 +163,7 @@ describe("BROWX_DEFAULT_PROFILE", () => {
     });
     const execFileSync = vi.fn();
     const warn = vi.fn();
+    const userSid = vi.fn(() => "S-1-5-21-1111111111-2222222222-3333333333-1001");
     expect(
       resolveDefaultProfileDir(
         { BROWX_DEFAULT_PROFILE: insideDir, USERPROFILE: fakeHome, USERNAME: "alice" },
@@ -171,6 +174,7 @@ describe("BROWX_DEFAULT_PROFILE", () => {
           openSync,
           fchmodSync,
           execFileSync,
+          userSid,
           warn,
         },
       ),
@@ -199,13 +203,19 @@ describe("BROWX_DEFAULT_PROFILE", () => {
           openSync,
           fchmodSync,
           execFileSync,
+          userSid,
           warn,
         },
       ),
     ).toBe(outsideDir);
     expect(execFileSync).toHaveBeenCalledWith(
       "D:\\Windows\\System32\\icacls.exe",
-      [outsideDir, "/inheritance:r", "/grant:r", "WORK\\alice:(OI)(CI)F"],
+      [
+        outsideDir,
+        "/inheritance:r",
+        "/grant:r",
+        "*S-1-5-21-1111111111-2222222222-3333333333-1001:(OI)(CI)F",
+      ],
       { stdio: "ignore", timeout: 5000, windowsHide: true },
     );
     expect(warn).not.toHaveBeenCalled();
@@ -224,6 +234,7 @@ describe("BROWX_DEFAULT_PROFILE", () => {
           openSync,
           fchmodSync,
           execFileSync: failingIcacls,
+          userSid,
           warn,
         },
       ),
@@ -231,6 +242,93 @@ describe("BROWX_DEFAULT_PROFILE", () => {
     expect(warn).toHaveBeenCalledWith(
       expect.stringMatching(/icacls.*cookies and saved logins|cookies and saved logins.*icacls/),
     );
+  });
+
+  it("runs no icacls on win32 when the user's SID cannot be read, and warns", () => {
+    const fakeHome = join(tmp, "sid-home");
+    mkdirSync(fakeHome);
+    const outsideDir = join(tmp, "no-sid", "profile");
+    const execFileSync = vi.fn();
+    const warn = vi.fn();
+    expect(
+      resolveDefaultProfileDir(
+        { BROWX_DEFAULT_PROFILE: outsideDir, USERPROFILE: fakeHome, USERNAME: "alice" },
+        {
+          platform: "win32",
+          home: fakeHome,
+          getuid: () => undefined,
+          execFileSync,
+          userSid: () => undefined,
+          warn,
+        },
+      ),
+    ).toBe(outsideDir);
+    expect(execFileSync).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/could not restrict its Windows ACL/));
+  });
+
+  it("reads the SID from System32 whoami.exe and ignores USERNAME", () => {
+    expect(
+      parseWhoamiUserSid('"work\\alice","S-1-5-21-1111111111-2222222222-3333333333-1001"\r\n'),
+    ).toBe("S-1-5-21-1111111111-2222222222-3333333333-1001");
+    expect(parseWhoamiUserSid("")).toBeUndefined();
+    expect(parseWhoamiUserSid('"work\\alice","alice"')).toBeUndefined();
+    expect(parseWhoamiUserSid('"work\\alice","S-1-5-21-1 & calc"')).toBeUndefined();
+
+    const exec = vi.fn(() => '"work\\alice","S-1-5-21-1111111111-2222222222-3333333333-1001"\r\n');
+    expect(currentWin32UserSid({ SystemRoot: "D:\\Windows", USERNAME: "mallory" }, exec)).toBe(
+      "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    );
+    expect(exec).toHaveBeenCalledWith(
+      "D:\\Windows\\System32\\whoami.exe",
+      ["/user", "/fo", "csv", "/nh"],
+      { encoding: "utf8", timeout: 5000, windowsHide: true },
+    );
+    expect(
+      currentWin32UserSid({}, () => {
+        throw new Error("whoami failed");
+      }),
+    ).toBeUndefined();
+  });
+
+  it("restricts a new win32 workspace by SID and warns once for an existing one outside the user folders", () => {
+    const fakeHome = join(tmp, "ws-home");
+    mkdirSync(fakeHome);
+    const execFileSync = vi.fn();
+    const warn = vi.fn();
+    const deps = {
+      platform: "win32" as const,
+      home: fakeHome,
+      execFileSync,
+      userSid: () => "S-1-5-21-1111111111-2222222222-3333333333-1001",
+      warn,
+    };
+    const fresh = join(tmp, "shared", "ws");
+    resolveWorkspace({ BROWX_WORKSPACE: fresh, USERPROFILE: fakeHome }, deps);
+    expect(execFileSync).toHaveBeenCalledWith(
+      "C:\\Windows\\System32\\icacls.exe",
+      [
+        fresh,
+        "/inheritance:r",
+        "/grant:r",
+        "*S-1-5-21-1111111111-2222222222-3333333333-1001:(OI)(CI)F",
+      ],
+      { stdio: "ignore", timeout: 5000, windowsHide: true },
+    );
+    expect(warn).not.toHaveBeenCalled();
+
+    const existing = join(tmp, "existing-ws");
+    mkdirSync(existing);
+    resolveWorkspace({ BROWX_WORKSPACE: existing, USERPROFILE: fakeHome }, deps);
+    resolveWorkspace({ BROWX_WORKSPACE: existing, USERPROFILE: fakeHome }, deps);
+    expect(execFileSync).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/left its ACL as it is/));
+
+    const inside = join(fakeHome, "ws-inside");
+    mkdirSync(inside);
+    resolveWorkspace({ BROWX_WORKSPACE: inside, USERPROFILE: fakeHome }, deps);
+    expect(warn).toHaveBeenCalledOnce();
   });
 
   it("warns on existing win32 directories outside USERPROFILE/LOCALAPPDATA but skips false POSIX mode warnings inside them", () => {
