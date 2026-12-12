@@ -202,34 +202,64 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
-/** Validated `%SystemRoot%` pattern: drive root + safe path characters only. */
-const SYSTEM_ROOT_RE = /^[A-Za-z]:\\[^"<>|?*]*$/;
+/** A drive-rooted absolute Windows directory with no reserved characters. */
+const SYSTEM_ROOT_RE = /^[A-Za-z]:\\(?:[^<>:"|?*\r\n]+\\?)*$/;
+
+const DEFAULT_WINDOWS_SYSTEM_ROOT = "C:\\Windows";
+
+/** A System32-relative tool path: plain names joined by backslashes. */
+const SYSTEM32_REL_PATH_RE = /^[A-Za-z0-9_.-]+(?:\\[A-Za-z0-9_.-]+)*$/;
 
 /**
- * Resolve `%SystemRoot%` (case-insensitive on Windows), validating it against
- * path traversal, control characters, and UNC/invalid paths before falling back
- * to `C:\Windows`.
+ * Resolve the Windows directory from `SystemRoot`, or `WINDIR` when
+ * `SystemRoot` is unset (both looked up case-insensitively). The value must be
+ * a drive-rooted absolute path with no `.` or `..` segment, no control
+ * character and no reserved character. Anything else, including a UNC share or
+ * a relative path, falls back to `C:\Windows`.
  */
 export function resolveWindowsSystemRoot(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
-  const raw = getEnvValue(env, "SystemRoot", "win32")?.trim();
-  if (raw && SYSTEM_ROOT_RE.test(raw) && !hasControlChar(raw) && !raw.split("\\").includes("..")) {
-    const trimmed = raw.replace(/\\+$/, "");
-    if (trimmed.length >= 2) return trimmed;
+  const raw = getEnvValue(env, "SystemRoot", "win32") ?? getEnvValue(env, "WINDIR", "win32") ?? "";
+  const normalized = raw.trim().replace(/\//g, "\\").replace(/\\+$/, "");
+  const segments = normalized.split("\\");
+  if (
+    SYSTEM_ROOT_RE.test(normalized) &&
+    !hasControlChar(normalized) &&
+    !segments.includes("..") &&
+    !segments.includes(".")
+  ) {
+    return normalized;
   }
-  return "C:\\Windows";
+  return DEFAULT_WINDOWS_SYSTEM_ROOT;
 }
 
 /**
- * Resolve a Windows system executable under `%SystemRoot%\System32\...` so
- * libuv never searches `cwd` before `PATH` (preventing CWD binary hijacking).
+ * Absolute path of a Windows system tool under `<SystemRoot>\System32`, for
+ * example `windowsSystemToolPath("taskkill.exe")`. Spawning a bare tool name
+ * lets Windows search the current directory before `PATH`, so every System32
+ * tool browxai runs goes through this one resolver. `relativeSystem32Path`
+ * is a fixed string in source; a value with `..`, a drive or a separator other
+ * than a backslash throws.
  */
 export function windowsSystemToolPath(
   relativeSystem32Path: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
-  return win32.join(resolveWindowsSystemRoot(env), "System32", relativeSystem32Path);
+  if (
+    !SYSTEM32_REL_PATH_RE.test(relativeSystem32Path) ||
+    relativeSystem32Path.split("\\").some((part) => part === "." || part === "..")
+  ) {
+    throw new Error("windowsSystemToolPath: expected a plain System32-relative path");
+  }
+  return `${resolveWindowsSystemRoot(env)}\\System32\\${relativeSystem32Path}`;
+}
+
+/** Absolute path of Windows PowerShell 5.1. Never a bare `powershell.exe`. */
+export function resolveWindowsPowerShellPath(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return windowsSystemToolPath("WindowsPowerShell\\v1.0\\powershell.exe", env);
 }
 
 /** Characters that cmd.exe interprets as command separators, grouping,

@@ -5,13 +5,13 @@ import {
   parseSealStatusStrength,
   parseStartupTaskStatus,
   probeWindowsMsix,
-  resolveWindowsPowerShellPath,
   windowsAppCheck,
   type WindowsDaemonPipeProbe,
   type WindowsMsixProbeResult,
   type WindowsSealKeyStrength,
 } from "./doctor-windows-app.js";
 import { formatDoctor } from "./doctor-summary.js";
+import { resolveWindowsPowerShellPath } from "../util/win32-fs.js";
 
 const MSIX_NODE =
   "C:\\Program Files\\WindowsApps\\Kalebtec.Browxai.Placeholder_0.29.1.0_x64__0000000000000\\Resources\\node\\node.exe";

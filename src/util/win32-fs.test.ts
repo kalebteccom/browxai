@@ -8,6 +8,7 @@ import {
   isSameOrWithinPath,
   prependEnvPath,
   renameSyncWithRetry,
+  resolveWindowsPowerShellPath,
   resolveWindowsSystemRoot,
   rmSyncWithRetry,
   unwrapNpmCmdShim,
@@ -189,6 +190,39 @@ describe("resolveWindowsSystemRoot and windowsSystemToolPath", () => {
     ]) {
       expect(resolveWindowsSystemRoot({ SystemRoot: bad }), bad).toBe("C:\\Windows");
     }
+  });
+
+  it("reads WINDIR when SystemRoot is unset and rejects dot segments", () => {
+    expect(resolveWindowsSystemRoot({ WINDIR: "E:\\Windows\\" })).toBe("E:\\Windows");
+    expect(resolveWindowsSystemRoot({ windir: "E:/Windows" })).toBe("E:\\Windows");
+    expect(resolveWindowsSystemRoot({ SystemRoot: "D:\\WinOS", WINDIR: "E:\\Other" })).toBe(
+      "D:\\WinOS",
+    );
+    expect(resolveWindowsSystemRoot({ SystemRoot: "D:\\WinOS\\." })).toBe("C:\\Windows");
+    expect(resolveWindowsSystemRoot({ SystemRoot: "C:\\" })).toBe("C:\\Windows");
+    expect(resolveWindowsSystemRoot({})).toBe("C:\\Windows");
+  });
+
+  it("refuses a System32-relative path that could leave System32", () => {
+    for (const bad of [
+      "..\\evil.exe",
+      "sub\\..\\..\\evil.exe",
+      "C:\\evil.exe",
+      "/evil.exe",
+      "a/b.exe",
+      "",
+    ]) {
+      expect(() => windowsSystemToolPath(bad, {}), bad).toThrow(/System32-relative/);
+    }
+  });
+
+  it("resolves PowerShell through the same System32 resolver", () => {
+    expect(resolveWindowsPowerShellPath({ SystemRoot: "D:\\WinOS" })).toBe(
+      "D:\\WinOS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(resolveWindowsPowerShellPath({ SystemRoot: "\\\\attacker\\share" })).toBe(
+      windowsSystemToolPath("WindowsPowerShell\\v1.0\\powershell.exe", {}),
+    );
   });
 });
 
