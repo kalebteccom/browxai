@@ -177,7 +177,8 @@ export function clientInstructions(id: ClientId, entry: ServerEntry, sys: Client
     case "codex": {
       if (sys.platform === "win32") {
         const rawValues = [...Object.values(entry.env), entry.command, ...entry.args];
-        if (rawValues.some((a) => hasCmdMetacharacters(a) || a.includes("$"))) {
+        // `$` and the backtick are PowerShell's own expansion and escape characters.
+        if (rawValues.some((a) => hasCmdMetacharacters(a) || /[$`]/.test(a))) {
           const psEnv = Object.entries(entry.env)
             .map(([k, v]) => `--env ${powershellWord(`${k}=${v}`)}`)
             .join(" ");
@@ -224,9 +225,11 @@ export function clientsReport(
 ): string {
   const entryFor = typeof entry === "function" ? entry : () => entry;
   if (found.length === 0) {
+    // On Windows a bare `cmd` or `npx` is searched in the working directory first,
+    // so the hint names programs by full path.
     const manual =
       sys.platform === "win32"
-        ? "command `cmd`, args `/c npx -y browxai`"
+        ? "command the full path of node.exe, args the full path of npm's `node_modules\\npm\\bin\\npx-cli.js` beside it, then `-y` and `browxai`"
         : "command `npx`, args `-y browxai`";
     return (
       "No MCP client found on this machine. The .mcp.json above works with any client that reads one, " +

@@ -232,8 +232,13 @@ export async function runInit(args: string[], deps: InitDeps = {}): Promise<numb
   const found = detectClients(system);
   const reportMode =
     opts.writeUserConfig || opts.noWrite ? "none" : opts.noWriteUserConfig ? "skipped" : "auto";
-  process.stdout.write(clientsReport(found, entries.forClient, system, reportMode) + "\n");
-  const userConfigOk = userConfigSweep(opts, entries, system, deps);
+  // No safe user-level entry (Windows, npx cache, no npm beside node): the hint
+  // above replaces the client block, and no client config is written.
+  const noUserEntry = "noUserEntry" in entries && entries.noUserEntry !== undefined;
+  if (!noUserEntry) {
+    process.stdout.write(clientsReport(found, entries.forClient, system, reportMode) + "\n");
+  }
+  const userConfigOk = noUserEntry || userConfigSweep(opts, entries, system, deps);
   process.stdout.write(nextSteps(system.platform, workspace, browxDir));
   let smokeOk = true;
   if (!opts.noSmoke && !opts.noWrite) {

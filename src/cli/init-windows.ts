@@ -214,6 +214,20 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+/** The absolute path of `cmd.exe`: `<SystemRoot>\System32\cmd.exe`, with
+ *  `C:\Windows` when `SystemRoot` is unset or not a plain drive path. A bare
+ *  `cmd` would let a process search its working directory first, so an entry
+ *  never names it. This mirrors the System32 resolver the Windows file helpers
+ *  use. */
+export function windowsCmdExe(env: NodeJS.ProcessEnv): string {
+  const raw = getEnvValue(env, "SystemRoot", "win32")?.trim() ?? "";
+  const root =
+    /^[A-Za-z]:\\[^%"<>|?*]*$/.test(raw) && !hasControlChar(raw) && !raw.includes("..")
+      ? raw
+      : "C:\\Windows";
+  return normalizeWindowsPath(win32.join(root, "System32", "cmd.exe"));
+}
+
 /** True when `value` contains characters that `cmd.exe` interprets as operators,
  *  delimiters, or variable expansions (`&`, `|`, `^`, `%`, `!`, `<`, `>`, `"`,
  *  `(`, `)`, `,`, `;`, `=`, or control chars). */

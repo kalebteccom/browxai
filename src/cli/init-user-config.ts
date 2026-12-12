@@ -137,7 +137,9 @@ function syncSleep(ms: number): void {
 }
 
 /** Write the planned file: to a random sibling temp file first, then rename over
- *  the target. The new file keeps the old one's mode, 0600 when there was none.
+ *  the target. On macOS and Linux the new file keeps the old one's mode, 0600
+ *  when there was none. On Windows no mode or ACL is copied: the new file and its
+ *  backup take the ACL their directory passes down.
  *  A symlinked config stays a symlink: the file it points at is replaced. The
  *  previous contents are kept in `<config>.browxai-bak`. */
 export function applyUserConfig(

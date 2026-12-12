@@ -106,7 +106,8 @@ design is [RFC 0013](https://github.com/kalebteccom/browxai/blob/main/docs/rfcs/
   `<package>\Resources\bin\browxai.exe` exist. The entries then name that
   `browxai.exe` with `bridge`, the entry the Windows app's MCP Clients pane writes.
   The check reads the path and two file existences only. It does not read the
-  package identity.
+  package identity. A UNC path never passes it, but a mapped network drive letter
+  does, because a drive path looks local.
 - **The app's MCP Clients pane writes the same entry.** It runs `claude mcp add`
   or `codex mcp add` with the wrapper and `bridge`, or writes
   `{ "command": <wrapper>, "args": ["bridge"] }` for Claude Desktop and Cursor, so
@@ -217,9 +218,17 @@ contract. Defenses:
   `--no-write-user-config` skips the write. The entry it adds carries no capability beyond the
   default set (`read,navigation,action,human`). `byob-attach` stays in the separate
   `browxai-attached` entry of the project `.mcp.json`. On Windows the entries name
-  `node.exe` and `cli.js` by absolute path and never npm's `browxai.cmd`, and a runtime
-  launcher that is a `.cmd` or `.bat` is wrapped in `cmd /d /c` only when its path has no
-  space and no `cmd.exe` metacharacter. Otherwise init refuses and exits 1.
+  `node.exe` and `cli.js` by absolute path and never npm's `browxai.cmd`. An entry never
+  names a bare `cmd` or `npx`: a process starting a bare name searches its working
+  directory first, and so does `cmd.exe` for the command it runs, so a cloned
+  repository could plant either. A `cmd.exe` wrap names `<SystemRoot>\System32\cmd.exe`
+  (`C:\Windows` when `SystemRoot` is unset or not a plain drive path) with `/d`, and
+  is used only for a runtime launcher or npm's `npx.cmd` whose absolute path has no space
+  and no `cmd.exe` metacharacter. Otherwise init refuses the launcher and exits 1, and
+  from the npx cache with no npm beside node it writes no user-level entry and prints
+  how to add one by hand. On Windows no mode or ACL is copied when a config is
+  rewritten: the new file and its `<config>.browxai-bak` backup take the ACL their
+  directory passes down, not the original file's.
 
 ### 6. Clicking a control the operator cannot see
 

@@ -31,12 +31,14 @@ import {
   parseWindowsPathDirs,
   resolveCommandOnPath,
   resolveForPlatform,
+  windowsCmdExe,
   windowsPathExtensions,
 } from "./init-windows.js";
 import {
   cmdEnvCommand,
   cmdPercentWarning,
   cmdSetEnv,
+  formatWindowsNextSteps,
   powershellDoubleQuote,
   powershellEnvCommand,
   powershellSingleQuote,
@@ -236,12 +238,46 @@ describe("windowsInitEntries", () => {
       env: ENV,
     });
 
-    const fallback = entries({ distCli: NPX_CLI_CACHE, system: winSystem() });
-    expect(fallback.forClient("codex")).toEqual({
-      command: "cmd",
-      args: ["/c", "npx", "-y", "browxai"],
+    expect(direct.portable).toBe(
+      JSON.stringify({ command: NODE_EXE, args: [npxCli, "-y", "browxai"] }),
+    );
+    expect(direct.noUserEntry).toBeUndefined();
+  });
+
+  it("wraps npx.cmd beside node in System32 cmd.exe /d by absolute path, never a bare name", () => {
+    const nodeDir = "C:\\nodejs";
+    const sys = winSystem({
+      env: { Path: nodeDir, SystemRoot: "D:\\Win" },
+      present: [`${nodeDir}\\npx.cmd`],
+    });
+    const res = entries({ distCli: NPX_CLI_CACHE, execPath: `${nodeDir}\\node.exe`, system: sys });
+    expect(res.forClient("codex")).toEqual({
+      command: "D:\\Win\\System32\\cmd.exe",
+      args: ["/d", "/c", `${nodeDir}\\npx.cmd`, "-y", "browxai"],
       env: ENV,
     });
+    expect(res.portable).toContain("D:\\\\Win\\\\System32\\\\cmd.exe");
+  });
+
+  it("writes no user-level entry from the npx cache when no safe npx sits beside node", () => {
+    // npx.cmd under a path with a space cannot go through cmd.exe safely.
+    const spaced = entries({
+      distCli: NPX_CLI_CACHE,
+      system: winSystem({ present: ["C:\\Program Files\\nodejs\\npx.cmd"] }),
+    });
+    for (const res of [spaced, entries({ distCli: NPX_CLI_CACHE, system: winSystem() })]) {
+      expect(res.noUserEntry).toContain("npx-cli.js");
+      expect(res.portable).toBeUndefined();
+    }
+  });
+
+  it("resolves cmd.exe under SystemRoot, falling back to C:\\Windows", () => {
+    expect(windowsCmdExe({ SYSTEMROOT: "E:\\WINNT" })).toBe("E:\\WINNT\\System32\\cmd.exe");
+    for (const bad of [undefined, "", "Windows", "\\\\srv\\share", "C:\\x\\..\\y", "%TEMP%"]) {
+      expect(windowsCmdExe(bad === undefined ? {} : { SystemRoot: bad })).toBe(
+        "C:\\Windows\\System32\\cmd.exe",
+      );
+    }
   });
 
   it("handles Windows runtime launchers (.exe, .cmd with sibling .mjs, and bare .cmd)", () => {
@@ -260,7 +296,7 @@ describe("windowsInitEntries", () => {
     const plainBin = "C:\\browxai-rt\\bin";
     const cmdOnlyRes = entries({ launcher: `${plainBin}\\browxai.cmd`, system: winSystem() });
     expect(cmdOnlyRes.project).toEqual({
-      command: "cmd",
+      command: "C:\\Windows\\System32\\cmd.exe",
       args: ["/d", "/c", `${plainBin}\\browxai.cmd`],
     });
   });
@@ -503,9 +539,47 @@ describe("Windows shell quoting and client instructions", () => {
     });
   });
 
-  it("prints Windows cmd fallback when no MCP clients are detected", () => {
+  it("prints a full-path hint, never a bare cmd or npx, when no MCP clients are detected", () => {
     const out = clientsReport([], ENTRY, winSystem());
-    expect(out).toContain("command `cmd`, args `/c npx -y browxai`");
+    expect(out).toContain("full path of node.exe");
+    expect(out).toContain("npx-cli.js");
+    expect(out).not.toContain("command `cmd`");
+    expect(out).not.toContain("command `npx`");
+  });
+
+  it("switches the Codex line to the PowerShell form for a backtick in a value", () => {
+    const tick: ServerEntry = {
+      command: "C:\\nodejs\\node.exe",
+      args: ["C:\\tools\\a`b\\dist\\cli.js"],
+      env: {},
+    };
+    const codexOut = clientInstructions("codex", tick, winSystem());
+    expect(codexOut).toContain(
+      "PowerShell: codex mcp add browxai -- C:\\nodejs\\node.exe 'C:\\tools\\a`b\\dist\\cli.js'",
+    );
+    expect(codexOut).toContain("Windows shell metacharacters");
+  });
+
+  it("drops the cmd.exe lines from the next steps when the path holds a %", () => {
+    const plain = formatWindowsNextSteps({
+      workspace: "C:\\w",
+      browxDir: "C:\\w\\.browxai",
+      capabilitiesLine: "BROWX_CAPABILITIES=x",
+    });
+    expect(plain).toContain(
+      'cmd.exe:    set "BROWX_WORKSPACE=C:\\w\\.browxai" && browxai chrome login',
+    );
+    const pct = formatWindowsNextSteps({
+      workspace: "C:\\100%\\w",
+      browxDir: "C:\\100%\\w\\.browxai",
+      capabilitiesLine: "BROWX_CAPABILITIES=x",
+    });
+    expect(pct).not.toContain("cmd.exe:");
+    expect(pct).not.toContain('set "BROWX_WORKSPACE=C:');
+    expect(pct).toContain(
+      "PowerShell: $env:BROWX_WORKSPACE='C:\\100%\\w\\.browxai'; browxai chrome login",
+    );
+    expect(pct).toContain("contains '%'");
   });
 });
 
@@ -661,6 +735,16 @@ describe("runInit end-to-end with injected platform: win32", () => {
     expect(code).toBe(0);
     expect(out).toContain("inside the npx cache");
     expect(out).toContain("contains '%', which cmd.exe expands");
+    // With a `%` in the path, only the PowerShell forms are printed.
+    expect(out).toContain(
+      "PowerShell: $env:BROWX_WORKSPACE='C:\\Users\\100%QA\\My Workspace\\.browxai'",
+    );
+    expect(out).not.toContain("cmd.exe:    ");
+    expect(out).not.toContain('set "BROWX_WORKSPACE=C:');
+    // No npm beside node: no client block, no bare `cmd` or `npx`, a manual hint.
+    expect(out).toContain("No npm was found beside node.exe");
+    expect(out).not.toContain('"command": "cmd"');
+    expect(out).not.toContain("MCP clients found on this machine");
 
     let err = "";
     vi.spyOn(process.stderr, "write").mockImplementation((s) => ((err += String(s)), true));

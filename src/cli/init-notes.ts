@@ -5,11 +5,7 @@ import { capabilitiesAssignment } from "../util/capabilities.js";
 import type { Translator } from "../i18n/translate.js";
 import { shellWord } from "./init-clients.js";
 import type { InitEntries } from "./init-entries.js";
-import {
-  isWindowsNpxCachePath,
-  WINDOWS_NPX_PORTABLE,
-  type WindowsInitEntries,
-} from "./init-windows-entries.js";
+import { isWindowsNpxCachePath, type WindowsInitEntries } from "./init-windows-entries.js";
 import { formatWindowsNextSteps } from "./init-windows-shell.js";
 
 /** How the entries name browxai on Windows: why they skip npm's `browxai.cmd`,
@@ -20,10 +16,14 @@ export function windowsEntriesNote(
   i18n: Translator,
 ): string {
   if (entries.form === "launcher") return `${i18n.t("init.entries.launcher")}\n\n`;
-  const shimNote = "shimNote" in entries && entries.shimNote ? `${entries.shimNote}\n\n` : "";
-  const portable = `Portable alternative to the absolute path above, which breaks when node or the global prefix moves: ${WINDOWS_NPX_PORTABLE}\n\n`;
+  const win: WindowsInitEntries = entries;
+  const shimNote = win.shimNote ? `${win.shimNote}\n\n` : "";
+  const portable = win.portable
+    ? `Portable alternative to the absolute path above, which breaks when node or the global prefix moves: ${win.portable}\n\n`
+    : "";
   const npx = isWindowsNpxCachePath(distCli) ? `⚠  ${i18n.t("init.entries.npx-cache")}\n\n` : "";
-  return `${shimNote}${portable}${npx}`;
+  const none = win.noUserEntry ? `⚠  ${win.noUserEntry}\n\n` : "";
+  return `${shimNote}${portable}${npx}${none}`;
 }
 
 /** The closing next-steps block. Windows gets PowerShell and cmd.exe lines. */
