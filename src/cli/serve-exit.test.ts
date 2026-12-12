@@ -1,6 +1,12 @@
+import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 import { DRAIN_EXIT_CODE } from "./serve-drain.js";
-import { SIGNAL_EXIT_BOUND_MS, serveExit, type ExitClock } from "./serve-exit.js";
+import {
+  onShutdownSignals,
+  SIGNAL_EXIT_BOUND_MS,
+  serveExit,
+  type ExitClock,
+} from "./serve-exit.js";
 
 /** A clock the test moves by hand: `advance` runs each timer that comes due. */
 function fakeClock() {
@@ -142,5 +148,25 @@ describe("serveExit", () => {
     resolve();
     await settle();
     expect(h.exits).toEqual([0]);
+  });
+});
+
+describe("onShutdownSignals", () => {
+  it("adds SIGBREAK on win32 and passes each signal name through", () => {
+    const bus = new EventEmitter();
+    const seen: string[] = [];
+    onShutdownSignals((sig) => seen.push(sig), "win32", bus as unknown as NodeJS.Process);
+    bus.emit("SIGINT");
+    bus.emit("SIGTERM");
+    bus.emit("SIGBREAK");
+    expect(seen).toEqual(["SIGINT", "SIGTERM", "SIGBREAK"]);
+  });
+
+  it("listens for SIGINT and SIGTERM only on POSIX hosts", () => {
+    const bus = new EventEmitter();
+    onShutdownSignals(() => undefined, "darwin", bus as unknown as NodeJS.Process);
+    expect(bus.listenerCount("SIGBREAK")).toBe(0);
+    expect(bus.listenerCount("SIGINT")).toBe(1);
+    expect(bus.listenerCount("SIGTERM")).toBe(1);
   });
 });

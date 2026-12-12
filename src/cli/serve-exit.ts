@@ -41,8 +41,21 @@ export interface ServeExitDeps {
   log?: Log;
 }
 
+/** Call `onSignal` with the signal name on every SIGINT or SIGTERM, and on
+ *  Windows also on SIGBREAK, which Ctrl+Break and a console close send to a
+ *  Node process there. */
+export function onShutdownSignals(
+  onSignal: (sig: string) => void,
+  platform: NodeJS.Platform = process.platform,
+  target: Pick<NodeJS.Process, "on"> = process,
+): void {
+  target.on("SIGINT", () => onSignal("SIGINT"));
+  target.on("SIGTERM", () => onSignal("SIGTERM"));
+  if (platform === "win32") target.on("SIGBREAK", () => onSignal("SIGBREAK"));
+}
+
 export interface ServeExit {
-  /** SIGTERM or SIGINT arrived. */
+  /** SIGTERM, SIGINT or (Windows) SIGBREAK arrived. */
   signal: (sig: string) => void;
   /** The idle drain asked for an exit with `code`. */
   drain: (code: number) => void;

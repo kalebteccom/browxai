@@ -2,7 +2,8 @@
 // what it prints, and its exit codes. The daemon here is the real per-connection server
 // (`createClientServer`) over a stub tool table, on a socket in a temporary directory.
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -16,6 +17,7 @@ import {
   BRIDGE_USAGE,
   ignoredSettings,
   openDaemonLink,
+  registerBridgeStopSignals,
   runBridge,
   type BridgeIo,
 } from "./bridge.js";
@@ -121,6 +123,33 @@ describe("browxai bridge: settings it ignores", () => {
         PATH: "/bin",
       }),
     ).toEqual(["BROWX_CAPABILITIES", "BROWX_WORKSPACE"]);
+  });
+
+  it("matches BROWX_ names case-insensitively on win32 only", () => {
+    const env = {
+      browx_workspace: "C:\\w",
+      Browx_Socket: "C:\\s",
+      browx_tool_profile: "agy-compact",
+      BROWX_CAPABILITIES: "eval",
+      Path: "C:\\Windows",
+    };
+    expect(ignoredSettings(env, "win32")).toEqual(["BROWX_CAPABILITIES", "browx_workspace"]);
+    expect(ignoredSettings(env, "linux")).toEqual(["BROWX_CAPABILITIES"]);
+  });
+
+  it("stops on SIGBREAK on win32 and not elsewhere", () => {
+    const win = new EventEmitter();
+    const winStop = vi.fn();
+    registerBridgeStopSignals(winStop, "win32", win as unknown as NodeJS.Process);
+    win.emit("SIGBREAK");
+    expect(winStop).toHaveBeenCalledOnce();
+
+    const posix = new EventEmitter();
+    const posixStop = vi.fn();
+    registerBridgeStopSignals(posixStop, "linux", posix as unknown as NodeJS.Process);
+    expect(posix.listenerCount("SIGBREAK")).toBe(0);
+    posix.emit("SIGTERM");
+    expect(posixStop).toHaveBeenCalledOnce();
   });
 
   it("prints the names on one line and never a value", async () => {
