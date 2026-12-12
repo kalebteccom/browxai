@@ -160,9 +160,14 @@ export function compactToolDescriptor(tool: unknown, opts: CompactToolOptions = 
   return result;
 }
 
+/** The `_meta` key a daemon sets to `true` on a tool a `tool_catalog` load added. */
+export const LOADED_META_KEY = "browxai/loaded";
+
 /** True when a `tools/list` entry belongs to `profile`. Used by `browxai bridge`
  *  to intersect a daemon's advertised tools with a client-side profile without
- *  ever adding tools the daemon omitted (keeping daemon capability gates authoritative). */
+ *  ever adding tools the daemon omitted (keeping daemon capability gates authoritative).
+ *  A tool the daemon marks as loaded passes: the daemon listed it, so the projection
+ *  only stops hiding it. */
 export function isProfileToolEntry(tool: unknown, profile: ToolProfile): boolean {
   if (profile === "full") return true;
   if (tool === null || typeof tool !== "object") return true;
@@ -171,8 +176,9 @@ export function isProfileToolEntry(tool: unknown, profile: ToolProfile): boolean
   if (isCoreTool(record.name) || record.name === TOOL_CATALOG_TOOL) return true;
   const meta = record._meta;
   if (meta !== null && typeof meta === "object") {
-    const cap = (meta as Record<string, unknown>)["browxai/capability"];
-    if (cap === "plugin") return true;
+    const fields = meta as Record<string, unknown>;
+    if (fields["browxai/capability"] === "plugin") return true;
+    if (fields[LOADED_META_KEY] === true) return true;
   }
   return record.name.includes(".");
 }

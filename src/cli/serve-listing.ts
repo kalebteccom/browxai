@@ -10,10 +10,12 @@
 import { z } from "zod";
 import { NO_CAPABILITY, PLUGIN_GROUP, summaryOf } from "../tools/tool-catalog-tools.js";
 import type { ToolRegistration } from "../tools/host.js";
-import { compactToolDescriptor } from "../util/tool-compact.js";
+import { compactToolDescriptor, LOADED_META_KEY } from "../util/tool-compact.js";
 
 /** The `_meta` key that carries a tool's capability in a `tools/list` entry. */
 export const CAPABILITY_META_KEY = "browxai/capability";
+
+export { LOADED_META_KEY };
 
 /** The description shown for a plugin tool. */
 export const PLUGIN_TOOL_SUMMARY = "A plugin tool.";
@@ -56,19 +58,23 @@ export function inputSchemaOf(reg: ToolRegistration): Record<string, unknown> | 
  *  capability in `_meta`. The schema describes the arguments and does not filter them:
  *  the daemon's `tools/call` handler passes the arguments through as sent, and the
  *  tool's own handler validates. A plugin tool, or a schema that cannot be converted,
- *  is listed with an open schema. When `opts.compact` is true, prose is compacted
+ *  is listed with an open schema. `opts.loaded` marks a tool a `tool_catalog` load
+ *  added with `_meta["browxai/loaded"]: true`, which a `browxai bridge` profile
+ *  projection honours. When `opts.compact` is true, prose is compacted
  *  to fit `AGY_COMPACT_MAX_TOOL_BYTES` while preserving `_meta` and schema semantics. */
 export function listedTool(
   name: string,
   reg: ToolRegistration | undefined,
-  opts?: { readonly compact?: boolean },
+  opts?: { readonly compact?: boolean; readonly loaded?: boolean },
 ) {
   const schema = reg === undefined ? undefined : inputSchemaOf(reg);
+  const meta: Record<string, unknown> = { [CAPABILITY_META_KEY]: toolRow(name, reg).capability };
+  if (opts?.loaded) meta[LOADED_META_KEY] = true;
   const entry = {
     name,
     description: reg === undefined ? PLUGIN_TOOL_SUMMARY : reg.description,
     inputSchema: schema === undefined ? OPEN_SCHEMA : { ...schema, type: "object" as const },
-    _meta: { [CAPABILITY_META_KEY]: toolRow(name, reg).capability },
+    _meta: meta,
   };
   if (!opts?.compact) return entry;
   return compactToolDescriptor(entry) as typeof entry;

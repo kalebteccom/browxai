@@ -79,7 +79,7 @@ import { SESSION_ARG, TIMEOUT_ARG, ACTION_OPTS, REF_OR_SELECTOR } from "./tools/
 import { describeTarget, asTarget } from "./tools/target-resolve.js";
 import { docsUrl } from "./util/docs-links.js";
 import { listingTransportFor } from "./transport/listing-trim.js";
-import { createToolListing } from "./util/tool-list.js";
+import { createToolListing, type ToolListing } from "./util/tool-list.js";
 import { isCoreSetProfile, type ToolProfile } from "./util/tool-profile.js";
 import { registerToolCatalogTool } from "./tools/tool-catalog-tools.js";
 
@@ -105,8 +105,9 @@ export async function createServer(opts: StartOptions = {}): Promise<{
    *  settings. A tool is left out when `toolList` is `enabled` (the default) and its
    *  capability is off, or when `toolProfile` narrows the listing. */
   isToolListed: (tool: string) => boolean;
-  /** Run `listener` when a `tool_catalog` load adds tools to the listing. Returns an unsubscribe. */
-  onToolListChanged: (listener: () => void) => () => void;
+  /** `tool_catalog` loads: which tools a load added, and a subscription to each load
+   *  that changed the listing (it returns an unsubscribe). */
+  toolLoads: Pick<ToolListing, "isLoaded" | "onChange">;
   /** The resolved `toolProfile` active for this server process. */
   toolProfile: ToolProfile;
   /** Each core tool's registered description, capability and schema (no plugin tools). */
@@ -380,7 +381,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
     },
     openSessions: () => registry.list().length,
     isToolListed: listing.isListed,
-    onToolListChanged: listing.onChange,
+    toolLoads: listing,
     toolProfile,
     registrations: host.registrations,
     handlers: toolHandlers,

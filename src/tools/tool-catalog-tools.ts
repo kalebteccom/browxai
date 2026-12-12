@@ -33,6 +33,10 @@ export const PLUGIN_GROUP = "plugin";
 
 export { summaryOf };
 
+/** The most tool names one `load` call takes. */
+export const MAX_LOAD = 200;
+const TOO_MANY = `tool_catalog: load takes at most ${MAX_LOAD} tool names per call. Split the list.`;
+
 type CatalogHost = RegisterHost & ConfigHost & ServerServicesHost;
 type CatalogListing = Pick<ToolListing, "isListed" | "isRunnable" | "load" | "onChange">;
 
@@ -70,6 +74,7 @@ export function registerToolCatalogTool(
         load: z
           .array(z.string())
           .min(1)
+          .max(MAX_LOAD, TOO_MANY)
           .optional()
           .describe("Tool names to add to tools/list for the rest of this server run."),
       },
@@ -140,6 +145,8 @@ function loadReply(
   profile: ToolProfile,
   names: string[],
 ) {
+  // The schema caps the list on the wire; a direct in-process call gets the same answer.
+  if (names.length > MAX_LOAD) throw new Error(TOO_MANY);
   const unknown = names.filter((name) => !Object.hasOwn(host.toolHandlers, name));
   if (unknown.length > 0)
     throw new Error(

@@ -330,6 +330,17 @@ describe("tool_catalog load (lazy loading)", () => {
     expect(namesOf((await client.listTools()).tools)).not.toContain("get_config");
   });
 
+  it("takes at most 200 names per call and says so", async () => {
+    const { client } = await connect({ toolProfile: "core", capabilities: DEFAULTS });
+    const res = await load(
+      client,
+      Array.from({ length: 201 }, () => "get_config"),
+    );
+    expect(res.isError).toBe(true);
+    expect(JSON.stringify(res.content)).toContain("at most 200 tool names");
+    expect(namesOf((await client.listTools()).tools)).not.toContain("get_config");
+  });
+
   it("loads a tool whose capability the operator turned on", async () => {
     const { client } = await connect({
       toolProfile: "core",

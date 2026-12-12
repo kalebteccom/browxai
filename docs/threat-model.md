@@ -1361,17 +1361,21 @@ removes any tool, or alters any gate: a call by name to a tool left out runs thr
 handler and gets the same gate refusal, and `browxai bridge` client-side projection only
 filters the daemon's own `tools/list` response so daemon capability gates stay authoritative.
 `tool_catalog` belongs to no capability, reads no page and no session, and only names registered
-tools with their summaries. Its one optional argument, `capability`, narrows the reply to a
+tools with their summaries. Its first optional argument, `capability`, narrows the reply to a
 single group and grants nothing: an unknown value is an error that lists the group names.
 Its other optional argument, `load`, adds named tools to `tools/list` while the server runs and
 sends `notifications/tools/list_changed`. The agent can call it, and it widens nothing: it only
 loads a tool whose capability is on, checked against the start-time capability set in either
 `toolList` mode, and refuses the whole call otherwise, so a load never lists a tool the gate would
-refuse. A loaded tool goes through the same handler and gate as a call by name did before the load.
-The loaded set lives in memory for the life of the server process and is never saved. In a
-`browxai serve` daemon it is shared by every client of that daemon, as the profile is, so one
-client's load shows in the others' listings. That reveals the names of tools another client asked
-for and nothing else.
+refuse. For a plugin tool every capability its plugin declared must be on, the same rule the plugin
+gate applies at call time. One call takes at most 200 names. A loaded tool goes through the same
+handler and gate as a call by name did before the load. The loaded set lives in memory for the life
+of the server process and is never saved. In a `browxai serve` daemon it is shared by every client
+of that daemon, as the profile is, so one client's load shows in the others' listings. That
+reveals the names of tools another client asked for and nothing else. The daemon marks each loaded
+tool in its listing with `_meta["browxai/loaded"]: true`, and the `browxai bridge` profile
+projection keeps a tool so marked. The projection still only removes entries from the daemon's own
+listing, so the mark can't add a tool the daemon left out.
 
 `set_config` refuses a loosening patch (`capabilities-not-widenable` or
 `policy-not-loosenable`, naming the keys), and at every start the saved layers are

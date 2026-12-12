@@ -62,11 +62,14 @@ export interface ToolListing {
   /** Whether `tools/list` should report this tool. Always true in `all` mode with
    *  the `full` profile. */
   isListed: (tool: string) => boolean;
-  /** Record the capability a plugin declared for one of its tools. */
-  notePluginTool: (tool: string, capability: Capability | undefined) => void;
-  /** Whether the call-time gate lets this tool run: its capability (or the one its
-   *  plugin declared) is on. Independent of the `toolList` mode and the profile. */
+  /** Record the capabilities a plugin declared for one of its tools (empty for none). */
+  notePluginTool: (tool: string, capabilities: readonly Capability[]) => void;
+  /** Whether the call-time gate lets this tool run: its capability is on, or for a
+   *  plugin tool every capability it declared is on, as the plugin gate requires.
+   *  Independent of the `toolList` mode and the profile. */
   isRunnable: (tool: string) => boolean;
+  /** Whether a `load` added this tool to the listing. */
+  isLoaded: (tool: string) => boolean;
   /** Add tools the profile left out to the listing. Each must be runnable, or nothing
    *  is added and this throws. Returns the names that were not listed before; when
    *  there is one or more, every `onChange` listener runs once. */
@@ -80,14 +83,12 @@ export function createToolListing(
   caps: CapabilityConfig,
   profile: ToolProfile = "full",
 ): ToolListing {
-  const pluginTools = new Map<string, Capability | undefined>();
+  const pluginTools = new Map<string, readonly Capability[]>();
   const loaded = new Set<string>();
   const listeners = new Set<() => void>();
   const isRunnable = (tool: string): boolean => {
-    if (pluginTools.has(tool)) {
-      const capability = pluginTools.get(tool);
-      return capability === undefined || !capabilityMissing(capability, caps);
-    }
+    const declared = pluginTools.get(tool);
+    if (declared !== undefined) return declared.every((c) => !capabilityMissing(c, caps));
     return isToolEnabled(tool, caps);
   };
   const passesMode = (tool: string): boolean => mode === "all" || isRunnable(tool);
@@ -103,10 +104,11 @@ export function createToolListing(
     mode,
     profile,
     isListed,
-    notePluginTool: (tool, capability) => {
-      pluginTools.set(tool, capability);
+    notePluginTool: (tool, capabilities) => {
+      pluginTools.set(tool, [...capabilities]);
     },
     isRunnable,
+    isLoaded: (tool) => loaded.has(tool),
     load: (tools) => {
       const blocked = tools.filter((tool) => !isRunnable(tool));
       if (blocked.length > 0)
