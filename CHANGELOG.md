@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+### Added
+
+- A Windows compatibility audit note, `docs/ai-context/investigations/2026-12-07-windows-compat-audit.md`. It lists 46 POSIX-assumption and NTFS findings (14 P0, 23 P1, 9 P2), the test files Windows skips, and an ordered fix plan. Its named-pipe findings are superseded by RFC 0028.
+
 ## [0.31.0] - 2026-12-12
 
 **Upgrading from 0.30.0.** Default tool behavior is unchanged: the default tool profile is still `full`. `core` and `agy-compact` gain `tool_catalog` `load`, which adds omitted tools to the listing while the server runs. A plugin tool that declares more than one capability is now left out of `tools/list` under `toolList: "enabled"` when any of them is off.
