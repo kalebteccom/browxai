@@ -238,8 +238,8 @@ checks that a published version still works as this deployment. Given
 
 It exits non-zero with one plain line on the first thing that fails. The
 `reference-deployment-smoke` workflow runs it from the Actions tab with a version
-input. It runs by hand only and uses no secret. It has not run against a real
-release yet.
+input. It runs by hand only and uses no secret. It ran once against the
+published 0.30.0 and passed (GitHub Actions run 48917091032, 2026-12-12).
 
 What it does not do: it never starts the compose file, so `browxai serve --socket`,
 the socket's `0600` mode, the healthcheck and `browxai bridge` are not exercised.
@@ -257,6 +257,106 @@ docker exec browxai-reference stat -c '%a %U' /workspace/browxai.sock
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}' \
   | docker exec -i browxai-reference browxai bridge
 ```
+
+### Watch a session and answer its prompts
+
+With the compose file as it ships, nobody can. A prompt from `await_human` or a
+confirmation hook goes to a DevTools console in the page's own isolated world, and
+a headless container with no display and no published port has no console to
+answer from. The call waits out its timeout (five minutes unless `timeoutMs`
+says otherwise, one hour at most) and a confirmation hook refuses. The
+`BROWX_ALLOWED_ORIGINS` line in the compose file would hit this wall.
+
+The other answer path is the operator channel, and it comes with two limits.
+
+- browxai ships no program that plays the person's side on Linux or in a
+  container. The channel is a Unix socket that a program of yours listens on.
+  browxai dials it, never listens. The wire format (JSON lines, a handshake
+  proved with a shared token, request and answer frames) is written up in
+  [`docs/integrations/remotxai.md`](https://github.com/kalebteccom/browxai/blob/main/docs/integrations/remotxai.md)
+  and, for the live view, in the
+  [tool reference](https://github.com/kalebteccom/browxai/blob/main/docs/tool-reference.md).
+  `Browxai.app` and the Windows app are the listeners for their own daemons.
+- The stream is one way. The protocol has no frame that sends a click or a
+  keystroke into the page, so a person cannot take over the mouse of a session in
+  the container. What a person can do is answer: acknowledge, confirm, choose,
+  type a value, approve, deny or abort.
+
+To set it up on the reference compose file, add a second file that turns the
+capabilities on and names the socket. It is yours, not part of the repository:
+
+```yaml
+# operator.yaml
+services:
+  browxai:
+    environment:
+      BROWX_CAPABILITIES: read,navigation,action,human,operator-channel,live-view
+      BROWX_OPERATOR_SOCKET: /workspace/operator/operator.sock
+      BROWX_OPERATOR_TOKEN: ${BROWX_OPERATOR_TOKEN:?set a token of at least 16 characters}
+```
+
+Leave `live-view` out of the list when you only need prompts answered. `live-view`
+needs `operator-channel`, and with it on alone the server refuses to start.
+
+Then, in this order:
+
+1. With the container from the first compose command running, make the socket's
+   directory inside it as the container's user. The workspace volume keeps it when
+   step 3 recreates the container. The server checks it at start. The directory has to be mode `0700` and the socket
+   mode `0600`, both owned by the user that runs browxai, or the server refuses to
+   start. The root filesystem is read only, so use the workspace volume:
+
+   ```bash
+   docker exec browxai-reference mkdir -m 700 /workspace/operator
+   ```
+
+2. Run your listener as `pwuser` where it can reach that path: in the same
+   container through `docker exec`, or in a second container from the same image
+   that mounts the same volume. It creates `operator.sock` (mode `0600`) and holds
+   the token. A 32-character hex string from 128 random bits is enough, and 16
+   characters is the shortest browxai accepts.
+3. Start the daemon with both files:
+
+   ```bash
+   export BROWX_OPERATOR_TOKEN=$(openssl rand -hex 16)
+   BROWXAI_VERSION=0.30.0 docker compose -f deploy/compose.yaml -f operator.yaml up -d --build
+   ```
+
+browxai reads the two variables once at start and removes them from its own
+environment, so Chromium never inherits them. If the socket is not there yet it
+retries, and when the connection drops it redials every 250 ms to 5 s. A wrong
+owner or mode, a short token or a missing variable stops the daemon at start, and
+`restart: unless-stopped` then restarts it in a loop.
+
+With the channel up, every prompt of every session on the daemon goes to your
+listener and only its answer counts. A DevTools answer is ignored. While the
+listener is down a prompt stays pending, goes out again after the redial, and is
+denied at its timeout. It never falls back to DevTools. A secret typed by a
+person (`await_human` with `kind: "input"` and `secret: true`) also needs the
+`secrets` capability, and your listener has to show a masked field for it.
+
+To watch a session, the listener sends `view.start` with the session's name after
+that session is open (`unknown-session` otherwise) and acknowledges each frame
+with `frame.ack`. Frames are JPEG, at most 5 fps and 1280 px wide, split into
+parts that fit a 64 KiB line. Four streams can run at once. Only Chromium
+sessions stream, and the reference image launches Chromium. The listener has to
+start the stream again after every redial.
+
+Three cautions:
+
+- **Frames are pixels.** Secret masking does not cover them, so a password or
+  token visible in the viewport reaches the listener as drawn. Nothing writes a
+  frame to the workspace or a log. Your listener should do the same, and treat
+  every frame as untrusted page content.
+- **The token sits in the daemon's initial environment.** The repository's design
+  notes say a process of the same user can read it there on Linux. Chromium runs
+  as `pwuser` in this container, and with the sandbox off an exploited page is
+  such a process. Keep that in mind next to the warning above, and keep the
+  listener's authority narrow.
+- **Not run here.** The channel and the live view have tests against real Chromium
+  and a real Unix socket on a host. Nothing in the repository runs them inside this
+  container, and a socket on a bind mount that Docker Desktop shares with the host
+  is untested.
 
 ## One server, several containers
 
@@ -484,7 +584,9 @@ deployment checklist. For a pipeline job:
   `read,navigation,action,human`.
 - Leave `eval`, `network-body`, `secrets`, `credentials`, `captcha`, `stealth`,
   `extensions`, `byob-attach`, `self-approval`, `human-gate-override`,
-  `operator-channel` and `live-view` off. A job that saves screenshots needs only
+  `operator-channel` and `live-view` off. They need a person at the other end, and
+  [Watch a session and answer its prompts](#watch-a-session-and-answer-its-prompts)
+  says what that takes. A job that saves screenshots needs only
   `file-io`:
 
   ```bash
