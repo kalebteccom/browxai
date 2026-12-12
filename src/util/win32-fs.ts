@@ -5,7 +5,7 @@
 // operations, case-insensitive env lookups, tilde expansion, and path-prefix
 // containment checks with zero behavior change on macOS and Linux.
 
-import { existsSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { sep, win32 } from "node:path";
 
 /** Errno codes Windows returns transiently when Defender, Search Indexer, or a
@@ -146,16 +146,33 @@ export function prependEnvPath(
 }
 
 /**
- * Expand a leading `~`, `~/...`, or `~\...` against `home`.
+ * Expand a leading `~` or `~/...` against `home`. On Windows (`win32`), also
+ * expands `~\...`. On POSIX (`darwin`, `linux`), `~\...` is left untouched
+ * because backslash is a literal filename character.
  */
-export function expandTilde(raw: string, home: string): string {
-  return raw.replace(/^~(?=$|[\\/])/, home);
+export function expandTilde(
+  raw: string,
+  home: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return platform === "win32"
+    ? raw.replace(/^~(?=$|[\\/])/, home)
+    : raw.replace(/^~(?=$|\/)/, home);
+}
+
+/**
+ * Length-preserving ASCII-only case fold for Windows lexical path comparisons.
+ * Avoids Unicode case-folding drift such as U+212A (Kelvin sign) -> "k" or
+ * U+0130 expanding from 1 to 2 UTF-16 code units.
+ */
+export function foldAsciiCase(value: string): string {
+  return value.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
 }
 
 /**
  * True when `candidate` equals `root` or sits inside `root`. Handles trailing
- * root separators (such as `/` or `C:\`) and folds case on case-insensitive
- * default filesystems (`darwin` and `win32`).
+ * root separators (such as `/` or `C:\`). On POSIX (`darwin` and `linux`),
+ * compares strictly exact; on `win32`, folds ASCII case only.
  */
 export function isSameOrWithinPath(
   candidate: string,
@@ -165,8 +182,9 @@ export function isSameOrWithinPath(
 ): boolean {
   const effectiveSep = pathSep ?? (platform === "win32" ? "\\" : sep);
   const normalize = (p: string): string => {
-    const unified = platform === "win32" && pathSep === undefined ? p.replace(/\//g, "\\") : p;
-    return platform === "darwin" || platform === "win32" ? unified.toLowerCase() : unified;
+    if (platform !== "win32") return p;
+    const unified = pathSep === undefined ? p.replace(/\//g, "\\") : p;
+    return foldAsciiCase(unified);
   };
   const normRoot = normalize(root);
   const normCandidate = normalize(candidate);
@@ -214,14 +232,24 @@ export function windowsSystemToolPath(
   return win32.join(resolveWindowsSystemRoot(env), "System32", relativeSystem32Path);
 }
 
-/** Characters that cmd.exe interprets as command separators, redirections,
- *  environment expansion, escapes, or quote breakers. Control characters
- *  (including CR, LF, NUL) are rejected by `hasControlChar`. */
-const CMD_UNSAFE_CHARS = /[&|<>^%!"]/;
+/** Characters that cmd.exe interprets as command separators, grouping,
+ *  redirections, environment expansion, escapes, or quote breakers. Control
+ *  characters (including CR, LF, NUL) are rejected by `hasControlChar`, and
+ *  trailing backslashes (which escape closing quotes) are rejected as well. */
+const CMD_UNSAFE_CHARS = /[&|<>^%!"()]/;
 
-/** True when `value` contains no cmd.exe shell metacharacters or control chars. */
+/** Why `value` cannot be passed safely through `cmd.exe`, or undefined if safe. */
+function cmdUnsafeReason(value: string): string | undefined {
+  if (hasControlChar(value)) return "control character";
+  if (CMD_UNSAFE_CHARS.test(value)) return "shell metacharacter";
+  if (value.endsWith("\\")) return "trailing backslash";
+  return undefined;
+}
+
+/** True when `value` contains no cmd.exe shell metacharacters, control chars,
+ *  or trailing backslashes that would escape a closing quote. */
 export function isSafeCmdArg(value: string): boolean {
-  return !CMD_UNSAFE_CHARS.test(value) && !hasControlChar(value);
+  return cmdUnsafeReason(value) === undefined;
 }
 
 function quoteCmdToken(token: string): string {
@@ -237,21 +265,22 @@ export interface Win32SpawnSpec {
 /**
  * Wrap a `.cmd` or `.bat` shim invocation in `%SystemRoot%\System32\cmd.exe /d /s /c`
  * so Node 22+ does not throw `EINVAL` (CVE-2024-27980), while strictly refusing any
- * path or argument containing cmd.exe metacharacters (zero shell injection surface).
+ * path or argument containing cmd.exe metacharacters, control characters, or trailing
+ * backslashes (never echoing argument values, which may contain secrets/TOTP seeds).
  */
 export function buildSafeCmdShimSpawn(
   shimPath: string,
   args: readonly string[],
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): Win32SpawnSpec {
-  if (!isSafeCmdArg(shimPath)) {
-    throw new Error(`refusing to run unsafe Windows command shim path: "${shimPath}"`);
+  const shimReason = cmdUnsafeReason(shimPath);
+  if (shimReason !== undefined) {
+    throw new Error(`refusing to run unsafe Windows command shim path (${shimReason})`);
   }
-  for (const arg of args) {
-    if (!isSafeCmdArg(arg)) {
-      throw new Error(
-        `refusing to pass shell metacharacters to Windows command shim: "${arg.slice(0, 64)}"`,
-      );
+  for (let index = 0; index < args.length; index++) {
+    const reason = cmdUnsafeReason(args[index]!);
+    if (reason !== undefined) {
+      throw new Error(`refusing to pass ${reason} in argument #${index} to Windows command shim`);
     }
   }
   const cmdExe = windowsSystemToolPath("cmd.exe", env);
@@ -263,9 +292,65 @@ export function buildSafeCmdShimSpawn(
   };
 }
 
+/** Standard npm/pnpm `cmd-shim` invocation pattern targeting a JS entrypoint
+ *  relative to `%dp0%` or `%~dp0` with forwarded `%*` arguments. */
+const NPM_CMD_SHIM_SCRIPT_RE =
+  /(?:"%_prog%"|"(?:%dp0%|%~dp0)[\\/]node\.exe"|\bnode(?:\.exe)?)\s+"(?:%dp0%|%~dp0)[\\/]([^"\r\n]+\.(?:js|cjs|mjs))"\s+%\*/i;
+
+const MAX_SHIM_BYTES = 16 * 1024;
+
+export interface UnwrapNpmCmdShimDeps {
+  readonly execPath?: string;
+  readonly exists?: (path: string) => boolean;
+  readonly readFile?: (path: string) => string;
+}
+
+/**
+ * Attempt to unwrap an npm/pnpm `.cmd` shim (such as `bw.cmd`) directly into
+ * `{ command: node.exe, args: [<script.js>, ...args] }` so no `cmd.exe` shell
+ * is invoked at all. Returns undefined when the file is not a recognizable
+ * Node JS shim or the target script does not exist.
+ */
+export function unwrapNpmCmdShim(
+  shimPath: string,
+  args: readonly string[],
+  deps: UnwrapNpmCmdShimDeps = {},
+): Win32SpawnSpec | undefined {
+  const readFile = deps.readFile ?? ((p: string) => readFileSync(p, "utf8"));
+  const exists = deps.exists ?? existsSync;
+  const execPath = deps.execPath ?? process.execPath;
+  let content: string;
+  try {
+    content = readFile(shimPath);
+  } catch {
+    return undefined;
+  }
+  if (content.length > MAX_SHIM_BYTES) return undefined;
+  const match = NPM_CMD_SHIM_SCRIPT_RE.exec(content);
+  if (!match) return undefined;
+  const relScript = match[1]!.replace(/\//g, "\\");
+  if (!relScript || hasControlChar(relScript) || relScript.includes("%")) return undefined;
+  const shimDir = win32.dirname(shimPath);
+  const scriptPath = win32.resolve(shimDir, relScript);
+  if (!isWin32DriveAbsoluteDir(scriptPath) || !exists(scriptPath)) return undefined;
+  const bundledNode = win32.join(shimDir, "node.exe");
+  const nodeExe = exists(bundledNode) ? bundledNode : execPath;
+  return { command: nodeExe, args: [scriptPath, ...args] };
+}
+
+/** Drive-rooted absolute Windows path (`C:\...`), rejecting relative dirs,
+ *  drive-relative paths (`C:foo`), and UNC shares (`\\server\share`). */
+const WIN32_DRIVE_ABSOLUTE_RE = /^[A-Za-z]:\\/;
+
+/** True when `dir` is a drive-rooted absolute Windows path (`^[A-Za-z]:\\`). */
+export function isWin32DriveAbsoluteDir(dir: string): boolean {
+  return win32.isAbsolute(dir) && WIN32_DRIVE_ABSOLUTE_RE.test(dir);
+}
+
 /**
  * Search Windows `PATH` directories (semicolon-delimited) for the first
  * existing file matching `baseName` with one of `extensions` (in order).
+ * Skips relative, empty, drive-relative, and UNC entries.
  */
 export function findOnWin32Path(
   baseName: string,
@@ -276,7 +361,7 @@ export function findOnWin32Path(
   const pathVal = getEnvValue(env, "PATH", "win32") ?? "";
   for (const rawDir of pathVal.split(";")) {
     const dir = rawDir.trim().replace(/^"(.*)"$/, "$1");
-    if (!dir) continue;
+    if (!dir || !isWin32DriveAbsoluteDir(dir)) continue;
     for (const ext of extensions) {
       const candidate = win32.join(dir, `${baseName}${ext}`);
       if (exists(candidate)) return candidate;

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  canForceKillChrome,
   hasUserDataDir,
   looksLikeChrome,
   processCommandLine,
@@ -74,6 +75,14 @@ describe("looksLikeChrome with a profile directory", () => {
         "C:\\w\\profile",
       ),
     ).toBe(false);
+
+    // Forced kill escalation refuses bare tasklist image name when profileDir is known.
+    expect(canForceKillChrome("chrome.exe", "win32", "C:\\w\\profile")).toBe(false);
+    expect(canForceKillChrome("chromium.exe", "win32", "C:\\w\\profile")).toBe(false);
+    expect(canForceKillChrome(full, "win32", "C:\\Users\\First Last\\.browxai\\profile")).toBe(
+      true,
+    );
+    expect(canForceKillChrome(full, "win32", "C:\\Users\\Other\\profile")).toBe(false);
   });
 
   it("matches quoted and unquoted Windows --user-data-dir flags case-insensitively", () => {

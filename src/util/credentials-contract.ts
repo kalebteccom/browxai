@@ -13,8 +13,13 @@
 // diagnostics, no exec-via-shell paths.
 
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { buildSafeCmdShimSpawn, findOnWin32Path, type Win32SpawnSpec } from "./win32-fs.js";
+import { existsSync, readFileSync } from "node:fs";
+import {
+  buildSafeCmdShimSpawn,
+  findOnWin32Path,
+  unwrapNpmCmdShim,
+  type Win32SpawnSpec,
+} from "./win32-fs.js";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -106,17 +111,23 @@ export interface RunArgvOptions {
   readonly platform?: NodeJS.Platform;
   readonly spawn?: typeof spawn;
   readonly exists?: (path: string) => boolean;
+  readonly execPath?: string;
+  readonly readFile?: (path: string) => string;
 }
 
 /** Resolve a credential CLI argv for `platform`. On Windows, avoids Node 22+
- *  `EINVAL` on `.cmd`/`.bat` shims (e.g. npm-installed `bw.cmd`) by wrapping
- *  via `%SystemRoot%\System32\cmd.exe /d /s /c` only after validating args. */
+ *  `EINVAL` on `.cmd`/`.bat` shims (e.g. npm-installed `bw.cmd`) by unwrapping
+ *  npm `.cmd` shims directly to `node.exe <script.js>` (zero `cmd.exe`), and
+ *  falling back to `%SystemRoot%\System32\cmd.exe /d /s /c` only for non-npm
+ *  shims after validating args. */
 export function resolveWin32Argv(
   argv: readonly string[],
   opts: {
     platform?: NodeJS.Platform;
     env?: Readonly<Record<string, string | undefined>>;
     exists?: (path: string) => boolean;
+    execPath?: string;
+    readFile?: (path: string) => string;
   } = {},
 ): Win32SpawnSpec {
   const command = argv[0]!;
@@ -125,14 +136,19 @@ export function resolveWin32Argv(
   if (platform !== "win32") return { command, args };
   const env = opts.env ?? process.env;
   const exists = opts.exists ?? existsSync;
+  const execPath = opts.execPath ?? process.execPath;
+  const readFile = opts.readFile ?? ((p: string) => readFileSync(p, "utf8"));
+  const resolveShim = (shimPath: string): Win32SpawnSpec =>
+    unwrapNpmCmdShim(shimPath, args, { execPath, exists, readFile }) ??
+    buildSafeCmdShimSpawn(shimPath, args, env);
   if (/\.(cmd|bat)$/i.test(command)) {
-    return buildSafeCmdShimSpawn(command, args, env);
+    return resolveShim(command);
   }
   if (!command.includes("\\") && !command.includes("/") && !/\.exe$/i.test(command)) {
     const exe = findOnWin32Path(command, [".exe"], env, exists);
     if (exe) return { command: exe, args };
     const shim = findOnWin32Path(command, [".cmd", ".bat"], env, exists);
-    if (shim) return buildSafeCmdShimSpawn(shim, args, env);
+    if (shim) return resolveShim(shim);
   }
   return { command, args };
 }
@@ -155,7 +171,13 @@ export async function runArgv(
       resolve(r);
     };
     try {
-      const spec = resolveWin32Argv(argv, { platform, env, exists: opts.exists });
+      const spec = resolveWin32Argv(argv, {
+        platform,
+        env,
+        exists: opts.exists,
+        execPath: opts.execPath,
+        readFile: opts.readFile,
+      });
       const cp = spawnFn(spec.command, [...spec.args], {
         env,
         stdio: ["pipe", "pipe", "pipe"],

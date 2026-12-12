@@ -3,12 +3,14 @@ import {
   buildSafeCmdShimSpawn,
   expandTilde,
   findOnWin32Path,
+  foldAsciiCase,
   getEnvValue,
   isSameOrWithinPath,
   prependEnvPath,
   renameSyncWithRetry,
   resolveWindowsSystemRoot,
   rmSyncWithRetry,
+  unwrapNpmCmdShim,
   windowsSystemToolPath,
 } from "./win32-fs.js";
 
@@ -131,26 +133,35 @@ describe("getEnvValue and prependEnvPath", () => {
 });
 
 describe("expandTilde", () => {
-  it("expands bare ~, ~/sub, and ~\\sub while leaving ~other untouched", () => {
-    expect(expandTilde("~", "C:\\Users\\demo")).toBe("C:\\Users\\demo");
-    expect(expandTilde("~/profile", "/home/u")).toBe("/home/u/profile");
-    expect(expandTilde("~\\profile", "C:\\Users\\demo")).toBe("C:\\Users\\demo\\profile");
-    expect(expandTilde("~other/profile", "/home/u")).toBe("~other/profile");
+  it("expands ~\\sub only on win32 and leaves ~\\ untouched on POSIX", () => {
+    expect(expandTilde("~", "C:\\Users\\demo", "win32")).toBe("C:\\Users\\demo");
+    expect(expandTilde("~/profile", "C:\\Users\\demo", "win32")).toBe("C:\\Users\\demo/profile");
+    expect(expandTilde("~\\profile", "C:\\Users\\demo", "win32")).toBe("C:\\Users\\demo\\profile");
+    expect(expandTilde("~", "/home/u", "linux")).toBe("/home/u");
+    expect(expandTilde("~/profile", "/home/u", "linux")).toBe("/home/u/profile");
+    expect(expandTilde("~\\profile", "/home/u", "linux")).toBe("~\\profile");
+    expect(expandTilde("~\\profile", "/Users/u", "darwin")).toBe("~\\profile");
+    expect(expandTilde("~other/profile", "/home/u", "linux")).toBe("~other/profile");
   });
 });
 
-describe("isSameOrWithinPath", () => {
-  it("handles case-folding, root trailing backslashes, and sibling prefixes on win32", () => {
+describe("isSameOrWithinPath and foldAsciiCase", () => {
+  it("handles ASCII case-folding, root trailing backslashes, and sibling prefixes on win32", () => {
     expect(isSameOrWithinPath("C:\\WS\\sub\\a.txt", "c:\\ws", "win32")).toBe(true);
     expect(isSameOrWithinPath("C:\\WS", "c:\\ws", "win32")).toBe(true);
     expect(isSameOrWithinPath("C:\\file.txt", "C:\\", "win32")).toBe(true);
     expect(isSameOrWithinPath("C:\\ws-other\\a.txt", "C:\\ws", "win32")).toBe(false);
     expect(isSameOrWithinPath("D:\\file.txt", "C:\\", "win32")).toBe(false);
+    // Avoids U+212A (Kelvin sign) -> "k" and U+0130 length-expanding Unicode drift.
+    expect(foldAsciiCase("C:\\WS\\\u212A\\\u0130")).toBe("c:\\ws\\\u212A\\\u0130");
+    expect(isSameOrWithinPath("C:\\ws\\\u212A\\a.txt", "C:\\ws\\k", "win32")).toBe(false);
   });
 
-  it("stays case-sensitive on linux", () => {
+  it("stays strictly exact on both linux and darwin", () => {
     expect(isSameOrWithinPath("/tmp/WS/a.txt", "/tmp/ws", "linux")).toBe(false);
     expect(isSameOrWithinPath("/tmp/ws/a.txt", "/tmp/ws", "linux")).toBe(true);
+    expect(isSameOrWithinPath("/tmp/WS/a.txt", "/tmp/ws", "darwin")).toBe(false);
+    expect(isSameOrWithinPath("/tmp/ws/a.txt", "/tmp/ws", "darwin")).toBe(true);
   });
 });
 
@@ -200,24 +211,85 @@ describe("buildSafeCmdShimSpawn and findOnWin32Path", () => {
     });
   });
 
-  it("refuses cmd.exe shell metacharacters in shim path or arguments", () => {
-    for (const bad of ["foo&calc.exe", "foo|whoami", "foo>out", "%TEMP%", "a\nb", 'a"b', "a^b"]) {
-      expect(() => buildSafeCmdShimSpawn("C:\\tools\\pm.cmd", [bad]), bad).toThrow(
-        /shell metacharacters/,
-      );
+  it("refuses cmd.exe metacharacters, parentheses, control chars, and trailing backslash without echoing values", () => {
+    const secret = "JBSWY3DPEHPK3PXP";
+    for (const [bad, expectedClass] of [
+      [`${secret}&calc.exe`, "shell metacharacter"],
+      [`${secret}|whoami`, "shell metacharacter"],
+      [`${secret}>out`, "shell metacharacter"],
+      [`%${secret}%`, "shell metacharacter"],
+      [`${secret}(1)`, "shell metacharacter"],
+      [`${secret})`, "shell metacharacter"],
+      [`${secret}"x`, "shell metacharacter"],
+      [`${secret}^b`, "shell metacharacter"],
+      [`${secret}\nb`, "control character"],
+      [`${secret}\\`, "trailing backslash"],
+    ] as const) {
+      let thrown: Error | undefined;
+      try {
+        buildSafeCmdShimSpawn("C:\\tools\\pm.cmd", ["ok", bad]);
+      } catch (err) {
+        thrown = err as Error;
+      }
+      expect(thrown, bad).toBeInstanceOf(Error);
+      expect(thrown!.message, bad).toContain(expectedClass);
+      expect(thrown!.message, bad).toContain("argument #1");
+      expect(thrown!.message, bad).not.toContain(secret);
     }
     expect(() => buildSafeCmdShimSpawn("C:\\tools\\pm&bad.cmd", ["install"])).toThrow(
-      /unsafe Windows command shim path/,
+      /unsafe Windows command shim path \(shell metacharacter\)/,
+    );
+    expect(() => buildSafeCmdShimSpawn("C:\\tools\\pm.cmd\\", ["install"])).toThrow(
+      /unsafe Windows command shim path \(trailing backslash\)/,
+    );
+    expect(() => buildSafeCmdShimSpawn("C:\\tools\\pm(1).cmd", ["install"])).toThrow(
+      /unsafe Windows command shim path \(shell metacharacter\)/,
     );
   });
 
-  it("searches semicolon-delimited Windows PATH in extension order", () => {
-    const existing = new Set(["C:\\tools\\bw.cmd", "C:\\bin\\pnpm.exe"]);
+  it("unwraps npm .cmd shims directly to node.exe + script without cmd.exe", () => {
+    const shimText =
+      '@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@bitwarden\\cli\\build\\bw.js" %*\r\n';
+    const existing = new Set(["C:\\npm\\node_modules\\@bitwarden\\cli\\build\\bw.js"]);
     expect(
-      findOnWin32Path("bw", [".exe", ".cmd"], { Path: '"C:\\missing";C:\\tools' }, (p) =>
-        existing.has(p),
+      unwrapNpmCmdShim("C:\\npm\\bw.cmd", ["get", "totp", "--", "acme"], {
+        execPath: "C:\\Program Files\\nodejs\\node.exe",
+        exists: (p) => existing.has(p),
+        readFile: () => shimText,
+      }),
+    ).toEqual({
+      command: "C:\\Program Files\\nodejs\\node.exe",
+      args: ["C:\\npm\\node_modules\\@bitwarden\\cli\\build\\bw.js", "get", "totp", "--", "acme"],
+    });
+  });
+
+  it("searches drive-rooted absolute Windows PATH entries only, skipping relative and UNC entries", () => {
+    const probed: string[] = [];
+    const existing = new Set([
+      "bw.exe",
+      "relative\\bw.exe",
+      "bin\\bw.exe",
+      "\\\\attacker\\share\\bw.exe",
+      "C:\\tools\\bw.cmd",
+      "C:\\bin\\pnpm.exe",
+    ]);
+    expect(
+      findOnWin32Path(
+        "bw",
+        [".exe", ".cmd"],
+        { Path: '.;relative;bin;C:rel;\\\\attacker\\share;"C:\\missing";C:\\tools' },
+        (p) => {
+          probed.push(p);
+          return existing.has(p);
+        },
       ),
     ).toBe("C:\\tools\\bw.cmd");
+    expect(probed).toEqual([
+      "C:\\missing\\bw.exe",
+      "C:\\missing\\bw.cmd",
+      "C:\\tools\\bw.exe",
+      "C:\\tools\\bw.cmd",
+    ]);
     expect(
       findOnWin32Path("pnpm", [".exe", ".cmd"], { Path: "C:\\bin" }, (p) => existing.has(p)),
     ).toBe("C:\\bin\\pnpm.exe");

@@ -175,26 +175,53 @@ export function hasUserDataDir(
   }
 }
 
+export interface ChromeMatchOptions {
+  /** When true on Windows and `profileDir` is known, refuse bare `tasklist.exe`
+   *  image names (`chrome.exe`) because `--user-data-dir` could not be verified.
+   *  Prevents forced `/F /T` termination from killing an unrelated Chrome tree
+   *  on PID reuse. */
+  readonly requireProfileMatch?: boolean;
+}
+
 /**
  * True when `commandLine` reads as the Chrome `browxai chrome start` launches:
  * a Chrome executable, and a `--user-data-dir=` flag when arguments are
  * present. With `profileDir`, that flag must name exactly that directory. On
  * Windows, bare `chrome.exe` from the `tasklist` fallback has no arguments and
- * is accepted, whereas full CIM command lines verify `--user-data-dir=`.
+ * is accepted only unless `opts.requireProfileMatch` is set (forced escalation
+ * always requires verified `--user-data-dir=` when `profileDir` is known).
  */
 export function looksLikeChrome(
   commandLine: string,
   platform: NodeJS.Platform = process.platform,
   profileDir?: string,
+  opts: ChromeMatchOptions = {},
 ): boolean {
   if (platform === "win32") {
     const trimmed = commandLine.trim();
     if (!WIN32_CHROME_EXECUTABLE.test(trimmed)) return false;
-    if (WIN32_BARE_CHROME_IMAGE.test(trimmed)) return true;
+    if (WIN32_BARE_CHROME_IMAGE.test(trimmed)) {
+      if (profileDir !== undefined && opts.requireProfileMatch) return false;
+      return true;
+    }
     if (profileDir !== undefined) return hasUserDataDir(trimmed, profileDir, "win32");
     return trimmed.toLowerCase().includes("--user-data-dir=");
   }
   if (!CHROME_EXECUTABLE.test(commandLine)) return false;
   if (profileDir !== undefined) return hasUserDataDir(commandLine, profileDir, platform);
   return commandLine.includes("--user-data-dir=");
+}
+
+/**
+ * True when `commandLine` is verified tightly enough to allow forced kill
+ * escalation (`taskkill /F /T` on Windows, `SIGKILL` on POSIX). On Windows,
+ * when `profileDir` is known, refuses bare `chrome.exe` from `tasklist.exe`
+ * fallback where `--user-data-dir` could not be checked.
+ */
+export function canForceKillChrome(
+  commandLine: string,
+  platform: NodeJS.Platform = process.platform,
+  profileDir?: string,
+): boolean {
+  return looksLikeChrome(commandLine, platform, profileDir, { requireProfileMatch: true });
 }

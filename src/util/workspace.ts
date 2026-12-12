@@ -2,6 +2,7 @@
 // or dies here: every write path browxai produces is rooted at this dir,
 // never at cwd. Resolved once at startup.
 
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import {
   closeSync,
@@ -17,7 +18,13 @@ import {
 import { basename, dirname, isAbsolute, join, parse, resolve, sep, win32 } from "node:path";
 import { log } from "./logging.js";
 import { setupDirectory } from "./setup-dir.js";
-import { expandTilde, isSameOrWithinPath } from "./win32-fs.js";
+import {
+  expandTilde,
+  foldAsciiCase,
+  getEnvValue,
+  isSameOrWithinPath,
+  windowsSystemToolPath,
+} from "./win32-fs.js";
 
 const DEFAULT_WORKSPACE = join(homedir(), ".browxai");
 
@@ -46,10 +53,85 @@ export interface Workspace {
   defaultProfile(): string;
 }
 
+const ICACLS_TIMEOUT_MS = 5_000;
+
+/** True when `dir` sits inside `%USERPROFILE%` (falling back to `home`) or
+ *  `%LOCALAPPDATA%` on Windows, where NTFS inherits a user-private ACL. */
+function isUnderPrivateWin32Root(
+  dir: string,
+  home: string,
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const userProfile = getEnvValue(env, "USERPROFILE", "win32")?.trim() || home;
+  const localAppData = getEnvValue(env, "LOCALAPPDATA", "win32")?.trim();
+  const roots = [userProfile, localAppData].filter((r): r is string => Boolean(r));
+  return roots.some((root) => isSameOrWithinPath(dir, resolve(root), "win32"));
+}
+
+function isSafeWin32PrincipalPart(value: string): boolean {
+  if (!value) return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  return !/[:*\\/()"]/.test(value);
+}
+
+type ExecIcaclsFn = (
+  file: string,
+  args: readonly string[],
+  opts: { stdio: "ignore"; timeout: number; windowsHide: true },
+) => unknown;
+
+/** Restrict a newly created Windows directory outside `%USERPROFILE%` and
+ *  `%LOCALAPPDATA%` using validated `%SystemRoot%\System32\icacls.exe`, or emit
+ *  an actionable warning if `icacls.exe` cannot run. */
+function restrictWin32PrivateDir(
+  label: string,
+  dir: string,
+  env: Readonly<Record<string, string | undefined>>,
+  warn: (message: string) => void,
+  execIcacls: ExecIcaclsFn,
+): void {
+  const rawUser = getEnvValue(env, "USERNAME", "win32")?.trim() ?? "";
+  const rawDomain = getEnvValue(env, "USERDOMAIN", "win32")?.trim() ?? "";
+  if (isSafeWin32PrincipalPart(rawUser)) {
+    const principal = isSafeWin32PrincipalPart(rawDomain) ? `${rawDomain}\\${rawUser}` : rawUser;
+    const icaclsPath = windowsSystemToolPath("icacls.exe", env);
+    try {
+      execIcacls(icaclsPath, [dir, "/inheritance:r", "/grant:r", `${principal}:(OI)(CI)F`], {
+        stdio: "ignore",
+        timeout: ICACLS_TIMEOUT_MS,
+        windowsHide: true,
+      });
+      return;
+    } catch {
+      /* fall through to actionable warning */
+    }
+  }
+  warn(
+    `${label} ${dir} is outside %USERPROFILE% and %LOCALAPPDATA% and its Windows ACL ` +
+      `could not be restricted automatically; browser profiles hold cookies and saved logins, ` +
+      `run icacls "${dir}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"`,
+  );
+}
+
 export function resolveWorkspace(env: NodeJS.ProcessEnv = process.env): Workspace {
   const raw = env.BROWX_WORKSPACE?.trim();
-  const root = raw ? resolve(expandTilde(raw, homedir())) : DEFAULT_WORKSPACE;
-  if (!existsSync(root)) mkdirSync(root, { recursive: true });
+  const home = homedir();
+  const root = raw ? resolve(expandTilde(raw, home)) : DEFAULT_WORKSPACE;
+  if (!existsSync(root)) {
+    mkdirSync(root, { recursive: true });
+    if (process.platform === "win32" && !isUnderPrivateWin32Root(root, home, env)) {
+      restrictWin32PrivateDir(
+        "BROWX_WORKSPACE",
+        root,
+        env,
+        (message) => log.warn(message),
+        (file, args, opts) => execFileSync(file, [...args], opts),
+      );
+    }
+  }
   const sub = (name: string): string => {
     const p = join(root, name);
     if (!existsSync(p)) mkdirSync(p, { recursive: true });
@@ -81,6 +163,7 @@ export interface DefaultProfileDeps {
   readonly openSync?: typeof openSync;
   readonly fchmodSync?: typeof fchmodSync;
   readonly closeSync?: typeof closeSync;
+  readonly execFileSync?: ExecIcaclsFn;
   readonly warn?: (message: string) => void;
 }
 
@@ -96,18 +179,22 @@ export function resolveDefaultProfileDir(
   const open = deps.openSync ?? openSync;
   const fchmod = deps.fchmodSync ?? fchmodSync;
   const close = deps.closeSync ?? closeSync;
+  const execIcacls: ExecIcaclsFn =
+    deps.execFileSync ?? ((file, args, opts) => execFileSync(file, [...args], opts));
   const warn = deps.warn ?? ((message: string) => log.warn(message));
   const fail = (why: string): never => {
     throw new Error(`BROWX_DEFAULT_PROFILE: ${why} (got "${raw}")`);
   };
   if (raw.includes("\0")) fail("contains a NUL byte");
-  const expanded = expandTilde(raw, home);
+  const expanded = expandTilde(raw, home, platform);
   const abs = isAbsolute(expanded) || (platform === "win32" && win32.isAbsolute(expanded));
   if (!abs) fail("must be an absolute path or start with ~/");
   const dir = resolve(expanded);
   if (dir === parse(dir).root) fail("cannot be the filesystem root; name a subdirectory");
   if (
-    platform === "win32" ? dir.toLowerCase() === resolve(home).toLowerCase() : dir === resolve(home)
+    platform === "win32"
+      ? foldAsciiCase(dir) === foldAsciiCase(resolve(home))
+      : dir === resolve(home)
   )
     fail("cannot be the home directory itself; name a subdirectory");
   if (existsSync(dir) || isDanglingLink(dir)) {
@@ -117,8 +204,17 @@ export function resolveDefaultProfileDir(
     const uid = getuid();
     if (uid !== undefined && st.uid !== uid) fail("is owned by another user");
     // POSIX mode-bit checks do not apply on Windows: Node synthesizes 0o777
-    // for every writable directory on NTFS.
-    if (platform !== "win32" && (st.mode & 0o077) !== 0) {
+    // for every writable directory on NTFS. Warn when an existing Windows
+    // profile sits outside user-private roots (%USERPROFILE% / %LOCALAPPDATA%).
+    if (platform === "win32") {
+      if (!isUnderPrivateWin32Root(dir, home, env)) {
+        warn(
+          `BROWX_DEFAULT_PROFILE ${dir} is outside %USERPROFILE% and %LOCALAPPDATA% on Windows; ` +
+            `a browser profile holds cookies and saved logins, verify its NTFS ACL restricts access to your user ` +
+            `(e.g. icacls "${dir}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F")`,
+        );
+      }
+    } else if ((st.mode & 0o077) !== 0) {
       warn(
         `BROWX_DEFAULT_PROFILE ${dir} is accessible to group or others ` +
           `(mode ${(st.mode & 0o777).toString(8)}); a browser profile holds cookies and saved logins, chmod 700 it`,
@@ -136,8 +232,13 @@ export function resolveDefaultProfileDir(
   const uid = getuid();
   if (uid !== undefined && st.uid !== uid) fail("is owned by another user after creation");
   // Opening a directory with openSync + fchmodSync fails with EISDIR/EACCES on
-  // Windows; POSIX hosts tighten mode bits through the checked descriptor.
-  if (platform !== "win32") {
+  // Windows; POSIX hosts tighten mode bits through the checked descriptor, and
+  // Windows restricts ACLs via System32 icacls.exe when outside user-private roots.
+  if (platform === "win32") {
+    if (!isUnderPrivateWin32Root(dir, home, env)) {
+      restrictWin32PrivateDir("BROWX_DEFAULT_PROFILE", dir, env, warn, execIcacls);
+    }
+  } else {
     const fd = open(
       dir,
       fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (fsConstants.O_DIRECTORY ?? 0),

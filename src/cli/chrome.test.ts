@@ -40,6 +40,7 @@ vi.mock("./chrome-process.js", async (orig) => ({
   },
 }));
 
+import { canForceKillChrome } from "./chrome-process.js";
 import { runChrome, terminateChromeProcess, unknownChromeArg } from "./chrome.js";
 
 let root: string;
@@ -417,6 +418,30 @@ describe("terminateChromeProcess (win32)", () => {
       stderr,
     });
     expect(reusedCalls).toEqual([[4242, false]]);
+    expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/not forcing termination/));
+  });
+
+  it("refuses /F /T escalation when tasklist-only fallback returns bare chrome.exe and profileDir is known", async () => {
+    const taskkillCalls: Array<[number, boolean]> = [];
+    const kill = vi.fn();
+    const stderr = vi.fn();
+    await terminateChromeProcess(
+      4242,
+      () => canForceKillChrome("chrome.exe", "win32", "C:\\Users\\demo\\.browxai\\profile"),
+      {
+        platform: "win32",
+        taskkill: (pid, force) => {
+          taskkillCalls.push([pid, force]);
+          return true;
+        },
+        alive: () => true,
+        kill,
+        sleep: () => Promise.resolve(),
+        stderr,
+      },
+    );
+    expect(taskkillCalls).toEqual([[4242, false]]);
+    expect(kill).not.toHaveBeenCalled();
     expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/not forcing termination/));
   });
 });

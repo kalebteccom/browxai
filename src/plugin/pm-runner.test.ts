@@ -80,7 +80,7 @@ describe("resolvePmCommand", () => {
         env: { Path: "C:\\tools", SystemRoot: "C:\\Windows" },
         exists: (p) => shimSet.has(p),
       }),
-    ).toThrow(/shell metacharacters/);
+    ).toThrow(/shell metacharacter/);
   });
 
   it("returns null on win32 when no entrypoint, exe, or shim exists", () => {

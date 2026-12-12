@@ -17,6 +17,7 @@ import {
   buildSafeCmdShimSpawn,
   findOnWin32Path,
   getEnvValue,
+  isWin32DriveAbsoluteDir,
   type Win32SpawnSpec,
 } from "../util/win32-fs.js";
 import { type PluginPaths } from "./resolver.js";
@@ -72,7 +73,7 @@ export function resolvePmCommand(
   const pathDirs = pathVal
     .split(";")
     .map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
-    .filter(Boolean);
+    .filter((d) => Boolean(d) && isWin32DriveAbsoluteDir(d));
 
   if (pm === "npm") {
     const jsCandidates: string[] = [

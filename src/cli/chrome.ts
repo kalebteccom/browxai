@@ -33,7 +33,12 @@ import {
   findInstalledChrome,
   parseHttpUrl,
 } from "./chrome-launch.js";
-import { looksLikeChrome, processCommandLine, taskkillPid } from "./chrome-process.js";
+import {
+  canForceKillChrome,
+  looksLikeChrome,
+  processCommandLine,
+  taskkillPid,
+} from "./chrome-process.js";
 import {
   checkPid,
   chromeStatus,
@@ -268,7 +273,7 @@ export async function terminateChromeProcess(
         if (!taskkill(pid, true)) kill(pid, "SIGKILL");
       } else {
         writeErr(
-          `pid ${pid} no longer reads as that Chrome after graceful close; not forcing termination.\n`,
+          `pid ${pid} could not be verified as that Chrome after graceful close; not forcing termination.\n`,
         );
       }
     }
@@ -303,9 +308,9 @@ async function stopChrome(): Promise<number> {
   // chrome.pid is a plain file in the workspace. Signal the PID only when the
   // process behind it is Chrome on this workspace's profile directory.
   const profileDir = expectedProfileDir(ws.root);
-  const isOurChrome = (): boolean => {
+  const isOurChromeForEscalation = (): boolean => {
     const line = processCommandLine(pid);
-    return line !== undefined && looksLikeChrome(line, process.platform, profileDir);
+    return line !== undefined && canForceKillChrome(line, process.platform, profileDir);
   };
   const commandLine = processCommandLine(pid);
   if (commandLine === undefined || !looksLikeChrome(commandLine, process.platform, profileDir)) {
@@ -320,7 +325,7 @@ async function stopChrome(): Promise<number> {
     return 1;
   }
   try {
-    await terminateChromeProcess(pid, isOurChrome);
+    await terminateChromeProcess(pid, isOurChromeForEscalation);
     clearRecord(ws.root);
     process.stdout.write(`browxai chrome (pid ${pid}) stopped\n`);
     return 0;

@@ -23,22 +23,55 @@ export interface NativeVideoProcessOptions {
   spawn?: typeof spawn;
 }
 
-/** Build `adb [-s serial] shell pkill -INT screenrecord` argv when `command` +
- *  `args` is an Android `screenrecord` invocation, or undefined otherwise. */
-export function androidScreenrecordStopArgs(
+/** Maximum stdout prefix buffered while waiting for the on-device PID line. */
+const MAX_REMOTE_PID_BUFFER = 64;
+
+interface ParsedAndroidScreenrecord {
+  readonly prefix: readonly string[];
+  readonly remoteCmd: readonly string[];
+}
+
+function parseAndroidScreenrecord(
   command: string,
   args: readonly string[],
-): string[] | undefined {
+): ParsedAndroidScreenrecord | undefined {
   const base = command.replace(/^.*[/\\]/, "").toLowerCase();
   if (base !== "adb" && base !== "adb.exe") return undefined;
   const shellIdx = args.indexOf("shell");
-  if (shellIdx < 0 || !args.slice(shellIdx + 1).includes("screenrecord")) return undefined;
-  const prefix: string[] = [];
-  const sIdx = args.indexOf("-s");
-  if (sIdx >= 0 && sIdx < shellIdx - 1 && args[sIdx + 1]) {
-    prefix.push("-s", args[sIdx + 1]!);
-  }
-  return [...prefix, "shell", "pkill", "-INT", "screenrecord"];
+  if (shellIdx < 0) return undefined;
+  const remoteCmd = args.slice(shellIdx + 1);
+  if (remoteCmd[0] !== "screenrecord") return undefined;
+  return { prefix: args.slice(0, shellIdx), remoteCmd };
+}
+
+/**
+ * Wrap `adb [-s serial] shell screenrecord ...` so the on-device shell echoes
+ * the specific `screenrecord` PID (`screenrecord ... & echo $!; wait $!`).
+ * Used on Windows where `child.kill("SIGINT")` cannot deliver SIGINT to the
+ * on-device recorder, avoiding broad `pkill -INT screenrecord`.
+ */
+export function wrapAndroidScreenrecordLaunchArgs(
+  command: string,
+  args: readonly string[],
+): string[] | undefined {
+  const parsed = parseAndroidScreenrecord(command, args);
+  if (!parsed) return undefined;
+  const remoteLine = parsed.remoteCmd.join(" ");
+  return [...parsed.prefix, "shell", `${remoteLine} & echo $!; wait $!`];
+}
+
+/** Build `adb [-s serial] shell kill -INT <pid>` argv for a captured on-device
+ *  `screenrecord` PID, or undefined when not an Android `screenrecord` command
+ *  or `remotePid` is invalid. */
+export function androidScreenrecordStopArgs(
+  command: string,
+  args: readonly string[],
+  remotePid: number,
+): string[] | undefined {
+  if (!Number.isInteger(remotePid) || remotePid <= 0) return undefined;
+  const parsed = parseAndroidScreenrecord(command, args);
+  if (!parsed) return undefined;
+  return [...parsed.prefix, "shell", "kill", "-INT", String(remotePid)];
 }
 
 export function spawnNativeVideoProcess(
@@ -51,8 +84,13 @@ export function spawnNativeVideoProcess(
   const platform = opts.platform ?? process.platform;
   const spawnFn = opts.spawn ?? spawn;
 
-  const child: ChildProcess = spawnFn(command, [...args], {
-    stdio: ["ignore", "ignore", "pipe"],
+  const wrappedArgs =
+    platform === "win32" ? wrapAndroidScreenrecordLaunchArgs(command, args) : undefined;
+  const captureRemotePid = wrappedArgs !== undefined;
+  const spawnArgs = wrappedArgs ?? [...args];
+
+  const child: ChildProcess = spawnFn(command, spawnArgs, {
+    stdio: ["ignore", captureRemotePid ? "pipe" : "ignore", "pipe"],
     ...(platform === "win32" ? { windowsHide: true } : {}),
   });
 
@@ -61,6 +99,11 @@ export function spawnNativeVideoProcess(
   let stopPromise: Promise<NativeVideoExit> | null = null;
   let termTimer: ReturnType<typeof setTimeout> | null = null;
   let killTimer: ReturnType<typeof setTimeout> | null = null;
+  let remotePid: number | undefined;
+  let remotePidBuf = "";
+  let remotePidDone = false;
+  let stopRequested = false;
+  let remoteStopSent = false;
 
   const clearTimers = (): void => {
     if (termTimer) {
@@ -72,6 +115,45 @@ export function spawnNativeVideoProcess(
       killTimer = null;
     }
   };
+
+  const sendRemoteStop = (pid: number): void => {
+    if (remoteStopSent || exited) return;
+    const remoteStop = androidScreenrecordStopArgs(command, args, pid);
+    if (!remoteStop) return;
+    remoteStopSent = true;
+    // On Windows, `child.kill("SIGINT")` terminates local `adb.exe` via
+    // TerminateProcess without delivering SIGINT to on-device screenrecord.
+    // Signal ONLY this recording's captured PID so other sessions stay untouched.
+    try {
+      const killer = spawnFn(command, remoteStop, {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.on("error", () => undefined);
+      killer.unref();
+    } catch {
+      /* best effort */
+    }
+  };
+
+  if (captureRemotePid) {
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      if (remotePidDone) return;
+      remotePidBuf += chunk.slice(0, MAX_REMOTE_PID_BUFFER - remotePidBuf.length);
+      const nl = remotePidBuf.indexOf("\n");
+      if (nl < 0 && remotePidBuf.length < MAX_REMOTE_PID_BUFFER) return;
+      remotePidDone = true;
+      const firstLine = (nl >= 0 ? remotePidBuf.slice(0, nl) : remotePidBuf).trim();
+      if (/^[1-9]\d{0,9}$/.test(firstLine)) {
+        const parsedPid = Number(firstLine);
+        if (Number.isSafeInteger(parsedPid) && parsedPid > 0) {
+          remotePid = parsedPid;
+          if (stopRequested) sendRemoteStop(parsedPid);
+        }
+      }
+    });
+  }
 
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (chunk: string) => {
@@ -122,22 +204,9 @@ export function spawnNativeVideoProcess(
         stopPromise = exitedPromise;
         return stopPromise;
       }
-      const remoteStop =
-        platform === "win32" ? androidScreenrecordStopArgs(command, args) : undefined;
-      if (remoteStop) {
-        // On Windows, `child.kill("SIGINT")` terminates local `adb.exe` via
-        // TerminateProcess without delivering SIGINT to on-device screenrecord.
-        // Send an explicit remote SIGINT first so the MP4 moov atom flushes.
-        try {
-          const pkill = spawnFn(command, remoteStop, {
-            stdio: "ignore",
-            windowsHide: true,
-          });
-          pkill.on("error", () => undefined);
-          pkill.unref();
-        } catch {
-          /* best effort */
-        }
+      stopRequested = true;
+      if (captureRemotePid) {
+        if (remotePid !== undefined) sendRemoteStop(remotePid);
       } else {
         tryKill("SIGINT");
       }

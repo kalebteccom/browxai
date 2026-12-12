@@ -377,22 +377,56 @@ describe("vault CLIs get `--` before the account", () => {
 });
 
 describe("resolveWin32Argv (credentials CLI shims)", () => {
-  it("wraps .cmd credential CLIs via validated %SystemRoot%\\System32\\cmd.exe on win32", () => {
-    const existing = new Set(["C:\\npm\\bw.cmd"]);
+  it("unwraps npm .cmd shims (e.g. bw.cmd) directly to node.exe + JS entrypoint with no cmd.exe", () => {
+    const bwShim =
+      '@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@bitwarden\\cli\\build\\bw.js" %*\r\n';
+    const existing = new Set([
+      "C:\\npm\\bw.cmd",
+      "C:\\npm\\node_modules\\@bitwarden\\cli\\build\\bw.js",
+    ]);
     const spec = resolveWin32Argv(["bw", "get", "totp", "--", "acme"], {
       platform: "win32",
       env: { Path: "C:\\npm", SystemRoot: "C:\\Windows" },
+      execPath: "C:\\Program Files\\nodejs\\node.exe",
       exists: (p) => existing.has(p),
+      readFile: () => bwShim,
+    });
+    expect(spec).toEqual({
+      command: "C:\\Program Files\\nodejs\\node.exe",
+      args: ["C:\\npm\\node_modules\\@bitwarden\\cli\\build\\bw.js", "get", "totp", "--", "acme"],
+    });
+
+    // Also unwraps explicit .cmd path directly without cmd.exe.
+    const explicit = resolveWin32Argv(["C:\\npm\\bw.cmd", "get", "item", "--", "acme"], {
+      platform: "win32",
+      env: { SystemRoot: "C:\\Windows" },
+      execPath: "C:\\Program Files\\nodejs\\node.exe",
+      exists: (p) => existing.has(p),
+      readFile: () => bwShim,
+    });
+    expect(explicit).toEqual({
+      command: "C:\\Program Files\\nodejs\\node.exe",
+      args: ["C:\\npm\\node_modules\\@bitwarden\\cli\\build\\bw.js", "get", "item", "--", "acme"],
+    });
+  });
+
+  it("falls back to validated %SystemRoot%\\System32\\cmd.exe for non-npm .cmd shims", () => {
+    const existing = new Set(["C:\\custom\\bw.cmd"]);
+    const spec = resolveWin32Argv(["bw", "get", "totp", "--", "acme"], {
+      platform: "win32",
+      env: { Path: "C:\\custom", SystemRoot: "C:\\Windows" },
+      exists: (p) => existing.has(p),
+      readFile: () => "@ECHO off\r\ncustom-tool.exe %*\r\n",
     });
     expect(spec).toEqual({
       command: "C:\\Windows\\System32\\cmd.exe",
-      args: ["/d", "/s", "/c", '"C:\\npm\\bw.cmd get totp -- acme"'],
+      args: ["/d", "/s", "/c", '"C:\\custom\\bw.cmd get totp -- acme"'],
       windowsVerbatimArguments: true,
     });
   });
 
-  it("prefers native .exe over .cmd on win32 and refuses shell metacharacters", () => {
-    const existing = new Set(["C:\\bin\\op.exe", "C:\\npm\\bw.cmd"]);
+  it("prefers native .exe over .cmd on win32 and refuses metacharacters without echoing secrets", () => {
+    const existing = new Set(["C:\\bin\\op.exe", "C:\\custom\\oathtool.cmd"]);
     expect(
       resolveWin32Argv(["op", "item", "get", "--", "Acme Corp"], {
         platform: "win32",
@@ -404,12 +438,21 @@ describe("resolveWin32Argv (credentials CLI shims)", () => {
       args: ["item", "get", "--", "Acme Corp"],
     });
 
-    expect(() =>
-      resolveWin32Argv(["bw", "get", "totp", "--", "acme&calc"], {
+    const seed = "SUPERSECRETTOTPSEED";
+    let err: Error | undefined;
+    try {
+      resolveWin32Argv(["oathtool", "--totp", "--base32", "--", `${seed}&calc`], {
         platform: "win32",
-        env: { Path: "C:\\npm", SystemRoot: "C:\\Windows" },
+        env: { Path: "C:\\custom", SystemRoot: "C:\\Windows" },
         exists: (p) => existing.has(p),
-      }),
-    ).toThrow(/shell metacharacters/);
+        readFile: () => "@ECHO off\r\noathtool-bin %*\r\n",
+      });
+    } catch (e) {
+      err = e as Error;
+    }
+    expect(err).toBeInstanceOf(Error);
+    expect(err!.message).toContain("shell metacharacter");
+    expect(err!.message).toContain("argument #3");
+    expect(err!.message).not.toContain(seed);
   });
 });
