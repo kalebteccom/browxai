@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+### Fixed
+
+- Resolved the development tools' `css-what` to `>= 8.1.0`, `glob` to `>= 14.0.6` and `minimatch` to `>= 11.0.10` via `pnpm.overrides`. The published package's dependencies are unchanged.
+
 ## [0.32.0] - 2026-12-12
 
 **Upgrading from 0.31.0.** Default tool behavior is unchanged. The changes are for Windows: `browxai init`, `browxai doctor`, `browxai chrome stop` and the workspace folder permissions behave differently there, and `browxai serve` is still refused on Windows until a signed helper is pinned.
