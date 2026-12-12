@@ -5,6 +5,7 @@ import {
   looksLikeChrome,
   processCommandLine,
   taskkillPid,
+  win32CommandLineQuery,
 } from "./chrome-process.js";
 
 describe("looksLikeChrome", () => {
@@ -133,7 +134,7 @@ describe("processCommandLine", () => {
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          '(Get-CimInstance Win32_Process -Filter "ProcessId=4242").CommandLine',
+          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter "ProcessId=4242").CommandLine',
         ],
         windowsHide: true,
       },
@@ -153,6 +154,29 @@ describe("processCommandLine", () => {
       "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       "C:\\Windows\\System32\\tasklist.exe",
     ]);
+  });
+});
+
+describe("win32CommandLineQuery", () => {
+  it("sets UTF-8 output before the CIM query so non-ASCII paths survive", () => {
+    const query = win32CommandLineQuery(4242);
+    expect(query.startsWith("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;")).toBe(
+      true,
+    );
+    expect(query).toContain('Win32_Process -Filter "ProcessId=4242"');
+  });
+
+  it("passes a UTF-8 command line with a non-ASCII profile through unchanged", () => {
+    const line =
+      '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --user-data-dir="C:\\Users\\José Müller\\.browxai\\profile"';
+    const got = processCommandLine(4242, "win32", {
+      env: {},
+      execFileSync: () => `${line}\r\n`,
+    });
+    expect(got).toBe(line);
+    expect(canForceKillChrome(got!, "win32", "C:\\Users\\José Müller\\.browxai\\profile")).toBe(
+      true,
+    );
   });
 });
 

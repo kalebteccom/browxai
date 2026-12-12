@@ -33,12 +33,7 @@ import {
   findInstalledChrome,
   parseHttpUrl,
 } from "./chrome-launch.js";
-import {
-  canForceKillChrome,
-  looksLikeChrome,
-  processCommandLine,
-  taskkillPid,
-} from "./chrome-process.js";
+import { canForceKillChrome, processCommandLine, taskkillPid } from "./chrome-process.js";
 import {
   checkPid,
   chromeStatus,
@@ -270,7 +265,9 @@ export async function terminateChromeProcess(
     }
     if (alive(pid)) {
       if (isOurChrome()) {
-        if (!taskkill(pid, true)) kill(pid, "SIGKILL");
+        // A failed forced taskkill leaves time for the PID to change owner, so
+        // check it once more before the last-resort kill.
+        if (!taskkill(pid, true) && isOurChrome()) kill(pid, "SIGKILL");
       } else {
         writeErr(
           `pid ${pid} could not be verified as that Chrome after graceful close; not forcing termination.\n`,
@@ -292,6 +289,23 @@ export async function terminateChromeProcess(
   }
 }
 
+/**
+ * Why `browxai chrome stop` must not signal a process with `commandLine`, or
+ * undefined when it may. The process must be Chrome launched with
+ * `--user-data-dir=<profileDir>`. On Windows a bare `chrome.exe` from the
+ * `tasklist` fallback carries no arguments, so the profile cannot be checked
+ * and even the graceful close is refused.
+ */
+export function chromeStopRefusal(
+  commandLine: string | undefined,
+  platform: NodeJS.Platform,
+  profileDir: string,
+): string | undefined {
+  if (commandLine === undefined) return "its command line could not be read";
+  if (canForceKillChrome(commandLine, platform, profileDir)) return undefined;
+  return `its command line is not a Chrome launched with --user-data-dir=${profileDir}`;
+}
+
 async function stopChrome(): Promise<number> {
   const ws = resolveWorkspace();
   const pidFile = join(ws.root, PID_FILE);
@@ -308,16 +322,10 @@ async function stopChrome(): Promise<number> {
   // chrome.pid is a plain file in the workspace. Signal the PID only when the
   // process behind it is Chrome on this workspace's profile directory.
   const profileDir = expectedProfileDir(ws.root);
-  const isOurChromeForEscalation = (): boolean => {
-    const line = processCommandLine(pid);
-    return line !== undefined && canForceKillChrome(line, process.platform, profileDir);
-  };
-  const commandLine = processCommandLine(pid);
-  if (commandLine === undefined || !looksLikeChrome(commandLine, process.platform, profileDir)) {
-    const seen =
-      commandLine === undefined
-        ? "its command line could not be read"
-        : `its command line is not a Chrome launched with --user-data-dir=${profileDir}`;
+  const isOurChrome = (): boolean =>
+    chromeStopRefusal(processCommandLine(pid), process.platform, profileDir) === undefined;
+  const seen = chromeStopRefusal(processCommandLine(pid), process.platform, profileDir);
+  if (seen !== undefined) {
     process.stderr.write(
       `not stopping pid ${pid} from ${pidFile}: ${seen}.\n` +
         `If browxai's Chrome is still open, quit it by hand. Then delete ${pidFile}.\n`,
@@ -325,7 +333,7 @@ async function stopChrome(): Promise<number> {
     return 1;
   }
   try {
-    await terminateChromeProcess(pid, isOurChromeForEscalation);
+    await terminateChromeProcess(pid, isOurChrome);
     clearRecord(ws.root);
     process.stdout.write(`browxai chrome (pid ${pid}) stopped\n`);
     return 0;

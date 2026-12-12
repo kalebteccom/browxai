@@ -41,7 +41,12 @@ vi.mock("./chrome-process.js", async (orig) => ({
 }));
 
 import { canForceKillChrome } from "./chrome-process.js";
-import { runChrome, terminateChromeProcess, unknownChromeArg } from "./chrome.js";
+import {
+  chromeStopRefusal,
+  runChrome,
+  terminateChromeProcess,
+  unknownChromeArg,
+} from "./chrome.js";
 
 let root: string;
 let saved: string | undefined;
@@ -443,5 +448,54 @@ describe("terminateChromeProcess (win32)", () => {
     expect(taskkillCalls).toEqual([[4242, false]]);
     expect(kill).not.toHaveBeenCalled();
     expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/not forcing termination/));
+  });
+
+  it("re-checks the PID before the last-resort kill when forced taskkill fails", async () => {
+    const kill = vi.fn();
+    const answers = [true, false];
+    await terminateChromeProcess(4242, () => answers.shift() ?? false, {
+      platform: "win32",
+      taskkill: (_pid, force) => !force,
+      alive: () => true,
+      kill,
+      sleep: () => Promise.resolve(),
+    });
+    expect(kill).not.toHaveBeenCalled();
+
+    const killed = vi.fn();
+    await terminateChromeProcess(4242, () => true, {
+      platform: "win32",
+      taskkill: (_pid, force) => !force,
+      alive: () => true,
+      kill: killed,
+      sleep: () => Promise.resolve(),
+    });
+    expect(killed).toHaveBeenCalledWith(4242, "SIGKILL");
+  });
+});
+
+describe("chromeStopRefusal", () => {
+  const profile = "C:\\Users\\demo\\.browxai\\profile";
+
+  it("refuses even the graceful close for a bare chrome.exe on win32", () => {
+    expect(chromeStopRefusal("chrome.exe", "win32", profile)).toMatch(/--user-data-dir=/);
+    expect(chromeStopRefusal(undefined, "win32", profile)).toMatch(/could not be read/);
+  });
+
+  it("allows a win32 command line that names the profile", () => {
+    expect(
+      chromeStopRefusal(
+        `"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --user-data-dir="${profile}" --remote-debugging-port=9222`,
+        "win32",
+        profile,
+      ),
+    ).toBeUndefined();
+    expect(
+      chromeStopRefusal(
+        `"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --user-data-dir=C:\\other`,
+        "win32",
+        profile,
+      ),
+    ).toMatch(/--user-data-dir=/);
   });
 });

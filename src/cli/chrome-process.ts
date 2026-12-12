@@ -4,7 +4,7 @@
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { windowsSystemToolPath } from "../util/win32-fs.js";
+import { resolveWindowsPowerShellPath, windowsSystemToolPath } from "../util/win32-fs.js";
 
 /** How long a `ps` or `tasklist` lookup may take. */
 const LOOKUP_TIMEOUT_MS = 5000;
@@ -28,6 +28,19 @@ export interface ProcessLookupDeps {
  * (falling back to `%SystemRoot%\System32\tasklist.exe` when PowerShell/CIM is
  * unavailable).
  */
+/**
+ * The PowerShell `-Command` text that prints `pid`'s command line. Windows
+ * PowerShell 5.1 writes to a pipe in the OEM code page, which would mangle a
+ * non-ASCII profile path when Node decodes it as UTF-8, so the command first
+ * sets the console output encoding to UTF-8. `pid` is a checked integer.
+ */
+export function win32CommandLineQuery(pid: number): string {
+  return (
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " +
+    `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`
+  );
+}
+
 export function processCommandLine(
   pid: number,
   platform: NodeJS.Platform = process.platform,
@@ -44,15 +57,10 @@ export function processCommandLine(
     }
     if (platform === "win32") {
       try {
-        const psPath = windowsSystemToolPath("WindowsPowerShell\\v1.0\\powershell.exe", env);
+        const psPath = resolveWindowsPowerShellPath(env);
         const cimOut = execFile(
           psPath,
-          [
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`,
-          ],
+          ["-NoProfile", "-NonInteractive", "-Command", win32CommandLineQuery(pid)],
           {
             encoding: "utf8",
             timeout: WIN32_CIM_TIMEOUT_MS,
