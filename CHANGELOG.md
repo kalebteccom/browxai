@@ -11,6 +11,7 @@ surface" covers.
 ### Fixed
 
 - Resolved the development tools' `css-what` to `>= 8.1.0`, `glob` to `>= 14.0.6` and `minimatch` to `>= 11.0.10` via `pnpm.overrides`. The published package's dependencies are unchanged.
+- Resolved `@hono/node-server`, which `@modelcontextprotocol/sdk` depends on, to `>= 2.1.3` via `pnpm.overrides`, past a moderate `serveStatic` advisory (GHSA-rmxm-3fg6-px4f). browxai never loads `@hono/node-server`: it uses the SDK's stdio and in-memory transports, and only the SDK's streamable HTTP server imports it, for `getRequestListener`. The SDK accepts `^2.0.5`.
 
 ## [0.32.0] - 2026-12-12
 
