@@ -1,0 +1,44 @@
+name: reference-deployment-smoke
+
+# Release smoke test for the reference container deployment (roadmap item 8).
+#
+# Run it by hand after a release, once the registry serves the version. It builds
+# deploy/Dockerfile at that published version, starts one throwaway container with
+# the settings of deploy/compose.yaml (non-root user, read-only root filesystem, no
+# capabilities, tmpfs scratch), then checks `browxai --version`, `browxai doctor
+# --json` and an open_session, navigate and snapshot on a static page the container
+# serves to itself. See test/scripts/reference-deployment-smoke.sh.
+#
+# Runs by `workflow_dispatch` only: no push, no pull_request, no tag and no
+# schedule. It uses zero secrets, pinned actions and read-only repository
+# permissions, and it creates no tag, mints no OIDC token and touches no GitHub
+# Release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Published browxai version to check, for example 0.30.0"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: reference-deployment-smoke-${{ inputs.version }}
+  cancel-in-progress: true
+
+jobs:
+  reference-deployment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build the reference image at the published version and check it
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash test/scripts/reference-deployment-smoke.sh --version "$VERSION"

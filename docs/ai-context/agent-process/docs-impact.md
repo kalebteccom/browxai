@@ -17,14 +17,14 @@ For a diff that touches the public surface, confirm before pushing:
 For a diff that bumps `playwright-core` (a Dependabot PR included):
 
 - [ ] Every `npx playwright-core@X.Y.Z install ...` in `README.md`, `website/src/content/`, `docs/` and `harness/` is set to the new version, in the same PR. `scripts/check-playwright-pin.mjs` runs in the `examples` gate step and fails on any pin that differs from the version in `pnpm-lock.yaml`, so a bump PR stays red until the docs match. A newcomer who copies a stale pin downloads a browser build the installed package will not launch.
-- [ ] `deploy/Dockerfile` keeps its Playwright base-image tag aligned with the new version.
+- [ ] `deploy/Dockerfile` keeps its Playwright base-image tag and its index digest aligned with the new version (`test/scripts/reference-deployment-smoke.test.ts` checks the tag against the pin, and the release smoke checks it against the published package).
 
 For a diff that touches discipline (commit rules, daemon-restart, etc.):
 
 - [ ] `AGENTS.md`: if the rule needs to apply across harnesses.
 - [ ] `docs/ai-context/agent-process/<topic>.md`: the discipline note.
 
-The `playwright-core` dependency in `package.json` is an exact version, not a range. A bump changes that version, the `deploy/Dockerfile` base-image tag and every `playwright-core@<version>` pin in the docs and README together.
+The `playwright-core` dependency in `package.json` is an exact version, not a range. A bump changes that version, the `deploy/Dockerfile` base-image tag and digest and every `playwright-core@<version>` pin in the docs and README together.
 
 For a diff that touches an architectural boundary, meaning an engine seam, a
 substrate port, the tool-registration host, the dependency layering or a budget:

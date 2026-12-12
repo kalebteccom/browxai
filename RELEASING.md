@@ -63,6 +63,9 @@ a version bump.
    (`scripts/changelog-section.mjs`) and attaches `sbom.cdx.json`. A missing
    or empty section fails the `sbom` job, so fix `CHANGELOG.md` before tagging.
    For a stable tag the Release also gets the Linux files, see the next section.
+10. Run the reference deployment smoke test against the new version, see
+    "Reference container deployment" below. It needs the registry to serve the
+    version, so it follows step 8.
 
 ## Linux and server release files (automatic, stable tags)
 
@@ -91,6 +94,18 @@ To move the bundled Node, change the version and the four digests in `packaging/
 Before tagging a change to any of these files, run the `linux-artifact-dry-run` workflow from the Actions tab (`workflow_dispatch`), or read its last run on `main`. It builds the x64 tarball and installs it with the unmodified `scripts/install.sh` in one throwaway Debian container with no Node, no npm and no sudo. The container maps `github.com` to loopback, serves the files over HTTPS with a test CA and runs a stub `gh`. It covers a dry run, a clean install, `browxai --version`, `doctor --json`, `runtime status`, a re-run, an upgrade, a corrupted tarball, a failing provenance check, no `gh`, and the stamped installer. It also checks that the `--signer-workflow` value in `scripts/install.sh` has the form the installed `gh` documents. It creates no tag, uses no secret and attaches nothing to a Release. Run it locally with `bash test/scripts/linux-installer-container.sh --release-dir <dir>` after `build-tarball.sh`, on a machine where starting one named container is fine. The first live check above still covers a real Sigstore bundle.
 
 Run `scripts/linux/build-tarball.sh --arch x64 --out <dir>` on a Linux machine with GNU tar to try a change before tagging. It needs `dist/` built, `pnpm` and network access to nodejs.org. If the Release already holds a Linux file for the tag, delete it by hand before re-running `publish-linux-release`.
+
+## Reference container deployment (manual, after the registry serves the version)
+
+`deploy/Dockerfile` and `deploy/compose.yaml` ([the guide](website/src/content/docs/guides/containers-and-ci.md)) install browxai from the npm package, so a release can break them without any test here noticing. After step 8, run the `reference-deployment-smoke` workflow from the Actions tab (`workflow_dispatch`) with the new version, or run it on a machine where starting one named container is fine:
+
+```bash
+bash test/scripts/reference-deployment-smoke.sh --version X.Y.Z
+```
+
+It checks that the registry serves the version and that its `playwright-core` pin equals the Playwright tag in `deploy/Dockerfile`, parses `deploy/compose.yaml`, builds the image at that version, then runs one container with the compose file's settings (non-root, read-only root filesystem, no capabilities, tmpfs scratch). Inside it checks `browxai --version`, `browxai doctor --json` (the `runtime` and `node` rows must be ok, other rows are printed only) and an `open_session`, `navigate` and `snapshot` on a page the container serves to itself. It exits non-zero with one plain line on a failure. It creates no tag, uses no secret and attaches nothing to a Release. It runs the container with no network and never starts the compose file, so also run the three by-hand checks in "Check a release" in the guide: `docker compose up -d --build --wait`, `stat` on the socket (expect mode 600, owner pwuser) and an `initialize` message through `docker exec -i browxai-reference browxai bridge`.
+
+When a release moves `playwright-core`, the first check fails with both versions named. Change the tag and the index digest in the `FROM` line of `deploy/Dockerfile` together (the digest is that tag's index digest on `mcr.microsoft.com`), and rerun. Record the run, with the version and the date, in the CHANGELOG line for the release.
 
 ## macOS app (manual, on the owner's Mac)
 

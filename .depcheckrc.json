@@ -8,7 +8,8 @@
     "website/dist",
     "scripts/first-run/sdk-quickstart.mjs",
     "scripts/first-run/sdk-socket-clients.mjs",
-    "scripts/first-run/sdk-stdio-child.mjs"
+    "scripts/first-run/sdk-stdio-child.mjs",
+    "test/scripts/reference-deployment-smoke/snapshot-page.mjs"
   ],
   "ignores": [
     "@types/*",
