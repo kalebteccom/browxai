@@ -211,6 +211,7 @@ export default defineConfig({
             { label: "Keep browxai current with a runtime", slug: "guides/runtime-updates" },
             { label: "Containers and CI", slug: "guides/containers-and-ci" },
             { label: "Sites behind bot protection", slug: "guides/sites-behind-bot-protection" },
+            { label: "Windows", slug: "guides/windows" },
           ],
         },
         {

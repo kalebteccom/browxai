@@ -177,5 +177,6 @@ finds in a snapshot.
   the tool's own validation error, and `browxai tools NAME` prints the schema to
   check against first.
 - `await_human` blocks until a person answers. Set a timeout in your own shell.
-- Windows named pipes work through `--socket '\\.\pipe\name'`, and the command
-  shapes are untested there.
+- Windows is refused. `browxai serve` exits 2 there, and `tools` and `call`
+  refuse a named pipe, until a signed helper release is pinned. The
+  [Windows guide](/guides/windows/#what-is-refused) says why.

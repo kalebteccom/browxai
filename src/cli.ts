@@ -76,10 +76,12 @@ Usage: browxai [subcommand]
                                   limits the write to that one
                                 --no-smoke             skip the snapshot check
                                 --no-write             print only, write nothing
-  browxai serve --socket <p>    long-running server on a Unix socket or a
-                                Windows named pipe, for SDK clients
+  browxai serve --socket <p>    long-running server on a Unix socket, for SDK
+                                clients
                                 (\`createBrowxai({ endpoint: "unix:///..." })\`).
                                 Off by default: you opt in by running it.
+                                Refused on Windows until a signed helper
+                                release is pinned.
                                 --engine <kind> sets the default engine.
   browxai tools [name]          list the tools a \`serve --socket\` daemon runs
                                 (name, capability, one line), or print one

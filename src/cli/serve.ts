@@ -76,9 +76,9 @@ function parseFlagString(args: string[], flag: string): string | undefined {
  *  the arguments are wrong (exit 2). */
 export const SERVE_USAGE =
   "usage: browxai serve --socket <path> [--engine <kind>]\n" +
-  "  <path>   a Unix socket path, or a Windows named pipe\n" +
+  "  <path>   a Unix socket path\n" +
   "  Example (macOS, Linux): browxai serve --socket /tmp/browxai.sock\n" +
-  "  Example (Windows):      browxai serve --socket \\\\.\\pipe\\browxai\n";
+  "  Windows: serve is refused until a signed helper release is pinned\n";
 
 /** The first argument `serve` does not take, or undefined. `--socket` and
  *  `--engine` read the next argument as their value. */

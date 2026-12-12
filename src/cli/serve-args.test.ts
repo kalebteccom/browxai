@@ -38,8 +38,9 @@ describe("browxai serve arguments", () => {
     expect(err).not.toContain("unknown argument");
   });
 
-  it("shows a Windows pipe example with single backslashes", async () => {
+  it("says serve is refused on Windows instead of showing a pipe example", async () => {
     expect(await runServe([])).toBe(2);
-    expect(err).toContain("browxai serve --socket \\\\.\\pipe\\browxai");
+    expect(err).toContain("Windows: serve is refused until a signed helper release is pinned");
+    expect(err).not.toContain("\\\\.\\pipe");
   });
 });
