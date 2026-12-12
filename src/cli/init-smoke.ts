@@ -13,6 +13,7 @@ import { parseEnvelope } from "../sdk/envelope.js";
 import type { BrowxaiContentItem } from "../sdk/types.js";
 import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
 import { createTranslator } from "../i18n/translate.js";
+import { getEnvValue } from "./init-windows.js";
 
 export interface SmokeResult {
   ok: boolean;
@@ -53,6 +54,25 @@ export function smokeChannel(
   };
 }
 
+const WINDOWS_SMOKE_EXTRA_ENV = ["ProgramFiles(x86)", "WINDIR", "COMSPEC", "TMP", "PATHEXT"];
+
+/** Minimal child env for the `init` smoke server. On Windows, forwards extra
+ *  system variables that the MCP SDK's default inherited set omits (so 32-bit
+ *  Chrome under `Program Files (x86)` and system tools resolve cleanly). */
+export function buildSmokeEnv(
+  workspace: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const out: Record<string, string> = { BROWX_WORKSPACE: workspace, BROWX_HEADLESS: "1" };
+  if (platform !== "win32") return out;
+  for (const key of WINDOWS_SMOKE_EXTRA_ENV) {
+    const value = getEnvValue(env, key, "win32");
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
 const SESSION = "init-smoke";
 const NEXT = "Run `browxai doctor` to see what is missing, or skip this check with --no-smoke.";
 
@@ -70,7 +90,7 @@ export async function runSmoke(opts: SmokeOptions): Promise<SmokeResult> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [opts.distCli],
-    env: { BROWX_WORKSPACE: workspace, BROWX_HEADLESS: "1" },
+    env: buildSmokeEnv(workspace),
     stderr: "pipe",
   });
   // Ctrl+C while the check runs: stop the server and remove the temp workspace.
@@ -138,30 +158,36 @@ export async function runSmoke(opts: SmokeOptions): Promise<SmokeResult> {
   }
 }
 
+export type InterruptSignal = "SIGINT" | "SIGTERM" | "SIGBREAK";
+
 /** The part of `process` that `onInterrupt` uses, so a test can supply its own. */
 export interface SignalHost {
-  on(event: "SIGINT" | "SIGTERM", listener: (signal: NodeJS.Signals) => void): unknown;
-  off(event: "SIGINT" | "SIGTERM", listener: (signal: NodeJS.Signals) => void): unknown;
+  on(event: InterruptSignal, listener: (signal: NodeJS.Signals) => void): unknown;
+  off(event: InterruptSignal, listener: (signal: NodeJS.Signals) => void): unknown;
   exit(code: number): void;
 }
 
-/** Run `cleanup` and exit on SIGINT or SIGTERM until the returned function is
- *  called. Exits 130 for SIGINT and 143 for SIGTERM, as a shell would. */
-export function onInterrupt(cleanup: () => void, host: SignalHost = process): () => void {
+/** Run `cleanup` and exit on SIGINT, SIGTERM (and SIGBREAK on Windows) until the
+ *  returned function is called. Exits 130 for SIGINT/SIGBREAK and 143 for SIGTERM. */
+export function onInterrupt(
+  cleanup: () => void,
+  host: SignalHost = process,
+  platform: NodeJS.Platform = process.platform,
+): () => void {
+  const signals: InterruptSignal[] =
+    platform === "win32" ? ["SIGINT", "SIGTERM", "SIGBREAK"] : ["SIGINT", "SIGTERM"];
   const off = () => {
-    host.off("SIGINT", handler);
-    host.off("SIGTERM", handler);
+    for (const sig of signals) host.off(sig, handler);
   };
   const handler = (signal: NodeJS.Signals) => {
     off();
     try {
       cleanup();
     } finally {
-      host.exit(signal === "SIGINT" ? 130 : 143);
+      host.exit(signal === "SIGTERM" ? 143 : 130);
     }
   };
-  host.on("SIGINT", handler);
-  host.on("SIGTERM", handler);
+  for (const sig of signals) host.on(sig, handler);
   return off;
 }
 

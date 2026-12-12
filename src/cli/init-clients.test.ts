@@ -154,6 +154,22 @@ describe("detectClients", () => {
   it("has no user config path for Claude Code", () => {
     expect(userConfigPath("claude-code", fakeSystem())).toBeUndefined();
   });
+
+  it("splits Windows PATH on semicolons and detects Cursor.exe under LOCALAPPDATA", () => {
+    const sys = fakeSystem({
+      platform: "win32",
+      home: "C:\\Users\\QA Tester",
+      env: {
+        Path: '"C:\\Program Files\\nodejs";C:\\Users\\QA Tester\\AppData\\Roaming\\npm',
+        LocalAppData: "C:\\Users\\QA Tester\\AppData\\Local",
+      },
+      present: [
+        "C:\\Users\\QA Tester\\AppData\\Roaming\\npm\\claude.cmd",
+        "C:\\Users\\QA Tester\\AppData\\Local\\Programs\\cursor\\Cursor.exe",
+      ],
+    });
+    expect(detectClients(sys)).toEqual(["claude-code", "cursor"]);
+  });
 });
 
 describe("clientInstructions", () => {
@@ -199,6 +215,29 @@ describe("clientInstructions", () => {
     const entry = { ...ENTRY, env: { BROWX_WORKSPACE: "/work/my app/.browxai" } };
     const out = clientInstructions("codex", entry, fakeSystem());
     expect(out).toContain("--env 'BROWX_WORKSPACE=/work/my app/.browxai' -- node");
+  });
+
+  it("uses Windows double quotes for Codex and discrete-arg PowerShell commands for Claude Code on win32", () => {
+    const winSys = fakeSystem({
+      platform: "win32",
+      home: "C:\\Users\\QA Tester",
+      env: { Path: "" },
+    });
+    const winEntry: ServerEntry = {
+      command: "C:\\Program Files\\nodejs\\node.exe",
+      args: ["C:\\Users\\QA Tester\\Projects\\browxai\\dist\\cli.js"],
+      env: { BROWX_WORKSPACE: "C:\\Users\\QA Tester\\My Workspace\\.browxai" },
+    };
+    const codexOut = clientInstructions("codex", winEntry, winSys);
+    expect(codexOut).toContain(
+      '--env "BROWX_WORKSPACE=C:\\Users\\QA Tester\\My Workspace\\.browxai" -- "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\QA Tester\\Projects\\browxai\\dist\\cli.js"',
+    );
+    const claudeOut = clientInstructions("claude-code", winEntry, winSys);
+    expect(claudeOut).toContain(
+      "claude mcp add --transport stdio --scope user -e 'BROWX_WORKSPACE=C:\\Users\\QA Tester\\My Workspace\\.browxai' browxai -- 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\QA Tester\\Projects\\browxai\\dist\\cli.js'",
+    );
+    expect(claudeOut).toContain("PowerShell 7.3+ (JSON):  claude mcp add-json browxai '");
+    expect(claudeOut).toContain("requires PowerShell 7.3+");
   });
 });
 

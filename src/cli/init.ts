@@ -11,14 +11,13 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { capabilitiesAssignment, capabilitiesWith } from "../util/capabilities.js";
+import { capabilitiesWith } from "../util/capabilities.js";
 import {
   CLIENT_IDS,
   clientInstructions,
   clientsReport,
   detectClients,
   realSystem,
-  shellWord,
   userConfigPath,
   type ClientId,
   type ClientSystem,
@@ -38,6 +37,9 @@ import {
   planUserConfig,
   type UserConfigPlan,
 } from "./init-user-config.js";
+import { joinForPlatform, resolveForPlatform } from "./init-windows.js";
+import { windowsInitEntries, type WindowsInitEntries } from "./init-windows-entries.js";
+import { nextSteps, windowsEntriesNote } from "./init-notes.js";
 
 interface InitOpts {
   workspace: string;
@@ -74,6 +76,12 @@ export interface InitDeps {
   /** The language of the lines that come from the catalog. English by default;
    *  the command registration passes the one the process resolved. */
   lang?: Lang;
+  /** Built `dist/cli.js` path; unset resolves relative to this module. */
+  distCli?: string;
+  /** Node executable path (`process.execPath` by default). */
+  execPath?: string;
+  /** Working directory used to resolve a relative workspace argument on Windows. */
+  cwd?: string;
 }
 
 /** Printed to stdout for `--help` (exit 0, from `cli.ts`) and to stderr when
@@ -112,8 +120,9 @@ export async function runInit(args: string[], deps: InitDeps = {}): Promise<numb
     process.stderr.write(INIT_USAGE);
     return 2;
   }
-  const workspace = resolve(opts.workspace);
-  const browxDir = join(workspace, ".browxai");
+  const system = deps.system ?? realSystem();
+  const workspace = resolveForPlatform(system.platform, opts.workspace, deps.cwd, system.home);
+  const browxDir = joinForPlatform(system.platform, workspace, ".browxai");
 
   // Sniff test attrs (if not explicit).
   let testAttrs = opts.testAttrs;
@@ -126,7 +135,8 @@ export async function runInit(args: string[], deps: InitDeps = {}): Promise<numb
 
   // Resolve the browxai dist/cli.js path (this script's repo).
   const __dirname = dirname(fileURLToPath(import.meta.url));
-  const distCli = resolve(__dirname, "../cli.js");
+  const distCli = deps.distCli ?? resolve(__dirname, "../cli.js");
+  const execPath = deps.execPath ?? process.execPath;
   // Run from a runtime, every entry names its launcher, which follows updates.
   // The path of this version's cli.js would pin the entry to it.
   const launcher = (deps.runtimeLauncher ?? runtimeLauncherFor)(distCli, process.env);
@@ -134,16 +144,27 @@ export async function runInit(args: string[], deps: InitDeps = {}): Promise<numb
   // clients share the app's daemon. Only where init runs from decides: an npm
   // install never looks for an installed app.
   const app = (deps.appBundle ?? runningAppBundle)();
-  const system = deps.system ?? realSystem();
-  const own = realPaths([distCli, launcher, app === undefined ? undefined : appWrapperOf(app)]);
-  const entries = initEntries({
-    distCli,
-    launcher,
-    app,
-    execPath: process.execPath,
-    onPath: (deps.onPath ?? pathHasOwn)(own, system),
-    env: { BROWX_WORKSPACE: browxDir, BROWX_TEST_ATTRIBUTES: testAttrs },
-  });
+  const env = { BROWX_WORKSPACE: browxDir, BROWX_TEST_ATTRIBUTES: testAttrs };
+  let entries: InitEntries | WindowsInitEntries;
+  if (system.platform === "win32") {
+    try {
+      entries = windowsInitEntries({ distCli, launcher, execPath, env, system });
+    } catch (e) {
+      process.stderr.write(`✗ ${e instanceof Error ? e.message : String(e)}\n`);
+      return 1;
+    }
+  } else {
+    const own = realPaths([distCli, launcher, app === undefined ? undefined : appWrapperOf(app)]);
+    entries = initEntries({
+      distCli,
+      launcher,
+      app,
+      execPath,
+      onPath: (deps.onPath ?? pathHasOwn)(own, system),
+      env,
+    });
+  }
+  const fromApp = app !== undefined || ("appShim" in entries && entries.appShim !== undefined);
   const server = entries.project;
   const i18n = createTranslator(deps.lang ?? DEFAULT_LANG);
 
@@ -180,7 +201,7 @@ export async function runInit(args: string[], deps: InitDeps = {}): Promise<numb
     } else {
       process.stdout.write(`  ✓ ${browxDir} already exists\n`);
     }
-    const mcpPath = join(workspace, ".mcp.json");
+    const mcpPath = joinForPlatform(system.platform, workspace, ".mcp.json");
     if (existsSync(mcpPath)) {
       process.stdout.write(
         `  ⚠  ${mcpPath} already exists, so it was left alone. Merge the snippet below into it by hand.\n`,
@@ -196,29 +217,24 @@ export async function runInit(args: string[], deps: InitDeps = {}): Promise<numb
   process.stdout.write(
     `\n.mcp.json snippet (workspace-scope; pair with \`claude mcp add-json -s user\` for user-scope):\n\n${mcpJsonText}\n\n`,
   );
-  process.stdout.write(entriesNote(entries.form, distCli, i18n));
+  process.stdout.write(
+    system.platform === "win32"
+      ? windowsEntriesNote(entries, distCli, i18n)
+      : entriesNote(entries.form, distCli, i18n),
+  );
   if (opts.verbose) process.stdout.write(whereLines({ distCli, launcher }, i18n));
-  const ws = shellWord(browxDir);
-  if (app !== undefined) process.stdout.write(WORKSPACE_FILE_NOTE);
+  if (fromApp) process.stdout.write(WORKSPACE_FILE_NOTE);
   // The entry a user-level client config gets: the project file's server minus
   // the attach entry, never a path inside the npx cache, and the absolute form
   // for a client started from the desktop (Claude Desktop under launchd), which
   // does not get the shell's PATH. See init-entries.ts.
-  if (app !== undefined) process.stdout.write(BRIDGE_ENTRY_NOTE);
+  if (fromApp) process.stdout.write(BRIDGE_ENTRY_NOTE);
   const found = detectClients(system);
   const reportMode =
     opts.writeUserConfig || opts.noWrite ? "none" : opts.noWriteUserConfig ? "skipped" : "auto";
   process.stdout.write(clientsReport(found, entries.forClient, system, reportMode) + "\n");
   const userConfigOk = userConfigSweep(opts, entries, system, deps);
-  process.stdout.write(
-    `next steps:\n  1) open Claude Code with cwd=${workspace} so this .mcp.json is picked up\n` +
-      `  2) use the \`browxai\` MCP server for managed mode. It launches your installed Google Chrome. Without Chrome, add BROWX_CHANNEL=chromium to its env to use the bundled Chromium\n` +
-      `  3) to sign in by hand once, run \`BROWX_WORKSPACE=${ws} browxai chrome login\`. The \`browxai\` entry reuses that login\n` +
-      `  4) to attach to a Chrome you start yourself (BYOB, bring your own browser), run \`BROWX_WORKSPACE=${ws} browxai chrome start\`, then use \`browxai-attached\`.\n` +
-      `     That entry's env sets ${capabilitiesAssignment("byob-attach")}; without byob-attach every attach is refused.\n` +
-      `  5) run \`browxai doctor\` if a session fails to open\n\n` +
-      `Keep BROWX_WORKSPACE=${ws} on every \`browxai chrome\` command. The entries above use it, and a Chrome started without it uses ~/.browxai/profile, which is a different profile.\n`,
-  );
+  process.stdout.write(nextSteps(system.platform, workspace, browxDir));
   let smokeOk = true;
   if (!opts.noSmoke && !opts.noWrite) {
     process.stdout.write("\nchecking that a headless session can take a snapshot...\n");
@@ -345,7 +361,10 @@ function writeUserConfigStep(
       process.stdout.write("  not written (--no-write)\n\n");
     } else {
       try {
-        (deps.applyConfig ?? applyUserConfig)(plan, { sync: system.fsync });
+        (deps.applyConfig ?? applyUserConfig)(plan, {
+          sync: system.fsync,
+          platform: system.platform,
+        });
       } catch (e) {
         process.stdout.write(
           `  ✗ could not write ${plan.path} (${(e as NodeJS.ErrnoException).code ?? "write failed"}): add the entry by hand with:\n${clientInstructions(id, entry, system)}\n\n`,
