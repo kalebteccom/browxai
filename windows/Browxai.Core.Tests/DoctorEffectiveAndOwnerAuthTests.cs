@@ -313,6 +313,13 @@ public sealed class DoctorEffectiveAndOwnerAuthTests
             DesktopAppsListed = OptInt("desktop.appsListed"),
             DesktopAtspiReachable = OptBool("desktop.atspiReachable"),
             CredentialsProviderFound = OptBool("credentials.providerFound"),
+            WindowsLongPathsEnabled = OptBool("windows.longPathsEnabled"),
+            WindowsWorkspacePathLong = OptBool("windows.workspacePathLong"),
+            WindowsPowershellBlocksScripts = OptBool("windows.powershellBlocksScripts"),
+            WindowsPathShimOnPath = OptBool("windows.pathShimOnPath"),
+            WindowsInteractiveSession = OptBool("windows.interactiveSession"),
+            WindowsOnedriveWorkspace = OptBool("windows.onedriveWorkspace"),
+            WindowsDefenderQuarantineHint = OptBool("windows.defenderQuarantineHint"),
         };
     }
 }

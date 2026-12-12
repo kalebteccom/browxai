@@ -32,6 +32,7 @@ import { runtimeRow } from "./doctor-runtime.js";
 import { iosDeviceChecks } from "./doctor-ios-device.js";
 import { androidDeviceChecks, androidPinchChecks } from "./doctor-android-device.js";
 import { desktopChecks } from "./doctor-desktop.js";
+import { probeWindowsEnv } from "./doctor-windows-env.js";
 import {
   chromeCheck,
   chromiumCheck,
@@ -43,6 +44,7 @@ import {
   electronCheck,
 } from "./doctor-engines.js";
 import {
+  DESKTOP_ENGINE_FOR,
   IMPLEMENTED_ENGINES,
   resolveEngineSelection,
   UnknownEngineError,
@@ -441,6 +443,15 @@ export async function runDoctor(
   });
   checks.push(...desktopRows);
 
+  // 8e. Windows only: host facts for the `windows.*` findings (long paths,
+  // PowerShell policy, the browxai.cmd shim, session kind, OneDrive, the
+  // desktop helper's signature). Nothing is probed on macOS or Linux.
+  const windowsEnv = probeWindowsEnv({
+    workspaceRoot,
+    desktopActive:
+      enabledCapabilities.has("native-desktop") || selectedEngine === DESKTOP_ENGINE_FOR.windows,
+  });
+
   // 9. Plugins — declaration / install drift / lock health / manifest
   // sanity. Pure inspection of the same files the runtime's resolution
   // stage reads; doctor NEVER executes a plugin's register module.
@@ -500,6 +511,7 @@ export async function runDoctor(
     readRecord: deps.readRecord,
     run: deps.runCommand,
     lookupBinary: deps.lookupBinary,
+    windowsEnv,
   });
 
   const command = !commandPath.onPath

@@ -518,6 +518,99 @@
         "body": "doctor.credentials.provider-missing.body"
       },
       "details": ["provider"]
+    },
+    {
+      "code": "windows.long-paths-disabled",
+      "area": "windows",
+      "severity": "attention",
+      "detect": "windows-long-paths-disabled",
+      "step": null,
+      "surfaces": ["cli"],
+      "platforms": ["windows"],
+      "fix": { "app": null, "cli": { "instruction": "doctor.fix.windows-enable-long-paths" } },
+      "text": {
+        "title": "doctor.windows.long-paths-disabled.title",
+        "body": "doctor.windows.long-paths-disabled.body"
+      },
+      "details": ["workspacePath", "pathLength"]
+    },
+    {
+      "code": "windows.powershell-policy",
+      "area": "windows",
+      "severity": "attention",
+      "detect": "windows-powershell-policy-restricted",
+      "step": null,
+      "surfaces": ["cli"],
+      "platforms": ["windows"],
+      "fix": { "app": null, "cli": { "instruction": "doctor.fix.windows-powershell-policy" } },
+      "text": {
+        "title": "doctor.windows.powershell-policy.title",
+        "body": "doctor.windows.powershell-policy.body"
+      },
+      "details": ["executionPolicy"]
+    },
+    {
+      "code": "windows.path-shim-missing",
+      "area": "windows",
+      "severity": "attention",
+      "detect": "windows-path-shim-missing",
+      "step": "command",
+      "surfaces": ["cli"],
+      "platforms": ["windows"],
+      "fix": { "app": null, "cli": { "instruction": "doctor.fix.windows-add-path-shim" } },
+      "text": {
+        "title": "doctor.windows.path-shim-missing.title",
+        "body": "doctor.windows.path-shim-missing.body"
+      },
+      "details": ["expectedDir"]
+    },
+    {
+      "code": "windows.not-interactive-session",
+      "area": "windows",
+      "severity": "attention",
+      "detect": "windows-not-interactive-session",
+      "step": null,
+      "surfaces": ["cli"],
+      "platforms": ["windows"],
+      "fix": { "app": null, "cli": { "instruction": "doctor.fix.windows-interactive-session" } },
+      "text": {
+        "title": "doctor.windows.not-interactive-session.title",
+        "body": "doctor.windows.not-interactive-session.body"
+      },
+      "details": ["reason"]
+    },
+    {
+      "code": "windows.onedrive-workspace",
+      "area": "windows",
+      "severity": "attention",
+      "detect": "windows-onedrive-workspace",
+      "step": null,
+      "surfaces": ["cli"],
+      "platforms": ["windows"],
+      "fix": {
+        "app": null,
+        "cli": { "instruction": "doctor.fix.windows-move-workspace-off-onedrive" }
+      },
+      "text": {
+        "title": "doctor.windows.onedrive-workspace.title",
+        "body": "doctor.windows.onedrive-workspace.body"
+      },
+      "details": ["workspacePath"]
+    },
+    {
+      "code": "windows.defender-quarantine-hint",
+      "area": "windows",
+      "severity": "attention",
+      "detect": "windows-defender-quarantine-hint",
+      "step": null,
+      "surfaces": ["cli"],
+      "platforms": ["windows"],
+      "fix": { "app": null, "cli": { "instruction": "doctor.fix.windows-defender-quarantine" } },
+      "text": {
+        "title": "doctor.windows.defender-quarantine-hint.title",
+        "body": "doctor.windows.defender-quarantine-hint.body"
+      },
+      "details": ["helperPath", "reason"]
     }
   ],
   "retired": []

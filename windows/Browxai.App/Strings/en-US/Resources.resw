@@ -240,6 +240,42 @@
   <data name="doctor.credentials.provider-missing.body" xml:space="preserve">
     <value>Credentials are on, but the password manager's command line tool isn't installed.</value>
   </data>
+  <data name="doctor.windows.long-paths-disabled.title" xml:space="preserve">
+    <value>Windows long paths are off</value>
+  </data>
+  <data name="doctor.windows.long-paths-disabled.body" xml:space="preserve">
+    <value>The workspace path is long or deep, and Windows LongPathsEnabled is off, so nested files can fail to save.</value>
+  </data>
+  <data name="doctor.windows.powershell-policy.title" xml:space="preserve">
+    <value>PowerShell blocks the browxai script</value>
+  </data>
+  <data name="doctor.windows.powershell-policy.body" xml:space="preserve">
+    <value>The PowerShell execution policy blocks the browxai.ps1 launcher that npm installs.</value>
+  </data>
+  <data name="doctor.windows.path-shim-missing.title" xml:space="preserve">
+    <value>browxai.cmd isn't on your PATH</value>
+  </data>
+  <data name="doctor.windows.path-shim-missing.body" xml:space="preserve">
+    <value>No folder on your PATH holds browxai.cmd, so the browxai command won't run in a new terminal.</value>
+  </data>
+  <data name="doctor.windows.not-interactive-session.title" xml:space="preserve">
+    <value>This session can't drive desktop apps</value>
+  </data>
+  <data name="doctor.windows.not-interactive-session.body" xml:space="preserve">
+    <value>This process runs over SSH, as a Windows service or in session 0, where windows-app can't reach the desktop.</value>
+  </data>
+  <data name="doctor.windows.onedrive-workspace.title" xml:space="preserve">
+    <value>The workspace is inside OneDrive</value>
+  </data>
+  <data name="doctor.windows.onedrive-workspace.body" xml:space="preserve">
+    <value>OneDrive sync can lock browser profile and state files, and it uploads session data to the cloud.</value>
+  </data>
+  <data name="doctor.windows.defender-quarantine-hint.title" xml:space="preserve">
+    <value>Windows Security may block the desktop helper</value>
+  </data>
+  <data name="doctor.windows.defender-quarantine-hint.body" xml:space="preserve">
+    <value>The Windows desktop helper is missing, blocked, or an unsigned development copy.</value>
+  </data>
   <data name="doctor.fix.install-node" xml:space="preserve">
     <value>Install Node 22 or later from nodejs.org, then run browxai again.</value>
   </data>
@@ -272,6 +308,24 @@
   </data>
   <data name="doctor.fix.install-credentials-provider" xml:space="preserve">
     <value>Install the {provider} command line tool, or turn credentials off.</value>
+  </data>
+  <data name="doctor.fix.windows-enable-long-paths" xml:space="preserve">
+    <value>Turn on LongPathsEnabled in the Windows FileSystem settings, or move the workspace to a shorter folder.</value>
+  </data>
+  <data name="doctor.fix.windows-powershell-policy" xml:space="preserve">
+    <value>Run Set-ExecutionPolicy -Scope CurrentUser RemoteSigned in PowerShell, or run browxai.cmd.</value>
+  </data>
+  <data name="doctor.fix.windows-add-path-shim" xml:space="preserve">
+    <value>Add the npm global folder to your user PATH in Windows Environment Variables, then open a new terminal.</value>
+  </data>
+  <data name="doctor.fix.windows-interactive-session" xml:space="preserve">
+    <value>Run browxai from an unlocked console or Remote Desktop session to use windows-app.</value>
+  </data>
+  <data name="doctor.fix.windows-move-workspace-off-onedrive" xml:space="preserve">
+    <value>Move the browxai workspace and browser profile to a local folder outside OneDrive.</value>
+  </data>
+  <data name="doctor.fix.windows-defender-quarantine" xml:space="preserve">
+    <value>Check Protection history in Windows Security for a quarantined helper, or install a signed release helper.</value>
   </data>
   <data name="doctor.lead.not-set-up" xml:space="preserve">
     <value>browxai isn't set up yet. Run {command}.</value>

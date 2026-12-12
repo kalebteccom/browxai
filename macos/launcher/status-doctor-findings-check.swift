@@ -30,7 +30,7 @@ extension StatusModelCheck {
     static func checkDoctorFindings() {
         let registry = doctorJSON("src/doctor/findings.json")
         let source = registry["findings"] as? [[String: Any]] ?? []
-        check(doctorFindingSpecs.count == 30, "doctor findings: the table holds 30 findings")
+        check(doctorFindingSpecs.count == 36, "doctor findings: the table holds 36 findings")
         check(source.count == doctorFindingSpecs.count, "doctor findings: the table and the JSON hold the same count")
         check(registry["version"] as? Int == doctorFindingsRegistryVersion, "doctor findings: registry version")
         checkDoctorFindingCodes()

@@ -288,6 +288,48 @@ public static class DoctorFindingsRegistry
             AppFix: DoctorAppFixAction.OpenCredentials, CliFix: DoctorCliFix.FromInstruction("doctor.fix.install-credentials-provider"),
             TitleKey: "doctor.credentials.provider-missing.title", BodyKey: "doctor.credentials.provider-missing.body",
             Details: ["provider"]),
+        new DoctorFindingSpec(
+            Code: "windows.long-paths-disabled", Area: "windows", Severity: DoctorFindingSeverity.Attention,
+            Detect: "windows-long-paths-disabled", Step: null,
+            Surfaces: [DoctorFindingSurface.Cli], Platforms: [DoctorFindingPlatform.Windows],
+            AppFix: null, CliFix: DoctorCliFix.FromInstruction("doctor.fix.windows-enable-long-paths"),
+            TitleKey: "doctor.windows.long-paths-disabled.title", BodyKey: "doctor.windows.long-paths-disabled.body",
+            Details: ["workspacePath", "pathLength"]),
+        new DoctorFindingSpec(
+            Code: "windows.powershell-policy", Area: "windows", Severity: DoctorFindingSeverity.Attention,
+            Detect: "windows-powershell-policy-restricted", Step: null,
+            Surfaces: [DoctorFindingSurface.Cli], Platforms: [DoctorFindingPlatform.Windows],
+            AppFix: null, CliFix: DoctorCliFix.FromInstruction("doctor.fix.windows-powershell-policy"),
+            TitleKey: "doctor.windows.powershell-policy.title", BodyKey: "doctor.windows.powershell-policy.body",
+            Details: ["executionPolicy"]),
+        new DoctorFindingSpec(
+            Code: "windows.path-shim-missing", Area: "windows", Severity: DoctorFindingSeverity.Attention,
+            Detect: "windows-path-shim-missing", Step: "command",
+            Surfaces: [DoctorFindingSurface.Cli], Platforms: [DoctorFindingPlatform.Windows],
+            AppFix: null, CliFix: DoctorCliFix.FromInstruction("doctor.fix.windows-add-path-shim"),
+            TitleKey: "doctor.windows.path-shim-missing.title", BodyKey: "doctor.windows.path-shim-missing.body",
+            Details: ["expectedDir"]),
+        new DoctorFindingSpec(
+            Code: "windows.not-interactive-session", Area: "windows", Severity: DoctorFindingSeverity.Attention,
+            Detect: "windows-not-interactive-session", Step: null,
+            Surfaces: [DoctorFindingSurface.Cli], Platforms: [DoctorFindingPlatform.Windows],
+            AppFix: null, CliFix: DoctorCliFix.FromInstruction("doctor.fix.windows-interactive-session"),
+            TitleKey: "doctor.windows.not-interactive-session.title", BodyKey: "doctor.windows.not-interactive-session.body",
+            Details: ["reason"]),
+        new DoctorFindingSpec(
+            Code: "windows.onedrive-workspace", Area: "windows", Severity: DoctorFindingSeverity.Attention,
+            Detect: "windows-onedrive-workspace", Step: null,
+            Surfaces: [DoctorFindingSurface.Cli], Platforms: [DoctorFindingPlatform.Windows],
+            AppFix: null, CliFix: DoctorCliFix.FromInstruction("doctor.fix.windows-move-workspace-off-onedrive"),
+            TitleKey: "doctor.windows.onedrive-workspace.title", BodyKey: "doctor.windows.onedrive-workspace.body",
+            Details: ["workspacePath"]),
+        new DoctorFindingSpec(
+            Code: "windows.defender-quarantine-hint", Area: "windows", Severity: DoctorFindingSeverity.Attention,
+            Detect: "windows-defender-quarantine-hint", Step: null,
+            Surfaces: [DoctorFindingSurface.Cli], Platforms: [DoctorFindingPlatform.Windows],
+            AppFix: null, CliFix: DoctorCliFix.FromInstruction("doctor.fix.windows-defender-quarantine"),
+            TitleKey: "doctor.windows.defender-quarantine-hint.title", BodyKey: "doctor.windows.defender-quarantine-hint.body",
+            Details: ["helperPath", "reason"]),
     ];
 
     public static readonly IReadOnlyList<DoctorRetiredFinding> Retired = [];

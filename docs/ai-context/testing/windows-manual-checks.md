@@ -11,6 +11,14 @@ account (never Administrator), back up `%LOCALAPPDATA%\Browxai\`,
 and your MCP client config files before running checks that edit them. Restore
 those backups afterwards.
 
+**Scripted pre-check:** run [`scripts/windows/qa-smoke.ps1`](../../../scripts/windows/qa-smoke.ps1)
+first on any Windows 10 or 11 host (see [`windows-qa-smoke.md`](windows-qa-smoke.md)).
+It covers the CLI version, `browxai doctor --json`, the `browxai serve` named-pipe
+refusal, and a managed-browser session over stdio, with no administrator rights and
+no registry writes. It does not replace the numbered checks below, which cover
+the app, the daemon pipe, the TPM seal, the tray, and the wizard. Attach its
+redacted report to the verification record.
+
 1. **Named-pipe DACL hardening, cross-user refusal, and server-SID pinning**
    - **Command / check:** Start `Browxai.App.exe` and its managed daemon. Inspect
      `%LOCALAPPDATA%\Browxai\run\pipe-endpoint.json` (confirm `version: 1`,

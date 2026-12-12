@@ -99,6 +99,26 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "No se encontró la herramienta del gestor de contraseñas",
   "doctor.credentials.provider-missing.body":
     "Las credenciales están activadas, pero la herramienta de línea de comandos del gestor de contraseñas no está instalada.",
+  "doctor.windows.long-paths-disabled.title": "Las rutas largas de Windows están desactivadas",
+  "doctor.windows.long-paths-disabled.body":
+    "La ruta del espacio de trabajo es larga o profunda y LongPathsEnabled está desactivado en Windows, así que los archivos anidados pueden no guardarse.",
+  "doctor.windows.powershell-policy.title": "PowerShell bloquea el script de browxai",
+  "doctor.windows.powershell-policy.body":
+    "La política de ejecución de PowerShell bloquea el lanzador browxai.ps1 que instala npm.",
+  "doctor.windows.path-shim-missing.title": "browxai.cmd no está en tu PATH",
+  "doctor.windows.path-shim-missing.body":
+    "Ninguna carpeta de tu PATH contiene browxai.cmd, así que el comando browxai no funcionará en una terminal nueva.",
+  "doctor.windows.not-interactive-session.title":
+    "Esta sesión no puede controlar apps de escritorio",
+  "doctor.windows.not-interactive-session.body":
+    "Este proceso se ejecuta por SSH, como servicio de Windows o en la sesión 0, donde windows-app no puede llegar al escritorio.",
+  "doctor.windows.onedrive-workspace.title": "El espacio de trabajo está dentro de OneDrive",
+  "doctor.windows.onedrive-workspace.body":
+    "La sincronización de OneDrive puede bloquear archivos del perfil del navegador y de estado, y sube datos de sesión a la nube.",
+  "doctor.windows.defender-quarantine-hint.title":
+    "Seguridad de Windows puede bloquear el asistente de escritorio",
+  "doctor.windows.defender-quarantine-hint.body":
+    "El asistente de escritorio de Windows falta, está bloqueado o es una copia de desarrollo sin firma.",
 
   "doctor.fix.install-node":
     "Instala Node 22 o posterior desde nodejs.org y vuelve a ejecutar browxai.",
@@ -120,6 +140,18 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Instala at-spi2-core y dbus-daemon, e inicia el bus de accesibilidad de la sesión.",
   "doctor.fix.install-credentials-provider":
     "Instala la herramienta de línea de comandos de {provider} o desactiva las credenciales.",
+  "doctor.fix.windows-enable-long-paths":
+    "Activa LongPathsEnabled en la configuración de FileSystem de Windows o mueve el espacio de trabajo a una carpeta más corta.",
+  "doctor.fix.windows-powershell-policy":
+    "Ejecuta Set-ExecutionPolicy -Scope CurrentUser RemoteSigned en PowerShell, o usa browxai.cmd.",
+  "doctor.fix.windows-add-path-shim":
+    "Añade la carpeta global de npm a tu PATH de usuario en Variables de entorno de Windows y abre una terminal nueva.",
+  "doctor.fix.windows-interactive-session":
+    "Ejecuta browxai desde una consola desbloqueada o una sesión de Escritorio remoto para usar windows-app.",
+  "doctor.fix.windows-move-workspace-off-onedrive":
+    "Mueve el espacio de trabajo y el perfil del navegador de browxai a una carpeta local fuera de OneDrive.",
+  "doctor.fix.windows-defender-quarantine":
+    "Revisa el Historial de protección de Seguridad de Windows por si el asistente está en cuarentena, o instala un asistente publicado con firma.",
 
   "doctor.lead.not-set-up": "browxai aún no está configurado. Ejecuta {command}.",
   "doctor.first-run.row": "Aún sin configurar",

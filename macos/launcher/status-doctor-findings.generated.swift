@@ -281,6 +281,48 @@ let doctorFindingSpecs: [DoctorFindingSpec] = [
         appFix: .openCredentials, cliFix: .instruction("doctor.fix.install-credentials-provider"),
         titleKey: "doctor.credentials.provider-missing.title", bodyKey: "doctor.credentials.provider-missing.body",
         details: ["provider"]),
+    DoctorFindingSpec(
+        code: "windows.long-paths-disabled", area: "windows", severity: .attention,
+        detect: "windows-long-paths-disabled", step: nil,
+        surfaces: [.cli], platforms: [.windows],
+        appFix: nil, cliFix: .instruction("doctor.fix.windows-enable-long-paths"),
+        titleKey: "doctor.windows.long-paths-disabled.title", bodyKey: "doctor.windows.long-paths-disabled.body",
+        details: ["workspacePath", "pathLength"]),
+    DoctorFindingSpec(
+        code: "windows.powershell-policy", area: "windows", severity: .attention,
+        detect: "windows-powershell-policy-restricted", step: nil,
+        surfaces: [.cli], platforms: [.windows],
+        appFix: nil, cliFix: .instruction("doctor.fix.windows-powershell-policy"),
+        titleKey: "doctor.windows.powershell-policy.title", bodyKey: "doctor.windows.powershell-policy.body",
+        details: ["executionPolicy"]),
+    DoctorFindingSpec(
+        code: "windows.path-shim-missing", area: "windows", severity: .attention,
+        detect: "windows-path-shim-missing", step: "command",
+        surfaces: [.cli], platforms: [.windows],
+        appFix: nil, cliFix: .instruction("doctor.fix.windows-add-path-shim"),
+        titleKey: "doctor.windows.path-shim-missing.title", bodyKey: "doctor.windows.path-shim-missing.body",
+        details: ["expectedDir"]),
+    DoctorFindingSpec(
+        code: "windows.not-interactive-session", area: "windows", severity: .attention,
+        detect: "windows-not-interactive-session", step: nil,
+        surfaces: [.cli], platforms: [.windows],
+        appFix: nil, cliFix: .instruction("doctor.fix.windows-interactive-session"),
+        titleKey: "doctor.windows.not-interactive-session.title", bodyKey: "doctor.windows.not-interactive-session.body",
+        details: ["reason"]),
+    DoctorFindingSpec(
+        code: "windows.onedrive-workspace", area: "windows", severity: .attention,
+        detect: "windows-onedrive-workspace", step: nil,
+        surfaces: [.cli], platforms: [.windows],
+        appFix: nil, cliFix: .instruction("doctor.fix.windows-move-workspace-off-onedrive"),
+        titleKey: "doctor.windows.onedrive-workspace.title", bodyKey: "doctor.windows.onedrive-workspace.body",
+        details: ["workspacePath"]),
+    DoctorFindingSpec(
+        code: "windows.defender-quarantine-hint", area: "windows", severity: .attention,
+        detect: "windows-defender-quarantine-hint", step: nil,
+        surfaces: [.cli], platforms: [.windows],
+        appFix: nil, cliFix: .instruction("doctor.fix.windows-defender-quarantine"),
+        titleKey: "doctor.windows.defender-quarantine-hint.title", bodyKey: "doctor.windows.defender-quarantine-hint.body",
+        details: ["helperPath", "reason"]),
 ]
 
 let doctorRetiredFindings: [(code: String, replacement: String?)] = []

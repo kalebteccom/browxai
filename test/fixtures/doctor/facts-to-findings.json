@@ -901,6 +901,133 @@
         "credentials.providerFound": false
       },
       "expected": []
+    },
+    {
+      "name": "healthy Windows npm install with desktop apps on",
+      "surface": "cli",
+      "facts": {
+        "platform": "windows",
+        "install.kind": "npm",
+        "node.major": 22,
+        "install.cliBuilt": true,
+        "capabilities.effective": ["read", "navigation", "action", "human", "native-desktop"],
+        "clients.connected": ["claude-desktop"],
+        "clients.stale": [],
+        "clients.ownServer": [],
+        "consent.recordedVersion": 1,
+        "consent.currentVersion": 1,
+        "settings.savedListNarrows": false,
+        "browser.available": true,
+        "workspace.writable": true,
+        "windows.longPathsEnabled": true,
+        "windows.workspacePathLong": true,
+        "windows.powershellBlocksScripts": false,
+        "windows.pathShimOnPath": true,
+        "windows.interactiveSession": true,
+        "windows.onedriveWorkspace": false,
+        "windows.defenderQuarantineHint": false
+      },
+      "expected": []
+    },
+    {
+      "name": "every Windows host problem, desktop apps on",
+      "surface": "cli",
+      "facts": {
+        "platform": "windows",
+        "install.kind": "npm",
+        "node.major": 22,
+        "install.cliBuilt": true,
+        "capabilities.effective": ["read", "navigation", "action", "human", "native-desktop"],
+        "clients.connected": ["claude-desktop"],
+        "clients.stale": [],
+        "clients.ownServer": [],
+        "consent.recordedVersion": 1,
+        "consent.currentVersion": 1,
+        "settings.savedListNarrows": false,
+        "browser.available": true,
+        "workspace.writable": true,
+        "windows.longPathsEnabled": false,
+        "windows.workspacePathLong": true,
+        "windows.powershellBlocksScripts": true,
+        "windows.pathShimOnPath": false,
+        "windows.interactiveSession": false,
+        "windows.onedriveWorkspace": true,
+        "windows.defenderQuarantineHint": true
+      },
+      "expected": [
+        "windows.long-paths-disabled",
+        "windows.powershell-policy",
+        "windows.path-shim-missing",
+        "windows.not-interactive-session",
+        "windows.onedrive-workspace",
+        "windows.defender-quarantine-hint"
+      ]
+    },
+    {
+      "name": "Windows over SSH with desktop apps off and a short workspace",
+      "surface": "cli",
+      "facts": {
+        "platform": "windows",
+        "install.kind": "npm",
+        "node.major": 22,
+        "install.cliBuilt": true,
+        "capabilities.effective": ["read", "navigation", "action", "human"],
+        "clients.connected": ["claude-desktop"],
+        "clients.stale": [],
+        "clients.ownServer": [],
+        "consent.recordedVersion": 1,
+        "consent.currentVersion": 1,
+        "settings.savedListNarrows": false,
+        "browser.available": true,
+        "workspace.writable": true,
+        "windows.longPathsEnabled": false,
+        "windows.workspacePathLong": false,
+        "windows.interactiveSession": false
+      },
+      "expected": []
+    },
+    {
+      "name": "Windows host problems, seen from the app",
+      "surface": "app",
+      "facts": {
+        "platform": "windows",
+        "install.kind": "npm",
+        "node.major": 22,
+        "install.cliBuilt": true,
+        "capabilities.effective": ["read", "navigation", "action", "human", "native-desktop"],
+        "clients.connected": ["claude-desktop"],
+        "clients.stale": [],
+        "clients.ownServer": [],
+        "consent.recordedVersion": 1,
+        "consent.currentVersion": 1,
+        "settings.savedListNarrows": false,
+        "browser.available": true,
+        "workspace.writable": true,
+        "windows.longPathsEnabled": false,
+        "windows.workspacePathLong": true,
+        "windows.powershellBlocksScripts": true,
+        "windows.pathShimOnPath": false,
+        "windows.interactiveSession": false,
+        "windows.onedriveWorkspace": true,
+        "windows.defenderQuarantineHint": true
+      },
+      "expected": []
+    },
+    {
+      "name": "Windows host facts on a Mac",
+      "surface": "cli",
+      "facts": {
+        "windows.longPathsEnabled": false,
+        "windows.workspacePathLong": true,
+        "windows.powershellBlocksScripts": true,
+        "windows.pathShimOnPath": false,
+        "windows.interactiveSession": false,
+        "windows.onedriveWorkspace": true,
+        "windows.defenderQuarantineHint": true,
+        "platform": "macos",
+        "capabilities.effective": ["read", "native-desktop"]
+      },
+      "expected": []
     }
   ]
 }
