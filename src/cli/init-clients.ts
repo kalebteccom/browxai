@@ -5,7 +5,15 @@
 
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import {
+  dirnameForPlatform,
+  getEnvValue,
+  hasCmdMetacharacters,
+  isAbsoluteForPlatform,
+  joinForPlatform,
+  resolveCommandOnPath,
+} from "./init-windows.js";
+import { powershellSingleQuote, powershellWord, windowsShellWord } from "./init-windows-shell.js";
 
 export type ClientId = "claude-code" | "cursor" | "codex" | "claude-desktop";
 
@@ -39,32 +47,37 @@ export interface ServerEntry {
   env: Record<string, string>;
 }
 
-/** The path as one shell word: bare when it is plain, single-quoted otherwise. */
-export function shellWord(value: string): string {
+/** The path as one shell word: bare when it is plain, single-quoted on POSIX
+ *  or double-quoted on Windows otherwise. */
+export function shellWord(value: string, platform?: NodeJS.Platform): string {
+  if (platform === "win32") return windowsShellWord(value);
   return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 function onPath(sys: ClientSystem, command: string): boolean {
-  const dirs = (sys.env.PATH ?? sys.env.Path ?? "").split(delimiter).filter(Boolean);
-  const exts = sys.platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
-  return dirs.some((d) => exts.some((x) => sys.exists(join(d, command + x))));
+  return resolveCommandOnPath(sys, command, { includeExtensionless: true }) !== undefined;
 }
 
 /** The user-level config file for a client, or undefined where it has none here. */
 export function userConfigPath(id: ClientId, sys: ClientSystem): string | undefined {
   switch (id) {
     case "cursor":
-      return join(sys.home, ".cursor", "mcp.json");
+      return joinForPlatform(sys.platform, sys.home, ".cursor", "mcp.json");
     case "codex": {
       // A relative CODEX_HOME depends on the directory Codex starts in, so there
       // is no one file to name.
-      const codexHome = sys.env.CODEX_HOME?.trim();
-      if (codexHome && !isAbsolute(codexHome)) return undefined;
-      return join(codexHome || join(sys.home, ".codex"), "config.toml");
+      const codexHome = getEnvValue(sys.env, "CODEX_HOME", sys.platform)?.trim();
+      if (codexHome && !isAbsoluteForPlatform(sys.platform, codexHome)) return undefined;
+      return joinForPlatform(
+        sys.platform,
+        codexHome || joinForPlatform(sys.platform, sys.home, ".codex"),
+        "config.toml",
+      );
     }
     case "claude-desktop":
       if (sys.platform === "darwin") {
-        return join(
+        return joinForPlatform(
+          sys.platform,
           sys.home,
           "Library",
           "Application Support",
@@ -72,8 +85,11 @@ export function userConfigPath(id: ClientId, sys: ClientSystem): string | undefi
           "claude_desktop_config.json",
         );
       }
-      if (sys.platform === "win32" && sys.env.APPDATA) {
-        return join(sys.env.APPDATA, "Claude", "claude_desktop_config.json");
+      if (sys.platform === "win32") {
+        const appData = getEnvValue(sys.env, "APPDATA", "win32")?.trim();
+        if (appData) {
+          return joinForPlatform("win32", appData, "Claude", "claude_desktop_config.json");
+        }
       }
       return undefined;
     case "claude-code":
@@ -81,22 +97,36 @@ export function userConfigPath(id: ClientId, sys: ClientSystem): string | undefi
   }
 }
 
+function windowsCursorExe(sys: ClientSystem): string | undefined {
+  if (sys.platform !== "win32") return undefined;
+  const localAppData = getEnvValue(sys.env, "LOCALAPPDATA", "win32")?.trim();
+  if (!localAppData) return undefined;
+  return joinForPlatform("win32", localAppData, "Programs", "cursor", "Cursor.exe");
+}
+
 /** Which clients look installed. Presence only, nothing is read from their files. */
 export function detectClients(sys: ClientSystem): ClientId[] {
   const found: ClientId[] = [];
   if (onPath(sys, "claude")) found.push("claude-code");
   const cursorDir = userConfigPath("cursor", sys);
+  const winCursor = windowsCursorExe(sys);
   if (
-    (cursorDir && sys.exists(dirname(cursorDir))) ||
-    (sys.platform === "darwin" && sys.exists("/Applications/Cursor.app"))
+    (cursorDir && sys.exists(dirnameForPlatform(sys.platform, cursorDir))) ||
+    (sys.platform === "darwin" && sys.exists("/Applications/Cursor.app")) ||
+    (winCursor !== undefined && sys.exists(winCursor))
   ) {
     found.push("cursor");
   }
   const codexCfg = userConfigPath("codex", sys);
-  if (onPath(sys, "codex") || (codexCfg && sys.exists(dirname(codexCfg)))) found.push("codex");
+  if (
+    onPath(sys, "codex") ||
+    (codexCfg && sys.exists(dirnameForPlatform(sys.platform, codexCfg)))
+  ) {
+    found.push("codex");
+  }
   const desktopCfg = userConfigPath("claude-desktop", sys);
   if (
-    (desktopCfg && sys.exists(dirname(desktopCfg))) ||
+    (desktopCfg && sys.exists(dirnameForPlatform(sys.platform, desktopCfg))) ||
     (sys.platform === "darwin" && sys.exists("/Applications/Claude.app"))
   ) {
     found.push("claude-desktop");
@@ -127,13 +157,43 @@ export function clientInstructions(id: ClientId, entry: ServerEntry, sys: Client
   switch (id) {
     case "claude-code": {
       const json = JSON.stringify({ type: "stdio", ...entry });
+      if (sys.platform === "win32") {
+        // Windows QA check: verify on Windows PowerShell 5.1 and 7.x that `-e`
+        // is non-variadic before `browxai` and bare `--` passes through on PS 5.1;
+        // move `-e` after `browxai` if Claude CLI parses `-e` greedily on Windows.
+        const envFlags = Object.entries(entry.env)
+          .map(([k, v]) => `-e ${powershellWord(`${k}=${v}`)}`)
+          .join(" ");
+        const cmd = [entry.command, ...entry.args].map(powershellWord).join(" ");
+        return (
+          `${label}, for every project:\n` +
+          `  PowerShell (5.1 and 7+): claude mcp add --transport stdio --scope user ${envFlags ? `${envFlags} ` : ""}browxai -- ${cmd}\n` +
+          `  PowerShell 7.3+ (JSON):  claude mcp add-json browxai ${powershellSingleQuote(json)} --scope user\n` +
+          `  (Note: \`claude mcp add-json\` requires PowerShell 7.3+; Windows PowerShell 5.1 and cmd.exe strip or split embedded JSON quotes, so prefer the discrete-argument \`claude mcp add\` line above.)`
+        );
+      }
       return `${label}, for every project:\n  claude mcp add-json browxai ${shellWord(json)} --scope user`;
     }
     case "codex": {
+      if (sys.platform === "win32") {
+        const rawValues = [...Object.values(entry.env), entry.command, ...entry.args];
+        // `$` and the backtick are PowerShell's own expansion and escape characters.
+        if (rawValues.some((a) => hasCmdMetacharacters(a) || /[$`]/.test(a))) {
+          const psEnv = Object.entries(entry.env)
+            .map(([k, v]) => `--env ${powershellWord(`${k}=${v}`)}`)
+            .join(" ");
+          const psCmd = [entry.command, ...entry.args].map(powershellWord).join(" ");
+          return (
+            `${label}:\n` +
+            `  PowerShell: codex mcp add browxai ${psEnv ? `${psEnv} ` : ""}-- ${psCmd}\n` +
+            `  (Note: a path above contains Windows shell metacharacters; run the single-quoted PowerShell command to avoid cmd.exe splitting or %VAR% expansion.)`
+          );
+        }
+      }
       const envFlags = Object.entries(entry.env)
-        .map(([k, v]) => `--env ${shellWord(`${k}=${v}`)}`)
+        .map(([k, v]) => `--env ${shellWord(`${k}=${v}`, sys.platform)}`)
         .join(" ");
-      const cmd = [entry.command, ...entry.args].map(shellWord).join(" ");
+      const cmd = [entry.command, ...entry.args].map((w) => shellWord(w, sys.platform)).join(" ");
       return `${label}:\n  codex mcp add browxai ${envFlags ? `${envFlags} ` : ""}-- ${cmd}`;
     }
     case "cursor":
@@ -165,9 +225,15 @@ export function clientsReport(
 ): string {
   const entryFor = typeof entry === "function" ? entry : () => entry;
   if (found.length === 0) {
+    // On Windows a bare `cmd` or `npx` is searched in the working directory first,
+    // so the hint names programs by full path.
+    const manual =
+      sys.platform === "win32"
+        ? "command the full path of node.exe, args the full path of npm's `node_modules\\npm\\bin\\npx-cli.js` beside it, then `-y` and `browxai`"
+        : "command `npx`, args `-y browxai`";
     return (
       "No MCP client found on this machine. The .mcp.json above works with any client that reads one, " +
-      "or add this server by hand: command `npx`, args `-y browxai`.\n"
+      `or add this server by hand: ${manual}.\n`
     );
   }
   const blocks = found.map((id) => clientInstructions(id, entryFor(id), sys));

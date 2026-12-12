@@ -24,7 +24,7 @@ import { redactedWindowsPipeLabel } from "../util/windows-pipe.js";
 import { PACKAGE_VERSION } from "../util/version.js";
 import { firstStartLine } from "./runtime-notes.js";
 import { connectClientServer, createClientServer } from "./serve-client.js";
-import { serveExit } from "./serve-exit.js";
+import { onShutdownSignals, serveExit } from "./serve-exit.js";
 import { createDefaultWindowsPipeListener } from "./serve-windows-pipe.js";
 import {
   drainSetting,
@@ -311,8 +311,7 @@ async function startServe(opts: ServeOptions): Promise<number> {
 
   // Keep the process alive until a signal. A signal always ends in exit 0
   // within 10 seconds (serve-exit.ts).
-  process.on("SIGINT", () => exit.signal("SIGINT"));
-  process.on("SIGTERM", () => exit.signal("SIGTERM"));
+  onShutdownSignals((sig) => exit.signal(sig));
 
   // Block indefinitely.
   await new Promise<void>(() => {

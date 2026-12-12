@@ -90,7 +90,8 @@ export interface BridgeIo {
   readonly stdout: Writable;
   /** Write one line for a person to standard error. */
   readonly stderr: (text: string) => void;
-  /** Call `stop` when the process is told to stop (SIGTERM, SIGINT). */
+  /** Call `stop` when the process is told to stop (SIGTERM, SIGINT, and
+   *  SIGBREAK on Windows). */
   readonly onStop: (stop: () => void) => void;
   /** Open a checked connection to the daemon's socket. */
   readonly connect?: (path: string) => Promise<DaemonLink>;
@@ -104,6 +105,20 @@ export interface BridgeIo {
   readonly lang?: Lang;
   /** True when this user's setup record carries `completedOnce`. */
   readonly setupCompleted?: () => boolean;
+  /** The host platform. Defaults to `process.platform`. */
+  readonly platform?: NodeJS.Platform;
+}
+
+/** Call `stop` once on SIGTERM or SIGINT, and on Windows also on SIGBREAK,
+ *  which Ctrl+Break and a console close send to a Node process there. */
+export function registerBridgeStopSignals(
+  stop: () => void,
+  platform: NodeJS.Platform = process.platform,
+  target: Pick<NodeJS.Process, "once"> = process,
+): void {
+  target.once("SIGTERM", stop);
+  target.once("SIGINT", stop);
+  if (platform === "win32") target.once("SIGBREAK", stop);
 }
 
 export function processBridgeIo(lang?: Lang): BridgeIo {
@@ -112,10 +127,8 @@ export function processBridgeIo(lang?: Lang): BridgeIo {
     stdin: process.stdin,
     stdout: process.stdout,
     stderr: (text) => void process.stderr.write(text),
-    onStop: (stop) => {
-      process.once("SIGTERM", stop);
-      process.once("SIGINT", stop);
-    },
+    onStop: (stop) => registerBridgeStopSignals(stop),
+    platform: process.platform,
     ...(lang !== undefined ? { lang } : {}),
     setupCompleted: () => isSetupCompleted(),
   };
@@ -131,16 +144,19 @@ export async function openDaemonLink(path: string): Promise<DaemonLink> {
   };
 }
 
-/** The `BROWX_*` settings in the environment that a bridge ignores, by name. */
-export function ignoredSettings(env: Readonly<Record<string, string | undefined>>): string[] {
+/** The `BROWX_*` settings in the environment that a bridge ignores, by name.
+ *  Windows environment names are case-insensitive, so there `browx_workspace`
+ *  counts as `BROWX_WORKSPACE`. */
+export function ignoredSettings(
+  env: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
   return Object.keys(env)
-    .filter(
-      (name) =>
-        name.startsWith("BROWX_") &&
-        name !== SOCKET_ENV &&
-        name !== TOOL_PROFILE_ENV &&
-        env[name] !== undefined,
-    )
+    .filter((name) => {
+      if (env[name] === undefined) return false;
+      const key = platform === "win32" ? name.toUpperCase() : name;
+      return key.startsWith("BROWX_") && key !== SOCKET_ENV && key !== TOOL_PROFILE_ENV;
+    })
     .sort();
 }
 
@@ -221,7 +237,7 @@ const TTY_HINT =
 
 /** Say what a person starting the bridge needs to know, on standard error. */
 function announce(io: BridgeIo): void {
-  const ignored = ignoredSettings(io.env);
+  const ignored = ignoredSettings(io.env, io.platform);
   if (ignored.length > 0) {
     io.stderr(
       `browxai bridge: ignoring ${ignored.join(", ")}. The bridge starts no server, so the daemon's own settings apply.\n`,

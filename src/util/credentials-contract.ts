@@ -13,6 +13,14 @@
 // diagnostics, no exec-via-shell paths.
 
 import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import {
+  buildSafeCmdShimSpawn,
+  findOnWin32Path,
+  isWin32DriveAbsoluteDir,
+  unwrapNpmCmdShim,
+  type Win32SpawnSpec,
+} from "./win32-fs.js";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -97,13 +105,93 @@ export interface RunResult {
   spawnError?: string;
 }
 
+export interface RunArgvOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly timeoutMs?: number;
+  readonly stdin?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly spawn?: typeof spawn;
+  readonly exists?: (path: string) => boolean;
+  readonly execPath?: string;
+  readonly readFile?: (path: string) => string;
+}
+
+/** The error for a credential CLI that has no absolute path on Windows. It
+ *  carries `ENOENT` so providers show their install hint, and names the
+ *  configured command only, never an argument. */
+function win32CommandNotFound(command: string): NodeJS.ErrnoException {
+  const err: NodeJS.ErrnoException = new Error(
+    `spawn ${command} ENOENT: not found as an absolute path or on PATH`,
+  );
+  err.code = "ENOENT";
+  return err;
+}
+
+/** Resolve a credential CLI argv for `platform`. On Windows the result always
+ *  names an absolute executable: a bare name handed to spawn lets Windows
+ *  search the current directory before `PATH`. A drive-absolute command is
+ *  used as given. A bare name (with or without `.exe`, `.cmd` or `.bat`) is
+ *  looked up on drive-absolute `PATH` entries only. Anything else, a relative
+ *  path or a name with no match, throws an `ENOENT` error. Node 22+ refuses
+ *  to spawn `.cmd`/`.bat` shims, so an npm shim (e.g. `bw.cmd`) is unwrapped
+ *  to `node.exe <script.js>` with no `cmd.exe`, and any other shim runs
+ *  through `%SystemRoot%\System32\cmd.exe /d /s /c` after its arguments are
+ *  checked. */
+export function resolveWin32Argv(
+  argv: readonly string[],
+  opts: {
+    platform?: NodeJS.Platform;
+    env?: Readonly<Record<string, string | undefined>>;
+    exists?: (path: string) => boolean;
+    execPath?: string;
+    readFile?: (path: string) => string;
+  } = {},
+): Win32SpawnSpec {
+  const command = argv[0]!;
+  const args = argv.slice(1);
+  const platform = opts.platform ?? process.platform;
+  if (platform !== "win32") return { command, args };
+  const env = opts.env ?? process.env;
+  const exists = opts.exists ?? existsSync;
+  const execPath = opts.execPath ?? process.execPath;
+  const readFile = opts.readFile ?? ((p: string) => readFileSync(p, "utf8"));
+  const resolveShim = (shimPath: string): Win32SpawnSpec =>
+    unwrapNpmCmdShim(shimPath, args, { execPath, exists, readFile }) ??
+    buildSafeCmdShimSpawn(shimPath, args, env);
+  const isShim = (p: string): boolean => /\.(cmd|bat)$/i.test(p);
+
+  const normalized = command.replace(/\//g, "\\");
+  if (isWin32DriveAbsoluteDir(normalized)) {
+    return isShim(normalized) ? resolveShim(normalized) : { command: normalized, args };
+  }
+  if (normalized.includes("\\") || normalized.includes(":") || normalized.length === 0) {
+    throw win32CommandNotFound(command);
+  }
+  const ext = /\.(exe|cmd|bat)$/i.exec(normalized)?.[0];
+  const base = ext ? normalized.slice(0, -ext.length) : normalized;
+  const exe =
+    ext === undefined || ext.toLowerCase() === ".exe"
+      ? findOnWin32Path(base, [".exe"], env, exists)
+      : undefined;
+  if (exe) return { command: exe, args };
+  const shim =
+    ext === undefined || ext.toLowerCase() !== ".exe"
+      ? findOnWin32Path(base, ext ? [ext] : [".cmd", ".bat"], env, exists)
+      : undefined;
+  if (shim) return resolveShim(shim);
+  throw win32CommandNotFound(command);
+}
+
 /** Spawn a process with fixed argv (no shell). Returns combined result.
  *  Bounded by a 5s wall-clock — a hung CLI shouldn't block tool dispatch. */
 export async function runArgv(
   argv: readonly string[],
-  opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number; stdin?: string } = {},
+  opts: RunArgvOptions = {},
 ): Promise<RunResult> {
   const timeoutMs = opts.timeoutMs ?? 5000;
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+  const spawnFn = opts.spawn ?? spawn;
   return new Promise<RunResult>((resolve) => {
     let settled = false;
     const finish = (r: RunResult) => {
@@ -112,9 +200,18 @@ export async function runArgv(
       resolve(r);
     };
     try {
-      const cp = spawn(argv[0]!, argv.slice(1), {
-        env: opts.env ?? process.env,
+      const spec = resolveWin32Argv(argv, {
+        platform,
+        env,
+        exists: opts.exists,
+        execPath: opts.execPath,
+        readFile: opts.readFile,
+      });
+      const cp = spawnFn(spec.command, [...spec.args], {
+        env,
         stdio: ["pipe", "pipe", "pipe"],
+        ...(platform === "win32" ? { windowsHide: true } : {}),
+        ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
       let stdout = "";
       let stderr = "";

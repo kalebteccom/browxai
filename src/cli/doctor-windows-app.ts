@@ -22,6 +22,7 @@ import {
   type WindowsPipeHelperPin,
 } from "../util/windows-pipe-client.js";
 import { scrubWindowsHelperChildEnv } from "../util/windows-pipe.js";
+import { resolveWindowsPowerShellPath } from "../util/win32-fs.js";
 import type { PipeEndpointRecord } from "../util/windows-pipe-endpoint.js";
 
 /** Timeout for local doctor probes on Windows. */
@@ -65,29 +66,6 @@ export interface WindowsAppCheckOptions {
 }
 
 const WINDOWS_APPS_NODE_RE = /[\\/]WindowsApps[\\/][^\\/]+[\\/]Resources[\\/]node[\\/]node\.exe$/i;
-const WINDOWS_DRIVE_ABS_DIR_RE = /^[A-Za-z]:\\(?:[^<>:"|?*\r\n]+\\?)*$/;
-const DEFAULT_WINDOWS_SYSTEM_ROOT = "C:\\Windows";
-const POWERSHELL_REL_PATH = "System32\\WindowsPowerShell\\v1.0\\powershell.exe";
-
-/**
- * Resolve the absolute path to Windows PowerShell 5.1 strictly from
- * `SystemRoot` or `WINDIR` (validated absolute local drive path with zero
- * traversal), falling back to `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`.
- * Never falls back to bare `powershell.exe` on `PATH`.
- */
-export function resolveWindowsPowerShellPath(env: NodeJS.ProcessEnv = process.env): string {
-  const raw = env.SystemRoot ?? env.SYSTEMROOT ?? env.WINDIR ?? env.windir ?? "";
-  const normalized = raw.trim().replace(/\//g, "\\").replace(/\\+$/, "");
-  if (
-    normalized.length > 0 &&
-    WINDOWS_DRIVE_ABS_DIR_RE.test(normalized) &&
-    !normalized.split("\\").includes("..") &&
-    !normalized.split("\\").includes(".")
-  ) {
-    return `${normalized}\\${POWERSHELL_REL_PATH}`;
-  }
-  return `${DEFAULT_WINDOWS_SYSTEM_ROOT}\\${POWERSHELL_REL_PATH}`;
-}
 
 /**
  * True when `execPath` sits at the MSIX bundled Node location

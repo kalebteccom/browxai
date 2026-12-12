@@ -1,0 +1,401 @@
+// Windows filesystem, path, and environment primitives.
+//
+// Pure leaf utility (node:fs + node:path only) so core modules across util/,
+// session/, setup/, cli/, and plugin/ can share retry-safe atomic file
+// operations, case-insensitive env lookups, tilde expansion, and path-prefix
+// containment checks with zero behavior change on macOS and Linux.
+
+import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { sep, win32 } from "node:path";
+
+/** Errno codes Windows returns transiently when Defender, Search Indexer, or a
+ *  sync client holds a brief handle on a target file or directory. */
+const TRANSIENT_WIN32_RENAME_CODES: ReadonlySet<string> = new Set(["EPERM", "EBUSY", "EACCES"]);
+
+const DEFAULT_RENAME_ATTEMPTS = 5;
+const DEFAULT_RENAME_BASE_DELAY_MS = 25;
+const DEFAULT_RM_MAX_RETRIES = 5;
+const DEFAULT_RM_RETRY_DELAY_MS = 100;
+
+/** Synchronous sleep without busy-spinning, used only between bounded Windows
+ *  retry attempts (total <= 250 ms by default). */
+function defaultSleepSync(ms: number): void {
+  if (ms <= 0) return;
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      /* fallback when SharedArrayBuffer is unavailable */
+    }
+  }
+}
+
+function errnoCode(err: unknown): string | undefined {
+  return (err as NodeJS.ErrnoException | undefined)?.code;
+}
+
+export interface RenameRetryOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly rename?: (from: string, to: string) => void;
+  readonly sleepSync?: (ms: number) => void;
+  readonly maxAttempts?: number;
+  readonly baseDelayMs?: number;
+}
+
+/**
+ * Atomic `renameSync` with bounded retry/backoff on Windows for transient
+ * `EPERM` / `EBUSY` / `EACCES` errors. On macOS and Linux this calls
+ * `renameSync` directly once with no retry or delay.
+ */
+export function renameSyncWithRetry(from: string, to: string, opts: RenameRetryOptions = {}): void {
+  const platform = opts.platform ?? process.platform;
+  const rename = opts.rename ?? renameSync;
+  if (platform !== "win32") {
+    rename(from, to);
+    return;
+  }
+  const maxAttempts = Math.max(1, opts.maxAttempts ?? DEFAULT_RENAME_ATTEMPTS);
+  const baseDelayMs = Math.max(0, opts.baseDelayMs ?? DEFAULT_RENAME_BASE_DELAY_MS);
+  const sleep = opts.sleepSync ?? defaultSleepSync;
+
+  // cap: bounded by maxAttempts (default 5).
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      rename(from, to);
+      return;
+    } catch (err) {
+      const code = errnoCode(err);
+      if (attempt === maxAttempts || !code || !TRANSIENT_WIN32_RENAME_CODES.has(code)) {
+        throw err;
+      }
+      sleep(baseDelayMs * attempt);
+    }
+  }
+}
+
+export interface RmRetryOptions {
+  readonly recursive?: boolean;
+  readonly force?: boolean;
+  readonly platform?: NodeJS.Platform;
+  readonly rm?: typeof rmSync;
+}
+
+/**
+ * `rmSync` that configures Node's built-in retry/backoff options on Windows to
+ * absorb transient `EBUSY` / `EPERM` / `ENOTEMPTY` races right after child exit
+ * or tree copies. On macOS and Linux this forwards directly without retries.
+ */
+export function rmSyncWithRetry(target: string, opts: RmRetryOptions = {}): void {
+  const platform = opts.platform ?? process.platform;
+  const rm = opts.rm ?? rmSync;
+  const recursive = opts.recursive ?? true;
+  const force = opts.force ?? true;
+  if (platform === "win32") {
+    rm(target, {
+      recursive,
+      force,
+      maxRetries: DEFAULT_RM_MAX_RETRIES,
+      retryDelay: DEFAULT_RM_RETRY_DELAY_MS,
+    });
+    return;
+  }
+  rm(target, { recursive, force });
+}
+
+/**
+ * Look up an environment variable name. On Windows, plain-object copies of
+ * `process.env` lose Node's case-insensitive Proxy (`Path` vs `PATH`,
+ * `ProgramFiles` vs `PROGRAMFILES`), so this falls back to a case-insensitive
+ * scan on `win32`. On macOS and Linux it performs an exact key lookup.
+ */
+export function getEnvValue(
+  env: Readonly<Record<string, string | undefined>>,
+  key: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  if (env[key] !== undefined) return env[key];
+  if (platform !== "win32") return undefined;
+  const lower = key.toLowerCase();
+  for (const k of Object.keys(env)) {
+    if (k.toLowerCase() === lower) return env[k];
+  }
+  return undefined;
+}
+
+/**
+ * Return a shallow copy of `env` with `dir` prepended to the PATH variable.
+ * On Windows, updates the existing `Path`/`PATH` key in place (avoiding
+ * duplicate keys that confuse child processes) and joins with `;`.
+ */
+export function prependEnvPath(
+  env: Readonly<Record<string, string | undefined>>,
+  dir: string,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string | undefined> {
+  const next: Record<string, string | undefined> = { ...env };
+  const delim = platform === "win32" ? ";" : ":";
+  let pathKey = platform === "win32" ? "Path" : "PATH";
+  if (platform === "win32") {
+    const existing = Object.keys(next).find((k) => k.toLowerCase() === "path");
+    if (existing) pathKey = existing;
+  }
+  const current = next[pathKey];
+  next[pathKey] = current ? `${dir}${delim}${current}` : dir;
+  return next;
+}
+
+/**
+ * Expand a leading `~` or `~/...` against `home`. On Windows (`win32`), also
+ * expands `~\...`. On POSIX (`darwin`, `linux`), `~\...` is left untouched
+ * because backslash is a literal filename character.
+ */
+export function expandTilde(
+  raw: string,
+  home: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return platform === "win32"
+    ? raw.replace(/^~(?=$|[\\/])/, home)
+    : raw.replace(/^~(?=$|\/)/, home);
+}
+
+/**
+ * Length-preserving ASCII-only case fold for Windows lexical path comparisons.
+ * Avoids Unicode case-folding drift such as U+212A (Kelvin sign) -> "k" or
+ * U+0130 expanding from 1 to 2 UTF-16 code units.
+ */
+export function foldAsciiCase(value: string): string {
+  return value.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+}
+
+/**
+ * True when `candidate` equals `root` or sits inside `root`. Handles trailing
+ * root separators (such as `/` or `C:\`). On POSIX (`darwin` and `linux`),
+ * compares strictly exact; on `win32`, folds ASCII case only.
+ */
+export function isSameOrWithinPath(
+  candidate: string,
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+  pathSep?: string,
+): boolean {
+  const effectiveSep = pathSep ?? (platform === "win32" ? "\\" : sep);
+  const normalize = (p: string): string => {
+    if (platform !== "win32") return p;
+    const unified = pathSep === undefined ? p.replace(/\//g, "\\") : p;
+    return foldAsciiCase(unified);
+  };
+  const normRoot = normalize(root);
+  const normCandidate = normalize(candidate);
+  if (normCandidate === normRoot) return true;
+  const prefix = normRoot.endsWith(effectiveSep) ? normRoot : normRoot + effectiveSep;
+  return normCandidate.startsWith(prefix);
+}
+
+/** True when `value` contains an ASCII control character (0x00..0x1f or 0x7f). */
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/** A drive-rooted absolute Windows directory with no reserved characters. */
+const SYSTEM_ROOT_RE = /^[A-Za-z]:\\(?:[^<>:"|?*\r\n]+\\?)*$/;
+
+const DEFAULT_WINDOWS_SYSTEM_ROOT = "C:\\Windows";
+
+/** A System32-relative tool path: plain names joined by backslashes. */
+const SYSTEM32_REL_PATH_RE = /^[A-Za-z0-9_.-]+(?:\\[A-Za-z0-9_.-]+)*$/;
+
+/**
+ * Resolve the Windows directory from `SystemRoot`, or `WINDIR` when
+ * `SystemRoot` is unset (both looked up case-insensitively). The value must be
+ * a drive-rooted absolute path with no `.` or `..` segment, no control
+ * character and no reserved character. Anything else, including a UNC share or
+ * a relative path, falls back to `C:\Windows`.
+ */
+export function resolveWindowsSystemRoot(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  const raw = getEnvValue(env, "SystemRoot", "win32") ?? getEnvValue(env, "WINDIR", "win32") ?? "";
+  const normalized = raw.trim().replace(/\//g, "\\").replace(/\\+$/, "");
+  const segments = normalized.split("\\");
+  if (
+    SYSTEM_ROOT_RE.test(normalized) &&
+    !hasControlChar(normalized) &&
+    !segments.includes("..") &&
+    !segments.includes(".")
+  ) {
+    return normalized;
+  }
+  return DEFAULT_WINDOWS_SYSTEM_ROOT;
+}
+
+/**
+ * Absolute path of a Windows system tool under `<SystemRoot>\System32`, for
+ * example `windowsSystemToolPath("taskkill.exe")`. Spawning a bare tool name
+ * lets Windows search the current directory before `PATH`, so every System32
+ * tool browxai runs goes through this one resolver. `relativeSystem32Path`
+ * is a fixed string in source; a value with `..`, a drive or a separator other
+ * than a backslash throws.
+ */
+export function windowsSystemToolPath(
+  relativeSystem32Path: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  if (
+    !SYSTEM32_REL_PATH_RE.test(relativeSystem32Path) ||
+    relativeSystem32Path.split("\\").some((part) => part === "." || part === "..")
+  ) {
+    throw new Error("windowsSystemToolPath: expected a plain System32-relative path");
+  }
+  return `${resolveWindowsSystemRoot(env)}\\System32\\${relativeSystem32Path}`;
+}
+
+/** Absolute path of Windows PowerShell 5.1. Never a bare `powershell.exe`. */
+export function resolveWindowsPowerShellPath(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return windowsSystemToolPath("WindowsPowerShell\\v1.0\\powershell.exe", env);
+}
+
+/** Characters that cmd.exe interprets as command separators, grouping,
+ *  redirections, environment expansion, escapes, or quote breakers. Control
+ *  characters (including CR, LF, NUL) are rejected by `hasControlChar`, and
+ *  trailing backslashes (which escape closing quotes) are rejected as well. */
+const CMD_UNSAFE_CHARS = /[&|<>^%!"()]/;
+
+/** Why `value` cannot be passed safely through `cmd.exe`, or undefined if safe. */
+function cmdUnsafeReason(value: string): string | undefined {
+  if (hasControlChar(value)) return "control character";
+  if (CMD_UNSAFE_CHARS.test(value)) return "shell metacharacter";
+  if (value.endsWith("\\")) return "trailing backslash";
+  return undefined;
+}
+
+/** True when `value` contains no cmd.exe shell metacharacters, control chars,
+ *  or trailing backslashes that would escape a closing quote. */
+export function isSafeCmdArg(value: string): boolean {
+  return cmdUnsafeReason(value) === undefined;
+}
+
+function quoteCmdToken(token: string): string {
+  return /\s/.test(token) || token.length === 0 ? `"${token}"` : token;
+}
+
+export interface Win32SpawnSpec {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly windowsVerbatimArguments?: boolean;
+}
+
+/**
+ * Wrap a `.cmd` or `.bat` shim invocation in `%SystemRoot%\System32\cmd.exe /d /s /c`
+ * so Node 22+ does not throw `EINVAL` (CVE-2024-27980), while strictly refusing any
+ * path or argument containing cmd.exe metacharacters, control characters, or trailing
+ * backslashes (never echoing argument values, which may contain secrets/TOTP seeds).
+ */
+export function buildSafeCmdShimSpawn(
+  shimPath: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Win32SpawnSpec {
+  const shimReason = cmdUnsafeReason(shimPath);
+  if (shimReason !== undefined) {
+    throw new Error(`refusing to run unsafe Windows command shim path (${shimReason})`);
+  }
+  for (let index = 0; index < args.length; index++) {
+    const reason = cmdUnsafeReason(args[index]!);
+    if (reason !== undefined) {
+      throw new Error(`refusing to pass ${reason} in argument #${index} to Windows command shim`);
+    }
+  }
+  const cmdExe = windowsSystemToolPath("cmd.exe", env);
+  const inner = [quoteCmdToken(shimPath), ...args.map(quoteCmdToken)].join(" ");
+  return {
+    command: cmdExe,
+    args: ["/d", "/s", "/c", `"${inner}"`],
+    windowsVerbatimArguments: true,
+  };
+}
+
+/** Standard npm/pnpm `cmd-shim` invocation pattern targeting a JS entrypoint
+ *  relative to `%dp0%` or `%~dp0` with forwarded `%*` arguments. */
+const NPM_CMD_SHIM_SCRIPT_RE =
+  /(?:"%_prog%"|"(?:%dp0%|%~dp0)[\\/]node\.exe"|\bnode(?:\.exe)?)\s+"(?:%dp0%|%~dp0)[\\/]([^"\r\n]+\.(?:js|cjs|mjs))"\s+%\*/i;
+
+const MAX_SHIM_BYTES = 16 * 1024;
+
+export interface UnwrapNpmCmdShimDeps {
+  readonly execPath?: string;
+  readonly exists?: (path: string) => boolean;
+  readonly readFile?: (path: string) => string;
+}
+
+/**
+ * Attempt to unwrap an npm/pnpm `.cmd` shim (such as `bw.cmd`) directly into
+ * `{ command: node.exe, args: [<script.js>, ...args] }` so no `cmd.exe` shell
+ * is invoked at all. Returns undefined when the file is not a recognizable
+ * Node JS shim or the target script does not exist.
+ */
+export function unwrapNpmCmdShim(
+  shimPath: string,
+  args: readonly string[],
+  deps: UnwrapNpmCmdShimDeps = {},
+): Win32SpawnSpec | undefined {
+  const readFile = deps.readFile ?? ((p: string) => readFileSync(p, "utf8"));
+  const exists = deps.exists ?? existsSync;
+  const execPath = deps.execPath ?? process.execPath;
+  let content: string;
+  try {
+    content = readFile(shimPath);
+  } catch {
+    return undefined;
+  }
+  if (content.length > MAX_SHIM_BYTES) return undefined;
+  const match = NPM_CMD_SHIM_SCRIPT_RE.exec(content);
+  if (!match) return undefined;
+  const relScript = match[1]!.replace(/\//g, "\\");
+  if (!relScript || hasControlChar(relScript) || relScript.includes("%")) return undefined;
+  const shimDir = win32.dirname(shimPath);
+  const scriptPath = win32.resolve(shimDir, relScript);
+  if (!isWin32DriveAbsoluteDir(scriptPath) || !exists(scriptPath)) return undefined;
+  const bundledNode = win32.join(shimDir, "node.exe");
+  const nodeExe = exists(bundledNode) ? bundledNode : execPath;
+  return { command: nodeExe, args: [scriptPath, ...args] };
+}
+
+/** Drive-rooted absolute Windows path (`C:\...`), rejecting relative dirs,
+ *  drive-relative paths (`C:foo`), and UNC shares (`\\server\share`). */
+const WIN32_DRIVE_ABSOLUTE_RE = /^[A-Za-z]:\\/;
+
+/** True when `dir` is a drive-rooted absolute Windows path (`^[A-Za-z]:\\`). */
+export function isWin32DriveAbsoluteDir(dir: string): boolean {
+  return win32.isAbsolute(dir) && WIN32_DRIVE_ABSOLUTE_RE.test(dir);
+}
+
+/**
+ * Search Windows `PATH` directories (semicolon-delimited) for the first
+ * existing file matching `baseName` with one of `extensions` (in order).
+ * Skips relative, empty, drive-relative, and UNC entries.
+ */
+export function findOnWin32Path(
+  baseName: string,
+  extensions: readonly string[],
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  exists: (path: string) => boolean = existsSync,
+): string | undefined {
+  const pathVal = getEnvValue(env, "PATH", "win32") ?? "";
+  for (const rawDir of pathVal.split(";")) {
+    const dir = rawDir.trim().replace(/^"(.*)"$/, "$1");
+    if (!dir || !isWin32DriveAbsoluteDir(dir)) continue;
+    for (const ext of extensions) {
+      const candidate = win32.join(dir, `${baseName}${ext}`);
+      if (exists(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}

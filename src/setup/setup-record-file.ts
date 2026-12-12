@@ -33,7 +33,7 @@ import {
   type Stats,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, parse } from "node:path";
+import { basename, dirname, join, parse, resolve } from "node:path";
 import {
   ConfigWriteError,
   readCheckedFile,
@@ -43,6 +43,7 @@ import {
   type CheckedFile,
 } from "../util/config-file-write.js";
 import { setupDirectory, type SetupDirHost } from "../util/setup-dir.js";
+import { renameSyncWithRetry } from "../util/win32-fs.js";
 import {
   SETUP_RECORD_FILE,
   SETUP_RECORD_MAX_BYTES,
@@ -100,16 +101,46 @@ export function setupRecordPath(
 
 const myUid = (): number | undefined => process.getuid?.();
 
+export interface DirectoryTrustDeps {
+  readonly platform?: NodeJS.Platform;
+  readonly getuid?: () => number | undefined;
+  readonly lstat?: (path: string) => Stats;
+  readonly stat?: (path: string) => Stats;
+  readonly realpath?: (path: string) => string;
+}
+
 /** Every directory from `dir` up to the root is owned by this user or root.
  *  `dir` itself is writable by nobody else. An ancestor may be writable by
  *  others only when it is sticky (`/tmp`) and the next directory down is owned
- *  by this user or root, or, on macOS, group-writable by `admin`. */
-export function directoryChainIsTrusted(dir: string): boolean {
-  const me = myUid();
-  if (me === undefined) return true; // no user ids on this platform
+ *  by this user or root, or, on macOS, group-writable by `admin`.
+ *  On Windows, walks the ancestor chain with `lstat` to reject missing paths,
+ *  non-directories, and symlinks or directory junctions. */
+export function directoryChainIsTrusted(dir: string, deps: DirectoryTrustDeps = {}): boolean {
+  const platform = deps.platform ?? process.platform;
+  const getuid = deps.getuid ?? myUid;
+  const me = platform === "win32" ? undefined : getuid();
+  if (me === undefined) {
+    const lstat = deps.lstat ?? lstatSync;
+    let current = resolve(dir);
+    // cap: one step per path segment; `dirname` reaches the root and stops.
+    for (;;) {
+      let st: Stats;
+      try {
+        st = lstat(current);
+      } catch {
+        return false;
+      }
+      if (st.isSymbolicLink() || !st.isDirectory()) return false;
+      const parent = dirname(current);
+      if (parent === current || current === parse(current).root) return true;
+      current = parent;
+    }
+  }
+  const realpath = deps.realpath ?? realpathSync;
+  const stat = deps.stat ?? statSync;
   let current: string;
   try {
-    current = realpathSync(dir);
+    current = realpath(dir);
   } catch {
     return false;
   }
@@ -120,7 +151,7 @@ export function directoryChainIsTrusted(dir: string): boolean {
   for (;;) {
     let st: Stats;
     try {
-      st = statSync(current);
+      st = stat(current);
     } catch {
       return false;
     }
@@ -133,7 +164,7 @@ export function directoryChainIsTrusted(dir: string): boolean {
       // group-writable by `admin`.
       const stickyOk = (st.mode & S_ISVTX) !== 0 && ownedByMeOrRoot(child.uid);
       const adminOk =
-        (st.mode & 0o002) === 0 && process.platform === "darwin" && st.gid === DARWIN_ADMIN_GID;
+        (st.mode & 0o002) === 0 && platform === "darwin" && st.gid === DARWIN_ADMIN_GID;
       if (!stickyOk && !adminOk) return false;
     }
     const parent = dirname(current);
@@ -288,6 +319,12 @@ function baseFor(file: CheckedFile | null): SetupRecord | null {
   return null;
 }
 
+export interface WriteSetupRecordOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly rename?: (from: string, to: string) => void;
+  readonly sleepSync?: (ms: number) => void;
+}
+
 /**
  * Apply `update` to the record at `path` and write it. Returns the record as
  * written. Throws `SetupRecordWriteError` and leaves the file as it was when a
@@ -297,6 +334,7 @@ export function writeSetupRecord(
   path: string,
   update: SetupRecordUpdate,
   now: Date = new Date(),
+  opts: WriteSetupRecordOptions = {},
 ): SetupRecord {
   ensureDirectory(dirname(path));
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -325,7 +363,11 @@ export function writeSetupRecord(
       const again = readFile(path);
       if (!("file" in again) || !sameBytes(again.file?.bytes ?? null, before?.bytes ?? null))
         continue;
-      renameSync(tmp, path);
+      renameSyncWithRetry(tmp, path, {
+        platform: opts.platform,
+        rename: opts.rename ?? renameSync,
+        sleepSync: opts.sleepSync,
+      });
     } catch (e) {
       throw new SetupRecordWriteError(
         "io",

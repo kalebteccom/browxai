@@ -4,8 +4,9 @@
 
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { backgroundThrottlingArgs } from "../session/launch-options.js";
+import { getEnvValue } from "../util/win32-fs.js";
 
 /** Where Google Chrome installs by default, in lookup order, for `platform`. */
 export function chromeCandidates(
@@ -18,10 +19,13 @@ export function chromeCandidates(
     return [join("/Applications", app), join(home, "Applications", app)];
   }
   if (platform === "win32") {
-    const suffix = join("Google", "Chrome", "Application", "chrome.exe");
-    return [env.LOCALAPPDATA, env.PROGRAMFILES, env["PROGRAMFILES(X86)"]]
+    return [
+      getEnvValue(env, "LOCALAPPDATA", "win32"),
+      getEnvValue(env, "PROGRAMFILES", "win32"),
+      getEnvValue(env, "PROGRAMFILES(X86)", "win32"),
+    ]
       .filter((root): root is string => Boolean(root))
-      .map((root) => join(root, suffix));
+      .map((root) => win32.join(root, "Google", "Chrome", "Application", "chrome.exe"));
   }
   return ["/opt/google/chrome/chrome", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"];
 }

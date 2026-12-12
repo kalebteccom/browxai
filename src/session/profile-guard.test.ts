@@ -115,10 +115,22 @@ describe("profileLockHolder", () => {
     expect(profileLockHolder(join(root, "missing"))).toBeNull();
   });
 
-  it("reads the Windows lockfile", () => {
+  it("treats missing and stale unlocked Windows lockfiles as unlocked, and actively locked ones as locked", () => {
     expect(profileLockHolder(root, "win32")).toBeNull();
+    // Stale leftover lockfile after a crash opens cleanly with r+ -> not locked.
     writeFileSync(join(root, "lockfile"), "");
-    expect(profileLockHolder(root, "win32")).toEqual({});
+    expect(profileLockHolder(root, "win32")).toBeNull();
+    // Live Chromium holds an exclusive OS lock on lockfile -> EBUSY / EPERM / EACCES.
+    for (const code of ["EBUSY", "EPERM", "EACCES"] as const) {
+      const holder = profileLockHolder(root, "win32", hostname(), {
+        openSync: () => {
+          const err = new Error(`locked ${code}`) as NodeJS.ErrnoException;
+          err.code = code;
+          throw err;
+        },
+      });
+      expect(holder, code).toEqual({});
+    }
   });
 });
 

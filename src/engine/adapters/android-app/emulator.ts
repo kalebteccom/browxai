@@ -16,6 +16,8 @@
 // with no SDK installed.
 
 import { spawn } from "node:child_process";
+import { win32 } from "node:path";
+import { getEnvValue } from "../../../util/win32-fs.js";
 // `devicesArgs` / `parseDevices` are the shipped Android engine's, reused
 // verbatim: `adb devices` is one command with one output format whichever engine
 // asks, and a second parser for it would be a second thing to keep right.
@@ -61,7 +63,17 @@ const BOOT_POLL_MS = 2_000;
 /** The emulator binary's name. Resolved from PATH, and `$ANDROID_HOME/emulator`
  *  is checked because the SDK does not put it on PATH by default — which is the
  *  single most common reason this refuses on a machine that does have an SDK. */
-function emulatorCandidates(env: NodeJS.ProcessEnv): string[] {
+export function emulatorCandidates(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  if (platform === "win32") {
+    const roots = [
+      getEnvValue(env, "ANDROID_HOME", "win32"),
+      getEnvValue(env, "ANDROID_SDK_ROOT", "win32"),
+    ].filter((r): r is string => Boolean(r));
+    return ["emulator.exe", ...roots.map((r) => win32.join(r, "emulator", "emulator.exe"))];
+  }
   const roots = [env.ANDROID_HOME, env.ANDROID_SDK_ROOT].filter((r): r is string => Boolean(r));
   return ["emulator", ...roots.map((r) => `${r}/emulator/emulator`)];
 }
@@ -225,8 +237,15 @@ const defaultRunEmulator = async (args: readonly string[]): Promise<string> => {
   const { execFile } = await import("node:child_process");
   for (const bin of emulatorCandidates(process.env)) {
     const out = await new Promise<string | null>((resolve) => {
-      execFile(bin, [...args], { timeout: 30_000 }, (err, stdout) =>
-        resolve(err && (err as NodeJS.ErrnoException).code === "ENOENT" ? null : stdout),
+      execFile(
+        bin,
+        [...args],
+        {
+          timeout: 30_000,
+          ...(process.platform === "win32" ? { windowsHide: true } : {}),
+        },
+        (err, stdout) =>
+          resolve(err && (err as NodeJS.ErrnoException).code === "ENOENT" ? null : stdout),
       );
     });
     if (out !== null) return out;
@@ -244,7 +263,11 @@ const defaultRunEmulator = async (args: readonly string[]): Promise<string> => {
 const defaultStartEmulator = (args: readonly string[]): void => {
   for (const bin of emulatorCandidates(process.env)) {
     try {
-      const child = spawn(bin, [...args], { detached: true, stdio: "ignore" });
+      const child = spawn(bin, [...args], {
+        detached: true,
+        stdio: "ignore",
+        ...(process.platform === "win32" ? { windowsHide: true } : {}),
+      });
       child.unref();
       // `spawn` reports ENOENT asynchronously; a listener keeps it from becoming
       // an unhandled error event, and the boot poll reports the real failure.

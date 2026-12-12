@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -173,6 +174,36 @@ describe("editConfigFile", () => {
     expect(e.reason).toMatch(/kept changing/);
     expect(n).toBe(3);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ other: 3 });
+    expect(readdirSync(dir)).toEqual(["config.json"]);
+  });
+
+  it("retries transient EPERM/EBUSY renames on win32", () => {
+    writeFileSync(file, "{}");
+    let attempts = 0;
+    const sleepSync = vi.fn();
+    editConfigFile(
+      file,
+      objectShape,
+      (f) => {
+        f.retried = true;
+      },
+      {
+        platform: "win32",
+        sleepSync,
+        rename: (from, to) => {
+          attempts++;
+          if (attempts <= 2) {
+            const err = new Error("busy") as NodeJS.ErrnoException;
+            err.code = attempts === 1 ? "EPERM" : "EBUSY";
+            throw err;
+          }
+          renameSync(from, to);
+        },
+      },
+    );
+    expect(attempts).toBe(3);
+    expect(sleepSync).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ retried: true });
     expect(readdirSync(dir)).toEqual(["config.json"]);
   });
 });

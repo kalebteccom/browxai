@@ -28,6 +28,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { assertValidProfileName } from "../util/profile-name.js";
+import { renameSyncWithRetry, rmSyncWithRetry } from "../util/win32-fs.js";
 import { assertSafeName, assertWriteStaysInside } from "../util/workspace.js";
 
 // Provenance. `profile_restore` copies a snapshot over a browser profile, and a
@@ -143,6 +144,14 @@ export interface ProfileSnapshotResult {
   snapshot: string;
 }
 
+export interface ProfileSnapshotOps {
+  readonly platform?: NodeJS.Platform;
+  readonly rename?: (from: string, to: string) => void;
+  readonly chmod?: (path: string, mode: number) => void;
+  readonly rm?: typeof rmSync;
+  readonly sleepSync?: (ms: number) => void;
+}
+
 /** Copy a profile directory into a named snapshot (overwrites an existing
  *  snapshot of the same name). */
 export function snapshotProfile(
@@ -150,6 +159,7 @@ export function snapshotProfile(
   profile: string | undefined,
   snapshot: string,
   defaultProfileDir?: string,
+  ops: ProfileSnapshotOps = {},
 ): ProfileSnapshotResult {
   const src = profileDir(workspaceRoot, profile, defaultProfileDir);
   const dest = snapshotDir(workspaceRoot, snapshot);
@@ -159,7 +169,7 @@ export function snapshotProfile(
     );
   }
   // Replace, never merge: a leftover file would not be covered by intent.
-  rmSync(dest, { recursive: true, force: true });
+  rmSyncWithRetry(dest, { platform: ops.platform, rm: ops.rm });
   cpSync(src, dest, { recursive: true, force: true, verbatimSymlinks: true });
   const digest = treeDigest(dest);
   writeFileSync(
@@ -175,6 +185,7 @@ export function restoreProfile(
   profile: string | undefined,
   snapshot: string,
   defaultProfileDir?: string,
+  ops: ProfileSnapshotOps = {},
 ): ProfileSnapshotResult {
   const src = snapshotDir(workspaceRoot, snapshot);
   const dest = profileDir(workspaceRoot, profile, defaultProfileDir);
@@ -184,7 +195,7 @@ export function restoreProfile(
     );
   }
   const digest = verifySnapshot(workspaceRoot, snapshot, src);
-  replaceWithSnapshot(src, dest, digest, snapshot);
+  replaceWithSnapshot(src, dest, digest, snapshot, ops);
   return { ok: true, action: "restore", profile: profile ?? "default", snapshot };
 }
 
@@ -225,7 +236,23 @@ function verifySnapshot(workspaceRoot: string, snapshot: string, dir: string): s
  * leftover `Singleton*` link cannot collide with the copy, and files the
  * snapshot does not hold do not survive.
  */
-function replaceWithSnapshot(src: string, dest: string, digest: string, snapshot: string): void {
+function replaceWithSnapshot(
+  src: string,
+  dest: string,
+  digest: string,
+  snapshot: string,
+  ops: ProfileSnapshotOps = {},
+): void {
+  const platform = ops.platform ?? process.platform;
+  const doRename = (from: string, to: string): void =>
+    renameSyncWithRetry(from, to, {
+      platform,
+      rename: ops.rename ?? renameSync,
+      sleepSync: ops.sleepSync,
+    });
+  const doRm = (target: string): void => rmSyncWithRetry(target, { platform, rm: ops.rm });
+  const doChmod = ops.chmod ?? chmodSync;
+
   let mode = 0o700;
   if (existsSync(dest) || isLink(dest)) {
     const st = lstatSync(dest);
@@ -254,21 +281,21 @@ function replaceWithSnapshot(src: string, dest: string, digest: string, snapshot
       throw new Error(
         `profile_restore: snapshot "${snapshot}" changed while it was being restored, so nothing was replaced. Retry once nothing else is writing to it.`,
       );
-    chmodSync(tmp, mode);
+    if (platform !== "win32") doChmod(tmp, mode);
   } catch (e) {
-    rmSync(tmp, { recursive: true, force: true });
+    doRm(tmp);
     throw e;
   }
   const hadDest = existsSync(dest);
-  if (hadDest) renameSync(dest, old);
+  if (hadDest) doRename(dest, old);
   try {
-    renameSync(tmp, dest);
+    doRename(tmp, dest);
   } catch (e) {
-    if (hadDest) renameSync(old, dest);
-    rmSync(tmp, { recursive: true, force: true });
+    if (hadDest) doRename(old, dest);
+    doRm(tmp);
     throw e;
   }
-  if (hadDest) rmSync(old, { recursive: true, force: true });
+  if (hadDest) doRm(old);
 }
 
 function isLink(p: string): boolean {

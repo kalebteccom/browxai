@@ -28,6 +28,7 @@ import {
   type ClientSystem,
   type ServerEntry,
 } from "./init-clients.js";
+import { getEnvValue } from "./init-windows.js";
 
 export type UserConfigPlan =
   | { kind: "add"; path: string; before: string; after: string }
@@ -52,9 +53,10 @@ export function planUserConfig(
   }
   const path = userConfigPath(id, sys);
   if (!path && id === "codex") {
+    const codexHome = getEnvValue(sys.env, "CODEX_HOME", sys.platform)?.trim() ?? "";
     return {
       kind: "refuse",
-      message: `CODEX_HOME is a relative path (${sys.env.CODEX_HOME?.trim() ?? ""}). Set it to an absolute path, or add the entry by hand.`,
+      message: `CODEX_HOME is a relative path (${codexHome}). Set it to an absolute path, or add the entry by hand.`,
     };
   }
   if (!path) {
@@ -120,10 +122,24 @@ export function planUserConfig(
 export interface UserConfigIo {
   rename?: typeof renameSync;
   sync?: (fd: number) => void;
+  /** Target OS for permission and rename-retry guards. Defaults to `process.platform`. */
+  platform?: NodeJS.Platform;
+  /** Optional pause between transient Windows rename retries (tests can pass a no-op). */
+  sleep?: (ms: number) => void;
+}
+
+const WIN32_RENAME_RETRIES = 4;
+const WIN32_RENAME_RETRY_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+
+function syncSleep(ms: number): void {
+  const buf = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(buf, 0, 0, ms);
 }
 
 /** Write the planned file: to a random sibling temp file first, then rename over
- *  the target. The new file keeps the old one's mode, 0600 when there was none.
+ *  the target. On macOS and Linux the new file keeps the old one's mode, 0600
+ *  when there was none. On Windows no mode or ACL is copied: the new file and its
+ *  backup take the ACL their directory passes down.
  *  A symlinked config stays a symlink: the file it points at is replaced. The
  *  previous contents are kept in `<config>.browxai-bak`. */
 export function applyUserConfig(
@@ -133,6 +149,8 @@ export function applyUserConfig(
   const steps: Required<UserConfigIo> = {
     rename: io.rename ?? renameSync,
     sync: io.sync ?? fsyncSync,
+    platform: io.platform ?? process.platform,
+    sleep: io.sleep ?? syncSleep,
   };
   mkdirSync(dirname(plan.path), { recursive: true });
   const target = realTarget(plan.path);
@@ -160,6 +178,27 @@ function realTarget(path: string): string {
   return join(realpathSync(dirname(path)), basename(path));
 }
 
+function renameWithWindowsRetry(from: string, to: string, io: Required<UserConfigIo>): void {
+  if (io.platform !== "win32") {
+    io.rename(from, to);
+    return;
+  }
+  let attempt = 0;
+  for (;;) {
+    try {
+      io.rename(from, to);
+      return;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (!code || !WIN32_RENAME_RETRY_CODES.has(code) || attempt >= WIN32_RENAME_RETRIES) {
+        throw e;
+      }
+      attempt++;
+      io.sleep(25 * attempt);
+    }
+  }
+}
+
 /** Write `data` to a new temp file next to `path`, then rename it over `path`.
  *  The temp file is removed if anything fails. */
 function replaceVia(
@@ -170,8 +209,8 @@ function replaceVia(
 ): void {
   const tmp = join(dirname(path), `.${basename(path)}.${randomBytes(6).toString("hex")}.tmp`);
   try {
-    writeNew(tmp, data, mode, io.sync);
-    io.rename(tmp, path);
+    writeNew(tmp, data, mode, io.sync, io.platform);
+    renameWithWindowsRetry(tmp, path, io);
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;
@@ -194,12 +233,14 @@ function writeNew(
   data: string | Buffer,
   mode: number,
   sync: (fd: number) => void,
+  platform: NodeJS.Platform,
 ): void {
   const fd = openSync(path, "wx", mode);
   try {
     writeSync(fd, typeof data === "string" ? Buffer.from(data, "utf8") : data);
-    // The umask can strip bits from the mode given to open; set it exactly.
-    fchmodSync(fd, mode);
+    // The umask can strip bits from the mode given to open; set it exactly on POSIX.
+    // On Windows NTFS, fchmodSync only flips the read-only attribute from synthetic bits.
+    if (platform !== "win32") fchmodSync(fd, mode);
     sync(fd);
   } finally {
     closeSync(fd);

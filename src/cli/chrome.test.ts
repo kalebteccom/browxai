@@ -40,7 +40,13 @@ vi.mock("./chrome-process.js", async (orig) => ({
   },
 }));
 
-import { runChrome, unknownChromeArg } from "./chrome.js";
+import { canForceKillChrome } from "./chrome-process.js";
+import {
+  chromeStopRefusal,
+  runChrome,
+  terminateChromeProcess,
+  unknownChromeArg,
+} from "./chrome.js";
 
 let root: string;
 let saved: string | undefined;
@@ -366,5 +372,130 @@ describe("unknownChromeArg", () => {
 
   it("does not judge a subcommand it does not know", () => {
     expect(unknownChromeArg("nope", ["--x"])).toBeUndefined();
+  });
+});
+
+describe("terminateChromeProcess (win32)", () => {
+  it("uses graceful taskkill first and skips force kill when Chrome exits promptly", async () => {
+    const taskkillCalls: Array<[number, boolean]> = [];
+    const kill = vi.fn();
+    let checks = 0;
+    await terminateChromeProcess(4242, () => true, {
+      platform: "win32",
+      taskkill: (pid, force) => {
+        taskkillCalls.push([pid, force]);
+        return true;
+      },
+      alive: () => ++checks < 2,
+      kill,
+      sleep: () => Promise.resolve(),
+    });
+    expect(taskkillCalls).toEqual([[4242, false]]);
+    expect(kill).not.toHaveBeenCalled();
+  });
+
+  it("escalates to forced taskkill only when the PID still reads as our Chrome", async () => {
+    const taskkillCalls: Array<[number, boolean]> = [];
+    await terminateChromeProcess(4242, () => true, {
+      platform: "win32",
+      taskkill: (pid, force) => {
+        taskkillCalls.push([pid, force]);
+        return true;
+      },
+      alive: () => true,
+      sleep: () => Promise.resolve(),
+    });
+    expect(taskkillCalls).toEqual([
+      [4242, false],
+      [4242, true],
+    ]);
+
+    const reusedCalls: Array<[number, boolean]> = [];
+    const stderr = vi.fn();
+    await terminateChromeProcess(4242, () => false, {
+      platform: "win32",
+      taskkill: (pid, force) => {
+        reusedCalls.push([pid, force]);
+        return true;
+      },
+      alive: () => true,
+      sleep: () => Promise.resolve(),
+      stderr,
+    });
+    expect(reusedCalls).toEqual([[4242, false]]);
+    expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/not forcing termination/));
+  });
+
+  it("refuses /F /T escalation when tasklist-only fallback returns bare chrome.exe and profileDir is known", async () => {
+    const taskkillCalls: Array<[number, boolean]> = [];
+    const kill = vi.fn();
+    const stderr = vi.fn();
+    await terminateChromeProcess(
+      4242,
+      () => canForceKillChrome("chrome.exe", "win32", "C:\\Users\\demo\\.browxai\\profile"),
+      {
+        platform: "win32",
+        taskkill: (pid, force) => {
+          taskkillCalls.push([pid, force]);
+          return true;
+        },
+        alive: () => true,
+        kill,
+        sleep: () => Promise.resolve(),
+        stderr,
+      },
+    );
+    expect(taskkillCalls).toEqual([[4242, false]]);
+    expect(kill).not.toHaveBeenCalled();
+    expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/not forcing termination/));
+  });
+
+  it("re-checks the PID before the last-resort kill when forced taskkill fails", async () => {
+    const kill = vi.fn();
+    const answers = [true, false];
+    await terminateChromeProcess(4242, () => answers.shift() ?? false, {
+      platform: "win32",
+      taskkill: (_pid, force) => !force,
+      alive: () => true,
+      kill,
+      sleep: () => Promise.resolve(),
+    });
+    expect(kill).not.toHaveBeenCalled();
+
+    const killed = vi.fn();
+    await terminateChromeProcess(4242, () => true, {
+      platform: "win32",
+      taskkill: (_pid, force) => !force,
+      alive: () => true,
+      kill: killed,
+      sleep: () => Promise.resolve(),
+    });
+    expect(killed).toHaveBeenCalledWith(4242, "SIGKILL");
+  });
+});
+
+describe("chromeStopRefusal", () => {
+  const profile = "C:\\Users\\demo\\.browxai\\profile";
+
+  it("refuses even the graceful close for a bare chrome.exe on win32", () => {
+    expect(chromeStopRefusal("chrome.exe", "win32", profile)).toMatch(/--user-data-dir=/);
+    expect(chromeStopRefusal(undefined, "win32", profile)).toMatch(/could not be read/);
+  });
+
+  it("allows a win32 command line that names the profile", () => {
+    expect(
+      chromeStopRefusal(
+        `"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --user-data-dir="${profile}" --remote-debugging-port=9222`,
+        "win32",
+        profile,
+      ),
+    ).toBeUndefined();
+    expect(
+      chromeStopRefusal(
+        `"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --user-data-dir=C:\\other`,
+        "win32",
+        profile,
+      ),
+    ).toMatch(/--user-data-dir=/);
   });
 });

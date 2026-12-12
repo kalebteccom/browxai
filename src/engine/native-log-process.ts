@@ -26,6 +26,7 @@ export function spawnNativeLogProcess(
 ): NativeLogStream {
   const child: ChildProcess = spawn(command, [...args], {
     stdio: ["ignore", "pipe", "pipe"],
+    ...(process.platform === "win32" ? { windowsHide: true } : {}),
   });
 
   let lineListener: ((line: string) => void) | null = null;

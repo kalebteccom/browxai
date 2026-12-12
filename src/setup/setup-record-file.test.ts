@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   chmodSync,
   lstatSync,
@@ -6,6 +6,8 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -410,5 +412,42 @@ describe("directoryChainIsTrusted", () => {
 
   it("refuses a folder that does not exist", () => {
     expect(directoryChainIsTrusted(join(tmp, "missing"))).toBe(false);
+    expect(directoryChainIsTrusted(join(tmp, "missing"), { platform: "win32" })).toBe(false);
+  });
+
+  it("walks ancestors with lstat on win32 and refuses symlinked ancestors", () => {
+    const realTmp = realpathSync(tmp);
+    const safe = join(realTmp, "safe", "browxai");
+    mkdirSync(safe, { recursive: true });
+    expect(directoryChainIsTrusted(safe, { platform: "win32" })).toBe(true);
+
+    const realTarget = join(realTmp, "real-target");
+    mkdirSync(realTarget);
+    const linkParent = join(realTmp, "link-parent");
+    symlinkSync(realTarget, linkParent);
+    const underLink = join(linkParent, "browxai");
+    mkdirSync(join(realTarget, "browxai"));
+    expect(directoryChainIsTrusted(underLink, { platform: "win32" })).toBe(false);
+  });
+
+  it("retries transient EBUSY renames when writing the setup record on win32", () => {
+    let attempts = 0;
+    const sleepSync = vi.fn();
+    writeSetupRecord(file, { by: "cli", at: AT, deviceKind: "server" }, NOW, {
+      platform: "win32",
+      sleepSync,
+      rename: (from, to) => {
+        attempts++;
+        if (attempts === 1) {
+          const err = new Error("busy") as NodeJS.ErrnoException;
+          err.code = "EBUSY";
+          throw err;
+        }
+        renameSync(from, to);
+      },
+    });
+    expect(attempts).toBe(2);
+    expect(sleepSync).toHaveBeenCalledOnce();
+    expect(readSetupRecord(file).state).toBe("ok");
   });
 });

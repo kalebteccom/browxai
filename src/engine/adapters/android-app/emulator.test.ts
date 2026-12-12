@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { AndroidDeviceIO } from "./device.js";
-import { AndroidEmulatorAdapter } from "./emulator.js";
+import { AndroidEmulatorAdapter, emulatorCandidates } from "./emulator.js";
 
 function fakeIO(devicesOutput: string): { io: AndroidDeviceIO; calls: string[][] } {
   const calls: string[][] = [];
@@ -85,5 +85,30 @@ describe("AndroidEmulatorAdapter.listDevices", () => {
     const adapter = new AndroidEmulatorAdapter({ io });
     await expect(adapter.shutdown("0123456789ABCDEF")).rejects.toThrow(/native-shutdown-refused/);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("emulatorCandidates", () => {
+  it("uses emulator.exe and case-insensitive SDK env vars on win32", () => {
+    expect(
+      emulatorCandidates(
+        {
+          Android_Home: "C:\\Users\\demo\\AppData\\Local\\Android\\Sdk",
+          ANDROID_SDK_ROOT: "D:\\Android\\Sdk",
+        },
+        "win32",
+      ),
+    ).toEqual([
+      "emulator.exe",
+      "C:\\Users\\demo\\AppData\\Local\\Android\\Sdk\\emulator\\emulator.exe",
+      "D:\\Android\\Sdk\\emulator\\emulator.exe",
+    ]);
+  });
+
+  it("keeps POSIX emulator candidates unchanged on linux", () => {
+    expect(emulatorCandidates({ ANDROID_HOME: "/opt/android" }, "linux")).toEqual([
+      "emulator",
+      "/opt/android/emulator/emulator",
+    ]);
   });
 });

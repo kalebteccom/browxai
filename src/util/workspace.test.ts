@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   chmodSync,
   existsSync,
@@ -16,9 +16,12 @@ import {
   assertReadableWorkspacePath,
   assertWritableWorkspacePath,
   assertWriteStaysInside,
+  currentWin32UserSid,
+  parseWhoamiUserSid,
   protectedFileCopy,
   resolveDefaultProfileDir,
   resolveWorkspace,
+  resolveWorkspacePath,
   resolveWorkspaceReadPath,
   resolveWorkspaceWritePath,
 } from "./workspace.js";
@@ -140,8 +143,264 @@ describe("BROWX_DEFAULT_PROFILE", () => {
     const dir = join(tmp, "loose");
     mkdirSync(dir);
     chmodSync(dir, 0o755);
-    expect(resolveDefaultProfileDir({ BROWX_DEFAULT_PROFILE: dir })).toBe(dir);
+    const warn = vi.fn();
+    expect(
+      resolveDefaultProfileDir({ BROWX_DEFAULT_PROFILE: dir }, { platform: "linux", warn }),
+    ).toBe(dir);
     expect(statSync(dir).mode & 0o777).toBe(0o755);
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it("skips openSync/fchmodSync on win32 and applies System32 icacls.exe when outside USERPROFILE/LOCALAPPDATA", () => {
+    const fakeHome = join(tmp, "user-home");
+    mkdirSync(fakeHome);
+    const insideDir = join(fakeHome, "win-new", "profile");
+    const openSync = vi.fn(() => {
+      throw new Error("openSync on directory must not run on win32");
+    });
+    const fchmodSync = vi.fn(() => {
+      throw new Error("fchmodSync on directory must not run on win32");
+    });
+    const execFileSync = vi.fn();
+    const warn = vi.fn();
+    const userSid = vi.fn(() => "S-1-5-21-1111111111-2222222222-3333333333-1001");
+    expect(
+      resolveDefaultProfileDir(
+        { BROWX_DEFAULT_PROFILE: insideDir, USERPROFILE: fakeHome, USERNAME: "alice" },
+        {
+          platform: "win32",
+          home: fakeHome,
+          getuid: () => undefined,
+          openSync,
+          fchmodSync,
+          execFileSync,
+          userSid,
+          warn,
+        },
+      ),
+    ).toBe(insideDir);
+    expect(statSync(insideDir).isDirectory()).toBe(true);
+    expect(openSync).not.toHaveBeenCalled();
+    expect(fchmodSync).not.toHaveBeenCalled();
+    expect(execFileSync).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+
+    const outsideDir = join(tmp, "shared-drive", "profile");
+    expect(
+      resolveDefaultProfileDir(
+        {
+          BROWX_DEFAULT_PROFILE: outsideDir,
+          USERPROFILE: fakeHome,
+          LOCALAPPDATA: join(fakeHome, "AppData", "Local"),
+          SystemRoot: "D:\\Windows",
+          USERDOMAIN: "WORK",
+          USERNAME: "alice",
+        },
+        {
+          platform: "win32",
+          home: fakeHome,
+          getuid: () => undefined,
+          openSync,
+          fchmodSync,
+          execFileSync,
+          userSid,
+          warn,
+        },
+      ),
+    ).toBe(outsideDir);
+    expect(execFileSync).toHaveBeenCalledWith(
+      "D:\\Windows\\System32\\icacls.exe",
+      [
+        outsideDir,
+        "/inheritance:r",
+        "/grant:r",
+        "*S-1-5-21-1111111111-2222222222-3333333333-1001:(OI)(CI)F",
+      ],
+      { stdio: "ignore", timeout: 5000, windowsHide: true },
+    );
+    expect(warn).not.toHaveBeenCalled();
+
+    const outsideFallback = join(tmp, "shared-drive-2", "profile");
+    const failingIcacls = vi.fn(() => {
+      throw new Error("icacls failed");
+    });
+    expect(
+      resolveDefaultProfileDir(
+        { BROWX_DEFAULT_PROFILE: outsideFallback, USERPROFILE: fakeHome, USERNAME: "alice" },
+        {
+          platform: "win32",
+          home: fakeHome,
+          getuid: () => undefined,
+          openSync,
+          fchmodSync,
+          execFileSync: failingIcacls,
+          userSid,
+          warn,
+        },
+      ),
+    ).toBe(outsideFallback);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/icacls.*cookies and saved logins|cookies and saved logins.*icacls/),
+    );
+  });
+
+  it("runs no icacls on win32 when the user's SID cannot be read, and warns", () => {
+    const fakeHome = join(tmp, "sid-home");
+    mkdirSync(fakeHome);
+    const outsideDir = join(tmp, "no-sid", "profile");
+    const execFileSync = vi.fn();
+    const warn = vi.fn();
+    expect(
+      resolveDefaultProfileDir(
+        { BROWX_DEFAULT_PROFILE: outsideDir, USERPROFILE: fakeHome, USERNAME: "alice" },
+        {
+          platform: "win32",
+          home: fakeHome,
+          getuid: () => undefined,
+          execFileSync,
+          userSid: () => undefined,
+          warn,
+        },
+      ),
+    ).toBe(outsideDir);
+    expect(execFileSync).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/could not restrict its Windows ACL/));
+  });
+
+  it("reads the SID from System32 whoami.exe and ignores USERNAME", () => {
+    expect(
+      parseWhoamiUserSid('"work\\alice","S-1-5-21-1111111111-2222222222-3333333333-1001"\r\n'),
+    ).toBe("S-1-5-21-1111111111-2222222222-3333333333-1001");
+    expect(parseWhoamiUserSid("")).toBeUndefined();
+    expect(parseWhoamiUserSid('"work\\alice","alice"')).toBeUndefined();
+    expect(parseWhoamiUserSid('"work\\alice","S-1-5-21-1 & calc"')).toBeUndefined();
+
+    const exec = vi.fn(() => '"work\\alice","S-1-5-21-1111111111-2222222222-3333333333-1001"\r\n');
+    expect(currentWin32UserSid({ SystemRoot: "D:\\Windows", USERNAME: "mallory" }, exec)).toBe(
+      "S-1-5-21-1111111111-2222222222-3333333333-1001",
+    );
+    expect(exec).toHaveBeenCalledWith(
+      "D:\\Windows\\System32\\whoami.exe",
+      ["/user", "/fo", "csv", "/nh"],
+      { encoding: "utf8", timeout: 5000, windowsHide: true },
+    );
+    expect(
+      currentWin32UserSid({}, () => {
+        throw new Error("whoami failed");
+      }),
+    ).toBeUndefined();
+  });
+
+  it("restricts a new win32 workspace by SID and warns once for an existing one outside the user folders", () => {
+    const fakeHome = join(tmp, "ws-home");
+    mkdirSync(fakeHome);
+    const execFileSync = vi.fn();
+    const warn = vi.fn();
+    const deps = {
+      platform: "win32" as const,
+      home: fakeHome,
+      execFileSync,
+      userSid: () => "S-1-5-21-1111111111-2222222222-3333333333-1001",
+      warn,
+    };
+    const fresh = join(tmp, "shared", "ws");
+    resolveWorkspace({ BROWX_WORKSPACE: fresh, USERPROFILE: fakeHome }, deps);
+    expect(execFileSync).toHaveBeenCalledWith(
+      "C:\\Windows\\System32\\icacls.exe",
+      [
+        fresh,
+        "/inheritance:r",
+        "/grant:r",
+        "*S-1-5-21-1111111111-2222222222-3333333333-1001:(OI)(CI)F",
+      ],
+      { stdio: "ignore", timeout: 5000, windowsHide: true },
+    );
+    expect(warn).not.toHaveBeenCalled();
+
+    const existing = join(tmp, "existing-ws");
+    mkdirSync(existing);
+    resolveWorkspace({ BROWX_WORKSPACE: existing, USERPROFILE: fakeHome }, deps);
+    resolveWorkspace({ BROWX_WORKSPACE: existing, USERPROFILE: fakeHome }, deps);
+    expect(execFileSync).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/left its ACL as it is/));
+
+    const inside = join(fakeHome, "ws-inside");
+    mkdirSync(inside);
+    resolveWorkspace({ BROWX_WORKSPACE: inside, USERPROFILE: fakeHome }, deps);
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it("warns on existing win32 directories outside USERPROFILE/LOCALAPPDATA but skips false POSIX mode warnings inside them", () => {
+    const fakeHome = join(tmp, "win-home");
+    const insideDir = join(fakeHome, "win-existing");
+    mkdirSync(insideDir, { recursive: true });
+    chmodSync(insideDir, 0o777);
+    const warn = vi.fn();
+    expect(
+      resolveDefaultProfileDir(
+        { BROWX_DEFAULT_PROFILE: insideDir, USERPROFILE: fakeHome },
+        { platform: "win32", home: fakeHome, getuid: () => undefined, warn },
+      ),
+    ).toBe(insideDir);
+    expect(warn).not.toHaveBeenCalled();
+
+    const outsideDir = join(tmp, "win-outside-existing");
+    mkdirSync(outsideDir);
+    expect(
+      resolveDefaultProfileDir(
+        { BROWX_DEFAULT_PROFILE: outsideDir, USERPROFILE: fakeHome },
+        { platform: "win32", home: fakeHome, getuid: () => undefined, warn },
+      ),
+    ).toBe(outsideDir);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/outside %USERPROFILE% and %LOCALAPPDATA%/),
+    );
+  });
+
+  it("expands ~\\sub only on win32 and refuses ~\\sub as relative on POSIX", () => {
+    const fakeHome = join(tmp, "home");
+    mkdirSync(fakeHome);
+    const slashTarget = resolveDefaultProfileDir(
+      { BROWX_DEFAULT_PROFILE: "~/browx-prof-slash", USERPROFILE: fakeHome },
+      { platform: "win32", home: fakeHome, getuid: () => undefined },
+    );
+    expect(slashTarget).toBe(join(fakeHome, "browx-prof-slash"));
+    expect(statSync(slashTarget!).isDirectory()).toBe(true);
+
+    const backslashTarget = resolveDefaultProfileDir(
+      { BROWX_DEFAULT_PROFILE: "~\\browx-prof-bs", USERPROFILE: fakeHome },
+      { platform: "win32", home: fakeHome, getuid: () => undefined },
+    );
+    expect(backslashTarget).toBe(resolve(`${fakeHome}\\browx-prof-bs`));
+    expect(statSync(backslashTarget!).isDirectory()).toBe(true);
+
+    expect(() =>
+      resolveDefaultProfileDir(
+        { BROWX_DEFAULT_PROFILE: "~\\browx-prof-posix" },
+        { platform: "linux", home: fakeHome },
+      ),
+    ).toThrow(/must be an absolute path/);
+    expect(() =>
+      resolveDefaultProfileDir(
+        { BROWX_DEFAULT_PROFILE: "~\\browx-prof-darwin" },
+        { platform: "darwin", home: fakeHome },
+      ),
+    ).toThrow(/must be an absolute path/);
+  });
+
+  it("handles ASCII case-insensitive workspace containment on win32 and stays exact on darwin", () => {
+    const root = join(tmp, "WinWs");
+    mkdirSync(root);
+    expect(resolveWorkspacePath(root, "sub/file.txt", "t", "win32")).toBe(
+      join(root, "sub", "file.txt"),
+    );
+    expect(() => resolveWorkspacePath(root, "../escape.txt", "t", "win32")).toThrow(
+      /must resolve inside \$BROWX_WORKSPACE/,
+    );
+    expect(() =>
+      resolveWorkspacePath("/tmp/ws-root", "/tmp/WS-ROOT/sub/file.txt", "t", "darwin"),
+    ).toThrow(/must resolve inside \$BROWX_WORKSPACE/);
   });
 });
 

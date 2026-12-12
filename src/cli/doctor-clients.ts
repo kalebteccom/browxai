@@ -468,7 +468,7 @@ function replaceVia(
   path: string,
   data: string | Buffer,
   mode: number,
-  io: Required<UserConfigIo>,
+  io: Required<Pick<UserConfigIo, "rename" | "sync">>,
 ): void {
   const tmp = join(dirname(path), `.${basename(path)}.${randomBytes(6).toString("hex")}.tmp`);
   try {
@@ -486,7 +486,7 @@ export function applyClientEntryUpdate(
   plan: Extract<ClientRewritePlan, { kind: "update" }>,
   io: UserConfigIo = {},
 ): void {
-  const steps: Required<UserConfigIo> = {
+  const steps: Required<Pick<UserConfigIo, "rename" | "sync">> = {
     rename: io.rename ?? renameSync,
     sync: io.sync ?? fsyncSync,
   };

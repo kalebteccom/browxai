@@ -10,6 +10,7 @@
 // would import another session's or the human's content — clipboard bleed).
 
 import { spawn } from "node:child_process";
+import { windowsSystemToolPath } from "../util/win32-fs.js";
 
 export type ClipOp = "copy" | "cut";
 
@@ -31,6 +32,18 @@ export class ClipboardBuffer {
   }
 }
 
+export interface OsClipboardDeps {
+  readonly platform?: NodeJS.Platform;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly spawn?: typeof spawn;
+}
+
+/** Encode text as UTF-16LE with a leading BOM so Windows `clip.exe` decodes
+ *  non-ASCII Unicode (accents, CJK, emoji) without OEM code-page corruption. */
+export function encodeWin32ClipboardUtf16Le(text: string): Buffer {
+  return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+}
+
 /**
  * Best-effort, zero-dependency, **write-only** OS clipboard set. Fixed argv
  * (no shell, content via stdin — no injection surface). Called ONLY as part
@@ -41,17 +54,22 @@ export class ClipboardBuffer {
  */
 export async function osClipboardWrite(
   text: string,
+  deps: OsClipboardDeps = {},
 ): Promise<{ ok: boolean; tool: string; error?: string }> {
-  const plat = process.platform;
+  const plat = deps.platform ?? process.platform;
+  const spawnFn = deps.spawn ?? spawn;
   const argv =
     plat === "darwin"
       ? ["pbcopy"]
       : plat === "win32"
-        ? ["clip"]
+        ? [windowsSystemToolPath("clip.exe", deps.env ?? process.env)]
         : ["xclip", "-selection", "clipboard"];
   return new Promise((resolve) => {
     try {
-      const cp = spawn(argv[0]!, argv.slice(1), { stdio: ["pipe", "ignore", "ignore"] });
+      const cp = spawnFn(argv[0]!, argv.slice(1), {
+        stdio: ["pipe", "ignore", "ignore"],
+        ...(plat === "win32" ? { windowsHide: true } : {}),
+      });
       cp.on("error", (e) => resolve({ ok: false, tool: argv[0]!, error: e.message }));
       cp.on("close", (code) =>
         resolve(
@@ -60,7 +78,7 @@ export async function osClipboardWrite(
             : { ok: false, tool: argv[0]!, error: `exit ${code}` },
         ),
       );
-      cp.stdin.end(text);
+      cp.stdin.end(plat === "win32" ? encodeWin32ClipboardUtf16Le(text) : text);
     } catch (e) {
       resolve({ ok: false, tool: argv[0]!, error: e instanceof Error ? e.message : String(e) });
     }

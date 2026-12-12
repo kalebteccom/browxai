@@ -2,6 +2,7 @@
 // or dies here: every write path browxai produces is rooted at this dir,
 // never at cwd. Resolved once at startup.
 
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import {
   closeSync,
@@ -14,17 +15,32 @@ import {
   readlinkSync,
   realpathSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, resolve, sep, win32 } from "node:path";
 import { log } from "./logging.js";
 import { setupDirectory } from "./setup-dir.js";
+import {
+  expandTilde,
+  foldAsciiCase,
+  getEnvValue,
+  isSameOrWithinPath,
+  windowsSystemToolPath,
+} from "./win32-fs.js";
 
 const DEFAULT_WORKSPACE = join(homedir(), ".browxai");
 
 /** How a message names a file in the workspace without printing an absolute
  *  home path: `~/.browxai/<name>` for the default workspace, else
  *  `$BROWX_WORKSPACE/<name>`. */
-export function workspaceFileLabel(root: string, name: string): string {
-  return resolve(root) === DEFAULT_WORKSPACE ? `~/.browxai/${name}` : `$BROWX_WORKSPACE/${name}`;
+export function workspaceFileLabel(
+  root: string,
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const same =
+    platform === "darwin" || platform === "win32"
+      ? resolve(root).toLowerCase() === DEFAULT_WORKSPACE.toLowerCase()
+      : resolve(root) === DEFAULT_WORKSPACE;
+  return same ? `~/.browxai/${name}` : `$BROWX_WORKSPACE/${name}`;
 }
 
 export interface Workspace {
@@ -37,10 +53,146 @@ export interface Workspace {
   defaultProfile(): string;
 }
 
-export function resolveWorkspace(env: NodeJS.ProcessEnv = process.env): Workspace {
+const ICACLS_TIMEOUT_MS = 5_000;
+
+/** True when `dir` sits inside `%USERPROFILE%` (falling back to `home`) or
+ *  `%LOCALAPPDATA%` on Windows, where NTFS inherits a user-private ACL. */
+function isUnderPrivateWin32Root(
+  dir: string,
+  home: string,
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const userProfile = getEnvValue(env, "USERPROFILE", "win32")?.trim() || home;
+  const localAppData = getEnvValue(env, "LOCALAPPDATA", "win32")?.trim();
+  const roots = [userProfile, localAppData].filter((r): r is string => Boolean(r));
+  return roots.some((root) => isSameOrWithinPath(dir, resolve(root), "win32"));
+}
+
+type ExecIcaclsFn = (
+  file: string,
+  args: readonly string[],
+  opts: { stdio: "ignore"; timeout: number; windowsHide: true },
+) => unknown;
+
+type ExecWhoamiFn = (
+  file: string,
+  args: readonly string[],
+  opts: { encoding: "utf8"; timeout: number; windowsHide: true },
+) => string;
+
+/** A Windows security identifier as `whoami /user` prints it. */
+const WIN32_SID_RE = /^S-1-\d+(?:-\d+)+$/;
+
+/** The SID in `whoami.exe /user /fo csv /nh` output
+ *  (`"DOMAIN\user","S-1-5-21-..."`), or undefined when there is none. */
+export function parseWhoamiUserSid(out: string): string | undefined {
+  const line = out.split(/\r?\n/).find((l) => l.trim().length > 0);
+  const fields = line?.match(/"([^"]*)"/g)?.map((f) => f.slice(1, -1).trim());
+  const sid = fields?.[fields.length - 1];
+  return sid !== undefined && WIN32_SID_RE.test(sid) ? sid : undefined;
+}
+
+/** The current user's SID, read from System32 `whoami.exe`. The SID comes from
+ *  the process token, so an edited `USERNAME` or `USERDOMAIN` cannot redirect
+ *  the grant. Undefined when `whoami.exe` fails or prints no SID. */
+export function currentWin32UserSid(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  exec: ExecWhoamiFn = (file, args, opts) => execFileSync(file, [...args], opts),
+): string | undefined {
+  try {
+    const out = exec(windowsSystemToolPath("whoami.exe", env), ["/user", "/fo", "csv", "/nh"], {
+      encoding: "utf8",
+      timeout: ICACLS_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    return parseWhoamiUserSid(out);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Restrict a newly created Windows directory outside `%USERPROFILE%` and
+ *  `%LOCALAPPDATA%` to the current user's SID with System32 `icacls.exe`. Best
+ *  effort: when the SID cannot be read, `icacls` does not run at all (removing
+ *  inheritance without a grant would lock the user out), and when either step
+ *  fails the start continues with a warning that gives the command to run. */
+function restrictWin32PrivateDir(
+  label: string,
+  dir: string,
+  env: Readonly<Record<string, string | undefined>>,
+  warn: (message: string) => void,
+  execIcacls: ExecIcaclsFn,
+  userSid: () => string | undefined,
+): void {
+  const sid = userSid();
+  if (sid !== undefined) {
+    const icaclsPath = windowsSystemToolPath("icacls.exe", env);
+    try {
+      execIcacls(icaclsPath, [dir, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`], {
+        stdio: "ignore",
+        timeout: ICACLS_TIMEOUT_MS,
+        windowsHide: true,
+      });
+      return;
+    } catch {
+      /* fall through to the warning */
+    }
+  }
+  warn(
+    `${label} ${dir} is outside %USERPROFILE% and %LOCALAPPDATA% and browxai could not ` +
+      `restrict its Windows ACL to your user. Browser profiles hold cookies and saved logins. ` +
+      `Run icacls "${dir}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"`,
+  );
+}
+
+/** Warn that an existing Windows directory outside the user's profile folders
+ *  keeps whatever ACL it has. browxai does not change the ACL of a directory it
+ *  did not create. */
+function warnExistingWin32Dir(label: string, dir: string, warn: (message: string) => void): void {
+  warn(
+    `${label} ${dir} is outside %USERPROFILE% and %LOCALAPPDATA% on Windows and browxai ` +
+      `left its ACL as it is. Browser profiles hold cookies and saved logins, so check that ` +
+      `only your user can read it, for example with icacls "${dir}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"`,
+  );
+}
+
+/** Workspace directories already warned about in this process. */
+const warnedWin32Workspaces = new Set<string>();
+
+export interface WorkspaceDeps {
+  readonly platform?: NodeJS.Platform;
+  readonly home?: string;
+  readonly warn?: (message: string) => void;
+  readonly execFileSync?: ExecIcaclsFn;
+  readonly userSid?: () => string | undefined;
+}
+
+export function resolveWorkspace(
+  env: NodeJS.ProcessEnv = process.env,
+  deps: WorkspaceDeps = {},
+): Workspace {
+  const platform = deps.platform ?? process.platform;
+  const home = deps.home ?? homedir();
+  const warn = deps.warn ?? ((message: string) => log.warn(message));
   const raw = env.BROWX_WORKSPACE?.trim();
-  const root = raw ? resolve(raw.replace(/^~(?=$|\/)/, homedir())) : DEFAULT_WORKSPACE;
-  if (!existsSync(root)) mkdirSync(root, { recursive: true });
+  const root = raw ? resolve(expandTilde(raw, home, platform)) : DEFAULT_WORKSPACE;
+  const outsideUserRoots = platform === "win32" && !isUnderPrivateWin32Root(root, home, env);
+  if (!existsSync(root)) {
+    mkdirSync(root, { recursive: true });
+    if (outsideUserRoots) {
+      restrictWin32PrivateDir(
+        "BROWX_WORKSPACE",
+        root,
+        env,
+        warn,
+        deps.execFileSync ?? ((file, args, opts) => execFileSync(file, [...args], opts)),
+        deps.userSid ?? (() => currentWin32UserSid(env)),
+      );
+    }
+  } else if (outsideUserRoots && !warnedWin32Workspaces.has(root)) {
+    warnedWin32Workspaces.add(root);
+    warnExistingWin32Dir("BROWX_WORKSPACE", root, warn);
+  }
   const sub = (name: string): string => {
     const p = join(root, name);
     if (!existsSync(p)) mkdirSync(p, { recursive: true });
@@ -65,26 +217,64 @@ export function resolveWorkspace(env: NodeJS.ProcessEnv = process.env): Workspac
  * missing directory with mode 0700. Warns (does not refuse) when an existing
  * directory is readable by group or others. Returns undefined when unset.
  */
-export function resolveDefaultProfileDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
+export interface DefaultProfileDeps {
+  readonly platform?: NodeJS.Platform;
+  readonly home?: string;
+  readonly getuid?: () => number | undefined;
+  readonly openSync?: typeof openSync;
+  readonly fchmodSync?: typeof fchmodSync;
+  readonly closeSync?: typeof closeSync;
+  readonly execFileSync?: ExecIcaclsFn;
+  readonly userSid?: () => string | undefined;
+  readonly warn?: (message: string) => void;
+}
+
+export function resolveDefaultProfileDir(
+  env: NodeJS.ProcessEnv = process.env,
+  deps: DefaultProfileDeps = {},
+): string | undefined {
   const raw = env.BROWX_DEFAULT_PROFILE?.trim();
   if (!raw) return undefined;
+  const platform = deps.platform ?? process.platform;
+  const home = deps.home ?? homedir();
+  const getuid = deps.getuid ?? (() => process.getuid?.());
+  const open = deps.openSync ?? openSync;
+  const fchmod = deps.fchmodSync ?? fchmodSync;
+  const close = deps.closeSync ?? closeSync;
+  const execIcacls: ExecIcaclsFn =
+    deps.execFileSync ?? ((file, args, opts) => execFileSync(file, [...args], opts));
+  const warn = deps.warn ?? ((message: string) => log.warn(message));
+  const userSid = deps.userSid ?? (() => currentWin32UserSid(env));
   const fail = (why: string): never => {
     throw new Error(`BROWX_DEFAULT_PROFILE: ${why} (got "${raw}")`);
   };
   if (raw.includes("\0")) fail("contains a NUL byte");
-  const expanded = raw.replace(/^~(?=$|\/)/, homedir());
-  if (!isAbsolute(expanded)) fail("must be an absolute path or start with ~/");
+  const expanded = expandTilde(raw, home, platform);
+  const abs = isAbsolute(expanded) || (platform === "win32" && win32.isAbsolute(expanded));
+  if (!abs) fail("must be an absolute path or start with ~/");
   const dir = resolve(expanded);
   if (dir === parse(dir).root) fail("cannot be the filesystem root; name a subdirectory");
-  if (dir === resolve(homedir())) fail("cannot be the home directory itself; name a subdirectory");
+  if (
+    platform === "win32"
+      ? foldAsciiCase(dir) === foldAsciiCase(resolve(home))
+      : dir === resolve(home)
+  )
+    fail("cannot be the home directory itself; name a subdirectory");
   if (existsSync(dir) || isDanglingLink(dir)) {
     const st = lstatSync(dir);
     if (st.isSymbolicLink()) fail("is a symlink; point it at the real directory");
     if (!st.isDirectory()) fail("exists and is not a directory");
-    if (typeof process.getuid === "function" && st.uid !== process.getuid())
-      fail("is owned by another user");
-    if ((st.mode & 0o077) !== 0) {
-      log.warn(
+    const uid = getuid();
+    if (uid !== undefined && st.uid !== uid) fail("is owned by another user");
+    // POSIX mode-bit checks do not apply on Windows: Node synthesizes 0o777
+    // for every writable directory on NTFS. Warn when an existing Windows
+    // profile sits outside user-private roots (%USERPROFILE% / %LOCALAPPDATA%).
+    if (platform === "win32") {
+      if (!isUnderPrivateWin32Root(dir, home, env)) {
+        warnExistingWin32Dir("BROWX_DEFAULT_PROFILE", dir, warn);
+      }
+    } else if ((st.mode & 0o077) !== 0) {
+      warn(
         `BROWX_DEFAULT_PROFILE ${dir} is accessible to group or others ` +
           `(mode ${(st.mode & 0o777).toString(8)}); a browser profile holds cookies and saved logins, chmod 700 it`,
       );
@@ -98,16 +288,25 @@ export function resolveDefaultProfileDir(env: NodeJS.ProcessEnv = process.env): 
   const st = lstatSync(dir);
   if (st.isSymbolicLink()) fail("became a symlink while it was being created");
   if (!st.isDirectory()) fail("is not a directory after creation");
-  if (typeof process.getuid === "function" && st.uid !== process.getuid())
-    fail("is owned by another user after creation");
-  const fd = openSync(
-    dir,
-    fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (fsConstants.O_DIRECTORY ?? 0),
-  );
-  try {
-    fchmodSync(fd, 0o700);
-  } finally {
-    closeSync(fd);
+  const uid = getuid();
+  if (uid !== undefined && st.uid !== uid) fail("is owned by another user after creation");
+  // Opening a directory with openSync + fchmodSync fails with EISDIR/EACCES on
+  // Windows; POSIX hosts tighten mode bits through the checked descriptor, and
+  // Windows restricts ACLs via System32 icacls.exe when outside user-private roots.
+  if (platform === "win32") {
+    if (!isUnderPrivateWin32Root(dir, home, env)) {
+      restrictWin32PrivateDir("BROWX_DEFAULT_PROFILE", dir, env, warn, execIcacls, userSid);
+    }
+  } else {
+    const fd = open(
+      dir,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (fsConstants.O_DIRECTORY ?? 0),
+    );
+    try {
+      fchmod(fd, 0o700);
+    } finally {
+      close(fd);
+    }
   }
   return dir;
 }
@@ -149,9 +348,15 @@ export function assertSafeName(kind: string, name: string): void {
 /** Resolve a workspace-rooted path. Rejects any path that escapes the root
  *  (`..` segments, absolute paths pointing outside, etc.). Mirrors the
  *  `upload_file` contract. */
-export function resolveWorkspacePath(workspaceRoot: string, p: string, tool: string): string {
-  const resolved = resolve(workspaceRoot, p);
-  if (resolved !== workspaceRoot && !resolved.startsWith(workspaceRoot + sep)) {
+export function resolveWorkspacePath(
+  workspaceRoot: string,
+  p: string,
+  tool: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const normalizedRoot = resolve(workspaceRoot);
+  const resolved = resolve(normalizedRoot, p);
+  if (!isSameOrWithinPath(resolved, normalizedRoot, platform)) {
     throw new Error(
       `${tool}: \`path\` must resolve inside $BROWX_WORKSPACE, got "${p}". ` +
         `Use a path relative to the workspace root.`,
@@ -309,7 +514,7 @@ function protectedHit(
   for (const d of dirs) if (under(join(rootReal, d))) return `under the workspace ${d}/`;
   const dp = env.BROWX_DEFAULT_PROFILE?.trim();
   if (dp) {
-    const expanded = dp.replace(/^~(?=$|\/)/, homedir());
+    const expanded = expandTilde(dp, homedir());
     if (isAbsolute(expanded) && under(realish(resolve(expanded)).toLowerCase()))
       return "under BROWX_DEFAULT_PROFILE";
   }

@@ -18,6 +18,7 @@ import "./cli/register-commands.js";
 import { commandFor, registeredCommands, usageFor } from "./cli/command-registry.js";
 import { helpTarget, wantsHelp } from "./cli/help.js";
 import { firstStartLine } from "./cli/runtime-notes.js";
+import { onShutdownSignals } from "./cli/serve-exit.js";
 import { lockStdoutForMcp } from "./cli/ui/stdio-guard.js";
 import { decideNoArgMode, STDIO_FLAG } from "./cli/menu-guard.js";
 import { actOnChoice, completedOnceFrom, runMenu } from "./cli/menu.js";
@@ -281,8 +282,7 @@ async function main(): Promise<void> {
     await server.shutdown();
     process.exit(0);
   };
-  process.on("SIGINT", () => void shutdown("SIGINT"));
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+  onShutdownSignals((sig) => void shutdown(sig));
 
   await server.start();
 }

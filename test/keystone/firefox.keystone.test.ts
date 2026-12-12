@@ -220,7 +220,11 @@ describeFf("firefox keystone — the second engine is real (adapter + seam)", ()
       // (replacing the chromium-only CDP `Page.frameNavigated`). The action
       // window builds its envelope with a real a11y delta from the walker AND a
       // real network slice off the Playwright-event tap.
-      const nav = await callJson<{ ok: boolean; navigation: { changed: boolean } }>("navigate", {
+      const nav = await callJson<{
+        ok: boolean;
+        navigation: { changed: boolean };
+        warnings?: string[];
+      }>("navigate", {
         session,
         url: `${fixture.url}/`,
       });
@@ -261,9 +265,27 @@ describeFf("firefox keystone — the second engine is real (adapter + seam)", ()
           bbox: unknown;
           clipped: boolean;
         }>;
+        warnings?: string[];
       }>("find", { session, query: "the Save button", visibleOnly: true });
       const saveCand = found.candidates.find((c) => c.selectorHint.includes("save-btn"));
-      expect(saveCand, "save-btn candidate ranked by find on firefox").toBeTruthy();
+      // On a miss, print what find saw. A positional CSS hint means the hint
+      // matched nothing on the live page; actionable "off-screen" with a null
+      // bbox means the box read failed. A navigate resend warning says the page
+      // may have loaded a second document after navigate returned.
+      const findEvidence = JSON.stringify({
+        candidates: found.candidates.map((c) => ({
+          selectorHint: c.selectorHint,
+          selectorTier: c.selectorTier,
+          actionable: c.actionable,
+          bbox: c.bbox,
+        })),
+        findWarnings: found.warnings ?? [],
+        navigateWarnings: nav.warnings ?? [],
+      });
+      expect(
+        saveCand,
+        `save-btn candidate ranked by find on firefox: ${findEvidence}`,
+      ).toBeTruthy();
       expect(saveCand!.stability).toBe("high");
       expect(saveCand!.selectorTier).toBe(1);
       expect(saveCand!.actionable).toBe(true);
