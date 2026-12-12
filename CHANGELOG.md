@@ -11,6 +11,7 @@ surface" covers.
 ### Added
 
 - A Windows compatibility audit note, `docs/ai-context/investigations/2026-12-07-windows-compat-audit.md`. It lists 46 POSIX-assumption and NTFS findings (14 P0, 23 P1, 9 P2), the test files Windows skips, and an ordered fix plan. Its named-pipe findings are superseded by RFC 0028.
+- `scripts/windows/build-helper.ps1`, which builds `browxai-desktop-helper.exe` for local development with the pinned Rust toolchain, prints its SHA-256 and byte length, and prints the `BROWX_DESKTOP_HELPER_PATH` commands. A Windows interactive QA checklist, `docs/ai-context/testing/windows-desktop-interactive-checklist.md`, covers the doctor rows, the allowlist, snapshot, click and fill, and password field refusal. Neither is verified on Windows hardware.
 
 ## [0.31.0] - 2026-12-12
 
