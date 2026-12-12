@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+## [0.31.0] - 2026-12-12
+
+**Upgrading from 0.30.0.** Default tool behavior is unchanged: the default tool profile is still `full`. `core` and `agy-compact` gain `tool_catalog` `load`, which adds omitted tools to the listing while the server runs. A plugin tool that declares more than one capability is now left out of `tools/list` under `toolList: "enabled"` when any of them is off.
+
 ### Added
 
 - A reference compose file, `deploy/compose.yaml`. It builds the reference image at a browxai version you name (`BROWXAI_VERSION` has no default) and runs one `browxai serve --socket` daemon from it. The container runs as the image's non-root user with a read-only root filesystem, every capability dropped, `no-new-privileges`, a 512 MB `noexec,nosuid,nodev` tmpfs for `/tmp`, a named volume for the workspace, and limits of 512 processes, 2 GB of memory, 1 GB of shared memory and a 10 MB log cap. It publishes no port, holds no secret, and sets the default capability set (`read,navigation,action,human`) and `BROWX_CHROMIUM_SANDBOX=off` on purpose. An MCP client starts the stdio bridge inside it with `docker exec -i browxai-reference browxai bridge`. The containers guide has a new section for it, and says plainly that with Chromium's sandbox off a renderer exploit runs as the daemon's user and can reach the socket, the workspace and any network the container can, so the container should have no route to internal services. No tool, capability or default changed.
