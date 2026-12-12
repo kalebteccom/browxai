@@ -14,6 +14,7 @@ import type { RuntimeStartOptions } from "../plugin/host-hooks.js";
 import { log } from "../util/logging.js";
 import { resolveCapabilities, type Capability } from "../util/capabilities.js";
 import { createToolListing } from "../util/tool-list.js";
+import "./tool-metadata.js";
 
 type Handler = (args: unknown) => Promise<ToolResponse>;
 
