@@ -46,6 +46,20 @@ export interface DoctorFacts {
   "desktop.appsListed"?: number;
   "desktop.atspiReachable"?: boolean;
   "credentials.providerFound"?: boolean;
+  /** Windows only: whether HKLM LongPathsEnabled is on. */
+  "windows.longPathsEnabled"?: boolean;
+  /** Windows only: whether the workspace or profile path is long or deep enough to hit MAX_PATH. */
+  "windows.workspacePathLong"?: boolean;
+  /** Windows only: whether the effective PowerShell execution policy blocks the npm `browxai.ps1` shim. */
+  "windows.powershellBlocksScripts"?: boolean;
+  /** Windows only: whether a `browxai.cmd` or `browxai.exe` sits in a PATH entry. */
+  "windows.pathShimOnPath"?: boolean;
+  /** Windows only: whether this process runs in an interactive desktop session. */
+  "windows.interactiveSession"?: boolean;
+  /** Windows only: whether the workspace or profile sits inside a OneDrive folder. */
+  "windows.onedriveWorkspace"?: boolean;
+  /** Windows only: whether the desktop helper is missing, blocked or unsigned. */
+  "windows.defenderQuarantineHint"?: boolean;
 }
 
 /** The fact keys a golden file may name, so a typo in a fixture fails loudly. */
@@ -82,6 +96,13 @@ export const FACT_KEYS: readonly (keyof DoctorFacts)[] = [
   "desktop.appsListed",
   "desktop.atspiReachable",
   "credentials.providerFound",
+  "windows.longPathsEnabled",
+  "windows.workspacePathLong",
+  "windows.powershellBlocksScripts",
+  "windows.pathShimOnPath",
+  "windows.interactiveSession",
+  "windows.onedriveWorkspace",
+  "windows.defenderQuarantineHint",
 ];
 
 type Detector = (f: DoctorFacts) => boolean;
@@ -140,6 +161,14 @@ export const DETECTORS: Readonly<Record<string, Detector>> = {
   "atspi-unreachable": (f) => desktopOn(f) && f["desktop.atspiReachable"] === false,
   "credentials-provider-missing": (f) =>
     has(f, "credentials") && f["credentials.providerFound"] === false,
+  "windows-long-paths-disabled": (f) =>
+    f["windows.longPathsEnabled"] === false && f["windows.workspacePathLong"] === true,
+  "windows-powershell-policy-restricted": (f) => f["windows.powershellBlocksScripts"] === true,
+  "windows-path-shim-missing": (f) => f["windows.pathShimOnPath"] === false,
+  "windows-not-interactive-session": (f) =>
+    desktopOn(f) && f["windows.interactiveSession"] === false,
+  "windows-onedrive-workspace": (f) => f["windows.onedriveWorkspace"] === true,
+  "windows-defender-quarantine-hint": (f) => f["windows.defenderQuarantineHint"] === true,
 };
 
 /** The findings `facts` raise on one surface, in registry order. A finding shows only

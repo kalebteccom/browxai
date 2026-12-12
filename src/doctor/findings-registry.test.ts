@@ -44,6 +44,13 @@ const RFC_TABLE: ReadonlyArray<readonly [string, string, string]> = [
   ["desktop.no-apps-listed", "info", "app,cli"],
   ["desktop.linux-atspi-off", "attention", "cli"],
   ["credentials.provider-missing", "attention", "app,cli"],
+  // Windows host checks, CLI only (RFC 0028).
+  ["windows.long-paths-disabled", "attention", "cli"],
+  ["windows.powershell-policy", "attention", "cli"],
+  ["windows.path-shim-missing", "attention", "cli"],
+  ["windows.not-interactive-session", "attention", "cli"],
+  ["windows.onedrive-workspace", "attention", "cli"],
+  ["windows.defender-quarantine-hint", "attention", "cli"],
 ];
 
 /** A fresh, valid copy of the checked-in registry to break one field at a time. */
@@ -58,10 +65,10 @@ function problemsAfter(edit: (r: FindingsRegistry) => void): string[] {
 describe("doctor findings registry", () => {
   it("the checked-in registry is valid", () => {
     expect(validateFindingsRegistry(JSON.parse(TEXT))).toEqual([]);
-    expect(parseFindingsRegistry(TEXT).findings).toHaveLength(30);
+    expect(parseFindingsRegistry(TEXT).findings).toHaveLength(36);
   });
 
-  it("holds the RFC table: 30 codes, their severity and surfaces, in order", () => {
+  it("holds the RFC table: 36 codes, their severity and surfaces, in order", () => {
     const rows = parseFindingsRegistry(TEXT).findings.map(
       (f) => [f.code, f.severity, f.surfaces.join(",")] as const,
     );

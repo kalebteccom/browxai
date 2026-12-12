@@ -115,7 +115,7 @@ extension StatusModelCheck {
                 metaByCode[code] = (severity: sev, step: item["step"] as? String, order: idx)
             }
         }
-        check(metaByCode.count == 30, "wizard findings goldens: 30 registry entries indexed")
+        check(metaByCode.count == 36, "wizard findings goldens: 36 registry entries indexed")
 
         var seenCodes = Set<String>()
         for c in cases {
@@ -163,6 +163,13 @@ extension StatusModelCheck {
             if let n = factsDict["desktop.appsListed"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { f.desktopAppsListed = n.intValue }
             if let b = factsDict["desktop.atspiReachable"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.desktopAtspiReachable = b.boolValue }
             if let b = factsDict["credentials.providerFound"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.credentialsProviderFound = b.boolValue }
+            if let b = factsDict["windows.longPathsEnabled"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.windowsLongPathsEnabled = b.boolValue }
+            if let b = factsDict["windows.workspacePathLong"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.windowsWorkspacePathLong = b.boolValue }
+            if let b = factsDict["windows.powershellBlocksScripts"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.windowsPowershellBlocksScripts = b.boolValue }
+            if let b = factsDict["windows.pathShimOnPath"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.windowsPathShimOnPath = b.boolValue }
+            if let b = factsDict["windows.interactiveSession"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.windowsInteractiveSession = b.boolValue }
+            if let b = factsDict["windows.onedriveWorkspace"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.windowsOnedriveWorkspace = b.boolValue }
+            if let b = factsDict["windows.defenderQuarantineHint"] as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { f.windowsDefenderQuarantineHint = b.boolValue }
 
             let specs = doctorFindingsFrom(facts: f, surface: surface)
             check(specs.map(\.code) == expectedCodes, "wizard findings goldens: \(name) codes match TS exactly")
@@ -180,7 +187,7 @@ extension StatusModelCheck {
                 }
             }
         }
-        check(seenCodes.count == 30, "wizard findings goldens: all 30 codes verified with severity, step, and order")
+        check(seenCodes.count == 36, "wizard findings goldens: all 36 codes verified with severity, step, and order")
     }
 
     // MARK: - 2. Shared setup-record merge goldens + W1-W4 safe writer checks

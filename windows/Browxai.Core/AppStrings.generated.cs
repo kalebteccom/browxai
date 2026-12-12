@@ -19,13 +19,13 @@ namespace Browxai.Core;
 /// </summary>
 public sealed class AppStrings
 {
-    public const int KeyCount = 1347;
+    public const int KeyCount = 1365;
 
     /// <summary>
     /// Maps each original catalog ID to its MakePRI-safe .resw &lt;data name="..."&gt; key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToReswKey =
-        new Dictionary<string, string>(1347, StringComparer.Ordinal)
+        new Dictionary<string, string>(1365, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor.install.node-too-old.title",
             ["doctor.install.node-too-old.body"] = "doctor.install.node-too-old.body",
@@ -87,6 +87,18 @@ public sealed class AppStrings
             ["doctor.desktop.linux-atspi-off.body"] = "doctor.desktop.linux-atspi-off.body",
             ["doctor.credentials.provider-missing.title"] = "doctor.credentials.provider-missing.title",
             ["doctor.credentials.provider-missing.body"] = "doctor.credentials.provider-missing.body",
+            ["doctor.windows.long-paths-disabled.title"] = "doctor.windows.long-paths-disabled.title",
+            ["doctor.windows.long-paths-disabled.body"] = "doctor.windows.long-paths-disabled.body",
+            ["doctor.windows.powershell-policy.title"] = "doctor.windows.powershell-policy.title",
+            ["doctor.windows.powershell-policy.body"] = "doctor.windows.powershell-policy.body",
+            ["doctor.windows.path-shim-missing.title"] = "doctor.windows.path-shim-missing.title",
+            ["doctor.windows.path-shim-missing.body"] = "doctor.windows.path-shim-missing.body",
+            ["doctor.windows.not-interactive-session.title"] = "doctor.windows.not-interactive-session.title",
+            ["doctor.windows.not-interactive-session.body"] = "doctor.windows.not-interactive-session.body",
+            ["doctor.windows.onedrive-workspace.title"] = "doctor.windows.onedrive-workspace.title",
+            ["doctor.windows.onedrive-workspace.body"] = "doctor.windows.onedrive-workspace.body",
+            ["doctor.windows.defender-quarantine-hint.title"] = "doctor.windows.defender-quarantine-hint.title",
+            ["doctor.windows.defender-quarantine-hint.body"] = "doctor.windows.defender-quarantine-hint.body",
             ["doctor.fix.install-node"] = "doctor.fix.install-node",
             ["doctor.fix.reinstall"] = "doctor.fix.reinstall",
             ["doctor.fix.move-to-applications"] = "doctor.fix.move-to-applications",
@@ -98,6 +110,12 @@ public sealed class AppStrings
             ["doctor.fix.add-desktop-app"] = "doctor.fix.add-desktop-app",
             ["doctor.fix.enable-atspi"] = "doctor.fix.enable-atspi",
             ["doctor.fix.install-credentials-provider"] = "doctor.fix.install-credentials-provider",
+            ["doctor.fix.windows-enable-long-paths"] = "doctor.fix.windows-enable-long-paths",
+            ["doctor.fix.windows-powershell-policy"] = "doctor.fix.windows-powershell-policy",
+            ["doctor.fix.windows-add-path-shim"] = "doctor.fix.windows-add-path-shim",
+            ["doctor.fix.windows-interactive-session"] = "doctor.fix.windows-interactive-session",
+            ["doctor.fix.windows-move-workspace-off-onedrive"] = "doctor.fix.windows-move-workspace-off-onedrive",
+            ["doctor.fix.windows-defender-quarantine"] = "doctor.fix.windows-defender-quarantine",
             ["doctor.lead.not-set-up"] = "doctor.lead.not-set-up",
             ["doctor.first-run.row"] = "doctor.first-run.row",
             ["doctor.all-good"] = "doctor.all-good",
@@ -1380,7 +1398,7 @@ public sealed class AppStrings
     /// Maps each original catalog ID to its MRT Core ResourceLoader.GetString(...) forward-slash key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToResourceLoaderKey =
-        new Dictionary<string, string>(1347, StringComparer.Ordinal)
+        new Dictionary<string, string>(1365, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor/install/node-too-old/title",
             ["doctor.install.node-too-old.body"] = "doctor/install/node-too-old/body",
@@ -1442,6 +1460,18 @@ public sealed class AppStrings
             ["doctor.desktop.linux-atspi-off.body"] = "doctor/desktop/linux-atspi-off/body",
             ["doctor.credentials.provider-missing.title"] = "doctor/credentials/provider-missing/title",
             ["doctor.credentials.provider-missing.body"] = "doctor/credentials/provider-missing/body",
+            ["doctor.windows.long-paths-disabled.title"] = "doctor/windows/long-paths-disabled/title",
+            ["doctor.windows.long-paths-disabled.body"] = "doctor/windows/long-paths-disabled/body",
+            ["doctor.windows.powershell-policy.title"] = "doctor/windows/powershell-policy/title",
+            ["doctor.windows.powershell-policy.body"] = "doctor/windows/powershell-policy/body",
+            ["doctor.windows.path-shim-missing.title"] = "doctor/windows/path-shim-missing/title",
+            ["doctor.windows.path-shim-missing.body"] = "doctor/windows/path-shim-missing/body",
+            ["doctor.windows.not-interactive-session.title"] = "doctor/windows/not-interactive-session/title",
+            ["doctor.windows.not-interactive-session.body"] = "doctor/windows/not-interactive-session/body",
+            ["doctor.windows.onedrive-workspace.title"] = "doctor/windows/onedrive-workspace/title",
+            ["doctor.windows.onedrive-workspace.body"] = "doctor/windows/onedrive-workspace/body",
+            ["doctor.windows.defender-quarantine-hint.title"] = "doctor/windows/defender-quarantine-hint/title",
+            ["doctor.windows.defender-quarantine-hint.body"] = "doctor/windows/defender-quarantine-hint/body",
             ["doctor.fix.install-node"] = "doctor/fix/install-node",
             ["doctor.fix.reinstall"] = "doctor/fix/reinstall",
             ["doctor.fix.move-to-applications"] = "doctor/fix/move-to-applications",
@@ -1453,6 +1483,12 @@ public sealed class AppStrings
             ["doctor.fix.add-desktop-app"] = "doctor/fix/add-desktop-app",
             ["doctor.fix.enable-atspi"] = "doctor/fix/enable-atspi",
             ["doctor.fix.install-credentials-provider"] = "doctor/fix/install-credentials-provider",
+            ["doctor.fix.windows-enable-long-paths"] = "doctor/fix/windows-enable-long-paths",
+            ["doctor.fix.windows-powershell-policy"] = "doctor/fix/windows-powershell-policy",
+            ["doctor.fix.windows-add-path-shim"] = "doctor/fix/windows-add-path-shim",
+            ["doctor.fix.windows-interactive-session"] = "doctor/fix/windows-interactive-session",
+            ["doctor.fix.windows-move-workspace-off-onedrive"] = "doctor/fix/windows-move-workspace-off-onedrive",
+            ["doctor.fix.windows-defender-quarantine"] = "doctor/fix/windows-defender-quarantine",
             ["doctor.lead.not-set-up"] = "doctor/lead/not-set-up",
             ["doctor.first-run.row"] = "doctor/first-run/row",
             ["doctor.all-good"] = "doctor/all-good",
@@ -2745,7 +2781,7 @@ public sealed class AppStrings
     /// Always matches windows/Browxai.App/Strings/en-US/Resources.resw 1:1.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> EnglishFallbackTable =
-        new Dictionary<string, string>(1347, StringComparer.Ordinal)
+        new Dictionary<string, string>(1365, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "Node is too old",
             ["doctor.install.node-too-old.body"] = "browxai needs Node 22 or later.",
@@ -2807,6 +2843,18 @@ public sealed class AppStrings
             ["doctor.desktop.linux-atspi-off.body"] = "browxai drives Linux desktop apps through AT-SPI2, and this session doesn't offer it.",
             ["doctor.credentials.provider-missing.title"] = "Password manager tool not found",
             ["doctor.credentials.provider-missing.body"] = "Credentials are on, but the password manager's command line tool isn't installed.",
+            ["doctor.windows.long-paths-disabled.title"] = "Windows long paths are off",
+            ["doctor.windows.long-paths-disabled.body"] = "The workspace path is long or deep, and Windows LongPathsEnabled is off, so nested files can fail to save.",
+            ["doctor.windows.powershell-policy.title"] = "PowerShell blocks the browxai script",
+            ["doctor.windows.powershell-policy.body"] = "The PowerShell execution policy blocks the browxai.ps1 launcher that npm installs.",
+            ["doctor.windows.path-shim-missing.title"] = "browxai.cmd isn't on your PATH",
+            ["doctor.windows.path-shim-missing.body"] = "No folder on your PATH holds browxai.cmd, so the browxai command won't run in a new terminal.",
+            ["doctor.windows.not-interactive-session.title"] = "This session can't drive desktop apps",
+            ["doctor.windows.not-interactive-session.body"] = "This process runs over SSH, as a Windows service or in session 0, where windows-app can't reach the desktop.",
+            ["doctor.windows.onedrive-workspace.title"] = "The workspace is inside OneDrive",
+            ["doctor.windows.onedrive-workspace.body"] = "OneDrive sync can lock browser profile and state files, and it uploads session data to the cloud.",
+            ["doctor.windows.defender-quarantine-hint.title"] = "Windows Security may block the desktop helper",
+            ["doctor.windows.defender-quarantine-hint.body"] = "The Windows desktop helper is missing, blocked, or an unsigned development copy.",
             ["doctor.fix.install-node"] = "Install Node 22 or later from nodejs.org, then run browxai again.",
             ["doctor.fix.reinstall"] = "Install browxai again the same way you installed it the first time.",
             ["doctor.fix.move-to-applications"] = "Quit Browxai, drag it into Applications, then open it from there.",
@@ -2818,6 +2866,12 @@ public sealed class AppStrings
             ["doctor.fix.add-desktop-app"] = "Add the app to the desktop apps list. The desktop apps guide shows how.",
             ["doctor.fix.enable-atspi"] = "Install at-spi2-core and dbus-daemon, and start the session accessibility bus.",
             ["doctor.fix.install-credentials-provider"] = "Install the {provider} command line tool, or turn credentials off.",
+            ["doctor.fix.windows-enable-long-paths"] = "Turn on LongPathsEnabled in the Windows FileSystem settings, or move the workspace to a shorter folder.",
+            ["doctor.fix.windows-powershell-policy"] = "Run Set-ExecutionPolicy -Scope CurrentUser RemoteSigned in PowerShell, or run browxai.cmd.",
+            ["doctor.fix.windows-add-path-shim"] = "Add the npm global folder to your user PATH in Windows Environment Variables, then open a new terminal.",
+            ["doctor.fix.windows-interactive-session"] = "Run browxai from an unlocked console or Remote Desktop session to use windows-app.",
+            ["doctor.fix.windows-move-workspace-off-onedrive"] = "Move the browxai workspace and browser profile to a local folder outside OneDrive.",
+            ["doctor.fix.windows-defender-quarantine"] = "Check Protection history in Windows Security for a quarantined helper, or install a signed release helper.",
             ["doctor.lead.not-set-up"] = "browxai isn't set up yet. Run {command}.",
             ["doctor.first-run.row"] = "Not set up yet",
             ["doctor.all-good"] = "All good.",

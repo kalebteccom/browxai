@@ -5,7 +5,7 @@
 // Rules:
 // - An absent fact (`nil`) means not probed, never false, so unprobed checks raise
 //   nothing.
-// - `doctorFindingsFrom(facts:surface:)` evaluates the exact 30 detectors from
+// - `doctorFindingsFrom(facts:surface:)` evaluates the exact 36 detectors from
 //   `src/doctor/findings-from.ts` against `doctorFindingSpecs` from
 //   `status-doctor-findings.generated.swift`.
 // - Before `completedOnce` (`FirstRunPhase.firstRun`), step-mapped findings soften
@@ -92,9 +92,16 @@ struct DoctorFacts: Equatable {
     var desktopAppsListed: Int? = nil
     var desktopAtspiReachable: Bool? = nil
     var credentialsProviderFound: Bool? = nil
+    var windowsLongPathsEnabled: Bool? = nil
+    var windowsWorkspacePathLong: Bool? = nil
+    var windowsPowershellBlocksScripts: Bool? = nil
+    var windowsPathShimOnPath: Bool? = nil
+    var windowsInteractiveSession: Bool? = nil
+    var windowsOnedriveWorkspace: Bool? = nil
+    var windowsDefenderQuarantineHint: Bool? = nil
 }
 
-/// The closed set of 30 detector ids implemented by `evaluateDoctorDetector`.
+/// The closed set of 36 detector ids implemented by `evaluateDoctorDetector`.
 let doctorDetectorIDs: Set<String> = [
     "node-below-22",
     "cli-build-missing",
@@ -126,6 +133,12 @@ let doctorDetectorIDs: Set<String> = [
     "desktop-no-apps",
     "atspi-unreachable",
     "credentials-provider-missing",
+    "windows-long-paths-disabled",
+    "windows-powershell-policy-restricted",
+    "windows-path-shim-missing",
+    "windows-not-interactive-session",
+    "windows-onedrive-workspace",
+    "windows-defender-quarantine-hint",
 ]
 
 private func hasEffectiveCapability(_ facts: DoctorFacts, _ capability: String) -> Bool {
@@ -211,6 +224,18 @@ func evaluateDoctorDetector(_ detectorID: String, facts f: DoctorFacts) -> Bool 
         return isDesktopCapabilityOn(f) && f.desktopAtspiReachable == false
     case "credentials-provider-missing":
         return hasEffectiveCapability(f, "credentials") && f.credentialsProviderFound == false
+    case "windows-long-paths-disabled":
+        return f.windowsLongPathsEnabled == false && f.windowsWorkspacePathLong == true
+    case "windows-powershell-policy-restricted":
+        return f.windowsPowershellBlocksScripts == true
+    case "windows-path-shim-missing":
+        return f.windowsPathShimOnPath == false
+    case "windows-not-interactive-session":
+        return isDesktopCapabilityOn(f) && f.windowsInteractiveSession == false
+    case "windows-onedrive-workspace":
+        return f.windowsOnedriveWorkspace == true
+    case "windows-defender-quarantine-hint":
+        return f.windowsDefenderQuarantineHint == true
     default:
         return false
     }

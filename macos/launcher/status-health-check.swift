@@ -206,6 +206,34 @@ extension StatusModelCheck {
                 f.credentialsProviderFound != nil,
                 "health goldens: \(caseName) credentials.providerFound")
         }
+        if let raw = dict["windows.longPathsEnabled"] {
+            f.windowsLongPathsEnabled = strictJSONBool(raw)
+            check(f.windowsLongPathsEnabled != nil, "health goldens: \(caseName) windows.longPathsEnabled")
+        }
+        if let raw = dict["windows.workspacePathLong"] {
+            f.windowsWorkspacePathLong = strictJSONBool(raw)
+            check(f.windowsWorkspacePathLong != nil, "health goldens: \(caseName) windows.workspacePathLong")
+        }
+        if let raw = dict["windows.powershellBlocksScripts"] {
+            f.windowsPowershellBlocksScripts = strictJSONBool(raw)
+            check(f.windowsPowershellBlocksScripts != nil, "health goldens: \(caseName) windows.powershellBlocksScripts")
+        }
+        if let raw = dict["windows.pathShimOnPath"] {
+            f.windowsPathShimOnPath = strictJSONBool(raw)
+            check(f.windowsPathShimOnPath != nil, "health goldens: \(caseName) windows.pathShimOnPath")
+        }
+        if let raw = dict["windows.interactiveSession"] {
+            f.windowsInteractiveSession = strictJSONBool(raw)
+            check(f.windowsInteractiveSession != nil, "health goldens: \(caseName) windows.interactiveSession")
+        }
+        if let raw = dict["windows.onedriveWorkspace"] {
+            f.windowsOnedriveWorkspace = strictJSONBool(raw)
+            check(f.windowsOnedriveWorkspace != nil, "health goldens: \(caseName) windows.onedriveWorkspace")
+        }
+        if let raw = dict["windows.defenderQuarantineHint"] {
+            f.windowsDefenderQuarantineHint = strictJSONBool(raw)
+            check(f.windowsDefenderQuarantineHint != nil, "health goldens: \(caseName) windows.defenderQuarantineHint")
+        }
         return f
     }
 
@@ -221,7 +249,7 @@ extension StatusModelCheck {
         let registryDetectors = Set(doctorFindingSpecs.map(\.detect))
         check(
             registryDetectors == doctorDetectorIDs,
-            "health detectors: Swift implements the exact 30 registry detectors")
+            "health detectors: Swift implements the exact 36 registry detectors")
         check(
             !evaluateDoctorDetector("nonexistent-detector", facts: DoctorFacts()),
             "health detectors: unknown detector returns false")
@@ -260,7 +288,7 @@ extension StatusModelCheck {
         let allCodes = Set(doctorFindingSpecs.map(\.code))
         check(
             raisedCodes == allCodes,
-            "health goldens: Swift detectors raised all 30 registry codes across the shared fixture")
+            "health goldens: Swift detectors raised all 36 registry codes across the shared fixture")
     }
 
     static func checkHealthCopyAndActions() {

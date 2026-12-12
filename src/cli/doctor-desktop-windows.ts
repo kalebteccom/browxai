@@ -8,11 +8,17 @@
 import { execFileSync } from "node:child_process";
 import { release as osRelease } from "node:os";
 import type { Check } from "./doctor.js";
+import { AUTHENTICODE_SCRIPT, windowsProbeTimeoutMs } from "./doctor-windows-env.js";
 import {
   desktopHelperStatus,
   type InstallHelperDeps,
 } from "../engine/adapters/desktop/helper-installer.js";
 import { realHelperContext } from "../engine/adapters/desktop/helper-layout.js";
+import {
+  getEnvValue,
+  resolveWindowsPowerShellPath,
+  windowsSystemToolPath,
+} from "../util/win32-fs.js";
 
 const NAME = "desktop";
 /** Windows 10 version 1903 build number (minimum for Windows.Graphics.Capture). */
@@ -40,14 +46,12 @@ export interface WindowsDoctorDeps extends Omit<InstallHelperDeps, "fetcher"> {
   osRelease?: string;
 }
 
-const AUTHENTICODE_SCRIPT =
-  "$s = Get-AuthenticodeSignature -LiteralPath $env:BROWX_DOCTOR_TARGET_PATH; Write-Output ($s.Status.ToString() + '|' + ($s.SignerCertificate.Subject))";
-
 const defaultRun: WindowsProbeRunner = (cmd, args, opts) =>
   execFileSync(cmd, [...args], {
-    timeout: 3_000,
+    timeout: windowsProbeTimeoutMs(cmd),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
     ...(opts?.env ? { env: { ...process.env, ...opts.env } } : {}),
   });
 
@@ -59,7 +63,11 @@ export function parseWindowsBuild(releaseString: string): number | undefined {
   return Number.isSafeInteger(build) && build > 0 ? build : undefined;
 }
 
-function authenticodeRow(binaryPath: string | undefined, run: WindowsProbeRunner): Check {
+function authenticodeRow(
+  binaryPath: string | undefined,
+  run: WindowsProbeRunner,
+  env: NodeJS.ProcessEnv,
+): Check {
   if (!binaryPath) {
     return info(
       "Authenticode signer: no helper binary installed yet (Authenticode release signing requires a code-signing certificate)",
@@ -67,7 +75,7 @@ function authenticodeRow(binaryPath: string | undefined, run: WindowsProbeRunner
   }
   try {
     const out = run(
-      "powershell.exe",
+      resolveWindowsPowerShellPath(env),
       ["-NoProfile", "-NonInteractive", "-Command", AUTHENTICODE_SCRIPT],
       { env: { BROWX_DOCTOR_TARGET_PATH: binaryPath } },
     ).trim();
@@ -85,8 +93,19 @@ function authenticodeRow(binaryPath: string | undefined, run: WindowsProbeRunner
 }
 
 function sessionRow(env: NodeJS.ProcessEnv): Check {
-  const sessionName = env.SESSIONNAME?.trim() ?? "";
+  const get = (key: string): string | undefined => getEnvValue(env, key, "win32");
+  if (get("SSH_CONNECTION") || get("SSH_CLIENT") || get("SSH_TTY")) {
+    return warn(
+      "Windows session: SSH session (not an interactive desktop session)",
+      "run the desktop helper inside an interactive logged-on Windows console or RDP session.",
+    );
+  }
+  const sessionName = get("SESSIONNAME")?.trim() ?? "";
   if (!sessionName) {
+    // Windows Terminal and the VS Code terminal can leave SESSIONNAME unset.
+    if (get("WT_SESSION") || get("TERM_PROGRAM")) {
+      return info("Windows session: interactive terminal host (SESSIONNAME is unset)");
+    }
     return warn(
       "Windows session: SESSIONNAME is unset (likely non-interactive SSH or service session)",
       "run the desktop helper inside an interactive logged-on Windows session (for example a scheduled task with 'run only when user is logged on').",
@@ -104,9 +123,9 @@ function sessionRow(env: NodeJS.ProcessEnv): Check {
   );
 }
 
-function elevationRow(run: WindowsProbeRunner): Check {
+function elevationRow(run: WindowsProbeRunner, env: NodeJS.ProcessEnv): Check {
   try {
-    const out = run("whoami", ["/groups", "/fo", "csv", "/nh"]);
+    const out = run(windowsSystemToolPath("whoami.exe", env), ["/groups", "/fo", "csv", "/nh"]);
     // S-1-16-12288 is High Mandatory Level (elevated); S-1-16-16384 is System.
     if (out.includes("S-1-16-12288") || out.includes("S-1-16-16384")) {
       return warn(
@@ -175,13 +194,13 @@ export async function windowsDesktopHelperRows(deps: WindowsDoctorDeps = {}): Pr
   }
 
   // 2. Authenticode signer.
-  rows.push(authenticodeRow(binaryPath, run));
+  rows.push(authenticodeRow(binaryPath, run, ctx.env));
 
   // 3. Interactive console session.
   rows.push(sessionRow(ctx.env));
 
   // 4. Non-elevated integrity level.
-  rows.push(elevationRow(run));
+  rows.push(elevationRow(run, ctx.env));
 
   // 5. Windows build capture floor (1903 / 18362).
   rows.push(captureBuildRow(deps.osRelease ?? osRelease()));

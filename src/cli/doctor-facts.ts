@@ -24,6 +24,7 @@ import {
   type ResolvedFinding,
 } from "./doctor-findings.js";
 import type { MacosAppCheckDetail } from "./doctor-macos-daemon.js";
+import type { WindowsEnvProbe } from "./doctor-windows-env.js";
 import { realSystem, type ClientSystem } from "./init-clients.js";
 import { MACOS_APP_BUNDLE_ID, runCommand, type CommandRunner } from "./macos-app.js";
 import {
@@ -157,6 +158,8 @@ export interface CollectFactsInputs {
   readonly readRecord?: () => SetupRecordRead;
   readonly run?: CommandRunner;
   readonly lookupBinary?: ExecutableLookup;
+  /** Windows host facts and detail lines from `probeWindowsEnv`; absent off win32. */
+  readonly windowsEnv?: WindowsEnvProbe;
 }
 
 export interface CollectedDoctorState {
@@ -299,6 +302,11 @@ export function collectDoctorState(input: CollectFactsInputs): CollectedDoctorSt
         detailsByCode["credentials.provider-missing"] = [`provider=${spec.provider}`];
       }
     }
+  }
+
+  if (input.windowsEnv) {
+    Object.assign(facts, input.windowsEnv.facts);
+    Object.assign(detailsByCode, input.windowsEnv.detailsByCode);
   }
 
   if (clients.stale.length > 0) {

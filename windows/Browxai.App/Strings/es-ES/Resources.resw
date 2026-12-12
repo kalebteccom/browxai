@@ -240,6 +240,42 @@
   <data name="doctor.credentials.provider-missing.body" xml:space="preserve">
     <value>Las credenciales están activadas, pero la herramienta de línea de comandos del gestor de contraseñas no está instalada.</value>
   </data>
+  <data name="doctor.windows.long-paths-disabled.title" xml:space="preserve">
+    <value>Las rutas largas de Windows están desactivadas</value>
+  </data>
+  <data name="doctor.windows.long-paths-disabled.body" xml:space="preserve">
+    <value>La ruta del espacio de trabajo es larga o profunda y LongPathsEnabled está desactivado en Windows, así que los archivos anidados pueden no guardarse.</value>
+  </data>
+  <data name="doctor.windows.powershell-policy.title" xml:space="preserve">
+    <value>PowerShell bloquea el script de browxai</value>
+  </data>
+  <data name="doctor.windows.powershell-policy.body" xml:space="preserve">
+    <value>La política de ejecución de PowerShell bloquea el lanzador browxai.ps1 que instala npm.</value>
+  </data>
+  <data name="doctor.windows.path-shim-missing.title" xml:space="preserve">
+    <value>browxai.cmd no está en tu PATH</value>
+  </data>
+  <data name="doctor.windows.path-shim-missing.body" xml:space="preserve">
+    <value>Ninguna carpeta de tu PATH contiene browxai.cmd, así que el comando browxai no funcionará en una terminal nueva.</value>
+  </data>
+  <data name="doctor.windows.not-interactive-session.title" xml:space="preserve">
+    <value>Esta sesión no puede controlar apps de escritorio</value>
+  </data>
+  <data name="doctor.windows.not-interactive-session.body" xml:space="preserve">
+    <value>Este proceso se ejecuta por SSH, como servicio de Windows o en la sesión 0, donde windows-app no puede llegar al escritorio.</value>
+  </data>
+  <data name="doctor.windows.onedrive-workspace.title" xml:space="preserve">
+    <value>El espacio de trabajo está dentro de OneDrive</value>
+  </data>
+  <data name="doctor.windows.onedrive-workspace.body" xml:space="preserve">
+    <value>La sincronización de OneDrive puede bloquear archivos del perfil del navegador y de estado, y sube datos de sesión a la nube.</value>
+  </data>
+  <data name="doctor.windows.defender-quarantine-hint.title" xml:space="preserve">
+    <value>Seguridad de Windows puede bloquear el asistente de escritorio</value>
+  </data>
+  <data name="doctor.windows.defender-quarantine-hint.body" xml:space="preserve">
+    <value>El asistente de escritorio de Windows falta, está bloqueado o es una copia de desarrollo sin firma.</value>
+  </data>
   <data name="doctor.fix.install-node" xml:space="preserve">
     <value>Instala Node 22 o posterior desde nodejs.org y vuelve a ejecutar browxai.</value>
   </data>
@@ -272,6 +308,24 @@
   </data>
   <data name="doctor.fix.install-credentials-provider" xml:space="preserve">
     <value>Instala la herramienta de línea de comandos de {provider} o desactiva las credenciales.</value>
+  </data>
+  <data name="doctor.fix.windows-enable-long-paths" xml:space="preserve">
+    <value>Activa LongPathsEnabled en la configuración de FileSystem de Windows o mueve el espacio de trabajo a una carpeta más corta.</value>
+  </data>
+  <data name="doctor.fix.windows-powershell-policy" xml:space="preserve">
+    <value>Ejecuta Set-ExecutionPolicy -Scope CurrentUser RemoteSigned en PowerShell, o usa browxai.cmd.</value>
+  </data>
+  <data name="doctor.fix.windows-add-path-shim" xml:space="preserve">
+    <value>Añade la carpeta global de npm a tu PATH de usuario en Variables de entorno de Windows y abre una terminal nueva.</value>
+  </data>
+  <data name="doctor.fix.windows-interactive-session" xml:space="preserve">
+    <value>Ejecuta browxai desde una consola desbloqueada o una sesión de Escritorio remoto para usar windows-app.</value>
+  </data>
+  <data name="doctor.fix.windows-move-workspace-off-onedrive" xml:space="preserve">
+    <value>Mueve el espacio de trabajo y el perfil del navegador de browxai a una carpeta local fuera de OneDrive.</value>
+  </data>
+  <data name="doctor.fix.windows-defender-quarantine" xml:space="preserve">
+    <value>Revisa el Historial de protección de Seguridad de Windows por si el asistente está en cuarentena, o instala un asistente publicado con firma.</value>
   </data>
   <data name="doctor.lead.not-set-up" xml:space="preserve">
     <value>browxai aún no está configurado. Ejecuta {command}.</value>

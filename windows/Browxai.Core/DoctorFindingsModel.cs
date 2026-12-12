@@ -58,10 +58,17 @@ public sealed record DoctorFacts
     public int? DesktopAppsListed { get; init; }
     public bool? DesktopAtspiReachable { get; init; }
     public bool? CredentialsProviderFound { get; init; }
+    public bool? WindowsLongPathsEnabled { get; init; }
+    public bool? WindowsWorkspacePathLong { get; init; }
+    public bool? WindowsPowershellBlocksScripts { get; init; }
+    public bool? WindowsPathShimOnPath { get; init; }
+    public bool? WindowsInteractiveSession { get; init; }
+    public bool? WindowsOnedriveWorkspace { get; init; }
+    public bool? WindowsDefenderQuarantineHint { get; init; }
 }
 
 /// <summary>
-/// Evaluates the closed set of 30 doctor detectors against <see cref="DoctorFindingsRegistry.Specs"/>
+/// Evaluates the closed set of 36 doctor detectors against <see cref="DoctorFindingsRegistry.Specs"/>
 /// (exact parity with <c>src/doctor/findings-from.ts</c> and <c>test/fixtures/doctor/facts-to-findings.json</c>).
 /// </summary>
 public static class DoctorFindingsModel
@@ -112,6 +119,12 @@ public static class DoctorFindingsModel
         "desktop-no-apps" => IsDesktopOn(f) && f.DesktopAppsListed == 0,
         "atspi-unreachable" => IsDesktopOn(f) && f.DesktopAtspiReachable == false,
         "credentials-provider-missing" => HasEffectiveCapability(f, "credentials") && f.CredentialsProviderFound == false,
+        "windows-long-paths-disabled" => f.WindowsLongPathsEnabled == false && f.WindowsWorkspacePathLong == true,
+        "windows-powershell-policy-restricted" => f.WindowsPowershellBlocksScripts == true,
+        "windows-path-shim-missing" => f.WindowsPathShimOnPath == false,
+        "windows-not-interactive-session" => IsDesktopOn(f) && f.WindowsInteractiveSession == false,
+        "windows-onedrive-workspace" => f.WindowsOnedriveWorkspace == true,
+        "windows-defender-quarantine-hint" => f.WindowsDefenderQuarantineHint == true,
         _ => false,
     };
 
