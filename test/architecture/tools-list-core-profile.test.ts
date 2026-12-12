@@ -8,12 +8,13 @@
 // name through the same server. Nothing here opens a browser: the tools called are
 // answered or refused before a session exists.
 
-import { describe, it, expect, afterAll } from "vitest";
+import { describe, it, expect, afterAll, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createServer } from "../../src/server.js";
 import { CORE_TOOLS, TOOL_CATALOG_TOOL } from "../../src/util/tool-profile.js";
 import { registeredToolNames } from "./_surface.js";
@@ -230,7 +231,7 @@ describe("tool_catalog", () => {
     expect(body.requiredCapability).toBeUndefined();
   });
 
-  it("keeps its own schema tiny: one optional string with a one-line description", async () => {
+  it("keeps its own schema tiny: two optional arguments with one-line descriptions", async () => {
     const { client } = await connect({ toolProfile: "core", capabilities: DEFAULTS });
     const tool = (await client.listTools()).tools.find((t) => t.name === TOOL_CATALOG_TOOL);
     expect(tool).toBeDefined();
@@ -238,12 +239,117 @@ describe("tool_catalog", () => {
       string,
       { type?: string; description?: string }
     >;
-    expect(Object.keys(properties)).toEqual(["capability"]);
+    expect(Object.keys(properties)).toEqual(["capability", "load"]);
     expect(properties.capability?.type).toBe("string");
+    expect(properties.load?.type).toBe("array");
     expect(properties.capability?.description?.length).toBeLessThan(100);
+    expect(properties.load?.description?.length).toBeLessThan(100);
     expect(tool?.inputSchema.required ?? []).toEqual([]);
-    expect(JSON.stringify(properties).length).toBeLessThan(250);
-    expect(JSON.stringify(tool).length).toBeLessThan(900);
+    expect(JSON.stringify(properties).length).toBeLessThan(450);
+    expect(JSON.stringify(tool).length).toBeLessThan(1000);
+  });
+});
+
+describe("tool_catalog load (lazy loading)", () => {
+  const load = (client: Client, names: unknown) =>
+    client.callTool({ name: TOOL_CATALOG_TOOL, arguments: { load: names } });
+
+  /** Count `notifications/tools/list_changed` the client receives. */
+  function countListChanged(client: Client): { count: () => number } {
+    let n = 0;
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      n += 1;
+    });
+    return { count: () => n };
+  }
+
+  it("adds an omitted tool to tools/list and sends list_changed once", async () => {
+    const { client, server } = await connect({ toolProfile: "core", capabilities: DEFAULTS });
+    const changed = countListChanged(client);
+    expect(namesOf((await client.listTools()).tools)).not.toContain("get_config");
+    const res = await load(client, ["get_config", "snapshot"]);
+    expect(res.isError).not.toBe(true);
+    const body = bodyOf(res) as { loaded: string[]; alreadyListed: string[]; listChanged: boolean };
+    expect(body.loaded).toEqual(["get_config"]);
+    expect(body.alreadyListed).toEqual(["snapshot"]);
+    expect(body.listChanged).toBe(true);
+    await vi.waitFor(() => expect(changed.count()).toBe(1));
+    expect(namesOf((await client.listTools()).tools)).toContain("get_config");
+    expect(server.isToolListed("get_config")).toBe(true);
+    // The catalog no longer names it: the two read the same predicate.
+    const catalog = bodyOf(
+      await client.callTool({ name: TOOL_CATALOG_TOOL, arguments: {} }),
+    ) as unknown as CatalogBody;
+    expect(catalog.groups.flatMap((g) => g.tools.map((t) => t.name))).not.toContain("get_config");
+  });
+
+  it("sends no notice when nothing new was loaded", async () => {
+    const { client } = await connect({ toolProfile: "core", capabilities: DEFAULTS });
+    const changed = countListChanged(client);
+    const body = bodyOf(await load(client, ["click"])) as {
+      loaded: string[];
+      listChanged: boolean;
+    };
+    expect(body.loaded).toEqual([]);
+    expect(body.listChanged).toBe(false);
+    // A later load that does change the list is the first notice the client sees.
+    await load(client, ["get_config"]);
+    await vi.waitFor(() => expect(changed.count()).toBe(1));
+  });
+
+  it("refuses a tool whose capability is off, loads nothing, and the gate still refuses the call", async () => {
+    for (const toolList of ["enabled", "all"]) {
+      const { client } = await connect({ toolProfile: "core", toolList, capabilities: DEFAULTS });
+      const changed = countListChanged(client);
+      const res = await load(client, ["get_config", "eval_js"]);
+      expect(res.isError, toolList).toBe(true);
+      const text = JSON.stringify(res.content);
+      expect(text).toContain("eval_js (eval)");
+      expect(text).toContain("Nothing was loaded");
+      const names = namesOf((await client.listTools()).tools);
+      expect(names).not.toContain("eval_js");
+      expect(names).not.toContain("get_config");
+      expect(changed.count()).toBe(0);
+      const call = await client.callTool({ name: "eval_js", arguments: { expr: "1 + 1" } });
+      expect((bodyOf(call) as { requiredCapability?: string }).requiredCapability).toBe("eval");
+    }
+  });
+
+  it("refuses an unknown name, and capability together with load", async () => {
+    const { client } = await connect({ toolProfile: "core", capabilities: DEFAULTS });
+    for (const name of ["no_such_tool", "constructor"]) {
+      const res = await load(client, [name]);
+      expect(res.isError, name).toBe(true);
+      expect(JSON.stringify(res.content)).toContain(`no tool named ${name}`);
+    }
+    const both = await client.callTool({
+      name: TOOL_CATALOG_TOOL,
+      arguments: { capability: "none", load: ["get_config"] },
+    });
+    expect(both.isError).toBe(true);
+    expect(namesOf((await client.listTools()).tools)).not.toContain("get_config");
+  });
+
+  it("takes at most 200 names per call and says so", async () => {
+    const { client } = await connect({ toolProfile: "core", capabilities: DEFAULTS });
+    const res = await load(
+      client,
+      Array.from({ length: 201 }, () => "get_config"),
+    );
+    expect(res.isError).toBe(true);
+    expect(JSON.stringify(res.content)).toContain("at most 200 tool names");
+    expect(namesOf((await client.listTools()).tools)).not.toContain("get_config");
+  });
+
+  it("loads a tool whose capability the operator turned on", async () => {
+    const { client } = await connect({
+      toolProfile: "core",
+      capabilities: `${DEFAULTS},eval`,
+    });
+    expect(namesOf((await client.listTools()).tools)).not.toContain("eval_js");
+    const body = bodyOf(await load(client, ["eval_js"])) as { loaded: string[] };
+    expect(body.loaded).toEqual(["eval_js"]);
+    expect(namesOf((await client.listTools()).tools)).toContain("eval_js");
   });
 });
 

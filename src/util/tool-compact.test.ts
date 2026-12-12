@@ -265,4 +265,18 @@ describe("isProfileToolEntry", () => {
       expect(isProfileToolEntry({ name: "get_config" }, profile)).toBe(false);
     }
   });
+
+  it("keeps a tool the daemon marks as loaded, and only on a literal true", () => {
+    for (const profile of ["core", "agy-compact"] as const) {
+      expect(
+        isProfileToolEntry({ name: "get_config", _meta: { "browxai/loaded": true } }, profile),
+      ).toBe(true);
+      expect(
+        isProfileToolEntry({ name: "get_config", _meta: { "browxai/loaded": "true" } }, profile),
+      ).toBe(false);
+      expect(
+        isProfileToolEntry({ name: "get_config", _meta: { "browxai/loaded": false } }, profile),
+      ).toBe(false);
+    }
+  });
 });

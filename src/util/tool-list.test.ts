@@ -41,14 +41,14 @@ describe("createToolListing", () => {
 
   it("applies the declared capability of a plugin tool", () => {
     const listing = createToolListing("enabled", caps());
-    listing.notePluginTool("ns_read_thing", "read");
-    listing.notePluginTool("ns_eval_thing", "eval");
-    listing.notePluginTool("ns_plain_thing", undefined);
+    listing.notePluginTool("ns_read_thing", ["read"]);
+    listing.notePluginTool("ns_eval_thing", ["eval"]);
+    listing.notePluginTool("ns_plain_thing", []);
     expect(listing.isListed("ns_read_thing")).toBe(true);
     expect(listing.isListed("ns_eval_thing")).toBe(false);
     expect(listing.isListed("ns_plain_thing")).toBe(true);
     const withEval = createToolListing("enabled", caps("read,navigation,action,human,eval"));
-    withEval.notePluginTool("ns_eval_thing", "eval");
+    withEval.notePluginTool("ns_eval_thing", ["eval"]);
     expect(withEval.isListed("ns_eval_thing")).toBe(true);
   });
 });
@@ -66,14 +66,14 @@ describe("createToolListing with the core profile", () => {
 
   it("keeps plugin tools listed, whatever the profile", () => {
     const listing = createToolListing("all", caps(), "core");
-    listing.notePluginTool("ns_thing", "eval");
+    listing.notePluginTool("ns_thing", ["eval"]);
     expect(listing.isListed("ns_thing")).toBe(true);
   });
 
   it("applies the capability filter first: a plugin tool with its capability off stays out under enabled", () => {
     const listing = createToolListing("enabled", caps(), "core");
-    listing.notePluginTool("ns_eval_thing", "eval");
-    listing.notePluginTool("ns_plain_thing", undefined);
+    listing.notePluginTool("ns_eval_thing", ["eval"]);
+    listing.notePluginTool("ns_plain_thing", []);
     expect(listing.isListed("ns_eval_thing")).toBe(false);
     expect(listing.isListed("ns_plain_thing")).toBe(true);
   });
@@ -100,8 +100,8 @@ describe("createToolListing with the core profile", () => {
   it("applies the same narrow tool set and capability filter under agy-compact", () => {
     const readOnly = caps("read");
     const compact = createToolListing("enabled", readOnly, "agy-compact");
-    compact.notePluginTool("ns.eval_thing", "eval");
-    compact.notePluginTool("ns.plain_thing", undefined);
+    compact.notePluginTool("ns.eval_thing", ["eval"]);
+    compact.notePluginTool("ns.plain_thing", []);
     expect(compact.profile).toBe("agy-compact");
     expect(compact.isListed("snapshot")).toBe(true);
     expect(compact.isListed("click")).toBe(false);
@@ -109,5 +109,86 @@ describe("createToolListing with the core profile", () => {
     expect(compact.isListed(TOOL_CATALOG_TOOL)).toBe(true);
     expect(compact.isListed("ns.eval_thing")).toBe(false);
     expect(compact.isListed("ns.plain_thing")).toBe(true);
+  });
+});
+
+describe("createToolListing load (lazy loading)", () => {
+  it("adds a runnable tool the profile left out, and tells each listener once", () => {
+    const listing = createToolListing("enabled", caps(), "core");
+    const heard: string[] = [];
+    listing.onChange(() => heard.push("a"));
+    listing.onChange(() => heard.push("b"));
+    expect(listing.isListed("get_config")).toBe(false);
+    expect(listing.load(["get_config", "get_config"])).toEqual(["get_config"]);
+    expect(listing.isListed("get_config")).toBe(true);
+    expect(heard).toEqual(["a", "b"]);
+  });
+
+  it("returns nothing and tells no one when every tool is already listed", () => {
+    const listing = createToolListing("enabled", caps(), "core");
+    let heard = 0;
+    listing.onChange(() => heard++);
+    expect(listing.load(["snapshot", TOOL_CATALOG_TOOL])).toEqual([]);
+    expect(heard).toBe(0);
+  });
+
+  it("refuses a tool whose capability is off and loads none of the batch, in either toolList mode", () => {
+    for (const mode of ["enabled", "all"] as const) {
+      const listing = createToolListing(mode, caps(), "core");
+      let heard = 0;
+      listing.onChange(() => heard++);
+      expect(listing.isRunnable("eval_js")).toBe(false);
+      expect(() => listing.load(["get_config", "eval_js"])).toThrow(/eval_js/);
+      expect(listing.isListed("eval_js")).toBe(false);
+      expect(listing.isListed("get_config")).toBe(false);
+      expect(heard).toBe(0);
+    }
+  });
+
+  it("refuses a plugin tool whose declared capability is off", () => {
+    const listing = createToolListing("enabled", caps(), "core");
+    listing.notePluginTool("ns.eval_thing", ["eval"]);
+    expect(listing.isRunnable("ns.eval_thing")).toBe(false);
+    expect(() => listing.load(["ns.eval_thing"])).toThrow(/ns\.eval_thing/);
+  });
+
+  it("needs every capability a plugin tool declared, as the plugin gate does", () => {
+    const listing = createToolListing("enabled", caps(), "core");
+    listing.notePluginTool("ns.two", ["read", "eval"]);
+    listing.notePluginTool("ns.one", ["read"]);
+    expect(listing.isRunnable("ns.two")).toBe(false);
+    expect(listing.isListed("ns.two")).toBe(false);
+    expect(listing.isRunnable("ns.one")).toBe(true);
+    const withEval = createToolListing(
+      "enabled",
+      caps("read,navigation,action,human,eval"),
+      "core",
+    );
+    withEval.notePluginTool("ns.two", ["read", "eval"]);
+    expect(withEval.isRunnable("ns.two")).toBe(true);
+  });
+
+  it("loads a tool whose capability is on at start", () => {
+    const listing = createToolListing("enabled", caps("read,navigation,action,human,eval"), "core");
+    expect(listing.isLoaded("eval_js")).toBe(false);
+    expect(listing.load(["eval_js"])).toEqual(["eval_js"]);
+    expect(listing.isListed("eval_js")).toBe(true);
+    expect(listing.isLoaded("eval_js")).toBe(true);
+    expect(listing.isLoaded("snapshot")).toBe(false);
+  });
+
+  it("stops telling a listener after it unsubscribes, and keeps telling the rest when one throws", () => {
+    const listing = createToolListing("enabled", caps(), "core");
+    let kept = 0;
+    let dropped = 0;
+    listing.onChange(() => {
+      throw new Error("client gone");
+    });
+    const off = listing.onChange(() => dropped++);
+    listing.onChange(() => kept++);
+    off();
+    listing.load(["get_config"]);
+    expect(dropped).toBe(0);
+    expect(kept).toBe(1);
   });
 });

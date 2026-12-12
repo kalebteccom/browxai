@@ -9,12 +9,14 @@
 // (`src/sdk/transport-in-process.ts`). The per-tool handler does its own validation.
 
 import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
   type CallToolResult,
 } from "@modelcontextprotocol/sdk/types.js";
 import { NAME, VERSION, type createServer } from "../server.js";
+import type { ToolListing } from "../util/tool-list.js";
 import { isCompactProfile, type ToolProfile } from "../util/tool-profile.js";
 import { listedTool } from "./serve-listing.js";
 
@@ -24,15 +26,18 @@ export type ClientHandlers = Pick<
   "handlers" | "wireHandlers" | "isToolListed" | "registrations"
 > & {
   readonly toolProfile?: ToolProfile;
+  /** `tool_catalog` loads. A loaded tool is marked in its `_meta`, so a `browxai bridge`
+   *  profile projection keeps it, and each load sends this client `tools/list_changed`. */
+  readonly toolLoads?: Pick<ToolListing, "isLoaded" | "onChange">;
 };
 
 /** A new MCP server for one client connection, not yet connected to a transport. */
 export function createClientServer(browxai: ClientHandlers): McpServer {
-  // `listChanged`: the list is fixed for the life of this process, but a client behind
-  // `browxai bridge` outlives it. The bridge sends `notifications/tools/list_changed`
-  // when it reconnects to a restarted daemon, whose capabilities may differ. This
-  // server sends none itself. The stdio server declares the same, through the SDK's
-  // `McpServer`.
+  // `listChanged`: a `tool_catalog` load under the `core` or `agy-compact` profile adds
+  // tools to the listing, and this server then sends `notifications/tools/list_changed`
+  // to its client. A client behind `browxai bridge` also outlives the daemon, and the
+  // bridge sends the same notice when it reconnects to a restarted one. The stdio
+  // server declares the same, through the SDK's `McpServer`.
   const mcp = new McpServer(
     { name: NAME, version: VERSION },
     { capabilities: { tools: { listChanged: true } } },
@@ -47,7 +52,12 @@ export function createClientServer(browxai: ClientHandlers): McpServer {
   mcp.setRequestHandler(ListToolsRequestSchema, () => ({
     tools: Object.keys(browxai.handlers)
       .filter((name) => browxai.isToolListed(name))
-      .map((name) => listedTool(name, browxai.registrations.get(name), listOpts)),
+      .map((name) =>
+        listedTool(name, browxai.registrations.get(name), {
+          ...listOpts,
+          loaded: browxai.toolLoads?.isLoaded(name) === true,
+        }),
+      ),
   }));
   mcp.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
     // The wire form masks a thrown error's message for registered secrets, as the stdio
@@ -70,4 +80,29 @@ export function createClientServer(browxai: ClientHandlers): McpServer {
     return await handler(request.params.arguments ?? {});
   });
   return mcp;
+}
+
+/** Connect `mcp` to `transport`, then subscribe it to `tool_catalog` loads so its
+ *  client hears `tools/list_changed`. It subscribes only once the connection is up,
+ *  and unsubscribes when the connection closes, so a socket that dies early leaves no
+ *  listener behind. Returns the unsubscribe, for a caller that fails after this. */
+export async function connectClientServer(
+  mcp: McpServer,
+  browxai: Pick<ClientHandlers, "toolLoads">,
+  transport: Transport,
+): Promise<() => void> {
+  await mcp.connect(transport);
+  let off: (() => void) | undefined;
+  const unsubscribe = (): void => {
+    off?.();
+    off = undefined;
+  };
+  mcp.onclose = unsubscribe;
+  off = browxai.toolLoads?.onChange(() => {
+    void mcp.sendToolListChanged().catch(() => undefined);
+  });
+  // The transport may have closed between `connect` and here, and then `onclose` has
+  // already run.
+  if (mcp.transport === undefined) unsubscribe();
+  return unsubscribe;
 }

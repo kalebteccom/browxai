@@ -27,9 +27,9 @@ export interface PluginRuntimeDeps {
   server: McpServer;
   noteMetrics: (toolName: string, args: unknown, res: ToolResponse, startedAt: number) => void;
   noteDiagnostics: (toolName: string, args: unknown, res: ToolResponse, startedAt: number) => void;
-  /** Told the capability each plugin tool declared, so the default `toolList: "enabled"`
+  /** Told the capabilities each plugin tool declared, so the default `toolList: "enabled"`
    *  listing can leave out the plugin tools the server cannot run. */
-  notePluginTool?: (toolName: string, capability: Capability | undefined) => void;
+  notePluginTool?: (toolName: string, capabilities: readonly Capability[]) => void;
   /** Override app-context detection for capability hints. Defaults to `isRunningInMacosApp()`. */
   runningInApp?: boolean;
 }
@@ -97,10 +97,6 @@ export async function wirePluginRuntime(
 
   let pluginRecords: ReadonlyArray<PluginRecord> = [];
 
-  /** Per-plugin-tool capability map. Populated as the runtime registers
-   *  tools; `isToolEnabled` consults this first for namespaced tools and
-   *  falls back to the core map otherwise. */
-  const pluginToolCapability = new Map<string, Capability | undefined>();
   /** Every capability each plugin tool's plugin declared. The gate refuses a
    *  call when any one of them is off. */
   const pluginToolCapabilities = new Map<string, readonly Capability[]>();
@@ -155,8 +151,8 @@ export async function wirePluginRuntime(
     const input = toToolInput(name, def.inputSchema);
     const argSchema = pluginArgSchema(input);
     pluginToolCapabilities.set(name, capabilities as readonly Capability[]);
-    pluginToolCapability.set(name, capabilities[0] as Capability | undefined);
-    notePluginTool?.(name, pluginToolCapability.get(name));
+    // Every declared capability, since the plugin gate refuses when any one is off.
+    notePluginTool?.(name, capabilities as readonly Capability[]);
     pluginToolOwner.set(name, ownerPlugin);
     pluginToolDef.set(name, {
       description: def.description,

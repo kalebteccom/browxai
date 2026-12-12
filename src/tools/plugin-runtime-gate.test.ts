@@ -12,6 +12,9 @@ import { z } from "zod";
 import type { ToolHost, ToolResponse } from "./host.js";
 import type { RuntimeStartOptions } from "../plugin/host-hooks.js";
 import { log } from "../util/logging.js";
+import { resolveCapabilities, type Capability } from "../util/capabilities.js";
+import { createToolListing } from "../util/tool-list.js";
+import "./tool-metadata.js";
 
 type Handler = (args: unknown) => Promise<ToolResponse>;
 
@@ -57,7 +60,9 @@ vi.mock("../plugin/runtime.js", () => ({
 
 const { wirePluginRuntime } = await import("./plugin-runtime.js");
 
-async function wire(): Promise<Record<string, Handler>> {
+async function wire(
+  notePluginTool?: (tool: string, capabilities: readonly Capability[]) => void,
+): Promise<Record<string, Handler>> {
   vi.spyOn(log, "info").mockImplementation(() => undefined);
   vi.spyOn(log, "warn").mockImplementation(() => undefined);
   const toolHandlers: Record<string, Handler> = {};
@@ -75,6 +80,7 @@ async function wire(): Promise<Record<string, Handler>> {
     server: new McpServer({ name: "gate-test", version: "0.0.0" }),
     noteMetrics: () => undefined,
     noteDiagnostics: () => undefined,
+    ...(notePluginTool ? { notePluginTool } : {}),
   });
   return toolHandlers;
 }
@@ -112,5 +118,20 @@ describe("plugin tool wrapper", () => {
   it("keeps undeclared keys when the declaration sets additionalProperties", async () => {
     const h = await wire();
     expect(bodyOf(await h["one.loose"]!({ kind: "box", w: 3 }))).toEqual({ kind: "box", w: 3 });
+  });
+});
+
+describe("plugin tool listing", () => {
+  it("tells the listing every declared capability, so a tool with its second one off is not runnable", async () => {
+    const listing = createToolListing(
+      "enabled",
+      resolveCapabilities({ BROWX_CAPABILITIES: "read,navigation,action,human" }),
+      "core",
+    );
+    await wire(listing.notePluginTool);
+    expect(listing.isRunnable("one.echo")).toBe(true);
+    expect(listing.isRunnable("two.echo")).toBe(false);
+    expect(listing.isListed("two.echo")).toBe(false);
+    expect(() => listing.load(["two.echo"])).toThrow(/two\.echo/);
   });
 });

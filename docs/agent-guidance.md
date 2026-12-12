@@ -207,7 +207,9 @@ and its hint. A tool can also be missing from `tools/list` and still work:
 under the `core` profile (`toolProfile`), call `tool_catalog` to see what
 the listing leaves out. Its full reply is large, so pass `capability` with one
 group name to get only that group. Those tools answer a call by name through the same
-gate. A
+gate. To have them listed, call `tool_catalog` with `load` and the tool names: the
+server adds them to `tools/list` and sends a list-changed notice, with no restart.
+A tool whose capability is off can't be loaded. A
 `policy: …` block means a confirm hook held the action, and the flow isn't
 broken. Ask the human to answer it from the DevTools console context the
 prompt names (or on the operator channel, when the operator enabled it), or ask the operator to drop that hook or enable `self-approval` for an

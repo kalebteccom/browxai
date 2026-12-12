@@ -23,7 +23,7 @@ import { isHeadlessEnv } from "../util/config-store.js";
 import { redactedWindowsPipeLabel } from "../util/windows-pipe.js";
 import { PACKAGE_VERSION } from "../util/version.js";
 import { firstStartLine } from "./runtime-notes.js";
-import { createClientServer } from "./serve-client.js";
+import { connectClientServer, createClientServer } from "./serve-client.js";
 import { serveExit } from "./serve-exit.js";
 import { createDefaultWindowsPipeListener } from "./serve-windows-pipe.js";
 import {
@@ -165,10 +165,11 @@ function wireClientStream(
   drain: Drain | undefined,
 ): void {
   void (async () => {
+    let unsubscribe: (() => void) | undefined;
     try {
       const mcp = createClientServer(browxai);
       const transport = new SocketTransport(socket);
-      await mcp.connect(transport);
+      unsubscribe = await connectClientServer(mcp, browxai, transport);
       const conn = {
         close: async () => {
           await mcp.close().catch(() => undefined);
@@ -182,6 +183,7 @@ function wireClientStream(
         drain?.activity();
       });
     } catch (err) {
+      unsubscribe?.();
       log.error(
         "browxai serve: could not set up this client connection, so it was closed. The server is still running.",
         {
