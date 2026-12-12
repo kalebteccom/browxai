@@ -17,6 +17,7 @@ import { existsSync, readFileSync } from "node:fs";
 import {
   buildSafeCmdShimSpawn,
   findOnWin32Path,
+  isWin32DriveAbsoluteDir,
   unwrapNpmCmdShim,
   type Win32SpawnSpec,
 } from "./win32-fs.js";
@@ -115,11 +116,27 @@ export interface RunArgvOptions {
   readonly readFile?: (path: string) => string;
 }
 
-/** Resolve a credential CLI argv for `platform`. On Windows, avoids Node 22+
- *  `EINVAL` on `.cmd`/`.bat` shims (e.g. npm-installed `bw.cmd`) by unwrapping
- *  npm `.cmd` shims directly to `node.exe <script.js>` (zero `cmd.exe`), and
- *  falling back to `%SystemRoot%\System32\cmd.exe /d /s /c` only for non-npm
- *  shims after validating args. */
+/** The error for a credential CLI that has no absolute path on Windows. It
+ *  carries `ENOENT` so providers show their install hint, and names the
+ *  configured command only, never an argument. */
+function win32CommandNotFound(command: string): NodeJS.ErrnoException {
+  const err: NodeJS.ErrnoException = new Error(
+    `spawn ${command} ENOENT: not found as an absolute path or on PATH`,
+  );
+  err.code = "ENOENT";
+  return err;
+}
+
+/** Resolve a credential CLI argv for `platform`. On Windows the result always
+ *  names an absolute executable: a bare name handed to spawn lets Windows
+ *  search the current directory before `PATH`. A drive-absolute command is
+ *  used as given. A bare name (with or without `.exe`, `.cmd` or `.bat`) is
+ *  looked up on drive-absolute `PATH` entries only. Anything else, a relative
+ *  path or a name with no match, throws an `ENOENT` error. Node 22+ refuses
+ *  to spawn `.cmd`/`.bat` shims, so an npm shim (e.g. `bw.cmd`) is unwrapped
+ *  to `node.exe <script.js>` with no `cmd.exe`, and any other shim runs
+ *  through `%SystemRoot%\System32\cmd.exe /d /s /c` after its arguments are
+ *  checked. */
 export function resolveWin32Argv(
   argv: readonly string[],
   opts: {
@@ -141,16 +158,28 @@ export function resolveWin32Argv(
   const resolveShim = (shimPath: string): Win32SpawnSpec =>
     unwrapNpmCmdShim(shimPath, args, { execPath, exists, readFile }) ??
     buildSafeCmdShimSpawn(shimPath, args, env);
-  if (/\.(cmd|bat)$/i.test(command)) {
-    return resolveShim(command);
+  const isShim = (p: string): boolean => /\.(cmd|bat)$/i.test(p);
+
+  const normalized = command.replace(/\//g, "\\");
+  if (isWin32DriveAbsoluteDir(normalized)) {
+    return isShim(normalized) ? resolveShim(normalized) : { command: normalized, args };
   }
-  if (!command.includes("\\") && !command.includes("/") && !/\.exe$/i.test(command)) {
-    const exe = findOnWin32Path(command, [".exe"], env, exists);
-    if (exe) return { command: exe, args };
-    const shim = findOnWin32Path(command, [".cmd", ".bat"], env, exists);
-    if (shim) return resolveShim(shim);
+  if (normalized.includes("\\") || normalized.includes(":") || normalized.length === 0) {
+    throw win32CommandNotFound(command);
   }
-  return { command, args };
+  const ext = /\.(exe|cmd|bat)$/i.exec(normalized)?.[0];
+  const base = ext ? normalized.slice(0, -ext.length) : normalized;
+  const exe =
+    ext === undefined || ext.toLowerCase() === ".exe"
+      ? findOnWin32Path(base, [".exe"], env, exists)
+      : undefined;
+  if (exe) return { command: exe, args };
+  const shim =
+    ext === undefined || ext.toLowerCase() !== ".exe"
+      ? findOnWin32Path(base, ext ? [ext] : [".cmd", ".bat"], env, exists)
+      : undefined;
+  if (shim) return resolveShim(shim);
+  throw win32CommandNotFound(command);
 }
 
 /** Spawn a process with fixed argv (no shell). Returns combined result.
