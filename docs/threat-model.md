@@ -1259,7 +1259,7 @@ the same gate refusal and hint.
 
 - `credentials`, default **off**. Tools: `get_totp`, `get_credential`.
 
-  Pluggable hook into an operator-configured credentials / TOTP vault. Provider is selected per-deployment via `BROWX_CREDENTIALS_PROVIDER`, and is **never bundled**, never auto-installed, never auto-purchased. Default backend is `oathtool` (self-managed seeds, no paid dependency); opt-in providers `1password` / `bitwarden` / `lastpass` shell out to the matching CLI which the operator authenticates out-of-band. `get_credential` ADDITIONALLY requires the `secrets` capability: the looked-up password is auto-registered into the per-session registry under `<PASSWORD_<account>>` and masked across every egress sink; without `secrets`, the lookup returns the standard capability refusal (`requiredCapability: "secrets"`) before the vault is asked, and no cleartext. The registered password is scoped to the account's `BROWX_CREDENTIAL_ORIGINS` list, so it is only materialised into a frame on one of those origins. An account with no entry there is refused before the vault is asked; the page the session is on never decides where a password may go. `get_totp` returns the 6-8 digit code in plaintext (single-use and short-lived, so masking buys little while complicating the verify-step flow). All shell invocations use fixed argv (no shell interpolation, account name passed as a discrete argv element after `--`). On Windows, where Node refuses to spawn a `.cmd` file directly, an npm `.cmd` shim (such as `bw.cmd`) is read and run as `node.exe` on its script, with no `cmd.exe`. Any other `.cmd` or `.bat` shim runs through System32 `cmd.exe /d /s /c`, and only when the shim path and every argument are free of cmd metacharacters (`& | < > ^ % ! " ( )`), control characters and a trailing backslash; otherwise the call is refused, and the refusal names the argument position and never its value. `PATH` lookups for the CLI skip relative, drive-relative and UNC entries. `account` must match `^[A-Za-z0-9][A-Za-z0-9 ._@+:/-]{0,127}$`, so it never starts with `-`. Loud one-time warning at server boot. Same posture class as `eval` / `network-body` / `secrets`.
+  Pluggable hook into an operator-configured credentials / TOTP vault. Provider is selected per-deployment via `BROWX_CREDENTIALS_PROVIDER`, and is **never bundled**, never auto-installed, never auto-purchased. Default backend is `oathtool` (self-managed seeds, no paid dependency); opt-in providers `1password` / `bitwarden` / `lastpass` shell out to the matching CLI which the operator authenticates out-of-band. `get_credential` ADDITIONALLY requires the `secrets` capability: the looked-up password is auto-registered into the per-session registry under `<PASSWORD_<account>>` and masked across every egress sink; without `secrets`, the lookup returns the standard capability refusal (`requiredCapability: "secrets"`) before the vault is asked, and no cleartext. The registered password is scoped to the account's `BROWX_CREDENTIAL_ORIGINS` list, so it is only materialised into a frame on one of those origins. An account with no entry there is refused before the vault is asked; the page the session is on never decides where a password may go. `get_totp` returns the 6-8 digit code in plaintext (single-use and short-lived, so masking buys little while complicating the verify-step flow). All shell invocations use fixed argv (no shell interpolation, account name passed as a discrete argv element after `--`). On Windows, where Node refuses to spawn a `.cmd` file directly, an npm `.cmd` shim (such as `bw.cmd`) is read and run as `node.exe` on its script, with no `cmd.exe`. Any other `.cmd` or `.bat` shim runs through System32 `cmd.exe /d /s /c`, and only when the shim path and every argument are free of cmd metacharacters (`& | < > ^ % ! " ( )`), control characters and a trailing backslash; otherwise the call is refused, and the refusal names the argument position and never its value. On Windows the CLI is never handed to the OS as a bare name, since Windows would search the current directory first: a configured drive-absolute path is used as given, a bare name (with or without `.exe`, `.cmd` or `.bat`) is looked up on drive-absolute `PATH` entries only, and a relative path or a name with no match is refused with an `ENOENT` error that names the command and no argument. `account` must match `^[A-Za-z0-9][A-Za-z0-9 ._@+:/-]{0,127}$`, so it never starts with `-`. Loud one-time warning at server boot. Same posture class as `eval` / `network-body` / `secrets`.
 
 - `extensions`, default **off**. Tools: `extensions_install`, `extensions_list`, `extensions_reload`, `extensions_trigger`, `extensions_uninstall`.
 
@@ -1413,11 +1413,12 @@ get the same check. `chrome start` and `chrome login` now run Chrome on
 the PID from `chrome.pid` and confirms the process is Chrome on the profile
 directory `start` recorded in `chrome.profile`, by its command line, before
 sending any signal, and again before a SIGKILL. On Windows it reads the command
-line through `Win32_Process` (System32 PowerShell, with `tasklist` as fallback),
-asks Chrome to close with `taskkill`, and escalates to `taskkill /F /T` only when
-the full command line still names that profile directory: a bare `chrome.exe`
-from `tasklist`, which carries no arguments, is not enough to force-kill a
-process tree; `asset_export` creates files exclusively and
+line through `Win32_Process` (System32 PowerShell with UTF-8 output, with
+`tasklist` as fallback) and needs that command line to name the profile
+directory before any signal. A bare `chrome.exe` from `tasklist` carries no
+arguments, so `stop` refuses it, even for the graceful close. It asks Chrome to
+close with `taskkill`, checks the command line again before `taskkill /F /T`,
+and once more before the last-resort kill when the forced `taskkill` fails; `asset_export` creates files exclusively and
 never replaces an existing one. `profile_restore` copies a snapshot over a profile, so it also
 checks provenance: each snapshot carries a manifest with a digest of its files,
 MACed with a key kept in the workspace, and a snapshot without a valid manifest,
@@ -1499,11 +1500,26 @@ another user. A missing directory is created `0700`, re-checked after creation
 descriptor opened with `O_NOFOLLOW`. Windows has no mode bits to set, so there a
 `BROWX_DEFAULT_PROFILE` or `BROWX_WORKSPACE` directory that browxai creates
 outside `%USERPROFILE%` and `%LOCALAPPDATA%` gets its inherited ACL removed and
-one full-control grant for the current user, through System32 `icacls.exe`. When
-`icacls.exe` cannot run, or the user name holds characters it cannot take, the
-start logs a warning with the `icacls` command to run by hand. An existing
-profile directory outside those two folders gets the same warning, and its ACL
-is left as it is. Inside them the directory inherits the user's private ACL.
+one full-control grant for the current user's SID, through System32 `icacls.exe`.
+The SID comes from System32 `whoami.exe /user`, which reads the process token,
+so `USERNAME` and `USERDOMAIN` play no part. This step is best effort and never
+stops the start. When the SID cannot be read, `icacls` does not run at all,
+because removing inheritance with no grant would lock the user out. When the SID
+cannot be read or `icacls` fails, the start logs a warning with the `icacls`
+command to run by hand, and the directory keeps the ACL it inherited from its
+parent, which may let other users read it. A `BROWX_WORKSPACE` or
+`BROWX_DEFAULT_PROFILE` that already exists outside those two folders keeps its
+ACL as it is, and the start logs a warning that says so and asks the operator to
+check that only their user can read it. Inside them the directory inherits the
+user's private ACL.
+
+The Windows system tools that the paths above run (`powershell.exe`,
+`taskkill.exe`, `tasklist.exe`, `icacls.exe`, `whoami.exe`, `cmd.exe`,
+`clip.exe`) is spawned by absolute path under `%SystemRoot%\System32`. browxai
+reads `SystemRoot`, then `WINDIR`, from its own environment, checks that the
+value is a drive-absolute path with no `.` or `..` segment and no UNC prefix, and
+otherwise uses `C:\Windows`. Those variables are trusted at the operator's level,
+like `PATH`: whoever sets browxai's environment can already choose what it runs.
 
 The `confirmRequired` set lists actions that block on `await_human` before
 executing, regardless of capability:
