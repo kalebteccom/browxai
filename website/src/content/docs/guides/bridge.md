@@ -81,8 +81,9 @@ claude mcp add browxai --scope user -- browxai bridge --socket /tmp/browxai/daem
 ```
 
 `BROWX_SOCKET` in the entry's `env` works in place of the flag. This route works
-on Linux as it does on macOS. On Windows the socket is a named pipe, which is
-untested.
+on Linux as it does on macOS. On Windows it is refused: `browxai serve` exits 2
+there, and the bridge refuses a named pipe, until a signed helper release is
+pinned. The [Windows guide](/guides/windows/#what-is-refused) says why.
 
 ## What the clients share
 

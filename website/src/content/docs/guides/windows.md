@@ -278,7 +278,7 @@ The client side has the same dependency. `browxai bridge`, `browxai call`,
 a Windows pipe only through the same pinned helper, which verifies the server's
 SID before a byte leaves Node. With no pin they refuse. The
 [bridge](/guides/bridge/) and [shell route](/guides/shell-route/) guides describe
-the POSIX socket route. Their Windows notes predate this refusal.
+the POSIX socket route.
 
 The way to use several MCP clients on one Windows machine today is one stdio
 server per client, with a distinct `profile` or `mode: "incognito"` for each
