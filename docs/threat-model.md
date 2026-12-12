@@ -1259,7 +1259,7 @@ the same gate refusal and hint.
 
 - `credentials`, default **off**. Tools: `get_totp`, `get_credential`.
 
-  Pluggable hook into an operator-configured credentials / TOTP vault. Provider is selected per-deployment via `BROWX_CREDENTIALS_PROVIDER`, and is **never bundled**, never auto-installed, never auto-purchased. Default backend is `oathtool` (self-managed seeds, no paid dependency); opt-in providers `1password` / `bitwarden` / `lastpass` shell out to the matching CLI which the operator authenticates out-of-band. `get_credential` ADDITIONALLY requires the `secrets` capability: the looked-up password is auto-registered into the per-session registry under `<PASSWORD_<account>>` and masked across every egress sink; without `secrets`, the lookup returns the standard capability refusal (`requiredCapability: "secrets"`) before the vault is asked, and no cleartext. The registered password is scoped to the account's `BROWX_CREDENTIAL_ORIGINS` list, so it is only materialised into a frame on one of those origins. An account with no entry there is refused before the vault is asked; the page the session is on never decides where a password may go. `get_totp` returns the 6-8 digit code in plaintext (single-use and short-lived, so masking buys little while complicating the verify-step flow). All shell invocations use fixed argv (no shell interpolation, account name passed as a discrete argv element after `--`). `account` must match `^[A-Za-z0-9][A-Za-z0-9 ._@+:/-]{0,127}$`, so it never starts with `-`. Loud one-time warning at server boot. Same posture class as `eval` / `network-body` / `secrets`.
+  Pluggable hook into an operator-configured credentials / TOTP vault. Provider is selected per-deployment via `BROWX_CREDENTIALS_PROVIDER`, and is **never bundled**, never auto-installed, never auto-purchased. Default backend is `oathtool` (self-managed seeds, no paid dependency); opt-in providers `1password` / `bitwarden` / `lastpass` shell out to the matching CLI which the operator authenticates out-of-band. `get_credential` ADDITIONALLY requires the `secrets` capability: the looked-up password is auto-registered into the per-session registry under `<PASSWORD_<account>>` and masked across every egress sink; without `secrets`, the lookup returns the standard capability refusal (`requiredCapability: "secrets"`) before the vault is asked, and no cleartext. The registered password is scoped to the account's `BROWX_CREDENTIAL_ORIGINS` list, so it is only materialised into a frame on one of those origins. An account with no entry there is refused before the vault is asked; the page the session is on never decides where a password may go. `get_totp` returns the 6-8 digit code in plaintext (single-use and short-lived, so masking buys little while complicating the verify-step flow). All shell invocations use fixed argv (no shell interpolation, account name passed as a discrete argv element after `--`). On Windows, where Node refuses to spawn a `.cmd` file directly, an npm `.cmd` shim (such as `bw.cmd`) is read and run as `node.exe` on its script, with no `cmd.exe`. Any other `.cmd` or `.bat` shim runs through System32 `cmd.exe /d /s /c`, and only when the shim path and every argument are free of cmd metacharacters (`& | < > ^ % ! " ( )`), control characters and a trailing backslash; otherwise the call is refused, and the refusal names the argument position and never its value. `PATH` lookups for the CLI skip relative, drive-relative and UNC entries. `account` must match `^[A-Za-z0-9][A-Za-z0-9 ._@+:/-]{0,127}$`, so it never starts with `-`. Loud one-time warning at server boot. Same posture class as `eval` / `network-body` / `secrets`.
 
 - `extensions`, default **off**. Tools: `extensions_install`, `extensions_list`, `extensions_reload`, `extensions_trigger`, `extensions_uninstall`.
 
@@ -1279,7 +1279,7 @@ the same gate refusal and hint.
 
 - `clipboard`, default **off**. Tools: none, this one is a behaviour gate on `shortcut`.
 
-  Per-session clipboard model for `shortcut` copy, cut and paste chords. Each session keeps its own buffer. The shared OS clipboard is written only at the moment of a copy, cut or paste command (`pbcopy` on macOS, `clip` on Windows, `xclip` on Linux, fixed argv, content over stdin) and is never read back into a session, so one session cannot pick up what a person or another session put there. With the capability off, `shortcut` still reports what the page handled and leaves the OS clipboard alone. On the desktop-app engines (`macos-app`, `windows-app`, `linux-app`) `press` and `shortcut` are gated together: both send key events to the target app, which uses the OS clipboard itself, so the per-session buffer and this capability do not apply to either. A paste chord in an allowlisted app pastes whatever a person last copied. Both sit behind `native-desktop`, the app allowlist, the human-first check, the foreground fence and the input rate limit, and a `<NAME>` alias is refused before anything is sent.
+  Per-session clipboard model for `shortcut` copy, cut and paste chords. Each session keeps its own buffer. The shared OS clipboard is written only at the moment of a copy, cut or paste command (`pbcopy` on macOS, `clip.exe` from System32 on Windows with UTF-16LE input, `xclip` on Linux, fixed argv, content over stdin) and is never read back into a session, so one session cannot pick up what a person or another session put there. With the capability off, `shortcut` still reports what the page handled and leaves the OS clipboard alone. On the desktop-app engines (`macos-app`, `windows-app`, `linux-app`) `press` and `shortcut` are gated together: both send key events to the target app, which uses the OS clipboard itself, so the per-session buffer and this capability do not apply to either. A paste chord in an allowlisted app pastes whatever a person last copied. Both sit behind `native-desktop`, the app allowlist, the human-first check, the foreground fence and the input rate limit, and a `<NAME>` alias is refused before anything is sent.
 
 - `file-io`, default **off**. Tools: `upload_file`, `drop_files`, `download_get`, `downloads_capture`, `fs_picker_respond`, `screenshot_on`, `screenshot_schedule`, `page_archive`, `asset_export`, `dom_export`, `element_export`, `get_video`, `stop_video`, the `path` argument of `screenshot`, and a `file:` URL passed to `navigate`. Also the tools under `action`, `read` or `human` that write a workspace file: `pdf_save`, `heap_snapshot`, `perf_start` and `perf_stop`, `perf_audit`, `layout_thrash_trace`, `start_har`, `artifact_save`, `auth_save` (the `.auth-states/` slot), `profile_snapshot` (the `profile-snapshots/` copy), `open_session` with `har` or `recordVideo`, and the `path` argument of `dump_storage_state` and `export_playwright_script`. Each keeps its own capability and adds `file-io` for the write.
 
@@ -1412,7 +1412,12 @@ get the same check. `chrome start` and `chrome login` now run Chrome on
 `profile/`, or `profiles/<name>` with `--profile`. `browxai chrome stop` reads
 the PID from `chrome.pid` and confirms the process is Chrome on the profile
 directory `start` recorded in `chrome.profile`, by its command line, before
-sending any signal, and again before a SIGKILL; `asset_export` creates files exclusively and
+sending any signal, and again before a SIGKILL. On Windows it reads the command
+line through `Win32_Process` (System32 PowerShell, with `tasklist` as fallback),
+asks Chrome to close with `taskkill`, and escalates to `taskkill /F /T` only when
+the full command line still names that profile directory: a bare `chrome.exe`
+from `tasklist`, which carries no arguments, is not enough to force-kill a
+process tree; `asset_export` creates files exclusively and
 never replaces an existing one. `profile_restore` copies a snapshot over a profile, so it also
 checks provenance: each snapshot carries a manifest with a digest of its files,
 MACed with a key kept in the workspace, and a snapshot without a valid manifest,
@@ -1491,7 +1496,14 @@ contract doesn't cover. The start fails on a relative path, the filesystem root,
 the home directory itself, a symlink, a non-directory, or a directory owned by
 another user. A missing directory is created `0700`, re-checked after creation
 (a path that turned into a symlink in between is refused), and chmodded through a
-descriptor opened with `O_NOFOLLOW`.
+descriptor opened with `O_NOFOLLOW`. Windows has no mode bits to set, so there a
+`BROWX_DEFAULT_PROFILE` or `BROWX_WORKSPACE` directory that browxai creates
+outside `%USERPROFILE%` and `%LOCALAPPDATA%` gets its inherited ACL removed and
+one full-control grant for the current user, through System32 `icacls.exe`. When
+`icacls.exe` cannot run, or the user name holds characters it cannot take, the
+start logs a warning with the `icacls` command to run by hand. An existing
+profile directory outside those two folders gets the same warning, and its ACL
+is left as it is. Inside them the directory inherits the user's private ACL.
 
 The `confirmRequired` set lists actions that block on `await_human` before
 executing, regardless of capability:
