@@ -105,6 +105,8 @@ export async function createServer(opts: StartOptions = {}): Promise<{
    *  settings. A tool is left out when `toolList` is `enabled` (the default) and its
    *  capability is off, or when `toolProfile` narrows the listing. */
   isToolListed: (tool: string) => boolean;
+  /** Run `listener` when a `tool_catalog` load adds tools to the listing. Returns an unsubscribe. */
+  onToolListChanged: (listener: () => void) => () => void;
   /** The resolved `toolProfile` active for this server process. */
   toolProfile: ToolProfile;
   /** Each core tool's registered description, capability and schema (no plugin tools). */
@@ -363,7 +365,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
 
   // The discovery tool registers last, so it sees plugin tools too. The `full`
   // profile lists everything, so it does not register there.
-  if (isCoreSetProfile(toolProfile)) registerToolCatalogTool(host, listing.isListed, toolProfile);
+  if (isCoreSetProfile(toolProfile)) registerToolCatalogTool(host, listing, toolProfile, server);
 
   return {
     start: async (inner?: Transport) => {
@@ -378,6 +380,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
     },
     openSessions: () => registry.list().length,
     isToolListed: listing.isListed,
+    onToolListChanged: listing.onChange,
     toolProfile,
     registrations: host.registrations,
     handlers: toolHandlers,

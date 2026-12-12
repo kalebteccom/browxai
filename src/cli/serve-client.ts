@@ -24,15 +24,17 @@ export type ClientHandlers = Pick<
   "handlers" | "wireHandlers" | "isToolListed" | "registrations"
 > & {
   readonly toolProfile?: ToolProfile;
+  /** Subscribe to `tool_catalog` loads, so this client hears `tools/list_changed`. */
+  readonly onToolListChanged?: (listener: () => void) => () => void;
 };
 
 /** A new MCP server for one client connection, not yet connected to a transport. */
 export function createClientServer(browxai: ClientHandlers): McpServer {
-  // `listChanged`: the list is fixed for the life of this process, but a client behind
-  // `browxai bridge` outlives it. The bridge sends `notifications/tools/list_changed`
-  // when it reconnects to a restarted daemon, whose capabilities may differ. This
-  // server sends none itself. The stdio server declares the same, through the SDK's
-  // `McpServer`.
+  // `listChanged`: a `tool_catalog` load under the `core` or `agy-compact` profile adds
+  // tools to the listing, and this server then sends `notifications/tools/list_changed`
+  // to its client. A client behind `browxai bridge` also outlives the daemon, and the
+  // bridge sends the same notice when it reconnects to a restarted one. The stdio
+  // server declares the same, through the SDK's `McpServer`.
   const mcp = new McpServer(
     { name: NAME, version: VERSION },
     { capabilities: { tools: { listChanged: true } } },
@@ -69,5 +71,9 @@ export function createClientServer(browxai: ClientHandlers): McpServer {
     }
     return await handler(request.params.arguments ?? {});
   });
+  const unsubscribe = browxai.onToolListChanged?.(() => {
+    void mcp.sendToolListChanged().catch(() => undefined);
+  });
+  mcp.onclose = () => unsubscribe?.();
   return mcp;
 }

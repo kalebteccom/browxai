@@ -9,14 +9,22 @@
 //
 // The capability behind each tool is the one the call-time gate reads:
 // `isToolEnabled` for core tools, and the capability a plugin declared for its own
-// tools. Capabilities are read once at server start, so the answer does not change
-// while the server runs and the server sends no `tools/list_changed` notification.
-// `browxai bridge` sends one to its client after it reconnects to a restarted daemon.
+// tools. Capabilities are read once at server start, so the capability answer does
+// not change while the server runs. `browxai bridge` sends `tools/list_changed` to its
+// client after it reconnects to a restarted daemon.
 //
 // The `toolProfile` key (src/util/tool-profile.ts) narrows the same listing. A tool
 // is listed when it passes the `toolList` mode first and then the profile, so `core`
 // or `agy-compact` with `toolList: all` lists the core tools even where their
 // capability is off.
+//
+// Lazy loading: under `core` or `agy-compact`, `tool_catalog` can add tools the profile
+// left out to the listing while the server runs (`load`). Only a tool whose capability
+// is on can be loaded, in either `toolList` mode, so loading never lists a tool the
+// server cannot run. A loaded tool stays listed until the server stops, and every
+// listener registered with `onChange` hears about it, so each connected client gets a
+// `notifications/tools/list_changed`. The set is per process: in a `browxai serve`
+// daemon a load shows in every connected client's listing, as the profile itself does.
 
 import {
   capabilityMissing,
@@ -56,6 +64,15 @@ export interface ToolListing {
   isListed: (tool: string) => boolean;
   /** Record the capability a plugin declared for one of its tools. */
   notePluginTool: (tool: string, capability: Capability | undefined) => void;
+  /** Whether the call-time gate lets this tool run: its capability (or the one its
+   *  plugin declared) is on. Independent of the `toolList` mode and the profile. */
+  isRunnable: (tool: string) => boolean;
+  /** Add tools the profile left out to the listing. Each must be runnable, or nothing
+   *  is added and this throws. Returns the names that were not listed before; when
+   *  there is one or more, every `onChange` listener runs once. */
+  load: (tools: readonly string[]) => string[];
+  /** Run `listener` after each `load` that changed the listing. Returns an unsubscribe. */
+  onChange: (listener: () => void) => () => void;
 }
 
 export function createToolListing(
@@ -64,23 +81,52 @@ export function createToolListing(
   profile: ToolProfile = "full",
 ): ToolListing {
   const pluginTools = new Map<string, Capability | undefined>();
-  const passesMode = (tool: string): boolean => {
-    if (mode === "all") return true;
+  const loaded = new Set<string>();
+  const listeners = new Set<() => void>();
+  const isRunnable = (tool: string): boolean => {
     if (pluginTools.has(tool)) {
       const capability = pluginTools.get(tool);
       return capability === undefined || !capabilityMissing(capability, caps);
     }
     return isToolEnabled(tool, caps);
   };
+  const passesMode = (tool: string): boolean => mode === "all" || isRunnable(tool);
   // Plugin tools stay listed under every profile: the operator installed them on purpose.
   const passesProfile = (tool: string): boolean =>
-    profile === "full" || pluginTools.has(tool) || tool === TOOL_CATALOG_TOOL || isCoreTool(tool);
+    profile === "full" ||
+    pluginTools.has(tool) ||
+    tool === TOOL_CATALOG_TOOL ||
+    isCoreTool(tool) ||
+    loaded.has(tool);
+  const isListed = (tool: string): boolean => passesMode(tool) && passesProfile(tool);
   return {
     mode,
     profile,
-    isListed: (tool) => passesMode(tool) && passesProfile(tool),
+    isListed,
     notePluginTool: (tool, capability) => {
       pluginTools.set(tool, capability);
+    },
+    isRunnable,
+    load: (tools) => {
+      const blocked = tools.filter((tool) => !isRunnable(tool));
+      if (blocked.length > 0)
+        throw new Error(`cannot load ${blocked.join(", ")}: the capability is off`);
+      const added = [...new Set(tools)].filter((tool) => !isListed(tool));
+      for (const tool of added) loaded.add(tool);
+      // A listener that throws (a client gone mid-send) must not keep the rest from hearing.
+      if (added.length > 0)
+        for (const listener of [...listeners]) {
+          try {
+            listener();
+          } catch {
+            // The listing changed either way; the client reads it on its next tools/list.
+          }
+        }
+      return added;
+    },
+    onChange: (listener) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
     },
   };
 }

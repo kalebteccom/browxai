@@ -111,3 +111,65 @@ describe("createToolListing with the core profile", () => {
     expect(compact.isListed("ns.plain_thing")).toBe(true);
   });
 });
+
+describe("createToolListing load (lazy loading)", () => {
+  it("adds a runnable tool the profile left out, and tells each listener once", () => {
+    const listing = createToolListing("enabled", caps(), "core");
+    const heard: string[] = [];
+    listing.onChange(() => heard.push("a"));
+    listing.onChange(() => heard.push("b"));
+    expect(listing.isListed("get_config")).toBe(false);
+    expect(listing.load(["get_config", "get_config"])).toEqual(["get_config"]);
+    expect(listing.isListed("get_config")).toBe(true);
+    expect(heard).toEqual(["a", "b"]);
+  });
+
+  it("returns nothing and tells no one when every tool is already listed", () => {
+    const listing = createToolListing("enabled", caps(), "core");
+    let heard = 0;
+    listing.onChange(() => heard++);
+    expect(listing.load(["snapshot", TOOL_CATALOG_TOOL])).toEqual([]);
+    expect(heard).toBe(0);
+  });
+
+  it("refuses a tool whose capability is off and loads none of the batch, in either toolList mode", () => {
+    for (const mode of ["enabled", "all"] as const) {
+      const listing = createToolListing(mode, caps(), "core");
+      let heard = 0;
+      listing.onChange(() => heard++);
+      expect(listing.isRunnable("eval_js")).toBe(false);
+      expect(() => listing.load(["get_config", "eval_js"])).toThrow(/eval_js/);
+      expect(listing.isListed("eval_js")).toBe(false);
+      expect(listing.isListed("get_config")).toBe(false);
+      expect(heard).toBe(0);
+    }
+  });
+
+  it("refuses a plugin tool whose declared capability is off", () => {
+    const listing = createToolListing("enabled", caps(), "core");
+    listing.notePluginTool("ns.eval_thing", "eval");
+    expect(listing.isRunnable("ns.eval_thing")).toBe(false);
+    expect(() => listing.load(["ns.eval_thing"])).toThrow(/ns\.eval_thing/);
+  });
+
+  it("loads a tool whose capability is on at start", () => {
+    const listing = createToolListing("enabled", caps("read,navigation,action,human,eval"), "core");
+    expect(listing.load(["eval_js"])).toEqual(["eval_js"]);
+    expect(listing.isListed("eval_js")).toBe(true);
+  });
+
+  it("stops telling a listener after it unsubscribes, and keeps telling the rest when one throws", () => {
+    const listing = createToolListing("enabled", caps(), "core");
+    let kept = 0;
+    let dropped = 0;
+    listing.onChange(() => {
+      throw new Error("client gone");
+    });
+    const off = listing.onChange(() => dropped++);
+    listing.onChange(() => kept++);
+    off();
+    listing.load(["get_config"]);
+    expect(dropped).toBe(0);
+    expect(kept).toBe(1);
+  });
+});

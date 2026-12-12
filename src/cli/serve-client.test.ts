@@ -2,10 +2,11 @@
 // pair. The listing carries each tool's full description and input schema, and that
 // schema is for the client to read: an argument it does not name still reaches the handler.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { ToolRegistration, ToolResponse } from "../tools/host.js";
 import { createClientServer, type ClientHandlers } from "./serve-client.js";
 import { CAPABILITY_META_KEY } from "./serve-listing.js";
@@ -107,5 +108,43 @@ describe("the daemon's tools/call", () => {
     }
     expect(seen).toEqual([]);
     await client.close();
+  });
+});
+
+describe("the daemon's list-changed notice", () => {
+  it("sends tools/list_changed to each connected client on a load, and stops once it closes", async () => {
+    const listeners = new Set<() => void>();
+    const onToolListChanged = (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    };
+    const handlers = {
+      handlers: {},
+      wireHandlers: {},
+      isToolListed: () => true,
+      registrations: new Map(),
+      onToolListChanged,
+    } as unknown as ClientHandlers;
+    const clients = await Promise.all(
+      [0, 1].map(async () => {
+        const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+        await createClientServer(handlers).connect(serverSide);
+        const client = new Client({ name: "serve-client-test", version: "0.0.0" });
+        let heard = 0;
+        client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+          heard += 1;
+        });
+        await client.connect(clientSide);
+        return { client, heard: () => heard };
+      }),
+    );
+    expect(listeners.size).toBe(2);
+    for (const listener of [...listeners]) listener();
+    await vi.waitFor(() => {
+      for (const c of clients) expect(c.heard()).toBe(1);
+    });
+    await clients[0]?.client.close();
+    await vi.waitFor(() => expect(listeners.size).toBe(1));
+    await clients[1]?.client.close();
   });
 });
