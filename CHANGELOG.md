@@ -10,6 +10,7 @@ surface" covers.
 
 ### Fixed
 
+- The Browxai.app menu bar panel no longer cuts off its top. The title, the Background service row and part of the Desktop helper row were hidden above the panel's top edge, because the panel kept the height it had before the status rows loaded. It now grows and shrinks with its rows.
 - Resolved the development tools' `css-what` to `>= 8.1.0`, `glob` to `>= 14.0.6` and `minimatch` to `>= 11.0.10` via `pnpm.overrides`. The published package's dependencies are unchanged.
 - Resolved `@hono/node-server`, which `@modelcontextprotocol/sdk` depends on, to `>= 2.1.3` via `pnpm.overrides`, past a moderate `serveStatic` advisory (GHSA-rmxm-3fg6-px4f). browxai never loads `@hono/node-server`: it uses the SDK's stdio and in-memory transports, and only the SDK's streamable HTTP server imports it, for `getRequestListener`. The SDK accepts `^2.0.5`.
 

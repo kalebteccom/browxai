@@ -1,4 +1,5 @@
-// Local standalone self-check for macos/launcher/status-model.swift,
+// Local standalone self-check for macos/launcher/status-model.swift, the status
+// panel's layout (status-popover.swift, offscreen, never shown),
 // macos/desktop-helper/peer-auth.swift (`peerMayCall`),
 // macos/desktop-helper/lifecycle.swift (idle policy and operator Stop marker),
 // macos/desktop-helper/ax-action-model.swift (action unsupported or failed), the window list
@@ -50,7 +51,8 @@
 // Run on macOS:
 //   swiftc -O -target arm64-apple-macos12.0 -parse-as-library -lbsm \
 //     macos/launcher/status-model.swift macos/launcher/status-icon.swift \
-//     macos/launcher/status-popover-model.swift macos/launcher/status-companion-model.swift macos/launcher/status-onboarding-model.swift \
+//     macos/launcher/status-popover-model.swift macos/launcher/status-popover.swift \
+//     macos/launcher/status-companion-model.swift macos/launcher/status-onboarding-model.swift \
 //     macos/launcher/status-mcp-model.swift macos/launcher/status-mcp-config.swift \
 //     macos/launcher/status-mcp-runner.swift macos/launcher/status-mcp-json-model.swift \
 //     macos/launcher/status-mcp-json-io.swift macos/desktop-helper/peer-auth.swift \
@@ -1006,6 +1008,48 @@ enum StatusModelCheck {
         )
         check(shrunkFrame.maxY == normalFrame.maxY && shrunkFrame.height == 280,
             "panel resize: shrinking height keeps top edge anchored, got \(shrunkFrame)")
+
+        // The real panel (macos/launcher/status-popover.swift), built offscreen and never
+        // ordered front: after each update and a layout pass the window, its background,
+        // the content view and the row stack all share one height, so no row sits above
+        // the panel's top edge.
+        _ = NSApplication.shared
+        let panelController = StatusMenuPanelController()
+        if let panelWindow = NSApp.windows.first(where: { $0 is NSPanel && $0.accessibilityLabel() == "Browxai" }),
+            let panelBackground = panelWindow.contentView,
+            let panelContent = panelBackground.subviews.first,
+            let panelStack = panelContent.subviews.first
+        {
+            let fullPanelModel = buildPopoverModel(
+                popSnap(), strings: .englishFallback)
+            let tallPanelModel = buildPopoverModel(
+                popSnap(), feedback: ActionFeedback(message: "Helper stopped. It restarts when an agent needs it."),
+                updateHint: "Update available: 9.9.9", finishSetupLine: "Finish setup (step 3 of 5)",
+                strings: .englishFallback)
+            let steps: [(String, PopoverModel)] = [
+                ("loading", loadingPopoverModel(strings: .englishFallback)),
+                ("all rows after loading", fullPanelModel),
+                ("more rows", tallPanelModel),
+                ("fewer rows", fullPanelModel),
+                ("back to loading", loadingPopoverModel(strings: .englishFallback)),
+                ("all rows again", fullPanelModel),
+            ]
+            for (name, model) in steps {
+                panelController.update(model)
+                panelWindow.layoutIfNeeded()
+                let stackHeight = panelStack.frame.height
+                check(stackHeight > 0 && stackHeight == panelStack.fittingSize.height,
+                    "panel layout (\(name)): row stack keeps its fitting height, got \(panelStack.frame)")
+                check(panelWindow.frame.height == stackHeight && panelBackground.frame.height == stackHeight
+                        && panelContent.frame == panelBackground.bounds,
+                    "panel layout (\(name)): window \(panelWindow.frame.height), background \(panelBackground.frame), content \(panelContent.frame) match the rows \(stackHeight)")
+                check(panelStack.frame.maxY == panelBackground.bounds.maxY && panelStack.frame.minY == 0,
+                    "panel layout (\(name)): no row above the top edge, stack \(panelStack.frame) in \(panelBackground.bounds)")
+            }
+        } else {
+            check(false, "panel layout: the status panel window was not created")
+        }
+        _ = panelController
 
         // Dismissal state-machine rules (global mouse-down, local events, app activation, key window)
         let anchorBox = CGRect(x: 1100, y: 875, width: 28, height: 25)
