@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+## [0.32.1] - 2026-12-14
+
+**Upgrading from 0.32.0.** Default tool behavior is unchanged. In `Browxai.app` on macOS the menu bar panel no longer cuts off its top rows.
+
 ### Fixed
 
 - The Browxai.app menu bar panel no longer cuts off its top. The title, the Background service row and part of the Desktop helper row were hidden above the panel's top edge, because the panel kept the height it had before the status rows loaded. It now grows and shrinks with its rows.
