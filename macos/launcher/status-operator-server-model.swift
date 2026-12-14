@@ -55,12 +55,27 @@ enum OperatorAbandonCause: String, Equatable {
     case cancelled
     /// browxai's own timer ran out (`resolved` with `timeout`).
     case daemonTimeout = "daemon-timeout"
+    /// browxai saw a sign-in finish and ended an `acknowledge` wait
+    /// (`resolved` with `detected`). Any other kind reads it as `cancelled`.
+    case detected
     /// The connection dropped.
     case disconnected
     /// The app's timer ran out, and the app sent the refusal.
     case serverTimeout = "server-timeout"
     /// The app is stopping, and sent the refusal.
     case shutdown
+}
+
+/// The cause for a `resolved` frame that withdraws a prompt on screen.
+/// `timeout` is browxai's timer. `detected` counts only on an `acknowledge`,
+/// the one kind browxai may end by detection, so a `detected` on any other
+/// kind reads as `cancelled`. Any other outcome, known or not, is `cancelled`.
+func operatorAbandonCause(outcome: String?, kind: OperatorPromptKind) -> OperatorAbandonCause {
+    switch outcome {
+    case "timeout": return .daemonTimeout
+    case "detected" where kind == .acknowledge: return .detected
+    default: return .cancelled
+    }
 }
 
 /// Why a connection ended before or after `ready`. Stable codes for the log.
@@ -361,8 +376,8 @@ struct OperatorServerMachine {
             answeredOrder.removeAll { $0 == id }
             return []
         }
-        let cause: OperatorAbandonCause = (f["outcome"] as? String) == "timeout" ? .daemonTimeout : .cancelled
-        if active?.request.id == id {
+        if let current = active, current.request.id == id {
+            let cause = operatorAbandonCause(outcome: f["outcome"] as? String, kind: current.request.kind)
             active = nil
             return [.dismiss(id: id, cause: cause)] + promote()
         }

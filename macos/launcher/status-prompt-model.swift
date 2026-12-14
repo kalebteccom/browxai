@@ -467,6 +467,8 @@ func promptAbandonNotice(
     switch cause {
     case .daemonTimeout, .serverTimeout: return strings.text("prompt.human.abandon.expired")
     case .cancelled: return strings.text("prompt.human.abandon.cancelled")
+    case .detected:
+        return strings.text(kind == .acknowledge ? "prompt.human.abandon.detected" : "prompt.human.abandon.cancelled")
     case .disconnected: return strings.text("prompt.human.abandon.disconnected")
     case .shutdown: return nil
     }

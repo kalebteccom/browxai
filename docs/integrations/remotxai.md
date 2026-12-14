@@ -444,8 +444,10 @@ daemon to browxai:
   `detected`. browxai sends `resolved` once a request ends, for any reason, so
   the card can be cleared. `detected` (with `by: "browxai"`) comes only on a
   human `acknowledge` request: `await_human` saw the page signed in or its
-  `until` conditions hold, and no person answered. A daemon that does not know
-  an outcome should clear the card.
+  `until` conditions hold, and no person answered. It never ends any other
+  kind. A daemon that does not know an outcome should clear the card.
+  Browxai.app shows "Sign-in was detected" for `detected` on an `acknowledge`,
+  and reads it as a cancel on any other kind.
 - remotxai's `needs_input` push stays as its push doc defines it:
   `{ kind, session_id, label, at_ms }`. No browxai text goes into a push.
 

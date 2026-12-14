@@ -19,13 +19,13 @@ namespace Browxai.Core;
 /// </summary>
 public sealed class AppStrings
 {
-    public const int KeyCount = 1365;
+    public const int KeyCount = 1366;
 
     /// <summary>
     /// Maps each original catalog ID to its MakePRI-safe .resw &lt;data name="..."&gt; key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToReswKey =
-        new Dictionary<string, string>(1365, StringComparer.Ordinal)
+        new Dictionary<string, string>(1366, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor.install.node-too-old.title",
             ["doctor.install.node-too-old.body"] = "doctor.install.node-too-old.body",
@@ -1278,6 +1278,7 @@ public sealed class AppStrings
             ["prompt.human.inputTooLong"] = "prompt.human.inputTooLong",
             ["prompt.human.abandon.expired"] = "prompt.human.abandon.expired",
             ["prompt.human.abandon.cancelled"] = "prompt.human.abandon.cancelled",
+            ["prompt.human.abandon.detected"] = "prompt.human.abandon.detected",
             ["prompt.human.abandon.disconnected"] = "prompt.human.abandon.disconnected",
             ["prompt.auth.noun.open"] = "prompt.auth.noun.open",
             ["prompt.auth.noun.launch"] = "prompt.auth.noun.launch",
@@ -1398,7 +1399,7 @@ public sealed class AppStrings
     /// Maps each original catalog ID to its MRT Core ResourceLoader.GetString(...) forward-slash key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToResourceLoaderKey =
-        new Dictionary<string, string>(1365, StringComparer.Ordinal)
+        new Dictionary<string, string>(1366, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor/install/node-too-old/title",
             ["doctor.install.node-too-old.body"] = "doctor/install/node-too-old/body",
@@ -2651,6 +2652,7 @@ public sealed class AppStrings
             ["prompt.human.inputTooLong"] = "prompt/human/inputTooLong",
             ["prompt.human.abandon.expired"] = "prompt/human/abandon/expired",
             ["prompt.human.abandon.cancelled"] = "prompt/human/abandon/cancelled",
+            ["prompt.human.abandon.detected"] = "prompt/human/abandon/detected",
             ["prompt.human.abandon.disconnected"] = "prompt/human/abandon/disconnected",
             ["prompt.auth.noun.open"] = "prompt/auth/noun/open",
             ["prompt.auth.noun.launch"] = "prompt/auth/noun/launch",
@@ -2781,7 +2783,7 @@ public sealed class AppStrings
     /// Always matches windows/Browxai.App/Strings/en-US/Resources.resw 1:1.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> EnglishFallbackTable =
-        new Dictionary<string, string>(1365, StringComparer.Ordinal)
+        new Dictionary<string, string>(1366, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "Node is too old",
             ["doctor.install.node-too-old.body"] = "browxai needs Node 22 or later.",
@@ -4034,6 +4036,7 @@ public sealed class AppStrings
             ["prompt.human.inputTooLong"] = "Your answer was over {max} characters, so the question was cancelled.",
             ["prompt.human.abandon.expired"] = "An agent's question timed out before it was answered.",
             ["prompt.human.abandon.cancelled"] = "An agent cancelled its question.",
+            ["prompt.human.abandon.detected"] = "Sign-in was detected, so the agent's question closed.",
             ["prompt.human.abandon.disconnected"] = "An agent's question closed because Browxai disconnected.",
             ["prompt.auth.noun.open"] = "app access",
             ["prompt.auth.noun.launch"] = "app launch",

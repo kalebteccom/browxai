@@ -3813,6 +3813,9 @@
   <data name="prompt.human.abandon.cancelled" xml:space="preserve">
     <value>An agent cancelled its question.</value>
   </data>
+  <data name="prompt.human.abandon.detected" xml:space="preserve">
+    <value>Sign-in was detected, so the agent's question closed.</value>
+  </data>
   <data name="prompt.human.abandon.disconnected" xml:space="preserve">
     <value>An agent's question closed because Browxai disconnected.</value>
   </data>

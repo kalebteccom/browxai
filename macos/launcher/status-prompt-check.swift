@@ -436,7 +436,7 @@ extension StatusModelCheck {
             promptRequest(.input, id: "k5"), promptRequest(.approval, id: "k6"),
         ]
         for r in kinds {
-            for cause in [OperatorAbandonCause.daemonTimeout, .serverTimeout, .cancelled, .disconnected, .shutdown] {
+            for cause in [OperatorAbandonCause.daemonTimeout, .serverTimeout, .cancelled, .detected, .disconnected, .shutdown] {
                 var f = PromptFlow(strings: .englishFallback) { buildPromptContent($0, strings: .englishFallback) }
                 _ = f.present(r)
                 let out = f.dismissed(id: r.id, cause: cause)
@@ -452,6 +452,25 @@ extension StatusModelCheck {
                 && promptAbandonNotice(.confirm, .daemonTimeout, strings: .englishFallback) == "An agent's question timed out before it was answered.",
             "abandon: human notices")
         check(promptAbandonNotice(.approval, .cancelled, strings: .englishFallback) == "An approval prompt was cancelled by the agent.", "abandon: approval notices")
+
+        // Sign-in detection ends an acknowledge only, and says so in place of an answer.
+        var detected = PromptFlow(strings: .englishFallback) { buildPromptContent($0, strings: .englishFallback) }
+        _ = detected.present(kinds[0])
+        check(
+            detected.dismissed(id: "k1", cause: .detected) == [.abortAlert(id: "k1"), .notice("Sign-in was detected, so the agent's question closed.")],
+            "abandon detected: the acknowledge alert comes down with the sign-in notice")
+        check(detected.alertReturned(id: "k1", PromptReturn(press: .abandoned)).isEmpty, "abandon detected: nothing is sent for the alert")
+        for kind in [OperatorPromptKind.confirm, .choose, .input] {
+            check(
+                promptAbandonNotice(kind, .detected, strings: .englishFallback) == "An agent cancelled its question.",
+                "abandon detected: \(kind.rawValue) reads as a cancel")
+        }
+        check(
+            promptAbandonNotice(.approval, .detected, strings: .englishFallback) == "An approval prompt was cancelled by the agent.",
+            "abandon detected: an approval reads as a cancel")
+        check(
+            AppStrings.mainBundle.text("prompt.human.abandon.detected") != "prompt.human.abandon.detected",
+            "abandon detected: the line is in the catalog")
 
         // Abandoned during the authentication sheet on a phone app.
         let phone = promptRequest(.approval, id: "ph", scope: "native_device_app", tool: "app_launch")

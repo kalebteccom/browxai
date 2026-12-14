@@ -93,6 +93,36 @@ extension StatusModelCheck {
         checkOperatorMachineTimeouts()
         checkOperatorMachineLimits()
         checkOperatorMachineMisc()
+        checkOperatorResolvedGolden()
+    }
+
+    /// Each `resolved` outcome browxai sends for the prompt on screen takes it
+    /// down with its cause and notice (resolved.json).
+    static func checkOperatorResolvedGolden() {
+        let cases = operatorGoldenCases("resolved.json")
+        check(cases.contains { $0["outcome"] as? String == "detected" && $0["cause"] as? String == "detected" }, "resolved: a detected case is present")
+        for c in cases {
+            let name = c["name"] as? String ?? "?"
+            guard let kind = OperatorPromptKind(rawValue: c["kind"] as? String ?? ""),
+                let cause = OperatorAbandonCause(rawValue: c["cause"] as? String ?? ""),
+                let key = c["noticeKey"] as? String
+            else {
+                check(false, "resolved: \(name) reads")
+                continue
+            }
+            var m = opReadyMachine()
+            check(opPresented(m.received(opLine(opRequestFields(kind, id: "r")), now: 1)) == ["r"], "resolved: \(name) is shown")
+            _ = m.received(opLine(opRequestFields(.confirm, id: "next")), now: 1)
+            var frame: [String: Any] = ["type": "resolved", "id": "r", "by": "browxai"]
+            if let outcome = c["outcome"] as? String { frame["outcome"] = outcome }
+            let out = m.received(opLine(frame), now: 2)
+            check(opDismissed(out) == ["r:\(cause.rawValue)"], "resolved: \(name) dismisses as \(cause.rawValue)")
+            check(opPresented(out) == ["next"], "resolved: \(name) shows the next prompt")
+            check(opSent(out).isEmpty, "resolved: \(name) sends nothing back")
+            let strings = AppStrings.englishFallback
+            check(strings.text(key) != key, "resolved: \(name) notice key \(key) is in the catalog")
+            check(promptAbandonNotice(kind, cause, strings: strings) == strings.text(key), "resolved: \(name) notice is \(key)")
+        }
     }
 
     /// Which golden requests each support set shows.

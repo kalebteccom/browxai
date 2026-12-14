@@ -8,7 +8,9 @@
 // request frame to `requestFrame` and `classOf`, every answer case to
 // `checkAnswer`, each refusal the app sends to an answer `checkAnswer`
 // accepts, and every answer the app's prompt alerts send (prompts.json) to an
-// answer `checkAnswer` accepts, with no grant. macos/launcher/status-operator-protocol-check.swift (local, not in CI)
+// answer `checkAnswer` accepts, with no grant. resolved.json holds the
+// `resolved` outcomes to the wire doc's list and its notice keys to both
+// desktop catalogs. macos/launcher/status-operator-protocol-check.swift (local, not in CI)
 // holds the Swift rules to the same files, so neither side drifts without a
 // failure.
 
@@ -42,6 +44,8 @@ import {
   desktopOpenNoticeFrame,
 } from "../../src/helper/operator-desktop-frames.js";
 import { validateDesktopListsUpdate } from "../../src/engine/adapters/desktop/desktop-live-lists.js";
+import { DESKTOP_EN } from "../../src/i18n/catalog-desktop-en.js";
+import { DESKTOP_ES } from "../../src/i18n/catalog-desktop-es.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const GOLDEN = join(ROOT, "test", "fixtures", "operator-channel");
@@ -331,6 +335,43 @@ describe("operator channel golden files", () => {
       if (wireCheck.ok) {
         expect(desktopOpenNoticeFrame(wireCheck.notice), `${c.name} (builder)`).toEqual(frame);
       }
+    }
+  });
+});
+
+interface ResolvedCase {
+  name: string;
+  kind: string;
+  outcome: string | null;
+  unknown?: boolean;
+  cause: string;
+  noticeKey: string;
+}
+
+describe("operator channel resolved golden", () => {
+  const resolved = golden<{ cases: ResolvedCase[] }>("resolved.json").cases;
+
+  it("covers exactly the outcomes the wire doc lists", () => {
+    const doc = readFileSync(join(ROOT, "docs", "integrations", "remotxai.md"), "utf8");
+    const line = /^- `outcome` is one of (.+)\.$/m.exec(doc)?.[1] ?? "";
+    const documented = [...line.matchAll(/`([a-z-]+)`/g)].map((m) => m[1]).sort();
+    const known = [...new Set(resolved.filter((c) => !c.unknown).map((c) => c.outcome))].sort();
+    expect(documented).toContain("detected");
+    expect(known).toEqual(documented);
+  });
+
+  it("names a notice line both desktop catalogs carry", () => {
+    for (const c of resolved) {
+      expect(DESKTOP_EN, c.name).toHaveProperty([c.noticeKey]);
+      expect(DESKTOP_ES, c.name).toHaveProperty([c.noticeKey]);
+    }
+  });
+
+  it("ends only an acknowledge as detected", () => {
+    for (const c of resolved) {
+      expect(c.cause === "detected", c.name).toBe(
+        c.kind === "acknowledge" && c.outcome === "detected",
+      );
     }
   });
 });
