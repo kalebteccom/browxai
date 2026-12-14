@@ -13,6 +13,10 @@ surface" covers.
 - `await_human` results carry `completedBy: "person"` and `via` (`"devtools"` or `"operator"`) when a person answered. Both are absent on a timeout or an error. Existing fields are unchanged.
 - While `await_human` waits on a session, that session's action, navigation, script, file, clipboard, canvas, extension, device-emulation and native tools refuse with `human-prompt-pending` and the prompt's `humanKind`, so the agent cannot press anything meant for the person. Read tools still run, other sessions are not affected, and the hold ends with the wait. It covers `batch` and composing tools' inner calls, plugin tools and SDK calls. A new registration field, `humanHold`, overrides the classification, and `test/architecture/human-hold-completeness.test.ts` pins every override.
 
+- `await_human` does not start while a held call on its session is still running (a `click` waiting for its element, say). It waits up to 2 seconds for such calls, then refuses with `session-busy` and asks nobody, so a call that passed the hold before the prompt began cannot press the page while the person signs in.
+- `native-desktop` input tools refuse while an `await_human` prompt is pending on any session of the server, since OS input can reach the managed browser's window.
+- An aborted or cancelled `await_human` result carries `aborted: true` beside its `error`, so a caller that checks only `timedOut` cannot read it as a completed acknowledge.
+
 ### Fixed
 
 - `__browx.abort("reason", ticket)` from the DevTools isolated world now ends the matching `await_human` wait, with an `error` starting `human-aborted`. The signal was dropped before, so a person on the DevTools path could only answer or wait out the timeout. The stderr prompt names the call. Confirm hooks and `ask-human` policies ignore it, as before.

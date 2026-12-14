@@ -65,7 +65,8 @@ import { activeSecretRegistries, maskedToolError, maskToolResponse } from "./hos
 import { askHumanProfileRefusal } from "./ask-human-gate.js";
 import { byobAttachRefusal } from "./byob-attach-gate.js";
 import { holdAttached, shouldHold, type ByobHoldDeps } from "./byob-hold.js";
-import { holdForHuman, humanHeld } from "./human-hold.js";
+import { humanHeld } from "./human-hold.js";
+import { enterHeldCall, heldCallsFor, type HeldCallDeps } from "./human-hold-inflight.js";
 import { nativeSecretsServerFor } from "./native-secret-hold.js";
 import { isRunningInMacosApp } from "../util/app-context.js";
 import { capabilityDisabledHint } from "./capability-hint.js";
@@ -438,8 +439,13 @@ export function buildHost(deps: HostDeps): ToolHost {
   // The registries a tool result is masked with, read per call.
   const liveRegistries = () => activeSecretRegistries(caps.enabled.has("secrets"), registry.list());
 
-  // The pending-prompt hold reads a session without opening it.
-  const peekSession = (id: string): SessionEntry | undefined => registry.peek(id);
+  // The pending-prompt hold reads sessions without opening them, and counts the
+  // held calls in flight so await_human waits for them.
+  const heldCalls: HeldCallDeps = {
+    peek: (id) => registry.peek(id),
+    list: () => registry.list(),
+    calls: heldCallsFor(registry),
+  };
 
   // The attached-session hold every held tool runs through. It is armed only
   // where a session can be attached and the hook is set, so any other server
@@ -520,14 +526,22 @@ export function buildHost(deps: HostDeps): ToolHost {
         try {
           const gated = def.capability !== undefined ? gateCheck(name) : null;
           if (gated) return gated;
-          const waiting = heldForHuman ? holdForHuman(name, args, peekSession) : null;
-          if (waiting) return waiting;
-          const precheck = def.byobPrecheck;
-          const refused = held
-            ? await holdAttached(name, args, hold, precheck && ((e) => precheck(args, e)))
-            : null;
-          if (refused) return refused;
-          return await handler(args, ctx);
+          // A held call counts as running from here until its handler returns,
+          // so `await_human` never starts under it.
+          const admitted = heldForHuman
+            ? enterHeldCall(name, args, def.capability, heldCalls)
+            : { leave: () => undefined };
+          if ("refused" in admitted) return admitted.refused;
+          try {
+            const precheck = def.byobPrecheck;
+            const refused = held
+              ? await holdAttached(name, args, hold, precheck && ((e) => precheck(args, e)))
+              : null;
+            if (refused) return refused;
+            return await handler(args, ctx);
+          } finally {
+            admitted.leave();
+          }
         } catch (err) {
           const refusal =
             askHumanProfileRefusal(gateCheck, err) ??

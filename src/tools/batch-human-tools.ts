@@ -3,7 +3,8 @@ import { log } from "../util/logging.js";
 import { SESSION_ARG } from "./schemas.js";
 import type { RegisterHost, GateHost, SessionHost, ServerServicesHost } from "./host.js";
 import { jsonResult } from "./json-result.js";
-import type { HumanVia } from "../helper/bridge.js";
+import { HUMAN_ABORTED, HUMAN_CANCELLED, type HumanVia } from "../helper/bridge.js";
+import { heldCallsFor, startWhenIdle } from "./human-hold-inflight.js";
 import { beginHumanPrompt } from "./human-hold.js";
 import {
   DEFAULT_HUMAN_SECRET_NAME,
@@ -30,6 +31,25 @@ export interface AwaitHumanCompletion {
 
 function answeredBy(via: HumanVia | undefined): AwaitHumanCompletion {
   return { completedBy: "person", ...(via ? { via } : {}) };
+}
+
+/** Error prefixes of a wait that a person or the caller ended on purpose. */
+const ABORTED_PREFIXES = [`${HUMAN_ABORTED}:`, `${HUMAN_CANCELLED}:`, "operator-aborted:"];
+
+/** The result of a wait that ended without an answer. An abort or a cancel
+ *  carries `aborted: true`, so a caller that only checks `timedOut` cannot
+ *  read it as a completed acknowledge. */
+function failedWait(kind: string, e: unknown): Record<string, unknown> {
+  const message = e instanceof Error ? e.message : String(e);
+  const timedOut = e instanceof Error && message.includes("timed out");
+  const aborted = ABORTED_PREFIXES.some((p) => message.startsWith(p));
+  return {
+    kind,
+    value: null,
+    timedOut,
+    ...(aborted ? { aborted: true } : {}),
+    error: timedOut ? undefined : message,
+  };
 }
 
 /** Build the DevTools-prompt body for an `await_human` call. Extracting the
@@ -141,11 +161,18 @@ export function registerBatchHumanTools(
         (call) => e.bridge.answerHint(`${call}, or __browx.abort('reason', "${ticket}") to cancel`),
         ticket,
       );
+      // The session's input, navigation and script tools refuse until this
+      // returns, so only the person acts on the page while it waits. A held
+      // call already running could still press the page, so the prompt starts
+      // only once none is, in the same tick as the last check.
+      const begun = await startWhenIdle(heldCallsFor(host.registry), e.id, () =>
+        beginHumanPrompt(e, { kind, ticket }),
+      );
+      if ("busy" in begun)
+        return jsonResult({ kind, value: null, timedOut: false, error: begun.busy });
+      const release = begun.started;
       log.info(`await_human (${kind}): ${promptBody}`);
       const signalName = kind === "acknowledge" ? "proceed" : "respond";
-      // The session's input, navigation and script tools refuse until this
-      // returns, so only the person acts on the page while it waits.
-      const release = beginHumanPrompt(e, { kind, ticket });
       try {
         const sig = await e.bridge.awaitSignal(
           signalName,
@@ -168,13 +195,7 @@ export function registerBatchHumanTools(
         }
         return jsonResult({ kind, value, timedOut: false, ...by });
       } catch (e) {
-        const timedOut = e instanceof Error && e.message.includes("timed out");
-        return jsonResult({
-          kind,
-          value: null,
-          timedOut,
-          error: timedOut ? undefined : e instanceof Error ? e.message : String(e),
-        });
+        return jsonResult(failedWait(kind, e));
       } finally {
         release();
       }

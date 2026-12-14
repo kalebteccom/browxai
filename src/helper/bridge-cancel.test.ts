@@ -40,6 +40,19 @@ describe("BrowxBridge: abort from the isolated world", () => {
     expect(err.message).toBe(`${HUMAN_ABORTED}: ${"x".repeat(200)}`);
   });
 
+  it("strips C1, line separators and bidi controls, and reads at most 800 characters", async () => {
+    const b = devtoolsBridge();
+    const hidden = "a\u0085b\u009fc d e‮f⁦g⁩h\u007fi";
+    const first = b.awaitSignal("proceed", 5_000, "s1", undefined, { abortable: true });
+    deliver(b, { name: "abort", data: hidden, ticket: "s1" });
+    await expect(first).rejects.toThrow(`${HUMAN_ABORTED}: a b c d e f g h i`);
+    // Past the 800-character read limit nothing counts, even text that would
+    // fit the 200-character cap after cleaning.
+    const second = b.awaitSignal("proceed", 5_000, "s2", undefined, { abortable: true });
+    deliver(b, { name: "abort", data: "\u0001".repeat(800) + "tail", ticket: "s2" });
+    await expect(second).rejects.toThrow(/human-aborted: the person cancelled the prompt$/);
+  });
+
   it("drops an abort with no ticket or the wrong ticket", async () => {
     const b = devtoolsBridge();
     const waiting = b.awaitSignal("proceed", 5_000, "right", undefined, { abortable: true });

@@ -57,6 +57,7 @@ function setup(opts: { secretsOn: boolean; answer?: unknown; decision?: "done" |
     },
     gateCheck,
     entryFor: async () => entry,
+    registry: {},
     toolHandlers: {},
     batchAllowedTools: new Set<string>(),
   } as unknown as Parameters<typeof registerBatchHumanTools>[0]);
@@ -178,7 +179,12 @@ describe("await_human secret: the frame and the answer", () => {
   it("an abort registers nothing", async () => {
     const s = setup({ secretsOn: true, decision: "abort" });
     const r = await s.call({ kind: "input", prompt: "p", secret: true });
-    expect(r).toMatchObject({ value: null, error: expect.stringMatching(/^operator-aborted/) });
+    expect(r).toMatchObject({
+      value: null,
+      timedOut: false,
+      aborted: true,
+      error: expect.stringMatching(/^operator-aborted/),
+    });
     expect(s.secrets.names()).toEqual([]);
   });
 

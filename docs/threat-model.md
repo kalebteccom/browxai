@@ -389,11 +389,30 @@ neither may the agent the hooks exist to hold back. Defenses:
   each registration's capability, and
   `test/architecture/human-hold-completeness.test.ts` fails when a capability
   or a tool under a held capability is not classified, or when a held tool
-  takes no `session`. Residuals: the hold covers the session the call names,
-  so a tool on another session of the same browser (an attached session's
-  neighbour tab) is not held by it; and work already running when the prompt
-  starts (a `screenshot_schedule` timer, an installed `route`) keeps running,
-  none of which sends input.
+  takes no `session`.
+- **A held call already running when the prompt would start.** A held call
+  that passed the check before the prompt began can still be waiting inside
+  its handler (a `click` waiting up to an hour for its element, or an attached
+  session's call waiting on its `byob_action` confirm), and would then send
+  trusted input while the person signs in. Playwright offers no hook between
+  its wait and its `Input.dispatch*`, and browxai's input paths have no single
+  choke point to re-check at, so the hold counts every held call from its
+  check until its handler returns. `await_human` waits up to 2 seconds for the
+  calls that could reach its session to finish, then registers the prompt in
+  the same tick as its last check; when they are still running it refuses with
+  `session-busy` and asks nobody.
+- **Desktop input is held server-wide.** A `native-desktop` tool sends OS input,
+  which can land in the managed browser's window whatever session it names. So
+  every held `native-desktop` tool refuses while a prompt is pending on any
+  session of the server, and a running one makes `await_human` on any session
+  wait or refuse as above.
+- Residuals of the hold: it covers the session a call names, so a tool on
+  another session of the same browser (an attached session's neighbour tab)
+  is not held by it. Capture started before the prompt keeps running during
+  it, by design: `start_har`, `screenshot_on`, `screenshot_schedule`, an
+  installed `route` and the recorder observe the page and send no input.
+  `device_shutdown` has `humanHold: false` because it takes no session; it can
+  stop an emulator, which only lets the agent cut short its own prompt.
 
 Pinned by `test/keystone/human-channel.keystone.test.ts` (real Chromium, plus
 the firefox and webkit refusals), `test/keystone/approval-config-gate.keystone.test.ts`

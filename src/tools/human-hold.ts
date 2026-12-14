@@ -72,6 +72,11 @@ function sessionArg(args: unknown): string {
   return DEFAULT_SESSION_ID;
 }
 
+/** The session a call acts on: its `session` argument, else the default. */
+export function sessionOf(args: unknown): string {
+  return sessionArg(args);
+}
+
 /**
  * The refusal for a held tool's call, or null when its session has no pending
  * prompt. Reads the session without creating it: a session that is not open
