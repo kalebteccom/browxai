@@ -31,6 +31,8 @@ const POLL_DEFAULT_MS = 500;
 const POLL_MIN_MS = 50;
 const PROBE_TIMEOUT_MS = 1_000;
 const OPENER_DEPTH = 8;
+/** Consecutive failed probe calls before a page's prober gives up for good. */
+const MAX_PROBE_FAILURES = 8;
 
 export interface AuthAutoWatchOptions {
   /** Settle window in ms, clamped to 500..30000. Default 2000. */
@@ -59,6 +61,8 @@ function clamp(n: number | undefined, fallback: number, min: number, max: number
 /** Probes one page through its own CDP session and isolated world. */
 class PageProber {
   private contextId: number | null = null;
+  /** Probe calls that failed in a row, after the one retry each gets. */
+  private failures = 0;
   /** The latest main-frame document response, replaced on each one. */
   signal: ChallengeDocumentSignal = {};
 
@@ -100,6 +104,9 @@ class PageProber {
   private async surface(): Promise<boolean> {
     const counts = await this.call<AuthSurfaceCounts>(AUTH_SURFACE_FN);
     if (counts.password + counts.oneTimeCode + counts.identifier > 0) return true;
+    // A walk cut at its node bound saw only part of the page: "no field" is
+    // unknown there, so the probe fails (null) and nothing completes.
+    if (counts.truncated) throw new Error("auth-surface probe truncated");
     const markers = await this.call<ChallengeMarkers>(CHALLENGE_MARKERS_FN);
     return classifyChallenge(markers, this.signal) !== undefined;
   }
@@ -107,11 +114,20 @@ class PageProber {
   /** Run `fn` in the probe world. A cached context id goes stale with its
    *  document, so a failed call makes the world again and retries once. */
   private async call<T>(fn: () => T): Promise<T> {
+    if (this.failures >= MAX_PROBE_FAILURES) throw new Error("auth-surface: probe gave up");
     try {
-      return await this.callOnce(fn);
-    } catch {
-      this.contextId = null;
-      return await this.callOnce(fn);
+      const value = await this.callOnce(fn).catch(() => {
+        this.contextId = null;
+        return this.callOnce(fn);
+      });
+      this.failures = 0;
+      return value;
+    } catch (e) {
+      // A page that breaks every probe would have a world made for it twice a
+      // poll. After MAX_PROBE_FAILURES in a row the prober stops: every later
+      // read is unknown, so detection never arms or completes on this page.
+      this.failures++;
+      throw e;
     }
   }
 

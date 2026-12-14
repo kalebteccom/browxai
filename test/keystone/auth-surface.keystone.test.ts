@@ -123,6 +123,8 @@ describeChromium("auth surface keystone", () => {
     ["plain-form", false],
     ["identifier", true],
     ["patched-dom", true],
+    ["card-form", false],
+    ["huge-password", false],
   ])("probe: %s arms=%s", async (name, armed) => {
     await page.goto(fixture.app(`/probe/${name}`), { waitUntil: "load" });
     const w = await watchOn();
@@ -138,6 +140,14 @@ describeChromium("auth surface keystone", () => {
     await expectHeld(w, "surface-present");
     await signIn(page);
     expect(await settledWithin(w)).toEqual({ rule: "auto", url: fixture.app("/home") });
+  });
+
+  it("a page past the probe's node bound is unknown: the wait stays pending", async () => {
+    await page.goto(fixture.app("/huge-login"));
+    const w = await watchOn();
+    expect(w.armed).toBe(true);
+    await Promise.all([page.waitForURL("**/huge-home"), signIn(page)]);
+    await expectHeld(w, "probe-failed");
   });
 
   it("two-step login: the email step arms, the password step holds", async () => {

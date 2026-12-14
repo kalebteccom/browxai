@@ -65,6 +65,15 @@ const PROBES: Record<string, string> = {
   "postal-code": `<input name="zip" inputmode="numeric" maxlength="5"><input name="qty" type="number">`,
   "plain-form": `<input type="search"><input type="email" name="newsletter"><textarea></textarea>`,
   identifier: `<input type="email" autocomplete="username">`,
+  // A checkout: card security codes are short numeric codes, not sign-in.
+  "card-form": `<input autocomplete="cc-number" inputmode="numeric">
+    <input name="security_code" autocomplete="cc-csc" inputmode="numeric" maxlength="4">
+    <input name="card-code" inputmode="numeric" maxlength="4">
+    <input id="securityCode" aria-label="Security code" inputmode="numeric" maxlength="3">
+    <input name="cvv" type="tel" maxlength="4">`,
+  // Past the probe's node bound, with a password field after it: the walk
+  // cannot see it, so the probe reports unknown, never "no surface".
+  "huge-password": `${"<i></i>".repeat(21_000)}<input type="password">`,
   // The page hides its fields from its own DOM methods. The probe runs in an
   // isolated world, which has its own copies of those methods.
   "patched-dom": `<input type="password"><script>
@@ -98,6 +107,9 @@ const APP_ROUTES: Record<string, Route> = {
   "GET /login": (_q, r) => html(r, page("Sign in", passwordForm("/login"))),
   "POST /login": (_q, r) => redirect(r, "/home"),
   "GET /home": (_q, r) => html(r, HOME),
+  "GET /huge-login": (_q, r) => html(r, page("Sign in", passwordForm("/huge-login"))),
+  "POST /huge-login": (_q, r) => redirect(r, "/huge-home"),
+  "GET /huge-home": (_q, r) => html(r, page("Home", `${"<i></i>".repeat(21_000)}<h1>Hi</h1>`)),
   "GET /two/email": (_q, r) =>
     html(
       r,

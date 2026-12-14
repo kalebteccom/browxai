@@ -31,8 +31,11 @@ export const AUTH_SURFACE_FN = (): AuthSurfaceCounts => {
   const maxNodes = 20_000;
   const maxFrames = 16;
   const codeHint =
-    /(^|[^a-z])(otp|totp|mfa|2fa|one[-_ ]?time|verification[-_ ]?code|security[-_ ]?code|auth(entication)?[-_ ]?code|passcode)([^a-z]|$)/i;
+    /(^|[^a-z])(otp|totp|mfa|2fa|one[-_ ]?time|verification[-_ ]?code|auth(entication)?[-_ ]?code|passcode)([^a-z]|$)/i;
   const shortCodeHint = /(code|pin|token|otp)/i;
+  // A payment card's security code (CVV, CVC, CSC) is a short numeric code
+  // too. A checkout page is not a sign-in, so it never arms detection.
+  const cardHint = /(cvv|cvc|csc|card|security[-_ ]?code)/i;
   const codeTypes = ["text", "tel", "number"];
   const identifierAuto = /(^|\s)(username|webauthn)(\s|$)/;
   const counts: AuthSurfaceCounts = {
@@ -60,6 +63,7 @@ export const AUTH_SURFACE_FN = (): AuthSurfaceCounts => {
     [el.name, el.id, el.getAttribute("aria-label") ?? "", el.placeholder].join(" ");
   const isCodeInput = (el: HTMLInputElement, auto: string): boolean => {
     if (auto.indexOf("one-time-code") !== -1) return true;
+    if (/(^|\s)cc-/.test(auto) || cardHint.test(hints(el))) return false;
     if (codeHint.test(hints(el))) return true;
     const numeric = el.inputMode === "numeric" || el.type === "number" || el.type === "tel";
     const max = el.maxLength;
@@ -96,7 +100,15 @@ export const AUTH_SURFACE_FN = (): AuthSurfaceCounts => {
   for (let i = 0; i < roots.length; i++) {
     const root = roots[i]!;
     const inputs: HTMLInputElement[] = [];
-    for (const el of Array.from(root.querySelectorAll("*"))) {
+    // A TreeWalker visits one element at a time, so the node bound holds
+    // before anything is materialized.
+    // `nodeType`, not `instanceof`: a same-origin iframe's document belongs to
+    // another realm. 1 is NodeFilter.SHOW_ELEMENT.
+    const doc = root.nodeType === 9 ? (root as Document) : root.ownerDocument!;
+    const walker = doc.createTreeWalker(root, 1);
+    // cap: maxNodes elements across every root (the `seen` check below).
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const el = node as Element;
       if (++seen > maxNodes) {
         counts.truncated = true;
         break;
