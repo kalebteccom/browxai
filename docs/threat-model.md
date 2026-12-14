@@ -456,11 +456,15 @@ neither may the agent the hooks exist to hold back. Defenses:
     with no backtracking, and an origin plus path over 8 KB never matches, so
     a page-set path cannot stall the server.
   - **Override and channel.** On the operator channel the request is withdrawn
-    with `resolved` outcome `detected`, which the shipped app treats as any
-    other non-timeout outcome and brings its card down. On the DevTools path a
-    server-side hook (`onDetectionPending`) lets the in-page control hold a
-    detection for a 3 s countdown and veto it with Not yet; a veto only keeps
-    the wait open for the person, and no page script can reach the hook.
+    with `resolved` outcome `detected`; `Browxai.app` takes its card down and
+    says sign-in was detected. On the DevTools path, while the in-page control
+    below is drawn, it holds the detection for a 3 s countdown ("Sign-in
+    detected, continuing in 3 s") with a Not yet button. Not yet is a control
+    click like any other, under every rule below, and the bridge takes it only
+    when it carries the prompt's control token, so neither page script nor a
+    DevTools call can veto. A veto only keeps the wait open for the person, and
+    detection stays off for the rest of that wait. When the control is not
+    drawn (it gave up, or the engine draws nothing) the wait ends at once.
 
   Residuals: a page can end a person's `acknowledge` early, and with it the
   input hold, so the agent may act on the session while the person is still
@@ -468,6 +472,7 @@ neither may the agent the hooks exist to hold back. Defenses:
   person must decide something on the page (a checkout, an account picker on
   a page that navigates by itself), pass `until: "none"`, or explicit
   conditions that the decision itself brings about.
+
 - **The in-page `await_human` control answers only for a person's click.**
   While an `await_human` waits with the operator channel off, the session's tabs
   show a control (RFC 0029). It is one host element with a random tag in the top
@@ -523,16 +528,19 @@ neither may the agent the hooks exist to hold back. Defenses:
   and `screenshot`, `screenshot_on`, `screenshot_schedule`, `screenshot_marks`,
   `point_probe`'s crop and `pdf_save` hide it for the capture (overlapping
   captures share one hide). When the session closes mid-prompt the control is
-  taken down first. Residuals:
+  taken down first. Each answer the control sends carries a random token
+  minted for that prompt, and browxai reports the answer `via: "control"` only
+  when the token matches; any other answer from the isolated world is
+  `via: "devtools"`. The token lives in the isolated world, so the page cannot
+  read or send it. A person at DevTools can find it in that world, which is
+  still a person, and `via` decides nothing. Residuals:
   - The agent's own `click`, `press`, `mouse_*` and `touch_*` tools send input
     the renderer marks trusted, so they could press it. The pending-prompt hold
-    of RFC 0029, which refuses a session's input and navigation tools while a
-    prompt is pending, is what closes that, and the control must not ship
-    without it.
-  - Input the hold does not see can press it too: OS clicks from a
-    `native-desktop` session under another session id (once the pending-prompt
-    hold lands, it holds the native desktop input tools server-wide while a
-    prompt waits), and any other CDP client on an attached Chrome (a second MCP
+    above refuses them on the session, and every `native-desktop` input tool
+    server-wide, while the prompt is pending. However the wait ends, the
+    control is taken down before the hold lifts.
+  - Input the hold does not see can press it too: OS input from outside
+    browxai, and any other CDP client on an attached Chrome (a second MCP
     server such as chrome-devtools-mcp or Playwright MCP, or an extension with
     the `debugger` permission), which can also evaluate in the isolated world.
     That is the same-user CDP residual the human channel already carries.
@@ -566,9 +574,12 @@ Pinned by `test/keystone/human-channel.keystone.test.ts` (real Chromium, plus
 the firefox and webkit refusals), `test/keystone/await-human-until.keystone.test.ts`
 (detection, refusals, the countdown override, the operator outcome),
 `test/keystone/approval-config-gate.keystone.test.ts`,
-`test/keystone/ask-human-gate.keystone.test.ts`, and for the in-page control
-`test/keystone/human-control.keystone.test.ts` and
-`test/keystone/human-control-reads.keystone.test.ts`. Headless Chromium cannot
+`test/keystone/ask-human-gate.keystone.test.ts`, for the cancel and the hold
+`test/keystone/await-human-cancel.keystone.test.ts` and
+`test/keystone/human-hold.keystone.test.ts`, and for the in-page control
+`test/keystone/human-control.keystone.test.ts`,
+`test/keystone/human-control-countdown.keystone.test.ts` (countdown, Not yet,
+`via`) and `test/keystone/human-control-reads.keystone.test.ts`. Headless Chromium cannot
 put another OS window over a tab, so the keystones send the focus, blur,
 visibility and resize events such a window causes; the manual checklist
 `docs/ai-context/testing/await-human-control-manual-checks.md` covers real

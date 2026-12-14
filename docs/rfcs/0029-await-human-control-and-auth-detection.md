@@ -1,7 +1,7 @@
 # RFC 0029: A clickable control and sign-in detection for `await_human`
 
 **Date:** 2026-12-14
-**Status:** Draft. Nothing built.
+**Status:** Built. All six slices are in, with the owner decisions and the deviations listed at the end.
 **Extends:** the human channel in `docs/threat-model.md` section 7, the operator channel and live view in the same section, and [RFC 0013](0013-stdio-socket-bridge.md) (the stdio bridge to the app's daemon).
 **Release:** additive. New optional input field and new optional output fields on `await_human`, one new refusal while a prompt is pending, one new `resolved` outcome on the operator wire.
 
@@ -240,11 +240,22 @@ Each slice is one pull request with its docs (tool reference, threat model, CHAN
 - Attached Chrome: one keystone that the control appears in the leased tab only, and not in a neighbour's tab.
 - Mac: S5's manual headed check and S6. Nothing else needs a Mac.
 
-## Open questions for the owner
+## Owner decisions
 
-1. **The control on the operator-channel path.** Today the app is the only answer path when the channel is on, and its alert steals focus while the person signs in. Showing the in-page control there as a second answer path changes the operator-channel contract ("only the daemon's answer counts"). Recommended default: keep the contract; the hold and detection still apply there.
-2. **MCP elicitation as a surface.** It would give headless standalone runs a Done button in the client. The answer comes from the agent's harness, so a person answering depends on the client. That is a new answer path with a different trust root and needs a posture decision. Recommended default: not in this RFC.
-3. **Plain `input` typed in the page.** The page can read those keystrokes. Recommended default: allow it with the visible notice, since a non-secret answer goes to the agent's transcript anyway. The alternative is to send every `input` to DevTools or the app.
+1. **The control on the operator-channel path.** Today the app is the only answer path when the channel is on, and its alert steals focus while the person signs in. Showing the in-page control there as a second answer path changes the operator-channel contract ("only the daemon's answer counts"). Decision: keep the contract. With the channel on, the control is not drawn and the app card is the only answer path; the hold and detection still apply there.
+2. **MCP elicitation as a surface.** It would give headless standalone runs a Done button in the client. The answer comes from the agent's harness, so a person answering depends on the client. That is a new answer path with a different trust root and needs a posture decision. Decision: no MCP elicitation.
+3. **Plain `input` typed in the page.** The page can read those keystrokes. Decision: allowed, with a visible notice in the control that the page can see what is typed. A secret `input` never shows a field in the page.
+
+## Deviations from this draft
+
+- **Countdown copy and headless.** The countdown reads "Sign-in detected, continuing in 3 s" (Spanish too). The control is drawn in headless sessions as well, as this draft says, so a headless run with the control up also waits out the 3 s countdown before a detected end. With no control drawn (the page made it give up, the operator channel is on, or nothing could be drawn) the wait ends at once.
+- **Not yet only from the control.** The bridge takes Not yet only from a control click: the control sends a random token minted for its prompt, and a DevTools call without it cannot veto. Not yet is held to every rule a control click has.
+- **`via: "control"`.** Step 4 of "How a click becomes an answer" said the server need not tell a control click from a DevTools call. The result does tell them apart, through the same token: an answer that carries the prompt's token is `via: "control"`, any other answer from the isolated world is `via: "devtools"`. The page cannot read the token, and `via` decides nothing.
+- **Aborted results.** An aborted or cancelled result carries `aborted: true` beside its `error`, so a caller that checks only `timedOut` cannot read it as a completed acknowledge.
+- **The hold.** It also covers `native-device`, and `native-desktop` input tools refuse while a prompt is pending on any session of the server. `await_human` waits up to 2 seconds for held calls already running on its session and refuses with `session-busy` when they are still running, so a call that passed the hold before the prompt cannot press the page during it.
+- **Detection limits.** `until.cookie` sees only cookies a request to the current page would carry, refuses a `domain` outside the asking page's site, and is refused on attached sessions. `urlMatches` runs without backtracking and never matches an origin plus path over 8 KB. The reported URL replaces token-shaped path segments with `:id`. Payment card fields do not arm `"auto"`. A page too large to walk, or whose probes keep failing, never completes a wait.
+- **Control hardening.** A pointer click also needs the pointer to have rested on the button for 600 ms, a key needs focus to have rested 600 ms, and window focus, visibility, resize and move changes re-arm the control. It shows a per-session check phrase that stderr also prints. A page that fights it (20 changes in 10 s) makes it come down for the rest of that prompt, refusing clicks, and stderr says to answer from DevTools.
+- **Manual checks.** The headed checks live in `docs/ai-context/testing/await-human-control-manual-checks.md`.
 
 ## Non-goals
 

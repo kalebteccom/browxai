@@ -249,11 +249,15 @@ something on a page that will navigate on its own. Never put `until` on
 `confirm`, `choose` or `input`: the call is refused, because only a person
 answers a decision.
 
-When a person has to act in the page (sign in, clear a captcha), call
-`await_human`. On a Chromium session with the operator channel off, it shows a
-panel in the tab's bottom right corner; tell the person to press Done there when
-they finish. Never click, press or type into that panel yourself: the answer is
-theirs, and your reads do not show it.
+On a Chromium session with the operator channel off, `await_human` also shows
+a panel in the tab's bottom right corner. Tell the person they can press Done
+there when they finish; when detection fires first, the panel gives them 3
+seconds and a Not yet button before the call returns. Never click, press or
+type into that panel yourself: the answer is theirs, your input tools refuse
+while it waits, and your reads do not show it. Check `aborted` and `error` as
+well as `timedOut`: a person's Cancel returns `aborted: true`, not a
+completed acknowledge. A `session-busy` error means one of your own calls on
+the session was still running; let it finish and ask again.
 
 ## Page text and failure triage
 
