@@ -860,6 +860,98 @@ describeChromium("in-page await_human control (real Chromium)", () => {
   );
 
   it(
+    "the page's window.find() does not see the control's text: no check phrase, no prompt",
+    async () => {
+      const r = await rig();
+      try {
+        const a = ask(r, "acknowledge");
+        const s = await shownState(r);
+        const host = await controlTree(r.page, s.tag);
+        const shown = textOf(host.shadowRoots![0]!);
+        const cue = r.bridge.control.cue;
+        expect(shown, "the panel shows the phrase and the prompt").toContain(cue);
+        expect(shown).toContain("keystone acknowledge");
+        const found = await r.page.evaluate(
+          (needles) => {
+            const find = (
+              window as unknown as {
+                find: (t: string, cs?: boolean, back?: boolean, wrap?: boolean) => boolean;
+              }
+            ).find;
+            return needles.map((t) => {
+              getSelection()?.removeAllRanges();
+              return find.call(window, t, false, false, true);
+            });
+          },
+          [cue, cue.split(" ")[0]!, "keystone acknowledge", "Check phrase", "Sign in below"],
+        );
+        expect(found, "only the page's own text is found").toEqual([
+          false,
+          false,
+          false,
+          false,
+          true,
+        ]);
+        await press(r, "Done");
+        expect((await a.answered).name).toBe("proceed");
+
+        const c = ask(r, "choose", {
+          choices: ["zulu-one", "zulu-two", "zulu-three", "zulu-four"],
+        });
+        await shownState(r);
+        const inSelect = await r.page.evaluate(() => {
+          getSelection()?.removeAllRanges();
+          return (window as unknown as { find: (t: string) => boolean }).find("zulu-three");
+        });
+        expect(inSelect, "a choice in the list is not found either").toBe(false);
+        await r.page.keyboard.press("Escape");
+        c.answered.catch(() => undefined);
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "a registered secret in the prompt or a choice reaches the page as its alias",
+    async () => {
+      const context = await browser.newContext({ viewport: { width: 1000, height: 700 } });
+      const page = await context.newPage();
+      const bridge = new BrowxBridge({
+        mask: <T>(v: T): T =>
+          (typeof v === "string" ? v.split("hunter2-secret").join("<PW>") : v) as T,
+      });
+      await bridge.attach(context);
+      await page.goto(`${base}/plain`);
+      const r: Rig = { context, page, bridge };
+      try {
+        const ticket = bridge.newTicket();
+        const answered = withHumanControl(
+          bridge,
+          {
+            kind: "choose",
+            prompt: "type hunter2-secret into the box",
+            choices: ["use hunter2-secret", "skip"],
+            secret: false,
+            ticket,
+          },
+          () => bridge.awaitSignal("respond", 60_000, ticket),
+        );
+        answered.catch(() => undefined);
+        const s = await shownState(r);
+        const text = textOf((await controlTree(page, s.tag)).shadowRoots![0]!);
+        expect(text).toContain("type <PW> into the box");
+        expect(text).toContain("use <PW>");
+        expect(text).not.toContain("hunter2-secret");
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
     "speaks Spanish when the locale says so",
     async () => {
       process.env.LC_ALL = "es_ES.UTF-8";

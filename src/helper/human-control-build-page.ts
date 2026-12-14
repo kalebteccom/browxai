@@ -6,8 +6,9 @@
 // it to make a fresh host for each prompt: a host element with the prompt's
 // random tag, a closed shadow root with a constructed stylesheet, and the
 // panel inside it. Every node comes from `createElement` and every string goes
-// in through `textContent`, so a strict `style-src` or Trusted Types page has
-// nothing to block and the agent's text is never markup. The acknowledge row
+// in as an attribute shown through CSS generated content, so a strict
+// `style-src` or Trusted Types page has nothing to block, the agent's text is
+// never markup, and `window.find()` in the page cannot match it. The acknowledge row
 // carries a hidden Not yet button for a detection countdown.
 //
 // Everything is declared inside the function; only its source crosses CDP.
@@ -32,10 +33,15 @@ export const HUMAN_CONTROL_BUILD_FN = function (): HumanControlBuild {
   g.__browxBuild = build;
   return build;
 
+  /** Text goes in a `data-text` attribute that the stylesheet shows through
+   *  `::before { content: attr(data-text) }`. Generated content is drawn and
+   *  read by screen readers, but it is no text node, so the page's
+   *  `window.find()`, which searches into closed shadow roots, cannot test a
+   *  guess against the check phrase or the agent's prompt. */
   function el(tag: string, cls: string, text?: string): HTMLElement {
     const n = document.createElement(tag);
     n.className = cls;
-    if (text !== undefined) n.textContent = text;
+    if (text !== undefined) n.setAttribute("data-text", text);
     return n;
   }
 

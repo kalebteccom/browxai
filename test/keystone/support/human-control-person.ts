@@ -12,6 +12,8 @@ export interface DomNode {
   nodeType: number;
   localName?: string;
   nodeValue?: string;
+  /** Name, value, name, value, ... as CDP reports them. */
+  attributes?: string[];
   children?: DomNode[];
   shadowRoots?: DomNode[];
 }
@@ -27,7 +29,16 @@ export function findNode(root: DomNode, hit: (n: DomNode) => boolean): DomNode |
   return null;
 }
 
+/** The `data-text` a control node shows through CSS generated content. */
+function shownText(n: DomNode): string {
+  const a = n.attributes ?? [];
+  for (let i = 0; i + 1 < a.length; i += 2) if (a[i] === "data-text") return a[i + 1]!;
+  return "";
+}
+
+/** What a node shows: its generated text, then its children's text. */
 export const textOf = (n: DomNode): string =>
+  shownText(n) +
   (n.children ?? []).map((c) => (c.nodeType === 3 ? (c.nodeValue ?? "") : textOf(c))).join("");
 
 /** The control's own report, read in the top frame's isolated world whose name

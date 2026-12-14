@@ -56,9 +56,17 @@ function oneLine(text: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
-/** The spec the page draws for `ask`. Pure apart from the random tag. `cue`
- *  is the session's check phrase. */
-export function controlSpec(ask: ControlAsk, world: string, cue: string): HumanControlSpec {
+/** The spec the page draws for `ask`. Pure apart from the random tag and
+ *  token. `cue` is the session's check phrase. `mask` is the session's secret
+ *  masker: the page is an egress like stderr and the operator card, so a
+ *  registered secret value in the agent's prompt or choices shows as its
+ *  `<NAME>` alias, masked before the text is cut. */
+export function controlSpec(
+  ask: ControlAsk,
+  world: string,
+  cue: string,
+  mask: (text: string) => string = (text) => text,
+): HumanControlSpec {
   const { t } = createTranslator(resolveLang({ env: process.env }).lang);
   const titles: Record<HumanControlKind, string> = {
     acknowledge: t("prompt.human.control.title.acknowledge"),
@@ -73,8 +81,10 @@ export function controlSpec(ask: ControlAsk, world: string, cue: string): HumanC
   return {
     tag: mintControlTag(),
     kind: ask.kind,
-    prompt: oneLine(ask.prompt, MAX_PROMPT_CHARS),
-    choices: (ask.choices ?? []).slice(0, MAX_CHOICES).map((c) => oneLine(c, MAX_CHOICE_CHARS)),
+    prompt: oneLine(mask(ask.prompt), MAX_PROMPT_CHARS),
+    choices: (ask.choices ?? [])
+      .slice(0, MAX_CHOICES)
+      .map((c) => oneLine(mask(c), MAX_CHOICE_CHARS)),
     secret: ask.kind === "input" && ask.secret,
     ticket: ask.ticket,
     token: randomBytes(16).toString("hex"),
@@ -115,7 +125,8 @@ export async function withHumanControl<T>(
   if (bridge.usesOperatorChannel()) return wait();
   const cue = bridge.control.cue;
   log.info(`await_human: the page shows a panel for this prompt; check it reads "${cue}"`);
-  const shown = bridge.control.show(controlSpec(ask, bridge.world, cue));
+  const spec = controlSpec(ask, bridge.world, cue, (text) => bridge.maskText(text));
+  const shown = bridge.control.show(spec);
   const unlisten = bridge.onDetectionPending((pending) => bridge.control.countdown(pending));
   try {
     return await wait();
