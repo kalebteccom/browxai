@@ -36,8 +36,20 @@ import type {
 } from "./operator-channel.js";
 import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
+import {
+  DetectionDesk,
+  type DetectionListener,
+  type DetectionOutcome,
+  type HumanDetection,
+} from "./human-detection.js";
 
 export { HUMAN_WORLD } from "./browx-page.js";
+export type {
+  DetectionListener,
+  DetectionOutcome,
+  HumanDetection,
+  PendingDetection,
+} from "./human-detection.js";
 
 /** Error message prefix `awaitSignal` rejects with when the session has no
  *  human channel. Callers key refusals on it. */
@@ -112,6 +124,15 @@ export interface BrowxSignal {
   remember?: OperatorRemember;
   /** Which path the answer came in on. */
   via?: HumanVia;
+  /** Set when detection ended the wait, not a person. Acknowledge only. */
+  detected?: HumanDetection;
+}
+
+/** The kind detection checks: the human prompt's kind, or the operator prompt
+ *  kind (`approval`) for the hooks and policies, or `unknown`. */
+function promptKind(prompt: OperatorPrompt | undefined): string {
+  if (!prompt) return "unknown";
+  return prompt.kind === "human" ? prompt.humanKind : prompt.kind;
 }
 
 interface Waiter {
@@ -172,6 +193,8 @@ export class BrowxBridge {
   private readonly mask: <T>(value: T) => T;
   /** Aborts every request this bridge sent to the operator. Fired by `detach`. */
   private readonly operatorAbort = new AbortController();
+  /** Pending human waits by ticket, for ending an acknowledge as detected. */
+  private readonly desk = new DetectionDesk();
   constructor(private readonly opts: BrowxBridgeOptions = {}) {
     this.world = opts.worldName ?? `${HUMAN_WORLD}-${randomBytes(6).toString("hex")}`;
     this.operator = opts.operator ?? null;
@@ -390,7 +413,9 @@ export class BrowxBridge {
     operator?: OperatorPrompt,
     opts: AwaitSignalOptions = {},
   ): Promise<BrowxSignal> {
-    if (this.operator) return this.awaitOperator(this.operator, timeoutMs, operator, opts.signal);
+    if (this.operator) {
+      return this.awaitOperator(this.operator, timeoutMs, operator, opts.signal, ticket);
+    }
     if (!this.humanChannelAvailable()) {
       return Promise.reject(
         new Error(
@@ -404,18 +429,26 @@ export class BrowxBridge {
     return new Promise<BrowxSignal>((resolve, reject) => {
       const onCancel = (): void => {
         this.dropWaiter(w);
-        reject(cancelledError());
+        w.reject(cancelledError());
       };
+      const handle = ticket
+        ? this.desk.register(ticket, promptKind(operator), (detected) => {
+            this.dropWaiter(w);
+            w.resolve({ name: name ?? "proceed", data: null, ticket, ts: Date.now(), detected });
+          })
+        : null;
       const w: Waiter = {
         name,
         ticket,
         abortable: opts.abortable === true,
         resolve: (sig) => {
           signal?.removeEventListener("abort", onCancel);
+          handle?.end();
           resolve(sig);
         },
         reject: (err) => {
           signal?.removeEventListener("abort", onCancel);
+          handle?.end();
           reject(err);
         },
       };
@@ -443,11 +476,30 @@ export class BrowxBridge {
     return this.waiters.length;
   }
 
+  /**
+   * End the pending wait with `ticket` as detected (RFC 0029). Refuses any wait
+   * that is not an `acknowledge` (`refused`), so detection never answers a
+   * decision, a confirm hook or an `ask-human` policy. On the DevTools path a
+   * listener from `onDetectionPending` may hold it for a countdown and veto it.
+   * On the operator channel the request is withdrawn with `resolved` outcome
+   * `detected`. Only `await_human` calls this; an architecture test pins it.
+   */
+  completeDetected(ticket: string, detected: HumanDetection): Promise<DetectionOutcome> {
+    return this.desk.complete(ticket, detected, { countdown: this.operator === null });
+  }
+
+  /** The countdown hook for the in-page control. See `human-detection.ts`.
+   *  Returns the unsubscribe. */
+  onDetectionPending(listener: DetectionListener): () => void {
+    return this.desk.onPending(listener);
+  }
+
   private async awaitOperator(
     channel: OperatorChannel,
     timeoutMs: number,
     prompt: OperatorPrompt | undefined,
     cancel?: AbortSignal,
+    ticket?: string,
   ): Promise<BrowxSignal> {
     if (this.detached) throw new Error("bridge detached");
     if (!prompt) {
@@ -461,6 +513,15 @@ export class BrowxBridge {
     const withdraw = cancel
       ? AbortSignal.any([this.operatorAbort.signal, cancel])
       : this.operatorAbort.signal;
+    // Detection withdraws it with `resolved` `detected` instead.
+    const detect = new AbortController();
+    const hit: { detected?: HumanDetection } = {};
+    const handle = ticket
+      ? this.desk.register(ticket, promptKind(prompt), (d) => {
+          hit.detected = d;
+          detect.abort();
+        })
+      : null;
     const ask = channel.ask(
       {
         session: this.sessionId,
@@ -469,11 +530,19 @@ export class BrowxBridge {
         prompt,
       },
       withdraw,
+      detect.signal,
     );
-    const answer = await ask.catch((e: unknown) => {
-      if (cancel?.aborted && !this.operatorAbort.signal.aborted) throw cancelledError();
-      throw e;
-    });
+    const answer = await ask
+      .catch((e: unknown) => {
+        if (hit.detected) return null;
+        if (cancel?.aborted && !this.operatorAbort.signal.aborted) throw cancelledError();
+        throw e;
+      })
+      .finally(() => handle?.end());
+    if (answer === null) {
+      // Only an acknowledge wait can get here: the desk refuses every other kind.
+      return { name: "proceed", data: null, ts: Date.now(), detected: hit.detected! };
+    }
     if (answer.decision === "abort") {
       throw new Error("operator-aborted: the operator aborted the request");
     }

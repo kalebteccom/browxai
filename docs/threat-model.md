@@ -413,9 +413,38 @@ neither may the agent the hooks exist to hold back. Defenses:
   installed `route` and the recorder observe the page and send no input.
   `device_shutdown` has `humanHold: false` because it takes no session; it can
   stop an emulator, which only lets the agent cut short its own prompt.
+- **Detection ends an acknowledge and nothing else.** `await_human` ends an
+  `acknowledge` wait when the page looks done: `until:"auto"` (the default,
+  armed only when a sign-in surface is on a session page at ask time) or the
+  agent's `until` conditions (URL glob, URL left, cookie name, selector
+  visible or gone), after a settle window that restarts on every main-frame
+  navigation and document request. A hostile page controls its own URL, DOM
+  and cookies, so it can make detection fire. The effect is that an
+  `acknowledge` ends early with `completedBy: "detected"`. An `acknowledge`
+  carries no decision, and nothing in browxai waits on one: the confirm hooks
+  and every `ask-human` policy wait on a confirm value. `until` on `confirm`,
+  `choose` or `input` is refused before anyone is asked, and
+  `BrowxBridge.completeDetected` refuses any wait whose kind is not
+  `acknowledge` (the hooks and policies included). Only `await_human` calls it;
+  `test/architecture/detected-completion-callers.test.ts` pins that. An agent
+  that passes a condition true at once has chosen not to wait, the same as not
+  calling `await_human`. Detection answers nothing on anyone's behalf. The
+  probe returns counts and booleans, cookies are matched by name, and the
+  result carries the rule and the page's origin plus path only. The stderr
+  line names the rule only; no query, cookie value or field value reaches a
+  result or a log. On the operator channel the request is withdrawn with
+  `resolved` outcome `detected`, which the shipped app treats as any other
+  non-timeout outcome and brings its card down. On the DevTools path a
+  server-side hook (`onDetectionPending`) lets the in-page control hold a
+  detection for a 3 s countdown and veto it with Not yet; a veto only keeps
+  the wait open for the person, and no page script can reach the hook.
+  Residual: a page can end a person's `acknowledge` early. The tool tells the
+  agent to check the page before going on, and `until: "none"` turns
+  detection off for a call.
 
 Pinned by `test/keystone/human-channel.keystone.test.ts` (real Chromium, plus
-the firefox and webkit refusals), `test/keystone/approval-config-gate.keystone.test.ts`
+the firefox and webkit refusals), `test/keystone/await-human-until.keystone.test.ts`
+(detection, refusals, the countdown override, the operator outcome), `test/keystone/approval-config-gate.keystone.test.ts`
 and `test/keystone/ask-human-gate.keystone.test.ts`.
 
 Anything that runs in the page's main world with the agent's authority, such as

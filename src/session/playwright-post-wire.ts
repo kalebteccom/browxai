@@ -37,6 +37,7 @@ import { attachFsPickerPolicy, type FsPickerFile } from "./fs-picker.js";
 import { attachDeviceEmulation } from "./device-emu.js";
 import { reapplyAll as reapplyEmulation } from "./emulation.js";
 import { attachDownloadCapture } from "../page/downloads.js";
+import { startUntilWatch } from "../page/until-watch.js";
 import { applyOverlayHide } from "../helper/overlay-hide.js";
 import { applyStealth } from "../helper/stealth.js";
 import { notificationPrompt, permissionPrompt } from "../helper/operator-prompts.js";
@@ -61,6 +62,8 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
   // An attached session shares its browser context with other sessions, so it
   // wires only its own leased tab.
   await br.attach(ctx, entry.mode === "attached" ? { root: requirePage(sess) } : {});
+  // `await_human` detection (`until`) runs on the session's current page.
+  entry.humanWatch = (until) => startUntilWatch(requirePage(entry.session), until);
 
   // dialog policy — install per-page on current + future pages.
   attachDialogPolicy(ctx, entry.dialog);

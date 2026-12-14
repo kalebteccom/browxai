@@ -1,29 +1,32 @@
-// `until:"auto"` timing: the poll loop and the settle window.
+// The poll loop and the settle window behind `await_human` detection, for
+// `until:"auto"` and for the structured `until` conditions alike.
 //
-// "Signed in" counts only after the rules (auth-surface-rules.ts) held without
-// a break for `settleMs`, with no main-frame navigation and no document request
-// in flight during that window, and held again on a probe taken at its end. A
-// redirect chain (an OAuth callback, SSO hops) restarts the window on every hop,
-// so detection completes on the last page only.
+// "Done" counts only after the rules (auth-surface-rules.ts for "auto",
+// until-conditions.ts for the structured form) held without a break for
+// `settleMs`, with no main-frame navigation and no document request in flight
+// during that window, and held again on a probe taken at its end. A redirect
+// chain (an OAuth callback, SSO hops) restarts the window on every hop, so
+// detection completes on the last page only.
 //
 // The probe is injected, so this module runs on plain timers and unit tests
 // drive it with fake ones.
 
-import {
-  redactUrl,
-  type AuthAutoRules,
-  type HoldReason,
-  type SurfaceSnapshot,
-} from "./auth-surface-rules.js";
+import { redactUrl } from "./auth-surface-rules.js";
 
 /** What a detected completion reports. The URL is origin plus path only. */
-export interface AutoDetection {
-  rule: "auto";
+export interface Detection {
+  rule: "auto" | "until";
   url: string;
 }
 
-export type DetectorReason =
-  HoldReason | "request-in-flight" | "settling" | "not-armed" | "no-cdp" | "stopped" | "detected";
+/** The `until:"auto"` form of a detection. */
+export type AutoDetection = Detection;
+
+/** Why detection has not completed, as a rule name, never a URL or a value: a
+ *  rule's hold reason (`surface-present`, `cookie-missing`, ...) or one of
+ *  `request-in-flight`, `settling`, `not-armed`, `no-cdp`, `stopped`,
+ *  `detected`. */
+export type DetectorReason = string;
 
 /** A read-only view for logs and tests. Rule names and counts only. */
 export interface DetectorState {
@@ -32,11 +35,20 @@ export interface DetectorState {
   reason: DetectorReason | null;
 }
 
-export interface AutoDetectorOptions {
-  /** Read every session page. Rejections count as a failed probe. */
-  probe: () => Promise<SurfaceSnapshot>;
+/** A rule set the settle loop drives: whether it armed at ask time, and
+ *  whether it holds on one probe. */
+export interface DetectorRules<S> {
+  readonly armed: boolean;
+  observe(snapshot: S): { holds: true } | { holds: false; reason: string };
+}
+
+export interface AutoDetectorOptions<S> {
+  /** Read every watched page. Rejections count as a failed probe. */
+  probe: () => Promise<S>;
   settleMs: number;
   pollMs: number;
+  /** The rule a detection reports. Default `"auto"`. */
+  rule?: Detection["rule"];
 }
 
 interface SettleWindow {
@@ -44,12 +56,12 @@ interface SettleWindow {
   timer: ReturnType<typeof setTimeout>;
 }
 
-export class AutoDetector {
+export class AutoDetector<S extends { currentUrl: string }> {
   /** Resolves once, on a detected completion. Never rejects. Never resolves
    *  when detection did not arm or was stopped, so racing it against a
    *  person's answer is always safe. */
-  readonly settled: Promise<AutoDetection>;
-  private resolveSettled!: (d: AutoDetection) => void;
+  readonly settled: Promise<Detection>;
+  private resolveSettled!: (d: Detection) => void;
   private stopped = false;
   // Bumped on every navigation and document request start: a probe or a
   // window that began under an older generation says nothing about now.
@@ -62,8 +74,8 @@ export class AutoDetector {
   private readonly state: DetectorState;
 
   constructor(
-    private readonly rules: AuthAutoRules,
-    private readonly opts: AutoDetectorOptions,
+    private readonly rules: DetectorRules<S>,
+    private readonly opts: AutoDetectorOptions<S>,
   ) {
     this.settled = new Promise((resolve) => {
       this.resolveSettled = resolve;
@@ -123,7 +135,7 @@ export class AutoDetector {
     this.pollTimer = setTimeout(() => void this.tick(), delayMs);
   }
 
-  private async snapshot(): Promise<SurfaceSnapshot | null> {
+  private async snapshot(): Promise<S | null> {
     try {
       return await this.opts.probe();
     } catch {
@@ -190,7 +202,11 @@ export class AutoDetector {
       if (verdict && !verdict.holds) this.state.reason = verdict.reason;
       return;
     }
-    const detection: AutoDetection = { rule: "auto", url: redactUrl(snap.currentUrl) };
+    this.complete(snap.currentUrl);
+  }
+
+  private complete(currentUrl: string): void {
+    const detection: Detection = { rule: this.opts.rule ?? "auto", url: redactUrl(currentUrl) };
     this.stop();
     this.state.reason = "detected";
     this.resolveSettled(detection);

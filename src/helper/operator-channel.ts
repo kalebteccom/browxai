@@ -100,9 +100,11 @@ export type { OperatorPrompt, OperatorAsk } from "./operator-frames.js";
 export type { LiveViewRegistry, ViewSource } from "./operator-view-hub.js";
 
 /** The seam the bridge routes through. `ask` rejects on timeout (message ends
- *  `timed out after <n>ms`), on cancel and when the channel is closed. */
+ *  `timed out after <n>ms`), on cancel and when the channel is closed. `detect`
+ *  ends the request the same way a cancel does, but the daemon gets `resolved`
+ *  with outcome `detected`: sign-in detection ended an acknowledge wait. */
 export interface OperatorChannel {
-  ask(req: OperatorAsk, signal?: AbortSignal): Promise<OperatorAnswer>;
+  ask(req: OperatorAsk, signal?: AbortSignal, detect?: AbortSignal): Promise<OperatorAnswer>;
   /** True while the daemon is connected and past the handshake. A caller uses
    *  it only to say why a request ended; it changes no answer. */
   connected?(): boolean;
@@ -191,7 +193,7 @@ class OperatorLink implements OperatorChannel {
     this.#send(frame);
   }
 
-  ask(req: OperatorAsk, signal?: AbortSignal): Promise<OperatorAnswer> {
+  ask(req: OperatorAsk, signal?: AbortSignal, detect?: AbortSignal): Promise<OperatorAnswer> {
     if (this.#state === "closed") {
       return Promise.reject(new Error(OPERATOR_CLOSED));
     }
@@ -207,7 +209,7 @@ class OperatorLink implements OperatorChannel {
     if (!hasPendingRoom(this.#pending, cls, String(frame.session))) {
       return Promise.reject(new Error(OPERATOR_FULL));
     }
-    const answer = this.#enqueue(id, cls, frame, rules, req, signal);
+    const answer = this.#enqueue(id, cls, frame, rules, req, { signal, detect });
     if (key !== null) {
       this.#pageAsks.set(key, answer);
       const drop = (): void => void this.#pageAsks.delete(key);
@@ -241,14 +243,16 @@ class OperatorLink implements OperatorChannel {
     frame: Record<string, unknown>,
     rules: AnswerRules,
     req: OperatorAsk,
-    signal?: AbortSignal,
+    ends: { signal?: AbortSignal | undefined; detect?: AbortSignal | undefined },
   ): Promise<OperatorAnswer> {
+    const { signal, detect } = ends;
     return new Promise<OperatorAnswer>((resolve, reject) => {
       let done = false;
       const settle = (r: { answer: OperatorAnswer } | { error: Error }): void => {
         if (done) return;
         done = true;
         signal?.removeEventListener("abort", onAbort);
+        detect?.removeEventListener("abort", onDetect);
         clearTimeout(timer);
         this.#pending.delete(id);
         if ("answer" in r) resolve(r.answer);
@@ -259,21 +263,17 @@ class OperatorLink implements OperatorChannel {
         settle({ error });
       };
       const onAbort = (): void => finish("aborted", "browxai", new Error("bridge detached"));
+      const onDetect = (): void =>
+        finish("detected", "browxai", new Error("operator-channel: ended as detected"));
       const timer = setTimeout(
         () => finish("timeout", "timeout", new Error(operatorTimedOut(req.timeoutMs))),
         req.timeoutMs,
       );
-      this.#pending.set(id, {
-        id,
-        cls,
-        session: String(frame.session),
-        frame,
-        rules,
-        timer,
-        settle,
-      });
+      const session = String(frame.session);
+      this.#pending.set(id, { id, cls, session, frame, rules, timer, settle });
       if (signal?.aborted) return onAbort();
       signal?.addEventListener("abort", onAbort, { once: true });
+      detect?.addEventListener("abort", onDetect, { once: true });
       if (this.#state === "ready") this.#send(frame);
     });
   }

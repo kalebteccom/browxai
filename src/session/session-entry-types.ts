@@ -43,6 +43,7 @@ import type { HarRecorderState, HarStartConfig } from "../page/har.js";
 import type { VideoRecorderState, VideoStartConfig } from "../page/video.js";
 import type { ExtensionRegistry } from "./extensions.js";
 import type { DownloadsRegistry } from "../page/downloads.js";
+import type { DetectionWatchFactory } from "../page/until-conditions.js";
 import type { ArtifactsRegistry } from "./artifacts.js";
 import type { ReplaySession } from "../replay/session.js";
 
@@ -150,6 +151,10 @@ export interface SessionFeatureRole {
    *  `human-prompt-pending` (`src/tools/human-hold.ts`). Written only by
    *  `await_human`; absent until the first prompt. */
   humanPending?: PendingHumanPrompt[];
+  /** Starts `await_human` detection (`until`) on the session's page. Set by
+   *  the Playwright engines' post-wire; absent elsewhere, where an `until`
+   *  never fires and the person ends the wait. */
+  humanWatch?: DetectionWatchFactory;
   recorder: Recorder;
   feedback: FeedbackMemory;
   /** per-session clipboard model (capability `clipboard`). Isolated so

@@ -11,7 +11,7 @@ const LOGIN = page(START, true);
 const HOME = page("https://app.com/home", false);
 
 interface Harness {
-  detector: AutoDetector;
+  detector: AutoDetector<SurfaceSnapshot>;
   setPage: (s: SurfaceSnapshot) => void;
   failProbe: (on: boolean) => void;
   done: () => AutoDetection | undefined;

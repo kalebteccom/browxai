@@ -17,6 +17,7 @@ import { withDeadline } from "../util/deadline.js";
 import { AUTH_SURFACE_FN, type AuthSurfaceCounts } from "./auth-surface.js";
 import { AuthAutoRules, type PageSurface, type SurfaceSnapshot } from "./auth-surface-rules.js";
 import { AutoDetector, type AutoDetection, type DetectorState } from "./auth-surface-settle.js";
+import { followDocumentActivity } from "./document-activity.js";
 import { CHALLENGE_MARKERS_FN } from "./challenge-page.js";
 import { classifyChallenge } from "./challenge.js";
 import type { ChallengeDocumentSignal, ChallengeMarkers } from "./challenge-types.js";
@@ -156,7 +157,7 @@ class Watch implements AuthAutoWatch {
   private readonly order: Page[] = [];
   private readonly requests = new Map<Request, Page>();
   private readonly cleanups: (() => void)[] = [];
-  private detector: AutoDetector | null = null;
+  private detector: AutoDetector<SurfaceSnapshot> | null = null;
   private stopped = false;
   private noCdp = false;
 
@@ -229,20 +230,19 @@ class Watch implements AuthAutoWatch {
   }
 
   private listen(page: Page, prober: PageProber): void {
-    const onNav = (frame: ReturnType<Page["mainFrame"]>): void => {
-      if (frame !== page.mainFrame()) return;
-      prober.invalidate();
-      this.detector?.navigated();
-    };
-    const onRequest = (req: Request): void => {
-      if (req.resourceType() !== "document") return;
-      this.requests.set(req, page);
-      this.detector?.requestStarted();
-    };
-    const onRequestEnd = (req: Request): void => {
-      if (!this.requests.delete(req)) return;
-      this.detector?.requestEnded();
-    };
+    const unfollow = followDocumentActivity(page, {
+      navigated: () => {
+        prober.invalidate();
+        this.detector?.navigated();
+      },
+      requestStarted: (req) => {
+        this.requests.set(req, page);
+        this.detector?.requestStarted();
+      },
+      requestEnded: (req) => {
+        if (this.requests.delete(req)) this.detector?.requestEnded();
+      },
+    });
     const onResponse = (res: Response): void => {
       if (res.frame() !== page.mainFrame() || res.request().resourceType() !== "document") return;
       const mitigated = res.headers()["cf-mitigated"];
@@ -253,18 +253,11 @@ class Watch implements AuthAutoWatch {
     };
     const onPopup = (popup: Page): void => void this.track(popup);
     const onClose = (): void => this.untrack(page);
-    page.on("framenavigated", onNav);
-    page.on("request", onRequest);
-    page.on("requestfinished", onRequestEnd);
-    page.on("requestfailed", onRequestEnd);
     page.on("response", onResponse);
     page.on("popup", onPopup);
     page.on("close", onClose);
     this.cleanups.push(() => {
-      page.off("framenavigated", onNav);
-      page.off("request", onRequest);
-      page.off("requestfinished", onRequestEnd);
-      page.off("requestfailed", onRequestEnd);
+      unfollow();
       page.off("response", onResponse);
       page.off("popup", onPopup);
       page.off("close", onClose);
