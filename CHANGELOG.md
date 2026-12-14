@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+## [0.33.0] - 2026-12-14
+
+**Upgrading from 0.32.1.** Two behaviors change. While `await_human` waits on a session, that session's action, navigation, script and similar input tools refuse with `human-prompt-pending`, and a new `await_human` waits up to 2 s for running calls to finish or returns `session-busy`. An `await_human` with `kind: "acknowledge"` now ends on its own when sign-in finishes (`until: "auto"` by default), with a Not yet button during a 3 s countdown. Pass `until: "none"` when a person must decide. Everything else is unchanged.
+
 ### Added
 
 - `await_human` shows a clickable panel in the page while it waits, on chromium, an attached Chrome, Chrome on Android and Electron, with the operator channel off. A person answers with Done, Yes or No, a choice, a typed answer, or Cancel, with no DevTools call. The panel lives in a closed shadow root that browxai builds from the session's isolated world, in the top layer, and only while the prompt is pending. A click counts only when it is a real user event on the button the pointer rested on for 600 ms, 600 ms after the panel was last shown or moved and after the window last changed focus, and while Chromium reports it unobscured; page CSS cannot restyle it. So page scripts cannot press it or trick a person into pressing it. It shows a per-session check phrase that stderr also prints. Its text is drawn through CSS generated content, so the page's `window.find()` cannot test guesses of the phrase or the prompt, and a registered secret in the prompt or a choice shows as its alias. A plain `input` shows a field with a notice that the page can see what is typed; a secret `input` shows no field. `snapshot`, `find`, `text_search`, `dom_export`, `element_export`, `page_archive` and `.browx` recordings leave it out, and screenshots, `point_probe` crops and `pdf_save` hide it. With the operator channel on, nothing is drawn and `Browxai.app` stays the only answer path. RFC 0029, `docs/rfcs/0029-await-human-control-and-auth-detection.md`.
