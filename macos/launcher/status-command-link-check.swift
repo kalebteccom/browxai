@@ -892,6 +892,51 @@ extension StatusModelCheck {
 
     // MARK: - Login-shell PATH probe and directory/bundle/cask probes
 
+    /// Runs a probe against a test shell that backgrounds `sleep 30` and writes the
+    /// sleeper's pid to `pidFile`, then checks the timeout killed the sleeper. On a
+    /// loaded machine `/bin/sh` can take longer than the probe timeout to reach the
+    /// pid write, so the shell dies before it forks and there is no sleeper to check.
+    /// Such an attempt says nothing about killpg, so it is retried with a longer
+    /// timeout. A sleeper that was recorded and survived fails at once.
+    private static func checkBackgroundSleeperKilled(
+        shell: String, pidFile: String, home: String, etcShells: String,
+        fallbackPath: String, label: String, timesOutLabel: String
+    ) {
+        let fm = FileManager.default
+        let name = (pidFile as NSString).lastPathComponent
+        for timeout in [0.4, 1.0, 2.5] {
+            try? fm.removeItem(atPath: pidFile)
+            let start = Date()
+            let probe = probeLoginShellPath(
+                environment: ["SHELL": shell, "PATH": fallbackPath],
+                home: home,
+                etcShellsPath: etcShells,
+                timeout: timeout)
+            let elapsed = Date().timeIntervalSince(start)
+            check(
+                probe.usedFallbackPath
+                    && probe.pathValue == fallbackPath
+                    && probe.fallbackReason == "timeout"
+                    && elapsed < timeout + 1.6,
+                "shell probe: \(timesOutLabel) (\(String(format: "%.2f", elapsed))s of \(timeout)s)")
+            let pidText = (try? String(contentsOfFile: pidFile, encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let bgPid = pid_t(pidText), bgPid > 0 else { continue }
+            // kill(pid, 0) still succeeds on a zombie, so give launchd up to two
+            // seconds to reap the orphaned sleeper before calling it alive.
+            let reapDeadline = Date().addingTimeInterval(2.0)
+            var alive = kill(bgPid, 0) == 0
+            while alive && Date() < reapDeadline {
+                usleep(20_000)
+                alive = kill(bgPid, 0) == 0
+            }
+            check(!alive, "shell probe: killpg terminated background sleeper pid \(bgPid) \(label)")
+            if alive { _ = kill(bgPid, SIGKILL) }
+            return
+        }
+        check(false, "shell probe: expected \(name) to record spawned sleeper pid")
+    }
+
     private static func checkCommandLinkLoginShellAndProbe() {
         let fm = FileManager.default
         let base = makeTempWorkspace("browxai-s13-shell")
@@ -981,55 +1026,16 @@ extension StatusModelCheck {
             "shell probe: slow shell timed out and killed promptly (\(String(format: "%.2f", elapsed))s)")
 
         // 4b. Shell backgrounds `sleep 30` inheriting stdout and exits early -> killpg reaps sleeper.
-        let bgExitStart = Date()
-        let bgExitProbe = probeLoginShellPath(
-            environment: ["SHELL": bgExitShell, "PATH": launchdFallback],
-            home: base,
-            etcShellsPath: etcShells,
-            timeout: 0.4)
-        let bgExitElapsed = Date().timeIntervalSince(bgExitStart)
-        check(
-            bgExitProbe.usedFallbackPath
-                && bgExitProbe.pathValue == launchdFallback
-                && bgExitProbe.fallbackReason == "timeout"
-                && bgExitElapsed < 2.0,
-            "shell probe: background sleeper holding stdout after shell exit times out cleanly (\(String(format: "%.2f", bgExitElapsed))s)")
-        let bgExitPidText = (try? String(contentsOfFile: base + "/bg-exit.pid", encoding: .utf8))?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if let bgPid = pid_t(bgExitPidText), bgPid > 0 {
-            // Brief settle for SIGKILL termination.
-            usleep(50_000)
-            let alive = (kill(bgPid, 0) == 0)
-            check(!alive, "shell probe: killpg terminated background sleeper pid \(bgPid) after shell exit")
-            if alive { _ = kill(bgPid, SIGKILL) }
-        } else {
-            check(false, "shell probe: expected bg-exit.pid to record spawned sleeper pid")
-        }
+        checkBackgroundSleeperKilled(
+            shell: bgExitShell, pidFile: base + "/bg-exit.pid", home: base, etcShells: etcShells,
+            fallbackPath: launchdFallback, label: "after shell exit",
+            timesOutLabel: "background sleeper holding stdout after shell exit times out cleanly")
 
         // 4c. Shell backgrounds `sleep 30` inheriting stdout and waits -> killpg reaps entire group.
-        let bgWaitStart = Date()
-        let bgWaitProbe = probeLoginShellPath(
-            environment: ["SHELL": bgWaitShell, "PATH": launchdFallback],
-            home: base,
-            etcShellsPath: etcShells,
-            timeout: 0.4)
-        let bgWaitElapsed = Date().timeIntervalSince(bgWaitStart)
-        check(
-            bgWaitProbe.usedFallbackPath
-                && bgWaitProbe.pathValue == launchdFallback
-                && bgWaitProbe.fallbackReason == "timeout"
-                && bgWaitElapsed < 2.0,
-            "shell probe: background sleeper while shell waits times out cleanly (\(String(format: "%.2f", bgWaitElapsed))s)")
-        let bgWaitPidText = (try? String(contentsOfFile: base + "/bg-wait.pid", encoding: .utf8))?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if let bgPid = pid_t(bgWaitPidText), bgPid > 0 {
-            usleep(50_000)
-            let alive = (kill(bgPid, 0) == 0)
-            check(!alive, "shell probe: killpg terminated background sleeper pid \(bgPid) while shell waited")
-            if alive { _ = kill(bgPid, SIGKILL) }
-        } else {
-            check(false, "shell probe: expected bg-wait.pid to record spawned sleeper pid")
-        }
+        checkBackgroundSleeperKilled(
+            shell: bgWaitShell, pidFile: base + "/bg-wait.pid", home: base, etcShells: etcShells,
+            fallbackPath: launchdFallback, label: "while shell waited",
+            timesOutLabel: "background sleeper while shell waits times out cleanly")
 
         // 5. Non-zero exit and newline-polluted stdout fall back.
         let failProbe = probeLoginShellPath(

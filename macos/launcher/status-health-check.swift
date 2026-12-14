@@ -66,6 +66,13 @@ extension StatusModelCheck {
             "desktop.appsListed",
             "desktop.atspiReachable",
             "credentials.providerFound",
+            "windows.longPathsEnabled",
+            "windows.workspacePathLong",
+            "windows.powershellBlocksScripts",
+            "windows.pathShimOnPath",
+            "windows.interactiveSession",
+            "windows.onedriveWorkspace",
+            "windows.defenderQuarantineHint",
         ]
         for key in dict.keys {
             check(knownKeys.contains(key), "health goldens: \(caseName) unknown fact key \(key)")

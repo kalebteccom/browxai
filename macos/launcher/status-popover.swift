@@ -117,6 +117,7 @@ final class StatusPopoverViewController: NSViewController {
         container.addSubview(root)
         NSLayoutConstraint.activate([
             root.topAnchor.constraint(equalTo: container.topAnchor),
+            root.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             root.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             root.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             container.widthAnchor.constraint(equalToConstant: statusPopoverWidth),
@@ -177,11 +178,14 @@ final class StatusPopoverViewController: NSViewController {
         }
         root.addArrangedSubview(makeFooter(model, width: inner))
 
-        view.layoutSubtreeIfNeeded()
+        // Only report the size. The panel controller resizes the window, and the view
+        // follows through its autoresizing mask. Setting the view's own frame here, while
+        // it sits in the panel at the old height, makes AppKit record the height change
+        // as a negative top margin in the view's autoresizing constraints. Every layout
+        // pass then shrinks the window back to its old height and pushes the top of the
+        // content above the panel's top edge, where it is clipped.
         let height = ceil(root.fittingSize.height)
-        let size = NSSize(width: statusPopoverWidth, height: height)
-        preferredContentSize = size
-        view.setFrameSize(size)
+        preferredContentSize = NSSize(width: statusPopoverWidth, height: height)
     }
 
     // MARK: - Pieces
