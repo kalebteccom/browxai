@@ -1,0 +1,146 @@
+// What a person does with the in-page `await_human` control, done from a test:
+// read the control's state in the session's isolated world (as DevTools would),
+// find a button's box through CDP (which pierces the closed shadow root), and
+// click it with real input. Shared by the control keystones.
+
+import type { Page } from "playwright-core";
+import type { HumanControlState } from "../../../src/helper/human-control-page.js";
+import { waitFor } from "../fixture.js";
+
+export interface DomNode {
+  backendNodeId: number;
+  nodeType: number;
+  localName?: string;
+  nodeValue?: string;
+  children?: DomNode[];
+  shadowRoots?: DomNode[];
+}
+
+export function findNode(root: DomNode, hit: (n: DomNode) => boolean): DomNode | null {
+  const stack = [root];
+  while (stack.length) {
+    const n = stack.pop()!;
+    if (hit(n)) return n;
+    for (const c of n.children ?? []) stack.push(c);
+    for (const c of n.shadowRoots ?? []) stack.push(c);
+  }
+  return null;
+}
+
+export const textOf = (n: DomNode): string =>
+  (n.children ?? []).map((c) => (c.nodeType === 3 ? (c.nodeValue ?? "") : textOf(c))).join("");
+
+/** The control's own report, read in the top frame's isolated world whose name
+ *  `world` accepts. Null when no such world has the control installed. */
+export async function controlState(
+  page: Page,
+  world: (name: string) => boolean,
+): Promise<HumanControlState | null> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const worlds: Array<{ id: number; frameId?: string }> = [];
+    cdp.on(
+      "Runtime.executionContextCreated",
+      (ev: {
+        context: { id: number; name: string; origin?: string; auxData?: { frameId?: string } };
+      }) => {
+        if (world(ev.context.name) && !(ev.context.origin ?? "").includes("-extension://")) {
+          worlds.push({ id: ev.context.id, frameId: ev.context.auxData?.frameId });
+        }
+      },
+    );
+    await cdp.send("Runtime.enable");
+    const { frameTree } = await cdp.send("Page.getFrameTree");
+    for (const w of worlds.filter((x) => x.frameId === frameTree.frame.id).reverse()) {
+      const res = await cdp.send("Runtime.evaluate", {
+        expression: `typeof __browxControl === "function" ? __browxControl("state") : null`,
+        contextId: w.id,
+        returnByValue: true,
+      });
+      const state = res.result.value as HumanControlState | null;
+      if (state) return state;
+    }
+    return null;
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+}
+
+/** Poll until the control is shown, visible and armed, and return its state. */
+export async function armedState(
+  page: Page,
+  world: (name: string) => boolean,
+): Promise<HumanControlState> {
+  let s: HumanControlState | null = null;
+  try {
+    await waitFor(
+      async () => {
+        s = await controlState(page, world);
+        return !!s?.shown && s.armed && s.visible;
+      },
+      { timeoutMs: 10_000, what: "the control to be visible and armed" },
+    );
+  } catch (e) {
+    throw new Error(`${(e as Error).message}; last state ${JSON.stringify(s)}`);
+  }
+  return s!;
+}
+
+/** The pierced DOM under the control's host. Throws when there is no host. */
+export async function controlTree(page: Page, tag: string): Promise<DomNode> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { root } = (await cdp.send("DOM.getDocument", { depth: -1, pierce: true })) as {
+      root: DomNode;
+    };
+    const host = findNode(root, (n) => n.localName === tag);
+    if (!host) throw new Error(`no control host <${tag}>`);
+    return host;
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+}
+
+/** Centre of the control element `label` names: a button by its text, or the
+ *  first `input` / `select` by tag. */
+export async function pointOf(
+  page: Page,
+  tag: string,
+  label: string,
+): Promise<{ x: number; y: number }> {
+  const host = await controlTree(page, tag);
+  const target = findNode(host, (n) =>
+    label === "input" || label === "select"
+      ? n.localName === label
+      : n.localName === "button" && textOf(n) === label,
+  );
+  if (!target) throw new Error(`no "${label}" in the control`);
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { model } = (await cdp.send("DOM.getBoxModel", {
+      backendNodeId: target.backendNodeId,
+    })) as { model: { content: number[] } };
+    const q = model.content;
+    return { x: (q[0]! + q[2]! + q[4]! + q[6]!) / 4, y: (q[1]! + q[3]! + q[5]! + q[7]!) / 4 };
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+}
+
+/** Wait until the control is armed, then click the button `label` names. */
+export async function press(
+  page: Page,
+  world: (name: string) => boolean,
+  label: string,
+): Promise<void> {
+  const s = await armedState(page, world);
+  const p = await pointOf(page, s.tag, label);
+  await page.mouse.click(p.x, p.y);
+}
+
+/** Observation window for a negative assertion: "pending" when `p` has not
+ *  settled within `ms`. */
+export async function stillPending<T>(p: Promise<T>, ms: number): Promise<"pending" | T> {
+  // Observation window: proves a refused click or a forgery answered nothing.
+  return Promise.race([p, new Promise<"pending">((r) => setTimeout(() => r("pending"), ms))]);
+}

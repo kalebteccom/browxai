@@ -1,0 +1,101 @@
+// `await_human`'s in-page control: when to show it and what it says.
+//
+// Shown for the length of one `await_human` wait when the operator channel is
+// off. With the channel on, the app card stays the only answer path and nothing
+// is drawn in the page. Confirm hooks and `ask-human` policies never come
+// through here. The control answers through the same isolated-world `__browx`
+// helper a DevTools call uses, so the wait it ends is the one this call opened;
+// nothing in this module decides an answer.
+//
+// The copy comes from the shipped catalogs in the language the locale
+// environment selects (`LC_ALL`, `LC_MESSAGES`, `LANG`). The agent's prompt and
+// choices are untrusted text: cleaned to one line, URLs sanitised, cut, and set
+// with `textContent` in the page.
+
+import type { BrowxBridge } from "../helper/bridge.js";
+import { mintControlTag } from "../helper/human-control-filter.js";
+import type { HumanControlKind, HumanControlSpec } from "../helper/human-control-page.js";
+import { HUMAN_CONTROL_CSS } from "../helper/human-control-style.js";
+import { resolveLang } from "../i18n/locale.js";
+import { createTranslator } from "../i18n/translate.js";
+import { sanitizeUrlsInText } from "../util/url-sanitizer.js";
+
+/** A click counts only this long after the control was last shown or moved. */
+export const CONTROL_ARM_MS = 600;
+/** How long a counted click waits for the visibility observer before it sends. */
+const CONTROL_SETTLE_MS = 250;
+const MAX_PROMPT_CHARS = 500;
+const MAX_CHOICES = 32;
+const MAX_CHOICE_CHARS = 100;
+
+export interface ControlAsk {
+  kind: HumanControlKind;
+  prompt: string;
+  choices?: string[];
+  secret: boolean;
+  ticket: string;
+}
+
+function oneLine(text: string, max: number): string {
+  const flat = sanitizeUrlsInText(text)
+    .replace(/[\s\p{Cc}]+/gu, " ")
+    .trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+/** The spec the page draws for `ask`. Pure apart from the random tag. */
+export function controlSpec(ask: ControlAsk, world: string): HumanControlSpec {
+  const { t } = createTranslator(resolveLang({ env: process.env }).lang);
+  const titles: Record<HumanControlKind, string> = {
+    acknowledge: t("prompt.human.control.title.acknowledge"),
+    confirm: t("prompt.human.control.title.confirm"),
+    choose: t("prompt.human.control.title.choose"),
+    input: t("prompt.human.control.title.input"),
+  };
+  const call = `__browx.input('…', "${ask.ticket}")`;
+  const notice = ask.secret
+    ? t("prompt.human.control.notice.secret", { world: `"${world}"`, call })
+    : t("prompt.human.control.notice.input");
+  return {
+    tag: mintControlTag(),
+    kind: ask.kind,
+    prompt: oneLine(ask.prompt, MAX_PROMPT_CHARS),
+    choices: (ask.choices ?? []).slice(0, MAX_CHOICES).map((c) => oneLine(c, MAX_CHOICE_CHARS)),
+    secret: ask.kind === "input" && ask.secret,
+    ticket: ask.ticket,
+    strings: {
+      region: t("prompt.human.control.region"),
+      brand: t("prompt.human.control.brand"),
+      title: titles[ask.kind],
+      done: t("prompt.human.control.button.done"),
+      cancel: t("prompt.human.control.button.cancel"),
+      yes: t("prompt.human.control.button.yes"),
+      no: t("prompt.human.control.button.no"),
+      ok: t("prompt.human.control.button.ok"),
+      choice: t("prompt.human.control.choice"),
+      field: t("prompt.human.control.field"),
+      notice,
+      clickAgain: t("prompt.human.control.click-again"),
+      sent: t("prompt.human.control.sent"),
+    },
+    css: HUMAN_CONTROL_CSS,
+    armMs: CONTROL_ARM_MS,
+    settleMs: CONTROL_SETTLE_MS,
+  };
+}
+
+/** Run `wait` with the control drawn in the session's pages, and take it down
+ *  when `wait` settles, whichever way. */
+export async function withHumanControl<T>(
+  bridge: BrowxBridge,
+  ask: ControlAsk,
+  wait: () => Promise<T>,
+): Promise<T> {
+  if (bridge.usesOperatorChannel()) return wait();
+  const shown = bridge.control.show(controlSpec(ask, bridge.world));
+  try {
+    return await wait();
+  } finally {
+    await shown.hide();
+  }
+}

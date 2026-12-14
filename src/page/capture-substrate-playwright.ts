@@ -25,6 +25,7 @@ import type {
 import type { VideoRecorderState } from "./video-types.js";
 import { pdfSave } from "./pdf.js";
 import { finalizeVideoOnClose } from "./video.js";
+import { withHumanControlHidden } from "../helper/human-control.js";
 
 /** Build the Locator for an element-scoped capture. Lazily imported so the
  *  page-layer locator core is pulled only when a target is actually present —
@@ -118,7 +119,9 @@ export class PlaywrightCaptureSubstrate implements CaptureSubstrate {
         hint: "Drop `fullPage` for an element capture, or drop the target for a whole-document capture.",
       };
     }
-    const { buf, caption } = await this.captureBytes(page, req, fmt);
+    const { buf, caption } = await withHumanControlHidden(page, (p) =>
+      this.captureBytes(p, req, fmt),
+    );
     // `path` mode: write bytes to a workspace-rooted file and return the save
     // envelope instead of inline base64. The `file-io` capability check already
     // ran (handler gate); a path escaping the workspace or a failed write throws

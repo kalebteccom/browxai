@@ -40,6 +40,7 @@ import { mkdirSync, writeFileSync, statSync } from "node:fs";
 import type { Locator, Page } from "playwright-core";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
 import { locatorFor } from "./locator.js";
+import { stripControlHosts } from "../helper/human-control-filter.js";
 import type { RefRegistry } from "./refs.js";
 import {
   SUBTREE_DISCOVERY_FN,
@@ -340,6 +341,7 @@ export async function elementExport(
 
   // 1. Subtree discovery — outerHTML + page-wide CSS + linked resources.
   const discovered = await locator.evaluate<SubtreeDiscovery>(SUBTREE_DISCOVERY_FN);
+  discovered.html = stripControlHosts(discovered.html);
   const warnings: string[] = [
     "element_export output is UNMASKED — secrets-masking would corrupt the export (literal-substring substitution breaks inline JSON / CSS / binary bytes). Treat the export as sensitive material, same posture as page_archive / dump_storage_state.",
   ];

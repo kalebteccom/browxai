@@ -27,6 +27,7 @@
 import { randomBytes } from "node:crypto";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import { BROWX_PAGE_STUB, HUMAN_WORLD, browxHumanScript } from "./browx-page.js";
+import { HumanControl } from "./human-control.js";
 import type {
   OperatorAnswer,
   OperatorChannel,
@@ -195,8 +196,11 @@ export class BrowxBridge {
   private readonly operatorAbort = new AbortController();
   /** Pending human waits by ticket, for ending an acknowledge as detected. */
   private readonly desk = new DetectionDesk();
+  /** The in-page `await_human` control, drawn in this bridge's isolated world. */
+  readonly control: HumanControl;
   constructor(private readonly opts: BrowxBridgeOptions = {}) {
     this.world = opts.worldName ?? `${HUMAN_WORLD}-${randomBytes(6).toString("hex")}`;
+    this.control = new HumanControl(this.world);
     this.operator = opts.operator ?? null;
     this.sessionId = opts.sessionId ?? "default";
     this.mask = opts.mask ?? ((v) => v);
@@ -277,6 +281,7 @@ export class BrowxBridge {
       return;
     }
     const channel: PageChannel = { cdp, worlds: new Set() };
+    this.control.watch(page, cdp);
     cdp.on("Runtime.executionContextCreated", (ev: ContextCreatedEvent) => {
       const c = ev.context;
       if (c.name !== this.world || c.auxData?.type !== "isolated") return;
@@ -367,6 +372,7 @@ export class BrowxBridge {
   async detach(): Promise<void> {
     this.detached = true;
     this.operatorAbort.abort();
+    this.control.dispose();
     for (const w of this.waiters) {
       if (w.timeout) clearTimeout(w.timeout);
       w.reject(new Error("bridge detached"));

@@ -21,6 +21,7 @@ import {
   awaitHumanPrecheck,
   secretAnswer,
 } from "./await-human-secret.js";
+import { withHumanControl } from "./await-human-control.js";
 
 /** The answer in a human signal. For typed kinds the page sends
  *  `{ kind, value }`; for acknowledge it sends anything or null. */
@@ -149,7 +150,7 @@ export function registerBatchHumanTools(
     {
       capability: "human",
       description:
-        'Ask the human a question and block until they answer: acknowledge, confirm, choose or input. Use it when a person must act (log in, clear a captcha, decide); for unattended runs use `approve_actions` instead of a long wait. The operator reads `prompt` on the server\'s stderr and answers from DevTools, in the `browxai-<random>` console context the prompt names (an isolated world that page scripts cannot reach):\n  - `acknowledge`: `__browx.proceed(ticket)`\n  - `confirm`: `__browx.confirm(true|false, ticket)`\n  - `choose`: `__browx.choose(<index-into-choices>, ticket)`\n  - `input`: `__browx.input(\'typed text\', ticket)`\nThe world name and the per-prompt `ticket` are printed with the prompt; an answer without the current ticket is dropped. With the `operator-channel` capability (off by default) and a socket, the prompt goes to the host daemon on that socket, only the daemon\'s answer counts, and DevTools answers are ignored. An unanswered prompt is denied at its timeout. The person can cancel with `__browx.abort(\'reason\', ticket)` from DevTools, which returns an `error` starting `human-aborted`; an operator abort returns one starting `operator-aborted`. Cancelling this call (interrupting the agent) ends the wait and withdraws the operator request. While it waits, the session\'s input, navigation and script tools refuse with `human-prompt-pending`; reads still run. An `acknowledge` wait also ends on its own when the page shows it is done (`until`, default `"auto"`: arms only when a sign-in surface is on the page at ask time, and completes once sign-in looks finished and the page settled for 2 s; MFA and redirect chains keep it pending). The person\'s Done or cancel always ends it at once. Returns `{ kind, value, timedOut, completedBy, via, detected }`: `completedBy` is `"person"` when a person answered, with `via` `devtools` or `operator`; it is `"detected"` when detection ended the wait, with `detected: { rule, url }` (`url` is origin plus path) and no `via`; both are absent on a timeout or error. A detected completion is not a person\'s answer: check the page (`snapshot` or a `verify_*`) before going on. For a password, a one-time code or another secret, pass `kind:"input"` with `secret:true` (needs the `secrets` capability, off by default): the app on the operator channel shows a masked field, the answer is registered as a secret named `secretName` (default `HUMAN_SECRET`), and `value` is the `<NAME>` alias, never the typed text. `fill({value:"<NAME>"})` then types it, and every output shows `<NAME>` in its place. On engines without CDP (firefox, webkit, safari, the native engines) there is no isolated world, so it returns at once with an `error` starting `no-human-channel`.',
+        "Ask the human a question and block until they answer: acknowledge, confirm, choose or input. Use it when a person must act (log in, clear a captcha, decide); for unattended runs use `approve_actions` instead of a long wait. The operator reads `prompt` on the server's stderr and answers from DevTools, in the `browxai-<random>` console context the prompt names (an isolated world that page scripts cannot reach):\n  - `acknowledge`: `__browx.proceed(ticket)`\n  - `confirm`: `__browx.confirm(true|false, ticket)`\n  - `choose`: `__browx.choose(<index-into-choices>, ticket)`\n  - `input`: `__browx.input('typed text', ticket)`\nThe world name and the per-prompt `ticket` are printed with the prompt; an answer without the current ticket is dropped. On a CDP engine with the operator channel off, the session's tab also shows a panel with the prompt and buttons while it waits, so the person can answer with a click; never click, press or type into it yourself, and your reads do not show it. With the `operator-channel` capability (off by default) and a socket, the prompt goes to the host daemon on that socket, only the daemon's answer counts, and DevTools answers are ignored. An unanswered prompt is denied at its timeout. The person can cancel with `__browx.abort('reason', ticket)` from DevTools, which returns an `error` starting `human-aborted`; an operator abort returns one starting `operator-aborted`. Cancelling this call (interrupting the agent) ends the wait and withdraws the operator request. While it waits, the session's input, navigation and script tools refuse with `human-prompt-pending`; reads still run. An `acknowledge` wait also ends on its own when the page shows it is done (`until`, default `\"auto\"`: arms only when a sign-in surface is on the page at ask time, and completes once sign-in looks finished and the page settled for 2 s; MFA and redirect chains keep it pending). The person's Done or cancel always ends it at once. Returns `{ kind, value, timedOut, completedBy, via, detected }`: `completedBy` is `\"person\"` when a person answered, with `via` `devtools` or `operator`; it is `\"detected\"` when detection ended the wait, with `detected: { rule, url }` (`url` is origin plus path) and no `via`; both are absent on a timeout or error. A detected completion is not a person's answer: check the page (`snapshot` or a `verify_*`) before going on. For a password, a one-time code or another secret, pass `kind:\"input\"` with `secret:true` (needs the `secrets` capability, off by default): the app on the operator channel shows a masked field, the answer is registered as a secret named `secretName` (default `HUMAN_SECRET`), and `value` is the `<NAME>` alias, never the typed text. `fill({value:\"<NAME>\"})` then types it, and every output shows `<NAME>` in its place. On engines without CDP (firefox, webkit, safari, the native engines) there is no isolated world, so it returns at once with an `error` starting `no-human-channel`.",
       inputSchema: {
         kind: z
           .enum(["acknowledge", "confirm", "choose", "input"])
@@ -229,15 +230,21 @@ export function registerBatchHumanTools(
         log.info(`await_human (${kind}): ${promptBody}${detecting}`);
         const signalName = kind === "acknowledge" ? "proceed" : "respond";
         try {
-          const asked = e.bridge.awaitSignal(
-            signalName,
-            humanMs,
-            ticket,
-            operatorPrompt(kind, prompt, choices, secret),
-            { signal, abortable: true },
+          const sig = await withHumanControl(
+            e.bridge,
+            { kind, prompt, choices, secret, ticket },
+            () => {
+              const asked = e.bridge.awaitSignal(
+                signalName,
+                humanMs,
+                ticket,
+                operatorPrompt(kind, prompt, choices, secret),
+                { signal, abortable: true },
+              );
+              if (watch) endWhenDetected(e.bridge, ticket, watch);
+              return asked;
+            },
           );
-          if (watch) endWhenDetected(e.bridge, ticket, watch);
-          const sig = await asked;
           const value = signalValue(kind, sig.data);
           const by = answeredBy(sig);
           if (secret) {

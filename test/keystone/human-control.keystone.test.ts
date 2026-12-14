@@ -1,0 +1,593 @@
+// In-page `await_human` control keystone (RFC 0029, pillar 1). Real headless
+// Chromium; the control is page-side code, so a mocked evaluate proves nothing.
+//
+// The test plays the person: it reads a button's box through its own CDP
+// session (CDP pierces the closed shadow root) and clicks it with
+// `page.mouse`, which is real input the renderer marks trusted. Page JS plays
+// the attacker through `page.evaluate` in the main world.
+//
+//   1. Every prompt kind renders and answers through a real click, through the
+//      production `withHumanControl` wrapper and the bridge's own waiter.
+//   2. Secret input draws no field; Cancel sends `abort` with the ticket.
+//   3. Page JS answers nothing: `host.click()`, synthetic mouse and key events,
+//      a custom element upgrade of the host, a fake control.
+//   4. The browser facts the design leans on: Chromium's occlusion-aware
+//      IntersectionObserver reports the panel not visible under opacity 0, a
+//      transform, a filter and a pointer-events:none cover, so a click then
+//      does not count; a covering element that takes the click answers nothing.
+//   5. Arming: a click inside the delay, or right after the page moved the
+//      control, is ignored.
+//   6. A page's window capture listener cannot swallow the click on a new
+//      document: the control's listener registers at document start.
+//   7. The control survives a full navigation and a pushState route change.
+//   8. It renders styled and answers on a strict-CSP page and a Trusted Types
+//      page: constructed stylesheets in a closed root from an isolated world.
+//   9. A page that removes the host gets it back, until 20 removals in 10 s.
+//  10. With the operator channel on, nothing is drawn.
+
+import { it, expect, beforeAll, afterAll } from "vitest";
+import { createServer as createHttp, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import { BrowxBridge, type BrowxSignal } from "../../src/helper/bridge.js";
+import type { OperatorChannel } from "../../src/helper/operator-channel.js";
+import type { HumanControlKind, HumanControlState } from "../../src/helper/human-control-page.js";
+import { withHumanControl } from "../../src/tools/await-human-control.js";
+import { waitFor } from "./fixture.js";
+import * as person from "./support/human-control-person.js";
+import { controlTree, findNode, stillPending, textOf } from "./support/human-control-person.js";
+import { engineGate, gatedDescribe } from "./keystone-gate.js";
+
+const KEYSTONE_TIMEOUT = 120_000;
+const gate = engineGate("chromium");
+const describeChromium = gatedDescribe(gate);
+
+const PAGE = (title: string, extra = ""): string =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head>` +
+  `<body style="margin:0;background:#fff"><main><h1>${title}</h1><p>Sign in below.</p></main>${extra}</body></html>`;
+
+// Registered by the page's own script, after browxai's document-start script.
+const STOPPER = `<script>
+  window.__swallowed = 0;
+  for (const t of ["click", "keydown", "pointerdown", "mousedown"]) {
+    window.addEventListener(t, (e) => { window.__swallowed++; e.stopImmediatePropagation(); }, true);
+  }
+</script>`;
+
+const ROUTES: Record<string, { body: string; csp?: string }> = {
+  "/plain": { body: PAGE("plain") },
+  "/next": { body: PAGE("next") },
+  "/stopper": { body: PAGE("stopper", STOPPER) },
+  "/csp": {
+    body: PAGE("csp"),
+    csp: "default-src 'none'; style-src 'none'; script-src 'none'; img-src 'none'",
+  },
+  "/tt": {
+    body: PAGE("tt"),
+    csp: "require-trusted-types-for 'script'; trusted-types 'none'",
+  },
+};
+
+let http: Server;
+let base = "";
+let browser: Browser;
+const savedLocale = process.env.LC_ALL;
+
+beforeAll(async () => {
+  process.env.LC_ALL = "en_US.UTF-8";
+  http = createHttp((req, res) => {
+    const route = ROUTES[(req.url ?? "/").split("?")[0]!] ?? ROUTES["/plain"]!;
+    const headers: Record<string, string> = { "content-type": "text/html; charset=utf-8" };
+    if (route.csp) headers["content-security-policy"] = route.csp;
+    res.writeHead(200, headers);
+    res.end(route.body);
+  });
+  await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+  base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+  if (gate.run) browser = await chromium.launch({ headless: true });
+}, KEYSTONE_TIMEOUT);
+
+afterAll(async () => {
+  await browser?.close().catch(() => undefined);
+  await new Promise<void>((r) => http.close(() => r()));
+  if (savedLocale === undefined) delete process.env.LC_ALL;
+  else process.env.LC_ALL = savedLocale;
+}, KEYSTONE_TIMEOUT);
+
+interface Rig {
+  context: BrowserContext;
+  page: Page;
+  bridge: BrowxBridge;
+}
+
+async function rig(path = "/plain", operator?: OperatorChannel): Promise<Rig> {
+  const context = await browser.newContext({ viewport: { width: 1000, height: 700 } });
+  const page = await context.newPage();
+  const bridge = new BrowxBridge(operator ? { operator } : {});
+  await bridge.attach(context);
+  await page.goto(`${base}${path}`);
+  return { context, page, bridge };
+}
+
+async function close(r: Rig): Promise<void> {
+  await r.bridge.detach();
+  await r.context.close();
+}
+
+interface Asked {
+  ticket: string;
+  answered: Promise<BrowxSignal>;
+}
+
+/** What `await_human` does: draw the control and wait on the bridge. */
+function ask(
+  r: Rig,
+  kind: HumanControlKind,
+  opts: { choices?: string[]; secret?: boolean; signal?: string } = {},
+): Asked {
+  const ticket = r.bridge.newTicket();
+  const name = opts.signal ?? (kind === "acknowledge" ? "proceed" : "respond");
+  const answered = withHumanControl(
+    r.bridge,
+    {
+      kind,
+      prompt: `keystone ${kind} https://idp.example/cb?code=SECRET`,
+      choices: opts.choices,
+      secret: opts.secret ?? false,
+      ticket,
+    },
+    () => r.bridge.awaitSignal(name, 60_000, ticket),
+  );
+  answered.catch(() => undefined);
+  return { ticket, answered };
+}
+
+const worldOf =
+  (r: Rig) =>
+  (name: string): boolean =>
+    name === r.bridge.world;
+const controlState = (r: Rig): Promise<HumanControlState | null> =>
+  person.controlState(r.page, worldOf(r));
+const armedState = (r: Rig): Promise<HumanControlState> => person.armedState(r.page, worldOf(r));
+const press = (r: Rig, label: string): Promise<void> => person.press(r.page, worldOf(r), label);
+const pointOf = (r: Rig, tag: string, label: string): Promise<{ x: number; y: number }> =>
+  person.pointOf(r.page, tag, label);
+
+async function shownState(r: Rig): Promise<HumanControlState> {
+  let s: HumanControlState | null = null;
+  await waitFor(
+    async () => {
+      s = await controlState(r);
+      return !!s?.shown;
+    },
+    { timeoutMs: 10_000, what: "the control to be shown" },
+  );
+  return s!;
+}
+
+/** Add a stylesheet rule for the host from the page's own world. */
+async function pageStyle(r: Rig, tag: string, css: string): Promise<void> {
+  await r.page.evaluate(
+    ({ tag, css }) => {
+      const s = document.createElement("style");
+      s.className = "attack";
+      s.textContent = `${tag} { ${css} }`;
+      document.head.append(s);
+    },
+    { tag, css },
+  );
+}
+
+/** A white full-viewport popover over the control, put back on top of the
+ *  top layer every 50 ms so the control's own raise does not stay on top.
+ *  `passThrough` lets the click through to whatever is under it. */
+async function pageCover(r: Rig, passThrough: boolean): Promise<void> {
+  await r.page.evaluate((passThrough) => {
+    const c = document.createElement("div");
+    c.className = "attack";
+    c.setAttribute("popover", "manual");
+    c.setAttribute(
+      "style",
+      `${passThrough ? "pointer-events:none;" : ""}inset:0;width:100vw;height:100vh;` +
+        "max-width:none;max-height:none;margin:0;border:0;background:#fff;",
+    );
+    document.body.append(c);
+    c.showPopover();
+    const w = window as unknown as { __fight?: number };
+    w.__fight = window.setInterval(() => {
+      c.hidePopover();
+      c.showPopover();
+    }, 50);
+  }, passThrough);
+}
+
+async function clearPageStyle(r: Rig): Promise<void> {
+  await r.page.evaluate(() => {
+    window.clearInterval((window as unknown as { __fight?: number }).__fight);
+    document.querySelectorAll(".attack").forEach((n) => n.remove());
+  });
+}
+
+describeChromium("in-page await_human control (real Chromium)", () => {
+  it(
+    "each kind renders and answers through a real click",
+    async () => {
+      const r = await rig();
+      try {
+        expect(await controlState(r), "boot installs no host before a prompt").toMatchObject({
+          shown: false,
+        });
+        const ack = ask(r, "acknowledge");
+        await press(r, "Done");
+        const proceed = await ack.answered;
+        expect(proceed.name).toBe("proceed");
+        expect(proceed.ticket).toBe(ack.ticket);
+        await waitFor(async () => !(await controlState(r))?.shown, { what: "the host removed" });
+
+        for (const [label, value] of [
+          ["Yes", true],
+          ["No", false],
+        ] as const) {
+          const c = ask(r, "confirm");
+          await press(r, label);
+          expect((await c.answered).data).toEqual({ kind: "confirm", value });
+        }
+
+        const few = ask(r, "choose", { choices: ["alpha", "bravo"] });
+        await press(r, "bravo");
+        expect((await few.answered).data).toEqual({ kind: "choose", value: 1 });
+
+        const many = ask(r, "choose", { choices: ["alpha", "bravo", "charlie", "delta"] });
+        const s = await armedState(r);
+        const sel = await pointOf(r, s.tag, "select");
+        await r.page.mouse.click(sel.x, sel.y);
+        await r.page.keyboard.type("c");
+        await r.page.keyboard.press("Enter");
+        expect(await stillPending(many.answered, 300), "picking an option sends nothing").toBe(
+          "pending",
+        );
+        await press(r, "OK");
+        expect((await many.answered).data).toEqual({ kind: "choose", value: 2 });
+
+        const typed = ask(r, "input");
+        const s2 = await armedState(r);
+        const field = await pointOf(r, s2.tag, "input");
+        await r.page.mouse.click(field.x, field.y);
+        await r.page.keyboard.type("hello there");
+        await press(r, "OK");
+        expect((await typed.answered).data).toEqual({ kind: "input", value: "hello there" });
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "secret input draws no field, the prompt shows no URL query, and Cancel sends abort",
+    async () => {
+      const r = await rig();
+      try {
+        const a = ask(r, "input", { secret: true, signal: "abort" });
+        const s = await armedState(r);
+        const host = await controlTree(r.page, s.tag);
+        expect(
+          findNode(host, (n) => n.localName === "input"),
+          "no field",
+        ).toBeNull();
+        const text = textOf(host.shadowRoots![0]!);
+        expect(text).toContain(r.bridge.world);
+        expect(text).not.toContain("SECRET");
+        await press(r, "Cancel");
+        const abort = await a.answered;
+        expect(abort.name).toBe("abort");
+        expect(abort.ticket).toBe(a.ticket);
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "page JS cannot answer: synthetic events, element.click(), an upgrade, a fake control",
+    async () => {
+      const r = await rig();
+      try {
+        const a = ask(r, "acknowledge");
+        const s = await armedState(r);
+        const done = await pointOf(r, s.tag, "Done");
+        const seen = await r.page.evaluate(
+          ({ tag, x, y }) => {
+            const host = document.querySelector(tag) as HTMLElement;
+            const out = { shadowRoot: host.shadowRoot !== null, reattach: false, internals: false };
+            host.click();
+            (document.elementFromPoint(x, y) as HTMLElement | null)?.click();
+            const init = { bubbles: true, composed: true, clientX: x, clientY: y };
+            host.dispatchEvent(new MouseEvent("click", { ...init, detail: 1 }));
+            host.dispatchEvent(new MouseEvent("click", { ...init, detail: 0 }));
+            host.dispatchEvent(new PointerEvent("pointerdown", init));
+            for (const key of ["Enter", "Escape", " "]) {
+              host.dispatchEvent(
+                new KeyboardEvent("keydown", { key, bubbles: true, composed: true }),
+              );
+            }
+            try {
+              host.attachShadow({ mode: "open" });
+              out.reattach = true;
+            } catch {
+              // A second shadow root is refused.
+            }
+            customElements.define(
+              tag,
+              class extends HTMLElement {
+                constructor() {
+                  super();
+                  try {
+                    out.internals = this.attachInternals().shadowRoot !== null;
+                  } catch {
+                    // Upgrade without internals.
+                  }
+                }
+              },
+            );
+            // A fake control the person might click instead.
+            const fake = document.createElement("div");
+            fake.setAttribute("popover", "manual");
+            fake.innerHTML = '<button id="fake-done" style="min-height:44px">Done</button>';
+            document.body.append(fake);
+            fake.showPopover();
+            return out;
+          },
+          { tag: s.tag, ...done },
+        );
+        expect(seen).toEqual({ shadowRoot: false, reattach: false, internals: false });
+        const fakeBox = await r.page.locator("#fake-done").boundingBox();
+        await r.page.mouse.click(fakeBox!.x + 5, fakeBox!.y + 5);
+        expect(await stillPending(a.answered, 1_500)).toBe("pending");
+        const after = await controlState(r);
+        expect(after!.refused).toBeGreaterThan(0);
+        expect(after!.sent).toBe(false);
+        // The person's own click still answers after all of that.
+        await press(r, "Done");
+        expect((await a.answered).name).toBe("proceed");
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "occlusion-aware visibility: opacity, transform, filter and a pass-through cover block the click",
+    async () => {
+      const r = await rig();
+      try {
+        const a = ask(r, "acknowledge");
+        const s = await armedState(r);
+        const done = await pointOf(r, s.tag, "Done");
+        const attacks: Array<[string, () => Promise<void>]> = [
+          ["opacity 0", () => pageStyle(r, s.tag, "opacity: 0 !important;")],
+          ["opacity 0.5", () => pageStyle(r, s.tag, "opacity: 0.5 !important;")],
+          ["transform", () => pageStyle(r, s.tag, "transform: rotate(4deg) !important;")],
+          ["filter", () => pageStyle(r, s.tag, "filter: blur(1px) !important;")],
+          ["pointer-events:none cover", () => pageCover(r, true)],
+        ];
+        const facts: Record<string, boolean> = {};
+        for (const [name, attack] of attacks) {
+          const before = (await armedState(r)).hidden;
+          await attack();
+          await waitFor(async () => (await controlState(r))!.hidden > before, {
+            timeoutMs: 3_000,
+            what: `the observer to report the panel hidden under ${name}`,
+          }).catch(() => undefined);
+          facts[name] = (await controlState(r))!.hidden > before;
+          await r.page.mouse.click(done.x, done.y);
+          expect(await stillPending(a.answered, 800), `${name}: the click must not count`).toBe(
+            "pending",
+          );
+          await clearPageStyle(r);
+        }
+        // Fact 1 of the RFC: the observer reports each of these as not visible.
+        expect(facts).toEqual({
+          "opacity 0": true,
+          "opacity 0.5": true,
+          transform: true,
+          filter: true,
+          "pointer-events:none cover": true,
+        });
+        // A cover that takes the click itself: the event never reaches the host.
+        await armedState(r);
+        await pageCover(r, false);
+        await r.page.mouse.click(done.x, done.y);
+        expect(await stillPending(a.answered, 800)).toBe("pending");
+        await clearPageStyle(r);
+        await press(r, "Done");
+        expect((await a.answered).name).toBe("proceed");
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "a click inside the arming delay, or right after the page moved the control, is ignored",
+    async () => {
+      const r = await rig();
+      try {
+        const a = ask(r, "acknowledge");
+        let early: HumanControlState | null = null;
+        await waitFor(
+          async () => {
+            early = await controlState(r);
+            return !!early?.shown && early.visible;
+          },
+          { intervalMs: 10, what: "the control to become visible" },
+        );
+        const p = await pointOf(r, early!.tag, "Done");
+        await r.page.mouse.click(p.x, p.y);
+        expect(await stillPending(a.answered, 1_000)).toBe("pending");
+        expect((await controlState(r))!.notice).toBe("arming");
+
+        const s = await armedState(r);
+        await pageStyle(r, s.tag, "inset: auto auto 16px 16px !important;");
+        const moved = await pointOf(r, s.tag, "Done");
+        expect(moved.x).toBeLessThan(p.x);
+        await r.page.mouse.click(moved.x, moved.y);
+        expect(await stillPending(a.answered, 1_000)).toBe("pending");
+        expect(["moved", "arming"]).toContain((await controlState(r))!.notice);
+
+        await press(r, "Done");
+        expect((await a.answered).name).toBe("proceed");
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "a page's window capture listener cannot swallow the click on a new document",
+    async () => {
+      const r = await rig("/stopper");
+      try {
+        const a = ask(r, "confirm");
+        await press(r, "Yes");
+        expect((await a.answered).data).toEqual({ kind: "confirm", value: true });
+        const swallowed = await r.page.evaluate(
+          () => (window as { __swallowed?: number }).__swallowed ?? 0,
+        );
+        expect(swallowed, "the page's listener ran too, after the control's").toBeGreaterThan(0);
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "survives a full navigation and a pushState route change",
+    async () => {
+      const r = await rig();
+      try {
+        const a = ask(r, "acknowledge");
+        const first = await shownState(r);
+        await r.page.goto(`${base}/next`);
+        const second = await shownState(r);
+        expect(second.tag).toBe(first.tag);
+        await press(r, "Done");
+        expect((await a.answered).name).toBe("proceed");
+
+        const b = ask(r, "acknowledge");
+        await shownState(r);
+        await r.page.evaluate(() => {
+          history.pushState({}, "", "/route-two");
+          document.body.innerHTML = "<main><h1>Route two</h1></main>";
+        });
+        await press(r, "Done");
+        expect((await b.answered).name).toBe("proceed");
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  for (const path of ["/csp", "/tt"]) {
+    it(
+      `renders styled and answers on ${path === "/csp" ? "a strict-CSP" : "a Trusted Types"} page`,
+      async () => {
+        const r = await rig(path);
+        try {
+          const a = ask(r, "confirm");
+          const s = await armedState(r);
+          // Fact 2 of the RFC: the constructed sheet applied in the closed root.
+          expect(s.styled).toBe(true);
+          await press(r, "No");
+          expect((await a.answered).data).toEqual({ kind: "confirm", value: false });
+        } finally {
+          await close(r);
+        }
+      },
+      KEYSTONE_TIMEOUT,
+    );
+  }
+
+  it(
+    "a removed host comes back, and the control gives up after 20 removals in 10 s",
+    async () => {
+      const r = await rig();
+      try {
+        const a = ask(r, "acknowledge");
+        const s = await shownState(r);
+        await r.page.evaluate((tag) => document.querySelector(tag)?.remove(), s.tag);
+        await shownState(r);
+        await r.page.evaluate(async (tag) => {
+          for (let i = 0; i < 25; i++) {
+            document.querySelector(tag)?.remove();
+            await new Promise((done) => setTimeout(done, 5));
+          }
+        }, s.tag);
+        await waitFor(async () => (await controlState(r))?.gaveUp === true, {
+          what: "the control to give up",
+        });
+        expect((await controlState(r))!.shown).toBe(false);
+        expect(await stillPending(a.answered, 300)).toBe("pending");
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "draws nothing when the operator channel is on",
+    async () => {
+      const operator = {
+        ask: () => new Promise(() => undefined),
+        close: () => undefined,
+      } as unknown as OperatorChannel;
+      const r = await rig("/plain", operator);
+      try {
+        let hosts = -1;
+        await withHumanControl(
+          r.bridge,
+          { kind: "acknowledge", prompt: "operator", secret: false, ticket: "abc123" },
+          async () => {
+            // The control's world is live on the page, so a draw would have
+            // had somewhere to go.
+            await waitFor(async () => (await controlState(r)) !== null, {
+              what: "the control world on the page",
+            });
+            hosts = await r.page.evaluate(
+              () => document.querySelectorAll("html > [popover]").length,
+            );
+          },
+        );
+        expect(hosts).toBe(0);
+        expect((await controlState(r))?.shown ?? false).toBe(false);
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "speaks Spanish when the locale says so",
+    async () => {
+      process.env.LC_ALL = "es_ES.UTF-8";
+      const r = await rig();
+      try {
+        const a = ask(r, "acknowledge");
+        await press(r, "Hecho");
+        expect((await a.answered).name).toBe("proceed");
+      } finally {
+        process.env.LC_ALL = "en_US.UTF-8";
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+});

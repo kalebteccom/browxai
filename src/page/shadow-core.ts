@@ -15,6 +15,7 @@
 // page itself. Everything here is read-only.
 
 import type { CDPSession } from "playwright-core";
+import { pruneControlHosts } from "../helper/human-control-filter.js";
 
 /** CDP `DOM.Node` subset we care about. Fields are optional — different
  *  Chromium versions populate different ones. */
@@ -50,6 +51,8 @@ export async function fetchPiercedDocument(
       depth: -1,
       pierce: true,
     })) as { root: CdpDomNode };
+    // The await_human control's closed root is browxai's own, not the page's.
+    pruneControlHosts(root);
     return { root, closedAvailable: hasClosedShadow(root) };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

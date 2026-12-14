@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { log } from "../util/logging.js";
 import { bindingGuard } from "../session/binding-guard.js";
+import { dropControlFromRrweb } from "../helper/human-control-filter.js";
 import type { ReplayEvent } from "./schema.js";
 
 /** Page-side globals. Kept in one place because the init script, the stop
@@ -254,7 +255,8 @@ export async function attachDomCapture(
     if (page !== undefined && isBlankDocument(page)) return;
     let payload: unknown;
     try {
-      payload = JSON.parse(json);
+      // The await_human control's host element is browxai's own, not the page's.
+      payload = dropControlFromRrweb(JSON.parse(json) as unknown);
     } catch (err) {
       log.warn("replay.dom-capture: unparseable rrweb payload", {
         error: err instanceof Error ? err.message : String(err),

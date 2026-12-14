@@ -16,6 +16,7 @@ import type {
 import type { CaptureResult } from "../page/capture-substrate.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { errorResultWithEstimate, jsonResult } from "./json-result.js";
+import { withHumanControlHidden } from "../helper/human-control.js";
 
 type CapturePage = ReturnType<typeof requirePage>;
 type CaptureCdp = ReturnType<typeof requireCdp>;
@@ -326,7 +327,9 @@ export function registerReadObserveCaptureTools(
         const { defaultScheduleDir, runSchedule } = await import("../page/screenshot-schedule.js");
         const intoDir = args.intoDir ?? defaultScheduleDir(e.id);
         const snap = (): Promise<Buffer> =>
-          page.screenshot({ type: fmt, ...(fmt === "jpeg" ? { quality: 80 } : {}) });
+          withHumanControlHidden(page, (p) =>
+            p.screenshot({ type: fmt, ...(fmt === "jpeg" ? { quality: 80 } : {}) }),
+          );
         // Outer anti-wedge: cap at max(action-timeout, expected-window + slack).
         // A 30s duration with a 5s action-timeout would otherwise abort the
         // schedule mid-window; the controller is already bounded internally
@@ -403,7 +406,9 @@ export function registerReadObserveCaptureTools(
         const intoDir = args.intoDir ?? defaultOnDir(e.id);
 
         const snap = (): Promise<Buffer> =>
-          page.screenshot({ type: fmt, ...(fmt === "jpeg" ? { quality: 80 } : {}) });
+          withHumanControlHidden(page, (p) =>
+            p.screenshot({ type: fmt, ...(fmt === "jpeg" ? { quality: 80 } : {}) }),
+          );
         const source = buildScreenshotOnSource(page, cdp);
 
         const result = await withDeadline(
