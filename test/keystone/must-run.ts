@@ -14,6 +14,7 @@
 export const MUST_RUN_KEYSTONES: readonly string[] = [
   "test/keystone/action-row-evidence.keystone.test.ts",
   "test/keystone/attached-pool.keystone.test.ts",
+  "test/keystone/auth-surface.keystone.test.ts",
   "test/keystone/byob-hold.keystone.test.ts",
   "test/keystone/caches-put-sw.keystone.test.ts",
   "test/keystone/navigate-scheme.keystone.test.ts",

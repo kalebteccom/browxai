@@ -21,6 +21,7 @@ surface" covers.
 
 - `__browx.abort("reason", ticket)` from the DevTools isolated world now ends the matching `await_human` wait, with an `error` starting `human-aborted`. The signal was dropped before, so a person on the DevTools path could only answer or wait out the timeout. The stderr prompt names the call. Confirm hooks and `ask-human` policies ignore it, as before.
 - Cancelling an `await_human` call (pressing Escape in Claude Code, or any MCP `notifications/cancelled`) now ends the wait at once. Before, the waiter stayed until its timeout, up to an hour, and on the operator channel the `Browxai.app` alert stayed up with it. browxai now sends the daemon `resolved` with outcome `aborted`. `browxai serve --socket` passes the cancel through too, so a `browxai bridge` client gets the same behavior.
+- Sign-in detection for `await_human` `until:"auto"` (RFC 0029), as a module the tool does not call yet. `src/page/auth-surface.ts` counts visible password fields, one-time-code fields and sign-in identifier fields from a CDP isolated world of its own, and returns counts only, never a value. `startAuthAutoWatch` in `src/page/auth-surface-watch.ts` arms only when the asking page or a popup it opened shows one of those or a challenge that `challenge.ts` recognises, and reports a completion once no page shows one, the current origin and path never did, the current site is the starting site or one that never showed one, and a 2 s window passed with no navigation and no document request in flight. Engines with no CDP never arm.
 
 ## [0.32.1] - 2026-12-14
 
