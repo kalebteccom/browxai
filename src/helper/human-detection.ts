@@ -7,9 +7,9 @@
 // `input`, the confirm hooks and every `ask-human` policy are refused, whatever
 // asks.
 //
-// The countdown hook. The in-page control (a later slice) shows "Looks signed
-// in. Continuing in 3 s." with a Not yet button. It subscribes with
-// `onPending`. When detection fires on the DevTools path and a listener says it
+// The countdown hook. The in-page control shows "Sign-in detected, continuing
+// in 3 s" with a Not yet button. It subscribes with `onPending` for as long as
+// it is shown (`withHumanControl`). When detection fires on the DevTools path and a listener says it
 // is showing a countdown (returns true), the wait ends only after
 // `DETECTION_COUNTDOWN_MS`, and `veto()` in that time keeps it open: detection
 // stays off for the rest of that wait, so only the person's Done ends it. A

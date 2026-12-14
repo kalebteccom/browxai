@@ -15,8 +15,7 @@
 //     that content in `snapshot` and `dom_export`.
 //   - A page that fights the control until it gives up gets a prompt with no
 //     control at all (no Done in `snapshot`), and DevTools still answers.
-//   - Cancel ends the wait with `human-aborted`. That needs the abort mapping
-//     of the cancel slice, so it is gated until that lands.
+//   - Cancel ends the wait with `human-aborted` and `aborted: true`.
 
 import { it, expect, beforeAll, afterAll, vi } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -26,11 +25,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
-import * as bridgeModule from "../../src/helper/bridge.js";
 import { createServer } from "../../src/server.js";
 import { log } from "../../src/util/logging.js";
 import { waitFor } from "./fixture.js";
-import { engineGate, gatedDescribe, hostGate } from "./keystone-gate.js";
+import { engineGate, gatedDescribe } from "./keystone-gate.js";
 import {
   armedState,
   asHuman,
@@ -44,13 +42,6 @@ import {
 const KEYSTONE_TIMEOUT = 120_000;
 const chromeGate = engineGate("chromium");
 const describeAttached = gatedDescribe(chromeGate);
-// The page control's Cancel sends `abort`; the bridge ends the wait on it only
-// once the cancel slice's abort mapping is merged. Until then this one skips.
-const abortGate = hostGate(
-  chromeGate.run && "HUMAN_ABORTED" in bridgeModule,
-  "needs the bridge's abort mapping from the await_human cancel slice; runs once it is merged",
-);
-const describeCancel = gatedDescribe(abortGate);
 const isWorld = (name: string): boolean => name.startsWith("browxai-");
 
 const LOGIN = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>login</title></head>
@@ -200,7 +191,7 @@ describeAttached("in-page await_human control through MCP (attached Chrome)", ()
       await page.bringToFront();
 
       const before = await image(session);
-      const waiting = call<{ timedOut: boolean; value: unknown; error?: string }>("await_human", {
+      const waiting = call<Json>("await_human", {
         session,
         kind: "acknowledge",
         prompt: "keystone reads: finish signing in",
@@ -243,7 +234,13 @@ describeAttached("in-page await_human control through MCP (attached Chrome)", ()
 
       await press(page, isWorld, "Done");
       const result = await waiting;
-      expect(result).toMatchObject({ kind: "acknowledge", value: null, timedOut: false });
+      expect(result).toMatchObject({
+        kind: "acknowledge",
+        value: null,
+        timedOut: false,
+        completedBy: "person",
+        via: "control",
+      });
       expect(await hostTag(page)).toBeNull();
       await neighbour.close();
     },
@@ -314,7 +311,7 @@ describeAttached("in-page await_human control through MCP (attached Chrome)", ()
       try {
         const session = "control-fight";
         const page = await leased(session, "fight");
-        const waiting = call<{ timedOut: boolean; value: unknown }>("await_human", {
+        const waiting = call<Json>("await_human", {
           session,
           prompt: "keystone fight",
           timeoutMs: 60_000,
@@ -336,7 +333,7 @@ describeAttached("in-page await_human control through MCP (attached Chrome)", ()
         expect(tree).not.toContain("Done");
         expect(await stillPending(waiting, 300)).toBe("pending");
         await asHuman(page, isWorld, `__browx.proceed("${printed(info).ticket}")`);
-        expect((await waiting).timedOut).toBe(false);
+        expect(await waiting).toMatchObject({ timedOut: false, via: "devtools" });
       } finally {
         info.mockRestore();
         warn.mockRestore();
@@ -345,23 +342,27 @@ describeAttached("in-page await_human control through MCP (attached Chrome)", ()
     KEYSTONE_TIMEOUT,
   );
 
-  describeCancel("Cancel through the real answer path", () => {
-    it(
-      "ends the wait with human-aborted",
-      async () => {
-        const session = "control-cancel";
-        const page = await leased(session, "cancel");
-        const waiting = call<{ timedOut: boolean; value: unknown; error?: string }>("await_human", {
-          session,
-          prompt: "keystone cancel",
-          timeoutMs: 60_000,
-        });
-        await press(page, isWorld, "Cancel");
-        const result = await waiting;
-        expect(result.timedOut).toBe(false);
-        expect(result.error).toMatch(/^human-aborted/);
-      },
-      KEYSTONE_TIMEOUT,
-    );
-  });
+  it(
+    "ends the wait with human-aborted",
+    async () => {
+      const session = "control-cancel";
+      const page = await leased(session, "cancel");
+      const waiting = call<{
+        timedOut: boolean;
+        value: unknown;
+        aborted?: boolean;
+        error?: string;
+      }>("await_human", {
+        session,
+        prompt: "keystone cancel",
+        timeoutMs: 60_000,
+      });
+      await press(page, isWorld, "Cancel");
+      const result = await waiting;
+      expect(result.timedOut).toBe(false);
+      expect(result.aborted).toBe(true);
+      expect(result.error).toMatch(/^human-aborted/);
+    },
+    KEYSTONE_TIMEOUT,
+  );
 });

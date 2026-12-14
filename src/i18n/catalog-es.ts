@@ -1853,6 +1853,9 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "prompt.human.control.cue": "Frase de control: {cue}",
   "prompt.human.control.inert":
     "Un diálogo de la página bloquea estos botones. Ciérralo o responde en DevTools.",
+  "prompt.human.control.button.not-yet": "Todavía no",
+  "prompt.human.control.countdown":
+    "Se detectó que ya entraste en tu cuenta, se sigue en {seconds} s",
 
   ...DESKTOP_ES,
 };

@@ -22,6 +22,10 @@ export interface HumanControlStrings {
   sent: string;
   /** Shown while a page dialog makes the control unclickable. */
   inert: string;
+  /** The Not yet button of a detection countdown. */
+  notYet: string;
+  /** The countdown line, with a `{seconds}` placeholder the page fills. */
+  countdown: string;
 }
 
 export interface HumanControlSpec {
@@ -33,13 +37,20 @@ export interface HumanControlSpec {
   choices: string[];
   secret: boolean;
   ticket: string;
+  /** Random per prompt. The control sends it with every answer, and the server
+   *  marks an answer `via: "control"` only when it matches. The page cannot
+   *  read it: it lives in the isolated world. */
+  token: string;
   strings: HumanControlStrings;
   css: string;
   armMs: number;
   settleMs: number;
+  /** How long a detection countdown runs. */
+  countdownMs: number;
 }
 
-export type HumanControlOp = "boot" | "show" | "hide" | "suspend" | "resume" | "state";
+export type HumanControlOp =
+  "boot" | "show" | "hide" | "suspend" | "resume" | "state" | "countdown" | "countdown-end";
 
 /** What the control reports back. `refused` counts clicks that did not count,
  *  and `notice` names the last reason, for logs and tests. */

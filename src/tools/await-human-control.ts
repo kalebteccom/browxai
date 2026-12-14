@@ -11,8 +11,16 @@
 // environment selects (`LC_ALL`, `LC_MESSAGES`, `LANG`). The agent's prompt and
 // choices are untrusted text: cleaned to one line, URLs sanitised, cut, and set
 // with `textContent` in the page.
+//
+// Each prompt's spec carries a random token the control sends with its
+// answers, so the bridge can mark them `via: "control"`. While the control is
+// shown it is the bridge's detection listener: when detection would end the
+// wait, the person sees a 3 s countdown with Not yet, and Done still ends it at
+// once.
 
+import { randomBytes } from "node:crypto";
 import type { BrowxBridge } from "../helper/bridge.js";
+import { DETECTION_COUNTDOWN_MS } from "../helper/human-detection.js";
 import { mintControlTag } from "../helper/human-control-filter.js";
 import type { HumanControlKind, HumanControlSpec } from "../helper/human-control-types.js";
 import { HUMAN_CONTROL_CSS } from "../helper/human-control-style.js";
@@ -69,6 +77,7 @@ export function controlSpec(ask: ControlAsk, world: string, cue: string): HumanC
     choices: (ask.choices ?? []).slice(0, MAX_CHOICES).map((c) => oneLine(c, MAX_CHOICE_CHARS)),
     secret: ask.kind === "input" && ask.secret,
     ticket: ask.ticket,
+    token: randomBytes(16).toString("hex"),
     strings: {
       region: t("prompt.human.control.region"),
       brand: t("prompt.human.control.brand"),
@@ -85,10 +94,14 @@ export function controlSpec(ask: ControlAsk, world: string, cue: string): HumanC
       clickAgain: t("prompt.human.control.click-again"),
       sent: t("prompt.human.control.sent"),
       inert: t("prompt.human.control.inert"),
+      notYet: t("prompt.human.control.button.not-yet"),
+      // The page fills `{seconds}` as the countdown runs.
+      countdown: t("prompt.human.control.countdown", { seconds: "{seconds}" }),
     },
     css: HUMAN_CONTROL_CSS,
     armMs: CONTROL_ARM_MS,
     settleMs: CONTROL_SETTLE_MS,
+    countdownMs: DETECTION_COUNTDOWN_MS,
   };
 }
 
@@ -103,9 +116,11 @@ export async function withHumanControl<T>(
   const cue = bridge.control.cue;
   log.info(`await_human: the page shows a panel for this prompt; check it reads "${cue}"`);
   const shown = bridge.control.show(controlSpec(ask, bridge.world, cue));
+  const unlisten = bridge.onDetectionPending((pending) => bridge.control.countdown(pending));
   try {
     return await wait();
   } finally {
+    unlisten();
     await shown.hide();
   }
 }

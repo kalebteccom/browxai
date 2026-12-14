@@ -37,6 +37,8 @@
 // the CDP boundary, so a module-scope helper would be undefined in the page.
 // The uppercase `*_FN` name carries the page-function lint exemptions.
 
+import type { HumanControlBuild } from "./human-control-build-page.js";
+import type { HumanControlCountdown } from "./human-control-countdown-page.js";
 import type { HumanControlGuard } from "./human-control-guard-page.js";
 import type { HumanControlOp, HumanControlSpec, HumanControlState } from "./human-control-types.js";
 
@@ -51,11 +53,7 @@ export const HUMAN_CONTROL_FN = function (
   spec?: HumanControlSpec,
 ): HumanControlState {
   interface Helper {
-    proceed(ticket: string): void;
-    confirm(yes: boolean, ticket: string): void;
-    choose(index: number, ticket: string): void;
-    input(text: string, ticket: string): void;
-    abort(reason: string, ticket: string): void;
+    control(token: string, name: string, data: unknown, ticket: string): void;
   }
   interface Act {
     act: string;
@@ -95,6 +93,8 @@ export const HUMAN_CONTROL_FN = function (
     __browxControlHost?: () => Element | null;
     __browx?: Helper;
     __browxGuard?: HumanControlGuard;
+    __browxCountdown?: HumanControlCountdown;
+    __browxBuild?: HumanControlBuild;
   };
   if (typeof g.__browxControl !== "function") g.__browxControl = makeController();
   return g.__browxControl(op, spec);
@@ -143,6 +143,15 @@ export const HUMAN_CONTROL_FN = function (
     else if (o === "hide") teardown(st);
     else if (o === "suspend") pause(st, true);
     else if (o === "resume") pause(st, false);
+    else if (o === "countdown" || o === "countdown-end") countdown(st, o === "countdown", s);
+  }
+
+  /** Show or end a detection countdown for the prompt drawn now. */
+  function countdown(st: St, on: boolean, s: HumanControlSpec | undefined): void {
+    const cd = g.__browxCountdown;
+    if (!cd) return;
+    if (!on || !s || st.spec?.ticket !== s.ticket || !st.root || !st.status) return cd.stop();
+    cd.start(st.root, st.status, s.strings.countdown, s.countdownMs);
   }
 
   function report(st: St): HumanControlState {
@@ -188,96 +197,14 @@ export const HUMAN_CONTROL_FN = function (
     moved(st);
   }
 
-  function el(tag: string, cls: string, text?: string): HTMLElement {
-    const n = document.createElement(tag);
-    n.className = cls;
-    if (text !== undefined) n.textContent = text;
-    return n;
-  }
-
-  function button(label: string, act: string, index: number, primary: boolean): HTMLElement {
-    const b = el("button", primary ? "primary" : "", label);
-    b.setAttribute("type", "button");
-    b.setAttribute("data-act", act);
-    b.setAttribute("data-index", String(index));
-    return b;
-  }
-
   function build(st: St, s: HumanControlSpec): void {
-    const host = document.createElement(s.tag);
-    const root = host.attachShadow({ mode: "closed" });
-    try {
-      const sheet = new CSSStyleSheet();
-      sheet.replaceSync(s.css);
-      root.adoptedStyleSheets = [sheet];
-    } catch {
-      // Unstyled still works: the buttons and the checks do not need the sheet.
-    }
-    const panel = el("section", "panel");
-    panel.setAttribute("role", "region");
-    panel.setAttribute("aria-label", s.strings.region);
-    const head = el("div", "head");
-    head.append(el("p", "brand", s.strings.brand), el("h2", "title", s.strings.title));
-    panel.append(head, el("p", "cue", s.strings.cue), el("p", "prompt", s.prompt));
-    const status = el("p", "status");
-    status.setAttribute("role", "status");
-    status.setAttribute("aria-live", "polite");
-    st.host = host;
-    st.root = root;
-    st.panel = panel;
-    st.status = status;
-    st.field = null;
-    st.select = null;
-    body(st, panel, s);
-    panel.append(status);
-    root.append(panel);
-  }
-
-  function body(st: St, panel: HTMLElement, s: HumanControlSpec): void {
-    const row = el("div", "row");
-    const t = s.strings;
-    if (s.kind === "acknowledge") row.append(button(t.done, "done", 0, true));
-    if (s.kind === "confirm")
-      row.append(button(t.no, "no", 0, false), button(t.yes, "yes", 0, true));
-    if (s.kind === "choose" && s.choices.length <= 3) {
-      s.choices.forEach((c, i) => row.append(button(c, "choice", i, i === 0)));
-    } else if (s.kind === "choose") {
-      panel.append(chooser(st, s));
-      row.append(button(t.ok, "ok", 0, true));
-    }
-    if (s.kind === "input" && !s.secret) {
-      panel.append(field(st, t.field), el("p", "notice", t.notice));
-      row.append(button(t.ok, "ok", 0, true));
-    } else if (s.kind === "input") {
-      panel.append(el("p", "notice", t.notice));
-    }
-    row.append(button(t.cancel, "cancel", 0, false));
-    panel.append(row);
-  }
-
-  function chooser(st: St, s: HumanControlSpec): HTMLElement {
-    const label = el("label", "label", s.strings.choice);
-    const select = document.createElement("select");
-    s.choices.forEach((c, i) => {
-      const o = document.createElement("option");
-      o.value = String(i);
-      o.textContent = c;
-      select.append(o);
-    });
-    label.append(select);
-    st.select = select;
-    return label;
-  }
-
-  function field(st: St, text: string): HTMLElement {
-    const label = el("label", "label", text);
-    const input = document.createElement("input");
-    input.type = "text";
-    input.autocomplete = "off";
-    input.spellcheck = false;
-    label.append(input);
-    st.field = input;
-    return label;
+    const nodes = g.__browxBuild!(s);
+    st.host = nodes.host;
+    st.root = nodes.root;
+    st.panel = nodes.panel;
+    st.status = nodes.status;
+    st.field = nodes.field;
+    st.select = nodes.select;
   }
 
   function say(st: St, text: string): void {
@@ -426,6 +353,7 @@ export const HUMAN_CONTROL_FN = function (
     if (st.io) st.io.disconnect();
     if (st.mo) st.mo.disconnect();
     if (st.timer) window.clearInterval(st.timer);
+    if (g.__browxCountdown) g.__browxCountdown.stop();
     if (st.host) st.host.remove();
     if (g.__browxGuard) g.__browxGuard.bind(null, null, 0);
     st.io = null;
@@ -525,6 +453,10 @@ export const HUMAN_CONTROL_FN = function (
       return refuse(st, "hidden", true);
     }
     emit(st.spec, act);
+    if (act.act === "notyet") {
+      st.sent = false;
+      return g.__browxCountdown?.stop();
+    }
     say(st, st.spec.strings.sent);
     st.root!.querySelectorAll("button, input, select").forEach((n) => {
       (n as HTMLButtonElement).disabled = true;
@@ -534,11 +466,14 @@ export const HUMAN_CONTROL_FN = function (
   function emit(s: HumanControlSpec, a: Act): void {
     const b = g.__browx;
     if (!b) return;
-    if (a.act === "done") b.proceed(s.ticket);
-    else if (a.act === "yes" || a.act === "no") b.confirm(a.act === "yes", s.ticket);
-    else if (a.act === "choice") b.choose(a.index, s.ticket);
-    else if (a.act === "ok" && s.kind === "choose") b.choose(a.index, s.ticket);
-    else if (a.act === "ok") b.input(a.text, s.ticket);
-    else if (a.act === "cancel") b.abort("cancelled in the page control", s.ticket);
+    const send = (name: string, data: unknown): void => b.control(s.token, name, data, s.ticket);
+    const choice = a.act === "choice" || (a.act === "ok" && s.kind === "choose");
+    if (a.act === "done") send("proceed", null);
+    else if (a.act === "yes" || a.act === "no")
+      send("respond", { kind: "confirm", value: a.act === "yes" });
+    else if (choice) send("respond", { kind: "choose", value: a.index });
+    else if (a.act === "ok") send("respond", { kind: "input", value: a.text });
+    else if (a.act === "cancel") send("abort", "cancelled in the page control");
+    else if (a.act === "notyet") send("veto", null);
   }
 };

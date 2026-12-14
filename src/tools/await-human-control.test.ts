@@ -52,6 +52,18 @@ describe("controlSpec", () => {
     expect(spec.strings.done).toBe("Hecho");
   });
 
+  it("mints a fresh token per prompt and leaves the countdown's seconds to the page", () => {
+    process.env.LC_ALL = "es_ES.UTF-8";
+    const ask = { kind: "acknowledge", prompt: "sign in", secret: false, ticket: "t" } as const;
+    const a = controlSpec(ask, "w", "c");
+    const b = controlSpec(ask, "w", "c");
+    expect(a.token).toMatch(/^[0-9a-f]{32}$/);
+    expect(a.token).not.toBe(b.token);
+    expect(a.countdownMs).toBe(3_000);
+    expect(a.strings.notYet).toBe("Todavía no");
+    expect(a.strings.countdown).toContain("{seconds} s");
+  });
+
   it("a secret flag on another kind draws no secret notice", () => {
     const spec = controlSpec(
       { kind: "confirm", prompt: "ok?", secret: true, ticket: "t" },
@@ -93,5 +105,26 @@ describe("withHumanControl", () => {
       ),
     ).rejects.toThrow("timed out");
     expect(calls).toEqual(["show", "hide"]);
+  });
+
+  it("listens for detection only while the control is shown", async () => {
+    const bridge = new BrowxBridge();
+    bridge.control.show = () => ({ hide: async () => undefined });
+    const seen: string[] = [];
+    bridge.control.countdown = (p) => {
+      seen.push(p.ticket);
+      return true;
+    };
+    const listeners = (): number =>
+      (bridge as unknown as { desk: { listeners: Set<unknown> } }).desk.listeners.size;
+    await withHumanControl(
+      bridge,
+      { kind: "acknowledge", prompt: "p", secret: false, ticket: "t" },
+      async () => {
+        expect(listeners()).toBe(1);
+        return null;
+      },
+    );
+    expect(listeners()).toBe(0);
   });
 });

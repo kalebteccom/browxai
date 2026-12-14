@@ -64,8 +64,10 @@ export const HUMAN_ABORTED = "human-aborted";
  *  request was cancelled, or the agent was interrupted). */
 export const HUMAN_CANCELLED = "human-cancelled";
 
-/** Where a person's answer came from. Informational: every path is a person. */
-export type HumanVia = "devtools" | "operator";
+/** Where a person's answer came from. Informational: every path is a person.
+ *  `control` is a click in the in-page control, set only when the answer
+ *  carries the token minted for that prompt's control. */
+export type HumanVia = "devtools" | "operator" | "control";
 
 /** Per-wait options for `awaitSignal`. */
 export interface AwaitSignalOptions {
@@ -345,15 +347,17 @@ export class BrowxBridge {
         name: string;
         data: unknown;
         ticket?: string | null;
+        control?: unknown;
       };
+      const ticket = typeof o.ticket === "string" ? o.ticket : null;
       if (o.kind === "signal" && typeof o.name === "string")
         this.onSignal({
           name: o.name,
           data: o.data,
-          ticket: typeof o.ticket === "string" ? o.ticket : null,
+          ticket,
           ts: Date.now(),
           url: page.url(),
-          via: "devtools",
+          via: this.control.vouches(o.control, ticket) ? "control" : "devtools",
         });
     } catch (e) {
       log.warn("browx-bridge: bad payload", {
@@ -561,6 +565,11 @@ export class BrowxBridge {
       url: sig.url === undefined ? undefined : redactUrlForLog(sig.url),
     });
     if (sig.name === "abort" && this.abortWaiter(sig)) return;
+    // Not yet answers nothing, and only the control's own click counts.
+    if (sig.name === "veto") {
+      if (sig.via === "control" && sig.ticket) this.control.veto(sig.ticket);
+      return;
+    }
     // The first pending waiter this answers (FIFO). No match → dropped.
     for (let i = 0; i < this.waiters.length; i++) {
       const w = this.waiters[i]!;

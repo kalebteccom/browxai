@@ -1790,6 +1790,8 @@ export const EN = {
   "prompt.human.control.cue": "Check phrase: {cue}",
   "prompt.human.control.inert":
     "A dialog on the page blocks these buttons. Close it, or answer in DevTools.",
+  "prompt.human.control.button.not-yet": "Not yet",
+  "prompt.human.control.countdown": "Sign-in detected, continuing in {seconds} s",
 
   ...DESKTOP_EN,
 } as const satisfies Readonly<Record<string, string>>;

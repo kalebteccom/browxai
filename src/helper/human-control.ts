@@ -22,10 +22,18 @@
 //
 // `withHumanControlHidden` lets a capture path hide the control for one
 // capture; overlapping captures share one hide. The control's answer path is
-// `__browx` in the same world; nothing here answers anything.
+// `__browx` in the same world; nothing here answers anything. Each answer
+// carries the prompt's random token, and `vouches` is how the bridge tells a
+// control click (`via: "control"`) from a DevTools call.
+//
+// `countdown` is the control's detection listener: when detection would end
+// the drawn prompt, the page shows a 3 s countdown with Not yet, and the Not
+// yet click (held to the same checks as every button) reaches `veto`.
 
 import { randomBytes } from "node:crypto";
 import type { CDPSession, Page } from "playwright-core";
+import { HUMAN_CONTROL_BUILD_FN } from "./human-control-build-page.js";
+import { HUMAN_CONTROL_COUNTDOWN_FN } from "./human-control-countdown-page.js";
 import { HUMAN_CONTROL_GUARD_FN } from "./human-control-guard-page.js";
 import { HUMAN_CONTROL_FN, HUMAN_CONTROL_HOST_FN } from "./human-control-page.js";
 import type { HumanControlOp, HumanControlSpec, HumanControlState } from "./human-control-types.js";
@@ -35,12 +43,17 @@ import {
   registerShownHost,
   unregisterShownHost,
 } from "./human-control-filter.js";
+import type { PendingDetection } from "./human-detection.js";
 import { log } from "../util/logging.js";
 
-const GUARD = HUMAN_CONTROL_GUARD_FN.toString();
+/** The guard, the node builder and the countdown install themselves once per
+ *  world; the control runs after them. */
+const HELPERS = [HUMAN_CONTROL_GUARD_FN, HUMAN_CONTROL_BUILD_FN, HUMAN_CONTROL_COUNTDOWN_FN]
+  .map((fn) => `(${fn.toString()})();`)
+  .join(" ");
 const CONTROL = HUMAN_CONTROL_FN.toString();
-const SOURCE = `function (op, spec) { (${GUARD})(); return (${CONTROL})(op, spec); }`;
-const BOOT = `(${GUARD})(); (${CONTROL})("boot");`;
+const SOURCE = `function (op, spec) { ${HELPERS} return (${CONTROL})(op, spec); }`;
+const BOOT = `${HELPERS} (${CONTROL})("boot");`;
 const HOST = HUMAN_CONTROL_HOST_FN.toString();
 const EXTENSION_ORIGIN = /^(chrome|moz|safari-web)-extension:\/\//i;
 /** A page that hangs its renderer cannot hold a prompt's result hostage. */
@@ -117,6 +130,8 @@ export class HumanControl {
   private readonly stack: HumanControlSpec[] = [];
   private readonly gaveUp = new Set<string>();
   private poller: NodeJS.Timeout | null = null;
+  /** The Not yet of each prompt whose detection countdown is showing. */
+  private readonly vetoes = new Map<string, () => void>();
   /** This session's check phrase. */
   readonly cue = sessionCue();
 
@@ -176,6 +191,42 @@ export class HumanControl {
         else await this.hideAll();
       },
     };
+  }
+
+  /** True when `token` is the one minted for the pending prompt `ticket`: the
+   *  answer came from that prompt's control. The bridge sets `via` from it. */
+  vouches(token: unknown, ticket: string | null): boolean {
+    if (typeof token !== "string" || ticket === null) return false;
+    return this.stack.some((s) => s.ticket === ticket && s.token === token);
+  }
+
+  /** Show `pending`'s countdown when its prompt's control is drawn. True when
+   *  it is, so the bridge holds the detection for the countdown. False (the
+   *  control gave up, or nothing is drawn) lets the wait end at once. */
+  countdown(pending: PendingDetection): boolean {
+    const spec = this.spec;
+    if (!spec || spec.ticket !== pending.ticket || this.gaveUp.has(spec.ticket)) return false;
+    if (![...this.pages.values()].some((w) => w.hosts.size > 0)) return false;
+    const shown = { ...spec, countdownMs: pending.countdownMs };
+    this.vetoes.set(spec.ticket, () => pending.veto());
+    this.runAll("countdown", shown);
+    void pending.outcome.then(() => {
+      this.vetoes.delete(spec.ticket);
+      this.runAll("countdown-end", shown);
+    });
+    return true;
+  }
+
+  /** Not yet from the control. The bridge calls it only for a signal the
+   *  control vouched for; nothing happens when no countdown is showing. */
+  veto(ticket: string): void {
+    this.vetoes.get(ticket)?.();
+  }
+
+  private runAll(op: HumanControlOp, spec: HumanControlSpec): void {
+    for (const w of this.pages.values()) {
+      for (const id of this.topContexts(w)) void this.call(w, id, op, spec);
+    }
   }
 
   /** Run a control op in every top-frame context of `page`. */

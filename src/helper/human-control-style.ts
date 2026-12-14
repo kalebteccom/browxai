@@ -68,6 +68,7 @@ export const HUMAN_CONTROL_CSS = `
 .prompt { overflow-wrap: anywhere; max-height: 8.4em; overflow: auto; }
 .notice, .status { font-size: 13px; }
 .status:empty { display: none; }
+[hidden] { display: none !important; }
 .label { display: grid; gap: 4px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 button, input, select {

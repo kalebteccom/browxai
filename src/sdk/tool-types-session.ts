@@ -44,11 +44,13 @@ export interface AwaitHumanResultData {
   secretName?: string;
   timedOut: boolean;
   error?: string;
+  /** True when a person, the operator or the caller cancelled the wait. */
+  aborted?: boolean;
   /** `person` when a person answered, `detected` when detection ended the
    *  wait. Absent on a timeout or an error. */
   completedBy?: "person" | "detected";
   /** The path a person's answer came in on. */
-  via?: "devtools" | "operator";
+  via?: "devtools" | "operator" | "control";
   /** Set when detection ended the wait. `url` is origin plus path. */
   detected?: { rule: "auto" | "until"; url: string };
 }
