@@ -97,7 +97,7 @@ describe("generated macOS Localizable.strings", () => {
     expect(popoverKeys.length).toBe(4);
     expect(trayKeys.length).toBe(59);
     expect(windowsKeys.length).toBe(551);
-    expect(personDesktopKeys.length).toBe(210);
+    expect(personDesktopKeys.length).toBe(211);
     expect(agentKeys.length).toBe(9);
 
     for (const k of [

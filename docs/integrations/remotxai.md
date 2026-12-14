@@ -440,8 +440,8 @@ daemon to browxai:
   session of this browxai process. Any other scope, `global` included, is
   rejected with `invalid-answer`. A plain `approve` is one-shot. A grant is only
   honoured on an `approve`.
-- `outcome` is one of `approved`, `denied`, `done`, `aborted`, `timeout`,
-  `detected`. browxai sends `resolved` once a request ends, for any reason, so
+- `outcome` is one of `approved`, `denied`, `done`, `aborted`, `timeout`, `detected`.
+  browxai sends `resolved` once a request ends, for any reason, so
   the card can be cleared. `detected` (with `by: "browxai"`) comes only on a
   human `acknowledge` request: `await_human` saw the page signed in or its
   `until` conditions hold, and no person answered. It never ends any other
