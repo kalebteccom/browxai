@@ -461,10 +461,19 @@ neither may the agent the hooks exist to hold back. Defenses:
     below is drawn, it holds the detection for a 3 s countdown ("Sign-in
     detected, continuing in 3 s") with a Not yet button. Not yet is a control
     click like any other, under every rule below, and the bridge takes it only
-    when it carries the prompt's control token, so neither page script nor a
-    DevTools call can veto. A veto only keeps the wait open for the person, and
-    detection stays off for the rest of that wait. When the control is not
-    drawn (it gave up, or the engine draws nothing) the wait ends at once.
+    when it carries the prompt's control token. Page script cannot send it. A
+    person at DevTools can find the token in the isolated world and veto,
+    which is fine: that is a person. A veto only keeps the wait open for the
+    person, and detection stays off for the rest of that wait. A document
+    drawn mid-countdown (a navigation, a redirect, a popup) shows the rest of
+    the countdown and Not yet. When the countdown runs out, the wait ends only
+    if the detection still holds: a navigation, a document request or a probe
+    that no longer holds since it fired (a login that moved on to an MFA step)
+    makes it lapse, the wait stays open, and the watch needs a fresh settle
+    window to fire again. When the control is not drawn (it gave up, or the
+    engine draws nothing) the wait ends at once. Detection starts only once
+    the prompt began, after every held call on the session ended, so its
+    ask-time look at the page sees what the person will see.
 
   Residuals: a page can end a person's `acknowledge` early, and with it the
   input hold, so the agent may act on the session while the person is still
@@ -511,12 +520,22 @@ neither may the agent the hooks exist to hold back. Defenses:
   rules, exists only while the prompt is pending, and is never drawn for a
   confirm hook, an `ask-human` policy or with the operator channel on. Its
   styles are a constructed stylesheet and its nodes come from `createElement`
-  and `textContent`, so a strict `style-src` or Trusted Types page has nothing
+  and plain attributes, so a strict `style-src` or Trusted Types page has nothing
   to block. The agent's prompt is shown on one line with control and format
   characters removed, so bidi overrides cannot reorder it. The control shows a
   per-session check phrase (a word, an emoji and a number) that browxai also
   prints on stderr with the prompt; the page cannot read it from the closed
-  root. A page that fights the control (20 changes in 10 s) makes it give up:
+  root. Chromium's `window.find()` from the page's main world does match text
+  inside a closed shadow root, which would let a page test guesses of the
+  phrase (a few thousand combinations) or of the prompt. So the control holds
+  no text nodes for them: every label, the phrase, the prompt and the choices
+  are drawn through CSS generated content (`content: attr(data-text)`), which
+  `find()` does not match and screen readers still read. A choice in the list
+  is an `<option>`, which `find()` does not match either. The status line
+  ("Sent.", the countdown) is a text node, and holds nothing the page does not
+  know. The agent's prompt and choices go through the session's secret
+  masker before they reach the page, as on stderr and the operator card, so a
+  registered value shows as its `<NAME>` alias. A page that fights the control (20 changes in 10 s) makes it give up:
   it comes down, refuses every click, is not drawn again for that prompt on
   any document, and stderr says to answer from DevTools. A page modal dialog
   makes the control inert; it then says so in the panel. The agent's reads
@@ -533,7 +552,8 @@ neither may the agent the hooks exist to hold back. Defenses:
   when the token matches; any other answer from the isolated world is
   `via: "devtools"`. The token lives in the isolated world, so the page cannot
   read or send it. A person at DevTools can find it in that world, which is
-  still a person, and `via` decides nothing. Residuals:
+  still a person. `via` changes no result; the bridge acts on `control` only
+  to accept a Not yet. Residuals:
   - The agent's own `click`, `press`, `mouse_*` and `touch_*` tools send input
     the renderer marks trusted, so they could press it. The pending-prompt hold
     above refuses them on the session, and every `native-desktop` input tool
@@ -555,6 +575,12 @@ neither may the agent the hooks exist to hold back. Defenses:
     accepting clicks and the prompt is answered from DevTools or times out. A
     cover or popover shown over it brings it back to the top of the top layer
     at most once a second, and each time it re-arms.
+  - The agent can deny service too: a loop of `screenshot` or another capture
+    hides and re-shows the control for each capture, and each re-show re-arms
+    it, so Done, Cancel and Not yet stop counting while the loop runs. During
+    a countdown that forces a detected end. The agent gains nothing it could
+    not get by passing an `until` that holds at once, and the person can
+    still answer from DevTools.
   - A counted click is still a click in the page: the page gets transient user
     activation from it (it may open a popup, write the clipboard or start
     picture-in-picture), and a window listener sees a click whose target is the
