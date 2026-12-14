@@ -4,7 +4,7 @@
 // click it with real input. Shared by the control keystones.
 
 import type { Page } from "playwright-core";
-import type { HumanControlState } from "../../../src/helper/human-control-page.js";
+import type { HumanControlState } from "../../../src/helper/human-control-types.js";
 import { waitFor } from "../fixture.js";
 
 export interface DomNode {
@@ -127,7 +127,32 @@ export async function pointOf(
   }
 }
 
-/** Wait until the control is armed, then click the button `label` names. */
+/** Rest the pointer on `point` the way a person aims: move there from
+ *  elsewhere, then wait until the control has seen it rest on a button for
+ *  the arming delay. Returns false when it never rested on one (the page hid
+ *  or moved the button), so the caller's click then tests the other checks. */
+export async function aim(
+  page: Page,
+  world: (name: string) => boolean,
+  point: { x: number; y: number },
+): Promise<boolean> {
+  await page.mouse.move(1, 1);
+  await page.mouse.move(point.x, point.y);
+  try {
+    await waitFor(
+      async () => {
+        const s = await controlState(page, world);
+        return !!s && s.hover !== "" && s.hoverMs >= 600;
+      },
+      { timeoutMs: 3_000, intervalMs: 50, what: "the pointer to rest on a control button" },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Wait until the control is armed, aim at the button `label` names, click. */
 export async function press(
   page: Page,
   world: (name: string) => boolean,
@@ -135,7 +160,38 @@ export async function press(
 ): Promise<void> {
   const s = await armedState(page, world);
   const p = await pointOf(page, s.tag, label);
+  if (!(await aim(page, world, p))) throw new Error(`the pointer never rested on "${label}"`);
+  await armedState(page, world);
   await page.mouse.click(p.x, p.y);
+}
+
+/** Evaluate `expression` in the session's isolated world of the top frame, as
+ *  a person does from DevTools after picking that console context. */
+export async function asHuman(
+  page: Page,
+  world: (name: string) => boolean,
+  expression: string,
+): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const ids: Array<{ id: number; frameId?: string }> = [];
+    cdp.on(
+      "Runtime.executionContextCreated",
+      (ev: { context: { id: number; name: string; auxData?: { frameId?: string } } }) => {
+        if (world(ev.context.name)) {
+          ids.push({ id: ev.context.id, frameId: ev.context.auxData?.frameId });
+        }
+      },
+    );
+    await cdp.send("Runtime.enable");
+    const { frameTree } = await cdp.send("Page.getFrameTree");
+    const top = ids.filter((w) => w.frameId === frameTree.frame.id).pop();
+    if (!top) throw new Error("no isolated world on the page");
+    const res = await cdp.send("Runtime.evaluate", { expression, contextId: top.id });
+    if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails));
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
 }
 
 /** Observation window for a negative assertion: "pending" when `p` has not

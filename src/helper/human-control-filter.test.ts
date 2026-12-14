@@ -2,67 +2,79 @@ import { describe, expect, it } from "vitest";
 import type { CDPSession } from "playwright-core";
 import {
   controlShown,
+  dropControlEntries,
   dropControlFromRrweb,
-  isControlTag,
+  isShownControlTag,
   mintControlTag,
-  noteControlShown,
+  noteTagShown,
   pruneControlHosts,
+  registerShownHost,
   stripControlHosts,
+  unregisterShownHost,
   withoutControlAxNodes,
 } from "./human-control-filter.js";
 
 describe("human control tags", () => {
   it("mints valid custom element names that name nothing", () => {
     const a = mintControlTag();
-    const b = mintControlTag();
     expect(a).toMatch(/^[a-z][0-9a-f]{6}-[0-9a-f]{8}$/);
-    expect(a).not.toBe(b);
+    expect(a).not.toBe(mintControlTag());
     expect(a).not.toMatch(/browx/);
-    expect(isControlTag(a)).toBe(true);
-    expect(isControlTag(a.toUpperCase())).toBe(true);
-    expect(isControlTag("div")).toBe(false);
-    expect(isControlTag(undefined)).toBe(false);
+    expect(isShownControlTag(a), "a tag counts only once it is shown").toBe(false);
+    noteTagShown(a);
+    expect(isShownControlTag(a.toUpperCase())).toBe(true);
   });
 });
 
 describe("serialised output", () => {
-  it("strips the host element from HTML and leaves the rest", () => {
-    const tag = mintControlTag();
-    const html = `<html><head></head><${tag} popover="manual"></${tag}><body><p>hi</p></body></html>`;
-    expect(stripControlHosts(html)).toBe("<html><head></head><body><p>hi</p></body></html>");
+  const tag = mintControlTag();
+  noteTagShown(tag);
+
+  it("strips the empty host element and keeps a same-tag element with content", () => {
+    const html =
+      `<html><head></head><${tag} popover="manual"></${tag}><body>` +
+      `<${tag}><p>kept</p></${tag}></body></html>`;
+    expect(stripControlHosts(html)).toBe(
+      `<html><head></head><body><${tag}><p>kept</p></${tag}></body></html>`,
+    );
   });
 
-  it("prunes the host from a pierced CDP document", () => {
-    const tag = mintControlTag();
-    const root = {
-      nodeType: 9,
-      children: [
-        {
-          nodeType: 1,
-          localName: "html",
-          children: [
-            { nodeType: 1, localName: "body", children: [] },
-            { nodeType: 1, localName: tag, shadowRoots: [{ nodeType: 11, children: [] }] },
-          ],
-        },
-      ],
-    };
-    pruneControlHosts(root);
-    expect(root.children[0]!.children.map((c) => c.localName)).toEqual(["body"]);
+  it("drops only empty host entries from dom_export jsonl", () => {
+    const nodes = [
+      { tag: "html", depth: 0 },
+      { tag, depth: 1 },
+      { tag: "body", depth: 1 },
+      { tag, depth: 2 },
+      { tag: "p", depth: 3 },
+    ];
+    expect(dropControlEntries(nodes).map((n) => `${n.tag}@${n.depth}`)).toEqual([
+      "html@0",
+      "body@1",
+      `${tag}@2`,
+      "p@3",
+    ]);
   });
 
-  it("drops the host from rrweb full snapshots and added nodes", () => {
-    const tag = mintControlTag();
+  it("drops only empty hosts from rrweb full snapshots and added nodes", () => {
     const full = {
       type: 2,
       data: {
         node: {
-          childNodes: [{ tagName: "html", childNodes: [{ tagName: "body" }, { tagName: tag }] }],
+          childNodes: [
+            {
+              tagName: "html",
+              childNodes: [
+                { tagName: "body" },
+                { tagName: tag },
+                { tagName: tag, childNodes: [{ tagName: "p" }] },
+              ],
+            },
+          ],
         },
       },
     };
     dropControlFromRrweb(full);
-    expect(full.data.node.childNodes[0]!.childNodes.map((c) => c.tagName)).toEqual(["body"]);
+    expect(full.data.node.childNodes[0]!.childNodes.map((c) => c.tagName)).toEqual(["body", tag]);
     const added = {
       type: 3,
       data: { source: 0, adds: [{ node: { tagName: tag } }, { node: { tagName: "p" } }] },
@@ -72,24 +84,13 @@ describe("serialised output", () => {
   });
 });
 
-describe("accessibility tree filter", () => {
+describe("identity filters", () => {
   const tag = mintControlTag();
   const cdp = {
-    send: async () => ({
-      root: {
-        nodeType: 9,
-        children: [
-          {
-            nodeType: 1,
-            localName: "html",
-            children: [
-              { nodeType: 1, localName: "body", backendNodeId: 2 },
-              { nodeType: 1, localName: tag, backendNodeId: 7 },
-            ],
-          },
-        ],
-      },
-    }),
+    send: async (_m: string, p: { backendNodeId: number }) => {
+      if (p.backendNodeId === 7) return { node: { localName: tag } };
+      throw new Error("no node");
+    },
   } as unknown as CDPSession;
   const nodes = [
     { nodeId: "1", childIds: ["2", "3"], backendDOMNodeId: 1 },
@@ -99,19 +100,47 @@ describe("accessibility tree filter", () => {
     { nodeId: "5", childIds: [] },
   ];
 
-  it("keeps every node while no control is shown", async () => {
+  it("keeps every node while no host is registered", async () => {
     expect(controlShown()).toBe(false);
     expect(await withoutControlAxNodes(cdp, nodes)).toHaveLength(5);
   });
 
-  it("drops the host and its whole subtree while one is shown", async () => {
-    noteControlShown(1);
+  it("drops the registered host and its subtree wherever it sits", async () => {
+    registerShownHost(7, tag);
     try {
       const kept = await withoutControlAxNodes(cdp, nodes);
       expect(kept.map((n) => n.nodeId)).toEqual(["1", "2"]);
+      const root = {
+        children: [
+          {
+            localName: "html",
+            children: [
+              {
+                localName: "body",
+                children: [
+                  { localName: tag, backendNodeId: 7 },
+                  { localName: tag, backendNodeId: 9 },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      pruneControlHosts(root);
+      const body = root.children[0]!.children[0]!;
+      expect(body.children.map((c) => c.backendNodeId)).toEqual([9]);
     } finally {
-      noteControlShown(-1);
+      unregisterShownHost(7);
     }
     expect(controlShown()).toBe(false);
+  });
+
+  it("ignores a registered id whose node has another tag in this document", async () => {
+    registerShownHost(7, "zzz-other");
+    try {
+      expect(await withoutControlAxNodes(cdp, nodes)).toHaveLength(5);
+    } finally {
+      unregisterShownHost(7);
+    }
   });
 });

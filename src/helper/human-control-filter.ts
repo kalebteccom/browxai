@@ -1,45 +1,69 @@
 // Keeps the in-page `await_human` control out of what the agent reads and what
 // the recorder keeps.
 //
-// The control is one host element with a random tag (`mintControlTag`), a child
-// of `<html>`, holding a closed shadow root. Page JS walks cannot enter a closed
-// root, so the readers that can are the ones filtered here: the CDP
-// accessibility tree (`snapshot`, `find`, `text_search` and the action deltas),
-// the CDP pierced document (`includeShadow:"closed"`, `shadow_trees`), the
-// `dom_export` and `element_export` serialisations (the empty host element), and
-// the rrweb stream (the empty host element). Every tag minted in this process is
-// remembered, up to 256, so a recorder event or an export that lands after the
-// prompt ended is still cleaned.
+// The control is one host element with a random tag (`mintControlTag`) holding
+// a closed shadow root. Page JS walks cannot enter a closed root, so the readers
+// filtered here are the ones that can: the CDP accessibility tree (`snapshot`,
+// `find`, `text_search`, the action deltas), the CDP pierced document
+// (`includeShadow:"closed"`, `shadow_trees`), and the serialisations that carry
+// the empty host element (`dom_export`, `element_export`, `page_archive`, the
+// rrweb stream).
+//
+// The CDP readers filter by node identity: the server resolves each shown
+// host's backend node id through the isolated world (`registerShownHost`), and
+// a node is dropped only when its id is registered and its tag is the one shown
+// with it. That finds the host wherever the page moves it, and a page that
+// learned the tag cannot use it to hide its own content. The serialisations have
+// no node ids, so they drop only an EMPTY element carrying a tag shown now (or
+// in the last few seconds, for events still in flight): the real host has no
+// light children, and a page wrapping content in that tag keeps its content.
 
 import { randomBytes } from "node:crypto";
 import type { CDPSession } from "playwright-core";
 
-const MAX_KNOWN_TAGS = 256;
-const known = new Set<string>();
-let shown = 0;
+/** How long a tag still counts after its prompt ended, for recorder events and
+ *  exports already in flight. */
+const TAG_GRACE_MS = 5_000;
+
+const shownHosts = new Map<number, string>();
+const shownTags = new Map<string, number>();
 
 /** A fresh host tag: a letter, then hex, with the hyphen a custom element name
  *  needs (so `attachShadow` accepts it). Nothing in it names browxai. */
 export function mintControlTag(): string {
   const b = randomBytes(8);
-  const tag = `${String.fromCharCode(97 + (b[0]! % 26))}${b.subarray(1, 4).toString("hex")}-${b.subarray(4).toString("hex")}`;
-  known.add(tag);
-  if (known.size > MAX_KNOWN_TAGS) known.delete(known.values().next().value!);
-  return tag;
+  return `${String.fromCharCode(97 + (b[0]! % 26))}${b.subarray(1, 4).toString("hex")}-${b.subarray(4).toString("hex")}`;
 }
 
-export function isControlTag(name: unknown): boolean {
-  return typeof name === "string" && known.size > 0 && known.has(name.toLowerCase());
+/** A prompt's tag is on screen from now until `noteTagHidden`. */
+export function noteTagShown(tag: string): void {
+  shownTags.set(tag, (shownTags.get(tag) ?? 0) + 1);
 }
 
-/** Count of controls on screen now, across every session. The accessibility
- *  filter costs one small CDP call, paid only while this is above zero. */
-export function noteControlShown(delta: 1 | -1): void {
-  shown = Math.max(0, shown + delta);
+export function noteTagHidden(tag: string): void {
+  setTimeout(() => {
+    const n = (shownTags.get(tag) ?? 0) - 1;
+    if (n > 0) shownTags.set(tag, n);
+    else shownTags.delete(tag);
+  }, TAG_GRACE_MS).unref();
 }
 
+export function registerShownHost(backendNodeId: number, tag: string): void {
+  shownHosts.set(backendNodeId, tag);
+}
+
+export function unregisterShownHost(backendNodeId: number): void {
+  shownHosts.delete(backendNodeId);
+}
+
+/** True when `name` is the tag of a control shown now (or just now). */
+export function isShownControlTag(name: unknown): boolean {
+  return typeof name === "string" && shownTags.has(name.toLowerCase());
+}
+
+/** True when any control host is registered. */
 export function controlShown(): boolean {
-  return shown > 0;
+  return shownHosts.size > 0;
 }
 
 interface AxLike {
@@ -49,29 +73,29 @@ interface AxLike {
 }
 
 interface DomLike {
-  nodeType?: number;
   localName?: string;
-  nodeName?: string;
   backendNodeId?: number;
   children?: DomLike[];
   shadowRoots?: DomLike[];
   contentDocument?: DomLike;
 }
 
-/** Backend node ids of control hosts on this page: children of `<html>` whose
- *  tag is one we minted. Two levels of `DOM.getDocument` reach them. */
-async function controlHostIds(cdp: CDPSession): Promise<Set<number>> {
+const isShownHost = (n: DomLike): boolean =>
+  n.backendNodeId !== undefined && shownHosts.get(n.backendNodeId) === n.localName;
+
+/** Registered hosts that are in the document `cdp` speaks for. Backend node
+ *  ids are per renderer, so each is checked against its tag there. */
+async function hostsIn(cdp: CDPSession): Promise<Set<number>> {
   const ids = new Set<number>();
-  try {
-    const { root } = (await cdp.send("DOM.getDocument", { depth: 2 })) as { root: DomLike };
-    const html = (root.children ?? []).find((c) => c.nodeType === 1);
-    for (const c of html?.children ?? []) {
-      if (isControlTag(c.localName ?? c.nodeName) && c.backendNodeId !== undefined) {
-        ids.add(c.backendNodeId);
-      }
+  for (const [backendNodeId, tag] of shownHosts) {
+    try {
+      const { node } = (await cdp.send("DOM.describeNode", { backendNodeId })) as {
+        node: DomLike;
+      };
+      if (node.localName === tag) ids.add(backendNodeId);
+    } catch {
+      // Not a node of this document.
     }
-  } catch {
-    // No DOM agent right now (mid-navigation): nothing to filter by.
   }
   return ids;
 }
@@ -83,7 +107,7 @@ export async function withoutControlAxNodes<T extends AxLike>(
   nodes: T[],
 ): Promise<T[]> {
   if (!controlShown()) return nodes;
-  const hosts = await controlHostIds(cdp);
+  const hosts = await hostsIn(cdp);
   if (!hosts.size) return nodes;
   const byId = new Map(nodes.map((n) => [n.nodeId, n]));
   const drop = new Set<string>();
@@ -99,13 +123,14 @@ export async function withoutControlAxNodes<T extends AxLike>(
   return nodes.filter((n) => !drop.has(n.nodeId));
 }
 
-/** Remove control hosts, in place, from a CDP `DOM.getDocument` tree. */
+/** Remove shown control hosts, in place, from a CDP `DOM.getDocument` tree,
+ *  wherever they sit in it. */
 export function pruneControlHosts<T extends DomLike>(root: T): T {
-  if (!known.size) return root;
+  if (!controlShown()) return root;
   const stack: DomLike[] = [root];
   while (stack.length) {
     const n = stack.pop()!;
-    if (n.children) n.children = n.children.filter((c) => !isControlTag(c.localName));
+    if (n.children) n.children = n.children.filter((c) => !isShownHost(c));
     for (const c of n.children ?? []) stack.push(c);
     for (const c of n.shadowRoots ?? []) stack.push(c);
     if (n.contentDocument) stack.push(n.contentDocument);
@@ -113,15 +138,24 @@ export function pruneControlHosts<T extends DomLike>(root: T): T {
   return root;
 }
 
-/** Remove control host elements from serialised HTML. The host has no light
- *  children, so its open and close tags are all there is. */
+/** Remove empty control host elements from serialised HTML. */
 export function stripControlHosts(html: string): string {
   let out = html;
-  for (const tag of known) {
+  for (const tag of shownTags.keys()) {
     if (!out.includes(`<${tag}`)) continue;
-    out = out.replace(new RegExp(`<${tag}\\b[^>]*>(?:</${tag}>)?`, "gi"), "");
+    out = out.replace(new RegExp(`<${tag}\\b[^>]*></${tag}>`, "gi"), "");
   }
   return out;
+}
+
+/** `dom_export` jsonl entries without empty control hosts. An entry is empty
+ *  when the next one is not deeper. */
+export function dropControlEntries<T extends { tag?: unknown; depth?: unknown }>(nodes: T[]): T[] {
+  return nodes.filter((n, i) => {
+    if (!isShownControlTag(n.tag)) return true;
+    const next = nodes[i + 1];
+    return !!next && Number(next.depth) > Number(n.depth);
+  });
 }
 
 interface RrwebNode {
@@ -134,22 +168,25 @@ interface RrwebEvent {
   data?: { node?: RrwebNode; source?: number; adds?: Array<{ node?: RrwebNode }> };
 }
 
-/** An rrweb event without control hosts: pruned from a full snapshot (type 2)
- *  and from a mutation's added nodes (type 3, source 0). */
+const isEmptyHost = (n: RrwebNode | undefined): boolean =>
+  !!n && isShownControlTag(n.tagName) && !(n.childNodes ?? []).length;
+
+/** An rrweb event without empty control hosts: pruned from a full snapshot
+ *  (type 2) and from a mutation's added nodes (type 3, source 0). */
 export function dropControlFromRrweb<T>(payload: T): T {
-  if (!known.size || !payload || typeof payload !== "object") return payload;
+  if (!shownTags.size || !payload || typeof payload !== "object") return payload;
   const ev = payload as RrwebEvent;
   if (ev.type === 2 && ev.data?.node) {
     const stack: RrwebNode[] = [ev.data.node];
     while (stack.length) {
       const n = stack.pop()!;
       if (!n.childNodes) continue;
-      n.childNodes = n.childNodes.filter((c) => !isControlTag(c.tagName));
+      n.childNodes = n.childNodes.filter((c) => !isEmptyHost(c));
       for (const c of n.childNodes) stack.push(c);
     }
   }
   if (ev.type === 3 && ev.data?.source === 0 && Array.isArray(ev.data.adds)) {
-    ev.data.adds = ev.data.adds.filter((a) => !isControlTag(a.node?.tagName));
+    ev.data.adds = ev.data.adds.filter((a) => !isEmptyHost(a.node));
   }
   return payload;
 }

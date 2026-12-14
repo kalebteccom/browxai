@@ -3,35 +3,60 @@
 // One per bridge, drawing in the bridge's isolated world. The bridge hands it
 // each page's CDP session as the page is wired (`watch`), before
 // `Runtime.enable`, so it sees every context of that world from the first one.
-// It registers `HUMAN_CONTROL_FN` at document start in that world, so the
-// control's window capture listeners are in place before any page script runs,
-// and keeps the world's top-frame contexts. While a prompt is pending it draws
-// the control into each of them and into every new one, which is how the
-// control survives navigations, redirects and popups. The page side refuses to
-// draw outside the top frame.
+// It registers `HUMAN_CONTROL_GUARD_FN` and `HUMAN_CONTROL_FN` at document start
+// in that world, so their window capture listeners are in place before any page
+// script runs, and keeps the world's top-frame contexts. While a prompt is
+// pending it draws the control into each of them and into every new one, which
+// is how the control survives navigations, redirects and popups (a popup opened
+// from a wired page is wired too, and the same rules apply there). The page
+// side refuses to draw outside the top frame.
+//
+// After each draw it resolves the host's backend node id through the world and
+// registers it with the filters, so the agent's reads drop the host by
+// identity wherever the page moves it. While a prompt is pending it polls the
+// control: when a page fought it until it gave up, the prompt is not drawn
+// again and stderr says to answer from DevTools.
 //
 // Prompts stack: a second `await_human` on the same session shows its own
 // control, and when it ends the first one comes back if it is still pending.
 //
 // `withHumanControlHidden` lets a capture path hide the control for one
-// screenshot. The control's answer path is `__browx` in the same world; nothing
-// here answers anything.
+// capture; overlapping captures share one hide. The control's answer path is
+// `__browx` in the same world; nothing here answers anything.
 
+import { randomBytes } from "node:crypto";
 import type { CDPSession, Page } from "playwright-core";
+import { HUMAN_CONTROL_GUARD_FN } from "./human-control-guard-page.js";
+import { HUMAN_CONTROL_FN, HUMAN_CONTROL_HOST_FN } from "./human-control-page.js";
+import type { HumanControlOp, HumanControlSpec, HumanControlState } from "./human-control-types.js";
 import {
-  HUMAN_CONTROL_FN,
-  type HumanControlOp,
-  type HumanControlSpec,
-  type HumanControlState,
-} from "./human-control-page.js";
-import { noteControlShown } from "./human-control-filter.js";
+  noteTagHidden,
+  noteTagShown,
+  registerShownHost,
+  unregisterShownHost,
+} from "./human-control-filter.js";
 import { log } from "../util/logging.js";
 
-const SOURCE = HUMAN_CONTROL_FN.toString();
-const BOOT = `(${SOURCE})("boot");`;
+const GUARD = HUMAN_CONTROL_GUARD_FN.toString();
+const CONTROL = HUMAN_CONTROL_FN.toString();
+const SOURCE = `function (op, spec) { (${GUARD})(); return (${CONTROL})(op, spec); }`;
+const BOOT = `(${GUARD})(); (${CONTROL})("boot");`;
+const HOST = HUMAN_CONTROL_HOST_FN.toString();
 const EXTENSION_ORIGIN = /^(chrome|moz|safari-web)-extension:\/\//i;
 /** A page that hangs its renderer cannot hold a prompt's result hostage. */
 const CALL_MS = 2_000;
+const POLL_MS = 500;
+
+const CUE_WORDS = ["maple", "harbor", "copper", "lantern", "meadow", "orbit", "pepper", "quartz"];
+const CUE_MARKS = ["🦊", "🌵", "🍋", "🐙", "🌙", "🎈", "🧭", "🪁"];
+
+/** A short phrase for one session that the page cannot read: printed on stderr
+ *  with each prompt and shown inside the closed root, so a person can tell the
+ *  real control from a page's copy of it. */
+function sessionCue(): string {
+  const b = randomBytes(3);
+  return `${CUE_WORDS[b[0]! % CUE_WORDS.length]} ${CUE_MARKS[b[1]! % CUE_MARKS.length]} ${10 + (b[2]! % 90)}`;
+}
 
 interface ContextCreated {
   context: {
@@ -47,6 +72,8 @@ interface Watched {
   mainFrame?: string;
   /** Context id to frame id, for this world only. */
   contexts: Map<number, string | undefined>;
+  /** Context id to the backend node id of the host drawn there. */
+  hosts: Map<number, number>;
 }
 
 /** What `show` returns: the one way to take that prompt's control down. */
@@ -55,19 +82,25 @@ export interface ShownControl {
 }
 
 const shownOn = new WeakMap<Page, HumanControl>();
+const hiddenFor = new WeakMap<Page, number>();
 
-/** Run `capture` on `page` with the control hidden, when one is shown there. */
+/** Run `capture` on `page` with the control hidden, when one is shown there.
+ *  Overlapping captures share the hide; the last one to finish resumes it. */
 export async function withHumanControlHidden<T>(
   page: Page,
   capture: (page: Page) => Promise<T>,
 ): Promise<T> {
   const control = shownOn.get(page);
   if (!control) return capture(page);
-  await control.run(page, "suspend");
+  const holders = hiddenFor.get(page) ?? 0;
+  hiddenFor.set(page, holders + 1);
+  if (holders === 0) await control.run(page, "suspend");
   try {
     return await capture(page);
   } finally {
-    await control.run(page, "resume");
+    const left = (hiddenFor.get(page) ?? 1) - 1;
+    hiddenFor.set(page, left);
+    if (left === 0) await control.run(page, "resume");
   }
 }
 
@@ -82,6 +115,10 @@ function bounded<T>(p: Promise<T>): Promise<T | undefined> {
 export class HumanControl {
   private readonly pages = new Map<Page, Watched>();
   private readonly stack: HumanControlSpec[] = [];
+  private readonly gaveUp = new Set<string>();
+  private poller: NodeJS.Timeout | null = null;
+  /** This session's check phrase. */
+  readonly cue = sessionCue();
 
   constructor(private readonly world: string) {}
 
@@ -92,17 +129,22 @@ export class HumanControl {
   /** Start tracking `page`. Call before `Runtime.enable` on `cdp`. */
   watch(page: Page, cdp: CDPSession): void {
     if (this.pages.has(page)) return;
-    const w: Watched = { cdp, contexts: new Map() };
+    const w: Watched = { cdp, contexts: new Map(), hosts: new Map() };
     this.pages.set(page, w);
     cdp.on("Runtime.executionContextCreated", (ev: ContextCreated) => this.onContext(w, ev));
     cdp.on("Runtime.executionContextDestroyed", (ev: { executionContextId: number }) => {
       w.contexts.delete(ev.executionContextId);
+      this.forgetHost(w, ev.executionContextId);
     });
-    cdp.on("Runtime.executionContextsCleared", () => w.contexts.clear());
+    cdp.on("Runtime.executionContextsCleared", () => {
+      w.contexts.clear();
+      for (const id of [...w.hosts.keys()]) this.forgetHost(w, id);
+    });
     cdp.on("Page.frameNavigated", (ev: { frame: { id: string; parentId?: string } }) => {
       if (!ev.frame.parentId) w.mainFrame = ev.frame.id;
     });
     page.on("close", () => {
+      for (const id of [...w.hosts.keys()]) this.forgetHost(w, id);
       this.pages.delete(page);
       shownOn.delete(page);
     });
@@ -115,14 +157,17 @@ export class HumanControl {
   /** Draw `spec` on every watched page until the returned `hide` runs. */
   show(spec: HumanControlSpec): ShownControl {
     this.stack.push(spec);
-    noteControlShown(1);
+    noteTagShown(spec.tag);
     this.drawAll(spec);
+    this.poller ??= setInterval(() => void this.pollAll(), POLL_MS);
+    this.poller.unref();
     let done = false;
     return {
       hide: async () => {
         if (done) return;
         done = true;
-        noteControlShown(-1);
+        noteTagHidden(spec.tag);
+        this.gaveUp.delete(spec.ticket);
         const wasTop = this.spec === spec;
         this.stack.splice(this.stack.indexOf(spec), 1);
         if (!wasTop) return;
@@ -140,10 +185,13 @@ export class HumanControl {
     await Promise.all(this.topContexts(w).map((id) => this.call(w, id, op)));
   }
 
-  /** Forget every page. The bridge calls this when it detaches. */
-  dispose(): void {
-    this.pages.clear();
+  /** Take the control down everywhere, then forget every page. The bridge
+   *  calls this when it detaches, so a tab that outlives the session (an
+   *  attached one) does not keep a panel. */
+  async dispose(): Promise<void> {
     this.stack.length = 0;
+    await this.hideAll();
+    this.pages.clear();
   }
 
   private onContext(w: Watched, ev: ContextCreated): void {
@@ -151,9 +199,10 @@ export class HumanControl {
     if (c.name !== this.world || c.auxData?.type !== "isolated") return;
     if (EXTENSION_ORIGIN.test(c.origin ?? "")) return;
     w.contexts.set(c.id, c.auxData.frameId);
-    const spec = this.spec;
     if (!this.isTop(w, c.id)) return;
-    void this.call(w, c.id, spec ? "show" : "boot", spec);
+    const spec = this.spec;
+    if (spec && !this.gaveUp.has(spec.ticket)) void this.draw(w, c.id, spec);
+    else void this.call(w, c.id, "boot");
   }
 
   private isTop(w: Watched, id: number): boolean {
@@ -166,21 +215,65 @@ export class HumanControl {
   }
 
   private drawAll(spec: HumanControlSpec): void {
+    if (this.gaveUp.has(spec.ticket)) return;
     for (const [page, w] of this.pages) {
       shownOn.set(page, this);
-      for (const id of this.topContexts(w)) void this.call(w, id, "show", spec);
+      for (const id of this.topContexts(w)) void this.draw(w, id, spec);
     }
   }
 
+  /** Draw in one context, then register the host's node identity. */
+  private async draw(w: Watched, id: number, spec: HumanControlSpec): Promise<void> {
+    const state = await this.call(w, id, "show", spec);
+    if (!state?.shown) return;
+    const res = await bounded(
+      w.cdp.send("Runtime.callFunctionOn", { functionDeclaration: HOST, executionContextId: id }),
+    );
+    const objectId = res?.result?.objectId;
+    if (!objectId) return;
+    const desc = await bounded(w.cdp.send("DOM.describeNode", { objectId }));
+    void w.cdp.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+    const node = desc?.node as { backendNodeId?: number; localName?: string } | undefined;
+    if (node?.backendNodeId === undefined || node.localName !== spec.tag) return;
+    this.forgetHost(w, id);
+    w.hosts.set(id, node.backendNodeId);
+    registerShownHost(node.backendNodeId, spec.tag);
+  }
+
+  private forgetHost(w: Watched, id: number): void {
+    const backendNodeId = w.hosts.get(id);
+    if (backendNodeId === undefined) return;
+    w.hosts.delete(id);
+    unregisterShownHost(backendNodeId);
+  }
+
   private async hideAll(): Promise<void> {
+    if (this.poller) clearInterval(this.poller);
+    this.poller = null;
     const calls: Array<Promise<HumanControlState | undefined>> = [];
     for (const [page, w] of this.pages) {
       shownOn.delete(page);
+      for (const id of [...w.hosts.keys()]) this.forgetHost(w, id);
       for (const id of this.topContexts(w)) calls.push(this.call(w, id, "hide"));
     }
-    const states = await Promise.all(calls);
-    if (states.some((s) => s?.gaveUp)) {
-      log.warn("human-control: a page removed the control 20 times in 10 s, so it stayed down");
+    await Promise.all(calls);
+  }
+
+  /** Look for a control that gave up. Its prompt is not drawn again, and the
+   *  person is told on stderr to answer from DevTools. */
+  private async pollAll(): Promise<void> {
+    const spec = this.spec;
+    if (!spec || this.gaveUp.has(spec.ticket)) return;
+    for (const w of this.pages.values()) {
+      for (const id of this.topContexts(w)) {
+        const state = await this.call(w, id, "state");
+        if (!state?.gaveUp || this.gaveUp.has(spec.ticket)) continue;
+        this.gaveUp.add(spec.ticket);
+        log.warn(
+          `await_human: the page kept tampering with the in-page control, so it is down for ` +
+            `this prompt. Answer in DevTools: pick the "${this.world}" console context.`,
+        );
+      }
     }
   }
 

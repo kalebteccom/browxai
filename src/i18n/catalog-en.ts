@@ -1787,6 +1787,9 @@ export const EN = {
     "This answer is secret, so there is no field here. In DevTools, pick the {world} console context and call {call}.",
   "prompt.human.control.click-again": "That click didn't count. Click again.",
   "prompt.human.control.sent": "Sent.",
+  "prompt.human.control.cue": "Check phrase: {cue}",
+  "prompt.human.control.inert":
+    "A dialog on the page blocks these buttons. Close it, or answer in DevTools.",
 
   ...DESKTOP_EN,
 } as const satisfies Readonly<Record<string, string>>;

@@ -9,9 +9,16 @@
 //     no trace of it, and a `screenshot` is byte-identical to the one taken
 //     before the prompt, while the page itself does show it.
 //   - A person's real click on Done ends the wait with `timedOut:false`, and
-//     the host is gone afterwards.
+//     the host is gone afterwards. stderr names the session's check phrase,
+//     and the panel shows the same one.
+//   - A page element that reuses the control's tag but holds content keeps
+//     that content in `snapshot` and `dom_export`.
+//   - A page that fights the control until it gives up gets a prompt with no
+//     control at all (no Done in `snapshot`), and DevTools still answers.
+//   - Cancel ends the wait with `human-aborted`. That needs the abort mapping
+//     of the cancel slice, so it is gated until that lands.
 
-import { it, expect, beforeAll, afterAll } from "vitest";
+import { it, expect, beforeAll, afterAll, vi } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer as createHttp, type Server } from "node:http";
 import { createServer as createSocket, type AddressInfo } from "node:net";
@@ -19,14 +26,31 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
+import * as bridgeModule from "../../src/helper/bridge.js";
 import { createServer } from "../../src/server.js";
+import { log } from "../../src/util/logging.js";
 import { waitFor } from "./fixture.js";
-import { engineGate, gatedDescribe } from "./keystone-gate.js";
-import { armedState, controlState, press, stillPending } from "./support/human-control-person.js";
+import { engineGate, gatedDescribe, hostGate } from "./keystone-gate.js";
+import {
+  armedState,
+  asHuman,
+  controlState,
+  controlTree,
+  press,
+  stillPending,
+  textOf,
+} from "./support/human-control-person.js";
 
 const KEYSTONE_TIMEOUT = 120_000;
 const chromeGate = engineGate("chromium");
 const describeAttached = gatedDescribe(chromeGate);
+// The page control's Cancel sends `abort`; the bridge ends the wait on it only
+// once the cancel slice's abort mapping is merged. Until then this one skips.
+const abortGate = hostGate(
+  chromeGate.run && "HUMAN_ABORTED" in bridgeModule,
+  "needs the bridge's abort mapping from the await_human cancel slice; runs once it is merged",
+);
+const describeCancel = gatedDescribe(abortGate);
 const isWorld = (name: string): boolean => name.startsWith("browxai-");
 
 const LOGIN = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>login</title></head>
@@ -225,4 +249,119 @@ describeAttached("in-page await_human control through MCP (attached Chrome)", ()
     },
     KEYSTONE_TIMEOUT,
   );
+
+  /** Open an attached session on a fresh leased tab at `marker`. */
+  async function leased(session: string, marker: string): Promise<Page> {
+    await call("open_session", { session, mode: "attached" });
+    await call("approve_actions", { scopes: ["byob_action"], ttlSeconds: 600 });
+    await call("navigate", { session, url: `${base}/login?ks=${marker}` });
+    await call("approve_actions", { scopes: ["byob_action"], ttlSeconds: 1 });
+    const page = await pageWith(`ks=${marker}`);
+    await page.bringToFront();
+    return page;
+  }
+
+  /** The ticket and check phrase the last prompt printed on stderr. */
+  function printed(info: ReturnType<typeof vi.spyOn>): { ticket: string; cue: string } {
+    const lines = info.mock.calls.map((c) => String(c[0]));
+    const ticket = [...lines.join("\n").matchAll(/__browx\.\w+\([^)]*"([0-9a-f]{6})"\)/g)].pop();
+    const cue = [...lines.join("\n").matchAll(/check it reads "([^"]+)"/g)].pop();
+    return { ticket: ticket?.[1] ?? "", cue: cue?.[1] ?? "" };
+  }
+
+  it(
+    "prints the check phrase the panel shows, and keeps page content that reuses the tag",
+    async () => {
+      const info = vi.spyOn(log, "info");
+      try {
+        const session = "control-cue";
+        const page = await leased(session, "cue");
+        const waiting = call<{ timedOut: boolean }>("await_human", {
+          session,
+          prompt: "keystone cue",
+          timeoutMs: 60_000,
+        });
+        const s = await armedState(page, isWorld);
+        const { cue } = printed(info);
+        expect(cue).toMatch(/^[a-z]+ \S+ \d{2}$/);
+        const host = await controlTree(page, s.tag);
+        expect(textOf(host.shadowRoots![0]!)).toContain(cue);
+        expect(
+          await page.evaluate((tag) => document.querySelector(tag)?.shadowRoot ?? null, s.tag),
+        ).toBeNull();
+        await page.evaluate((tag) => {
+          const wrap = document.createElement(tag);
+          wrap.innerHTML = "<p>wrapped page text</p>";
+          document.body.append(wrap);
+        }, s.tag);
+        expect(await text("snapshot", { session })).toContain("wrapped page text");
+        const dump = await call<{ path: string }>("dom_export", { session });
+        expect(readFileSync(dump.path, "utf8")).toContain("wrapped page text");
+        await press(page, isWorld, "Done");
+        expect((await waiting).timedOut).toBe(false);
+      } finally {
+        info.mockRestore();
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "a page that fights the control gets no control at all, and DevTools still answers",
+    async () => {
+      const info = vi.spyOn(log, "info");
+      const warn = vi.spyOn(log, "warn");
+      try {
+        const session = "control-fight";
+        const page = await leased(session, "fight");
+        const waiting = call<{ timedOut: boolean; value: unknown }>("await_human", {
+          session,
+          prompt: "keystone fight",
+          timeoutMs: 60_000,
+        });
+        const s = await armedState(page, isWorld);
+        await page.evaluate(async (tag) => {
+          for (let i = 0; i < 25; i++) {
+            const host = document.querySelector(tag);
+            if (host) document.body.append(host);
+            await new Promise((done) => setTimeout(done, 5));
+          }
+        }, s.tag);
+        await waitFor(() => warn.mock.calls.some((c) => String(c[0]).includes("DevTools")), {
+          what: "the give-up warning",
+        });
+        expect(await page.evaluate((tag) => document.querySelector(tag), s.tag)).toBeNull();
+        const tree = await text("snapshot", { session });
+        expect(tree).toContain("Sign in");
+        expect(tree).not.toContain("Done");
+        expect(await stillPending(waiting, 300)).toBe("pending");
+        await asHuman(page, isWorld, `__browx.proceed("${printed(info).ticket}")`);
+        expect((await waiting).timedOut).toBe(false);
+      } finally {
+        info.mockRestore();
+        warn.mockRestore();
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  describeCancel("Cancel through the real answer path", () => {
+    it(
+      "ends the wait with human-aborted",
+      async () => {
+        const session = "control-cancel";
+        const page = await leased(session, "cancel");
+        const waiting = call<{ timedOut: boolean; value: unknown; error?: string }>("await_human", {
+          session,
+          prompt: "keystone cancel",
+          timeoutMs: 60_000,
+        });
+        await press(page, isWorld, "Cancel");
+        const result = await waiting;
+        expect(result.timedOut).toBe(false);
+        expect(result.error).toMatch(/^human-aborted/);
+      },
+      KEYSTONE_TIMEOUT,
+    );
+  });
 });

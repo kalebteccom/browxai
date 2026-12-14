@@ -15,15 +15,17 @@ describe("controlSpec", () => {
     const spec = controlSpec(
       {
         kind: "acknowledge",
-        prompt: "Sign in\nat https://idp.example/cb?code=SECRET\tthen press Done",
+        prompt: "Sign in\nat https://idp.example/cb?code=SECRET\tthen\u202e press Done",
         secret: false,
         ticket: "a1b2c3",
       },
       "browxai-abc",
+      "maple 🦊 42",
     );
     expect(spec.prompt).toBe("Sign in at https://idp.example/cb?… then press Done");
     expect(spec.strings.title).toBe("An AI is waiting for you");
     expect(spec.armMs).toBe(600);
+    expect(spec.strings.cue).toBe("Check phrase: maple 🦊 42");
   });
 
   it("cuts choices and keeps at most 32", () => {
@@ -31,6 +33,7 @@ describe("controlSpec", () => {
     const spec = controlSpec(
       { kind: "choose", prompt: "pick", choices, secret: false, ticket: "t" },
       "w",
+      "c",
     );
     expect(spec.choices).toHaveLength(32);
     expect(spec.choices[0]!.length).toBe(100);
@@ -41,6 +44,7 @@ describe("controlSpec", () => {
     const spec = controlSpec(
       { kind: "input", prompt: "password", secret: true, ticket: "beef01" },
       "browxai-0123",
+      "maple 🦊 42",
     );
     expect(spec.secret).toBe(true);
     expect(spec.strings.notice).toContain('"browxai-0123"');
@@ -49,7 +53,11 @@ describe("controlSpec", () => {
   });
 
   it("a secret flag on another kind draws no secret notice", () => {
-    const spec = controlSpec({ kind: "confirm", prompt: "ok?", secret: true, ticket: "t" }, "w");
+    const spec = controlSpec(
+      { kind: "confirm", prompt: "ok?", secret: true, ticket: "t" },
+      "w",
+      "c",
+    );
     expect(spec.secret).toBe(false);
   });
 });

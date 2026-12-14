@@ -14,10 +14,11 @@
 
 import type { BrowxBridge } from "../helper/bridge.js";
 import { mintControlTag } from "../helper/human-control-filter.js";
-import type { HumanControlKind, HumanControlSpec } from "../helper/human-control-page.js";
+import type { HumanControlKind, HumanControlSpec } from "../helper/human-control-types.js";
 import { HUMAN_CONTROL_CSS } from "../helper/human-control-style.js";
 import { resolveLang } from "../i18n/locale.js";
 import { createTranslator } from "../i18n/translate.js";
+import { log } from "../util/logging.js";
 import { sanitizeUrlsInText } from "../util/url-sanitizer.js";
 
 /** A click counts only this long after the control was last shown or moved. */
@@ -36,15 +37,20 @@ export interface ControlAsk {
   ticket: string;
 }
 
+/** One line of plain text: control characters and runs of space become one
+ *  space, and format characters (bidi overrides, zero-width marks) go, so the
+ *  agent's text cannot reorder or hide what the person reads. */
 function oneLine(text: string, max: number): string {
   const flat = sanitizeUrlsInText(text)
+    .replace(/\p{Cf}+/gu, "")
     .replace(/[\s\p{Cc}]+/gu, " ")
     .trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
-/** The spec the page draws for `ask`. Pure apart from the random tag. */
-export function controlSpec(ask: ControlAsk, world: string): HumanControlSpec {
+/** The spec the page draws for `ask`. Pure apart from the random tag. `cue`
+ *  is the session's check phrase. */
+export function controlSpec(ask: ControlAsk, world: string, cue: string): HumanControlSpec {
   const { t } = createTranslator(resolveLang({ env: process.env }).lang);
   const titles: Record<HumanControlKind, string> = {
     acknowledge: t("prompt.human.control.title.acknowledge"),
@@ -66,6 +72,7 @@ export function controlSpec(ask: ControlAsk, world: string): HumanControlSpec {
     strings: {
       region: t("prompt.human.control.region"),
       brand: t("prompt.human.control.brand"),
+      cue: t("prompt.human.control.cue", { cue }),
       title: titles[ask.kind],
       done: t("prompt.human.control.button.done"),
       cancel: t("prompt.human.control.button.cancel"),
@@ -77,6 +84,7 @@ export function controlSpec(ask: ControlAsk, world: string): HumanControlSpec {
       notice,
       clickAgain: t("prompt.human.control.click-again"),
       sent: t("prompt.human.control.sent"),
+      inert: t("prompt.human.control.inert"),
     },
     css: HUMAN_CONTROL_CSS,
     armMs: CONTROL_ARM_MS,
@@ -92,7 +100,9 @@ export async function withHumanControl<T>(
   wait: () => Promise<T>,
 ): Promise<T> {
   if (bridge.usesOperatorChannel()) return wait();
-  const shown = bridge.control.show(controlSpec(ask, bridge.world));
+  const cue = bridge.control.cue;
+  log.info(`await_human: the page shows a panel for this prompt; check it reads "${cue}"`);
+  const shown = bridge.control.show(controlSpec(ask, bridge.world, cue));
   try {
     return await wait();
   } finally {

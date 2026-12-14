@@ -23,6 +23,7 @@ import type { FindCandidate } from "./find.js";
 import type { RefLocatorInputs, RefRegistry } from "./refs.js";
 import { visibleRect, type VisibleRect } from "./bbox.js";
 import { locatorFor } from "./locator.js";
+import { withHumanControlHidden } from "../helper/human-control.js";
 import type { SnapshotSubstrate } from "./snapshot-substrate.js";
 import { walk, type A11yNode } from "./a11y.js";
 
@@ -368,7 +369,9 @@ export async function screenshotMarks(
     if (paintedBoxes.length > 0) {
       overlayId = await page.evaluate(buildOverlayScript(paintedBoxes));
     }
-    const buf = await page.screenshot({ type: "png", fullPage: false });
+    const buf = await withHumanControlHidden(page, (p) =>
+      p.screenshot({ type: "png", fullPage: false }),
+    );
     imageBase64 = Buffer.from(buf).toString("base64");
   } finally {
     if (overlayId) {

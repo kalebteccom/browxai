@@ -26,6 +26,7 @@ import { resolve as resolvePath } from "node:path";
 import { statSync } from "node:fs";
 import type { Page } from "playwright-core";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
+import { withHumanControlHidden } from "../helper/human-control.js";
 import type {
   PdfFormat,
   PdfRefusal,
@@ -118,12 +119,14 @@ export async function pdfSave(
   // `page.pdf({path})` writes synchronously and fails if the dir is missing.
   fsMod.mkdirSync(pathMod.dirname(resolved), { recursive: true });
 
-  await page.pdf({
-    path: resolved,
-    format,
-    scale,
-    printBackground,
-  });
+  await withHumanControlHidden(page, (p) =>
+    p.pdf({
+      path: resolved,
+      format,
+      scale,
+      printBackground,
+    }),
+  );
 
   let bytes = 0;
   try {

@@ -1850,6 +1850,9 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Esta respuesta es secreta, así que aquí no hay campo. En DevTools, elige el contexto de consola {world} y llama a {call}.",
   "prompt.human.control.click-again": "Ese clic no contó. Vuelve a hacer clic.",
   "prompt.human.control.sent": "Enviado.",
+  "prompt.human.control.cue": "Frase de control: {cue}",
+  "prompt.human.control.inert":
+    "Un diálogo de la página bloquea estos botones. Ciérralo o responde en DevTools.",
 
   ...DESKTOP_ES,
 };

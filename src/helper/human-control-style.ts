@@ -3,38 +3,68 @@
 // element or `style` attribute ever reaches the page, and a page's `style-src`
 // has nothing to block.
 //
-// `:host` rules override the user agent's popover box (centred, bordered,
-// padded) and pin the control to the bottom right corner. Targets are 44 px,
-// focus is a visible outline, and nothing animates.
+// The page can write rules for the host's tag, and in the cascade a page's
+// normal rule beats a shadow tree's `:host` rule. An `!important` rule from
+// inside the shadow tree beats the page's, `!important` or not, so every
+// `:host` declaration here is important: `all: initial` resets everything the
+// page could set (opacity, transform, filter, clip-path, inset, zoom-like
+// effects through font size, transitions), and the panel restates the
+// inherited properties `all` leaves out (`direction`, `unicode-bidi`). The page
+// cannot reach inside the root, so the rules there need no `!important`.
+//
+// Targets are 44 px, focus is a visible outline, nothing animates, and the
+// panel scrolls under a fixed heading when the window is short.
 
 export const HUMAN_CONTROL_CSS = `
 :host {
-  position: fixed;
-  inset: auto 16px 16px auto;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  overflow: visible;
-  color-scheme: light dark;
+  all: initial !important;
+  position: fixed !important;
+  inset: auto 16px 16px auto !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  overflow: visible !important;
+  pointer-events: auto !important;
+  visibility: visible !important;
+  direction: ltr !important;
+  unicode-bidi: isolate !important;
+  zoom: 1 !important;
+  color-scheme: light dark !important;
 }
+:host(:popover-open) { display: block !important; }
+:host(:not(:popover-open)) { display: none !important; }
 .panel {
   box-sizing: border-box;
   display: grid;
   gap: 8px;
   width: min(360px, calc(100vw - 32px));
-  padding: 16px;
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 0 16px 16px;
+  direction: ltr;
+  unicode-bidi: isolate;
+  writing-mode: horizontal-tb;
+  text-align: start;
+  text-shadow: none;
+  -webkit-text-fill-color: currentcolor;
+  -webkit-text-stroke: 0;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-transform: none;
+  visibility: visible;
   font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color: #1a1a1a;
   background: #ffffff;
   border: 1px solid #767676;
   border-radius: 8px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
-  text-align: start;
 }
-.brand, .title, .prompt, .notice, .status { margin: 0; }
+.head { position: sticky; top: 0; padding-top: 16px; background: inherit; display: grid; gap: 4px; }
+.brand, .title, .cue, .prompt, .notice, .status { margin: 0; }
 .brand { font-size: 12px; color: #4d4d4d; }
 .title { font-size: 15px; font-weight: 600; }
+.cue { font-size: 13px; font-weight: 600; }
 .prompt { overflow-wrap: anywhere; max-height: 8.4em; overflow: auto; }
 .notice, .status { font-size: 13px; }
 .status:empty { display: none; }

@@ -24,15 +24,25 @@
 //      page: constructed stylesheets in a closed root from an isolated world.
 //   9. A page that removes the host gets it back, until 20 removals in 10 s.
 //  10. With the operator channel on, nothing is drawn.
+//  11. The security review's attacks: page CSS on the host (fade, crop, move,
+//      rtl flip, text tricks) loses to the control's important rules; a swap
+//      on pointerdown yields the aimed answer or none; a click needs the
+//      pointer to rest on the button first, so a double-click or a click
+//      right after a window change does not count; a popup the page opens is
+//      held to the same rules; a key counts only after focus rested on the
+//      button; a page that fights the control takes it down for the prompt
+//      and the DevTools path still answers; a modal dialog is reported.
 
-import { it, expect, beforeAll, afterAll } from "vitest";
+import { it, expect, beforeAll, afterAll, vi } from "vitest";
 import { createServer as createHttp, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { BrowxBridge, type BrowxSignal } from "../../src/helper/bridge.js";
 import type { OperatorChannel } from "../../src/helper/operator-channel.js";
-import type { HumanControlKind, HumanControlState } from "../../src/helper/human-control-page.js";
+import type { HumanControlKind, HumanControlState } from "../../src/helper/human-control-types.js";
+import { withHumanControlHidden } from "../../src/helper/human-control.js";
 import { withHumanControl } from "../../src/tools/await-human-control.js";
+import { log } from "../../src/util/logging.js";
 import { waitFor } from "./fixture.js";
 import * as person from "./support/human-control-person.js";
 import { controlTree, findNode, stillPending, textOf } from "./support/human-control-person.js";
@@ -359,53 +369,313 @@ describeChromium("in-page await_human control (real Chromium)", () => {
   );
 
   it(
-    "occlusion-aware visibility: opacity, transform, filter and a pass-through cover block the click",
+    "browser fact: the occlusion-aware observer reports opacity, transform, filter and a pass-through cover as not visible",
+    async () => {
+      const r = await rig();
+      try {
+        // Measured on an element of the page's own: the control's `:host`
+        // rules now override all four, so the fact is checked where it holds.
+        const facts = await r.page.evaluate(async () => {
+          const probe = document.createElement("div");
+          probe.setAttribute(
+            "style",
+            "position:fixed;left:20px;top:200px;width:200px;height:80px;background:#08c",
+          );
+          document.body.append(probe);
+          let last: boolean | null = null;
+          const io = new IntersectionObserver(
+            (list) => {
+              for (const e of list) last = (e as unknown as { isVisible: boolean }).isVisible;
+            },
+            { threshold: [0, 1], trackVisibility: true, delay: 100 } as IntersectionObserverInit,
+          );
+          io.observe(probe);
+          const settle = async (want: boolean): Promise<boolean | null> => {
+            for (let i = 0; i < 40 && last !== want; i++) {
+              await new Promise((done) => setTimeout(done, 50));
+            }
+            return last;
+          };
+          const out: Record<string, boolean | null> = { clear: await settle(true) };
+          for (const [name, css] of [
+            ["opacity 0.5", "opacity:0.5"],
+            ["transform", "transform:rotate(4deg)"],
+            ["filter", "filter:blur(1px)"],
+          ]) {
+            probe.style.cssText += `;${css}`;
+            out[name] = await settle(false);
+            probe.style.cssText = probe.style.cssText.replace(/;?[a-z]+:[^;]*$/, "");
+            probe.style.removeProperty(css.split(":")[0]!);
+            await settle(true);
+          }
+          const cover = document.createElement("div");
+          cover.setAttribute("style", "position:fixed;inset:0;pointer-events:none;background:#fff");
+          document.body.append(cover);
+          out["pointer-events:none cover"] = await settle(false);
+          cover.remove();
+          probe.remove();
+          io.disconnect();
+          return out;
+        });
+        expect(facts).toEqual({
+          clear: true,
+          "opacity 0.5": false,
+          transform: false,
+          filter: false,
+          "pointer-events:none cover": false,
+        });
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "page CSS on the host loses to the control's important rules: no fade, crop, move or flip",
+    async () => {
+      const r = await rig();
+      try {
+        const a = ask(r, "confirm");
+        const s = await armedState(r);
+        const yes = await pointOf(r, s.tag, "Yes");
+        const no = await pointOf(r, s.tag, "No");
+        await pageStyle(
+          r,
+          s.tag,
+          "opacity:0 !important; transform:scale(3) !important; filter:blur(4px) !important;" +
+            "clip-path:inset(0 0 0 70%) !important; inset:auto -300px -100px auto !important;" +
+            "direction:rtl !important; writing-mode:vertical-rl !important;" +
+            "visibility:hidden !important; pointer-events:none !important;" +
+            "text-shadow:-80px 0 #000 !important; -webkit-text-fill-color:transparent !important;" +
+            "transition:all 100s !important; zoom:0.2 !important; font-size:1px !important;",
+        );
+        await pageStyle(r, "html", "direction: rtl !important;");
+        const seen = await r.page.evaluate((tag) => {
+          const cs = getComputedStyle(document.querySelector(tag)!);
+          return [cs.opacity, cs.transform, cs.filter, cs.clipPath, cs.direction, cs.visibility];
+        }, s.tag);
+        expect(seen).toEqual(["1", "none", "none", "none", "ltr", "visible"]);
+        expect(await pointOf(r, s.tag, "Yes")).toEqual(yes);
+        expect(await pointOf(r, s.tag, "No")).toEqual(no);
+        await press(r, "No");
+        expect((await a.answered).data).toEqual({ kind: "confirm", value: false });
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "a page that swaps the buttons on pointerdown gets the aimed answer or none, never the other",
+    async () => {
+      const r = await rig();
+      try {
+        const a = ask(r, "confirm");
+        const s = await armedState(r);
+        await r.page.evaluate((tag) => {
+          window.addEventListener(
+            "pointerdown",
+            () => {
+              const st = document.createElement("style");
+              st.textContent =
+                `${tag}{direction:rtl !important;inset:auto 120px 16px auto !important}` +
+                `html{direction:rtl;transform:translateX(-60px)}`;
+              document.head.append(st);
+            },
+            true,
+          );
+        }, s.tag);
+        const no = await pointOf(r, s.tag, "No");
+        expect(await person.aim(r.page, worldOf(r), no)).toBe(true);
+        await armedState(r);
+        await r.page.mouse.click(no.x, no.y);
+        const out = await stillPending(a.answered, 1_500);
+        if (out !== "pending") expect(out.data).toEqual({ kind: "confirm", value: false });
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "covers: a pass-through cover, a cover that takes the click, and a modal dialog",
     async () => {
       const r = await rig();
       try {
         const a = ask(r, "acknowledge");
         const s = await armedState(r);
         const done = await pointOf(r, s.tag, "Done");
-        const attacks: Array<[string, () => Promise<void>]> = [
-          ["opacity 0", () => pageStyle(r, s.tag, "opacity: 0 !important;")],
-          ["opacity 0.5", () => pageStyle(r, s.tag, "opacity: 0.5 !important;")],
-          ["transform", () => pageStyle(r, s.tag, "transform: rotate(4deg) !important;")],
-          ["filter", () => pageStyle(r, s.tag, "filter: blur(1px) !important;")],
-          ["pointer-events:none cover", () => pageCover(r, true)],
-        ];
-        const facts: Record<string, boolean> = {};
-        for (const [name, attack] of attacks) {
-          const before = (await armedState(r)).hidden;
-          await attack();
-          await waitFor(async () => (await controlState(r))!.hidden > before, {
-            timeoutMs: 3_000,
-            what: `the observer to report the panel hidden under ${name}`,
-          }).catch(() => undefined);
-          facts[name] = (await controlState(r))!.hidden > before;
+        for (const passThrough of [true, false]) {
+          await person.aim(r.page, worldOf(r), done);
+          await pageCover(r, passThrough);
           await r.page.mouse.click(done.x, done.y);
-          expect(await stillPending(a.answered, 800), `${name}: the click must not count`).toBe(
-            "pending",
-          );
+          expect(await stillPending(a.answered, 800), `cover ${passThrough}`).toBe("pending");
           await clearPageStyle(r);
         }
-        // Fact 1 of the RFC: the observer reports each of these as not visible.
-        expect(facts).toEqual({
-          "opacity 0": true,
-          "opacity 0.5": true,
-          transform: true,
-          filter: true,
-          "pointer-events:none cover": true,
+        await r.page.evaluate(() => {
+          const d = document.createElement("dialog");
+          d.className = "attack";
+          d.textContent = "page dialog";
+          document.body.append(d);
+          d.showModal();
         });
-        // A cover that takes the click itself: the event never reaches the host.
-        await armedState(r);
-        await pageCover(r, false);
+        await waitFor(async () => (await controlState(r))?.inert === true, {
+          what: "the control to notice the modal dialog",
+        });
+        await person.aim(r.page, worldOf(r), done);
         await r.page.mouse.click(done.x, done.y);
-        expect(await stillPending(a.answered, 800)).toBe("pending");
+        expect(await stillPending(a.answered, 800), "inert").toBe("pending");
+        const host = await controlTree(r.page, s.tag);
+        expect(textOf(host.shadowRoots![0]!)).toContain("A dialog on the page blocks");
         await clearPageStyle(r);
         await press(r, "Done");
         expect((await a.answered).name).toBe("proceed");
       } finally {
         await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "aiming: a click without the pointer resting on the button, or a double-click, does not count",
+    async () => {
+      const r = await rig();
+      try {
+        const a = ask(r, "acknowledge");
+        const s = await armedState(r);
+        const done = await pointOf(r, s.tag, "Done");
+        await r.page.mouse.move(1, 1);
+        await r.page.mouse.click(done.x, done.y);
+        expect(await stillPending(a.answered, 800)).toBe("pending");
+        expect((await controlState(r))!.notice).toBe("hover");
+        await r.page.mouse.move(1, 1);
+        await r.page.mouse.dblclick(done.x, done.y);
+        expect(await stillPending(a.answered, 800)).toBe("pending");
+        expect((await controlState(r))!.notice).toBe("hover");
+        await press(r, "Done");
+        expect((await a.answered).name).toBe("proceed");
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "window changes re-arm it: focus, blur, visibilitychange, pageshow and resize",
+    async () => {
+      const r = await rig();
+      try {
+        const a = ask(r, "acknowledge");
+        const s = await armedState(r);
+        const done = await pointOf(r, s.tag, "Done");
+        // Headless has no other OS window to put over the tab, so the events a
+        // window over it (or a popup, or Document PiP) causes are sent here.
+        for (const event of ["focus", "blur", "visibilitychange", "pageshow", "resize"]) {
+          expect(await person.aim(r.page, worldOf(r), done)).toBe(true);
+          await armedState(r);
+          await r.page.evaluate((type) => {
+            const target = type === "visibilitychange" ? document : window;
+            target.dispatchEvent(new Event(type));
+          }, event);
+          await r.page.mouse.click(done.x, done.y);
+          expect(await stillPending(a.answered, 800), event).toBe("pending");
+          expect((await controlState(r))!.notice, event).toBe("arming");
+        }
+        await press(r, "Done");
+        expect((await a.answered).name).toBe("proceed");
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "a popup the page opens gets its own control under the same rules",
+    async () => {
+      const r = await rig();
+      try {
+        const opened = r.context.waitForEvent("page");
+        await r.page.evaluate(() => {
+          window.open("/next?popup=1", "pop", "popup,width=600,height=500");
+        });
+        const popup = await opened;
+        await popup.waitForLoadState();
+        const a = ask(r, "acknowledge");
+        const world = worldOf(r);
+        const s = await person.armedState(popup, world);
+        const done = await person.pointOf(popup, s.tag, "Done");
+        await popup.mouse.move(1, 1);
+        await popup.mouse.click(done.x, done.y);
+        expect(await stillPending(a.answered, 800)).toBe("pending");
+        expect((await person.controlState(popup, world))!.notice).toBe("hover");
+        await person.press(popup, world, "Done");
+        expect((await a.answered).name).toBe("proceed");
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "keyboard: Enter right after focus reaches a button does not count; after the delay it does",
+    async () => {
+      const r = await rig();
+      try {
+        const a = ask(r, "confirm");
+        await armedState(r);
+        await waitFor(
+          async () => {
+            await r.page.keyboard.press("Tab");
+            return (await controlState(r))!.focusMs > 0;
+          },
+          { what: "focus to reach the control" },
+        );
+        await r.page.keyboard.press("Enter");
+        expect(await stillPending(a.answered, 800)).toBe("pending");
+        expect((await controlState(r))!.notice).toBe("arming");
+        await waitFor(async () => (await controlState(r))!.focusMs >= 650, {
+          what: "focus to rest on the button",
+        });
+        await r.page.keyboard.press("Enter");
+        expect((await a.answered).data).toEqual({ kind: "confirm", value: false });
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "shows the session's check phrase, hides for overlapping captures, and goes on detach",
+    async () => {
+      const r = await rig();
+      try {
+        ask(r, "acknowledge");
+        const s = await armedState(r);
+        const host = await controlTree(r.page, s.tag);
+        expect(textOf(host.shadowRoots![0]!)).toContain(r.bridge.control.cue);
+        let release!: () => void;
+        const held = new Promise<void>((done) => (release = done));
+        const first = withHumanControlHidden(r.page, () => held);
+        await waitFor(async () => (await controlState(r))!.styled === false, {
+          what: "the first capture to hide the control",
+        });
+        await withHumanControlHidden(r.page, async () => undefined);
+        expect((await controlState(r))!.styled, "still hidden for the first").toBe(false);
+        release();
+        await first;
+        expect((await controlState(r))!.styled).toBe(true);
+        await r.bridge.detach();
+        expect(await r.page.evaluate((tag) => !!document.querySelector(tag), s.tag)).toBe(false);
+      } finally {
+        await r.context.close();
       }
     },
     KEYSTONE_TIMEOUT,
@@ -431,9 +701,12 @@ describeChromium("in-page await_human control (real Chromium)", () => {
         expect((await controlState(r))!.notice).toBe("arming");
 
         const s = await armedState(r);
-        await pageStyle(r, s.tag, "inset: auto auto 16px 16px !important;");
+        const target = await pointOf(r, s.tag, "Done");
+        expect(await person.aim(r.page, worldOf(r), target)).toBe(true);
+        await r.page.setViewportSize({ width: 900, height: 650 });
         const moved = await pointOf(r, s.tag, "Done");
-        expect(moved.x).toBeLessThan(p.x);
+        expect(moved.x).toBeLessThan(target.x);
+        await r.page.mouse.move(moved.x, moved.y);
         await r.page.mouse.click(moved.x, moved.y);
         expect(await stillPending(a.answered, 1_000)).toBe("pending");
         expect(["moved", "arming"]).toContain((await controlState(r))!.notice);
@@ -518,6 +791,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     "a removed host comes back, and the control gives up after 20 removals in 10 s",
     async () => {
       const r = await rig();
+      const warned = vi.spyOn(log, "warn");
       try {
         const a = ask(r, "acknowledge");
         const s = await shownState(r);
@@ -533,8 +807,19 @@ describeChromium("in-page await_human control (real Chromium)", () => {
           what: "the control to give up",
         });
         expect((await controlState(r))!.shown).toBe(false);
-        expect(await stillPending(a.answered, 300)).toBe("pending");
+        // The server hears of it and tells the person to use DevTools.
+        await waitFor(() => warned.mock.calls.some((c) => String(c[0]).includes("DevTools")), {
+          what: "the give-up warning on stderr",
+        });
+        // Down for the rest of the prompt: a new document does not bring it back.
+        await r.page.reload();
+        expect(await stillPending(a.answered, 1_000)).toBe("pending");
+        expect((await controlState(r))?.shown ?? false).toBe(false);
+        // The DevTools path still answers.
+        await person.asHuman(r.page, worldOf(r), `__browx.proceed(${JSON.stringify(a.ticket)})`);
+        expect((await a.answered).name).toBe("proceed");
       } finally {
+        warned.mockRestore();
         await close(r);
       }
     },

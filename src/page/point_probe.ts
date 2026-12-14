@@ -10,6 +10,7 @@
 
 import type { Page } from "playwright-core";
 import { clipPageText, pageReadLength, PLAIN_CUT, type TextCut } from "../util/frame-cap.js";
+import { withHumanControlHidden } from "../helper/human-control.js";
 
 const MAX_STACK = 8;
 /** Longest `name` read from text content, and `classes`, in characters. */
@@ -150,15 +151,17 @@ export async function pointProbe(
   if (opts.crop) {
     try {
       const half = 40;
-      const buf = await page.screenshot({
-        clip: {
-          x: Math.max(0, point.x - half),
-          y: Math.max(0, point.y - half),
-          width: half * 2,
-          height: half * 2,
-        },
-        type: "png",
-      });
+      const buf = await withHumanControlHidden(page, (p) =>
+        p.screenshot({
+          clip: {
+            x: Math.max(0, point.x - half),
+            y: Math.max(0, point.y - half),
+            width: half * 2,
+            height: half * 2,
+          },
+          type: "png",
+        }),
+      );
       result.cropBase64 = Buffer.from(buf).toString("base64");
     } catch {
       /* crop is best-effort — the probe stack is the primary signal */

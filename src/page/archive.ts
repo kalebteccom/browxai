@@ -48,6 +48,7 @@
 
 import { resolve as resolvePath } from "node:path";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
+import { stripControlHosts } from "../helper/human-control-filter.js";
 import {
   buildFetchScript,
   type DiscoveredResource,
@@ -257,6 +258,8 @@ export async function pageArchive(
     baseUri: string;
     resources: DiscoveredResource[];
   };
+  // The await_human control's empty host element is browxai's, not the page's.
+  discovered.html = stripControlHosts(discovered.html);
 
   const warnings: string[] = [
     // ALWAYS present — the secrets-masking caveat is part of the result

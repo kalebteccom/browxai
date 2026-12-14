@@ -372,7 +372,7 @@ export class BrowxBridge {
   async detach(): Promise<void> {
     this.detached = true;
     this.operatorAbort.abort();
-    this.control.dispose();
+    await this.control.dispose();
     for (const w of this.waiters) {
       if (w.timeout) clearTimeout(w.timeout);
       w.reject(new Error("bridge detached"));

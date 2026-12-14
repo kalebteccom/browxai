@@ -7,84 +7,44 @@
 // through. It draws one host element with a random tag in the top layer
 // (`popover="manual"`), holding a closed shadow root, and only while a prompt is
 // pending. The server calls it with `Runtime.callFunctionOn` (`show`, `hide`,
-// `suspend`, `resume`, `state`), and the bridge registers it at document start
-// (`boot`) so its window capture listeners come before any page script's.
+// `suspend`, `resume`, `state`) right after `HUMAN_CONTROL_GUARD_FN`, and the
+// bridge registers both at document start (`boot`), so their window capture
+// listeners come before any page script's.
 //
 // A click answers only when all of these hold:
 //
 //   1. `isTrusted`. Page JS cannot make a trusted event: `host.click()`,
 //      `dispatchEvent` and synthetic key events all arrive untrusted.
 //   2. The control is armed: `armMs` passed since it was last shown, moved,
-//      resized, re-added or seen again after being hidden.
+//      resized, re-added or seen again after being hidden, and since the guard
+//      last saw the window change (focus, blur, visibility, a move).
 //   3. Chromium's occlusion-aware IntersectionObserver (`trackVisibility`) last
-//      reported the panel visible, and a pointer click's hit test lands on the
-//      host first.
-//   4. After `settleMs` and two frames the observer still has not reported the
-//      panel hidden since the click, so an overlay flashed in just before the
-//      click is caught once the observer's own delay has passed.
+//      reported the whole panel visible, a pointer click's hit test lands on
+//      the host first, and the guard accepts the press: down, up and click on
+//      the one button the pointer rested on for `armMs`, or a key on the button
+//      focus reached `armMs` earlier.
+//   4. After `settleMs` and two frames the observer has not reported the panel
+//      hidden and the guard has not re-armed since the click, so a cover or a
+//      window flashed in just before the click is caught once the observer's
+//      own delay has passed.
 //
-// The answer goes through `__browx.proceed/confirm/choose/input/abort` in the
-// same world, with the prompt's ticket: the same binding the DevTools call uses.
+// The page cannot restyle it: the stylesheet's `:host` rules are `!important`,
+// and in the cascade an important rule from inside the shadow tree beats the
+// page's. A page that fights it (20 changes in 10 s) makes it give up: it
+// comes down and refuses every click for the rest of that prompt.
 //
 // Everything the function needs is declared inside it. Only its source crosses
 // the CDP boundary, so a module-scope helper would be undefined in the page.
 // The uppercase `*_FN` name carries the page-function lint exemptions.
 
-export type HumanControlKind = "acknowledge" | "confirm" | "choose" | "input";
+import type { HumanControlGuard } from "./human-control-guard-page.js";
+import type { HumanControlOp, HumanControlSpec, HumanControlState } from "./human-control-types.js";
 
-/** Copy for one prompt, already in the person's language. */
-export interface HumanControlStrings {
-  region: string;
-  brand: string;
-  title: string;
-  done: string;
-  cancel: string;
-  yes: string;
-  no: string;
-  ok: string;
-  choice: string;
-  field: string;
-  notice: string;
-  clickAgain: string;
-  sent: string;
-}
-
-export interface HumanControlSpec {
-  /** The host's tag name, random per prompt. */
-  tag: string;
-  kind: HumanControlKind;
-  /** The agent's prompt, cleaned to one line. Shown as text, never as markup. */
-  prompt: string;
-  choices: string[];
-  secret: boolean;
-  ticket: string;
-  strings: HumanControlStrings;
-  css: string;
-  armMs: number;
-  settleMs: number;
-}
-
-export type HumanControlOp = "boot" | "show" | "hide" | "suspend" | "resume" | "state";
-
-/** What the control reports back. `refused` counts clicks that did not count,
- *  and `notice` names the last reason, for logs and tests. */
-export interface HumanControlState {
-  top: boolean;
-  shown: boolean;
-  armed: boolean;
-  visible: boolean;
-  sent: boolean;
-  gaveUp: boolean;
-  tampered: number;
-  refused: number;
-  notice: string;
-  /** How many times the visibility observer reported the panel not visible. */
-  hidden: number;
-  /** The shown host's tag, or "" when nothing is shown. */
-  tag: string;
-  /** True when the constructed stylesheet applied (the panel lays out as a grid). */
-  styled: boolean;
-}
+/** The shown host element, for the server to resolve its node identity. */
+export const HUMAN_CONTROL_HOST_FN = function (): Element | null {
+  const g = globalThis as unknown as { __browxControlHost?: () => Element | null };
+  return typeof g.__browxControlHost === "function" ? g.__browxControlHost() : null;
+};
 
 export const HUMAN_CONTROL_FN = function (
   op: HumanControlOp,
@@ -117,6 +77,8 @@ export const HUMAN_CONTROL_FN = function (
     hiddenSeq: number;
     tamper: number[];
     gaveUp: boolean;
+    gaveUpTicket: string;
+    inert: boolean;
     sent: boolean;
     suspended: boolean;
     refused: number;
@@ -128,7 +90,12 @@ export const HUMAN_CONTROL_FN = function (
     seen: WeakSet<Event>;
   }
   type Run = (op: HumanControlOp, spec?: HumanControlSpec) => HumanControlState;
-  const g = globalThis as unknown as { __browxControl?: Run; __browx?: Helper };
+  const g = globalThis as unknown as {
+    __browxControl?: Run;
+    __browxControlHost?: () => Element | null;
+    __browx?: Helper;
+    __browxGuard?: HumanControlGuard;
+  };
   if (typeof g.__browxControl !== "function") g.__browxControl = makeController();
   return g.__browxControl(op, spec);
 
@@ -148,6 +115,8 @@ export const HUMAN_CONTROL_FN = function (
       hiddenSeq: 0,
       tamper: [],
       gaveUp: false,
+      gaveUpTicket: "",
+      inert: false,
       sent: false,
       suspended: false,
       refused: 0,
@@ -162,6 +131,7 @@ export const HUMAN_CONTROL_FN = function (
       window.addEventListener("click", (e) => onClick(st, e), true);
       window.addEventListener("keydown", (e) => onKey(st, e), true);
     }
+    g.__browxControlHost = () => st.host;
     return (o, s) => {
       if (st.top) dispatch(st, o, s);
       return report(st);
@@ -176,10 +146,11 @@ export const HUMAN_CONTROL_FN = function (
   }
 
   function report(st: St): HumanControlState {
+    const dwell = g.__browxGuard ? g.__browxGuard.dwell() : { hover: "", hoverMs: 0, focusMs: 0 };
     return {
       top: st.top,
       shown: !!st.host && st.host.isConnected,
-      armed: performance.now() >= st.armedAt,
+      armed: performance.now() >= armedUntil(st),
       visible: st.visible,
       sent: st.sent,
       gaveUp: st.gaveUp,
@@ -189,10 +160,13 @@ export const HUMAN_CONTROL_FN = function (
       hidden: st.hiddenSeq,
       tag: st.spec && st.host ? st.spec.tag : "",
       styled: !!st.panel && getComputedStyle(st.panel).display === "grid",
+      inert: st.inert,
+      ...dwell,
     };
   }
 
   function show(st: St, s: HumanControlSpec): void {
+    if (st.gaveUpTicket === s.ticket) return;
     if (st.spec && st.spec.ticket === s.ticket && st.host) {
       ensure(st);
       return;
@@ -207,6 +181,7 @@ export const HUMAN_CONTROL_FN = function (
     st.visible = false;
     st.armedAt = Infinity;
     build(st, s);
+    if (g.__browxGuard) g.__browxGuard.bind(st.host, st.root, s.armMs);
     ensure(st);
     watch(st);
     say(st, s.strings.title);
@@ -241,8 +216,9 @@ export const HUMAN_CONTROL_FN = function (
     const panel = el("section", "panel");
     panel.setAttribute("role", "region");
     panel.setAttribute("aria-label", s.strings.region);
-    panel.append(el("p", "brand", s.strings.brand), el("h2", "title", s.strings.title));
-    panel.append(el("p", "prompt", s.prompt));
+    const head = el("div", "head");
+    head.append(el("p", "brand", s.strings.brand), el("h2", "title", s.strings.title));
+    panel.append(head, el("p", "cue", s.strings.cue), el("p", "prompt", s.prompt));
     const status = el("p", "status");
     status.setAttribute("role", "status");
     status.setAttribute("aria-live", "polite");
@@ -312,6 +288,13 @@ export const HUMAN_CONTROL_FN = function (
     if (st.spec) st.armedAt = performance.now() + st.spec.armMs;
   }
 
+  /** The later of the control's own arming and the guard's window re-arm. */
+  function armedUntil(st: St): number {
+    const guard = g.__browxGuard;
+    if (!guard || !st.spec) return Infinity;
+    return Math.max(st.armedAt, guard.rearmedAt() + st.spec.armMs);
+  }
+
   /** Put the host back as the server drew it: a child of `<html>`, carrying
    *  only `popover="manual"`, open in the top layer. True when anything had to
    *  change, which re-arms the control. */
@@ -346,17 +329,18 @@ export const HUMAN_CONTROL_FN = function (
     return changed;
   }
 
-  /** The page changed the host. Put it back, and give up after 20 changes in
-   *  10 s so a page that fights the control cannot spin this world. */
+  /** The page changed the host. Put it back, and after 20 changes in 10 s give
+   *  up: take the control down and refuse every click until the prompt ends,
+   *  so a page that fights it gets nothing it can steer. */
   function tampered(st: St): void {
     if (!ensure(st)) return;
     const now = performance.now();
     st.tamper = st.tamper.filter((t) => now - t < 10_000);
     st.tamper.push(now);
-    if (st.tamper.length >= 20) {
-      st.gaveUp = true;
-      if (st.mo) st.mo.disconnect();
-    }
+    if (st.tamper.length < 20 || !st.spec) return;
+    st.gaveUpTicket = st.spec.ticket;
+    teardown(st);
+    st.gaveUp = true;
   }
 
   function watch(st: St): void {
@@ -367,19 +351,37 @@ export const HUMAN_CONTROL_FN = function (
     mo.observe(host, { attributes: true });
     host.addEventListener("toggle", () => tampered(st));
     st.mo = mo;
-    const init = { threshold: [0, 1], trackVisibility: true, delay: 100 };
+    const init = { threshold: [0, 0.99, 1], trackVisibility: true, delay: 100 };
     const io = new IntersectionObserver((list) => sight(st, list), init);
     io.observe(st.panel!);
     st.io = io;
-    st.timer = window.setInterval(() => {
-      moved(st);
-      if (st.mo && document.documentElement && st.host && !st.host.isConnected) tampered(st);
-    }, 100);
+    st.timer = window.setInterval(() => tick(st), 100);
+  }
+
+  function tick(st: St): void {
+    moved(st);
+    if (g.__browxGuard) g.__browxGuard.poll();
+    if (st.mo && document.documentElement && st.host && !st.host.isConnected) tampered(st);
+    const inert = isInert(st);
+    if (inert !== st.inert && st.spec) say(st, inert ? st.spec.strings.inert : "");
+    if (inert && !st.inert) rearm(st);
+    st.inert = inert;
+  }
+
+  /** A page modal dialog, or `inert` above the host, swallows clicks before
+   *  they reach the control. Say so instead of failing silently. */
+  function isInert(st: St): boolean {
+    try {
+      return !!document.querySelector(":modal") || !!st.host?.parentElement?.closest("[inert]");
+    } catch {
+      return false;
+    }
   }
 
   function sight(st: St, list: IntersectionObserverEntry[]): void {
     for (const entry of list) {
-      const visible = (entry as { isVisible?: boolean }).isVisible === true && entry.isIntersecting;
+      const whole = entry.isIntersecting && entry.intersectionRatio >= 0.99;
+      const visible = (entry as { isVisible?: boolean }).isVisible === true && whole;
       if (!visible) {
         st.visible = false;
         st.hiddenSeq++;
@@ -391,11 +393,11 @@ export const HUMAN_CONTROL_FN = function (
     }
   }
 
-  /** Something covers the control, or it is styled out of sight. Move it back
-   *  to the top of the top layer, at most once a second: a page popover shown
-   *  after it (a consent banner, or a cover meant to steal the click) is then
-   *  under it again, and the person sees what they click. Each raise re-arms,
-   *  so a page that keeps covering it keeps it unarmed. */
+  /** Something covers the control, or it is styled or cropped out of sight.
+   *  Move it back to the top of the top layer, at most once a second: a page
+   *  popover shown after it is then under it again, and the person sees what
+   *  they click. Each raise re-arms, so a page that keeps covering it keeps it
+   *  unarmed. */
   function raise(st: St): void {
     const now = performance.now();
     if (!st.host || st.suspended || st.gaveUp || now - st.raisedAt < 1_000) return;
@@ -425,6 +427,7 @@ export const HUMAN_CONTROL_FN = function (
     if (st.mo) st.mo.disconnect();
     if (st.timer) window.clearInterval(st.timer);
     if (st.host) st.host.remove();
+    if (g.__browxGuard) g.__browxGuard.bind(null, null, 0);
     st.io = null;
     st.mo = null;
     st.timer = 0;
@@ -436,6 +439,7 @@ export const HUMAN_CONTROL_FN = function (
     st.field = null;
     st.select = null;
     st.suspended = false;
+    st.inert = false;
   }
 
   function pause(st: St, on: boolean): void {
@@ -450,22 +454,23 @@ export const HUMAN_CONTROL_FN = function (
     if (!st.spec || !st.root || e.target !== st.host || st.seen.has(e)) return;
     st.seen.add(e);
     if (!e.isTrusted) return refuse(st, "untrusted", false);
-    if (st.sent || st.suspended) return;
+    if (st.sent || st.suspended || st.gaveUp) return;
     // A keyboard activation (Enter or Space on a focused button) is a click
     // with detail 0 and no pointer position; it targets the focused button.
     const keyboard = e.detail === 0;
     const at = keyboard ? st.root.activeElement : st.root.elementFromPoint(e.clientX, e.clientY);
     const target = at ? at.closest("[data-act]") : null;
-    if (target) attempt(st, target, keyboard ? null : e);
+    if (target && at) attempt(st, target, keyboard ? at : e);
   }
 
   function onKey(st: St, e: KeyboardEvent): void {
     if (!st.spec || !st.root || e.target !== st.host || st.seen.has(e)) return;
     st.seen.add(e);
-    if (!e.isTrusted || st.sent || st.suspended || !st.root.activeElement) return;
-    if (e.key === "Escape") attempt(st, st.root.querySelector('[data-act="cancel"]'), null);
-    else if (e.key === "Enter" && st.root.activeElement === st.field) {
-      attempt(st, st.root.querySelector('[data-act="ok"]'), null);
+    const focused = st.root.activeElement;
+    if (!e.isTrusted || st.sent || st.suspended || st.gaveUp || !focused) return;
+    if (e.key === "Escape") attempt(st, st.root.querySelector('[data-act="cancel"]'), focused);
+    else if (e.key === "Enter" && focused === st.field) {
+      attempt(st, st.root.querySelector('[data-act="ok"]'), focused);
     }
   }
 
@@ -475,20 +480,23 @@ export const HUMAN_CONTROL_FN = function (
     if (tell && st.spec) say(st, st.spec.strings.clickAgain);
   }
 
-  /** Why a click does not count now, or "" when it does. */
-  function refusal(st: St, pointer: MouseEvent | null): string {
+  /** Why an activation of `target` does not count now, or "" when it does.
+   *  `via` is the click for a pointer, or the focused element for a key. */
+  function refusal(st: St, target: Element, via: MouseEvent | Element): string {
+    const guard = g.__browxGuard;
+    if (!guard) return "no-guard";
+    if (st.inert) return "inert";
     if (moved(st)) return "moved";
     if (!st.visible) return "hidden";
-    if (performance.now() < st.armedAt) return "arming";
-    if (pointer && document.elementsFromPoint(pointer.clientX, pointer.clientY)[0] !== st.host) {
-      return "covered";
-    }
-    return "";
+    if (performance.now() < armedUntil(st)) return "arming";
+    if (!(via instanceof MouseEvent)) return guard.keyboard(via);
+    if (document.elementsFromPoint(via.clientX, via.clientY)[0] !== st.host) return "covered";
+    return guard.pointer(target, via);
   }
 
-  function attempt(st: St, target: Element | null, pointer: MouseEvent | null): void {
+  function attempt(st: St, target: Element | null, via: MouseEvent | Element): void {
     if (!target || !st.spec) return;
-    const why = refusal(st, pointer);
+    const why = refusal(st, target, via);
     if (why) return refuse(st, why, true);
     const act: Act = {
       act: target.getAttribute("data-act") ?? "",
@@ -498,16 +506,21 @@ export const HUMAN_CONTROL_FN = function (
     if (act.act === "ok" && st.select) act.index = Number(st.select.value);
     st.sent = true;
     const seq = st.hiddenSeq;
+    const rearmed = g.__browxGuard!.rearmedAt();
     const ticket = st.spec.ticket;
     window.setTimeout(() => {
-      requestAnimationFrame(() => requestAnimationFrame(() => settle(st, act, seq, ticket)));
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => settle(st, act, { seq, rearmed, ticket })),
+      );
     }, st.spec.settleMs);
   }
 
-  function settle(st: St, act: Act, seq: number, ticket: string): void {
-    if (!st.spec || st.spec.ticket !== ticket) return;
+  function settle(st: St, act: Act, at: { seq: number; rearmed: number; ticket: string }): void {
+    if (!st.spec || st.spec.ticket !== at.ticket) return;
     if (st.io) sight(st, st.io.takeRecords());
-    if (seq !== st.hiddenSeq || !st.visible || moved(st) || !st.host || !st.host.isConnected) {
+    const guard = g.__browxGuard;
+    const steady = !!guard && guard.rearmedAt() === at.rearmed && at.seq === st.hiddenSeq;
+    if (!steady || !st.visible || moved(st) || st.gaveUp || !st.host || !st.host.isConnected) {
       st.sent = false;
       return refuse(st, "hidden", true);
     }

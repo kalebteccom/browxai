@@ -475,49 +475,92 @@ neither may the agent the hooks exist to hold back. Defenses:
   from the session's isolated world. The page shares the DOM with it but not its
   listeners or the `__browx` helper it answers through, and cannot reach into the
   closed root (`shadowRoot` is null, a second `attachShadow` throws, a custom
-  element upgrade of the tag gets no internals). A click counts only when it is
-  `isTrusted` (so `element.click()`, `dispatchEvent` and synthetic key events do
-  nothing), at least 600 ms after the control was last shown, moved, resized,
-  re-added or brought back into view, while Chromium's occlusion-aware
-  `IntersectionObserver` (`trackVisibility`) last reported it visible, and when a
-  hit test at the click lands on the host. The answer then waits 250 ms and two
-  frames, and is dropped if the observer reported it hidden in that time. Its
-  window capture listeners register at document start in the isolated world,
-  before any page script, so a page listener that stops propagation cannot hide
-  a click on a document loaded after the session was wired. It is drawn in the
-  top frame only, exists only while the prompt is pending, and is never drawn
-  for a confirm hook, an `ask-human` policy or with the operator channel on.
-  Its styles are a constructed stylesheet and its nodes come from
-  `createElement` and `textContent`, so a strict `style-src` or Trusted Types
-  page has nothing to block. The agent's reads leave it out: the CDP
-  accessibility tree (`snapshot`, `find`, `text_search`), the CDP pierced
-  document (`includeShadow:"closed"`, `shadow_trees`), `dom_export`,
-  `element_export` and the rrweb stream drop its host and subtree, and
-  `screenshot`, `screenshot_on` and `screenshot_schedule` hide it for the
-  capture. Residuals:
+  element upgrade of the tag gets no internals). The page cannot restyle it
+  either: every `:host` rule is `!important` behind `all: initial`, and an
+  important rule from inside a shadow tree beats the page's, so a page rule
+  that fades, crops, moves, flips (`direction: rtl`) or recolours the control
+  has no effect. A pointer click counts only when all of these hold:
+  - it is `isTrusted`, so `element.click()`, `dispatchEvent` and synthetic key
+    events do nothing;
+  - the pointer went down, came up and clicked on the same button, and had
+    rested on that button for 600 ms before it went down, so a page that swaps
+    buttons under the cursor, or a window that covered the tab until the first
+    click of a double-click, gets nothing;
+  - at least 600 ms passed since the control was last shown, moved, resized,
+    re-added or brought back into view, and since the window last gained or
+    lost focus, changed visibility, was shown from the back-forward cache,
+    resized or moved on the screen (what a window or picture-in-picture over the
+    tab changes, which the observer below cannot see);
+  - Chromium's occlusion-aware `IntersectionObserver` (`trackVisibility`) last
+    reported the whole panel visible (at least 99 % in view), and a hit test at
+    the click lands on the host.
+
+  The answer then waits 250 ms and two frames, and is dropped if the observer
+  reported the panel hidden, or the window changed, in that time. A key counts
+  only on the button focus reached at least 600 ms earlier (Escape cancels the
+  same way), and focus moving inside the control re-arms it. Its window capture
+  listeners register at document start in the isolated world, before any page
+  script, so a page listener that stops propagation cannot hide a click on a
+  document loaded after the session was wired. It is drawn in the top frame of
+  each of the session's tabs and of popups opened from them, under the same
+  rules, exists only while the prompt is pending, and is never drawn for a
+  confirm hook, an `ask-human` policy or with the operator channel on. Its
+  styles are a constructed stylesheet and its nodes come from `createElement`
+  and `textContent`, so a strict `style-src` or Trusted Types page has nothing
+  to block. The agent's prompt is shown on one line with control and format
+  characters removed, so bidi overrides cannot reorder it. The control shows a
+  per-session check phrase (a word, an emoji and a number) that browxai also
+  prints on stderr with the prompt; the page cannot read it from the closed
+  root. A page that fights the control (20 changes in 10 s) makes it give up:
+  it comes down, refuses every click, is not drawn again for that prompt on
+  any document, and stderr says to answer from DevTools. A page modal dialog
+  makes the control inert; it then says so in the panel. The agent's reads
+  leave it out: the CDP accessibility tree (`snapshot`, `find`, `text_search`)
+  and the CDP pierced document (`includeShadow:"closed"`, `shadow_trees`) drop
+  the host by its node identity wherever the page moves it, `dom_export`,
+  `element_export`, `page_archive` and the rrweb stream drop the empty host
+  element (a page element that carries the same tag but has content is kept),
+  and `screenshot`, `screenshot_on`, `screenshot_schedule`, `screenshot_marks`,
+  `point_probe`'s crop and `pdf_save` hide it for the capture (overlapping
+  captures share one hide). When the session closes mid-prompt the control is
+  taken down first. Residuals:
   - The agent's own `click`, `press`, `mouse_*` and `touch_*` tools send input
     the renderer marks trusted, so they could press it. The pending-prompt hold
     of RFC 0029, which refuses a session's input and navigation tools while a
     prompt is pending, is what closes that, and the control must not ship
     without it.
+  - Input the hold does not see can press it too: OS clicks from a
+    `native-desktop` session under another session id (once the pending-prompt
+    hold lands, it holds the native desktop input tools server-wide while a
+    prompt waits), and any other CDP client on an attached Chrome (a second MCP
+    server such as chrome-devtools-mcp or Playwright MCP, or an extension with
+    the `debugger` permission), which can also evaluate in the isolated world.
+    That is the same-user CDP residual the human channel already carries.
   - The page sees the host element and its random tag while a prompt is
     pending, so a bot detector that scans the DOM during a login can notice it.
-  - The page can deny service: remove the host (it is re-added, until 20 changes
-    in 10 s), cover it, make it transparent or transformed, or show a modal
-    dialog that makes it inert. The control then stops accepting clicks and the
-    prompt is answered from DevTools or times out. A cover or popover shown over
-    it brings it back to the top of the top layer at most once a second, and
-    each time it re-arms.
+  - Spoofing: the page can hide nothing of the real control, but it can draw a
+    look-alike next to it. The look-alike answers nothing; a person who clicks
+    it is not answering, and the check phrase is how they can tell the two
+    apart.
+  - The page can deny service: cover the control, fight it until it gives up,
+    show a modal dialog, or keep its window changing. The control then stops
+    accepting clicks and the prompt is answered from DevTools or times out. A
+    cover or popover shown over it brings it back to the top of the top layer
+    at most once a second, and each time it re-arms.
+  - A counted click is still a click in the page: the page gets transient user
+    activation from it (it may open a popup, write the clipboard or start
+    picture-in-picture), and a window listener sees a click whose target is the
+    host and whose coordinates tell it which button was pressed.
   - Plain `input` keystrokes are visible to the page's key listeners, and the
     control says so. A secret `input` shows no field.
   - The visibility observer samples at most every 100 ms. A cover shown only
-    between two samples is not seen; the re-arm on every hidden report and the
-    settle wait after the click narrow that window.
-  - Keyboard activation of a focused button (Enter, Space, Escape for Cancel)
-    has no hit test; the page cannot focus elements in the closed root, and it
-    cannot send trusted keys.
-  - Video recordings and `point_probe` are not filtered: a video shows the
-    control, and a probe at its position names the host element.
+    between two samples is not seen; the re-arm on every hidden report, the
+    600 ms rest on the button and the settle wait after the click narrow that
+    window.
+  - An OS window over the tab that causes no focus, visibility, resize or move
+    event in it is not seen; the pointer-rest rule still requires the pointer
+    to have moved over the button inside the tab for 600 ms.
+  - Video recordings are not filtered: a video shows the control.
 
 Pinned by `test/keystone/human-channel.keystone.test.ts` (real Chromium, plus
 the firefox and webkit refusals), `test/keystone/await-human-until.keystone.test.ts`
@@ -525,7 +568,11 @@ the firefox and webkit refusals), `test/keystone/await-human-until.keystone.test
 `test/keystone/approval-config-gate.keystone.test.ts`,
 `test/keystone/ask-human-gate.keystone.test.ts`, and for the in-page control
 `test/keystone/human-control.keystone.test.ts` and
-`test/keystone/human-control-reads.keystone.test.ts`.
+`test/keystone/human-control-reads.keystone.test.ts`. Headless Chromium cannot
+put another OS window over a tab, so the keystones send the focus, blur,
+visibility and resize events such a window causes; the manual checklist
+`docs/ai-context/testing/await-human-control-manual-checks.md` covers real
+windows.
 
 Anything that runs in the page's main world with the agent's authority, such as
 `eval_js` under the `eval` capability, still cannot reach the isolated world.
