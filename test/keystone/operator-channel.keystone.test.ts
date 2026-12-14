@@ -388,6 +388,40 @@ describe("operator channel — approvals, grants and await_human over the socket
     KEYSTONE_TIMEOUT,
   );
 
+  it(
+    "await_human: an answer carries via operator; a cancelled call withdraws the request",
+    async () => {
+      await call("open_session", { session: "cancel", mode: "incognito" });
+      const answered = call<{ completedBy?: string; via?: string }>("await_human", {
+        session: "cancel",
+        prompt: "Signed in?",
+        timeoutMs: 30_000,
+      });
+      daemon.answer((await daemon.nextRequest()).id, { decision: "done" });
+      expect(await answered).toMatchObject({ completedBy: "person", via: "operator" });
+
+      // The wire form with the request's signal, as the MCP server and
+      // `browxai serve` call it when the client cancels.
+      const ac = new AbortController();
+      const waiting = server.wireHandlers.await_human!(
+        { session: "cancel", prompt: "Sign in", timeoutMs: 600_000 },
+        { signal: ac.signal },
+      );
+      const req = await daemon.nextRequest();
+      ac.abort();
+      const item = (await waiting).content[0] as { text: string };
+      const res = JSON.parse(item.text) as { value: unknown; timedOut: boolean; error?: string };
+      expect(res).toMatchObject({ value: null, timedOut: false });
+      expect(res.error ?? "").toMatch(/^human-cancelled:/);
+      await waitFor(() =>
+        daemon.frames.some(
+          (f) => f.type === "resolved" && f.id === req.id && f.outcome === "aborted",
+        ),
+      );
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
   it("never put the socket path or the token in a log line", () => {
     expectNoSecretsIn(stderrLog.join(""), daemon);
   });

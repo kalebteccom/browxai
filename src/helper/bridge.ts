@@ -28,6 +28,7 @@ import { randomBytes } from "node:crypto";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import { BROWX_PAGE_STUB, HUMAN_WORLD, browxHumanScript } from "./browx-page.js";
 import type {
+  OperatorAnswer,
   OperatorChannel,
   OperatorGrant,
   OperatorPrompt,
@@ -42,6 +43,44 @@ export { HUMAN_WORLD } from "./browx-page.js";
  *  human channel. Callers key refusals on it. */
 export const NO_HUMAN_CHANNEL = "no-human-channel";
 
+/** Error message prefix when the person cancels a prompt from the isolated
+ *  world (`__browx.abort`). Same shape as `operator-aborted`. */
+export const HUMAN_ABORTED = "human-aborted";
+
+/** Error message prefix when the caller's own signal ends the wait (the MCP
+ *  request was cancelled, or the agent was interrupted). */
+export const HUMAN_CANCELLED = "human-cancelled";
+
+/** Where a person's answer came from. Informational: every path is a person. */
+export type HumanVia = "devtools" | "operator";
+
+/** Per-wait options for `awaitSignal`. */
+export interface AwaitSignalOptions {
+  /** Ends the wait with `HUMAN_CANCELLED`, and withdraws an operator request. */
+  signal?: AbortSignal | undefined;
+  /** Let an `abort` signal with this wait's ticket end it with `HUMAN_ABORTED`.
+   *  Off for the confirm hooks and policies, which keep their own answer set. */
+  abortable?: boolean;
+}
+
+/** The longest cancel reason carried into an error, after cleaning. */
+const MAX_ABORT_REASON = 200;
+
+/** A person's cancel reason, made one short line. */
+function abortReason(data: unknown): string {
+  const raw = typeof data === "string" ? data : "";
+  const printable = Array.from(raw, (ch) => {
+    const code = ch.charCodeAt(0);
+    return code < 0x20 || code === 0x7f ? " " : ch;
+  }).join("");
+  const line = printable.replace(/ +/g, " ").trim().slice(0, MAX_ABORT_REASON);
+  return line.length > 0 ? line : "the person cancelled the prompt";
+}
+
+function cancelledError(): Error {
+  return new Error(`${HUMAN_CANCELLED}: the call was cancelled before a person answered`);
+}
+
 export interface BrowxSignal {
   name: string;
   data: unknown;
@@ -54,12 +93,16 @@ export interface BrowxSignal {
   grant?: OperatorGrant;
   /** Result of the app's "Always allow" write on a rememberable desktop prompt. */
   remember?: OperatorRemember;
+  /** Which path the answer came in on. */
+  via?: HumanVia;
 }
 
 interface Waiter {
   name?: string;
   /** When set, only a signal carrying this ticket answers the waiter. */
   ticket?: string;
+  /** An `abort` signal with the waiter's ticket rejects it. */
+  abortable?: boolean;
   resolve: (sig: BrowxSignal) => void;
   reject: (err: Error) => void;
   timeout?: NodeJS.Timeout;
@@ -265,6 +308,7 @@ export class BrowxBridge {
           ticket: typeof o.ticket === "string" ? o.ticket : null,
           ts: Date.now(),
           url: page.url(),
+          via: "devtools",
         });
     } catch (e) {
       log.warn("browx-bridge: bad payload", {
@@ -316,14 +360,20 @@ export class BrowxBridge {
    * DevTools signal the caller already parses. `timeoutMs` bounds it, so a
    * request never waits unbounded. A call with no `operator` description is
    * refused. No DevTools waiter is registered in either case.
+   *
+   * `opts.signal` ends the wait with `HUMAN_CANCELLED` and, on the operator
+   * channel, withdraws the request so the app's alert comes down. With
+   * `opts.abortable`, a person's `__browx.abort(reason, ticket)` ends it with
+   * `HUMAN_ABORTED`.
    */
   awaitSignal(
     name?: string,
     timeoutMs = 0,
     ticket?: string,
     operator?: OperatorPrompt,
+    opts: AwaitSignalOptions = {},
   ): Promise<BrowxSignal> {
-    if (this.operator) return this.awaitOperator(this.operator, timeoutMs, operator);
+    if (this.operator) return this.awaitOperator(this.operator, timeoutMs, operator, opts.signal);
     if (!this.humanChannelAvailable()) {
       return Promise.reject(
         new Error(
@@ -332,23 +382,55 @@ export class BrowxBridge {
         ),
       );
     }
+    const signal = opts.signal;
+    if (signal?.aborted) return Promise.reject(cancelledError());
     return new Promise<BrowxSignal>((resolve, reject) => {
-      const w: Waiter = { name, ticket, resolve, reject };
+      const onCancel = (): void => {
+        this.dropWaiter(w);
+        reject(cancelledError());
+      };
+      const w: Waiter = {
+        name,
+        ticket,
+        abortable: opts.abortable === true,
+        resolve: (sig) => {
+          signal?.removeEventListener("abort", onCancel);
+          resolve(sig);
+        },
+        reject: (err) => {
+          signal?.removeEventListener("abort", onCancel);
+          reject(err);
+        },
+      };
       if (timeoutMs > 0) {
         w.timeout = setTimeout(() => {
-          const i = this.waiters.indexOf(w);
-          if (i >= 0) this.waiters.splice(i, 1);
-          reject(new Error(`awaitHuman timed out after ${timeoutMs}ms`));
+          this.dropWaiter(w);
+          w.reject(new Error(`awaitHuman timed out after ${timeoutMs}ms`));
         }, timeoutMs);
       }
+      signal?.addEventListener("abort", onCancel, { once: true });
       this.waiters.push(w);
     });
+  }
+
+  /** Remove `w` from the pending list and stop its timer. */
+  private dropWaiter(w: Waiter): void {
+    const i = this.waiters.indexOf(w);
+    if (i >= 0) this.waiters.splice(i, 1);
+    if (w.timeout) clearTimeout(w.timeout);
+  }
+
+  /** How many DevTools waiters are pending. Tests read it to prove a cancelled
+   *  or aborted wait left nothing behind. */
+  pendingWaiters(): number {
+    return this.waiters.length;
   }
 
   private async awaitOperator(
     channel: OperatorChannel,
     timeoutMs: number,
     prompt: OperatorPrompt | undefined,
+    cancel?: AbortSignal,
   ): Promise<BrowxSignal> {
     if (this.detached) throw new Error("bridge detached");
     if (!prompt) {
@@ -356,30 +438,29 @@ export class BrowxBridge {
         "operator-channel: this prompt has no operator form, so it is refused while the channel is on",
       );
     }
-    const answer = await channel.ask(
+    if (cancel?.aborted) throw cancelledError();
+    // Either signal withdraws the request: the daemon gets `resolved` `aborted`
+    // and the app brings its alert down.
+    const withdraw = cancel
+      ? AbortSignal.any([this.operatorAbort.signal, cancel])
+      : this.operatorAbort.signal;
+    const ask = channel.ask(
       {
         session: this.sessionId,
         timeoutMs: timeoutMs > 0 ? timeoutMs : 300_000,
         mask: this.mask,
         prompt,
       },
-      this.operatorAbort.signal,
+      withdraw,
     );
+    const answer = await ask.catch((e: unknown) => {
+      if (cancel?.aborted && !this.operatorAbort.signal.aborted) throw cancelledError();
+      throw e;
+    });
     if (answer.decision === "abort") {
       throw new Error("operator-aborted: the operator aborted the request");
     }
-    const ts = Date.now();
-    if (prompt.kind === "approval") {
-      return {
-        name: "respond",
-        data: { kind: "confirm", value: answer.decision === "approve" },
-        ts,
-        ...(answer.grant ? { grant: answer.grant } : {}),
-        ...(answer.remember !== undefined ? { remember: answer.remember } : {}),
-      };
-    }
-    if (prompt.humanKind === "acknowledge") return { name: "proceed", data: null, ts };
-    return { name: "respond", data: { kind: prompt.humanKind, value: answer.value }, ts };
+    return operatorSignal(prompt, answer, Date.now());
   }
 
   private onSignal(sig: BrowxSignal): void {
@@ -387,6 +468,7 @@ export class BrowxBridge {
       name: sig.name,
       url: sig.url === undefined ? undefined : redactUrlForLog(sig.url),
     });
+    if (sig.name === "abort" && this.abortWaiter(sig)) return;
     // The first pending waiter this answers (FIFO). No match → dropped.
     for (let i = 0; i < this.waiters.length; i++) {
       const w = this.waiters[i]!;
@@ -402,4 +484,32 @@ export class BrowxBridge {
       ticket: sig.ticket ?? null,
     });
   }
+
+  /** End the abortable waiter whose ticket the `abort` carries. A waiter that
+   *  did not opt in, or an abort with no ticket, is left alone. */
+  private abortWaiter(sig: BrowxSignal): boolean {
+    if (!sig.ticket) return false;
+    const w = this.waiters.find((x) => x.abortable === true && x.ticket === sig.ticket);
+    if (!w) return false;
+    this.dropWaiter(w);
+    w.reject(new Error(`${HUMAN_ABORTED}: ${abortReason(sig.data)}`));
+    return true;
+  }
+}
+
+/** The daemon's answer, shaped like the DevTools signal the callers parse. */
+function operatorSignal(prompt: OperatorPrompt, answer: OperatorAnswer, ts: number): BrowxSignal {
+  const via: HumanVia = "operator";
+  if (prompt.kind === "approval") {
+    return {
+      name: "respond",
+      data: { kind: "confirm", value: answer.decision === "approve" },
+      ts,
+      via,
+      ...(answer.grant ? { grant: answer.grant } : {}),
+      ...(answer.remember !== undefined ? { remember: answer.remember } : {}),
+    };
+  }
+  if (prompt.humanKind === "acknowledge") return { name: "proceed", data: null, ts, via };
+  return { name: "respond", data: { kind: prompt.humanKind, value: answer.value }, ts, via };
 }

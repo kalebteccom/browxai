@@ -29,6 +29,17 @@ export type TextItem = { type: "text"; text: string };
 export type ImageItem = { type: "image"; data: string; mimeType: string };
 export type ToolResponse = { content: Array<TextItem | ImageItem> };
 
+/** Per-call context the `register` wrapper hands a handler beside its args.
+ *  `signal` aborts when the MCP request is cancelled (the agent was interrupted);
+ *  calls from `batch`, composing tools and the SDK carry none. */
+export interface ToolCallContext {
+  signal?: AbortSignal | undefined;
+}
+
+/** A tool's on-the-wire handler: a thrown error becomes a masked error result.
+ *  A transport that serves handlers itself passes the request's cancel signal. */
+export type WireHandler = (args: unknown, ctx?: ToolCallContext) => Promise<ToolResponse>;
+
 /** A target as the action tools accept it on the wire (ref / selector / named /
  *  coords), before `asTarget` narrows it to the substrate's `ActionTarget`. */
 export interface RawTargetArgs {
@@ -137,7 +148,7 @@ export interface RegisterHost {
        *  not touch the page. */
       byobPrecheck?: (args: z.infer<z.ZodObject<S>>, e: SessionEntry) => ToolResponse | null;
     },
-    handler: (args: z.infer<z.ZodObject<S>>) => Promise<ToolResponse>,
+    handler: (args: z.infer<z.ZodObject<S>>, ctx: ToolCallContext) => Promise<ToolResponse>,
   ) => void;
 
   /** The batch whitelist — the set of tool names a compound/batch tool may dispatch

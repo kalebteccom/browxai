@@ -365,6 +365,17 @@ neither may the agent the hooks exist to hold back. Defenses:
 - **Attached sessions wire only their own tab.** A shared attached browser holds
   other sessions' tabs, so a bridge wires its leased tab and popups opened from
   it, never a neighbour's.
+- **Cancelling a prompt answers nothing.** `__browx.abort(reason, ticket)` from
+  the isolated world ends the matching `await_human` wait with an `error`
+  starting `human-aborted`. It travels the same binding as an answer, so page
+  scripts cannot send it, and it needs the prompt's ticket. It never answers a
+  confirm hook or an `ask-human` policy: those waits ignore it, and they fail
+  closed on a timeout as before. When the MCP client cancels the `await_human`
+  call, the wait ends with it and leaves no waiter behind; on the operator
+  channel browxai sends `resolved` with outcome `aborted`. Both outcomes give
+  the agent less than a timeout would, and neither opens a gate. The cancel
+  reason reaches the agent as one line of at most 200 characters, with control
+  characters removed.
 
 Pinned by `test/keystone/human-channel.keystone.test.ts` (real Chromium, plus
 the firefox and webkit refusals), `test/keystone/approval-config-gate.keystone.test.ts`

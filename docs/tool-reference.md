@@ -3763,13 +3763,17 @@ Blocks the calling agent until the human responds. `kind` defaults to `acknowled
 - `input`: `__browx.input("typed text", ticket)`
 - `pick_element` (in-page hover-pick overlay) is not yet available; it needs the shadow-DOM banner UI.
 
-**Returns:** `{ kind, value, timedOut }`. For typed kinds, `value` is the user-supplied value (boolean / index / string); for `acknowledge`, it's whatever was passed to `proceed(…)` (often `null`).
+**Returns:** `{ kind, value, timedOut, completedBy, via }`. For typed kinds, `value` is the user-supplied value (boolean / index / string); for `acknowledge`, it's whatever was passed to `proceed(…)` (often `null`). `completedBy` is `"person"` when a person answered, and is absent on a timeout or an error. `via` names the path the answer came in on, `"devtools"` or `"operator"`. It is informational: every path is a person, and nothing in browxai branches on it.
+
+**Cancel.** The person cancels a DevTools prompt with `__browx.abort("reason", ticket)` in the same console context. The call then returns `value: null`, `timedOut: false` and an `error` starting `human-aborted:` followed by the reason, cut to one line of 200 characters. An abort without the current ticket is dropped. The abort ends `await_human` prompts only; the confirm hooks and `ask-human` policies keep their own answers.
+
+**Interrupt.** When the MCP client cancels the call (in Claude Code, pressing Escape), the wait ends at once and leaves no waiter behind. On the operator channel browxai also sends the daemon `resolved` with outcome `aborted`, so `Browxai.app` brings its alert down. A cancelled call's result is not delivered to the client; an SDK or socket caller that passes a signal sees an `error` starting `human-cancelled`.
 
 **Secret input.** For a password, a one-time code or another value the transcript must not hold, pass `kind: "input"` with `secret: true` (default `false`). It needs the off-by-default `secrets` capability; without it the call returns the standard capability refusal with `requiredCapability: "secrets"` before anyone is asked. `secret` on any other kind, or `secretName` without `secret`, returns an `error` and asks nobody. On the operator channel the request frame carries `secret: true`, and `Browxai.app` shows a masked field. The answer is registered in the session's secrets registry under `secretName` (default `HUMAN_SECRET`; `/^[A-Z][A-Z0-9_]*$/`, at most 64 characters; asking again under the same name replaces the value), and the result carries the alias:
 
 ```jsonc
 await_human({ kind: "input", prompt: "Type the code from your phone.", secret: true, secretName: "BANK_OTP" })
-// → { "kind": "input", "value": "<BANK_OTP>", "secretName": "BANK_OTP", "timedOut": false }
+// → { "kind": "input", "value": "<BANK_OTP>", "secretName": "BANK_OTP", "timedOut": false, "completedBy": "person", "via": "operator" }
 ```
 
 `fill({ value: "<BANK_OTP>" })` then types it, and every output that would carry the value shows `<BANK_OTP>` (see `register_secret`). The secret has no origin scope, so `fill` types it on any origin. An empty answer registers nothing and returns `value: ""` with no `secretName`. On the DevTools path the operator still types the answer in the console, where it is visible, so the masked field exists only on the operator channel.
@@ -3783,7 +3787,7 @@ await_human({ kind: "input", prompt: "Type the code from your phone.", secret: t
 ```jsonc
 await_human({ kind: "choose", prompt: "Which account should I use?",
               choices: ["alice@example.com", "bob@example.com"], timeoutMs: 120000 })
-// → { "kind": "choose", "value": 0, "timedOut": false }
+// → { "kind": "choose", "value": 0, "timedOut": false, "completedBy": "person", "via": "devtools" }
 ```
 
 ### The `__browx` helper
@@ -3797,7 +3801,7 @@ Two copies, in two JS worlds.
 __browx = {
   signal(name, data?),         // generic; e.g. __browx.signal("paywall-hit")
   proceed(ticket, data?),       // answers await_human({kind:"acknowledge"})
-  abort(reason?, ticket?),
+  abort(reason?, ticket?),      // cancels await_human; the call returns error "human-aborted: …"
   done(what, data?),           // "I did X" — signal("did", { what, data })
   respond(value, ticket) / confirm(yes, ticket) / choose(idx, ticket) / input(text, ticket),
   status(),                    // { state: "ready" } in the browxai world

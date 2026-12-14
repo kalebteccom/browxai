@@ -29,7 +29,7 @@ import { ApprovalStore } from "./policy/confirm.js";
 import { openServerOperatorChannel } from "./helper/operator-channel.js";
 import { log } from "./util/logging.js";
 import { PACKAGE_VERSION } from "./util/version.js";
-import type { ToolRegistration, ToolResponse } from "./tools/host.js";
+import type { ToolRegistration, ToolResponse, WireHandler } from "./tools/host.js";
 import { buildHost } from "./tools/host-build.js";
 import { installLogMask } from "./tools/host-egress-mask.js";
 import { registerActionTools } from "./tools/action-tools.js";
@@ -125,7 +125,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
     }>
   >;
   /** The handlers as served on the wire: a thrown error becomes a masked error result. */
-  wireHandlers: Record<string, (args: unknown) => Promise<ToolResponse>>;
+  wireHandlers: Record<string, WireHandler>;
 }> {
   // config flows through the browxai-managed ConfigStore (precedence
   // defaults < env(legacy) < user < project < session). The existing env-driven
@@ -285,7 +285,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
   // shared seam type (src/tools/host.ts) so extracted tool modules and the
   // composition root agree on the envelope.
   const toolHandlers: Record<string, (args: unknown) => Promise<ToolResponse>> = {};
-  const wireHandlers: Record<string, (args: unknown) => Promise<ToolResponse>> = {};
+  const wireHandlers: Record<string, WireHandler> = {};
 
   // populated AFTER every core tool registration when the plugin
   // runtime fires. Declared here so `get_config({scope:"resolved"})` can

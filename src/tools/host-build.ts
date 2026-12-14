@@ -53,7 +53,13 @@ import type { OriginPolicy } from "../policy/origin.js";
 import type { ApprovalStore } from "../policy/confirm.js";
 import type { CredentialProvider, CredentialsConfig } from "../util/credentials.js";
 import type { StartOptions } from "./start-options.js";
-import type { ToolHost, ToolRegistration, ToolResponse } from "./host.js";
+import type {
+  ToolCallContext,
+  ToolHost,
+  ToolRegistration,
+  ToolResponse,
+  WireHandler,
+} from "./host.js";
 import { buildObservation } from "./host-observation.js";
 import { activeSecretRegistries, maskedToolError, maskToolResponse } from "./host-egress-mask.js";
 import { askHumanProfileRefusal } from "./ask-human-gate.js";
@@ -75,7 +81,7 @@ export interface HostDeps {
    *  next to `toolHandlers`. A thrown error becomes a masked error result there, as it
    *  does over stdio, so a transport that serves handlers itself (the socket daemon)
    *  calls these. Optional: a host built only to read metadata needs none. */
-  wireHandlers?: Record<string, (args: unknown) => Promise<ToolResponse>>;
+  wireHandlers?: Record<string, WireHandler>;
   /** The per-session registry — entry lookup + peek for wedge/metrics/diagnostics. */
   registry: SessionRegistry;
   /** Resolved server config (test attributes, timeouts, …). */
@@ -453,7 +459,7 @@ export function buildHost(deps: HostDeps): ToolHost {
       byobConfirm?: boolean;
       byobPrecheck?: (args: z.infer<z.ZodObject<S>>, e: SessionEntry) => ToolResponse | null;
     },
-    handler: (args: z.infer<z.ZodObject<S>>) => Promise<ToolResponse>,
+    handler: (args: z.infer<z.ZodObject<S>>, ctx: ToolCallContext) => Promise<ToolResponse>,
   ): void => {
     // L8/L2: a tool name registers EXACTLY once. The derived central maps
     // (TOOL_CAPABILITY / BATCH_ALLOWED_TOOLS / DEEP_TOOLS) and `toolHandlers` all
@@ -482,7 +488,7 @@ export function buildHost(deps: HostDeps): ToolHost {
     });
     const held = shouldHold(def.capability, def);
     const tracked = isWedgeTracked(def.capability ?? "");
-    const wrapped = async (rawArgs: unknown): Promise<ToolResponse> => {
+    const wrapped = async (rawArgs: unknown, ctx: ToolCallContext = {}): Promise<ToolResponse> => {
       // Every caller reaches the handler through here: the MCP wire, `batch`, the
       // composing tools and the SDK transports. Only the wire parses before
       // dispatch, so the schema is applied again here for the rest. A tool whose
@@ -511,7 +517,7 @@ export function buildHost(deps: HostDeps): ToolHost {
             ? await holdAttached(name, args, hold, precheck && ((e) => precheck(args, e)))
             : null;
           if (refused) return refused;
-          return await handler(args);
+          return await handler(args, ctx);
         } catch (err) {
           const refusal =
             askHumanProfileRefusal(gateCheck, err) ??
@@ -536,10 +542,12 @@ export function buildHost(deps: HostDeps): ToolHost {
     // would become SDK-built error text with no masking, so the callback the
     // server holds builds that same error result here and masks it. The same
     // callback is kept in `wireHandlers` for transports that serve handlers
-    // themselves.
-    const onWire = async (rawArgs: unknown): Promise<ToolResponse> => {
+    // themselves. The SDK passes the request's `extra` second; its `signal`
+    // aborts when the client cancels the call, and reaches the handler so a
+    // long wait (`await_human`) ends with it.
+    const onWire = async (rawArgs: unknown, extra?: ToolCallContext): Promise<ToolResponse> => {
       try {
-        return await wrapped(rawArgs);
+        return await wrapped(rawArgs, { signal: extra?.signal });
       } catch (err) {
         return maskedToolError(err, liveRegistries());
       }

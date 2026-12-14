@@ -26,7 +26,7 @@ const STUB_HINT =
   `[browxai] window.__browx in the page is display-only and does not answer anything. ` +
   `In DevTools, switch the console context dropdown from "top" to the "${HUMAN_WORLD}-…" ` +
   `context named in browxai's prompt, then call __browx.proceed() / confirm(true|false) / ` +
-  `choose(idx) / input(text) there.`;
+  `choose(idx) / input(text) there, or abort(reason) to cancel the prompt.`;
 
 export const BROWX_PAGE_STUB = `(() => {
   if (window.__browx) return;
@@ -58,7 +58,8 @@ export const BROWX_PAGE_STUB = `(() => {
  *
  *  Every answer takes the prompt's ticket as its last argument (browxai prints
  *  it with the prompt), so a late answer to a prompt that already timed out
- *  cannot answer the next one. */
+ *  cannot answer the next one. `abort(reason, ticket)` cancels an `await_human`
+ *  prompt, which then ends with an error starting `human-aborted`. */
 export function browxHumanScript(binding: string): string {
   return `(() => {
   if (globalThis.__browx) return;

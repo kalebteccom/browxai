@@ -8,6 +8,15 @@ surface" covers.
 
 ## Unreleased
 
+### Added
+
+- `await_human` results carry `completedBy: "person"` and `via` (`"devtools"` or `"operator"`) when a person answered. Both are absent on a timeout or an error. Existing fields are unchanged.
+
+### Fixed
+
+- `__browx.abort("reason", ticket)` from the DevTools isolated world now ends the matching `await_human` wait, with an `error` starting `human-aborted`. The signal was dropped before, so a person on the DevTools path could only answer or wait out the timeout. The stderr prompt names the call. Confirm hooks and `ask-human` policies ignore it, as before.
+- Cancelling an `await_human` call (pressing Escape in Claude Code, or any MCP `notifications/cancelled`) now ends the wait at once. Before, the waiter stayed until its timeout, up to an hour, and on the operator channel the `Browxai.app` alert stayed up with it. browxai now sends the daemon `resolved` with outcome `aborted`. `browxai serve --socket` passes the cancel through too, so a `browxai bridge` client gets the same behavior.
+
 ## [0.32.1] - 2026-12-14
 
 **Upgrading from 0.32.0.** Default tool behavior is unchanged. In `Browxai.app` on macOS the menu bar panel no longer cuts off its top rows.
