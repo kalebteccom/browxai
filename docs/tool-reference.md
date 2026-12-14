@@ -3753,7 +3753,7 @@ JSONL records the redacted form, never the raw value.
 
 ## Human and agent helper
 
-### `await_human({ kind?, prompt, choices?, timeoutMs?, secret?, secretName? })`
+### `await_human({ kind?, prompt, choices?, timeoutMs?, secret?, secretName?, until? })`
 
 Blocks the calling agent until the human responds. `kind` defaults to `acknowledge`. `timeoutMs` defaults to 300000 (5 minutes) and is capped at 3600000; an unanswered prompt is denied at the timeout. The `prompt` is logged to stderr, with registered secret values masked. The prompt names the session's isolated world (`browxai-<random>`) and a short ticket. The operator answers from DevTools after switching the console's context dropdown from `top` to that world, which the page's own scripts cannot reach, and passes the ticket as the last argument. An answer without the current ticket, or after its prompt ended, is dropped. The supported kinds:
 
@@ -3763,13 +3763,43 @@ Blocks the calling agent until the human responds. `kind` defaults to `acknowled
 - `input`: `__browx.input("typed text", ticket)`
 - `pick_element` (in-page hover-pick overlay) is not yet available; it needs the shadow-DOM banner UI.
 
-**Returns:** `{ kind, value, timedOut }`. For typed kinds, `value` is the user-supplied value (boolean / index / string); for `acknowledge`, it's whatever was passed to `proceed(…)` (often `null`).
+**Returns:** `{ kind, value, timedOut, completedBy, via, detected }`. For typed kinds, `value` is the user-supplied value (boolean / index / string); for `acknowledge`, it's whatever was passed to `proceed(…)` (often `null`). `completedBy` is `"person"` when a person answered, `"detected"` when detection ended an `acknowledge` wait (see below), and absent on a timeout or an error. `via` names the path a person's answer came in on: `"devtools"`, `"control"` (a click in the in-page panel, below) or `"operator"`. browxai sets `"control"` only when the answer carries the random token it minted for that prompt's panel, which lives in the isolated world where page scripts cannot read it; any other answer from that world is `"devtools"`. It is informational: every path is a person, and nothing in browxai branches on it. A detected completion has no `via`, and carries `detected: { rule, url }`, where `rule` is `"auto"` or `"until"` and `url` is the page's origin plus path, with no query or fragment and token-shaped path segments (ids, UUIDs, long hex, opaque tokens) as `:id`.
+
+**Ending on its own (`until`, `acknowledge` only).** An `acknowledge` wait also ends when the page shows the person is done, so they need not come back to press Done. `until` takes one of:
+
+- `"auto"`, the default. It arms only when a session page shows a sign-in surface when the call starts: a visible password field, a one-time-code field, a sign-in identifier field, or an anti-bot challenge that `challenge` detection recognises. Popups the page opened count. When it does not arm, the wait behaves as `"none"`, so a prompt such as "pick the right account and press Done" is not ended by a navigation. When armed, it completes once no session page shows a sign-in surface, the current origin and path never showed one during the wait, the current site is the starting site or one that never showed one (an identity provider's consent page stays pending), and the settle window below passed. An MFA step or the second page of a two-step login stays pending, because each shows a sign-in surface. Payment card fields (`autocomplete="cc-*"`, CVV, CVC, CSC or card security code names) are not a sign-in surface, so a checkout does not arm. The probe walks the document, open shadow roots and same-origin iframes; cross-origin iframes and closed shadow roots are not walked, so a code step inside one does not hold the wait (pass `until: "none"` or explicit conditions there). A page too large to walk (over 20,000 elements) reads as unknown and never completes the wait.
+- `"none"`: no detection for this call.
+- An object of conditions that must all hold:
+  - `urlMatches`: a glob on the page's origin plus path, query and fragment ignored. `**` matches anything, `*` anything but `/`, `?` one character but `/`. An origin plus path over 8 KB never matches.
+  - `urlLeft: true`: the page's origin plus path differs from the one at ask time.
+  - `cookie: { name, domain? }`: a cookie with that name would be sent with a request to the current page. `domain` narrows it to that domain or a subdomain of it, and must be the asking page's site or a subdomain of it. Cookies are matched by name only; no value is read into a result or a log. Refused on an attached session, where the cookie tools need `byob_action` approval.
+  - `selectorVisible`: an element matching the selector is visible in the main frame.
+  - `selectorGone`: no element matching the selector is visible in the main frame.
+  - `settleMs`: how long the conditions must hold, 500 to 30000 ms, default 2000.
+
+An object with no condition, a selector that does not parse, and any `until` (including `"none"`) on `confirm`, `choose` or `input` return an `error` before anyone is asked. Detection never answers a decision.
+
+**The settle window.** A condition set counts only after it held without a break for the window (2 s for `"auto"`), with no main-frame navigation and no document request in flight on the asking page during it, and held again on a probe at its end. A redirect chain (an OAuth callback, SSO hops) restarts the window on every hop, so detection completes once, on the last page. Probes run every 500 ms and on every navigation.
+
+**What still ends it.** The person's Done, `__browx.abort`, the operator's answer, a cancel and the timeout all work as before, and the first one wins. On the operator channel a detected completion sends the daemon `resolved` with outcome `detected` and `by: "browxai"`, so the app's card comes down. On the DevTools path, while the in-page panel is up, a detection first shows the person "Sign-in detected, continuing in 3 s" with a Not yet button. Done during the countdown still answers at once, as the person. Not yet, a real click held to the panel's usual rules, keeps the wait open and turns detection off for the rest of it. A page the person reaches during the countdown (a redirect, a popup) shows the rest of it. When the countdown runs out, the wait ends only if the page still looks done: a login that moved on to an MFA step keeps the wait open, and detection fires again only after the page settles anew. When the panel is down (the page made it give up, or it could not be drawn) the wait ends at once. Engines with no Playwright page get no detection, and `"auto"` needs CDP to arm.
+
+A detected completion is not a person's answer, and the page decides when it happens: a hostile page can fake every condition. It ends the input hold, so the person may still be on the page. Check the page with `snapshot` or a `verify_*` before going on, and pass `until: "none"` when a person must decide something on a page that may navigate by itself, such as a checkout. The stderr line for the prompt says when detection is on, and the line for a detected end names the rule only.
+
+**Cancel.** The person cancels a DevTools prompt with `__browx.abort("reason", ticket)` in the same console context. The call then returns `value: null`, `timedOut: false`, `aborted: true` and an `error` starting `human-aborted:` followed by the reason, cut to one line of 200 characters with control, line-separator and bidi characters removed. An operator abort and a cancelled call also carry `aborted: true`, so check `aborted` and `error` as well as `timedOut` before treating an `acknowledge` as done. An abort without the current ticket is dropped. The abort ends `await_human` prompts only; the confirm hooks and `ask-human` policies keep their own answers.
+
+**The session is the person's while it waits.** Until `await_human` returns, every tool on that session under `action`, `navigation`, `eval`, `file-io`, `clipboard`, `canvas`, `extensions`, `device-emulation`, `native-device` or `native-desktop` refuses at once with `ok: false`, an `error` starting `human-prompt-pending:`, `humanKind` (the pending prompt's kind) and `session`. That covers direct calls, `batch` inner calls, the composing tools' inner calls, plugin tools whose plugin declares one of those capabilities, and SDK and socket calls. Read tools (`snapshot`, `screenshot`, `find`, `text_search`, `wait_for`, the network and console reads) still run, and other sessions are not affected. `native-desktop` tools are the exception: OS input can reach the managed browser's window, so they refuse while a prompt is pending on any session of the server. Tools under those capabilities that send nothing to the page, the same ones the attached-session hold leaves out plus `app_list`, `app_file_pull`, `desktop_app_list`, `desktop_window_list`, `device_list`, `device_boot` and `device_shutdown`, are not held. The hold ends when the wait ends for any reason: an answer, a detection, a timeout, an abort or a cancel. It applies on the DevTools path and on the operator channel alike.
+
+**Busy session.** `await_human` does not start while a held call on its session (or any `native-desktop` call) is still running, for example a `click` waiting for its element. It waits up to 2 seconds for those calls to finish. If they are still running it returns at once with `value: null`, `timedOut: false` and an `error` starting `session-busy:`, and nobody is asked. Let the call finish or give it a shorter `timeoutMs`, then ask again.
+
+**Interrupt.** When the MCP client cancels the call (in Claude Code, pressing Escape), the wait ends at once and leaves no waiter behind. On the operator channel browxai also sends the daemon `resolved` with outcome `aborted`, so `Browxai.app` brings its alert down. A cancelled call's result is not delivered to the client; an SDK or socket caller that passes a signal sees `aborted: true` and an `error` starting `human-cancelled`.
+
+**In-page control.** While the call waits on a CDP engine with the operator channel off, the session's tab also shows a small panel in its bottom right corner with the prompt and buttons, so a person can answer with a click: Done and Cancel for `acknowledge` (plus Not yet during a detection countdown); No, Yes and Cancel for `confirm`; one button per choice for up to 3 `choices`, or a list and OK for 4 to 32 (`choices` past 32 are not shown); a text field, OK and Cancel for `input`, with a line saying the page can see what is typed there. A `secret:true` input shows no field: the panel names the DevTools call to make. A registered secret value in the prompt or a choice shows as its `<NAME>` alias, as it does on stderr. Cancel sends `__browx.abort`. The panel answers through the same isolated-world helper as the DevTools call, with the prompt's ticket, so its answer is the person's answer and the result has the same shape, with `via: "control"`. It exists only while the prompt is pending, in the top frame of each of the session's tabs (an attached session: its leased tab and popups opened from it), and comes back after a navigation, a redirect or a `pushState` route change. A click counts only when it is a real user event on the button the pointer rested on for 600 ms, at least 600 ms after the panel was last shown, moved or brought back into view and after the window last gained or lost focus, and when nothing covers it; otherwise the panel says to click again. A key counts only on a button focus reached 600 ms earlier. Page CSS cannot fade, crop, move or flip it. The panel shows a per-session check phrase that stderr prints with the prompt (`await_human: the page shows a panel for this prompt; check it reads "…"`), so a person can tell it from a page's look-alike. A page that keeps tampering with it makes it give up: it comes down for the rest of the prompt and stderr says to answer from DevTools. The agent's reads leave it out: `snapshot` (with `includeShadow:"closed"` too), `find`, `text_search`, `shadow_trees`, `dom_export`, `element_export` and `page_archive` show no trace of it, and `screenshot`, `screenshot_on`, `screenshot_schedule`, `screenshot_marks`, `point_probe` crops and `pdf_save` hide it for the capture. A `.browx` recording leaves out its host element. Its copy follows the server's locale (`LC_ALL`, `LC_MESSAGES`, `LANG`; English and Spanish). Headless sessions draw it too, where nobody sees it. With the operator channel on, nothing is drawn and the app stays the only answer path. Confirm hooks and `ask-human` policies do not use it.
 
 **Secret input.** For a password, a one-time code or another value the transcript must not hold, pass `kind: "input"` with `secret: true` (default `false`). It needs the off-by-default `secrets` capability; without it the call returns the standard capability refusal with `requiredCapability: "secrets"` before anyone is asked. `secret` on any other kind, or `secretName` without `secret`, returns an `error` and asks nobody. On the operator channel the request frame carries `secret: true`, and `Browxai.app` shows a masked field. The answer is registered in the session's secrets registry under `secretName` (default `HUMAN_SECRET`; `/^[A-Z][A-Z0-9_]*$/`, at most 64 characters; asking again under the same name replaces the value), and the result carries the alias:
 
 ```jsonc
 await_human({ kind: "input", prompt: "Type the code from your phone.", secret: true, secretName: "BANK_OTP" })
-// → { "kind": "input", "value": "<BANK_OTP>", "secretName": "BANK_OTP", "timedOut": false }
+// → { "kind": "input", "value": "<BANK_OTP>", "secretName": "BANK_OTP", "timedOut": false, "completedBy": "person", "via": "operator" }
 ```
 
 `fill({ value: "<BANK_OTP>" })` then types it, and every output that would carry the value shows `<BANK_OTP>` (see `register_secret`). The secret has no origin scope, so `fill` types it on any origin. An empty answer registers nothing and returns `value: ""` with no `secretName`. On the DevTools path the operator still types the answer in the console, where it is visible, so the masked field exists only on the operator channel.
@@ -3783,7 +3813,7 @@ await_human({ kind: "input", prompt: "Type the code from your phone.", secret: t
 ```jsonc
 await_human({ kind: "choose", prompt: "Which account should I use?",
               choices: ["alice@example.com", "bob@example.com"], timeoutMs: 120000 })
-// → { "kind": "choose", "value": 0, "timedOut": false }
+// → { "kind": "choose", "value": 0, "timedOut": false, "completedBy": "person", "via": "devtools" }
 ```
 
 ### The `__browx` helper
@@ -3797,14 +3827,15 @@ Two copies, in two JS worlds.
 __browx = {
   signal(name, data?),         // generic; e.g. __browx.signal("paywall-hit")
   proceed(ticket, data?),       // answers await_human({kind:"acknowledge"})
-  abort(reason?, ticket?),
+  abort(reason?, ticket?),      // cancels await_human; the call returns error "human-aborted: …"
   done(what, data?),           // "I did X" — signal("did", { what, data })
   respond(value, ticket) / confirm(yes, ticket) / choose(idx, ticket) / input(text, ticket),
+  control(token, name, data, ticket), // the in-page panel's send; a wrong token counts as DevTools
   status(),                    // { state: "ready" } in the browxai world
 };
 ```
 
-An attached session shares its browser with other sessions, so its bridge wires only its own leased tab and popups opened from it. The shadow-DOM banner UI and the `pick_element` overlay are not yet available.
+An attached session shares its browser with other sessions, so its bridge wires only its own leased tab and popups opened from it. The `pick_element` overlay is not yet available.
 
 ## Live view (operator channel)
 

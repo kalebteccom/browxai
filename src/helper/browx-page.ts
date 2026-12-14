@@ -26,7 +26,7 @@ const STUB_HINT =
   `[browxai] window.__browx in the page is display-only and does not answer anything. ` +
   `In DevTools, switch the console context dropdown from "top" to the "${HUMAN_WORLD}-…" ` +
   `context named in browxai's prompt, then call __browx.proceed() / confirm(true|false) / ` +
-  `choose(idx) / input(text) there.`;
+  `choose(idx) / input(text) there, or abort(reason) to cancel the prompt.`;
 
 export const BROWX_PAGE_STUB = `(() => {
   if (window.__browx) return;
@@ -58,18 +58,25 @@ export const BROWX_PAGE_STUB = `(() => {
  *
  *  Every answer takes the prompt's ticket as its last argument (browxai prints
  *  it with the prompt), so a late answer to a prompt that already timed out
- *  cannot answer the next one. */
+ *  cannot answer the next one. `abort(reason, ticket)` cancels an `await_human`
+ *  prompt, which then ends with an error starting `human-aborted`.
+ *
+ *  `control(token, name, data, ticket)` is the in-page control's send. The
+ *  server marks the answer `via: "control"` only when `token` is the one it
+ *  minted for that prompt's control; any other token counts as a DevTools
+ *  call. Page scripts cannot reach this world, so they cannot send either. */
 export function browxHumanScript(binding: string): string {
   return `(() => {
   if (globalThis.__browx) return;
   var send = globalThis[${JSON.stringify(binding)}];
   if (typeof send !== "function") return;
-  function emit(name, data, ticket) {
+  function emit(name, data, ticket, token) {
     send(JSON.stringify({
       kind: "signal",
       name: name,
       data: data == null ? null : data,
       ticket: ticket == null ? null : String(ticket),
+      control: token == null ? null : String(token),
     }));
   }
   globalThis.__browx = {
@@ -81,6 +88,7 @@ export function browxHumanScript(binding: string): string {
     confirm: function (yes, ticket) { emit("respond", { kind: "confirm", value: !!yes }, ticket); },
     choose: function (idx, ticket) { emit("respond", { kind: "choose", value: idx }, ticket); },
     input: function (text, ticket) { emit("respond", { kind: "input", value: String(text == null ? "" : text) }, ticket); },
+    control: function (token, name, data, ticket) { emit(String(name), data, ticket, token); },
     status: function () { return { state: "ready" }; },
   };
 })();`;

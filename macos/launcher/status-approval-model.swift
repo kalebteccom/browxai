@@ -338,7 +338,8 @@ func buildApprovalAlert(
 func approvalAbandonNotice(_ cause: OperatorAbandonCause, strings: AppStrings = .mainBundle) -> String? {
     switch cause {
     case .daemonTimeout, .serverTimeout: return strings.text("prompt.abandon.expired")
-    case .cancelled: return strings.text("prompt.abandon.cancelled")
+    // browxai never ends an approval by detection; read one as a cancel.
+    case .cancelled, .detected: return strings.text("prompt.abandon.cancelled")
     case .disconnected: return strings.text("prompt.abandon.disconnected")
     case .shutdown: return nil
     }

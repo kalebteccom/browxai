@@ -1,0 +1,98 @@
+{
+  "comment": "A `resolved` frame browxai sends for the request on screen, and what the app does with it. Every case takes the prompt down. `cause` is the app's reason for the dismissal, and `noticeKey` the catalog line it shows. `detected` counts only on an acknowledge; on any other kind it reads as a cancel. An outcome the app does not know, or none, reads as a cancel too. `kind` is `approval` or the request's `humanKind`. An outcome that is null leaves the field out of the frame. The TypeScript test checks every known outcome here is the documented list and every key is in both desktop catalogs.",
+  "cases": [
+    {
+      "name": "sign-in detected on an acknowledge",
+      "kind": "acknowledge",
+      "outcome": "detected",
+      "cause": "detected",
+      "noticeKey": "prompt.human.abandon.detected"
+    },
+    {
+      "name": "detected on a confirm reads as a cancel",
+      "kind": "confirm",
+      "outcome": "detected",
+      "cause": "cancelled",
+      "noticeKey": "prompt.human.abandon.cancelled"
+    },
+    {
+      "name": "detected on a choose reads as a cancel",
+      "kind": "choose",
+      "outcome": "detected",
+      "cause": "cancelled",
+      "noticeKey": "prompt.human.abandon.cancelled"
+    },
+    {
+      "name": "detected on an input reads as a cancel",
+      "kind": "input",
+      "outcome": "detected",
+      "cause": "cancelled",
+      "noticeKey": "prompt.human.abandon.cancelled"
+    },
+    {
+      "name": "detected on an approval reads as a cancel",
+      "kind": "approval",
+      "outcome": "detected",
+      "cause": "cancelled",
+      "noticeKey": "prompt.abandon.cancelled"
+    },
+    {
+      "name": "browxai's timer on an acknowledge",
+      "kind": "acknowledge",
+      "outcome": "timeout",
+      "cause": "daemon-timeout",
+      "noticeKey": "prompt.human.abandon.expired"
+    },
+    {
+      "name": "browxai's timer on an approval",
+      "kind": "approval",
+      "outcome": "timeout",
+      "cause": "daemon-timeout",
+      "noticeKey": "prompt.abandon.expired"
+    },
+    {
+      "name": "the agent cancelled an acknowledge",
+      "kind": "acknowledge",
+      "outcome": "aborted",
+      "cause": "cancelled",
+      "noticeKey": "prompt.human.abandon.cancelled"
+    },
+    {
+      "name": "done for an answer the app did not send",
+      "kind": "acknowledge",
+      "outcome": "done",
+      "cause": "cancelled",
+      "noticeKey": "prompt.human.abandon.cancelled"
+    },
+    {
+      "name": "approved for an answer the app did not send",
+      "kind": "approval",
+      "outcome": "approved",
+      "cause": "cancelled",
+      "noticeKey": "prompt.abandon.cancelled"
+    },
+    {
+      "name": "denied for an answer the app did not send",
+      "kind": "approval",
+      "outcome": "denied",
+      "cause": "cancelled",
+      "noticeKey": "prompt.abandon.cancelled"
+    },
+    {
+      "name": "an outcome the app does not know",
+      "kind": "acknowledge",
+      "outcome": "later-outcome",
+      "unknown": true,
+      "cause": "cancelled",
+      "noticeKey": "prompt.human.abandon.cancelled"
+    },
+    {
+      "name": "no outcome",
+      "kind": "acknowledge",
+      "outcome": null,
+      "unknown": true,
+      "cause": "cancelled",
+      "noticeKey": "prompt.human.abandon.cancelled"
+    }
+  ]
+}

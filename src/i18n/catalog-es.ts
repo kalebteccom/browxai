@@ -1831,5 +1831,31 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "updates.notes.accessibility": "Notas de la versión de Browxai {version}",
   "updates.months": "ene,feb,mar,abr,may,jun,jul,ago,sep,oct,nov,dic",
 
+  "prompt.human.control.region": "Aviso de Browxai",
+  "prompt.human.control.brand": "De Browxai. Solo tú puedes responder.",
+  "prompt.human.control.title.acknowledge": "Una IA te está esperando",
+  "prompt.human.control.title.confirm": "Una IA necesita un sí o un no",
+  "prompt.human.control.title.choose": "Una IA necesita que elijas",
+  "prompt.human.control.title.input": "Una IA necesita una respuesta",
+  "prompt.human.control.button.done": "Hecho",
+  "prompt.human.control.button.cancel": "Cancelar",
+  "prompt.human.control.button.yes": "Sí",
+  "prompt.human.control.button.no": "No",
+  "prompt.human.control.button.ok": "Aceptar",
+  "prompt.human.control.choice": "Opción",
+  "prompt.human.control.field": "Tu respuesta",
+  "prompt.human.control.notice.input":
+    "Esta página puede ver lo que escribes aquí. No escribas una contraseña.",
+  "prompt.human.control.notice.secret":
+    "Esta respuesta es secreta, así que aquí no hay campo. En DevTools, elige el contexto de consola {world} y llama a {call}.",
+  "prompt.human.control.click-again": "Ese clic no contó. Vuelve a hacer clic.",
+  "prompt.human.control.sent": "Enviado.",
+  "prompt.human.control.cue": "Frase de control: {cue}",
+  "prompt.human.control.inert":
+    "Un diálogo de la página bloquea estos botones. Ciérralo o responde en DevTools.",
+  "prompt.human.control.button.not-yet": "Todavía no",
+  "prompt.human.control.countdown":
+    "Se detectó que ya entraste en tu cuenta, se sigue en {seconds} s",
+
   ...DESKTOP_ES,
 };

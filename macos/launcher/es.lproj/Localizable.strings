@@ -1252,6 +1252,7 @@
 "prompt.human.inputTooLong" = "Tu respuesta superó los {max} caracteres, así que se canceló la pregunta.";
 "prompt.human.abandon.expired" = "Se agotó el tiempo para responder la pregunta de un agente.";
 "prompt.human.abandon.cancelled" = "Un agente canceló su pregunta.";
+"prompt.human.abandon.detected" = "Se detectó que ya entraste en tu cuenta, así que se cerró la pregunta del agente.";
 "prompt.human.abandon.disconnected" = "La pregunta de un agente se cerró porque Browxai se desconectó.";
 "prompt.auth.noun.open" = "apertura de la app";
 "prompt.auth.noun.launch" = "apertura de la app";

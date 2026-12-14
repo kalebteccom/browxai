@@ -22,6 +22,20 @@ export interface AwaitHumanArgs extends SessionArg {
   secret?: boolean;
   /** The alias a secret answer is registered under (default `HUMAN_SECRET`). */
   secretName?: string;
+  /** `acknowledge` only: end the wait when the page shows it is done. Default
+   *  `"auto"` (sign-in detection, arms only on a sign-in surface). Any `until`
+   *  on another kind is refused. */
+  until?:
+    | "auto"
+    | "none"
+    | {
+        urlMatches?: string;
+        urlLeft?: true;
+        cookie?: { name: string; domain?: string };
+        selectorVisible?: string;
+        selectorGone?: string;
+        settleMs?: number;
+      };
 }
 export interface AwaitHumanResultData {
   kind: string;
@@ -30,6 +44,15 @@ export interface AwaitHumanResultData {
   secretName?: string;
   timedOut: boolean;
   error?: string;
+  /** True when a person, the operator or the caller cancelled the wait. */
+  aborted?: boolean;
+  /** `person` when a person answered, `detected` when detection ended the
+   *  wait. Absent on a timeout or an error. */
+  completedBy?: "person" | "detected";
+  /** The path a person's answer came in on. */
+  via?: "devtools" | "operator" | "control";
+  /** Set when detection ended the wait. `url` is origin plus path. */
+  detected?: { rule: "auto" | "until"; url: string };
 }
 export type AwaitHumanResult = AwaitHumanResultData;
 

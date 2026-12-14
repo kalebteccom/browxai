@@ -3813,6 +3813,9 @@
   <data name="prompt.human.abandon.cancelled" xml:space="preserve">
     <value>Un agente canceló su pregunta.</value>
   </data>
+  <data name="prompt.human.abandon.detected" xml:space="preserve">
+    <value>Se detectó que ya entraste en tu cuenta, así que se cerró la pregunta del agente.</value>
+  </data>
   <data name="prompt.human.abandon.disconnected" xml:space="preserve">
     <value>La pregunta de un agente se cerró porque Browxai se desconectó.</value>
   </data>

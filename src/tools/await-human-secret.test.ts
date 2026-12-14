@@ -57,6 +57,7 @@ function setup(opts: { secretsOn: boolean; answer?: unknown; decision?: "done" |
     },
     gateCheck,
     entryFor: async () => entry,
+    registry: {},
     toolHandlers: {},
     batchAllowedTools: new Set<string>(),
   } as unknown as Parameters<typeof registerBatchHumanTools>[0]);
@@ -113,7 +114,13 @@ describe("await_human secret: arguments", () => {
   it("a plain input asks for no extra capability", async () => {
     const s = setup({ secretsOn: false, answer: "4711" });
     const r = await s.call({ kind: "input", prompt: "Type the code" });
-    expect(r).toEqual({ kind: "input", value: "4711", timedOut: false });
+    expect(r).toEqual({
+      kind: "input",
+      value: "4711",
+      timedOut: false,
+      completedBy: "person",
+      via: "operator",
+    });
     expect(s.gateCheck.mock.calls[0]?.[1]).toBeUndefined();
   });
 });
@@ -138,6 +145,8 @@ describe("await_human secret: the frame and the answer", () => {
       value: `<${DEFAULT_HUMAN_SECRET_NAME}>`,
       secretName: DEFAULT_HUMAN_SECRET_NAME,
       timedOut: false,
+      completedBy: "person",
+      via: "operator",
     });
     expect(JSON.stringify(r)).not.toContain(TYPED);
     expect(s.secrets.names()).toEqual([DEFAULT_HUMAN_SECRET_NAME]);
@@ -157,14 +166,25 @@ describe("await_human secret: the frame and the answer", () => {
   it("an empty answer registers nothing and returns an empty value", async () => {
     const s = setup({ secretsOn: true, answer: "" });
     const r = await s.call({ kind: "input", prompt: "p", secret: true });
-    expect(r).toEqual({ kind: "input", value: "", timedOut: false });
+    expect(r).toEqual({
+      kind: "input",
+      value: "",
+      timedOut: false,
+      completedBy: "person",
+      via: "operator",
+    });
     expect(s.secrets.names()).toEqual([]);
   });
 
   it("an abort registers nothing", async () => {
     const s = setup({ secretsOn: true, decision: "abort" });
     const r = await s.call({ kind: "input", prompt: "p", secret: true });
-    expect(r).toMatchObject({ value: null, error: expect.stringMatching(/^operator-aborted/) });
+    expect(r).toMatchObject({
+      value: null,
+      timedOut: false,
+      aborted: true,
+      error: expect.stringMatching(/^operator-aborted/),
+    });
     expect(s.secrets.names()).toEqual([]);
   });
 

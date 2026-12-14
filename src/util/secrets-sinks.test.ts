@@ -13,6 +13,8 @@ import { maskToolResponse } from "../tools/host-egress-mask.js";
 import { cacheEntryForCaps } from "../tools/storage-caches-tools.js";
 import { buildHost, type HostDeps } from "../tools/host-build.js";
 import type { ToolResponse } from "../tools/host.js";
+import { BrowxBridge } from "../helper/bridge.js";
+import { controlSpec } from "../tools/await-human-control.js";
 
 // Minimal CDP stub: records `on` handlers by event name and lets the test
 // fire them. `send` resolves (Network.enable is idempotent).
@@ -827,5 +829,28 @@ describe("sink: a thrown error through the in-process SDK transport", () => {
     await transport.close();
     expect(shutdowns()).toBe(1);
     await expect(transport.dispatch("probe_returns", {})).rejects.toThrow(/transport is closed/);
+  });
+});
+
+describe("sink: await_human in-page control, prompt and choices masking", () => {
+  it("masks registered values in the prompt and the choices the page draws", () => {
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "TOKEN", value: "tok-xyz" });
+    const bridge = new BrowxBridge({ mask: (v) => secrets.applyMaskDeep(v) });
+    const spec = controlSpec(
+      {
+        kind: "choose",
+        prompt: "paste tok-xyz into the box",
+        choices: ["use tok-xyz", "skip"],
+        secret: false,
+        ticket: "t",
+      },
+      bridge.world,
+      "cue",
+      (text) => bridge.maskText(text),
+    );
+    expect(spec.prompt).toBe("paste <TOKEN> into the box");
+    expect(spec.choices).toEqual(["use <TOKEN>", "skip"]);
+    expect(JSON.stringify(spec)).not.toContain("tok-xyz");
   });
 });

@@ -194,6 +194,7 @@ let promptStringsEnglishFallback: [String: String] = [
     "prompt.human.inputTooLong": "Your answer was over {max} characters, so the question was cancelled.",
     "prompt.human.abandon.expired": "An agent's question timed out before it was answered.",
     "prompt.human.abandon.cancelled": "An agent cancelled its question.",
+    "prompt.human.abandon.detected": "Sign-in was detected, so the agent's question closed.",
     "prompt.human.abandon.disconnected": "An agent's question closed because Browxai disconnected.",
     "prompt.auth.noun.open": "app access",
     "prompt.auth.noun.launch": "app launch",

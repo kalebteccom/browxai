@@ -23,7 +23,9 @@ export interface OperatorAnswer {
   remember?: OperatorRemember;
 }
 
-export type OperatorOutcome = "approved" | "denied" | "done" | "aborted" | "timeout";
+/** How a request ended, sent to the daemon in `resolved`. `detected`: sign-in
+ *  detection ended an `acknowledge` wait (RFC 0029); no person answered. */
+export type OperatorOutcome = "approved" | "denied" | "done" | "aborted" | "timeout" | "detected";
 
 export interface PendingOperatorRequest {
   id: string;

@@ -4,16 +4,92 @@ import { SESSION_ARG } from "./schemas.js";
 import type { RegisterHost, GateHost, SessionHost, ServerServicesHost } from "./host.js";
 import { jsonResult } from "./json-result.js";
 import {
+  HUMAN_ABORTED,
+  HUMAN_CANCELLED,
+  type BrowxBridge,
+  type BrowxSignal,
+  type HumanVia,
+} from "../helper/bridge.js";
+import type { OperatorPrompt } from "../helper/operator-channel.js";
+import type { HumanKind } from "../helper/operator-protocol.js";
+import { heldCallsFor, startWhenIdle } from "./human-hold-inflight.js";
+import { beginHumanPrompt } from "./human-hold.js";
+import { endWhenDetected, resolveUntil, untilSchema, withUntilWatch } from "./await-human-until.js";
+import {
   DEFAULT_HUMAN_SECRET_NAME,
   awaitHumanPrecheck,
   secretAnswer,
 } from "./await-human-secret.js";
+import { withHumanControl } from "./await-human-control.js";
 
 /** The answer in a human signal. For typed kinds the page sends
  *  `{ kind, value }`; for acknowledge it sends anything or null. */
 function signalValue(kind: string, data: unknown): unknown {
   if (kind === "acknowledge" || !data || typeof data !== "object") return data;
   return "value" in (data as Record<string, unknown>) ? (data as { value: unknown }).value : data;
+}
+
+/** How an `await_human` wait ended when it did not time out or fail. A
+ *  person's answer carries `via`, the path it came in on. Every `via` is a
+ *  person, and the result never decides anything on it (the bridge uses
+ *  `control` only to accept a Not yet). A wait detection ended carries
+ *  `detected` instead (rule name, origin plus path) and no `via`. */
+export interface AwaitHumanCompletion {
+  completedBy: "person" | "detected";
+  via?: HumanVia;
+  detected?: { rule: "auto" | "until"; url: string };
+}
+
+function answeredBy(sig: BrowxSignal): AwaitHumanCompletion {
+  if (sig.detected) {
+    return {
+      completedBy: "detected",
+      detected: { rule: sig.detected.rule, url: sig.detected.url },
+    };
+  }
+  return { completedBy: "person", ...(sig.via ? { via: sig.via } : {}) };
+}
+
+/** The response window. 0 or unset is the 5 min human-paced default, capped
+ *  at 1 h: await_human is not under the 5 s action default, and never
+ *  unbounded. */
+function humanWindowMs(timeoutMs: number | undefined): number {
+  return Math.min(timeoutMs && timeoutMs > 0 ? timeoutMs : 300_000, 3_600_000);
+}
+
+/** The operator form of an `await_human` prompt. */
+function operatorPrompt(
+  kind: HumanKind,
+  prompt: string,
+  choices: string[] | undefined,
+  secret: boolean,
+): OperatorPrompt {
+  return {
+    kind: "human",
+    humanKind: kind,
+    prompt,
+    ...(kind === "choose" && choices ? { choices } : {}),
+    ...(secret ? { secret: true } : {}),
+  };
+}
+
+/** Error prefixes of a wait that a person or the caller ended on purpose. */
+const ABORTED_PREFIXES = [`${HUMAN_ABORTED}:`, `${HUMAN_CANCELLED}:`, "operator-aborted:"];
+
+/** The result of a wait that ended without an answer. An abort or a cancel
+ *  carries `aborted: true`, so a caller that only checks `timedOut` cannot
+ *  read it as a completed acknowledge. */
+function failedWait(kind: string, e: unknown): Record<string, unknown> {
+  const message = e instanceof Error ? e.message : String(e);
+  const timedOut = e instanceof Error && message.includes("timed out");
+  const aborted = ABORTED_PREFIXES.some((p) => message.startsWith(p));
+  return {
+    kind,
+    value: null,
+    timedOut,
+    ...(aborted ? { aborted: true } : {}),
+    error: timedOut ? undefined : message,
+  };
 }
 
 /** Build the DevTools-prompt body for an `await_human` call. Extracting the
@@ -35,6 +111,21 @@ function buildAwaitHumanPrompt(
   if (kind === "input")
     return `${prompt} → ${answerHint(`__browx.input('your text', "${ticket}")`)}`;
   return `${prompt} → ${answerHint(`__browx.proceed("${ticket}")`)}`;
+}
+
+/** The stderr line for a prompt: its body and how to answer or cancel it. */
+function humanPromptLine(
+  bridge: Pick<BrowxBridge, "answerHint">,
+  ask: { kind: string; prompt: string; choices?: string[]; ticket: string },
+): string {
+  const { ticket } = ask;
+  return buildAwaitHumanPrompt(
+    ask.kind,
+    ask.prompt,
+    ask.choices,
+    (call) => bridge.answerHint(`${call}, or __browx.abort('reason', "${ticket}") to cancel`),
+    ticket,
+  );
 }
 
 /**
@@ -62,7 +153,7 @@ export function registerBatchHumanTools(
     {
       capability: "human",
       description:
-        "Ask the human a question and block until they answer: acknowledge, confirm, choose or input. Use it when a person must act (log in, clear a captcha, decide); for unattended runs use `approve_actions` instead of a long wait. The operator reads `prompt` on the server's stderr and answers from DevTools, in the `browxai-<random>` console context the prompt names (an isolated world that page scripts cannot reach):\n  - `acknowledge`: `__browx.proceed(ticket)`\n  - `confirm`: `__browx.confirm(true|false, ticket)`\n  - `choose`: `__browx.choose(<index-into-choices>, ticket)`\n  - `input`: `__browx.input('typed text', ticket)`\nThe world name and the per-prompt `ticket` are printed with the prompt; an answer without the current ticket is dropped. With the `operator-channel` capability (off by default) and a socket, the prompt goes to the host daemon on that socket, only the daemon's answer counts, and DevTools answers are ignored. An unanswered prompt is denied at its timeout; an operator abort returns an `error` starting `operator-aborted`. Returns `{ kind, value, timedOut }`. For a password, a one-time code or another secret, pass `kind:\"input\"` with `secret:true` (needs the `secrets` capability, off by default): the app on the operator channel shows a masked field, the answer is registered as a secret named `secretName` (default `HUMAN_SECRET`), and `value` is the `<NAME>` alias, never the typed text. `fill({value:\"<NAME>\"})` then types it, and every output shows `<NAME>` in its place. On engines without CDP (firefox, webkit, safari, the native engines) there is no isolated world, so it returns at once with an `error` starting `no-human-channel`.",
+        "Ask the human a question and block until they answer: acknowledge, confirm, choose or input. Use it when a person must act (log in, clear a captcha, decide); for unattended runs use `approve_actions` instead of a long wait. The operator reads `prompt` on the server's stderr and answers from DevTools, in the `browxai-<random>` console context the prompt names (an isolated world that page scripts cannot reach):\n  - `acknowledge`: `__browx.proceed(ticket)`\n  - `confirm`: `__browx.confirm(true|false, ticket)`\n  - `choose`: `__browx.choose(<index-into-choices>, ticket)`\n  - `input`: `__browx.input('typed text', ticket)`\nThe world name and the per-prompt `ticket` are printed with the prompt; an answer without the current ticket is dropped. On a CDP engine with the operator channel off, the session's tab also shows a panel with the prompt and buttons while it waits, so the person can answer with a click; never click, press or type into it yourself, and your reads do not show it. With the `operator-channel` capability (off by default) and a socket, the prompt goes to the host daemon on that socket, only the daemon's answer counts, and DevTools answers are ignored. An unanswered prompt is denied at its timeout. The person can cancel with `__browx.abort('reason', ticket)` from DevTools, which returns an `error` starting `human-aborted`; an operator abort returns one starting `operator-aborted`. Cancelling this call (interrupting the agent) ends the wait and withdraws the operator request. While it waits, the session's input, navigation and script tools refuse with `human-prompt-pending`; reads still run. An `acknowledge` wait also ends on its own when the page shows it is done (`until`, default `\"auto\"`: arms only when a sign-in surface is on the page at ask time, and completes once sign-in looks finished and the page settled for 2 s; MFA and redirect chains keep it pending). The person's Done or cancel always ends it at once; with the panel up, detection first shows the person a 3 s countdown with a Not yet button that keeps the wait open. Returns `{ kind, value, timedOut, completedBy, via, detected }`: `completedBy` is `\"person\"` when a person answered, with `via` `devtools`, `control` (the in-page panel) or `operator`; it is `\"detected\"` when detection ended the wait, with `detected: { rule, url }` (`url` is origin plus path) and no `via`; both are absent on a timeout or error. A detected completion is not a person's answer: check the page (`snapshot` or a `verify_*`) before going on. For a password, a one-time code or another secret, pass `kind:\"input\"` with `secret:true` (needs the `secrets` capability, off by default): the app on the operator channel shows a masked field, the answer is registered as a secret named `secretName` (default `HUMAN_SECRET`), and `value` is the `<NAME>` alias, never the typed text. `fill({value:\"<NAME>\"})` then types it, and every output shows `<NAME>` in its place. On engines without CDP (firefox, webkit, safari, the native engines) there is no isolated world, so it returns at once with an `error` starting `no-human-channel`.",
       inputSchema: {
         kind: z
           .enum(["acknowledge", "confirm", "choose", "input"])
@@ -102,53 +193,75 @@ export function registerBatchHumanTools(
           .describe(
             "With `secret:true`: the alias the answer is registered under (default `HUMAN_SECRET`). Uppercase letters, digits and underscores. Registering a name again replaces its value.",
           ),
+        until: untilSchema(z),
         ...SESSION_ARG,
       },
     },
-    async ({ kind, prompt, choices, timeoutMs, secret, secretName, session }) => {
-      const refused = awaitHumanPrecheck(
-        gateCheck,
-        (error) => jsonResult({ kind, value: null, timedOut: false, error }),
-        { kind, secret, secretName },
-      );
+    async (
+      { kind, prompt, choices, timeoutMs, secret, secretName, until, session },
+      { signal } = {},
+    ) => {
+      const refuse = (error: string) => jsonResult({ kind, value: null, timedOut: false, error });
+      const refused = awaitHumanPrecheck(gateCheck, refuse, { kind, secret, secretName });
       if (refused) return refused;
+      // `until` on a decision is refused here, before anyone is asked.
+      const resolved = resolveUntil(kind, until);
+      if ("error" in resolved) return refuse(resolved.error);
       const e = await entryFor(session);
-      // kill the only infinite path. 0/unset → 5min human-paced default,
-      // hard-capped at 1h. await_human is human-paced — NOT under the 5s
-      // action default — but never unbounded.
-      const humanMs = Math.min(timeoutMs && timeoutMs > 0 ? timeoutMs : 300_000, 3_600_000);
+      const humanMs = humanWindowMs(timeoutMs);
       const ticket = e.bridge.newTicket();
-      const promptBody = buildAwaitHumanPrompt(
-        kind,
-        prompt,
-        choices,
-        (call) => e.bridge.answerHint(call),
-        ticket,
+      // The session's input, navigation and script tools refuse until this
+      // returns, so only the person acts on the page while it waits. A held
+      // call already running could still press the page, so the prompt starts
+      // only once none is, in the same tick as the last check. A cancel during
+      // that wait ends the call before anyone is asked.
+      const begun = await startWhenIdle(
+        heldCallsFor(host.registry),
+        e.id,
+        () => beginHumanPrompt(e, { kind, ticket }),
+        { signal },
       );
-      log.info(`await_human (${kind}): ${promptBody}`);
-      const signalName = kind === "acknowledge" ? "proceed" : "respond";
+      if ("busy" in begun) return refuse(begun.busy);
+      if ("cancelled" in begun) return jsonResult(failedWait(kind, new Error(begun.cancelled)));
+      const release = begun.started;
+      const ask = { kind, prompt, choices, secret, ticket };
       try {
-        const sig = await e.bridge.awaitSignal(signalName, humanMs, ticket, {
-          kind: "human",
-          humanKind: kind,
-          prompt,
-          ...(kind === "choose" && choices ? { choices } : {}),
-          ...(secret ? { secret: true } : {}),
+        // Detection starts once the prompt has begun, so its ask-time look at
+        // the page comes after every held call ended. The watch stops however
+        // the wait ends, a throw anywhere included.
+        return await withUntilWatch(e, resolved.spec, refuse, async (watch) => {
+          const detecting = watch ? " (ends on its own once the page shows it is done)" : "";
+          log.info(`await_human (${kind}): ${humanPromptLine(e.bridge, ask)}${detecting}`);
+          const signalName = kind === "acknowledge" ? "proceed" : "respond";
+          try {
+            const sig = await withHumanControl(e.bridge, ask, () => {
+              const asked = e.bridge.awaitSignal(
+                signalName,
+                humanMs,
+                ticket,
+                operatorPrompt(kind, prompt, choices, secret),
+                { signal, abortable: true },
+              );
+              if (watch) endWhenDetected(e.bridge, ticket, watch);
+              return asked;
+            });
+            const value = signalValue(kind, sig.data);
+            const by = answeredBy(sig);
+            if (secret) {
+              const hidden = secretAnswer(
+                e.secrets,
+                secretName ?? DEFAULT_HUMAN_SECRET_NAME,
+                value,
+              );
+              return jsonResult({ kind, ...hidden, timedOut: false, ...by });
+            }
+            return jsonResult({ kind, value, timedOut: false, ...by });
+          } catch (e) {
+            return jsonResult(failedWait(kind, e));
+          }
         });
-        const value = signalValue(kind, sig.data);
-        if (secret) {
-          const hidden = secretAnswer(e.secrets, secretName ?? DEFAULT_HUMAN_SECRET_NAME, value);
-          return jsonResult({ kind, ...hidden, timedOut: false });
-        }
-        return jsonResult({ kind, value, timedOut: false });
-      } catch (e) {
-        const timedOut = e instanceof Error && e.message.includes("timed out");
-        return jsonResult({
-          kind,
-          value: null,
-          timedOut,
-          error: timedOut ? undefined : e instanceof Error ? e.message : String(e),
-        });
+      } finally {
+        release();
       }
     },
   );

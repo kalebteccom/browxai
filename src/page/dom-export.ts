@@ -34,6 +34,7 @@
 import { resolve as resolvePath, dirname } from "node:path";
 import { mkdirSync, writeFileSync, statSync } from "node:fs";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
+import { dropControlEntries, stripControlHosts } from "../helper/human-control-filter.js";
 
 export type DomExportFormat = "html" | "jsonl";
 
@@ -194,6 +195,9 @@ export async function domExport(
     mode: format,
     includeShadow,
   });
+  // The await_human control's empty host element is browxai's, not the page's.
+  if (walked.html) walked.html = stripControlHosts(walked.html);
+  if (walked.nodes) walked.nodes = dropControlEntries(walked.nodes);
 
   const warnings: string[] = [
     "dom_export output is UNMASKED — secrets-masking would corrupt the dump (literal-substring substitution breaks inline JSON / CSS / binary bytes). Treat the dump as sensitive material, same posture as page_archive / dump_storage_state.",

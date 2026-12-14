@@ -14,8 +14,13 @@
 export const MUST_RUN_KEYSTONES: readonly string[] = [
   "test/keystone/action-row-evidence.keystone.test.ts",
   "test/keystone/attached-pool.keystone.test.ts",
+  "test/keystone/auth-surface.keystone.test.ts",
+  "test/keystone/await-human-until.keystone.test.ts",
   "test/keystone/byob-hold.keystone.test.ts",
   "test/keystone/caches-put-sw.keystone.test.ts",
+  "test/keystone/human-control-countdown.keystone.test.ts",
+  "test/keystone/human-control-reads.keystone.test.ts",
+  "test/keystone/human-control.keystone.test.ts",
   "test/keystone/navigate-scheme.keystone.test.ts",
   "test/keystone/replay-dom.keystone.test.ts",
   "test/keystone/replay-player.keystone.test.ts",

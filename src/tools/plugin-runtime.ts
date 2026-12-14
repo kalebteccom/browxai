@@ -15,6 +15,8 @@ import { isRunningInMacosApp } from "../util/app-context.js";
 import { log } from "../util/logging.js";
 import type { ToolHost, ToolResponse } from "./host.js";
 import { capabilityDisabledHint } from "./capability-hint.js";
+import { HUMAN_HOLD_CAPABILITIES } from "./human-hold.js";
+import { enterHeldCall, heldCallsFor, type HeldCallDeps } from "./human-hold-inflight.js";
 import { activeSecretRegistries, maskToolResponse } from "./host-egress-mask.js";
 import { docsUrl } from "../util/docs-links.js";
 import { errorResult, jsonResult, type TextResponse } from "./json-result.js";
@@ -117,6 +119,15 @@ export async function wirePluginRuntime(
   // check pipeline. We can't reuse the core `gateCheck` directly — it
   // consults `TOOL_CAPABILITY` for the core surface only. The wrapper
   // injected on every plugin tool registration does the check inline.
+  const heldCalls: HeldCallDeps = {
+    peek: (id) => host.registry.peek(id),
+    list: () => host.registry.list(),
+    // Read on use: only a held plugin tool needs it.
+    get calls() {
+      return heldCallsFor(host.registry);
+    },
+  };
+
   const pluginGate = (toolName: string): TextResponse | null => {
     const declared = pluginToolCapabilities.get(toolName) ?? [];
     const cap = declared.find((c) => !caps.enabled.has(c));
@@ -150,6 +161,7 @@ export async function wirePluginRuntime(
     // and fails the plugin's load, leaving no half-registered tool behind.
     const input = toToolInput(name, def.inputSchema);
     const argSchema = pluginArgSchema(input);
+    const heldCapability = heldCapabilityOf(capabilities as readonly Capability[]);
     pluginToolCapabilities.set(name, capabilities as readonly Capability[]);
     // Every declared capability, since the plugin gate refuses when any one is off.
     notePluginTool?.(name, capabilities as readonly Capability[]);
@@ -167,6 +179,9 @@ export async function wirePluginRuntime(
       const startedAt = Date.now();
       const gated = pluginGate(name);
       if (gated) return gated;
+      // A plugin whose capabilities can drive input refuses while a person
+      // answers an await_human prompt on the session the call names. Its
+      // `api.callTool` calls land on core wrappers, which check again.
       // The MCP wire parses arguments before dispatch, but `batch`, another
       // plugin's `api.callTool` and the SDK transports call this directly, so
       // the declared schema is applied here for every caller.
@@ -176,6 +191,11 @@ export async function wirePluginRuntime(
           `${name}: the arguments do not match the tool's input schema.\n${z.prettifyError(parsed.error)}`,
         );
       }
+      // Counted as running until the handler returns, so await_human waits.
+      const admitted = heldCapability
+        ? enterHeldCall(name, args, heldCapability, heldCalls)
+        : { leave: () => undefined };
+      if ("refused" in admitted) return admitted.refused;
       let inner: PluginToolResponse;
       try {
         inner = await handler(parsed ? parsed.data : args);
@@ -184,6 +204,8 @@ export async function wirePluginRuntime(
           ok: false,
           error: `plugin tool "${name}" threw: ${e instanceof Error ? e.message : String(e)}`,
         });
+      } finally {
+        admitted.leave();
       }
       // PluginToolResponse content items match ToolResponse exactly — same
       // shape, kept as parallel types only to draw the API boundary. The text,
@@ -363,4 +385,11 @@ export async function wirePluginRuntime(
   );
 
   return pluginRecords;
+}
+
+/** The held capability a plugin declared (`native-desktop` first, since it is
+ *  held server-wide), or undefined when it declared none. */
+function heldCapabilityOf(capabilities: readonly Capability[]): Capability | undefined {
+  if (capabilities.includes("native-desktop")) return "native-desktop";
+  return capabilities.find((c) => HUMAN_HOLD_CAPABILITIES.has(c));
 }

@@ -1768,6 +1768,31 @@ export const EN = {
   "updates.notes.accessibility": "Release notes for Browxai {version}",
   "updates.months": "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec",
 
+  "prompt.human.control.region": "Browxai prompt",
+  "prompt.human.control.brand": "From Browxai. Only you can answer this.",
+  "prompt.human.control.title.acknowledge": "An AI is waiting for you",
+  "prompt.human.control.title.confirm": "An AI needs a yes or no",
+  "prompt.human.control.title.choose": "An AI needs you to choose",
+  "prompt.human.control.title.input": "An AI needs an answer",
+  "prompt.human.control.button.done": "Done",
+  "prompt.human.control.button.cancel": "Cancel",
+  "prompt.human.control.button.yes": "Yes",
+  "prompt.human.control.button.no": "No",
+  "prompt.human.control.button.ok": "OK",
+  "prompt.human.control.choice": "Choice",
+  "prompt.human.control.field": "Your answer",
+  "prompt.human.control.notice.input":
+    "This page can see what you type here. Don't type a password.",
+  "prompt.human.control.notice.secret":
+    "This answer is secret, so there is no field here. In DevTools, pick the {world} console context and call {call}.",
+  "prompt.human.control.click-again": "That click didn't count. Click again.",
+  "prompt.human.control.sent": "Sent.",
+  "prompt.human.control.cue": "Check phrase: {cue}",
+  "prompt.human.control.inert":
+    "A dialog on the page blocks these buttons. Close it, or answer in DevTools.",
+  "prompt.human.control.button.not-yet": "Not yet",
+  "prompt.human.control.countdown": "Sign-in detected, continuing in {seconds} s",
+
   ...DESKTOP_EN,
 } as const satisfies Readonly<Record<string, string>>;
 

@@ -59,7 +59,7 @@ export function createClientServer(browxai: ClientHandlers): McpServer {
         }),
       ),
   }));
-  mcp.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
+  mcp.setRequestHandler(CallToolRequestSchema, async (request, extra): Promise<CallToolResult> => {
     // The wire form masks a thrown error's message for registered secrets, as the stdio
     // server does. `handlers` throws, so an error message would skip the mask. A plugin
     // tool has no wire entry and catches its own errors.
@@ -77,7 +77,9 @@ export function createClientServer(browxai: ClientHandlers): McpServer {
         content: [{ type: "text", text: `browxai: unknown tool "${name}"` }],
       };
     }
-    return await handler(request.params.arguments ?? {});
+    // The request's signal aborts on `notifications/cancelled` (a `browxai bridge`
+    // passes the client's cancel on), so a pending `await_human` ends with it.
+    return await handler(request.params.arguments ?? {}, { signal: extra.signal });
   });
   return mcp;
 }

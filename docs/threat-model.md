@@ -365,10 +365,251 @@ neither may the agent the hooks exist to hold back. Defenses:
 - **Attached sessions wire only their own tab.** A shared attached browser holds
   other sessions' tabs, so a bridge wires its leased tab and popups opened from
   it, never a neighbour's.
+- **Cancelling a prompt answers nothing.** `__browx.abort(reason, ticket)` from
+  the isolated world ends the matching `await_human` wait with an `error`
+  starting `human-aborted`. It travels the same binding as an answer, so page
+  scripts cannot send it, and it needs the prompt's ticket. It never answers a
+  confirm hook or an `ask-human` policy: those waits ignore it, and they fail
+  closed on a timeout as before. When the MCP client cancels the `await_human`
+  call, the wait ends with it and leaves no waiter behind; on the operator
+  channel browxai sends `resolved` with outcome `aborted`. Both outcomes give
+  the agent less than a timeout would, and neither opens a gate. The cancel
+  reason reaches the agent as one line of at most 200 characters, with control
+  characters removed.
+- **The agent cannot act on a session while a person is asked.** Playwright
+  clicks and key presses go through CDP `Input.dispatch*`, which the renderer
+  marks trusted, so the agent's own tools could press a control meant for the
+  person. While `await_human` waits on a session, every tool on it under
+  `action`, `navigation`, `eval`, `file-io`, `clipboard`, `canvas`,
+  `extensions`, `device-emulation`, `native-device` or `native-desktop` refuses
+  with `human-prompt-pending`. The check runs in the `register` wrapper every
+  caller goes through (the MCP wire, `batch`, the composing tools, the SDK and
+  `browxai serve`), and in the plugin-tool wrapper for a plugin that declares
+  one of those capabilities. Reads still run. Which tools are held derives from
+  each registration's capability, and
+  `test/architecture/human-hold-completeness.test.ts` fails when a capability
+  or a tool under a held capability is not classified, or when a held tool
+  takes no `session`.
+- **A held call already running when the prompt would start.** A held call
+  that passed the check before the prompt began can still be waiting inside
+  its handler (a `click` waiting up to an hour for its element, or an attached
+  session's call waiting on its `byob_action` confirm), and would then send
+  trusted input while the person signs in. Playwright offers no hook between
+  its wait and its `Input.dispatch*`, and browxai's input paths have no single
+  choke point to re-check at, so the hold counts every held call from its
+  check until its handler returns. `await_human` waits up to 2 seconds for the
+  calls that could reach its session to finish, then registers the prompt in
+  the same tick as its last check; when they are still running it refuses with
+  `session-busy` and asks nobody.
+- **Desktop input is held server-wide.** A `native-desktop` tool sends OS input,
+  which can land in the managed browser's window whatever session it names. So
+  every held `native-desktop` tool refuses while a prompt is pending on any
+  session of the server, and a running one makes `await_human` on any session
+  wait or refuse as above.
+- Residuals of the hold: it covers the session a call names, so a tool on
+  another session of the same browser (an attached session's neighbour tab)
+  is not held by it. Capture started before the prompt keeps running during
+  it, by design: `start_har`, `screenshot_on`, `screenshot_schedule`, an
+  installed `route` and the recorder observe the page and send no input.
+  `device_shutdown` has `humanHold: false` because it takes no session; it can
+  stop an emulator, which only lets the agent cut short its own prompt.
+- **Detection ends an acknowledge and nothing else.** `await_human` ends an
+  `acknowledge` wait when the page looks done: `until:"auto"` (the default,
+  armed only when a sign-in surface is on a session page at ask time) or the
+  agent's `until` conditions (URL glob, URL left, cookie name, selector
+  visible or gone), after a settle window that restarts on every main-frame
+  navigation and document request. An `acknowledge` carries no decision, and
+  no gate waits on one: the confirm hooks and every `ask-human` policy wait on
+  a confirm value. `until` on `confirm`, `choose` or `input` is refused before
+  anyone is asked, and `BrowxBridge.completeDetected` refuses any wait whose
+  kind is not `acknowledge` (the hooks and policies included). Only
+  `await_human` calls it; `test/architecture/detected-completion-callers.test.ts`
+  pins that. An agent that passes a condition true at once has chosen not to
+  wait, the same as not calling `await_human`. Detection answers nothing on
+  anyone's behalf.
+  - **What ending early releases.** The pending-prompt hold above waits on the
+    `acknowledge`. When detection ends it, the hold ends with it, so the agent
+    gets the session's input, navigation and script tools back while the
+    person may still be typing on the page or about to click.
+  - **What a hostile page can do.** A page controls its own URL, DOM and
+    cookies. It can remove its sign-in field after a `pushState` to a new path,
+    redirect to a path that matches an agent's `urlMatches`, set a cookie with
+    the named name, or show and hide elements to satisfy a selector condition.
+    The harm is the agent continuing early, with `completedBy: "detected"`;
+    never a decision answered, a confirm hook passed or a policy moved.
+  - **What the probe cannot see.** The `"auto"` probe walks the document, open
+    shadow roots and same-origin iframes. Cross-origin iframes and closed
+    shadow roots are not walked, so a one-time-code step inside one does not
+    hold the wait. A walk cut at its 20,000-node bound reports unknown, which
+    never completes a wait, and a page whose probes keep failing stops being
+    probed after eight failures in a row, which also never completes one.
+    Payment card fields (`autocomplete="cc-*"`, CVV, CVC, CSC or card security
+    code names) do not count as a sign-in surface, so a checkout does not arm.
+  - **What leaves the page.** The probe returns counts and booleans. A cookie
+    condition considers only the cookies a request to the current page would
+    carry, matches them by name, and refuses a `domain` outside the asking
+    page's site; on an attached session, where the cookie tools need
+    `byob_action` approval, `until.cookie` is refused. The result carries the
+    rule and the page's origin plus path, with token-shaped path segments as
+    `:id`. The stderr line names the rule only; no query, cookie value or field
+    value reaches a result or a log. `urlMatches` compiles to an automaton
+    with no backtracking, and an origin plus path over 8 KB never matches, so
+    a page-set path cannot stall the server.
+  - **Override and channel.** On the operator channel the request is withdrawn
+    with `resolved` outcome `detected`; `Browxai.app` takes its card down and
+    says sign-in was detected. On the DevTools path, while the in-page control
+    below is drawn, it holds the detection for a 3 s countdown ("Sign-in
+    detected, continuing in 3 s") with a Not yet button. Not yet is a control
+    click like any other, under every rule below, and the bridge takes it only
+    when it carries the prompt's control token. Page script cannot send it. A
+    person at DevTools can find the token in the isolated world and veto,
+    which is fine: that is a person. A veto only keeps the wait open for the
+    person, and detection stays off for the rest of that wait. A document
+    drawn mid-countdown (a navigation, a redirect, a popup) shows the rest of
+    the countdown and Not yet. When the countdown runs out, the wait ends only
+    if the detection still holds: a navigation, a document request or a probe
+    that no longer holds since it fired (a login that moved on to an MFA step)
+    makes it lapse, the wait stays open, and the watch needs a fresh settle
+    window to fire again. When the control is not drawn (it gave up, or the
+    engine draws nothing) the wait ends at once. Detection starts only once
+    the prompt began, after every held call on the session ended, so its
+    ask-time look at the page sees what the person will see.
+
+  Residuals: a page can end a person's `acknowledge` early, and with it the
+  input hold, so the agent may act on the session while the person is still
+  on it. The tool tells the agent to check the page before going on. When a
+  person must decide something on the page (a checkout, an account picker on
+  a page that navigates by itself), pass `until: "none"`, or explicit
+  conditions that the decision itself brings about.
+
+- **The in-page `await_human` control answers only for a person's click.**
+  While an `await_human` waits with the operator channel off, the session's tabs
+  show a control (RFC 0029). It is one host element with a random tag in the top
+  layer (`popover="manual"`), holding a closed shadow root, built and listened to
+  from the session's isolated world. The page shares the DOM with it but not its
+  listeners or the `__browx` helper it answers through, and cannot reach into the
+  closed root (`shadowRoot` is null, a second `attachShadow` throws, a custom
+  element upgrade of the tag gets no internals). The page cannot restyle it
+  either: every `:host` rule is `!important` behind `all: initial`, and an
+  important rule from inside a shadow tree beats the page's, so a page rule
+  that fades, crops, moves, flips (`direction: rtl`) or recolours the control
+  has no effect. A pointer click counts only when all of these hold:
+  - it is `isTrusted`, so `element.click()`, `dispatchEvent` and synthetic key
+    events do nothing;
+  - the pointer went down, came up and clicked on the same button, and had
+    rested on that button for 600 ms before it went down, so a page that swaps
+    buttons under the cursor, or a window that covered the tab until the first
+    click of a double-click, gets nothing;
+  - at least 600 ms passed since the control was last shown, moved, resized,
+    re-added or brought back into view, and since the window last gained or
+    lost focus, changed visibility, was shown from the back-forward cache,
+    resized or moved on the screen (what a window or picture-in-picture over the
+    tab changes, which the observer below cannot see);
+  - Chromium's occlusion-aware `IntersectionObserver` (`trackVisibility`) last
+    reported the whole panel visible (at least 99 % in view), and a hit test at
+    the click lands on the host.
+
+  The answer then waits 250 ms and two frames, and is dropped if the observer
+  reported the panel hidden, or the window changed, in that time. A key counts
+  only on the button focus reached at least 600 ms earlier (Escape cancels the
+  same way), and focus moving inside the control re-arms it. Its window capture
+  listeners register at document start in the isolated world, before any page
+  script, so a page listener that stops propagation cannot hide a click on a
+  document loaded after the session was wired. It is drawn in the top frame of
+  each of the session's tabs and of popups opened from them, under the same
+  rules, exists only while the prompt is pending, and is never drawn for a
+  confirm hook, an `ask-human` policy or with the operator channel on. Its
+  styles are a constructed stylesheet and its nodes come from `createElement`
+  and plain attributes, so a strict `style-src` or Trusted Types page has nothing
+  to block. The agent's prompt is shown on one line with control and format
+  characters removed, so bidi overrides cannot reorder it. The control shows a
+  per-session check phrase (a word, an emoji and a number) that browxai also
+  prints on stderr with the prompt; the page cannot read it from the closed
+  root. Chromium's `window.find()` from the page's main world does match text
+  inside a closed shadow root, which would let a page test guesses of the
+  phrase (a few thousand combinations) or of the prompt. So the control holds
+  no text nodes for them: every label, the phrase, the prompt and the choices
+  are drawn through CSS generated content (`content: attr(data-text)`), which
+  `find()` does not match and screen readers still read. A choice in the list
+  is an `<option>`, which `find()` does not match either. The status line
+  ("Sent.", the countdown) is a text node, and holds nothing the page does not
+  know. The agent's prompt and choices go through the session's secret
+  masker before they reach the page, as on stderr and the operator card, so a
+  registered value shows as its `<NAME>` alias. A page that fights the control (20 changes in 10 s) makes it give up:
+  it comes down, refuses every click, is not drawn again for that prompt on
+  any document, and stderr says to answer from DevTools. A page modal dialog
+  makes the control inert; it then says so in the panel. The agent's reads
+  leave it out: the CDP accessibility tree (`snapshot`, `find`, `text_search`)
+  and the CDP pierced document (`includeShadow:"closed"`, `shadow_trees`) drop
+  the host by its node identity wherever the page moves it, `dom_export`,
+  `element_export`, `page_archive` and the rrweb stream drop the empty host
+  element (a page element that carries the same tag but has content is kept),
+  and `screenshot`, `screenshot_on`, `screenshot_schedule`, `screenshot_marks`,
+  `point_probe`'s crop and `pdf_save` hide it for the capture (overlapping
+  captures share one hide). When the session closes mid-prompt the control is
+  taken down first. Each answer the control sends carries a random token
+  minted for that prompt, and browxai reports the answer `via: "control"` only
+  when the token matches; any other answer from the isolated world is
+  `via: "devtools"`. The token lives in the isolated world, so the page cannot
+  read or send it. A person at DevTools can find it in that world, which is
+  still a person. `via` changes no result; the bridge acts on `control` only
+  to accept a Not yet. Residuals:
+  - The agent's own `click`, `press`, `mouse_*` and `touch_*` tools send input
+    the renderer marks trusted, so they could press it. The pending-prompt hold
+    above refuses them on the session, and every `native-desktop` input tool
+    server-wide, while the prompt is pending. However the wait ends, the
+    control is taken down before the hold lifts.
+  - Input the hold does not see can press it too: OS input from outside
+    browxai, and any other CDP client on an attached Chrome (a second MCP
+    server such as chrome-devtools-mcp or Playwright MCP, or an extension with
+    the `debugger` permission), which can also evaluate in the isolated world.
+    That is the same-user CDP residual the human channel already carries.
+  - The page sees the host element and its random tag while a prompt is
+    pending, so a bot detector that scans the DOM during a login can notice it.
+  - Spoofing: the page can hide nothing of the real control, but it can draw a
+    look-alike next to it. The look-alike answers nothing; a person who clicks
+    it is not answering, and the check phrase is how they can tell the two
+    apart.
+  - The page can deny service: cover the control, fight it until it gives up,
+    show a modal dialog, or keep its window changing. The control then stops
+    accepting clicks and the prompt is answered from DevTools or times out. A
+    cover or popover shown over it brings it back to the top of the top layer
+    at most once a second, and each time it re-arms.
+  - The agent can deny service too: a loop of `screenshot` or another capture
+    hides and re-shows the control for each capture, and each re-show re-arms
+    it, so Done, Cancel and Not yet stop counting while the loop runs. During
+    a countdown that forces a detected end. The agent gains nothing it could
+    not get by passing an `until` that holds at once, and the person can
+    still answer from DevTools.
+  - A counted click is still a click in the page: the page gets transient user
+    activation from it (it may open a popup, write the clipboard or start
+    picture-in-picture), and a window listener sees a click whose target is the
+    host and whose coordinates tell it which button was pressed.
+  - Plain `input` keystrokes are visible to the page's key listeners, and the
+    control says so. A secret `input` shows no field.
+  - The visibility observer samples at most every 100 ms. A cover shown only
+    between two samples is not seen; the re-arm on every hidden report, the
+    600 ms rest on the button and the settle wait after the click narrow that
+    window.
+  - An OS window over the tab that causes no focus, visibility, resize or move
+    event in it is not seen; the pointer-rest rule still requires the pointer
+    to have moved over the button inside the tab for 600 ms.
+  - Video recordings are not filtered: a video shows the control.
 
 Pinned by `test/keystone/human-channel.keystone.test.ts` (real Chromium, plus
-the firefox and webkit refusals), `test/keystone/approval-config-gate.keystone.test.ts`
-and `test/keystone/ask-human-gate.keystone.test.ts`.
+the firefox and webkit refusals), `test/keystone/await-human-until.keystone.test.ts`
+(detection, refusals, the countdown override, the operator outcome),
+`test/keystone/approval-config-gate.keystone.test.ts`,
+`test/keystone/ask-human-gate.keystone.test.ts`, for the cancel and the hold
+`test/keystone/await-human-cancel.keystone.test.ts` and
+`test/keystone/human-hold.keystone.test.ts`, and for the in-page control
+`test/keystone/human-control.keystone.test.ts`,
+`test/keystone/human-control-countdown.keystone.test.ts` (countdown, Not yet,
+`via`) and `test/keystone/human-control-reads.keystone.test.ts`. Headless Chromium cannot
+put another OS window over a tab, so the keystones send the focus, blur,
+visibility and resize events such a window causes; the manual checklist
+`docs/ai-context/testing/await-human-control-manual-checks.md` covers real
+windows.
 
 Anything that runs in the page's main world with the agent's authority, such as
 `eval_js` under the `eval` capability, still cannot reach the isolated world.

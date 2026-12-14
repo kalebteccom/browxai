@@ -6,6 +6,7 @@
 import type { CDPSession } from "playwright-core";
 import { elementKey, RefRegistry } from "./refs.js";
 import { buildDomIndex, type DomIndex } from "./dom-index.js";
+import { withoutControlAxNodes } from "../helper/human-control-filter.js";
 
 // The node shape, the walk-depth cap and the pure `walk()` live on the
 // vendor-free leaf `a11y-types.ts` so the SnapshotSubstrate port can name
@@ -113,7 +114,10 @@ export async function getA11yTree(
 ): Promise<A11yNode | null> {
   // Enable is idempotent; safe to call repeatedly.
   await cdp.send("Accessibility.enable");
-  const { nodes } = (await cdp.send("Accessibility.getFullAXTree")) as { nodes: RawAXNode[] };
+  const raw = (await cdp.send("Accessibility.getFullAXTree")) as { nodes: RawAXNode[] };
+  // The await_human control and everything in its closed shadow root never
+  // reach the agent: it answers a person, so the agent has no use for it.
+  const nodes = await withoutControlAxNodes(cdp, raw.nodes);
   if (!nodes.length) return null;
 
   const byId = new Map<string, RawAXNode>(nodes.map((n) => [n.nodeId, n]));
