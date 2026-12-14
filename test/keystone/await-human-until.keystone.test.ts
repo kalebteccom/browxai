@@ -83,6 +83,12 @@ const ROUTES: Record<string, (res: ServerResponse) => void> = {
     html(r, later(800, `location.href = "/home";`, "<p>Pick an account</p>")),
   "GET /cookie-later": (r) =>
     html(r, later(1_000, `document.cookie = "sid=${COOKIE_VALUE}; path=/";`, "<p>waiting</p>")),
+  // The cookie exists in the context but a request to this page would not carry it.
+  "GET /cookie-elsewhere": (r) =>
+    html(
+      r,
+      later(1_000, `document.cookie = "other=${COOKIE_VALUE}; path=/elsewhere";`, "<p>wait</p>"),
+    ),
   "GET /selectors": (r) =>
     html(
       r,
@@ -325,6 +331,33 @@ describeChromium("await_human until: the MCP handlers", () => {
       });
       expect(String(r.error)).toBe("await_human: until.selectorVisible is not a valid selector");
       expect(stderrLog.slice(logged).join("")).not.toContain("await_human (");
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "a cookie condition sees only what the page's own requests would carry",
+    async () => {
+      const off = await on("/home");
+      const logged = stderrLog.length;
+      const refused = await call("await_human", {
+        session: off,
+        prompt: "x",
+        until: { cookie: { name: "sid", domain: "example.com" } },
+      });
+      expect(String(refused.error)).toContain("until.cookie.domain must be the asking page's site");
+      expect(stderrLog.slice(logged).join("")).not.toContain("await_human (");
+
+      // The cookie lands in the context on another path: never seen from here.
+      const session = await on("/cookie-elsewhere");
+      const r = await call("await_human", {
+        session,
+        prompt: "Sign in",
+        timeoutMs: 5_000,
+        until: { cookie: { name: "other" }, settleMs: 500 },
+      });
+      expect(r).toMatchObject({ timedOut: true });
+      expect(r.completedBy).toBeUndefined();
     },
     KEYSTONE_TIMEOUT,
   );

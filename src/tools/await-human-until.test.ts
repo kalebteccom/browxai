@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { resolveUntil, startUntil, untilSchema } from "./await-human-until.js";
+import { resolveUntil, startUntil, untilSchema, withUntilWatch } from "./await-human-until.js";
 import { UntilSpecError, type DetectionWatch } from "../page/until-conditions.js";
 
 const schema = untilSchema(z);
@@ -105,5 +105,56 @@ describe("startUntil", () => {
       "auto",
     );
     expect(failed).toEqual({ watch: null });
+  });
+});
+
+describe("until.cookie on an attached session", () => {
+  it("is refused before a watch starts; other conditions still run", async () => {
+    const humanWatch = vi.fn(async () => fakeWatch(true));
+    const r = await startUntil({ humanWatch, mode: "attached" }, { cookie: { name: "sid" } });
+    expect(r).toHaveProperty("error");
+    expect((r as { error: string }).error).toContain("attached session");
+    expect(humanWatch).not.toHaveBeenCalled();
+    expect(await startUntil({ humanWatch, mode: "attached" }, { urlLeft: true })).toHaveProperty(
+      "watch",
+    );
+    expect(
+      await startUntil({ humanWatch, mode: "incognito" }, { cookie: { name: "sid" } }),
+    ).toHaveProperty("watch");
+  });
+});
+
+describe("withUntilWatch", () => {
+  it("stops the watch when the body throws", async () => {
+    const w = fakeWatch(true);
+    const run = withUntilWatch(
+      { humanWatch: async () => w },
+      "auto",
+      (e) => e,
+      async () => {
+        throw new Error("injected");
+      },
+    );
+    await expect(run).rejects.toThrow("injected");
+    expect(w.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops the watch after a normal end, and runs nothing on a refusal", async () => {
+    const w = fakeWatch(true);
+    const body = vi.fn(async (watch: DetectionWatch | null) => (watch === w ? "ran" : "no"));
+    expect(await withUntilWatch({ humanWatch: async () => w }, "auto", (e) => e, body)).toBe("ran");
+    expect(w.stop).toHaveBeenCalledTimes(1);
+    const refused = await withUntilWatch(
+      {
+        humanWatch: async () => {
+          throw new UntilSpecError("bad selector");
+        },
+      },
+      { selectorGone: "[[" },
+      (e) => `refused: ${e}`,
+      body,
+    );
+    expect(refused).toBe("refused: bad selector");
+    expect(body).toHaveBeenCalledTimes(1);
   });
 });

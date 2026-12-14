@@ -6,7 +6,7 @@
 // every condition the agent named holds right now (AND). Timing, the settle
 // window, lives in auth-surface-settle.ts, shared with `until:"auto"`.
 
-import { redactUrl } from "./auth-surface-rules.js";
+import { redactUrl, siteOf } from "./auth-surface-rules.js";
 import type { Detection, DetectorState } from "./auth-surface-settle.js";
 
 /** A detection watch for one wait, engine-blind. `"auto"` may not arm (no
@@ -77,23 +77,70 @@ export function namesACondition(c: UntilConditions): boolean {
   );
 }
 
-/**
- * A URL glob as a regular expression over the whole of origin plus path.
- * `**` matches any run of characters, `*` any run without a `/`, `?` one
- * character that is not a `/`. Everything else is literal.
- */
-export function urlGlobToRegExp(glob: string): RegExp {
-  let out = "";
+/** The longest origin plus path a URL glob is matched against. The page
+ *  controls its path (`pushState` can set megabytes), so a longer one counts
+ *  as not matching. */
+export const URL_GLOB_MAX_INPUT = 8_192;
+
+/** One token of a compiled URL glob. */
+type GlobToken = { lit: string } | "?" | "*" | "**";
+
+/** A compiled URL glob. `**` matches any run of characters, `*` any run
+ *  without a `/`, `?` one character that is not a `/`. Everything else is
+ *  literal. */
+export type UrlGlob = readonly GlobToken[];
+
+export function compileUrlGlob(glob: string): UrlGlob {
+  const tokens: GlobToken[] = [];
   for (let i = 0; i < glob.length; i++) {
     const ch = glob[i]!;
     if (ch === "*" && glob[i + 1] === "*") {
-      out += ".*";
-      i++;
-    } else if (ch === "*") out += "[^/]*";
-    else if (ch === "?") out += "[^/]";
-    else out += ch.replace(/[.+^${}()|[\]\\/]/g, "\\$&");
+      // `***` and longer collapse into one `**`. cap: glob.length (i only grows).
+      while (glob[i + 1] === "*") i++;
+      tokens.push("**");
+    } else if (ch === "*") tokens.push("*");
+    else if (ch === "?") tokens.push("?");
+    else tokens.push({ lit: ch });
   }
-  return new RegExp(`^${out}$`);
+  return tokens;
+}
+
+/**
+ * Match a compiled glob against the whole of `input`. A state-set simulation
+ * of the glob as an automaton, with no backtracking: one pass over the input,
+ * each step touching every pattern position at most twice, so the cost is
+ * input length times pattern length whatever the input holds. Input over
+ * `URL_GLOB_MAX_INPUT` does not match.
+ */
+export function urlGlobMatches(glob: UrlGlob, input: string): boolean {
+  if (input.length > URL_GLOB_MAX_INPUT) return false;
+  const m = glob.length;
+  let states = new Uint8Array(m + 1);
+  let next = new Uint8Array(m + 1);
+  const close = (s: Uint8Array): void => {
+    // A star matches the empty run: reaching it also reaches the token after.
+    for (let j = 0; j < m; j++)
+      if (s[j] && typeof glob[j] === "string" && glob[j] !== "?") s[j + 1] = 1;
+  };
+  states[0] = 1;
+  close(states);
+  for (let i = 0; i < input.length; i++) {
+    const c = input[i]!;
+    next.fill(0);
+    let alive = false;
+    for (let j = 0; j < m; j++) {
+      if (!states[j]) continue;
+      const t = glob[j]!;
+      if (t === "**" || (t === "*" && c !== "/")) next[j] = 1;
+      else if ((t === "?" && c !== "/") || (typeof t === "object" && t.lit === c)) next[j + 1] = 1;
+      else continue;
+      alive = true;
+    }
+    if (!alive) return false;
+    close(next);
+    [states, next] = [next, states];
+  }
+  return states[m] === 1;
 }
 
 /** True when a cookie's domain is `want` or a subdomain of it. A leading dot
@@ -104,12 +151,25 @@ export function cookieDomainMatches(cookieDomain: string, want: string): boolean
   return have === target || have.endsWith(`.${target}`);
 }
 
+/** True when a cookie domain is the page's site (registrable domain, or the
+ *  host for an IP or a single-label name) or a subdomain of it. False for a
+ *  page with no web origin. */
+export function cookieDomainInSite(domain: string, pageUrl: string): boolean {
+  let host: string;
+  try {
+    host = new URL(siteOf(pageUrl)).hostname;
+  } catch {
+    return false;
+  }
+  return host !== "" && cookieDomainMatches(domain, host);
+}
+
 /** The rule state for one wait on structured conditions. Always armed: the
  *  agent named what done means, so there is nothing to decide at ask time. */
 export class UntilRules {
   readonly armed = true;
   private readonly startKey: string;
-  private readonly urlPattern: RegExp | null;
+  private readonly urlPattern: UrlGlob | null;
 
   constructor(
     private readonly conditions: UntilConditions,
@@ -117,12 +177,12 @@ export class UntilRules {
   ) {
     this.startKey = redactUrl(startUrl);
     this.urlPattern =
-      conditions.urlMatches !== undefined ? urlGlobToRegExp(conditions.urlMatches) : null;
+      conditions.urlMatches !== undefined ? compileUrlGlob(conditions.urlMatches) : null;
   }
 
   observe(s: UntilSnapshot): { holds: true } | { holds: false; reason: UntilHoldReason } {
     const key = redactUrl(s.currentUrl);
-    if (this.urlPattern && !this.urlPattern.test(key))
+    if (this.urlPattern && !urlGlobMatches(this.urlPattern, key))
       return { holds: false, reason: "url-not-matched" };
     if (this.conditions.urlLeft && key === this.startKey)
       return { holds: false, reason: "url-not-left" };

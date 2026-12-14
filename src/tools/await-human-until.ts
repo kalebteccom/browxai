@@ -102,10 +102,19 @@ export function resolveUntil(
  *  (detection then stays off and the person ends the wait). A selector that
  *  does not parse comes back as `{ error }`. */
 export async function startUntil(
-  e: Pick<SessionEntry, "humanWatch">,
+  e: Partial<Pick<SessionEntry, "humanWatch" | "mode">>,
   spec: UntilSpec | null,
 ): Promise<{ watch: DetectionWatch | null } | { error: string }> {
   if (spec === null || !e.humanWatch) return { watch: null };
+  // An attached session runs on the person's own browser profile, where the
+  // cookie tools need `byob_action` approval. A cookie condition would test
+  // that jar without it, so it is refused there.
+  if (e.mode === "attached" && spec !== "auto" && spec.cookie) {
+    return {
+      error:
+        "await_human: `until.cookie` is refused on an attached session: the cookie tools there need a person's approval. Use `urlMatches`, `urlLeft` or a selector condition.",
+    };
+  }
   try {
     const watch = await e.humanWatch(spec);
     if (!watch.armed) {
@@ -116,5 +125,25 @@ export async function startUntil(
   } catch (err) {
     if (err instanceof UntilSpecError) return { error: err.message };
     return { watch: null };
+  }
+}
+
+/** Start the watch, run `body` with it, and stop it however `body` ends, a
+ *  throw included. A start that refuses returns `refuse(error)` and runs
+ *  nothing. */
+export async function withUntilWatch<R>(
+  e: Partial<Pick<SessionEntry, "humanWatch" | "mode">>,
+  spec: UntilSpec | null,
+  refuse: (error: string) => R,
+  body: (watch: DetectionWatch | null) => Promise<R>,
+): Promise<R> {
+  let watch: DetectionWatch | null = null;
+  try {
+    const started = await startUntil(e, spec);
+    if ("error" in started) return refuse(started.error);
+    watch = started.watch;
+    return await body(watch);
+  } finally {
+    await watch?.stop();
   }
 }

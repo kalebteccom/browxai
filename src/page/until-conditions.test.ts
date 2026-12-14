@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   UntilRules,
+  cookieDomainInSite,
   cookieDomainMatches,
   namesACondition,
-  urlGlobToRegExp,
+  URL_GLOB_MAX_INPUT,
+  compileUrlGlob,
+  urlGlobMatches,
   type UntilConditions,
   type UntilSnapshot,
 } from "./until-conditions.js";
-import { AutoDetector, type Detection } from "./auth-surface-settle.js";
+import { AutoDetector, detectionUrl, type Detection } from "./auth-surface-settle.js";
 
 const START = "https://app.test/login?next=%2Fhome";
 const snap = (url: string, over: Partial<UntilSnapshot> = {}): UntilSnapshot => ({
@@ -18,19 +21,53 @@ const snap = (url: string, over: Partial<UntilSnapshot> = {}): UntilSnapshot => 
   ...over,
 });
 
-describe("urlGlobToRegExp", () => {
+describe("urlGlobMatches", () => {
   it.each([
     ["https://app.test/home", "https://app.test/home", true],
     ["https://app.test/home", "https://app.test/home/x", false],
     ["https://app.test/*", "https://app.test/home", true],
     ["https://app.test/*", "https://app.test/a/b", false],
     ["https://app.test/**", "https://app.test/a/b", true],
+    ["https://app.test/**", "https://app.test/", true],
     ["**/dashboard", "https://app.test/team/dashboard", true],
+    ["**/dashboard", "https://app.test/team/dashboardx", false],
+    ["https://app.test/*/settings", "https://app.test/team/settings", true],
+    ["https://app.test/*/settings", "https://app.test/a/b/settings", false],
+    ["https://app.test/**/settings", "https://app.test/a/b/settings", true],
+    ["https://app.test/*x", "https://app.test/axbx", true],
     ["https://app.test/inbox?", "https://app.test/inbox2", true],
+    ["https://app.test/inbox?", "https://app.test/inbox/", false],
     ["https://app.test/a.b", "https://app.test/axb", false],
     ["https://app.test/(x)", "https://app.test/(x)", true],
+    ["https://app.test/***", "https://app.test/a/b", true],
+    ["", "", true],
+    ["", "x", false],
   ])("%s against %s is %s", (glob, url, matches) => {
-    expect(urlGlobToRegExp(glob).test(url)).toBe(matches);
+    expect(urlGlobMatches(compileUrlGlob(glob), url)).toBe(matches);
+  });
+
+  it("stays bounded on a hostile long path with several double stars", () => {
+    const globs = [
+      "**a**a**a**b",
+      "https://app.test/**/**/**/**/done",
+      "**/*/*/*/*/*/*/x",
+      `${"*/".repeat(1_000)}z`,
+      `${"**?".repeat(600)}z`,
+    ];
+    // Just under the cap: matched, and must stay fast.
+    const near = `https://app.test/${"a/".repeat(4_080)}`.slice(0, URL_GLOB_MAX_INPUT);
+    const started = performance.now();
+    for (const g of globs) expect(urlGlobMatches(compileUrlGlob(g), near)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it("does not match anything over the input cap, without scanning it", () => {
+    const huge = `https://app.test/${"a".repeat(2_000_000)}`;
+    const started = performance.now();
+    expect(urlGlobMatches(compileUrlGlob("**"), huge)).toBe(false);
+    expect(urlGlobMatches(compileUrlGlob("**a**a**a**b"), huge)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(50);
+    expect(urlGlobMatches(compileUrlGlob("**"), "x".repeat(URL_GLOB_MAX_INPUT))).toBe(true);
   });
 });
 
@@ -44,6 +81,22 @@ describe("cookieDomainMatches", () => {
     ["app.test", "login.app.test", false],
   ])("%s for %s is %s", (have, want, ok) => {
     expect(cookieDomainMatches(have, want)).toBe(ok);
+  });
+});
+
+describe("cookieDomainInSite", () => {
+  it.each([
+    ["app.test", "https://login.app.test/x", true],
+    [".app.test", "https://app.test/", true],
+    ["login.app.test", "https://app.test/", true],
+    ["other.test", "https://app.test/", false],
+    ["test", "https://app.test/", false],
+    ["co.uk", "https://shop.example.co.uk/", false],
+    ["example.co.uk", "https://shop.example.co.uk/", true],
+    ["127.0.0.1", "http://127.0.0.1:8080/", true],
+    ["app.test", "about:blank", false],
+  ])("%s on %s is %s", (domain, url, ok) => {
+    expect(cookieDomainInSite(domain, url)).toBe(ok);
   });
 });
 
@@ -166,5 +219,23 @@ describe("the settle window on structured conditions", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(h.done()).toBeUndefined();
     expect(h.detector.inspect().reason).toBe("stopped");
+  });
+
+  it("reports token-shaped path segments as :id, and never the query", async () => {
+    const h = harness({ urlLeft: true }, 500);
+    h.set(snap("https://app.test/reset/a1b2c3d4e5f6a7b8c9d0e1f2/12345?token=x#y"));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.done()).toEqual({ rule: "until", url: "https://app.test/reset/:id/:id" });
+  });
+});
+
+describe("detectionUrl", () => {
+  it.each([
+    ["https://app.test/home?code=abc#frag", "https://app.test/home"],
+    ["https://app.test/u/550e8400-e29b-41d4-a716-446655440000", "https://app.test/u/:id"],
+    ["https://user:pw@app.test/x", "https://app.test/x"],
+    ["data:text/html,<p>secret</p>", "data:…"],
+  ])("%s → %s", (url, out) => {
+    expect(detectionUrl(url)).toBe(out);
   });
 });

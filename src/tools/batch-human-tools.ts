@@ -15,7 +15,7 @@ import type { HumanKind } from "../helper/operator-protocol.js";
 import type { DetectionWatch } from "../page/until-conditions.js";
 import { heldCallsFor, startWhenIdle } from "./human-hold-inflight.js";
 import { beginHumanPrompt } from "./human-hold.js";
-import { resolveUntil, startUntil, untilSchema } from "./await-human-until.js";
+import { resolveUntil, untilSchema, withUntilWatch } from "./await-human-until.js";
 import {
   DEFAULT_HUMAN_SECRET_NAME,
   awaitHumanPrecheck,
@@ -204,56 +204,53 @@ export function registerBatchHumanTools(
       const resolved = resolveUntil(kind, until);
       if ("error" in resolved) return refuse(resolved.error);
       const e = await entryFor(session);
-      const started = await startUntil(e, resolved.spec);
-      if ("error" in started) return refuse(started.error);
-      const { watch } = started;
-      const humanMs = humanWindowMs(timeoutMs);
-      const ticket = e.bridge.newTicket();
-      const promptBody = buildAwaitHumanPrompt(
-        kind,
-        prompt,
-        choices,
-        (call) => e.bridge.answerHint(`${call}, or __browx.abort('reason', "${ticket}") to cancel`),
-        ticket,
-      );
-      // The session's input, navigation and script tools refuse until this
-      // returns, so only the person acts on the page while it waits. A held
-      // call already running could still press the page, so the prompt starts
-      // only once none is, in the same tick as the last check.
-      const begun = await startWhenIdle(heldCallsFor(host.registry), e.id, () =>
-        beginHumanPrompt(e, { kind, ticket }),
-      );
-      if ("busy" in begun) {
-        await watch?.stop();
-        return jsonResult({ kind, value: null, timedOut: false, error: begun.busy });
-      }
-      const release = begun.started;
-      const detecting = watch ? " (ends on its own once the page shows it is done)" : "";
-      log.info(`await_human (${kind}): ${promptBody}${detecting}`);
-      const signalName = kind === "acknowledge" ? "proceed" : "respond";
-      try {
-        const asked = e.bridge.awaitSignal(
-          signalName,
-          humanMs,
+      // The watch stops however the wait ends, a throw anywhere included.
+      return withUntilWatch(e, resolved.spec, refuse, async (watch) => {
+        const humanMs = humanWindowMs(timeoutMs);
+        const ticket = e.bridge.newTicket();
+        const promptBody = buildAwaitHumanPrompt(
+          kind,
+          prompt,
+          choices,
+          (call) =>
+            e.bridge.answerHint(`${call}, or __browx.abort('reason', "${ticket}") to cancel`),
           ticket,
-          operatorPrompt(kind, prompt, choices, secret),
-          { signal, abortable: true },
         );
-        if (watch) endWhenDetected(e.bridge, ticket, watch);
-        const sig = await asked;
-        const value = signalValue(kind, sig.data);
-        const by = answeredBy(sig);
-        if (secret) {
-          const hidden = secretAnswer(e.secrets, secretName ?? DEFAULT_HUMAN_SECRET_NAME, value);
-          return jsonResult({ kind, ...hidden, timedOut: false, ...by });
+        // The session's input, navigation and script tools refuse until this
+        // returns, so only the person acts on the page while it waits. A held
+        // call already running could still press the page, so the prompt starts
+        // only once none is, in the same tick as the last check.
+        const begun = await startWhenIdle(heldCallsFor(host.registry), e.id, () =>
+          beginHumanPrompt(e, { kind, ticket }),
+        );
+        if ("busy" in begun) return refuse(begun.busy);
+        const release = begun.started;
+        const detecting = watch ? " (ends on its own once the page shows it is done)" : "";
+        log.info(`await_human (${kind}): ${promptBody}${detecting}`);
+        const signalName = kind === "acknowledge" ? "proceed" : "respond";
+        try {
+          const asked = e.bridge.awaitSignal(
+            signalName,
+            humanMs,
+            ticket,
+            operatorPrompt(kind, prompt, choices, secret),
+            { signal, abortable: true },
+          );
+          if (watch) endWhenDetected(e.bridge, ticket, watch);
+          const sig = await asked;
+          const value = signalValue(kind, sig.data);
+          const by = answeredBy(sig);
+          if (secret) {
+            const hidden = secretAnswer(e.secrets, secretName ?? DEFAULT_HUMAN_SECRET_NAME, value);
+            return jsonResult({ kind, ...hidden, timedOut: false, ...by });
+          }
+          return jsonResult({ kind, value, timedOut: false, ...by });
+        } catch (e) {
+          return jsonResult(failedWait(kind, e));
+        } finally {
+          release();
         }
-        return jsonResult({ kind, value, timedOut: false, ...by });
-      } catch (e) {
-        return jsonResult(failedWait(kind, e));
-      } finally {
-        release();
-        await watch?.stop();
-      }
+      });
     },
   );
 

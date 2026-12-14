@@ -24,6 +24,7 @@ import { followDocumentActivity } from "./document-activity.js";
 import {
   UntilRules,
   UntilSpecError,
+  cookieDomainInSite,
   cookieDomainMatches,
   type DetectionWatch,
   type UntilConditions,
@@ -57,7 +58,10 @@ async function probeConditions(page: Page, c: UntilConditions): Promise<UntilSna
   let cookiePresent: boolean | null = null;
   if (c.cookie) {
     const { name, domain } = c.cookie;
-    const cookies = await page.context().cookies();
+    // Only the cookies a request to the current page would carry, so the
+    // condition is no oracle over the rest of the profile's cookie jar.
+    const inSite = domain === undefined || cookieDomainInSite(domain, currentUrl);
+    const cookies = inSite ? await page.context().cookies(currentUrl) : [];
     cookiePresent = cookies.some(
       (k) => k.name === name && (domain === undefined || cookieDomainMatches(k.domain, domain)),
     );
@@ -70,9 +74,15 @@ async function probeConditions(page: Page, c: UntilConditions): Promise<UntilSna
   return { currentUrl, cookiePresent, selectorVisible, selectorGone };
 }
 
-/** Refuse a selector Playwright cannot parse. Any other failure (the page is
- *  navigating) is left to the poll, which treats it as "not yet". */
-async function checkSelectors(page: Page, c: UntilConditions): Promise<void> {
+/** Refuse a selector Playwright cannot parse, and a cookie domain outside the
+ *  asking page's site. Any other failure (the page is navigating) is left to
+ *  the poll, which treats it as "not yet". */
+async function checkSpec(page: Page, c: UntilConditions): Promise<void> {
+  if (c.cookie?.domain !== undefined && !cookieDomainInSite(c.cookie.domain, page.url())) {
+    throw new UntilSpecError(
+      "await_human: until.cookie.domain must be the asking page's site or a subdomain of it",
+    );
+  }
   for (const [field, selector] of [
     ["selectorVisible", c.selectorVisible],
     ["selectorGone", c.selectorGone],
@@ -142,6 +152,6 @@ export async function startUntilWatch(
   const pollMs = opts.pollMs ?? POLL_MS;
   if (until === "auto")
     return startAuthAutoWatch(page, { settleMs: AUTO_SETTLE_DEFAULT_MS, pollMs });
-  await checkSelectors(page, until);
+  await checkSpec(page, until);
   return new ConditionWatch(page, until, pollMs);
 }

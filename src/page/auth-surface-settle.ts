@@ -12,6 +12,7 @@
 // drive it with fake ones.
 
 import { redactUrl } from "./auth-surface-rules.js";
+import { sanitizeUrl } from "../util/url-sanitizer.js";
 
 /** What a detected completion reports. The URL is origin plus path only. */
 export interface Detection {
@@ -206,9 +207,15 @@ export class AutoDetector<S extends { currentUrl: string }> {
   }
 
   private complete(currentUrl: string): void {
-    const detection: Detection = { rule: this.opts.rule ?? "auto", url: redactUrl(currentUrl) };
+    const detection: Detection = { rule: this.opts.rule ?? "auto", url: detectionUrl(currentUrl) };
     this.stop();
     this.state.reason = "detected";
     this.resolveSettled(detection);
   }
+}
+
+/** The URL a detection reports: origin plus path, with token-shaped path
+ *  segments (ids, UUIDs, long hex, opaque tokens) as `:id`. */
+export function detectionUrl(url: string): string {
+  return sanitizeUrl(redactUrl(url));
 }
