@@ -418,29 +418,56 @@ neither may the agent the hooks exist to hold back. Defenses:
   armed only when a sign-in surface is on a session page at ask time) or the
   agent's `until` conditions (URL glob, URL left, cookie name, selector
   visible or gone), after a settle window that restarts on every main-frame
-  navigation and document request. A hostile page controls its own URL, DOM
-  and cookies, so it can make detection fire. The effect is that an
-  `acknowledge` ends early with `completedBy: "detected"`. An `acknowledge`
-  carries no decision, and nothing in browxai waits on one: the confirm hooks
-  and every `ask-human` policy wait on a confirm value. `until` on `confirm`,
-  `choose` or `input` is refused before anyone is asked, and
-  `BrowxBridge.completeDetected` refuses any wait whose kind is not
-  `acknowledge` (the hooks and policies included). Only `await_human` calls it;
-  `test/architecture/detected-completion-callers.test.ts` pins that. An agent
-  that passes a condition true at once has chosen not to wait, the same as not
-  calling `await_human`. Detection answers nothing on anyone's behalf. The
-  probe returns counts and booleans, cookies are matched by name, and the
-  result carries the rule and the page's origin plus path only. The stderr
-  line names the rule only; no query, cookie value or field value reaches a
-  result or a log. On the operator channel the request is withdrawn with
-  `resolved` outcome `detected`, which the shipped app treats as any other
-  non-timeout outcome and brings its card down. On the DevTools path a
-  server-side hook (`onDetectionPending`) lets the in-page control hold a
-  detection for a 3 s countdown and veto it with Not yet; a veto only keeps
-  the wait open for the person, and no page script can reach the hook.
-  Residual: a page can end a person's `acknowledge` early. The tool tells the
-  agent to check the page before going on, and `until: "none"` turns
-  detection off for a call.
+  navigation and document request. An `acknowledge` carries no decision, and
+  no gate waits on one: the confirm hooks and every `ask-human` policy wait on
+  a confirm value. `until` on `confirm`, `choose` or `input` is refused before
+  anyone is asked, and `BrowxBridge.completeDetected` refuses any wait whose
+  kind is not `acknowledge` (the hooks and policies included). Only
+  `await_human` calls it; `test/architecture/detected-completion-callers.test.ts`
+  pins that. An agent that passes a condition true at once has chosen not to
+  wait, the same as not calling `await_human`. Detection answers nothing on
+  anyone's behalf.
+  - **What ending early releases.** The pending-prompt hold above waits on the
+    `acknowledge`. When detection ends it, the hold ends with it, so the agent
+    gets the session's input, navigation and script tools back while the
+    person may still be typing on the page or about to click.
+  - **What a hostile page can do.** A page controls its own URL, DOM and
+    cookies. It can remove its sign-in field after a `pushState` to a new path,
+    redirect to a path that matches an agent's `urlMatches`, set a cookie with
+    the named name, or show and hide elements to satisfy a selector condition.
+    The harm is the agent continuing early, with `completedBy: "detected"`;
+    never a decision answered, a confirm hook passed or a policy moved.
+  - **What the probe cannot see.** The `"auto"` probe walks the document, open
+    shadow roots and same-origin iframes. Cross-origin iframes and closed
+    shadow roots are not walked, so a one-time-code step inside one does not
+    hold the wait. A walk cut at its 20,000-node bound reports unknown, which
+    never completes a wait, and a page whose probes keep failing stops being
+    probed after eight failures in a row, which also never completes one.
+    Payment card fields (`autocomplete="cc-*"`, CVV, CVC, CSC or card security
+    code names) do not count as a sign-in surface, so a checkout does not arm.
+  - **What leaves the page.** The probe returns counts and booleans. A cookie
+    condition considers only the cookies a request to the current page would
+    carry, matches them by name, and refuses a `domain` outside the asking
+    page's site; on an attached session, where the cookie tools need
+    `byob_action` approval, `until.cookie` is refused. The result carries the
+    rule and the page's origin plus path, with token-shaped path segments as
+    `:id`. The stderr line names the rule only; no query, cookie value or field
+    value reaches a result or a log. `urlMatches` compiles to an automaton
+    with no backtracking, and an origin plus path over 8 KB never matches, so
+    a page-set path cannot stall the server.
+  - **Override and channel.** On the operator channel the request is withdrawn
+    with `resolved` outcome `detected`, which the shipped app treats as any
+    other non-timeout outcome and brings its card down. On the DevTools path a
+    server-side hook (`onDetectionPending`) lets the in-page control hold a
+    detection for a 3 s countdown and veto it with Not yet; a veto only keeps
+    the wait open for the person, and no page script can reach the hook.
+
+  Residuals: a page can end a person's `acknowledge` early, and with it the
+  input hold, so the agent may act on the session while the person is still
+  on it. The tool tells the agent to check the page before going on. When a
+  person must decide something on the page (a checkout, an account picker on
+  a page that navigates by itself), pass `until: "none"`, or explicit
+  conditions that the decision itself brings about.
 
 Pinned by `test/keystone/human-channel.keystone.test.ts` (real Chromium, plus
 the firefox and webkit refusals), `test/keystone/await-human-until.keystone.test.ts`
