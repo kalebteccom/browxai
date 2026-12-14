@@ -8,6 +8,14 @@ surface" covers.
 
 ## Unreleased
 
+## [0.33.1] - 2026-12-14
+
+**Upgrading from 0.32.1.** Same as 0.33.0, which was tagged but never published: its release run stopped on a keystone time budget before any publish step, so no 0.33.0 package or release exists. 0.33.1 is the same code with the release workflow fixed.
+
+### Fixed
+
+- The release workflow runs every keystone file in one run, and the new `await_human` keystones pushed that run past the 600 s per-shard time ceiling (622 s) with every test passing. The release workflow now sets the per-shard budget to four times the gate's, the factor of its four shards.
+
 ## [0.33.0] - 2026-12-14
 
 **Upgrading from 0.32.1.** Two behaviors change. While `await_human` waits on a session, that session's action, navigation, script and similar input tools refuse with `human-prompt-pending`, and a new `await_human` waits up to 2 s for running calls to finish or returns `session-busy`. An `await_human` with `kind: "acknowledge"` now ends on its own when sign-in finishes (`until: "auto"` by default), with a Not yet button during a 3 s countdown. Pass `until: "none"` when a person must decide. Everything else is unchanged.
