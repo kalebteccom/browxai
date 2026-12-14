@@ -15,6 +15,7 @@ import { isRunningInMacosApp } from "../util/app-context.js";
 import { log } from "../util/logging.js";
 import type { ToolHost, ToolResponse } from "./host.js";
 import { capabilityDisabledHint } from "./capability-hint.js";
+import { holdForHuman, pluginHumanHeld } from "./human-hold.js";
 import { activeSecretRegistries, maskToolResponse } from "./host-egress-mask.js";
 import { docsUrl } from "../util/docs-links.js";
 import { errorResult, jsonResult, type TextResponse } from "./json-result.js";
@@ -117,6 +118,8 @@ export async function wirePluginRuntime(
   // check pipeline. We can't reuse the core `gateCheck` directly — it
   // consults `TOOL_CAPABILITY` for the core surface only. The wrapper
   // injected on every plugin tool registration does the check inline.
+  const peekSession = (id: string) => host.registry.peek(id);
+
   const pluginGate = (toolName: string): TextResponse | null => {
     const declared = pluginToolCapabilities.get(toolName) ?? [];
     const cap = declared.find((c) => !caps.enabled.has(c));
@@ -150,6 +153,7 @@ export async function wirePluginRuntime(
     // and fails the plugin's load, leaving no half-registered tool behind.
     const input = toToolInput(name, def.inputSchema);
     const argSchema = pluginArgSchema(input);
+    const heldForHuman = pluginHumanHeld(capabilities);
     pluginToolCapabilities.set(name, capabilities as readonly Capability[]);
     // Every declared capability, since the plugin gate refuses when any one is off.
     notePluginTool?.(name, capabilities as readonly Capability[]);
@@ -167,6 +171,11 @@ export async function wirePluginRuntime(
       const startedAt = Date.now();
       const gated = pluginGate(name);
       if (gated) return gated;
+      // A plugin whose capabilities can drive input refuses while a person
+      // answers an await_human prompt on the session the call names. Its
+      // `api.callTool` calls land on core wrappers, which check again.
+      const waiting = heldForHuman ? holdForHuman(name, args, peekSession) : null;
+      if (waiting) return waiting;
       // The MCP wire parses arguments before dispatch, but `batch`, another
       // plugin's `api.callTool` and the SDK transports call this directly, so
       // the declared schema is applied here for every caller.

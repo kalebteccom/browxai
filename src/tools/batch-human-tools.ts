@@ -4,6 +4,7 @@ import { SESSION_ARG } from "./schemas.js";
 import type { RegisterHost, GateHost, SessionHost, ServerServicesHost } from "./host.js";
 import { jsonResult } from "./json-result.js";
 import type { HumanVia } from "../helper/bridge.js";
+import { beginHumanPrompt } from "./human-hold.js";
 import {
   DEFAULT_HUMAN_SECRET_NAME,
   awaitHumanPrecheck,
@@ -77,7 +78,7 @@ export function registerBatchHumanTools(
     {
       capability: "human",
       description:
-        "Ask the human a question and block until they answer: acknowledge, confirm, choose or input. Use it when a person must act (log in, clear a captcha, decide); for unattended runs use `approve_actions` instead of a long wait. The operator reads `prompt` on the server's stderr and answers from DevTools, in the `browxai-<random>` console context the prompt names (an isolated world that page scripts cannot reach):\n  - `acknowledge`: `__browx.proceed(ticket)`\n  - `confirm`: `__browx.confirm(true|false, ticket)`\n  - `choose`: `__browx.choose(<index-into-choices>, ticket)`\n  - `input`: `__browx.input('typed text', ticket)`\nThe world name and the per-prompt `ticket` are printed with the prompt; an answer without the current ticket is dropped. With the `operator-channel` capability (off by default) and a socket, the prompt goes to the host daemon on that socket, only the daemon's answer counts, and DevTools answers are ignored. An unanswered prompt is denied at its timeout. The person can cancel with `__browx.abort('reason', ticket)` from DevTools, which returns an `error` starting `human-aborted`; an operator abort returns one starting `operator-aborted`. Cancelling this call (interrupting the agent) ends the wait and withdraws the operator request. Returns `{ kind, value, timedOut, completedBy, via }`: `completedBy` is `\"person\"` when a person answered and is absent on a timeout or error, and `via` is `devtools` or `operator`. For a password, a one-time code or another secret, pass `kind:\"input\"` with `secret:true` (needs the `secrets` capability, off by default): the app on the operator channel shows a masked field, the answer is registered as a secret named `secretName` (default `HUMAN_SECRET`), and `value` is the `<NAME>` alias, never the typed text. `fill({value:\"<NAME>\"})` then types it, and every output shows `<NAME>` in its place. On engines without CDP (firefox, webkit, safari, the native engines) there is no isolated world, so it returns at once with an `error` starting `no-human-channel`.",
+        "Ask the human a question and block until they answer: acknowledge, confirm, choose or input. Use it when a person must act (log in, clear a captcha, decide); for unattended runs use `approve_actions` instead of a long wait. The operator reads `prompt` on the server's stderr and answers from DevTools, in the `browxai-<random>` console context the prompt names (an isolated world that page scripts cannot reach):\n  - `acknowledge`: `__browx.proceed(ticket)`\n  - `confirm`: `__browx.confirm(true|false, ticket)`\n  - `choose`: `__browx.choose(<index-into-choices>, ticket)`\n  - `input`: `__browx.input('typed text', ticket)`\nThe world name and the per-prompt `ticket` are printed with the prompt; an answer without the current ticket is dropped. With the `operator-channel` capability (off by default) and a socket, the prompt goes to the host daemon on that socket, only the daemon's answer counts, and DevTools answers are ignored. An unanswered prompt is denied at its timeout. The person can cancel with `__browx.abort('reason', ticket)` from DevTools, which returns an `error` starting `human-aborted`; an operator abort returns one starting `operator-aborted`. Cancelling this call (interrupting the agent) ends the wait and withdraws the operator request. While it waits, the session's input, navigation and script tools refuse with `human-prompt-pending`; reads still run. Returns `{ kind, value, timedOut, completedBy, via }`: `completedBy` is `\"person\"` when a person answered and is absent on a timeout or error, and `via` is `devtools` or `operator`. For a password, a one-time code or another secret, pass `kind:\"input\"` with `secret:true` (needs the `secrets` capability, off by default): the app on the operator channel shows a masked field, the answer is registered as a secret named `secretName` (default `HUMAN_SECRET`), and `value` is the `<NAME>` alias, never the typed text. `fill({value:\"<NAME>\"})` then types it, and every output shows `<NAME>` in its place. On engines without CDP (firefox, webkit, safari, the native engines) there is no isolated world, so it returns at once with an `error` starting `no-human-channel`.",
       inputSchema: {
         kind: z
           .enum(["acknowledge", "confirm", "choose", "input"])
@@ -142,6 +143,9 @@ export function registerBatchHumanTools(
       );
       log.info(`await_human (${kind}): ${promptBody}`);
       const signalName = kind === "acknowledge" ? "proceed" : "respond";
+      // The session's input, navigation and script tools refuse until this
+      // returns, so only the person acts on the page while it waits.
+      const release = beginHumanPrompt(e, { kind, ticket });
       try {
         const sig = await e.bridge.awaitSignal(
           signalName,
@@ -171,6 +175,8 @@ export function registerBatchHumanTools(
           timedOut,
           error: timedOut ? undefined : e instanceof Error ? e.message : String(e),
         });
+      } finally {
+        release();
       }
     },
   );

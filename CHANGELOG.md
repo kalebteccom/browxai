@@ -11,6 +11,7 @@ surface" covers.
 ### Added
 
 - `await_human` results carry `completedBy: "person"` and `via` (`"devtools"` or `"operator"`) when a person answered. Both are absent on a timeout or an error. Existing fields are unchanged.
+- While `await_human` waits on a session, that session's action, navigation, script, file, clipboard, canvas, extension, device-emulation and native tools refuse with `human-prompt-pending` and the prompt's `humanKind`, so the agent cannot press anything meant for the person. Read tools still run, other sessions are not affected, and the hold ends with the wait. It covers `batch` and composing tools' inner calls, plugin tools and SDK calls. A new registration field, `humanHold`, overrides the classification, and `test/architecture/human-hold-completeness.test.ts` pins every override.
 
 ### Fixed
 

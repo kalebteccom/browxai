@@ -83,6 +83,11 @@ export interface ToolMeta {
    *  the browser; the registration says why in a comment, and the completeness
    *  fitness test pins the name. `true` opts in a tool outside those capabilities. */
   byobConfirm?: boolean;
+  /** Whether a call refuses with `human-prompt-pending` while `await_human`
+   *  waits on its session. Omit it and the capability decides (see
+   *  `HUMAN_HOLD_CAPABILITIES`; a `byobConfirm: false` tool is not held).
+   *  `test/architecture/human-hold-completeness.test.ts` pins every override. */
+  humanHold?: boolean;
 }
 
 /** One tool's accumulated registration record — its `ToolMeta` plus the
@@ -143,6 +148,9 @@ export interface RegisterHost {
       /** Whether the tool is held in an attached session. Defaults from the
        *  capability; `false` opts out and needs a reason comment. */
       byobConfirm?: boolean;
+      /** Whether the tool refuses while `await_human` waits on its session.
+       *  Defaults from the capability; an override needs a reason comment. */
+      humanHold?: boolean;
       /** A refusal the handler would return from the arguments alone, run
        *  before the attached-session hold asks a human. Must be cheap and must
        *  not touch the page. */

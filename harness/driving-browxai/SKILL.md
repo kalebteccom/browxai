@@ -71,7 +71,9 @@ raising `timeoutMs`, and discarding the session all leave the gate in place.
 
 browxai reports challenges and clears none itself. Hand the session to a person
 with `await_human`, who clears the gate in the live browser, then re-run the
-action. `solve_captcha` is a separate tool that forwards a captcha to a
+action. While it waits, that session's input, navigation and script tools refuse
+with `human-prompt-pending`; reads still run. An `error` starting
+`human-aborted` means the person cancelled: ask what to do, do not retry. `solve_captcha` is a separate tool that forwards a captcha to a
 third-party service and only exists when the operator enabled the off-by-default
 `captcha` capability. A proof-of-work interstitial usually clears itself in about a second —
 re-check once before escalating.

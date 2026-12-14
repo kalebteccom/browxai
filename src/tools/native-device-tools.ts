@@ -92,6 +92,8 @@ export function registerNativeDeviceTools(
     "device_list",
     {
       capability: "native-device",
+      // Not held while a person answers await_human: lists devices and takes no session.
+      humanHold: false,
       description:
         'List what there is to drive on this machine: every Android emulator (`emulator-<port>`) and allowlisted physical Android device (from BROWX_ANDROID_DEVICE_ALLOWLIST) `adb` sees, the AVDs defined here, and every iOS simulator `simctl` knows. Each listed Android device reports serial, state, model and API level; an `unauthorized` or `offline` device is listed with that state, since the state is what you need to act on. Non-allowlisted physical Android devices are not listed and not probed; `androidDevicesNotAllowed` counts them without naming them. Each simulator reports udid, name, runtime and state. When the server runs with BROWX_IOS_TARGET=device, `iosDevices` lists the iPhones and iPads `devicectl` reports that are on BROWX_IOS_DEVICE_ALLOWLIST (identifier, model, iOS version, pairing, tunnel, transport, Developer Mode), and `iosDevicesNotAllowed` counts the others without naming them; otherwise both are empty and `devicectl` does not run. A platform that is absent (no Android SDK, no Xcode) gives an empty list and never fails the call. Takes no session: call it before `open_session({engine:"android-app"})` or `open_session({engine:"ios-app"})`. Requires the `native-device` capability (off by default).',
       inputSchema: {},
@@ -136,6 +138,8 @@ export function registerNativeDeviceTools(
     "device_boot",
     {
       capability: "native-device",
+      // Not held while a person answers await_human: boots a device and takes no session.
+      humanHold: false,
       description:
         "Boot an Android emulator by AVD name and wait until it is usable: `sys.boot_completed` plus a working package manager, not just an adb connection (`adb wait-for-device` returns about a minute before the launcher exists, and a session opened then sees an empty hierarchy and looks like a broken app). Headless by default. It boots with `-no-snapshot-save`, so nothing this session installs or grants persists in the AVD. browxai never creates an AVD: the system image, device profile and disk size are yours to choose. A cold boot takes 30-90 seconds. iOS needs no boot step: an `ios-app` session boots the simulator it resolves at creation. Requires the `native-device` capability (off by default).",
       inputSchema: {
@@ -166,6 +170,8 @@ export function registerNativeDeviceTools(
     "device_shutdown",
     {
       capability: "native-device",
+      // Not held while a person answers await_human: shuts a device down and takes no session.
+      humanHold: false,
       description:
         "Shut down a running Android emulator by serial (`emu kill`). Refuses on a physical device. Closing a session does not shut a device down, because a session leases a device and does not own it, so this is the explicit teardown. There is no iOS counterpart: an `ios-app` session never shuts a simulator down, since you may have booted it and a boot costs tens of seconds. Requires the `native-device` capability (off by default).",
       inputSchema: {
@@ -188,6 +194,8 @@ export function registerNativeDeviceTools(
     "app_list",
     {
       capability: "native-device",
+      // Not held while a person answers await_human: lists installed apps and sends no input.
+      humanHold: false,
       description:
         "List the app ids installed on the session's device. On an `android-app` emulator, third-party only by default, because the full list is ~200 system packages of noise; on a physical Android device it is cut to BROWX_ANDROID_DEVICE_APPS with no other package reported, not even as a count. On `ios-app`, `simctl listapps` reports user and runtime apps in one list with no flag to separate them, so `includeSystem` has nothing to select on and the full list is what you get. On a real iPhone (BROWX_IOS_TARGET=device) it is `devicectl device info apps` cut to BROWX_IOS_DEVICE_APPS: no other app on the phone is reported, not even as a count. Requires the `native-device` capability (off by default) and a native session.",
       inputSchema: {

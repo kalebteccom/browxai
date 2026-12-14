@@ -176,6 +176,8 @@ export function registerNativeFileTools(
     "app_file_pull",
     {
       capability: "native-device",
+      // Not held while a person answers await_human: copies a file out of the app and sends no input.
+      humanHold: false,
       description:
         "Pull a file from a confined Android emulator or iOS Simulator location into `$BROWX_WORKSPACE`. `remoteName` must be a confined relative path inside the session's `scratch` directory (default) or the active app's `app-data` sandbox (Android debuggable `run-as` `files/`, iOS Simulator `simctl get_app_container`); arbitrary device paths and `..` traversal are refused. Refuses symbolic links before and after pull, enforces a 50 MiB size cap, sanitises default filenames under `$BROWX_WORKSPACE/.downloads/<sessionId>/`, and validates explicit `destPath` through `resolveWorkspaceWritePath`. Refuses physical Android devices (`android-device-file-transfer-refused`) and real iPhones (`ios-device-file-transfer-refused`). Never includes device serials or UDIDs in results. Requires BOTH `native-device` and `file-io` capabilities (both off by default).",
       inputSchema: {

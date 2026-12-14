@@ -65,6 +65,7 @@ import { activeSecretRegistries, maskedToolError, maskToolResponse } from "./hos
 import { askHumanProfileRefusal } from "./ask-human-gate.js";
 import { byobAttachRefusal } from "./byob-attach-gate.js";
 import { holdAttached, shouldHold, type ByobHoldDeps } from "./byob-hold.js";
+import { holdForHuman, humanHeld } from "./human-hold.js";
 import { nativeSecretsServerFor } from "./native-secret-hold.js";
 import { isRunningInMacosApp } from "../util/app-context.js";
 import { capabilityDisabledHint } from "./capability-hint.js";
@@ -437,6 +438,9 @@ export function buildHost(deps: HostDeps): ToolHost {
   // The registries a tool result is masked with, read per call.
   const liveRegistries = () => activeSecretRegistries(caps.enabled.has("secrets"), registry.list());
 
+  // The pending-prompt hold reads a session without opening it.
+  const peekSession = (id: string): SessionEntry | undefined => registry.peek(id);
+
   // The attached-session hold every held tool runs through. It is armed only
   // where a session can be attached and the hook is set, so any other server
   // resolves no session before its handler does.
@@ -457,6 +461,7 @@ export function buildHost(deps: HostDeps): ToolHost {
       batchable?: boolean;
       deep?: boolean;
       byobConfirm?: boolean;
+      humanHold?: boolean;
       byobPrecheck?: (args: z.infer<z.ZodObject<S>>, e: SessionEntry) => ToolResponse | null;
     },
     handler: (args: z.infer<z.ZodObject<S>>, ctx: ToolCallContext) => Promise<ToolResponse>,
@@ -485,8 +490,10 @@ export function buildHost(deps: HostDeps): ToolHost {
       batchable: def.batchable,
       deep: def.deep,
       byobConfirm: def.byobConfirm,
+      humanHold: def.humanHold,
     });
     const held = shouldHold(def.capability, def);
+    const heldForHuman = humanHeld(def.capability, def);
     const tracked = isWedgeTracked(def.capability ?? "");
     const wrapped = async (rawArgs: unknown, ctx: ToolCallContext = {}): Promise<ToolResponse> => {
       // Every caller reaches the handler through here: the MCP wire, `batch`, the
@@ -505,13 +512,16 @@ export function buildHost(deps: HostDeps): ToolHost {
       // held `ask-human` profile refusal inside the registry; each leaves here as
       // the same structured gate refusal `open_session` returns, for every tool
       // and for `batch` alike.
-      // Before the handler: the tool's own capability, then the attached-session
-      // hold. A handler that forgot either still gets both, and a call the
-      // capability refuses never reaches the hold.
+      // Before the handler: the tool's own capability, then the pending-prompt
+      // hold, then the attached-session hold. A handler that forgot any of them
+      // still gets all three, a call the capability refuses never reaches a
+      // hold, and a call refused for a pending prompt never asks the person.
       const run = async (): Promise<ToolResponse> => {
         try {
           const gated = def.capability !== undefined ? gateCheck(name) : null;
           if (gated) return gated;
+          const waiting = heldForHuman ? holdForHuman(name, args, peekSession) : null;
+          if (waiting) return waiting;
           const precheck = def.byobPrecheck;
           const refused = held
             ? await holdAttached(name, args, hold, precheck && ((e) => precheck(args, e)))

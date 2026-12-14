@@ -376,6 +376,24 @@ neither may the agent the hooks exist to hold back. Defenses:
   the agent less than a timeout would, and neither opens a gate. The cancel
   reason reaches the agent as one line of at most 200 characters, with control
   characters removed.
+- **The agent cannot act on a session while a person is asked.** Playwright
+  clicks and key presses go through CDP `Input.dispatch*`, which the renderer
+  marks trusted, so the agent's own tools could press a control meant for the
+  person. While `await_human` waits on a session, every tool on it under
+  `action`, `navigation`, `eval`, `file-io`, `clipboard`, `canvas`,
+  `extensions`, `device-emulation`, `native-device` or `native-desktop` refuses
+  with `human-prompt-pending`. The check runs in the `register` wrapper every
+  caller goes through (the MCP wire, `batch`, the composing tools, the SDK and
+  `browxai serve`), and in the plugin-tool wrapper for a plugin that declares
+  one of those capabilities. Reads still run. Which tools are held derives from
+  each registration's capability, and
+  `test/architecture/human-hold-completeness.test.ts` fails when a capability
+  or a tool under a held capability is not classified, or when a held tool
+  takes no `session`. Residuals: the hold covers the session the call names,
+  so a tool on another session of the same browser (an attached session's
+  neighbour tab) is not held by it; and work already running when the prompt
+  starts (a `screenshot_schedule` timer, an installed `route`) keeps running,
+  none of which sends input.
 
 Pinned by `test/keystone/human-channel.keystone.test.ts` (real Chromium, plus
 the firefox and webkit refusals), `test/keystone/approval-config-gate.keystone.test.ts`
