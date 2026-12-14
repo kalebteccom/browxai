@@ -14,8 +14,13 @@
 // `DETECTION_COUNTDOWN_MS`, and `veto()` in that time keeps it open: detection
 // stays off for the rest of that wait, so only the person's Done ends it. A
 // person's answer during the countdown wins as usual. With no listener, or one
-// that returns false (headless, no control shown), the wait ends at once. The
-// operator channel has no countdown: the app's card is the only control there.
+// that returns false (no control shown), the wait ends at once. The operator
+// channel has no countdown: the app's card is the only control there.
+//
+// A countdown that runs out ends the wait only when the detection still holds
+// (`stillHolds`, the watch's own view: no navigation, document request or
+// failing probe since it fired). A login that moved on to an MFA step during
+// the countdown is `lapsed`: the wait stays open and the watch looks again.
 
 import { log } from "../util/logging.js";
 
@@ -32,9 +37,18 @@ export const DETECTION_COUNTDOWN_MS = 3_000;
 /** How a detection attempt ended.
  *  - `completed`: the wait ended as detected.
  *  - `vetoed`: the person pressed Not yet; detection is off for this wait.
+ *  - `lapsed`: the countdown ran out but the page no longer looks done; the
+ *    wait stays open and detection goes on.
  *  - `refused`: the wait is not an `acknowledge`.
  *  - `no-wait`: no wait with that ticket is pending, or it ended first. */
-export type DetectionOutcome = "completed" | "vetoed" | "refused" | "no-wait";
+export type DetectionOutcome = "completed" | "vetoed" | "lapsed" | "refused" | "no-wait";
+
+/** How `complete` runs. `countdown` is false on the operator channel, where no
+ *  in-page control is shown. `stillHolds` is asked when a countdown ends. */
+export interface CompleteOptions {
+  countdown: boolean;
+  stillHolds?: () => boolean;
+}
 
 /** A detection waiting out its countdown. Handed to `onPending` listeners. */
 export interface PendingDetection {
@@ -100,12 +114,11 @@ export class DetectionDesk {
     return this.waits.get(ticket)?.humanKind;
   }
 
-  /** End the wait with `ticket` as detected. `countdown` is false on the
-   *  operator channel, where no in-page control is shown. */
+  /** End the wait with `ticket` as detected. */
   async complete(
     ticket: string,
     detected: HumanDetection,
-    opts: { countdown: boolean },
+    opts: CompleteOptions,
   ): Promise<DetectionOutcome> {
     const wait = this.waits.get(ticket);
     if (!wait) return "no-wait";
@@ -117,7 +130,7 @@ export class DetectionDesk {
     }
     if (wait.vetoed) return "vetoed";
     if (opts.countdown) {
-      const outcome = await this.countdown(ticket, wait, detected);
+      const outcome = await this.countdown(ticket, wait, detected, opts.stillHolds);
       if (outcome !== null) return outcome;
     }
     if (this.waits.get(ticket) !== wait) return "no-wait";
@@ -130,6 +143,7 @@ export class DetectionDesk {
     ticket: string,
     wait: DetectableWait,
     detected: HumanDetection,
+    stillHolds?: () => boolean,
   ): Promise<DetectionOutcome | null> {
     if (this.listeners.size === 0) return null;
     let veto!: () => void;
@@ -172,6 +186,10 @@ export class DetectionDesk {
     if (first === "no-wait" || this.waits.get(ticket) !== wait) {
       settle("no-wait");
       return "no-wait";
+    }
+    if (stillHolds && !stillHolds()) {
+      settle("lapsed");
+      return "lapsed";
     }
     settle("completed");
     return null;

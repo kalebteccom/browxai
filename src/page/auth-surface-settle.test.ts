@@ -163,3 +163,53 @@ describe("AutoDetector when not armed", () => {
     expect(h.done()).toBeUndefined();
   });
 });
+
+describe("AutoDetector after a completion", () => {
+  async function detectedHarness(): Promise<Harness> {
+    const h = harness();
+    h.setPage(HOME);
+    h.detector.navigated();
+    await vi.advanceTimersByTimeAsync(2_600);
+    expect(h.done()).toBeDefined();
+    return h;
+  }
+
+  it("holds while nothing moves, and keeps polling without completing again", async () => {
+    const h = await detectedHarness();
+    const again = vi.fn();
+    void h.detector.next().then(again);
+    const before = h.probes();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.detector.holds()).toBe(true);
+    expect(h.probes()).toBeGreaterThan(before);
+    expect(again).not.toHaveBeenCalled();
+  });
+
+  it("stops holding on a navigation to an MFA step, and the next completion needs a new window", async () => {
+    const h = await detectedHarness();
+    const next = vi.fn();
+    void h.detector.next().then(next);
+    h.setPage(page("https://app.com/mfa", true));
+    h.detector.navigated();
+    expect(h.detector.holds()).toBe(false);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.detector.holds()).toBe(false);
+    expect(h.detector.inspect().reason).toBe("surface-present");
+    expect(next).not.toHaveBeenCalled();
+    h.setPage(page("https://app.com/dashboard", false));
+    h.detector.navigated();
+    await vi.advanceTimersByTimeAsync(2_600);
+    expect(next).toHaveBeenCalledWith({ rule: "auto", url: "https://app.com/dashboard" });
+    expect(h.detector.holds()).toBe(true);
+  });
+
+  it("stops holding on a document request, and after stop() never holds", async () => {
+    const h = await detectedHarness();
+    h.detector.requestStarted();
+    expect(h.detector.holds()).toBe(false);
+    h.detector.requestEnded();
+    h.detector.stop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.detector.holds()).toBe(false);
+  });
+});

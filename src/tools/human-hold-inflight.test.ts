@@ -86,14 +86,16 @@ describe("held calls in flight", () => {
 describe("startWhenIdle", () => {
   it("starts at once when nothing is running", async () => {
     const calls = new HeldCalls();
-    await expect(startWhenIdle(calls, "a", () => "go", 0)).resolves.toEqual({ started: "go" });
+    await expect(startWhenIdle(calls, "a", () => "go", { waitMs: 0 })).resolves.toEqual({
+      started: "go",
+    });
   });
 
   it("waits for a running call to finish, then starts", async () => {
     const calls = new HeldCalls();
     const leave = calls.enter("a");
     let started = false;
-    const waiting = startWhenIdle(calls, "a", () => (started = true), 2_000);
+    const waiting = startWhenIdle(calls, "a", () => (started = true), { waitMs: 2_000 });
     await Promise.resolve();
     expect(started).toBe(false);
     leave();
@@ -104,9 +106,38 @@ describe("startWhenIdle", () => {
     const calls = new HeldCalls();
     const leave = calls.enter("a");
     let started = false;
-    const r = await startWhenIdle(calls, "a", () => (started = true), 60);
+    const r = await startWhenIdle(calls, "a", () => (started = true), { waitMs: 60 });
     expect("busy" in r && r.busy).toMatch(new RegExp(`^${SESSION_BUSY}:`));
     expect(started).toBe(false);
     leave();
+  });
+
+  it("a cancel during the wait ends it at once, and never starts", async () => {
+    const calls = new HeldCalls();
+    const leave = calls.enter("a");
+    const cancel = new AbortController();
+    let started = false;
+    const t0 = Date.now();
+    const waiting = startWhenIdle(calls, "a", () => (started = true), {
+      waitMs: 2_000,
+      signal: cancel.signal,
+    });
+    cancel.abort();
+    const r = await waiting;
+    expect("cancelled" in r && r.cancelled).toMatch(/^human-cancelled:/);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(started).toBe(false);
+    leave();
+  });
+
+  it("a call cancelled before it starts never starts, even when idle", async () => {
+    const cancel = new AbortController();
+    cancel.abort();
+    let started = false;
+    const r = await startWhenIdle(new HeldCalls(), "a", () => (started = true), {
+      signal: cancel.signal,
+    });
+    expect(r).toHaveProperty("cancelled");
+    expect(started).toBe(false);
   });
 });

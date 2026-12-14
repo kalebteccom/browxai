@@ -16,6 +16,10 @@ export interface DetectionWatch {
   /** Resolves once on a detected completion; never rejects; never resolves
    *  when not armed or after `stop()`. */
   readonly settled: Promise<Detection>;
+  /** True while the last detection still holds (nothing moved since). */
+  holds(): boolean;
+  /** The next detection after now, once the page settles again. */
+  next(): Promise<Detection>;
   inspect(): DetectorState;
   /** Stop probing and drop listeners. Idempotent. */
   stop(): Promise<void>;

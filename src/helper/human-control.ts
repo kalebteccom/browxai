@@ -130,8 +130,9 @@ export class HumanControl {
   private readonly stack: HumanControlSpec[] = [];
   private readonly gaveUp = new Set<string>();
   private poller: NodeJS.Timeout | null = null;
-  /** The Not yet of each prompt whose detection countdown is showing. */
-  private readonly vetoes = new Map<string, () => void>();
+  /** Each prompt whose detection countdown is showing: its Not yet, and when
+   *  the countdown ends, so a document drawn mid-countdown shows the rest. */
+  private readonly countdowns = new Map<string, { veto: () => void; endsAt: number }>();
   /** This session's check phrase. */
   readonly cue = sessionCue();
 
@@ -208,10 +209,11 @@ export class HumanControl {
     if (!spec || spec.ticket !== pending.ticket || this.gaveUp.has(spec.ticket)) return false;
     if (![...this.pages.values()].some((w) => w.hosts.size > 0)) return false;
     const shown = { ...spec, countdownMs: pending.countdownMs };
-    this.vetoes.set(spec.ticket, () => pending.veto());
+    const endsAt = Date.now() + pending.countdownMs;
+    this.countdowns.set(spec.ticket, { veto: () => pending.veto(), endsAt });
     this.runAll("countdown", shown);
     void pending.outcome.then(() => {
-      this.vetoes.delete(spec.ticket);
+      this.countdowns.delete(spec.ticket);
       this.runAll("countdown-end", shown);
     });
     return true;
@@ -220,7 +222,15 @@ export class HumanControl {
   /** Not yet from the control. The bridge calls it only for a signal the
    *  control vouched for; nothing happens when no countdown is showing. */
   veto(ticket: string): void {
-    this.vetoes.get(ticket)?.();
+    this.countdowns.get(ticket)?.veto();
+  }
+
+  /** After a draw: a countdown still running for `spec` goes on in the new
+   *  document (a navigation or a popup mid-countdown) with the time left. */
+  private replayCountdown(w: Watched, id: number, spec: HumanControlSpec): void {
+    const running = this.countdowns.get(spec.ticket);
+    const left = running ? running.endsAt - Date.now() : 0;
+    if (left > 0) void this.call(w, id, "countdown", { ...spec, countdownMs: left });
   }
 
   private runAll(op: HumanControlOp, spec: HumanControlSpec): void {
@@ -277,6 +287,7 @@ export class HumanControl {
   private async draw(w: Watched, id: number, spec: HumanControlSpec): Promise<void> {
     const state = await this.call(w, id, "show", spec);
     if (!state?.shown) return;
+    this.replayCountdown(w, id, spec);
     const res = await bounded(
       w.cdp.send("Runtime.callFunctionOn", { functionDeclaration: HOST, executionContextId: id }),
     );

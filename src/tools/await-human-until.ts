@@ -15,6 +15,8 @@ import type { z as Z } from "zod";
 import type { DetectionWatch, UntilConditions, UntilSpec } from "../page/until-conditions.js";
 import { UntilSpecError, namesACondition } from "../page/until-conditions.js";
 import type { SessionEntry } from "../session/session-entry-types.js";
+import type { BrowxBridge } from "../helper/bridge.js";
+import { log } from "../util/logging.js";
 
 /** The `until` input schema for `await_human`. */
 export function untilSchema(z: typeof Z) {
@@ -146,4 +148,26 @@ export async function withUntilWatch<R>(
   } finally {
     await watch?.stop();
   }
+}
+
+/** End the wait with `ticket` as detected once `watch` settles. While the
+ *  in-page control holds the detection for its countdown, the page may move on
+ *  (an MFA step, a popup): when the countdown ends the bridge asks the watch
+ *  whether the detection still holds, and when it does not (`lapsed`) this
+ *  waits for the watch's next detection. A person's Not yet vetoes it, and
+ *  detection stays off for the rest of the wait. The bridge refuses any wait
+ *  that is not an acknowledge. Rule names only reach the log. */
+export function endWhenDetected(bridge: BrowxBridge, ticket: string, watch: DetectionWatch): void {
+  void (async () => {
+    let detected = await watch.settled;
+    for (;;) {
+      const outcome = await bridge.completeDetected(ticket, detected, () => watch.holds());
+      if (outcome === "completed")
+        log.info(`await_human: ended as detected (rule ${detected.rule})`);
+      if (outcome === "vetoed") await watch.stop();
+      if (outcome !== "lapsed") return;
+      log.info("await_human: the page moved on during the countdown, so the wait goes on");
+      detected = await watch.next();
+    }
+  })();
 }

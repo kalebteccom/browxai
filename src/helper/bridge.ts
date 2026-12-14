@@ -64,9 +64,10 @@ export const HUMAN_ABORTED = "human-aborted";
  *  request was cancelled, or the agent was interrupted). */
 export const HUMAN_CANCELLED = "human-cancelled";
 
-/** Where a person's answer came from. Informational: every path is a person.
- *  `control` is a click in the in-page control, set only when the answer
- *  carries the token minted for that prompt's control. */
+/** Where a person's answer came from. Every path is a person. `control` is a
+ *  click in the in-page control, set only when the answer carries the token
+ *  minted for that prompt's control, and it is the one value the bridge acts
+ *  on: a Not yet counts only with it. */
 export type HumanVia = "devtools" | "operator" | "control";
 
 /** Per-wait options for `awaitSignal`. */
@@ -494,8 +495,18 @@ export class BrowxBridge {
    * On the operator channel the request is withdrawn with `resolved` outcome
    * `detected`. Only `await_human` calls this; an architecture test pins it.
    */
-  completeDetected(ticket: string, detected: HumanDetection): Promise<DetectionOutcome> {
-    return this.desk.complete(ticket, detected, { countdown: this.operator === null });
+  completeDetected(
+    ticket: string,
+    detected: HumanDetection,
+    stillHolds?: () => boolean,
+  ): Promise<DetectionOutcome> {
+    return this.desk.complete(ticket, detected, { countdown: this.operator === null, stillHolds });
+  }
+
+  /** The session's secret masker, for text browxai shows outside the agent's
+   *  results (the in-page control's prompt and choices). */
+  maskText(text: string): string {
+    return this.mask(text);
   }
 
   /** The countdown hook for the in-page control. See `human-detection.ts`.

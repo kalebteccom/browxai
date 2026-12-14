@@ -19,7 +19,7 @@ import {
   AUTO_SETTLE_MIN_MS,
   startAuthAutoWatch,
 } from "./auth-surface-watch.js";
-import { AutoDetector, type DetectorState } from "./auth-surface-settle.js";
+import { AutoDetector, type Detection, type DetectorState } from "./auth-surface-settle.js";
 import { followDocumentActivity } from "./document-activity.js";
 import {
   UntilRules,
@@ -129,6 +129,14 @@ class ConditionWatch implements UntilWatch {
 
   inspect(): DetectorState {
     return this.detector.inspect();
+  }
+
+  holds(): boolean {
+    return this.detector.holds();
+  }
+
+  next(): Promise<Detection> {
+    return this.detector.next();
   }
 
   stop(): Promise<void> {

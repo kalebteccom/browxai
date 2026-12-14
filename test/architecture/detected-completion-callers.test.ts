@@ -20,7 +20,12 @@ const holding = (re: RegExp): string[] =>
 
 describe("detected completion", () => {
   it("is asked for only by await_human", () => {
-    expect(holding(/\.completeDetected\s*\(/)).toEqual(["src/tools/batch-human-tools.ts"]);
+    // `endWhenDetected` in await_human's `until` module is the one caller, and
+    // only the await_human handler runs it.
+    expect(holding(/\.completeDetected\s*\(/)).toEqual(["src/tools/await-human-until.ts"]);
+    expect(holding(/(?<!function )\bendWhenDetected\s*\(/)).toEqual([
+      "src/tools/batch-human-tools.ts",
+    ]);
   });
 
   it("is defined only on the bridge, over the detection desk", () => {

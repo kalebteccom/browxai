@@ -48,6 +48,10 @@ export interface AuthAutoWatch {
   /** Resolves once on a detected completion; never rejects; never resolves
    *  when not armed or after `stop()`. */
   readonly settled: Promise<AutoDetection>;
+  /** True while the last detection still holds. */
+  holds(): boolean;
+  /** The next detection after now. */
+  next(): Promise<AutoDetection>;
   inspect(): DetectorState;
   /** Stop probing, drop listeners and CDP sessions. Idempotent. */
   stop(): Promise<void>;
@@ -206,6 +210,14 @@ class Watch implements AuthAutoWatch {
       return;
     }
     detector.start();
+  }
+
+  holds(): boolean {
+    return this.detector?.holds() ?? false;
+  }
+
+  next(): Promise<AutoDetection> {
+    return this.detector?.next() ?? new Promise<AutoDetection>(() => undefined);
   }
 
   inspect(): DetectorState {

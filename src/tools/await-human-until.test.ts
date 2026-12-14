@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { resolveUntil, startUntil, untilSchema, withUntilWatch } from "./await-human-until.js";
+import {
+  endWhenDetected,
+  resolveUntil,
+  startUntil,
+  untilSchema,
+  withUntilWatch,
+} from "./await-human-until.js";
+import type { BrowxBridge } from "../helper/bridge.js";
 import { UntilSpecError, type DetectionWatch } from "../page/until-conditions.js";
 
 const schema = untilSchema(z);
@@ -9,6 +16,8 @@ function fakeWatch(armed: boolean): DetectionWatch & { stop: ReturnType<typeof v
   return {
     armed,
     settled: new Promise(() => undefined),
+    holds: () => false,
+    next: () => new Promise(() => undefined),
     inspect: () => ({ armed, probes: 0, reason: null }),
     stop: vi.fn(async () => undefined),
   };
@@ -156,5 +165,42 @@ describe("withUntilWatch", () => {
     );
     expect(refused).toBe("refused: bad selector");
     expect(body).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("endWhenDetected", () => {
+  const D1 = { rule: "auto", url: "https://app.test/home" } as const;
+  const D2 = { rule: "auto", url: "https://app.test/dashboard" } as const;
+
+  it("asks the watch at the countdown's end, and waits for the next detection when it lapsed", async () => {
+    let nextResolve!: (d: typeof D2) => void;
+    const watch = {
+      ...fakeWatch(true),
+      settled: Promise.resolve(D1),
+      holds: vi.fn(() => false),
+      next: vi.fn(() => new Promise<typeof D2>((r) => (nextResolve = r))),
+    };
+    const outcomes = ["lapsed", "completed"];
+    const calls: unknown[] = [];
+    const bridge = {
+      completeDetected: vi.fn(async (_t: string, d: unknown, still?: () => boolean) => {
+        calls.push(d);
+        still?.();
+        return outcomes.shift();
+      }),
+    } as unknown as BrowxBridge;
+    endWhenDetected(bridge, "t", watch);
+    await vi.waitFor(() => expect(watch.next).toHaveBeenCalledTimes(1));
+    expect(watch.holds).toHaveBeenCalled();
+    nextResolve(D2);
+    await vi.waitFor(() => expect(calls).toEqual([D1, D2]));
+    expect(watch.stop).not.toHaveBeenCalled();
+  });
+
+  it("stops the watch on a veto", async () => {
+    const watch = { ...fakeWatch(true), settled: Promise.resolve(D1) };
+    const bridge = { completeDetected: vi.fn(async () => "vetoed") } as unknown as BrowxBridge;
+    endWhenDetected(bridge, "t", watch);
+    await vi.waitFor(() => expect(watch.stop).toHaveBeenCalled());
   });
 });

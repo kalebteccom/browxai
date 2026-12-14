@@ -16,6 +16,7 @@
 // any session of this server, and counted under one server-wide key, so a prompt
 // on any session also waits for them.
 
+import { HUMAN_CANCELLED } from "../helper/bridge.js";
 import type { SessionEntry, SessionRegistry } from "../session/registry.js";
 import type { Capability } from "../util/capabilities.js";
 import type { ToolResponse } from "./host.js";
@@ -116,19 +117,33 @@ export function enterHeldCall(
   return { leave: deps.calls.enter(sessionOf(args)) };
 }
 
+/** How `startWhenIdle` waits. */
+export interface StartWhenIdleOptions {
+  /** Default `BUSY_WAIT_MS`. */
+  waitMs?: number;
+  /** The caller's cancel. Ends the wait at once with `cancelled`. */
+  signal?: AbortSignal | undefined;
+}
+
 /**
  * Wait up to `BUSY_WAIT_MS` for the held calls that could reach `session` to
  * finish, then run `start` in the same tick as the last check. Returns the
- * `session-busy` refusal when they did not finish in time.
+ * `session-busy` refusal when they did not finish in time, and `cancelled`
+ * (an error starting `human-cancelled`) when the caller cancelled first, so a
+ * cancelled call asks nobody and shows nothing.
  */
 export async function startWhenIdle<T>(
   calls: HeldCalls,
   session: string,
   start: () => T,
-  waitMs: number = BUSY_WAIT_MS,
-): Promise<{ started: T } | { busy: string }> {
-  const until = Date.now() + waitMs;
+  opts: StartWhenIdleOptions = {},
+): Promise<{ started: T } | { busy: string } | { cancelled: string }> {
+  const until = Date.now() + (opts.waitMs ?? BUSY_WAIT_MS);
+  const cancelled = {
+    cancelled: `${HUMAN_CANCELLED}: the call was cancelled before a person was asked`,
+  };
   while (calls.running(session) > 0) {
+    if (opts.signal?.aborted) return cancelled;
     if (Date.now() >= until) {
       return {
         busy: `${SESSION_BUSY}: ${calls.running(session)} input, navigation or script call(s) on session "${session}" are still running, so a person cannot be asked yet. Let them finish (or lower their timeoutMs), then call await_human again.`,
@@ -136,5 +151,6 @@ export async function startWhenIdle<T>(
     }
     await new Promise((r) => setTimeout(r, BUSY_POLL_MS));
   }
+  if (opts.signal?.aborted) return cancelled;
   return { started: start() };
 }

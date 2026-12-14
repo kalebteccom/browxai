@@ -68,7 +68,12 @@ describe("via on a DevTools-path answer", () => {
 describe("Not yet", () => {
   function withVeto(b: BrowxBridge, ticket: string): ReturnType<typeof vi.fn> {
     const veto = vi.fn();
-    (b.control as unknown as { vetoes: Map<string, () => void> }).vetoes.set(ticket, veto);
+    const countdowns = (
+      b.control as unknown as {
+        countdowns: Map<string, { veto: () => void; endsAt: number }>;
+      }
+    ).countdowns;
+    countdowns.set(ticket, { veto, endsAt: Date.now() + 3_000 });
     return veto;
   }
 

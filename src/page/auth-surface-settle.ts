@@ -10,6 +10,12 @@
 //
 // The probe is injected, so this module runs on plain timers and unit tests
 // drive it with fake ones.
+//
+// A completion does not stop the loop. The in-page control can hold a
+// detection for a countdown, and when the countdown ends the caller asks
+// `holds()` whether the page still looks done: any navigation, document request
+// or probe that no longer holds since the completion says no. Polling then goes
+// on, and the next completion, after a fresh settle window, resolves `next()`.
 
 import { redactUrl } from "./auth-surface-rules.js";
 import { sanitizeUrl } from "../util/url-sanitizer.js";
@@ -63,6 +69,7 @@ export class AutoDetector<S extends { currentUrl: string }> {
    *  person's answer is always safe. */
   readonly settled: Promise<Detection>;
   private resolveSettled!: (d: Detection) => void;
+  private waiters: ((d: Detection) => void)[] = [];
   private stopped = false;
   // Bumped on every navigation and document request start: a probe or a
   // window that began under an older generation says nothing about now.
@@ -92,6 +99,7 @@ export class AutoDetector<S extends { currentUrl: string }> {
 
   /** A main-frame navigation on any session page, same-document ones included. */
   navigated(): void {
+    this.lapse();
     this.generation++;
     this.closeWindow();
     this.kick();
@@ -99,6 +107,7 @@ export class AutoDetector<S extends { currentUrl: string }> {
 
   /** A document request started on any session page. */
   requestStarted(): void {
+    this.lapse();
     this.generation++;
     this.inflight++;
     this.closeWindow();
@@ -114,13 +123,30 @@ export class AutoDetector<S extends { currentUrl: string }> {
     return { ...this.state };
   }
 
+  /** True while the last completion still holds: no navigation, no document
+   *  request and no failing probe since. */
+  holds(): boolean {
+    return !this.stopped && this.state.reason === "detected";
+  }
+
+  /** The next completion after now. Never resolves after `stop()`. */
+  next(): Promise<Detection> {
+    return new Promise((resolve) => this.waiters.push(resolve));
+  }
+
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
     if (this.rules.armed) this.state.reason = "stopped";
+    this.waiters = [];
     this.closeWindow();
     if (this.pollTimer) clearTimeout(this.pollTimer);
     this.pollTimer = null;
+  }
+
+  /** The page moved since the last completion, so it no longer holds. */
+  private lapse(): void {
+    if (this.state.reason === "detected") this.state.reason = "moved";
   }
 
   /** Probe as soon as possible, after the probe in flight if there is one. */
@@ -167,7 +193,7 @@ export class AutoDetector<S extends { currentUrl: string }> {
       } else if (this.inflight > 0) {
         this.closeWindow();
         this.state.reason = "request-in-flight";
-      } else {
+      } else if (this.state.reason !== "detected") {
         this.state.reason = "settling";
         this.openWindow(generation);
       }
@@ -208,9 +234,10 @@ export class AutoDetector<S extends { currentUrl: string }> {
 
   private complete(currentUrl: string): void {
     const detection: Detection = { rule: this.opts.rule ?? "auto", url: detectionUrl(currentUrl) };
-    this.stop();
+    this.closeWindow();
     this.state.reason = "detected";
     this.resolveSettled(detection);
+    for (const resolve of this.waiters.splice(0)) resolve(detection);
   }
 }
 

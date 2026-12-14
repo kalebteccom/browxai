@@ -167,6 +167,38 @@ describe("pending-prompt hold on a managed session", () => {
   );
 
   it(
+    "a cancel while await_human waits out a held click ends it at once, and asks nobody",
+    async () => {
+      const session = "cancel-busy";
+      await call("open_session", { session, mode: "incognito" });
+      await call("navigate", { session, url: `${base}/login` });
+      const clicking = call("click", {
+        session,
+        selector: '[data-testid="late"]',
+        timeoutMs: 30_000,
+      });
+      const logged = stderrLog.length;
+      const ac = new AbortController();
+      const t0 = Date.now();
+      const waiting = call(
+        "await_human",
+        { session, prompt: "cancelled prompt", timeoutMs: 60_000 },
+        ac.signal,
+      );
+      ac.abort();
+      const r = await waiting;
+      expect(Date.now() - t0, "no 2 s busy wait after the cancel").toBeLessThan(1_500);
+      expect(r).toMatchObject({ value: null, timedOut: false, aborted: true });
+      expect(String(r.error)).toMatch(/^human-cancelled:/);
+      expect(stderrLog.slice(logged).some((l) => l.includes("cancelled prompt"))).toBe(false);
+      expect(stderrLog.slice(logged).some((l) => l.includes("shows a panel"))).toBe(false);
+      await call("eval_js", { session, expr: REVEAL });
+      expect((await clicking).ok).toBe(true);
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
     "await_human waits for a held click that finishes soon, and asks only after it ended",
     async () => {
       const session = "soon";

@@ -105,6 +105,30 @@ describe("the countdown hook", () => {
     await expect(waiting).resolves.toMatchObject({ detected: DETECTED });
   });
 
+  it("a countdown that runs out on a page that moved on is lapsed, and the wait stays open", async () => {
+    vi.useFakeTimers();
+    const b = devtoolsBridge();
+    const seen: PendingDetection[] = [];
+    b.onDetectionPending((p) => {
+      seen.push(p);
+      return true;
+    });
+    const waiting = b.awaitSignal("proceed", 60_000, "c9", ack(), { abortable: true });
+    let holds = true;
+    const outcome = b.completeDetected("c9", DETECTED, () => holds);
+    await vi.advanceTimersByTimeAsync(1_000);
+    holds = false;
+    await vi.advanceTimersByTimeAsync(DETECTION_COUNTDOWN_MS);
+    await expect(outcome).resolves.toBe("lapsed");
+    await expect(seen[0]!.outcome).resolves.toBe("lapsed");
+    expect(b.pendingWaiters()).toBe(1);
+    holds = true;
+    const again = b.completeDetected("c9", DETECTED, () => holds);
+    await vi.advanceTimersByTimeAsync(DETECTION_COUNTDOWN_MS + 10);
+    await expect(again).resolves.toBe("completed");
+    await expect(waiting).resolves.toMatchObject({ detected: DETECTED });
+  });
+
   it("Not yet keeps the wait open and turns detection off for the rest of it", async () => {
     vi.useFakeTimers();
     const b = devtoolsBridge();
