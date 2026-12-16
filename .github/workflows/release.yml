@@ -98,7 +98,7 @@ jobs:
             fi
             mapfile -t files <<< "${list}"
             echo "::group::keystone shard ${shard} (${#files[@]} files)"
-            pnpm test:keystone "${files[@]}" || failed="${failed} ${shard}"
+            BROWX_REQUIRE_BROWSER=1 pnpm test:keystone "${files[@]}" || failed="${failed} ${shard}"
             echo "::endgroup::"
           done
           if [ -n "${failed}" ]; then
