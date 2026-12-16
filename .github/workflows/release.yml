@@ -74,15 +74,37 @@ jobs:
       # A keystone whose Playwright browser is missing fails here (test/keystone/keystone-gate.ts).
       # BROWX_CHANNEL=chromium: the keystones run on the pinned bundled Chromium, and a
       # session with no channel is refused on a host without Google Chrome.
-      # This job runs every keystone file in one run, where the Woodpecker gate splits
-      # them over four shards, so the per-shard time budget (test/keystone/duration-budget.ts)
-      # is raised here to the same factor. The file budgets stay as they are.
-      - run: pnpm test:keystone
+      # The keystones run as the four shards of the Woodpecker gate, one vitest run
+      # each, so every run stays under the per-shard budgets in
+      # test/keystone/duration-budget.ts. scripts/keystone-shard.mjs picks each
+      # shard's files the same way as in .woodpecker/browser.yml, and
+      # test/architecture/keystone-shards.test.ts fails when the shard count here
+      # differs from test/keystone/shards.json. The shards run one after another in
+      # this job: a job per shard would repeat the install, the browser install and
+      # the build four times. Every shard runs even when an earlier one fails, and
+      # the step fails if any did.
+      - name: Keystone shards 1 to 4
         env:
           BROWX_REQUIRE_BROWSER: "1"
           BROWX_CHANNEL: chromium
-          BROWX_KEYSTONE_SHARD_TARGET_S: "1440"
-          BROWX_KEYSTONE_SHARD_CEILING_S: "2400"
+        run: |
+          set -euo pipefail
+          failed=""
+          for shard in 1 2 3 4; do
+            list="$(node scripts/keystone-shard.mjs "${shard}" --count 4)"
+            if [ -z "${list}" ]; then
+              echo "keystone shard ${shard} has no files" >&2
+              exit 1
+            fi
+            mapfile -t files <<< "${list}"
+            echo "::group::keystone shard ${shard} (${#files[@]} files)"
+            pnpm test:keystone "${files[@]}" || failed="${failed} ${shard}"
+            echo "::endgroup::"
+          done
+          if [ -n "${failed}" ]; then
+            echo "keystone shards failed:${failed}" >&2
+            exit 1
+          fi
       - name: Upload dist artifact
         if: matrix.node-version == 26
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

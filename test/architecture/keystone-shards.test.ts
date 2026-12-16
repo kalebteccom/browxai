@@ -3,7 +3,8 @@
 // runs through the sha1 fallback, so a stale map costs balance, never coverage.
 // This file fails when the map names a file that is gone or names a file twice,
 // when the lists are not the assignment of the times kept beside them, and when
-// the shard count differs from the keystone-N steps in .woodpecker/browser.yml.
+// the shard count differs from the keystone-N steps in .woodpecker/browser.yml,
+// and when the release workflow runs a different set of shards.
 //
 // Regenerate: node scripts/keystone-shard.mjs --rebalance <timings.json>
 
@@ -41,5 +42,14 @@ describe("keystone shard map", () => {
       (m) => m[1],
     );
     expect(counts).toEqual([String(map.shards.length)]);
+  });
+
+  it("runs every shard in the release workflow, with the same count", () => {
+    const yml = readCachedFile(join(__dirname, "..", "..", ".github", "workflows", "release.yml"));
+    const loop = /^\s*for shard in ([\d ]+); do$/m.exec(yml);
+    expect(loop?.[1].split(" ").map(Number)).toEqual(map.shards.map((_, i) => i + 1));
+    const counts = [...yml.matchAll(/keystone-shard\.mjs .*--count (\d+)/g)].map((m) => m[1]);
+    expect(counts).toEqual([String(map.shards.length)]);
+    expect(yml).not.toMatch(/BROWX_KEYSTONE_SHARD_(TARGET|CEILING)_S/);
   });
 });

@@ -211,6 +211,8 @@ Releases go out via `.github/workflows/release.yml`, which uses a GitHub Actions
 
 `pnpm test:keystone` must pass before a release is cut. If keystone is red, no release.
 
+The `build` job in `release.yml` runs the keystones as the four shards of the Woodpecker gate, one `pnpm test:keystone` run per shard, with the files `scripts/keystone-shard.mjs <N> --count 4` lists. Each run is held to the normal per-shard time budget in `test/keystone/duration-budget.ts`. The shards run one after another in that job, so the install, browser install and build happen once. Every shard runs even after one fails, and the job fails if any did. Nothing publishes until the `build` job passes.
+
 ## Workspace plugin publishing
 
 The `@browxai/plugin-*` packages under `packages/plugins/*` are versioned
