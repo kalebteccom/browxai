@@ -423,7 +423,10 @@ export function protectedFileCopy(name: string): string | null {
 // on `profile` or `profiles/<name>`; `chrome-profile` is where releases before
 // 0.13.0 put it, and workspaces that still hold one keep it protected.
 // `extensions` is where `extensions_install` loads unpacked extensions from, so
-// only the operator puts code there.
+// only the operator puts code there. `.auth-states` holds the saved cookie and
+// login slots `auth_save` writes; a tool that could overwrite one could plant a
+// session the next `auth_load` restores. `auth_save` writes it on a fixed path
+// and does not go through this list.
 const PROTECTED_DIRS = [
   "plugins",
   "profile",
@@ -431,6 +434,7 @@ const PROTECTED_DIRS = [
   "profile-snapshots",
   "chrome-profile",
   "extensions",
+  ".auth-states",
 ];
 
 /** Hops `realish` follows through dangling links before it stops. */
@@ -475,8 +479,18 @@ export function staysInsideRealRoot(workspaceRoot: string, abs: string): boolean
 
 /** Directories whose contents the agent may not READ through a path-taking
  *  tool either: browser profiles hold cookie stores and saved logins, and a
- *  snapshot is a profile. (`plugins/` is readable; it is code, not secrets.) */
-const READ_PROTECTED_DIRS = ["profile", "profiles", "profile-snapshots", "chrome-profile"];
+ *  snapshot is a profile. `.auth-states` holds saved cookies and tokens, and
+ *  `.artifacts` holds whatever a session stored there. Their own tools
+ *  (`auth_load`, `artifact_get`) read them on fixed paths and do not go through
+ *  this list. (`plugins/` is readable; it is code, not secrets.) */
+const READ_PROTECTED_DIRS = [
+  "profile",
+  "profiles",
+  "profile-snapshots",
+  "chrome-profile",
+  ".auth-states",
+  ".artifacts",
+];
 
 /** The first of `dirs` (workspace-relative) that `abs` is or sits in, compared
  *  through real paths and case-insensitively where the filesystem folds case,

@@ -31,15 +31,7 @@
 // is documented; no extra work here.
 
 import { sep, join } from "node:path";
-import {
-  readFileSync,
-  writeFileSync,
-  mkdirSync,
-  existsSync,
-  readdirSync,
-  statSync,
-  rmSync,
-} from "node:fs";
+import { readFileSync, mkdirSync, existsSync, readdirSync, statSync, rmSync } from "node:fs";
 import type { BrowserContext, Page } from "playwright-core";
 import {
   assertSafeName,
@@ -49,6 +41,7 @@ import {
   resolveWorkspaceReadPath,
   resolveWorkspaceWritePath,
 } from "../util/workspace.js";
+import { ensurePrivateDir, PRIVATE_DIR_MODE, writePrivateFile } from "../util/private-write.js";
 
 // The plain-data storage vocabulary lives in `storage-types.ts` so the
 // StorageSubstrate port can name it without reaching playwright-core through
@@ -85,9 +78,11 @@ export async function dumpStorageState(
   const resolved = resolveWorkspaceWritePath(workspaceRoot, opts.path, "dump_storage_state");
   const json = JSON.stringify(state, null, 2);
   // ensure parent dir exists — still under workspace.root by construction.
+  // A directory created here is owner-only; one that exists is the caller's
+  // choice and keeps its mode. The file holds cookie values, so it is 0600.
   const parent = resolved.substring(0, Math.max(resolved.lastIndexOf(sep), 0));
-  if (parent && !existsSync(parent)) mkdirSync(parent, { recursive: true });
-  writeFileSync(resolved, json, "utf8");
+  if (parent && !existsSync(parent)) mkdirSync(parent, { recursive: true, mode: PRIVATE_DIR_MODE });
+  writePrivateFile(resolved, json);
   return { state, path: resolved, bytes: Buffer.byteLength(json, "utf8") };
 }
 
@@ -386,12 +381,13 @@ export async function authSave(
   const dest = authStatePath(workspaceRoot, name);
   const dir = join(workspaceRoot, AUTH_STATES_DIR);
   assertWriteStaysInside(workspaceRoot, dest, "auth_save");
-  // workspace.root-rooted by construction (see comment above).
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  // workspace.root-rooted by construction (see comment above). The slot holds
+  // cookies and tokens, so the directory is 0700 and the file 0600.
+  ensurePrivateDir(dir);
   const state = await context.storageState();
   const json = JSON.stringify(state, null, 2);
   // workspace.root-rooted by construction (see comment above).
-  writeFileSync(dest, json, "utf8");
+  writePrivateFile(dest, json);
   return {
     ok: true,
     name,

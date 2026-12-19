@@ -8,6 +8,13 @@ surface" covers.
 
 ## Unreleased
 
+### Security
+
+- A save-picker file written through `createWritable()` is capped at 50 MiB. `truncate(size)` takes a whole number of bytes from 0 to the cap and sets the length with `ftruncate`; a negative, fractional, `NaN`, `Infinity` or larger size rejects the page's promise and writes nothing. Before, a page could pass any size and the daemon allocated a zero-filled buffer of it. A `write()` that would take the file or the handle's total bytes past the cap rejects too, and truncating does not reset that total.
+- `.auth-states/` is write-protected and read-protected, and `.artifacts/` is read-protected, for every tool that takes a workspace path (`upload_file`, `drop_files`, `inject_storage_state` and `open_session` from a path, a `file:` URL, and the path-taking writers), through `..` and symlinks too. `auth_save`, `auth_load`, `artifact_save` and `artifact_get` work as before. Before, those tools could read a saved login's cookies or overwrite a slot.
+- On POSIX, `auth_save`, `dump_storage_state({ path })` and `artifact_save` write their files `0600` and their directories `0700`, and tighten an existing file or directory that is looser. The HAR scrubbed at session close, the `.browx` replay archive and its event log are written `0600`, and a `profile_snapshot` directory is `0700`. Before, they took the default umask, usually `0644`.
+- When the origin rules deny the page `navigate`, `go_back` or `go_forward` landed on, a browser session is reset to `about:blank`, as a refused scheme already was. Before, the page stayed on the refused URL.
+
 ## [0.33.1] - 2026-12-14
 
 **Upgrading from 0.32.1.** Same as 0.33.0, which was tagged but never published: its release run stopped on a keystone time budget before any publish step, so no 0.33.0 package or release exists. 0.33.1 is the same code with the release workflow fixed.

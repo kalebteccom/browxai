@@ -27,16 +27,9 @@
 //   - **Capability split.** `artifact_save` → `action` (writes a file).
 //     `artifact_get` / `artifact_list` → `read`.
 
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { ensurePrivateDir, writePrivateFile } from "../util/private-write.js";
 import { assertWriteStaysInside } from "../util/workspace.js";
 import { assertSafeName } from "./storage.js";
 
@@ -97,11 +90,13 @@ export class ArtifactsRegistry {
     // `dest` is the asserted-safe-name joined to that storageDir, with the
     // workspace-escape re-check in `pathFor`.
     if (this.workspaceRoot) assertWriteStaysInside(this.workspaceRoot, dest, "artifact_save");
-    if (!existsSync(this.storageDir)) mkdirSync(this.storageDir, { recursive: true });
+    // An artifact can hold anything the session saw, so the directory is 0700
+    // and the file 0600.
+    ensurePrivateDir(this.storageDir);
     const buf =
       encoding === "base64" ? Buffer.from(content, "base64") : Buffer.from(content, "utf8");
     // workspace.sub-rooted by construction (see comment above).
-    writeFileSync(dest, buf);
+    writePrivateFile(dest, buf);
     this.enforceCaps();
     const st = statSync(dest);
     return { name, size: st.size, mtime: new Date(st.mtimeMs).toISOString() };

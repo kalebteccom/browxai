@@ -155,6 +155,9 @@ state. Defenses:
   logged warning when that hook is off. An entry without a port matches the scheme's default port
   only; an entry with a port matches that port. `navigate` checks the URL it landed on after a
   redirect with the same policy, and `go_back` and `go_forward` check the page they land on.
+  When the policy refuses the landed origin, a browser session is reset to `about:blank`, as
+  a refused scheme is, so the agent cannot read or act on the refused page. Until this
+  release the page stayed on the refused URL. A native-app session stays where it landed.
 - Documented as **defense-in-depth, not a security boundary**. Page-initiated redirects
   may still go through, especially in BYOB mode where browxai isn't intercepting all
   navigation. `@playwright/mcp` makes the same qualification on its `--allowed-origins`.
@@ -1062,6 +1065,16 @@ unusable. Defenses:
   `"handleId":"..."` in the first 200 bytes of the payload, which the page
   script always writes first; a call that does not match marks nothing and is
   still dropped.
+- **A save-picker file is capped at 50 MiB.** The page picks the `truncate(size)` size
+  and the chunks, so without a cap it could exhaust the daemon's memory (a truncate
+  allocated a zero-filled buffer of the page's size) or fill the disk with appends.
+  `truncate` takes a whole number of bytes from 0 to `MAX_FS_PICKER_FILE_BYTES` and
+  sets the length with `ftruncate`, so nothing of that size is held in memory. A
+  `write` that would take the file, or the total bytes sent through that handle, past
+  the cap is refused. Either refusal rejects the page's promise and writes nothing.
+  Truncating does not reset the handle's total, so a page cannot rewrite the same
+  50 MiB without end on one handle. Each new save-picker handle has its own total, and
+  each handle needs an agent-staged `fs_picker_respond` or a person's answer.
 - **The write budget in numbers.** A burst of 1024 chunks, then 100 per second.
   A saver that fires chunks without awaiting each one (`for (...) writer.write(c)`)
   is affected once it passes 1024 chunks at once. A saver that awaits each chunk
@@ -1659,7 +1672,7 @@ path (`pdf_save`, `dom_export`, `element_export`, `page_archive`, `asset_export`
 the backup and temp copies the safe writers put beside a protected file (any name starting
 `<file>.browxai-bak-` or `.<file>.browxai-tmp-` in the workspace root, because a backup holds
 the file's contents and a temp file is renamed over it),
-the `plugins/`, `extensions/`, `profile/`, `profiles/` and `profile-snapshots/` trees, the
+the `plugins/`, `extensions/`, `profile/`, `profiles/`, `profile-snapshots/` and `.auth-states/` trees, the
 `BROWX_DEFAULT_PROFILE` directory and the `chrome-profile/` directory that
 releases before 0.13.0 used for `chrome start`, case-insensitively and after
 resolving symlinks. A write whose real path leaves `$BROWX_WORKSPACE` is refused
@@ -1691,14 +1704,33 @@ path, `inject_storage_state` from a path, HAR replay, replay-artifact
 reads, heap and trace reads, `extensions_install`) refuse the same operator files,
 including the snapshot key, and every browser-profile tree (`profile/`,
 `profiles/`, `profile-snapshots/`, `BROWX_DEFAULT_PROFILE`, and the old
-`chrome-profile/`). They also check containment on the real path: the deepest
+`chrome-profile/`), the saved login slots in `.auth-states/`, and the session
+artifacts in `.artifacts/`. `auth_save`, `auth_load`, `artifact_save` and
+`artifact_get` reach those two directories on fixed paths of their own and keep
+working. Until this release a path-taking tool could read a saved slot's cookies
+and tokens, or overwrite a slot so the next `auth_load` restored a planted
+session. They also check containment on the real path: the deepest
 existing part of the path is resolved through symlinks and must stay inside the
 real workspace root, so a link inside the workspace (a `file:` plugin install
 under `plugins/node_modules`, for one) does not open a file outside it. A path
 that does not exist yet is checked through its parent, and a dangling link
 through its target.
 Otherwise `upload_file` could hand a cookie store or the key to the page, and so
-to the agent. `plugins/` stays readable. `set_config` also refuses an origin or confirm hook
+to the agent. `plugins/` stays readable.
+
+**Saved logins and session content are owner-only on disk.** On POSIX, `auth_save`
+writes `.auth-states/` as `0700` and each slot as `0600`, `dump_storage_state({ path })`
+writes its file `0600` (and a directory it creates `0700`), and `artifact_save` writes the
+session's `.artifacts/<id>/` as `0700` and each artifact `0600`. Each tightens an existing
+file or directory that is looser before new contents land in it, and never changes the mode
+of a directory it did not create, such as the workspace root. A HAR browxai scrubs when the
+session closes, the `.browx` replay archive and its intermediate event log are written `0600`,
+and a `profile_snapshot` directory is `0700` (its files keep the profile's own modes).
+Until this release these files took the default umask, usually `0644`, so another local
+user could read a saved login. Not covered: downloads under `.downloads/<id>/`, video
+files, and a HAR until its session closes (or one whose scrub did not run because it did not parse) are
+written by Playwright with the default umask. Windows has no POSIX mode bits, and these
+writes there are unchanged. `set_config` also refuses an origin or confirm hook
 the next start could not parse. A `config.json` browxai cannot
 parse fails the server start, so corrupting the file cannot drop saved
 restrictions.

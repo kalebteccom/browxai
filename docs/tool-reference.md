@@ -356,7 +356,7 @@ Attaching to an app you are signed into is a security decision with real consequ
 - `set_fs_picker_policy({ session, mode, perAPI? })`: mutate the policy at runtime. Per-API overrides win over top-level `mode`. Persists across navigation: the init-script is re-injected on every new document within the session. Returns the resolved policy. Capability: `action`. **Leaving `ask-human` needs `human-gate-override`.** A change that moves the top-level mode or any `perAPI` entry off `ask-human` returns the standard gate refusal (`requiredCapability: "human-gate-override"`, plus a `reason` naming the keys) and leaves the policy as it was, unless the operator enabled that off-by-default capability in `BROWX_CAPABILITIES`. Without it the agent can't switch an `ask-human` session to `"allow"` and answer with `fs_picker_respond` itself. Changes that keep `ask-human` in place, and any change on a policy with no `ask-human` key, work as before.
 - `fs_picker_respond({ session, api, files: [{ path | contents, name?, mimeType? }] })`: stage agent-supplied files for the next picker call on this session. The queue is **per-API**: a response staged for `showSaveFilePicker` won't satisfy a `showOpenFilePicker` call.
   - Each file is either inline `{contents, name?, mimeType?}` (base64 bytes, no filesystem read) OR workspace-rooted `{path}` (resolved inside `$BROWX_WORKSPACE` only; path-escape rejected at the tool layer).
-  - For **`showSaveFilePicker`**: the supplied `path` becomes the destination for `createWritable()`-driven writes from the page. Page-side `write()` / `truncate()` / `close()` are routed through a server binding that persists bytes at the workspace path (first chunk truncates; subsequent chunks append). The page-side promise resolves only after the write hits disk (back-pressure preserved).
+  - For **`showSaveFilePicker`**: the supplied `path` becomes the destination for `createWritable()`-driven writes from the page. Page-side `write()` / `truncate()` / `close()` are routed through a server binding that persists bytes at the workspace path (first chunk truncates; subsequent chunks append). The page-side promise resolves only after the write hits disk (back-pressure preserved). A save-picker file is capped at 50 MiB (`MAX_FS_PICKER_FILE_BYTES`): `truncate(size)` takes a whole number of bytes from 0 to the cap and rejects anything else (negative, fractional, `NaN`, `Infinity`) with a `TypeError`, and a `write()` that would take the file, or the total bytes written through that handle, past the cap rejects with a `QuotaExceededError`. A refused call writes nothing. Truncating does not reset the per-handle total.
   - For **`showOpenFilePicker`**: the server reads `path` once at respond-time and inlines the bytes into the synthetic handle; the page reads them via `getFile()`.
   - For **`showDirectoryPicker`**: the basename of `path` becomes the handle's `.name`; the handle's `entries()` / `values()` / `keys()` iterate empty. MVP scope: most editors will fall back to per-file pickers when iteration yields nothing.
   - Capability: **`file-io`** (same posture as `upload_file`: workspace-rooted egress on writes; workspace-rooted ingress on reads).
@@ -1401,9 +1401,9 @@ For frequently-acted-on anchors across a long session, bind a mnemonic once and 
 
 Goto a URL. Returns an `ActionResult`.
 
-**Schemes.** `http:`, `https:`, `about:blank` and `data:` URLs open on the default capability set. A `file:` URL needs the `file-io` capability and a path inside `$BROWX_WORKSPACE` (resolved through links, and outside the browser profile directories). A `javascript:` URL needs `eval`. An extension page (`chrome-extension:`, `moz-extension:`) needs `extensions`. Any other scheme (`chrome:`, `view-source:`, `devtools:`, `about:` pages other than `about:blank`, `blob:`) is refused unless the operator listed it in `BROWX_NAVIGATE_EXTRA_SCHEMES`, and a URL with no scheme is refused. A missing capability returns the standard gate refusal with `requiredCapability`. Every other refusal is `{ ok:false, error:"navigation-scheme: …", scheme, hint }`. Nothing loads on a refusal and the page stays where it was. The scheme rules cover browser sessions. On the native-app engines (`ios-app`, `android-app`) `navigate` opens a deep link and takes the app's own scheme as before.
+**Schemes.** `http:`, `https:`, `about:blank` and `data:` URLs open on the default capability set. A `file:` URL needs the `file-io` capability and a path inside `$BROWX_WORKSPACE` (resolved through links, and outside the browser profile directories, `.auth-states/` and `.artifacts/`). A `javascript:` URL needs `eval`. An extension page (`chrome-extension:`, `moz-extension:`) needs `extensions`. Any other scheme (`chrome:`, `view-source:`, `devtools:`, `about:` pages other than `about:blank`, `blob:`) is refused unless the operator listed it in `BROWX_NAVIGATE_EXTRA_SCHEMES`, and a URL with no scheme is refused. A missing capability returns the standard gate refusal with `requiredCapability`. Every other refusal is `{ ok:false, error:"navigation-scheme: …", scheme, hint }`. Nothing loads on a refusal and the page stays where it was. The scheme rules cover browser sessions. On the native-app engines (`ios-app`, `android-app`) `navigate` opens a deep link and takes the app's own scheme as before.
 
-**Landing.** The scheme rules and the origin rules run again on the URL the page landed on after redirects. A landing on an origin the policy holds asks the human or returns a deny, and the page stays on the landed URL. A landing on a scheme `navigate` would have refused returns that refusal, names the landed URL, and resets the page to `about:blank`.
+**Landing.** The scheme rules and the origin rules run again on the URL the page landed on after redirects. A landing on an origin the policy holds asks the human. A deny names the landed URL and resets the page to `about:blank`, so the refused page is not left open to the read and action tools. A landing on a scheme `navigate` would have refused returns that refusal, names the landed URL, and resets the page to `about:blank` too. When the reset fails the refusal says the page is still there. On the native-app engines the page stays where it landed.
 
 **Example.**
 
@@ -1830,7 +1830,9 @@ browser do. Managed sessions are not held.
 capability on, registered values are masked in tool results (`cookies_get`,
 `cookies_list`, the `dump_storage_state` blob). A file written by
 `dump_storage_state({path})` or `auth_save` keeps the values as the browser
-holds them. Treat dumps and saved named states as sensitive.
+holds them. Treat dumps and saved named states as sensitive. On POSIX both are
+written mode `0600` (a directory `dump_storage_state` creates for the file is
+`0700`), and an existing file that is looser is tightened before the write.
 
 #### Layer 1: bulk
 
@@ -1887,7 +1889,7 @@ idb_get({ dbName: "app-db", storeName: "drafts", key: "draft-7" })
 
 #### Layer 3: named auth-states
 
-Wraps layer 1 with workspace-rooted JSON files at `$BROWX_WORKSPACE/.auth-states/<name>.json`. Names are restricted to letters / digits / `._-` (no separators, no `..`). No parallel implementation; these call into the bulk layer under the hood.
+Wraps layer 1 with workspace-rooted JSON files at `$BROWX_WORKSPACE/.auth-states/<name>.json`. Names are restricted to letters / digits / `._-` (no separators, no `..`). No parallel implementation; these call into the bulk layer under the hood. On POSIX the directory is mode `0700` and each slot `0600`, and `auth_save` tightens an existing directory or slot that is looser. No other tool reads or writes `.auth-states/` by path: `upload_file`, `inject_storage_state({ path })`, `open_session({ storageState: path })`, a `file:` URL and the path-taking writers refuse it, so use `auth_load` or `open_session({ authState })`.
 
 - `auth_save({ name, session? })` returns captures the session's current storage state into the named slot. Overwrites an existing slot of the same name.
 - `auth_load({ name, session? })` returns loads the named slot AND applies it to the session (replace semantics, the same as `inject_storage_state({mode:"replace"})`). For SEEDING at creation, prefer `open_session({authState:"<name>"})`.
@@ -1960,7 +1962,10 @@ for raw bytes than round-tripping blobs through ref-typed `name_ref` /
 
 Artifacts live at `$BROWX_WORKSPACE/.artifacts/<sessionId>/<name>`. Names are
 restricted to letters / digits / `._-` only: no path separators, no `..`, no
-leading dot. Workspace-escape is rejected.
+leading dot. Workspace-escape is rejected. On POSIX the session directory is
+mode `0700` and each artifact `0600`. Tools that read a path (`upload_file`,
+`drop_files`, a `file:` URL and the rest) refuse `.artifacts/`; read an
+artifact back with `artifact_get`.
 
 **Capacity caps** (per session): **200 entries** AND **50 MiB total**. Past
 either cap the **oldest-write** entry is evicted to make room, so a runaway
@@ -2070,7 +2075,7 @@ Wait until an element is visible, **or** until visible `text` appears anywhere o
 
 ### `go_back({...opts })` / `go_forward({...opts })`
 
-History navigation. Both check the page they land on, as `navigate` checks a redirect: with `BROWX_ALLOWED_ORIGINS` or `BROWX_BLOCKED_ORIGINS` set, a landing on a held origin asks the human (the `navigate_off_allowlist` hook) or returns a `policy:` deny and the page stays there. A landing on a scheme `navigate` would refuse returns that refusal and resets the page to `about:blank`.
+History navigation. Both check the page they land on, as `navigate` checks a redirect: with `BROWX_ALLOWED_ORIGINS` or `BROWX_BLOCKED_ORIGINS` set, a landing on a held origin asks the human (the `navigate_off_allowlist` hook), and a `policy:` deny resets the page to `about:blank`. A landing on a scheme `navigate` would refuse returns that refusal and resets the page to `about:blank` too.
 
 ### `tab_visibility({ state, holdMs?, session? })`
 

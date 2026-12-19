@@ -16,11 +16,12 @@
 // Playwright writes urlencoded form values there even with `content: "omit"`.
 // Base64 bodies are not decoded, the same limit `network_body` documents.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { DEFAULT_DROPPED_HEADERS } from "../util/sensitive-headers.js";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
 import type { SecretRegistry } from "../util/secrets.js";
+import { PRIVATE_FILE_MODE, tightenMode, writePrivateFile } from "../util/private-write.js";
 
 const DROPPED = new Set(DEFAULT_DROPPED_HEADERS);
 /** Content types whose sidecar file is text, the same test `caches_get` uses. */
@@ -109,7 +110,8 @@ export function scrubHarFile(
   }
   const mask: Mask = secrets ? (s) => secrets.applyMaskInText(s) : (s) => s;
   const sidecars = scrubHarDocument(doc, mask, keepBodies);
-  writeFileSync(target, JSON.stringify(doc, null, 2));
+  // A HAR carries request and response headers, so it is written owner-only.
+  writePrivateFile(target, JSON.stringify(doc, null, 2));
   if (secrets && secrets.size() > 0) {
     for (const name of sidecars) maskSidecar(workspaceRoot, dirname(target), name, mask);
   }
@@ -127,7 +129,8 @@ function maskSidecar(workspaceRoot: string, dir: string, name: string, mask: Mas
     "har",
   );
   if (!existsSync(file)) return;
+  tightenMode(file, PRIVATE_FILE_MODE);
   const text = readFileSync(file, "utf8");
   const masked = mask(text);
-  if (masked !== text) writeFileSync(file, masked);
+  if (masked !== text) writePrivateFile(file, masked);
 }

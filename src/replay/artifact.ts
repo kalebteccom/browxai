@@ -11,6 +11,7 @@ import { dirname } from "node:path";
 import { deflateRawSync, gunzipSync, gzipSync, inflateRawSync } from "node:zlib";
 
 import { resolveWorkspaceReadPath, resolveWorkspaceWritePath } from "../util/workspace.js";
+import { PRIVATE_FILE_MODE, tightenMode } from "../util/private-write.js";
 import { REPLAY_ARTIFACT_EXT, type ReplayEvent, type ReplayManifest } from "./schema.js";
 
 const TOOL = "replay_artifact";
@@ -142,7 +143,10 @@ export async function writeArtifact(input: WriteArtifactInput): Promise<WriteArt
   // throws on anything that escapes the root, so both writes below are rooted.
   await mkdir(dirname(abs), { recursive: true });
   const zip = zipBuild(entries);
-  await writeFile(abs, zip);
+  // The archive holds the session's real page content, so it is owner-only.
+  tightenMode(abs, PRIVATE_FILE_MODE);
+  await writeFile(abs, zip, { mode: PRIVATE_FILE_MODE });
+  tightenMode(abs, PRIVATE_FILE_MODE);
   return { path: abs, bytes: zip.byteLength, entries: entries.length, eventsDigest };
 }
 

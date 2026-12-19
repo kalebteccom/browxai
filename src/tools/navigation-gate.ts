@@ -142,12 +142,13 @@ export function navigationRefusal(
 }
 
 /**
- * Check the URL a navigation tool landed on. First the scheme decision: when
- * the landed URL is one the tool would not have opened, the page is sent to
- * `about:blank` so its content cannot be read, and the refusal names the landed
- * URL. Then the origin rules, which leave the page where it is. `requested` is
- * the URL the caller asked for, or empty for a history move. Returns null when
- * the result stands.
+ * Check the URL a navigation tool landed on. First the scheme decision, then
+ * the origin rules. When either refuses the landed URL in a browser session,
+ * the page is sent to `about:blank` so the agent cannot go on reading or
+ * acting on the refused page, and the refusal names the landed URL. A native
+ * app has no blank page to go to, so it stays where it is. `requested` is the
+ * URL the caller asked for, or empty for a history move. Returns null when the
+ * result stands.
  */
 export async function checkLanding(
   host: NavigationGateHost,
@@ -160,22 +161,22 @@ export async function checkLanding(
   const landed = navigation?.changed ? navigation.to : undefined;
   if (!landed) return null;
   const how = requested ? "redirected to" : "landed on";
-  const browserPage =
-    !opensDeepLinks(host, tool, e) && classifyNavigationUrl(landed).scheme !== BROWSER_ERROR_SCHEME;
-  if (browserPage) {
-    const shown = redactUrlForLog(landed);
+  const shown = redactUrlForLog(landed);
+  const inBrowser = !opensDeepLinks(host, tool, e);
+  const resetNote = async (): Promise<string> => {
+    const reset = await host.actionsFor(e).navigate({ url: "about:blank", deadlineMs });
+    return reset.ok
+      ? ` (${how} ${shown}; the page was reset to about:blank)`
+      : ` (${how} ${shown}; resetting the page to about:blank failed, so it is still there)`;
+  };
+  if (inBrowser && classifyNavigationUrl(landed).scheme !== BROWSER_ERROR_SCHEME) {
     const deps = schemeDepsOf(host);
     if (navigationRefusal(deps, tool, landed)) {
-      const reset = await host.actionsFor(e).navigate({ url: "about:blank", deadlineMs });
-      const where = reset.ok
-        ? ` (${how} ${shown}; the page was reset to about:blank)`
-        : ` (${how} ${shown}; resetting the page to about:blank failed, so it is still there)`;
-      return navigationRefusal(deps, tool, landed, where);
+      return navigationRefusal(deps, tool, landed, await resetNote());
     }
   }
   const after = await confirmLanding(requested, landed, host.confirmCtxFor(e));
   if (after.ok) return null;
-  return host.denyContent(tool, {
-    reason: `${after.reason} (${how} ${landed}; the page stays there)`,
-  });
+  const where = inBrowser ? await resetNote() : ` (${how} ${landed}; the page stays there)`;
+  return host.denyContent(tool, { reason: `${after.reason}${where}` });
 }

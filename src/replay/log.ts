@@ -6,6 +6,7 @@ import { mkdir, open as openFile, readFile, type FileHandle } from "node:fs/prom
 import { dirname } from "node:path";
 
 import { resolveWorkspaceReadPath, resolveWorkspaceWritePath } from "../util/workspace.js";
+import { PRIVATE_FILE_MODE, tightenMode } from "../util/private-write.js";
 import type { ReplayEvent, ReplayEventType, ReplayManifest } from "./schema.js";
 
 export const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
@@ -91,7 +92,10 @@ export class ReplayLog {
     // `abs` is inside $BROWX_WORKSPACE by construction — resolveWorkspacePath
     // throws on anything that escapes the root.
     await mkdir(dirname(abs), { recursive: true });
-    const handle = await openFile(abs, "w");
+    // The log holds events before the final mask pass, so it is owner-only.
+    tightenMode(abs, PRIVATE_FILE_MODE);
+    const handle = await openFile(abs, "w", PRIVATE_FILE_MODE);
+    tightenMode(abs, PRIVATE_FILE_MODE);
     return new ReplayLog(opts, abs, handle);
   }
 
