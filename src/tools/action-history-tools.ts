@@ -32,13 +32,14 @@ export function registerActionHistoryTools(
       const eg = host.engineGate("go_back", e);
       if (eg) return eg;
       const td = host.actionTimeout(args);
+      const started = Date.now();
       const result = await host.actionsFor(e).goBack({
         mode: args.mode,
         maxResultTokens: args.maxResultTokens,
         deadlineMs: td.ms,
         deadlineWarning: td.warning,
       });
-      const held = await checkLanding(host, "go_back", e, "", result.navigation, td.ms);
+      const held = await checkLanding(host, "go_back", e, "", result.navigation, td.ms, started);
       return held ?? host.asActionResultText(Promise.resolve(result));
     },
   );
@@ -59,13 +60,14 @@ export function registerActionHistoryTools(
       const eg = host.engineGate("go_forward", e);
       if (eg) return eg;
       const td = host.actionTimeout(args);
+      const started = Date.now();
       const result = await host.actionsFor(e).goForward({
         mode: args.mode,
         maxResultTokens: args.maxResultTokens,
         deadlineMs: td.ms,
         deadlineWarning: td.warning,
       });
-      const held = await checkLanding(host, "go_forward", e, "", result.navigation, td.ms);
+      const held = await checkLanding(host, "go_forward", e, "", result.navigation, td.ms, started);
       return held ?? host.asActionResultText(Promise.resolve(result));
     },
   );

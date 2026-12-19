@@ -33,6 +33,7 @@ import type { NativeSecretServer } from "../page/native-secret-policy.js";
 import type { RefRegistry } from "../page/refs.js";
 import type { ScreenshotSaveResult } from "../page/screenshot-save.js";
 import type { Capability, CapabilityConfig } from "../util/capabilities.js";
+import type { EgressPolicy } from "../policy/egress-policy.js";
 import type { ConfigStore } from "../util/config-store.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import type { Workspace } from "../util/workspace.js";
@@ -104,6 +105,9 @@ export interface PostWireDeps {
   caps: CapabilityConfig;
   configStore: ConfigStore;
   workspace: Workspace;
+  /** The server's egress guard policy, read from its environment at start.
+   *  Absent: the base policy (metadata and link-local refused). */
+  egressPolicy?: EgressPolicy;
 }
 
 /** Everything the session layer needs from an engine, declared once in the

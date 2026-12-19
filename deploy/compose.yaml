@@ -68,12 +68,25 @@ services:
     environment:
       # HOME on the tmpfs, so Chromium's config and crash files have a writable place.
       HOME: /tmp
-      # These four are also baked into the image. They are repeated so the file
+      # These five are also baked into the image. They are repeated so the file
       # reads on its own.
       BROWX_HEADLESS: "1"
       BROWX_CHANNEL: chromium
       BROWX_WORKSPACE: /workspace
       NODE_ENV: production
+      # The egress guard refuses cloud metadata (169.254.169.254 and the rest of
+      # link-local) in every deployment. This adds loopback, RFC 1918, CGNAT
+      # (Tailscale) and unique-local addresses, so a page cannot reach the host's
+      # LAN or another compose service through the browser. It checks each
+      # redirect hop, subrequest, frame, popup and WebSocket, and the address the
+      # browser connected to. It is no firewall: a DNS answer that changes between
+      # the guard's lookup and the browser's gets one request out before the page
+      # is reset. Keep the network rule below.
+      BROWX_DENY_PRIVATE_NETWORK: "1"
+      # Hosts the guard lets through anyway, comma separated, for a job that
+      # tests a service on this network: a compose service name, an address, or
+      # *.suffix. An address entry also covers a name that resolves to it.
+      # BROWX_EGRESS_ALLOW_HOSTS: app,10.0.0.5
       # The default capability set, written out. A list here replaces the default,
       # so it has to keep read, navigation, action and human. Add one only for a
       # job that needs it (file-io for screenshots), and read the threat model first.
@@ -89,10 +102,11 @@ services:
       # enabled capability, read the profiles, cookies and downloads in /workspace,
       # and reach any network this container can: the host's LAN, the cloud
       # metadata address 169.254.169.254 on a cloud runner, other compose services.
-      # The container bounds only the escape to the host. So run it on a network
-      # with no route to internal services (an egress firewall, or an `internal`
-      # network when the pages are local), and give it only the capabilities the
-      # job needs. See "Sandbox flags and shared memory" in the guide.
+      # The egress guard above checks the browser's requests. A renderer exploit
+      # is past it. The container bounds only the escape to the host. So run it on
+      # a network with no route to internal services (an egress firewall, or an
+      # `internal` network when the pages are local), and give it only the
+      # capabilities the job needs. See "Sandbox flags and shared memory" in the guide.
       BROWX_CHROMIUM_SANDBOX: "off"
       # Where `browxai bridge`, `tools` and `call` find the daemon.
       BROWX_SOCKET: /workspace/browxai.sock

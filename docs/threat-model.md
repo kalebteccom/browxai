@@ -163,6 +163,12 @@ state. Defenses:
   navigation. `@playwright/mcp` makes the same qualification on its `--allowed-origins`.
 - `ActionResult.network.egressOffAllowlist` surfaces the count of requests that left the
   allowlist during an action, so the host agent can detect quietly-exfiltrating pages.
+- **Egress guard** (built in, always on). A page or a prompt cannot point the browser at a
+  cloud metadata service or a link-local address, and in a deployment that sets
+  `BROWX_DENY_PRIVATE_NETWORK=1` (the reference container does) not at loopback, RFC 1918 or
+  CGNAT addresses either. It covers redirect hops, subrequests, frames, popups, workers and
+  WebSockets, and checks the address the browser actually connected to. See
+  [Egress guard](#egress-guard).
 
 ### 3. Unintended powerful operations via "happy-path" tool use
 
@@ -1297,6 +1303,7 @@ These rows cover how the Linux tarballs, `install.sh` and their SBOMs get built 
 | **`BROWX_*` settings reaching the macOS app's daemon**                                   | The Browxai app's launcher hands the daemon it starts every `BROWX_*` variable in the launcher's own environment, capabilities included, then applies the app's settings file (`daemon-settings.json` in the app's support directory). The file may set or clear only `BROWX_CAPABILITIES`, `BROWX_DESKTOP_APPS` and `BROWX_DESKTOP_APP`, and a key it sets replaces the inherited variable. The launcher reads it with the same checks as the companion window (inside the home directory, a trusted folder chain, the user's own regular file, no symlink, 8 MB at most, strict JSON) and passes only values that check accepts, so the capabilities that need another setting stay environment-only. The operator channel is the launcher's own: an inherited `BROWX_OPERATOR_SOCKET`, `BROWX_OPERATOR_TOKEN` or `operator-channel` is dropped, and the launcher adds the channel only from the app's token file and socket (see "The Browxai.app hosts the channel"). `self-approval` and `human-gate-override` pass: the companion window writes them only after macOS owner authentication, and a same-user process that writes the file directly is the case this row describes. A file that fails the check starts the daemon with the default capabilities and no desktop app, and the log and the window say so. Whatever can set the launcher's environment or write that file already runs as the operator's user, which the compromised-machine row above covers. The bridge's own clients cannot do it: `browxai bridge` ignores `BROWX_*` in a client's entry, and no workspace path tool reaches the file. |
 | **`Browxai.app` changing an MCP client's config**                                        | Only on a click, after a confirmation that names the exact command or file, the app changes the one `browxai` entry of an MCP client. The entry it writes runs the app's `browxai` command with the fixed argument `bridge`, so the client reaches the app's daemon and its capability ceiling, and carries no `env`. An older entry with no arguments, which starts its own stdio server outside that ceiling, is shown as such and offered an update. For Claude Code and Codex it runs the client's own tool (`claude mcp add` or `remove` with `--scope user`, `codex mcp add` or `remove`), found in a fixed list of directories, with a fixed argv, no shell, a five-variable environment, discarded output and a 15 second timeout. For Claude Desktop, Cursor and Antigravity (shown only when detected) it rewrites one fixed JSON file under the home directory: private backup first, temp file and rename, symlinks, malformed files and concurrent changes refused. Detection is read-only. Nothing runs at launch or from a timer. Code running as the operator could do the same.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | **Navigation the origin rules do not see**                                               | `BROWX_ALLOWED_ORIGINS` and `BROWX_BLOCKED_ORIGINS` are checked at `navigate`, `go_back` and `go_forward`, and on the URL a redirect of those lands on. A link click, a popup, a frame and a meta refresh are not checked against them. With only a blocklist set, `ActionResult` carries no `egressOffAllowlist` count, since that count is taken against the allowlist. The lists are defence in depth (see [Origin allow/blocklist](#origin-allowblocklist)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| **DNS rebinding against the egress guard**                                               | The guard resolves a name and the browser resolves it again. An answer that changes in between gets one request through before the connection check resets the page, and script on the page may read the response in that window. Firefox, WebKit, a popup's first request and a service worker are checked only after the request left.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Run hosted deployments behind an egress firewall with pinned DNS. See [Egress guard](#egress-guard).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | **Per-tool capabilities for plugin tools**                                               | A plugin declares one capability list for the whole plugin. It loads only when every capability on the list is on, and each of its tools is refused while any one of them is off. A plugin cannot give one tool a capability the others lack. A plugin tool reaches the page only through `api.callTool`, so the core tool it calls applies its own gate, confirm hooks and attached-session hold.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## The capability set
@@ -1936,6 +1943,116 @@ which sit behind `native-device`, `navigate` opens a deep link and the OS routes
 This covers the three navigation tools. A link click, `window.open`, a meta refresh or
 script on the page can still move the page to another scheme where the browser allows it;
 the scheme table is defense-in-depth, as the origin lists are.
+
+### Egress guard
+
+Every browser session browxai drives carries a built-in guard against server-side request
+forgery: a page, or a prompt that talks the agent into a `navigate`, using the browser to
+reach an address it should not. Nothing turns it on, and no capability or `set_config`
+key turns it off.
+
+| Address class                                                                                                                                                                                                      | Refused                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| Cloud metadata and link-local: `169.254.0.0/16` (with `169.254.169.254`), `100.100.100.200`, `168.63.129.16`, `fd00:ec2::254`, `fe80::/10`, `metadata.google.internal`, `instance-data`                            | always                                                           |
+| Loopback, private network and CGNAT: `127.0.0.0/8`, `0.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` (Tailscale), `::1`, `::`, `fc00::/7`, `fec0::/10`, `localhost` and `*.localhost` | when the server's environment has `BROWX_DENY_PRIVATE_NETWORK=1` |
+
+An IPv6 address that carries an IPv4 one (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`
+and `64:ff9b:1::/48`, 6to4 `2002::/16`, Teredo `2001::/32`) is judged by the IPv4 address
+it reaches. Hosts are compared after the URL parser has read them, so decimal, octal and
+hex IPv4 spellings (`2852039166`, `0251.0376.0251.0376`, `0xa9fea9fe`), uppercase, a
+trailing dot, IDN and fullwidth spellings, and userinfo before the host
+(`http://example.com@169.254.169.254/`) all reach the class of the address the browser
+would connect to. An IPv6 zone id does not parse in a web URL, and the classifier ignores
+one when it meets it elsewhere.
+
+**Why loopback and the private network are allowed by default.** Testing a dev server on
+`localhost` or a staging box on the LAN is a core use of browxai, and on a developer's
+machine the agent can reach those through its own shell anyway. The origin rules make the
+same call: an empty `BROWX_ALLOWED_ORIGINS` restricts nothing. A deployment that runs
+browxai for someone else, or next to services the agent has no business with (a container,
+a CI runner, a cloud VM), says so with `BROWX_DENY_PRIVATE_NETWORK=1`. The reference image
+(`deploy/Dockerfile`) and `deploy/compose.yaml` set it. browxai does not switch it on by
+detecting a container, because a CI job that tests an app in a sibling compose service
+reaches it on a private address and would break on upgrade with no change of its own. Any
+value other than `1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off` stops the server at
+start, so a typo never leaves the guard looser than meant.
+
+**Exceptions.** `BROWX_EGRESS_ALLOW_HOSTS` lists hosts the guard lets through, comma
+separated: a hostname (`metadata.google.internal`), an IP address in any spelling
+(`10.0.0.5`, `[fd00::1]`), or `*.suffix` for subdomains (`*.svc.cluster.local`, which does
+not match `svc.cluster.local` itself). A name entry matches a request that names that
+host. An address entry also matches a name that resolves to that address and a response
+that came from it, which is how a proxy on a private address keeps working. This is the
+only way past the metadata rule. It is read from the server's environment at start, like
+`BROWX_NAVIGATE_EXTRA_SCHEMES`, and is no config key, so `set_config`, a saved
+`config.json` and anything a page says cannot add to it. It applies to every session of
+that server: a per-session entry an agent could set would be the exact lever a prompt
+injection asks for. A malformed entry (a URL, a port, a path) stops the server at start.
+
+**Where it runs.**
+
+1. `navigate` checks the URL it is asked for, from its host and from what the name
+   resolves to, before the browser is asked. `go_back` and `go_forward` check the URL they
+   land on, because a page restored from the back/forward cache makes no request.
+2. Before a request leaves (Chromium-based engines): the guard pauses every request of each
+   page in the session on its own CDP session (`Fetch` at the request stage), checks the
+   host and resolves the name, and fails a refused one with `BlockedByClient`. Chromium
+   pauses each redirect hop as a new request, so every hop is checked. A cross-site
+   (out-of-process) iframe's own document is checked here too. Requests made from inside
+   such an iframe or from a dedicated worker are not verified to pass through this step and
+   are left to step 3. Playwright's own `route` interception keeps working beside it, and
+   the HTTP cache stays on.
+3. After it connected (every Playwright engine): each response's server address
+   (`Response.serverAddr`, which is CDP's `remoteIPAddress` on Chromium) is checked. A
+   response from a refused address sends its page to `about:blank`. This is the DNS
+   rebinding check, and it also covers what step 2 does not see: a popup's first
+   document, a service worker's requests, and Firefox and WebKit, which have no step 2.
+4. WebSockets (every Playwright engine): a socket to a refused host sends its page to
+   `about:blank` as soon as Playwright reports it.
+
+Safari (WebDriver BiDi, no Playwright page) and the native-app engines get step 1 only.
+An attached session (BYOB) guards only its leased tab and the popups that tab opens. Other
+tabs of the user's browser are not touched, and their traffic stays out of the session's
+results.
+
+**What the agent sees.** One line per refused target: `egress-guard: refused
+http://localhost:8080, which is a loopback, private-network or CGNAT address
+(BROWX_DENY_PRIVATE_NETWORK is on; the operator can list the host in
+BROWX_EGRESS_ALLOW_HOSTS)`. `navigate`, `go_back` and `go_forward` return it as their
+`error` when the page itself was refused; any other action carries it in `warnings`. The
+line names the scheme, host and port the request named (which the agent or the page
+supplied), and the address class. It never carries an address DNS returned or the browser
+connected to, nor a path, query or userinfo. The startup log has one `egress guard` line
+with the policy.
+
+**What still gets through.**
+
+- **The race between the guard's lookup and the browser's.** Step 2 resolves the name in
+  the server and Chromium resolves it again to connect. A DNS answer that changes in
+  between (DNS rebinding with a short TTL) passes step 2, and so does a name the server
+  cannot resolve but the browser can. Step 3 then sees the connected address and resets
+  the page, but the request has already been sent and its response may already have
+  reached the page's scripts. A rebinding attack therefore gets one blind request through
+  and a window, measured in milliseconds, in which script on the page can read the
+  response and send it elsewhere. Lookup answers are cached for 10 seconds and a lookup
+  that fails or takes over 2 seconds lets the request go on to step 3.
+- **Firefox and WebKit** have steps 1, 3 and 4 only, so every refusal there is after the
+  request was sent. **Safari** has step 1 only: a page there can still reach a refused
+  address.
+- **The first request of a popup** and a **service worker's** requests are checked only by
+  step 3. A service worker response from a refused address is reported and has no page to
+  reset.
+- **A WebSocket handshake** is sent before step 4 resets the page. A dedicated worker's
+  WebSocket is not seen.
+- **A proxy.** When Chromium goes through a proxy, the connected address step 3 sees is the
+  proxy's, and the proxy resolves and connects on its own. List a private proxy's address
+  in `BROWX_EGRESS_ALLOW_HOSTS`, and enforce egress on the proxy.
+- **Requests browxai does not drive.** The guard is in the browser session. An MCP client,
+  a plugin, or a process on the host reaches the network on its own.
+
+For a hosted or multi-tenant deployment, put an egress firewall under the container as
+well (deny `169.254.0.0/16`, RFC 1918, `100.64.0.0/10` and the host's own services, and
+pin DNS). The guard narrows what a page can reach. The firewall is the boundary.
 
 ### Windows native app threat additions (W-T1 to W-T9)
 

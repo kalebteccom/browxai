@@ -156,6 +156,8 @@ not config.
 - `BROWX_ALLOWED_ORIGINS`, unset. Allow list for `navigate`, as full origins: `https://app.example.com`, `https://*.example.com` (subdomains, not the bare domain). No port means the scheme default only; a port matches that port. `navigate` checks the landed URL too.
 - `BROWX_BLOCKED_ORIGINS`, unset. Block list; overrides the allow list. Ports match as for the allow list.
 - `BROWX_NAVIGATE_EXTRA_SCHEMES`, unset. Extra URL schemes `navigate` opens, such as `chrome,view-source`. By default it opens `http:`, `https:`, `about:blank` and `data:`; `file:` needs `file-io` and a workspace path. Environment only, so `set_config` cannot change it.
+- `BROWX_DENY_PRIVATE_NETWORK`, default `0`. The egress guard always refuses cloud-metadata and link-local addresses (`169.254.169.254` and the like). `1` also refuses loopback, RFC 1918, CGNAT and unique-local addresses, for a container, CI runner or cloud VM. Leave it at `0` on a machine where the agent tests `localhost`. Environment only.
+- `BROWX_EGRESS_ALLOW_HOSTS`, unset. Hosts the egress guard lets through, comma separated: `metadata.internal,10.0.0.5,*.svc.cluster.local`. An address entry also covers a name that resolves to it. Environment only, for every session.
 - `BROWX_CHANNEL`, unset. Playwright browser channel for chromium sessions. Unset uses the installed Chrome and refuses with `chrome-not-installed` without it. `chromium` opts in to the bundled build.
 - `BROWX_FIREFOX_CHANNEL`, unset. The same knob for Firefox sessions.
 - `BROWX_AUTOMATION_SWITCH`, unset. `1` or `true` restores Playwright's `--enable-automation` switch on chromium launches.

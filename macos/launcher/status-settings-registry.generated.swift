@@ -179,6 +179,24 @@ private func settingSpecsPart0() -> [SettingSpec] {
         title: "Extra URL schemes", keywords: ["sites", "schemes", "protocols", "navigate"],
         exportable: true, status: .settable, hardLine: nil),
     SettingSpec(
+        id: "sites.denyPrivateNetwork", env: "BROWX_DENY_PRIVATE_NETWORK", configKey: nil, fileKey: nil,
+        kind: [.narrowing], type: .bool, validator: nil,
+        defaultValue: .bool(false), widens: .none, widensExceptions: [], emptyWidens: false,
+        gate: .none, ownerValues: [],
+        onInvalid: .failClosed, restart: .daemon,
+        pane: nil, control: nil,
+        title: "Deny private network addresses", keywords: ["egress", "ssrf", "private network", "container"],
+        exportable: false, status: .notApp, hardLine: nil),
+    SettingSpec(
+        id: "sites.egressAllowHosts", env: "BROWX_EGRESS_ALLOW_HOSTS", configKey: nil, fileKey: nil,
+        kind: [.widening], type: .list, validator: nil,
+        defaultValue: .stringList([]), widens: .none, widensExceptions: [], emptyWidens: false,
+        gate: .none, ownerValues: [],
+        onInvalid: .failClosed, restart: .daemon,
+        pane: nil, control: nil,
+        title: "Egress guard allowed hosts", keywords: ["egress", "ssrf", "metadata", "allowlist"],
+        exportable: false, status: .notApp, hardLine: nil),
+    SettingSpec(
         id: "browser.disableWebSecurity", env: "BROWX_DISABLE_WEB_SECURITY", configKey: "disableWebSecurity", fileKey: nil,
         kind: [.widening], type: .bool, validator: "bool-flag",
         defaultValue: .bool(false), widens: .boolTrue, widensExceptions: [], emptyWidens: false,
@@ -223,6 +241,11 @@ private func settingSpecsPart0() -> [SettingSpec] {
         pane: .browser, control: "picker",
         title: "Default engine", keywords: ["engine", "chromium", "firefox", "webkit", "safari"],
         exportable: true, status: .settable, hardLine: nil),
+    ]
+}
+
+private func settingSpecsPart1() -> [SettingSpec] {
+    [
     SettingSpec(
         id: "browser.channel", env: "BROWX_CHANNEL", configKey: "channel", fileKey: nil,
         kind: [.operational], type: .string, validator: "chromium-channel",
@@ -241,11 +264,6 @@ private func settingSpecsPart0() -> [SettingSpec] {
         pane: .browser, control: "picker",
         title: "Firefox channel", keywords: ["firefox", "channel", "bidi"],
         exportable: true, status: .settable, hardLine: nil),
-    ]
-}
-
-private func settingSpecsPart1() -> [SettingSpec] {
-    [
     SettingSpec(
         id: "browser.headless", env: "BROWX_HEADLESS", configKey: "headless", fileKey: nil,
         kind: [.operational], type: .bool, validator: "bool-flag",
@@ -336,6 +354,11 @@ private func settingSpecsPart1() -> [SettingSpec] {
         pane: .tools, control: "picker",
         title: "Tool profile", keywords: ["tools", "profile", "core", "full", "agy-compact"],
         exportable: true, status: .settable, hardLine: nil),
+    ]
+}
+
+private func settingSpecsPart2() -> [SettingSpec] {
+    [
     SettingSpec(
         id: "tools.unstable", env: nil, configKey: "unstable", fileKey: nil,
         kind: [.operational], type: .map, validator: nil,
@@ -354,11 +377,6 @@ private func settingSpecsPart1() -> [SettingSpec] {
         pane: .storage, control: "folder-picker",
         title: "Workspace directory", keywords: ["workspace", "storage", "directory", "folder"],
         exportable: true, status: .settable, hardLine: nil),
-    ]
-}
-
-private func settingSpecsPart2() -> [SettingSpec] {
-    [
     SettingSpec(
         id: "storage.defaultProfile", env: "BROWX_DEFAULT_PROFILE", configKey: nil, fileKey: nil,
         kind: [.path], type: .path, validator: "profile-dir-path",
@@ -449,6 +467,11 @@ private func settingSpecsPart2() -> [SettingSpec] {
         pane: .desktopApps, control: "picker",
         title: "Default desktop app", keywords: ["desktop", "default", "app", "target"],
         exportable: true, status: .settable, hardLine: nil),
+    ]
+}
+
+private func settingSpecsPart3() -> [SettingSpec] {
+    [
     SettingSpec(
         id: "desktop.axTreeApps", env: "BROWX_DESKTOP_AX_TREE_APPS", configKey: nil, fileKey: .axTreeApps,
         kind: [.widening], type: .bundleIdList, validator: "macos-bundle-id-list",
@@ -467,11 +490,6 @@ private func settingSpecsPart2() -> [SettingSpec] {
         pane: .desktopApps, control: "app-switch-list",
         title: "Screen-reader accessibility mode apps", keywords: ["desktop", "accessibility", "ax", "enhanced", "screen-reader"],
         exportable: true, status: .settable, hardLine: nil),
-    ]
-}
-
-private func settingSpecsPart3() -> [SettingSpec] {
-    [
     SettingSpec(
         id: "desktop.quitOnClose", env: "BROWX_DESKTOP_QUIT_ON_CLOSE", configKey: nil, fileKey: nil,
         kind: [.operational], type: .bool, validator: "bool-01",
@@ -562,6 +580,11 @@ private func settingSpecsPart3() -> [SettingSpec] {
         pane: .phones, control: "picker",
         title: "iOS device identifier", keywords: ["ios", "device", "udid", "simulator"],
         exportable: true, status: .settable, hardLine: nil),
+    ]
+}
+
+private func settingSpecsPart4() -> [SettingSpec] {
+    [
     SettingSpec(
         id: "phones.iosAppId", env: "BROWX_IOS_APP_ID", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: "non-empty-string",
@@ -580,11 +603,6 @@ private func settingSpecsPart3() -> [SettingSpec] {
         pane: .phones, control: "file-picker",
         title: "iOS app bundle path", keywords: ["ios", "app", "path", "install"],
         exportable: true, status: .settable, hardLine: nil),
-    ]
-}
-
-private func settingSpecsPart4() -> [SettingSpec] {
-    [
     SettingSpec(
         id: "phones.iosWdaUrl", env: "BROWX_IOS_WDA_URL", configKey: nil, fileKey: nil,
         kind: [.widening, .secretAdjacent], type: .url, validator: "non-loopback-http-url",
@@ -675,6 +693,11 @@ private func settingSpecsPart4() -> [SettingSpec] {
         pane: .phones, control: "picker",
         title: "Android app serial", keywords: ["android", "adb", "serial", "emulator"],
         exportable: true, status: .settable, hardLine: nil),
+    ]
+}
+
+private func settingSpecsPart5() -> [SettingSpec] {
+    [
     SettingSpec(
         id: "attach.androidSerial", env: "BROWX_ANDROID_SERIAL", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: "non-empty-string",
@@ -693,11 +716,6 @@ private func settingSpecsPart4() -> [SettingSpec] {
         pane: .phones, control: "id-list",
         title: "Allowed Android physical devices", keywords: ["android", "device", "allowlist", "serial"],
         exportable: true, status: .settable, hardLine: nil),
-    ]
-}
-
-private func settingSpecsPart5() -> [SettingSpec] {
-    [
     SettingSpec(
         id: "phones.androidDeviceApps", env: "BROWX_ANDROID_DEVICE_APPS", configKey: nil, fileKey: nil,
         kind: [.widening], type: .list, validator: "non-empty-string-list",
@@ -788,6 +806,11 @@ private func settingSpecsPart5() -> [SettingSpec] {
         pane: .attach, control: "text-field",
         title: "Android target ID", keywords: ["android", "attach", "target", "tab"],
         exportable: true, status: .settable, hardLine: nil),
+    ]
+}
+
+private func settingSpecsPart6() -> [SettingSpec] {
+    [
     SettingSpec(
         id: "attach.androidTargetUrl", env: "BROWX_ANDROID_TARGET_URL", configKey: nil, fileKey: nil,
         kind: [.widening], type: .url, validator: "absolute-url",
@@ -806,11 +829,6 @@ private func settingSpecsPart5() -> [SettingSpec] {
         pane: .credentials, control: "switch",
         title: "Require masked password input on Android", keywords: ["credentials", "android", "secrets", "masked", "password"],
         exportable: true, status: .settable, hardLine: nil),
-    ]
-}
-
-private func settingSpecsPart6() -> [SettingSpec] {
-    [
     SettingSpec(
         id: "credentials.provider", env: "BROWX_CREDENTIALS_PROVIDER", configKey: nil, fileKey: nil,
         kind: [.widening, .secretAdjacent], type: .enum, validator: "credentials-provider",
@@ -901,6 +919,11 @@ private func settingSpecsPart6() -> [SettingSpec] {
         pane: .credentials, control: "number",
         title: "Captcha poll interval (ms)", keywords: ["captcha", "poll", "interval"],
         exportable: true, status: .settable, hardLine: nil),
+    ]
+}
+
+private func settingSpecsPart7() -> [SettingSpec] {
+    [
     SettingSpec(
         id: "credentials.captchaTimeoutMs", env: "BROWX_CAPTCHA_TIMEOUT_MS", configKey: nil, fileKey: nil,
         kind: [.operational], type: .int, validator: "positive-int",
@@ -919,11 +942,6 @@ private func settingSpecsPart6() -> [SettingSpec] {
         pane: .credentials, control: "name-list",
         title: "Native secret names", keywords: ["secrets", "native", "password", "alias"],
         exportable: false, status: .settable, hardLine: nil),
-    ]
-}
-
-private func settingSpecsPart7() -> [SettingSpec] {
-    [
     SettingSpec(
         id: "credentials.oathtoolSeeds", env: "BROWX_OATHTOOL_SEEDS", configKey: nil, fileKey: nil,
         kind: [.secret], type: .map, validator: nil,
@@ -1014,6 +1032,11 @@ private func settingSpecsPart7() -> [SettingSpec] {
         pane: .advanced, control: "read-only",
         title: "Allow unsigned desktop helper peer", keywords: ["desktop", "helper", "unsigned", "peer", "trust"],
         exportable: false, status: .hardLine, hardLine: SettingHardLine(rule: .h4, reason: "Helper escape hatch admitting unsigned same-user peers.", showReadOnly: true)),
+    ]
+}
+
+private func settingSpecsPart8() -> [SettingSpec] {
+    [
     SettingSpec(
         id: "trust.androidPinchDexPath", env: "BROWX_ANDROID_PINCH_DEX_PATH", configKey: nil, fileKey: nil,
         kind: [.path], type: .path, validator: nil,
@@ -1032,11 +1055,6 @@ private func settingSpecsPart7() -> [SettingSpec] {
         pane: nil, control: nil,
         title: "npm runtime release channel", keywords: [],
         exportable: false, status: .notApp, hardLine: nil),
-    ]
-}
-
-private func settingSpecsPart8() -> [SettingSpec] {
-    [
     SettingSpec(
         id: "runtime.autoUpdate", env: "BROWX_RUNTIME_AUTO_UPDATE", configKey: nil, fileKey: nil,
         kind: [.operational], type: .bool, validator: nil,
@@ -1127,6 +1145,11 @@ private func settingSpecsPart8() -> [SettingSpec] {
         pane: nil, control: nil,
         title: "Replay player rrweb placeholder", keywords: [],
         exportable: false, status: .notASetting, hardLine: nil),
+    ]
+}
+
+private func settingSpecsPart9() -> [SettingSpec] {
+    [
     SettingSpec(
         id: "internal.playerBundle", env: "BROWX_PLAYER__", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: nil,
@@ -1145,11 +1168,6 @@ private func settingSpecsPart8() -> [SettingSpec] {
         pane: nil, control: nil,
         title: "Reserved Firefox BiDi attach name", keywords: [],
         exportable: false, status: .notASetting, hardLine: nil),
-    ]
-}
-
-private func settingSpecsPart9() -> [SettingSpec] {
-    [
     SettingSpec(
         id: "internal.replayVersion", env: "BROWX_VERSION", configKey: nil, fileKey: nil,
         kind: [.operational], type: .string, validator: nil,

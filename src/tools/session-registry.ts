@@ -75,6 +75,12 @@ import { assertValidProfileName } from "../util/profile-name.js";
 import type { Workspace } from "../util/workspace.js";
 import type { StartOptions } from "./start-options.js";
 import { docsUrl } from "../util/docs-links.js";
+import {
+  BASE_EGRESS_POLICY,
+  describeEgressPolicy,
+  type EgressPolicy,
+} from "../policy/egress-policy.js";
+import { EgressLog } from "../policy/egress-log.js";
 
 /** The createServer-owned locals the SessionRegistry factory + teardown close
  *  over. Bundled here so the construction expression moves verbatim — every
@@ -92,6 +98,9 @@ export interface SessionRegistryDeps {
   operator?: OperatorChannel | null;
   /** Server-level grants. Closing a session drops the grants it held. */
   approvals?: ApprovalStore;
+  /** The egress guard policy from the server's environment. Absent: the base
+   *  policy, which still refuses metadata and link-local addresses. */
+  egressPolicy?: EgressPolicy;
 }
 
 /** Default launch mode for a session given its (effective, per-session) engine
@@ -128,6 +137,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
     serverDefaultMode,
     operator,
     approvals,
+    egressPolicy,
   } = deps;
   // This server's OWN post-wire deps (caps / configStore / workspace) — threaded
   // explicitly into `engineEntry(...).postWire(entry, serverPostWireDeps)` per
@@ -137,7 +147,8 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
   // post-wire could install another server's action-gated wrappers / stealth
   // scripts on THIS server's sessions. The closure-owned local makes that
   // impossible: every session this registry opens wires with exactly these deps.
-  const serverPostWireDeps: PostWireDeps = { caps, configStore, workspace };
+  const serverPostWireDeps: PostWireDeps = { caps, configStore, workspace, egressPolicy };
+  if (egressPolicy) log.info("egress guard", { policy: describeEgressPolicy(egressPolicy) });
   const desktopRuntime = new DesktopPolicyRuntime();
   wireOperatorDesktopLists(operator, desktopRuntime);
   // The substrate deps the registry resolves its substrates with. It holds none
@@ -569,6 +580,9 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
           secrets: secretsReg,
           extensions: newExtensionRegistry(),
           downloads: downloadsReg,
+          // Engine-agnostic: `navigate` checks a URL with it on every engine. The
+          // Playwright post-wire adds the in-browser layers on top.
+          egress: new EgressLog(egressPolicy ?? BASE_EGRESS_POLICY),
           artifacts: artifactsReg,
           ...(mode === "persistent" && usesBrowserProfile && spec?.profile
             ? { launchProfile: spec.profile }

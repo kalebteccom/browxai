@@ -98,4 +98,7 @@ export interface ActionContext {
    *  fired during this window, so a session with capture off contributes
    *  nothing to the result. */
   downloads?: import("./downloads.js").DownloadsRegistry;
+  /** the session's egress guard log. Requests it refused during the action
+   *  window become one-line `warnings`. */
+  egress?: import("../policy/egress-log.js").EgressLog;
 }

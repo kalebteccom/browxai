@@ -18,10 +18,15 @@ FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791c
 # BROWX_CHANNEL=chromium: the image ships Playwright's Chromium and no Google
 # Chrome. A session with no channel launches only an installed Chrome and is
 # refused with `chrome-not-installed` without one.
+# BROWX_DENY_PRIVATE_NETWORK=1: this image runs browxai for pages it does not
+# trust, next to whatever the container can reach. The egress guard refuses
+# loopback, RFC 1918, CGNAT and unique-local addresses on top of cloud metadata,
+# which it always refuses. List a host the job needs in BROWX_EGRESS_ALLOW_HOSTS.
 ENV NODE_ENV=production \
     BROWX_WORKSPACE=/workspace \
     BROWX_HEADLESS=1 \
-    BROWX_CHANNEL=chromium
+    BROWX_CHANNEL=chromium \
+    BROWX_DENY_PRIVATE_NETWORK=1
 
 # All browxai file IO is workspace-rooted. Mount a volume here to keep profiles,
 # screenshots and downloads outside the container's writable layer.

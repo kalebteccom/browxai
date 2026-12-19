@@ -61,13 +61,14 @@ subcommand. `doctor` prints one line per area and exits 0 when nothing failed.
 
 ### What the image sets
 
-| Setting                      | Why                                                                                                                                 |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `BROWX_HEADLESS=1`           | A container has no display. browxai launches headed unless told otherwise, and the first session fails without a display.           |
-| `BROWX_WORKSPACE=/workspace` | All browxai file IO is rooted here, never in the working directory. Profiles, screenshots and downloads land in this directory.     |
-| `BROWX_CHANNEL=chromium`     | The image has Playwright's Chromium and no Google Chrome. Without this, every session is refused with `chrome-not-installed`.       |
-| `USER pwuser`                | browxai and Chromium run as a non-root user. `/workspace` is created and owned by that user in the image.                           |
-| `VOLUME ["/workspace"]`      | Mount a volume here to keep the workspace out of the container's writable layer, so you can inspect it or throw it away on its own. |
+| Setting                        | Why                                                                                                                                                                                                                            |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `BROWX_HEADLESS=1`             | A container has no display. browxai launches headed unless told otherwise, and the first session fails without a display.                                                                                                      |
+| `BROWX_WORKSPACE=/workspace`   | All browxai file IO is rooted here, never in the working directory. Profiles, screenshots and downloads land in this directory.                                                                                                |
+| `BROWX_CHANNEL=chromium`       | The image has Playwright's Chromium and no Google Chrome. Without this, every session is refused with `chrome-not-installed`.                                                                                                  |
+| `BROWX_DENY_PRIVATE_NETWORK=1` | The egress guard refuses loopback, RFC 1918, CGNAT and unique-local addresses, on top of the cloud-metadata and link-local addresses it always refuses. A page cannot send the browser to the host's LAN or another container. |
+| `USER pwuser`                  | browxai and Chromium run as a non-root user. `/workspace` is created and owned by that user in the image.                                                                                                                      |
+| `VOLUME ["/workspace"]`        | Mount a volume here to keep the workspace out of the container's writable layer, so you can inspect it or throw it away on its own.                                                                                            |
 
 A named volume that starts empty takes its ownership from the image, so
 `pwuser` can write to it. A bind mount hides the image's directory. The host
@@ -160,20 +161,21 @@ docker compose -f deploy/compose.yaml up -d --build
 
 The service starts with these settings:
 
-| Setting                                           | What it does                                                                                                                                   |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `user: pwuser`                                    | The image's non-root user.                                                                                                                     |
-| `read_only: true`                                 | The root filesystem cannot be written. browxai writes to the workspace volume and Chromium to the scratch below.                               |
-| `tmpfs: /tmp`, `HOME=/tmp`                        | 512 MB of scratch in memory, mounted `noexec,nosuid,nodev`, gone when the container stops. Chromium's config and temporary profiles land here. |
-| `pids_limit: 512`                                 | Room for several Chromium sessions, each of which runs tens of processes, and a stop for a fork bomb.                                          |
-| `mem_limit: 2g`                                   | Enough for one or two ordinary pages. Not measured here: raise it for heavy pages.                                                             |
-| `shm_size: 1g`                                    | Chromium's shared memory, in place of Docker's 64 MB default.                                                                                  |
-| `logging: local, max-size 10m`                    | Caps the container log, so a chatty page cannot fill the disk.                                                                                 |
-| `cap_drop: ALL`, `no-new-privileges`              | No extra capabilities, and a process cannot gain any.                                                                                          |
-| `init: true`                                      | Reaps Chromium's child processes and passes signals on.                                                                                        |
-| `BROWX_CAPABILITIES=read,navigation,action,human` | The default capability set, written out. Add to it only for what a job needs.                                                                  |
-| `BROWX_CHROMIUM_SANDBOX=off`                      | Chromium launches with `--no-sandbox`, as `auto` would in a container, and the one warning is dropped because you chose it.                    |
-| no `ports`                                        | The only listener is the socket in the workspace volume, mode `0600`.                                                                          |
+| Setting                                           | What it does                                                                                                                                          |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `user: pwuser`                                    | The image's non-root user.                                                                                                                            |
+| `read_only: true`                                 | The root filesystem cannot be written. browxai writes to the workspace volume and Chromium to the scratch below.                                      |
+| `tmpfs: /tmp`, `HOME=/tmp`                        | 512 MB of scratch in memory, mounted `noexec,nosuid,nodev`, gone when the container stops. Chromium's config and temporary profiles land here.        |
+| `pids_limit: 512`                                 | Room for several Chromium sessions, each of which runs tens of processes, and a stop for a fork bomb.                                                 |
+| `mem_limit: 2g`                                   | Enough for one or two ordinary pages. Not measured here: raise it for heavy pages.                                                                    |
+| `shm_size: 1g`                                    | Chromium's shared memory, in place of Docker's 64 MB default.                                                                                         |
+| `logging: local, max-size 10m`                    | Caps the container log, so a chatty page cannot fill the disk.                                                                                        |
+| `cap_drop: ALL`, `no-new-privileges`              | No extra capabilities, and a process cannot gain any.                                                                                                 |
+| `init: true`                                      | Reaps Chromium's child processes and passes signals on.                                                                                               |
+| `BROWX_CAPABILITIES=read,navigation,action,human` | The default capability set, written out. Add to it only for what a job needs.                                                                         |
+| `BROWX_CHROMIUM_SANDBOX=off`                      | Chromium launches with `--no-sandbox`, as `auto` would in a container, and the one warning is dropped because you chose it.                           |
+| `BROWX_DENY_PRIVATE_NETWORK=1`                    | The egress guard refuses the private network as well as cloud metadata. `BROWX_EGRESS_ALLOW_HOSTS`, commented out, lets a host the job tests through. |
+| no `ports`                                        | The only listener is the socket in the workspace volume, mode `0600`.                                                                                 |
 
 `BROWX_CHROMIUM_SANDBOX=on` refuses a launch that cannot start the sandbox. This
 container drops every capability and keeps Docker's default seccomp profile, and
@@ -196,6 +198,34 @@ nothing about the rest. So:
 - Keep nothing in `/workspace` that you would not hand to the pages you visit.
 
 See [Sandbox flags and shared memory](#sandbox-flags-and-shared-memory).
+
+### The egress guard
+
+The image and the compose file set `BROWX_DENY_PRIVATE_NETWORK=1`. Every session's
+browser then refuses requests to loopback, RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`), CGNAT (`100.64.0.0/10`, which Tailscale uses) and unique-local IPv6
+addresses, and to the cloud-metadata and link-local addresses it refuses everywhere.
+The guard checks the URL `navigate` is given, each redirect hop, the page's own
+requests, frames, popups, workers and WebSockets, and the address the browser
+connected to. A refusal reaches the agent as one `egress-guard:` line that names the
+host and the class of address, never the address a name resolved to.
+
+A job that tests an app in another compose service reaches it on a private address.
+List that host:
+
+```yaml
+environment:
+  BROWX_EGRESS_ALLOW_HOSTS: app,api.internal
+```
+
+An address entry (`172.18.0.5`) also lets through a name that resolves to it. The
+list is read at start and `set_config` cannot change it.
+
+The firewall advice above still holds. The guard is policy inside the browser.
+A DNS answer that changes between the guard's lookup and the browser's gets one
+request out before the guard sees where the browser connected and resets the page,
+and a renderer exploit is past it entirely. The
+[threat model](/security/threat-model/#egress-guard) lists what gets through.
 
 The container is named `browxai-reference`, so an MCP client can start the stdio
 bridge inside it with `docker exec`. The client's server entry is a command:
@@ -597,6 +627,8 @@ deployment checklist. For a pipeline job:
 
 - Set `BROWX_ALLOWED_ORIGINS` to the sites the job tests, as a comma-separated
   list. `https://*.example.com` matches subdomains.
+- Keep `BROWX_DENY_PRIVATE_NETWORK=1` from the image, and list in
+  `BROWX_EGRESS_ALLOW_HOSTS` only the internal hosts the job tests.
 - Give the container only the network routes the job needs, and keep your
   internal services out of reach. The pipeline runner holds credentials, which is
   why the browser goes in a container.

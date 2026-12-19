@@ -42,6 +42,9 @@ import { applyOverlayHide } from "../helper/overlay-hide.js";
 import { applyStealth } from "../helper/stealth.js";
 import { notificationPrompt, permissionPrompt } from "../helper/operator-prompts.js";
 import { requirePage } from "../engine/index.js";
+import { EgressLog } from "../policy/egress-log.js";
+import { BASE_EGRESS_POLICY } from "../policy/egress-policy.js";
+import { installEgressGuard } from "./egress-guard.js";
 
 /** Attach the full Playwright post-creation bookkeeping to a freshly-built
  *  SessionEntry, using the per-server `deps` (caps / configStore / workspace) the
@@ -53,6 +56,16 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
   const sess = entry.session;
   const ctx = requirePage(sess).context();
   const br = entry.bridge;
+
+  // egress guard, first, so no page this session opens reaches a refused
+  // address before it is on. An attached session shares its context with
+  // other tabs, so it guards only its own leased tab and that tab's popups.
+  entry.egress ??= new EgressLog(deps.egressPolicy ?? BASE_EGRESS_POLICY);
+  await installEgressGuard(entry.egress, {
+    context: ctx,
+    ...(entry.mode === "attached" ? { root: requirePage(sess) } : {}),
+    ...(sess.cdp ? { cdpFor: (p) => ctx.newCDPSession(p) } : {}),
+  });
 
   // console — attach to the current + future pages. (Safari's console arrives
   // over BiDi in its own post-wire; every Playwright engine attaches here.)

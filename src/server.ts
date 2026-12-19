@@ -24,6 +24,7 @@ import {
 } from "./util/capabilities.js";
 import type { PluginRecord } from "./plugin/types.js";
 import { resolveOriginPolicy, describePolicy } from "./policy/origin.js";
+import { resolveEgressPolicy } from "./policy/egress-policy.js";
 import { resolveNavigateExtraSchemes } from "./policy/navigation-scheme.js";
 import { ApprovalStore } from "./policy/confirm.js";
 import { openServerOperatorChannel } from "./helper/operator-channel.js";
@@ -273,6 +274,8 @@ export async function createServer(opts: StartOptions = {}): Promise<{
     serverDefaultMode,
     operator,
     approvals,
+    // Env-only, like the scheme list: the private-network switch and the hosts let through.
+    egressPolicy: resolveEgressPolicy(process.env),
   });
   const removeLogMask = installLogMask(caps.enabled.has("secrets"), registry);
 
