@@ -105,6 +105,7 @@ async function makeChromiumAdapter(opts: SessionOptions): Promise<BrowserSession
 registerEngine({
   kind: "chromium",
   capabilities: capabilitiesFor("chromium")!,
+  launchesChromium: true,
   makeAdapter: makeChromiumAdapter,
   makeSubstrates: (deps) => playwrightSubstrateBundle(deps),
   postWire: (entry, deps) => playwrightPostWire(entry, deps),

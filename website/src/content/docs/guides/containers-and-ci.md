@@ -144,8 +144,9 @@ decides whether browxai passes `chromiumSandbox: true`:
    kernel allows no user namespaces (`user.max_user_namespaces` is 0 or
    `kernel.unprivileged_userns_clone` is 0) or an AppArmor policy restricts them
    (`kernel.apparmor_restrict_unprivileged_userns` is 1).
-4. An earlier launch of the same browser in this process failed with an error that
-   names the sandbox.
+4. This launch failed with an error that names the sandbox and was retried without
+   it, or, outside a `serve --socket` daemon, an earlier launch of the same browser
+   in this process did.
 
 Each fallback shows in three places. The server prints one warning at start when
 cases 1 to 3 already apply, and when the process is a `serve --socket` daemon the
@@ -173,7 +174,9 @@ with no marker file (some containerd and Kubernetes setups) shows neither. There
 the first launch asks for the sandbox, fails, retries once without it and logs
 one warning. Later launches in the same process remember that and skip the sandbox
 with no second failed start. `BROWX_CHROMIUM_SANDBOX=off` skips the first attempt
-too.
+too. A `serve --socket` daemon remembers no failure: each launch tries the
+sandbox again and each downgrade prints its own warning, so one failure (a pids
+limit hit by many sessions, say) does not downgrade every later session.
 
 On Windows `auto` tries the sandbox and has no launch-time failure signal for a
 restricted environment, such as a Server Core container or a service account. If
@@ -300,6 +303,27 @@ Everything else stays: `cap_drop: ALL`, `no-new-privileges`, the read-only root 
 `pwuser`. The namespace sandbox does not need a setuid helper, so
 `no-new-privileges` does not stop it.
 
+**`on` here is a trade-off.** The added rule (the last entry of `syscalls`, index 62) allows `clone`
+and `unshare` with any flags, and Docker's default already allows `AF_NETLINK`
+sockets. So any code in the container, an exploited renderer included, can create a
+user and a network namespace, hold `CAP_NET_ADMIN` inside it, and reach the kernel's
+nf_tables code from there. That is the attack surface of CVE-2022-1015,
+CVE-2023-32233 and CVE-2024-1086. `mount` and `setns` stay blocked. Filtering the
+`clone` flags would not help, because Chromium needs `CLONE_NEWUSER`,
+`CLONE_NEWPID` and `CLONE_NEWNET` together. You get Chromium's sandbox between a
+page and browxai's daemon, and you give the container more of the host kernel to
+attack. Keep the host kernel patched if you choose it.
+
+Check the merged file once before you start it. Nothing in the repository has
+run this:
+
+```bash
+docker compose -f deploy/compose.yaml -f deploy/compose.sandbox.yaml config
+```
+
+The `security_opt` list should hold both `no-new-privileges:true` and the seccomp
+entry, and the environment should show `BROWX_CHROMIUM_SANDBOX: "on"`.
+
 ```bash
 export BROWXAI_VERSION=0.33.1
 docker compose -f deploy/compose.yaml -f deploy/compose.sandbox.yaml up -d --build
@@ -314,9 +338,10 @@ causes are on the host:
   is 0).
 - Ubuntu 23.10 and later restrict them with AppArmor
   (`kernel.apparmor_restrict_unprivileged_userns=1`), and Docker's `docker-default`
-  AppArmor profile does not grant `userns`. Either set the sysctl to 0 on the host or
-  give the container an AppArmor profile that allows `userns`. Both are host
-  decisions this guide leaves to you.
+  AppArmor profile does not grant `userns`. Give this container its own AppArmor
+  profile that allows `userns` (`security_opt: apparmor=<profile>`). Leave the host
+  sysctl as it is: turning it off opens user namespaces to every process on the
+  host.
 - Compose could not find the profile. Compose v2 reads the path relative to the
   project directory (`deploy/`). Give the absolute path if your version reads it
   from the shell's directory.
@@ -329,37 +354,63 @@ A page should reach the public sites the job visits and nothing on your side of 
 network. Compose cannot filter destinations, so
 [`deploy/compose.egress.yaml`](https://github.com/kalebteccom/browxai/blob/main/deploy/compose.egress.yaml)
 puts the container on its own IPv4 bridge named `br-browxai`, and host rules on that
-interface do the blocking. Run them as root on the Docker host (Linux; Docker
-Desktop has no host chain to add them to) before you start the container. iptables
-matches the interface by name, so it does not have to exist yet.
+interface do the blocking. The rules match the interface name, so the network has no
+fixed subnet; a pinned one could overlap a LAN or VPN route on the host and cut off a
+remote session. Run the rules as root on the Docker host (Linux; Docker Desktop has
+no host chain to add them to) before you start the container. iptables matches the
+interface by name, so it does not have to exist yet.
 
 ```bash
+set -eu
+if ! iptables -n -L DOCKER-USER >/dev/null 2>&1; then
+  echo "no DOCKER-USER chain: Docker is not managing iptables here (nftables backend or firewalld); use the nftables rules" >&2
+  exit 1
+fi
 for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.0/8 169.254.0.0/16 \
-           100.64.0.0/10 168.63.129.16/32 224.0.0.0/4 0.0.0.0/8; do
+           100.64.0.0/10 168.63.129.16/32 192.0.0.0/24 198.18.0.0/15 \
+           224.0.0.0/4 240.0.0.0/4 0.0.0.0/8; do
   iptables -I DOCKER-USER -i br-browxai -d "$net" -j REJECT
 done
 iptables -I INPUT -i br-browxai -j REJECT
 iptables -I INPUT -i br-browxai -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+# IPv6 is off on the network; reject anything that leaves the bridge over it anyway.
+v6chain=DOCKER-USER
+ip6tables -n -L DOCKER-USER >/dev/null 2>&1 || v6chain=FORWARD
+ip6tables -I "$v6chain" -i br-browxai -j REJECT
+ip6tables -I INPUT -i br-browxai -j REJECT
 
 BROWXAI_VERSION=0.33.1 docker compose -f deploy/compose.yaml -f deploy/compose.egress.yaml up -d --build
 ```
 
+The script stops at the first error, and first checks that Docker manages a
+`DOCKER-USER` chain. With Docker's nftables backend or firewalld there is none, and
+the script exits before adding anything, so a half-applied set cannot go unnoticed;
+use the nftables form below there.
+
 The ranges are the private networks (RFC 1918), loopback, link-local (which holds
 the `169.254.169.254` metadata address of AWS, GCP and Azure), CGNAT
 `100.64.0.0/10` (Tailscale, and Alibaba Cloud's `100.100.100.200` metadata
-address), Azure's `168.63.129.16` and multicast. `DOCKER-USER` catches traffic the
-host forwards. The `INPUT` rules catch traffic to the host itself, whose bridge
-address is the container's gateway. DNS keeps working, because the container asks
-Docker's resolver at `127.0.0.11` and dockerd sends the query from the host. IPv6 is
-off on the network.
+address), Azure's `168.63.129.16`, IETF protocol assignments `192.0.0.0/24`,
+benchmarking `198.18.0.0/15`, multicast and the reserved `240.0.0.0/4`. IPv6 is off
+on the network, and the `ip6tables` lines reject any IPv6 from the bridge anyway.
+`DOCKER-USER` catches traffic the host forwards. The `INPUT` rules catch traffic to
+the host itself, whose bridge address is the container's gateway.
 
-The same rules for a host that uses nftables directly:
+DNS goes to Docker's embedded resolver at `127.0.0.11` inside the container. How
+dockerd forwards the query on depends on the Docker version. If the query leaves
+through the container's network and your upstream resolver has a private address,
+these rules block it and every page fails to load: the setup fails closed. Allow
+that one resolver address with a rule above the `REJECT` rules.
+
+The same rules for a host that uses nftables directly. The `inet` table covers IPv4
+and IPv6 in one place:
 
 ```
 table inet browxai_egress {
   chain forward {
     type filter hook forward priority -1; policy accept;
-    iifname "br-browxai" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, 169.254.0.0/16, 100.64.0.0/10, 168.63.129.16, 224.0.0.0/4, 0.0.0.0/8 } reject
+    iifname "br-browxai" meta nfproto ipv6 reject
+    iifname "br-browxai" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, 169.254.0.0/16, 100.64.0.0/10, 168.63.129.16, 192.0.0.0/24, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4, 0.0.0.0/8 } reject
   }
   chain input {
     type filter hook input priority -1; policy accept;

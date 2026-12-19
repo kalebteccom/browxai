@@ -230,7 +230,7 @@ export async function startServeForTests(opts: ServeOptions): Promise<{
     attachCdp: opts.attachCdp,
     headless: opts.headless,
     browserType: opts.browserType,
-    daemonSocket: socketLabel(opts.socketPath),
+    daemonSocket: socketLabel(socketPath),
   });
 
   const liveConnections = new Set<{ close: () => Promise<void> }>();

@@ -22,8 +22,12 @@
 // container signal (`/.dockerenv`, `/run/.containerenv`, a container name in
 // `/proc/1/cgroup`); (3) Linux, the bundled build, and `user.max_user_namespaces` is 0,
 // `kernel.unprivileged_userns_clone` is 0 or `kernel.apparmor_restrict_unprivileged_userns`
-// is 1; (4) an earlier launch of the same target failed with an error that names the
-// sandbox. Nothing else turns it off. A fallback is never quiet: the server prints one
+// is 1; (4) this launch failed with an error that names the sandbox and was retried
+// without it, or, outside a daemon, an earlier launch of the same target did. A
+// `serve --socket` daemon remembers no failure: it serves many clients, and one
+// failure (a pids limit hit by many sessions, say) must not downgrade every later
+// session until a restart, so each launch tries again and each downgrade warns.
+// Nothing else turns it off. A fallback is never quiet: the server prints one
 // warning line at start when the host facts already rule the sandbox out (with the
 // socket path when the process is a `serve --socket` daemon), `browxai doctor` shows a
 // warning row, and `open_session` and `list_sessions` report `chromiumSandbox` with
@@ -363,6 +367,10 @@ async function launchTryingSandbox<T>(
     return await launchWithSandbox(launch, "auto", report);
   } catch (err) {
     if (!isSandboxFailure(err)) throw err;
+    if (daemonSocket) {
+      log.warn(daemonDowngradeWarning(target, err));
+      return launchWithoutSandbox(launch, "auto", "the sandbox failed to start", report);
+    }
     failedTargets.add(target);
     warnOnce(
       `sandbox-failed:${target}`,
@@ -377,6 +385,18 @@ async function launchTryingSandbox<T>(
     );
     return launchWithoutSandbox(launch, "auto", "the sandbox failed to start", report);
   }
+}
+
+/** The warning for one daemon launch that fell back. Printed every time: a daemon
+ *  does not remember the failure, so every downgrade is its own event. */
+function daemonDowngradeWarning(target: SandboxTarget, err: unknown): string {
+  return (
+    `session: Chromium's OS sandbox failed to start for ${TARGET_LABEL[target]} (${excerptOf(err)}), ` +
+    "so this one launch goes without it. Page content in this session runs without Chromium's OS sandbox. " +
+    daemonClause() +
+    "The next launch tries the sandbox again. " +
+    `Set ${CHROMIUM_SANDBOX_ENV}=on to refuse such a launch, or fix the host (user namespaces, pids_limit, an AppArmor policy).`
+  );
 }
 
 /** Run `launch` under the sandbox mode. `launch` gets the option to merge into the
@@ -438,14 +458,18 @@ function daemonClause(): string {
   return daemonSocket ? daemonSentence(daemonSocket) : "";
 }
 
-/** Print the start-time sandbox line once, and remember the daemon socket for the
- *  launch warnings. Called by `createServer`. */
+/** Remember the daemon socket for the launch warnings, and print the start-time
+ *  sandbox line once when `launches` says the server's default session is a Chromium
+ *  browser browxai launches (not an attach-only engine, not BYOB, not another engine).
+ *  Called by `createServer`. */
 export function warnSandboxAtStart(
   mode: ChromiumSandboxMode,
-  socket?: string,
+  socket: string | undefined,
+  launches: boolean,
   gather: () => SandboxFacts = sandboxProbe.gather,
 ): void {
   daemonSocket = socket;
+  if (!launches) return;
   const facts = gather();
   const line = sandboxStartupWarning(mode, facts, socket);
   if (!line) return;

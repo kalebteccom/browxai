@@ -152,6 +152,10 @@ export interface EngineEntry {
    *  session on it never collides with a browser session on the default
    *  profile. Absent means the engine uses one. */
   readonly usesBrowserProfile?: false;
+  /** Set by the engine whose managed and incognito sessions launch Chromium through
+   *  Playwright, so Chromium's OS sandbox setting applies to them. The server's
+   *  start-time sandbox warning reads it, so no engine literal reaches server.ts. */
+  readonly launchesChromium?: true;
   /** Launch + return the lifecycle session for one of the session modes. Subsumes
    *  the per-engine launch/attach branching the three session factories carried;
    *  the factories keep only their MODE concern (the launch mode is threaded
@@ -287,6 +291,12 @@ export function engineRequiresCapability(kind: EngineKind): Capability | undefin
  *  unregistered engine, which the factory's own lookup refuses anyway. */
 export function engineUsesBrowserProfile(kind: EngineKind): boolean {
   return REGISTRY.get(kind)?.usesBrowserProfile !== false;
+}
+
+/** Whether a launched session on this engine is a Chromium browser that the
+ *  `chromiumSandbox` setting governs, read from `EngineEntry.launchesChromium`. */
+export function engineLaunchesChromium(kind: EngineKind): boolean {
+  return REGISTRY.get(kind)?.launchesChromium === true;
 }
 
 /** Static video-unsupported refusal declared by an engine at registration, or

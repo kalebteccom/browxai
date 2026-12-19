@@ -654,7 +654,7 @@ describe("warnSandboxAtStart", () => {
   it("prints the start line once and the launch does not repeat it", async () => {
     const root: SandboxFacts = { ...linuxUser, uid: 0 };
     hostIs(root);
-    warnSandboxAtStart("auto", "/w/browxai.sock", () => root);
+    warnSandboxAtStart("auto", "/w/browxai.sock", true, () => root);
     expect(warnings()).toHaveLength(1);
     expect(warnings()[0]).toMatch(/^start: /);
     const { launch, calls } = launcher(["ok"]);
@@ -665,7 +665,7 @@ describe("warnSandboxAtStart", () => {
 
   it("puts the daemon socket into the warning of a launch that fell back after a failure", async () => {
     hostIs(linuxUser);
-    warnSandboxAtStart("auto", "/w/browxai.sock", () => linuxUser);
+    warnSandboxAtStart("auto", "/w/browxai.sock", true, () => linuxUser);
     expect(warnings()).toEqual([]);
     const { launch } = launcher([SANDBOX_ERROR, "ok"]);
     await launchWithSandboxPlan("auto", launch);
@@ -674,7 +674,52 @@ describe("warnSandboxAtStart", () => {
   });
 
   it("says nothing on a stdio server whose host can run the sandbox", () => {
-    warnSandboxAtStart("auto", undefined, () => linuxUser);
+    warnSandboxAtStart("auto", undefined, true, () => linuxUser);
     expect(warnings()).toEqual([]);
+  });
+});
+
+describe("warnSandboxAtStart: servers that launch no Chromium by default", () => {
+  it("prints nothing for an attach-only, BYOB or other-engine server, and still names the socket on a failed launch", async () => {
+    const root: SandboxFacts = { ...linuxUser, uid: 0 };
+    const gather = vi.fn(() => root);
+    warnSandboxAtStart("auto", "/w/browxai.sock", false, gather);
+    expect(warnings()).toEqual([]);
+    expect(gather).not.toHaveBeenCalled();
+    hostIs(linuxUser);
+    const { launch } = launcher([SANDBOX_ERROR, "ok"]);
+    await launchWithSandboxPlan("auto", launch);
+    expect(warnings()[0]).toContain("can connect to /w/browxai.sock");
+  });
+});
+
+describe("launchWithSandboxPlan: a daemon remembers no sandbox failure", () => {
+  it("tries the sandbox on every launch and warns on every downgrade", async () => {
+    hostIs(linuxUser);
+    warnSandboxAtStart("auto", "/w/browxai.sock", true, () => linuxUser);
+    const first = launcher([SANDBOX_ERROR, "ok"]);
+    await launchWithSandboxPlan("auto", first.launch);
+    expect(first.calls).toEqual([{ chromiumSandbox: true }, {}]);
+    const second = launcher(["ok"]);
+    let seen: SandboxOutcome | undefined;
+    await launchWithSandboxPlan("auto", second.launch, { onOutcome: (o) => (seen = o) });
+    expect(second.calls).toEqual([{ chromiumSandbox: true }]);
+    expect(seen?.on).toBe(true);
+    const third = launcher([SANDBOX_ERROR, "ok"]);
+    await launchWithSandboxPlan("auto", third.launch);
+    expect(warnings()).toHaveLength(2);
+    for (const w of warnings()) {
+      expect(w).toContain("this one launch goes without it");
+      expect(w).toContain("/w/browxai.sock");
+    }
+  });
+
+  it("still remembers the failure outside a daemon", async () => {
+    hostIs(linuxUser);
+    warnSandboxAtStart("auto", undefined, true, () => linuxUser);
+    await launchWithSandboxPlan("auto", launcher([SANDBOX_ERROR, "ok"]).launch);
+    const later = launcher(["ok"]);
+    await launchWithSandboxPlan("auto", later.launch);
+    expect(later.calls).toEqual([{}]);
   });
 });

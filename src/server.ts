@@ -6,7 +6,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { type EngineKind, warnAndroidDeviceTarget, warnIosDeviceTarget } from "./engine/index.js";
 import { engineIsAttachOnly } from "./engine/registry.js";
 import { type SessionMode } from "./session/registry.js";
-import { warnSandboxAtStart } from "./session/chromium-sandbox-launch.js";
+import { warnSandboxAtServerStart } from "./tools/sandbox-start.js";
 import { resolveCredentialsProvider } from "./util/credentials.js";
 import { resolveConfig } from "./util/config.js";
 import { resolveWorkspace } from "./util/workspace.js";
@@ -165,7 +165,6 @@ export async function createServer(opts: StartOptions = {}): Promise<{
   });
   for (const w of caps.warnings) log.warn(w);
   for (const w of confirmHookWarnings(confirmHooks)) log.warn(w);
-  warnSandboxAtStart(resolvedConfig.chromiumSandbox ?? "auto", opts.daemonSocket);
   if (toolListMode === "enabled")
     log.info(
       "toolList is enabled (default): tools/list omits tools whose capability is off. Set toolList to all to list them. Calling one by name still returns its refusal and hint.",
@@ -266,6 +265,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
   // inherits; an explicit open_session can override per id.
   const serverDefaultMode: SessionMode =
     engineIsAttachOnly(serverEngine) || opts.attachCdp ? "attached" : "persistent";
+  warnSandboxAtServerStart(resolvedConfig, opts, serverEngine, serverDefaultMode);
   const registry = buildSessionRegistry({
     opts,
     resolvedConfig,

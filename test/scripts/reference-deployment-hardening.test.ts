@@ -2,7 +2,10 @@
 // sandbox override (a seccomp profile that lets Chromium's namespace sandbox start,
 // with BROWX_CHROMIUM_SANDBOX=on) and the egress override (a named bridge a host
 // firewall can filter). Neither file has been run in a container: these checks hold
-// the files to what the guide says they do, and no more.
+// the files to what the guide says they do, and no more. They parse each override on
+// its own; the result of merging an override into deploy/compose.yaml (`docker compose
+// -f ... -f ... config`) is untested here, and the guide asks the operator to run that
+// once.
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -109,6 +112,9 @@ const BLOCKED = [
   "169.254.0.0/16",
   "100.64.0.0/10",
   "168.63.129.16/32",
+  "192.0.0.0/24",
+  "198.18.0.0/15",
+  "240.0.0.0/4",
 ];
 
 describe("deploy/compose.egress.yaml", () => {
@@ -118,6 +124,18 @@ describe("deploy/compose.egress.yaml", () => {
     expect(net.driver).toBe("bridge");
     expect(net.enable_ipv6).toBe(false);
     expect(net.driver_opts).toEqual({ "com.docker.network.bridge.name": "br-browxai" });
+    // The rules match the interface name; a pinned subnet could overlap a host route.
+    expect(net).not.toHaveProperty("ipam");
+  });
+
+  it("stops before adding rules when Docker manages no DOCKER-USER chain, and covers IPv6", () => {
+    for (const t of [egressText, text(GUIDE)]) {
+      expect(t).toContain("set -eu");
+      expect(t).toContain("iptables -n -L DOCKER-USER");
+      expect(t).toContain('ip6tables -I "$v6chain" -i br-browxai -j REJECT');
+      expect(t).toContain("ip6tables -I INPUT -i br-browxai -j REJECT");
+    }
+    expect(text(GUIDE)).toContain("meta nfproto ipv6 reject");
   });
 
   it("documents a rule for every private, link-local, metadata and CGNAT range", () => {
@@ -133,5 +151,19 @@ describe("deploy/compose.egress.yaml", () => {
     expect(guide).toContain("deploy/compose.egress.yaml");
     expect(guide).toContain("deploy/compose.sandbox.yaml");
     expect(guide).toContain("deploy/seccomp-chromium.json");
+    expect(guide).toContain(
+      "docker compose -f deploy/compose.yaml -f deploy/compose.sandbox.yaml config",
+    );
+  });
+
+  it("states the kernel attack surface the seccomp rule opens, and never suggests the host sysctl", () => {
+    const guide = text(GUIDE);
+    for (const cve of ["CVE-2022-1015", "CVE-2023-32233", "CVE-2024-1086"]) {
+      expect(guide).toContain(cve);
+      expect(text(join(REPO, "docs/threat-model.md"))).toContain(cve);
+    }
+    for (const t of [guide, text(join(DEPLOY, "compose.sandbox.yaml"))]) {
+      expect(t).not.toMatch(/apparmor_restrict_unprivileged_userns(=| set to )0/);
+    }
   });
 });
