@@ -195,6 +195,11 @@ function wireClientStream(
   })();
 }
 
+/** The socket path as logs may show it: a Windows pipe name is redacted. */
+function socketLabel(socketPath: string): string {
+  return isPipePath(socketPath) ? redactedWindowsPipeLabel(socketPath) : socketPath;
+}
+
 /** Exposed for tests: programmatic `browxai serve` startup that returns the
  *  underlying net.Server so a test can `close()` it cleanly. */
 export async function startServeForTests(opts: ServeOptions): Promise<{
@@ -225,6 +230,7 @@ export async function startServeForTests(opts: ServeOptions): Promise<{
     attachCdp: opts.attachCdp,
     headless: opts.headless,
     browserType: opts.browserType,
+    daemonSocket: socketLabel(opts.socketPath),
   });
 
   const liveConnections = new Set<{ close: () => Promise<void> }>();
@@ -304,10 +310,7 @@ async function startServe(opts: ServeOptions): Promise<number> {
     drain: { env: process.env, onDrain: exit.drain },
   });
   started.shutdown = shutdown;
-  const loggedSocket = isPipePath(opts.socketPath)
-    ? redactedWindowsPipeLabel(opts.socketPath)
-    : opts.socketPath;
-  log.info("serve listening", { socket: loggedSocket });
+  log.info("serve listening", { socket: socketLabel(opts.socketPath) });
 
   // Keep the process alive until a signal. A signal always ends in exit 0
   // within 10 seconds (serve-exit.ts).

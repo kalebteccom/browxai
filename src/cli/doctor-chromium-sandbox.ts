@@ -24,6 +24,15 @@ interface HostView {
   bundled: SandboxDecision;
 }
 
+/** Said of every fallback: what the missing sandbox exposes in a daemon. */
+const DAEMON_EXPOSURE =
+  "In a `serve --socket` daemon a renderer exploit runs as the daemon's user and can connect to its socket.";
+
+/** A container is detected, but the reference compose override can give it what the
+ *  sandbox needs (user namespaces through a seccomp profile), so `on` may still work. */
+const CONTAINER_ON_HINT =
+  " A container is detected; with deploy/compose.sandbox.yaml (a seccomp profile that allows user namespaces) `on` can work there, untested.";
+
 function describeOn(label: string, host: HostView, source: ChromiumSandboxSource) {
   const base = `${label}: browsers browxai launches ask for Chromium's OS sandbox, and a launch that cannot start it fails.`;
   if (host.installed.sandbox && host.bundled.sandbox) {
@@ -31,8 +40,9 @@ function describeOn(label: string, host: HostView, source: ChromiumSandboxSource
   }
   const reason = host.installed.sandbox ? host.bundled.reason : host.installed.reason;
   const scope = host.installed.sandbox ? " for the bundled Chromium and the headless shell" : "";
+  const container = host.installed.verdict === "container" ? CONTAINER_ON_HINT : "";
   return {
-    detail: `${base} This host looks unable to run it${scope}, because ${reason}.`,
+    detail: `${base} This host looks unable to run it${scope}, because ${reason}.${container}`,
     fix: `${sandboxRelaxHint(source)} See ${docsUrl.threatModelTrustBoundary}`,
     warn: true,
   };
@@ -49,13 +59,13 @@ function describeAuto(label: string, host: HostView) {
   }
   if (host.installed.sandbox) {
     return {
-      detail: `${label}: a launch of the installed Google Chrome tries Chromium's OS sandbox on this host, and a failed start is retried once without it. The bundled browser (the bundled Chromium and the headless shell) skips it, because ${host.bundled.reason}.`,
+      detail: `${label}: a launch of the installed Google Chrome tries Chromium's OS sandbox on this host, and a failed start is retried once without it. The bundled browser (the bundled Chromium and the headless shell) skips it, because ${host.bundled.reason}. ${DAEMON_EXPOSURE}`,
       fix,
       warn: true,
     };
   }
   return {
-    detail: `${label}: Chromium's OS sandbox is off on this host, because ${host.installed.reason}. Page content runs without that boundary.`,
+    detail: `${label}: Chromium's OS sandbox is off on this host, because ${host.installed.reason}. Page content runs without that boundary. ${DAEMON_EXPOSURE}`,
     fix,
     warn: true,
   };

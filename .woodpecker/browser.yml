@@ -11,7 +11,7 @@ when:
 steps:
   - &step
     name: install
-    image: node:22-bookworm
+    image: node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63
     depends_on: []
     volumes:
       - /home/gitops/cache/browxai/pnpm-store:/pnpm-store
@@ -77,7 +77,7 @@ steps:
   # Layout check of the built docs site (centering, overflow, 44 px tap targets, flat surfaces, transitions) in Chromium. Builds the site itself (about 20 s), serves website/dist on loopback and exits 1 on any hit outside scripts/check-layout-allow.json. It queues behind the shards when the agent is full.
   - <<: *step
     name: website-layout
-    image: node:26-bookworm
+    image: node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
     depends_on: [browsers]
     commands:
       - rc=0; node scripts/ci-affected.mjs needs website-layout || rc=$?; if [ "$rc" -eq 1 ]; then exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi

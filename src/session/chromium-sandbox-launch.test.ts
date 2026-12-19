@@ -7,6 +7,9 @@ import {
   launchWithSandboxPlan,
   resetSandboxState,
   sandboxProbe,
+  sandboxStartupWarning,
+  warnSandboxAtStart,
+  type SandboxOutcome,
   type SandboxFacts,
   type SandboxIo,
   type SandboxLaunchOption,
@@ -552,5 +555,126 @@ describe("launchWithSandboxPlan: auto", () => {
     const { launch } = launcher([SANDBOX_ERROR]);
     await expect(launchWithSandboxPlan("auto", launch)).rejects.toBe(SANDBOX_ERROR);
     expect(launch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("launchWithSandboxPlan: the outcome a session reports", () => {
+  async function outcomeOf(
+    mode: "auto" | "on" | "off",
+    outcomes: Array<Error | "ok">,
+  ): Promise<SandboxOutcome | undefined> {
+    let seen: SandboxOutcome | undefined;
+    const { launch } = launcher(outcomes);
+    await launchWithSandboxPlan(mode, launch, { onOutcome: (o) => (seen = o) });
+    return seen;
+  }
+
+  it("reports on:false with the host reason when auto falls back in a container", async () => {
+    hostIs({ ...linuxUser, container: "/.dockerenv exists" });
+    expect(await outcomeOf("auto", ["ok"])).toEqual({
+      on: false,
+      mode: "auto",
+      reason: "the process runs in a container (/.dockerenv exists)",
+    });
+  });
+
+  it("reports on:false after a sandbox failure was retried without it", async () => {
+    hostIs(linuxUser);
+    expect(await outcomeOf("auto", [SANDBOX_ERROR, "ok"])).toEqual({
+      on: false,
+      mode: "auto",
+      reason: "the sandbox failed to start",
+    });
+  });
+
+  it("reports on:true when the launch asked for the sandbox and started", async () => {
+    hostIs(linuxUser);
+    expect((await outcomeOf("auto", ["ok"]))?.on).toBe(true);
+    expect(await outcomeOf("on", ["ok"])).toMatchObject({ on: true, mode: "on" });
+  });
+
+  it("reports on:false for off", async () => {
+    expect(await outcomeOf("off", ["ok"])).toEqual({
+      on: false,
+      mode: "off",
+      reason: "chromiumSandbox is off",
+    });
+  });
+
+  it("reports nothing for a launch that failed", async () => {
+    let seen: SandboxOutcome | undefined;
+    const { launch } = launcher([OTHER_ERROR]);
+    await expect(
+      launchWithSandboxPlan("auto", launch, { onOutcome: (o) => (seen = o) }),
+    ).rejects.toBe(OTHER_ERROR);
+    expect(seen).toBeUndefined();
+  });
+});
+
+describe("sandboxStartupWarning", () => {
+  const container: SandboxFacts = { ...linuxUser, container: "/.dockerenv exists" };
+  const apparmor: SandboxFacts = { ...linuxUser, apparmorRestrictUserns: 1 };
+
+  it("says nothing for auto on a host that can run the sandbox, or for on", () => {
+    expect(sandboxStartupWarning("auto", linuxUser)).toBeUndefined();
+    expect(sandboxStartupWarning("auto", linuxUser, "/w/browxai.sock")).toBeUndefined();
+    expect(sandboxStartupWarning("on", container, "/w/browxai.sock")).toBeUndefined();
+  });
+
+  it("warns at start when auto will fall back, with the reason and both settings", () => {
+    const line = sandboxStartupWarning("auto", container);
+    expect(line).toContain("every browser browxai launches with --no-sandbox");
+    expect(line).toContain("the process runs in a container");
+    expect(line).toContain("BROWX_CHROMIUM_SANDBOX=on");
+    expect(line).toContain("BROWX_CHROMIUM_SANDBOX=off");
+    expect(line).not.toContain("serve --socket");
+  });
+
+  it("names only the bundled build when the kernel facts block it", () => {
+    const line = sandboxStartupWarning("auto", apparmor);
+    expect(line).toContain("the bundled Chromium and the headless shell with --no-sandbox");
+    expect(line).toContain("AppArmor");
+  });
+
+  it("names the daemon socket in a serve --socket daemon", () => {
+    const line = sandboxStartupWarning("auto", container, "/workspace/browxai.sock");
+    expect(line).toContain("serve --socket daemon");
+    expect(line).toContain("can connect to /workspace/browxai.sock");
+  });
+
+  it("warns for off only in a daemon", () => {
+    expect(sandboxStartupWarning("off", container)).toBeUndefined();
+    const line = sandboxStartupWarning("off", container, "/workspace/browxai.sock");
+    expect(line).toContain("BROWX_CHROMIUM_SANDBOX=off");
+    expect(line).toContain("/workspace/browxai.sock");
+  });
+});
+
+describe("warnSandboxAtStart", () => {
+  it("prints the start line once and the launch does not repeat it", async () => {
+    const root: SandboxFacts = { ...linuxUser, uid: 0 };
+    hostIs(root);
+    warnSandboxAtStart("auto", "/w/browxai.sock", () => root);
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]).toMatch(/^start: /);
+    const { launch, calls } = launcher(["ok"]);
+    await launchWithSandboxPlan("auto", launch);
+    expect(calls).toEqual([{}]);
+    expect(warnings()).toHaveLength(1);
+  });
+
+  it("puts the daemon socket into the warning of a launch that fell back after a failure", async () => {
+    hostIs(linuxUser);
+    warnSandboxAtStart("auto", "/w/browxai.sock", () => linuxUser);
+    expect(warnings()).toEqual([]);
+    const { launch } = launcher([SANDBOX_ERROR, "ok"]);
+    await launchWithSandboxPlan("auto", launch);
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]).toContain("can connect to /w/browxai.sock");
+  });
+
+  it("says nothing on a stdio server whose host can run the sandbox", () => {
+    warnSandboxAtStart("auto", undefined, () => linuxUser);
+    expect(warnings()).toEqual([]);
   });
 });

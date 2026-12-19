@@ -94,10 +94,14 @@ services:
       # job that needs it (file-io for screenshots), and read the threat model first.
       BROWX_CAPABILITIES: read,navigation,action,human
       # Chromium's own OS sandbox. In a container "auto" launches with --no-sandbox
-      # and prints one warning, so "off" says that is on purpose. "on" refuses a
-      # launch that cannot start the sandbox, and this container grants nothing
-      # extra to start one with (no capabilities, Docker's default seccomp profile),
-      # so it is not verified here.
+      # and prints one warning, so "off" says that is on purpose. The daemon still
+      # prints one line at start that names the socket, and open_session and
+      # list_sessions report chromiumSandbox with on: false. "on" refuses a launch
+      # that cannot start the sandbox, and this file grants nothing extra to start
+      # one with (no capabilities, Docker's default seccomp profile), so "on" fails
+      # here. deploy/compose.sandbox.yaml adds a seccomp profile that allows user
+      # namespaces and sets "on" (untested), and deploy/compose.egress.yaml puts the
+      # container on a bridge a host firewall can filter (untested).
       #
       # With the sandbox off, a renderer exploit runs as pwuser, the same user as
       # the daemon. It can connect to /workspace/browxai.sock and drive every

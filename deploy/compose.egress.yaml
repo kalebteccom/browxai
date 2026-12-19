@@ -1,0 +1,48 @@
+# Override for deploy/compose.yaml: put the container on its own bridge network
+# with a fixed interface name, so a host firewall can block what a page must not
+# reach. UNTESTED: nothing in the repository has run this file or the rules below.
+#
+#   export BROWXAI_VERSION=X.Y.Z
+#   docker compose -f deploy/compose.yaml -f deploy/compose.egress.yaml up -d --build
+#
+# Compose networking cannot filter destinations, so this file only names the
+# network. The blocking is done by host rules on that interface, in Docker's
+# DOCKER-USER chain (forwarded traffic) and in INPUT (traffic to the host itself,
+# whose bridge address is the container's gateway). Run them as root on the Docker
+# host before `up`: iptables matches the interface by name, so it need not exist
+# yet, and the container never runs without them. They block private (RFC 1918),
+# loopback, link-local (which holds the 169.254.169.254 metadata address), CGNAT
+# 100.64.0.0/10 (Tailscale, and the 100.100.100.200 metadata address on Alibaba
+# Cloud), Azure's 168.63.129.16, and multicast. Public addresses stay reachable. The guide has the same rules and the
+# nftables form.
+#
+#   for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.0/8 169.254.0.0/16 \
+#              100.64.0.0/10 168.63.129.16/32 224.0.0.0/4 0.0.0.0/8; do
+#     iptables -I DOCKER-USER -i br-browxai -d "$net" -j REJECT
+#   done
+#   iptables -I INPUT -i br-browxai -j REJECT
+#   iptables -I INPUT -i br-browxai -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+#
+# DNS still works: the container asks Docker's embedded resolver at 127.0.0.11, and
+# dockerd forwards the query from the host, outside these rules. IPv6 is off on this
+# network, so the v4 rules are the whole story. Rules added with iptables are gone
+# after a reboot unless you save them with your distribution's tool.
+#
+# When the pages the job visits live in the same compose project, an `internal`
+# network (no route out at all) is simpler: set `internal: true` below and drop the
+# host rules.
+
+services:
+  browxai:
+    networks:
+      - egress
+
+networks:
+  egress:
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: br-browxai
+    ipam:
+      config:
+        - subnet: 172.30.99.0/24

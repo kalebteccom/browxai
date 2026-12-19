@@ -11,6 +11,7 @@ import type {
   SafariSessionHandle,
 } from "../engine/index.js";
 import type { ChromiumSandboxMode, ChromiumSandboxSource } from "../util/chromium-sandbox.js";
+import type { SandboxOutcome } from "./chromium-sandbox-launch.js";
 import type { OperatorChannel } from "../helper/operator-channel.js";
 
 export type SessionMode = "managed" | "byob";
@@ -201,5 +202,10 @@ export interface BrowserSession {
    *  `targetId` and `native` are all ABSENT on a desktop session. Absent on
    *  every other engine. */
   desktop?(): DesktopSessionHandle;
+  /** Whether Chromium's OS sandbox is on for this browser and why. Present on the
+   *  chromium sessions browxai launches (managed and incognito), absent on an
+   *  attached browser and on every other engine. Reported by `open_session` and
+   *  `list_sessions` (src/session/chromium-sandbox-launch.ts). */
+  readonly chromiumSandbox?: SandboxOutcome;
   close(): Promise<void>;
 }

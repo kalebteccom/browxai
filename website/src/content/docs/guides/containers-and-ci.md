@@ -47,7 +47,28 @@ that version, so you get the release you named. browxai's own dependencies float
 each resolves to the newest version its range allows on the day you build, so two
 builds of the same browxai version can differ. For a reproducible image, build
 once, tag it, and run that image, or add your own lockfile and install with
-`npm ci`.
+`npm ci`. The repository ships no lockfile for the image, because the version is a
+build argument and one lockfile fits one version. To make one for the version you
+build:
+
+```bash
+mkdir browxai-lock && cd browxai-lock
+npm install --package-lock-only --ignore-scripts --save-exact browxai@0.33.1
+cp package.json package-lock.json ../deploy/
+```
+
+The `npm install` line resolves the whole tree from the registry without
+downloading a tarball or running a script; it was run once against 0.33.1. Then
+replace the `npm install` line of the Dockerfile with these two:
+
+```dockerfile
+COPY --chown=pwuser:pwuser package.json package-lock.json ./
+RUN npm ci --ignore-scripts
+```
+
+`npm ci` installs exactly what the lockfile names and checks every tarball against
+its integrity hash. Make a new lockfile whenever you change the version. The
+Dockerfile change is not built or run here.
 
 ### Build and check it
 
@@ -113,7 +134,29 @@ decides whether browxai passes `chromiumSandbox: true`:
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `auto` (default) | Asks for the sandbox when the process is not root, not in a container, and the host can run it. Otherwise launches with `--no-sandbox` and logs one warning. |
 | `on`             | Always asks for the sandbox. A launch that cannot start it fails, and the error names `BROWX_CHROMIUM_SANDBOX=off`.                                          |
-| `off`            | Playwright's default: `--no-sandbox`, with no warning.                                                                                                       |
+| `off`            | Playwright's default: `--no-sandbox`. A `serve --socket` daemon prints one warning at start; a stdio server prints none.                                     |
+
+`auto` launches with `--no-sandbox` in exactly these cases, and in no other:
+
+1. The process runs as root, on any platform.
+2. On Linux, the process is in a container (see below for how that is detected).
+3. On Linux, the browser is the bundled Chromium or the headless shell, and the
+   kernel allows no user namespaces (`user.max_user_namespaces` is 0 or
+   `kernel.unprivileged_userns_clone` is 0) or an AppArmor policy restricts them
+   (`kernel.apparmor_restrict_unprivileged_userns` is 1).
+4. An earlier launch of the same browser in this process failed with an error that
+   names the sandbox.
+
+Each fallback shows in three places. The server prints one warning at start when
+cases 1 to 3 already apply, and when the process is a `serve --socket` daemon the
+line names the socket a renderer exploit could reach. `browxai doctor` shows its
+`chromium-sandbox` row as a warning. `open_session` and `list_sessions` carry a
+`chromiumSandbox` field (`on`, `mode`, `reason`) for every Chromium browser
+browxai launched, so `on: false` and the reason are in the session's own result.
+A daemon keeps the fallback, because the reference container, CI runners that run
+as root, and a Linux desktop with an AppArmor policy on user namespaces all run
+`serve --socket` and have no sandbox to start. `BROWX_CHROMIUM_SANDBOX=on` is the
+setting that refuses a launch without the sandbox.
 
 A container is detected from `/.dockerenv`, `/run/.containerenv` or a container
 name in `/proc/1/cgroup`. A container running the reference image needs no
@@ -121,7 +164,8 @@ setting: `auto` launches Chromium with `--no-sandbox` and the container is the
 boundary around page content, as it was before this setting existed. The warning
 prints once per process. Set `BROWX_CHROMIUM_SANDBOX=off` (for example
 `-e BROWX_CHROMIUM_SANDBOX=off` on `docker run`) to say that is on purpose and
-drop the warning. CI runners that run as root get the same result for the same
+drop the warning. A `serve --socket` daemon still prints one line at start with
+`off`, because its socket is in reach of a page. CI runners that run as root get the same result for the same
 reason, because Chromium does not start its sandbox as root.
 
 Container detection reads marker files and cgroup hints, and a host on cgroup v2
@@ -137,9 +181,10 @@ pages crash there, set `BROWX_CHROMIUM_SANDBOX=off`. Windows is not verified.
 
 `on` in a container needs an environment that supports Chromium's sandbox. When
 a launch fails on it, Playwright's own message says to "Configure your environment
-to support sandboxing". This guide does not state which flags or capabilities a
-given container runtime needs: see Chromium's sandbox documentation for that. To
-see what `auto` decided on a host and why, run `browxai doctor` there. Its
+to support sandboxing". For the reference container,
+[Turn the sandbox on in the container](#turn-the-sandbox-on-in-the-container)
+has an override that is meant to give it what it needs, untested. To see what
+`auto` decided on a host and why, run `browxai doctor` there. Its
 `chromium-sandbox` row says.
 
 A Chrome you start yourself and attach to keeps its own sandbox, including one
@@ -173,14 +218,15 @@ The service starts with these settings:
 | `cap_drop: ALL`, `no-new-privileges`              | No extra capabilities, and a process cannot gain any.                                                                                                 |
 | `init: true`                                      | Reaps Chromium's child processes and passes signals on.                                                                                               |
 | `BROWX_CAPABILITIES=read,navigation,action,human` | The default capability set, written out. Add to it only for what a job needs.                                                                         |
-| `BROWX_CHROMIUM_SANDBOX=off`                      | Chromium launches with `--no-sandbox`, as `auto` would in a container, and the one warning is dropped because you chose it.                           |
+| `BROWX_CHROMIUM_SANDBOX=off`                      | Chromium launches with `--no-sandbox`, as `auto` would in a container. The daemon prints one warning at start that names its socket.                  |
 | `BROWX_DENY_PRIVATE_NETWORK=1`                    | The egress guard refuses the private network as well as cloud metadata. `BROWX_EGRESS_ALLOW_HOSTS`, commented out, lets a host the job tests through. |
 | no `ports`                                        | The only listener is the socket in the workspace volume, mode `0600`.                                                                                 |
 
 `BROWX_CHROMIUM_SANDBOX=on` refuses a launch that cannot start the sandbox. This
-container drops every capability and keeps Docker's default seccomp profile, and
-whether Chromium's sandbox can start under those is not verified here, so leave it
-`off` unless you test `on` yourself.
+container drops every capability and keeps Docker's default seccomp profile, which
+blocks the user namespaces Chromium's sandbox needs, so `on` fails here as the file
+ships. [Turn the sandbox on in the container](#turn-the-sandbox-on-in-the-container)
+is the override for that.
 
 With the sandbox off, a renderer exploit in a page runs as `pwuser`, the same user
 as the daemon. From there it can connect to `/workspace/browxai.sock` and drive
@@ -191,9 +237,10 @@ the same compose project. The container bounds only the escape to the host.
 `cap_drop`, `read_only` and the non-root user make that escape harder and do
 nothing about the rest. So:
 
-- Run the container on a network with no route to internal services. An egress
-  firewall does it. So does an `internal` Docker network when the pages are local
-  to the deployment.
+- Run the container on a network with no route to internal services.
+  [Block private networks](#block-private-networks) has a compose override and the
+  host rules. An `internal` Docker network does it too when the pages are local to
+  the deployment.
 - Give it only the capabilities the job needs, and leave the rest of the list off.
 - Keep nothing in `/workspace` that you would not hand to the pages you visit.
 
@@ -229,6 +276,102 @@ address and the browser with `169.254.169.254` reads the response, and a rendere
 exploit is past the guard entirely. Deny metadata and private ranges at the network
 level under the container. The
 [threat model](/security/threat-model/#egress-guard) lists what gets through.
+
+### Turn the sandbox on in the container
+
+**Untested.** Nothing in the repository has run this override, and no release
+claims it works. It is here so you can try `on` without writing a seccomp profile
+yourself.
+
+[`deploy/compose.sandbox.yaml`](https://github.com/kalebteccom/browxai/blob/main/deploy/compose.sandbox.yaml)
+changes two things on top of the reference file:
+
+- It sets the seccomp profile
+  [`deploy/seccomp-chromium.json`](https://github.com/kalebteccom/browxai/blob/main/deploy/seccomp-chromium.json).
+  That file is Docker's default profile (moby/profiles at commit `9ee3204f`) with
+  one rule added at the end, which allows `clone`, `unshare` and `chroot` without
+  `CAP_SYS_ADMIN`. Chromium's namespace sandbox uses them to create its user, PID
+  and network namespaces and to chroot into an empty directory. `mount`, `setns`,
+  `bpf` and the rest stay as Docker has them.
+- It sets `BROWX_CHROMIUM_SANDBOX=on`, so a launch that cannot start the sandbox
+  fails with the cause. It never falls back.
+
+Everything else stays: `cap_drop: ALL`, `no-new-privileges`, the read-only root and
+`pwuser`. The namespace sandbox does not need a setuid helper, so
+`no-new-privileges` does not stop it.
+
+```bash
+export BROWXAI_VERSION=0.33.1
+docker compose -f deploy/compose.yaml -f deploy/compose.sandbox.yaml up -d --build
+docker exec browxai-reference browxai call open_session '{"session":"check","mode":"incognito"}'
+```
+
+When `open_session` returns `ok: true` with `chromiumSandbox.on: true`, the
+sandbox started. When it fails, the error quotes Chromium's message. The usual
+causes are on the host:
+
+- The kernel allows no unprivileged user namespaces (`sysctl user.max_user_namespaces`
+  is 0).
+- Ubuntu 23.10 and later restrict them with AppArmor
+  (`kernel.apparmor_restrict_unprivileged_userns=1`), and Docker's `docker-default`
+  AppArmor profile does not grant `userns`. Either set the sysctl to 0 on the host or
+  give the container an AppArmor profile that allows `userns`. Both are host
+  decisions this guide leaves to you.
+- Compose could not find the profile. Compose v2 reads the path relative to the
+  project directory (`deploy/`). Give the absolute path if your version reads it
+  from the shell's directory.
+
+### Block private networks
+
+**Untested.** Nothing in the repository has run this override or these rules.
+
+A page should reach the public sites the job visits and nothing on your side of the
+network. Compose cannot filter destinations, so
+[`deploy/compose.egress.yaml`](https://github.com/kalebteccom/browxai/blob/main/deploy/compose.egress.yaml)
+puts the container on its own IPv4 bridge named `br-browxai`, and host rules on that
+interface do the blocking. Run them as root on the Docker host (Linux; Docker
+Desktop has no host chain to add them to) before you start the container. iptables
+matches the interface by name, so it does not have to exist yet.
+
+```bash
+for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.0/8 169.254.0.0/16 \
+           100.64.0.0/10 168.63.129.16/32 224.0.0.0/4 0.0.0.0/8; do
+  iptables -I DOCKER-USER -i br-browxai -d "$net" -j REJECT
+done
+iptables -I INPUT -i br-browxai -j REJECT
+iptables -I INPUT -i br-browxai -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+
+BROWXAI_VERSION=0.33.1 docker compose -f deploy/compose.yaml -f deploy/compose.egress.yaml up -d --build
+```
+
+The ranges are the private networks (RFC 1918), loopback, link-local (which holds
+the `169.254.169.254` metadata address of AWS, GCP and Azure), CGNAT
+`100.64.0.0/10` (Tailscale, and Alibaba Cloud's `100.100.100.200` metadata
+address), Azure's `168.63.129.16` and multicast. `DOCKER-USER` catches traffic the
+host forwards. The `INPUT` rules catch traffic to the host itself, whose bridge
+address is the container's gateway. DNS keeps working, because the container asks
+Docker's resolver at `127.0.0.11` and dockerd sends the query from the host. IPv6 is
+off on the network.
+
+The same rules for a host that uses nftables directly:
+
+```
+table inet browxai_egress {
+  chain forward {
+    type filter hook forward priority -1; policy accept;
+    iifname "br-browxai" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, 169.254.0.0/16, 100.64.0.0/10, 168.63.129.16, 224.0.0.0/4, 0.0.0.0/8 } reject
+  }
+  chain input {
+    type filter hook input priority -1; policy accept;
+    iifname "br-browxai" ct state established,related accept
+    iifname "br-browxai" reject
+  }
+}
+```
+
+Rules added this way are gone after a reboot unless you save them with your
+distribution's tool. To combine both overrides, pass all three files:
+`-f deploy/compose.yaml -f deploy/compose.sandbox.yaml -f deploy/compose.egress.yaml`.
 
 The container is named `browxai-reference`, so an MCP client can start the stdio
 bridge inside it with `docker exec`. The client's server entry is a command:

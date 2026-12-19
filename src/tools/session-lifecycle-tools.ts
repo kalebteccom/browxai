@@ -1,4 +1,5 @@
 import type { SessionEntry } from "../session/registry.js";
+import { chromiumSandboxField } from "./chromium-sandbox-field.js";
 import type { TargetSubstrate } from "../page/target-substrate.js";
 import {
   validateEngine,
@@ -94,7 +95,13 @@ function buildOpenSessionResultFields(
   const openWarnings = e.session.desktop?.()?.openWarnings;
   const warningsField =
     openWarnings && openWarnings.length > 0 ? { warnings: [...openWarnings] } : {};
-  return { ...harField, ...replayField, ...buildOpenSessionVideoField(e.video), ...warningsField };
+  return {
+    ...harField,
+    ...replayField,
+    ...buildOpenSessionVideoField(e.video),
+    ...warningsField,
+    ...chromiumSandboxField(e),
+  };
 }
 
 /** The URL a freshly-opened session landed on. Read through the target port, so
@@ -485,6 +492,7 @@ export function registerSessionLifecycleTools(
             }
           })(),
           openedAt: new Date(e.openedAt).toISOString(),
+          ...chromiumSandboxField(e),
         })),
       );
       return jsonResult({ sessions: rows });

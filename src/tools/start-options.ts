@@ -16,4 +16,7 @@ export interface StartOptions {
    *  yields an electron session whether or not this says so. Passing it changes
    *  the DEFAULT session mode to `attached` (electron is attach-only). */
   browserType?: EngineKind;
+  /** The socket a `serve --socket` daemon listens on (a redacted label for a Windows
+   *  pipe). The start-time Chromium sandbox warning names it. Unset on stdio. */
+  daemonSocket?: string;
 }

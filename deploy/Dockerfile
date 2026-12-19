@@ -40,7 +40,9 @@ WORKDIR /home/pwuser
 # and the build stops with a message when it is missing. deploy/compose.yaml
 # requires it too. There is no lockfile here, so browxai's own tarball is checked
 # against the registry's integrity hash and its dependencies resolve to whatever
-# their ranges allow on the day of the build.
+# their ranges allow on the day of the build. One lockfile fits one version, so the
+# repository ships none; the containers guide has the recipe for your own
+# (`npm install --package-lock-only` once, then `npm ci` here).
 ARG BROWXAI_VERSION
 RUN test -n "$BROWXAI_VERSION" || { echo "BROWXAI_VERSION is not set. Build with --build-arg BROWXAI_VERSION=X.Y.Z" >&2; exit 1; }
 RUN npm install --ignore-scripts --no-save "browxai@${BROWXAI_VERSION}"
