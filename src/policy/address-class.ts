@@ -2,9 +2,11 @@
 //
 // Two classes are refused. Cloud metadata and link-local addresses always
 // (169.254.0.0/16 with 169.254.169.254, Alibaba's 100.100.100.200, Azure's
-// 168.63.129.16, AWS's fd00:ec2::254, fe80::/10, and the metadata hostnames).
-// Loopback, RFC 1918, CGNAT 100.64.0.0/10 (Tailscale), 0.0.0.0/8, unique-local
-// and site-local IPv6 only when the deployment denies the private network.
+// 168.63.129.16, AWS's fd00:ec2::254, GCP's fd20:ce::254, fe80::/10, and the
+// metadata hostnames). Loopback, RFC 1918, CGNAT 100.64.0.0/10 (Tailscale),
+// 0.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, multicast, 240.0.0.0/4, unique-local,
+// site-local and multicast IPv6 only when the deployment denies the private
+// network.
 //
 // An IPv6 address that carries an IPv4 address (IPv4-mapped, IPv4-compatible,
 // NAT64, 6to4, Teredo) is judged by the IPv4 address it reaches. An IPv4 host
@@ -22,7 +24,7 @@ export type AddressClass = typeof METADATA_OR_LINK_LOCAL | typeof LOOPBACK_OR_PR
 
 export type Ipv4 = [number, number, number, number];
 
-const METADATA_HOSTNAMES = new Set(["metadata.google.internal", "instance-data"]);
+const METADATA_HOSTNAMES = new Set(["metadata.google.internal", "metadata.goog", "instance-data"]);
 const LOCAL_HOSTNAMES = new Set([
   "localhost",
   "localhost.localdomain",
@@ -103,7 +105,10 @@ function ipv4Class(ip: Ipv4, denyPrivate: boolean): AddressClass | null {
     a === 127 ||
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168);
+    (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && c === 0) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224;
   return isPrivate ? LOOPBACK_OR_PRIVATE : null;
 }
 
@@ -114,18 +119,34 @@ function v4At(g: number[], i: number, mask = 0): Ipv4 {
   return [hi >> 8, hi & 255, lo >> 8, lo & 255];
 }
 
+/** The IPv4 addresses a local-use NAT64 address (`64:ff9b:1::/48`) can carry.
+ *  RFC 6052 places them by prefix length and the operator picks the length,
+ *  so every layout inside the /48 is read: /48, /56, /64 and /96. */
+function localNat64Ipv4(g: number[]): Ipv4[] {
+  const b = (i: number): number => ((g[i >> 1] ?? 0) >> (i % 2 ? 0 : 8)) & 255;
+  // Byte offsets into the address; bits 64 to 71 (byte 8) are always skipped.
+  return [
+    [b(6), b(7), b(9), b(10)],
+    [b(7), b(9), b(10), b(11)],
+    [b(9), b(10), b(11), b(12)],
+    [b(12), b(13), b(14), b(15)],
+  ];
+}
+
 /**
  * The IPv4 addresses an IPv6 address stands for: IPv4-mapped, IPv4-compatible,
- * NAT64 (`64:ff9b::/96` and the local-use `64:ff9b:1::/48`), 6to4 (`2002::/16`,
- * the address in groups 1 and 2) and Teredo (`2001::/32`, the server in groups 2
- * and 3 and the client, stored inverted, in groups 6 and 7).
+ * NAT64 (`64:ff9b::/96`, and the local-use `64:ff9b:1::/48` in each RFC 6052
+ * layout), 6to4 (`2002::/16`, the address in groups 1 and 2) and Teredo
+ * (`2001::/32`, the server in groups 2 and 3 and the client, stored inverted, in
+ * groups 6 and 7).
  */
 function embeddedIpv4(g: number[]): Ipv4[] {
   const at = (i: number): number => g[i] ?? 0;
   const zeros = (from: number, to: number): boolean => g.slice(from, to).every((n) => n === 0);
   if (zeros(0, 5) && at(5) === 0xffff) return [v4At(g, 6)];
   if (zeros(0, 6) && at(6) !== 0) return [v4At(g, 6)];
-  if (at(0) === 0x64 && at(1) === 0xff9b && (zeros(2, 6) || at(2) === 1)) return [v4At(g, 6)];
+  if (at(0) === 0x64 && at(1) === 0xff9b && zeros(2, 6)) return [v4At(g, 6)];
+  if (at(0) === 0x64 && at(1) === 0xff9b && at(2) === 1) return localNat64Ipv4(g);
   if (at(0) === 0x2002) return [v4At(g, 1)];
   if (at(0) === 0x2001 && at(1) === 0) return [v4At(g, 2), v4At(g, 6, 0xffff)];
   return [];
@@ -141,7 +162,10 @@ function ipv6Class(g: number[], denyPrivate: boolean): AddressClass | null {
     if (found === METADATA_OR_LINK_LOCAL) return found;
     embeddedClass ??= found;
   }
-  const metadata = at(0) === 0xfd00 && at(1) === 0x0ec2 && zeros(2, 7) && at(7) === 0x254;
+  const metadata =
+    ((at(0) === 0xfd00 && at(1) === 0x0ec2) || (at(0) === 0xfd20 && at(1) === 0x00ce)) &&
+    zeros(2, 7) &&
+    at(7) === 0x254;
   if ((at(0) & 0xffc0) === 0xfe80 || metadata) return METADATA_OR_LINK_LOCAL;
   if (!denyPrivate) return null;
   if (embeddedClass) return embeddedClass;
@@ -150,7 +174,8 @@ function ipv6Class(g: number[], denyPrivate: boolean): AddressClass | null {
   const uniqueLocal = (at(0) & 0xfe00) === 0xfc00;
   const siteLocal = (at(0) & 0xffc0) === 0xfec0;
   const localNat64 = at(0) === 0x64 && at(1) === 0xff9b && at(2) === 1;
-  return unspecified || loopback || uniqueLocal || siteLocal || localNat64
+  const multicast = (at(0) & 0xff00) === 0xff00;
+  return unspecified || loopback || uniqueLocal || siteLocal || localNat64 || multicast
     ? LOOPBACK_OR_PRIVATE
     : null;
 }
@@ -175,6 +200,12 @@ export function canonicalHost(hostname: string): string {
   return host;
 }
 
+/** True for a name that always means this machine (`localhost`, `*.localhost`). */
+export function isLocalName(hostname: string): boolean {
+  const host = normaliseHost(hostname);
+  return LOCAL_HOSTNAMES.has(host) || host.endsWith(".localhost");
+}
+
 /** True when `host` is an IP literal in any accepted spelling. */
 export function isIpLiteral(hostname: string): boolean {
   const host = normaliseHost(hostname);
@@ -193,7 +224,7 @@ export function hostClass(hostname: string, denyPrivate: boolean): AddressClass 
   const v6 = parseIpv6(host);
   if (v6) return ipv6Class(v6, denyPrivate);
   if (METADATA_HOSTNAMES.has(host)) return METADATA_OR_LINK_LOCAL;
-  if (denyPrivate && (LOCAL_HOSTNAMES.has(host) || host.endsWith(".localhost"))) {
+  if (denyPrivate && isLocalName(host)) {
     return LOOPBACK_OR_PRIVATE;
   }
   return null;

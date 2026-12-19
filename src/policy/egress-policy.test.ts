@@ -2,11 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   addressVerdict,
   BASE_EGRESS_POLICY,
-  cachedLookup,
   connectionVerdict,
   describeEgressPolicy,
   hostAllowed,
-  LOOKUP_TTL_MS,
+  LookupTimeout,
   networkUrl,
   refusalLine,
   resolveEgressPolicy,
@@ -185,11 +184,25 @@ describe("resolvedVerdict", () => {
     expect(await resolvedVerdict("http://web/", p, lookup)).toBeNull();
   });
 
-  it("treats a failed lookup as no address", async () => {
-    const lookup = async (): Promise<string[]> => {
-      throw new Error("ENOTFOUND");
+  it("passes a name with no record, and refuses a lookup that timed out", async () => {
+    expect(await resolvedVerdict("http://a.example/", DENY, async () => [])).toBeNull();
+    const slow = async (h: string): Promise<string[]> => {
+      throw new LookupTimeout(h);
     };
-    expect(await resolvedVerdict("http://a.example/", DENY, lookup)).toBeNull();
+    const v = await resolvedVerdict("http://slow.example/", BASE_EGRESS_POLICY, slow);
+    expect(v).toMatchObject({ via: "timeout", addressClass: null });
+    expect(refusalLine(v!)).toBe(
+      "egress-guard: refused http://slow.example, whose name did not resolve within 2 s (the guard refuses a lookup it cannot finish)",
+    );
+  });
+
+  it("looks the name up with its trailing dot, and never looks up localhost", async () => {
+    const seen: string[] = [];
+    const lookup = async (h: string): Promise<string[]> => (seen.push(h), []);
+    await resolvedVerdict("http://Example.COM./", DENY, lookup);
+    await resolvedVerdict("http://localhost:3000/", BASE_EGRESS_POLICY, lookup);
+    await resolvedVerdict("http://app.localhost/", BASE_EGRESS_POLICY, lookup);
+    expect(seen).toEqual(["example.com."]);
   });
 });
 
@@ -234,40 +247,19 @@ describe("refusalLine", () => {
   });
 });
 
-describe("cachedLookup", () => {
-  it("reuses an answer within the TTL and asks again after it", async () => {
-    let t = 0;
-    const resolve = vi.fn(async () => ["93.184.216.34"]);
-    const lookup = cachedLookup(resolve, () => t);
-    await lookup("a.example");
-    await lookup("a.example");
-    expect(resolve).toHaveBeenCalledTimes(1);
-    t = LOOKUP_TTL_MS + 1;
-    await lookup("a.example");
-    expect(resolve).toHaveBeenCalledTimes(2);
-  });
-
-  it("answers with no address when the resolver fails", async () => {
-    const lookup = cachedLookup(async () => {
-      throw new Error("SERVFAIL");
-    });
-    expect(await lookup("a.example")).toEqual([]);
-  });
-
-  it("answers with no address when the resolver hangs past the deadline", async () => {
-    vi.useFakeTimers();
-    try {
-      const lookup = cachedLookup(() => new Promise<string[]>(() => undefined));
-      const answer = lookup("slow.example");
-      await vi.advanceTimersByTimeAsync(2001);
-      expect(await answer).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
 describe("EgressLog", () => {
+  it("refuses a host the connection check caught, without a lookup", async () => {
+    const lookup = vi.fn(async () => ["93.184.216.34"]);
+    const egress = new EgressLog(DENY, lookup);
+    const caught = connectionVerdict("http://rebind.example/", "10.0.0.1", DENY)!;
+    egress.catchHost("http://rebind.example/a", caught);
+    expect(await egress.check("http://rebind.example/b")).toMatch(
+      /refused http:\/\/rebind\.example, which connected to/,
+    );
+    expect(await egress.check("http://rebind.example:8080/")).toBeNull();
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
   it("checks a URL with its lookup", async () => {
     const egress = new EgressLog(BASE_EGRESS_POLICY, lookupOf({ "m.example": ["169.254.1.1"] }));
     expect(await egress.check("http://m.example/")).toMatch(
@@ -288,9 +280,13 @@ describe("EgressLog", () => {
     const lines = egress.since(150);
     expect(lines).toHaveLength(6);
     expect(lines[5]).toBe("egress-guard: 4 more refused requests");
-    expect(egress.navigationSince(0)).toBeNull();
-    egress.record(addressVerdict("http://localhost/", DENY)!, true, "; reset");
-    expect(egress.navigationSince(150)).toMatch(/localhost.*; reset$/);
+    const page = {};
+    const popup = {};
+    expect(egress.navigationSince(0, page)).toBeNull();
+    egress.record(addressVerdict("http://localhost/", DENY)!, true, "; reset", popup);
+    expect(egress.navigationSince(150, page)).toBeNull();
+    egress.record(addressVerdict("http://localhost/", DENY)!, true, "; reset", page);
+    expect(egress.navigationSince(150, page)).toMatch(/localhost.*; reset$/);
   });
 
   it("waits for page resets it tracks, within a bound", async () => {

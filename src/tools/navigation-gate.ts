@@ -12,6 +12,7 @@
 
 import { fileURLToPath } from "node:url";
 import { confirmLanding } from "../policy/confirm.js";
+import { requirePage } from "../engine/index.js";
 import { classifyNavigationUrl } from "../policy/navigation-scheme.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 import { resolveWorkspaceReadPath } from "../util/workspace.js";
@@ -173,7 +174,9 @@ async function egressLanding(
 ): Promise<ToolResponse | null> {
   if (!e.egress) return null;
   await e.egress.idle();
-  const refused = e.egress.navigationSince(since);
+  // Only this session page's own document counts: a popup's or another tab's
+  // refusal is not this tool's, so the scheme and origin checks still run.
+  const refused = e.egress.navigationSince(since, requirePage(e.session));
   if (refused) return egressRefusal(tool, refused);
   const line = landed ? await e.egress.check(landed) : null;
   return line ? egressRefusal(tool, line + (await resetNote())) : null;

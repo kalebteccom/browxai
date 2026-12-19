@@ -10,6 +10,8 @@
 
 import type { SessionEntry } from "../session/registry.js";
 import { openManagedSession } from "../session/managed.js";
+import { installSessionEgressGuard } from "../session/playwright-post-wire.js";
+import type { EgressPolicy } from "../policy/egress-policy.js";
 import { resolveProfileDir } from "../session/profile-guard.js";
 import { planChromiumChannel } from "../session/chromium-launch-posture.js";
 import { resolveDevice } from "../session/device.js";
@@ -47,6 +49,9 @@ export interface ExtensionRebuildDeps {
   workspace: Workspace;
   opts: StartOptions;
   resolvedConfig: ResolvedConfig;
+  /** The server's egress guard policy. Absent: the session keeps the policy
+   *  its guard log already holds. */
+  egressPolicy?: EgressPolicy;
 }
 
 /** Rebuild the persistent session's browser context with the entry's current
@@ -59,7 +64,7 @@ export async function rebuildPersistentForExtensions(
   e: SessionEntry,
   deps: ExtensionRebuildDeps,
 ): Promise<void> {
-  const { caps, configStore, workspace, opts, resolvedConfig } = deps;
+  const { caps, configStore, workspace, opts, resolvedConfig, egressPolicy } = deps;
   const headless = opts.headless ?? resolvedConfig.headless;
   const launchConfig = configStore.resolve();
   const disableWebSecurity = launchConfig.disableWebSecurity === true;
@@ -249,6 +254,9 @@ export async function rebuildPersistentForExtensions(
   // Splice the new pieces onto the existing entry — sessionId still maps
   // here so every caller holding `entry` keeps working.
   e.session = sess;
+  // The relaunched browser has none of the egress guard's sessions: install
+  // them again before any tool reaches the page. A failure fails the rebuild.
+  await installSessionEgressGuard(e, egressPolicy);
   e.console = consoleBuf;
   e.networkSubstrate = networkSub;
   e.network = networkBuf;

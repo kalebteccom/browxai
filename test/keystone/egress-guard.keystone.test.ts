@@ -5,12 +5,8 @@
 // same server stands in for an internal address: each case checks the agent's
 // refusal and the server's hit count, which shows whether a request left the
 // browser at all. Metadata (169.254.169.254) is refused with nothing set.
-//
-// The second block drives the guard on a Playwright context whose Chromium maps
-// `rebind.test` to 127.0.0.1 (`--host-resolver-rules`). The guard's own lookup
-// cannot resolve that name, so the pre-flight lets it through, exactly as a DNS
-// answer that changes between the guard's lookup and the browser's would. The
-// connection check has to catch it from the address the browser connected to.
+// Workers, out-of-process iframes, popups and DNS rebinding are in
+// egress-guard-workers.keystone.test.ts.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer as createHttpServer, type Server } from "node:http";
@@ -18,11 +14,7 @@ import type { AddressInfo } from "node:net";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser, type BrowserContext } from "playwright-core";
 import { createServer } from "../../src/server.js";
-import { EgressLog } from "../../src/policy/egress-log.js";
-import { resolveEgressPolicy } from "../../src/policy/egress-policy.js";
-import { installEgressGuard } from "../../src/session/egress-guard.js";
 import { waitFor } from "./fixture.js";
 
 const KEYSTONE_TIMEOUT = 120_000;
@@ -279,77 +271,5 @@ describe("egress guard with nothing set: metadata refused, localhost reachable",
     const local = await call("navigate", { url: internal("/hit/local") });
     expect(local.ok).toBe(true);
     expect(hits.local).toBe(1);
-  });
-});
-
-describe("egress guard: connected address and popups, Chromium resolving a name the guard cannot", () => {
-  let browser: Browser;
-  let context: BrowserContext;
-  let egress: EgressLog;
-
-  beforeAll(async () => {
-    browser = await chromium.launch({
-      headless: true,
-      args: ["--host-resolver-rules=MAP rebind.test 127.0.0.1"],
-    });
-    context = await browser.newContext();
-    await context.newPage();
-    egress = new EgressLog(
-      resolveEgressPolicy({
-        BROWX_DENY_PRIVATE_NETWORK: "1",
-        BROWX_EGRESS_ALLOW_HOSTS: "localhost",
-      }),
-      async () => [],
-    );
-    await installEgressGuard(egress, { context, cdpFor: (p) => context.newCDPSession(p) });
-  }, KEYSTONE_TIMEOUT);
-
-  afterAll(async () => {
-    await browser?.close().catch(() => undefined);
-  }, KEYSTONE_TIMEOUT);
-
-  it("resets a page whose document came from a refused address", async () => {
-    const page = context.pages()[0]!;
-    const t0 = Date.now();
-    await page.goto(`http://rebind.test:${port}/hit/rebind`).catch(() => undefined);
-    await egress.idle();
-    await waitFor(() => page.url() === "about:blank", { what: "the page reset" });
-    expect(hits.rebind).toBe(1);
-    expect(egress.navigationSince(t0)).toBe(
-      `egress-guard: refused http://rebind.test:${port}, which connected to a loopback, private-network or CGNAT address (BROWX_DENY_PRIVATE_NETWORK is on; the operator can list the host in BROWX_EGRESS_ALLOW_HOSTS); the page was reset to about:blank`,
-    );
-    expect(egress.since(t0).join("\n")).not.toContain("127.0.0.1");
-  });
-
-  it("resets a popup whose page came from a refused address", async () => {
-    const page = context.pages()[0]!;
-    await page.goto(
-      `http://localhost:${port}/popup?target=${enc(`http://rebind.test:${port}/hit/popup`)}`,
-    );
-    const t0 = Date.now();
-    const [popup] = await Promise.all([context.waitForEvent("page"), page.click("#open")]);
-    await waitFor(() => egress.since(t0).some((l) => l.includes("rebind.test")), {
-      what: "the popup's refusal",
-    });
-    await egress.idle();
-    await waitFor(() => popup.url() === "about:blank", { what: "the popup reset" });
-    expect(await popup.content()).not.toContain(SECRET);
-  });
-
-  it("refuses a redirect to metadata in a page the pre-flight watches", async () => {
-    const page = context.pages()[0]!;
-    const t0 = Date.now();
-    const err = await page
-      .goto(
-        `http://localhost:${port}/redir?target=${enc("http://169.254.169.254/latest/meta-data/")}`,
-      )
-      .then(
-        () => null,
-        (e: Error) => e.message,
-      );
-    expect(err).toContain("ERR_BLOCKED_BY_CLIENT");
-    expect(egress.since(t0)[0]).toMatch(
-      /^egress-guard: refused http:\/\/169\.254\.169\.254, which is a cloud-metadata/,
-    );
   });
 });

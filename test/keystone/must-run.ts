@@ -18,6 +18,7 @@ export const MUST_RUN_KEYSTONES: readonly string[] = [
   "test/keystone/await-human-until.keystone.test.ts",
   "test/keystone/byob-hold.keystone.test.ts",
   "test/keystone/caches-put-sw.keystone.test.ts",
+  "test/keystone/egress-guard-workers.keystone.test.ts",
   "test/keystone/egress-guard.keystone.test.ts",
   "test/keystone/human-control-countdown.keystone.test.ts",
   "test/keystone/human-control-reads.keystone.test.ts",

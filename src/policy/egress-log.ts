@@ -1,21 +1,25 @@
 // One session's egress guard state, engine-blind: the policy, the shared
-// lookup, and the refusals so far. The browser wiring (`session/egress-guard.ts`)
-// writes refusals here; the navigation tools and the ActionResult read them.
+// lookup, the hosts caught connecting to a refused address, and the refusals
+// so far. The browser wiring (`session/egress-guard.ts`) writes refusals here;
+// the navigation tools and the ActionResult read them.
 
 import {
-  cachedLookup,
+  networkUrl,
   refusalLine,
   resolvedVerdict,
   type EgressPolicy,
   type EgressVerdict,
   type HostLookup,
 } from "./egress-policy.js";
+import { egressLookup } from "./egress-lookup.js";
 
 interface Refusal {
   at: number;
   line: string;
   /** A main-frame document: the page itself did not load from there. */
   navigation: boolean;
+  /** The page the refusal belongs to, when known. An opaque key. */
+  owner: object | undefined;
 }
 
 /** How many refusals the log keeps. */
@@ -28,6 +32,9 @@ const RESET_WAIT_MS = 3000;
 export class EgressLog {
   private refusals: Refusal[] = [];
   private resets = new Set<Promise<unknown>>();
+  /** Hosts the connection check caught. Refused before any lookup from then
+   *  on, so a name that rebinds gets one request through, not one per lookup. */
+  private caught = new Map<string, EgressVerdict>();
   readonly lookup: HostLookup;
 
   constructor(
@@ -35,21 +42,41 @@ export class EgressLog {
     lookup?: HostLookup,
     private readonly now: () => number = Date.now,
   ) {
-    this.lookup = lookup ?? cachedLookup();
+    this.lookup = lookup ?? egressLookup();
+  }
+
+  /** Why a request to `url` must not go out, or null. */
+  async verdict(url: string): Promise<EgressVerdict | null> {
+    const host = networkUrl(url)?.host;
+    const caught = host ? this.caught.get(host) : undefined;
+    if (caught) return { ...caught, target: networkUrl(url)!.protocol + "//" + host };
+    return resolvedVerdict(url, this.policy, this.lookup);
   }
 
   /** The refusal line for a URL a tool is about to open, or null. */
   async check(url: string): Promise<string | null> {
-    const v = await resolvedVerdict(url, this.policy, this.lookup);
+    const v = await this.verdict(url);
     return v ? refusalLine(v) : null;
   }
 
+  /** Remember that requests to `url`'s host connected to a refused address. */
+  catchHost(url: string, v: EgressVerdict): void {
+    const host = networkUrl(url)?.host;
+    if (host) this.caught.set(host, v);
+  }
+
   /** Note a refusal. `after` is the page-reset suffix, when the page was reset. */
-  record(v: EgressVerdict, navigation: boolean, after = ""): string {
+  record(v: EgressVerdict, navigation: boolean, after = "", owner?: object): string {
     const line = refusalLine(v) + after;
-    this.refusals.push({ at: this.now(), line, navigation });
+    this.refusals.push({ at: this.now(), line, navigation, owner });
     if (this.refusals.length > KEEP) this.refusals.splice(0, this.refusals.length - KEEP);
     return line;
+  }
+
+  /** Note a line that is no address verdict (a target the guard could not
+   *  watch and so held or closed). */
+  note(line: string, owner?: object): void {
+    this.refusals.push({ at: this.now(), line, navigation: false, owner });
   }
 
   /** Track a page reset so a tool can wait for it before it reports. */
@@ -77,8 +104,9 @@ export class EgressLog {
     return [...lines.slice(0, LINES_PER_RESULT), `egress-guard: ${more} more refused requests`];
   }
 
-  /** The first main-frame document refused since `t`, or null. */
-  navigationSince(t: number): string | null {
-    return this.refusals.find((r) => r.at >= t && r.navigation)?.line ?? null;
+  /** The first refused main-frame document of `owner`'s page since `t`, or
+   *  null. A popup's or another tab's refusal does not count. */
+  navigationSince(t: number, owner: object): string | null {
+    return this.refusals.find((r) => r.at >= t && r.navigation && r.owner === owner)?.line ?? null;
   }
 }

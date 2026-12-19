@@ -14,11 +14,11 @@
 // supplied) and the class of address. It never prints an address DNS returned
 // or the browser connected to.
 
-import { lookup as dnsLookup } from "node:dns/promises";
 import {
   canonicalHost,
   hostClass,
   isIpLiteral,
+  isLocalName,
   normaliseHost,
   LOOPBACK_OR_PRIVATE,
   type AddressClass,
@@ -109,14 +109,18 @@ export function hostAllowed(host: string, policy: EgressPolicy): boolean {
 
 /** What the guard found wrong with a request. */
 export interface EgressVerdict {
-  /** The address class refused. */
-  readonly addressClass: AddressClass;
-  /** How it was found: the URL names the address, a DNS answer, or the
-   *  address the browser actually connected to. */
-  readonly via: "address" | "dns" | "connection";
+  /** The address class refused; null when the name did not resolve in time. */
+  readonly addressClass: AddressClass | null;
+  /** How it was found: the URL names the address, a DNS answer, the address
+   *  the browser actually connected to, or a lookup that ran out of time (the
+   *  guard fails closed on it). */
+  readonly via: "address" | "dns" | "connection" | "timeout";
   /** `scheme://host[:port]` of the refused request, as the request named it. */
   readonly target: string;
 }
+
+/** Longest a pre-flight lookup may take. Past it the request is refused. */
+export const LOOKUP_TIMEOUT_MS = 2000;
 
 const NETWORK_SCHEMES = new Set(["http:", "https:", "ws:", "wss:", "ftp:"]);
 
@@ -154,12 +158,24 @@ export function addressVerdict(rawUrl: string, policy: EgressPolicy): EgressVerd
   return found ? { addressClass: found, via: "address", target: targetOf(url) } : null;
 }
 
-/** Resolves a hostname to every address it has; an empty list when it does not resolve. */
+/** Resolves a hostname to every address it has: an empty list when the name
+ *  does not exist, a rejection with {@link LookupTimeout} when the answer did
+ *  not come in time. */
 export type HostLookup = (hostname: string) => Promise<string[]>;
 
+/** A lookup that ran out of time. The guard refuses the request. */
+export class LookupTimeout extends Error {
+  constructor(host: string) {
+    super(`lookup of ${host} timed out`);
+    this.name = "LookupTimeout";
+  }
+}
+
 /** The refusal for `rawUrl` from its host and the addresses its name resolves
- *  to, or null. A name that does not resolve passes here: the browser's own
- *  lookup then fails, or the connection check catches where it went. */
+ *  to, or null. A name that does not exist passes here: the browser's own
+ *  lookup then fails, or the connection check catches where it went. A lookup
+ *  that times out refuses. A name that always means this machine is not looked
+ *  up. The name keeps a trailing dot, so it is resolved as absolute. */
 export async function resolvedVerdict(
   rawUrl: string,
   policy: EgressPolicy,
@@ -168,8 +184,17 @@ export async function resolvedVerdict(
   const direct = addressVerdict(rawUrl, policy);
   if (direct) return direct;
   const url = networkUrl(rawUrl);
-  if (!url || isIpLiteral(url.hostname) || hostAllowed(url.hostname, policy)) return null;
-  const addresses = await lookup(normaliseHost(url.hostname)).catch(() => [] as string[]);
+  if (!url || isIpLiteral(url.hostname) || isLocalName(url.hostname)) return null;
+  if (hostAllowed(url.hostname, policy)) return null;
+  let addresses: string[];
+  try {
+    addresses = await lookup(url.hostname.toLowerCase());
+  } catch (err) {
+    if (err instanceof LookupTimeout) {
+      return { addressClass: null, via: "timeout", target: targetOf(url) };
+    }
+    addresses = [];
+  }
   for (const address of addresses) {
     if (hostAllowed(address, policy)) continue;
     const found = hostClass(address, policy.denyPrivate);
@@ -196,48 +221,18 @@ const VIA_TEXT: Record<EgressVerdict["via"], string> = {
   address: "is",
   dns: "resolves to",
   connection: "connected to",
+  timeout: "did not resolve in time",
 };
 
 /** The one line the agent reads. Names the target and the class, never an
  *  address the agent did not supply. */
 export function refusalLine(v: EgressVerdict): string {
+  if (v.addressClass === null) {
+    return `egress-guard: refused ${v.target}, whose name did not resolve within ${LOOKUP_TIMEOUT_MS / 1000} s (the guard refuses a lookup it cannot finish)`;
+  }
   const hint =
     v.addressClass === LOOPBACK_OR_PRIVATE
       ? `${DENY_PRIVATE_NETWORK_ENV} is on; the operator can list the host in ${EGRESS_ALLOW_HOSTS_ENV}`
       : `the operator can list the host in ${EGRESS_ALLOW_HOSTS_ENV}`;
   return `egress-guard: refused ${v.target}, which ${VIA_TEXT[v.via]} a ${v.addressClass} address (${hint})`;
-}
-
-/** Longest a pre-flight lookup may take before the request goes ahead. */
-export const LOOKUP_TIMEOUT_MS = 2000;
-/** How long a lookup answer is reused. Short: a stale answer only weakens the
- *  pre-flight, and the connection check still sees where the browser went. */
-export const LOOKUP_TTL_MS = 10_000;
-
-/** A lookup with a deadline and a short cache, shared by one session's checks.
- *  A failure or a timeout answers with no address. */
-export function cachedLookup(
-  resolve: HostLookup = async (host) =>
-    (await dnsLookup(host, { all: true, verbatim: true })).map((a) => a.address),
-  now: () => number = Date.now,
-): HostLookup {
-  const cache = new Map<string, { at: number; answer: Promise<string[]> }>();
-  return (host) => {
-    const hit = cache.get(host);
-    if (hit && now() - hit.at < LOOKUP_TTL_MS) return hit.answer;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<string[]>((done) => {
-      timer = setTimeout(() => done([]), LOOKUP_TIMEOUT_MS);
-      timer.unref?.();
-    });
-    const answer = Promise.race([
-      Promise.resolve()
-        .then(() => resolve(host))
-        .catch(() => [] as string[]),
-      deadline,
-    ]).finally(() => clearTimeout(timer));
-    if (cache.size > 512) cache.clear();
-    cache.set(host, { at: now(), answer });
-    return answer;
-  };
 }
