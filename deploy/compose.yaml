@@ -79,9 +79,11 @@ services:
       # (Tailscale) and unique-local addresses, so a page cannot reach the host's
       # LAN or another compose service through the browser. It checks each
       # redirect hop, subrequest, frame, popup and WebSocket, and the address the
-      # browser connected to. It is no firewall: a DNS answer that changes between
-      # the guard's lookup and the browser's gets one request out before the page
-      # is reset. Keep the network rule below.
+      # browser connected to. It is no firewall: a page whose DNS answers the
+      # guard with a public address and the browser with 169.254.169.254 reads
+      # the response. Under this setting a name the guard cannot resolve is
+      # refused, and no service worker is registered. Keep the network rule
+      # below; it is what stops metadata for pages you do not trust.
       BROWX_DENY_PRIVATE_NETWORK: "1"
       # Hosts the guard lets through anyway, comma separated, for a job that
       # tests a service on this network: a compose service name, an address, or

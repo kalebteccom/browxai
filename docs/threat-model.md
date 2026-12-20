@@ -1304,7 +1304,7 @@ These rows cover how the Linux tarballs, `install.sh` and their SBOMs get built 
 | **`BROWX_*` settings reaching the macOS app's daemon**                                   | The Browxai app's launcher hands the daemon it starts every `BROWX_*` variable in the launcher's own environment, capabilities included, then applies the app's settings file (`daemon-settings.json` in the app's support directory). The file may set or clear only `BROWX_CAPABILITIES`, `BROWX_DESKTOP_APPS` and `BROWX_DESKTOP_APP`, and a key it sets replaces the inherited variable. The launcher reads it with the same checks as the companion window (inside the home directory, a trusted folder chain, the user's own regular file, no symlink, 8 MB at most, strict JSON) and passes only values that check accepts, so the capabilities that need another setting stay environment-only. The operator channel is the launcher's own: an inherited `BROWX_OPERATOR_SOCKET`, `BROWX_OPERATOR_TOKEN` or `operator-channel` is dropped, and the launcher adds the channel only from the app's token file and socket (see "The Browxai.app hosts the channel"). `self-approval` and `human-gate-override` pass: the companion window writes them only after macOS owner authentication, and a same-user process that writes the file directly is the case this row describes. A file that fails the check starts the daemon with the default capabilities and no desktop app, and the log and the window say so. Whatever can set the launcher's environment or write that file already runs as the operator's user, which the compromised-machine row above covers. The bridge's own clients cannot do it: `browxai bridge` ignores `BROWX_*` in a client's entry, and no workspace path tool reaches the file. |
 | **`Browxai.app` changing an MCP client's config**                                        | Only on a click, after a confirmation that names the exact command or file, the app changes the one `browxai` entry of an MCP client. The entry it writes runs the app's `browxai` command with the fixed argument `bridge`, so the client reaches the app's daemon and its capability ceiling, and carries no `env`. An older entry with no arguments, which starts its own stdio server outside that ceiling, is shown as such and offered an update. For Claude Code and Codex it runs the client's own tool (`claude mcp add` or `remove` with `--scope user`, `codex mcp add` or `remove`), found in a fixed list of directories, with a fixed argv, no shell, a five-variable environment, discarded output and a 15 second timeout. For Claude Desktop, Cursor and Antigravity (shown only when detected) it rewrites one fixed JSON file under the home directory: private backup first, temp file and rename, symlinks, malformed files and concurrent changes refused. Detection is read-only. Nothing runs at launch or from a timer. Code running as the operator could do the same.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | **Navigation the origin rules do not see**                                               | `BROWX_ALLOWED_ORIGINS` and `BROWX_BLOCKED_ORIGINS` are checked at `navigate`, `go_back` and `go_forward`, and on the URL a redirect of those lands on. A link click, a popup, a frame and a meta refresh are not checked against them. With only a blocklist set, `ActionResult` carries no `egressOffAllowlist` count, since that count is taken against the allowlist. The lists are defence in depth (see [Origin allow/blocklist](#origin-allowblocklist)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| **DNS rebinding against the egress guard**                                               | The guard resolves a name and the browser resolves it again. An answer that changes in between gets one request per host through before the connection check acts, and script on the page or in a worker may read the response in that window. A WebSocket to a rebinding name is not caught. Preconnect, DNS prefetch, WebRTC ICE and WebTransport are not paused. Firefox, WebKit and a popup's first request are checked only after the request left.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Run hosted deployments behind an egress firewall with pinned DNS. See [Egress guard](#egress-guard).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| **DNS rebinding against the egress guard**                                               | The guard resolves a name and the browser resolves it again. A page whose DNS answers the guard with a public address and Chromium with metadata, under a fresh name each time, reads the response every time. A WebSocket to a rebinding name, a popup's first request and a pre-registered service worker's first requests are checked only after they left. Preconnect, DNS prefetch, WebRTC ICE and WebTransport are not paused.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Network egress rules under the browser that deny metadata and private ranges, with pinned DNS. See [Egress guard](#egress-guard).                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | **Per-tool capabilities for plugin tools**                                               | A plugin declares one capability list for the whole plugin. It loads only when every capability on the list is on, and each of its tools is refused while any one of them is off. A plugin cannot give one tool a capability the others lack. A plugin tool reaches the page only through `api.callTool`, so the core tool it calls applies its own gate, confirm hooks and attached-session hold.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## The capability set
@@ -1954,11 +1954,11 @@ key turns it off.
 
 | Address class                                                                                                                                                                                                                                                                                              | Refused                                                          |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| Cloud metadata and link-local: `169.254.0.0/16` (with `169.254.169.254`), `100.100.100.200`, `168.63.129.16`, `fd00:ec2::254`, `fd20:ce::254`, `fe80::/10`, `metadata.google.internal`, `metadata.goog`, `instance-data`                                                                                   | always                                                           |
+| Cloud metadata and link-local: `169.254.0.0/16` (with `169.254.169.254`), `100.100.100.200`, `168.63.129.16`, `fd00:ec2::254`, `fd20:ce::254`, `fd00:c1::a9fe:a9fe`, `fe80::/10`, `metadata.google.internal`, `metadata.goog`, `metadata`, `instance-data`                                                 | always                                                           |
 | Loopback, private network, CGNAT and special use: `127.0.0.0/8`, `0.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` (Tailscale), `192.0.0.0/24`, `198.18.0.0/15`, `224.0.0.0/4`, `240.0.0.0/4`, `::1`, `::`, `fc00::/7`, `fec0::/10`, `ff00::/8`, `localhost` and `*.localhost` | when the server's environment has `BROWX_DENY_PRIVATE_NETWORK=1` |
 
-An IPv6 address that carries an IPv4 one (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`,
-6to4 `2002::/16`, Teredo `2001::/32`) is judged by the IPv4 address it reaches. A local-use
+An IPv6 address that carries an IPv4 one (IPv4-mapped, IPv4-compatible, SIIT
+`::ffff:0:0:0/96`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`, Teredo `2001::/32`) is judged by the IPv4 address it reaches. A local-use
 NAT64 address (`64:ff9b:1::/48`) is read in each RFC 6052 layout (/48, /56, /64, /96), since
 the operator picks the prefix length, and refused when any of them reaches metadata. Hosts are compared after the URL parser has read them, so decimal, octal and
 hex IPv4 spellings (`2852039166`, `0251.0376.0251.0376`, `0xa9fea9fe`), uppercase, a
@@ -1995,52 +1995,88 @@ injection asks for. A malformed entry (a URL, a port, a path) stops the server a
 
 1. `navigate` checks the URL it is asked for, from its host and from what the name
    resolves to, before the browser is asked. `go_back` and `go_forward` check the URL they
-   land on, because a page restored from the back/forward cache makes no request.
+   land on, because a page restored from the back/forward cache makes no request. This is
+   the only step on an engine with no browser page (Safari, the native-app engines).
 2. Before a request leaves (Chromium-based engines). The guard holds CDP sessions of its
-   own, apart from Playwright's: on every page of the session, attached from a
-   browser-level session as the browser reports each page; on each out-of-process
-   iframe, dedicated worker and service worker a page starts, through
-   `Target.setAutoAttach` with `waitForDebuggerOnStart`, so the target is held until the
-   guard is in place and runs only after; and on each shared worker and service worker of
-   the session's browser context as the browser reports it. On every one of these it
-   pauses each request (`Fetch` at the request stage; a dedicated worker's requests pause
-   on the page or frame that started it), checks the host, resolves the name, and fails a
-   refused request with `BlockedByClient`. Chromium pauses each redirect hop as a new
-   request, so every hop is checked. An error inside the check fails the request too. When
-   the guard cannot install this on the session's first page, the session does not open;
-   a later page it cannot watch is closed, and a frame or worker it cannot watch stays
-   held and never runs. Playwright's own `route` interception keeps working beside it, and
-   the HTTP cache stays on.
+   own, apart from Playwright's. It attaches to every page of the session from a
+   browser-level session as the browser reports the page. Below each page it uses
+   `Target.setAutoAttach` with `waitForDebuggerOnStart` to attach to each
+   out-of-process iframe and worker the page starts. It attaches to each shared worker
+   and service worker of the session's browser context as the browser reports it. On every
+   one of these it pauses each request (`Fetch` at the request stage; a dedicated worker's
+   requests pause on the page or frame that started it), checks the host, resolves the
+   name, and fails a refused request with `BlockedByClient`. Chromium pauses each redirect
+   hop as a new request, so every hop is checked. An error inside the check fails the
+   request too. While a shared or service worker the browser just reported is being
+   attached, every paused request of the session waits for it (up to 3 s, then the request
+   is refused), so a shared worker's script fetch, and so its first line, waits until the
+   guard holds the worker. When the guard cannot install this on the session's first page,
+   the session does not open. A later page or worker it cannot watch is closed, and a
+   frame or worker that was waiting for it stays held and never runs. In an attached
+   session only the session's own pages are ever closed. Playwright's own `route`
+   interception keeps working beside it, and the HTTP cache stays on.
 3. After it connected (every Playwright engine): each response's server address
    (`Response.serverAddr`, which is CDP's `remoteIPAddress` on Chromium) is checked, and on
    Chromium so is each response a worker receives, from the guard's own session on the
-   worker. A response from a refused address sends its page to `about:blank`. A service
-   worker's response also unregisters the worker and resets the session's pages, since the
-   worker can hand what it read to any page it controls. Any other worker is stopped. The
-   host (with its port) is then refused for the rest of the session without a lookup. This
-   is the DNS rebinding check.
+   worker. A response from a refused address sends its page to `about:blank`. A worker's
+   response closes the worker (`Target.closeTarget`) and resets the page that started it.
+   A service worker's response also unregisters it, closes every service worker the guard
+   holds, and resets every page of the session, since a service worker serves them all.
+   The host (with its port) is then refused for the rest of the session without a lookup.
+   This is the DNS rebinding check.
 4. WebSockets: a socket to a refused host resets its page (every Playwright engine), and a
-   worker's socket stops the worker or resets its page (Chromium). This check goes by name
-   and DNS only. CDP reports no remote address for a WebSocket, so a WebSocket to a name
-   that rebinds is not caught after it connects (see below).
+   worker's socket closes the worker or resets its page (Chromium). This check goes by name
+   and DNS only, because no engine reports the address a WebSocket connected to.
+
+Two init scripts run in every document of the session's pages before page script. One
+refuses `new SharedWorker(url)` for a `blob:` or `data:` URL, because such a worker loads
+no script through the network, so step 2's wait cannot hold it. The other, only under
+`BROWX_DENY_PRIVATE_NETWORK=1`, refuses `navigator.serviceWorker.register`, because a new
+service worker cannot be held before it runs (see below). Both are best effort: page
+script that reaches a constructor from a realm the scripts did not run in gets past them.
+In an attached session they run in the leased tab only.
+
+**What the keystones show Chromium does.** With the guard told to wait 500 ms before arming
+each frame and worker, the first line of an out-of-process iframe, a dedicated worker and
+a shared worker still never reached the network: those targets stay paused until the
+guard lets them run. A service worker does not: Playwright attaches to it at browser level
+too and lets it run after its own setup, which releases Chromium's single wait, and its
+first line went out before the guard armed it. Under deny-private no new service worker is
+registered for that reason. A service worker that is already registered (a reused
+profile, a push or sync event, an extension) is attached as the browser reports it and is
+not held, so its first requests can leave before the guard is in place.
 
 **The lookup.** The guard resolves names through c-ares (`dns.Resolver`, A and AAAA), off
-the libuv thread pool that file and crypto work share, with at most 16 lookups in flight
-per session. It reads the hosts file itself, since c-ares does not, so a dev name mapped
-there resolves offline. A name is resolved as written, a trailing dot included, so no
-search domain is appended. A name with no record passes the pre-flight: the browser's own
-lookup then fails, or step 3 sees where it went. A lookup that has no answer within 2
-seconds, waiting for a slot included, or that fails any other way, refuses the request.
-That outcome is never cached. Answers are cached for 10 seconds. `localhost` and
-`*.localhost` are never looked up.
+the libuv thread pool that file and crypto work share. A family whose query fails while
+the other answers adds nothing; both failing refuses the request. c-ares does not apply the
+`resolv.conf` search list, NSS or mDNS, and Chromium's resolver does, so a name c-ares has
+no record for (`redis`, `kubernetes.default`, `metadata`) is resolved again through
+`getaddrinfo` (`dns.lookup`), which applies them, at most two at a time per session. The
+hosts file is read directly first. Under `BROWX_DENY_PRIVATE_NETWORK=1` a name neither
+finds an address for is refused, since Chromium might still find one nobody checked.
+With the private network allowed it passes, and the connection check sees where the
+browser went. Each stage runs at most 16 (c-ares) or 2 (getaddrinfo) lookups at once
+with at most 256 or 64 waiting. A lookup that waits more than 5 s for a slot, finds the
+queue full, has no answer 2 s after it starts, or fails any other way, refuses the
+request, and that outcome is never cached. Answers are cached for 10 seconds.
+`localhost` and `*.localhost` are never looked up. The bare name `metadata` is always
+refused, like `metadata.google.internal` and `metadata.goog`.
 
-Safari (WebDriver BiDi, no Playwright page) and the native-app engines get step 1 only.
-An attached session (BYOB) guards only its leased tab and the popups that tab opens, at any
-depth. Other tabs and the workers of the user's browser are not touched, and their traffic
-stays out of the session's results. A loaded extension's service worker or background page
-is in the session's browser context, so the guard attaches to it as to any other worker or
-page. Requests it makes at launch before the guard attached are not paused, and no
-keystone covers an extension's own requests.
+An attached session (BYOB) guards only its leased tab and the popups that tab, or any
+frame in it, opens, at any depth. Other tabs and the workers of the user's browser are not
+touched, and their traffic stays out of the session's results. When the session closes,
+the guard detaches every CDP session it held, removes its listeners and its init scripts,
+and the tab goes back to the user unguarded. A new lease installs one new guard. A loaded
+extension's service worker or background page is in the session's browser context, so
+the guard attaches to it as for any other worker or page. Requests it made at launch,
+before the guard attached, were not paused, and no keystone covers an extension's own
+requests.
+
+The guard's sessions below the browser level use CDP's non-flat mode
+(`Target.sendMessageToTarget`), the one Playwright's API leaves open. Chromium marks it
+deprecated. If a Chromium release removes it, the guard cannot arm the session's first
+page and the session refuses to open with an `egress-guard:` error; nothing runs
+unguarded.
 
 **What the agent sees.** One line per refused target: `egress-guard: refused
 http://localhost:8080, which is a loopback, private-network or CGNAT address
@@ -2055,23 +2091,28 @@ one `egress guard` line with the policy.
 
 **What still gets through.**
 
-- **DNS rebinding, once per host.** Against a page that controls its own DNS, the metadata
-  and private-network rules are best effort. The guard resolves a name and Chromium
-  resolves it again to connect. An answer that changes in between passes step 2, and so
-  does a name the guard finds no record for but the browser can resolve. Step 3 then sees
-  the connected address and acts, but that request has been sent and its response may
-  already have reached the page's or the worker's scripts, which can read it and send it
-  elsewhere in the milliseconds before the reset. After that the host is refused without a
-  lookup, so the cost is one request per host and port. An egress firewall with pinned DNS
-  closes it.
+- **A page that controls its own DNS can reach metadata.** The guard resolves a name and
+  Chromium resolves it again to connect. An authoritative server for a wildcard zone with
+  a TTL of 0 can answer the guard with a public address and Chromium with
+  `169.254.169.254`, every time, under a fresh name each time. Step 2 passes each one,
+  the response comes back same-origin to the page, and the page's script reads it before
+  step 3 resets the page. Refusing a host after it was caught does not help against fresh
+  names. Inside the browser this is not closable. In any deployment that opens pages you
+  do not trust, the control for metadata and the private network is network egress rules
+  under the browser: deny `169.254.0.0/16`, `fd00:ec2::254`, `fd20:ce::254`,
+  `fd00:c1::a9fe:a9fe`, RFC 1918, `100.64.0.0/10` and the host's own services at the
+  network level, and pin DNS. The reference deployment's egress recipe
+  (`deploy/compose.egress.yaml` in the containers guide) does this for Docker.
 - **A WebSocket to a name that rebinds** connects and stays open until the page goes away
   for another reason: no layer sees the address it connected to. A WebSocket handshake to
   a host the guard refuses by name is sent before step 4 acts.
 - **A popup's first request.** The browser-level session attaches to a new popup as the
   browser reports it, without holding it, so the popup's first document request can leave
-  before the pause is in place. In the keystone runs the attach won. In a probe of five
-  popups it lost four. Step 3 resets the popup when that response came from a refused
-  address.
+  before the pause is in place. In the keystones a noopener popup's first request left
+  every time. Step 3 resets the popup when that response came from a refused address.
+- **A service worker's first requests** when it was registered before the guard (with the
+  private network allowed, any new one too, since registration is then not refused).
+- **A shared worker built from a constructor the init script did not wrap.**
 - **Firefox and WebKit** have steps 1, 3 and 4 only and no worker sessions, so every
   refusal there comes after the request was sent. **Safari** has step 1 only: a page there
   can still reach a refused address.
@@ -2086,9 +2127,8 @@ one `egress guard` line with the policy.
 - **Requests browxai does not drive.** The guard is in the browser session. An MCP client,
   a plugin, or a process on the host reaches the network on its own.
 
-For a hosted or multi-tenant deployment, put an egress firewall under the container as
-well (deny `169.254.0.0/16`, RFC 1918, `100.64.0.0/10` and the host's own services, and
-pin DNS). The guard narrows what a page can reach. The firewall is the boundary.
+The guard narrows what a page can reach and makes a mistake loud. Network egress rules are
+the boundary.
 
 ### Windows native app threat additions (W-T1 to W-T9)
 

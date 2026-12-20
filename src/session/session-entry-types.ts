@@ -134,6 +134,9 @@ export interface SessionNetworkRole {
    *  session is built, on every engine; the Playwright post-wire adds the
    *  in-browser layers (`session/egress-guard.ts`). Optional for test doubles. */
   egress?: EgressLog;
+  /** The egress guard installed on this session's browser, to dispose when
+   *  the session closes or its browser is replaced. */
+  egressGuard?: { dispose(): Promise<void> };
   // `routes: RouteRegistry` used to sit here. A route is a handler installed on
   // an engine handle, so the registry belongs to the engine's NetworkSubstrate
   // and lives there now; the three `route_*` handlers reached it by passing

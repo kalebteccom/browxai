@@ -219,12 +219,15 @@ environment:
 ```
 
 An address entry (`172.18.0.5`) also lets through a name that resolves to it. The
-list is read at start and `set_config` cannot change it.
+list is read at start and `set_config` cannot change it. With the private network
+denied, a name the guard cannot resolve is refused (list it if the job needs it), and
+pages cannot register a service worker.
 
-The firewall advice above still holds. The guard is policy inside the browser.
-A DNS answer that changes between the guard's lookup and the browser's gets one
-request out before the guard sees where the browser connected and resets the page,
-and a renderer exploit is past it entirely. The
+The firewall advice above still holds, and for metadata it is the control. The guard
+is policy inside the browser: a page whose DNS answers the guard with a public
+address and the browser with `169.254.169.254` reads the response, and a renderer
+exploit is past the guard entirely. Deny metadata and private ranges at the network
+level under the container. The
 [threat model](/security/threat-model/#egress-guard) lists what gets through.
 
 The container is named `browxai-reference`, so an MCP client can start the stdio

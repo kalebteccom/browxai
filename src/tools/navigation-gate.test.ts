@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { resolveOriginPolicy } from "../policy/origin.js";
+import { EgressLog } from "../policy/egress-log.js";
+import { addressVerdict, BASE_EGRESS_POLICY } from "../policy/egress-policy.js";
 import { registerActionCoreTools } from "./action-core-tools.js";
 import { registerActionHistoryTools } from "./action-history-tools.js";
 import { navigationRefusal, type NavigationSchemeDeps } from "./navigation-gate.js";
@@ -202,6 +204,10 @@ interface StubOpts {
   resetFails?: boolean;
   /** The engine declares no web `storage`: a native-app engine. */
   nativeApp?: boolean;
+  /** The session's egress guard log. */
+  egress?: EgressLog;
+  /** The session has a Playwright page (the opaque object stands in for it). */
+  page?: object;
 }
 
 function stubHost(opts: StubOpts = {}): Stub {
@@ -213,7 +219,13 @@ function stubHost(opts: StubOpts = {}): Stub {
     action: { type },
     navigation: { changed: true, from: "https://start.example/", to, kind: "full_load" },
   });
-  const entry = { id: "s1", refs: {}, session: { engine: "stub" } };
+  const page = opts.page;
+  const entry = {
+    id: "s1",
+    refs: {},
+    session: { engine: "stub", ...(page ? { page: () => page } : {}) },
+    ...(opts.egress ? { egress: opts.egress } : {}),
+  };
   const host = {
     z,
     register: (name: string, _def: unknown, handler: Handler) => {
@@ -457,5 +469,49 @@ describe.each([
     const stub = stubHost({ caps: ["file-io"], landsOn: inside });
     expect((await run(stub, tool)).ok).toBe(true);
     expect(stub.loaded).toEqual([]);
+  });
+});
+
+describe("the egress guard in the navigation tools", () => {
+  const log = () => new EgressLog(BASE_EGRESS_POLICY, async () => ["93.184.216.34"]);
+
+  it("refuses metadata on an engine with no browser page, and navigates otherwise", async () => {
+    // Safari and the native-app engines have no Playwright page: step 1 only.
+    const stub = stubHost({ egress: log() });
+    const refused = await run(stub, "navigate", { url: "http://169.254.169.254/" });
+    expect(refused.error).toMatch(/^egress-guard: refused http:\/\/169\.254\.169\.254/);
+    expect(stub.loaded).toEqual([]);
+    expect((await run(stub, "navigate", { url: "https://app.example.com/" })).ok).toBe(true);
+    expect((await run(stub, "go_back")).ok).toBe(true);
+    expect((await run(stub, "go_forward")).ok).toBe(true);
+  });
+
+  it("returns a refused document only for the tool's own page", async () => {
+    const page = {};
+    const egress = log();
+    const stub = stubHost({ egress, page, landsOn: "https://app.example.com/landed" });
+    // A popup's refused document, recorded during the call, is not this page's.
+    const v = addressVerdict("http://169.254.169.254/", BASE_EGRESS_POLICY)!;
+    const original = egress.idle.bind(egress);
+    egress.idle = async () => {
+      egress.record(v, true, "", {});
+      await original();
+    };
+    expect((await run(stub, "navigate", { url: "https://app.example.com/" })).ok).toBe(true);
+    egress.idle = async () => {
+      egress.record(v, true, "", page);
+      await original();
+    };
+    const own = await run(stub, "navigate", { url: "https://app.example.com/" });
+    expect(own.error).toMatch(/^egress-guard: refused http:\/\/169\.254\.169\.254/);
+  });
+
+  it("refuses and resets a history move that lands on a refused address", async () => {
+    const stub = stubHost({ egress: log(), page: {}, landsOn: "http://169.254.169.254/x" });
+    const body = await run(stub, "go_back");
+    expect(body.error).toMatch(
+      /^egress-guard: refused .* \(landed on http:\/\/169\.254\.169\.254\/x; the page was reset to about:blank\)$/,
+    );
+    expect(stub.loaded).toEqual(["about:blank"]);
   });
 });

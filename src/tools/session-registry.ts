@@ -618,6 +618,11 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       }
     },
     async (e): Promise<void> => {
+      // The egress guard's own CDP sessions and listeners go first. An
+      // attached session gives its tab back to the user's browser, and a
+      // re-lease must not find a second guard still on it.
+      await e.egressGuard?.dispose().catch(() => undefined);
+      e.egressGuard = undefined;
       // Stop any in-flight perf trace BEFORE closing CDP — otherwise the
       // attached Chrome (BYOB) keeps the trace buffer pinned. Best-effort:
       // a stuck Tracing.end won't block teardown (perf state bounds the wait).

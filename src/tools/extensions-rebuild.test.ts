@@ -5,12 +5,21 @@
 
 import { describe, it, expect, vi } from "vitest";
 
-const managed = vi.hoisted(() => ({ calls: [] as unknown[] }));
+const managed = vi.hoisted(() => ({
+  calls: [] as unknown[],
+  relaunched: null as null | { close: () => Promise<void> },
+}));
 vi.mock("../session/managed.js", () => ({
   openManagedSession: (opts: unknown) => {
     managed.calls.push(opts);
+    if (managed.relaunched) return Promise.resolve(managed.relaunched);
     return Promise.reject(new Error("stop after the relaunch options"));
   },
+}));
+const guard = vi.hoisted(() => ({ fail: false }));
+vi.mock("../session/playwright-post-wire.js", () => ({
+  installSessionEgressGuard: () =>
+    guard.fail ? Promise.reject(new Error("egress-guard: could not watch")) : Promise.resolve(),
 }));
 
 import { rebuildPersistentForExtensions, type ExtensionRebuildDeps } from "./extensions-rebuild.js";
@@ -56,5 +65,23 @@ describe("rebuildPersistentForExtensions — channel", () => {
       channel: "chromium",
       extensionPaths: ["/ws/extensions/a"],
     });
+  });
+});
+
+describe("rebuildPersistentForExtensions, egress guard", () => {
+  it("closes the relaunched browser and keeps it off the entry when the guard cannot be installed", async () => {
+    const relaunchedClose = vi.fn().mockResolvedValue(undefined);
+    managed.relaunched = { close: relaunchedClose };
+    guard.fail = true;
+    try {
+      const { e } = entry("chromium");
+      const before = e.session;
+      await expect(rebuildPersistentForExtensions(e, deps)).rejects.toThrow(/could not watch/);
+      expect(relaunchedClose).toHaveBeenCalledOnce();
+      expect(e.session).toBe(before);
+    } finally {
+      managed.relaunched = null;
+      guard.fail = false;
+    }
   });
 });

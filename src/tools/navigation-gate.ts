@@ -145,6 +145,15 @@ export function navigationRefusal(
   }
 }
 
+/** The session's Playwright page, or null on an engine that has none. */
+function pageOf(e: SessionEntry): object | null {
+  try {
+    return requirePage(e.session);
+  } catch {
+    return null;
+  }
+}
+
 function egressRefusal(tool: string, line: string): ToolResponse {
   return jsonResult({ ok: false, action: { type: tool }, error: line });
 }
@@ -173,10 +182,14 @@ async function egressLanding(
   resetNote: () => Promise<string>,
 ): Promise<ToolResponse | null> {
   if (!e.egress) return null;
+  // An engine with no browser page (Safari over BiDi, a native app) gets the
+  // requested-URL check only: there is no in-browser guard to ask.
+  const page = pageOf(e);
+  if (!page) return null;
   await e.egress.idle();
   // Only this session page's own document counts: a popup's or another tab's
   // refusal is not this tool's, so the scheme and origin checks still run.
-  const refused = e.egress.navigationSince(since, requirePage(e.session));
+  const refused = e.egress.navigationSince(since, page);
   if (refused) return egressRefusal(tool, refused);
   const line = landed ? await e.egress.check(landed) : null;
   return line ? egressRefusal(tool, line + (await resetNote())) : null;

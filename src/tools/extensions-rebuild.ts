@@ -104,6 +104,15 @@ export async function rebuildPersistentForExtensions(
     ...(channel ? { channel } : {}),
     ...(extensionPaths.length ? { extensionPaths } : {}),
   });
+  // The relaunched browser has none of the egress guard's sessions. Guard it
+  // first, before anything else is wired and before it becomes the entry's session; when that fails, close it, so the
+  // session is left with no browser and never with an unguarded one.
+  try {
+    await installSessionEgressGuard(e, egressPolicy, sess);
+  } catch (err) {
+    await sess.close().catch(() => undefined);
+    throw err;
+  }
   // Rebuild the per-session inner pieces. The secrets / dialog policy /
   // device-emulation state survive on the entry (intentional — they are
   // operator-supplied across rebuilds); buffers and refs are replaced
@@ -254,9 +263,6 @@ export async function rebuildPersistentForExtensions(
   // Splice the new pieces onto the existing entry — sessionId still maps
   // here so every caller holding `entry` keeps working.
   e.session = sess;
-  // The relaunched browser has none of the egress guard's sessions: install
-  // them again before any tool reaches the page. A failure fails the rebuild.
-  await installSessionEgressGuard(e, egressPolicy);
   e.console = consoleBuf;
   e.networkSubstrate = networkSub;
   e.network = networkBuf;

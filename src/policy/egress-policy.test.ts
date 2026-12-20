@@ -158,10 +158,26 @@ describe("resolvedVerdict", () => {
     expect(v).toMatchObject({ via: "dns", addressClass: "cloud-metadata or link-local" });
   });
 
-  it("lets a public name through, and a name that does not resolve", async () => {
+  it("lets a public name through, and an unresolved name only with the private network allowed", async () => {
     const lookup = lookupOf({ "a.example": ["93.184.216.34"] });
     expect(await resolvedVerdict("http://a.example/", DENY, lookup)).toBeNull();
-    expect(await resolvedVerdict("http://nowhere.example/", DENY, lookup)).toBeNull();
+    expect(await resolvedVerdict("http://nowhere.example/", BASE_EGRESS_POLICY, lookup)).toBeNull();
+    const v = await resolvedVerdict("http://redis:6379/", DENY, lookup);
+    expect(v).toMatchObject({ via: "unresolved", target: "http://redis:6379" });
+    expect(refusalLine(v!)).toBe(
+      "egress-guard: refused http://redis:6379, whose name the guard could not resolve (BROWX_DENY_PRIVATE_NETWORK is on, so an unchecked name is refused; the operator can list the host in BROWX_EGRESS_ALLOW_HOSTS)",
+    );
+  });
+
+  it("refuses a short name that resolves to metadata through the search list, in every deployment", async () => {
+    const lookup = lookupOf({ "ip-10-0-0-5": ["169.254.169.254"] });
+    expect(await resolvedVerdict("http://ip-10-0-0-5/", BASE_EGRESS_POLICY, lookup)).toMatchObject({
+      via: "dns",
+      addressClass: "cloud-metadata or link-local",
+    });
+    expect(addressVerdict("http://metadata/computeMetadata/v1/", BASE_EGRESS_POLICY)?.via).toBe(
+      "address",
+    );
   });
 
   it("does not look up an address literal or an allowed name", async () => {
@@ -184,8 +200,10 @@ describe("resolvedVerdict", () => {
     expect(await resolvedVerdict("http://web/", p, lookup)).toBeNull();
   });
 
-  it("passes a name with no record, and refuses a lookup that timed out", async () => {
-    expect(await resolvedVerdict("http://a.example/", DENY, async () => [])).toBeNull();
+  it("passes a name with no record when the private network is allowed, and refuses a lookup that timed out", async () => {
+    expect(
+      await resolvedVerdict("http://a.example/", BASE_EGRESS_POLICY, async () => []),
+    ).toBeNull();
     const slow = async (h: string): Promise<string[]> => {
       throw new LookupTimeout(h);
     };

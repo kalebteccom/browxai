@@ -114,7 +114,7 @@ export interface EgressVerdict {
   /** How it was found: the URL names the address, a DNS answer, the address
    *  the browser actually connected to, or a lookup that ran out of time (the
    *  guard fails closed on it). */
-  readonly via: "address" | "dns" | "connection" | "timeout";
+  readonly via: "address" | "dns" | "connection" | "timeout" | "unresolved";
   /** `scheme://host[:port]` of the refused request, as the request named it. */
   readonly target: string;
 }
@@ -172,7 +172,8 @@ export class LookupTimeout extends Error {
 }
 
 /** The refusal for `rawUrl` from its host and the addresses its name resolves
- *  to, or null. A name that does not exist passes here: the browser's own
+ *  to, or null. With the private network denied, a name the guard finds no
+ *  address for is refused. Otherwise it passes here: the browser's own
  *  lookup then fails, or the connection check catches where it went. A lookup
  *  that times out refuses. A name that always means this machine is not looked
  *  up. The name keeps a trailing dot, so it is resolved as absolute. */
@@ -194,6 +195,12 @@ export async function resolvedVerdict(
       return { addressClass: null, via: "timeout", target: targetOf(url) };
     }
     addresses = [];
+  }
+  // With the private network denied, a name the guard cannot resolve is
+  // refused: Chromium may still resolve it (a search domain, mDNS, NSS) to an
+  // address nobody checked.
+  if (addresses.length === 0 && policy.denyPrivate) {
+    return { addressClass: null, via: "unresolved", target: targetOf(url) };
   }
   for (const address of addresses) {
     if (hostAllowed(address, policy)) continue;
@@ -222,11 +229,15 @@ const VIA_TEXT: Record<EgressVerdict["via"], string> = {
   dns: "resolves to",
   connection: "connected to",
   timeout: "did not resolve in time",
+  unresolved: "did not resolve",
 };
 
 /** The one line the agent reads. Names the target and the class, never an
  *  address the agent did not supply. */
 export function refusalLine(v: EgressVerdict): string {
+  if (v.via === "unresolved") {
+    return `egress-guard: refused ${v.target}, whose name the guard could not resolve (${DENY_PRIVATE_NETWORK_ENV} is on, so an unchecked name is refused; the operator can list the host in ${EGRESS_ALLOW_HOSTS_ENV})`;
+  }
   if (v.addressClass === null) {
     return `egress-guard: refused ${v.target}, whose name did not resolve within ${LOOKUP_TIMEOUT_MS / 1000} s (the guard refuses a lookup it cannot finish)`;
   }

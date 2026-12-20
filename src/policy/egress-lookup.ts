@@ -1,25 +1,40 @@
-// The egress guard's DNS lookup. c-ares (`dns.Resolver`), so a flood of
-// lookups cannot starve libuv's small thread pool that `dns.lookup` shares
-// with file and crypto work, and with a cap on lookups in flight. A lookup
-// that has not answered in `LOOKUP_TIMEOUT_MS` (waiting for a slot included)
-// rejects with `LookupTimeout`, and the guard refuses the request. Timeouts
-// are never cached; answers are, briefly.
+// The egress guard's DNS lookup.
 //
-// c-ares does not read the hosts file, so the guard reads it itself: a dev
-// name the operator mapped there (`myapp.test`) resolves offline, the way the
-// browser would resolve it.
+// First c-ares (`dns.Resolver`, A and AAAA), which runs off libuv's small
+// thread pool that file and crypto work share. c-ares does not apply the
+// resolv.conf search list, NSS, or mDNS, and Chromium's resolver does, so a
+// name c-ares has no record for (`redis`, `kubernetes.default`, `metadata`)
+// goes on to `dns.lookup` (getaddrinfo), which does, with a lower cap of its
+// own since it runs on that pool. The hosts file is read directly first, so
+// a mapped dev name resolves without either.
+//
+// Each stage has a cap on lookups running, a bounded queue, and a bound on the
+// time a lookup may wait in that queue. The 2 s answer deadline starts when a
+// lookup starts running, so a queue that drains slowly does not fail
+// requests that were fine; a full queue, a wait past the queue bound, a
+// timeout, or a failure other than "no such name" rejects with
+// `LookupTimeout`, and the guard refuses the request. A lookup whose caller
+// gave up never runs. Failures are never cached; answers are, briefly.
 
 import { readFileSync } from "node:fs";
-import { Resolver } from "node:dns/promises";
+import { lookup as dnsLookup, Resolver } from "node:dns/promises";
 import { LOOKUP_TIMEOUT_MS, LookupTimeout, type HostLookup } from "./egress-policy.js";
 
 /** How long an answer is reused. Short: a stale answer only weakens the
  *  pre-flight, and the connection check still sees where the browser went. */
 export const LOOKUP_TTL_MS = 10_000;
-/** Lookups in flight at once, per session. */
+/** c-ares lookups running at once, per session. */
 export const LOOKUP_CONCURRENCY = 16;
+/** getaddrinfo lookups running at once, per session: it shares libuv's pool. */
+export const FALLBACK_CONCURRENCY = 2;
+/** Lookups that may wait for a slot, per stage. One more is refused. */
+export const LOOKUP_QUEUE_MAX = 256;
+/** Longest a lookup may wait for a slot before it is refused. */
+export const LOOKUP_QUEUE_WAIT_MS = 5000;
 /** How often the hosts file is read again. */
 const HOSTS_TTL_MS = 30_000;
+
+const NO_SUCH_NAME = new Set(["ENOTFOUND", "ENODATA", "NOTFOUND", "NODATA", "EAI_NONAME"]);
 
 const HOSTS_PATH =
   process.platform === "win32"
@@ -40,62 +55,123 @@ export function parseHostsFile(text: string): Map<string, string[]> {
   return out;
 }
 
-/** Every address `host` has in DNS, A and AAAA. A name with no record is an
- *  empty list; any other failure, a timeout included, rejects. */
-async function resolveBoth(resolver: Resolver, host: string): Promise<string[]> {
-  const settle = async (p: Promise<string[]>): Promise<string[]> => {
-    try {
-      return await p;
-    } catch (err) {
-      const code = (err as { code?: string }).code;
-      if (code === "ENOTFOUND" || code === "ENODATA" || code === "NOTFOUND" || code === "NODATA") {
-        return [];
-      }
-      throw err;
+const isNoSuchName = (err: unknown): boolean =>
+  NO_SUCH_NAME.has(String((err as { code?: string }).code));
+
+/** Every address `host` has in DNS through c-ares. A family with no record,
+ *  or one whose query failed while the other answered, adds nothing; both
+ *  failing (other than "no such name") rejects. */
+export async function resolveBoth(
+  resolve4: (h: string) => Promise<string[]>,
+  resolve6: (h: string) => Promise<string[]>,
+  host: string,
+): Promise<string[]> {
+  const [v4, v6] = await Promise.allSettled([resolve4(host), resolve6(host)]);
+  const ok = (r: PromiseSettledResult<string[]>) =>
+    r.status === "fulfilled" || isNoSuchName(r.reason);
+  if (!ok(v4) && !ok(v6)) throw (v4 as PromiseRejectedResult).reason;
+  const got = (r: PromiseSettledResult<string[]>) => (r.status === "fulfilled" ? r.value : []);
+  return [...got(v4), ...got(v6)];
+}
+
+/** A cap on work running, with a bounded queue and a bounded wait in it. */
+export class Limiter {
+  private running = 0;
+  private readonly queue: Array<{ go: () => void }> = [];
+
+  constructor(
+    private readonly limit: number,
+    private readonly queueMax = LOOKUP_QUEUE_MAX,
+    private readonly waitMs = LOOKUP_QUEUE_WAIT_MS,
+  ) {}
+
+  /** Run `work` with a slot. `work` gets the slot only if the wait ended in
+   *  time; the deadline inside `work` starts when it starts. */
+  async run<T>(host: string, work: () => Promise<T>): Promise<T> {
+    if (this.running >= this.limit) {
+      if (this.queue.length >= this.queueMax) throw new LookupTimeout(host);
+      await new Promise<void>((go, refuse) => {
+        const waiter = { go: () => (clearTimeout(timer), go()) };
+        const timer = setTimeout(() => {
+          const i = this.queue.indexOf(waiter);
+          if (i >= 0) this.queue.splice(i, 1);
+          refuse(new LookupTimeout(host));
+        }, this.waitMs);
+        timer.unref?.();
+        this.queue.push(waiter);
+      });
+    } else {
+      this.running++;
     }
-  };
-  const [v4, v6] = await Promise.all([
-    settle(resolver.resolve4(host)),
-    settle(resolver.resolve6(host)),
-  ]);
-  return [...v4, ...v6];
+    try {
+      return await work();
+    } finally {
+      const next = this.queue.shift();
+      if (next) next.go();
+      else this.running--;
+    }
+  }
+
+  /** Lookups waiting for a slot, for tests. */
+  get waiting(): number {
+    return this.queue.length;
+  }
+}
+
+/** `work` with a deadline that starts now. */
+async function withDeadline<T>(host: string, ms: number, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, fail) => {
+    timer = setTimeout(() => fail(new LookupTimeout(host)), ms);
+    timer.unref?.();
+  });
+  work.catch(() => undefined);
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export interface LookupDeps {
+  /** c-ares: an empty list for "no record", a rejection otherwise. */
   resolve?: (host: string) => Promise<string[]>;
+  /** getaddrinfo: the same contract. */
+  fallback?: (host: string) => Promise<string[]>;
   hostsFile?: () => string;
   now?: () => number;
   timeoutMs?: number;
 }
 
-/** A session's lookup: hosts file first, then DNS through c-ares, with a
- *  concurrency cap, a deadline that fails closed, and a short answer cache. */
+async function getaddrinfo(host: string): Promise<string[]> {
+  try {
+    return (await dnsLookup(host, { all: true, verbatim: true })).map((a) => a.address);
+  } catch (err) {
+    if (isNoSuchName(err)) return [];
+    throw err;
+  }
+}
+
+/** A session's lookup: hosts file, then c-ares, then getaddrinfo for a name
+ *  c-ares has no record for. Fails closed; see the file head. */
 export function egressLookup(deps: LookupDeps = {}): HostLookup {
   const now = deps.now ?? Date.now;
   const timeoutMs = deps.timeoutMs ?? LOOKUP_TIMEOUT_MS;
   const resolver = new Resolver({ timeout: timeoutMs, tries: 1 });
-  const resolve = deps.resolve ?? ((host: string) => resolveBoth(resolver, host));
+  const resolve =
+    deps.resolve ??
+    ((host: string) =>
+      resolveBoth(
+        (h) => resolver.resolve4(h),
+        (h) => resolver.resolve6(h),
+        host,
+      ));
+  const fallback = deps.fallback ?? getaddrinfo;
   const readHosts = deps.hostsFile ?? (() => readFileSync(HOSTS_PATH, "utf8"));
+  const primary = new Limiter(LOOKUP_CONCURRENCY);
+  const secondary = new Limiter(FALLBACK_CONCURRENCY, 64);
   let hosts: { at: number; map: Map<string, string[]> } | null = null;
   const cache = new Map<string, { at: number; answer: string[] }>();
-  let inFlight = 0;
-  const waiting: Array<() => void> = [];
-  const release = (): void => {
-    inFlight--;
-    waiting.shift()?.();
-  };
-  const acquire = (): Promise<void> => {
-    if (inFlight < LOOKUP_CONCURRENCY) {
-      inFlight++;
-      return Promise.resolve();
-    }
-    return new Promise((go) =>
-      waiting.push(() => {
-        inFlight++;
-        go();
-      }),
-    );
-  };
   const fromHosts = (key: string): string[] | undefined => {
     if (!hosts || now() - hosts.at > HOSTS_TTL_MS) {
       let map = new Map<string, string[]>();
@@ -108,39 +184,31 @@ export function egressLookup(deps: LookupDeps = {}): HostLookup {
     }
     return hosts.map.get(key);
   };
+  const stage = async (
+    limiter: Limiter,
+    key: string,
+    fn: (h: string) => Promise<string[]>,
+    host: string,
+  ) => {
+    try {
+      return await limiter.run(key, () => withDeadline(key, timeoutMs, fn(host)));
+    } catch (err) {
+      // Anything but "no such name" leaves the guard unable to say where the
+      // name goes, so it is a refusal.
+      if (err instanceof LookupTimeout) throw err;
+      throw new LookupTimeout(key);
+    }
+  };
   return async (host) => {
     const key = host.toLowerCase().replace(/\.+$/, "");
     const mapped = fromHosts(key);
     if (mapped) return mapped;
     const hit = cache.get(host);
     if (hit && now() - hit.at < LOOKUP_TTL_MS) return hit.answer;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<never>((_, fail) => {
-      timer = setTimeout(() => fail(new LookupTimeout(key)), timeoutMs);
-      timer.unref?.();
-    });
-    const work = (async () => {
-      await acquire();
-      try {
-        return await resolve(host);
-      } finally {
-        release();
-      }
-    })();
-    // A lookup that loses the race still settles later; nothing waits on it.
-    work.catch(() => undefined);
-    try {
-      const answer = await Promise.race([work, deadline]);
-      if (cache.size > 512) cache.clear();
-      cache.set(host, { at: now(), answer });
-      return answer;
-    } catch (err) {
-      // A resolver error that is not "no such name" is treated like a timeout:
-      // the guard cannot say where the name goes.
-      if (err instanceof LookupTimeout) throw err;
-      throw new LookupTimeout(key);
-    } finally {
-      clearTimeout(timer);
-    }
+    let answer = await stage(primary, key, resolve, host);
+    if (answer.length === 0) answer = await stage(secondary, key, fallback, host);
+    if (cache.size > 512) cache.clear();
+    cache.set(host, { at: now(), answer });
+    return answer;
   };
 }

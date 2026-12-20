@@ -26,6 +26,7 @@
 
 import { log } from "../util/logging.js";
 import type { SessionEntry } from "./registry.js";
+import type { BrowserSession } from "./types.js";
 import type { PostWireDeps } from "../engine/registry.js";
 import { attachDialogPolicy } from "./dialog.js";
 import {
@@ -51,14 +52,20 @@ import { installEgressGuard } from "./egress-guard.js";
  *  relaunches the browser, both call it. An attached session shares its
  *  context with other tabs, so it guards only its own leased tab and that
  *  tab's popups. Throws when the guard cannot be installed on the session's
- *  page, so the session does not open unguarded. */
+ *  page, so the session does not open unguarded. `sess` is the browser to
+ *  guard, the entry's own unless a rebuild guards its new one before it is
+ *  spliced in. */
 export async function installSessionEgressGuard(
   entry: SessionEntry,
   policy: EgressPolicy | undefined,
+  sess: BrowserSession = entry.session,
 ): Promise<void> {
-  const sess = entry.session;
   entry.egress ??= new EgressLog(policy ?? BASE_EGRESS_POLICY);
-  await installEgressGuard(entry.egress, {
+  // A guard on a browser this entry no longer drives goes first, so a
+  // re-install never stacks two.
+  await entry.egressGuard?.dispose().catch(() => undefined);
+  entry.egressGuard = undefined;
+  entry.egressGuard = await installEgressGuard(entry.egress, {
     context: requirePage(sess).context(),
     ...(entry.mode === "attached" ? { root: requirePage(sess) } : {}),
     cdp: !!sess.cdp,

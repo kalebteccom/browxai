@@ -22,7 +22,12 @@ function fakePage(): Page & EventEmitter {
 
 function fakeContext(pages: Page[], newCDPSession: () => Promise<never>): BrowserContext {
   const c = new EventEmitter() as unknown as BrowserContext & EventEmitter;
-  Object.assign(c, { pages: () => pages, browser: () => null, newCDPSession });
+  Object.assign(c, {
+    pages: () => pages,
+    browser: () => null,
+    newCDPSession,
+    addInitScript: async () => ({ dispose: async () => undefined }),
+  });
   return c;
 }
 
@@ -49,6 +54,7 @@ describe("installEgressGuard fails closed", () => {
         m === "Target.getTargetInfo" ? { targetInfo: { targetId: "T1", type: "page" } } : {},
       ),
       on: vi.fn(),
+      once: vi.fn(),
       detach: vi.fn(async () => undefined),
     };
     const ctx = fakeContext([first], async () => {

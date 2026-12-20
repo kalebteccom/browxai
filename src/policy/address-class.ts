@@ -2,7 +2,7 @@
 //
 // Two classes are refused. Cloud metadata and link-local addresses always
 // (169.254.0.0/16 with 169.254.169.254, Alibaba's 100.100.100.200, Azure's
-// 168.63.129.16, AWS's fd00:ec2::254, GCP's fd20:ce::254, fe80::/10, and the
+// 168.63.129.16, AWS's fd00:ec2::254, GCP's fd20:ce::254, Oracle's fd00:c1::a9fe:a9fe, fe80::/10, and the
 // metadata hostnames). Loopback, RFC 1918, CGNAT 100.64.0.0/10 (Tailscale),
 // 0.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, multicast, 240.0.0.0/4, unique-local,
 // site-local and multicast IPv6 only when the deployment denies the private
@@ -24,7 +24,12 @@ export type AddressClass = typeof METADATA_OR_LINK_LOCAL | typeof LOOPBACK_OR_PR
 
 export type Ipv4 = [number, number, number, number];
 
-const METADATA_HOSTNAMES = new Set(["metadata.google.internal", "metadata.goog", "instance-data"]);
+const METADATA_HOSTNAMES = new Set([
+  "metadata.google.internal",
+  "metadata.goog",
+  "metadata",
+  "instance-data",
+]);
 const LOCAL_HOSTNAMES = new Set([
   "localhost",
   "localhost.localdomain",
@@ -144,6 +149,8 @@ function embeddedIpv4(g: number[]): Ipv4[] {
   const at = (i: number): number => g[i] ?? 0;
   const zeros = (from: number, to: number): boolean => g.slice(from, to).every((n) => n === 0);
   if (zeros(0, 5) && at(5) === 0xffff) return [v4At(g, 6)];
+  // SIIT IPv4-translated, `::ffff:0:a.b.c.d`.
+  if (zeros(0, 4) && at(4) === 0xffff && at(5) === 0) return [v4At(g, 6)];
   if (zeros(0, 6) && at(6) !== 0) return [v4At(g, 6)];
   if (at(0) === 0x64 && at(1) === 0xff9b && zeros(2, 6)) return [v4At(g, 6)];
   if (at(0) === 0x64 && at(1) === 0xff9b && at(2) === 1) return localNat64Ipv4(g);
@@ -162,10 +169,13 @@ function ipv6Class(g: number[], denyPrivate: boolean): AddressClass | null {
     if (found === METADATA_OR_LINK_LOCAL) return found;
     embeddedClass ??= found;
   }
-  const metadata =
+  const awsOrGcp =
     ((at(0) === 0xfd00 && at(1) === 0x0ec2) || (at(0) === 0xfd20 && at(1) === 0x00ce)) &&
     zeros(2, 7) &&
     at(7) === 0x254;
+  const oracle =
+    at(0) === 0xfd00 && at(1) === 0x00c1 && zeros(2, 6) && at(6) === 0xa9fe && at(7) === 0xa9fe;
+  const metadata = awsOrGcp || oracle;
   if ((at(0) & 0xffc0) === 0xfe80 || metadata) return METADATA_OR_LINK_LOCAL;
   if (!denyPrivate) return null;
   if (embeddedClass) return embeddedClass;
