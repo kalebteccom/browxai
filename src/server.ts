@@ -163,8 +163,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
     origins: describePolicy(originPolicy),
     navigateExtraSchemes: [...navigateExtraSchemes],
   });
-  for (const w of caps.warnings) log.warn(w);
-  for (const w of confirmHookWarnings(confirmHooks)) log.warn(w);
+  for (const w of [...caps.warnings, ...confirmHookWarnings(confirmHooks)]) log.warn(w);
   if (toolListMode === "enabled")
     log.info(
       "toolList is enabled (default): tools/list omits tools whose capability is off. Set toolList to all to list them. Calling one by name still returns its refusal and hint.",
@@ -239,12 +238,11 @@ export async function createServer(opts: StartOptions = {}): Promise<{
     log.warn(
       "BROWX_EXTRACT_STRICT=1 — extract() unknown-`x-browx-source`-key warnings are PROMOTED to hard `ok:false` invalid-schema rejections (v0.2.2's partialMisses-only behavior is bypassed). The integer→number coerce and array-`selector`-as-`collection` alias are NOT promoted; only typo-like unknown-key diagnostics are.",
     );
-  if (isByob && !caps.enabled.has("byob-attach")) {
+  if (isByob && !caps.enabled.has("byob-attach"))
     log.warn(
       "BROWX_ATTACH_CDP is set but the `byob-attach` capability is disabled, so every attached session will be refused. Add `byob-attach` to BROWX_CAPABILITIES, keeping the defaults in the list " +
         `(${capabilitiesAssignment("byob-attach")}).`,
     );
-  }
 
   // per-session state lives in the SessionRegistry. The "default"
   // session is created lazily on the first browser-touching tool call — so
