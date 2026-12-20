@@ -8,6 +8,8 @@ surface" covers.
 
 ## Unreleased
 
+## [0.34.0] - 2026-12-20
+
 **Upgrading.** This release hardens the workspace, the browser's network reach and the Chromium sandbox report. What changes for you:
 
 - `.auth-states/` and `.artifacts/` are protected paths. `upload_file`, `drop_files`, `inject_storage_state` and `open_session` from a path, a `file:` URL and the path-taking writers refuse them. To use a saved artifact, read it with `artifact_get`. To use a saved login, call `auth_load` or `open_session({ authState })`.
