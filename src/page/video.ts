@@ -200,8 +200,12 @@ export async function finalizeVideoOnClose(page: Page, state: VideoRecorderState
     return;
   }
   // `saveAs` copies, so the staged original would stay as a second copy of every
-  // recording.
-  await video.delete().catch(() => undefined);
+  // recording. The recording is saved by now: nothing here may fail the teardown.
+  try {
+    await video.delete();
+  } catch {
+    // The staged copy stays.
+  }
   removeEmptyStaging(state);
 }
 
