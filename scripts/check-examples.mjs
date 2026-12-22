@@ -99,6 +99,12 @@ const PROBES = {
     stream: "stderr",
     match: /usage: browxai runtime/,
   },
+  "at-rest": {
+    args: ["at-rest"],
+    exit: [2],
+    stream: "stderr",
+    match: /usage: browxai at-rest/,
+  },
   plugin: {
     args: ["plugin", "--help"],
     exit: [0],
