@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import type { A11yNode } from "./a11y.js";
-import { searchTreeForText } from "./text_search.js";
+import type { CDPSession } from "playwright-core";
+import { searchTreeForText, textSearch } from "./text_search.js";
+import { RefRegistry } from "./refs.js";
+import type { SnapshotSubstrate } from "./snapshot-substrate.js";
 
 let seq = 0;
 function n(role: string, name?: string, children: A11yNode[] = []): A11yNode {
@@ -72,5 +75,45 @@ describe("searchTreeForText — pure-tree match", () => {
     seq = 0;
     const hits = searchTreeForText(build(), query, exact, max);
     expect(hits.map((h) => h.name)).toEqual(names);
+  });
+});
+
+describe("textSearch — visibility probes", () => {
+  it("probes in batches of the matches still wanted and keeps document order", async () => {
+    const hidden = new Set([2, 3]);
+    const nodes = Array.from({ length: 10 }, (_, i) => ({
+      ...n("button", `hit ${i}`),
+      backendDOMNodeId: i,
+    }));
+    const probed: number[] = [];
+    let inFlight = 0;
+    let peak = 0;
+    const cdp = {
+      send: async (method: string, params: { backendNodeId?: number; objectId?: string }) => {
+        if (method === "DOM.resolveNode") {
+          probed.push(params.backendNodeId!);
+          peak = Math.max(peak, ++inFlight);
+          await Promise.resolve();
+          return { object: { objectId: String(params.backendNodeId) } };
+        }
+        inFlight--;
+        const id = Number(params.objectId);
+        return { result: { value: hidden.has(id) ? null : { x: id, y: 0, width: 1, height: 1 } } };
+      },
+    } as unknown as CDPSession;
+    const substrate = {
+      compose: async () => ({ tree: n("WebArea", undefined, nodes) }),
+    } as unknown as SnapshotSubstrate;
+
+    const out = await textSearch(
+      substrate,
+      new RefRegistry(),
+      { text: "hit", maxMatches: 4, testAttributes: [] },
+      cdp,
+    );
+
+    expect(out.matches.map((m) => m.text)).toEqual(["hit 0", "hit 1", "hit 4", "hit 5"]);
+    expect(probed).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(peak).toBe(4);
   });
 });
