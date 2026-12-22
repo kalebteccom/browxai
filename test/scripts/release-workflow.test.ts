@@ -66,6 +66,74 @@ describe("release workflow keystone gate", () => {
     for (const name of ["reproducibility", "sbom"]) {
       expect(needs(yaml, name)).toEqual(["build"]);
     }
+    expect(needs(yaml, "create-release")).toEqual(["reproducibility", "sbom"]);
+  });
+});
+
+describe("release workflow tag check", () => {
+  const yaml = readFileSync(RELEASE_WORKFLOW, "utf8");
+
+  it("checks the commit is on main and the tag matches package.json before the build", () => {
+    const text = jobText(yaml, "check-tag");
+    expect(text).toContain("fetch-depth: 0");
+    expect(text).toContain("git merge-base --is-ancestor HEAD refs/remotes/origin/main");
+    expect(text).toContain('if [ "${version}" != "${GITHUB_REF_NAME#v}" ]; then');
+    expect(needs(yaml, "build")).toEqual(["check-tag"]);
+  });
+});
+
+describe("release workflow dist handover", () => {
+  const yaml = readFileSync(RELEASE_WORKFLOW, "utf8");
+
+  it("records the digest of the compared files as a job output", () => {
+    expect(jobText(yaml, "reproducibility")).toContain(
+      "dist-manifest-sha256: ${{ steps.manifest.outputs.sha256 }}",
+    );
+  });
+
+  it("checks that digest before the files reach the checkout, in every job that releases dist", () => {
+    for (const name of ["publish", "publish-plugins", "build-linux-artifact"]) {
+      const text = jobText(yaml, name);
+      const check = text.indexOf(
+        "EXPECTED_MANIFEST: ${{ needs.reproducibility.outputs.dist-manifest-sha256 }}",
+      );
+      const copy = text.indexOf('cp -R . "${GITHUB_WORKSPACE}/"');
+      expect(text, name).toContain("path: ${{ runner.temp }}/release-dist");
+      expect(text, name).not.toMatch(/^ +path: \.\/$/m);
+      expect(check, name).toBeGreaterThan(0);
+      expect(copy, name).toBeGreaterThan(check);
+    }
+  });
+});
+
+describe("release workflow npm version", () => {
+  const yaml = readFileSync(RELEASE_WORKFLOW, "utf8");
+  const pins = JSON.parse(readFileSync(join(ROOT, "packaging", "node-pins.json"), "utf8")) as {
+    version: string;
+  };
+
+  it("runs the npm of the pinned Node release in the registry jobs and installs none", () => {
+    for (const name of ["publish", "publish-plugins"]) {
+      const text = jobText(yaml, name);
+      expect(text, name).toContain(`node-version: "${pins.version}"`);
+      expect(text, name).toContain("printf '%s\\n' 11.5.1");
+    }
+    expect(yaml).not.toMatch(/npm (?:install|i) (?:-g|--global)/);
+  });
+});
+
+describe("release workflow SBOM", () => {
+  const yaml = readFileSync(RELEASE_WORKFLOW, "utf8");
+
+  it("runs cdxgen with read access and creates the Release from a job that installs nothing", () => {
+    const sbom = jobText(yaml, "sbom");
+    expect(sbom).toMatch(/permissions:\n {6}contents: read\n/);
+    expect(sbom).not.toContain("contents: write");
+    const release = jobText(yaml, "create-release");
+    expect(release).toContain("    environment: release\n");
+    expect(release).toContain("contents: write");
+    expect(release).not.toContain("id-token");
+    expect(release).not.toContain("pnpm");
   });
 });
 

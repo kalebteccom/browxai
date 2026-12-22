@@ -67,6 +67,23 @@ describe("check-helpers-workflow", () => {
     );
   });
 
+  it("requires the release environment on the job that signs provenance", () => {
+    const attestJob = realYaml.indexOf("\n  attest:\n");
+    expect(attestJob).toBeGreaterThan(0);
+    const noEnvironment =
+      realYaml.slice(0, attestJob) +
+      realYaml.slice(attestJob).replace("    environment: release\n", "");
+    expect(validateHelpersWorkflow(noEnvironment).join("\n")).toMatch(
+      /job "attest" must target `environment: release`/,
+    );
+  });
+
+  it("prints a verify command bound to this workflow and the tag", () => {
+    expect(realYaml).toContain(
+      "--signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/helpers.yml --source-ref refs/tags/${tag}",
+    );
+  });
+
   it("refuses pull_request, workflow_dispatch, and non-helpers-v* triggers", () => {
     const withPr = realYaml.replace(
       '  push:\n    tags:\n      - "helpers-v*"',

@@ -138,7 +138,7 @@ describe("release.yml Linux jobs", () => {
     for (const name of LINUX_JOBS)
       expect(job(name), name).toContain("if: ${{ !contains(github.ref_name, '-') }}");
     expect(job("attest-linux-release")).toMatch(
-      /needs: \[publish, sbom, build-linux-artifact, stage-linux-installer\]/,
+      /needs: \[publish, create-release, build-linux-artifact, stage-linux-installer\]/,
     );
     expect(job("build-linux-artifact")).toMatch(/needs: \[build, reproducibility\]/);
   });
@@ -172,11 +172,11 @@ describe("release.yml Linux jobs", () => {
     expect(yaml).toMatch(/^name: release$/m);
   });
 
-  it("refuses to overwrite release assets and leaves the sbom job's release step alone", () => {
+  it("refuses to overwrite release assets and leaves the job that creates the Release alone", () => {
     expect(job("publish-linux-release")).toContain("Refuse to overwrite existing release assets");
     expect(job("publish-linux-release")).not.toContain("prerelease:");
-    expect(job("sbom")).toContain("files: sbom.cdx.json");
-    expect(job("sbom")).toContain("body_path: release-notes.md");
+    expect(job("create-release")).toContain("files: release-sbom/sbom.cdx.json");
+    expect(job("create-release")).toContain("body_path: release-notes.md");
   });
 
   it("does not touch the registry publish job", () => {

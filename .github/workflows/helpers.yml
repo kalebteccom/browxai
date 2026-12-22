@@ -26,7 +26,10 @@ name: helpers
 #     pinned by full SHA.
 #   - Workflow-level `permissions: {}`; per-job least privilege:
 #     `id-token: write` + `attestations: write` ONLY on `attest`;
-#     `contents: write` ONLY on `publish-release` behind `environment: release`.
+#     `contents: write` ONLY on `publish-release`. Both sit behind
+#     `environment: release`, which accepts only `v*.*.*` tags today, so a
+#     `helpers-v*` run stops before `attest` until the owner adds that pattern
+#     (docs/ai-context/release-process/branch-protection.md).
 
 on:
   push:
@@ -389,6 +392,7 @@ jobs:
         test-windows-x64,
       ]
     runs-on: ubuntu-24.04
+    environment: release
     permissions:
       contents: read
       id-token: write # mints OIDC token for SLSA build provenance signing
@@ -517,7 +521,7 @@ jobs:
 
           Verify any downloaded Linux or Android asset:
           \`\`\`bash
-          gh attestation verify <asset-file> --repo ${GITHUB_REPOSITORY}
+          gh attestation verify <asset-file> --repo ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/helpers.yml --source-ref refs/tags/${tag}
           \`\`\`
 
           ## SHA-256 digests and sizes

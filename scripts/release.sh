@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cut a browxai release: verify, sign the tag, push. Publishing itself happens
-# in .github/workflows/release.yml behind the `release` deployment environment —
-# this script never runs `npm publish`, which AGENTS.md forbids locally.
+# in .github/workflows/release.yml, which starts on the tag push and asks nobody
+# for an approval. This script never runs `npm publish`, which AGENTS.md forbids locally.
 #
 #   ./scripts/release.sh            # version from package.json
 #   ./scripts/release.sh v0.10.0    # explicit, must match package.json
@@ -110,19 +110,22 @@ fi
 
 step "Tag and push — this is the irreversible step"
 echo "About to sign $TAG at $(git rev-parse --short HEAD) and push it to origin."
-echo "That triggers .github/workflows/release.yml, which publishes to npm once you"
-echo "approve the 'release' environment."
+echo "That triggers .github/workflows/release.yml, which releases to npm on its own"
+echo "when its checks pass. The 'release' environment has no required reviewer, so"
+echo "this prompt is the last one."
 read -r -p "Proceed? [y/N] " go
 [ "$go" = "y" ] || die "aborted — nothing was tagged or pushed"
 
 git tag -s "$TAG" -m "$TAG"
-git push origin main --tags
+# This tag only: --tags would push every local v* and helpers-v* tag, and each one
+# starts a release.
+git push origin main "refs/tags/$TAG"
 
 step "Pushed. What happens next"
 cat <<EOF
 1. Watch the run:      gh run watch --exit-status \$(gh run list --workflow=release.yml --limit 1 --json databaseId -q '.[0].databaseId')
-2. Approve the 'release' environment in the Actions UI when it prompts.
-   Nothing publishes until you do.
+2. To stop the release, cancel the run before its 'publish' job starts:
+     gh run cancel <run-id>
 3. Verify from a clean machine:
      npm install browxai@$PKG_VERSION
      npm audit signatures
