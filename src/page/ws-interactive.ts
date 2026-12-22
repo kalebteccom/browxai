@@ -144,17 +144,24 @@ interface ActiveInterceptor {
  *  cleanly replaces the prior entry on both sides. */
 export class WsInteractiveRegistry {
   private interceptors = new Map<string, ActiveInterceptor>();
+  /** Contexts that hold the init script. Playwright keeps every one it is given and runs
+   *  them all in each new document. */
+  private scripted = new WeakSet<object>();
 
   /** Idempotent — installs the init script + (best-effort) re-injects into
    *  the current document so the wrapper is live BEFORE `ws_send`
    *  / `ws_intercept` is called. Safe to call multiple times: the in-page
-   *  guard `if (window.__browxWs) return;` short-circuits a re-run, and
-   *  `addInitScript` accumulates harmlessly across calls.
+   *  guard `if (window.__browxWs) return;` short-circuits a re-run, and the
+   *  init script is added once per context.
    *
    *  Called lazily by `send`/`intercept` so a session that never uses the
    *  interactive primitives pays zero overhead. */
   async install(page: Page): Promise<void> {
-    await page.context().addInitScript({ content: WS_PAGE_SCRIPT });
+    const context = page.context();
+    if (!this.scripted.has(context)) {
+      await context.addInitScript({ content: WS_PAGE_SCRIPT });
+      this.scripted.add(context);
+    }
     // re-inject for the current document — addInitScript only fires on
     // future navigations. Tolerant of detached pages.
     for (const p of page.context().pages()) {

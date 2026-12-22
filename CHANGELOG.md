@@ -69,6 +69,7 @@ surface" covers.
 
 ### Fixed
 
+- `ws_send`, `ws_intercept` and `ws_unintercept` add their page script to a browser context once. Before, each call added another copy, and every new page ran them all.
 - A `matches` predicate, an `asset_export` `urlPattern` and a `sw_intercept_fetch` pattern are stopped after 250 ms on one text. The predicate or export then fails and says so, and the intercepted request goes to the network. Before, a pattern with nested repetition on the wrong page text stopped every session.
 - `browxai serve` logs a connection the system could not accept, for example with no file descriptor left, and goes on. Before, the second such failure ended the daemon.
 - The stdio server stops, closing its sessions and browser, when its MCP client goes away: at once when standard output closes, and when standard input closes, after it has written the answers it still owes, for at most 30 seconds. Before, a client that was killed left the server and its browser running, and writing to the closed pipe ended the server without closing its sessions.
