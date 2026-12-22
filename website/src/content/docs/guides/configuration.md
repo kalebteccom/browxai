@@ -164,6 +164,7 @@ not config.
 - `BROWX_DEFAULT_PROFILE`, unset. Absolute path of the workspace default profile directory, in place of `<workspace>/profile`. Persistent sessions with no `profile`, `browxai chrome start` and `chrome login` all use it.
 - `BROWX_AT_REST_KEY_FILE`, unset. Absolute path of an owner-only file holding a base64 32-byte key. When set, saved logins and profile snapshots are encrypted at rest. See [Encrypting saved logins at rest](#encrypting-saved-logins-at-rest). Environment only.
 - `BROWX_AT_REST_OLD_KEY_FILES`, unset. Earlier key files, separated by `:` (`;` on Windows), kept to read files written before a key rotation. Environment only.
+- `BROWX_HEAP_SNAPSHOT_MAX_MB` (default `480`, at most `480`), `BROWX_PERF_TRACE_MAX_MB` (default `256`, at most `384`), `BROWX_DOWNLOAD_MAX_MB` (default `1024`, at most `65536`) and `BROWX_HAR_RECORD_MAX_MB` (default `256`, at most `384`). Size limits in whole MiB on heap snapshots, performance traces, captured downloads and HAR recordings. Environment only, so `set_config` cannot change them.
 - `BROWX_HIDE_OVERLAY_SELECTORS`, unset. Comma-separated CSS selectors for the `hideOverlaySelectors` key.
 - `BROWX_DISABLE_WEB_SECURITY`, unset. `1` or `true` launches managed and incognito sessions with the same-origin policy and CORS off. The only way to turn it on.
 - `BROWX_PLUGINS`, unset. Plugin names a saved `plugins` config list may name. `plugins.json`, written by `browxai plugin install`, is unaffected.

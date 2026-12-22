@@ -1181,6 +1181,17 @@ the host. Page-side numbers are never trusted for these limits.
 | single-file `page_archive` / `element_export` | `maxSizeMb`, counted as each `data:` URL at every reference                                                                                    | a resource that would pass it stays a remote reference; content type cut to a MIME token, non-base64 bodies dropped                                                                                                                                                                                                                                                                                                                                                                                       |
 | override re-apply                             | one CDP session per page                                                                                                                       | reused on each navigation, sent each new or reset override, detached when the page closes                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
+Smaller answers from the page are checked on the host too. Dialog, permission,
+notification and file-picker records keep 8 KiB of each string, and a context
+remembers 1,024 file-picker handles. `network_read` holds 2,048 requests waiting
+for a response. The `snapshot` DOM walk accepts a role, tag, input type or
+test-id attribute only as a plain token, so a `role` cannot forge a row or a ref.
+The `workers_list`, `worker_messages_read`, `worker_message_send` and `ws_send`
+results keep only the expected fields, at bounded sizes, from what the page-side
+wrappers return. A caller's regular expression over page text (a `matches`
+predicate, `asset_export` `urlPattern`, a `sw_intercept_fetch` pattern) is stopped
+after 250 ms on one text.
+
 The `BROWX_*_MAX_MB` limits are env-only whole MiB, read by the server, and
 `set_config` cannot change them. A value over its maximum is cut to it: the
 heap, trace and HAR maxima keep each capture below V8's longest string (about
