@@ -8,9 +8,11 @@
 //      signed by the same Apple Team ID as this helper.
 //
 // Escape hatch for development and manual verification:
-//   BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER=1 in the helper's OWN environment
-//   allows any same-UID peer when the signature check fails, and logs every
-//   connection admitted under that override to stderr. A peer cannot set this.
+//   BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER=1 in the helper's own environment
+//   allows any same-UID peer, and logs every connection admitted under that
+//   override to stderr. It works only in a build compiled with
+//   `-D BROWXAI_DEV_UNSIGNED_PEER` that also has no Team ID.
+//   scripts/macos/build-app.sh never passes that flag.
 
 import Darwin
 import Foundation
@@ -20,6 +22,18 @@ let bundledNodeSigningIdentifier = "com.kalebtec.browxai.node"
 let appLauncherSigningIdentifier = "com.kalebtec.browxai"
 let allowedPeerSigningIdentifiers = [bundledNodeSigningIdentifier, appLauncherSigningIdentifier]
 let allowUnsignedPeerEnv = "BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER"
+
+/// Whether this helper honours the unsigned-peer override. Always false in a build
+/// without `BROWXAI_DEV_UNSIGNED_PEER`, whatever the environment says.
+func unsignedPeerOverride(env: [String: String]) -> Bool {
+    guard env[allowUnsignedPeerEnv] == "1" else { return false }
+    #if BROWXAI_DEV_UNSIGNED_PEER
+    return true
+    #else
+    helperLog("ignored \(allowUnsignedPeerEnv)=1: this build has no unsigned-peer override")
+    return false
+    #endif
+}
 
 /// Role granted to an authenticated Unix-socket peer.
 enum PeerRole: Equatable {
@@ -124,16 +138,16 @@ func authorizePeer(fd: Int32, teamID: String?, allowUnsignedPeer: Bool) -> PeerR
             return .launcherStatus
         }
     }
-    if allowUnsignedPeer {
+    if allowUnsignedPeer && teamID == nil {
         helperLog(
             "warning: accepted same-uid peer pid=\(peer.pid) via \(allowUnsignedPeerEnv)=1 "
-                + "(signature did not match \(allowedPeerSigningIdentifiers.joined(separator: " or ")))"
+                + "(this helper has no Team ID to check a signature against)"
         )
         return .full
     }
     if teamID == nil {
         helperLog(
-            "rejected peer pid=\(peer.pid): helper has no Team ID; set \(allowUnsignedPeerEnv)=1 for unsigned development"
+            "rejected peer pid=\(peer.pid): helper has no Team ID; for unsigned development build it with -D BROWXAI_DEV_UNSIGNED_PEER and set \(allowUnsignedPeerEnv)=1"
         )
     } else {
         helperLog(
