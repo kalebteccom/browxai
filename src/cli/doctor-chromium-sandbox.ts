@@ -54,7 +54,7 @@ function describeAuto(label: string, host: HostView) {
   const fix = `${turnOn}; ${keepOff}, see ${docsUrl.threatModelTrustBoundary}`;
   if (host.installed.sandbox && host.bundled.sandbox) {
     return {
-      detail: `${label}: Chromium's OS sandbox is on for browsers browxai launches on this host. A launch that fails on the sandbox is retried once without it, with a warning, and later launches skip the sandbox.`,
+      detail: `${label}: Chromium's OS sandbox is on for browsers browxai launches on this host. A launch that fails on the sandbox is retried once without it, with a warning. Later launches from a stdio server then skip the sandbox; a \`serve --socket\` daemon tries it again on every launch.`,
     };
   }
   if (host.installed.sandbox) {

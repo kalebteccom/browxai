@@ -105,7 +105,15 @@ describe("chromiumSandboxRow", () => {
       expect(row.warn).toBe(true);
       expect(row.detail).toContain("can connect to its socket");
     }
-    expect(chromiumSandboxRow({}, dir, () => normalUser).detail).not.toContain("socket");
+    expect(chromiumSandboxRow({}, dir, () => normalUser).detail).not.toContain(
+      "can connect to its socket",
+    );
+  });
+
+  it("says a daemon tries the sandbox again after a failure, and a stdio server does not", () => {
+    const { detail } = chromiumSandboxRow({}, dir, () => normalUser);
+    expect(detail).toContain("Later launches from a stdio server then skip the sandbox");
+    expect(detail).toContain("a `serve --socket` daemon tries it again on every launch");
   });
 
   it("points on in a container at the seccomp override", () => {
