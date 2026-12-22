@@ -159,7 +159,8 @@ function egressRefusal(tool: string, line: string): ToolResponse {
 }
 
 /** Refusal content when the egress guard refuses the URL a navigation tool is
- *  about to open, from its host and what the name resolves to, else null. */
+ *  about to open, from its host and what the name resolves to, else null. It
+ *  sends a DNS query for the name, so call it after the origin rules passed. */
 export async function requestedEgressRefusal(
   tool: string,
   e: SessionEntry,

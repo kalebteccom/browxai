@@ -4,7 +4,7 @@
 // case states which URL was requested, which one the page ended on, and what
 // came back.
 
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -484,6 +484,31 @@ describe("the egress guard in the navigation tools", () => {
     expect((await run(stub, "navigate", { url: "https://app.example.com/" })).ok).toBe(true);
     expect((await run(stub, "go_back")).ok).toBe(true);
     expect((await run(stub, "go_forward")).ok).toBe(true);
+  });
+
+  it("looks no name up for an origin the policy denies", async () => {
+    const lookup = vi.fn(async () => ["93.184.216.34"]);
+    const stub = stubHost({
+      allowedOrigins: "https://app.example.com",
+      egress: new EgressLog(BASE_EGRESS_POLICY, lookup),
+    });
+    const denied = await run(stub, "navigate", { url: "https://c2VjcmV0.other.example.net/" });
+    expect(denied.error).toMatch(/^policy: /);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(stub.loaded).toEqual([]);
+    // The lookup still runs for an origin the policy lets through.
+    expect((await run(stub, "navigate", { url: "https://app.example.com/" })).ok).toBe(true);
+    expect(lookup).toHaveBeenCalledWith("app.example.com");
+  });
+
+  it("refuses an allowlisted origin that resolves to a refused address", async () => {
+    const stub = stubHost({
+      allowedOrigins: "https://app.example.com",
+      egress: new EgressLog(BASE_EGRESS_POLICY, async () => ["169.254.169.254"]),
+    });
+    const body = await run(stub, "navigate", { url: "https://app.example.com/" });
+    expect(body.error).toMatch(/^egress-guard: refused https:\/\/app\.example\.com/);
+    expect(stub.loaded).toEqual([]);
   });
 
   it("returns a refused document only for the tool's own page", async () => {

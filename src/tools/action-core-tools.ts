@@ -79,12 +79,14 @@ export function registerActionCoreTools(
       // block rather than an engine limit.
       const eg = host.engineGate("navigate", e);
       if (eg) return eg;
-      const refused =
-        requestedUrlRefusal(host, "navigate", e, url) ??
-        (await requestedEgressRefusal("navigate", e, url));
+      const refused = requestedUrlRefusal(host, "navigate", e, url);
       if (refused) return refused;
       const decision = await confirmNavigation(url, host.confirmCtxFor(e));
       if (!decision.ok) return host.denyContent("navigate", decision);
+      // After the origin rules: this check looks the hostname up, and the DNS
+      // query itself carries the name out, so a held URL must not reach it.
+      const egress = await requestedEgressRefusal("navigate", e, url);
+      if (egress) return egress;
       const td = await resolveNavigateBudget(host, e, url, timeoutMs, navigatedSessions);
       const started = Date.now();
       const result = await host.actionsFor(e).navigate({

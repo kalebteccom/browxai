@@ -1998,7 +1998,8 @@ injection asks for. A malformed entry (a URL, a port, a path) stops the server a
 **Where it runs.**
 
 1. `navigate` checks the URL it is asked for, from its host and from what the name
-   resolves to, before the browser is asked. `go_back` and `go_forward` check the URL they
+   resolves to, before the browser is asked. The origin rules run first, so a URL they
+   hold or deny causes no DNS lookup. `go_back` and `go_forward` check the URL they
    land on, because a page restored from the back/forward cache makes no request. This is
    the only step on an engine with no browser page (Safari, the native-app engines).
 2. Before a request leaves (Chromium-based engines). The guard holds CDP sessions of its
