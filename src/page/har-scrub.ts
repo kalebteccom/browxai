@@ -16,7 +16,7 @@
 // Playwright writes urlencoded form values there even with `content: "omit"`.
 // Base64 bodies are not decoded, the same limit `network_body` documents.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { DEFAULT_DROPPED_HEADERS } from "../util/sensitive-headers.js";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
@@ -89,8 +89,9 @@ export function scrubHarDocument(doc: unknown, mask: Mask, keepBodies = false): 
 /** Scrub the HAR at `harPath` (already resolved under `workspaceRoot`) and its
  *  text sidecar files. `keepBodies` is true when the `network-body` capability
  *  is on: request bodies are then kept (masked) as the recorder wrote them.
- *  Best-effort: a missing file (nothing was recorded) or a `.zip` archive is
- *  reported, never thrown. */
+ *  A missing file (nothing was recorded) or a `.zip` archive is reported, never
+ *  thrown. A file whose scrubbed text cannot be written is deleted, so no
+ *  unscrubbed copy stays, and that throws once every file was handled. */
 export function scrubHarFile(
   workspaceRoot: string,
   harPath: string,
@@ -110,12 +111,43 @@ export function scrubHarFile(
   }
   const mask: Mask = secrets ? (s) => secrets.applyMaskInText(s) : (s) => s;
   const sidecars = scrubHarDocument(doc, mask, keepBodies);
-  // A HAR carries request and response headers, so it is written owner-only.
-  writePrivateFile(target, JSON.stringify(doc, null, 2));
+  const failures: string[] = [];
+  const attempt = (work: () => void): void => {
+    try {
+      work();
+    } catch (err) {
+      failures.push((err as Error).message);
+    }
+  };
+  attempt(() => replaceOrDelete(target, JSON.stringify(doc, null, 2)));
   if (secrets && secrets.size() > 0) {
-    for (const name of sidecars) maskSidecar(workspaceRoot, dirname(target), name, mask);
+    for (const name of sidecars) {
+      attempt(() => maskSidecar(workspaceRoot, dirname(target), name, mask));
+    }
   }
+  if (failures.length > 0) throw new Error(failures.join("; "));
   return { scrubbed: true };
+}
+
+/** Write a scrubbed file over the recorded one, owner-only since a HAR carries
+ *  request and response headers. When the write fails the file still holds what
+ *  the scrub removes, or half of a write, so it is deleted. Always throws then.
+ *  `file` is resolved under BROWX_WORKSPACE by the caller. */
+function replaceOrDelete(file: string, data: string): void {
+  try {
+    writePrivateFile(file, data);
+  } catch (err) {
+    const why = `could not write the scrubbed "${basename(file)}" (${(err as Error).message})`;
+    try {
+      rmSync(file, { force: true });
+    } catch (rmErr) {
+      throw new Error(
+        `${why} or delete it (${(rmErr as Error).message}), so the unscrubbed file is still there: delete it by hand`,
+        { cause: rmErr },
+      );
+    }
+    throw new Error(`${why}, so it was deleted`, { cause: err });
+  }
 }
 
 /** Mask one sidecar body file. Only a bare file name next to the HAR is
@@ -132,5 +164,5 @@ function maskSidecar(workspaceRoot: string, dir: string, name: string, mask: Mas
   tightenMode(file, PRIVATE_FILE_MODE);
   const text = readFileSync(file, "utf8");
   const masked = mask(text);
-  if (masked !== text) writePrivateFile(file, masked);
+  if (masked !== text) replaceOrDelete(file, masked);
 }

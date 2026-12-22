@@ -5,8 +5,13 @@
 // and files 0600, and tighten an existing one whose mode is looser before new
 // contents land in it. Windows has no POSIX mode bits (Node reports 0o666 or
 // 0o777 for any writable entry), so there the helpers write without a chmod.
+//
+// Only a file's owner may chmod it. An entry another user owns (a workspace
+// filled by an earlier run as root, say) or a mount with fixed modes can still
+// be writable, so a chmod that fails is a warning and the write goes on.
 
 import { chmodSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { log } from "./logging.js";
 
 export const PRIVATE_DIR_MODE = 0o700;
 export const PRIVATE_FILE_MODE = 0o600;
@@ -23,8 +28,11 @@ function ownMode(p: string): number | null {
   }
 }
 
+/** Entries whose chmod failed and was warned about, so each is named once. */
+const warned = new Set<string>();
+
 /** chmod `p` to `mode` when it is a real entry whose mode grants any bit `mode`
- *  does not. */
+ *  does not. A chmod that fails logs one warning per entry and never throws. */
 export function tightenMode(
   p: string,
   mode: number,
@@ -32,7 +40,18 @@ export function tightenMode(
 ): void {
   if (platform === "win32") return;
   const current = ownMode(p);
-  if (current !== null && (current & ~mode) !== 0) chmodSync(p, mode);
+  if (current === null || (current & ~mode) === 0) return;
+  try {
+    chmodSync(p, mode);
+  } catch (err) {
+    if (warned.has(p)) return;
+    warned.add(p);
+    log.warn(
+      `could not make "${p}" owner-only (${(err as Error).message}). Its mode stays ` +
+        `${current.toString(8)}, so other users on this host may be able to read it. ` +
+        `Change its owner to the user browxai runs as, or run chmod ${mode.toString(8)} on it as its owner.`,
+    );
+  }
 }
 
 /** Create `dir` (and any missing parent) as 0700. An existing `dir` looser than
@@ -45,7 +64,8 @@ export function ensurePrivateDir(dir: string, platform: NodeJS.Platform = proces
 
 /** Write `data` to `path` as an owner-only file. An existing file looser than
  *  0600 is tightened before the write, so the new contents are never readable
- *  by others even for a moment. */
+ *  by others even for a moment. One whose mode cannot be changed is written with
+ *  the mode it has, after a warning. */
 export function writePrivateFile(
   path: string,
   data: string | Uint8Array,

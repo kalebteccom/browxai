@@ -1742,6 +1742,10 @@ writes there are unchanged. `set_config` also refuses an origin or confirm hook
 the next start could not parse. A `config.json` browxai cannot
 parse fails the server start, so corrupting the file cannot drop saved
 restrictions.
+An entry whose mode cannot be changed (another user owns it, or the mount fixes modes) is
+still written, with one warning that names it: it stays as readable as it was. A HAR or
+sidecar body whose scrubbed text cannot be written is deleted at session close, and the
+warning says so.
 
 **A config write applies one patch to the file as it is now.** Several writers share
 `config.json`: every running browxai server and the Browxai.app settings pane. `set_config`
