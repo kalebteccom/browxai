@@ -27,6 +27,7 @@ export const linkMap = [
   [/\]\(\/threat-model\/?\)/g, "](/security/threat-model/)"],
   [/\]\(\.\/tool-reference\.md\)/g, "](/reference/tool-reference/)"],
   [/\]\(\.\/threat-model\.md\)/g, "](/security/threat-model/)"],
+  [/\]\((?:\.\/)?threat-model\.md(#[a-z0-9-]+)\)/g, "](/security/threat-model/$1)"],
   [/\]\(\.\/agent-guidance\.md\)/g, `](${GITHUB}/blob/main/docs/agent-guidance.md)`],
   [/\]\(\/guides\/agent-guidance\/?\)/g, `](${GITHUB}/blob/main/docs/agent-guidance.md)`],
   [/\]\(\/getting-started\/?\)/g, "](/getting-started/)"],
