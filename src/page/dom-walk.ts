@@ -339,8 +339,13 @@ const PAGE_SCRIPT = `function(testAttrs, max, walkOpenShadow, nameRead) {
       if (el.placeholder) return el.placeholder.trim().slice(0, nameRead);
       if (el.value && el.type !== 'password') return String(el.value).trim().slice(0, nameRead);
     }
-    var text = (el.textContent || '').replace(/\\s+/g, ' ').trim();
-    if (text && text.length <= 120) return text;
+    var content = el.textContent || '';
+    // Over 120 non-space characters can never collapse to 120 or fewer, so a
+    // container holding a whole app is not rewritten only to be thrown away.
+    if (!/^(?:\\s*\\S){121}/.test(content)) {
+      var text = content.replace(/\\s+/g, ' ').trim();
+      if (text && text.length <= 120) return text;
+    }
     // title attribute as last-resort label source. Icon-only buttons
     // commonly carry their visible label here when neither aria-label nor
     // textContent (the icon's empty span) is set.

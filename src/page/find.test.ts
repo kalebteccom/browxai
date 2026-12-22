@@ -351,3 +351,14 @@ describe("isCandidateRole — text and layout leaves are never a target", () => 
     for (const node of nodes) expect(isCandidateRole(node), node.role).toBe(expected);
   });
 });
+
+describe("scoreNode — phrase match across a tokenised query", () => {
+  it("scores every node the same when one token array is reused", () => {
+    const node: A11yNode = { ref: "e1", role: "link", name: "Past", children: [] };
+    const tokens = ["the", '"past"', "link"];
+    const first = scoreNode(node, tokens.join(" "), tokens);
+    expect(scoreNode(node, tokens.join(" "), tokens)).toBe(first);
+    expect(scoreNode(node, tokens.join(" "), [...tokens])).toBe(first);
+    expect(first).toBeGreaterThan(scoreNode(node, "the next link", ["the", "next", "link"]));
+  });
+});
