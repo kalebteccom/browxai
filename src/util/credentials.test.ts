@@ -511,3 +511,12 @@ describe("resolveWin32Argv (credentials CLI shims)", () => {
     });
   });
 });
+
+describe("runArgv with a CLI that quits before reading its input", () => {
+  it("reports the exit code, and the broken pipe does not surface", async () => {
+    const r = await runArgv([process.execPath, "-e", "process.exit(3)"], {
+      stdin: "x".repeat(4 * 1024 * 1024),
+    });
+    expect(r).toMatchObject({ ok: false, code: 3 });
+  });
+});
