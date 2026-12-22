@@ -138,6 +138,24 @@ afterAll(async () => {
 const refusedSince = (egress: EgressLog, t0: number, host: string) =>
   egress.since(t0).some((l) => l.startsWith(`egress-guard: refused http://${host}:${port}`));
 
+/** A popup's document. The refusal is logged before the error page commits, and
+ *  `content()` throws while that navigation is under way. */
+const contentOf = async (p: Page): Promise<string> => {
+  let html = "";
+  await waitFor(
+    () =>
+      p.content().then(
+        (c) => {
+          html = c;
+          return true;
+        },
+        () => false,
+      ),
+    { what: "the popup's document" },
+  );
+  return html;
+};
+
 describe("a managed session's frames and workers, each held 500 ms before the guard arms it", () => {
   let context: BrowserContext;
   let page: Page;
@@ -169,7 +187,11 @@ describe("a managed session's frames and workers, each held 500 ms before the gu
 
   it("an out-of-process iframe's first-line request never leaves", async () => {
     await load("/oopif", url("denied.test", "/hit/oopif"), "oopif");
-    expect(page.frames().some((f) => f.url().startsWith(url("allowed.test", "/frame")))).toBe(true);
+    // The guard's refusal can be logged before Playwright learns the frame's URL.
+    await waitFor(
+      () => page.frames().some((f) => f.url().startsWith(url("allowed.test", "/frame"))),
+      { what: "the out-of-process frame" },
+    );
   });
 
   it("a dedicated worker's first-line request never leaves", async () => {
@@ -237,6 +259,10 @@ describe("a managed session's frames and workers, each held 500 ms before the gu
           ),
       { what: "the worker's socket refusal" },
     );
+    // The reset starts after the line is logged. Left in flight, it interrupts
+    // the next case's navigation.
+    await waitFor(() => page.url() === "about:blank", { what: "the page reset" });
+    await egress.idle();
   });
 
   it("resets a page whose document came from a refused address", async () => {
@@ -277,7 +303,7 @@ describe("a managed session's frames and workers, each held 500 ms before the gu
       await egress.idle();
       await waitFor(() => popup.url() === "about:blank", { what: "the popup reset" });
     }
-    expect(await popup.content()).not.toContain("egress-secret-marker");
+    expect(await contentOf(popup)).not.toContain("egress-secret-marker");
     expect(egress.navigationSince(t0, page)).toBeNull();
   });
 });
@@ -322,28 +348,31 @@ describe("a service worker registered before the guard, as in a reused profile",
     expect(hits.swrebind).toBe(1);
     await egress.idle();
     await waitFor(() => page.url() === "about:blank", { what: "the page reset" });
-    // The worker path resets the page too, and can do it after the response
-    // path already has, so the next navigation may be interrupted once.
+    // The response check and the worker's own session each reset the page, so a
+    // late reset can interrupt any of these steps. Retry them as one.
+    let again = "";
     await waitFor(
-      () =>
-        page.goto(url("localhost", "/")).then(
-          () => true,
-          () => false,
-        ),
-      { what: "a navigation after the last reset" },
-    );
-    await waitFor(
-      async () =>
-        (await page.evaluate(() => navigator.serviceWorker.getRegistrations())).length === 0,
-      { what: "the service worker to be unregistered" },
-    );
-    const again = await page.evaluate(
-      (t) =>
-        fetch(t, { mode: "no-cors" }).then(
-          () => "sent",
-          () => "refused",
-        ),
-      url("rebind2.test", "/hit/swrebind"),
+      async () => {
+        try {
+          await page.goto(url("localhost", "/"));
+          const left = await page.evaluate(() =>
+            navigator.serviceWorker.getRegistrations().then((r) => r.length),
+          );
+          if (left !== 0) return false;
+          again = await page.evaluate(
+            (t) =>
+              fetch(t, { mode: "no-cors" }).then(
+                () => "sent",
+                () => "refused",
+              ),
+            url("rebind2.test", "/hit/swrebind"),
+          );
+          return page.url() !== "about:blank";
+        } catch {
+          return false;
+        }
+      },
+      { what: "the service worker to be unregistered", timeoutMs: 30_000 },
     );
     expect(again).toBe("refused");
     expect(hits.swrebind).toBe(1);
@@ -382,7 +411,7 @@ describe("an attached session's tab tree, and giving the tab back", () => {
     if ((hits.framepopup ?? 0) > 0) {
       await waitFor(() => popup.url() === "about:blank", { what: "the popup reset" });
     }
-    expect(await popup.content()).not.toContain("egress-secret-marker");
+    expect(await contentOf(popup)).not.toContain("egress-secret-marker");
   });
 
   it("resets a noopener popup of the tab that rebinds", async () => {
