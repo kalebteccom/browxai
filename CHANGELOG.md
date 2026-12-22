@@ -22,6 +22,7 @@ surface" covers.
 
 ### Security
 
+- A very long accessible name no longer stalls the daemon while `find` scores it.
 - A very long asset or download filename no longer stalls the daemon while it is
   sanitised.
 - A hostname with a very long run of dots no longer stalls the daemon while it
