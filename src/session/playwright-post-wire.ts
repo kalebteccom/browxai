@@ -87,11 +87,14 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
     await wire(entry, deps, offs);
   } catch (err) {
     // The session does not open. An attached browser goes on without it, so what was
-    // wired comes off here.
-    entry.unwire();
-    await entry.bridge.detach().catch(() => undefined);
-    await entry.egressGuard?.dispose().catch(() => undefined);
-    entry.egressGuard = undefined;
+    // wired comes off here. A launched one is closed by the caller, and its guard stays
+    // on until then, as in `closeGuarded`: its page can still send requests.
+    if (entry.mode === "attached") {
+      entry.unwire();
+      await entry.bridge.detach().catch(() => undefined);
+      await entry.egressGuard?.dispose().catch(() => undefined);
+      entry.egressGuard = undefined;
+    }
     throw err;
   }
 }
