@@ -234,7 +234,7 @@ A failure discards staging, increments `failed[V]`, writes the journal and leave
 
 **A Playwright bump on a machine without Chrome (D20).** When staging's `playwright-core` differs from `current`'s and the `chromium` doctor row on `current` reports the bundled fallback (no installed Chrome), V is held with a reason that names the manual steps. The updater never downloads a browser, since that host isn't the registry. Machines that use Google Chrome need nothing.
 
-**What the trust rests on.** npm registry signatures, GitHub OIDC provenance from `release.yml` behind the manual `release` environment approval, and the identity pin. There's no project-held signing key to lose or rotate. The registry and GitHub are trusted parties.
+**What the trust rests on.** npm registry signatures, GitHub OIDC provenance from `release.yml`, and the identity pin. The `release` environment accepts only `v*.*.*` tags and has no required reviewer today, so whoever can push a tag to the repository can release. There's no project-held signing key to lose or rotate. The registry and GitHub are trusted parties.
 
 ## 5. Channels and the version guard
 

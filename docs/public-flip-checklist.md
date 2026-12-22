@@ -26,7 +26,7 @@ Ordered checklist for the v1.0 public flip. Open a tracking issue for each item;
 - [ ] Old `@kalebtec/browxai-plugin-*` names retained defensively (never published; do not free them for squatting)
 - [ ] Typosquat package names pre-claimed and deprecated (see baseline doc)
 - [ ] npm trusted-publisher configuration set per package (repo + workflow + `release` environment binding)
-- [ ] GitHub `release` environment configured (required reviewer, branch restriction)
+- [ ] GitHub `release` environment configured (required reviewer, tag restriction). As of 2026-12-22 the tag restriction is set and the reviewer is not
 - [ ] Domain renewal calendar reminders set
 
 ## Pre-flight: final sanity sweeps
@@ -41,8 +41,8 @@ Ordered checklist for the v1.0 public flip. Open a tracking issue for each item;
 1. Promote `## Unreleased` in `CHANGELOG.md` to `## [1.0.0] - YYYY-MM-DD`.
 2. Bump `package.json` version to `1.0.0`.
 3. Commit `chore(release): v1.0.0`.
-4. Sign and push tag: `git tag -s v1.0.0 && git push origin main --tags`.
-5. Watch the GitHub Actions run; approve the `release` environment gate when prompted.
+4. Sign and push tag: `git tag -s v1.0.0 -m v1.0.0 && git push origin main v1.0.0`.
+5. Watch the GitHub Actions run. It releases without asking for an approval unless a required reviewer is set on the `release` environment.
 6. `release.yml` publishes via OIDC + uploads SBOM + creates the GitHub Release.
 7. Verify `npm install browxai@1.0.0` from a clean machine. Run `npm audit signatures`.
 8. After the first OIDC publish succeeds, enable "Require 2FA and disallow tokens" on every published package on the npm side.

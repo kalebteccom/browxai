@@ -44,6 +44,18 @@ surface" covers.
 - In Windows Settings, `Apply` and `Discard` are enabled while you type in a text setting. A switch the settings refuse goes back. Health `Refresh` no longer stays on `Loading`. Import and Adopt show their values in every pane, and a command line or MCP client change survives a reload of the panes. The apply and TPM reset dialogs can't be closed while they write. The setup wizard's controls are enabled again after a step that ran while they were drawn, and a second click on a running action does nothing.
 - The Windows app's Health pane shows a blocking finding's severity in the red status colour, and MCP Clients shows its error text in a defined colour. Both asked for a colour the app did not define. Rows inside a settings card no longer draw a second border.
 - Opening a second artifact in the replay player removes the first one's stage and listeners. A click on a network or console row during playback now lands, because a panel redraws only when its rows change.
+- On an X11 display that cannot report idle time, the Linux desktop helper refuses input with `linux-app-x11-idle-unavailable`. It treated the person as away and typed over them. `BROWX_DESKTOP_HUMAN_IDLE_MS=0` turns the pause off, on Wayland too.
+- A macOS desktop screenshot of a window that is gone returns `desktop-window-not-found`. It could return another window of the same app.
+- A release tag that is not on `main`, or that differs from the package version, fails before anything is built. `scripts/release.sh` pushes only the tag it made.
+- The release documentation no longer says that a person approves each release. The `release` environment has no required reviewer.
+
+### Security
+
+- The macOS desktop helper's peer check is stricter. Update the app.
+- The macOS app build checks the bundled Node against the SHA-256 committed in `packaging/node-pins.json`. It compared the download with a checksum file from the same server.
+- The release workflow no longer installs the newest npm CLI in the jobs that hold the OIDC token. They use the npm of an exactly pinned Node release.
+- Every release job that ships `dist` checks it against the digest the reproducibility job recorded, and an unexpected file in the artifact fails the release. The SBOM job runs with read access, and a separate job creates the GitHub Release after the reproducibility check.
+- `browxai runtime update` gives up on a provenance document over 1 MiB.
 
 ## [0.35.0] - 2026-12-23
 
