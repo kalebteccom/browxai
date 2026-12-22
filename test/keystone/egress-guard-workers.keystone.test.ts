@@ -322,7 +322,16 @@ describe("a service worker registered before the guard, as in a reused profile",
     expect(hits.swrebind).toBe(1);
     await egress.idle();
     await waitFor(() => page.url() === "about:blank", { what: "the page reset" });
-    await page.goto(url("localhost", "/"));
+    // The worker path resets the page too, and can do it after the response
+    // path already has, so the next navigation may be interrupted once.
+    await waitFor(
+      () =>
+        page.goto(url("localhost", "/")).then(
+          () => true,
+          () => false,
+        ),
+      { what: "a navigation after the last reset" },
+    );
     await waitFor(
       async () =>
         (await page.evaluate(() => navigator.serviceWorker.getRegistrations())).length === 0,
