@@ -2048,7 +2048,9 @@ not held, so its first requests can leave before the guard is in place.
 
 **The lookup.** The guard resolves names through c-ares (`dns.Resolver`, A and AAAA), off
 the libuv thread pool that file and crypto work share. A family whose query fails while
-the other answers adds nothing; both failing refuses the request. c-ares does not apply the
+the other answers adds nothing. When both fail with an error (`SERVFAIL`, `REFUSED`, no
+server listening), the name is resolved again through `getaddrinfo`, and the request is
+refused only if that fails too. A c-ares timeout refuses at once. c-ares does not apply the
 `resolv.conf` search list, NSS or mDNS, and Chromium's resolver does, so a name c-ares has
 no record for (`redis`, `kubernetes.default`, `metadata`) is resolved again through
 `getaddrinfo` (`dns.lookup`), which applies them, at most two at a time per session. The
@@ -2057,7 +2059,7 @@ finds an address for is refused, since Chromium might still find one nobody chec
 With the private network allowed it passes, and the connection check sees where the
 browser went. Each stage runs at most 16 (c-ares) or 2 (getaddrinfo) lookups at once
 with at most 256 or 64 waiting. A lookup that waits more than 5 s for a slot, finds the
-queue full, has no answer 2 s after it starts, or fails any other way, refuses the
+queue full, has no answer 2 s after it starts, or fails in `getaddrinfo`, refuses the
 request, and that outcome is never cached. Answers are cached for 10 seconds.
 `localhost` and `*.localhost` are never looked up. The bare name `metadata` is always
 refused, like `metadata.google.internal` and `metadata.goog`.

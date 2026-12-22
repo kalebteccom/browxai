@@ -5,6 +5,7 @@ import {
   connectionVerdict,
   describeEgressPolicy,
   hostAllowed,
+  LookupFailed,
   LookupTimeout,
   networkUrl,
   refusalLine,
@@ -210,7 +211,18 @@ describe("resolvedVerdict", () => {
     const v = await resolvedVerdict("http://slow.example/", BASE_EGRESS_POLICY, slow);
     expect(v).toMatchObject({ via: "timeout", addressClass: null });
     expect(refusalLine(v!)).toBe(
-      "egress-guard: refused http://slow.example, whose name did not resolve within 2 s (the guard refuses a lookup it cannot finish)",
+      "egress-guard: refused http://slow.example, whose name did not resolve in time (the guard refuses a lookup it cannot finish)",
+    );
+  });
+
+  it("refuses a lookup that failed, and does not call it a timeout", async () => {
+    const broken = async (h: string): Promise<string[]> => {
+      throw new LookupFailed(h);
+    };
+    const v = await resolvedVerdict("http://broken.example/", BASE_EGRESS_POLICY, broken);
+    expect(v).toMatchObject({ via: "failed", addressClass: null });
+    expect(refusalLine(v!)).toBe(
+      "egress-guard: refused http://broken.example, whose DNS lookup failed (the resolver returned an error, so the guard cannot tell where the name goes)",
     );
   });
 

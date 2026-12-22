@@ -109,17 +109,18 @@ export function hostAllowed(host: string, policy: EgressPolicy): boolean {
 
 /** What the guard found wrong with a request. */
 export interface EgressVerdict {
-  /** The address class refused; null when the name did not resolve in time. */
+  /** The address class refused; null when the lookup gave no address. */
   readonly addressClass: AddressClass | null;
   /** How it was found: the URL names the address, a DNS answer, the address
-   *  the browser actually connected to, or a lookup that ran out of time (the
-   *  guard fails closed on it). */
-  readonly via: "address" | "dns" | "connection" | "timeout" | "unresolved";
+   *  the browser actually connected to, or a lookup that ran out of time or
+   *  failed (the guard fails closed on both). */
+  readonly via: "address" | "dns" | "connection" | "timeout" | "failed" | "unresolved";
   /** `scheme://host[:port]` of the refused request, as the request named it. */
   readonly target: string;
 }
 
-/** Longest a pre-flight lookup may take. Past it the request is refused. */
+/** Longest a pre-flight lookup may take once it runs, per stage. Past it the
+ *  request is refused. */
 export const LOOKUP_TIMEOUT_MS = 2000;
 
 const NETWORK_SCHEMES = new Set(["http:", "https:", "ws:", "wss:", "ftp:"]);
@@ -160,7 +161,7 @@ export function addressVerdict(rawUrl: string, policy: EgressPolicy): EgressVerd
 
 /** Resolves a hostname to every address it has: an empty list when the name
  *  does not exist, a rejection with {@link LookupTimeout} when the answer did
- *  not come in time. */
+ *  not come in time, or with {@link LookupFailed} when no resolver could say. */
 export type HostLookup = (hostname: string) => Promise<string[]>;
 
 /** A lookup that ran out of time. The guard refuses the request. */
@@ -171,12 +172,20 @@ export class LookupTimeout extends Error {
   }
 }
 
+/** A lookup every resolver answered with an error. The guard refuses the request. */
+export class LookupFailed extends Error {
+  constructor(host: string) {
+    super(`lookup of ${host} failed`);
+    this.name = "LookupFailed";
+  }
+}
+
 /** The refusal for `rawUrl` from its host and the addresses its name resolves
  *  to, or null. With the private network denied, a name the guard finds no
  *  address for is refused. Otherwise it passes here: the browser's own
  *  lookup then fails, or the connection check catches where it went. A lookup
- *  that times out refuses. A name that always means this machine is not looked
- *  up. The name keeps a trailing dot, so it is resolved as absolute. */
+ *  that times out or fails refuses. A name that always means this machine is not
+ *  looked up. The name keeps a trailing dot, so it is resolved as absolute. */
 export async function resolvedVerdict(
   rawUrl: string,
   policy: EgressPolicy,
@@ -193,6 +202,9 @@ export async function resolvedVerdict(
   } catch (err) {
     if (err instanceof LookupTimeout) {
       return { addressClass: null, via: "timeout", target: targetOf(url) };
+    }
+    if (err instanceof LookupFailed) {
+      return { addressClass: null, via: "failed", target: targetOf(url) };
     }
     addresses = [];
   }
@@ -229,6 +241,7 @@ const VIA_TEXT: Record<EgressVerdict["via"], string> = {
   dns: "resolves to",
   connection: "connected to",
   timeout: "did not resolve in time",
+  failed: "failed to resolve",
   unresolved: "did not resolve",
 };
 
@@ -238,8 +251,11 @@ export function refusalLine(v: EgressVerdict): string {
   if (v.via === "unresolved") {
     return `egress-guard: refused ${v.target}, whose name the guard could not resolve (${DENY_PRIVATE_NETWORK_ENV} is on, so an unchecked name is refused; the operator can list the host in ${EGRESS_ALLOW_HOSTS_ENV})`;
   }
+  if (v.via === "failed") {
+    return `egress-guard: refused ${v.target}, whose DNS lookup failed (the resolver returned an error, so the guard cannot tell where the name goes)`;
+  }
   if (v.addressClass === null) {
-    return `egress-guard: refused ${v.target}, whose name did not resolve within ${LOOKUP_TIMEOUT_MS / 1000} s (the guard refuses a lookup it cannot finish)`;
+    return `egress-guard: refused ${v.target}, whose name did not resolve in time (the guard refuses a lookup it cannot finish)`;
   }
   const hint =
     v.addressClass === LOOPBACK_OR_PRIVATE

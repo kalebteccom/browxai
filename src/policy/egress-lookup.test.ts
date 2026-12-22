@@ -8,7 +8,7 @@ import {
   parseHostsFile,
   resolveBoth,
 } from "./egress-lookup.js";
-import { LookupTimeout } from "./egress-policy.js";
+import { LookupFailed, LookupTimeout } from "./egress-policy.js";
 
 const noHosts = () => "";
 const never = () => new Promise<string[]>(() => undefined);
@@ -126,9 +126,33 @@ describe("egressLookup", () => {
     expect(await viaFallback).toBeInstanceOf(LookupTimeout);
   });
 
-  it("treats a resolver error as a timeout", async () => {
-    const lookup = egressLookup({ resolve: () => fail("ECONNREFUSED"), hostsFile: noHosts });
+  it.each(["ESERVFAIL", "EREFUSED", "ECONNREFUSED"])(
+    "asks getaddrinfo when c-ares fails with %s",
+    async (code) => {
+      const fallback = vi.fn(async () => ["10.0.0.5"]);
+      const lookup = egressLookup({ resolve: () => fail(code), fallback, hostsFile: noHosts });
+      expect(await lookup("wiki.corp.example")).toEqual(["10.0.0.5"]);
+      expect(fallback).toHaveBeenCalledWith("wiki.corp.example");
+    },
+  );
+
+  it("rejects as failed, never as timed out, when getaddrinfo fails too, and does not cache it", async () => {
+    let down = true;
+    const lookup = egressLookup({
+      resolve: () => fail("ESERVFAIL"),
+      fallback: () => (down ? fail("EAI_AGAIN") : Promise.resolve(["93.184.216.34"])),
+      hostsFile: noHosts,
+    });
+    await expect(lookup("a.example")).rejects.toBeInstanceOf(LookupFailed);
+    down = false;
+    expect(await lookup("a.example")).toEqual(["93.184.216.34"]);
+  });
+
+  it("treats c-ares's own timeout as a timeout, without asking getaddrinfo", async () => {
+    const fallback = vi.fn(async () => ["93.184.216.34"]);
+    const lookup = egressLookup({ resolve: () => fail("ETIMEOUT"), fallback, hostsFile: noHosts });
     await expect(lookup("a.example")).rejects.toBeInstanceOf(LookupTimeout);
+    expect(fallback).not.toHaveBeenCalled();
   });
 
   it("starts the deadline when a lookup runs, not when it queues", async () => {

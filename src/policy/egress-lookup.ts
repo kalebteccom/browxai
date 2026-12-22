@@ -5,20 +5,28 @@
 // resolv.conf search list, NSS, or mDNS, and Chromium's resolver does, so a
 // name c-ares has no record for (`redis`, `kubernetes.default`, `metadata`)
 // goes on to `dns.lookup` (getaddrinfo), which does, with a lower cap of its
-// own since it runs on that pool. The hosts file is read directly first, so
-// a mapped dev name resolves without either.
+// own since it runs on that pool. A c-ares query that errors (SERVFAIL, REFUSED,
+// no server listening) goes there too: c-ares reads only resolv.conf, and the
+// system resolver may have another way to ask (a VPN's split DNS). The hosts
+// file is read directly first, so a mapped dev name resolves without either.
 //
 // Each stage has a cap on lookups running, a bounded queue, and a bound on the
 // time a lookup may wait in that queue. The 2 s answer deadline starts when a
 // lookup starts running, so a queue that drains slowly does not fail
-// requests that were fine; a full queue, a wait past the queue bound, a
-// timeout, or a failure other than "no such name" rejects with
-// `LookupTimeout`, and the guard refuses the request. A lookup whose caller
-// gave up never runs. Failures are never cached; answers are, briefly.
+// requests that were fine; a full queue, a wait past the queue bound, or a
+// timeout rejects with `LookupTimeout`, and an error from getaddrinfo other
+// than "no such name" with `LookupFailed`. The guard refuses the request on
+// both. A lookup whose caller gave up never runs. Failures are never cached;
+// answers are, briefly.
 
 import { readFileSync } from "node:fs";
 import { lookup as dnsLookup, Resolver } from "node:dns/promises";
-import { LOOKUP_TIMEOUT_MS, LookupTimeout, type HostLookup } from "./egress-policy.js";
+import {
+  LOOKUP_TIMEOUT_MS,
+  LookupFailed,
+  LookupTimeout,
+  type HostLookup,
+} from "./egress-policy.js";
 
 /** How long an answer is reused. Short: a stale answer only weakens the
  *  pre-flight, and the connection check still sees where the browser went. */
@@ -55,8 +63,8 @@ export function parseHostsFile(text: string): Map<string, string[]> {
   return out;
 }
 
-const isNoSuchName = (err: unknown): boolean =>
-  NO_SUCH_NAME.has(String((err as { code?: string }).code));
+const codeOf = (err: unknown): string => String((err as { code?: string }).code);
+const isNoSuchName = (err: unknown): boolean => NO_SUCH_NAME.has(codeOf(err));
 
 /** Every address `host` has in DNS through c-ares. A family with no record,
  *  or one whose query failed while the other answered, adds nothing; both
@@ -153,7 +161,8 @@ async function getaddrinfo(host: string): Promise<string[]> {
 }
 
 /** A session's lookup: hosts file, then c-ares, then getaddrinfo for a name
- *  c-ares has no record for. Fails closed; see the file head. */
+ *  c-ares has no record for or could not ask about. Fails closed; see the file
+ *  head. */
 export function egressLookup(deps: LookupDeps = {}): HostLookup {
   const now = deps.now ?? Date.now;
   const timeoutMs = deps.timeoutMs ?? LOOKUP_TIMEOUT_MS;
@@ -193,10 +202,19 @@ export function egressLookup(deps: LookupDeps = {}): HostLookup {
     try {
       return await limiter.run(key, () => withDeadline(key, timeoutMs, fn(host)));
     } catch (err) {
-      // Anything but "no such name" leaves the guard unable to say where the
-      // name goes, so it is a refusal.
+      // c-ares has a timeout of its own, as long as the deadline above, and
+      // either can fire first.
       if (err instanceof LookupTimeout) throw err;
-      throw new LookupTimeout(key);
+      throw codeOf(err) === "ETIMEOUT" ? new LookupTimeout(key) : new LookupFailed(key);
+    }
+  };
+  /** c-ares's answer, empty when it has no record or its query errored. */
+  const askCares = async (key: string, host: string): Promise<string[]> => {
+    try {
+      return await stage(primary, key, resolve, host);
+    } catch (err) {
+      if (err instanceof LookupFailed) return [];
+      throw err;
     }
   };
   return async (host) => {
@@ -205,7 +223,7 @@ export function egressLookup(deps: LookupDeps = {}): HostLookup {
     if (mapped) return mapped;
     const hit = cache.get(host);
     if (hit && now() - hit.at < LOOKUP_TTL_MS) return hit.answer;
-    let answer = await stage(primary, key, resolve, host);
+    let answer = await askCares(key, host);
     if (answer.length === 0) answer = await stage(secondary, key, fallback, host);
     if (cache.size > 512) cache.clear();
     cache.set(host, { at: now(), answer });
