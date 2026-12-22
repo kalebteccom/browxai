@@ -69,6 +69,7 @@ surface" covers.
 
 ### Fixed
 
+- A `perf_start` or `coverage_start` the browser refuses removes the event listeners it added and stops the coverage it began, and `perf_stop`, `layout_thrash_trace` and `perf_audit` clear their 30-second timer.
 - Closing a session with `recordVideo` removes Playwright's own copy of the video from `<workspace>/videos/.staging/` once yours is written. Before, every recording stayed on disk twice.
 - `extensions_install`, `extensions_reload` and `extensions_uninstall` close the restarted browser when a later step fails or the session was closed meanwhile, and two of them on one session run one after the other. Before, that browser kept running with the profile locked until the server stopped.
 - An attached session that fails to open closes the tab it opened in your Chrome and gives its lease back, and one that lost its lease to the idle limit still closes its tab when it ends. Before, those tabs stayed open, and a failed attach held a pool slot for up to 5 minutes.

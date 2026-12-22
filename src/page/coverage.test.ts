@@ -1,5 +1,7 @@
+import { EventEmitter } from "node:events";
+import type { CDPSession } from "playwright-core";
 import { describe, it, expect } from "vitest";
-import { parseJsCoverage, parseCssCoverage } from "./coverage.js";
+import { CoverageTrackerState, parseJsCoverage, parseCssCoverage } from "./coverage.js";
 
 describe("parseJsCoverage", () => {
   it("treats a count:1 function's nested 0-count blocks as dead", () => {
@@ -96,5 +98,23 @@ describe("parseCssCoverage", () => {
     );
     expect(r[0]!.url).toBe("inline:s2");
     expect(r[0]!.totalBytes).toBe(30);
+  });
+});
+
+describe("CoverageTrackerState start that fails halfway", () => {
+  it("stops the JS coverage it started and leaves no listener behind", async () => {
+    const sent: string[] = [];
+    const cdp = Object.assign(new EventEmitter(), {
+      send: async (method: string) => {
+        sent.push(method);
+        if (method === "CSS.startRuleUsageTracking") throw new Error("CSS agent not enabled");
+        return {};
+      },
+    });
+    const state = new CoverageTrackerState();
+    await expect(state.start(cdp as unknown as CDPSession)).rejects.toThrow("not enabled");
+    expect(sent.at(-1)).toBe("Profiler.stopPreciseCoverage");
+    expect(cdp.listenerCount("CSS.styleSheetAdded")).toBe(0);
+    expect(state.isRunning()).toBe(false);
   });
 });

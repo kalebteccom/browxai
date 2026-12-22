@@ -16,6 +16,7 @@ import type { CDPSession } from "playwright-core";
 import { writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import type { TraceEvent } from "./perf.js";
+import { traceFlushed } from "../util/deadline.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
 
 /** Default categories for the focused trace — same set DevTools uses when
@@ -105,7 +106,7 @@ async function collectTraceEvents(cdp: CDPSession, durationMs: number): Promise<
       complete = res;
     });
     await cdp.send("Tracing.end").catch(() => undefined);
-    await Promise.race([completionPromise, new Promise<void>((res) => setTimeout(res, 30_000))]);
+    await traceFlushed(completionPromise);
   } finally {
     try {
       cdp.off("Tracing.dataCollected", onData);

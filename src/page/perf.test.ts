@@ -55,6 +55,33 @@ describe("PerfTracingState — start/stop lifecycle", () => {
     expect(traceConfig.includedCategories).toEqual(DEFAULT_TRACE_CATEGORIES);
   });
 
+  it("a start the browser refuses leaves no listener behind", async () => {
+    const { cdp } = fakeCdp();
+    cdp.send.mockRejectedValueOnce(new Error("Tracing has already been started"));
+    const state = new PerfTracingState();
+    await expect(state.start(cdp as never)).rejects.toThrow("already been started");
+    expect(cdp._listenerCount("Tracing.dataCollected")).toBe(0);
+    expect(cdp._listenerCount("Tracing.tracingComplete")).toBe(0);
+    expect(state.isRunning()).toBe(false);
+  });
+
+  it("stop leaves no timer running", async () => {
+    vi.useFakeTimers();
+    try {
+      const { cdp } = fakeCdp();
+      cdp.send.mockImplementation(async (method: string) => {
+        if (method === "Tracing.end") await cdp._emit("Tracing.tracingComplete", {});
+        return {};
+      });
+      const state = new PerfTracingState();
+      await state.start(cdp as never);
+      await state.stop(cdp as never);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stop returns the buffered events, clears state and tears the listeners down", async () => {
     const { cdp } = fakeCdp();
     const state = new PerfTracingState();

@@ -28,6 +28,7 @@
 // times.
 
 import type { CDPSession } from "playwright-core";
+import { traceFlushed } from "../util/deadline.js";
 import { DEFAULT_TRACE_CATEGORIES, type TraceEvent } from "./perf-trace-io.js";
 import {
   MAX_CAPTURE_LIMITS_MB,
@@ -147,13 +148,19 @@ export class PerfTracingState {
     // Tracing.start with traceConfig — pass `includedCategories` for fine
     // control. CDP also accepts a comma-separated `categories` string for
     // legacy; the typed `traceConfig` is the supported shape.
-    await cdp.send("Tracing.start", {
-      transferMode: "ReportEvents",
-      traceConfig: {
-        recordMode: "recordContinuously",
-        includedCategories: [...categories],
-      },
-    });
+    try {
+      await cdp.send("Tracing.start", {
+        transferMode: "ReportEvents",
+        traceConfig: {
+          recordMode: "recordContinuously",
+          includedCategories: [...categories],
+        },
+      });
+    } catch (err) {
+      // No trace runs, so no stop would take the listeners off.
+      this.dropListeners();
+      throw err;
+    }
     this.running = true;
     return { categories: [...categories], restarted };
   }
@@ -214,9 +221,7 @@ export class PerfTracingState {
     );
   }
 
-  /** Forget a trace that passed its limit. `Tracing.end` was already sent
-   *  when it did, so only the listeners and the state are cleared. */
-  private dropOverflowed(): void {
+  private dropListeners(): void {
     for (const off of this.listeners) {
       try {
         off();
@@ -225,6 +230,12 @@ export class PerfTracingState {
       }
     }
     this.listeners = [];
+  }
+
+  /** Forget a trace that passed its limit. `Tracing.end` was already sent
+   *  when it did, so only the listeners and the state are cleared. */
+  private dropOverflowed(): void {
+    this.dropListeners();
     this.events = [];
     this.overflow = null;
     this.running = false;
@@ -240,20 +251,10 @@ export class PerfTracingState {
     try {
       await cdp.send("Tracing.end").catch(() => undefined);
       // Bounded wait: the `tracingComplete` flush is normally near-instant
-      // but a runaway target shouldn't deadlock us. 30s is generous.
-      await Promise.race([
-        this.completePromise,
-        new Promise<void>((res) => setTimeout(res, 30_000)),
-      ]);
+      // but a runaway target shouldn't deadlock us.
+      await traceFlushed(this.completePromise);
     } finally {
-      for (const off of this.listeners) {
-        try {
-          off();
-        } catch {
-          /* listener removal is best-effort */
-        }
-      }
-      this.listeners = [];
+      this.dropListeners();
       this.completePromise = null;
       this.completeResolve = null;
       this.running = false;

@@ -89,6 +89,15 @@ export function withDeadline<T>(p: Promise<T>, ms: number, label: string): Promi
   });
 }
 
+/** How long a trace may take to send the rest of its events after `Tracing.end`. */
+const TRACE_FLUSH_MS = 30_000;
+
+/** Wait for a trace's `Tracing.tracingComplete`, for at most `TRACE_FLUSH_MS`. Leaves no
+ *  timer behind. Never throws. */
+export async function traceFlushed(complete: Promise<void>): Promise<void> {
+  await withDeadline(complete, TRACE_FLUSH_MS, "trace-flush").catch(() => undefined);
+}
+
 /** How long teardown waits for one answer from a page. */
 export const TEARDOWN_PAGE_CALL_MS = 1_000;
 
