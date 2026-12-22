@@ -28,6 +28,8 @@ services:
         BROWXAI_VERSION: ${BROWXAI_VERSION:?set BROWXAI_VERSION to a published browxai release, for example 0.30.0}
     container_name: browxai-reference
     restart: unless-stopped
+    # The daemon gives session teardown (and its HAR scrub) up to 35 s.
+    stop_grace_period: 40s
 
     # The image's own user, never root. The Playwright image calls it pwuser.
     user: pwuser
