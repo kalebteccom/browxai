@@ -78,13 +78,15 @@ export async function visibleRect(
   cdp: CDPSession,
   backendDOMNodeId: number,
 ): Promise<VisibleRect | null> {
+  let objectId: string | undefined;
   try {
     const { object } = (await cdp.send("DOM.resolveNode", { backendNodeId: backendDOMNodeId })) as {
       object: { objectId?: string };
     };
-    if (!object?.objectId) return null;
+    objectId = object?.objectId;
+    if (!objectId) return null;
     const { result } = (await cdp.send("Runtime.callFunctionOn", {
-      objectId: object.objectId,
+      objectId,
       functionDeclaration: VISIBLE_RECT_FN,
       returnByValue: true,
     })) as { result: { value?: VisibleRect | null } };
@@ -92,6 +94,10 @@ export async function visibleRect(
   } catch {
     // Node detached, no live DOM, etc. Treat as clipped.
     return null;
+  } finally {
+    // The remote object keeps the node alive in the page until it is released or the
+    // document goes away. Not awaited: the rect is ready.
+    if (objectId) void cdp.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
   }
 }
 

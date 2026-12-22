@@ -69,6 +69,7 @@ surface" covers.
 
 ### Fixed
 
+- A bounding-box probe (`snapshot`, `find`, `inspect`, screenshots) releases the page object it resolved. Before, each probe left one behind that kept its element in the page's memory until the next navigation.
 - `page_archive` and `element_export` in single-file mode count in `resourceCount` only the resources they inlined. Before, a reference left out by a rewrite cap or not found in the HTML counted as inlined; it now counts in `droppedCount`, with a warning. When the HTML alone is over `maxSizeMb`, a resource the HTML does not reference is no longer reported as left out for size.
 - `get_config` sets `pluginsPendingRestart` only when the declared plugins changed since the server started. Before, it stayed set through every restart for a plugin that failed to load, that only `plugins.json` names, or that `plugins.json` disables and `BROWX_PLUGINS` names. Its `persisted` list now holds what a restart would try to load.
 - `page_archive` and `element_export` rewrite asset references in one pass over the HTML, so a page with many resources no longer stalls the daemon. A reference that also occurs inside an inlined `data:` URI or a written asset path no longer corrupts it. The rewrite is capped: a reference over 8,192 characters, references past 524,288 characters in total, and any HTML after 2,000,000 matches keep their original URLs, and the result carries a warning. Before, there was no cap.
