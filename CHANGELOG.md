@@ -69,6 +69,7 @@ surface" covers.
 
 ### Fixed
 
+- A `route`, `route_queue` or `open_session({ hars })` interception that the browser refuses (a `status` it does not accept, a content type with a line break) aborts that request and logs why. Before, the refusal was an unhandled rejection and ended the server with every session in it.
 - A clipboard tool, password manager CLI or Windows pipe helper that quits before it reads its input no longer ends the server. The call reports the exit code.
 - A bounding-box probe (`snapshot`, `find`, `inspect`, screenshots) releases the page object it resolved. Before, each probe left one behind that kept its element in the page's memory until the next navigation.
 - `page_archive` and `element_export` in single-file mode count in `resourceCount` only the resources they inlined. Before, a reference left out by a rewrite cap or not found in the HTML counted as inlined; it now counts in `droppedCount`, with a warning. When the HTML alone is over `maxSizeMb`, a resource the HTML does not reference is no longer reported as left out for size.

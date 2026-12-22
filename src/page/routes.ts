@@ -15,6 +15,7 @@
 // per route, unless the spec carries `allowExecutable`.
 
 import type { Page, Route } from "playwright-core";
+import { log } from "../util/logging.js";
 import { isDataResourceType } from "./fulfil-policy.js";
 import type {
   RouteInstalled,
@@ -58,6 +59,21 @@ async function fulfil(route: Route, r: RouteResponse): Promise<void> {
   });
 }
 
+/** Run a route handler so that it never rejects. Playwright awaits it from an event
+ *  with no catch, so a rejection would be an unhandled one and end the server: a
+ *  browser that refuses the canned response (a status it does not accept), or a page
+ *  that closed under a delayed one. The request then fails in the page. */
+export async function answerRoute(route: Route, answer: () => Promise<void>): Promise<void> {
+  try {
+    await answer();
+  } catch (err) {
+    log.warn("route: could not answer a request, so it was aborted", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    await route.abort().catch(() => undefined);
+  }
+}
+
 interface ActiveRoute {
   url: string;
   handler: (route: Route) => Promise<void>;
@@ -93,17 +109,18 @@ export class RouteRegistry {
     const entry: ActiveRoute = {
       url: spec.urlPattern,
       skippedExecutable: 0,
-      handler: async (route: Route): Promise<void> => {
-        const request = route.request();
-        if (spec.method && request.method().toUpperCase() !== spec.method.toUpperCase()) {
-          return route.fallback();
-        }
-        if (!spec.allowExecutable && !isDataResourceType(request.resourceType())) {
-          entry.skippedExecutable++;
-          return route.fallback();
-        }
-        await respond(route);
-      },
+      handler: (route: Route): Promise<void> =>
+        answerRoute(route, async () => {
+          const request = route.request();
+          if (spec.method && request.method().toUpperCase() !== spec.method.toUpperCase()) {
+            return route.fallback();
+          }
+          if (!spec.allowExecutable && !isDataResourceType(request.resourceType())) {
+            entry.skippedExecutable++;
+            return route.fallback();
+          }
+          await respond(route);
+        }),
     };
     await page.route(spec.urlPattern, entry.handler);
     this.routes.set(key, entry);

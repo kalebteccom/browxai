@@ -38,6 +38,7 @@
 import { existsSync, mkdirSync, statSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import type { BrowserContext, Route } from "playwright-core";
+import { answerRoute } from "./routes.js";
 import { isDataResourceType, type FulfilScope } from "./fulfil-policy.js";
 import { trackHarRecording, untrackHarRecording } from "./har-active.js";
 import { HarRecordingBudget, watchHarBudget, type HarBudgetExceeded } from "./har-budget.js";
@@ -579,8 +580,9 @@ export function readHarIfSmall(
  *  every other request falls back into the HAR routes. Exported for the unit
  *  test. */
 export async function harReplayGuard(route: Route): Promise<void> {
-  if (isDataResourceType(route.request().resourceType())) return route.fallback();
-  return route.continue();
+  return answerRoute(route, () =>
+    isDataResourceType(route.request().resourceType()) ? route.fallback() : route.continue(),
+  );
 }
 
 /** Apply replay HAR(s) to a live context. Each file is wired with
