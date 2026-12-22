@@ -900,7 +900,7 @@ Composed predicate check over caller-supplied data. **Fixed vocabulary, NOT arbi
 
 The `predicate.kind` enum:
 
-- Leaves: `equals`, `notEquals`, `contains`, `notContains`, `gt`, `lt`, `gte`, `lte`, `between`, `matches` (regex string), `exists`.
+- Leaves: `equals`, `notEquals`, `contains`, `notContains`, `gt`, `lt`, `gte`, `lte`, `between`, `matches` (regex string, stopped after 250 ms on one text and reported as a failure), `exists`.
 - Combinators: `and`, `or`, `not` (recursive; combinators take a `predicates` array of child predicates).
 
 Each leaf carries `{kind, key, value}` (or `{kind, key, lo, hi}` for `between`). `key` is a dotted accessor (e.g. `"actionResult.element.value"`, `"snapshot.warnings.length"`) and **must start with an allow-listed root**: `actionResult`, `snapshot`, `element`, `value`, `expect`. The `.length` suffix over an array or string returns the numeric length.

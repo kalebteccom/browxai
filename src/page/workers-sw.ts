@@ -33,6 +33,7 @@ import { docsUrl } from "../util/docs-links.js";
 import { PLAIN_CUT, type TextCut } from "../util/frame-cap.js";
 import { invariant } from "../util/invariant.js";
 import { isDataResourceType, type FulfilScope } from "./fulfil-policy.js";
+import { testBounded } from "../util/bounded-regex.js";
 import { globToRegex } from "./ws-interactive.js";
 import type { SwFetchInterceptSpec, WorkerListing, WorkerMessage } from "./workers-types.js";
 import { clipWorkerData } from "./workers-page.js";
@@ -79,6 +80,16 @@ const SW_URL_MAX = 64;
 function dispatchSwMessage(data: string): boolean {
   self.dispatchEvent(new MessageEvent("message", { data }));
   return true;
+}
+
+/** Whether an interceptor's pattern matches. The page picks the URL, so a match that takes
+ *  too long counts as none and the request goes to the network. */
+function matchesUrl(re: RegExp, url: string): boolean {
+  try {
+    return testBounded(re, url);
+  } catch {
+    return false;
+  }
 }
 
 export class WorkersSwChannel {
@@ -182,7 +193,7 @@ export class WorkersSwChannel {
    *  type, the skip is counted on it and the request continues to the network. */
   private interceptorFor(e: PausedRequest): ActiveFetchIntercept | undefined {
     for (const ic of this.fetchInterceptors.values()) {
-      if (!ic.regex.test(e.request.url)) continue;
+      if (!matchesUrl(ic.regex, e.request.url)) continue;
       if (ic.allowExecutable || isDataResourceType(e.resourceType)) return ic;
       ic.skippedExecutable++;
       return undefined;
