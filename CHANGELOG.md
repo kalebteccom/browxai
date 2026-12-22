@@ -58,6 +58,7 @@ surface" covers.
 
 ### Changed
 
+- `text_search` checks the visibility of its matches in parallel, `find` tokenises the query once per call, and the DOM walk behind `snapshot` no longer rewrites the full text of a large container to name it. Results are unchanged.
 - `start_har`, `stop_har` and `open_session({ har })` record through Playwright's `tracing.startHar`. `stop_har` now writes and scrubs the file at once and frees the recorder, for an `open_session({ har })` recording too, and `finalizesOn` is `"stop_har"`. Before, the file was written only at `close_session`, and `stop_har` removed every route of the context, including ones set with `route`.
 - A permission, notification or fs-picker call refused for its payload is recorded with `handledAs: "refused"`, and under a `raise` policy the action fails. Before, it left no record and the action reported success.
 - Heap snapshots, traces, downloads and HAR recordings have byte limits, set with `BROWX_HEAP_SNAPSHOT_MAX_MB` (default and maximum 480), `BROWX_PERF_TRACE_MAX_MB` (default 256, maximum 384), `BROWX_DOWNLOAD_MAX_MB` (default 1024, maximum 65536) and `BROWX_HAR_RECORD_MAX_MB` (default 256, maximum 384). They are read from the server's environment, and `set_config` cannot change them.

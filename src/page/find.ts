@@ -615,6 +615,16 @@ function bareToken(t: string): string {
   return chars.slice(start, end).join("");
 }
 
+/** `bareToken` over a query, once per tokenised query: scoring runs per node and
+ *  the query is the same for all of them. */
+const bareQueries = new WeakMap<readonly string[], string[]>();
+
+function bareQuery(qTokens: readonly string[]): string[] {
+  let bare = bareQueries.get(qTokens);
+  if (!bare) bareQueries.set(qTokens, (bare = qTokens.map(bareToken)));
+  return bare;
+}
+
 /**
  * Accessible name == a contiguous run of query tokens. `find` takes a
  * natural-language phrase, so comparing the name against the *whole* query never
@@ -627,7 +637,7 @@ function scorePhraseMatch(nameLower: string, qTokens: string[]): number {
   const nameTokens = nameLower.split(/\s+/).map(bareToken).filter(Boolean);
   const contentWords = nameTokens.filter(isContentToken).length;
   if (contentWords === 0) return 0;
-  const bare = qTokens.map(bareToken);
+  const bare = bareQuery(qTokens);
   for (let i = 0; i + nameTokens.length <= bare.length; i++) {
     if (nameTokens.every((t, j) => t === bare[i + j])) return 7 + 3 * contentWords;
   }
