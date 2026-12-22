@@ -69,6 +69,7 @@ surface" covers.
 
 ### Fixed
 
+- `browxai serve` logs a connection the system could not accept, for example with no file descriptor left, and goes on. Before, the second such failure ended the daemon.
 - The stdio server stops, closing its sessions and browser, when its MCP client goes away: at once when standard output closes, and when standard input closes, after it has written the answers it still owes, for at most 30 seconds. Before, a client that was killed left the server and its browser running, and writing to the closed pipe ended the server without closing its sessions.
 - An error nothing caught no longer ends the server on the spot. A failed operation nobody waits for is logged and the server goes on. After an uncaught exception the server closes its sessions, which scrubs a HAR being recorded, and exits 1 within 35 seconds. The stdio server also gets the 35-second limit on a stop by signal, and exits at once on a second signal. Before, one stray failure ended every session, and a stuck page could hold a stdio server's stop for ever.
 - Closing an attached session removes its dialog, download, console and new-page listeners from your Chrome, and an attached session that fails to open removes them too. Before, while another attached session kept the connection open, the closed one went on answering dialogs with its own policy and cancelling downloads.
