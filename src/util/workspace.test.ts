@@ -584,11 +584,20 @@ describe("saved auth states and session artifacts", () => {
     }
   });
 
-  it("refuses to read a file under .artifacts/", () => {
-    for (const p of [".artifacts/s1/note.txt", "a/../.artifacts/s1/note.txt", ".ARTIFACTS/s1"])
+  it("refuses to read or write a file under .artifacts/", () => {
+    for (const p of [
+      ".artifacts/s1/note.txt",
+      ".artifacts/s1/new.pdf",
+      "a/../.artifacts/s1/note.txt",
+      ".ARTIFACTS/s1",
+    ]) {
       expect(() => resolveWorkspaceReadPath(root, p, "upload_file"), p).toThrow(
         /refusing to read .*\.artifacts\//,
       );
+      expect(() => resolveWorkspaceWritePath(root, p, "pdf_save"), p).toThrow(
+        /refusing to write .*\.artifacts\//,
+      );
+    }
   });
 
   it("refuses a symlink inside the workspace that leads into either directory", () => {
@@ -597,7 +606,12 @@ describe("saved auth states and session artifacts", () => {
     symlinkSync(join(root, ".artifacts", "s1"), join(root, "art-alias"));
     for (const p of ["auth-alias/login.json", "login.json", "art-alias/note.txt"])
       expect(() => resolveWorkspaceReadPath(root, p, "drop_files"), p).toThrow(/refusing to read/);
-    for (const p of ["auth-alias/login.json", "login.json", "auth-alias/planted.json"])
+    for (const p of [
+      "auth-alias/login.json",
+      "login.json",
+      "auth-alias/planted.json",
+      "art-alias/note.txt",
+    ])
       expect(() => resolveWorkspaceWritePath(root, p, "dom_export"), p).toThrow(
         /refusing to write/,
       );
@@ -608,6 +622,9 @@ describe("saved auth states and session artifacts", () => {
       join(root, ".auth-states-notes", "a.txt"),
     );
     expect(resolveWorkspaceReadPath(root, ".artifacts-old/a.txt", "t")).toBe(
+      join(root, ".artifacts-old", "a.txt"),
+    );
+    expect(resolveWorkspaceWritePath(root, ".artifacts-old/a.txt", "t")).toBe(
       join(root, ".artifacts-old", "a.txt"),
     );
   });

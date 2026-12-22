@@ -1680,7 +1680,7 @@ path (`pdf_save`, `dom_export`, `element_export`, `page_archive`, `asset_export`
 the backup and temp copies the safe writers put beside a protected file (any name starting
 `<file>.browxai-bak-` or `.<file>.browxai-tmp-` in the workspace root, because a backup holds
 the file's contents and a temp file is renamed over it),
-the `plugins/`, `extensions/`, `profile/`, `profiles/`, `profile-snapshots/` and `.auth-states/` trees, the
+the `plugins/`, `extensions/`, `profile/`, `profiles/`, `profile-snapshots/`, `.auth-states/` and `.artifacts/` trees, the
 `BROWX_DEFAULT_PROFILE` directory and the `chrome-profile/` directory that
 releases before 0.13.0 used for `chrome start`, case-insensitively and after
 resolving symlinks. A write whose real path leaves `$BROWX_WORKSPACE` is refused

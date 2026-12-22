@@ -1967,9 +1967,10 @@ for raw bytes than round-tripping blobs through ref-typed `name_ref` /
 Artifacts live at `$BROWX_WORKSPACE/.artifacts/<sessionId>/<name>`. Names are
 restricted to letters / digits / `._-` only: no path separators, no `..`, no
 leading dot. Workspace-escape is rejected. On POSIX the session directory is
-mode `0700` and each artifact `0600`. Tools that read a path (`upload_file`,
-`drop_files`, a `file:` URL and the rest) refuse `.artifacts/`; read an
-artifact back with `artifact_get`.
+mode `0700` and each artifact `0600`. Tools that read or write a path you give
+(`upload_file`, `drop_files`, a `file:` URL, `pdf_save` and the rest) refuse
+`.artifacts/`; write an artifact with `artifact_save` and read it back with
+`artifact_get`.
 
 **Capacity caps** (per session): **200 entries** AND **50 MiB total**. Past
 either cap the **oldest-write** entry is evicted to make room, so a runaway

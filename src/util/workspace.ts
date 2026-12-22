@@ -425,8 +425,9 @@ export function protectedFileCopy(name: string): string | null {
 // `extensions` is where `extensions_install` loads unpacked extensions from, so
 // only the operator puts code there. `.auth-states` holds the saved cookie and
 // login slots `auth_save` writes; a tool that could overwrite one could plant a
-// session the next `auth_load` restores. `auth_save` writes it on a fixed path
-// and does not go through this list.
+// session the next `auth_load` restores. `.artifacts` holds what `artifact_save`
+// stored, which another tool's output must not replace. `auth_save` and
+// `artifact_save` write on fixed paths and do not go through this list.
 const PROTECTED_DIRS = [
   "plugins",
   "profile",
@@ -435,6 +436,7 @@ const PROTECTED_DIRS = [
   "chrome-profile",
   "extensions",
   ".auth-states",
+  ".artifacts",
 ];
 
 /** Hops `realish` follows through dangling links before it stops. */
