@@ -69,6 +69,7 @@ surface" covers.
 
 ### Fixed
 
+- `extensions_install`, `extensions_reload` and `extensions_uninstall` close the restarted browser when a later step fails or the session was closed meanwhile, and two of them on one session run one after the other. Before, that browser kept running with the profile locked until the server stopped.
 - An attached session that fails to open closes the tab it opened in your Chrome and gives its lease back, and one that lost its lease to the idle limit still closes its tab when it ends. Before, those tabs stayed open, and a failed attach held a pool slot for up to 5 minutes.
 - An `open_session` that fails after its browser launched, for example on a malformed `storageState`, closes that browser. Before, each failed open left one running with its profile locked until the server stopped.
 - A browser profile counts as in use from before its browser launches until it has closed. Before, two `open_session` calls at the same time could both launch on one profile, and a profile whose session was still closing was reported as held by a Chrome outside the server.

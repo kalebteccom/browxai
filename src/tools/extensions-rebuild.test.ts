@@ -50,6 +50,7 @@ const deps = {
   workspace: {},
   opts: { headless: false },
   resolvedConfig: {},
+  isOpen: () => true,
 } as unknown as ExtensionRebuildDeps;
 
 describe("rebuildPersistentForExtensions — channel", () => {
@@ -121,5 +122,56 @@ describe("rebuildPersistentForExtensions, egress guard", () => {
       managed.relaunched = null;
       guard.fail = false;
     }
+  });
+});
+
+describe("rebuildPersistentForExtensions, a relaunched browser nobody would close", () => {
+  /** A relaunched browser whose wiring stops at its first page read. */
+  function relaunch(): ReturnType<typeof vi.fn> {
+    const close = vi.fn().mockResolvedValue(undefined);
+    managed.relaunched = {
+      close,
+      page: () => {
+        throw new Error("Target closed");
+      },
+    } as never;
+    return close;
+  }
+
+  it("closes it when a later wiring step fails, and leaves the entry as it was", async () => {
+    const close = relaunch();
+    try {
+      const { e } = entry("chromium");
+      const before = e.session;
+      await expect(rebuildPersistentForExtensions(e, deps)).rejects.toThrow("Target closed");
+      expect(close).toHaveBeenCalledOnce();
+      expect(e.session).toBe(before);
+    } finally {
+      managed.relaunched = null;
+    }
+  });
+
+  it("launches nothing for a session that is closed by then", async () => {
+    managed.calls = [];
+    const { e, close } = entry("chromium");
+    await expect(
+      rebuildPersistentForExtensions(e, { ...deps, isOpen: () => false }),
+    ).rejects.toThrow(/was closed while its browser restarted/);
+    expect(managed.calls).toEqual([]);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("runs two rebuilds of one session one after the other", async () => {
+    managed.calls = [];
+    const { e, close } = entry("chromium");
+    let release!: () => void;
+    close.mockImplementationOnce(() => new Promise<void>((r) => (release = r)));
+    const first = rebuildPersistentForExtensions(e, deps).catch(() => "first ended");
+    const second = rebuildPersistentForExtensions(e, deps).catch(() => "second ended");
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    release();
+    expect(await Promise.all([first, second])).toEqual(["first ended", "second ended"]);
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(managed.calls).toHaveLength(2);
   });
 });

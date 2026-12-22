@@ -36,6 +36,8 @@ import { applyOverlayHide } from "../helper/overlay-hide.js";
 import { applyStealth } from "../helper/stealth.js";
 import { requireCdp, requirePage } from "../engine/index.js";
 import { log } from "../util/logging.js";
+import { orClose } from "../util/or-close.js";
+import type { BrowserSession } from "../session/types.js";
 import type { CapabilityConfig } from "../util/capabilities.js";
 import type { ConfigStore, ResolvedConfig } from "../util/config-store.js";
 import type { Workspace } from "../util/workspace.js";
@@ -53,7 +55,14 @@ export interface ExtensionRebuildDeps {
   /** The server's egress guard policy. Absent: the session keeps the policy
    *  its guard log already holds. */
   egressPolicy?: EgressPolicy;
+  /** Whether the registry still holds this entry. A session closed while its browser
+   *  restarts was torn down on its old browser, so nothing else closes the new one. */
+  isOpen: (e: SessionEntry) => boolean;
 }
+
+/** The rebuild each session runs now. One at a time: a second one started in the middle
+ *  would launch on a profile the first one's browser holds. */
+const rebuilding = new WeakMap<SessionEntry, Promise<void>>();
 
 /** Rebuild the persistent session's browser context with the entry's current
  *  extension list reflected as launch flags. Closes the existing BrowserSession +
@@ -61,11 +70,25 @@ export interface ExtensionRebuildDeps {
  *  pieces in-place so the registry mapping (sessionId → entry) stays valid. Caller
  *  MUST have verified the entry is `persistent` and not headless (via the
  *  extension-refusal check). */
-export async function rebuildPersistentForExtensions(
+export function rebuildPersistentForExtensions(
   e: SessionEntry,
   deps: ExtensionRebuildDeps,
 ): Promise<void> {
-  const { caps, configStore, workspace, opts, resolvedConfig, egressPolicy } = deps;
+  const run = (): Promise<void> => rebuild(e, deps);
+  const last = rebuilding.get(e);
+  const next = last ? last.then(run, run) : run();
+  rebuilding.set(e, next);
+  return next;
+}
+
+function assertStillOpen(e: SessionEntry, deps: ExtensionRebuildDeps): void {
+  if (deps.isOpen(e)) return;
+  throw new Error(`session "${e.id}" was closed while its browser restarted`);
+}
+
+async function rebuild(e: SessionEntry, deps: ExtensionRebuildDeps): Promise<void> {
+  assertStillOpen(e, deps);
+  const { configStore, workspace, opts, resolvedConfig } = deps;
   const headless = opts.headless ?? resolvedConfig.headless;
   const launchConfig = configStore.resolve();
   const disableWebSecurity = launchConfig.disableWebSecurity === true;
@@ -107,15 +130,24 @@ export async function rebuildPersistentForExtensions(
     ...(channel ? { channel } : {}),
     ...(extensionPaths.length ? { extensionPaths } : {}),
   });
-  // The relaunched browser has none of the egress guard's sessions. Guard it
-  // first, before anything else is wired and before it becomes the entry's session; when that fails, close it, so the
-  // session is left with no browser and never with an unguarded one.
-  try {
-    await installSessionEgressGuard(e, egressPolicy, sess);
-  } catch (err) {
-    await sess.close().catch(() => undefined);
-    throw err;
-  }
+  // When a step fails, or the session was closed meanwhile, the new browser closes too:
+  // the session is left with no browser, and none runs that nothing would close.
+  await orClose(sess, async () => {
+    await wireRelaunched(e, sess, deps);
+    assertStillOpen(e, deps);
+  });
+}
+
+/** Wire the relaunched browser and make it the entry's session. */
+async function wireRelaunched(
+  e: SessionEntry,
+  sess: BrowserSession,
+  deps: ExtensionRebuildDeps,
+): Promise<void> {
+  const { caps, configStore, workspace, egressPolicy } = deps;
+  // The relaunched browser has none of the egress guard's sessions. Guard it first,
+  // before anything else is wired and before it becomes the entry's session.
+  await installSessionEgressGuard(e, egressPolicy, sess);
   // Rebuild the per-session inner pieces. The secrets / dialog policy /
   // device-emulation state survive on the entry (intentional — they are
   // operator-supplied across rebuilds); buffers and refs are replaced

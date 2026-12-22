@@ -64,6 +64,7 @@ export function registerExtensionsTools(
     configStore,
     startOptions: opts,
     resolvedConfig,
+    registry,
   } = host;
 
   // The per-server boundary deps the context rebuild threads in (was the closure
@@ -74,6 +75,7 @@ export function registerExtensionsTools(
     workspace,
     opts,
     resolvedConfig,
+    isOpen: (e) => registry.peek(e.id) === e,
   };
 
   /** Pure refusal check for the extension tools. Returns a typed early-exit
