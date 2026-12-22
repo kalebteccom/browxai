@@ -104,7 +104,7 @@ describe("acquireTarget by default: a fresh tab per session", () => {
     expect(a.targetId).toBe("T2");
     expect(a.created).toBe(true);
     expect(leases.leasedTargets(ENDPOINT)).toEqual(new Set(["T2"]));
-    await releaseTarget(leases, "a", a.page);
+    await releaseTarget(leases, "a", a);
     expect(operatorTab.close).not.toHaveBeenCalled();
   });
 
@@ -210,9 +210,39 @@ describe("releaseTarget", () => {
     const src = created ? source([], [target("T1", page)]) : source([target("T1", page)]);
     const acquired = await acquireTarget(leases, src, { sessionId: "a", endpoint: ENDPOINT });
     expect(acquired.created).toBe(created);
-    await releaseTarget(leases, "a", acquired.page);
+    await releaseTarget(leases, "a", acquired);
     expect(page.close).toHaveBeenCalledTimes(created ? 1 : 0);
     expect(leases.leasedTargets(ENDPOINT).size).toBe(0);
+  });
+});
+
+describe("releaseTarget after an idle session lost its lease", () => {
+  async function reclaimed(): Promise<{
+    leases: AttachLeaseTable;
+    page: FakePage;
+    idle: Awaited<ReturnType<typeof acquireTarget>>;
+  }> {
+    const leases = new AttachLeaseTable();
+    const page = fakePage();
+    const spec = { sessionId: "idle", endpoint: ENDPOINT };
+    const idle = await acquireTarget(leases, source([], [target("T1", page)]), spec);
+    leases.reclaimExpired(ENDPOINT, -1);
+    expect(leases.get("idle")).toBeUndefined();
+    return { leases, page, idle };
+  }
+
+  it("still closes the tab the session created", async () => {
+    const { leases, page, idle } = await reclaimed();
+    await releaseTarget(leases, "idle", idle);
+    expect(page.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the tab open when another session has leased it", async () => {
+    const { leases, page, idle } = await reclaimed();
+    leases.claim({ sessionId: "next", targetId: "T1", endpoint: ENDPOINT, owned: false });
+    await releaseTarget(leases, "idle", idle);
+    expect(page.close).not.toHaveBeenCalled();
+    expect(leases.get("next")).toBeDefined();
   });
 });
 

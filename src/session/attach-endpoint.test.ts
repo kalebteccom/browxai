@@ -39,6 +39,18 @@ describe("acquireConnection", () => {
     await b.release();
   });
 
+  it("listens for the disconnect once, however many sessions share the connection", async () => {
+    const once = vi.fn();
+    const browser = { close: async () => undefined, once } as unknown as Browser;
+    const connect = () => Promise.resolve(browser);
+    const held = await acquireConnection("http://127.0.0.1:9405", connect);
+    for (let i = 0; i < 5; i++) {
+      await (await acquireConnection("http://127.0.0.1:9405", connect)).release();
+    }
+    expect(once).toHaveBeenCalledTimes(1);
+    await held.release();
+  });
+
   it("closes the connection only when the last session releases", async () => {
     const { browser, close } = fakeBrowser();
     const connect = () => Promise.resolve(browser);

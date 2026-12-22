@@ -3,6 +3,7 @@
 // the session factory so N sessions attached to one Chrome open one connection.
 
 import type { Browser, Page } from "playwright-core";
+import { orClose } from "../util/or-close.js";
 import type { PoolTarget, TargetSource } from "./attach-pool.js";
 
 const LOOPBACK_ALIASES = new Set(["localhost", "::1", "[::1]"]);
@@ -42,8 +43,18 @@ export async function acquireConnection(
   const key = normalizeAttachEndpoint(endpoint);
   let entry = connections.get(key);
   if (!entry) {
-    entry = { browser: connect(endpoint), refs: 0 };
-    connections.set(key, entry);
+    const fresh: ConnectionEntry = { browser: connect(endpoint), refs: 0 };
+    entry = fresh;
+    connections.set(key, fresh);
+    // Once per connection, however many sessions share it. A failed connect is
+    // handled below, where the caller awaits it.
+    fresh.browser.then(
+      (b) =>
+        b.once("disconnected", () => {
+          if (connections.get(key) === fresh) connections.delete(key);
+        }),
+      () => undefined,
+    );
   }
   entry.refs += 1;
   let browser: Browser;
@@ -54,9 +65,6 @@ export async function acquireConnection(
     if (entry.refs <= 0) connections.delete(key);
     throw err;
   }
-  browser.once("disconnected", () => {
-    if (connections.get(key) === entry) connections.delete(key);
-  });
 
   let released = false;
   return {
@@ -121,7 +129,7 @@ export function browserTargetSource(
     create: async () => {
       const context = browser.contexts()[0] ?? (await browser.newContext());
       const page = await context.newPage();
-      return { targetId: await pageTargetId(page), page };
+      return orClose(page, async () => ({ targetId: await pageTargetId(page), page }));
     },
   };
 }
