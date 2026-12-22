@@ -125,8 +125,12 @@ describe("no-trace contract — static source guard", () => {
     // caller's working directory by design: never workspace-derived and never under the
     // browxai workspace. It refuses symlinks, `..` and a non-empty target, and removes
     // only files it created.
+    // util/private-write.ts is the owner-only write primitive. It takes whatever path
+    // its caller hands it, so the scan below treats `writePrivateFile` and
+    // `ensurePrivateDir` as mutation calls and checks each caller instead.
     const ALLOWED_FILES = new Set([
       "util/workspace.ts",
+      "util/private-write.ts",
       "util/config-store.ts",
       "cli/init-user-config.ts",
       "cli/shell-out.ts",
@@ -148,7 +152,7 @@ describe("no-trace contract — static source guard", () => {
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i]!;
         if (
-          !/\b(writeFileSync|appendFileSync|mkdirSync|writeFile\b|appendFile\b|mkdir\b|unlinkSync\b)\(/.test(
+          !/\b(writeFileSync|appendFileSync|mkdirSync|writeFile\b|appendFile\b|mkdir\b|unlinkSync\b|writePrivateFile|ensurePrivateDir)\(/.test(
             line,
           )
         )

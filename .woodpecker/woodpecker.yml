@@ -7,6 +7,6 @@ when:
       exclude: [main]
 steps:
   - name: verdict
-    image: node:22-bookworm
+    image: node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63
     commands:
       - echo "gate, tests, browser and desktop workflows passed"

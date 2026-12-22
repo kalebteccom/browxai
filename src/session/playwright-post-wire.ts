@@ -26,6 +26,7 @@
 
 import { log } from "../util/logging.js";
 import type { SessionEntry } from "./registry.js";
+import type { BrowserSession } from "./types.js";
 import type { PostWireDeps } from "../engine/registry.js";
 import { attachDialogPolicy } from "./dialog.js";
 import {
@@ -42,6 +43,34 @@ import { applyOverlayHide } from "../helper/overlay-hide.js";
 import { applyStealth } from "../helper/stealth.js";
 import { notificationPrompt, permissionPrompt } from "../helper/operator-prompts.js";
 import { requirePage } from "../engine/index.js";
+import { EgressLog } from "../policy/egress-log.js";
+import { BASE_EGRESS_POLICY, type EgressPolicy } from "../policy/egress-policy.js";
+import { installEgressGuard } from "./egress-guard.js";
+
+/** Install the egress guard on the session's current browser. The one place
+ *  that does it: the post-wire below and the extensions rebuild, which
+ *  relaunches the browser, both call it. An attached session shares its
+ *  context with other tabs, so it guards only its own leased tab and that
+ *  tab's popups. Throws when the guard cannot be installed on the session's
+ *  page, so the session does not open unguarded. `sess` is the browser to
+ *  guard, the entry's own unless a rebuild guards its new one before it is
+ *  spliced in. */
+export async function installSessionEgressGuard(
+  entry: SessionEntry,
+  policy: EgressPolicy | undefined,
+  sess: BrowserSession = entry.session,
+): Promise<void> {
+  entry.egress ??= new EgressLog(policy ?? BASE_EGRESS_POLICY);
+  // A guard on a browser this entry no longer drives goes first, so a
+  // re-install never stacks two.
+  await entry.egressGuard?.dispose().catch(() => undefined);
+  entry.egressGuard = undefined;
+  entry.egressGuard = await installEgressGuard(entry.egress, {
+    context: requirePage(sess).context(),
+    ...(entry.mode === "attached" ? { root: requirePage(sess) } : {}),
+    cdp: !!sess.cdp,
+  });
+}
 
 /** Attach the full Playwright post-creation bookkeeping to a freshly-built
  *  SessionEntry, using the per-server `deps` (caps / configStore / workspace) the
@@ -53,6 +82,10 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
   const sess = entry.session;
   const ctx = requirePage(sess).context();
   const br = entry.bridge;
+
+  // egress guard, first, so no page this session opens reaches a refused
+  // address before it is on.
+  await installSessionEgressGuard(entry, deps.egressPolicy);
 
   // console — attach to the current + future pages. (Safari's console arrives
   // over BiDi in its own post-wire; every Playwright engine attaches here.)

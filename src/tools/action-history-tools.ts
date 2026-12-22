@@ -22,7 +22,7 @@ export function registerActionHistoryTools(
       capability: "navigation",
       batchable: true,
       description:
-        "Go back one entry in the session history. The scheme rules of `navigate` and the origin rules (`BROWX_ALLOWED_ORIGINS`, `BROWX_BLOCKED_ORIGINS`) apply to the page you land on: a held origin asks the human or returns a deny and the page stays there, and a scheme `navigate` would not open returns the refusal and resets the page to `about:blank`. Use `navigate` for a new URL. Returns an ActionResult.",
+        "Go back one entry in the session history. The scheme rules of `navigate` and the origin rules (`BROWX_ALLOWED_ORIGINS`, `BROWX_BLOCKED_ORIGINS`) apply to the page you land on: a held origin asks the human, a deny resets the page to `about:blank`, and a scheme `navigate` would not open returns the refusal and resets the page to `about:blank` too. Use `navigate` for a new URL. Returns an ActionResult.",
       inputSchema: { ...ACTION_OPTS },
     },
     async (args) => {
@@ -32,13 +32,14 @@ export function registerActionHistoryTools(
       const eg = host.engineGate("go_back", e);
       if (eg) return eg;
       const td = host.actionTimeout(args);
+      const started = Date.now();
       const result = await host.actionsFor(e).goBack({
         mode: args.mode,
         maxResultTokens: args.maxResultTokens,
         deadlineMs: td.ms,
         deadlineWarning: td.warning,
       });
-      const held = await checkLanding(host, "go_back", e, "", result.navigation, td.ms);
+      const held = await checkLanding(host, "go_back", e, "", result.navigation, td.ms, started);
       return held ?? host.asActionResultText(Promise.resolve(result));
     },
   );
@@ -59,13 +60,14 @@ export function registerActionHistoryTools(
       const eg = host.engineGate("go_forward", e);
       if (eg) return eg;
       const td = host.actionTimeout(args);
+      const started = Date.now();
       const result = await host.actionsFor(e).goForward({
         mode: args.mode,
         maxResultTokens: args.maxResultTokens,
         deadlineMs: td.ms,
         deadlineWarning: td.warning,
       });
-      const held = await checkLanding(host, "go_forward", e, "", result.navigation, td.ms);
+      const held = await checkLanding(host, "go_forward", e, "", result.navigation, td.ms, started);
       return held ?? host.asActionResultText(Promise.resolve(result));
     },
   );

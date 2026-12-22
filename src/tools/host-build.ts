@@ -332,6 +332,7 @@ export function buildHost(deps: HostDeps): ToolHost {
     permission: e.permission,
     notification: e.notification,
     fsPicker: e.fsPicker,
+    ...(e.egress ? { egress: e.egress } : {}),
     // pass the secrets registry only when the capability is on; the
     // registry exists per-session regardless (kept on SessionEntry so
     // setters wired at creation can reference it), but the action layer

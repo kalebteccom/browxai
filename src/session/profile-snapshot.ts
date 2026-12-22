@@ -28,6 +28,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { assertValidProfileName } from "../util/profile-name.js";
+import { PRIVATE_DIR_MODE, tightenMode } from "../util/private-write.js";
 import { renameSyncWithRetry, rmSyncWithRetry } from "../util/win32-fs.js";
 import { assertSafeName, assertWriteStaysInside } from "../util/workspace.js";
 
@@ -171,6 +172,9 @@ export function snapshotProfile(
   // Replace, never merge: a leftover file would not be covered by intent.
   rmSyncWithRetry(dest, { platform: ops.platform, rm: ops.rm });
   cpSync(src, dest, { recursive: true, force: true, verbatimSymlinks: true });
+  // A snapshot is a copy of a profile's cookie store and saved logins. The
+  // files keep the profile's own modes; the snapshot directory is owner-only.
+  tightenMode(dest, PRIVATE_DIR_MODE, ops.platform);
   const digest = treeDigest(dest);
   writeFileSync(
     join(dest, MANIFEST),

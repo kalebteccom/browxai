@@ -11,14 +11,14 @@ when:
       exclude: [main]
 steps:
   - name: check-affected
-    image: node:22-bookworm
+    image: node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63
     depends_on: []
     commands:
       - rm -f .ci-skip-android-helper
       - rc=0; node scripts/ci-affected.mjs needs android-helper || rc=$?; if [ "$rc" -eq 1 ]; then touch .ci-skip-android-helper; exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
 
   - name: helper-compile-check
-    image: eclipse-temurin:21-jdk-jammy
+    image: eclipse-temurin:21-jdk-jammy@sha256:22f88be5b263ffcbe2e2d70eeea13478a6010736146194f0bfb7f68d91d5bbf1
     depends_on: [check-affected]
     volumes:
       - /srv/trackxai-gate-locks:/srv/trackxai-gate-locks

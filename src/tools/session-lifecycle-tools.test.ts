@@ -206,6 +206,61 @@ describe("list_sessions — degrades per session, never loses the listing", () =
   });
 });
 
+describe("list_sessions: reports the Chromium sandbox of each launched browser", () => {
+  it("lists chromiumSandbox for a session launched without the sandbox, and omits it elsewhere", async () => {
+    const off = {
+      on: false,
+      mode: "auto",
+      reason: "the process runs in a container (/.dockerenv exists)",
+    };
+    const launched = entryWithPage("launched", fakePage("https://a.test/"));
+    const withSandbox = { ...launched, session: { ...launched.session, chromiumSandbox: off } };
+    const handler = captureListSessions([
+      withSandbox,
+      entryWithPage("attached", fakePage("https://b.test/")),
+    ]);
+    const rows = bodyOf(await handler({})).sessions as Array<Record<string, unknown>>;
+    expect(rows[0]?.chromiumSandbox).toEqual(off);
+    expect(rows[1]).not.toHaveProperty("chromiumSandbox");
+  });
+});
+
+describe("open_session: reports the Chromium sandbox the launch got", () => {
+  function openWith(session: Record<string, unknown>): Promise<ToolResponse> {
+    let handler: CapturedHandler | undefined;
+    const entry = { id: "s1", mode: "persistent", openedAt: 0, har: {}, video: {}, session };
+    const host = {
+      z,
+      register: (name: string, _def: CapturedDef, h: CapturedHandler) => {
+        if (name === "open_session") handler = h;
+      },
+      gateCheck: () => null,
+      targetFor: () => ({ url: async () => "about:blank" }),
+      registry: { has: () => false, heldAskHuman: () => undefined, get: async () => entry },
+    } as unknown as Parameters<typeof registerSessionLifecycleTools>[0];
+    registerSessionLifecycleTools(host);
+    if (!handler) throw new Error("open_session was not registered");
+    return handler({ session: "s1" });
+  }
+
+  it("carries chromiumSandbox with on:false and the reason when the launch went without it", async () => {
+    const off = {
+      on: false,
+      mode: "auto",
+      reason: "the process runs as root, and Chromium does not start its sandbox as root",
+    };
+    const body = bodyOf(await openWith({ engine: "chromium", chromiumSandbox: off }));
+    expect(body.ok).toBe(true);
+    expect(body.chromiumSandbox).toEqual(off);
+  });
+
+  it("leaves the field out for a session with no sandbox outcome (attached, other engines)", async () => {
+    const body = bodyOf(await openWith({ engine: "chromium" }));
+    expect(body.ok).toBe(true);
+    expect(body).not.toHaveProperty("chromiumSandbox");
+  });
+});
+
 // A replayed HAR answers data and static requests only, as `route` does,
 // unless the server has `eval`. The handler decides and hands the scope to the
 // registry, which wires the guard route.

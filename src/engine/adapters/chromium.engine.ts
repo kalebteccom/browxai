@@ -24,7 +24,10 @@ import {
   launchWithChannelPlan,
   planChromiumChannel,
 } from "../../session/chromium-launch-posture.js";
-import { launchWithSandboxPlan } from "../../session/chromium-sandbox-launch.js";
+import {
+  launchWithSandboxPlan,
+  type SandboxOutcome,
+} from "../../session/chromium-sandbox-launch.js";
 import { PlaywrightChromiumAdapter } from "./playwright-chromium.js";
 import { attachByobDesktop } from "../../session/byob-attach.js";
 
@@ -44,10 +47,17 @@ async function makeChromiumAdapter(opts: SessionOptions): Promise<BrowserSession
   const sandboxMode = opts.chromiumSandbox ?? "auto";
   // An installed channel (Chrome, Edge) can run sandboxed on a host where the bundled
   // build cannot, so the sandbox plan hears which one this attempt launches.
+  // The outcome of the attempt that succeeded, reported on the session.
+  let sandbox: SandboxOutcome | undefined;
   const sandboxPlan = (channelOption: { channel?: string }) => ({
     target: channelOption.channel ? ("installed" as const) : ("bundled" as const),
     source: opts.chromiumSandboxSource,
+    onOutcome: (outcome: SandboxOutcome) => {
+      sandbox = outcome;
+    },
   });
+  const withSandbox = (session: BrowserSession): BrowserSession =>
+    sandbox ? { ...session, chromiumSandbox: sandbox } : session;
   if (mode === "incognito") {
     const adapter = new PlaywrightChromiumAdapter();
     const { browser, context, page, cdp } = await launchWithChannelPlan(plan, (channelOption) =>
@@ -66,7 +76,7 @@ async function makeChromiumAdapter(opts: SessionOptions): Promise<BrowserSession
         sandboxPlan(channelOption),
       ),
     );
-    return finalizeIncognitoSession("chromium", { browser, context, page, cdp });
+    return withSandbox(finalizeIncognitoSession("chromium", { browser, context, page, cdp }));
   }
   const { profileDir, options, chromiumArgs } = buildManagedLaunch("chromium", opts);
   const adapter = new PlaywrightChromiumAdapter();
@@ -87,12 +97,15 @@ async function makeChromiumAdapter(opts: SessionOptions): Promise<BrowserSession
       sandboxPlan(channelOption),
     ),
   );
-  return finalizeManagedSession("chromium", opts, profileDir, { context, page, cdp });
+  return withSandbox(
+    await finalizeManagedSession("chromium", opts, profileDir, { context, page, cdp }),
+  );
 }
 
 registerEngine({
   kind: "chromium",
   capabilities: capabilitiesFor("chromium")!,
+  launchesChromium: true,
   makeAdapter: makeChromiumAdapter,
   makeSubstrates: (deps) => playwrightSubstrateBundle(deps),
   postWire: (entry, deps) => playwrightPostWire(entry, deps),

@@ -1,0 +1,40 @@
+# Override for deploy/compose.yaml: run Chromium with its OS sandbox inside the
+# reference container. UNTESTED: nothing in the repository has run this file, so a
+# release does not claim it works. The guide is the "Turn the sandbox on in the
+# container" section of website/src/content/docs/guides/containers-and-ci.md.
+#
+#   export BROWXAI_VERSION=X.Y.Z
+#   docker compose -f deploy/compose.yaml -f deploy/compose.sandbox.yaml up -d --build
+#
+# What it changes, and nothing else:
+#
+# - A seccomp profile, deploy/seccomp-chromium.json. It is Docker's default profile
+#   plus one rule that allows clone, unshare and chroot without CAP_SYS_ADMIN, which
+#   Chromium's namespace sandbox needs to create its user, PID and network
+#   namespaces. The container keeps cap_drop ALL, no-new-privileges, the read-only
+#   root and the non-root user from the base file.
+# - BROWX_CHROMIUM_SANDBOX=on, so a launch that cannot start the sandbox fails with
+#   an error that names the cause. It never falls back to --no-sandbox.
+#
+# The host has to allow unprivileged user namespaces (user.max_user_namespaces above
+# 0). On Ubuntu 23.10 and later AppArmor restricts them: give this container its own
+# AppArmor profile that grants `userns`, and leave the host sysctl alone.
+#
+# A trade-off: the added seccomp rule lets any code in the container create user and
+# network namespaces and reach nf_tables with namespaced CAP_NET_ADMIN (the class of
+# CVE-2022-1015, CVE-2023-32233, CVE-2024-1086). mount and setns stay blocked. The
+# guide says more. Check the merged file once with
+# `docker compose -f deploy/compose.yaml -f deploy/compose.sandbox.yaml config`. Docker Desktop on
+# macOS and Windows runs a Linux VM whose kernel decides this. After `up`, run
+# `docker exec browxai-reference browxai doctor` and open one session: when it opens,
+# the sandbox started.
+#
+# Compose v2 reads the profile path relative to the project directory (deploy/). If
+# your Compose version says it cannot find the file, give the absolute path instead.
+
+services:
+  browxai:
+    security_opt:
+      - seccomp=./seccomp-chromium.json
+    environment:
+      BROWX_CHROMIUM_SANDBOX: "on"

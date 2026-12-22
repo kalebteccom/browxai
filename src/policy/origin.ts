@@ -7,6 +7,7 @@
 //   BROWX_ALLOWED_ORIGINS=https://app.example.com,https://api.example.com,https://*.cdn.example.com
 //   BROWX_BLOCKED_ORIGINS=https://*.tracking.example.com,https://ads.example.com
 
+import { trimTrailingDots } from "../util/trailing-dots.js";
 import { safeUrl, unwrapOrigin } from "../util/origin-unwrap.js";
 
 export interface OriginPolicy {
@@ -50,7 +51,7 @@ const DEFAULT_PORTS: Readonly<Record<string, string>> = {
  *  `ads.example.com.` and `ads.example.com` are the same host. `URL` has already
  *  lowercased and punycoded the name. */
 function normaliseHost(hostname: string): string {
-  return hostname.toLowerCase().replace(/\.+$/, "");
+  return trimTrailingDots(hostname.toLowerCase());
 }
 
 /** The port a request to this URL uses: the explicit one, else the scheme default. */

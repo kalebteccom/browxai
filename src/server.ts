@@ -6,6 +6,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { type EngineKind, warnAndroidDeviceTarget, warnIosDeviceTarget } from "./engine/index.js";
 import { engineIsAttachOnly } from "./engine/registry.js";
 import { type SessionMode } from "./session/registry.js";
+import { warnSandboxAtServerStart } from "./tools/sandbox-start.js";
 import { resolveCredentialsProvider } from "./util/credentials.js";
 import { resolveConfig } from "./util/config.js";
 import { resolveWorkspace } from "./util/workspace.js";
@@ -24,6 +25,7 @@ import {
 } from "./util/capabilities.js";
 import type { PluginRecord } from "./plugin/types.js";
 import { resolveOriginPolicy, describePolicy } from "./policy/origin.js";
+import { resolveEgressPolicy } from "./policy/egress-policy.js";
 import { resolveNavigateExtraSchemes } from "./policy/navigation-scheme.js";
 import { ApprovalStore } from "./policy/confirm.js";
 import { openServerOperatorChannel } from "./helper/operator-channel.js";
@@ -161,8 +163,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
     origins: describePolicy(originPolicy),
     navigateExtraSchemes: [...navigateExtraSchemes],
   });
-  for (const w of caps.warnings) log.warn(w);
-  for (const w of confirmHookWarnings(confirmHooks)) log.warn(w);
+  for (const w of [...caps.warnings, ...confirmHookWarnings(confirmHooks)]) log.warn(w);
   if (toolListMode === "enabled")
     log.info(
       "toolList is enabled (default): tools/list omits tools whose capability is off. Set toolList to all to list them. Calling one by name still returns its refusal and hint.",
@@ -237,12 +238,11 @@ export async function createServer(opts: StartOptions = {}): Promise<{
     log.warn(
       "BROWX_EXTRACT_STRICT=1 — extract() unknown-`x-browx-source`-key warnings are PROMOTED to hard `ok:false` invalid-schema rejections (v0.2.2's partialMisses-only behavior is bypassed). The integer→number coerce and array-`selector`-as-`collection` alias are NOT promoted; only typo-like unknown-key diagnostics are.",
     );
-  if (isByob && !caps.enabled.has("byob-attach")) {
+  if (isByob && !caps.enabled.has("byob-attach"))
     log.warn(
       "BROWX_ATTACH_CDP is set but the `byob-attach` capability is disabled, so every attached session will be refused. Add `byob-attach` to BROWX_CAPABILITIES, keeping the defaults in the list " +
         `(${capabilitiesAssignment("byob-attach")}).`,
     );
-  }
 
   // per-session state lives in the SessionRegistry. The "default"
   // session is created lazily on the first browser-touching tool call — so
@@ -263,6 +263,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
   // inherits; an explicit open_session can override per id.
   const serverDefaultMode: SessionMode =
     engineIsAttachOnly(serverEngine) || opts.attachCdp ? "attached" : "persistent";
+  warnSandboxAtServerStart(resolvedConfig, opts, serverEngine, serverDefaultMode);
   const registry = buildSessionRegistry({
     opts,
     resolvedConfig,
@@ -273,6 +274,8 @@ export async function createServer(opts: StartOptions = {}): Promise<{
     serverDefaultMode,
     operator,
     approvals,
+    // Env-only, like the scheme list: the private-network switch and the hosts let through.
+    egressPolicy: resolveEgressPolicy(process.env),
   });
   const removeLogMask = installLogMask(caps.enabled.has("secrets"), registry);
 

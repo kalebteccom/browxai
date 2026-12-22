@@ -5,10 +5,14 @@
 // workspace, `javascript:` with `eval`, an extension page with `extensions`, and
 // any other scheme only when the operator listed it in
 // `BROWX_NAVIGATE_EXTRA_SCHEMES`. `checkLanding` runs the same decision on the
-// URL the page ended on, then the origin rules.
+// URL the page ended on, then the origin rules. The egress guard
+// (`policy/egress-policy.ts`) runs on both too: `requestedEgressRefusal` before
+// the browser is asked, and `checkLanding` after, with the refusals the
+// browser-side guard recorded while the tool ran.
 
 import { fileURLToPath } from "node:url";
 import { confirmLanding } from "../policy/confirm.js";
+import { requirePage } from "../engine/index.js";
 import { classifyNavigationUrl } from "../policy/navigation-scheme.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 import { resolveWorkspaceReadPath } from "../util/workspace.js";
@@ -141,13 +145,66 @@ export function navigationRefusal(
   }
 }
 
+/** The session's Playwright page, or null on an engine that has none. */
+function pageOf(e: SessionEntry): object | null {
+  try {
+    return requirePage(e.session);
+  } catch {
+    return null;
+  }
+}
+
+function egressRefusal(tool: string, line: string): ToolResponse {
+  return jsonResult({ ok: false, action: { type: tool }, error: line });
+}
+
+/** Refusal content when the egress guard refuses the URL a navigation tool is
+ *  about to open, from its host and what the name resolves to, else null. It
+ *  sends a DNS query for the name, so call it after the origin rules passed. */
+export async function requestedEgressRefusal(
+  tool: string,
+  e: SessionEntry,
+  url: string,
+): Promise<ToolResponse | null> {
+  const line = await e.egress?.check(url);
+  return line ? egressRefusal(tool, line) : null;
+}
+
+/** The egress guard's word on a navigation that ran since `since`: a
+ *  main-frame document it refused, or a landed URL it refuses now (a history
+ *  move can restore a page from the back/forward cache without a request),
+ *  which resets the page with `resetNote`. Null when the guard has nothing to
+ *  say. */
+async function egressLanding(
+  tool: string,
+  e: SessionEntry,
+  landed: string | undefined,
+  since: number,
+  resetNote: () => Promise<string>,
+): Promise<ToolResponse | null> {
+  if (!e.egress) return null;
+  // An engine with no browser page (Safari over BiDi, a native app) gets the
+  // requested-URL check only: there is no in-browser guard to ask.
+  const page = pageOf(e);
+  if (!page) return null;
+  await e.egress.idle();
+  // Only this session page's own document counts: a popup's or another tab's
+  // refusal is not this tool's, so the scheme and origin checks still run.
+  const refused = e.egress.navigationSince(since, page);
+  if (refused) return egressRefusal(tool, refused);
+  const line = landed ? await e.egress.check(landed) : null;
+  return line ? egressRefusal(tool, line + (await resetNote())) : null;
+}
+
 /**
- * Check the URL a navigation tool landed on. First the scheme decision: when
- * the landed URL is one the tool would not have opened, the page is sent to
- * `about:blank` so its content cannot be read, and the refusal names the landed
- * URL. Then the origin rules, which leave the page where it is. `requested` is
- * the URL the caller asked for, or empty for a history move. Returns null when
- * the result stands.
+ * Check the URL a navigation tool landed on. First the scheme decision, then
+ * the origin rules. When either refuses the landed URL in a browser session,
+ * the page is sent to `about:blank` so the agent cannot go on reading or
+ * acting on the refused page, and the refusal names the landed URL. A native
+ * app has no blank page to go to, so it stays where it is. `requested` is the
+ * URL the caller asked for, or empty for a history move. `since` is when the
+ * tool started, for the egress guard's refusals. Returns null when the
+ * result stands.
  */
 export async function checkLanding(
   host: NavigationGateHost,
@@ -156,26 +213,29 @@ export async function checkLanding(
   requested: string,
   navigation: { changed: boolean; to: string } | undefined,
   deadlineMs: number,
+  since = Date.now(),
 ): Promise<ToolResponse | null> {
   const landed = navigation?.changed ? navigation.to : undefined;
-  if (!landed) return null;
   const how = requested ? "redirected to" : "landed on";
-  const browserPage =
-    !opensDeepLinks(host, tool, e) && classifyNavigationUrl(landed).scheme !== BROWSER_ERROR_SCHEME;
-  if (browserPage) {
-    const shown = redactUrlForLog(landed);
+  const shown = landed ? redactUrlForLog(landed) : "";
+  const resetNote = async (): Promise<string> => {
+    const reset = await host.actionsFor(e).navigate({ url: "about:blank", deadlineMs });
+    return reset.ok
+      ? ` (${how} ${shown}; the page was reset to about:blank)`
+      : ` (${how} ${shown}; resetting the page to about:blank failed, so it is still there)`;
+  };
+  const egress = await egressLanding(tool, e, landed, since, resetNote);
+  if (egress) return egress;
+  if (!landed) return null;
+  const inBrowser = !opensDeepLinks(host, tool, e);
+  if (inBrowser && classifyNavigationUrl(landed).scheme !== BROWSER_ERROR_SCHEME) {
     const deps = schemeDepsOf(host);
     if (navigationRefusal(deps, tool, landed)) {
-      const reset = await host.actionsFor(e).navigate({ url: "about:blank", deadlineMs });
-      const where = reset.ok
-        ? ` (${how} ${shown}; the page was reset to about:blank)`
-        : ` (${how} ${shown}; resetting the page to about:blank failed, so it is still there)`;
-      return navigationRefusal(deps, tool, landed, where);
+      return navigationRefusal(deps, tool, landed, await resetNote());
     }
   }
   const after = await confirmLanding(requested, landed, host.confirmCtxFor(e));
   if (after.ok) return null;
-  return host.denyContent(tool, {
-    reason: `${after.reason} (${how} ${landed}; the page stays there)`,
-  });
+  const where = inBrowser ? await resetNote() : ` (${how} ${landed}; the page stays there)`;
+  return host.denyContent(tool, { reason: `${after.reason}${where}` });
 }

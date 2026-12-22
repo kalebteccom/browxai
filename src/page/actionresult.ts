@@ -377,7 +377,7 @@ async function shapeActionResult(p: ShapeInput): Promise<ShapedResult> {
 }
 
 /** Compute the egress-off-allowlist count + WS slice and fold them into the
- *  `network` result block. The egress count feeds the security model's
+ *  `network` result block, and add the egress guard's refusals to `warnings`. The egress count feeds the security model's
  *  network-egress-visibility surface (docs/threat-model.md §"What browxai
  *  defends against" #2); it is 0 when no allowlist is configured. */
 async function buildActionNetworkBlock(
@@ -395,6 +395,8 @@ async function buildActionNetworkBlock(
         )
       : 0;
   const wsSlice = ctx.ws ? ctx.ws.since(tBefore) : [];
+  // The egress guard's refusals in this window, one line each.
+  if (ctx.egress) warnings.push(...ctx.egress.since(tBefore));
   return buildNetworkBlock(network, wsSlice, egressOffAllowlist, requestCap, warnings);
 }
 

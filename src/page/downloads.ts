@@ -19,6 +19,7 @@
 //   - Gated by the existing `file-io` capability (no new capability), same as
 //     `upload_file`.
 
+import { trimFilenameEdges } from "../util/filename-edges.js";
 import { mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { BrowserContext, Download } from "playwright-core";
@@ -182,7 +183,7 @@ export function sanitiseFilename(raw: string, form: "disk" | "caller" = "disk"):
   // strip leading/trailing whitespace, dots, underscores — these only exist
   // because of the strip passes above; without them the filename "/" would
   // remain as "_" which is unhelpful + tests as if it carried information.
-  name = name.replace(/^[._\s]+|[._\s]+$/g, "");
+  name = trimFilenameEdges(name);
   // cap length.
   if (name.length > 200) name = name.slice(0, 200);
   if (!name) return "download";

@@ -99,6 +99,33 @@ describe("chromiumSandboxRow", () => {
     );
   });
 
+  it("says what a fallback exposes in a serve --socket daemon", () => {
+    for (const facts of [root, { ...normalUser, apparmorRestrictUserns: 1 }]) {
+      const row = chromiumSandboxRow({}, dir, () => facts);
+      expect(row.warn).toBe(true);
+      expect(row.detail).toContain("can connect to its socket");
+    }
+    expect(chromiumSandboxRow({}, dir, () => normalUser).detail).not.toContain(
+      "can connect to its socket",
+    );
+  });
+
+  it("says a daemon tries the sandbox again after a failure, and a stdio server does not", () => {
+    const { detail } = chromiumSandboxRow({}, dir, () => normalUser);
+    expect(detail).toContain("Later launches from a stdio server then skip the sandbox");
+    expect(detail).toContain("a `serve --socket` daemon tries it again on every launch");
+  });
+
+  it("points on in a container at the seccomp override", () => {
+    const inContainer = { ...normalUser, container: "/.dockerenv exists" };
+    const row = chromiumSandboxRow({ BROWX_CHROMIUM_SANDBOX: "on" }, dir, () => inContainer);
+    expect(row.warn).toBe(true);
+    expect(row.detail).toContain("deploy/compose.sandbox.yaml");
+    expect(
+      chromiumSandboxRow({ BROWX_CHROMIUM_SANDBOX: "on" }, dir, () => root).detail,
+    ).not.toContain("compose.sandbox");
+  });
+
   it("fails on a mistyped env value and names the fix", () => {
     const row = chromiumSandboxRow({ BROWX_CHROMIUM_SANDBOX: "yes" }, dir, () => normalUser);
     expect(row.ok).toBe(false);

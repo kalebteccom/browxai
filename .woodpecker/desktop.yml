@@ -12,14 +12,14 @@ when:
       exclude: [main]
 steps:
   - name: check-affected
-    image: node:22-bookworm
+    image: node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63
     depends_on: []
     commands:
       - rm -f .ci-skip-desktop
       - rc=0; node scripts/ci-affected.mjs needs desktop || rc=$?; if [ "$rc" -eq 1 ]; then touch .ci-skip-desktop; exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
 
   - name: install
-    image: node:22-bookworm
+    image: node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63
     depends_on: [check-affected]
     volumes:
       - /home/gitops/cache/browxai/pnpm-store:/pnpm-store
@@ -35,7 +35,7 @@ steps:
       - bash scripts/gate-slot.sh pnpm install --frozen-lockfile
 
   - name: helper-build
-    image: rust:1.100.0-bookworm
+    image: rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
     depends_on: [check-affected]
     volumes:
       - /home/gitops/cache/browxai/cargo:/cargo-cache
@@ -51,7 +51,7 @@ steps:
         "cd helpers/desktop && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --locked && cargo build --release --locked --bin browxai-desktop-helper && mkdir -p target/release && cp /cargo-target/release/browxai-desktop-helper target/release/browxai-desktop-helper"
 
   - name: helper-check-windows
-    image: rust:1.100.0-bookworm
+    image: rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
     depends_on: [check-affected]
     volumes:
       - /home/gitops/cache/browxai/cargo:/cargo-cache
@@ -68,7 +68,7 @@ steps:
         "cd helpers/desktop && cargo check --locked --target x86_64-pc-windows-msvc -p browxai-desktop-backend-windows -p browxai-desktop-helper && cargo clippy --locked --target x86_64-pc-windows-msvc -p browxai-desktop-backend-windows -p browxai-desktop-helper -- -D warnings"
 
   - name: helper-audit
-    image: rust:1.100.0-bookworm
+    image: rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
     depends_on: [check-affected]
     volumes:
       - /home/gitops/cache/browxai/cargo:/cargo-cache
@@ -86,7 +86,7 @@ steps:
         cd helpers/desktop && cargo audit'
 
   - name: helper-deny
-    image: rust:1.100.0-bookworm
+    image: rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
     depends_on: [check-affected]
     volumes:
       - /home/gitops/cache/browxai/cargo:/cargo-cache
@@ -104,7 +104,7 @@ steps:
         cd helpers/desktop && cargo deny --locked check advisories bans licenses sources'
 
   - name: keystone-linux
-    image: node:26-bookworm
+    image: node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
     depends_on: [install, helper-build]
     volumes:
       - /home/gitops/cache/browxai/pnpm-store:/pnpm-store

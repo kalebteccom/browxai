@@ -557,6 +557,79 @@ describe("read-protected workspace paths", () => {
   });
 });
 
+describe("saved auth states and session artifacts", () => {
+  let root: string;
+  beforeEach(() => {
+    root = join(tmp, "ws-auth");
+    mkdirSync(join(root, ".auth-states"), { recursive: true });
+    mkdirSync(join(root, ".artifacts", "s1"), { recursive: true });
+    writeFileSync(join(root, ".auth-states", "login.json"), '{"cookies":[],"origins":[]}');
+    writeFileSync(join(root, ".artifacts", "s1", "note.txt"), "x");
+  });
+
+  it("refuses to read or write a slot under .auth-states/", () => {
+    for (const p of [
+      ".auth-states/login.json",
+      ".auth-states",
+      ".Auth-States/login.json",
+      "uploads/../.auth-states/login.json",
+      "./.auth-states/new.json",
+    ]) {
+      expect(() => resolveWorkspaceReadPath(root, p, "upload_file"), p).toThrow(
+        /refusing to read .*\.auth-states\//,
+      );
+      expect(() => resolveWorkspaceWritePath(root, p, "pdf_save"), p).toThrow(
+        /refusing to write .*\.auth-states\//,
+      );
+    }
+  });
+
+  it("refuses to read or write a file under .artifacts/", () => {
+    for (const p of [
+      ".artifacts/s1/note.txt",
+      ".artifacts/s1/new.pdf",
+      "a/../.artifacts/s1/note.txt",
+      ".ARTIFACTS/s1",
+    ]) {
+      expect(() => resolveWorkspaceReadPath(root, p, "upload_file"), p).toThrow(
+        /refusing to read .*\.artifacts\//,
+      );
+      expect(() => resolveWorkspaceWritePath(root, p, "pdf_save"), p).toThrow(
+        /refusing to write .*\.artifacts\//,
+      );
+    }
+  });
+
+  it("refuses a symlink inside the workspace that leads into either directory", () => {
+    symlinkSync(join(root, ".auth-states"), join(root, "auth-alias"));
+    symlinkSync(join(root, ".auth-states", "login.json"), join(root, "login.json"));
+    symlinkSync(join(root, ".artifacts", "s1"), join(root, "art-alias"));
+    for (const p of ["auth-alias/login.json", "login.json", "art-alias/note.txt"])
+      expect(() => resolveWorkspaceReadPath(root, p, "drop_files"), p).toThrow(/refusing to read/);
+    for (const p of [
+      "auth-alias/login.json",
+      "login.json",
+      "auth-alias/planted.json",
+      "art-alias/note.txt",
+    ])
+      expect(() => resolveWorkspaceWritePath(root, p, "dom_export"), p).toThrow(
+        /refusing to write/,
+      );
+  });
+
+  it("leaves names that only start the same way alone", () => {
+    expect(resolveWorkspaceReadPath(root, ".auth-states-notes/a.txt", "t")).toBe(
+      join(root, ".auth-states-notes", "a.txt"),
+    );
+    expect(resolveWorkspaceReadPath(root, ".artifacts-old/a.txt", "t")).toBe(
+      join(root, ".artifacts-old", "a.txt"),
+    );
+    expect(resolveWorkspaceWritePath(root, ".artifacts-old/a.txt", "t")).toBe(
+      join(root, ".artifacts-old", "a.txt"),
+    );
+  });
+});
+
 describe("read paths stay inside the real workspace", () => {
   let root: string;
   let outside: string;

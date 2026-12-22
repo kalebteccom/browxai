@@ -603,7 +603,16 @@ function isContentToken(t: string): boolean {
 /** Strip the punctuation prose wraps a target in (`past,` / `"past"`) so a query
  *  token compares equal to the accessible name it quotes. */
 function bareToken(t: string): string {
-  return t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+  // Code points, two cursors: an anchored `[^...]+$` regex is quadratic on a
+  // long inner run, and the word comes from the page.
+  const chars = Array.from(t);
+  const word = /[\p{L}\p{N}]/u;
+  let start = 0;
+  let end = chars.length;
+  // cap: chars.length, start and end only move towards each other
+  while (start < end && !word.test(chars[start] ?? "")) start++;
+  while (end > start && !word.test(chars[end - 1] ?? "")) end--;
+  return chars.slice(start, end).join("");
 }
 
 /**

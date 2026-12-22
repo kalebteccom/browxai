@@ -10,6 +10,8 @@
 
 import type { SessionEntry } from "../session/registry.js";
 import { openManagedSession } from "../session/managed.js";
+import { installSessionEgressGuard } from "../session/playwright-post-wire.js";
+import type { EgressPolicy } from "../policy/egress-policy.js";
 import { resolveProfileDir } from "../session/profile-guard.js";
 import { planChromiumChannel } from "../session/chromium-launch-posture.js";
 import { resolveDevice } from "../session/device.js";
@@ -47,6 +49,9 @@ export interface ExtensionRebuildDeps {
   workspace: Workspace;
   opts: StartOptions;
   resolvedConfig: ResolvedConfig;
+  /** The server's egress guard policy. Absent: the session keeps the policy
+   *  its guard log already holds. */
+  egressPolicy?: EgressPolicy;
 }
 
 /** Rebuild the persistent session's browser context with the entry's current
@@ -59,7 +64,7 @@ export async function rebuildPersistentForExtensions(
   e: SessionEntry,
   deps: ExtensionRebuildDeps,
 ): Promise<void> {
-  const { caps, configStore, workspace, opts, resolvedConfig } = deps;
+  const { caps, configStore, workspace, opts, resolvedConfig, egressPolicy } = deps;
   const headless = opts.headless ?? resolvedConfig.headless;
   const launchConfig = configStore.resolve();
   const disableWebSecurity = launchConfig.disableWebSecurity === true;
@@ -99,6 +104,15 @@ export async function rebuildPersistentForExtensions(
     ...(channel ? { channel } : {}),
     ...(extensionPaths.length ? { extensionPaths } : {}),
   });
+  // The relaunched browser has none of the egress guard's sessions. Guard it
+  // first, before anything else is wired and before it becomes the entry's session; when that fails, close it, so the
+  // session is left with no browser and never with an unguarded one.
+  try {
+    await installSessionEgressGuard(e, egressPolicy, sess);
+  } catch (err) {
+    await sess.close().catch(() => undefined);
+    throw err;
+  }
   // Rebuild the per-session inner pieces. The secrets / dialog policy /
   // device-emulation state survive on the entry (intentional — they are
   // operator-supplied across rebuilds); buffers and refs are replaced

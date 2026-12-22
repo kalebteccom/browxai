@@ -6,7 +6,7 @@ import { actionTool, type ActionToolHost } from "./action-tool.js";
 import type { ConfigHost, ServerServicesHost, TargetHost } from "./host.js";
 import type { SessionEntry } from "../session/registry.js";
 import { requirePage } from "../engine/index.js";
-import { checkLanding, requestedUrlRefusal } from "./navigation-gate.js";
+import { checkLanding, requestedEgressRefusal, requestedUrlRefusal } from "./navigation-gate.js";
 import { errorResult, jsonResult } from "./json-result.js";
 import { textCutFor } from "../util/frame-cap.js";
 
@@ -60,7 +60,7 @@ export function registerActionCoreTools(
       capability: "navigation",
       batchable: true,
       description:
-        "Load an absolute URL in the page. Opens `http:`, `https:`, `about:blank` and `data:` URLs by default. A `file:` URL needs the `file-io` capability and a path inside the workspace, `javascript:` needs `eval`, an extension page needs `extensions`, and any other scheme (`chrome:`, `view-source:`) is refused unless the operator listed it in `BROWX_NAVIGATE_EXTRA_SCHEMES`. Origin rules (`BROWX_ALLOWED_ORIGINS`, `BROWX_BLOCKED_ORIGINS`) apply to the requested URL and to the page it lands on after redirects: a held origin asks the human or returns a deny, and the page stays on the landed URL. A landing on a scheme `navigate` would not open returns the refusal and resets the page to `about:blank`. Returns an ActionResult (navigation, structure changes, console and network slice, post-snapshot). Use `go_back` and `go_forward` for history.",
+        "Load an absolute URL in the page. Opens `http:`, `https:`, `about:blank` and `data:` URLs by default. A `file:` URL needs the `file-io` capability and a path inside the workspace, `javascript:` needs `eval`, an extension page needs `extensions`, and any other scheme (`chrome:`, `view-source:`) is refused unless the operator listed it in `BROWX_NAVIGATE_EXTRA_SCHEMES`. Origin rules (`BROWX_ALLOWED_ORIGINS`, `BROWX_BLOCKED_ORIGINS`) apply to the requested URL and to the page it lands on after redirects: a held origin asks the human, and a deny resets the page to `about:blank`. A landing on a scheme `navigate` would not open returns the refusal and resets the page to `about:blank` too. The egress guard refuses cloud-metadata and link-local addresses (and loopback and private-network ones when the server sets `BROWX_DENY_PRIVATE_NETWORK=1`) for the requested URL, every redirect hop and the page's own requests, with one `egress-guard:` line as the error or in `warnings`. Returns an ActionResult (navigation, structure changes, console and network slice, post-snapshot). Use `go_back` and `go_forward` for history.",
       inputSchema: {
         url: z.string().describe("Absolute URL with scheme, e.g. https://app.example.com/login."),
         ...ACTION_OPTS,
@@ -83,7 +83,12 @@ export function registerActionCoreTools(
       if (refused) return refused;
       const decision = await confirmNavigation(url, host.confirmCtxFor(e));
       if (!decision.ok) return host.denyContent("navigate", decision);
+      // After the origin rules: this check looks the hostname up, and the DNS
+      // query itself carries the name out, so a held URL must not reach it.
+      const egress = await requestedEgressRefusal("navigate", e, url);
+      if (egress) return egress;
       const td = await resolveNavigateBudget(host, e, url, timeoutMs, navigatedSessions);
+      const started = Date.now();
       const result = await host.actionsFor(e).navigate({
         url,
         mode,
@@ -93,7 +98,7 @@ export function registerActionCoreTools(
       });
       // A redirect can land on a scheme or an origin the policy holds, so the
       // final URL goes through the same checks as the requested one.
-      const held = await checkLanding(host, "navigate", e, url, result.navigation, td.ms);
+      const held = await checkLanding(host, "navigate", e, url, result.navigation, td.ms, started);
       return held ?? host.asActionResultText(Promise.resolve(result));
     },
   );

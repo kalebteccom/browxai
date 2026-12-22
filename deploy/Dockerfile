@@ -18,10 +18,15 @@ FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791c
 # BROWX_CHANNEL=chromium: the image ships Playwright's Chromium and no Google
 # Chrome. A session with no channel launches only an installed Chrome and is
 # refused with `chrome-not-installed` without one.
+# BROWX_DENY_PRIVATE_NETWORK=1: this image runs browxai for pages it does not
+# trust, next to whatever the container can reach. The egress guard refuses
+# loopback, RFC 1918, CGNAT and unique-local addresses on top of cloud metadata,
+# which it always refuses. List a host the job needs in BROWX_EGRESS_ALLOW_HOSTS.
 ENV NODE_ENV=production \
     BROWX_WORKSPACE=/workspace \
     BROWX_HEADLESS=1 \
-    BROWX_CHANNEL=chromium
+    BROWX_CHANNEL=chromium \
+    BROWX_DENY_PRIVATE_NETWORK=1
 
 # All browxai file IO is workspace-rooted. Mount a volume here to keep profiles,
 # screenshots and downloads outside the container's writable layer.
@@ -35,7 +40,9 @@ WORKDIR /home/pwuser
 # and the build stops with a message when it is missing. deploy/compose.yaml
 # requires it too. There is no lockfile here, so browxai's own tarball is checked
 # against the registry's integrity hash and its dependencies resolve to whatever
-# their ranges allow on the day of the build.
+# their ranges allow on the day of the build. One lockfile fits one version, so the
+# repository ships none; the containers guide has the recipe for your own
+# (`npm install --package-lock-only` once, then `npm ci` here).
 ARG BROWXAI_VERSION
 RUN test -n "$BROWXAI_VERSION" || { echo "BROWXAI_VERSION is not set. Build with --build-arg BROWXAI_VERSION=X.Y.Z" >&2; exit 1; }
 RUN npm install --ignore-scripts --no-save "browxai@${BROWXAI_VERSION}"

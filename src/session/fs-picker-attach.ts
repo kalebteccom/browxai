@@ -10,7 +10,15 @@
 // `createWritable()`-driven writes to the workspace.
 
 import type { BrowserContext } from "playwright-core";
-import { writeFileSync, appendFileSync, existsSync, mkdirSync } from "node:fs";
+import {
+  writeFileSync,
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  ftruncateSync,
+  closeSync,
+} from "node:fs";
 import { dirname, basename } from "node:path";
 import { log } from "../util/logging.js";
 import { bindingGuard, type BindingGuard } from "./binding-guard.js";
@@ -37,11 +45,32 @@ interface WritableTarget {
   path: string | null;
   truncated: boolean;
   closed: boolean;
+  /** Every byte the page has sent through `write` on this handle. It only
+   *  grows, so truncating and rewriting cannot reset it. */
   bytesWritten: number;
+  /** The file's current length as this handle last set it. */
+  fileBytes: number;
   /** A chunk for this handle was shed over the call budget, so the file now has
    *  a hole. Every later write or close on it rejects page-side instead of
    *  reporting success. */
   shed?: boolean;
+}
+
+/** The largest file a page may write through a save-picker handle, and the most
+ *  bytes it may send through `write` on one handle in total. A page controls
+ *  both the truncate size and the chunks, so without a cap it could exhaust the
+ *  daemon's memory or fill the disk. */
+export const MAX_FS_PICKER_FILE_BYTES = 50 * 1024 * 1024;
+
+/** Thrown out of the write binding when a page asks for a size that is not a
+ *  whole number of bytes, or that would take the file or the handle past
+ *  `MAX_FS_PICKER_FILE_BYTES`. The page's `write()` / `truncate()` promise
+ *  rejects with it and nothing is written. */
+export class FsPickerWriteRefused extends Error {
+  constructor(message: string, name: "TypeError" | "QuotaExceededError") {
+    super(`browxai: ${message}`);
+    this.name = name;
+  }
 }
 
 /** Thrown out of the write binding so the page's `write()` / `close()` promise
@@ -202,6 +231,16 @@ export async function attachFsPickerPolicy(
             const path = target.path;
             switch (op) {
               case "write": {
+                const size = chunkByteLength(o.data);
+                if (
+                  target.bytesWritten + size > MAX_FS_PICKER_FILE_BYTES ||
+                  (target.truncated ? target.fileBytes : 0) + size > MAX_FS_PICKER_FILE_BYTES
+                ) {
+                  throw new FsPickerWriteRefused(
+                    `file write refused, a save-picker file is capped at ${MAX_FS_PICKER_FILE_BYTES} bytes`,
+                    "QuotaExceededError",
+                  );
+                }
                 const bytes = decodeChunk(o.data);
                 // workspace-rooted write — `path` came from workspace.root.
                 if (!target.truncated) {
@@ -214,17 +253,25 @@ export async function attachFsPickerPolicy(
                   appendFileSync(path, bytes);
                 }
                 target.bytesWritten += bytes.length;
+                target.fileBytes = (target.truncated ? target.fileBytes : 0) + bytes.length;
                 return undefined;
               }
               case "truncate": {
-                // Best-effort: rewrite empty up to the requested size.
+                const size = parseTruncateSize(o.data);
                 // workspace-rooted write — `path` came from workspace.root.
-                const size = Number(o.data ?? 0);
+                // ftruncate sets the length on disk, so a large size never
+                // becomes a zero-filled buffer in the daemon. The first op on a
+                // handle starts the file empty, as a first `write` does.
                 const dir = dirname(path);
                 if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-                writeFileSync(path, Buffer.alloc(Math.max(0, size)));
+                const fd = openSync(path, target.truncated && existsSync(path) ? "r+" : "w");
+                try {
+                  ftruncateSync(fd, size);
+                } finally {
+                  closeSync(fd);
+                }
                 target.truncated = true;
-                target.bytesWritten = Math.max(0, size);
+                target.fileBytes = size;
                 return undefined;
               }
               case "seek": {
@@ -257,7 +304,7 @@ export async function attachFsPickerPolicy(
                 return undefined;
             }
           } catch (err) {
-            if (err instanceof ShedWriteError) throw err;
+            if (err instanceof ShedWriteError || err instanceof FsPickerWriteRefused) throw err;
             log.warn("session.fs-picker: write handler error", {
               error: err instanceof Error ? err.message : String(err),
             });
@@ -325,6 +372,7 @@ function prepareAllowResponse(
       truncated: false,
       closed: false,
       bytesWritten: 0,
+      fileBytes: 0,
     });
     return [{ handleId, name, mimeType: "" }];
   }
@@ -350,6 +398,7 @@ function prepareAllowResponse(
       truncated: false,
       closed: false,
       bytesWritten: 0,
+      fileBytes: 0,
     };
     handles.set(handleId, target);
     const out: { handleId: string; name: string; mimeType: string; contents?: string } = {
@@ -360,6 +409,34 @@ function prepareAllowResponse(
     if (f.contents !== undefined) out.contents = f.contents;
     return out;
   });
+}
+
+/** The page-side stub sends the truncate size as a string. Anything that is not
+ *  a whole number of bytes from 0 to `MAX_FS_PICKER_FILE_BYTES` is refused:
+ *  negative, fractional, NaN, Infinity and values past the safe-integer range
+ *  included. A missing size means 0, as the page stub sends for `truncate()`. */
+function parseTruncateSize(raw: string | null | undefined): number {
+  const size = raw === null || raw === undefined || raw === "" ? 0 : Number(raw);
+  if (!Number.isSafeInteger(size) || size < 0) {
+    throw new FsPickerWriteRefused(
+      `truncate refused, size must be a whole number of bytes from 0 to ${MAX_FS_PICKER_FILE_BYTES}`,
+      "TypeError",
+    );
+  }
+  if (size > MAX_FS_PICKER_FILE_BYTES) {
+    throw new FsPickerWriteRefused(
+      `truncate refused, a save-picker file is capped at ${MAX_FS_PICKER_FILE_BYTES} bytes`,
+      "QuotaExceededError",
+    );
+  }
+  return size;
+}
+
+/** The byte length a write payload decodes to, measured without decoding it. */
+function chunkByteLength(raw: string | null | undefined): number {
+  if (raw === null || raw === undefined) return 0;
+  if (raw.startsWith("b64:")) return Buffer.byteLength(raw.slice("b64:".length), "base64");
+  return Buffer.byteLength(raw, "utf8");
 }
 
 /** Decode a page-side write payload. Either `"b64:<base64>"` for binary

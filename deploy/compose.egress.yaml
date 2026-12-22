@@ -1,0 +1,63 @@
+# Override for deploy/compose.yaml: put the container on its own bridge network
+# with a fixed interface name, so a host firewall can block what a page must not
+# reach. UNTESTED: nothing in the repository has run this file or the rules below.
+#
+#   export BROWXAI_VERSION=X.Y.Z
+#   docker compose -f deploy/compose.yaml -f deploy/compose.egress.yaml up -d --build
+#
+# Compose networking cannot filter destinations, so this file only names the
+# network. The blocking is done by host rules on that interface, in Docker's
+# DOCKER-USER chain (forwarded traffic) and in INPUT (traffic to the host itself,
+# whose bridge address is the container's gateway). The rules match the interface
+# name, so the network has no fixed subnet: a pinned one could overlap a LAN or VPN
+# route on the host and cut off a remote session. Run the rules as root on the Docker
+# host before `up` (iptables matches the name even before the interface exists). They
+# block private (RFC 1918), loopback, link-local (which holds the 169.254.169.254
+# metadata address), CGNAT 100.64.0.0/10 (Tailscale, and the 100.100.100.200 metadata
+# address on Alibaba Cloud), Azure's 168.63.129.16, IETF protocol assignments
+# 192.0.0.0/24, benchmarking 198.18.0.0/15, multicast and reserved 240.0.0.0/4, and
+# all IPv6 from the bridge. Public IPv4 addresses stay reachable. The script stops
+# with an error when Docker manages no DOCKER-USER chain (the nftables backend,
+# firewalld), so a half-applied set cannot go unnoticed. The guide has the same rules
+# and the nftables form, whose `inet` table covers IPv4 and IPv6 together.
+#
+#   set -eu
+#   if ! iptables -n -L DOCKER-USER >/dev/null 2>&1; then
+#     echo "no DOCKER-USER chain: Docker is not managing iptables here (nftables backend or firewalld); use the nftables rules" >&2
+#     exit 1
+#   fi
+#   for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.0/8 169.254.0.0/16 \
+#              100.64.0.0/10 168.63.129.16/32 192.0.0.0/24 198.18.0.0/15 \
+#              224.0.0.0/4 240.0.0.0/4 0.0.0.0/8; do
+#     iptables -I DOCKER-USER -i br-browxai -d "$net" -j REJECT
+#   done
+#   iptables -I INPUT -i br-browxai -j REJECT
+#   iptables -I INPUT -i br-browxai -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+#   # IPv6 is off on the network; reject anything that leaves the bridge over it anyway.
+#   v6chain=DOCKER-USER
+#   ip6tables -n -L DOCKER-USER >/dev/null 2>&1 || v6chain=FORWARD
+#   ip6tables -I "$v6chain" -i br-browxai -j REJECT
+#   ip6tables -I INPUT -i br-browxai -j REJECT
+#
+# DNS: the container asks Docker's embedded resolver at 127.0.0.11. How dockerd
+# forwards the query depends on the Docker version. If the query leaves through the
+# container's network and your upstream resolver has a private address, these rules
+# block it and every page fails to load (closed, not open): allow that one resolver
+# address above the REJECT rules. Rules added with iptables are gone after a reboot
+# unless you save them with your distribution's tool.
+#
+# When the pages the job visits live in the same compose project, an `internal`
+# network (no route out at all) is simpler: set `internal: true` below and drop the
+# host rules.
+
+services:
+  browxai:
+    networks:
+      - egress
+
+networks:
+  egress:
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: br-browxai

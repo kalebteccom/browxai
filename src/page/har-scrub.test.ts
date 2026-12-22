@@ -3,7 +3,15 @@
 // values, URLs, request bodies and text response bodies.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { scrubHarFile } from "./har-scrub.js";
@@ -147,6 +155,45 @@ describe("scrubHarFile", () => {
     scrubHarFile(ws, path, registry());
     expect(readFileSync(join(ws, "outside.txt"), "utf8")).toBe("hunter2");
   });
+
+  // 0400 has no bit to tighten and refuses the owner's write. Root ignores it.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "deletes a HAR it cannot rewrite, and still masks its sidecar",
+    () => {
+      const path = join(ws, "readonly.har");
+      const body = join(ws, "0a1b2c.json");
+      writeFileSync(body, '{"password":"hunter2"}');
+      writeFileSync(
+        path,
+        JSON.stringify(
+          harWith({ content: { mimeType: "application/json", _file: "0a1b2c.json" } }),
+        ),
+      );
+      chmodSync(path, 0o400);
+      expect(() => scrubHarFile(ws, path, registry())).toThrow(/readonly\.har.*was deleted/);
+      expect(existsSync(path)).toBe(false);
+      expect(readFileSync(body, "utf8")).toBe('{"password":"<PASSWORD>"}');
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "deletes a sidecar body it cannot rewrite",
+    () => {
+      const path = join(ws, "attach-readonly.har");
+      const body = join(ws, "0a1b2c.json");
+      writeFileSync(body, '{"password":"hunter2"}');
+      chmodSync(body, 0o400);
+      writeFileSync(
+        path,
+        JSON.stringify(
+          harWith({ content: { mimeType: "application/json", _file: "0a1b2c.json" } }),
+        ),
+      );
+      expect(() => scrubHarFile(ws, path, registry())).toThrow(/0a1b2c\.json.*was deleted/);
+      expect(existsSync(body)).toBe(false);
+      expect(readFileSync(path, "utf8")).not.toContain("tok-999");
+    },
+  );
 
   it("reports a missing file and a zip archive without throwing", () => {
     expect(scrubHarFile(ws, join(ws, "never.har"), registry())).toEqual({
