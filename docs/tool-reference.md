@@ -2987,6 +2987,10 @@ that writes a space as `+`) or as its own base64 or base64url encoding,
 padded or not. A shorter value is masked only as typed, since its encodings
 are short enough to turn up by chance.
 
+One-line form: a value of 6 characters or more that holds line breaks or
+repeated spaces is also masked with each run of whitespace written as one
+space, which is how row text and element text show it.
+
 Escaped forms: a value of 6 characters or more that holds a character JSON
 or HTML escaping rewrites is also masked as those encoders write it, so it is
 masked inside a string that itself holds JSON or markup (a `network_body`
@@ -2997,7 +3001,7 @@ HTML forms cover `&amp; &lt; &gt; &quot;`, the apostrophe as `&#39;`,
 `&#x27;`, `&#039;` or `&apos;`, and decimal or hex numeric references for
 those five characters and for non-ASCII characters. A value made of letters,
 digits and other characters these encoders leave alone gets no extra form. One
-value is masked in at most 24 forms.
+value is masked in at most 25 forms.
 
 **The server log.** The server's stderr log (the macOS app writes it to
 `~/Library/Logs/Browxai/browxai.log`) goes through the same registered

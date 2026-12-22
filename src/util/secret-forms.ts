@@ -12,9 +12,9 @@
  *  enough to turn up by chance in unrelated text. */
 export const ENCODED_FORM_MIN_LENGTH = 6;
 
-/** The most forms one value is masked in: 6 base forms, 8 JSON-escaped and
+/** The most forms one value is masked in: 7 base forms, 8 JSON-escaped and
  *  10 HTML-escaped. The base forms come first, so the cap never drops one. */
-export const MAX_FORMS_PER_SECRET = 24;
+export const MAX_FORMS_PER_SECRET = 25;
 
 /** Every form `value` is masked in. A value under `ENCODED_FORM_MIN_LENGTH`
  *  has one form, itself. Duplicates collapse, so a value made of letters and
@@ -27,7 +27,14 @@ export function secretForms(value: string): string[] {
   return [...forms].slice(0, MAX_FORMS_PER_SECRET);
 }
 
-/** The value, its percent-encoded forms and its base64 forms. */
+/** The value as readers that collapse whitespace write it (element text on one line, a
+ *  row's text), or undefined when that is the value itself or too short to look for. */
+function collapsedForm(value: string): string | undefined {
+  const collapsed = value.replace(/\s+/g, " ").trim();
+  return collapsed !== value && collapsed.length >= ENCODED_FORM_MIN_LENGTH ? collapsed : undefined;
+}
+
+/** The value, its percent-encoded and base64 forms, and its collapsed form. */
 function baseForms(value: string): string[] {
   const bytes = Buffer.from(value, "utf8");
   const base64 = bytes.toString("base64");
@@ -41,6 +48,8 @@ function baseForms(value: string): string[] {
   ];
   // Unpadded base64 too, so a value whose padding was stripped is caught.
   if (base64.endsWith("=")) forms.push(base64.replace(/=+$/, ""));
+  const collapsed = collapsedForm(value);
+  if (collapsed !== undefined) forms.push(collapsed);
   return forms;
 }
 

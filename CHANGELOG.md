@@ -69,6 +69,7 @@ surface" covers.
 
 ### Fixed
 
+- A registered secret of 6 characters or more that holds line breaks or repeated spaces is also masked with each run of whitespace written as one space, in every tool result. Before, a result that shows element text on one line showed such a value.
 - A registered secret that holds a newline or several spaces is masked in the `rowText` of `find` and `text_search` results. Before, the row text collapsed the whitespace first, so the value no longer matched the mask.
 - `ws_send`, `ws_intercept` and `ws_unintercept` add their page script to a browser context once. Before, each call added another copy, and every new page ran them all.
 - A `matches` predicate, an `asset_export` `urlPattern` and a `sw_intercept_fetch` pattern are stopped after 250 ms on one text. The predicate or export then fails and says so, and the intercepted request goes to the network. Before, a pattern with nested repetition on the wrong page text stopped every session.
