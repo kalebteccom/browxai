@@ -6,6 +6,7 @@
 // `asset-export.ts` so the filename posture (mirrors `downloads.sanitiseFilename`)
 // can be reasoned about — and unit-tested — without spinning a NetworkBuffer.
 
+import { trimFilenameEdges } from "../util/filename-edges.js";
 import { basename } from "node:path";
 import type { Mask } from "../util/frame-cap.js";
 import { toDiskName } from "../util/filename-chars.js";
@@ -43,7 +44,7 @@ export function sanitiseAssetFilename(raw: string): string {
   name = name.replace(/^\.+/, "");
   // strip leading/trailing whitespace, dots, underscores — these only exist
   // because of the strip passes above.
-  name = name.replace(/^[._\s]+|[._\s]+$/g, "");
+  name = trimFilenameEdges(name);
   if (name.length > FILENAME_MAX_CHARS) name = name.slice(0, FILENAME_MAX_CHARS);
   if (!name) return "asset";
   let disk = toDiskName(name);
