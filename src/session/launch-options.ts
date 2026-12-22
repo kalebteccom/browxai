@@ -17,6 +17,7 @@ import type {
   Page,
 } from "playwright-core";
 import { log } from "../util/logging.js";
+import { orClose } from "../util/or-close.js";
 import { resolveWorkspace } from "../util/workspace.js";
 import type { EngineKind } from "../engine/index.js";
 import type { BrowserSession, SessionOptions } from "./types.js";
@@ -132,13 +133,15 @@ export async function finalizeManagedSession(
   // it post-create via `setStorageState` — which CLEARS the profile's
   // existing cookies/localStorage/IndexedDB first. Loud-warn so the override
   // is visible.
-  if (opts.storageState) {
+  const { storageState } = opts;
+  if (storageState) {
     log.warn(
       "session.managed: applying storageState to a persistent profile clears its " +
         `existing cookies, localStorage and IndexedDB (profile at "${profileDir}") before seeding. ` +
         "Use incognito mode for a fresh context that leaves a persistent profile alone.",
     );
-    await context.setStorageState(opts.storageState);
+    // A state the browser refuses (a malformed cookie) fails the open.
+    await orClose(context, () => context.setStorageState(storageState));
   }
   let closed = false;
   return {

@@ -69,6 +69,7 @@ surface" covers.
 
 ### Fixed
 
+- An `open_session` that fails after its browser launched, for example on a malformed `storageState`, closes that browser. Before, each failed open left one running with its profile locked until the server stopped.
 - A browser profile counts as in use from before its browser launches until it has closed. Before, two `open_session` calls at the same time could both launch on one profile, and a profile whose session was still closing was reported as held by a Chrome outside the server.
 - Reopening a session id while its last session is still closing waits for that close. Before, the old session's clean-up could delete the new session's artifacts and drop its approvals and live view. A tool call that is still running when the server stops no longer opens a browser.
 - A `route`, `route_queue` or `open_session({ hars })` interception that the browser refuses (a `status` it does not accept, a content type with a line break) aborts that request and logs why. Before, the refusal was an unhandled rejection and ended the server with every session in it.
