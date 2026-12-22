@@ -235,6 +235,12 @@ describe("preflightDesktopInput", () => {
     ).rejects.toThrow(/^desktop-human-active: /);
   });
 
+  it("does not read the idle time when the pause is off", async () => {
+    const { handle, helper } = makeHandle({ idleMs: 0 });
+    await preflightDesktopInput(handle, WINDOW, { BROWX_DESKTOP_HUMAN_IDLE_MS: "0" });
+    expect(helper.methods()).toEqual(["frontmost"]);
+  });
+
   it("refuses non-frontmost target and redacts unlisted frontmost app identity", async () => {
     const { handle } = makeHandle({
       frontmostPid: 999,

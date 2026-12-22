@@ -224,7 +224,8 @@ describe("desktop_window_list and desktop_window_focus", () => {
   });
 
   it("a pause of 0 turns the check off, as for input", async () => {
-    helper.desktop.idleMs = 0;
+    // A Linux display with no idle source refuses the read, so it must not happen.
+    helper.refuse("humanIdleMs", "linux-app-x11-idle-unavailable", "no idle time");
     await expect(
       focusDesktopWindow(handle, { title: "Preferences" }, { BROWX_DESKTOP_HUMAN_IDLE_MS: "0" }),
     ).resolves.toMatchObject({ windowId: "w2" });

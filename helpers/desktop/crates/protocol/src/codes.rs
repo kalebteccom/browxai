@@ -42,6 +42,7 @@ pub const WINDOWS_APP_CLIENT_SID_MISMATCH: &str = "windows-app-client-sid-mismat
 // Linux X11 / Wayland / AT-SPI2 helper refusal codes.
 pub const LINUX_APP_NO_ACCESSIBILITY: &str = "linux-app-no-accessibility";
 pub const LINUX_APP_NO_X11: &str = "linux-app-no-x11";
+pub const LINUX_APP_X11_IDLE_UNAVAILABLE: &str = "linux-app-x11-idle-unavailable";
 pub const LINUX_APP_WAYLAND_UNSUPPORTED: &str = "linux-app-wayland-unsupported";
 pub const LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE: &str =
     "linux-app-wayland-foreground-unavailable";
