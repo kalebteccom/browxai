@@ -1734,6 +1734,10 @@ file or directory that is looser before new contents land in it, and never chang
 of a directory it did not create, such as the workspace root. A HAR browxai scrubs when the
 session closes, the `.browx` replay archive and its intermediate event log are written `0600`,
 and a `profile_snapshot` directory is `0700` (its files keep the profile's own modes).
+An entry whose mode cannot be changed (another user owns it, or the mount fixes modes) is
+still written, with one warning that names it: it stays as readable as it was. A HAR or
+sidecar body whose scrubbed text cannot be written is deleted at session close, and the
+warning says so.
 Until this release these files took the default umask, usually `0644`, so another local
 user could read a saved login. Not covered: downloads under `.downloads/<id>/`, video
 files, and a HAR until its session closes (or one whose scrub did not run because it did not parse) are
@@ -1742,10 +1746,6 @@ writes there are unchanged. `set_config` also refuses an origin or confirm hook
 the next start could not parse. A `config.json` browxai cannot
 parse fails the server start, so corrupting the file cannot drop saved
 restrictions.
-An entry whose mode cannot be changed (another user owns it, or the mount fixes modes) is
-still written, with one warning that names it: it stays as readable as it was. A HAR or
-sidecar body whose scrubbed text cannot be written is deleted at session close, and the
-warning says so.
 
 **A config write applies one patch to the file as it is now.** Several writers share
 `config.json`: every running browxai server and the Browxai.app settings pane. `set_config`
