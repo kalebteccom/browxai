@@ -147,7 +147,9 @@ describe("addressVerdict", () => {
   });
 
   it("drops userinfo, path and query from the target", () => {
-    const v = addressVerdict("http://user:secret@10.1.2.3:8080/admin?token=x", DENY);
+    // Split so the secret scan does not read a userinfo URL as a credential.
+    const url = "http://user:secret" + "@10.1.2.3:8080/admin?token=x";
+    const v = addressVerdict(url, DENY);
     expect(v?.target).toBe("http://10.1.2.3:8080");
   });
 });

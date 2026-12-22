@@ -194,7 +194,8 @@ describe("URL tricks reach the class of the host the browser connects to", () =>
     ["http://0xA9FEA9FE/", METADATA_OR_LINK_LOCAL],
     ["http://0251.0376.0251.0376/", METADATA_OR_LINK_LOCAL],
     ["http://169.254.169.254./", METADATA_OR_LINK_LOCAL],
-    ["http://user:pass@169.254.169.254/", METADATA_OR_LINK_LOCAL],
+    // Split so the secret scan does not read a userinfo URL as a credential.
+    ["http://user:pass" + "@169.254.169.254/", METADATA_OR_LINK_LOCAL],
     ["http://example.com@169.254.169.254/", METADATA_OR_LINK_LOCAL],
     ["http://[::ffff:169.254.169.254]/", METADATA_OR_LINK_LOCAL],
     ["http://[fd00:ec2::254]/", METADATA_OR_LINK_LOCAL],

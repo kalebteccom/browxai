@@ -266,6 +266,11 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
     why: "a refused account name echoed to the caller; `accountError` has no session registry to mask with",
   },
   {
+    file: "src/util/trailing-dots.ts",
+    line: "name.slice(0, end)",
+    why: "an index cut: a hostname without its trailing dots, not text bound for a result",
+  },
+  {
     file: "src/util/profile-name.ts",
     line: "name.slice(0, 64)",
     why: "a refused profile or session name echoed to the caller; `invalidNameRefusal` has no session registry to mask with",
