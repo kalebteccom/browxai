@@ -96,6 +96,27 @@ export function npmRegistry(npm: NpmContext): Registry {
   };
 }
 
+/** Far above a real attestations document, which is tens of kilobytes. */
+export const ATTESTATIONS_MAX_BYTES = 1024 * 1024;
+
+/** The body as text, abandoned once it passes `maxBytes`. */
+async function readCapped(res: Response, maxBytes: number): Promise<string> {
+  const reader = res.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(chunks).toString("utf8");
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw new Error(`the answer is over ${maxBytes} bytes`);
+    }
+    chunks.push(value);
+  }
+}
+
 /** A plain GET of a public attestations document. npm has no command that
  *  prints one, so this is the updater's one request outside npm. It sends no
  *  credentials. */
@@ -107,7 +128,7 @@ export async function fetchAttestations(url: string): Promise<AttestationsResult
       signal: AbortSignal.timeout(60_000),
     });
     if (!res.ok) return { ok: false, message: `the registry answered ${res.status} for ${url}` };
-    return { ok: true, doc: await res.json() };
+    return { ok: true, doc: JSON.parse(await readCapped(res, ATTESTATIONS_MAX_BYTES)) as unknown };
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     return { ok: false, message: `the attestations at ${url} could not be read (${why})` };
