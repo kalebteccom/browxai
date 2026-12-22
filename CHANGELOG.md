@@ -69,6 +69,7 @@ surface" covers.
 
 ### Fixed
 
+- An error nothing caught no longer ends the server on the spot. A failed operation nobody waits for is logged and the server goes on. After an uncaught exception the server closes its sessions, which scrubs a HAR being recorded, and exits 1 within 35 seconds. The stdio server also gets the 35-second limit on a stop by signal, and exits at once on a second signal. Before, one stray failure ended every session, and a stuck page could hold a stdio server's stop for ever.
 - Closing an attached session removes its dialog, download, console and new-page listeners from your Chrome, and an attached session that fails to open removes them too. Before, while another attached session kept the connection open, the closed one went on answering dialogs with its own policy and cancelling downloads.
 - The egress guard forgets a page or worker once it closes. Before, a long session kept an entry for each one it had ever opened.
 - A `perf_start` or `coverage_start` the browser refuses removes the event listeners it added and stops the coverage it began, and `perf_stop`, `layout_thrash_trace` and `perf_audit` clear their 30-second timer.

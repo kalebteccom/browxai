@@ -10,7 +10,8 @@
 // hangs (the timer fires). A second signal during the stop exits 0 at once,
 // and so does a signal while the idle drain is stopping the daemon. The idle
 // drain keeps its own code (75, serve-drain.ts) and waits for `shutdown()` as
-// before. The process exits once.
+// before. An uncaught exception runs the same bounded stop and exits 1
+// (crash-guard.ts). The process exits once. The stdio server exits the same way.
 //
 // Sessions are torn down at the same time, so the bound covers the slowest one,
 // with a wedged page and a HAR recording:
@@ -73,8 +74,16 @@ export function onShutdownSignals(
 export interface ServeExit {
   /** SIGTERM, SIGINT or (Windows) SIGBREAK arrived. */
   signal: (sig: string) => void;
+  /** An exception nothing caught. Sessions are closed first, so a HAR being recorded is
+   *  scrubbed, and the exit is 1, which a job manager restarts. */
+  crash: (err: unknown) => void;
   /** The idle drain asked for an exit with `code`. */
   drain: (code: number) => void;
+}
+
+/** An error as one log field, with the stack when it has one. */
+export function errorText(err: unknown): string {
+  return err instanceof Error ? (err.stack ?? err.message) : String(err);
 }
 
 export function serveExit(deps: ServeExitDeps): ServeExit {
@@ -99,33 +108,44 @@ export function serveExit(deps: ServeExitDeps): ServeExit {
 
   const runShutdown = (): Promise<void> => Promise.resolve().then(() => deps.shutdown());
 
+  /** Shut down and exit with `code`, within SIGNAL_EXIT_BOUND_MS. */
+  const stopWithin = (code: number): void => {
+    stopping = true;
+    startedAt = clock.now();
+    cancelBound = clock.after(SIGNAL_EXIT_BOUND_MS, () => {
+      log.warn(
+        `shutdown did not finish in ${SIGNAL_EXIT_BOUND_MS / 1000} seconds, so the server exits ${code} without it`,
+      );
+      finish(code);
+    });
+    runShutdown().then(
+      () => finish(code),
+      (err: unknown) => {
+        log.error(`shutdown failed; the server exits ${code}`, {
+          error: err instanceof Error ? err.message : String(err),
+          ms: clock.now() - startedAt,
+        });
+        finish(code);
+      },
+    );
+  };
+
   return {
     signal: (sig) => {
       if (exited) return;
       if (stopping) {
-        log.info(`serve shutdown (${sig}) during a stop, exiting now`);
+        log.info(`shutdown (${sig}) during a stop, exiting now`);
         finish(0);
         return;
       }
-      stopping = true;
-      startedAt = clock.now();
-      log.info(`serve shutdown (${sig})`);
-      cancelBound = clock.after(SIGNAL_EXIT_BOUND_MS, () => {
-        log.warn(
-          `serve shutdown did not finish in ${SIGNAL_EXIT_BOUND_MS / 1000} seconds, so the daemon exits 0 without it`,
-        );
-        finish(0);
-      });
-      runShutdown().then(
-        () => finish(0),
-        (err: unknown) => {
-          log.error("serve shutdown failed; the daemon exits 0 because a signal stopped it", {
-            error: err instanceof Error ? err.message : String(err),
-            ms: clock.now() - startedAt,
-          });
-          finish(0);
-        },
-      );
+      log.info(`shutdown (${sig})`);
+      stopWithin(0);
+    },
+    crash: (err) => {
+      log.error("uncaught exception", { error: errorText(err) });
+      if (stopping || exited) return;
+      log.error("the server closes its sessions and exits 1");
+      stopWithin(1);
     },
     drain: (code) => {
       if (stopping || exited) return;

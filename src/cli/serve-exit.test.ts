@@ -144,6 +144,38 @@ describe("serveExit", () => {
     expect(h.calls()).toBe(1);
   });
 
+  it("shuts down before it exits 1 on an uncaught exception", async () => {
+    let resolve!: () => void;
+    const h = harness(() => new Promise<void>((r) => (resolve = r)));
+    h.exit.crash(new Error("boom"));
+    await settle();
+    expect(h.calls()).toBe(1);
+    expect(h.exits).toEqual([]);
+    h.exit.crash(new Error("again"));
+    resolve();
+    await settle();
+    expect(h.exits).toEqual([1]);
+    expect(h.calls()).toBe(1);
+  });
+
+  it("exits 1 at the bound when the shutdown after an exception hangs", async () => {
+    const h = harness(hang);
+    h.exit.crash(new Error("boom"));
+    await settle();
+    h.advance(SIGNAL_EXIT_BOUND_MS);
+    expect(h.exits).toEqual([1]);
+  });
+
+  it("an exception during a stop does not change its exit code", async () => {
+    const h = harness(hang);
+    h.exit.signal("SIGTERM");
+    await settle();
+    h.exit.crash(new Error("boom"));
+    expect(h.exits).toEqual([]);
+    h.advance(SIGNAL_EXIT_BOUND_MS);
+    expect(h.exits).toEqual([0]);
+  });
+
   it("does not exit twice when shutdown settles after the bound", async () => {
     let resolve!: () => void;
     const h = harness(() => new Promise<void>((r) => (resolve = r)));

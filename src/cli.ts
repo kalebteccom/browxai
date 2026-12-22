@@ -18,7 +18,8 @@ import "./cli/register-commands.js";
 import { commandFor, registeredCommands, usageFor } from "./cli/command-registry.js";
 import { helpTarget, wantsHelp } from "./cli/help.js";
 import { firstStartLine } from "./cli/runtime-notes.js";
-import { onShutdownSignals } from "./cli/serve-exit.js";
+import { installCrashGuard } from "./cli/crash-guard.js";
+import { onShutdownSignals, serveExit } from "./cli/serve-exit.js";
 import { lockStdoutForMcp } from "./cli/ui/stdio-guard.js";
 import { decideNoArgMode, STDIO_FLAG } from "./cli/menu-guard.js";
 import { actOnChoice, completedOnceFrom, runMenu } from "./cli/menu.js";
@@ -283,12 +284,9 @@ async function main(): Promise<void> {
 
   const server = await createServer({ attachCdp, headless, browserType });
 
-  const shutdown = async (signal: string): Promise<void> => {
-    log.info(`shutdown (${signal})`);
-    await server.shutdown();
-    process.exit(0);
-  };
-  onShutdownSignals((sig) => void shutdown(sig));
+  const exit = serveExit({ shutdown: server.shutdown, exit: (code) => process.exit(code) });
+  onShutdownSignals((sig) => exit.signal(sig));
+  installCrashGuard(exit);
 
   await server.start();
 }

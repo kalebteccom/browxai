@@ -1209,8 +1209,9 @@ and lets Playwright write the raw file, wait up to 10 seconds for that write, an
 scrub it. When it is still not written, a warning names the HAR and says that it,
 and any body files next to it, may hold cookies and secrets in clear. The server
 scrubs a later write while it runs. If the daemon exits first, what is on disk
-stays unscrubbed, and `browxai serve` logs a warning that names the HAR; a killed or
-crashed daemon logs nothing. A stop
+stays unscrubbed, and the server logs a warning that names the HAR. An uncaught
+exception runs the same stop before the exit; a server killed with `SIGKILL`, or ended
+by a crash inside Node itself, scrubs nothing and logs nothing. A stop
 that fails while recording with `attach` warns about its body files, because no HAR names them. A body that is not valid UTF-8 takes a
 line-by-line pass on the daemon's main thread only when a registered value holds
 non-ASCII characters, and at most 50,000 lines of it: a longer one is deleted, or
