@@ -319,6 +319,15 @@ describe("EgressLog", () => {
     expect(egress.navigationSince(150, page)).toMatch(/localhost.*; reset$/);
   });
 
+  it("keeps the last 200 lines, notes included", () => {
+    const egress = new EgressLog(DENY, lookupOf({}));
+    for (let i = 0; i < 201; i++) egress.note(`note ${i}`);
+    const lines = egress.since(0);
+    // 200 kept: five shown and the rest counted. The oldest is gone.
+    expect(lines[0]).toBe("note 1");
+    expect(lines.at(-1)).toBe("egress-guard: 195 more refused requests");
+  });
+
   it("waits for page resets it tracks, within a bound", async () => {
     const egress = new EgressLog(DENY, lookupOf({}));
     let done = false;

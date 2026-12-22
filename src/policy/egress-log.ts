@@ -68,15 +68,19 @@ export class EgressLog {
   /** Note a refusal. `after` is the page-reset suffix, when the page was reset. */
   record(v: EgressVerdict, navigation: boolean, after = "", owner?: object): string {
     const line = refusalLine(v) + after;
-    this.refusals.push({ at: this.now(), line, navigation, owner });
-    if (this.refusals.length > KEEP) this.refusals.splice(0, this.refusals.length - KEEP);
+    this.keep({ at: this.now(), line, navigation, owner });
     return line;
   }
 
   /** Note a line that is no address verdict (a target the guard could not
    *  watch and so held or closed). */
   note(line: string, owner?: object): void {
-    this.refusals.push({ at: this.now(), line, navigation: false, owner });
+    this.keep({ at: this.now(), line, navigation: false, owner });
+  }
+
+  private keep(refusal: Refusal): void {
+    this.refusals.push(refusal);
+    if (this.refusals.length > KEEP) this.refusals.splice(0, this.refusals.length - KEEP);
   }
 
   /** Track a page reset so a tool can wait for it before it reports. */
