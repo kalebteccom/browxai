@@ -29,6 +29,10 @@ const LINES_PER_RESULT = 5;
 /** Longest a tool waits for a page reset the guard started. */
 const RESET_WAIT_MS = 3000;
 
+/** The caught-host key of a network URL: host and port, without the trailing
+ *  dots of an absolute name, so `a.example.` and `a.example` share an entry. */
+const caughtKey = (url: URL): string => url.host.replace(/\.+(?=:\d+$|$)/, "");
+
 export class EgressLog {
   private refusals: Refusal[] = [];
   private resets = new Set<Promise<unknown>>();
@@ -47,9 +51,9 @@ export class EgressLog {
 
   /** Why a request to `url` must not go out, or null. */
   async verdict(url: string): Promise<EgressVerdict | null> {
-    const host = networkUrl(url)?.host;
-    const caught = host ? this.caught.get(host) : undefined;
-    if (caught) return { ...caught, target: networkUrl(url)!.protocol + "//" + host };
+    const parsed = networkUrl(url);
+    const caught = parsed ? this.caught.get(caughtKey(parsed)) : undefined;
+    if (parsed && caught) return { ...caught, target: `${parsed.protocol}//${parsed.host}` };
     return resolvedVerdict(url, this.policy, this.lookup);
   }
 
@@ -61,8 +65,8 @@ export class EgressLog {
 
   /** Remember that requests to `url`'s host connected to a refused address. */
   catchHost(url: string, v: EgressVerdict): void {
-    const host = networkUrl(url)?.host;
-    if (host) this.caught.set(host, v);
+    const parsed = networkUrl(url);
+    if (parsed) this.caught.set(caughtKey(parsed), v);
   }
 
   /** Note a refusal. `after` is the page-reset suffix, when the page was reset. */

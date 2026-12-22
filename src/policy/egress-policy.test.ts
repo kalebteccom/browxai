@@ -290,6 +290,18 @@ describe("EgressLog", () => {
     expect(lookup).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["http://rebind.example/", "http://rebind.example./b"],
+    ["http://rebind.example./", "http://rebind.example/b"],
+    ["http://rebind.example:8080/", "http://rebind.example.:8080/b"],
+  ])("a host caught as %s is refused as %s", async (caughtUrl, url) => {
+    const lookup = vi.fn(async () => ["93.184.216.34"]);
+    const egress = new EgressLog(DENY, lookup);
+    egress.catchHost(caughtUrl, connectionVerdict(caughtUrl, "10.0.0.1", DENY)!);
+    expect(await egress.check(url)).toContain(`refused http://${new URL(url).host}, which`);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
   it("checks a URL with its lookup", async () => {
     const egress = new EgressLog(BASE_EGRESS_POLICY, lookupOf({ "m.example": ["169.254.1.1"] }));
     expect(await egress.check("http://m.example/")).toMatch(
