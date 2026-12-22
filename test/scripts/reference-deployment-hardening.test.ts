@@ -156,6 +156,18 @@ describe("deploy/compose.egress.yaml", () => {
     );
   });
 
+  it("runs the overrides on a release that has the egress guard and chromiumSandbox report", () => {
+    const blocks = [...text(GUIDE).matchAll(/```bash\n([\s\S]*?)```/g)]
+      .map((m) => m[1]!)
+      .filter((b) => /compose\.(sandbox|egress)\.yaml/.test(b) && b.includes("BROWXAI_VERSION="));
+    expect(blocks).toHaveLength(2);
+    for (const b of blocks) {
+      const [, major, minor] = /BROWXAI_VERSION=(\d+)\.(\d+)\.\d+/.exec(b) ?? [];
+      // Both shipped in 0.34.0.
+      expect(Number(major) * 1000 + Number(minor), b).toBeGreaterThanOrEqual(34);
+    }
+  });
+
   it("states the kernel attack surface the seccomp rule opens, and never suggests the host sysctl", () => {
     const guide = text(GUIDE);
     for (const cve of ["CVE-2022-1015", "CVE-2023-32233", "CVE-2024-1086"]) {
