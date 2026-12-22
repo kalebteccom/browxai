@@ -618,11 +618,6 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       }
     },
     async (e): Promise<void> => {
-      // The egress guard's own CDP sessions and listeners go first. An
-      // attached session gives its tab back to the user's browser, and a
-      // re-lease must not find a second guard still on it.
-      await e.egressGuard?.dispose().catch(() => undefined);
-      e.egressGuard = undefined;
       // Stop any in-flight perf trace BEFORE closing CDP — otherwise the
       // attached Chrome (BYOB) keeps the trace buffer pinned. Best-effort:
       // a stuck Tracing.end won't block teardown (perf state bounds the wait).
@@ -667,7 +662,18 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       // engine with no `Page` answers `null` and the teardown skips the flush,
       // which is what it already did for a session with no recorder.
       const flushVideo = e.video.active ? await captureFor(e).prepareVideoSave(e.video) : null;
+      // The page is live until the close, so the egress guard stays on it until
+      // then. An attached session gives its tab back to the user's browser, so
+      // there the guard comes off just before the close, and a re-lease never
+      // finds a second one on the tab. A browser browxai launched is guarded
+      // until it is gone, and the dispose then only clears the guard's state.
+      const disposeGuard = async (): Promise<void> => {
+        await e.egressGuard?.dispose().catch(() => undefined);
+        e.egressGuard = undefined;
+      };
+      if (e.mode === "attached") await disposeGuard();
       await e.session.close().catch(() => undefined);
+      await disposeGuard();
       if (flushVideo) await flushVideo().catch(() => undefined);
       // The HAR is on disk now. Drop the Cookie / Set-Cookie / Authorization
       // values and mask registered values in headers and bodies.
