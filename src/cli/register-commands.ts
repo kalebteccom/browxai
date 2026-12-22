@@ -21,6 +21,7 @@ import { runTools, TOOLS_USAGE } from "./shell-tools.js";
 import { processBridgeIo, runBridge, BRIDGE_USAGE } from "./bridge.js";
 import { runRuntime, RUNTIME_USAGE } from "./runtime.js";
 import { runDesktop, DESKTOP_USAGE } from "./desktop.js";
+import { runAtRest, AT_REST_USAGE } from "./at-rest.js";
 import { runPlugin } from "../plugin/cli.js";
 
 // Each handler consumes `rest` (`runDoctor` reads `--verbose`). `doctor`, `init` and
@@ -45,4 +46,5 @@ registerCommand(
 );
 registerCommand("runtime", (rest) => runRuntime(rest, { lang: processCliLang() }), RUNTIME_USAGE);
 registerCommand("desktop", (rest) => runDesktop(rest), DESKTOP_USAGE);
+registerCommand("at-rest", (rest) => runAtRest(rest), AT_REST_USAGE);
 registerCommand("plugin", (rest) => runPlugin(rest, process.cwd()));

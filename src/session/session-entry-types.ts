@@ -277,8 +277,8 @@ export interface SessionCaptureRole {
   /** Per-session HAR recorder state (HTTP Archive record/replay). Drives the
    *  `start_har`/`stop_har` tools and tracks any HAR wired at session creation
    *  via `open_session({har})`. Capability `action` (writes a file). The HAR
-   *  file is finalized by Playwright on `context.close()` — the recorder state
-   *  carries the reserved path until then. */
+   *  file is written when the recording stops (`stop_har`, its budget, or the
+   *  session close) and scrubbed right after. */
   har: HarRecorderState;
   /** Per-session video recorder state. Drives the `stop_video` / `get_video`
    *  tools and tracks any video wired at session creation via
@@ -403,10 +403,9 @@ export interface OpenSpec {
    *  (`$BROWX_WORKSPACE/.auth-states/<name>.json`, written by `auth_save`).
    *  Mutually exclusive with `storageState`. */
   authState?: string;
-  /** Enable HAR recording at context creation (native Playwright `recordHar`).
-   *  The HAR is finalized when the session closes. For mid-session start/stop
-   *  use the `start_har`/`stop_har` tools instead — they wire HAR via
-   *  `routeFromHAR(update:true)` on the running context. */
+  /** Start HAR recording right after the context opens, through the same
+   *  `tracing.startHar` recorder `start_har` uses. `stop_har` or the session
+   *  close writes the file. */
   har?: HarStartConfig;
   /** Enable video recording at context creation via Playwright's native
    *  `recordVideo` context option. The .webm is finalized when the session

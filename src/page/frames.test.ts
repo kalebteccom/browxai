@@ -27,6 +27,9 @@ function buildTree(init: FakeFrameInit, parent: Frame | null = null): Frame {
     parentFrame() {
       return (this as any)._parent as Frame | null;
     },
+    isDetached() {
+      return (this as any)._detached === true;
+    },
     childFrames() {
       return (this as any)._children as Frame[];
     },
@@ -106,6 +109,35 @@ describe("FrameRegistry / listFrames", () => {
     const second = listFrames(page, reg);
     expect(second[1]!.frameId).toBe(aId);
     expect(second[1]!.url).toBe("http://a.test/somewhere-else");
+  });
+});
+
+describe("FrameRegistry when sibling iframes move", () => {
+  const ad = { url: "http://a.test/", name: "ad" };
+
+  it("gives an iframe inserted before a look-alike its own ID", () => {
+    const main = buildTree({ url: "http://example.com/", children: [ad] });
+    const page = fakePage(main);
+    const reg = new FrameRegistry();
+    const original = main.childFrames()[0]!;
+    expect(listFrames(page, reg)[1]!.frameId).toBe("f1");
+
+    const inserted = buildTree(ad, main);
+    main.childFrames().unshift(inserted);
+    expect(listFrames(page, reg).map((f) => f.frameId)).toEqual(["f0", "f2", "f1"]);
+    expect(resolveFrameById(page, reg, "f1")).toBe(original);
+    expect(resolveFrameById(page, reg, "f2")).toBe(inserted);
+  });
+
+  it("keeps the ID for an iframe that replaces a removed one", () => {
+    const main = buildTree({ url: "http://example.com/", children: [ad] });
+    const page = fakePage(main);
+    const reg = new FrameRegistry();
+    listFrames(page, reg);
+
+    (main.childFrames()[0]! as any)._detached = true;
+    main.childFrames()[0] = buildTree(ad, main);
+    expect(listFrames(page, reg)[1]!.frameId).toBe("f1");
   });
 });
 

@@ -113,7 +113,7 @@ export function registerFormsRecordingModeTools(
     {
       capability: "human",
       description:
-        "Stop the current recording and emit the draft flow-file YAML. Returns `{ name, yaml, stepCount }`, plus `replay: { path, bytes, events, ... }` when `start_recording({replay})` engaged the `.browx` writer. Review the locators block (entries flagged `stability: medium|low` deserve a second look) and add prerequisites/assertions before committing the flow into a site-docs workspace. A returned `replay.path` points at a `.browx` archive carrying the session's DOM stream + network metadata + console: as sensitive as the session was, so treat it accordingly.",
+        "Stop the current recording and emit the draft flow-file YAML. Returns `{ name, yaml, stepCount }`, plus `replay: { path, bytes, events, ... }` when `start_recording({replay})` engaged the `.browx` writer; `replay.omittedBodies` counts responses a `reexecutable` replay holds without their body. Review the locators block (entries flagged `stability: medium|low` deserve a second look) and add prerequisites/assertions before committing the flow into a site-docs workspace. A returned `replay.path` points at a `.browx` archive carrying the session's DOM stream + network metadata + console: as sensitive as the session was, so treat it accordingly.",
       inputSchema: { ...SESSION_ARG },
     },
     async ({ session }) => {

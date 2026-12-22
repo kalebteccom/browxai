@@ -14,15 +14,15 @@
 // the factory pulled them inline.
 
 import { readStorageStateFile, authLoad, type StorageStateBlob } from "../session/storage.js";
-import { buildRecordHarOption, resolveHarReplayPaths } from "../page/har.js";
+import { HAR_DEFAULT_CONTENT, resolveHarPath, resolveHarReplayPaths } from "../page/har.js";
 import { buildRecordVideoOption } from "../page/video.js";
 import type { OpenSpec } from "../session/registry.js";
 
 /** The resolved context-creation locals — byte-identical to the locals the
- *  factory built inline. `creationRecordHar` / `creationRecordVideo` are the
- *  native context-creation primitives passed to `open*Session`; the
- *  `*Resolved` siblings carry the deterministic paths used later to seed the
- *  HAR/video recorder STATE on the entry. `creationReplayHars` are the resolved
+ *  factory built inline. `creationRecordVideo` is the native context-creation
+ *  primitive passed to `open*Session`; `creationRecordHar` is the recording
+ *  the factory starts once the context is open. The `*Resolved` siblings carry
+ *  the deterministic paths used to seed the HAR/video recorder STATE. `creationReplayHars` are the resolved
  *  absolute replay-HAR paths applied post-create via `routeFromHAR`. */
 export interface ResolvedCreationOptions {
   creationStorageState: StorageStateBlob | undefined;
@@ -72,10 +72,11 @@ export function resolveCreationOptions(
   } else if (spec?.storageState) {
     creationStorageState = spec.storageState;
   }
-  // Resolve HAR recording config (native context-creation primitive). The
-  // path is workspace-rooted by construction (resolveWorkspacePath rejects
-  // escape) and the parent dir is created up-front. Ignored on attached
-  // (we don't mutate the consumer's Chrome).
+  // Resolve the `open_session({har})` recording, which the factory starts
+  // right after the context opens. The path is workspace-rooted by
+  // construction (resolveWorkspacePath rejects escape) and the parent dir is
+  // created up-front. Ignored on attached (we don't mutate the consumer's
+  // Chrome).
   let creationRecordHar:
     | {
         path: string;
@@ -87,9 +88,16 @@ export function resolveCreationOptions(
   let creationRecordHarResolved:
     { path: string; mode: "full" | "minimal"; content: "embed" | "attach" | "omit" } | undefined;
   if (spec?.har) {
-    const built = buildRecordHarOption(workspaceRoot, id, spec.har);
-    creationRecordHar = built.recordHar;
-    creationRecordHarResolved = { path: built.path, mode: built.mode, content: built.content };
+    const path = resolveHarPath(workspaceRoot, id, spec.har.path, "open_session");
+    const mode = spec.har.mode ?? "full";
+    const content = spec.har.content ?? HAR_DEFAULT_CONTENT;
+    creationRecordHar = {
+      path,
+      mode,
+      content,
+      ...(spec.har.urlFilter !== undefined ? { urlFilter: spec.har.urlFilter } : {}),
+    };
+    creationRecordHarResolved = { path, mode, content };
   }
   // Resolve replay HAR paths (workspace-escape rejected; missing file
   // errors loudly so a typo doesn't silently fall back to live network).

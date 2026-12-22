@@ -143,9 +143,31 @@ export function stripControlHosts(html: string): string {
   let out = html;
   for (const tag of shownTags.keys()) {
     if (!out.includes(`<${tag}`)) continue;
-    out = out.replace(new RegExp(`<${tag}\\b[^>]*></${tag}>`, "gi"), "");
+    out = stripEmptyElements(out, tag);
   }
   return out;
+}
+
+/** Cut every `<tag ...></tag>` out of `html`, ASCII case-insensitively. The scan
+ *  never reads the same attribute text twice: page text can repeat the opening
+ *  tag any number of times with no `>` after it. */
+function stripEmptyElements(html: string, tag: string): string {
+  const open = new RegExp(`<${tag}(?!\\w)`, "gi");
+  const close = new RegExp(`></${tag}>`, "iy");
+  const kept: string[] = [];
+  let copied = 0;
+  // cap: `open.lastIndex` moves forward on every pass
+  for (let m = open.exec(html); m; m = open.exec(html)) {
+    const gt = html.indexOf(">", open.lastIndex);
+    if (gt < 0) break;
+    open.lastIndex = gt + 1;
+    close.lastIndex = gt;
+    if (!close.test(html)) continue;
+    kept.push(html.slice(copied, m.index));
+    open.lastIndex = copied = close.lastIndex;
+  }
+  kept.push(html.slice(copied));
+  return kept.join("");
 }
 
 /** `dom_export` jsonl entries without empty control hosts. An entry is empty

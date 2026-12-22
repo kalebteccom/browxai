@@ -41,8 +41,14 @@ import { ArtifactsRegistry } from "../session/artifacts.js";
 import { SecretRegistry } from "../util/secrets.js";
 import { ClipboardBuffer } from "../page/clipboard.js";
 import { ConsoleBuffer } from "../page/console.js";
-import { newHarRecorderState, applyHarReplay } from "../page/har.js";
-import { scrubHarFile } from "../page/har-scrub.js";
+import {
+  newHarRecorderState,
+  applyHarReplay,
+  startSessionHar,
+  closeWithHar,
+  drainHarWarnings,
+} from "../page/har.js";
+import { sessionHarFinalizer } from "../page/har-scrub.js";
 import { NativeVideoRefusalError, newVideoRecorderState } from "../page/video.js";
 import { resolveNativeVideoBasePath, startNativeVideo } from "../page/native-video.js";
 import type { CaptureSubstrate } from "../page/capture-substrate.js";
@@ -70,6 +76,8 @@ import {
   refuseLockedProfile,
   resolveProfileDir,
 } from "../session/profile-guard.js";
+import { closeGuarded } from "../session/guarded-close.js";
+import { teardownCall } from "../util/deadline.js";
 import type { ConfigStore, ResolvedConfig } from "../util/config-store.js";
 import { assertValidProfileName } from "../util/profile-name.js";
 import type { Workspace } from "../util/workspace.js";
@@ -342,7 +350,6 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
           chromiumSandboxSource,
           backgroundThrottling,
           storageState: creationStorageState,
-          recordHar: creationRecordHar,
           recordVideo: creationRecordVideo,
           browserType: effectiveEngine,
           sessionId: id,
@@ -380,7 +387,6 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
           chromiumSandboxSource,
           backgroundThrottling,
           storageState: creationStorageState,
-          recordHar: creationRecordHar,
           recordVideo: creationRecordVideo,
           browserType: effectiveEngine,
           // Threaded on every branch, not just `attached`. It was attach-only
@@ -397,10 +403,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
           desktopRuntime,
         });
       }
-      // Initialise HAR recorder state. If `recordHar` was wired at context
-      // creation, mark the recorder `active + nativeRecord:true` so
-      // `start_har` / `stop_har` can refuse cleanly (the native path can't be
-      // toggled mid-session — Playwright finalizes it on context.close()).
+      // HAR recorder state; `open_session({har})` starts its recording below.
       const harState = newHarRecorderState();
       // The per-engine substrate bundle — the EngineRegistry resolves it once per
       // session (RFC 0004 D1). The seven selectors (actions/capture/storage/script/
@@ -421,15 +424,6 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       // entry is assembled), so the 17 scattered `!== "safari"` guards collapse into
       // one engine-agnostic call — byte-identical, only owned by the engine now.
       const hasPlaywrightPage = typeof sess.page === "function";
-      if (creationRecordHarResolved && hasPlaywrightPage) {
-        harState.active = true;
-        harState.nativeRecord = true;
-        harState.path = creationRecordHarResolved.path;
-        harState.paths.push(creationRecordHarResolved.path);
-        harState.mode = creationRecordHarResolved.mode;
-        harState.content = creationRecordHarResolved.content;
-        harState.startedAt = Date.now();
-      }
       // Initialise video recorder state. Playwright wires `recordVideo` at
       // context creation and finalizes on close; native engines (`android-app`,
       // `ios-app` simulator) start a child recorder right here and finalize on
@@ -464,8 +458,15 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
         // to live network — the safer default. Replay is honoured on every
         // session mode (incl. attached: the consumer's Chrome receives the
         // route handler scoped to its context; warning emitted up-stream).
-        if (creationReplayHars && creationReplayHars.length && hasPlaywrightPage) {
-          await applyHarReplay(requirePage(sess).context(), creationReplayHars, spec?.harsFulfils);
+        // One handle for both HAR steps below: the replay routes and, once the
+        // secrets exist, the `open_session({har})` recording.
+        // Fetched only when a HAR step needs it: fake and native pages in the
+        // architecture fixtures have no `context()`.
+        const needsHarContext =
+          hasPlaywrightPage && (!!creationReplayHars?.length || !!creationRecordHarResolved);
+        const harContext = needsHarContext ? requirePage(sess).context() : null;
+        if (creationReplayHars && creationReplayHars.length && harContext) {
+          await applyHarReplay(harContext, creationReplayHars, spec?.harsFulfils);
         }
         // per-session console buffer. The page/BiDi attach is the engine's job —
         // it runs in `postWire` (Playwright: `console.attach(page)`; Safari: the
@@ -487,6 +488,25 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
         const secretsReg = new SecretRegistry();
         consoleBuf.setSecrets(secretsReg);
         networkSub.setSecrets(secretsReg);
+        // A finished HAR is scrubbed with this session's secrets, or deleted
+        // when it cannot be (fail closed). Used by `stop_har`, the recording
+        // budget and teardown alike.
+        harState.finalize = sessionHarFinalizer(
+          workspace.root,
+          capabilityMissing("secrets", caps) ? null : secretsReg,
+          !capabilityMissing("network-body", caps),
+          harState,
+        );
+        // `open_session({har})`: record from the start through the same
+        // recorder `start_har` uses, so the budget and `stop_har` apply.
+        if (creationRecordHarResolved && harContext) {
+          await startSessionHar(harContext, harState, {
+            ...creationRecordHarResolved,
+            ...(creationRecordHar?.urlFilter !== undefined
+              ? { urlFilter: creationRecordHar.urlFilter }
+              : {}),
+          });
+        }
         const br = new BrowxBridge({
           operator,
           sessionId: id,
@@ -534,7 +554,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
           id,
           mode,
           session: sess,
-          refs: new RefRegistry(),
+          refs: new RefRegistry(secretsReg),
           // Engine-agnostic snapshot/a11y substrate, resolved from the engine's
           // bundle (chromium → the verbatim CDP substrate; firefox/webkit → the
           // page-side walker; safari → the WebDriver-Classic DOM-walk). Selected by
@@ -613,24 +633,27 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
         );
         return entry;
       } catch (err) {
-        await sess.close().catch(() => undefined);
+        // An `open_session({har})` recording may be running: closing the browser
+        // under it would leave Playwright's raw file, cookies included.
+        await closeWithHar(harState, () => sess.close());
+        for (const w of drainHarWarnings(harState)) log.warn(`open_session: ${w}`);
         throw err;
       }
     },
     async (e): Promise<void> => {
       // Stop any in-flight perf trace BEFORE closing CDP — otherwise the
       // attached Chrome (BYOB) keeps the trace buffer pinned. Best-effort:
-      // a stuck Tracing.end won't block teardown (perf state bounds the wait).
+      // a stuck Tracing.end holds teardown for 1 second at most, and the close
+      // that follows ends the trace. Longer would delay the HAR scrub below.
       // Keyed on capability (no Safari, a live CDP connection), with no
       // engine-name branch. Safari and the native engines have no CDP, so
       // `requireCdp` would refuse and abort teardown before the session closes.
       const teardownHasCdp = !e.session.safari && typeof e.session.cdp === "function";
-      if (teardownHasCdp) await e.perf.closeIfRunning(requireCdp(e.session)).catch(() => undefined);
+      if (teardownHasCdp) await teardownCall(e.perf.closeIfRunning(requireCdp(e.session)));
       // also release any in-flight Profiler/CSS coverage on
       // the attached target so a BYOB Chrome doesn't keep coverage state
       // pinned past detach.
-      if (teardownHasCdp)
-        await e.coverage.closeIfRunning(requireCdp(e.session)).catch(() => undefined);
+      if (teardownHasCdp) await teardownCall(e.coverage.closeIfRunning(requireCdp(e.session)));
       // workers registry CDP listeners. Detach before CDP closes
       // so we don't race the parent session shutdown.
       try {
@@ -647,7 +670,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       await e.replay.abort().catch(() => undefined);
       await e.bridge.detach().catch(() => undefined);
       // Stop the session's live view before its browser goes away.
-      await operator?.liveView?.unregister(e.id);
+      if (operator?.liveView) await teardownCall(operator.liveView.unregister(e.id));
       approvals?.revokeSession(e.id);
       // Take the video flush BEFORE close, run it after. The engine handle the
       // flush needs has to be resolved while the session is live, but the bytes
@@ -662,32 +685,15 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       // engine with no `Page` answers `null` and the teardown skips the flush,
       // which is what it already did for a session with no recorder.
       const flushVideo = e.video.active ? await captureFor(e).prepareVideoSave(e.video) : null;
-      // The page is live until the close, so the egress guard stays on it until
-      // then. An attached session gives its tab back to the user's browser, so
-      // there the guard comes off just before the close, and a re-lease never
-      // finds a second one on the tab. A browser browxai launched is guarded
-      // until it is gone, and the dispose then only clears the guard's state.
-      const disposeGuard = async (): Promise<void> => {
-        await e.egressGuard?.dispose().catch(() => undefined);
-        e.egressGuard = undefined;
-      };
-      if (e.mode === "attached") await disposeGuard();
-      await e.session.close().catch(() => undefined);
-      await disposeGuard();
-      if (flushVideo) await flushVideo().catch(() => undefined);
-      // The HAR is on disk now. Drop the Cookie / Set-Cookie / Authorization
-      // values and mask registered values in headers and bodies.
-      if (e.har.paths.length > 0) {
-        const secrets = capabilityMissing("secrets", caps) ? null : e.secrets;
-        const keepBodies = !capabilityMissing("network-body", caps);
-        for (const harPath of e.har.paths) {
-          try {
-            scrubHarFile(workspace.root, harPath, secrets, keepBodies);
-          } catch (err) {
-            log.warn(`close_session: HAR scrub failed for "${harPath}": ${String(err)}`);
-          }
-        }
-      }
+      // Stop a running HAR recording and scrub its file before the context
+      // closes; a close with the recorder registered writes the raw file late.
+      const harWarnings = await closeWithHar(e.har, async () => {
+        await closeGuarded(e);
+        if (flushVideo) await flushVideo().catch(() => undefined);
+      });
+      // A HAR still recording is on disk now: scrub it, or delete it and warn
+      // through `e.har.warnings` (the `close_session` result).
+      for (const w of harWarnings) log.warn(`close_session: ${w}`);
       // Clear session-scoped artifacts on teardown. Best-effort: a stuck
       // rm won't block teardown. Sessions that never wrote an artifact
       // never create the dir, so this is a no-op for them.

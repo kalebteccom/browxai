@@ -28,6 +28,13 @@ import { assertWriteStaysInside } from "../util/workspace.js";
 import type { Mask } from "../util/frame-cap.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { toDiskName } from "../util/filename-chars.js";
+import {
+  DOWNLOAD_MAX_MB_ENV,
+  MAX_CAPTURE_LIMITS_MB,
+  captureLimitsFrom,
+  mib,
+  raiseHint,
+} from "../util/capture-limits.js";
 
 /** What lands on `ActionResult.downloads[]` and `download_get`. Workspace-rooted
  *  paths only; never absolute outside `$BROWX_WORKSPACE`. */
@@ -46,8 +53,12 @@ export interface CapturedDownload {
   /** size of the persisted file in bytes. 0 if the file vanished before we
    *  could stat it (best-effort). */
   sizeBytes: number;
-  /** absolute on-disk path, ALWAYS rooted under `$BROWX_WORKSPACE/.downloads/`. */
+  /** absolute on-disk path, ALWAYS rooted under `$BROWX_WORKSPACE/.downloads/`.
+   *  Empty when the download was refused. */
   path: string;
+  /** Why the download was not kept (cancelled, or its file deleted), when it
+   *  was not. `sizeBytes` is 0 for one cancelled before it was measured. */
+  refused?: string;
   /** epoch-ms when the download fired. */
   capturedAt: number;
 }
@@ -56,16 +67,30 @@ export interface CapturedDownload {
 export class DownloadsRegistry {
   /** Toggled by the `downloads_capture` MCP tool. */
   captureOn = false;
-  /** Active captures, keyed by id. Bounded to MAX_ENTRIES — oldest evicted. */
+  /** Active captures, keyed by id. Bounded to MAX_FILES saved files and
+   *  MAX_REFUSED refusals, the oldest of each evicted. */
   private entries = new Map<string, CapturedDownload>();
   private nextId = 1;
   /** Captures that have fired and are not yet sliced into an ActionResult. An
    *  entry leaves when an action-window slice picks it up, when its capture is
    *  evicted, or after `PENDING_TTL_MS`. */
   private pendingSince: CapturedDownload[] = [];
-  /** Max captures kept in memory + on disk per session before LRU-evicting
-   *  the oldest. Prevents an unbounded download loop from filling the disk. */
-  private static MAX_ENTRIES = 100;
+  /** Saved files kept on disk per session before the oldest is evicted.
+   *  Prevents an unbounded download loop from filling the disk. */
+  static readonly MAX_FILES = 100;
+  /** Refused downloads kept per session before the oldest is evicted. */
+  static readonly MAX_REFUSED = 100;
+  /** Downloads saved at once. Each one the browser starts past this is
+   *  cancelled and recorded as refused, so a page cannot fill the disk with
+   *  parallel downloads before the per-file cap sees any of them. */
+  static readonly MAX_IN_FLIGHT = 8;
+  /** Downloads being saved now. */
+  inFlight = 0;
+  /** Per-file byte cap. Read from the environment when unset. */
+  maxBytes: number | undefined = undefined;
+  /** How long one download may take; `DOWNLOAD_MAX_WAIT_MS` unless a test
+   *  sets it. */
+  maxWaitMs = DOWNLOAD_MAX_WAIT_MS;
   /** How long a capture waits in `pendingSince` for an action window to claim it. */
   static readonly PENDING_TTL_MS = 60_000;
   /** Secrets mask for a download's name. Applied to the raw name before it is
@@ -126,30 +151,35 @@ export class DownloadsRegistry {
     this.pendingSince = this.pendingSince.filter((d) => d.capturedAt >= cutoff);
   }
 
-  /** Record a capture. Caller has already persisted the file at `path`. */
+  /** Record a capture. Caller has already persisted the file at `path`, or
+   *  passes an empty one for a refused download. Saved files and refusals have
+   *  a cap each, so a flood of refusals never evicts a saved file. */
   record(record: Omit<CapturedDownload, "id">): CapturedDownload {
     const id = `d${this.nextId++}`;
     const entry: CapturedDownload = { id, ...record };
     this.entries.set(id, entry);
     this.pendingSince.push(entry);
     this.dropStalePending();
-    // LRU evict oldest if over the cap.
-    while (this.entries.size > DownloadsRegistry.MAX_ENTRIES) {
-      const oldestKey = this.entries.keys().next().value;
-      if (oldestKey === undefined) break;
-      const victim = this.entries.get(oldestKey);
-      this.entries.delete(oldestKey);
-      if (victim) {
-        this.pendingSince = this.pendingSince.filter((d) => d !== victim);
-        // unlink under the workspace-rooted storageDir (BROWX_WORKSPACE).
-        try {
-          unlinkSync(victim.path);
-        } catch {
-          /* best-effort cleanup */
-        }
+    if (entry.path) this.evictOldest((e) => e.path !== "", DownloadsRegistry.MAX_FILES);
+    else this.evictOldest((e) => e.path === "", DownloadsRegistry.MAX_REFUSED);
+    return entry;
+  }
+
+  /** Drop the oldest entries of one kind until at most `max` are left, with
+   *  the file of each. */
+  private evictOldest(ofKind: (e: CapturedDownload) => boolean, max: number): void {
+    const kind = [...this.entries.values()].filter(ofKind);
+    for (const victim of kind.slice(0, Math.max(0, kind.length - max))) {
+      this.entries.delete(victim.id);
+      this.pendingSince = this.pendingSince.filter((d) => d !== victim);
+      if (!victim.path) continue;
+      // unlink under the workspace-rooted storageDir (BROWX_WORKSPACE).
+      try {
+        unlinkSync(victim.path);
+      } catch {
+        /* best-effort cleanup */
       }
     }
-    return entry;
   }
 }
 
@@ -237,8 +267,11 @@ export function mimeTypeFromName(name: string): string | undefined {
  *  the registry records it. Errors during capture never propagate — they
  *  surface as warnings on the session's log only. */
 export function attachDownloadCapture(context: BrowserContext, registry: DownloadsRegistry): void {
+  // A download waiting on the browser gives its slot back when the context
+  // closes, so a stalled download never holds one for good.
+  const closed = new Promise<"closed">((res) => context.on("close", () => res("closed")));
   context.on("download", (download) => {
-    void handleDownload(download, registry).catch((err) => {
+    void handleDownload(download, registry, closed).catch((err) => {
       log.warn("downloads: capture failed", {
         error: err instanceof Error ? err.message : String(err),
       });
@@ -246,7 +279,40 @@ export function attachDownloadCapture(context: BrowserContext, registry: Downloa
   });
 }
 
-async function handleDownload(download: Download, registry: DownloadsRegistry): Promise<void> {
+/** How long a download may take before its slot is given back and it is
+ *  cancelled. */
+export const DOWNLOAD_MAX_WAIT_MS = 30 * 60 * 1000;
+
+/** The browser's finished temp file, or why there is none. */
+async function finishedTempFile(
+  download: Download,
+  closed: Promise<"closed">,
+  waitMs: number,
+): Promise<{ path: string | null } | "closed" | "timeout"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<"timeout">((res) => {
+    timer = setTimeout(() => res("timeout"), waitMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([
+      Promise.resolve()
+        .then(() => download.path())
+        .then((path) => ({ path }))
+        .catch(() => ({ path: null })),
+      closed,
+      timeout,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function handleDownload(
+  download: Download,
+  registry: DownloadsRegistry,
+  closed: Promise<"closed">,
+): Promise<void> {
   if (!registry.captureOn) {
     // Capture disabled for this session: discard the artifact and record
     // nothing. Playwright still buffers downloads to a temp file when
@@ -254,6 +320,34 @@ async function handleDownload(download: Download, registry: DownloadsRegistry): 
     await download.cancel().catch(() => undefined);
     return;
   }
+  if (registry.inFlight >= DownloadsRegistry.MAX_IN_FLIGHT) {
+    // Recorded before the cancel, so the action that started it reports it.
+    refuseOverInFlight(download, registry);
+    await download.cancel().catch(() => undefined);
+    return;
+  }
+  registry.inFlight++;
+  try {
+    const temp = await finishedTempFile(download, closed, registry.maxWaitMs);
+    if (temp === "closed" || temp === "timeout") {
+      await download.cancel().catch(() => undefined);
+      if (temp === "timeout") log.warn("downloads: cancelled, the download did not finish in time");
+      return;
+    }
+    await persistDownload(download, registry, temp.path);
+  } finally {
+    registry.inFlight--;
+    // Playwright keeps its own copy of every download until the context
+    // closes. The workspace copy (or the refusal) is all that is needed.
+    await download.delete().catch(() => undefined);
+  }
+}
+
+async function persistDownload(
+  download: Download,
+  registry: DownloadsRegistry,
+  tempPath: string | null,
+): Promise<void> {
   // The name is masked before the rewrite and the cut: the rewrite changes a
   // value holding `/` or `..` so it no longer matches, and the cut can split
   // one. `raw` from here on is the masked name.
@@ -284,6 +378,14 @@ async function handleDownload(download: Download, registry: DownloadsRegistry): 
     log.warn("downloads: refusing to persist outside storage dir", { resolved, root });
     return;
   }
+  const maxBytes = registry.maxBytes ?? captureLimitsFrom().downloadBytes;
+  // Measured on the browser's finished temp file first, so an oversized file
+  // is never copied into the workspace.
+  const tempSize = tempPath ? sizeOf(tempPath) : null;
+  if (tempSize !== null && tempSize > maxBytes) {
+    refuseOversized(registry, safe, raw, tempSize, maxBytes);
+    return;
+  }
   try {
     if (registry.workspaceRoot) {
       assertWriteStaysInside(registry.workspaceRoot, resolved, "downloads_capture");
@@ -295,20 +397,69 @@ async function handleDownload(download: Download, registry: DownloadsRegistry): 
     });
     return;
   }
-  let sizeBytes = 0;
-  try {
-    sizeBytes = statSync(resolved).size;
-  } catch {
-    /* best-effort */
+  const sizeBytes = sizeOf(resolved) ?? 0;
+  // A temp file Playwright could not name is measured here, after the copy.
+  if (sizeBytes > maxBytes) {
+    // `resolved` sits under the session's storage dir in BROWX_WORKSPACE.
+    try {
+      unlinkSync(resolved);
+    } catch {
+      /* best-effort cleanup */
+    }
+    refuseOversized(registry, safe, raw, sizeBytes, maxBytes);
+    return;
   }
-  const rawDifferedFromSafe = raw !== safe;
-  registry.record({
+  registry.record({ ...downloadFields(safe, raw, sizeBytes), path: resolved });
+}
+
+/** A file's size, or null when it cannot be read. */
+function sizeOf(path: string): number | null {
+  try {
+    return statSync(path).size;
+  } catch {
+    return null;
+  }
+}
+
+/** The fields every recorded download carries. */
+function downloadFields(
+  safe: string,
+  raw: string,
+  sizeBytes: number,
+): Omit<CapturedDownload, "id" | "path"> {
+  return {
     suggestedFilename: safe,
-    ...(rawDifferedFromSafe ? { rawSuggestedFilename: raw } : {}),
+    ...(raw !== safe ? { rawSuggestedFilename: raw } : {}),
     mimeType: mimeTypeFromName(safe),
     sizeBytes,
-    path: resolved,
     capturedAt: Date.now(),
+  };
+}
+
+/** Record a download that was over the per-file limit; its file is gone. */
+function refuseOversized(
+  registry: DownloadsRegistry,
+  safe: string,
+  raw: string,
+  sizeBytes: number,
+  maxBytes: number,
+): void {
+  const refused =
+    `the file is ${mib(sizeBytes)}, over the ${mib(maxBytes)} download limit, and was deleted. ` +
+    raiseHint(DOWNLOAD_MAX_MB_ENV, MAX_CAPTURE_LIMITS_MB.download);
+  log.warn("downloads: refused an oversized download", { sizeBytes, maxBytes });
+  registry.record({ ...downloadFields(safe, raw, sizeBytes), path: "", refused });
+}
+
+/** Record a download the browser started while the most allowed were saving. */
+function refuseOverInFlight(download: Download, registry: DownloadsRegistry): void {
+  const limit = DownloadsRegistry.MAX_IN_FLIGHT;
+  const { name, masked } = registry.safeName(download.suggestedFilename() ?? "download");
+  log.warn("downloads: cancelled, too many downloads in flight", { limit });
+  registry.record({
+    ...downloadFields(name, masked, 0),
+    path: "",
+    refused: `${limit} downloads were already being saved, the most at once, so this one was cancelled. Start it again when they have finished.`,
   });
 }
 
@@ -329,6 +480,9 @@ export function readCapturedBytes(
     throw new Error(
       `download_get: unknown id "${id}". Call downloads_capture({on:true}) before the action that triggers the download, then read the id from ActionResult.downloads[]`,
     );
+  }
+  if (entry.refused !== undefined) {
+    throw new Error(`download_get: "${entry.suggestedFilename}" was not kept: ${entry.refused}`);
   }
   const maxBytes = opts.maxBytes ?? MAX_DOWNLOAD_GET_BYTES;
   let size: number;

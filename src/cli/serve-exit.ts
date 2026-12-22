@@ -11,10 +11,26 @@
 // and so does a signal while the idle drain is stopping the daemon. The idle
 // drain keeps its own code (75, serve-drain.ts) and waits for `shutdown()` as
 // before. The process exits once.
+//
+// Sessions are torn down at the same time, so the bound covers the slowest one,
+// with a wedged page and a HAR recording:
+//
+//   1 s   the socket clients (CLIENT_CLOSE_BOUND_MS)
+//   9 s   the page calls before and after the close (TEARDOWN_PAGE_CALL_MS each)
+//   5 s   Playwright's HAR stop (HAR_STOP_DEADLINE_MS)
+//   5 s   the browser close, which has no deadline of its own
+//   10 s  the HAR write after the close (HAR_WRITE_DEADLINE_MS)
+//
+// The other 5 seconds are for the scrub, which runs on this thread. A teardown
+// that needs longer than all of it is cut off. Whatever ends the process, the
+// HARs that are not scrubbed by then are named in a warning. The login agent's
+// plist sets `ExitTimeOut` above this bound (macos/launchagent.plist.in):
+// launchd's default is shorter.
 
+import { unfinishedHarRecordings } from "../page/har-active.js";
 import { log as defaultLog } from "../util/logging.js";
 
-export const SIGNAL_EXIT_BOUND_MS = 10_000;
+export const SIGNAL_EXIT_BOUND_MS = 35_000;
 
 /** A clock a test can drive: `after` runs `fn` once after `ms` unless cancelled. */
 export interface ExitClock {
@@ -73,6 +89,11 @@ export function serveExit(deps: ServeExitDeps): ServeExit {
     if (exited) return;
     exited = true;
     cancelBound?.();
+    for (const path of unfinishedHarRecordings()) {
+      log.warn(
+        `HAR "${path}" is not scrubbed and the daemon is exiting. It and any body files next to it may hold cookies, authorization headers and secrets in clear: check or delete the files.`,
+      );
+    }
     deps.exit(code);
   };
 

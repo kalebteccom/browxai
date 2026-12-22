@@ -66,8 +66,7 @@ export function inferTrustFromInstallIdentity(
 }
 
 /**
- * Clamp a declared trust tier (a manifest's own claim, or a `plugins.json`
- * override) to what the install can substantiate. `kalebtec` stands only for a
+ * Clamp the operator's trust override from `plugins.json` to what the install can substantiate. `kalebtec` stands only for a
  * verified first-party install. Any other declared tier passes through,
  * including a downgrade.
  *

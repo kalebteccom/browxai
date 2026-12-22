@@ -44,6 +44,7 @@
 // `BROWX_PAGE_STUB`) and exposes a registry the MCP handlers can call.
 
 import type { Page } from "playwright-core";
+import { WS_MAX_URL_CHARS } from "../util/endpoint-urls.js";
 
 // ---------------------------------------------------------------------------
 // Pattern matching — shared with the route family's semantic intent (glob,
@@ -75,6 +76,49 @@ export function globToRegex(pat: string): RegExp {
   }
   out += "$";
   return new RegExp(out);
+}
+
+// `__browxWs` lives in the page's main world, so the page can replace it and
+// return anything. The checks below hold a result to the fields and sizes the
+// wrapper produces. A string over its limit is left out whole: a cut could keep
+// the head of a registered secret.
+
+/** The most characters of an error the page side reports. */
+const WS_MAX_ERROR_CHARS = 500;
+/** The most sockets `listSockets` returns. */
+const WS_MAX_LISTED_SOCKETS = 500;
+const WS_ID = /^ws-\d{1,9}$/;
+
+function asRecord(raw: unknown): Record<string, unknown> {
+  return typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+}
+
+function boundedString(raw: unknown, max: number): string | undefined {
+  return typeof raw === "string" && raw.length <= max ? raw : undefined;
+}
+
+export interface WsSendResult {
+  ok: boolean;
+  wsId: string;
+  url?: string;
+  bytes?: number;
+  error?: string;
+}
+
+function sendResult(raw: unknown, wsId: string): WsSendResult {
+  const r = asRecord(raw);
+  if (r.ok !== true) {
+    const error = boundedString(r.error, WS_MAX_ERROR_CHARS);
+    return { ok: false, wsId, error: error ?? "the page returned no usable result for the send" };
+  }
+  const url = boundedString(r.url, WS_MAX_URL_CHARS);
+  const bytes = typeof r.bytes === "number" && Number.isFinite(r.bytes) ? r.bytes : undefined;
+  return {
+    ok: true,
+    wsId,
+    ...(url !== undefined ? { url } : {}),
+    ...(bytes !== undefined ? { bytes } : {}),
+  };
 }
 
 export type WsInterceptMode = "drop" | "echo" | "replace";
@@ -121,13 +165,10 @@ export class WsInteractiveRegistry {
   /** Send `message` on the page-side WS identified by `wsId`. Returns
    *  `{ ok:true, wsId, url, bytes }` on success; `{ ok:false, error }`
    *  if the wrapper didn't find the id or the socket isn't OPEN. */
-  async send(
-    page: Page,
-    args: { wsId: string; message: string },
-  ): Promise<{ ok: boolean; wsId: string; url?: string; bytes?: number; error?: string }> {
+  async send(page: Page, args: { wsId: string; message: string }): Promise<WsSendResult> {
     await this.install(page);
     const { wsId, message } = args;
-    const r = await page.evaluate(
+    const r: unknown = await page.evaluate(
       ({ id, msg }) => {
         const w = globalThis.__browxWs;
         if (!w) return { ok: false, error: "__browxWs not installed (init-script race?)" };
@@ -135,7 +176,7 @@ export class WsInteractiveRegistry {
       },
       { id: wsId, msg: message },
     );
-    return { ...r, wsId };
+    return sendResult(r, wsId);
   }
 
   async addInterceptor(
@@ -200,12 +241,22 @@ export class WsInteractiveRegistry {
    *  isn't installed (`install` is the lazy installer; this method is
    *  for `ws_send` discoverability and shouldn't itself force install). */
   async listSockets(page: Page): Promise<Array<{ wsId: string; url: string; readyState: number }>> {
-    const r = await page.evaluate((): Array<{ wsId: string; url: string; readyState: number }> => {
+    const raw: unknown = await page.evaluate(() => {
       const w = globalThis.__browxWs;
-      if (!w) return [];
-      return w.list();
+      return w ? w.list() : [];
     });
-    return r;
+    if (!Array.isArray(raw)) return [];
+    return raw.slice(-WS_MAX_LISTED_SOCKETS).flatMap((entry: unknown) => {
+      const { wsId, url, readyState } = asRecord(entry);
+      if (typeof wsId !== "string" || !WS_ID.test(wsId)) return [];
+      return [
+        {
+          wsId,
+          url: boundedString(url, WS_MAX_URL_CHARS) ?? "",
+          readyState: typeof readyState === "number" ? readyState : 3,
+        },
+      ];
+    });
   }
 }
 

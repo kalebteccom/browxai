@@ -24,24 +24,15 @@ import type {
   RouteSpec,
   UnrouteResult,
 } from "./route-types.js";
-import type {
-  NetworkEntry,
-  NetworkSummary,
-  MutationEntry,
-  SessionNetworkRing,
-  SessionWsRing,
-} from "./network-types.js";
+import type { SessionNetworkRing, SessionWsRing } from "./network-types.js";
+import type { OffAllowlistTest, WindowNetwork } from "./network-window.js";
 
 /** The per-action network tap — opened before an action dispatches, closed after
  *  the settle window. `close()` returns the same `{summary, requests, mutations}`
  *  shape on every engine so the ActionResult envelope builder is engine-blind. */
 export interface ActionNetworkTap {
   open(): Promise<void>;
-  close(): Promise<{
-    summary: NetworkSummary;
-    requests: NetworkEntry[];
-    mutations: MutationEntry[];
-  }>;
+  close(): Promise<WindowNetwork>;
 }
 
 /** The full-response-body result shape returned by `fetchBody` — the same shape
@@ -77,8 +68,9 @@ export interface NetworkSubstrate {
    *  owns (both rings + the per-action taps it mints). */
   setSecrets(secrets: SecretRegistry): void;
   /** Mint a per-action tap for one action window. On chromium this is the
-   *  verbatim CDP `NetworkTap`; off Chromium it is the Playwright-event tap. */
-  openActionTap(): ActionNetworkTap;
+   *  verbatim CDP `NetworkTap`; off Chromium it is the Playwright-event tap.
+   *  `isOffAllowlist` makes the tap count the requests it holds for. */
+  openActionTap(isOffAllowlist?: OffAllowlistTest): ActionNetworkTap;
   /** Fetch a full response body by request id (network_body, capability
    *  `network-body`). CDP fetches on demand; the Playwright path reads the body
    *  from a recent response when asked, within a size cap. */

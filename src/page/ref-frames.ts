@@ -35,8 +35,11 @@ export function bindRefFrame(refs: RefRegistry, ref: string, frame: Frame): void
   if (!refs.has(ref)) return;
   let table = frameByRef.get(refs);
   if (!table) {
-    table = new Map<string, Frame>();
-    frameByRef.set(refs, table);
+    const bound = new Map<string, Frame>();
+    table = bound;
+    frameByRef.set(refs, bound);
+    // A ref the registry forgets must not keep its frame handle here.
+    refs.onForget((gone) => bound.delete(gone));
   }
   table.set(ref, frame);
 }

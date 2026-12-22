@@ -29,6 +29,15 @@
 // but without a long-running state-machine (a snapshot is one-shot).
 
 import type { CDPSession } from "playwright-core";
+import {
+  HEAP_SNAPSHOT_MAX_MB_ENV,
+  MAX_CAPTURE_LIMITS_MB,
+  captureBytesInFlight,
+  captureLimitsFrom,
+  mib,
+  raiseHint,
+  type CaptureBytesInFlight,
+} from "../util/capture-limits.js";
 
 // Public surface preserved at this path: the `.heapsnapshot` on-disk helpers
 // (path guard, default-path, write/read) and the pure parse + retainer query
@@ -55,11 +64,31 @@ export type {
  *  string (the format chrome://inspect's Memory tool consumes). Buffers
  *  `HeapProfiler.addHeapSnapshotChunk` events fired during
  *  `HeapProfiler.takeHeapSnapshot`. Detaches its listeners on return —
- *  no leak across calls. */
-export async function takeHeapSnapshot(cdp: CDPSession): Promise<string> {
-  const chunks: string[] = [];
+ *  no leak across calls.
+ *
+ *  The page decides its heap size, so the chunks are counted as they arrive.
+ *  Past `maxBytes` the chunks are dropped, the rest of the stream is ignored,
+ *  and the call throws once Chromium finishes: nothing is joined or written. */
+export async function takeHeapSnapshot(
+  cdp: CDPSession,
+  maxBytes: number = captureLimitsFrom().heapSnapshotBytes,
+  inFlight: CaptureBytesInFlight = captureBytesInFlight,
+): Promise<string> {
+  let chunks: string[] = [];
+  let bytes = 0;
+  let over: "session" | "global" | null = null;
   const onChunk = (e: { chunk: string }) => {
-    if (typeof e?.chunk === "string") chunks.push(e.chunk);
+    if (over || typeof e?.chunk !== "string") return;
+    const n = Buffer.byteLength(e.chunk, "utf8");
+    if (bytes + n > maxBytes) over = "session";
+    else if (!inFlight.reserve(n)) over = "global";
+    if (over) {
+      chunks = [];
+      inFlight.release(bytes);
+      return;
+    }
+    bytes += n;
+    chunks.push(e.chunk);
   };
   cdp.on("HeapProfiler.addHeapSnapshotChunk", onChunk);
   try {
@@ -69,6 +98,18 @@ export async function takeHeapSnapshot(cdp: CDPSession): Promise<string> {
     await cdp.send("HeapProfiler.takeHeapSnapshot", { reportProgress: false });
   } finally {
     cdp.off("HeapProfiler.addHeapSnapshotChunk", onChunk);
+    if (!over) inFlight.release(bytes);
+  }
+  if (over === "global") {
+    throw new Error(
+      `heap_snapshot: heap snapshots and traces running in this server together passed ${mib(inFlight.max)}, so the snapshot was discarded and nothing was written. Try again when the other captures finish.`,
+    );
+  }
+  if (over) {
+    throw new Error(
+      `heap_snapshot: the snapshot passed the ${mib(maxBytes)} limit and was discarded, nothing was written. ` +
+        raiseHint(HEAP_SNAPSHOT_MAX_MB_ENV, MAX_CAPTURE_LIMITS_MB.heapSnapshot),
+    );
   }
   return chunks.join("");
 }

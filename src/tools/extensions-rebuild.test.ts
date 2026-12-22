@@ -3,6 +3,10 @@
 // up without the extension, and a refusal after teardown would leave the session
 // with no browser.
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { BrowserContext } from "playwright-core";
 import { describe, it, expect, vi } from "vitest";
 
 const managed = vi.hoisted(() => ({
@@ -25,6 +29,7 @@ vi.mock("../session/playwright-post-wire.js", () => ({
 import { rebuildPersistentForExtensions, type ExtensionRebuildDeps } from "./extensions-rebuild.js";
 import { LaunchChannelRefusal } from "../session/chromium-launch-posture.js";
 import type { SessionEntry } from "../session/registry.js";
+import { drainHarWarnings, newHarRecorderState, startHar, takeHarNotices } from "../page/har.js";
 
 function entry(launchChannel?: string) {
   const close = vi.fn().mockResolvedValue(undefined);
@@ -32,6 +37,7 @@ function entry(launchChannel?: string) {
   const e = {
     session: { profileDir: "/ws/profile", engine: "chromium", close },
     bridge: { detach },
+    har: newHarRecorderState(),
     extensions: { loaded: [{ id: "a", path: "/ws/extensions/a", enabled: true }] },
     ...(launchChannel ? { launchChannel } : {}),
   } as unknown as SessionEntry;
@@ -65,6 +71,38 @@ describe("rebuildPersistentForExtensions — channel", () => {
       channel: "chromium",
       extensionPaths: ["/ws/extensions/a"],
     });
+  });
+});
+
+describe("rebuildPersistentForExtensions, HAR recording", () => {
+  it("stops and scrubs a running recording before the context closes, and says so", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "browx-ext-har-"));
+    try {
+      const { e, close } = entry("chromium");
+      const order: string[] = [];
+      close.mockImplementation(async () => void order.push("close"));
+      e.har.finalize = () => (order.push("scrub"), { warning: null, done: true });
+      const context = {
+        tracing: {
+          startHar: async () => undefined,
+          stopHar: async () => void order.push("stopHar"),
+        },
+        on: () => undefined,
+        off: () => undefined,
+      } as unknown as BrowserContext;
+      await startHar(context, e.har, ws, "s", { path: "run.har" });
+      await expect(rebuildPersistentForExtensions(e, deps)).rejects.toThrow(/stop after/);
+      expect(order).toEqual(["stopHar", "scrub", "close"]);
+      expect(e.har.active).toBe(false);
+      expect(e.har.context).toBeUndefined();
+      expect(e.har.paths).toEqual([]);
+      expect(takeHarNotices(e.har)[0]).toMatch(
+        /run\.har" was stopped because an extension change relaunched the browser/,
+      );
+      expect(drainHarWarnings(e.har)).toHaveLength(1);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
   });
 });
 

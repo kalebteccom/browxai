@@ -744,3 +744,74 @@ describe("write paths stay inside the real workspace", () => {
     expect(() => assertWriteStaysInside(root, join(root, "profile", "x"), "t")).not.toThrow();
   });
 });
+
+describe("at-rest key files", () => {
+  it("refuses reads and writes of the configured key files, and nothing else", () => {
+    const root = join(tmp, "wsk");
+    mkdirSync(join(root, "keys"), { recursive: true });
+    const current = join(root, "keys", "at-rest.key");
+    const old = join(root, "keys", "old.key");
+    writeFileSync(current, "x", { mode: 0o600 });
+    writeFileSync(old, "x", { mode: 0o600 });
+    const env = { BROWX_AT_REST_KEY_FILE: current, BROWX_AT_REST_OLD_KEY_FILES: old };
+    for (const p of [current, old]) {
+      expect(() => assertReadableWorkspacePath(root, p, "t", env), p).toThrow(
+        /refusing to read .*the at-rest key file/,
+      );
+      expect(() => assertWritableWorkspacePath(root, p, "t", env), p).toThrow(
+        /refusing to write .*the at-rest key file/,
+      );
+    }
+    expect(() =>
+      assertReadableWorkspacePath(root, join(root, "keys", "other"), "t", env),
+    ).not.toThrow();
+    expect(() => assertReadableWorkspacePath(root, current, "t", {})).not.toThrow();
+  });
+
+  it("a malformed key setting protects nothing here and does not throw", () => {
+    const root = join(tmp, "wsm");
+    mkdirSync(root);
+    expect(() =>
+      assertReadableWorkspacePath(root, join(root, "a.txt"), "t", {
+        BROWX_AT_REST_KEY_FILE: "relative/key",
+      }),
+    ).not.toThrow();
+  });
+});
+
+describe("at-rest key files: entries parsed one by one", () => {
+  it("keeps the current key file protected when an old entry is malformed", () => {
+    const root = join(tmp, "wsl");
+    mkdirSync(root);
+    const current = join(root, "current.key");
+    writeFileSync(current, "x", { mode: 0o600 });
+    const env = {
+      BROWX_AT_REST_KEY_FILE: current,
+      BROWX_AT_REST_OLD_KEY_FILES: "relative/old.key",
+    };
+    expect(() => assertReadableWorkspacePath(root, current, "t", env)).toThrow(
+      /the at-rest key file/,
+    );
+  });
+});
+
+describe("profile_restore staging directories", () => {
+  it("refuses reads and writes in the default profile's staging siblings", () => {
+    const root = join(tmp, "wss");
+    mkdirSync(root);
+    for (const p of [
+      ".profile.restore-1-abc/Default/Cookies",
+      ".profile.old-1-abc/Default/Cookies",
+      ".profile.restore-9",
+    ]) {
+      expect(() => assertReadableWorkspacePath(root, join(root, p), "t", {}), p).toThrow(
+        /refusing to read .*profile_restore staging directory/,
+      );
+      expect(() => assertWritableWorkspacePath(root, join(root, p), "t", {}), p).toThrow(
+        /refusing to write .*profile_restore staging directory/,
+      );
+    }
+    for (const p of [".profilex.old-1/a", "uploads/.profile.old-1", "profile.old-1"])
+      expect(() => assertReadableWorkspacePath(root, join(root, p), "t", {}), p).not.toThrow();
+  });
+});

@@ -32,25 +32,28 @@ function ownMode(p: string): number | null {
 const warned = new Set<string>();
 
 /** chmod `p` to `mode` when it is a real entry whose mode grants any bit `mode`
- *  does not. A chmod that fails logs one warning per entry and never throws. */
+ *  does not. A chmod that fails logs one warning per entry and never throws.
+ *  Returns false every time it fails, so a caller can tell the agent too. */
 export function tightenMode(
   p: string,
   mode: number,
   platform: NodeJS.Platform = process.platform,
-): void {
-  if (platform === "win32") return;
+): boolean {
+  if (platform === "win32") return true;
   const current = ownMode(p);
-  if (current === null || (current & ~mode) === 0) return;
+  if (current === null || (current & ~mode) === 0) return true;
   try {
     chmodSync(p, mode);
+    return true;
   } catch (err) {
-    if (warned.has(p)) return;
+    if (warned.has(p)) return false;
     warned.add(p);
     log.warn(
       `could not make "${p}" owner-only (${(err as Error).message}). Its mode stays ` +
         `${current.toString(8)}, so other users on this host may be able to read it. ` +
         `Change its owner to the user browxai runs as, or run chmod ${mode.toString(8)} on it as its owner.`,
     );
+    return false;
   }
 }
 
@@ -65,15 +68,15 @@ export function ensurePrivateDir(dir: string, platform: NodeJS.Platform = proces
 /** Write `data` to `path` as an owner-only file. An existing file looser than
  *  0600 is tightened before the write, so the new contents are never readable
  *  by others even for a moment. One whose mode cannot be changed is written with
- *  the mode it has, after a warning. */
+ *  the mode it has, after a warning, and the result is then false. */
 export function writePrivateFile(
   path: string,
   data: string | Uint8Array,
   platform: NodeJS.Platform = process.platform,
-): void {
+): boolean {
   tightenMode(path, PRIVATE_FILE_MODE, platform);
   writeFileSync(path, data, { mode: PRIVATE_FILE_MODE });
   // `mode` applies only when the file is created; this covers a file another
   // process created between the check and the write.
-  tightenMode(path, PRIVATE_FILE_MODE, platform);
+  return tightenMode(path, PRIVATE_FILE_MODE, platform);
 }

@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   BindingGuard,
+  BindingPayloadRefused,
+  MAX_PAYLOAD_CHARS,
   TokenBucket,
   SHED_LOG_INTERVAL_MS,
   type BindingBudget,
@@ -254,5 +256,67 @@ describe("BindingGuard", () => {
     ]);
     // The page cap holds for a fresh frame too.
     expect(wrapped({ page, frame: {} }, "{}")).toBe("deny");
+  });
+});
+
+describe("BindingGuard payload cap", () => {
+  const counting = () => {
+    const seen: unknown[] = [];
+    return { seen, handler: (_s: unknown, p: unknown) => (seen.push(p), "allow") };
+  };
+
+  it("answers a decision's deny-equivalent for an oversized payload without parsing it", () => {
+    const { guard, reports } = setup();
+    const { seen, handler } = counting();
+    const wrapped = guard.wrap("check", "decision", handler, { denyResult: () => "deny" });
+    const big = "x".repeat(MAX_PAYLOAD_CHARS.decision + 1);
+    expect(wrapped({ page: {} }, big)).toBe("deny");
+    expect(seen).toEqual([]);
+    expect(reports[0]?.bindings).toEqual({ "check:refused-payload": 1 });
+  });
+
+  it("accepts a decision payload of exactly the cap", () => {
+    const { guard } = setup();
+    const { seen, handler } = counting();
+    const wrapped = guard.wrap("check", "decision", handler, { denyResult: () => "deny" });
+    expect(wrapped({ page: {} }, "x".repeat(MAX_PAYLOAD_CHARS.decision))).toBe("allow");
+    expect(seen).toHaveLength(1);
+  });
+
+  it("refuses a payload that is not a string", () => {
+    const { guard } = setup();
+    const { seen, handler } = counting();
+    const wrapped = guard.wrap("check", "decision", handler, { denyResult: () => "deny" });
+    const huge = { a: new Array(10).fill("y") };
+    expect(wrapped({ page: {} }, huge as unknown as string)).toBe("deny");
+    expect(seen).toEqual([]);
+  });
+
+  it("drops an oversized notice or replay event without calling the handler", () => {
+    const { guard } = setup();
+    const { seen, handler } = counting();
+    const observe = guard.wrap("observe", "observe", handler);
+    const replay = guard.wrap("replay", "replay", handler);
+    expect(observe({ page: {} }, "x".repeat(MAX_PAYLOAD_CHARS.observe + 1))).toBeUndefined();
+    expect(replay({ page: {} }, "x".repeat(MAX_PAYLOAD_CHARS.replay + 1))).toBeUndefined();
+    expect(seen).toEqual([]);
+  });
+
+  it("rejects a non-string write so the page never reads it as written", () => {
+    const { guard } = setup();
+    const { seen, handler } = counting();
+    const write = guard.wrap("write", "write", handler);
+    expect(() => write({ page: {} }, 42 as unknown as string)).toThrow(BindingPayloadRefused);
+    expect(seen).toEqual([]);
+  });
+
+  it("charges the budget before the size check, so oversized floods still shed", async () => {
+    const { guard } = setup();
+    const { handler } = counting();
+    const wrapped = guard.wrap("check", "decision", handler, { denyResult: () => "deny" });
+    const big = "x".repeat(MAX_PAYLOAD_CHARS.decision + 1);
+    const page = {};
+    for (let i = 0; i < 4; i++) wrapped({ page }, big); // 3 refused + 1 tier-1 deny
+    expect(await neverSettles(wrapped({ page }, "{}"))).toBe(true);
   });
 });

@@ -216,6 +216,14 @@ export async function fetchBodyBytes(
       // body discarded by the renderer — fall through to the in-page fetch.
     }
   }
+  // The ring kept only the head of a long URL (a `data:` URL, usually), so
+  // there is no URL to fetch again: the browser's copy was the only source.
+  if (entry.urlChars !== undefined) {
+    return {
+      ok: false,
+      error: `the browser no longer holds the body, and the ${entry.urlChars}-character URL was cut in the network ring`,
+    };
+  }
   // Fallback: in-page `fetch()`. CORS caveat — cross-origin URLs without
   // permissive headers will throw; we report it as a drop, not a crash.
   try {

@@ -29,7 +29,7 @@ export async function describeTarget(
     inputs = refs.locatorOf(target.ref);
     if (inputs) {
       bits.push(inputs.role);
-      if (inputs.name) bits.push(`"${inputs.name}"`);
+      if (inputs.name) bits.push(`"${inputs.name}${inputs.cut ? "…" : ""}"`);
       if (inputs.testId) bits.push(`[${inputs.testIdAttr ?? "data-testid"}="${inputs.testId}"]`);
     } else {
       bits.push(`ref=${target.ref}`);

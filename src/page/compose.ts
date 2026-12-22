@@ -176,6 +176,7 @@ export async function composeSnapshotForFrame(
   frameId: string,
   opts: ComposeOptions = {},
 ): Promise<ComposedSnapshot> {
+  refs.beginTree();
   // Synthetic root so the serialiser has a tree to walk; child-frame
   // discovery is leaf-shaped (DOM-walk produces flat entries).
   const rootKey = elementKey({

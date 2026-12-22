@@ -117,6 +117,7 @@ export class PlaywrightSnapshotSubstrate implements SnapshotSubstrate {
   /** The synthetic main-frame root. Keyed/stable so its ref persists across
    *  snapshots exactly like the composeSnapshotForFrame root. */
   private makeRoot(refs: RefRegistry): A11yNode {
+    refs.beginTree();
     const rootKey = elementKey({ role: "WebArea", path: "__main__" });
     const rootRef = refs.forKey(rootKey, { role: "WebArea", source: "dom" });
     return {

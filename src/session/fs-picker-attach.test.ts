@@ -8,7 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserContext } from "playwright-core";
 import { FsPickerPolicyState, attachFsPickerPolicy } from "./fs-picker.js";
-import { MAX_FS_PICKER_FILE_BYTES } from "./fs-picker-attach.js";
+import {
+  MAX_FS_PICKER_FILE_BYTES,
+  MAX_FS_PICKER_HANDLES,
+  rememberHandle,
+  type WritableTarget,
+} from "./fs-picker-attach.js";
+import { BindingGuard, DEFAULT_BUDGETS } from "./binding-guard.js";
 
 type Binding = (source: unknown, payload: string) => unknown;
 
@@ -103,5 +109,78 @@ describe("fs-picker cumulative write cap", () => {
     await write("write", "x");
     await expect(write("write", "x")).rejects.toThrow(/capped at/);
     expect(statSync(file()).size).toBe(MAX_FS_PICKER_FILE_BYTES);
+  });
+});
+
+describe("fs-picker handle map cap", () => {
+  // A guard with no call budget limit, so the test can mint handles quickly.
+  const roomy = new BindingGuard({
+    budgets: {
+      ...DEFAULT_BUDGETS,
+      decision: { ...DEFAULT_BUDGETS.decision, burst: 1e9, maxInFlight: 1e9, frameBurst: 0 },
+    },
+  });
+
+  async function setup(): Promise<{
+    open: () => Promise<string>;
+    save: () => Promise<string>;
+    write: (handleId: string, op: string, data?: string) => Promise<unknown>;
+    state: FsPickerPolicyState;
+  }> {
+    const bindings = new Map<string, Binding>();
+    const state = new FsPickerPolicyState({ mode: "allow" });
+    await attachFsPickerPolicy(fakeContext(bindings), state, root, async () => null, roomy);
+    const page = {};
+    const check = bindings.get("__browx_fs_picker_check")!;
+    const pick = async (api: string) =>
+      (
+        JSON.parse((await check({ page }, JSON.stringify({ api }))) as string) as {
+          files: Array<{ handleId: string }>;
+        }
+      ).files[0]!.handleId;
+    const w = bindings.get("__browx_fs_picker_write")!;
+    return {
+      open: () => pick("showOpenFilePicker"),
+      save: async () => {
+        state.pushResponse("showSaveFilePicker", [{ path: "out/kept.bin" }]);
+        return pick("showSaveFilePicker");
+      },
+      write: async (handleId, op, data) =>
+        w({ page }, JSON.stringify({ handleId, op, data: data ?? null })),
+      state,
+    };
+  }
+
+  it("keeps an open save handle writable while a page mints read-only handles past the cap", async () => {
+    const { open, save, write } = await setup();
+    const kept = await save();
+    for (let i = 0; i < MAX_FS_PICKER_HANDLES * 2; i++) await open();
+    await write(kept, "write", "still here");
+    expect(statSync(join(root, "out/kept.bin")).size).toBe("still here".length);
+  });
+
+  it("holds the map at the cap: closed handles go first, then read-only, then the oldest", () => {
+    const handles = new Map<string, WritableTarget>();
+    const mk = (path: string | null, closed = false): WritableTarget => ({
+      api: "showSaveFilePicker",
+      path,
+      truncated: false,
+      closed,
+      bytesWritten: 0,
+      fileBytes: 0,
+    });
+    rememberHandle(handles, "save-old", mk("/w/a"));
+    rememberHandle(handles, "ro", mk(null));
+    rememberHandle(handles, "closed", mk("/w/b", true));
+    for (let i = 3; i < MAX_FS_PICKER_HANDLES; i++) rememberHandle(handles, `s${i}`, mk("/w/c"));
+    expect(handles.size).toBe(MAX_FS_PICKER_HANDLES);
+    rememberHandle(handles, "n1", mk("/w/d"));
+    expect(handles.has("closed")).toBe(false);
+    rememberHandle(handles, "n2", mk("/w/d"));
+    expect(handles.has("ro")).toBe(false);
+    rememberHandle(handles, "n3", mk("/w/d"));
+    expect(handles.has("save-old")).toBe(false);
+    expect(handles.size).toBe(MAX_FS_PICKER_HANDLES);
+    expect(handles.has("n3")).toBe(true);
   });
 });

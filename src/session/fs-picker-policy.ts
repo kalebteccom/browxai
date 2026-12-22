@@ -88,14 +88,22 @@ export interface FsPickerFile {
 
 /** One captured picker call, exposed on `ActionResult.fsPickerRequests[]`. */
 export interface FsPickerRecord {
-  api: FsPickerApi;
+  /** `"unknown"` only on a refused call whose API could not be read. */
+  api: FsPickerApi | "unknown";
   /** `suggestedName` from `showSaveFilePicker` options (undefined for open /
    *  directory). Captured so the agent can see what filename the page
    *  proposed. */
   suggestedName?: string;
-  /** What the server actually did. `"raised"` means the stub threw AND
-   *  the policy was `raise`, so the action will be marked failed. */
-  handledAs: "allowed" | "denied" | "raised" | "asked-human";
+  /** What the server actually did. `"raised"` means the policy was `raise`
+   *  and the call was rejected page-side, so the action will be marked failed;
+   *  that includes a call refused for its payload, which also sets `refusal`.
+   *  `"refused"` is such a call under any other policy: it got the
+   *  deny-equivalent. */
+  handledAs: "allowed" | "denied" | "raised" | "asked-human" | "refused";
+  /** Set when the page's call was refused before it was read (its payload
+   *  was not a string or was over the size cap). The call got the
+   *  deny-equivalent. */
+  refusal?: "not-a-string" | "over-size";
   /** epoch ms — used by the action-window slice. */
   ts: number;
 }

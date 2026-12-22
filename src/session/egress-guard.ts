@@ -27,6 +27,7 @@
 //
 // What still gets through is in docs/threat-model.md, "Egress guard".
 
+import { teardownCall } from "../util/deadline.js";
 import type { BrowserContext, CDPSession, Disposable, Page } from "playwright-core";
 import type { EgressLog } from "../policy/egress-log.js";
 import { connectionVerdict, type EgressVerdict } from "../policy/egress-policy.js";
@@ -488,7 +489,7 @@ export async function installEgressGuard(
     context.off("response", onResponse);
     context.off("page", onPage);
     await guard.dispose();
-    for (const s of scripts) await s.dispose().catch(() => undefined);
+    for (const s of scripts) await teardownCall(s.dispose());
   };
   try {
     if (target.cdp && first) fromBrowser = await preflightFromBrowser(guard, first);

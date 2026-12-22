@@ -179,6 +179,45 @@ describe("SessionRegistry", () => {
     }
   });
 
+  it("closeAll() tears every session down at once, so a wedged one delays none", async () => {
+    let release!: () => void;
+    const wedged = new Promise<void>((r) => (release = r));
+    const started: string[] = [];
+    const reg = new SessionRegistry(
+      async (id) => fakeEntry(id),
+      async (e) => {
+        started.push(e.id);
+        if (e.id === "wedged") await wedged;
+        if (e.id === "failing") throw new Error("close failed");
+      },
+    );
+    for (const id of ["wedged", "failing", "last"]) await reg.get(id);
+    let done = false;
+    const all = reg.closeAll().then(() => (done = true));
+    await new Promise((r) => setImmediate(r));
+    expect(started).toEqual(["wedged", "failing", "last"]);
+    expect(done).toBe(false);
+    release();
+    await all;
+    expect(reg.list()).toEqual([]);
+  });
+
+  it("closeAll() waits for a close that is already running", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const teardown = vi.fn(() => held);
+    const reg = new SessionRegistry(async (id) => fakeEntry(id), teardown);
+    await reg.get("s");
+    const closing = reg.close("s");
+    let done = false;
+    const all = reg.closeAll().then(() => (done = true));
+    await new Promise((r) => setImmediate(r));
+    expect(done).toBe(false);
+    release();
+    await Promise.all([closing, all]);
+    expect(teardown).toHaveBeenCalledTimes(1);
+  });
+
   it("passes the OpenSpec through to the factory on creation only", async () => {
     const factory = vi.fn(async (id: string) => fakeEntry(id));
     const reg = new SessionRegistry(factory, async () => undefined);

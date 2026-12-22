@@ -84,6 +84,10 @@ export class SessionRegistry {
    *  after `close_session` without lazily reopening a fresh session. */
   private closedVideos = new Map<string, VideoRecorderState>();
 
+  /** Teardowns still running. Their entries have already left `entries`, so
+   *  `closeAll` waits for them here. */
+  private closing = new Set<Promise<void>>();
+
   constructor(
     private factory: (id: string, spec?: OpenSpec) => Promise<SessionEntry>,
     private teardown: (e: SessionEntry) => Promise<void>,
@@ -108,7 +112,7 @@ export class SessionRegistry {
       .then(async (e) => {
         if (cancelled) {
           this.creating.delete(id);
-          await this.teardown(e).catch(() => undefined);
+          await this.runTeardown(e).catch(() => undefined);
           throw new Error(`session-closed-during-start: session "${id}" was closed while opening.`);
         }
         this.entries.set(id, e);
@@ -197,13 +201,22 @@ export class SessionRegistry {
     }
   }
 
+  /** Run the teardown and keep it in `closing` until it settles. */
+  private runTeardown(e: SessionEntry): Promise<void> {
+    const running = this.teardown(e);
+    this.closing.add(running);
+    const done = (): void => void this.closing.delete(running);
+    running.then(done, done);
+    return running;
+  }
+
   /** Tear down + remove one session. Returns false if it wasn't open or starting. */
   async close(id: string): Promise<boolean> {
     const e = this.entries.get(id);
     if (e) {
       this.remember(e);
       this.entries.delete(id);
-      await this.teardown(e);
+      await this.runTeardown(e);
       this.rememberClosedVideo(e);
       return true;
     }
@@ -232,26 +245,29 @@ export class SessionRegistry {
     });
     const closed: string[] = [];
     for (const e of victims) {
+      // `closeAll` may have taken it while an earlier teardown was awaited.
+      if (this.entries.get(e.id) !== e) continue;
       this.remember(e);
       this.entries.delete(e.id);
-      await this.teardown(e).catch(() => undefined);
+      await this.runTeardown(e).catch(() => undefined);
       this.rememberClosedVideo(e);
       closed.push(e.id);
     }
     return closed;
   }
 
-  /** Tear down everything (server shutdown), including any in-flight starts. */
+  /** Tear down everything (server shutdown), including any in-flight starts and
+   *  the teardowns a `close` already began. All of them run at once, so a wedged
+   *  session does not delay the HAR scrub of the next one. Never rejects. */
   async closeAll(): Promise<void> {
     const inflights = [...this.creating.values()];
     for (const inflight of inflights) inflight.cancel();
     const all = [...this.entries.values()];
     this.entries.clear();
-    for (const e of all) {
-      await this.teardown(e).catch(() => undefined);
-    }
-    for (const inflight of inflights) {
-      await inflight.promise.catch(() => undefined);
-    }
+    await Promise.allSettled([
+      ...this.closing,
+      ...all.map((e) => this.runTeardown(e)),
+      ...inflights.map((inflight) => inflight.promise),
+    ]);
   }
 }

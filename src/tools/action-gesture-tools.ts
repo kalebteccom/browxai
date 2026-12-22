@@ -124,11 +124,7 @@ export function registerActionGestureTools(
         const r = await withDeadline(
           actions?.doubleClick
             ? actions.doubleClick(toActionTarget(target))
-            : doubleClick(
-                requirePage(e.session),
-                host.elementFor(e),
-                toActionTarget(target) as never,
-              ),
+            : doubleClick(requirePage(e.session), host.elementFor(e), toActionTarget(target)),
           host.cfgActionTimeout(),
           "double_click",
         );

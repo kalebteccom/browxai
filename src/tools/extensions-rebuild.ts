@@ -25,6 +25,7 @@ import { attachNotificationPolicy } from "../session/notification.js";
 import { attachFsPickerPolicy, type FsPickerFile } from "../session/fs-picker.js";
 import { attachDeviceEmulation } from "../session/device-emu.js";
 import { RefRegistry } from "../page/refs.js";
+import { closeForRelaunch } from "../page/har.js";
 import { engineEntry } from "../engine/registry.js";
 import { hostFreeSubstrateDeps } from "../session/substrate-deps.js";
 import { WsInteractiveRegistry } from "../page/ws-interactive.js";
@@ -85,7 +86,9 @@ export async function rebuildPersistentForExtensions(
   // Tear down the current session BEFORE relaunching — Chromium will not
   // open a second persistent context on the same profile dir.
   await e.bridge.detach().catch(() => undefined);
-  await e.session.close().catch(() => undefined);
+  // A running HAR recording is stopped and scrubbed before its context closes:
+  // Playwright would otherwise write the raw file, cookies included.
+  await closeForRelaunch(e.har, () => e.session.close());
   // Resolve device fresh from the current resolved config (no spec stored
   // post-creation; the device-emulation state on `e.deviceEmulation` is
   // re-applied below).
@@ -138,7 +141,7 @@ export async function rebuildPersistentForExtensions(
   networkSub.setSecrets(e.secrets);
   const br = e.bridge.successor();
   await br.attach(requirePage(sess).context());
-  attachDialogPolicy(requirePage(sess).context(), e.dialog);
+  attachDialogPolicy(requirePage(sess).context(), e.dialog, e.secrets);
   // Re-attach permission policy on the rebuilt context. The state's
   // wired-contexts WeakSet ensures the new context is treated as fresh
   // (the old one was torn down), so the binding + init-script install
@@ -149,7 +152,7 @@ export async function rebuildPersistentForExtensions(
     async (permission, origin) => {
       const ticket = br.newTicket();
       log.info(
-        `permission ask-human: ${permission}${origin ? ` (${origin})` : ""} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
+        `permission ask-human: ${permission}${origin ? ` (${JSON.stringify(origin)})` : ""} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
       );
       try {
         const sig = await br.awaitSignal(
@@ -165,6 +168,7 @@ export async function rebuildPersistentForExtensions(
         return "deny";
       }
     },
+    e.secrets,
   );
   await applyPermissionCdpBaseline(requirePage(sess).context(), e.permission).catch(
     () => undefined,
@@ -173,20 +177,25 @@ export async function rebuildPersistentForExtensions(
   // state's wired-contexts WeakSet ensures the new context is treated as
   // fresh (the old one was torn down), so the binding + init-script install
   // afresh and the sync-decision hint is re-seeded.
-  await attachNotificationPolicy(requirePage(sess).context(), e.notification, async (n) => {
-    const ticket = br.newTicket();
-    log.info(
-      `notification ask-human: ${JSON.stringify({ title: n.title, origin: n.origin })} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
-    );
-    try {
-      const sig = await br.awaitSignal("respond", 300_000, ticket, notificationPrompt(n));
-      const data = sig.data as { kind?: string; value?: unknown } | null;
-      if (data && data.kind === "confirm" && data.value === true) return "allow";
-      return "deny";
-    } catch {
-      return "deny";
-    }
-  });
+  await attachNotificationPolicy(
+    requirePage(sess).context(),
+    e.notification,
+    async (n) => {
+      const ticket = br.newTicket();
+      log.info(
+        `notification ask-human: ${JSON.stringify({ title: n.title, origin: n.origin })} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
+      );
+      try {
+        const sig = await br.awaitSignal("respond", 300_000, ticket, notificationPrompt(n));
+        const data = sig.data as { kind?: string; value?: unknown } | null;
+        if (data && data.kind === "confirm" && data.value === true) return "allow";
+        return "deny";
+      } catch {
+        return "deny";
+      }
+    },
+    e.secrets,
+  );
   // Re-attach fs-picker policy on the rebuilt context. WeakSet inside the
   // state treats the new context as fresh — binding + init script are
   // re-installed, write-target handles for the previous context are
@@ -198,7 +207,7 @@ export async function rebuildPersistentForExtensions(
     async (api, suggestedName) => {
       const ticket = br.newTicket();
       log.info(
-        `fs-picker ask-human: ${api}${suggestedName ? ` (${suggestedName})` : ""} → ${br.humanHint()}, call __browx.respond({kind:"fs_picker_respond", value:{files:[…]}}, "${ticket}")`,
+        `fs-picker ask-human: ${api}${suggestedName ? ` (${JSON.stringify(suggestedName)})` : ""} → ${br.humanHint()}, call __browx.respond({kind:"fs_picker_respond", value:{files:[…]}}, "${ticket}")`,
       );
       try {
         const sig = await br.awaitSignal("respond", 300_000, ticket);
@@ -215,6 +224,8 @@ export async function rebuildPersistentForExtensions(
         return null;
       }
     },
+    undefined,
+    e.secrets,
   ).catch(() => undefined);
   await applyOverlayHide(requirePage(sess).context(), configStore.resolve().hideOverlaySelectors);
   // Re-apply per-context stealth init-script (capability `stealth`) on the
@@ -268,7 +279,7 @@ export async function rebuildPersistentForExtensions(
   e.network = networkBuf;
   e.ws = wsBuf;
   e.bridge = br;
-  e.refs = new RefRegistry();
+  e.refs = new RefRegistry(e.secrets);
   // The rebuild minted a fresh CDP session on the new context; re-derive the
   // snapshot substrate through the same engine-owned bundle so it captures the
   // live handle.

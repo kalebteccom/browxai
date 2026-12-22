@@ -76,6 +76,52 @@ describe("snapshotProfile", () => {
   });
 });
 
+describe("replacing a snapshot", () => {
+  const snapshots = () => readdirSync(join(ws, "profile-snapshots"));
+
+  function twoVersions(): void {
+    seedProfile("default", "data.txt", "ONE");
+    snapshotProfile(ws, undefined, "s");
+    writeFileSync(join(ws, "profile", "data.txt"), "TWO");
+  }
+
+  it("puts the new copy in place and leaves nothing else behind", () => {
+    twoVersions();
+    snapshotProfile(ws, undefined, "s");
+    expect(snapshots()).toEqual(["s"]);
+    writeFileSync(join(ws, "profile", "data.txt"), "MUTATED");
+    restoreProfile(ws, undefined, "s");
+    expect(readFileSync(join(ws, "profile", "data.txt"), "utf8")).toBe("TWO");
+  });
+
+  it("keeps the old snapshot when the new copy fails", () => {
+    twoVersions();
+    // The signing key is unusable, so the finished copy cannot be signed.
+    const key = join(ws, ".browx-snapshot-key");
+    const good = readFileSync(key);
+    writeFileSync(key, "short");
+    expect(() => snapshotProfile(ws, undefined, "s")).toThrow(/is corrupt/);
+    writeFileSync(key, good);
+    expect(snapshots()).toEqual(["s"]);
+    restoreProfile(ws, undefined, "s");
+    expect(readFileSync(join(ws, "profile", "data.txt"), "utf8")).toBe("ONE");
+  });
+
+  it("puts the old snapshot back when the new copy cannot be moved in", () => {
+    twoVersions();
+    const rename = (from: string, to: string): void => {
+      if (from.includes(".seal-")) throw new Error("disk trouble");
+      renameSync(from, to);
+    };
+    expect(() => snapshotProfile(ws, undefined, "s", undefined, { rename })).toThrow(
+      /disk trouble/,
+    );
+    expect(snapshots()).toEqual(["s"]);
+    restoreProfile(ws, undefined, "s");
+    expect(readFileSync(join(ws, "profile", "data.txt"), "utf8")).toBe("ONE");
+  });
+});
+
 describe("restoreProfile", () => {
   it("restores a snapshot back over a mutated profile", () => {
     seedProfile("default", "data.txt", "ORIGINAL");

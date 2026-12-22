@@ -31,6 +31,7 @@
 // below that is "obviously dead, fix first").
 
 import type { CDPSession } from "playwright-core";
+import { teardownCall } from "../util/deadline.js";
 
 /** Per-script JS coverage entry — one per Script URL the profiler observed. */
 export interface JsCoverageEntry {
@@ -179,7 +180,7 @@ export class CoverageTrackerState {
 
   private async stopInternal(cdp: CDPSession): Promise<void> {
     try {
-      await cdp.send("Profiler.stopPreciseCoverage").catch(() => undefined);
+      await teardownCall(cdp.send("Profiler.stopPreciseCoverage"));
     } catch {
       /* best-effort */
     }

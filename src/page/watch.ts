@@ -11,7 +11,8 @@
 
 import { textCutFor } from "../util/frame-cap.js";
 import { walk } from "./a11y.js";
-import { type NetworkEntry, type NetworkSummary, type WsFrame } from "./network.js";
+import type { WsFrame } from "./network.js";
+import type { WindowNetwork } from "./network-window.js";
 import type { ActionContext } from "./actionresult.js";
 
 /** Roles that signal a page-level transient/notification surface. */
@@ -41,7 +42,7 @@ export interface WatchResult {
   samples: number;
   regions: WatchedRegion[];
   console: { errors: string[]; warnings: number; pageErrors: string[] };
-  network: { summary: NetworkSummary; requests: NetworkEntry[] };
+  network: Omit<WindowNetwork, "mutations">;
   wsFrames: WsFrame[];
 }
 
@@ -72,8 +73,8 @@ export async function watchWindow(
   let samples = 0;
 
   const sampleOnce = async (): Promise<void> => {
-    const tree = await ctx.snapshot
-      .a11yTree(ctx.refs, ctx.testAttributes, textCutFor(ctx.secrets))
+    const tree = await ctx.refs
+      .sample(() => ctx.snapshot.a11yTree(ctx.refs, ctx.testAttributes, textCutFor(ctx.secrets)))
       .catch(() => null);
     if (!tree) return;
     const nowMs = Date.now() - tStart;
@@ -96,7 +97,7 @@ export async function watchWindow(
   }
   const endMs = Date.now() - tStart;
 
-  const network: { summary: NetworkSummary; requests: NetworkEntry[] } = net
+  const network: Omit<WindowNetwork, "mutations"> = net
     ? await net.close()
     : { summary: { total: 0, byType: {}, failed: 0 }, requests: [] };
   const errors = ctx.console.errorsSince(tStart);
@@ -126,7 +127,11 @@ export async function watchWindow(
     samples,
     regions,
     console: { errors, warnings, pageErrors },
-    network: { summary: network.summary, requests: network.requests },
+    network: {
+      summary: network.summary,
+      requests: network.requests,
+      ...(network.dropped ? { dropped: network.dropped } : {}),
+    },
     wsFrames,
   };
 }

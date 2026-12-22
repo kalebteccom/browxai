@@ -1,12 +1,20 @@
 // Unit tests for the HAR record/replay primitives.
 //
-// Strategy: a fake `BrowserContext` records every `routeFromHAR` /
-// `unrouteAll` call. The real Playwright pipeline writes the .har on
-// context.close(); we cover the routing plumb + state machine here, and
-// leave the actual file write to keystone/integration coverage.
+// Strategy: a fake `BrowserContext` records every `tracing.startHar` /
+// `tracing.stopHar` call and the request listeners the recording budget adds.
+// The real Playwright recorder writes the file; we cover the state machine,
+// the budget and the finalize step here.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
+import {
+  mkdtempSync,
+  rmSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -16,13 +24,24 @@ import {
   defaultHarFilename,
   resolveHarPath,
   resolveHarReplayPaths,
-  buildRecordHarOption,
   applyHarReplay,
   harReplayGuard,
   readHarIfSmall,
   harWritesBodies,
+  drainHarWarnings,
+  startSessionHar,
+  closeHarRecording,
+  closeWithHar,
+  HAR_STOP_DEADLINE_MS,
+  HAR_WRITE_DEADLINE_MS,
+  finalizePendingHars,
+  takeHarNotices,
   HAR_INLINE_CAP_BYTES,
 } from "./har.js";
+import { HarRecordingBudget, watchHarBudget } from "./har-budget.js";
+import { otherHarRecordingBeside } from "./har-active.js";
+import { harFinalizer } from "./har-scrub.js";
+import { HAR_RECORD_MAX_ENTRIES } from "../util/capture-limits.js";
 
 let ws: string;
 beforeEach(() => {
@@ -32,10 +51,20 @@ afterEach(() => {
   rmSync(ws, { recursive: true, force: true });
 });
 
-/** Minimal fake BrowserContext — records every HAR-related call. */
+/** Minimal fake BrowserContext — records every HAR-related call and lets a
+ *  test fire context events. */
 function fakeContext() {
   const calls: Array<{ method: string; args: unknown[] }> = [];
+  const listeners = new Map<string, Array<(arg: unknown) => void>>();
   const ctx = {
+    tracing: {
+      startHar: vi.fn(async (...args: unknown[]) => {
+        calls.push({ method: "startHar", args });
+      }),
+      stopHar: vi.fn(async (...args: unknown[]) => {
+        calls.push({ method: "stopHar", args });
+      }),
+    },
     routeFromHAR: vi.fn(async (...args: unknown[]) => {
       calls.push({ method: "routeFromHAR", args });
     }),
@@ -45,8 +74,52 @@ function fakeContext() {
     route: vi.fn(async (...args: unknown[]) => {
       calls.push({ method: "route", args });
     }),
+    on: (evt: string, fn: (arg: unknown) => void) => {
+      (listeners.get(evt) ?? listeners.set(evt, []).get(evt)!).push(fn);
+    },
+    off: (evt: string, fn: (arg: unknown) => void) => {
+      const list = listeners.get(evt) ?? [];
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    },
   } as unknown as import("playwright-core").BrowserContext;
-  return { ctx, calls };
+  const fire = (evt: string, arg: unknown) => {
+    for (const fn of [...(listeners.get(evt) ?? [])]) fn(arg);
+  };
+  const listenerCount = (evt: string) => (listeners.get(evt) ?? []).length;
+  return { ctx, calls, fire, listenerCount };
+}
+
+/** A fake request the budget measures. `decoded` is the body size after
+ *  content decoding, read back only for a compressed response. */
+function fakeRequest(
+  url: string,
+  sizes: { headers: number; body: number; decoded?: number; encoding?: string } = {
+    headers: 100,
+    body: 0,
+  },
+) {
+  return {
+    url: () => url,
+    postDataBuffer: () => null,
+    sizes: async () => ({
+      requestHeadersSize: sizes.headers,
+      responseHeadersSize: sizes.headers,
+      responseBodySize: sizes.body,
+      requestBodySize: 0,
+    }),
+    response: async () => ({
+      headers: () => (sizes.encoding ? { "content-encoding": sizes.encoding } : {}),
+      body: async () => Buffer.alloc(sizes.decoded ?? sizes.body),
+    }),
+  };
+}
+
+/** A promise with its resolver, to hold a fake call open. */
+function deferred() {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((r) => (resolve = r));
+  return { promise, resolve };
 }
 
 describe("defaultHarFilename", () => {
@@ -103,7 +176,7 @@ describe("resolveHarPath (.zip refusal)", () => {
     await expect(startHar(ctx, state, ws, "s", { path: "a.zip" })).rejects.toThrow(/\.zip/);
     expect(state.active).toBe(false);
     expect(calls).toHaveLength(0);
-    expect(() => buildRecordHarOption(ws, "s", { path: "a.zip" })).toThrow(/Use a \.har path/);
+    expect(() => resolveHarPath(ws, "s", "a.zip", "open_session")).toThrow(/Use a \.har path/);
   });
 });
 
@@ -136,7 +209,7 @@ describe("resolveHarReplayPaths", () => {
 });
 
 describe("startHar (happy path)", () => {
-  it("wires routeFromHAR(update:true) and records active state", async () => {
+  it("starts Playwright's HAR recorder and records active state", async () => {
     const { ctx, calls } = fakeContext();
     const state = newHarRecorderState();
     const r = await startHar(ctx, state, ws, "agent-a", { path: "run1.har" });
@@ -147,14 +220,13 @@ describe("startHar (happy path)", () => {
     expect(r.replacedPrior).toBe(false);
     expect(state.active).toBe(true);
     expect(state.path).toBe(join(ws, "run1.har"));
-    expect(calls.filter((c) => c.method === "routeFromHAR")).toHaveLength(1);
-    const [, options] = calls[0]!.args as [string, Record<string, unknown>];
-    expect(options.update).toBe(true);
-    expect(options.updateMode).toBe("full");
-    expect(options.updateContent).toBe("omit");
+    expect(calls.map((c) => c.method)).toEqual(["startHar"]);
+    const [path, options] = calls[0]!.args as [string, Record<string, unknown>];
+    expect(path).toBe(join(ws, "run1.har"));
+    expect(options).toEqual({ mode: "full", content: "omit" });
   });
 
-  it("honours mode + content overrides", async () => {
+  it("honours mode + content + urlFilter overrides", async () => {
     const { ctx, calls } = fakeContext();
     const state = newHarRecorderState();
     await startHar(ctx, state, ws, "agent-a", {
@@ -164,17 +236,16 @@ describe("startHar (happy path)", () => {
       urlFilter: "**/*.api",
     });
     const [, options] = calls[0]!.args as [string, Record<string, unknown>];
-    expect(options.updateMode).toBe("minimal");
-    expect(options.updateContent).toBe("attach");
-    expect(options.url).toBe("**/*.api");
+    expect(options).toEqual({ mode: "minimal", content: "attach", urlFilter: "**/*.api" });
   });
 
-  it("passes `omit` through, since a missing updateContent means attach", async () => {
+  it("never removes the session's own routes", async () => {
     const { ctx, calls } = fakeContext();
     const state = newHarRecorderState();
-    await startHar(ctx, state, ws, "agent-a", { path: "noBodies.har", content: "omit" });
-    const [, options] = calls[0]!.args as [string, Record<string, unknown>];
-    expect(options.updateContent).toBe("omit");
+    await startHar(ctx, state, ws, "agent-a", { path: "a.har" });
+    await startHar(ctx, state, ws, "agent-a", { path: "b.har" });
+    await stopHar(ctx, state);
+    expect(calls.some((c) => c.method === "unrouteAll")).toBe(false);
   });
 
   it("names which content policies write bodies", () => {
@@ -195,12 +266,14 @@ describe("startHar (workspace-escape rejection)", () => {
     expect(state.active).toBe(false);
   });
 
-  it("refuses to start over an active native-record session", async () => {
+  it("refuses to start over an active open_session recording", async () => {
     const { ctx } = fakeContext();
     const state = newHarRecorderState();
-    state.active = true;
-    state.nativeRecord = true;
-    state.path = join(ws, "creation.har");
+    await startSessionHar(ctx, state, {
+      path: join(ws, "creation.har"),
+      mode: "full",
+      content: "omit",
+    });
     await expect(startHar(ctx, state, ws, "s", { path: "again.har" })).rejects.toThrow(
       /wired at session creation/,
     );
@@ -208,28 +281,19 @@ describe("startHar (workspace-escape rejection)", () => {
 });
 
 describe("startHar (re-recording within same session)", () => {
-  it("transparently stops the prior recorder before swapping targets", async () => {
+  it("stops and finalizes the prior recorder before swapping targets", async () => {
     const { ctx, calls } = fakeContext();
     const state = newHarRecorderState();
+    const finalized: string[] = [];
+    state.finalize = (p) => (finalized.push(p), { warning: null, done: true });
     await startHar(ctx, state, ws, "agent-a", { path: "first.har" });
-    expect(state.path).toBe(join(ws, "first.har"));
-
     const r2 = await startHar(ctx, state, ws, "agent-a", { path: "second.har" });
     expect(r2.replacedPrior).toBe(true);
     expect(state.path).toBe(join(ws, "second.har"));
-    // The prior recorder was flushed by an `unrouteAll` between the two routeFromHAR calls.
-    const order = calls.map((c) => c.method);
-    expect(order).toEqual(["routeFromHAR", "unrouteAll", "routeFromHAR"]);
-  });
-
-  it("keeps every recorded path so each file is scrubbed on close", async () => {
-    const { ctx } = fakeContext();
-    const state = newHarRecorderState();
-    await startHar(ctx, state, ws, "agent-a", { path: "first.har" });
-    await startHar(ctx, state, ws, "agent-a", { path: "second.har" });
-    await startHar(ctx, state, ws, "agent-a", { path: "first.har" });
-    expect(state.paths).toEqual([join(ws, "first.har"), join(ws, "second.har")]);
-    expect(state.path).toBe(join(ws, "first.har"));
+    expect(calls.map((c) => c.method)).toEqual(["startHar", "stopHar", "startHar"]);
+    expect(finalized).toEqual([join(ws, "first.har")]);
+    // Only the running one is left for the close-time pass.
+    expect(state.paths).toEqual([join(ws, "second.har")]);
   });
 });
 
@@ -243,30 +307,76 @@ describe("stopHar", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("surfaces the nativeRecord constraint instead of silently no-opping", async () => {
+  it("stops an open_session recording too, and writes its file", async () => {
     const { ctx, calls } = fakeContext();
     const state = newHarRecorderState();
-    state.active = true;
-    state.nativeRecord = true;
-    state.path = join(ws, "creation.har");
+    await startSessionHar(ctx, state, {
+      path: join(ws, "creation.har"),
+      mode: "full",
+      content: "omit",
+    });
     const r = await stopHar(ctx, state);
-    expect(r.wasActive).toBe(true);
-    expect(r.nativeRecord).toBe(true);
-    expect(r.finalized).toBe(false);
-    expect(r.path).toBe(join(ws, "creation.har"));
-    // No unroute fired — that's the whole point: we can't undo the native primitive mid-session.
-    expect(calls).toHaveLength(0);
+    expect(r).toMatchObject({ wasActive: true, nativeRecord: true, finalized: true });
+    expect(calls.map((c) => c.method)).toEqual(["startHar", "stopHar"]);
+    expect(state.active).toBe(false);
   });
 
-  it("calls unrouteAll and clears active but keeps path discoverable", async () => {
+  it("writes the file, runs finalize, keeps path discoverable and collects its warning", async () => {
     const { ctx } = fakeContext();
     const state = newHarRecorderState();
+    state.finalize = () => ({ warning: "deleted", done: true });
     await startHar(ctx, state, ws, "s", { path: "run.har" });
     const r = await stopHar(ctx, state);
     expect(r.wasActive).toBe(true);
-    expect(r.path).toBe(join(ws, "run.har"));
-    expect(state.active).toBe(false);
+    expect(r.finalized).toBe(true);
     expect(state.path).toBe(join(ws, "run.har"));
+    expect(drainHarWarnings(state)).toEqual(["deleted"]);
+    expect(drainHarWarnings(state)).toEqual([]);
+  });
+});
+
+describe("HAR recording budget", () => {
+  it("stops the recording past the entry limit and says why", async () => {
+    const { ctx, calls, fire, listenerCount } = fakeContext();
+    const state = newHarRecorderState();
+    await startHar(ctx, state, ws, "s", { path: "flood.har" });
+    expect(listenerCount("request")).toBe(1);
+    for (let i = 0; i <= HAR_RECORD_MAX_ENTRIES; i++)
+      fire("request", fakeRequest(`https://a.test/${i}`));
+    await vi.waitFor(() => expect(state.active).toBe(false));
+    expect(calls.filter((c) => c.method === "stopHar")).toHaveLength(1);
+    expect(listenerCount("request")).toBe(0);
+    const [w] = drainHarWarnings(state);
+    expect(w).toMatch(/stopped at the 50000 requests limit/);
+  });
+
+  it("counts response bodies when bodies are recorded, and stops past the byte limit", async () => {
+    const prev = process.env.BROWX_HAR_RECORD_MAX_MB;
+    process.env.BROWX_HAR_RECORD_MAX_MB = "1";
+    try {
+      const { ctx, fire } = fakeContext();
+      const state = newHarRecorderState();
+      await startHar(ctx, state, ws, "s", { path: "big.har", content: "embed" });
+      for (let i = 0; i < 3; i++) {
+        fire("requestfinished", fakeRequest("https://a.test/x", { headers: 10, body: 400_000 }));
+      }
+      await vi.waitFor(() => expect(state.active).toBe(false));
+      expect(drainHarWarnings(state)[0]).toMatch(/1\.0 MiB \(BROWX_HAR_RECORD_MAX_MB\)/);
+    } finally {
+      if (prev === undefined) delete process.env.BROWX_HAR_RECORD_MAX_MB;
+      else process.env.BROWX_HAR_RECORD_MAX_MB = prev;
+    }
+  });
+
+  it("does not trip below its limits", () => {
+    const budget = new HarRecordingBudget(
+      { maxEntries: 10, maxBytes: 1000, maxEntryBytes: 1000 },
+      () => {
+        throw new Error("should not exceed");
+      },
+    );
+    budget.add(1, 999);
+    expect(budget.isExceeded()).toBe(false);
   });
 });
 
@@ -366,14 +476,310 @@ describe("harReplayGuard", () => {
   );
 });
 
-describe("buildRecordHarOption (open_session({har}))", () => {
-  it("builds a Playwright-shaped recordHar option with sensible defaults", () => {
-    const r = buildRecordHarOption(ws, "agent-a", { path: "creation.har" });
-    expect(r.path).toBe(join(ws, "creation.har"));
-    expect(r.mode).toBe("full");
-    expect(r.content).toBe("omit");
-    expect(r.recordHar.path).toBe(join(ws, "creation.har"));
-    expect(r.recordHar.mode).toBe("full");
-    expect(r.recordHar.content).toBe("omit");
+describe("HAR budget counts decoded bodies", () => {
+  it("stops a recording on one compressed response that decodes past the single-response limit", async () => {
+    const { ctx, fire } = fakeContext();
+    const state = newHarRecorderState();
+    await startHar(ctx, state, ws, "s", { path: "bomb.har", content: "attach" });
+    // A few KiB on the wire, 65 MiB decoded.
+    fire(
+      "requestfinished",
+      fakeRequest("https://a.test/bomb", {
+        headers: 10,
+        body: 4096,
+        decoded: 65 * 1024 * 1024,
+        encoding: "gzip",
+      }),
+    );
+    await vi.waitFor(() => expect(state.active).toBe(false));
+    expect(drainHarWarnings(state)[0]).toMatch(/64\.0 MiB single-response limit/);
+  });
+
+  it("counts headers and wire size when a compressed body cannot be read back", async () => {
+    const { ctx, fire } = fakeContext();
+    const budget = new HarRecordingBudget(
+      { maxEntries: 10, maxBytes: 1_000_000, maxEntryBytes: 1_000_000 },
+      () => undefined,
+    );
+    watchHarBudget(ctx, budget, "attach");
+    fire("requestfinished", {
+      ...fakeRequest("https://a.test/gone", { headers: 10, body: 4096 }),
+      response: async () => ({
+        headers: () => ({ "content-encoding": "gzip" }),
+        body: async () => Promise.reject(new Error("No resource with given identifier found")),
+      }),
+    });
+    await vi.waitFor(() => expect(budget.bytes).toBe(10 + 10 + 4096));
+  });
+
+  it("does not record WebSocket frames", async () => {
+    const { ctx } = fakeContext();
+    delete process.env.PLAYWRIGHT_HAR_NO_WEBSOCKET_FRAMES;
+    await startHar(ctx, newHarRecorderState(), ws, "s", { path: "ws.har" });
+    expect(process.env.PLAYWRIGHT_HAR_NO_WEBSOCKET_FRAMES).toBe("1");
+  });
+
+  it("creates the HAR file owner-only before Playwright writes it", async () => {
+    const { ctx } = fakeContext();
+    const r = await startHar(ctx, newHarRecorderState(), ws, "s", { path: "mode.har" });
+    if (process.platform !== "win32") expect(statSync(r.path).mode & 0o777).toBe(0o600);
+  });
+
+  it("puts a budget stop on the next ActionResult once", async () => {
+    const { ctx, fire } = fakeContext();
+    const state = newHarRecorderState();
+    await startHar(ctx, state, ws, "s", { path: "n.har" });
+    for (let i = 0; i <= HAR_RECORD_MAX_ENTRIES; i++)
+      fire("request", fakeRequest(`https://a.test/${i}`));
+    await vi.waitFor(() => expect(state.active).toBe(false));
+    expect(takeHarNotices(state)).toHaveLength(1);
+    expect(takeHarNotices(state)).toEqual([]);
+    // stop_har / close_session still see it.
+    expect(drainHarWarnings(state)).toHaveLength(1);
+  });
+});
+
+describe("a recording that does not start", () => {
+  const failing = () => {
+    const f = fakeContext();
+    (f.ctx.tracing.startHar as unknown as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error("Target page, context or browser has been closed"),
+    );
+    return f;
+  };
+
+  it("keeps the file already at the path and queues nothing for the close-time scrub", async () => {
+    const { ctx, listenerCount } = failing();
+    const old = JSON.stringify({ log: { entries: [] } });
+    writeFileSync(join(ws, "old.har"), old);
+    const state = newHarRecorderState();
+    state.finalize = harFinalizer(ws, null, false);
+    await expect(startHar(ctx, state, ws, "s", { path: "old.har" })).rejects.toThrow(/closed/);
+    expect(state.active).toBe(false);
+    expect(state.path).toBeUndefined();
+    expect(listenerCount("request")).toBe(0);
+    expect(finalizePendingHars(state)).toEqual([]);
+    expect(readFileSync(join(ws, "old.har"), "utf8")).toBe(old);
+  });
+
+  it("leaves no empty file behind when there was none", async () => {
+    const { ctx } = failing();
+    const state = newHarRecorderState();
+    await expect(startHar(ctx, state, ws, "s", { path: "new.har" })).rejects.toThrow(/closed/);
+    expect(existsSync(join(ws, "new.har"))).toBe(false);
+  });
+
+  it("empties an existing file only after the recorder has started", async () => {
+    const { ctx } = fakeContext();
+    const file = join(ws, "again.har");
+    writeFileSync(file, "previous");
+    let atStart: string | undefined;
+    vi.mocked(ctx.tracing.startHar).mockImplementationOnce(async () => {
+      atStart = readFileSync(file, "utf8");
+      return undefined as never;
+    });
+    await startHar(ctx, newHarRecorderState(), ws, "s", { path: "again.har" });
+    expect(atStart).toBe("previous");
+    expect(readFileSync(file, "utf8")).toBe("");
+  });
+});
+
+describe("the list of unfinished recordings", () => {
+  it("holds a recording from its start until its file is handled", async () => {
+    const beside = join(ws, "beside.har");
+    const state = newHarRecorderState();
+    let done = false;
+    state.finalize = () => ({ warning: null, done });
+    const { ctx } = fakeContext();
+    await startHar(ctx, state, ws, "s", { path: "a.har" });
+    expect(otherHarRecordingBeside(beside)).toBe(true);
+    // Its own file does not count as another recording.
+    expect(otherHarRecordingBeside(join(ws, "a.har"))).toBe(false);
+    await stopHar(ctx, state);
+    expect(otherHarRecordingBeside(beside)).toBe(true);
+    finalizePendingHars(state);
+    expect(otherHarRecordingBeside(beside)).toBe(false);
+    done = true;
+    await startHar(ctx, state, ws, "s", { path: "a.har" });
+    await stopHar(ctx, state);
+    expect(otherHarRecordingBeside(beside)).toBe(false);
+  });
+
+  it("drops a recording that did not start", async () => {
+    const { ctx } = fakeContext();
+    vi.mocked(ctx.tracing.startHar).mockRejectedValueOnce(new Error("closed"));
+    const start = startHar(ctx, newHarRecorderState(), ws, "s", { path: "a.har" });
+    await expect(start).rejects.toThrow("closed");
+    expect(otherHarRecordingBeside(join(ws, "beside.har"))).toBe(false);
+  });
+});
+
+describe("HAR teardown ordering", () => {
+  it("a stop_har racing the teardown stops Playwright's recorder once and scrubs once", async () => {
+    const { ctx, calls } = fakeContext();
+    const hold = deferred();
+    (ctx.tracing.stopHar as unknown as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      calls.push({ method: "stopHar", args: [] });
+      await hold.promise;
+    });
+    const state = newHarRecorderState();
+    const finalized: string[] = [];
+    state.finalize = (p) => (finalized.push(p), { warning: null, done: true });
+    await startHar(ctx, state, ws, "s", { path: "race.har" });
+    const agentStop = stopHar(ctx, state);
+    const teardown = closeHarRecording(state);
+    hold.resolve();
+    await Promise.all([agentStop, teardown]);
+    expect(calls.filter((c) => c.method === "stopHar")).toHaveLength(1);
+    expect(finalized).toEqual([join(ws, "race.har")]);
+    expect(state.active).toBe(false);
+    expect(state.paths).toEqual([]);
+  });
+
+  it("teardown stops a running recording itself, before the context closes", async () => {
+    const { ctx, calls } = fakeContext();
+    const state = newHarRecorderState();
+    const finalized: string[] = [];
+    state.finalize = (p) => (finalized.push(p), { warning: null, done: true });
+    await startHar(ctx, state, ws, "s", { path: "run.har" });
+    await closeHarRecording(state);
+    expect(calls.map((c) => c.method)).toEqual(["startHar", "stopHar"]);
+    expect(finalized).toEqual([join(ws, "run.har")]);
+  });
+
+  it("a budget stop that fires during teardown is awaited, and nothing stops twice", async () => {
+    const { ctx, calls, fire } = fakeContext();
+    const hold = deferred();
+    (ctx.tracing.stopHar as unknown as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      calls.push({ method: "stopHar", args: [] });
+      await hold.promise;
+    });
+    const state = newHarRecorderState();
+    let scrubbed = 0;
+    state.finalize = () => (scrubbed++, { warning: null, done: true });
+    await startHar(ctx, state, ws, "s", { path: "b.har" });
+    for (let i = 0; i <= HAR_RECORD_MAX_ENTRIES; i++)
+      fire("request", fakeRequest(`https://a.test/${i}`));
+    const teardown = closeHarRecording(state);
+    let done = false;
+    void teardown.then(() => (done = true));
+    await Promise.resolve();
+    expect(done).toBe(false);
+    hold.resolve();
+    await teardown;
+    expect(calls.filter((c) => c.method === "stopHar")).toHaveLength(1);
+    expect(scrubbed).toBe(1);
+  });
+
+  it("keeps a path whose file was not written yet for the close-time pass, which scrubs it", async () => {
+    const { ctx } = fakeContext();
+    const state = newHarRecorderState();
+    let written = false;
+    const seen: string[] = [];
+    state.finalize = (p) => {
+      seen.push(p);
+      return written ? { warning: "scrubbed late", done: true } : { warning: null, done: false };
+    };
+    await startHar(ctx, state, ws, "s", { path: "late.har" });
+    await stopHar(ctx, state);
+    expect(state.paths).toEqual([join(ws, "late.har")]);
+    written = true;
+    expect(finalizePendingHars(state)).toEqual(["scrubbed late"]);
+    expect(state.paths).toEqual([]);
+    expect(seen).toHaveLength(2);
+  });
+});
+
+describe("a page that holds the recorder's stop", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const RAW = JSON.stringify({
+    log: { entries: [{ request: { headers: [{ name: "Cookie", value: "sid=abc123" }] } }] },
+  });
+
+  /** A running recording whose stop waits for `release`, then writes the raw
+   *  file, as Playwright's does once the browser has closed. */
+  async function heldRecording(content: "omit" | "attach" = "omit") {
+    const { ctx, calls } = fakeContext();
+    const hold = deferred();
+    const path = join(ws, "held.har");
+    vi.mocked(ctx.tracing.stopHar).mockImplementation(async () => {
+      calls.push({ method: "stopHar", args: [] });
+      await hold.promise;
+      writeFileSync(path, RAW);
+    });
+    const state = newHarRecorderState();
+    state.finalize = harFinalizer(ws, null, false);
+    await startHar(ctx, state, ws, "s", { path: "held.har", content });
+    return { ctx, calls, state, path, release: () => hold.resolve() };
+  }
+
+  it("stop_har returns at its deadline, start_har refuses, and the late file is scrubbed", async () => {
+    const { ctx, calls, state, path, release } = await heldRecording();
+    const stop = stopHar(ctx, state, 100);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await stop).toMatchObject({ wasActive: true, finalized: false, pending: true });
+    const again = expect(startHar(ctx, state, ws, "s", { path: "next.har" })).rejects.toThrow(
+      /start_har: HAR recording to ".*held\.har" has not stopped yet/,
+    );
+    await vi.advanceTimersByTimeAsync(HAR_STOP_DEADLINE_MS);
+    await again;
+    expect(calls.map((c) => c.method)).toEqual(["startHar", "stopHar"]);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readFileSync(path, "utf8")).not.toContain("abc123");
+    expect(state).toMatchObject({ active: false, paths: [] });
+    expect(state.stopping).toBeUndefined();
+  });
+
+  it("teardown closes the browser at the deadline, then scrubs what the close wrote", async () => {
+    const { state, path, release } = await heldRecording();
+    let closed = false;
+    const teardown = closeWithHar(state, async () => {
+      closed = true;
+      release();
+    });
+    await vi.advanceTimersByTimeAsync(HAR_STOP_DEADLINE_MS - 1);
+    expect(closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(closed).toBe(true);
+    expect(await teardown).toEqual([]);
+    expect(readFileSync(path, "utf8")).not.toContain("abc123");
+    expect(state.paths).toEqual([]);
+  });
+
+  it("teardown ends with a warning when the file is never written, and scrubs a late one", async () => {
+    const { state, path, release } = await heldRecording("attach");
+    const beside = join(ws, "beside.har");
+    const teardown = closeWithHar(state, async () => undefined);
+    await vi.advanceTimersByTimeAsync(HAR_STOP_DEADLINE_MS + HAR_WRITE_DEADLINE_MS);
+    const warnings = await teardown;
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(
+      /held\.har" was still not written .*it and the body files next to it may hold cookies/,
+    );
+    expect(drainHarWarnings(state)).toEqual(warnings);
+    // Its body files are still wanted, so no other scrub may delete them.
+    expect(otherHarRecordingBeside(beside)).toBe(true);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readFileSync(path, "utf8")).not.toContain("abc123");
+    expect(otherHarRecordingBeside(beside)).toBe(false);
+  });
+
+  it("warns about body files when the stop of an attach recording fails", async () => {
+    const { ctx } = fakeContext();
+    vi.mocked(ctx.tracing.stopHar).mockRejectedValue(new Error("disk full"));
+    const state = newHarRecorderState();
+    state.finalize = harFinalizer(ws, null, false);
+    await startHar(ctx, state, ws, "s", { path: "failed.har", content: "attach" });
+    const warnings = await closeWithHar(state, async () => undefined);
+    expect(warnings[0]).toMatch(/could not be stopped cleanly\. Body files .* may be unmasked/);
+    expect(existsSync(join(ws, "failed.har"))).toBe(false);
   });
 });

@@ -4,6 +4,8 @@ import {
   stopHar,
   readHarIfSmall,
   harWritesBodies,
+  drainHarWarnings,
+  harStopPendingWarning,
   HAR_INLINE_CAP_BYTES,
 } from "../page/har.js";
 import { executeGetVideo, executeStopVideo } from "./video-tool-helpers.js";
@@ -173,12 +175,9 @@ export function registerStorageArtifactHarVideoTools(
   // are served from the archive. Recording sits under capability `action`
   // plus `file-io` (writes a file). Replay is wired at `open_session` time (no separate tool).
   //
-  // Finalize timing. Playwright writes the HAR file on `context.close()` —
-  // there is no public mid-session flush. Both `start_har` (runtime) and
-  // `open_session({har})` (creation-time, native) hit the same constraint:
-  // the .har on disk is complete after `close_session`. `stop_har` removes
-  // the recording route so further requests aren't logged, but the file
-  // remains pending until session teardown.
+  // Finalize timing. Playwright's `tracing.startHar` recorder writes the file
+  // when it stops: `stop_har`, the recording budget, or `close_session`. The
+  // file is scrubbed right after, or deleted when it cannot be scrubbed.
 
   /** The second-capability refusal for a `start_har` call, or null. Bodies on
    *  disk are response content, the same thing `network_body` returns, so they
@@ -203,7 +202,7 @@ export function registerStorageArtifactHarVideoTools(
       // A call the capability arms refuse is refused before the hold asks a human.
       byobPrecheck: ({ content }) => harRefusal(content),
       description:
-        'Start recording a HAR on the current session through `context.routeFromHAR(path, {update:true})`. The file is finalized only when the session closes (`close_session`); Playwright has no mid-session flush. Calling it again while recording stops the earlier recorder and adds the new path (every recorded file is rewritten on close). To record from the start of a session, pass `open_session({har})` instead. Bodies are omitted by default (`content:"omit"`); `embed` and `attach` write bodies to disk and need the `network-body` capability (off by default). On close the file is rewritten with `Cookie`, `Set-Cookie` and `Authorization` values emptied (names kept) and registered secrets masked in headers, URLs and text bodies; without `network-body` request bodies are emptied too. Paths are workspace-rooted `.har` files: a path outside the workspace or a `.zip` path is rejected. Requires the `file-io` capability (off by default).',
+        'Start recording a HAR on the current session (Playwright `tracing.startHar`). `stop_har` writes the file; a recording still running is written when the session closes (`close_session`). Calling it again while recording stops and writes the earlier file, then starts the new one. `open_session({har})` records from the start of a session instead. Bodies are omitted by default (`content:"omit"`); `embed` and `attach` write bodies to disk and need the `network-body` capability (off by default). The file is rewritten with `Cookie`, `Set-Cookie` and `Authorization` values emptied (names kept) and registered secrets masked in headers, URLs and text bodies; without `network-body` request bodies are emptied too. A file that cannot be scrubbed (too large to parse) is deleted, with a warning. The recording stops itself after 50,000 requests, about 256 MiB recorded (`BROWX_HAR_RECORD_MAX_MB`) or one decoded body over 64 MiB, with a warning on the next action result and the next `stop_har` or `close_session` result. WebSocket frames are not recorded. Paths are workspace-rooted `.har` files: a path outside the workspace or a `.zip` path is rejected. Requires the `file-io` capability (off by default).',
       inputSchema: {
         path: z
           .string()
@@ -254,8 +253,8 @@ export function registerStorageArtifactHarVideoTools(
           mode: r.mode,
           content: r.content,
           replacedPrior: r.replacedPrior,
-          finalizesOn: "close_session",
-          hint: "The HAR file is written to disk when the session closes (Playwright constraint). Call `close_session` to finalize; until then the file at `path` may be absent or incomplete. Re-call `start_har` to swap targets; `stop_har` removes the recording route.",
+          finalizesOn: "stop_har",
+          hint: "Call `stop_har` to write and scrub the file (or `close_session`). Until then the file at `path` is absent. Re-call `start_har` to write this one and record to another path.",
         });
       } catch (err) {
         return errText("start_har", err);
@@ -271,7 +270,7 @@ export function registerStorageArtifactHarVideoTools(
       byobConfirm: false,
       batchable: true,
       description:
-        "Stop HAR recording on the current session by removing the recording route, so later requests are not logged. The file is finalized only when the session closes (`close_session`). Returns the reserved path; an inline `har` field appears only when the file already exists and is under about 256 KB, which usually means the context was reopened on the same path, so read the file after `close_session`. To record again in the same session, call `start_har` with a fresh path.",
+        "Stop HAR recording on the current session, including one `open_session({har})` started: the file is written and scrubbed now, and the recorder's memory is freed. Returns the path, an inline `har` field when the file is under about 256 KB, and `warnings` when the recording budget stopped it earlier or the file could not be scrubbed and was deleted. When the page does not respond, it returns `pending:true` by the action timeout: the file is then written and scrubbed once the page responds or the session closes. To record again in the same session, call `start_har`.",
       inputSchema: { ...SESSION_ARG },
     },
     async ({ session }) => {
@@ -279,16 +278,18 @@ export function registerStorageArtifactHarVideoTools(
       if (g) return g;
       try {
         const e = await entryFor(session);
-        const r = await withDeadline(
-          stopHar(requirePage(e.session).context(), e.har),
-          cfgActionTimeout(),
-          "stop_har",
-        );
+        // `stopHar` bounds its own wait and says when the stop is still running.
+        const r = await stopHar(requirePage(e.session).context(), e.har, cfgActionTimeout());
         // Best-effort inline: only succeeds when the file already exists AND
         // is under the cap. On the routeFromHAR(update:true) path that's
         // typically not until close_session — surface the path either way so
         // the caller can pick it up post-teardown.
-        const inline = r.path ? readHarIfSmall(r.path, HAR_INLINE_CAP_BYTES) : undefined;
+        // While the stop is pending the file may hold unscrubbed headers, so it
+        // is never inlined.
+        const inline =
+          r.path && !r.pending ? readHarIfSmall(r.path, HAR_INLINE_CAP_BYTES) : undefined;
+        const warnings = drainHarWarnings(e.har);
+        if (r.pending) warnings.push(harStopPendingWarning(r.path ?? ""));
         return okText({
           ok: true,
           session: e.id,
@@ -296,13 +297,15 @@ export function registerStorageArtifactHarVideoTools(
           ...(r.path ? { path: r.path } : {}),
           finalized: r.finalized,
           nativeRecord: r.nativeRecord,
+          ...(r.pending ? { pending: true } : {}),
           ...(inline !== undefined
             ? { har: inline, inlineBytes: Buffer.byteLength(inline, "utf8") }
             : {}),
-          hint: r.nativeRecord
-            ? "This HAR was set up at session creation through `open_session({har})`, and Playwright cannot turn that recording off mid-session. The file is written when `close_session` runs."
+          ...(warnings.length > 0 ? { warnings } : {}),
+          hint: r.pending
+            ? "The page is not responding, so the .har file is not written yet. Do not read it. Call `close_session` to end the recording, or `stop_har` again later."
             : r.wasActive
-              ? "Recording route removed. The .har file is finalized when `close_session` runs (Playwright constraint). To re-record in this session: call `start_har` again with a new `path`."
+              ? "The .har file is written and scrubbed. To record again in this session, call `start_har`."
               : "No HAR recorder was active.",
         });
       } catch (err) {

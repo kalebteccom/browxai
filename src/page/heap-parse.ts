@@ -39,9 +39,16 @@
 // find every node that has an edge pointing TO it; aggregate by retainer,
 // sort by retainer self_size desc, cap at MAX_RETAINER_RESULTS.
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from "node:fs";
 import { join, dirname, resolve, sep } from "node:path";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
+import {
+  HEAP_SNAPSHOT_MAX_MB_ENV,
+  MAX_CAPTURE_LIMITS_MB,
+  captureLimitsFrom,
+  mib,
+  raiseHint,
+} from "../util/capture-limits.js";
 
 // ---------------------------------------------------------------------------
 // Workspace path helper — mirrors `resolvePerfTracePath` in src/page/perf.ts.
@@ -238,6 +245,23 @@ export function parseHeapSnapshot(snapshotJson: string): ParsedSnapshot {
   };
 }
 
+/** Refuse a snapshot file over the heap snapshot limit before it is read: it
+ *  may come from a page with a large heap, or be any file in the workspace,
+ *  and parsing holds several copies of it in memory. */
+export function assertHeapSnapshotReadable(
+  resolved: string,
+  tool: string,
+  limit: number = captureLimitsFrom().heapSnapshotBytes,
+): void {
+  const size = statSync(resolved).size;
+  if (size > limit) {
+    throw new Error(
+      `${tool}: "${resolved}" is ${mib(size)}, over the ${mib(limit)} heap snapshot limit; ` +
+        `it was not read. ${raiseHint(HEAP_SNAPSHOT_MAX_MB_ENV, MAX_CAPTURE_LIMITS_MB.heapSnapshot)}`,
+    );
+  }
+}
+
 /** Read a snapshot file from disk + parse. */
 export function readHeapSnapshotFile(
   workspaceRoot: string,
@@ -248,6 +272,7 @@ export function readHeapSnapshotFile(
   if (!existsSync(resolved)) {
     throw new Error(`${tool}: snapshot file not found at "${resolved}" — call heap_snapshot first`);
   }
+  assertHeapSnapshotReadable(resolved, tool);
   const raw = readFileSync(resolved, "utf8");
   const parsed = parseHeapSnapshot(raw);
   return { parsed, resolved };

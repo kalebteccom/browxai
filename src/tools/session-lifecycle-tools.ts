@@ -24,6 +24,7 @@ import type {
 } from "./host.js";
 import { jsonResult } from "./json-result.js";
 import type { FulfilScope } from "../page/fulfil-policy.js";
+import { closeMatchingWithHarWarnings, closeOneWithHarWarnings } from "./close-har-warnings.js";
 import { LaunchChannelRefusal } from "../session/chromium-launch-posture.js";
 import { NativeVideoRefusalError } from "../page/video-types.js";
 import { buildOpenSessionVideoField } from "./video-tool-helpers.js";
@@ -87,7 +88,7 @@ function buildOpenSessionResultFields(
           mode: e.har.mode,
           content: e.har.content,
           nativeRecord: !!e.har.nativeRecord,
-          finalizesOn: "close_session" as const,
+          finalizesOn: "stop_har" as const,
         },
       }
     : {};
@@ -307,7 +308,7 @@ export function registerSessionLifecycleTools(
           })
           .optional()
           .describe(
-            "Record a HAR for the lifetime of this session through Playwright's `recordHar`. The file is written when the session closes (there is no mid-session flush); use `start_har` and `stop_har` for runtime control. On close it is rewritten with `Cookie`, `Set-Cookie` and `Authorization` values emptied and registered secrets masked; without the `network-body` capability request bodies are emptied too. Needs the `file-io` capability (off by default). Honoured on `persistent` and `incognito`; ignored on `attached`.",
+            "Record a HAR from the start of this session (Playwright `tracing.startHar`). The file is written by `stop_har` or when the session closes. It is then rewritten with `Cookie`, `Set-Cookie` and `Authorization` values emptied and registered secrets masked; without the `network-body` capability request bodies are emptied too. A file that cannot be scrubbed is deleted, with a warning. The recording stops itself after 50,000 requests or about 256 MiB recorded (`BROWX_HAR_RECORD_MAX_MB`). Needs the `file-io` capability (off by default). Honoured on `persistent` and `incognito`; ignored on `attached`.",
           ),
         hars: z
           .array(z.string())
@@ -413,17 +414,15 @@ export function registerSessionLifecycleTools(
     "close_session",
     {
       description:
-        "Close a session: detach the bridge and close its browser context (an `attached` session only detaches and never closes your Chrome). The `default` session can be closed too and is recreated on the next call. Closing an id that is not open is a no-op (`wasOpen:false`). HAR and video files finalize on close. This is also the recovery for a wedged session: when calls keep timing out (a `sessionWedged` result, or snapshot, navigate and screenshot all timing out), close it and `open_session` a fresh one; re-navigating or retrying does not recover it.",
+        "Close a session: detach the bridge and close its browser context (an `attached` session only detaches and never closes your Chrome). The `default` session can be closed too and is recreated on the next call. Closing an id that is not open is a no-op (`wasOpen:false`). A running HAR recording and video files finalize on close; a HAR that cannot be scrubbed is deleted and named in `warnings`. This is also the recovery for a wedged session: when calls keep timing out (a `sessionWedged` result, or snapshot, navigate and screenshot all timing out), close it and `open_session` a fresh one; re-navigating or retrying does not recover it.",
       inputSchema: { session: z.string().describe("Session id to close.") },
     },
     async ({ session }) => {
-      const closed = await registry.close(session);
-      // Diagnostics JSONL is intentionally KEPT across close_session — the
-      // recovery path for a (real OR falsely-flagged) wedge IS close_session,
-      // and the notes / calls filed right before the close are the most
-      // valuable feedback the curator gets. Retention sweep (default 30d)
-      // handles long-term cleanup; per-session removal is the wrong scope.
-      return jsonResult({ ok: true, session, wasOpen: closed });
+      // `warnings`: a HAR deleted unscrubbed, or cut by its budget.
+      const closed = await closeOneWithHarWarnings(registry, session);
+      // Diagnostics JSONL is kept: close_session is the wedge recovery, and the
+      // notes filed just before it matter most. The retention sweep removes it.
+      return jsonResult({ ok: true, session, ...closed });
     },
   );
 
@@ -454,11 +453,9 @@ export function registerSessionLifecycleTools(
             "close_sessions: pass `prefix`, `idleMs` and/or `all:true` to say which sessions to close.",
         });
       }
-      const closed = await registry.closeMatching({ prefix, all, idleMs });
-      // Diagnostics JSONL is intentionally KEPT across session teardown —
-      // notes filed pre-close are exactly the valuable feedback. Retention
-      // sweep (default 30d) handles long-term cleanup.
-      return jsonResult({ ok: true, closed, count: closed.length });
+      const sel = { prefix, all, idleMs };
+      // Diagnostics JSONL is kept, as on close_session.
+      return jsonResult({ ok: true, ...(await closeMatchingWithHarWarnings(registry, sel)) });
     },
   );
 

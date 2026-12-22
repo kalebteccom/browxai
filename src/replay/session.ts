@@ -9,6 +9,7 @@
 // `record_annotate` reach for. That keeps `sources.ts` a leaf and `log.ts`
 // unaware of Playwright.
 
+import { teardownCall } from "../util/deadline.js";
 import { readFile, unlink } from "node:fs/promises";
 import type { BrowserContext, CDPSession, ConsoleMessage, Page } from "playwright-core";
 
@@ -90,6 +91,9 @@ export interface ReplayEndResult {
   events: number;
   counts: Record<string, number>;
   truncated?: ReplayManifest["truncated"];
+  /** Responses the `reexecutable` tier recorded without their body, because too
+   *  many arrived at once or a body took too long. Absent when none were. */
+  omittedBodies?: number;
   entries: number;
 }
 
@@ -254,7 +258,7 @@ export class ReplaySession {
     }
     this.subscriptions = [];
     if (this.domHandle) {
-      await this.domHandle.detach().catch(() => undefined);
+      await teardownCall(this.domHandle.detach());
       this.domHandle = undefined;
     }
     const jsonlPath = this.jsonlPath;
@@ -283,6 +287,7 @@ export class ReplaySession {
       await Promise.allSettled([...this.pendingBodyFetches]);
       this.pendingBodyFetches.clear();
     }
+    const omittedBodies = this.omittedBodies();
     let nativeSummary: NativeReplayFinalizeResult | undefined;
     if (this.nativeCapture) {
       // Finalize BEFORE incrementing `startSeq` so queued post-action
@@ -329,6 +334,7 @@ export class ReplaySession {
         entries: written.entries,
       };
       if (stats.truncated) result.truncated = stats.truncated;
+      if (omittedBodies > 0) result.omittedBodies = omittedBodies;
       this.lastRelativePath = artifactPath;
       this.lastAbsolutePath = written.path;
       return result;
@@ -367,6 +373,7 @@ export class ReplaySession {
     this.nativeCapture = undefined;
     this.assets = new AssetStore();
     this.context = undefined;
+    this.omittedBodies = () => 0;
   }
 
   private buildManifest(
@@ -505,6 +512,7 @@ export class ReplaySession {
    *  `.then(rlog.append)` would silently drop it). Populated by the network
    *  tap helper; cleared on `end()` after `Promise.allSettled`. */
   private pendingBodyFetches: Set<Promise<void>> = new Set();
+  private omittedBodies: () => number = () => 0;
 
   private async attachNetwork(cdp: CDPSession): Promise<void> {
     const src = this.ctx;
@@ -513,6 +521,7 @@ export class ReplaySession {
     const tap = await attachReplayNetwork(cdp, src, rlog, this.tier);
     if (!tap) return;
     this.pendingBodyFetches = tap.pendingBodyFetches;
+    this.omittedBodies = tap.omittedBodies;
     this.subscriptions.push({ detach: tap.detach });
   }
 }

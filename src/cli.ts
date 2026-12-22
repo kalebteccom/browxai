@@ -112,6 +112,10 @@ Usage: browxai [subcommand]
                                 (operator-run only; never touches TCC or tccutil).
   browxai desktop helper <sub>  manage pinned native desktop helpers: \`install\`
                                 and \`status\` (Linux and Windows).
+  browxai at-rest seal          encrypt the workspace's plaintext auth_save
+                                slots and profile snapshots with the key in
+                                BROWX_AT_REST_KEY_FILE. Run once after setting
+                                it. --json
   browxai plugin <sub>          install, remove, list, info, upgrade or sync
                                 plugins. Everything stays in the workspace.
                                 \`browxai plugin help\` lists them.

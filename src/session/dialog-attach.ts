@@ -8,16 +8,22 @@
 // (RFC 0009 P1 — the realm split that keeps the decision state vendor-free.)
 
 import type { BrowserContext, Dialog, Page } from "playwright-core";
+import { capRecordText, PLAIN_CUT, textCutFor, type TextCut } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
+import type { SecretRegistry } from "../util/secrets.js";
 import type { DialogRecord, DialogPolicyState } from "./dialog-policy.js";
 
 /** Install the `page.on('dialog')` handler on a single page if not already
  *  wired. Safe to call repeatedly; no-op when the page is already known. */
-export function installDialogHandler(page: Page, state: DialogPolicyState): void {
+export function installDialogHandler(
+  page: Page,
+  state: DialogPolicyState,
+  secrets?: SecretRegistry | null,
+): void {
   if (state.hasPage(page)) return;
   state.markPage(page);
   page.on("dialog", (d: Dialog) => {
-    handleDialog(d, state).catch((err) => {
+    handleDialog(d, state, textCutFor(secrets)).catch((err) => {
       // never throw out of an event handler — a dispatch error must not crash
       // the page or the server. Log and move on; the next dialog reuses the
       // same handler.
@@ -31,17 +37,27 @@ export function installDialogHandler(page: Page, state: DialogPolicyState): void
 /** Wire the dialog handler into every page in a context, plus a `context.on(
  *  'page')` listener that wires future pages. Call once per session-creation;
  *  the `context.on('page')` install is idempotent because `installDialogHandler`
- *  short-circuits already-wired pages. */
-export function attachDialogPolicy(context: BrowserContext, state: DialogPolicyState): void {
-  for (const page of context.pages()) installDialogHandler(page, state);
-  context.on("page", (page) => installDialogHandler(page, state));
+ *  short-circuits already-wired pages. The page picks the dialog's message and
+ *  default value, so the record keeps each cut to `RECORD_TEXT_MAX_CHARS`,
+ *  masked with `secrets` before the cut. */
+export function attachDialogPolicy(
+  context: BrowserContext,
+  state: DialogPolicyState,
+  secrets?: SecretRegistry | null,
+): void {
+  for (const page of context.pages()) installDialogHandler(page, state, secrets);
+  context.on("page", (page) => installDialogHandler(page, state, secrets));
 }
 
-async function handleDialog(d: Dialog, state: DialogPolicyState): Promise<void> {
+async function handleDialog(
+  d: Dialog,
+  state: DialogPolicyState,
+  cut: TextCut = PLAIN_CUT,
+): Promise<void> {
   const policy = state.current();
   const kind = d.type() as DialogRecord["kind"];
-  const message = d.message();
-  const defaultValue = d.defaultValue() || undefined;
+  const message = capRecordText(d.message(), cut) ?? "";
+  const defaultValue = capRecordText(d.defaultValue(), cut) || undefined;
   const ts = Date.now();
 
   switch (policy.mode) {

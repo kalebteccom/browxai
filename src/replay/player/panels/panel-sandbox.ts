@@ -22,7 +22,7 @@
 //      `trusted-types 'none'`) shuts the string sinks, and layer 4 shuts the
 //      rest.
 //   3. The player page forbids the frame from navigating anywhere but
-//      `about:`, see `PLAYER_FRAME_POLICY`, so a navigation of the frame to a
+//      `about:`, see `PLAYER_PAGE_POLICY`, so a navigation of the frame to a
 //      remote, `data:` or `blob:` URL is refused and no request reaches the
 //      host. The browser can still look up and connect to the host name.
 //   4. The runtime in the frame (`./panel-runtime.ts`) removes the network
@@ -108,13 +108,31 @@ export function panelCsp(scriptHashes: readonly string[], styleHashes: readonly 
   ].join("; ");
 }
 
-/** Added to the player page. A frame navigation is checked against the
+/** The policy of the player page. The frames in it inherit it, and that is what
+ *  keeps a recorded page from fetching: rrweb rebuilds the page with its own
+ *  remote image, font, media and stylesheet URLs in the document, and
+ *  `default-src 'none'` with only `data:` and `blob:` sources refuses each of
+ *  them. `'unsafe-inline'` lets the player's own inline script and style run,
+ *  and the styles of the rebuilt page. The rrweb frame has no `allow-scripts`,
+ *  so no script of the recorded page runs. A panel document adds its own hash
+ *  policy, and a script there has to pass both.
+ *
+ *  A frame navigation is checked against the
  *  embedding page's `frame-src`, so this refuses a panel assigning `location`
  *  to a remote, `data:` or `blob:` URL, which would give it a document
  *  without the panel policy. The refusal is of the request. The browser can
  *  still resolve the host name and open a connection before it refuses. `about:` covers `about:srcdoc`, which the panel
- *  frame and the DOM replay frame both use. Nothing else is restricted. */
-export const PLAYER_FRAME_POLICY = "frame-src about:; form-action 'none'";
+ *  frame and the DOM replay frame both use. */
+export const PLAYER_PAGE_POLICY = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline'",
+  "style-src 'unsafe-inline' data:",
+  "img-src data: blob:",
+  "font-src data:",
+  "media-src data: blob:",
+  "frame-src about:",
+  "form-action 'none'",
+].join("; ");
 
 const RUNTIME_SOURCE = panelRuntime.toString();
 

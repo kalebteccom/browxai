@@ -99,7 +99,7 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
   entry.humanWatch = (until) => startUntilWatch(requirePage(entry.session), until);
 
   // dialog policy — install per-page on current + future pages.
-  attachDialogPolicy(ctx, entry.dialog);
+  attachDialogPolicy(ctx, entry.dialog, entry.secrets);
 
   // permission policy — install per-context binding + init-script wrappers, plus
   // the CDP baseline (Browser.setPermission per supported name). The ask-human
@@ -107,67 +107,84 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
   // DevTools console context named in the prompt (`browxai-<random>`), with the
   // prompt's ticket, releases the wait. Best-effort: attach failures still leave
   // the CDP baseline below in place.
-  await attachPermissionPolicy(ctx, entry.permission, async (permission, origin) => {
-    const ticket = br.newTicket();
-    log.info(
-      `permission ask-human: ${permission}${origin ? ` (${origin})` : ""} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
-    );
-    try {
-      const sig = await br.awaitSignal(
-        "respond",
-        300_000,
-        ticket,
-        permissionPrompt(permission, origin),
+  await attachPermissionPolicy(
+    ctx,
+    entry.permission,
+    async (permission, origin) => {
+      const ticket = br.newTicket();
+      log.info(
+        `permission ask-human: ${permission}${origin ? ` (${JSON.stringify(origin)})` : ""} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
       );
-      const data = sig.data as { kind?: string; value?: unknown } | null;
-      if (data && data.kind === "confirm" && data.value === true) return "allow";
-      return "deny";
-    } catch {
-      return "deny";
-    }
-  });
+      try {
+        const sig = await br.awaitSignal(
+          "respond",
+          300_000,
+          ticket,
+          permissionPrompt(permission, origin),
+        );
+        const data = sig.data as { kind?: string; value?: unknown } | null;
+        if (data && data.kind === "confirm" && data.value === true) return "allow";
+        return "deny";
+      } catch {
+        return "deny";
+      }
+    },
+    entry.secrets,
+  );
   await applyPermissionCdpBaseline(ctx, entry.permission).catch(() => undefined);
 
   // notification-construction policy — per-context wrapper + binding around
   // `new Notification(...)`. Default `allow` preserves browser default.
-  await attachNotificationPolicy(ctx, entry.notification, async (n) => {
-    const ticket = br.newTicket();
-    log.info(
-      `notification ask-human: ${JSON.stringify({ title: n.title, origin: n.origin })} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
-    );
-    try {
-      const sig = await br.awaitSignal("respond", 300_000, ticket, notificationPrompt(n));
-      const data = sig.data as { kind?: string; value?: unknown } | null;
-      if (data && data.kind === "confirm" && data.value === true) return "allow";
-      return "deny";
-    } catch {
-      return "deny";
-    }
-  });
+  await attachNotificationPolicy(
+    ctx,
+    entry.notification,
+    async (n) => {
+      const ticket = br.newTicket();
+      log.info(
+        `notification ask-human: ${JSON.stringify({ title: n.title, origin: n.origin })} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
+      );
+      try {
+        const sig = await br.awaitSignal("respond", 300_000, ticket, notificationPrompt(n));
+        const data = sig.data as { kind?: string; value?: unknown } | null;
+        if (data && data.kind === "confirm" && data.value === true) return "allow";
+        return "deny";
+      } catch {
+        return "deny";
+      }
+    },
+    entry.secrets,
+  );
 
   // File System Access picker policy — per-context binding + init-script stubs.
   // The server-side write target for `createWritable()` is workspace-rooted and
   // validated against `workspace.root` at `fs_picker_respond` time.
-  await attachFsPickerPolicy(ctx, entry.fsPicker, workspace.root, async (api, suggestedName) => {
-    const ticket = br.newTicket();
-    log.info(
-      `fs-picker ask-human: ${api}${suggestedName ? ` (${suggestedName})` : ""} → ${br.humanHint()}, call __browx.respond({kind:"fs_picker_respond", value:{files:[…]}}, "${ticket}")`,
-    );
-    try {
-      const sig = await br.awaitSignal("respond", 300_000, ticket);
-      const data = sig.data as { kind?: string; value?: unknown } | null;
-      if (
-        data &&
-        data.kind === "fs_picker_respond" &&
-        Array.isArray((data.value as { files?: unknown })?.files)
-      ) {
-        return (data.value as { files: FsPickerFile[] }).files;
+  await attachFsPickerPolicy(
+    ctx,
+    entry.fsPicker,
+    workspace.root,
+    async (api, suggestedName) => {
+      const ticket = br.newTicket();
+      log.info(
+        `fs-picker ask-human: ${api}${suggestedName ? ` (${JSON.stringify(suggestedName)})` : ""} → ${br.humanHint()}, call __browx.respond({kind:"fs_picker_respond", value:{files:[…]}}, "${ticket}")`,
+      );
+      try {
+        const sig = await br.awaitSignal("respond", 300_000, ticket);
+        const data = sig.data as { kind?: string; value?: unknown } | null;
+        if (
+          data &&
+          data.kind === "fs_picker_respond" &&
+          Array.isArray((data.value as { files?: unknown })?.files)
+        ) {
+          return (data.value as { files: FsPickerFile[] }).files;
+        }
+        return null;
+      } catch {
+        return null;
       }
-      return null;
-    } catch {
-      return null;
-    }
-  }).catch(() => undefined);
+    },
+    undefined,
+    entry.secrets,
+  ).catch(() => undefined);
 
   // Per-session download capture — always attach the context listener; when
   // capture is off it just discards Playwright's temp file.

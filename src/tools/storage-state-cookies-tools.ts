@@ -67,7 +67,7 @@ export function registerStorageStateCookiesTools(
       // A `path` the server cannot write is refused before the hold asks a human.
       byobPrecheck: ({ path }) => dumpPathRefusal(path),
       description:
-        "Capture the session's storage state (cookies and per-origin localStorage) in the shape of Playwright's `storageState()`. Always returns the blob; with `path` it also writes JSON to a workspace-rooted file. Use it to checkpoint a login for `inject_storage_state`; use `auth_save` to keep it under a name and `cookies_list` for cookies only. sessionStorage is not included. Cookie values may carry credentials, so treat the blob and the file as sensitive: with the `secrets` capability on, registered values are masked in the returned blob, but a file written with `path` keeps the values as the browser holds them. `path` requires the `file-io` capability (off by default). In an attached session the call waits for the `byob_action` approval.",
+        "Capture the session's storage state (cookies and per-origin localStorage) in the shape of Playwright's `storageState()`. Always returns the blob; with `path` it also writes JSON to a workspace-rooted file. Use it to checkpoint a login for `inject_storage_state`; use `auth_save` to keep it under a name and `cookies_list` for cookies only. sessionStorage is not included. Cookie values may carry credentials, so treat the blob and the file as sensitive: with the `secrets` capability on, registered values are masked in the returned blob, but a file written with `path` keeps the values as the browser holds them. When the operator configured an at-rest key, the file is encrypted (`encrypted: true` in the result) and only browxai with that key reads it back. `path` requires the `file-io` capability (off by default). In an attached session the call waits for the `byob_action` approval.",
       inputSchema: {
         path: z
           .string()
@@ -94,7 +94,7 @@ export function registerStorageStateCookiesTools(
           ok: true,
           cookies: r.state.cookies.length,
           origins: r.state.origins.length,
-          ...(r.path ? { path: r.path, bytes: r.bytes } : {}),
+          ...(r.path ? { path: r.path, bytes: r.bytes, encrypted: r.encrypted } : {}),
           state: r.state,
         });
       } catch (err) {

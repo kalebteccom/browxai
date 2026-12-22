@@ -1,5 +1,14 @@
 import { describe, it, expect, vi } from "vitest";
 import { WsBuffer, fetchResponseBody } from "./network.js";
+import { EventEmitter } from "node:events";
+import type { Page } from "playwright-core";
+import { PlaywrightWsBuffer } from "./network-playwright.js";
+import { SecretRegistry } from "../util/secrets.js";
+import {
+  WS_MAX_EVENT_NAME_CHARS,
+  WS_MAX_TRACKED_URLS,
+  WS_MAX_URL_CHARS,
+} from "../util/endpoint-urls.js";
 
 describe("fetchResponseBody", () => {
   it.each([
@@ -178,5 +187,97 @@ describe("WsBuffer — frame capture", () => {
       response: { opcode: 2, payloadData: "binary-ish" },
     });
     expect(ws.recent().frames[0]).toMatchObject({ url: "", opcode: 2, payload: "binary-ish" });
+  });
+});
+
+describe("WsBuffer — endpoint url map is bounded", () => {
+  const frame = (requestId: string) => ({
+    requestId,
+    response: { opcode: 1, payloadData: "x" },
+  });
+
+  it("forgets a socket's url once it closes, and an event stream's once it ends", async () => {
+    const { cdp, fire } = fakeCdp();
+    const ws = new WsBuffer(cdp);
+    await ws.attach();
+    fire("Network.webSocketCreated", { requestId: "w1", url: "wss://a.example/s" });
+    fire("Network.webSocketClosed", { requestId: "w1" });
+    fire("Network.webSocketFrameReceived", frame("w1"));
+    fire("Network.requestWillBeSent", {
+      requestId: "e1",
+      request: { url: "https://a.example/sse" },
+      type: "EventSource",
+    });
+    fire("Network.loadingFinished", { requestId: "e1" });
+    fire("Network.eventSourceMessageReceived", { requestId: "e1", data: "y" });
+    expect(ws.recent().frames.map((f) => f.url)).toEqual(["", ""]);
+  });
+
+  it("drops the oldest endpoint past WS_MAX_TRACKED_URLS", async () => {
+    const { cdp, fire } = fakeCdp();
+    const ws = new WsBuffer(cdp);
+    await ws.attach();
+    // Letters only: the egress sanitiser rewrites numeric path segments and queries.
+    const ep = (i: number) => `wss://a.example/s${"abcdefghij"[i % 10]}${Math.floor(i / 10)}x`;
+    for (let i = 0; i <= WS_MAX_TRACKED_URLS; i++) {
+      fire("Network.webSocketCreated", { requestId: `w${i}`, url: ep(i) });
+    }
+    fire("Network.webSocketFrameReceived", frame("w0"));
+    fire("Network.webSocketFrameReceived", frame(`w${WS_MAX_TRACKED_URLS}`));
+    expect(ws.recent().frames.map((f) => f.url)).toEqual(["", ep(WS_MAX_TRACKED_URLS)]);
+  });
+
+  it("keeps at most WS_MAX_URL_CHARS of an endpoint url", async () => {
+    const { cdp, fire } = fakeCdp();
+    const ws = new WsBuffer(cdp);
+    await ws.attach();
+    const url = "wss://a.example/" + "p".repeat(WS_MAX_URL_CHARS * 4);
+    fire("Network.webSocketCreated", { requestId: "w1", url });
+    fire("Network.webSocketFrameReceived", frame("w1"));
+    // The egress sanitiser rewrites the url a little; the cut is what matters.
+    const kept = ws.recent().frames[0]!.url;
+    expect(kept.length).toBeLessThan(WS_MAX_URL_CHARS + 64);
+    expect(kept).toContain("ppp");
+  });
+});
+
+describe("page-picked strings beside the payload", () => {
+  it("cuts a server-sent event's name, masked first", async () => {
+    const { cdp, fire } = fakeCdp();
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "TOKEN", value: "tok_0123456789abcdef" });
+    const ws = new WsBuffer(cdp);
+    ws.setSecrets(secrets);
+    await ws.attach();
+    fire("Network.eventSourceMessageReceived", {
+      requestId: "s",
+      eventName:
+        "e".repeat(WS_MAX_EVENT_NAME_CHARS - 5) + "tok_0123456789abcdef" + "e".repeat(9_000),
+      data: "{}",
+    });
+    fire("Network.eventSourceMessageReceived", {
+      requestId: "s",
+      eventName: "for tok_0123456789abcdef",
+      data: "{}",
+    });
+    const [long, short] = ws.recent().frames;
+    expect(long!.event).toHaveLength(WS_MAX_EVENT_NAME_CHARS + 1);
+    expect(long!.event).not.toContain("tok_");
+    expect(short!.event).toBe("for <TOKEN>");
+  });
+
+  it("cuts the socket URL off Chromium", async () => {
+    const page = new EventEmitter();
+    const ws = new PlaywrightWsBuffer(page as unknown as Page);
+    await ws.attach();
+    const socket = Object.assign(new EventEmitter(), {
+      url: () => `wss://x.example/${"p".repeat(1_000_000)}`,
+    });
+    page.emit("websocket", socket);
+    socket.emit("framereceived", { payload: "hi" });
+    const [frame] = ws.recent().frames;
+    // The mark is percent-encoded when the URL is sanitised on the way out.
+    expect(frame!.url.length).toBeLessThan(WS_MAX_URL_CHARS + 64);
+    expect(frame!.url.startsWith("wss://x.example/")).toBe(true);
   });
 });

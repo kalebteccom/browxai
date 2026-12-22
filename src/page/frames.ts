@@ -48,24 +48,37 @@ export interface FrameInfo {
 /** Per-session cache: structural fingerprint → stable frameId. */
 export class FrameRegistry {
   private idByFingerprint = new Map<string, string>();
-  private frameByFingerprint = new WeakMap<Frame, string>();
+  private idByFrame = new WeakMap<Frame, string>();
+  /** The frame that last took each child ID. Weak, so a removed iframe is not kept. */
+  private holderById = new Map<string, WeakRef<Frame>>();
   private counter = 0;
 
   /** Assign (or look up) a stable ID for `frame`. The main frame always
    *  gets `MAIN_FRAME_ID`. Child frames get `f1`, `f2`, … by first-seen
-   *  order; identical-fingerprint frames across calls keep their ID. */
+   *  order; identical-fingerprint frames across calls keep their ID, unless the
+   *  frame that holds it is still attached. A fingerprint includes the sibling
+   *  index, so an iframe inserted before another one can take its fingerprint
+   *  while the first keeps its ID; the new one gets an ID of its own. */
   idFor(frame: Frame, fingerprint: string): string {
     // Per-instance shortcut: a Playwright Frame handle that we've seen this
     // session keeps the same ID — even if its URL changes mid-navigation.
-    const cached = this.frameByFingerprint.get(frame);
+    const cached = this.idByFrame.get(frame);
     if (cached) return cached;
+    if (fingerprint === MAIN_FRAME_FINGERPRINT) return MAIN_FRAME_ID;
     let id = this.idByFingerprint.get(fingerprint);
-    if (!id) {
-      id = fingerprint === MAIN_FRAME_FINGERPRINT ? MAIN_FRAME_ID : `f${++this.counter}`;
+    if (!id || this.isHeld(id)) {
+      id = `f${++this.counter}`;
       this.idByFingerprint.set(fingerprint, id);
     }
-    this.frameByFingerprint.set(frame, id);
+    this.idByFrame.set(frame, id);
+    this.holderById.set(id, new WeakRef(frame));
     return id;
+  }
+
+  /** True while the frame that took `id` is still attached to its page. */
+  private isHeld(id: string): boolean {
+    const holder = this.holderById.get(id)?.deref();
+    return holder !== undefined && !holder.isDetached();
   }
 
   /** Test/introspection only. */

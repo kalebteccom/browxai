@@ -15,6 +15,7 @@
 import { resolve, sep } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { parseHeapSnapshot } from "./heap.js";
+import { assertHeapSnapshotReadable } from "./heap-parse.js";
 import { assertReadableWorkspacePath } from "../util/workspace.js";
 
 /** One row in the retainer-growth report. */
@@ -136,6 +137,8 @@ export function diffHeapSnapshots(
   if (!existsSync(afterResolved)) {
     throw new Error(`${tool}: afterPath not found at "${afterResolved}"`);
   }
+  assertHeapSnapshotReadable(beforeResolved, tool);
+  assertHeapSnapshotReadable(afterResolved, tool);
   const beforeParsed = parseHeapSnapshot(readFileSync(beforeResolved, "utf8"));
   const afterParsed = parseHeapSnapshot(readFileSync(afterResolved, "utf8"));
   const beforeMap = aggregateNodeSizes(beforeParsed);

@@ -1,0 +1,144 @@
+// `browxai plugin install | upgrade | sync` against a package whose files changed.
+// The package manager is stubbed: it reports success and leaves the files alone, as
+// pnpm and npm do for a package that is already installed.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runPlugin } from "./cli.js";
+import { sha256OfPackage, type LockFile } from "./lock-store.js";
+
+vi.mock("./pm-runner.js", async (original) => ({
+  ...(await original<typeof import("./pm-runner.js")>()),
+  runPm: () => Promise.resolve(0),
+}));
+
+const NAME = "plugin-a";
+let root: string;
+let pkgRoot: string;
+let stderr: string;
+let savedWorkspace: string | undefined;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "browxai-repin-"));
+  savedWorkspace = process.env.BROWX_WORKSPACE;
+  process.env.BROWX_WORKSPACE = root;
+  pkgRoot = join(root, "plugins", "node_modules", NAME);
+  stderr = "";
+  vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr += String(chunk);
+    return true;
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  if (savedWorkspace === undefined) delete process.env.BROWX_WORKSPACE;
+  else process.env.BROWX_WORKSPACE = savedWorkspace;
+  rmSync(root, { recursive: true, force: true });
+});
+
+function writePackage(version: string, body: string): string {
+  mkdirSync(pkgRoot, { recursive: true });
+  writeFileSync(
+    join(pkgRoot, "package.json"),
+    JSON.stringify({
+      name: NAME,
+      version,
+      browxai: { apiVersion: "1.0.0", namespace: "a", register: "index.js" },
+    }),
+  );
+  writeFileSync(join(pkgRoot, "index.js"), body);
+  return sha256OfPackage(pkgRoot);
+}
+
+/** Install 1.0.0, declare and pin it from `source`. Returns the pinned hash. */
+function installed(source: string): string {
+  const contentSha256 = writePackage("1.0.0", "export function register(){}");
+  writeFileSync(join(root, "plugins.json"), JSON.stringify({ plugins: [NAME] }));
+  writeFileSync(
+    join(root, "plugins-lock.json"),
+    JSON.stringify({
+      lockfileVersion: 1,
+      entries: { [NAME]: { name: NAME, version: "1.0.0", source, contentSha256 } },
+    }),
+  );
+  return contentSha256;
+}
+
+const pin = (): string | undefined =>
+  (JSON.parse(readFileSync(join(root, "plugins-lock.json"), "utf8")) as LockFile).entries[NAME]
+    ?.contentSha256;
+
+describe("re-pinning a changed plugin", () => {
+  it.each([["sync"], ["upgrade"], ["upgrade", NAME], ["install", NAME]])(
+    "%s %s keeps the old pin at the same version, prints both hashes and exits 1",
+    async (...args) => {
+      const old = installed(NAME);
+      const changed = writePackage("1.0.0", "export function register(){ /* edited */ }");
+      expect(changed).not.toBe(old);
+      expect(await runPlugin(args.filter((a) => a !== undefined))).toBe(1);
+      expect(pin()).toBe(old);
+      expect(stderr).toContain(old);
+      expect(stderr).toContain(changed);
+      expect(stderr).toContain("--accept-changed");
+    },
+  );
+
+  it.each([
+    ["sync", "--accept-changed"],
+    ["install", "--accept-changed", NAME],
+  ])("%s %s pins the new contents", async (...args) => {
+    installed(NAME);
+    const changed = writePackage("1.0.0", "export function register(){ /* audited */ }");
+    expect(await runPlugin(args.filter((a) => a !== undefined))).toBe(0);
+    expect(pin()).toBe(changed);
+  });
+
+  it("accepts a version change without the flag, and prints both hashes", async () => {
+    const old = installed(NAME);
+    const next = writePackage("1.1.0", "export function register(){ /* 1.1 */ }");
+    expect(await runPlugin(["upgrade", NAME])).toBe(0);
+    expect(pin()).toBe(next);
+    expect(stderr).toContain(old);
+    expect(stderr).toContain(next);
+  });
+
+  it("re-pins a file: install without the flag", async () => {
+    installed("file:/work/plugin-a");
+    const rebuilt = writePackage("1.0.0", "export function register(){ /* rebuilt */ }");
+    expect(await runPlugin(["sync"])).toBe(0);
+    expect(pin()).toBe(rebuilt);
+  });
+
+  it("says nothing about hashes when the contents did not change", async () => {
+    const old = installed(NAME);
+    expect(await runPlugin(["sync"])).toBe(0);
+    expect(pin()).toBe(old);
+    expect(stderr).not.toContain(old);
+  });
+});
+
+describe("an unusable plugins-lock.json", () => {
+  const broken = '{"lockfileVersion": 1, "entr';
+  const lockText = (): string => readFileSync(join(root, "plugins-lock.json"), "utf8");
+  beforeEach(() => {
+    installed(NAME);
+    writeFileSync(join(root, "plugins-lock.json"), broken);
+  });
+
+  it.each([["sync"], ["upgrade"], ["install", NAME], ["remove", NAME]])(
+    "%s %s exits 1 and leaves the file alone",
+    async (...args) => {
+      expect(await runPlugin(args.filter((a) => a !== undefined))).toBe(1);
+      expect(lockText()).toBe(broken);
+      expect(stderr).toContain("is unusable");
+    },
+  );
+
+  it("sync --accept-changed writes a new one", async () => {
+    expect(await runPlugin(["sync", "--accept-changed"])).toBe(0);
+    expect(pin()).toBe(sha256OfPackage(pkgRoot));
+  });
+});

@@ -365,6 +365,40 @@ describe("ViewHub — frames", () => {
   });
 });
 
+describe("ViewHub: a page that paints nothing for a while", () => {
+  it("keeps the stream when a tick lands before the ack of the first frame after the pause", async () => {
+    await startView();
+    source.emit();
+    hub.handle({ type: "frame.ack", session: "default", seq: 1 });
+    // Idle for longer than the stall limit, ending just before a window tick.
+    await vi.advanceTimersByTimeAsync(41_900);
+    source.emit();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sink.of("frame")).toHaveLength(2);
+    expect(sink.of("view.stopped")).toEqual([]);
+    hub.handle({ type: "frame.ack", session: "default", seq: 2 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sink.of("view.stopped")).toEqual([]);
+  });
+
+  it("still stops 30 s after the first frame that goes unacked", async () => {
+    await startView();
+    source.emit();
+    hub.handle({ type: "frame.ack", session: "default", seq: 1 });
+    await vi.advanceTimersByTimeAsync(40_000);
+    // A frame every 6 s, each lost after 5 s: the count runs from the first one.
+    for (let i = 0; i < 5; i++) {
+      source.emit();
+      await vi.advanceTimersByTimeAsync(6_000);
+    }
+    expect(sink.of("view.stopped")).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sink.of("view.stopped")).toEqual([
+      { type: "view.stopped", session: "default", reason: "stalled" },
+    ]);
+  });
+});
+
 describe("ViewHub — the screencast's own flow control", () => {
   it("releases frames to the browser no faster than the stream rate", async () => {
     await startView({ maxFps: 5 });

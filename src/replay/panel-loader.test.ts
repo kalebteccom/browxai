@@ -14,6 +14,7 @@ import {
   type PanelTextResult,
 } from "./panel-loader.js";
 import { parsePanelManifest, type PanelManifest } from "./panel-manifest.js";
+import { PLAYER_PAGE_POLICY } from "./player/panels/panel-sandbox.js";
 
 const SHELL = readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), "player", "shell.html"),
@@ -193,8 +194,10 @@ describe("embedPanels", () => {
 });
 
 describe("the player shell", () => {
-  it("carries the frame policy that keeps a panel from navigating itself", () => {
+  it("carries the page policy, which holds a panel's frame and a recorded page's remote URLs", () => {
     expect(SHELL).toContain('http-equiv="Content-Security-Policy"');
-    expect(SHELL).toContain("frame-src about:; form-action 'none'");
+    expect(SHELL).toContain(`content="${PLAYER_PAGE_POLICY}"`);
+    // In force before the first style and script.
+    expect(SHELL.indexOf("Content-Security-Policy")).toBeLessThan(SHELL.indexOf("<style>"));
   });
 });

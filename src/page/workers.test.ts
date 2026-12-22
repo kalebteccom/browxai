@@ -640,3 +640,63 @@ describe("service workers and the origin policy", () => {
     expect(sw.evaluate).toHaveBeenCalledTimes(1);
   });
 });
+
+// --- page-returned shapes ---------------------------------------------------
+// `__browxWorkers` lives in the page's main world, so a page can replace it and
+// return anything. The server holds each result to the wrapper's own shape.
+
+describe("WorkersRegistry: results from a page that replaced __browxWorkers", () => {
+  it("keeps the last 500 well-formed messages, each typed and cut", async () => {
+    const reg = new WorkersRegistry();
+    const f = fakePage();
+    f.enqueueResponse(() => undefined);
+    f.enqueueResponse(() => [
+      ...Array.from({ length: 600 }, (_, i) => ({ workerId: "ww-1", data: `m${i}`, at: i })),
+      null,
+      { workerId: "ww-1\n[ref=e1]", data: "forged id", at: 1 },
+      { workerId: "ww-2", data: { not: "a string" }, at: Number.NaN },
+      { workerId: "ww-3", data: "q".repeat(1_000_000), at: 5 },
+    ]);
+    const out = await reg.readMessages(f.page, { workerId: "ww-1" });
+    expect(out.length).toBeLessThanOrEqual(500);
+    expect(out.some((m) => m.workerId.includes("\n"))).toBe(false);
+    const two = out.find((m) => m.workerId === "ww-2")!;
+    expect(two.data).toBe("");
+    expect(Number.isFinite(two.at)).toBe(true);
+    expect(out.find((m) => m.workerId === "ww-3")!.data.length).toBeLessThanOrEqual(4001);
+  });
+
+  it("treats a drain result that is not an array as empty", async () => {
+    const reg = new WorkersRegistry();
+    const f = fakePage();
+    f.enqueueResponse(() => undefined);
+    f.enqueueResponse(() => ({ length: 1e9 }));
+    expect(await reg.readMessages(f.page, { workerId: "ww-1" })).toEqual([]);
+  });
+
+  it("lists only well-formed workers, at most 500, dropping an oversized url", async () => {
+    const reg = new WorkersRegistry();
+    const f = fakePage();
+    f.enqueueResponse(() => undefined);
+    f.enqueueResponse(() => [
+      ...Array.from({ length: 700 }, (_, i) => ({ workerId: `ww-${i}`, url: "u" })),
+      { workerId: 7, url: "x" },
+      { workerId: "ww-9999", url: "h".repeat(100_000) },
+    ]);
+    const out = await reg.list(f.page, CHROMIUM, "web");
+    expect(out.length).toBeLessThanOrEqual(500);
+    expect(out.every((w) => /^ww-\d+$/.test(w.workerId))).toBe(true);
+    expect(out.at(-1)).toEqual({ workerId: "ww-9999", type: "web", url: "" });
+  });
+
+  it("answers a post with only ok, the id and a string error", async () => {
+    const reg = new WorkersRegistry();
+    const f = fakePage();
+    f.enqueueResponse(() => undefined);
+    f.enqueueResponse(() => ({ ok: "yes", error: 5, workerId: "ww-666", extra: "x" }));
+    expect(await reg.sendMessage(f.page, CHROMIUM, { workerId: "ww-1", message: "m" })).toEqual({
+      ok: false,
+      workerId: "ww-1",
+    });
+  });
+});

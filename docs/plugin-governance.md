@@ -26,15 +26,20 @@ the plugin.
 
   A package name alone does not count: an install can alias any package to an
   `@browxai/*` name, and a git dependency can name itself anything. A
-  `"trust": "kalebtec"` claim, in a manifest or in `plugins.json`, is dropped
-  with a warning when the lock does not back it.
+  `"trust": "kalebtec"` override in `plugins.json` is dropped with a warning when
+  the lock does not back it.
 
 - **`community`**: everything else that is not a `file:` install, including an
-  `@browxai/*` name installed by alias, from git or from a tarball URL.
+  `@browxai/*` name installed from git or from a tarball URL.
 
 - **`local`**: installed from a `file:` path. Used during plugin development
   (`browxai plugin install file:./my-plugin`; a relative path resolves from
   your shell's working directory, an absolute path works too).
+
+A `trust` field in the plugin's own manifest is accepted and ignored. A plugin
+whose installed `package.json` has a `name` other than the declared one is not
+loaded (`load-error`), so `plugins_list` always shows the name you declared. That
+includes an install under an npm alias: install the package under its own name.
 
 An operator can override the tier per entry in `plugins.json`:
 
@@ -65,9 +70,10 @@ On mismatch the **plugin** is disabled with status
 The server still starts and every other plugin still loads. A capability
 mismatch is not fatal to the process.
 
-At boot the server names every non-first-party plugin that loaded, with the
+At boot the server names every non-first-party plugin whose code it started, with the
 capabilities each declared, so an operator sees third-party in-process code
-without having to go looking for it. First-party `@browxai/*` plugins load
+without having to go looking for it. A plugin that failed while loading is in the
+list too, because its code may have run. None of its tools are registered. First-party `@browxai/*` plugins load
 quietly.
 
 This is a **load-time set check, not runtime enforcement.** Nothing intercepts a
@@ -92,7 +98,8 @@ Because plugins run with full Node access in the host process:
 - Read what a third-party plugin declares before enabling it:
   `browxai plugin info <pkg>`, and audit the live set with `plugins_list`.
   `browxai doctor` flags a `plugins-lock.json` hash mismatch and installs that
-  were not declared.
+  were not declared. The server refuses to load a plugin whose files no longer
+  match its hash, except a `file:` install, which loads with a warning.
 - Grant only the capabilities the plugin actually needs. The capability gate
   narrows what the plugin's **tools** can reach through the host; it does not
   constrain what the plugin's own code can do.
@@ -106,5 +113,6 @@ Removal from a curated registry is not available, since there is no registry.
 What an operator can do today is run `browxai plugin remove <pkg>`, which
 uninstalls the package and deletes its entries in `plugins.json` and
 `plugins-lock.json`, then restart the server. To keep the install but stop
-loading it, set `"enabled": false` on its `plugins.json` entry. Security reports against a first-party plugin
+loading it, set `"enabled": false` on its `plugins.json` entry, which also wins
+over `BROWX_PLUGINS`, and restart the server. Security reports against a first-party plugin
 follow the disclosure policy in [`SECURITY.md`](../SECURITY.md).

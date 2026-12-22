@@ -17,6 +17,8 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep, win32 } from "node:path";
 import { log } from "./logging.js";
+import { atRestKeyFileList } from "./at-rest-keys.js";
+import { isInRootRestoreStaging } from "./restore-staging.js";
 import { setupDirectory } from "./setup-dir.js";
 import {
   expandTilde,
@@ -528,12 +530,16 @@ function protectedHit(
     if (copy) return `a backup or temp copy of the workspace ${copy}`;
   }
   for (const d of dirs) if (under(join(rootReal, d))) return `under the workspace ${d}/`;
+  if (isInRootRestoreStaging(rootReal, target)) return "a profile_restore staging directory";
   const dp = env.BROWX_DEFAULT_PROFILE?.trim();
   if (dp) {
     const expanded = expandTilde(dp, homedir());
     if (isAbsolute(expanded) && under(realish(resolve(expanded)).toLowerCase()))
       return "under BROWX_DEFAULT_PROFILE";
   }
+  // The at-rest key belongs outside the workspace; this covers one put inside.
+  const keyFiles = atRestKeyFileList(env).map((k) => realish(resolve(k)).toLowerCase());
+  if (keyFiles.includes(target)) return "the at-rest key file";
   // The setup record's directory is outside every workspace by design; this
   // covers a workspace set to it, to a parent of it, or to the home directory.
   const setupDir = setupDirectory({ platform: process.platform, env, home: homedir() });

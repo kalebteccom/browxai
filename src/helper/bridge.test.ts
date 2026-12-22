@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { BrowxBridge } from "./bridge.js";
+import { TEARDOWN_PAGE_CALL_MS } from "../util/deadline.js";
 import type { OperatorAsk, OperatorChannel } from "./operator-channel.js";
 
 describe("BrowxBridge — detach state", () => {
@@ -10,6 +11,22 @@ describe("BrowxBridge — detach state", () => {
     expect(b.isDetached()).toBe(true);
     await b.detach();
     expect(b.isDetached()).toBe(true);
+  });
+
+  it("detach() ends when the page never answers the binding removal", async () => {
+    vi.useFakeTimers();
+    try {
+      const b = new BrowxBridge();
+      const detachCdp = vi.fn(async () => undefined);
+      const cdp = { send: () => new Promise(() => undefined), detach: detachCdp };
+      (b as unknown as { channels: Map<unknown, unknown> }).channels.set({}, { cdp });
+      const detached = b.detach();
+      await vi.advanceTimersByTimeAsync(TEARDOWN_PAGE_CALL_MS);
+      await detached;
+      expect(detachCdp).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each<[string, boolean, "respond" | "proceed", RegExp]>([

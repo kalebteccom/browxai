@@ -5,7 +5,9 @@
 // summary fold, the resourceType reconciliation, the url-pattern, and the
 // response-shape extraction rules live.
 
+import { createHash } from "node:crypto";
 import type { SecretRegistry } from "../util/secrets.js";
+import { capMasked, textCutFor } from "../util/frame-cap.js";
 import { patternisePath } from "../util/url-sanitizer.js";
 import { maskedText, maskedUrl } from "./network-mask.js";
 
@@ -30,6 +32,45 @@ export interface NetworkEntry {
    *  the loadingFinished event hasn't landed yet. Captured for downstream
    *  filtering / asset export. */
   bytes?: number;
+  /** Length of the request URL when it was over `NETWORK_MAX_URL_CHARS` and
+   *  `url` holds its masked head only. */
+  urlChars?: number;
+}
+
+/** The most characters of a request URL a network ring entry keeps. A page
+ *  picks its URLs, `data:` URLs included, up to Chromium's 2 MB each, and the
+ *  ring holds 500 entries. */
+export const NETWORK_MAX_URL_CHARS = 8 * 1024;
+
+/** The URL a ring entry keeps. A URL over `max` characters is masked,
+ *  cut, and marked with a short hash of the whole URL, so two long URLs that
+ *  share a head stay apart; `urlChars` then records the full length. */
+export function ringUrl(
+  url: string,
+  secrets: SecretRegistry | null,
+  max = NETWORK_MAX_URL_CHARS,
+): { url: string; urlChars?: number } {
+  if (url.length <= max) return { url };
+  const cut = textCutFor(secrets);
+  const { payload } = capMasked(url, max, cut.mask, cut.slack);
+  // Hashed masked, so the hash of a URL carrying a registered value matches
+  // nothing the agent could not already see.
+  const hash = createHash("sha256")
+    .update(cut.mask ? cut.mask(url) : url)
+    .digest("hex")
+    .slice(0, 12);
+  return { url: `${payload}…[url cut, sha256:${hash}]`, urlChars: url.length };
+}
+
+/** The most characters of a request method a network entry keeps. `fetch` takes
+ *  any token as a method, of any length. */
+const NETWORK_MAX_METHOD_CHARS = 32;
+
+/** The method a network entry keeps, masked and cut when it is over the cap. */
+export function ringMethod(method: string, secrets: SecretRegistry | null): string {
+  const cut = textCutFor(secrets);
+  const { payload, truncated } = capMasked(method, NETWORK_MAX_METHOD_CHARS, cut.mask, cut.slack);
+  return truncated ? `${payload}…` : payload;
 }
 
 export interface NetworkSummary {
@@ -111,6 +152,22 @@ export function cdpTypeFromPlaywright(resourceType: string): string {
   return PW_RESOURCE_TYPE[resourceType] ?? "Other";
 }
 
+/** Whether a request is listed on its own. Noise types and beacons are not. */
+export function isListedRequest(e: { type: string; url: string }): boolean {
+  return e.type !== "other" && !NOISE_TYPES.has(e.type) && !isBeacon(e.url);
+}
+
+/** Count one entry into `summary`. Returns whether it is an "interesting" one:
+ *  noise and beacon entries count under `byType.other` and are not listed. */
+export function tallyRequest(summary: NetworkSummary, e: NetworkEntry): boolean {
+  const listed = isListedRequest(e);
+  const bucket = listed ? e.type : "other";
+  summary.total += 1;
+  summary.byType[bucket] = (summary.byType[bucket] ?? 0) + 1;
+  if (e.failed) summary.failed += 1;
+  return listed;
+}
+
 /** Fold a finished-entry list into the `{summary, requests}` the network_read /
  *  action-tap egress emits: noise/beacon entries collapse into `summary.byType
  *  .other` (and stay out of `requests`), failures count toward `summary.failed`,
@@ -122,14 +179,10 @@ export function foldInteresting(
   entries: readonly NetworkEntry[],
   secrets: SecretRegistry | null,
 ): { summary: NetworkSummary; requests: NetworkEntry[] } {
-  const summary: NetworkSummary = { total: entries.length, byType: {}, failed: 0 };
+  const summary: NetworkSummary = { total: 0, byType: {}, failed: 0 };
   const interesting: NetworkEntry[] = [];
   for (const e of entries) {
-    let bucket = e.type;
-    if (NOISE_TYPES.has(e.type) || isBeacon(e.url)) bucket = "other";
-    summary.byType[bucket] = (summary.byType[bucket] ?? 0) + 1;
-    if (e.failed) summary.failed += 1;
-    if (bucket !== "other") interesting.push({ ...e, url: maskedUrl(e.url, secrets) });
+    if (tallyRequest(summary, e)) interesting.push({ ...e, url: maskedUrl(e.url, secrets) });
   }
   return { summary, requests: interesting };
 }
@@ -215,7 +268,7 @@ export interface WsFrame {
   kind: "ws" | "sse";
   /** WS opcode (1=text, 2=binary, 8=close, 9=ping, 10=pong). Absent for SSE. */
   opcode?: number;
-  /** SSE event name when present (`eventName` from CDP). */
+  /** SSE event name when present (`eventName` from CDP), cut at 256 characters. */
   event?: string;
   /** Payload, truncated to `maxPayload` chars. */
   payload: string;
@@ -233,6 +286,7 @@ export function sanitizeFrame(f: WsFrame, secrets: SecretRegistry | null): WsFra
   return {
     ...f,
     url: maskedUrl(f.url, secrets),
+    ...(f.event !== undefined ? { event: maskedText(f.event, secrets) } : {}),
     payload: maskedText(f.payload, secrets),
   };
 }

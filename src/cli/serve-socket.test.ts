@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -12,12 +13,15 @@ import {
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { socketHolder } from "./serve-socket-holder.js";
 import {
   SocketPathError,
   isPipePath,
   listenPrivate,
+  removeOwnSocket,
   removeStaleSocket,
   resolveSocketPath,
+  socketIdentity,
 } from "./serve-socket.js";
 
 describe("serve socket path", () => {
@@ -51,40 +55,107 @@ describe.skipIf(process.platform === "win32")("socket files in a temp directory"
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("does nothing when nothing is at the path", () => {
-    expect(removeStaleSocket(join(dir, "none.sock"))).toBe(false);
+  it("does nothing when nothing is at the path", async () => {
+    expect(await removeStaleSocket(join(dir, "none.sock"))).toBe(false);
   });
 
-  it("removes a socket left at the path", async () => {
+  /** A socket file with no listener. Closing a listener removes the path it was bound
+   *  to, so the file is renamed first and stays behind, as it does after a crash. */
+  async function staleSocket(): Promise<string> {
+    const bound = join(dir, "bound.sock");
     const path = join(dir, "stale.sock");
     const server = createServer();
-    servers.push(server);
-    await listenPrivate(server, path);
-    expect(removeStaleSocket(path)).toBe(true);
+    await listenPrivate(server, bound);
+    renameSync(bound, path);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    return path;
+  }
+
+  it("removes a socket nothing listens on", async () => {
+    const path = await staleSocket();
+    expect(existsSync(path)).toBe(true);
+    expect(await removeStaleSocket(path)).toBe(true);
     expect(existsSync(path)).toBe(false);
   });
 
-  it("refuses to remove a regular file, and leaves it intact", () => {
-    const path = join(dir, "notes.txt");
-    writeFileSync(path, "keep me");
-    expect(() => removeStaleSocket(path)).toThrow(SocketPathError);
-    expect(() => removeStaleSocket(path)).toThrow(/not a socket/);
-    expect(readFileSync(path, "utf8")).toBe("keep me");
-  });
-
-  it("refuses to remove a directory", () => {
-    const path = join(dir, "folder");
-    mkdirSync(path);
-    expect(() => removeStaleSocket(path)).toThrow(SocketPathError);
+  it("keeps a socket that refuses connections while a process holds it", async () => {
+    const path = await staleSocket();
+    const held = removeStaleSocket(path, () => Promise.resolve(4242));
+    await expect(held).rejects.toThrow(SocketPathError);
+    await expect(held).rejects.toThrow(/process 4242 has .* open but refused/);
     expect(existsSync(path)).toBe(true);
   });
 
-  it("refuses to follow a symlink, and leaves the link and its target", () => {
+  it("looks for a holder on macOS only", async () => {
+    const path = join(dir, "held.sock");
+    const server = createServer();
+    servers.push(server);
+    await listenPrivate(server, path);
+    expect(await socketHolder(path, "linux")).toBeUndefined();
+  });
+
+  it.runIf(process.platform === "darwin")("finds the holder with lsof on macOS", async () => {
+    const path = join(dir, "held.sock");
+    const server = createServer();
+    servers.push(server);
+    await listenPrivate(server, path);
+    expect(await socketHolder(path)).toBe(process.pid);
+    expect(await socketHolder(await staleSocket())).toBeUndefined();
+  });
+
+  it("refuses a socket a live daemon listens on, and leaves it working", async () => {
+    const path = join(dir, "live.sock");
+    const server = createServer((s) => s.on("error", () => undefined).resume());
+    servers.push(server);
+    await listenPrivate(server, path);
+    const before = socketIdentity(path);
+    await expect(removeStaleSocket(path)).rejects.toThrow(SocketPathError);
+    await expect(removeStaleSocket(path)).rejects.toThrow(/already listening/);
+    expect(before).toBeDefined();
+    expect(socketIdentity(path)).toEqual(before);
+  });
+
+  it("removes its own socket only while the path still holds it", async () => {
+    const path = join(dir, "own.sock");
+    const moved = join(dir, "moved.sock");
+    const first = createServer();
+    servers.push(first);
+    await listenPrivate(first, path);
+    const own = socketIdentity(path);
+    renameSync(path, moved);
+    const second = createServer();
+    servers.push(second);
+    await listenPrivate(second, path);
+
+    expect(removeOwnSocket(path, own)).toBe(false);
+    expect(existsSync(path)).toBe(true);
+    expect(removeOwnSocket(path, undefined)).toBe(false);
+    expect(removeOwnSocket(moved, own)).toBe(true);
+    expect(existsSync(moved)).toBe(false);
+    expect(removeOwnSocket(moved, own)).toBe(false);
+  });
+
+  it("refuses to remove a regular file, and leaves it intact", async () => {
+    const path = join(dir, "notes.txt");
+    writeFileSync(path, "keep me");
+    await expect(removeStaleSocket(path)).rejects.toThrow(SocketPathError);
+    await expect(removeStaleSocket(path)).rejects.toThrow(/not a socket/);
+    expect(readFileSync(path, "utf8")).toBe("keep me");
+  });
+
+  it("refuses to remove a directory", async () => {
+    const path = join(dir, "folder");
+    mkdirSync(path);
+    await expect(removeStaleSocket(path)).rejects.toThrow(SocketPathError);
+    expect(existsSync(path)).toBe(true);
+  });
+
+  it("refuses to follow a symlink, and leaves the link and its target", async () => {
     const target = join(dir, "target.txt");
     const link = join(dir, "link.sock");
     writeFileSync(target, "keep me");
     symlinkSync(target, link);
-    expect(() => removeStaleSocket(link)).toThrow(SocketPathError);
+    await expect(removeStaleSocket(link)).rejects.toThrow(SocketPathError);
     expect(existsSync(target)).toBe(true);
     expect(readFileSync(target, "utf8")).toBe("keep me");
   });

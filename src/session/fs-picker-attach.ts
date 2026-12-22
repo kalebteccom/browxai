@@ -20,8 +20,10 @@ import {
   closeSync,
 } from "node:fs";
 import { dirname, basename } from "node:path";
+import { capRecordText, textCutFor } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
-import { bindingGuard, type BindingGuard } from "./binding-guard.js";
+import type { SecretRegistry } from "../util/secrets.js";
+import { bindingGuard, peekPayloadToken, type BindingGuard } from "./binding-guard.js";
 import {
   resolveWorkspaceFsPath,
   SUPPORTED_FS_PICKER_APIS,
@@ -38,7 +40,7 @@ import { FS_PICKER_PAGE_SCRIPT } from "./fs-picker-page-script.js";
  *  `target` is the absolute workspace path the writes go to; `truncated`
  *  flips after the first chunk so subsequent writes append rather than
  *  retruncating. `closed` short-circuits further ops. */
-interface WritableTarget {
+export interface WritableTarget {
   api: FsPickerApi;
   /** Absolute workspace path, or null when the agent supplied `contents`
    *  (open-picker read-side only — writes are dropped with a warning). */
@@ -61,6 +63,32 @@ interface WritableTarget {
  *  both the truncate size and the chunks, so without a cap it could exhaust the
  *  daemon's memory or fill the disk. */
 export const MAX_FS_PICKER_FILE_BYTES = 50 * 1024 * 1024;
+
+/** The most picker handles one context remembers. Every allowed picker call
+ *  mints a handle, a page can call the picker as often as the binding budget
+ *  lets it, and nothing else removes a handle. Past the cap the oldest closed
+ *  handle goes first, then the oldest read-only one, then the oldest. */
+export const MAX_FS_PICKER_HANDLES = 1024;
+
+export function rememberHandle(
+  handles: Map<string, WritableTarget>,
+  id: string,
+  target: WritableTarget,
+): void {
+  handles.set(id, target);
+  if (handles.size <= MAX_FS_PICKER_HANDLES) return;
+  let victim: string | undefined;
+  for (const pick of [(t: WritableTarget) => t.closed, (t: WritableTarget) => t.path === null]) {
+    for (const [key, t] of handles) {
+      if (key !== id && pick(t)) {
+        victim = key;
+        break;
+      }
+    }
+    if (victim !== undefined) break;
+  }
+  handles.delete(victim ?? handles.keys().next().value!);
+}
 
 /** Thrown out of the write binding when a page asks for a size that is not a
  *  whole number of bytes, or that would take the file or the handle past
@@ -109,6 +137,8 @@ export async function attachFsPickerPolicy(
   askHandler: FsPickerAskHandler,
   // The shared guard in production. A test passes its own to drive the clock.
   guard: BindingGuard = bindingGuard,
+  // Masks a long suggestedName before it is cut for the record.
+  secrets?: SecretRegistry | null,
 ): Promise<void> {
   if (state.hasContext(context)) return;
   state.markContext(context);
@@ -128,13 +158,13 @@ export async function attachFsPickerPolicy(
         "decision",
         async (_source, payload: string) => {
           try {
-            const o = JSON.parse(payload) as { api?: string; suggestedName?: string };
+            const o = JSON.parse(payload) as { api?: unknown; suggestedName?: unknown };
             const api = o.api as FsPickerApi;
             if (!SUPPORTED_FS_PICKER_APIS.includes(api)) {
               // Unknown API — safe-by-default deny.
               return JSON.stringify({ decision: "deny" });
             }
-            const suggestedName = o.suggestedName;
+            const suggestedName = capRecordText(o.suggestedName, textCutFor(secrets));
             const mode = state.modeFor(api);
             const ts = Date.now();
             const baseRec: Omit<FsPickerRecord, "handledAs"> = {
@@ -185,7 +215,22 @@ export async function attachFsPickerPolicy(
             return JSON.stringify({ decision: "deny" });
           }
         },
-        { denyResult: () => JSON.stringify({ decision: "deny" }) },
+        {
+          denyResult: () => JSON.stringify({ decision: "deny" }),
+          // A refused call is recorded, so it shows in `fsPickerRequests` and a
+          // `raise` policy still fails the action. It answers deny.
+          onRefused: (payload, refusal) => {
+            const api = peekPayloadToken(payload, "api", SUPPORTED_FS_PICKER_APIS);
+            const mode = api ? state.modeFor(api) : state.current().mode;
+            state.record({
+              api: api ?? "unknown",
+              ts: Date.now(),
+              handledAs: mode === "raise" ? "raised" : "refused",
+              refusal,
+            });
+            return JSON.stringify({ decision: "deny" });
+          },
+        },
       ),
     );
 
@@ -366,7 +411,7 @@ function prepareAllowResponse(
     const path =
       entry?.path !== undefined ? resolveWorkspaceFsPath(workspaceRoot, entry.path) : null;
     const name = path ? basename(path) : (entry?.name ?? "browxai-virtual");
-    handles.set(handleId, {
+    rememberHandle(handles, handleId, {
       api,
       path: null, // directory handle: writes go to per-file children, not the dir itself
       truncated: false,
@@ -400,7 +445,7 @@ function prepareAllowResponse(
       bytesWritten: 0,
       fileBytes: 0,
     };
-    handles.set(handleId, target);
+    rememberHandle(handles, handleId, target);
     const out: { handleId: string; name: string; mimeType: string; contents?: string } = {
       handleId,
       name,

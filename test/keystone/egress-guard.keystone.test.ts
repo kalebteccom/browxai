@@ -131,7 +131,7 @@ describe("egress guard through the tools, private network denied", () => {
     return JSON.parse((res.content[0] as { text: string }).text);
   };
   const pageHas = async (text: string) =>
-    ((await call("text_search", { text, includeHidden: true })) as { count: number }).count >= 1;
+    ((await call("text_search", { text, includeHidden: true })).count as number) >= 1;
 
   beforeAll(async () => {
     process.env.BROWX_CAPABILITIES = "read,navigation,action,human";

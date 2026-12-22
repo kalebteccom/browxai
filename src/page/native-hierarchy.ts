@@ -320,6 +320,9 @@ export interface NativeRefRecipe {
   path: string;
   frameId?: string;
   bounds: NativeRect | null;
+  /** Set on a recipe rebuilt from a registry record a size cap cut: `name` is
+   *  then the head of the element's name, and a long test id is missing. */
+  cut?: true;
   /** True when the underlying UiAutomator node carries `password="true"`. */
   password?: boolean;
 }

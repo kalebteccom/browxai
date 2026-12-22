@@ -5,9 +5,9 @@
 // The declarative file (`plugins.json`) is the source of truth for
 // "which plugins should the server load". The lock file
 // (`plugins-lock.json`) carries the resolved version + content-hash
-// pin for reproducibility. The lock is only written / consulted by the
-// CLI install/remove/upgrade/sync commands — the runtime only reads
-// `plugins.json`.
+// pin for reproducibility. The CLI install/remove/upgrade/sync commands
+// write it. The runtime reads it for the trust tier and to check each
+// plugin's contents against the pin before it loads (`./content-pin.js`).
 
 import { existsSync, readFileSync } from "node:fs";
 import {
@@ -165,6 +165,16 @@ export function readDeclaration(paths: PluginPaths): ReadonlyArray<DeclaredPlugi
   return [];
 }
 
+/** The plugin names a server start takes from `plugins.json` and from `extra` (the
+ *  config list, `BROWX_PLUGINS` included), sorted. A name the file sets to
+ *  `"enabled": false` is left out, whatever `extra` says. */
+export function declaredPluginNames(paths: PluginPaths, extra: readonly string[]): string[] {
+  const fromFile = readDeclaration(paths);
+  const off = new Set(fromFile.filter((d) => !d.enabled).map((d) => d.name));
+  const on = fromFile.filter((d) => d.enabled).map((d) => d.name);
+  return [...new Set([...on, ...extra.filter((n) => !off.has(n))])].sort();
+}
+
 /**
  * Result of trying to resolve one declared plugin's manifest off disk.
  * `kind` discriminates: a `not-installed` entry surfaces as a load
@@ -180,10 +190,11 @@ export type ResolveResult =
  * Resolve one plugin's manifest. Side-effect free — reads `package.json`
  * and the `browxai` field, validates the field, returns a typed result.
  *
- * `trustOverride` (from `plugins.json`) wins; otherwise the trust tier
- * comes from the manifest itself, defaulting to `community` (the safe
- * assumption for an externally-sourced plugin). Either source reaches
- * `kalebtec` only for a verified first-party install (see `./trust.js`).
+ * The operator's `trust` in `plugins.json` wins; otherwise the tier follows
+ * the install recorded in the lock (see `./trust.js`). The manifest's own
+ * `trust` is ignored: a plugin does not say how far to trust it. A package
+ * whose `name` differs from the declared one is refused, so every listing
+ * shows the name the operator installed.
  */
 export function resolveDeclaredPlugin(paths: PluginPaths, decl: DeclaredPlugin): ResolveResult {
   if (decl.name.includes("\\") || !isValidNpmPackageName(decl.name)) {
@@ -222,6 +233,13 @@ export function resolveDeclaredPlugin(paths: PluginPaths, decl: DeclaredPlugin):
       kind: "invalid-manifest",
       name: decl.name,
       error: `package.json is malformed: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+  if (raw.name !== undefined && raw.name !== decl.name) {
+    return {
+      kind: "invalid-manifest",
+      name: decl.name,
+      error: `the installed package.json names itself ${JSON.stringify(raw.name)}, but the plugin is declared as "${decl.name}". Install and declare it under its own name`,
     };
   }
   if (!raw.browxai) {
@@ -266,11 +284,11 @@ export function resolveDeclaredPlugin(paths: PluginPaths, decl: DeclaredPlugin):
       error: `browxai.register points at ${manifest.register} but resolved path ${entryPath} does not exist`,
     };
   }
-  const trust = resolveTrust(paths, decl, manifest.trust, raw.name);
+  const trust = resolveTrust(paths, decl, raw.name);
   return {
     kind: "resolved",
     manifest: {
-      name: raw.name ?? decl.name,
+      name: decl.name,
       version: raw.version ?? "0.0.0",
       ...(raw.description ? { description: raw.description } : {}),
       path: pkgRoot,
@@ -281,33 +299,24 @@ export function resolveDeclaredPlugin(paths: PluginPaths, decl: DeclaredPlugin):
   };
 }
 
-/** The trust tier for a resolved plugin: the `plugins.json` override, else the
- *  manifest's own claim, else what the install supports. `kalebtec` from
- *  either declared source stands only for a verified first-party install. */
+/** The trust tier for a resolved plugin: the operator's `plugins.json` override, else
+ *  what the install recorded in the lock supports. An override to `kalebtec` stands only
+ *  for a verified first-party install. */
 function resolveTrust(
   paths: PluginPaths,
   decl: DeclaredPlugin,
-  manifestTrust: TrustTier | undefined,
-  installedName: unknown,
+  installedName: string | undefined,
 ): TrustTier {
-  const shownName = typeof installedName === "string" ? installedName : decl.name;
-  const firstParty = isVerifiedFirstParty(
-    decl.name,
-    readLock(paths).entries[decl.name],
-    typeof installedName === "string" ? installedName : "",
-  );
+  const entry = readLock(paths).entries[decl.name];
+  const firstParty = isVerifiedFirstParty(decl.name, entry, installedName ?? "");
   const override = clampDeclaredTrust(decl.trust, firstParty);
-  const claimed = clampDeclaredTrust(manifestTrust, firstParty);
-  for (const [source, c] of [
-    ["plugins.json sets", override],
-    ["manifest declares", claimed],
-  ] as const) {
-    if (!c.rejected) continue;
+  if (override.rejected) {
     log.warn(
-      `plugin "${shownName}": ${source} trust "${c.rejected}", but plugins-lock.json does not record a registry install of that exact @browxai/* name with an integrity hash. Using the tier the install supports.`,
+      `plugin "${decl.name}": plugins.json sets trust "${override.rejected}", but plugins-lock.json does not record a registry install of that exact @browxai/* name with an integrity hash. Using the tier the install supports.`,
     );
   }
-  return override.trust ?? claimed.trust ?? inferTrustFromInstallIdentity(decl.name, firstParty);
+  const source = typeof entry?.source === "string" ? entry.source : decl.name;
+  return override.trust ?? inferTrustFromInstallIdentity(source, firstParty);
 }
 
 /**

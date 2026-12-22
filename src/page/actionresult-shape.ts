@@ -5,6 +5,7 @@
 
 import { walk, type A11yNode } from "./a11y-types.js";
 import { findByRef, serialise, type SerialiseOptions } from "./snapshot.js";
+import { capMasked } from "../util/frame-cap.js";
 import { truncateToBudget } from "../util/tokens.js";
 
 /** A page-level landmark region (dialog / alert / banner / …) tracked across the
@@ -247,4 +248,29 @@ export function summariseConsoleErrors(errors: string[], warnings: string[]): Co
     );
   }
   return result;
+}
+
+/** The most characters of one uncaught exception, and of all of them in one
+ *  result. No other tool returns these, so the message keeps its lines. */
+const PAGE_ERROR_MAX_CHARS = 2_000;
+const PAGE_ERRORS_MAX_TOTAL_CHARS = 12_000;
+
+/** Uncaught exceptions for a result, in order, each message whole up to the caps.
+ *  The console buffer masked them. */
+export function capPageErrors(errors: string[], warnings: string[]): string[] {
+  const out: string[] = [];
+  let left = PAGE_ERRORS_MAX_TOTAL_CHARS;
+  let trimmed = 0;
+  for (const e of errors) {
+    if (out.length >= ERROR_MAX_TOTAL_ENTRIES || left <= 0) break;
+    const { payload, truncated } = capMasked(e, Math.min(PAGE_ERROR_MAX_CHARS, left), null);
+    left -= payload.length;
+    trimmed += e.length - payload.length;
+    out.push(truncated ? `${payload}… [truncated ${e.length - payload.length} chars]` : payload);
+  }
+  if (errors.length > out.length) {
+    warnings.push(`pageErrors truncated (showing ${out.length} of ${errors.length})`);
+  }
+  if (trimmed > 0) warnings.push(`pageErrors: ${trimmed} chars cut from the messages shown`);
+  return out;
 }

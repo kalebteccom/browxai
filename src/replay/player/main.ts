@@ -1,7 +1,8 @@
 /// <reference lib="dom" />
 // The player entry point. Bundled by `./build.ts` into one self-contained HTML
 // file that opens from `file://`: no server, no CDN, no fonts fetched at
-// runtime, no network at all.
+// runtime, no network at all. The policy in `shell.html` refuses the remote URLs
+// a recorded page brings with it.
 //
 // An artifact arrives one of two ways. Either the file is embedded in the HTML
 // (what a CI job hands a reviewer to double-click), or it is dropped onto the

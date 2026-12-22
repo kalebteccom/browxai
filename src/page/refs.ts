@@ -7,6 +7,7 @@
 // the next `snapshot()`.
 
 import { createHash } from "node:crypto";
+import { copyText, textCutFor, type TextCut } from "../util/frame-cap.js";
 
 export interface KeyInputs {
   role: string;
@@ -67,6 +68,54 @@ export interface RefLocatorInputs {
    *  by the native engines (RFC 0008), where it is the LAST-RESORT recipe — a
    *  node carrying a testID re-resolves by testID and never by this path. */
   nativePath?: string;
+  /** Set when a size cap cut the name or dropped the test id or CSS path. What is
+   *  left may fit several elements, so resolution refuses more than one match
+   *  where it would otherwise take the first. */
+  cut?: true;
+}
+
+/** Refs held before the registry starts to forget old ones. */
+export const REFS_SOFT_MAX = 20_000;
+/** A ref seen in any of this many latest trees is never forgotten. */
+export const REFS_KEEP_TREES = 8;
+/** The most characters of an accessible name a ref keeps. A cut name
+ *  is matched by its head, and the record is marked `cut`: two elements can share
+ *  a head. The key hashes the whole name, so they are still two refs. */
+export const REF_MAX_NAME_CHARS = 512;
+/** A test id or a CSS path cannot be cut and still match, so a longer one is
+ *  not kept, and the ref resolves by its next best input. */
+export const REF_MAX_TEST_ID_CHARS = 1024;
+export const REF_MAX_CSS_PATH_CHARS = 8 * 1024;
+
+/** The head of `raw` a ref keeps, with no registered value split by the cut: the
+ *  whole-value mask would miss the head of one in a later result. Undefined when
+ *  no such head is left. */
+function headOf(raw: string, { mask, slack }: TextCut): string | undefined {
+  let end = REF_MAX_NAME_CHARS;
+  // cap: `end` falls by at least 1 each pass and the loop stops at 0.
+  while (end > 0) {
+    const head = raw.slice(0, end);
+    if (!mask || mask(raw.slice(0, end + slack)) === mask(head) + mask(raw.slice(end, end + slack)))
+      return copyText(head).trimEnd() || undefined;
+    end -= slack + 1;
+  }
+  return undefined;
+}
+
+/** `inputs` with every page-sized string within its cap. */
+function capInputs<T extends Partial<RefLocatorInputs>>(inputs: T, cut: () => TextCut): T {
+  const { name, testId, cssPath } = inputs;
+  const longName = name !== undefined && name.length > REF_MAX_NAME_CHARS;
+  const longId = testId !== undefined && testId.length > REF_MAX_TEST_ID_CHARS;
+  const longPath = cssPath !== undefined && cssPath.length > REF_MAX_CSS_PATH_CHARS;
+  if (!longName && !longId && !longPath) return inputs;
+  return {
+    ...inputs,
+    ...(longName ? { name: headOf(name, cut()) } : {}),
+    ...(longId ? { testId: undefined, testIdAttr: undefined } : {}),
+    ...(longPath ? { cssPath: undefined } : {}),
+    cut: true,
+  };
 }
 
 export class RefRegistry {
@@ -79,6 +128,60 @@ export class RefRegistry {
    *  identity for the whole session. */
   private refByName = new Map<string, string>();
   private counter = 0;
+  /** ref → when it was last seen, least recently seen first: the tree of any
+   *  kind, and the tree that was not a `watch` sample (0 for never). */
+  private seenIn = new Map<string, { tree: number; read: number }>();
+  private tree = 0;
+  private read = 0;
+  private sampling = 0;
+  private forgetListeners: Array<(ref: string) => void> = [];
+
+  /** `secrets` is the session's registry, read when a name is cut. */
+  constructor(private readonly secrets?: Parameters<typeof textCutFor>[0]) {}
+
+  private readonly cut = (): TextCut => textCutFor(this.secrets);
+
+  /** A new tree of the page is about to mint its refs. Past `REFS_SOFT_MAX`
+   *  this forgets the refs seen longest ago, but never one from the last
+   *  `REFS_KEEP_TREES` trees and never a named one. A page can rename every
+   *  element on every tick, and each new name is a new ref. A sample does not
+   *  age what earlier reads showed, or one `watch` would use up all of
+   *  `REFS_KEEP_TREES` in half a second. */
+  beginTree(): void {
+    this.tree++;
+    if (this.sampling === 0) this.read++;
+    if (this.keyByRef.size <= REFS_SOFT_MAX) return;
+    const named = new Set(this.refByName.values());
+    for (const [ref, seen] of this.seenIn) {
+      if (this.keyByRef.size <= REFS_SOFT_MAX || seen.tree >= this.tree - REFS_KEEP_TREES) return;
+      const shown = seen.read > 0 && seen.read >= this.read - REFS_KEEP_TREES;
+      if (!shown && !named.has(ref)) this.forget(ref);
+    }
+  }
+
+  /** Run `read`, a tree read that is one of many samples of a page. */
+  async sample<T>(read: () => Promise<T>): Promise<T> {
+    this.sampling++;
+    try {
+      return await read();
+    } finally {
+      this.sampling--;
+    }
+  }
+
+  /** Called with each ref the registry forgets, for a table kept beside it. */
+  onForget(listener: (ref: string) => void): void {
+    this.forgetListeners.push(listener);
+  }
+
+  private forget(ref: string): void {
+    const key = this.keyByRef.get(ref);
+    if (key !== undefined) this.refByKey.delete(key);
+    this.keyByRef.delete(ref);
+    this.locatorByRef.delete(ref);
+    this.seenIn.delete(ref);
+    for (const listener of this.forgetListeners) listener(ref);
+  }
 
   /** Resolve (or mint) the ref for a node's stable key. */
   forKey(key: string, locator?: RefLocatorInputs): string {
@@ -88,7 +191,10 @@ export class RefRegistry {
       this.refByKey.set(key, ref);
       this.keyByRef.set(ref, key);
     }
-    if (locator) this.locatorByRef.set(ref, locator);
+    const read = this.sampling === 0 ? this.read : (this.seenIn.get(ref)?.read ?? 0);
+    this.seenIn.delete(ref);
+    this.seenIn.set(ref, { tree: this.tree, read });
+    if (locator) this.locatorByRef.set(ref, capInputs(locator, this.cut));
     return ref;
   }
 
@@ -105,7 +211,7 @@ export class RefRegistry {
     return this.locatorByRef.get(ref);
   }
   updateLocator(ref: string, locator: RefLocatorInputs): void {
-    if (this.keyByRef.has(ref)) this.locatorByRef.set(ref, locator);
+    if (this.keyByRef.has(ref)) this.locatorByRef.set(ref, capInputs(locator, this.cut));
   }
 
   /**
@@ -115,8 +221,9 @@ export class RefRegistry {
    * no prior locator inputs, the partial is installed wholesale provided
    * `role` is present.
    */
-  augmentLocator(ref: string, partial: Partial<RefLocatorInputs>): void {
+  augmentLocator(ref: string, added: Partial<RefLocatorInputs>): void {
     if (!this.keyByRef.has(ref)) return;
+    const partial = capInputs(added, this.cut);
     const existing = this.locatorByRef.get(ref);
     if (!existing) {
       if (partial.role !== undefined) this.locatorByRef.set(ref, partial as RefLocatorInputs);
@@ -131,6 +238,7 @@ export class RefRegistry {
       source: combineSource(existing.source, partial.source),
       frameId: existing.frameId ?? partial.frameId,
       nativePath: existing.nativePath ?? partial.nativePath,
+      ...((existing.cut ?? partial.cut) ? { cut: true as const } : {}),
     };
     this.locatorByRef.set(ref, merged);
   }

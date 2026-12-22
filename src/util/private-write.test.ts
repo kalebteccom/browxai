@@ -51,7 +51,7 @@ describe.skipIf(process.platform === "win32")("owner-only writes (POSIX)", () =>
     const dir = join(tmp, "a", "b");
     ensurePrivateDir(dir);
     expect(mode(dir)).toBe(0o700);
-    writePrivateFile(join(dir, "f.json"), "{}");
+    expect(writePrivateFile(join(dir, "f.json"), "{}")).toBe(true);
     expect(mode(join(dir, "f.json"))).toBe(0o600);
   });
 
@@ -98,7 +98,9 @@ describe.skipIf(process.platform === "win32")("owner-only writes (POSIX)", () =>
     ensurePrivateDir(dir);
     foreign.path = file;
     // Two attempts per write, one warning for the file.
-    writePrivateFile(file, "new");
+    expect(writePrivateFile(file, "new")).toBe(false);
+    // The log names it once, and the caller hears of it every time.
+    expect(tightenMode(file, 0o600)).toBe(false);
     expect(readFileSync(file, "utf8")).toBe("new");
     expect(warn).toHaveBeenCalledTimes(2);
     expect(String(warn.mock.calls[0]?.[0])).toContain(dir);

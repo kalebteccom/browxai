@@ -10,6 +10,8 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { assertSafeName, isSafeName, resolveWorkspacePath } from "../util/workspace.js";
+import { openFromDisk } from "../util/at-rest.js";
+import { authSlotPurpose } from "./storage.js";
 
 const TOOL = "profile_status";
 const PROFILES_SUBDIR = "profiles";
@@ -43,6 +45,9 @@ export interface ProfileSavedAuthState {
   savedAt: string;
   cookieDomains: string[];
   originsWithLocalStorage: string[];
+  /** The slot is encrypted at rest (it was decrypted with the configured key
+   *  to read the fields above). */
+  encrypted: boolean;
 }
 
 export interface ProfileStatusRow {
@@ -173,7 +178,10 @@ function savedAuthStateFor(workspaceRoot: string, name: string): ProfileSavedAut
   if (!existsSync(path)) return undefined;
   try {
     const savedAt = new Date(statSync(path).mtimeMs).toISOString();
-    const blob: unknown = JSON.parse(readFileSync(path, "utf8"));
+    // A slot this process cannot decrypt (no key, wrong key), or a plaintext
+    // one while a key is configured, is skipped like an unreadable one.
+    const opened = openFromDisk(readFileSync(path), authSlotPurpose(name), `named state "${name}"`);
+    const blob: unknown = JSON.parse(opened.bytes.toString("utf8"));
     return {
       name,
       path,
@@ -188,6 +196,7 @@ function savedAuthStateFor(workspaceRoot: string, name: string): ProfileSavedAut
           .map((o) => stringField(o, "origin"))
           .filter((o): o is string => o !== undefined),
       ),
+      encrypted: opened.encrypted,
     };
   } catch {
     return undefined;

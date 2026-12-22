@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSnapshotDelta, describeNavigation } from "./actionresult-shape.js";
+import { buildSnapshotDelta, capPageErrors, describeNavigation } from "./actionresult-shape.js";
 import type { A11yNode } from "./a11y-types.js";
 import { SecretRegistry } from "../util/secrets.js";
 
@@ -101,5 +101,31 @@ describe("buildSnapshotDelta page text", () => {
     const d = buildSnapshotDelta("full", tree, 600, []);
     expect(d?.tree).not.toContain("[ref=e12]");
     expect(d?.tree).toContain("[ref=e3]");
+  });
+});
+
+describe("capPageErrors", () => {
+  it("keeps every line of an ordinary message", () => {
+    const warnings: string[] = [];
+    const message = "Validation failed\n  - name: required\n  - email: not an address";
+    expect(capPageErrors([message], warnings)).toEqual([message]);
+    expect(warnings).toEqual([]);
+  });
+
+  it("cuts a huge message and says by how much", () => {
+    const warnings: string[] = [];
+    const [text] = capPageErrors(["E".repeat(8_000)], warnings);
+    expect(text).toBe(`${"E".repeat(2_000)}… [truncated 6000 chars]`);
+    expect(warnings).toEqual(["pageErrors: 6000 chars cut from the messages shown"]);
+  });
+
+  it("bounds all of them together", () => {
+    const warnings: string[] = [];
+    const out = capPageErrors(
+      Array.from({ length: 200 }, () => "E".repeat(8_000)),
+      warnings,
+    );
+    expect(out.join("").length).toBeLessThan(13_000);
+    expect(warnings[0]).toBe(`pageErrors truncated (showing ${out.length} of 200)`);
   });
 });

@@ -106,8 +106,9 @@ describe("refusedTools — a tool the engine CAN run and must not", () => {
 
   it("the same tool answers normally on an engine that refuses nothing", async () => {
     // The control. Without it, a gate that refused `navigate` unconditionally
-    // would pass the case above.
-    const res = await servers.get(PLAIN)!.handlers.navigate({ url: "https://example.com" });
+    // would pass the case above. A loopback address, because the egress guard
+    // resolves a hostname before any navigation and this lane has no DNS.
+    const res = await servers.get(PLAIN)!.handlers.navigate({ url: "http://127.0.0.1/" });
     const body = JSON.parse((res.content[0] as { text: string }).text) as Body;
     expect(body.ok, "navigate must still work on an engine with no refusedTools").toBe(true);
   });

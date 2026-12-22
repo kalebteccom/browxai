@@ -23,6 +23,7 @@
 // or close the page — surfaced as a `warning` on the result.
 
 import type { CDPSession, Page } from "playwright-core";
+import { ReapplySessions } from "./reapply-session.js";
 
 /** All fields optional. Empty object == reset. */
 export interface NetworkEmulationInput {
@@ -121,6 +122,8 @@ export class EmulationRegistry {
   private cpu: CpuEmulationState | undefined;
   /** Re-apply hook installed once per page on first use. */
   private reattachInstalled = new WeakSet<object>();
+  /** The one CDP session per page the re-apply sends on. */
+  private readonly reapply = new ReapplySessions();
 
   /** Apply network conditions and remember them. Returns the normalized state
    *  that's now active. */
@@ -132,6 +135,8 @@ export class EmulationRegistry {
     const state = normalizeNetwork(input);
     await this.sendNetwork(cdp, state);
     this.network = state;
+    // The page's re-apply session holds its own copy of the override.
+    await this.reapply.runIfOpen(page, (c) => this.sendNetwork(c, state));
     this.installReattach(page);
     return { state, reset: isNetworkReset(state) };
   }
@@ -145,6 +150,7 @@ export class EmulationRegistry {
     const state = normalizeCpu(input);
     await this.sendCpu(cdp, state);
     this.cpu = state;
+    await this.reapply.runIfOpen(page, (c) => this.sendCpu(c, state));
     this.installReattach(page);
     return { state, reset: isCpuReset(state) };
   }
@@ -169,6 +175,16 @@ export class EmulationRegistry {
     return this.cpu;
   }
 
+  /** The network override to re-apply, or null when none is active. */
+  private activeNetwork(): NetworkEmulationState | null {
+    return this.network && !isNetworkReset(this.network) ? this.network : null;
+  }
+
+  /** The CPU override to re-apply, or null when none is active. */
+  private activeCpu(): CpuEmulationState | null {
+    return this.cpu && !isCpuReset(this.cpu) ? this.cpu : null;
+  }
+
   /** Defensive re-apply: CDP overrides are *usually* per-target and survive
    *  navigation, but cross-process renderer swaps + incognito teardowns can
    *  drop them. Re-push the cached state on every main-frame navigation. */
@@ -178,23 +194,20 @@ export class EmulationRegistry {
     const onNav = async (frame: { parentFrame: () => unknown }): Promise<void> => {
       // main frame only
       if (frame.parentFrame()) return;
-      try {
-        // re-acquire the CDP session via the page's context — the original
-        // session ref may be stale after a renderer swap.
-        const cdp = await page
-          .context()
-          .newCDPSession(page)
-          .catch(() => null);
-        if (!cdp) return;
-        if (this.network && !isNetworkReset(this.network)) {
-          await this.sendNetwork(cdp, this.network).catch(() => undefined);
-        }
-        if (this.cpu && !isCpuReset(this.cpu)) {
-          await this.sendCpu(cdp, this.cpu).catch(() => undefined);
-        }
-      } catch {
-        // page may have closed mid-navigation; swallow
-      }
+      // Nothing to re-apply, so no session. Each one opened here stays attached
+      // (detaching it would drop its overrides), and a page fires this event on
+      // every same-document `pushState`, as often as it likes.
+      if (!this.activeNetwork() && !this.activeCpu()) return;
+      // One session per page, reused on every navigation (`reapply-session.ts`).
+      await this.reapply.run(page, async (cdp) => {
+        // Read the state again after the session opened: a `network_emulate`,
+        // `cpu_emulate` or reset that ran meanwhile wins, so a stale override
+        // is never pushed over a newer one.
+        const network = this.activeNetwork();
+        const cpu = this.activeCpu();
+        if (network) await this.sendNetwork(cdp, network);
+        if (cpu) await this.sendCpu(cdp, cpu);
+      });
     };
     // playwright's framenavigated fires for every frame; we filter inside.
     page.on("framenavigated", onNav as (f: unknown) => void);

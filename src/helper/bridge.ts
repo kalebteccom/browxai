@@ -35,6 +35,7 @@ import type {
   OperatorPrompt,
   OperatorRemember,
 } from "./operator-channel.js";
+import { teardownCall } from "../util/deadline.js";
 import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 import {
@@ -377,17 +378,16 @@ export class BrowxBridge {
   async detach(): Promise<void> {
     this.detached = true;
     this.operatorAbort.abort();
-    await this.control.dispose();
-    for (const w of this.waiters) {
+    await teardownCall(this.control.dispose());
+    for (const w of this.waiters.splice(0)) {
       if (w.timeout) clearTimeout(w.timeout);
       w.reject(new Error("bridge detached"));
     }
-    this.waiters = [];
     const sessions = [...this.channels.values()].map((c) => c.cdp);
     this.channels.clear();
     await Promise.all(
       sessions.map(async (cdp) => {
-        await cdp.send("Runtime.removeBinding", { name: this.binding }).catch(() => undefined);
+        await teardownCall(cdp.send("Runtime.removeBinding", { name: this.binding }));
         await cdp.detach().catch(() => undefined);
       }),
     );

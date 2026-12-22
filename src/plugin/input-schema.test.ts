@@ -28,6 +28,12 @@ describe("toToolInput", () => {
     expect(input?.passthrough).toBe(false);
   });
 
+  it("rejects a raw shape that mixes zod versions", () => {
+    const zod3Like = { _def: {} } as unknown as z.ZodTypeAny;
+    expect(() => toToolInput("t.x", { a: z.string(), b: zod3Like })).toThrow(/mixes zod 3 and/);
+    expect(toToolInput("t.x", { b: zod3Like })?.passthrough).toBe(false);
+  });
+
   it("rejects a raw shape that holds a non-zod value, naming the tool and field", () => {
     const bad = { msg: { type: "string" } } as never;
     expect(() => toToolInput("p.t", bad)).toThrow(/plugin tool "p\.t".*field "msg"/);

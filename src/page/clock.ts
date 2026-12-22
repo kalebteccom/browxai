@@ -24,6 +24,7 @@
 // is a debugging trap. Surfaced as a `warning` on the result.
 
 import type { CDPSession, Page } from "playwright-core";
+import { ReapplySessions } from "./reapply-session.js";
 
 export type ClockMode = "freeze" | "advance" | "release";
 
@@ -106,6 +107,8 @@ export class ClockRegistry {
   private state: ClockState | undefined;
   /** Re-apply hook installed once per page on first use. */
   private reattachInstalled = new WeakSet<object>();
+  /** The one CDP session per page the re-apply sends on. */
+  private readonly reapply = new ReapplySessions();
 
   /** Apply the requested mode and remember it. Returns the normalized state. */
   async apply(
@@ -119,6 +122,7 @@ export class ClockRegistry {
     if (norm.mode === "release") {
       await this.sendRelease(cdp);
       this.state = undefined;
+      await this.syncReapply(page);
       this.installReattach(page);
       return { state: undefined, mode: "release", appliedAtIso: null };
     }
@@ -126,6 +130,7 @@ export class ClockRegistry {
     if (norm.mode === "freeze") {
       await this.sendPauseAt(cdp, norm.targetMs);
       this.state = { nowMs: norm.targetMs, paused: true };
+      await this.syncReapply(page);
       this.installReattach(page);
       return {
         state: this.state,
@@ -144,6 +149,7 @@ export class ClockRegistry {
     // queries see the pinned instant.
     await this.sendPauseAt(cdp, norm.targetMs);
     this.state = { nowMs: norm.targetMs, paused: true };
+    await this.syncReapply(page);
     this.installReattach(page);
     return {
       state: this.state,
@@ -165,23 +171,26 @@ export class ClockRegistry {
     return this.state;
   }
 
+  /** The page's re-apply session holds its own virtual-time policy: send it
+   *  the new one, so a release reaches it too. */
+  private async syncReapply(page: Page): Promise<void> {
+    await this.reapply.runIfOpen(page, (c) =>
+      this.state ? this.sendPauseAt(c, this.state.nowMs) : this.sendRelease(c),
+    );
+  }
+
   private installReattach(page: Page): void {
     if (this.reattachInstalled.has(page)) return;
     this.reattachInstalled.add(page);
     const onNav = async (frame: { parentFrame: () => unknown }): Promise<void> => {
       if (frame.parentFrame()) return; // main frame only
-      try {
-        const cdp = await page
-          .context()
-          .newCDPSession(page)
-          .catch(() => null);
-        if (!cdp) return;
-        if (this.state) {
-          await this.sendPauseAt(cdp, this.state.nowMs).catch(() => undefined);
-        }
-      } catch {
-        // page may have closed mid-navigation; swallow
-      }
+      // No frozen clock, no session.
+      if (!this.state) return;
+      // One session per page, reused on every navigation (`reapply-session.ts`).
+      await this.reapply.run(page, async (cdp) => {
+        // Read again: a `clock` call that ran while the session opened wins.
+        if (this.state) await this.sendPauseAt(cdp, this.state.nowMs);
+      });
     };
     page.on("framenavigated", onNav as (f: unknown) => void);
   }

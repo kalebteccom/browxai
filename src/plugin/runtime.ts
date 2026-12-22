@@ -3,6 +3,8 @@
 // Flow:
 //   1. Read `<workspace>/plugins.json` for the declared set.
 //   2. Resolve each declared plugin's manifest off disk.
+//      A plugin whose files no longer match its plugins-lock.json pin stops
+//      here, before any of its code runs (a file: install only warns).
 //   3. Validate namespaces: globally unique + non-reserved.
 //   4. Validate apiVersion: each plugin's apiVersion must be compatible
 //      with this runtime's RUNTIME_API_VERSION.
@@ -12,7 +14,8 @@
 //   8. For each plugin: check declared capabilities ⊆ enabled set;
 //      on mismatch, mark plugin disabled-by-capability-mismatch and
 //      skip without aborting server start.
-//   9. Dynamic-import the entry module; call register(api).
+//   9. Dynamic-import the entry module; call register(api). Its tools are
+//      held back until it resolves, so a failed load leaves none behind.
 //   10. Per-tool: gate behind the capability the plugin declared; route
 //       through the host's existing capability gate at dispatch.
 //
@@ -29,6 +32,7 @@
 import { pathToFileURL } from "node:url";
 import { log } from "../util/logging.js";
 import { makeCallTool } from "./call-graph.js";
+import { toToolInput } from "./input-schema.js";
 import { validatePlugins } from "./validate.js";
 import type { RuntimeStartOptions, RuntimeStartResult } from "./host-hooks.js";
 import type {
@@ -92,7 +96,9 @@ export async function startPluginRuntime(opts: RuntimeStartOptions): Promise<Run
       log.warn(`plugin runtime: ${name} disabled — ${reason}`);
       continue;
     }
-    const myToolNames: string[] = [];
+    /** Registrations collected while `register()` runs, committed once it resolves. */
+    const staged = new Map<string, { record: PluginToolRecord; commit: () => void }>();
+    let registering = true;
     const myDeps = transitiveDeps.get(name) ?? new Set<string>();
     // Call-graph enforcement lives in `call-graph.js`. The gate decides
     // ALLOW vs REFUSE and, on ALLOW, dispatches through `opts.host` —
@@ -109,6 +115,14 @@ export async function startPluginRuntime(opts: RuntimeStartOptions): Promise<Run
       namespace: m.browxai.namespace,
       declaredCapabilities: m.browxai.capabilities,
       registerTool: (toolName, def, handler) => {
+        if (!registering) {
+          // Logged, with no throw: this runs in the plugin's own later async work, where
+          // a throw would be an unhandled rejection and end the server.
+          log.error(
+            `plugin runtime: ${name} called registerTool("${toolName}") after its register() ended, so the tool was not registered`,
+          );
+          return;
+        }
         if (!toolName.startsWith(`${m.browxai.namespace}.`)) {
           throw new Error(
             `plugin "${name}": tool "${toolName}" must be prefixed with "${m.browxai.namespace}." — namespace prefix is mandatory. ` +
@@ -120,11 +134,13 @@ export async function startPluginRuntime(opts: RuntimeStartOptions): Promise<Run
             `plugin "${name}": tool name has empty suffix after the namespace — pass a real tool name like "${m.browxai.namespace}.do_thing".`,
           );
         }
-        if (liveTools.has(toolName) || opts.host.isCoreTool(toolName)) {
+        if (staged.has(toolName) || liveTools.has(toolName) || opts.host.isCoreTool(toolName)) {
           throw new Error(
             `plugin "${name}": tool "${toolName}" is already registered. Tool names are globally unique.`,
           );
         }
+        // A malformed declaration throws here, while nothing is registered yet.
+        toToolInput(toolName, def.inputSchema);
         // The plugin's capabilities gate ALL its tools. The simple v1
         // contract — fine-grained per-tool capabilities can be layered on
         // top later without breaking this signature. Every declared
@@ -140,9 +156,10 @@ export async function startPluginRuntime(opts: RuntimeStartOptions): Promise<Run
           description: def.description,
           ...(def.inputSchema !== undefined ? { inputSchema: def.inputSchema } : {}),
         };
-        liveTools.set(toolName, record);
-        myToolNames.push(toolName);
-        opts.host.registerTool(toolName, def, handler, caps, name);
+        staged.set(toolName, {
+          record,
+          commit: () => opts.host.registerTool(toolName, def, handler, caps, name),
+        });
       },
       callTool,
       log: {
@@ -169,24 +186,32 @@ export async function startPluginRuntime(opts: RuntimeStartOptions): Promise<Run
         );
       }
       await fn(api);
+      registering = false;
+      for (const [toolName, { record, commit }] of staged) {
+        commit();
+        liveTools.set(toolName, record);
+      }
       loaded = true;
     } catch (e) {
+      registering = false;
       loadError = e instanceof Error ? e.message : String(e);
       log.warn(`plugin runtime: ${name} failed to load — ${loadError}`);
     }
 
+    const myToolNames = loaded ? [...staged.keys()] : [];
     const status: PluginStatus = loaded ? "loaded" : "load-error";
     records.push({
       manifest: m,
       status,
-      tools: [...myToolNames],
+      tools: myToolNames,
       transitiveDeps: [...myDeps].sort(),
       ...(status === "loaded" ? {} : { statusReason: loadError ?? "unknown load error" }),
       declaredCapabilities: m.browxai.capabilities,
       declaredAt,
+      imported: true,
       ...(loaded ? { enabledAt: new Date().toISOString() } : {}),
     });
-    if (loaded) toolCount += myToolNames.length;
+    toolCount += myToolNames.length;
   }
 
   return {

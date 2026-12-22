@@ -197,6 +197,120 @@ describe("pageArchive — maxSize enforcement", () => {
     expect(r.warnings.some((w) => w.includes("maxSizeMb"))).toBe(true);
   });
 
+  it("measures each resource from its base64, so a page reporting bytes: 0 cannot pass the budget", async () => {
+    // The fetch script runs in the page's main world; a page that replaces
+    // fetch or btoa decides the reported `bytes`.
+    const b64 = Buffer.from("A".repeat(1024)).toString("base64");
+    const urls = ["https://a.test/1.png", "https://a.test/2.png", "https://a.test/3.png"];
+    const page = fakePage({
+      html: `<html><body>${urls.map((u) => `<img src="${u}">`).join("")}</body></html>`,
+      resources: urls.map((url) => ({ url, kind: "image", rawRef: url })),
+      responses: Object.fromEntries(
+        urls.map((u, i) => [
+          u,
+          { ok: true, base64: b64, contentType: "image/png", bytes: i === 2 ? -1e9 : 0 },
+        ]),
+      ),
+    });
+    const r = await pageArchive(page, WS, "s1", {
+      path: "lying",
+      format: "directory",
+      maxSizeMb: 0.0015,
+    });
+    expect(r.resourceCount).toBe(1);
+    expect(r.droppedCount).toBe(2);
+  });
+
+  it("drops a successful fetch result that carries no base64 string", async () => {
+    const page = fakePage({
+      html: `<html><body><img src="https://a.test/1.png"></body></html>`,
+      resources: [{ url: "https://a.test/1.png", kind: "image", rawRef: "https://a.test/1.png" }],
+      responses: { "https://a.test/1.png": { ok: true, contentType: "image/png", bytes: 4 } },
+    });
+    const r = await pageArchive(page, WS, "s1", { path: "nob64", format: "directory" });
+    expect(r.resourceCount).toBe(0);
+    expect(r.droppedCount).toBe(1);
+  });
+
+  it("keeps a single-file archive inside maxSizeMb when the page reports a huge contentType", async () => {
+    // The page decides `contentType`, which lands in each data: URL.
+    const b64 = Buffer.from("A".repeat(512)).toString("base64");
+    const urls = ["https://a.test/1.png", "https://a.test/2.png"];
+    const page = fakePage({
+      html: `<html><body>${urls.map((u) => `<img src="${u}">`).join("")}</body></html>`,
+      resources: urls.map((url) => ({ url, kind: "image", rawRef: url })),
+      responses: Object.fromEntries(
+        urls.map((u) => [
+          u,
+          { ok: true, base64: b64, contentType: `image/${"x".repeat(2_000_000)}` },
+        ]),
+      ),
+    });
+    const r = await pageArchive(page, WS, "s1", {
+      path: "ct.html",
+      format: "single-file",
+      maxSizeMb: 0.5,
+    });
+    expect(r.resourceCount).toBe(2);
+    expect(r.sizeBytes).toBeLessThan(0.5 * 1024 * 1024);
+  });
+
+  it("counts the inlined data: URL toward maxSizeMb in single-file mode", async () => {
+    const b64 = Buffer.from("A".repeat(600)).toString("base64"); // 800 chars, 600 bytes
+    const urls = ["https://a.test/1.png", "https://a.test/2.png"];
+    const page = fakePage({
+      html: `<html><body>${urls.map((u) => `<img src="${u}">`).join("")}</body></html>`,
+      resources: urls.map((url) => ({ url, kind: "image", rawRef: url })),
+      responses: Object.fromEntries(
+        urls.map((u) => [u, { ok: true, base64: b64, contentType: "image/png" }]),
+      ),
+    });
+    // 1,300 bytes fits both decoded bodies (1,200) but not both data: URLs.
+    const r = await pageArchive(page, WS, "s1", {
+      path: "inline.html",
+      format: "single-file",
+      maxSizeMb: 1300 / 1024 / 1024,
+    });
+    expect(r.resourceCount).toBe(1);
+  });
+
+  it("keeps a single-file archive inside maxSizeMb when one resource is referenced 5,000 times", async () => {
+    const b64 = Buffer.from("A".repeat(3000)).toString("base64"); // 4,000 chars
+    const url = "https://a.test/1.png";
+    const page = fakePage({
+      html: `<html><body>${`<img src="${url}">`.repeat(5000)}</body></html>`,
+      resources: [{ url, kind: "image", rawRef: url }],
+      responses: { [url]: { ok: true, base64: b64, contentType: "image/png" } },
+    });
+    const r = await pageArchive(page, WS, "s1", {
+      path: "repeat.html",
+      format: "single-file",
+      maxSizeMb: 1,
+    });
+    // Counted once the resource fits; inlined 5,000 times it would be 20 MB.
+    expect(r.sizeBytes).toBeLessThanOrEqual(1024 * 1024);
+    expect(r.resourceCount).toBe(0);
+    expect(r.droppedCount).toBe(1);
+    expect(r.warnings.some((w) => w.includes("left as remote references"))).toBe(true);
+  });
+
+  it("drops a single-file resource whose base64 is not base64 text", async () => {
+    const page = fakePage({
+      html: `<html><body><img src="https://a.test/1.png"></body></html>`,
+      resources: [{ url: "https://a.test/1.png", kind: "image", rawRef: "https://a.test/1.png" }],
+      responses: {
+        "https://a.test/1.png": {
+          ok: true,
+          base64: '"><script>x</script>',
+          contentType: "image/png",
+        },
+      },
+    });
+    const r = await pageArchive(page, WS, "s1", { path: "bad.html", format: "single-file" });
+    expect(r.resourceCount).toBe(0);
+    expect(r.droppedCount).toBe(1);
+  });
+
   it("rejects a non-positive or absurd maxSizeMb up-front", async () => {
     const page = fakePage({ html: "", resources: [], responses: {} });
     await expect(pageArchive(page, WS, "s1", { path: "x", maxSizeMb: 0 })).rejects.toThrow(
@@ -254,5 +368,40 @@ describe("pageArchive — fetch-failure tolerance", () => {
     const r = await pageArchive(page, WS, "s1", { path: "crash", format: "directory" });
     expect(r.resourceCount).toBe(0);
     expect(r.droppedCount).toBe(1);
+  });
+});
+
+describe("pageArchive with a reference over the rewrite cap", () => {
+  it.each(["directory", "single-file"] as const)("warns in %s mode", async (format) => {
+    const ref = `https://example.test/a.png#${"x".repeat(10_000)}`;
+    const page = fakePage({
+      html: `<img src="${ref}">`,
+      resources: [{ url: ref, kind: "image", rawRef: ref }],
+      responses: { [ref]: { ok: true, base64: TINY_PNG_B64, contentType: "image/png", bytes: 68 } },
+    });
+    const r = await pageArchive(page, WS, "s1", { path: "capped.html", format });
+    expect(r.warnings).toContainEqual(expect.stringContaining("were not rewritten"));
+    const file = format === "directory" ? join(r.path, "index.html") : r.path;
+    expect(readFileSync(file, "utf8")).toContain(ref);
+    // Directory mode saved the file. Single-file mode left it out.
+    const saved = format === "directory" ? 1 : 0;
+    expect([r.resourceCount, r.droppedCount]).toEqual([saved, 1 - saved]);
+  });
+
+  it("does not blame maxSizeMb for a resource the HTML does not reference", async () => {
+    const url = "https://example.test/bg.png";
+    const page = fakePage({
+      html: `<p>${"x".repeat(5_000)}</p>`,
+      resources: [{ url, kind: "image", rawRef: url }],
+      responses: { [url]: { ok: true, base64: TINY_PNG_B64, contentType: "image/png" } },
+    });
+    const r = await pageArchive(page, WS, "s1", {
+      path: "absent.html",
+      format: "single-file",
+      maxSizeMb: 1000 / 1024 / 1024,
+    });
+    expect([r.resourceCount, r.droppedCount]).toEqual([0, 1]);
+    expect(r.warnings.some((w) => w.includes("left as remote references"))).toBe(false);
+    expect(r.warnings).toContainEqual(expect.stringContaining("fetched but not inlined"));
   });
 });

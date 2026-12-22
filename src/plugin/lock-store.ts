@@ -41,18 +41,55 @@ export interface LockFile {
   readonly entries: Record<string, LockEntry>;
 }
 
-/** Tolerant lock read — also consumed by `browxai doctor` for lock-health checks. */
-export function readLock(paths: PluginPaths): LockFile {
-  if (!existsSync(paths.lockFile)) return { lockfileVersion: 1, entries: {} };
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Why the text of a lock file cannot be used, or its entries. */
+function parseLock(text: string): Record<string, LockEntry> | string {
+  let raw: unknown;
   try {
-    const raw = JSON.parse(readFileSync(paths.lockFile, "utf8")) as Partial<LockFile>;
-    if (raw && raw.lockfileVersion === 1 && raw.entries) {
-      return { lockfileVersion: 1, entries: raw.entries };
-    }
-  } catch {
-    /* fall through */
+    raw = JSON.parse(text);
+  } catch (e) {
+    return `it is not valid JSON (${e instanceof Error ? e.message : String(e)})`;
   }
-  return { lockfileVersion: 1, entries: {} };
+  if (!isObject(raw)) return "it does not hold a JSON object";
+  if (raw.lockfileVersion !== 1) {
+    return `its lockfileVersion is ${JSON.stringify(raw.lockfileVersion) ?? "missing"}, and this browxai reads version 1`;
+  }
+  if (!isObject(raw.entries)) return "it has no `entries` object";
+  const bad = Object.entries(raw.entries).find(([, entry]) => !isObject(entry));
+  if (bad) return `its entry for ${JSON.stringify(bad[0])} is not an object`;
+  return raw.entries as Record<string, LockEntry>;
+}
+
+export interface LockState {
+  /** Empty when the file is missing or unusable. */
+  readonly lock: LockFile;
+  /** Set when the file exists and cannot be used. A missing file has no problem: it
+   *  is a workspace that pinned nothing. */
+  readonly problem?: string;
+}
+
+/** Read the lock and say when the file is there but unusable, so a caller that relies
+ *  on the pins can refuse to treat it as "nothing is pinned". */
+export function inspectLock(paths: PluginPaths): LockState {
+  const empty: LockFile = { lockfileVersion: 1, entries: {} };
+  let text: string;
+  try {
+    text = readFileSync(paths.lockFile, "utf8");
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { lock: empty };
+    return { lock: empty, problem: `it cannot be read (${code ?? String(e)})` };
+  }
+  const parsed = parseLock(text);
+  if (typeof parsed === "string") return { lock: empty, problem: parsed };
+  return { lock: { lockfileVersion: 1, entries: parsed } };
+}
+
+/** Tolerant lock read, for listings and the trust tier: an unusable file reads as empty. */
+export function readLock(paths: PluginPaths): LockFile {
+  return inspectLock(paths).lock;
 }
 
 export function writeLock(paths: PluginPaths, data: LockFile): void {
@@ -105,6 +142,9 @@ export function sha256OfPackage(pkgRoot: string): string {
   return hash.digest("hex");
 }
 
+/** Entries come in `readdirSync` order: sorted by byte on macOS and Linux, as the
+ *  filesystem gives them on Windows. Sorting here would change the hash of plugins
+ *  already pinned on Windows, so the order stays as it is. */
 function* walkDir(dir: string): Generator<string> {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, entry.name);

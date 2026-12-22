@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { Page } from "playwright-core";
 import { locatorFor, resolveTarget, resolveTargetChecked } from "./locator.js";
-import { RefRegistry } from "./refs.js";
+import { REF_MAX_NAME_CHARS, REF_MAX_TEST_ID_CHARS, RefRegistry } from "./refs.js";
 import { bindRefFrame } from "./ref-frames.js";
 
 // Minimal Page mock. Each getByRole / locator call records its arguments and
@@ -303,5 +303,70 @@ describe("resolveTargetChecked — ambiguity-aware acting path", () => {
     );
     expect(selOf((resolved as { loc: unknown }).loc)).toBe('[data-testid="edit"]');
     expect(warning).toMatch(/no longer resolves/);
+  });
+});
+
+describe("a ref whose record a size cap cut", () => {
+  /** A page where a role query matches `matches` elements, and `.first()` is
+   *  recorded because taking it is the mistake. */
+  const pageMatching = (matches: number) => {
+    let firsts = 0;
+    const loc = {
+      count: async () => matches,
+      first: () => {
+        firsts++;
+        return loc;
+      },
+    };
+    const page = { getByRole: () => loc, locator: () => loc } as unknown as Page;
+    return { page, loc, firsts: () => firsts };
+  };
+  const head = "n".repeat(REF_MAX_NAME_CHARS);
+  const refTo = (refs: RefRegistry, name: string): string =>
+    refs.forKey(name, { role: "button", name, source: "a11y" });
+
+  it("is not narrowed to the first match", () => {
+    const refs = new RefRegistry();
+    const { page, loc, firsts } = pageMatching(2);
+    expect(locatorFor(page, refs, { ref: refTo(refs, `${head} two`) })).toBe(loc);
+    expect(firsts()).toBe(0);
+  });
+
+  it("refuses an action when another element shares the head", async () => {
+    const refs = new RefRegistry();
+    const { page } = pageMatching(2);
+    const ref = refTo(refs, `${head} two`);
+    await expect(resolveTargetChecked(page, refs, { ref })).rejects.toThrow(
+      /ambiguous.*2 elements match/s,
+    );
+  });
+
+  it("resolves when only one element has the head", async () => {
+    const refs = new RefRegistry();
+    const { page, loc } = pageMatching(1);
+    const { resolved, warning } = await resolveTargetChecked(page, refs, {
+      ref: refTo(refs, `${head} one`),
+    });
+    expect(resolved).toEqual({ kind: "locator", loc });
+    expect(warning).toBeUndefined();
+  });
+
+  it("covers a dropped test id, whose name may be shared", async () => {
+    const refs = new RefRegistry();
+    const { page } = pageMatching(3);
+    const ref = refs.forKey("k", {
+      role: "button",
+      name: "Save",
+      testId: "t".repeat(REF_MAX_TEST_ID_CHARS + 1),
+      source: "a11y",
+    });
+    await expect(resolveTargetChecked(page, refs, { ref })).rejects.toThrow(/ambiguous/);
+  });
+
+  it("keeps the mark when a later pass adds to the record", () => {
+    const refs = new RefRegistry();
+    const ref = refTo(refs, `${head} two`);
+    refs.augmentLocator(ref, { role: "button", cssPath: "main > button", source: "dom" });
+    expect(refs.locatorOf(ref)).toMatchObject({ cut: true, cssPath: "main > button" });
   });
 });

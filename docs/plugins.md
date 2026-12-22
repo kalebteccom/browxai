@@ -74,8 +74,8 @@ Every install writes under the workspace root (`$BROWX_WORKSPACE`, default `~/.b
 
 **Server restart required after every install/remove/upgrade.** Plugin
 lifecycle is resolved-once-at-server-start. `get_config({scope:"resolved"})`
-returns the LIVE enabled set; a divergence between live and persisted
-surfaces as the `pluginsPendingRestart` flag.
+returns the LIVE enabled set. When the plugins declared now differ from the ones
+declared at server start, it also carries the `pluginsPendingRestart` flag.
 
 ## A complete `plugins.json`
 
@@ -94,7 +94,8 @@ example plugin plus all three canvas adapters:
 ```
 
 - `enabled: false` means "declared but skipped at server start", a
-  way to switch a plugin off without uninstalling it.
+  way to switch a plugin off without uninstalling it. It wins over
+  `BROWX_PLUGINS` and `set_config({plugins})` when they name the same plugin.
 - A `trust` field per entry overrides the trust tier. The CLI writes
   `"trust": "local"` on `file:` installs automatically. There is no
   `trust` subcommand, so any other override is a hand edit.
@@ -121,8 +122,32 @@ browxai plugin sync
 
 Use it when the install dir has drifted (a wiped `node_modules/`, a
 workspace restored from backup) or to re-pin after out-of-band changes.
-A `contentSha256` mismatch against the previous pin means the installed
-package's contents changed. Audit before restarting the server.
+
+The server recomputes `contentSha256` before it loads a plugin. When the
+installed files no longer match the pin, the plugin is not loaded and
+`plugins_list` shows `load-error` with both hashes. A plugin installed from a
+`file:` path loads with a warning, because its files change on every build. A
+plugin with no lock entry has nothing to compare: it loads as `community` with a
+warning.
+
+A `plugins-lock.json` that is cut short, is not valid JSON or has an unknown
+`lockfileVersion` stops every plugin from loading. `install`, `upgrade`, `remove`
+and `sync` exit 1 and leave the file alone. Restore it, or audit the installed
+packages and write a new one with `browxai plugin sync --accept-changed`, then
+install each `file:` plugin again so the lock records its path.
+
+`sync`, `install` and `upgrade` print the old and the new hash of a plugin whose
+contents changed. When the version did not change, they keep the old
+pin and exit 1. Audit the package, then accept the new contents:
+
+```sh
+browxai plugin sync --accept-changed
+```
+
+A `file:` install is pinned again without the flag. The hash covers
+`package.json`, the entry module, `main` and whatever `files` in `package.json`
+names. A module outside those, and the plugin's own dependencies, are not
+covered.
 
 `browxai doctor` reports this whole surface as its plugins section:
 declaration parseability, declared-but-not-installed drift, orphan
@@ -138,7 +163,7 @@ browxai plugin list                       # list declared plugins
 browxai plugin info <pkg>                 # full manifest + lock entry
 browxai plugin remove <pkg>               # uninstall
 browxai plugin upgrade [<pkg>]            # upgrade one plugin, or all
-browxai plugin sync                       # reconcile installed dir with plugins.json
+browxai plugin sync [--accept-changed]    # reconcile installed dir with plugins.json
 browxai plugin init <name>                # scaffold a new plugin package in ./<name>
 ```
 
@@ -182,14 +207,17 @@ plugin's trust tier.
 ## Trust tiers
 
 - `kalebtec`: Kalebtec-maintained plugins (`@browxai/plugin-*` on
-  npm), installed from the registry under that exact name. An alias,
-  git or tarball install of the same name is `community`.
-- `community`: every other registry, git or tarball install, including an
-  `@browxai/*` name installed by alias. Third-party plugins are published
+  npm), installed from the registry under that exact name. A git or
+  tarball install of the same name is `community`.
+- `community`: every other registry, git or tarball install. Third-party plugins are published
   as `browxai-plugin-*` or `@<org>/browxai-plugin-*` by convention, and the
   name does not change the tier.
 - `local`: installed from a file path during development
   (`browxai plugin install file:/abs/path/to/plugin`).
+
+The tier follows the install that `plugins-lock.json` records. A `trust` field in
+the plugin's manifest is ignored, and a plugin whose `package.json` name differs
+from its `plugins.json` name is not loaded.
 
 Trust is advisory: the runtime gates all three tiers identically at
 capability + call-graph time. Surfaced on `plugins_list` so the

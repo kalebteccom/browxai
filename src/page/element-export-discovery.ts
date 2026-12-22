@@ -8,6 +8,8 @@ import { extname, sep } from "node:path";
 import { statSync, readdirSync } from "node:fs";
 import { toDiskName } from "../util/filename-chars.js";
 
+export { rewriteHtml } from "../util/rewrite-refs.js";
+
 /** One resource the element subtree references. Same shape as
  *  `archive.ts`'s `DiscoveredResource`. */
 export interface DiscoveredResource {
@@ -298,27 +300,6 @@ export function mimeFromKind(kind: DiscoveredResource["kind"]): string {
     default:
       return "application/octet-stream";
   }
-}
-
-/** Rewrite raw HTML — replace every recorded `rawRef` with the relative
- *  asset path the file has been written to. Same logic as
- *  `archive.ts::rewriteHtml`. */
-export function rewriteHtml(
-  html: string,
-  replacements: Array<{ rawRef: string; replacement: string }>,
-): string {
-  const sorted = [...replacements].sort((a, b) => b.rawRef.length - a.rawRef.length);
-  let out = html;
-  for (const { rawRef, replacement } of sorted) {
-    if (!rawRef) continue;
-    const quoted = [`"${rawRef}"`, `'${rawRef}'`];
-    for (const q of quoted) {
-      const replWith = q[0]! + replacement + q[0]!;
-      out = out.split(q).join(replWith);
-    }
-    if (rawRef.length >= 4) out = out.split(rawRef).join(replacement);
-  }
-  return out;
 }
 
 export function directorySize(dir: string): number {

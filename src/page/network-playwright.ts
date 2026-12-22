@@ -20,7 +20,8 @@
 import type { BrowserContext, Page, Request, Response, WebSocket } from "playwright-core";
 import type { SecretRegistry } from "../util/secrets.js";
 import { capBodyBytes } from "../util/body-cap.js";
-import { capFramePayload, textCutFor, type CappedPayload } from "../util/frame-cap.js";
+import { capEndpointUrl } from "../util/endpoint-urls.js";
+import { capFramePayload, textCutFor, type CappedPayload, type Mask } from "../util/frame-cap.js";
 import {
   type MutationDetail,
   type MutationEntry,
@@ -32,9 +33,10 @@ import {
   mutationWithoutShape,
   mutationWithShape,
   MAX_BODY_BYTES_TO_PARSE,
-  MUTATION_METHODS,
 } from "./network.js";
 import { type WsFrame, sanitizeFrame } from "./network-ws.js";
+import { ringMethod, ringUrl } from "./network-types.js";
+import { type OffAllowlistTest, WindowLog, type WindowNetwork } from "./network-window.js";
 
 let pwRequestSeq = 0;
 function nextPwRequestId(): string {
@@ -94,59 +96,33 @@ async function probeMutationPlaywright(
  *  twin of `NetworkTap`. Same lifecycle (`open()` before dispatch, `close()`
  *  after settle) and same `{summary, requests, mutations}` return shape. */
 export class PlaywrightNetworkTap {
-  private pending = new Map<
-    Request,
-    { method: string; url: string; type: string; startedAt: number }
-  >();
-  private finished: NetworkEntry[] = [];
-  private mutationPromises: Array<Promise<MutationEntry | null>> = [];
+  private log: WindowLog<Request>;
   private listeners: Array<() => void> = [];
 
   constructor(
     private context: BrowserContext,
     private secrets: SecretRegistry | null = null,
-  ) {}
+    private isOffAllowlist?: OffAllowlistTest,
+  ) {
+    this.log = new WindowLog(secrets, isOffAllowlist);
+  }
 
   // eslint-disable-next-line @typescript-eslint/require-await
   async open(): Promise<void> {
-    this.pending.clear();
-    this.finished = [];
-    this.mutationPromises = [];
+    this.log = new WindowLog(this.secrets, this.isOffAllowlist);
 
     const onRequest = (req: Request) => {
-      this.pending.set(req, {
+      this.log.request(req, {
         method: req.method(),
         url: req.url(),
         type: cdpTypeFromPlaywright(req.resourceType()),
-        startedAt: Date.now(),
       });
     };
     const onResponse = (res: Response) => {
-      const req = res.request();
-      const r = this.pending.get(req);
-      if (!r) return;
-      const ms = Date.now() - r.startedAt;
-      const status = res.status();
-      this.finished.push({ method: r.method, url: r.url, status, type: r.type, ms });
-      if (MUTATION_METHODS.has(r.method) && status >= 200 && status < 300) {
-        this.mutationPromises.push(
-          probeMutationPlaywright(res, { method: r.method, url: r.url, status, durationMs: ms }),
-        );
-      }
-      this.pending.delete(req);
+      const detail = this.log.responded(res.request(), res.status());
+      if (detail) this.log.probe(detail, probeMutationPlaywright(res, detail));
     };
-    const onFailed = (req: Request) => {
-      const r = this.pending.get(req);
-      if (!r) return;
-      this.finished.push({
-        method: r.method,
-        url: r.url,
-        type: r.type,
-        failed: true,
-        ms: Date.now() - r.startedAt,
-      });
-      this.pending.delete(req);
-    };
+    const onFailed = (req: Request) => this.log.failed(req);
 
     this.context.on("request", onRequest);
     this.context.on("response", onResponse);
@@ -158,28 +134,10 @@ export class PlaywrightNetworkTap {
     ];
   }
 
-  async close(): Promise<{
-    summary: NetworkSummary;
-    requests: NetworkEntry[];
-    mutations: MutationEntry[];
-  }> {
+  async close(): Promise<WindowNetwork> {
     for (const off of this.listeners) off();
     this.listeners = [];
-    const { summary, requests } = foldInteresting(this.finished, this.secrets);
-    const mutationsRaw = (await Promise.all(this.mutationPromises)).filter(
-      (m): m is MutationEntry => m !== null,
-    );
-    const mutations: MutationEntry[] = mutationsRaw.map((m) => {
-      const out: MutationEntry = {
-        ...m,
-        urlPattern: this.secrets ? this.secrets.applyMaskInText(m.urlPattern) : m.urlPattern,
-      };
-      if (m.responseShape && this.secrets) {
-        out.responseShape = m.responseShape.map((k) => this.secrets!.applyMaskInText(k));
-      }
-      return out;
-    });
-    return { summary, requests, mutations };
+    return this.log.close();
   }
 }
 
@@ -223,8 +181,8 @@ export class PlaywrightNetworkBuffer {
       const req = res.request();
       const id = this.ids.get(req) ?? nextPwRequestId();
       const entry: NetworkEntry = {
-        method: req.method(),
-        url: req.url(),
+        method: ringMethod(req.method(), this.secrets),
+        ...ringUrl(req.url(), this.secrets),
         status: res.status(),
         type: cdpTypeFromPlaywright(req.resourceType()),
         ms: 0,
@@ -253,8 +211,8 @@ export class PlaywrightNetworkBuffer {
     this.context.on("requestfailed", (req: Request) => {
       const id = this.ids.get(req) ?? nextPwRequestId();
       this.push({
-        method: req.method(),
-        url: req.url(),
+        method: ringMethod(req.method(), this.secrets),
+        ...ringUrl(req.url(), this.secrets),
         type: cdpTypeFromPlaywright(req.resourceType()),
         failed: true,
         ms: 0,
@@ -362,9 +320,13 @@ export class PlaywrightWsBuffer {
     this.secrets = secrets;
   }
 
-  private trunc(s: string): CappedPayload {
+  private mask(): Mask | null {
     const secrets = this.secrets;
-    return capFramePayload(s, this.maxPayload, secrets ? (t) => secrets.applyMaskInText(t) : null);
+    return secrets ? (t) => secrets.applyMaskInText(t) : null;
+  }
+
+  private trunc(s: string): CappedPayload {
+    return capFramePayload(s, this.maxPayload, this.mask());
   }
 
   private push(f: WsFrame): void {
@@ -377,7 +339,8 @@ export class PlaywrightWsBuffer {
     if (this.enabled) return;
     this.enabled = true;
     this.page.on("websocket", (ws: WebSocket) => {
-      const url = ws.url();
+      // Cut once per socket: every frame of the ring holds this string.
+      const url = capEndpointUrl(ws.url(), this.mask());
       // Playwright surfaces text frames as strings and binary frames as Buffers.
       // We only stringify; binary payloads become their utf-8 lossy form (the CDP
       // path likewise carries `payloadData` as the protocol delivered it). Opcode

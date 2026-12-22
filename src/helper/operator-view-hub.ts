@@ -84,7 +84,9 @@ class Stream {
   stopped = false;
   #handle: ViewHandle | null = null;
   #inflight: { seq: number; sentAt: number } | null = null;
-  #lastAckAt = Date.now();
+  /** When the oldest frame sent since the last ack went out, null once the daemon
+   *  has acked. An idle page sends nothing, so time alone is not a stall. */
+  #unackedSince: number | null = null;
   #lastCdpAckAt = 0;
   /** The earliest time the frame rate lets the next frame go, give or take the slack. */
   #nextAt = 0;
@@ -158,22 +160,27 @@ class Stream {
     this.seq = seq;
     this.#nextAt = Math.max(this.#nextAt, now) + interval;
     this.#inflight = { seq, sentAt: now };
+    this.#unackedSince ??= now;
     for (const part of parts) this.sink.send(part);
     this.adapter.noteSent();
   }
 
   ack(seq: number): void {
     const out = this.#inflight;
-    if (!out || out.seq !== seq) return;
+    // A late ack for an earlier frame still shows the viewer is reading.
+    if (!out || out.seq !== seq) {
+      if (seq > 0 && seq <= this.seq) this.#unackedSince = out ? out.sentAt : null;
+      return;
+    }
     const now = Date.now();
     this.adapter.noteAck(now - out.sentAt);
-    this.#lastAckAt = now;
+    this.#unackedSince = null;
     this.#inflight = null;
   }
 
   #onTick(): void {
     if (this.stopped) return;
-    if (this.#inflight && Date.now() - this.#lastAckAt > STALL_STOP_MS) {
+    if (this.#unackedSince !== null && Date.now() - this.#unackedSince > STALL_STOP_MS) {
       return this.onEnd(this, "stalled");
     }
     if (this.adapter.closeWindow() === "same") return;

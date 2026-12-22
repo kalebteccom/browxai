@@ -254,13 +254,13 @@ Every field:
   need. Subset of the operator's enabled set at load time. Mismatch
   Returns plugin disabled (`status: "disabled-by-capability-mismatch"`),
   server still starts.
-- **`trust`** (optional): `kalebtec | community | local`. Leave it out
-  unless you publish under `@browxai/*`. A `kalebtec` claim holds only
-  for a registry install of the exact `@browxai/*` name with an
-  integrity hash in `plugins-lock.json`, and is dropped with a warning
-  otherwise. The tier comes from the install identity, and the operator
-  can override it per entry in `plugins.json` (see
-  [`docs/plugin-governance.md`](./plugin-governance.md)).
+- **`trust`** (optional): `kalebtec | community | local`. Accepted and
+  ignored, so leave it out. The tier comes from the install that
+  `plugins-lock.json` records, and the operator can override it per entry
+  in `plugins.json` (see
+  [`docs/plugin-governance.md`](./plugin-governance.md)). The package's
+  `name` must match the name it is installed under. A plugin installed
+  under an npm alias is not loaded.
 - **`dependsOn`** (default `[]`): other browxai plugins this one
   calls into. Each entry is `{plugin: <npm-name>, version: <semver-range>}`.
 
@@ -291,6 +291,11 @@ The `api` argument exposes:
 - `api.registerTool(name, def, handler)` registers a tool.
   - `name` MUST start with `<namespace>.`. Anything else throws
     synchronously.
+  - Your tools become callable together, when `register` returns or its
+    promise resolves. If it throws, none of them are registered and the
+    plugin is `load-error`. `await` any async setup inside `register`: a
+    `registerTool` call made after it ends is ignored and logged, and
+    `callTool` cannot reach your own tools until then.
   - `def.description`: what the tool does, surfaced in MCP
     `tools/list`.
   - `def.inputSchema` (optional): the arguments the tool accepts, in
@@ -442,6 +447,9 @@ runs with `--ignore-scripts`, so no `prepare` or `postinstall` script
 builds the plugin for you: build it first, and point `register` at the
 built file.
 
+After a rebuild the files may no longer match the pinned hash. A `file:`
+install still loads, with a warning, and `browxai plugin sync` pins the new build.
+
 **Restart the browxai server** for the change to
 take effect: plugin lifecycle is resolved-once-at-server-start. Then
 call `plugins_list()` and look for `status: "loaded"`. Any other status
@@ -556,14 +564,14 @@ plugin, `browxai plugin init` writes a smaller version of the same layout.
 
 Files to copy, and what to change in each:
 
-| File                | What it is                                       | Change                                                                                                                                           |
-| ------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `package.json`      | npm metadata plus the `browxai` manifest         | `name`, `version`, `description`, `repository`, `homepage`, `browxai.namespace`, `capabilities`. Delete `trust` unless you publish `@browxai/*`. |
-| `src/index.ts`      | `register(api)` and the handlers                 | Your tools. Keep `handlers` exported so tests can call them without a server.                                                                    |
-| `src/index.test.ts` | Vitest unit tests that call `handlers` directly  | Test your handlers. Run with `pnpm test` inside the plugin dir.                                                                                  |
-| `schema.d.ts`       | Typed SDK overlay (`client.plugins.<ns>.<tool>`) | Rename the interface and list your tools.                                                                                                        |
-| `tsconfig.json`     | Compiles `src/` to `dist/`, tests excluded       | Nothing. The `dist/` it writes is what `browxai.register` points at.                                                                             |
-| `LICENSE`           | MIT                                              | Your license.                                                                                                                                    |
+| File                | What it is                                       | Change                                                                                                                          |
+| ------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `package.json`      | npm metadata plus the `browxai` manifest         | `name`, `version`, `description`, `repository`, `homepage`, `browxai.namespace`, `capabilities`. Delete `trust`, it is ignored. |
+| `src/index.ts`      | `register(api)` and the handlers                 | Your tools. Keep `handlers` exported so tests can call them without a server.                                                   |
+| `src/index.test.ts` | Vitest unit tests that call `handlers` directly  | Test your handlers. Run with `pnpm test` inside the plugin dir.                                                                 |
+| `schema.d.ts`       | Typed SDK overlay (`client.plugins.<ns>.<tool>`) | Rename the interface and list your tools.                                                                                       |
+| `tsconfig.json`     | Compiles `src/` to `dist/`, tests excluded       | Nothing. The `dist/` it writes is what `browxai.register` points at.                                                            |
+| `LICENSE`           | MIT                                              | Your license.                                                                                                                   |
 
 Build with `pnpm build` (`tsc -p tsconfig.json`), then install it with
 the `file:` flow above. The example's `devDependencies` are `typescript`
@@ -771,7 +779,9 @@ The layers that follow are what a panel runs under.
   throws. It also sets `webrtc 'block'`, which not every engine enforces.
   A panel builds its view with DOM calls (`createElement`,
   `textContent`, `append`), never with strings of HTML.
-- **A policy on the player page.** The page carries
+- **A policy on the player page.** The page allows its own inline script
+  and style, `data:` and `blob:` media, and no load from a host, and the
+  panel's frame inherits that on top of its own policy. It also carries
   `frame-src about:; form-action 'none'`, so a navigation of the
   panel's frame to a remote, `data:` or `blob:` URL is refused and no
   request reaches the host. A frame cannot lock `location`, so this

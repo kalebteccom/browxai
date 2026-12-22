@@ -8,6 +8,8 @@ import {
   DEFAULT_ACTION_TIMEOUT_MS,
   MAX_ACTION_TIMEOUT_MS,
   MIN_ACTION_TIMEOUT_MS,
+  TEARDOWN_PAGE_CALL_MS,
+  teardownCall,
 } from "./deadline.js";
 
 describe("withDeadline", () => {
@@ -79,5 +81,22 @@ describe("resolveNavigateTimeout", () => {
 
   it("preserves a configured budget already above the cold-start floor", () => {
     expect(resolveNavigateTimeout(undefined, 30_000, true)).toEqual({ ms: 30_000 });
+  });
+});
+
+describe("teardownCall", () => {
+  it("gives up on a page that never answers, and swallows a failed call", async () => {
+    vi.useFakeTimers();
+    try {
+      let done = false;
+      const call = teardownCall(new Promise(() => undefined)).then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(TEARDOWN_PAGE_CALL_MS - 1);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await call;
+      await expect(teardownCall(Promise.reject(new Error("closed")))).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
