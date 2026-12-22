@@ -18,6 +18,7 @@ import {
   type AuditReport,
   type AuditContext,
 } from "./perf-audit.js";
+import { traceFlushed } from "../util/deadline.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
 
 const DEFAULT_DURATION_MS = 5_000;
@@ -178,7 +179,7 @@ async function collectAuditData(cdp: CDPSession, durationMs: number): Promise<Co
       traceComplete = res;
     });
     await cdp.send("Tracing.end").catch(() => undefined);
-    await Promise.race([traceCompletePromise, new Promise<void>((res) => setTimeout(res, 30_000))]);
+    await traceFlushed(traceCompletePromise);
     const covResult = await coverage.stop(cdp).catch(() => undefined);
     if (covResult && !covResult.notRunning) {
       data.jsCoverage = covResult.jsCoverage;

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { locatorBoundingBox } from "./bbox.js";
+import type { CDPSession } from "playwright-core";
+import { locatorBoundingBox, visibleRect } from "./bbox.js";
 
 // Minimal Playwright Page/Locator fake — only the `.locator(s).first().boundingBox()`
 // chain `locatorBoundingBox` touches.
@@ -50,5 +51,49 @@ describe("locatorBoundingBox — Playwright fallback for a bogus CDP null", () =
 
     await locatorBoundingBox(page as any, "#x", { timeoutMs: 0 });
     expect(bb).toHaveBeenLastCalledWith({ timeout: 0 });
+  });
+});
+
+describe("visibleRect releases the remote object it resolved", () => {
+  function cdpWith(answers: Record<string, () => unknown>) {
+    const calls: Array<{ method: string; params: unknown }> = [];
+    const cdp = {
+      send: async (method: string, params: unknown) => {
+        calls.push({ method, params });
+        return answers[method]?.() ?? {};
+      },
+    } as unknown as CDPSession;
+    const released = () => calls.filter((c) => c.method === "Runtime.releaseObject");
+    return { cdp, released };
+  }
+  const resolved = () => ({ object: { objectId: "o1" } });
+  const rect = { x: 1, y: 2, width: 3, height: 4 };
+
+  it("after a successful probe", async () => {
+    const { cdp, released } = cdpWith({
+      "DOM.resolveNode": resolved,
+      "Runtime.callFunctionOn": () => ({ result: { value: rect } }),
+    });
+    expect(await visibleRect(cdp, 7)).toEqual(rect);
+    expect(released()).toEqual([{ method: "Runtime.releaseObject", params: { objectId: "o1" } }]);
+  });
+
+  it("after a probe that failed, and a failed release does not surface", async () => {
+    const boom = () => {
+      throw new Error("Execution context was destroyed");
+    };
+    const { cdp, released } = cdpWith({
+      "DOM.resolveNode": resolved,
+      "Runtime.callFunctionOn": boom,
+      "Runtime.releaseObject": boom,
+    });
+    expect(await visibleRect(cdp, 7)).toBeNull();
+    expect(released()).toHaveLength(1);
+  });
+
+  it("releases nothing when the node did not resolve", async () => {
+    const { cdp, released } = cdpWith({ "DOM.resolveNode": () => ({ object: {} }) });
+    expect(await visibleRect(cdp, 7)).toBeNull();
+    expect(released()).toHaveLength(0);
   });
 });

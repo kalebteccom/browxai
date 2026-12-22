@@ -34,6 +34,28 @@ interface LiveSession {
   session: { profileDir?: string };
 }
 
+/** The profile directory each session holds, from before its browser launches until
+ *  its teardown ends. A session that is starting or closing is not in the registry's
+ *  list, and a second launch on its directory would fail in Chrome or join its
+ *  browser. */
+export class ProfileClaims {
+  private readonly holders = new Map<string, string>();
+
+  claim(profileDir: string, id: string): void {
+    this.holders.set(profileDir, id);
+  }
+
+  /** Free what `id` holds: its launch failed, or it has closed. */
+  release(id: string): void {
+    for (const [dir, holder] of this.holders) if (holder === id) this.holders.delete(dir);
+  }
+
+  /** The holders, in the shape `refuseLiveProfile` reads. */
+  list(): readonly LiveSession[] {
+    return [...this.holders].map(([profileDir, id]) => ({ id, session: { profileDir } }));
+  }
+}
+
 /** The message for a launch of `id` on `profileDir` that another live session
  *  holds, or null when no other live session is on that directory. */
 export function liveProfileRefusal(

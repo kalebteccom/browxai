@@ -78,6 +78,9 @@ export async function osClipboardWrite(
             : { ok: false, tool: argv[0]!, error: `exit ${code}` },
         ),
       );
+      // A tool that exits before it read everything (no display, a small pipe) makes this
+      // write fail with EPIPE. With no listener that ends the daemon; `close` reports it.
+      cp.stdin.on("error", () => undefined);
       cp.stdin.end(plat === "win32" ? encodeWin32ClipboardUtf16Le(text) : text);
     } catch (e) {
       resolve({ ok: false, tool: argv[0]!, error: e instanceof Error ? e.message : String(e) });

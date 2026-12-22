@@ -33,7 +33,7 @@
 // not-owned and we don't wire context-creation primitives on it. The tool
 // layer refuses cleanly with a structured error (see `assertVideoSupported`).
 
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Page } from "playwright-core";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
@@ -195,7 +195,29 @@ export async function finalizeVideoOnClose(page: Page, state: VideoRecorderState
     await video.saveAs(state.targetPath);
     state.finalized = true;
   } catch {
-    /* best-effort — teardown never blocks on this */
+    // Best-effort: teardown never blocks on this. The staged recording stays, since it
+    // is the only copy.
+    return;
+  }
+  // `saveAs` copies, so the staged original would stay as a second copy of every
+  // recording. The recording is saved by now: nothing here may fail the teardown.
+  try {
+    await video.delete();
+  } catch {
+    // The staged copy stays.
+  }
+  removeEmptyStaging(state);
+}
+
+/** Remove a session's staging directory once nothing is left in it. A recording of
+ *  another tab keeps it: no result names that file, so it is not deleted here. */
+function removeEmptyStaging(state: VideoRecorderState): void {
+  if (!state.stagingDir) return;
+  try {
+    // `stagingDir` came from resolveVideoStagingDir, under BROWX_WORKSPACE.
+    rmdirSync(state.stagingDir);
+  } catch {
+    // Not empty, or already gone.
   }
 }
 

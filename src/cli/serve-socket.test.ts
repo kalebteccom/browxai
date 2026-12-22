@@ -115,6 +115,19 @@ describe.skipIf(process.platform === "win32")("socket files in a temp directory"
     expect(socketIdentity(path)).toEqual(before);
   });
 
+  it("goes on listening after connections it could not accept", async () => {
+    const path = join(dir, "emfile.sock");
+    const server = createServer((s) => s.on("error", () => undefined).resume());
+    servers.push(server);
+    await listenPrivate(server, path);
+    const emfile = Object.assign(new Error("accept EMFILE"), { code: "EMFILE" });
+    expect(() => {
+      server.emit("error", emfile);
+      server.emit("error", emfile);
+    }).not.toThrow();
+    expect(server.listening).toBe(true);
+  });
+
   it("removes its own socket only while the path still holds it", async () => {
     const path = join(dir, "own.sock");
     const moved = join(dir, "moved.sock");

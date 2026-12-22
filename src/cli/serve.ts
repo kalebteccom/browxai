@@ -25,6 +25,7 @@ import { PACKAGE_VERSION } from "../util/version.js";
 import { firstStartLine } from "./runtime-notes.js";
 import { connectClientServer, createClientServer } from "./serve-client.js";
 import { closeClients, type ServeClient } from "./serve-clients.js";
+import { installCrashGuard } from "./crash-guard.js";
 import { onShutdownSignals, serveExit } from "./serve-exit.js";
 import { createDefaultWindowsPipeListener } from "./serve-windows-pipe.js";
 import {
@@ -324,6 +325,7 @@ async function startServe(opts: ServeOptions): Promise<number> {
   // Keep the process alive until a signal. A signal always ends in exit 0
   // within SIGNAL_EXIT_BOUND_MS (serve-exit.ts).
   onShutdownSignals((sig) => exit.signal(sig));
+  installCrashGuard(exit);
 
   // Block indefinitely.
   await new Promise<void>(() => {

@@ -34,6 +34,7 @@ import { resolveBrowserType } from "../select.js";
 import { capabilitiesFor } from "../capabilities.js";
 import { withInstallHint, withNoDisplayHint } from "../../util/missing-browser-hint.js";
 import type { EngineCapabilities, EngineKind, EngineLaunchHandles } from "../types.js";
+import { orClose } from "../../util/or-close.js";
 import { freshPersistentPage, settlePage } from "./fresh-page.js";
 
 /** Persistent (managed) launch spec — the subset the managed factory passes to
@@ -75,9 +76,11 @@ export class PlaywrightWebKitAdapter {
       .catch((err: unknown) => {
         throw withNoDisplayHint(withInstallHint("webkit", err), spec.options?.headless);
       });
-    const page = await freshPersistentPage(context, this.engine);
-    await settlePage(page);
-    return { context, page };
+    return orClose(context, async () => {
+      const page = await freshPersistentPage(context, this.engine);
+      await settlePage(page);
+      return { context, page };
+    });
   }
 
   /** Ephemeral launch — wraps `launch` + `newContext`. No eager CDP session. */
@@ -86,10 +89,12 @@ export class PlaywrightWebKitAdapter {
     const browser = await browserType.launch(spec.launchOptions).catch((err: unknown) => {
       throw withNoDisplayHint(withInstallHint("webkit", err), spec.launchOptions.headless);
     });
-    const context = await browser.newContext(spec.contextOptions);
-    const page = await context.newPage();
-    await settlePage(page);
-    return { browser, context, page };
+    return orClose(browser, async () => {
+      const context = await browser.newContext(spec.contextOptions);
+      const page = await context.newPage();
+      await settlePage(page);
+      return { browser, context, page };
+    });
   }
 
   /** BYOB attach. WebKit has no CDP attach client and no BiDi attach client

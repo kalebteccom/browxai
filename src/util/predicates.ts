@@ -23,6 +23,8 @@
 // accessor-key allow-list (`isAllowedKey`) caps which paths the model may
 // probe.
 
+import { testBounded } from "./bounded-regex.js";
+
 export type LeafKind =
   | "equals"
   | "notEquals"
@@ -283,7 +285,11 @@ function evalLeaf(p: LeafPredicate, data: unknown): PredicateResult {
           actual: `invalid regex: ${e instanceof Error ? e.message : String(e)}`,
         };
       }
-      if (typeof actual === "string" && re.test(actual)) return { ok: true };
+      try {
+        if (typeof actual === "string" && testBounded(re, actual)) return { ok: true };
+      } catch (e) {
+        return fail(p, e instanceof Error ? e.message : String(e), `matches /${p.value}/`);
+      }
       return fail(p, actual, `matches /${p.value}/`);
     }
     case "exists":

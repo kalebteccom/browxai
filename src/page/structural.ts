@@ -25,23 +25,30 @@ const ROW_TEXT_READ = 800;
 /** The same window for a reader with a secrets mask, plus the mask's own slack. */
 const ROW_TEXT_MASK_READ = 4096;
 
-/** The row behind a context whose fields were cut, so a reader with a secrets
- *  mask masks before the cut (`maskedContext`). It holds the row's place in the
- *  shared list of names. The row's text is joined again when it is read, up to a
- *  bound, so a page cannot make each node keep its own copy of a long row. */
-const uncut = new WeakMap<StructuralContext, Row>();
+/** The row behind a context whose text is not the page's own: it was cut, or its
+ *  whitespace was collapsed. A reader with a secrets mask masks the page's text first
+ *  (`maskedContext`), since a value with a newline or two spaces in it no longer matches
+ *  after the collapse. It holds the row's place in the shared list of names. The row's
+ *  text is joined again when it is read, up to a bound, so a page cannot make each node
+ *  keep its own copy of a long row. */
+const changed = new WeakMap<StructuralContext, Row>();
 
-/** `ctx` with `rowKey` / `rowText` masked with `cut.mask` before they are cut.
- *  The context itself when nothing is registered or nothing was cut. */
+const collapse = (text: string): string => text.replace(/\s+/g, " ");
+
+/** `ctx` with `rowKey` / `rowText` masked with `cut.mask` before they are collapsed and
+ *  cut. The context itself when nothing is registered or its text is the page's own. */
 export function maskedContext(ctx: StructuralContext, cut: TextCut): StructuralContext {
-  const row = cut.mask ? uncut.get(ctx) : undefined;
-  if (!row) return ctx;
+  const { mask } = cut;
+  const row = mask ? changed.get(ctx) : undefined;
+  if (!mask || !row) return ctx;
+  // Masked again after the collapse, for a value the page wrote with extra whitespace.
+  const maskAndCollapse = (text: string): string => mask(collapse(mask(text)));
   const out: StructuralContext = { ...ctx };
   const key = rowKeyOf(row);
-  if (key) out.rowKey = clipMasked(key, ROW_KEY_MAX, cut.mask, { marker: "…" });
+  if (key) out.rowKey = clipMasked(key, ROW_KEY_MAX, maskAndCollapse, { marker: "…" });
   const read = readRowText(row, ROW_TEXT_MASK_READ + cut.slack);
   if (read.text) {
-    out.rowText = clipMasked(read.text, ROW_TEXT_MAX, cut.mask, {
+    out.rowText = clipMasked(read.text, ROW_TEXT_MAX, maskAndCollapse, {
       marker: "…",
       cut: read.cut,
       slack: cut.slack,
@@ -71,8 +78,9 @@ interface Row {
   names: readonly string[];
   start: number;
   end: number;
-  /** The cut key and text, computed once and shared by every node in the row. */
-  shown?: { rowKey?: string; rowText?: string; wasCut: boolean };
+  /** The key and text as shown, computed once and shared by every node in the row.
+   *  `differs` is set when they are not the page's own text. */
+  shown?: { rowKey?: string; rowText?: string; differs: boolean };
 }
 
 interface Cell {
@@ -188,22 +196,23 @@ function columnOf(cell: Cell | undefined, row: Row): string | undefined {
 }
 
 function buildStructuralContext(row: Row, column: string | undefined): StructuralContext {
-  const { rowKey, rowText, wasCut } = (row.shown ??= shownRow(row));
+  const { rowKey, rowText, differs } = (row.shown ??= shownRow(row));
   const ctx: StructuralContext = { collection: row.collection };
   if (rowKey) ctx.rowKey = rowKey;
   if (column) ctx.column = column;
   if (rowText) ctx.rowText = rowText;
-  if (wasCut) uncut.set(ctx, row);
+  if (differs) changed.set(ctx, row);
   return ctx;
 }
 
 function shownRow(row: Row): NonNullable<Row["shown"]> {
   const key = rowKeyOf(row);
   const read = readRowText(row, ROW_TEXT_READ);
+  const rowText = clipMasked(read.text, ROW_TEXT_MAX, collapse, { marker: "…", cut: read.cut });
   return {
-    rowKey: key && clipMasked(key, ROW_KEY_MAX, null, { marker: "…" }),
-    rowText: clipMasked(read.text, ROW_TEXT_MAX, null, { marker: "…", cut: read.cut }),
-    wasCut: read.cut || read.text.length > ROW_TEXT_MAX || (key?.length ?? 0) > ROW_KEY_MAX,
+    rowKey: key && clipMasked(key, ROW_KEY_MAX, collapse, { marker: "…" }),
+    rowText,
+    differs: rowText !== read.text || (key?.length ?? 0) > ROW_KEY_MAX,
   };
 }
 
@@ -212,8 +221,8 @@ function rowKeyOf(row: Row): string | undefined {
   return row.start < row.end ? row.names[row.start] : undefined;
 }
 
-/** The row's names joined with spaces, from at most `limit` characters of them.
- *  `cut` is set when the row holds more. */
+/** The row's names joined with spaces, their own whitespace as the page wrote it, from
+ *  at most `limit` characters of them. `cut` is set when the row holds more. */
 function readRowText(row: Row, limit: number): { text: string; cut: boolean } {
   const parts: string[] = [];
   let left = limit;
@@ -221,7 +230,7 @@ function readRowText(row: Row, limit: number): { text: string; cut: boolean } {
   // bound: `left` drops on every pass and the loop ends once it is used up.
   for (let i = row.start; i < row.end && !cut; i++) {
     const name = row.names[i]!;
-    if (left > 0) parts.push(name.slice(0, left).replace(/\s+/g, " "));
+    if (left > 0) parts.push(name.slice(0, left));
     cut = name.length > left;
     left -= name.length + 1;
   }

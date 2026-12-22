@@ -12,6 +12,7 @@ function makeFakeSpawn() {
       stdin: { end: (data: Buffer | string) => void };
     };
     cp.stdin = {
+      on: () => undefined,
       end: (data: Buffer | string) => {
         written = data;
         queueMicrotask(() => cp.emit("close", 0));
@@ -56,5 +57,26 @@ describe("osClipboardWrite (win32)", () => {
     });
     expect(res).toEqual({ ok: true, tool: "C:\\Windows\\System32\\clip.exe" });
     expect(calls[0]!.cmd).toBe("C:\\Windows\\System32\\clip.exe");
+  });
+});
+
+describe("osClipboardWrite with a tool that quits before reading its input", () => {
+  it("reports the exit code when the write fails with EPIPE", async () => {
+    const quits = (() => {
+      const cp = new EventEmitter() as unknown as ChildProcess;
+      const stdin = new EventEmitter() as EventEmitter & { end: () => void };
+      // An EventEmitter throws on an `error` event nobody listens to, as a real socket does.
+      stdin.end = () => {
+        stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+        queueMicrotask(() => cp.emit("close", 1));
+      };
+      cp.stdin = stdin as never;
+      return cp;
+    }) as unknown as typeof spawn;
+    expect(await osClipboardWrite("text", { platform: "linux", spawn: quits })).toEqual({
+      ok: false,
+      tool: "xclip",
+      error: "exit 1",
+    });
   });
 });

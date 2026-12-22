@@ -288,7 +288,8 @@ class Guard {
     if (waiting) await node.send("Runtime.runIfWaitingForDebugger").catch(() => undefined);
   }
 
-  private dropChild(sessionId: string): void {
+  /** Forget a child session whose target went away. */
+  dropChild(sessionId: string): void {
     const child = this.children.get(sessionId);
     if (!child) return;
     this.children.delete(sessionId);
@@ -390,6 +391,9 @@ async function preflightFromBrowser(guard: Guard, first: Page): Promise<boolean>
   guard.browserRoot = rootNode(guard.keep(await browser.newBrowserCDPSession()));
   const root = guard.browserRoot;
   root.on((method, p) => {
+    // A page or worker that closed. Kept, each would add a session and a target id for
+    // the life of the session.
+    if (method === "Target.detachedFromTarget") return guard.dropChild(String(p.sessionId));
     if (method !== "Target.targetCreated") return;
     const info = p.targetInfo as TargetInfo;
     if (!DISCOVERED.has(info.type) || !guard.isOwned(info)) return;

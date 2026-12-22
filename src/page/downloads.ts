@@ -265,18 +265,32 @@ export function mimeTypeFromName(name: string): string | undefined {
  *  for every download on every page in the context (now or later). When
  *  capture is OFF the artifact is silently deleted; when ON it's persisted and
  *  the registry records it. Errors during capture never propagate — they
- *  surface as warnings on the session's log only. */
-export function attachDownloadCapture(context: BrowserContext, registry: DownloadsRegistry): void {
+ *  surface as warnings on the session's log only. Returns the call that detaches it: a
+ *  download still waiting then is given up, as it is when the context closes. */
+export function attachDownloadCapture(
+  context: BrowserContext,
+  registry: DownloadsRegistry,
+): () => void {
   // A download waiting on the browser gives its slot back when the context
   // closes, so a stalled download never holds one for good.
-  const closed = new Promise<"closed">((res) => context.on("close", () => res("closed")));
-  context.on("download", (download) => {
+  let onClose = (): void => undefined;
+  const closed = new Promise<"closed">((res) => {
+    onClose = () => res("closed");
+  });
+  const onDownload = (download: Download): void => {
     void handleDownload(download, registry, closed).catch((err) => {
       log.warn("downloads: capture failed", {
         error: err instanceof Error ? err.message : String(err),
       });
     });
-  });
+  };
+  context.on("close", onClose);
+  context.on("download", onDownload);
+  return () => {
+    context.off("close", onClose);
+    context.off("download", onDownload);
+    onClose();
+  };
 }
 
 /** How long a download may take before its slot is given back and it is

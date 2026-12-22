@@ -243,6 +243,9 @@ export async function runArgv(
         clearTimeout(timer);
         finish({ ok: code === 0, stdout, stderr, code });
       });
+      // A CLI that exits without reading its input makes the write fail with EPIPE. With no
+      // listener that ends the daemon; `close` reports the exit code.
+      cp.stdin.on("error", () => undefined);
       if (opts.stdin !== undefined) cp.stdin.end(opts.stdin);
       else cp.stdin.end();
     } catch (e) {

@@ -116,6 +116,9 @@ class VerifiedHelperPipeStream extends Duplex {
       if (!this.push(chunk)) child.stdout?.pause();
     });
     child.stdout?.on("end", finishRead);
+    // A helper that dies mid-write also emits EPIPE on its stdin. The write callback
+    // carries the error; with no listener the event would end this process.
+    child.stdin?.on("error", () => undefined);
     child.on("exit", () => {
       finishRead();
       if (!this.writableEnded) this.end();

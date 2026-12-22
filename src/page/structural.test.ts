@@ -225,3 +225,56 @@ describe("row context over the cap is masked before it is cut", () => {
     );
   });
 });
+
+describe("a registered value whose whitespace the row text collapses", () => {
+  it.each([
+    { name: "a newline", value: "correct\nhorse" },
+    { name: "two spaces", value: "correct  horse" },
+    { name: "a tab run", value: "correct\t\thorse battery" },
+  ])("is masked in a short row: $name", ({ value }) => {
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "PHRASE", value });
+    const cell = n("cell", `phrase:  ${value} end`);
+    const row = n("row", undefined, [n("cell", "key"), cell]);
+    annotateStructuralContext(n("table", "T", [row]));
+    expect(cell.context!.rowText).not.toMatch(/\s\s|\n|\t/);
+    const masked = maskedContext(cell.context!, textCutFor(secrets));
+    expect(masked.rowText).toBe("key phrase: <PHRASE> end");
+  });
+
+  it("is masked when the page wrote it with more whitespace than it has", () => {
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "PHRASE", value: "correct horse" });
+    const cell = n("cell", "correct \n horse");
+    annotateStructuralContext(n("table", "T", [n("row", undefined, [cell])]));
+    const masked = maskedContext(cell.context!, textCutFor(secrets));
+    expect(masked).toMatchObject({ rowKey: "<PHRASE>", rowText: "<PHRASE>" });
+  });
+
+  it("is masked in the rowKey too, whose whitespace collapses the same way", () => {
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "PHRASE", value: "correct\nhorse" });
+    const cell = n("cell", "id  correct\nhorse");
+    annotateStructuralContext(n("table", "T", [n("row", undefined, [cell])]));
+    expect(cell.context!.rowKey).toBe("id correct horse");
+    expect(maskedContext(cell.context!, textCutFor(secrets)).rowKey).toBe("id <PHRASE>");
+  });
+
+  it("is masked across the 200-character cut", () => {
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "PHRASE", value: "correct\nhorse" });
+    const cell = n("cell", `${"t".repeat(190)}correct\nhorse ${"z".repeat(50)}`);
+    annotateStructuralContext(n("table", "T", [n("row", undefined, [cell])]));
+    const { rowText } = maskedContext(cell.context!, textCutFor(secrets));
+    expect(rowText).not.toContain("correct");
+    expect(rowText).toHaveLength(200);
+  });
+
+  it("a row with nothing to collapse keeps its context object", () => {
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "PHRASE", value: "correct  horse" });
+    const cell = n("cell", "plain text");
+    annotateStructuralContext(n("table", "T", [n("row", undefined, [cell])]));
+    expect(maskedContext(cell.context!, textCutFor(secrets))).toBe(cell.context);
+  });
+});

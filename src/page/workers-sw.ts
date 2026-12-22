@@ -33,6 +33,9 @@ import { docsUrl } from "../util/docs-links.js";
 import { PLAIN_CUT, type TextCut } from "../util/frame-cap.js";
 import { invariant } from "../util/invariant.js";
 import { isDataResourceType, type FulfilScope } from "./fulfil-policy.js";
+import { testBounded } from "../util/bounded-regex.js";
+import { log } from "../util/logging.js";
+import { sanitizeUrlsInText } from "../util/url-sanitizer.js";
 import { globToRegex } from "./ws-interactive.js";
 import type { SwFetchInterceptSpec, WorkerListing, WorkerMessage } from "./workers-types.js";
 import { clipWorkerData } from "./workers-page.js";
@@ -182,12 +185,27 @@ export class WorkersSwChannel {
    *  type, the skip is counted on it and the request continues to the network. */
   private interceptorFor(e: PausedRequest): ActiveFetchIntercept | undefined {
     for (const ic of this.fetchInterceptors.values()) {
-      if (!ic.regex.test(e.request.url)) continue;
+      if (!this.matchesOrDrop(ic, e.request.url)) continue;
       if (ic.allowExecutable || isDataResourceType(e.resourceType)) return ic;
       ic.skippedExecutable++;
       return undefined;
     }
     return undefined;
+  }
+
+  /** Whether `ic` matches `url`. The page picks the URL, so a pattern that runs out of
+   *  time on one is removed: it would stall every session again on the next request. */
+  private matchesOrDrop(ic: ActiveFetchIntercept, url: string): boolean {
+    try {
+      return testBounded(ic.regex, url);
+    } catch {
+      this.fetchInterceptors.delete(ic.pattern);
+      log.warn(
+        "sw_intercept_fetch: a pattern took too long on a request URL, so its interceptor was removed. Use a pattern with fewer wildcards.",
+        { pattern: sanitizeUrlsInText(ic.pattern) },
+      );
+      return false;
+    }
   }
 
   private async handleRequestPaused(cdp: CDPSession, e: PausedRequest): Promise<void> {
@@ -199,6 +217,8 @@ export class WorkersSwChannel {
           ...(e.sessionId ? { sessionId: e.sessionId } : {}),
         })
         .catch(() => undefined);
+      // The last interceptor can have been removed just now (`matchesOrDrop`).
+      if (this.fetchInterceptors.size === 0) await this.stopPausing(cdp);
       return;
     }
     const r = hit.response;
@@ -413,16 +433,18 @@ export class WorkersSwChannel {
       skipped += this.fetchInterceptors.get(key)?.skippedExecutable ?? 0;
       this.fetchInterceptors.delete(key);
     }
-    if (this.fetchInterceptors.size === 0) {
-      // Disable Fetch so we don't pause every request for no reason.
-      await cdp.send("Fetch.disable").catch(() => undefined);
-      for (const att of this.swAttached.values()) att.fetchEnabled = false;
-    }
+    if (this.fetchInterceptors.size === 0) await this.stopPausing(cdp);
     return {
       removed,
       ...(skipped > 0 ? { skippedExecutable: skipped } : {}),
       active: this.listFetchIntercepts(),
     };
+  }
+
+  /** Disable Fetch so we don't pause every request for no reason. */
+  private async stopPausing(cdp: CDPSession): Promise<void> {
+    for (const att of this.swAttached.values()) att.fetchEnabled = false;
+    await cdp.send("Fetch.disable").catch(() => undefined);
   }
 
   listFetchIntercepts(): string[] {

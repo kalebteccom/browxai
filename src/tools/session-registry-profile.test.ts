@@ -78,6 +78,8 @@ describe("the engine fact: which engines open a browser profile", () => {
 });
 
 const BROWSER = "synthetic-profile-browser" as EngineKind;
+/** What the synthetic browser waits for, so a test can hold a launch or a close. */
+const gates: { launch?: Promise<void>; close?: Promise<void> } = {};
 
 function stubSubstrates(): SubstrateBundle {
   return {
@@ -108,13 +110,16 @@ if (!hasEngine(BROWSER)) {
       deep: false,
     },
     // Records the directory it launched on, as a Playwright managed launch does.
-    makeAdapter: async (opts): Promise<BrowserSession> => ({
-      mode: "managed",
-      ownsBrowser: true,
-      engine: BROWSER,
-      ...(opts.profileDir ? { profileDir: opts.profileDir } : {}),
-      close: async () => undefined,
-    }),
+    makeAdapter: async (opts): Promise<BrowserSession> => {
+      await gates.launch;
+      return {
+        mode: "managed",
+        ownsBrowser: true,
+        engine: BROWSER,
+        ...(opts.profileDir ? { profileDir: opts.profileDir } : {}),
+        close: async () => gates.close,
+      };
+    },
     makeSubstrates: () => stubSubstrates(),
     postWire: () => {},
   });
@@ -198,6 +203,44 @@ describe("the refusals that stay", () => {
     await expect(registry.get("web-2", { engine: BROWSER })).rejects.toThrow(
       /^profile-in-use: session "web-2" cannot launch on the workspace default profile/,
     );
+  });
+
+  it("a second launch on a profile whose first launch is still running is refused", async () => {
+    let open!: () => void;
+    gates.launch = new Promise<void>((r) => (open = r));
+    try {
+      const first = registry.get("web-1", { engine: BROWSER });
+      await expect(registry.get("web-2", { engine: BROWSER })).rejects.toThrow(/^profile-in-use: /);
+      open();
+      expect((await first).id).toBe("web-1");
+    } finally {
+      gates.launch = undefined;
+    }
+  });
+
+  it("a profile stays held until its session has closed, then it is free", async () => {
+    let closed!: () => void;
+    gates.close = new Promise<void>((r) => (closed = r));
+    try {
+      await registry.get("web-1", { engine: BROWSER });
+      const closing = registry.close("web-1");
+      await expect(registry.get("web-2", { engine: BROWSER })).rejects.toThrow(/^profile-in-use: /);
+      closed();
+      await closing;
+      expect((await registry.get("web-2", { engine: BROWSER })).id).toBe("web-2");
+    } finally {
+      gates.close = undefined;
+    }
+  });
+
+  it("a launch that failed frees its profile", async () => {
+    gates.launch = Promise.reject(new Error("no display"));
+    try {
+      await expect(registry.get("web-1", { engine: BROWSER })).rejects.toThrow("no display");
+    } finally {
+      gates.launch = undefined;
+    }
+    expect((await registry.get("web-2", { engine: BROWSER })).id).toBe("web-2");
   });
 
   it("incognito on a desktop engine keeps its named refusal", async () => {

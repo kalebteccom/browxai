@@ -158,7 +158,7 @@ export function finalizeAttachedSession(
         "session.byob: detaching, and the browser stays open because browxai does not own it",
       );
       await cdp.detach().catch(() => undefined);
-      await releaseTarget(attachLeases, sessionId, target.page);
+      await releaseTarget(attachLeases, sessionId, target);
       await release();
     },
   };
@@ -197,7 +197,7 @@ export async function bindAndroidSessionHandles(
     cdp = await target.page.context().newCDPSession(target.page);
   } catch (err) {
     if (target) {
-      await releaseTarget(leases, spec.sessionId, target.page).catch(() => undefined);
+      await releaseTarget(leases, spec.sessionId, target).catch(() => undefined);
     }
     await teardown();
     throw err;
@@ -288,7 +288,7 @@ export async function attachByobDesktop(
   const adapter = new PlaywrightChromiumAdapter();
   const connection = await acquireConnection(endpoint, (e) => adapter.connectOverCdp(e));
 
-  let target: AcquiredTarget;
+  let target: AcquiredTarget | undefined;
   let cdp: CDPSession;
   let profile: AttachedBrowserProfile;
   try {
@@ -304,6 +304,8 @@ export async function attachByobDesktop(
     });
     cdp = await target.page.context().newCDPSession(target.page);
   } catch (err) {
+    // The lease goes back, and a tab opened for this session closes with it.
+    if (target) await releaseTarget(attachLeases, sessionId, target);
     await connection.release();
     throw err;
   }

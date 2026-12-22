@@ -1,8 +1,13 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildIncognitoLaunchOptions, buildManagedLaunch } from "./launch-options.js";
+import type { BrowserContext, Page } from "playwright-core";
+import {
+  buildIncognitoLaunchOptions,
+  buildManagedLaunch,
+  finalizeManagedSession,
+} from "./launch-options.js";
 
 // buildManagedLaunch resolves the workspace (and creates it) to derive the
 // default profile dir, so the suite pins it away from the real ~/.browxai.
@@ -61,5 +66,26 @@ describe("buildIncognitoLaunchOptions — background-throttling flags", () => {
 
   it("omits `args` entirely when unset", () => {
     expect(buildIncognitoLaunchOptions("chromium", {})).not.toHaveProperty("args");
+  });
+});
+
+describe("finalizeManagedSession with a storage state the browser refuses", () => {
+  it("closes the browser it was handed and throws the refusal", async () => {
+    const close = vi.fn(async () => undefined);
+    const context = {
+      setStorageState: async () => {
+        throw new Error("invalid cookie");
+      },
+      close,
+    } as unknown as BrowserContext;
+    await expect(
+      finalizeManagedSession(
+        "chromium",
+        { storageState: { cookies: [], origins: [] } },
+        "/tmp/profile",
+        { context, page: {} as Page },
+      ),
+    ).rejects.toThrow("invalid cookie");
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });

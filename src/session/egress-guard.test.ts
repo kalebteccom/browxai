@@ -72,3 +72,56 @@ describe("installEgressGuard fails closed", () => {
     ]);
   });
 });
+
+describe("installEgressGuard and targets that close", () => {
+  /** A browser-level CDP session whose child sessions answer every command. */
+  function browserSession() {
+    const s = new EventEmitter() as EventEmitter & { sent: Array<Record<string, unknown>> };
+    let attached = 0;
+    Object.assign(s, {
+      sent: [],
+      detach: async () => undefined,
+      send: async (method: string, params: Record<string, unknown> = {}) => {
+        s.sent.push({ method, ...params });
+        if (method === "Target.attachToTarget") return { sessionId: `S${++attached}` };
+        if (method === "Target.getTargets") return { targetInfos: [] };
+        if (method === "Target.sendMessageToTarget") {
+          const { id } = JSON.parse(String(params.message)) as { id: number };
+          s.emit("Target.receivedMessageFromTarget", {
+            sessionId: params.sessionId,
+            message: JSON.stringify({ id, result: {} }),
+          });
+        }
+        return {};
+      },
+    });
+    return s;
+  }
+
+  it("forgets the session of a target the browser detached", async () => {
+    const root = browserSession();
+    const page = fakePage();
+    const pageSession = Object.assign(new EventEmitter(), {
+      send: async () => ({ targetInfo: { targetId: "T1", type: "page" } }),
+      detach: async () => undefined,
+    });
+    const ctx = fakeContext([page], async () => pageSession as never);
+    Object.assign(ctx, { browser: () => ({ newBrowserCDPSession: async () => root }) });
+    const guard = await installEgressGuard(new EgressLog(BASE_EGRESS_POLICY, async () => []), {
+      context: ctx,
+      cdp: true,
+    });
+    const worker = { targetId: "W1", type: "service_worker" };
+    root.emit("Target.targetCreated", { targetInfo: worker });
+    const attaches = () => root.sent.filter((m) => m.method === "Target.attachToTarget").length;
+    await vi.waitFor(() => expect(attaches()).toBe(2));
+    await new Promise((r) => setImmediate(r));
+    root.emit("Target.detachedFromTarget", { sessionId: "S2" });
+
+    await guard.dispose();
+    const detached = root.sent
+      .filter((m) => m.method === "Target.detachFromTarget")
+      .map((m) => m.sessionId);
+    expect(detached).toEqual(["S1"]);
+  });
+});

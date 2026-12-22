@@ -83,6 +83,15 @@ describe("WsInteractiveRegistry.install", () => {
     expect(initScripts[0]).toContain("__browxWs");
     expect(initScripts[0]).toBe(WS_PAGE_SCRIPT);
   });
+
+  it("adds the init script once per context, however often it is called", async () => {
+    const reg = new WsInteractiveRegistry();
+    const a = fakePage();
+    const b = fakePage();
+    for (const { page } of [a, a, b, a]) await reg.install(page);
+    expect(a.initScripts).toHaveLength(1);
+    expect(b.initScripts).toHaveLength(1);
+  });
 });
 
 describe("WsInteractiveRegistry.send", () => {

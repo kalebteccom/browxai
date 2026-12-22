@@ -15,6 +15,7 @@
 
 import { describe, it, expect, vi } from "vitest";
 import { textCutFor } from "../util/frame-cap.js";
+import { log } from "../util/logging.js";
 import { SecretRegistry } from "../util/secrets.js";
 import { WorkersRegistry, WORKERS_PAGE_SCRIPT } from "./workers.js";
 import { resolveOriginPolicy } from "../policy/origin.js";
@@ -538,6 +539,31 @@ describe("WorkersRegistry fetch intercepts and resource types", () => {
       expect(removed.skippedExecutable).toBeUndefined();
     },
   );
+
+  it("removes a pattern that takes too long, lets the request through and stops pausing", async () => {
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    try {
+      const reg = new WorkersRegistry();
+      const c = fakeCdp();
+      await reg.addFetchIntercept(c.cdp, { pattern: "**a".repeat(15), response: {} });
+      const call = c.on.mock.calls.find((args) => args[0] === "Fetch.requestPaused");
+      const before = c.sends.length;
+      (call![1] as (e: unknown) => void)({
+        requestId: "r1",
+        request: { url: `https://${"a".repeat(60)}!`, method: "GET" },
+        resourceType: "XHR",
+      });
+      await new Promise((r) => setImmediate(r));
+      expect(c.sends.slice(before).map((s) => s.method)).toEqual([
+        "Fetch.continueRequest",
+        "Fetch.disable",
+      ]);
+      expect(reg.listFetchIntercepts()).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 
   it("reports the replaced interceptor's count on re-add, then starts from zero", async () => {
     const reg = new WorkersRegistry();

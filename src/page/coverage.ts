@@ -139,7 +139,13 @@ export class CoverageTrackerState {
     };
     cdp.on("CSS.styleSheetAdded", onAdded);
     this.onStyleSheetAdded = onAdded;
-    await cdp.send("CSS.startRuleUsageTracking");
+    try {
+      await cdp.send("CSS.startRuleUsageTracking");
+    } catch (err) {
+      // Not running, so no stop would end the JS coverage or take the listener off.
+      await this.stopInternal(cdp);
+      throw err;
+    }
     this.running = true;
     this.startedAt = Date.now();
     return { startedAt: this.startedAt, restarted };

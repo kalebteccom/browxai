@@ -17,6 +17,8 @@ import type { VideoRecorderState } from "../page/video-types.js";
 import type { PermissionPolicy } from "./permission-policy.js";
 import type { NotificationPolicy } from "./notification-policy.js";
 import type { FsPickerPolicy } from "./fs-picker-policy.js";
+import { ProfileClaims } from "./profile-guard.js";
+import { withDeadline } from "../util/deadline.js";
 
 // Barrel re-export — preserve the public surface: every type that used to be
 // declared here stays importable from `./registry.js`.
@@ -40,6 +42,11 @@ export const DEFAULT_SESSION_ID = "default";
 
 /** Maximum closed-session finalized video records retained for post-close `get_video`. */
 const MAX_CLOSED_VIDEO_RECORDS = 64;
+
+/** Longest a reopen waits for the last session of that name to finish closing. Past
+ *  the slowest teardown: a HAR that needs its write deadline, then a browser killed
+ *  after Playwright's 30 seconds. */
+const REOPEN_WAIT_MS = 60_000;
 
 /** The `ask-human` policies a session name held when it last closed. Only the
  *  policies that held something for a human are present. */
@@ -68,6 +75,10 @@ function heldBy(e: SessionEntry): HeldAskHuman | undefined {
   return held;
 }
 
+function closedDuringStart(id: string): Error {
+  return new Error(`session-closed-during-start: session "${id}" was closed while opening.`);
+}
+
 export class SessionRegistry {
   private entries = new Map<string, SessionEntry>();
   /** In-flight creations, so two concurrent first-calls for the same id don't
@@ -88,6 +99,19 @@ export class SessionRegistry {
    *  `closeAll` waits for them here. */
   private closing = new Set<Promise<void>>();
 
+  /** The running teardown of each session name. A reopen waits for it: teardown
+   *  clears what is kept by name (the artifacts directory, grants, the live view),
+   *  so one that overlapped the new session would clear the new session's. */
+  private closingById = new Map<string, Promise<void>>();
+
+  /** The profile directories in use. The factory claims one before it launches; this
+   *  class frees it when the launch fails and when the teardown has ended. */
+  readonly profiles = new ProfileClaims();
+
+  /** Set by `closeAll`. A tool call still in flight then could open a browser that
+   *  nothing closes. */
+  private stopped = false;
+
   constructor(
     private factory: (id: string, spec?: OpenSpec) => Promise<SessionEntry>,
     private teardown: (e: SessionEntry) => Promise<void>,
@@ -104,23 +128,43 @@ export class SessionRegistry {
     }
     const inflight = this.creating.get(id);
     if (inflight) return inflight.promise;
+    if (this.stopped) {
+      throw new Error(`server-stopping: session "${id}" was not opened, the server is stopping.`);
+    }
     // Drop any prior closed-session video record as soon as a reopen begins so a
     // refused or failed open_session never leaves stale video metadata cached.
     this.closedVideos.delete(id);
     let cancelled = false;
-    const p = this.factory(id, this.inheritHeld(id, spec))
+    const create = (): Promise<SessionEntry> =>
+      this.factory(id, this.inheritHeld(id, spec)).catch((err: unknown) => {
+        this.profiles.release(id);
+        throw err;
+      });
+    const last = this.closingById.get(id);
+    const created = last
+      ? this.waitClosed(id, last).then(() => {
+          if (cancelled) throw closedDuringStart(id);
+          return create();
+        })
+      : create();
+    // Only this start's record: a cancelled one can end after a newer start of the
+    // same id has been recorded.
+    const done = (): void => {
+      if (this.creating.get(id)?.promise === p) this.creating.delete(id);
+    };
+    const p: Promise<SessionEntry> = created
       .then(async (e) => {
         if (cancelled) {
-          this.creating.delete(id);
+          done();
           await this.runTeardown(e).catch(() => undefined);
-          throw new Error(`session-closed-during-start: session "${id}" was closed while opening.`);
+          throw closedDuringStart(id);
         }
         this.entries.set(id, e);
-        this.creating.delete(id);
+        done();
         return e;
       })
       .catch((err) => {
-        this.creating.delete(id);
+        done();
         throw err;
       });
     this.creating.set(id, {
@@ -130,6 +174,20 @@ export class SessionRegistry {
       },
     });
     return p;
+  }
+
+  /** Wait for the last teardown of `id`, however it ends. Rejects when it is still
+   *  running after `REOPEN_WAIT_MS`. */
+  private async waitClosed(id: string, last: Promise<void>): Promise<void> {
+    const settled = last.then(
+      () => undefined,
+      () => undefined,
+    );
+    await withDeadline(settled, REOPEN_WAIT_MS, "session-close").catch(() => {
+      throw new Error(
+        `session-still-closing: the last session "${id}" has not finished closing. Try again, or open another session id.`,
+      );
+    });
   }
 
   /** The `ask-human` policies this name held when it last closed, if any. */
@@ -205,7 +263,12 @@ export class SessionRegistry {
   private runTeardown(e: SessionEntry): Promise<void> {
     const running = this.teardown(e);
     this.closing.add(running);
-    const done = (): void => void this.closing.delete(running);
+    this.closingById.set(e.id, running);
+    const done = (): void => {
+      this.closing.delete(running);
+      if (this.closingById.get(e.id) === running) this.closingById.delete(e.id);
+      this.profiles.release(e.id);
+    };
     running.then(done, done);
     return running;
   }
@@ -258,8 +321,10 @@ export class SessionRegistry {
 
   /** Tear down everything (server shutdown), including any in-flight starts and
    *  the teardowns a `close` already began. All of them run at once, so a wedged
-   *  session does not delay the HAR scrub of the next one. Never rejects. */
+   *  session does not delay the HAR scrub of the next one. No session opens after
+   *  it. Never rejects. */
   async closeAll(): Promise<void> {
+    this.stopped = true;
     const inflights = [...this.creating.values()];
     for (const inflight of inflights) inflight.cancel();
     const all = [...this.entries.values()];

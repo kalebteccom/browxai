@@ -76,7 +76,7 @@ import {
   refuseLockedProfile,
   resolveProfileDir,
 } from "../session/profile-guard.js";
-import { closeGuarded } from "../session/guarded-close.js";
+import { bestEffort, closeGuarded } from "../session/guarded-close.js";
 import { teardownCall } from "../util/deadline.js";
 import type { ConfigStore, ResolvedConfig } from "../util/config-store.js";
 import { assertValidProfileName } from "../util/profile-name.js";
@@ -365,9 +365,10 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
         let profileDir: string | undefined;
         if (usesBrowserProfile) {
           profileDir = resolveProfileDir(workspace, spec?.profile);
-          refuseLiveProfile(registry, id, profileDir, spec?.profile);
+          refuseLiveProfile(registry.profiles, id, profileDir, spec?.profile);
           refuseLockedProfile(profileDir, id);
           refuseHeldProfile(registry, caps, id, profileDir, spec);
+          registry.profiles.claim(profileDir, id);
         } else if (spec?.profile) {
           log.warn(
             `session "${id}": ignoring \`profile\` on the "${effectiveEngine}" engine, which ` +
@@ -656,11 +657,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       if (teardownHasCdp) await teardownCall(e.coverage.closeIfRunning(requireCdp(e.session)));
       // workers registry CDP listeners. Detach before CDP closes
       // so we don't race the parent session shutdown.
-      try {
-        e.workers.dispose();
-      } catch {
-        /* best-effort */
-      }
+      bestEffort(() => e.workers.dispose());
       // Replay session teardown BEFORE the CDP/page handle goes away, so the
       // subscription off() calls the abort path issues still land on a live
       // context. Never runs the artifact writer — an abandoned recording
@@ -697,11 +694,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       // Clear session-scoped artifacts on teardown. Best-effort: a stuck
       // rm won't block teardown. Sessions that never wrote an artifact
       // never create the dir, so this is a no-op for them.
-      try {
-        e.artifacts.clear();
-      } catch {
-        /* best-effort */
-      }
+      bestEffort(() => e.artifacts.clear());
     },
   );
   return registry;

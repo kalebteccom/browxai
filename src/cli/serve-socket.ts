@@ -12,6 +12,7 @@ import { createConnection, type Server } from "node:net";
 import { resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { isPipePath } from "../transport/socket-guard.js";
+import { log } from "../util/logging.js";
 import { socketHolder } from "./serve-socket-holder.js";
 
 export { isPipePath };
@@ -178,12 +179,19 @@ export function listenPrivate(
     process.umask(previousMask);
   };
   return new Promise<void>((resolveListen, rejectListen) => {
-    server.once("error", (err) => {
+    const onListenError = (err: Error): void => {
       restoreMask();
       rejectListen(err);
-    });
+    };
+    server.once("error", onListenError);
     server.listen(path, () => {
       restoreMask();
+      server.off("error", onListenError);
+      // A connection the system could not accept (no file descriptor left) is reported
+      // here. The listener goes on, and so do the clients already connected.
+      server.on("error", (err) => {
+        log.warn("browxai serve: could not accept a connection", { error: err.message });
+      });
       resolveListen();
     });
   });
