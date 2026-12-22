@@ -144,6 +144,17 @@ describe("serveExit", () => {
     expect(h.calls()).toBe(1);
   });
 
+  it("lets the first signal after a lost client pass, and exits at once on the next", async () => {
+    const h = harness(hang);
+    h.exit.clientGone("standard input closed");
+    await settle();
+    h.exit.signal("SIGTERM");
+    expect(h.exits).toEqual([]);
+    expect(h.calls()).toBe(1);
+    h.exit.signal("SIGTERM");
+    expect(h.exits).toEqual([0]);
+  });
+
   it("shuts down before it exits 1 on an uncaught exception", async () => {
     let resolve!: () => void;
     const h = harness(() => new Promise<void>((r) => (resolve = r)));

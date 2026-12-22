@@ -24,6 +24,7 @@ import { lockStdoutForMcp } from "./cli/ui/stdio-guard.js";
 import { decideNoArgMode, STDIO_FLAG } from "./cli/menu-guard.js";
 import { actOnChoice, completedOnceFrom, runMenu } from "./cli/menu.js";
 import { resolveCliLang } from "./cli/cli-lang.js";
+import { ClientWatchedStdio } from "./transport/stdio-client-watch.js";
 import { log } from "./util/logging.js";
 import { redactUrlForLog } from "./util/url-sanitizer.js";
 import { resolveConfig } from "./util/config.js";
@@ -288,7 +289,7 @@ async function main(): Promise<void> {
   onShutdownSignals((sig) => exit.signal(sig));
   installCrashGuard(exit);
 
-  await server.start();
+  await server.start(new ClientWatchedStdio(exit.clientGone));
 }
 
 main().catch((err) => {

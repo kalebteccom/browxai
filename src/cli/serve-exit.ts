@@ -74,6 +74,8 @@ export function onShutdownSignals(
 export interface ServeExit {
   /** SIGTERM, SIGINT or (Windows) SIGBREAK arrived. */
   signal: (sig: string) => void;
+  /** The only client of a stdio server went away. */
+  clientGone: (why: string) => void;
   /** An exception nothing caught. Sessions are closed first, so a HAR being recorded is
    *  scrubbed, and the exit is 1, which a job manager restarts. */
   crash: (err: unknown) => void;
@@ -91,6 +93,8 @@ export function serveExit(deps: ServeExitDeps): ServeExit {
   const log = deps.log ?? defaultLog;
   let stopping = false;
   let exited = false;
+  /** The stop began when the client went away, and no signal has come since. */
+  let waitsForSignal = false;
   let cancelBound: (() => void) | undefined;
   let startedAt = 0;
 
@@ -133,12 +137,25 @@ export function serveExit(deps: ServeExitDeps): ServeExit {
   return {
     signal: (sig) => {
       if (exited) return;
+      if (waitsForSignal) {
+        // An MCP client closes standard input, then sends SIGTERM 2 seconds later. That
+        // signal asks for the stop already running, so it does not cut it short.
+        waitsForSignal = false;
+        log.info(`shutdown (${sig}), already stopping`);
+        return;
+      }
       if (stopping) {
         log.info(`shutdown (${sig}) during a stop, exiting now`);
         finish(0);
         return;
       }
       log.info(`shutdown (${sig})`);
+      stopWithin(0);
+    },
+    clientGone: (why) => {
+      if (stopping || exited) return;
+      log.info(`shutdown (the client is gone: ${why})`);
+      waitsForSignal = true;
       stopWithin(0);
     },
     crash: (err) => {
