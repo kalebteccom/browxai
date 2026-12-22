@@ -28,14 +28,15 @@
 #                         The launcher, node binary, and desktop helper always get the
 #                         same list, because release-app.sh requires it.
 #   BROWXAI_NODE_KEYRING  a GnuPG keyring file with the Node.js release keys. When set,
-#                         SHASUMS256.txt is also checked against its published
-#                         signature with gpgv. Without it, only the SHA-256 check runs.
+#                         the release's SHASUMS256.txt is also downloaded, its signature
+#                         checked with gpgv, and its digests compared with the pins.
 #   BROWXAI_KEEP_WORK     set to anything to keep the temporary work directory.
 #
-# Network. One thing only: the pinned Node release, plus its SHASUMS256.txt, from
-# https://nodejs.org/dist. The version is the single line in macos/node-version.txt.
-# Each tarball is checked against the SHA-256 in SHASUMS256.txt for that version
-# before anything is extracted, and only bin/node and LICENSE are taken from it.
+# Network. One thing only: the pinned Node release from https://nodejs.org/dist, plus
+# its SHASUMS256.txt when BROWXAI_NODE_KEYRING is set. The version is the single line
+# in macos/node-version.txt. Each tarball is checked against the SHA-256 committed in
+# packaging/node-pins.json before anything is extracted, and only bin/node and LICENSE
+# are taken from it.
 #
 # This script reads no secret, signs nothing and needs no Apple account. The output
 # is not signed (the launcher carries the linker's ad-hoc signature, node keeps
@@ -130,6 +131,12 @@ done
 # The pinned Node version, one line like 26.13.1.
 NODE_VERSION="$(tr -d '[:space:]' <"$MACOS_DIR/node-version.txt")"
 printf '%s' "$NODE_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "macos/node-version.txt must hold one version like 26.13.1"
+
+# The committed SHA-256 of each darwin tarball, always from this checkout.
+NODE_PINS="$REPO_ROOT/packaging/node-pins.json"
+[ -f "$NODE_PINS" ] || die "missing $NODE_PINS"
+node_pin() { plutil -extract "$1" raw -o - "$NODE_PINS" 2>/dev/null; }
+[ "$(node_pin version)" = "$NODE_VERSION" ] || die "packaging/node-pins.json does not pin Node $NODE_VERSION, the version in macos/node-version.txt"
 
 # Source tree.
 SRC_REQ="${BROWXAI_SOURCE_DIR:-$REPO_ROOT}"
@@ -244,20 +251,22 @@ fetch() {
     --tlsv1.2 --max-time 900 --output "$2" "$1"
 }
 
-step "Downloading Node v$NODE_VERSION and checking it against SHASUMS256.txt"
+step "Downloading Node v$NODE_VERSION and checking it against packaging/node-pins.json"
 DL="$WORK/download"
 mkdir "$DL"
 NODE_BASE_URL="https://nodejs.org/dist/v$NODE_VERSION"
-fetch "$NODE_BASE_URL/SHASUMS256.txt" "$DL/SHASUMS256.txt" || die "could not download $NODE_BASE_URL/SHASUMS256.txt"
 
+# SHASUMS256.txt comes from the same server as the tarballs, so it says something
+# only when its signature is checked.
 if [ -n "${BROWXAI_NODE_KEYRING:-}" ]; then
   command -v gpgv >/dev/null 2>&1 || die "BROWXAI_NODE_KEYRING is set and gpgv is not installed"
   [ -f "$BROWXAI_NODE_KEYRING" ] || die "BROWXAI_NODE_KEYRING is not a file: $BROWXAI_NODE_KEYRING"
+  fetch "$NODE_BASE_URL/SHASUMS256.txt" "$DL/SHASUMS256.txt" || die "could not download $NODE_BASE_URL/SHASUMS256.txt"
   fetch "$NODE_BASE_URL/SHASUMS256.txt.sig" "$DL/SHASUMS256.txt.sig" || die "could not download SHASUMS256.txt.sig"
   gpgv --keyring "$BROWXAI_NODE_KEYRING" "$DL/SHASUMS256.txt.sig" "$DL/SHASUMS256.txt" 2>/dev/null || die "the signature on SHASUMS256.txt does not verify against BROWXAI_NODE_KEYRING"
   printf 'SHASUMS256.txt signature verifies\n'
 else
-  note "SHASUMS256.txt signature not checked (set BROWXAI_NODE_KEYRING to check it)"
+  note "Node release signature not checked, only the committed pin (set BROWXAI_NODE_KEYRING to check it too)"
 fi
 
 NODE_LICENSE=""
@@ -265,13 +274,17 @@ for arch in $ARCH_LIST; do
   narch="$(node_arch_name "$arch")"
   stem="node-v$NODE_VERSION-darwin-$narch"
   tarball="$stem.tar.gz"
+  [ "$(node_pin "tarballs.darwin-$narch.filename")" = "$tarball" ] || die "packaging/node-pins.json has no entry for $tarball"
+  want="$(node_pin "tarballs.darwin-$narch.sha256")" || die "packaging/node-pins.json has no SHA-256 for $tarball"
+  printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$' || die "the SHA-256 for $tarball in packaging/node-pins.json is malformed"
+  if [ -n "${BROWXAI_NODE_KEYRING:-}" ]; then
+    signed="$(awk -v f="$tarball" '$2 == f { print $1 }' "$DL/SHASUMS256.txt")"
+    [ "$signed" = "$want" ] || die "the signed SHASUMS256.txt and packaging/node-pins.json disagree about $tarball"
+  fi
   fetch "$NODE_BASE_URL/$tarball" "$DL/$tarball" || die "could not download $NODE_BASE_URL/$tarball"
-  want="$(awk -v f="$tarball" '$2 == f { print $1 }' "$DL/SHASUMS256.txt")"
-  [ "$(printf '%s\n' "$want" | grep -c .)" -eq 1 ] || die "SHASUMS256.txt has no single entry for $tarball"
-  printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$' || die "the SHA-256 for $tarball in SHASUMS256.txt is malformed"
   have="$(shasum -a 256 "$DL/$tarball" | cut -d' ' -f1)"
-  [ "$have" = "$want" ] || die "the SHA-256 of $tarball does not match SHASUMS256.txt. Nothing was extracted."
-  printf '%s: SHA-256 matches\n' "$tarball"
+  [ "$have" = "$want" ] || die "the SHA-256 of $tarball does not match packaging/node-pins.json. Nothing was extracted."
+  printf '%s: SHA-256 matches the pin\n' "$tarball"
 
   # Each archive goes into its own new directory, and only two members are taken.
   ex="$WORK/node-$arch"
@@ -287,9 +300,9 @@ for arch in $ARCH_LIST; do
   chmod 755 "$WORK/node-bin-$arch"
   [ -n "$NODE_LICENSE" ] || NODE_LICENSE="$ex/$stem/LICENSE"
 
-  # The binary came from the official archive and matched its digest, so running it
-  # is fine. Only the host architecture can run. A version mismatch means the pin
-  # file and SHASUMS256.txt disagree about what they describe.
+  # The binary matched the committed digest, so running it is fine. Only the host
+  # architecture can run. A version mismatch means the pin file's digest belongs to
+  # another release than its version.
   if [ "$arch" = "$(uname -m)" ]; then
     out="$(run_with_timeout 10 "$WORK/node-bin-$arch" --version 2>/dev/null)" || die "the $arch node binary did not run"
     [ "$out" = "v$NODE_VERSION" ] || die "the $arch node binary reports '$out', expected v$NODE_VERSION"
@@ -547,7 +560,7 @@ cat >>"$RES/THIRD_PARTY_NOTICES.md" <<EOF
 
 ## Node.js runtime bundled in this app
 
-- Node.js v$NODE_VERSION, the official darwin build from https://nodejs.org/dist/v$NODE_VERSION/, checked against the SHA-256 in the published SHASUMS256.txt. Release builds re-sign it with the app's identity and change nothing else.
+- Node.js v$NODE_VERSION, the official darwin build from https://nodejs.org/dist/v$NODE_VERSION/, checked against the SHA-256 committed in packaging/node-pins.json. Release builds re-sign it with the app's identity and change nothing else.
 - Architectures: $ARCH_LIST
 - Licence: node-LICENSE, next to this file.
 - The cloud helper, when this build embeds one, is listed in bundled-helpers.json.
