@@ -69,6 +69,7 @@ surface" covers.
 
 ### Fixed
 
+- The `rowKey` of `find` and `text_search` results shows whitespace collapsed, as `rowText` does, and a registered secret in it is masked first.
 - A session on a browser browxai launched keeps its egress guard until that browser has closed when the open fails partway.
 - A registered secret of 6 characters or more that holds line breaks or repeated spaces is also masked with each run of whitespace written as one space, in every tool result. Before, a result that shows element text on one line showed such a value.
 - A registered secret that holds a newline or several spaces is masked in the `rowText` of `find` and `text_search` results. Before, the row text collapsed the whitespace first, so the value no longer matched the mask.

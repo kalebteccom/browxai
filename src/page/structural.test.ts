@@ -247,7 +247,17 @@ describe("a registered value whose whitespace the row text collapses", () => {
     secrets.register({ name: "PHRASE", value: "correct horse" });
     const cell = n("cell", "correct \n horse");
     annotateStructuralContext(n("table", "T", [n("row", undefined, [cell])]));
-    expect(maskedContext(cell.context!, textCutFor(secrets)).rowText).toBe("<PHRASE>");
+    const masked = maskedContext(cell.context!, textCutFor(secrets));
+    expect(masked).toMatchObject({ rowKey: "<PHRASE>", rowText: "<PHRASE>" });
+  });
+
+  it("is masked in the rowKey too, whose whitespace collapses the same way", () => {
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "PHRASE", value: "correct\nhorse" });
+    const cell = n("cell", "id  correct\nhorse");
+    annotateStructuralContext(n("table", "T", [n("row", undefined, [cell])]));
+    expect(cell.context!.rowKey).toBe("id correct horse");
+    expect(maskedContext(cell.context!, textCutFor(secrets)).rowKey).toBe("id <PHRASE>");
   });
 
   it("is masked across the 200-character cut", () => {

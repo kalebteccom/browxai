@@ -45,7 +45,7 @@ export function maskedContext(ctx: StructuralContext, cut: TextCut): StructuralC
   const maskAndCollapse = (text: string): string => mask(collapse(mask(text)));
   const out: StructuralContext = { ...ctx };
   const key = rowKeyOf(row);
-  if (key) out.rowKey = clipMasked(key, ROW_KEY_MAX, mask, { marker: "…" });
+  if (key) out.rowKey = clipMasked(key, ROW_KEY_MAX, maskAndCollapse, { marker: "…" });
   const read = readRowText(row, ROW_TEXT_MASK_READ + cut.slack);
   if (read.text) {
     out.rowText = clipMasked(read.text, ROW_TEXT_MAX, maskAndCollapse, {
@@ -210,7 +210,7 @@ function shownRow(row: Row): NonNullable<Row["shown"]> {
   const read = readRowText(row, ROW_TEXT_READ);
   const rowText = clipMasked(read.text, ROW_TEXT_MAX, collapse, { marker: "…", cut: read.cut });
   return {
-    rowKey: key && clipMasked(key, ROW_KEY_MAX, null, { marker: "…" }),
+    rowKey: key && clipMasked(key, ROW_KEY_MAX, collapse, { marker: "…" }),
     rowText,
     differs: rowText !== read.text || (key?.length ?? 0) > ROW_KEY_MAX,
   };
