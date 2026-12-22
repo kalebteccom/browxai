@@ -20,6 +20,17 @@ describe("installCrashGuard", () => {
     expect(g.error.mock.calls[0]![1].error).toContain("Target closed");
   });
 
+  it("logs no URL query, fragment or userinfo", () => {
+    const g = guard();
+    const url = "https://bob:hunter2@app.example/cb?code=s3cret#tok";
+    g.target.emit("unhandledRejection", new Error(`page.goto: failed at ${url}`));
+    g.target.emit("unhandledRejection", `failed at ${url}`);
+    for (const [, fields] of g.error.mock.calls) {
+      expect(fields.error).toContain("https://app.example/cb");
+      expect(fields.error).not.toMatch(/hunter2|s3cret|tok/);
+    }
+  });
+
   it("stops logging rejections past the limit, and says so on the last one", () => {
     const g = guard();
     for (let i = 0; i < MAX_LOGGED_REJECTIONS + 50; i++) g.target.emit("unhandledRejection", i);

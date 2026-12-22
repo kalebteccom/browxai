@@ -30,6 +30,7 @@
 
 import { unfinishedHarRecordings } from "../page/har-active.js";
 import { log as defaultLog } from "../util/logging.js";
+import { sanitizeUrlsInText } from "../util/url-sanitizer.js";
 
 export const SIGNAL_EXIT_BOUND_MS = 35_000;
 
@@ -83,9 +84,10 @@ export interface ServeExit {
   drain: (code: number) => void;
 }
 
-/** An error as one log field, with the stack when it has one. */
+/** An error as one log field, with the stack when it has one. A browser error can quote
+ *  the page's URL, so URLs lose their query, fragment and userinfo. */
 export function errorText(err: unknown): string {
-  return err instanceof Error ? (err.stack ?? err.message) : String(err);
+  return sanitizeUrlsInText(err instanceof Error ? (err.stack ?? err.message) : String(err));
 }
 
 export function serveExit(deps: ServeExitDeps): ServeExit {
@@ -126,7 +128,7 @@ export function serveExit(deps: ServeExitDeps): ServeExit {
       () => finish(code),
       (err: unknown) => {
         log.error(`shutdown failed; the server exits ${code}`, {
-          error: err instanceof Error ? err.message : String(err),
+          error: sanitizeUrlsInText(err instanceof Error ? err.message : String(err)),
           ms: clock.now() - startedAt,
         });
         finish(code);

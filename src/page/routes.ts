@@ -16,6 +16,7 @@
 
 import type { Page, Route } from "playwright-core";
 import { log } from "../util/logging.js";
+import { sanitizeUrlsInText } from "../util/url-sanitizer.js";
 import { isDataResourceType } from "./fulfil-policy.js";
 import type {
   RouteInstalled,
@@ -68,7 +69,7 @@ export async function answerRoute(route: Route, answer: () => Promise<void>): Pr
     await answer();
   } catch (err) {
     log.warn("route: could not answer a request, so it was aborted", {
-      error: err instanceof Error ? err.message : String(err),
+      error: sanitizeUrlsInText(err instanceof Error ? err.message : String(err)),
     });
     await route.abort().catch(() => undefined);
   }
