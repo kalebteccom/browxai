@@ -17,6 +17,7 @@ import type { VideoRecorderState } from "../page/video-types.js";
 import type { PermissionPolicy } from "./permission-policy.js";
 import type { NotificationPolicy } from "./notification-policy.js";
 import type { FsPickerPolicy } from "./fs-picker-policy.js";
+import { ProfileClaims } from "./profile-guard.js";
 import { withDeadline } from "../util/deadline.js";
 
 // Barrel re-export — preserve the public surface: every type that used to be
@@ -103,6 +104,10 @@ export class SessionRegistry {
    *  so one that overlapped the new session would clear the new session's. */
   private closingById = new Map<string, Promise<void>>();
 
+  /** The profile directories in use. The factory claims one before it launches; this
+   *  class frees it when the launch fails and when the teardown has ended. */
+  readonly profiles = new ProfileClaims();
+
   /** Set by `closeAll`. A tool call still in flight then could open a browser that
    *  nothing closes. */
   private stopped = false;
@@ -130,7 +135,11 @@ export class SessionRegistry {
     // refused or failed open_session never leaves stale video metadata cached.
     this.closedVideos.delete(id);
     let cancelled = false;
-    const create = (): Promise<SessionEntry> => this.factory(id, this.inheritHeld(id, spec));
+    const create = (): Promise<SessionEntry> =>
+      this.factory(id, this.inheritHeld(id, spec)).catch((err: unknown) => {
+        this.profiles.release(id);
+        throw err;
+      });
     const last = this.closingById.get(id);
     const created = last
       ? this.waitClosed(id, last).then(() => {
@@ -138,19 +147,24 @@ export class SessionRegistry {
           return create();
         })
       : create();
-    const p = created
+    // Only this start's record: a cancelled one can end after a newer start of the
+    // same id has been recorded.
+    const done = (): void => {
+      if (this.creating.get(id)?.promise === p) this.creating.delete(id);
+    };
+    const p: Promise<SessionEntry> = created
       .then(async (e) => {
         if (cancelled) {
-          this.creating.delete(id);
+          done();
           await this.runTeardown(e).catch(() => undefined);
           throw closedDuringStart(id);
         }
         this.entries.set(id, e);
-        this.creating.delete(id);
+        done();
         return e;
       })
       .catch((err) => {
-        this.creating.delete(id);
+        done();
         throw err;
       });
     this.creating.set(id, {
@@ -253,6 +267,7 @@ export class SessionRegistry {
     const done = (): void => {
       this.closing.delete(running);
       if (this.closingById.get(e.id) === running) this.closingById.delete(e.id);
+      this.profiles.release(e.id);
     };
     running.then(done, done);
     return running;

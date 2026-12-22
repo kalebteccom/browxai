@@ -3,6 +3,15 @@
 
 import type { SessionEntry } from "./session-entry-types.js";
 
+/** Run a clean-up step whose failure must not stop the ones after it. */
+export function bestEffort(step: () => void): void {
+  try {
+    step();
+  } catch {
+    // The teardown goes on.
+  }
+}
+
 /** Close `e`'s browser and take its egress guard off. The page is live until
  *  the close, so the guard stays on it until then. An attached session gives
  *  its tab back to the user's browser, so there the guard comes off just before
