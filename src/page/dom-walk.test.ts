@@ -66,6 +66,45 @@ describe("DOM-walk names over the 120-character cap", () => {
   });
 });
 
+describe("DOM-walk names read from text content", () => {
+  /** The name the page script gives one `div` holding `textContent`. */
+  async function nameOf(textContent: string, title: string): Promise<string> {
+    const el = {
+      nodeType: 1,
+      tagName: "DIV",
+      id: "",
+      isConnected: true,
+      parentElement: null,
+      textContent,
+      getBoundingClientRect: () => ({ width: 1, height: 1 }),
+      getAttribute: (a: string) => (a === "title" ? title : null),
+      hasAttribute: () => false,
+    };
+    const [e] = await runDomWalkViaExecute(async (body, args) => {
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const page = new Function(
+        "document",
+        "getComputedStyle",
+        `return function () { ${body} }`,
+      ) as (document: unknown, style: unknown) => (...a: unknown[]) => unknown;
+      return page({ querySelectorAll: () => [el] }, () => ({}))(...args);
+    });
+    return e!.name;
+  }
+
+  it("uses text that collapses to 120 characters or fewer, however long it was", async () => {
+    const text = "a".repeat(119);
+    expect(await nameOf(`  \n${text}${" ".repeat(5000)}b `, "t")).toBe("t");
+    expect(await nameOf(`${" ".repeat(5000)}${text}\n\t `, "t")).toBe(text);
+    expect(await nameOf("a".repeat(120), "t")).toBe("a".repeat(120));
+  });
+
+  it("falls back to the title past 120 characters", async () => {
+    expect(await nameOf("a".repeat(121), "t")).toBe("t");
+    expect(await nameOf("word ".repeat(10_000), "t")).toBe("t");
+  });
+});
+
 describe("DOM-walk entries are checked on the server", () => {
   const walk = (raw: unknown, maxEntries?: number) =>
     runDomWalkViaExecute(async () => raw, maxEntries === undefined ? {} : { maxEntries });
