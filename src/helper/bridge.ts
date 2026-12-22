@@ -27,6 +27,7 @@
 import { randomBytes } from "node:crypto";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import { BROWX_PAGE_STUB, HUMAN_WORLD, browxHumanScript } from "./browx-page.js";
+import { abortReason } from "./abort-reason.js";
 import { HumanControl } from "./human-control.js";
 import type {
   OperatorAnswer,
@@ -78,37 +79,6 @@ export interface AwaitSignalOptions {
   /** Let an `abort` signal with this wait's ticket end it with `HUMAN_ABORTED`.
    *  Off for the confirm hooks and policies, which keep their own answer set. */
   abortable?: boolean;
-}
-
-/** The longest cancel reason carried into an error, after cleaning. */
-const MAX_ABORT_REASON = 200;
-
-/** How much of a raw cancel reason is read at all. */
-const MAX_ABORT_REASON_INPUT = 800;
-
-/** C0, DEL, C1, the line and paragraph separators, and the bidi embedding,
- *  override and isolate controls: none belongs in a one-line reason, and the
- *  bidi ones can reorder how the agent's transcript shows it. */
-function isHiddenControl(code: number): boolean {
-  return (
-    code < 0x20 ||
-    (code >= 0x7f && code <= 0x9f) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2066 && code <= 0x2069)
-  );
-}
-
-/** A person's cancel reason, made one short line. */
-function abortReason(data: unknown): string {
-  // Cut before splitting, so a huge reason costs nothing.
-  const raw = typeof data === "string" ? data.slice(0, MAX_ABORT_REASON_INPUT) : "";
-  const printable = Array.from(raw, (ch) => (isHiddenControl(ch.charCodeAt(0)) ? " " : ch)).join(
-    "",
-  );
-  const line = printable.replace(/ +/g, " ").trim().slice(0, MAX_ABORT_REASON);
-  return line.length > 0 ? line : "the person cancelled the prompt";
 }
 
 function cancelledError(): Error {
@@ -188,6 +158,8 @@ export class BrowxBridge {
   private waiters: Waiter[] = [];
   private channels = new Map<Page, PageChannel>();
   private detached = false;
+  /** Takes the new-page listener off the context, which outlives an attached session. */
+  private offPages: () => void = () => undefined;
   /** Random per bridge, so two bridges on one browser never read each other's
    *  calls, and a page cannot guess the name to probe for it. */
   private readonly binding = `__browx_human_${randomBytes(12).toString("hex")}`;
@@ -259,7 +231,7 @@ export class BrowxBridge {
       await page.evaluate(BROWX_PAGE_STUB).catch(() => undefined);
       await this.wirePage(page);
     }
-    context.on("page", (page) => {
+    const onPage = (page: Page): void => {
       void (async () => {
         if (root) {
           const opener = await page.opener().catch(() => null);
@@ -268,7 +240,9 @@ export class BrowxBridge {
         page.evaluate(BROWX_PAGE_STUB).catch(() => undefined);
         await this.wirePage(page);
       })();
-    });
+    };
+    context.on("page", onPage);
+    this.offPages = () => void context.off("page", onPage);
   }
 
   /** Install the isolated-world channel on one page. Leaves the page without a
@@ -336,6 +310,11 @@ export class BrowxBridge {
       await cdp.detach().catch(() => undefined);
       return;
     }
+    if (this.detached) {
+      // The session closed while this page was being wired, so `detach` did not see it.
+      await cdp.detach().catch(() => undefined);
+      return;
+    }
     this.channels.set(page, channel);
     page.on("close", () => {
       this.channels.delete(page);
@@ -377,6 +356,7 @@ export class BrowxBridge {
   /** Stop listening, reject outstanding waiters, and drop the CDP sessions. */
   async detach(): Promise<void> {
     this.detached = true;
+    this.offPages();
     this.operatorAbort.abort();
     await teardownCall(this.control.dispose());
     for (const w of this.waiters.splice(0)) {

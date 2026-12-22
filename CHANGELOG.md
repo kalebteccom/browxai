@@ -69,6 +69,7 @@ surface" covers.
 
 ### Fixed
 
+- Closing an attached session removes its dialog, download, console and new-page listeners from your Chrome, and an attached session that fails to open removes them too. Before, while another attached session kept the connection open, the closed one went on answering dialogs with its own policy and cancelling downloads.
 - The egress guard forgets a page or worker once it closes. Before, a long session kept an entry for each one it had ever opened.
 - A `perf_start` or `coverage_start` the browser refuses removes the event listeners it added and stops the coverage it began, and `perf_stop`, `layout_thrash_trace` and `perf_audit` clear their 30-second timer.
 - Closing a session with `recordVideo` removes Playwright's own copy of the video from `<workspace>/videos/.staging/` once yours is written. Before, every recording stayed on disk twice.

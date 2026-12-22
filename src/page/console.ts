@@ -2,7 +2,7 @@
 // Always-on (cheap); ActionResult slices the "since action started" view; the
 // `console_read` MCP tool exposes the buffer.
 
-import type { Page } from "playwright-core";
+import type { ConsoleMessage as PageConsoleMessage, Page } from "playwright-core";
 import { sanitizeUrlsInText } from "../util/url-sanitizer.js";
 import { capMasked, PLAIN_CUT, textCutFor, type TextCut } from "../util/frame-cap.js";
 import type { SecretRegistry } from "../util/secrets.js";
@@ -54,19 +54,26 @@ export class ConsoleBuffer {
     return textCutFor(this.secrets);
   }
 
-  attach(page: Page): void {
-    page.on("console", (m) => {
+  /** Record `page`'s console and errors. Returns the call that stops it. */
+  attach(page: Page): () => void {
+    const onConsole = (m: PageConsoleMessage): void => {
       this.msgs.push({
         ts: Date.now(),
         type: m.type(),
         text: capConsoleText(m.text(), this.cut()),
       });
       if (this.msgs.length > this.cap) this.msgs.shift();
-    });
-    page.on("pageerror", (err) => {
+    };
+    const onError = (err: Error): void => {
       this.errs.push({ ts: Date.now(), text: capConsoleText(err.message, this.cut()) });
       if (this.errs.length > this.cap) this.errs.shift();
-    });
+    };
+    page.on("console", onConsole);
+    page.on("pageerror", onError);
+    return () => {
+      page.off("console", onConsole);
+      page.off("pageerror", onError);
+    };
   }
 
   /** Ingest a console entry from a NON-Playwright source — the safari engine has

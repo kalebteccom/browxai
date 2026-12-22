@@ -137,6 +137,10 @@ export interface SessionNetworkRole {
   /** The egress guard installed on this session's browser, to dispose when
    *  the session closes or its browser is replaced. */
   egressGuard?: { dispose(): Promise<void> };
+  /** Takes this session's listeners off the browser context and its page. Set by the
+   *  Playwright post-wire, and run when an attached session closes: the user's browser
+   *  goes on, and the listeners would answer its dialogs and cancel its downloads. */
+  unwire?: () => void;
   // `routes: RouteRegistry` used to sit here. A route is a handler installed on
   // an engine handle, so the registry belongs to the engine's NetworkSubstrate
   // and lives there now; the three `route_*` handlers reached it by passing

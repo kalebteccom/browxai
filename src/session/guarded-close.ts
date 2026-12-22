@@ -19,13 +19,16 @@ export function bestEffort(step: () => void): void {
  *  browxai launched is guarded until it is gone, and the dispose then only
  *  clears the guard's state. Never throws. */
 export async function closeGuarded(
-  e: Pick<SessionEntry, "mode" | "session" | "egressGuard">,
+  e: Pick<SessionEntry, "mode" | "session" | "egressGuard" | "unwire">,
 ): Promise<void> {
   const disposeGuard = async (): Promise<void> => {
     await e.egressGuard?.dispose().catch(() => undefined);
     e.egressGuard = undefined;
   };
-  if (e.mode === "attached") await disposeGuard();
+  if (e.mode === "attached") {
+    bestEffort(() => e.unwire?.());
+    await disposeGuard();
+  }
   await e.session.close().catch(() => undefined);
   await disposeGuard();
 }

@@ -24,6 +24,7 @@
 // explicitly keeps each server's post-wire bound to its own boundary. The
 // per-session policy states + bridge are read off the SessionEntry.
 
+import type { Page } from "playwright-core";
 import { log } from "../util/logging.js";
 import type { SessionEntry } from "./registry.js";
 import type { BrowserSession } from "./types.js";
@@ -78,6 +79,28 @@ export async function installSessionEgressGuard(
  *  every context attach completes before the session is handed to a tool call —
  *  byte-identical to the pre-relocation inline awaits. */
 export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps): Promise<void> {
+  const offs: Array<() => void> = [];
+  entry.unwire = () => {
+    for (const off of offs.splice(0)) off();
+  };
+  try {
+    await wire(entry, deps, offs);
+  } catch (err) {
+    // The session does not open. An attached browser goes on without it, so what was
+    // wired comes off here.
+    entry.unwire();
+    await entry.bridge.detach().catch(() => undefined);
+    await entry.egressGuard?.dispose().catch(() => undefined);
+    entry.egressGuard = undefined;
+    throw err;
+  }
+}
+
+async function wire(
+  entry: SessionEntry,
+  deps: PostWireDeps,
+  offs: Array<() => void>,
+): Promise<void> {
   const { caps, configStore, workspace } = deps;
   const sess = entry.session;
   const ctx = requirePage(sess).context();
@@ -89,7 +112,7 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
 
   // console — attach to the current + future pages. (Safari's console arrives
   // over BiDi in its own post-wire; every Playwright engine attaches here.)
-  entry.console.attach(requirePage(sess));
+  offs.push(entry.console.attach(requirePage(sess)));
 
   // human channel — `__browx` in a CDP isolated world the page cannot reach.
   // An attached session shares its browser context with other sessions, so it
@@ -99,7 +122,7 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
   entry.humanWatch = (until) => startUntilWatch(requirePage(entry.session), until);
 
   // dialog policy — install per-page on current + future pages.
-  attachDialogPolicy(ctx, entry.dialog, entry.secrets);
+  offs.push(attachDialogPolicy(ctx, entry.dialog, entry.secrets));
 
   // permission policy — install per-context binding + init-script wrappers, plus
   // the CDP baseline (Browser.setPermission per supported name). The ask-human
@@ -188,7 +211,7 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
 
   // Per-session download capture — always attach the context listener; when
   // capture is off it just discards Playwright's temp file.
-  attachDownloadCapture(ctx, entry.downloads);
+  offs.push(attachDownloadCapture(ctx, entry.downloads));
 
   // resolve overlay selectors fresh per session so a
   // `set_config({hideOverlaySelectors})` applies without a server restart.
@@ -208,7 +231,7 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
   // Per-session device-emulation: attach the synthetic Web Bluetooth/USB/HID
   // catalogs + the per-page reapply of locale/timezone/UA overrides.
   await attachDeviceEmulation(ctx, entry.webDeviceEmulation, entry.secrets).catch(() => undefined);
-  ctx.on("page", (newPage) => {
+  const onPage = (newPage: Page): void => {
     // Best-effort: a new tab fires here. Create its own CDP session to route
     // locale/timezone/UA overrides. Errors swallowed — re-apply never breaks a
     // navigation.
@@ -220,7 +243,9 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
         /* best-effort */
       }
     })().catch(() => undefined);
-  });
+  };
+  ctx.on("page", onPage);
+  offs.push(() => void ctx.off("page", onPage));
 
   // ws-interactive — install the page-side WS wrapper EAGERLY (capability-gated
   // on `action`) so a page that constructs `new WebSocket(...)` during initial
