@@ -69,6 +69,7 @@ surface" covers.
 
 ### Fixed
 
+- Reopening a session id while its last session is still closing waits for that close. Before, the old session's clean-up could delete the new session's artifacts and drop its approvals and live view. A tool call that is still running when the server stops no longer opens a browser.
 - A `route`, `route_queue` or `open_session({ hars })` interception that the browser refuses (a `status` it does not accept, a content type with a line break) aborts that request and logs why. Before, the refusal was an unhandled rejection and ended the server with every session in it.
 - A clipboard tool, password manager CLI or Windows pipe helper that quits before it reads its input no longer ends the server. The call reports the exit code.
 - A bounding-box probe (`snapshot`, `find`, `inspect`, screenshots) releases the page object it resolved. Before, each probe left one behind that kept its element in the page's memory until the next navigation.

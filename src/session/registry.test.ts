@@ -218,6 +218,67 @@ describe("SessionRegistry", () => {
     expect(teardown).toHaveBeenCalledTimes(1);
   });
 
+  it("a reopen waits for the teardown of the same name, and other names do not", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const steps: string[] = [];
+    const reg = new SessionRegistry(
+      async (id) => {
+        steps.push(`open ${id}`);
+        return fakeEntry(id);
+      },
+      async (e) => {
+        await held;
+        steps.push(`closed ${e.id}`);
+      },
+    );
+    const first = await reg.get("s");
+    const closing = reg.close("s");
+    const reopened = reg.get("s");
+    await reg.get("other");
+    expect(steps).toEqual(["open s", "open other"]);
+    release();
+    await closing;
+    expect(await reopened).not.toBe(first);
+    expect(steps).toEqual(["open s", "open other", "closed s", "open s"]);
+  });
+
+  it("a reopen goes ahead after a teardown that failed", async () => {
+    const reg = new SessionRegistry(
+      async (id) => fakeEntry(id),
+      async () => {
+        throw new Error("close failed");
+      },
+    );
+    await reg.get("s");
+    const closing = reg.close("s");
+    const reopened = reg.get("s");
+    await expect(closing).rejects.toThrow("close failed");
+    expect((await reopened).id).toBe("s");
+  });
+
+  it("closing a name whose reopen still waits opens nothing", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const factory = vi.fn(async (id: string) => fakeEntry(id));
+    const reg = new SessionRegistry(factory, () => held);
+    await reg.get("s");
+    const closing = reg.close("s");
+    const reopened = expect(reg.get("s")).rejects.toThrow(/^session-closed-during-start/);
+    const second = reg.close("s");
+    release();
+    await Promise.all([closing, second, reopened]);
+    expect(factory).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens no session once closeAll() has run", async () => {
+    const factory = vi.fn(async (id: string) => fakeEntry(id));
+    const reg = new SessionRegistry(factory, async () => undefined);
+    await reg.closeAll();
+    await expect(reg.get("late")).rejects.toThrow(/^server-stopping/);
+    expect(factory).not.toHaveBeenCalled();
+  });
+
   it("passes the OpenSpec through to the factory on creation only", async () => {
     const factory = vi.fn(async (id: string) => fakeEntry(id));
     const reg = new SessionRegistry(factory, async () => undefined);
