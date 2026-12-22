@@ -19,6 +19,7 @@
 // both. A lookup whose caller gave up never runs. Failures are never cached;
 // answers are, briefly.
 
+import { trimTrailingDots } from "../util/trailing-dots.js";
 import { readFileSync } from "node:fs";
 import { lookup as dnsLookup, Resolver } from "node:dns/promises";
 import {
@@ -56,7 +57,7 @@ export function parseHostsFile(text: string): Map<string, string[]> {
     const [address, ...names] = raw.replace(/#.*$/, "").trim().split(/\s+/);
     if (!address || names.length === 0) continue;
     for (const name of names) {
-      const key = name.toLowerCase().replace(/\.+$/, "");
+      const key = trimTrailingDots(name.toLowerCase());
       out.set(key, [...(out.get(key) ?? []), address]);
     }
   }
@@ -218,7 +219,7 @@ export function egressLookup(deps: LookupDeps = {}): HostLookup {
     }
   };
   return async (host) => {
-    const key = host.toLowerCase().replace(/\.+$/, "");
+    const key = trimTrailingDots(host.toLowerCase());
     const mapped = fromHosts(key);
     if (mapped) return mapped;
     const hit = cache.get(host);

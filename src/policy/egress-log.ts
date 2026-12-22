@@ -3,6 +3,7 @@
 // so far. The browser wiring (`session/egress-guard.ts`) writes refusals here;
 // the navigation tools and the ActionResult read them.
 
+import { trimTrailingDots } from "../util/trailing-dots.js";
 import {
   networkUrl,
   refusalLine,
@@ -31,7 +32,8 @@ const RESET_WAIT_MS = 3000;
 
 /** The caught-host key of a network URL: host and port, without the trailing
  *  dots of an absolute name, so `a.example.` and `a.example` share an entry. */
-const caughtKey = (url: URL): string => url.host.replace(/\.+(?=:\d+$|$)/, "");
+const caughtKey = (url: URL): string =>
+  `${trimTrailingDots(url.hostname)}${url.port ? `:${url.port}` : ""}`;
 
 export class EgressLog {
   private refusals: Refusal[] = [];

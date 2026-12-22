@@ -14,6 +14,8 @@
 // `0xa9.0xfe.0xa9.0xfe` and `0251.0376.0251.0376` all mean 169.254.169.254
 // even when they did not come through `new URL`.
 
+import { trimTrailingDots } from "../util/trailing-dots.js";
+
 /** Why an address is refused in every deployment. */
 export const METADATA_OR_LINK_LOCAL = "cloud-metadata or link-local";
 
@@ -192,11 +194,12 @@ function ipv6Class(g: number[], denyPrivate: boolean): AddressClass | null {
 
 /** A hostname as compared here: lowercase, brackets and trailing dots removed. */
 export function normaliseHost(hostname: string): string {
-  return hostname
-    .trim()
-    .toLowerCase()
-    .replace(/^\[|\]$/g, "")
-    .replace(/\.+$/, "");
+  return trimTrailingDots(
+    hostname
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/g, ""),
+  );
 }
 
 /** One spelling per address: dotted IPv4, eight lowercase hex IPv6 groups, or
