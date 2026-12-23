@@ -3732,6 +3732,9 @@
   <data name="prompt.human.choose.lead" xml:space="preserve">
     <value>Tu elección se enviará al agente. Haz clic en Cancelar para omitir.</value>
   </data>
+  <data name="prompt.human.choose.placeholder" xml:space="preserve">
+    <value>Elige una opción</value>
+  </data>
   <data name="prompt.human.input.title" xml:space="preserve">
     <value>Un agente de IA te pide escribir una respuesta</value>
   </data>

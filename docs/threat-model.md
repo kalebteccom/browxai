@@ -895,7 +895,8 @@ here:
 - **The `await_human` kinds.** `acknowledge` has OK and Abort; `confirm` has No
   (the default) and Yes; `choose` shows up to three choices as numbered buttons
   after Cancel, and four to 32 in a numbered pop-up menu with Cancel (the
-  default) and Choose; `input` has a text field with OK and Cancel. Escape aborts
+  default) and Choose, which stays disabled on macOS until the person picks an
+  item; `input` has a text field with OK and Cancel. Escape aborts
   each of them. Numbering keeps two choices that clean to the same text apart. A
   frame over 32 choices, or a `choose` with none, is refused at once.
 - **No grants from the app.** No answer the app sends carries `grant`, even on

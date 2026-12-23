@@ -19,13 +19,13 @@ namespace Browxai.Core;
 /// </summary>
 public sealed class AppStrings
 {
-    public const int KeyCount = 1359;
+    public const int KeyCount = 1360;
 
     /// <summary>
     /// Maps each original catalog ID to its MakePRI-safe .resw &lt;data name="..."&gt; key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToReswKey =
-        new Dictionary<string, string>(1359, StringComparer.Ordinal)
+        new Dictionary<string, string>(1360, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor.install.node-too-old.title",
             ["doctor.install.node-too-old.body"] = "doctor.install.node-too-old.body",
@@ -1251,6 +1251,7 @@ public sealed class AppStrings
             ["prompt.human.confirm.lead"] = "prompt.human.confirm.lead",
             ["prompt.human.choose.title"] = "prompt.human.choose.title",
             ["prompt.human.choose.lead"] = "prompt.human.choose.lead",
+            ["prompt.human.choose.placeholder"] = "prompt.human.choose.placeholder",
             ["prompt.human.input.title"] = "prompt.human.input.title",
             ["prompt.human.input.lead"] = "prompt.human.input.lead",
             ["prompt.human.input.secretHint"] = "prompt.human.input.secretHint",
@@ -1392,7 +1393,7 @@ public sealed class AppStrings
     /// Maps each original catalog ID to its MRT Core ResourceLoader.GetString(...) forward-slash key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToResourceLoaderKey =
-        new Dictionary<string, string>(1359, StringComparer.Ordinal)
+        new Dictionary<string, string>(1360, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor/install/node-too-old/title",
             ["doctor.install.node-too-old.body"] = "doctor/install/node-too-old/body",
@@ -2618,6 +2619,7 @@ public sealed class AppStrings
             ["prompt.human.confirm.lead"] = "prompt/human/confirm/lead",
             ["prompt.human.choose.title"] = "prompt/human/choose/title",
             ["prompt.human.choose.lead"] = "prompt/human/choose/lead",
+            ["prompt.human.choose.placeholder"] = "prompt/human/choose/placeholder",
             ["prompt.human.input.title"] = "prompt/human/input/title",
             ["prompt.human.input.lead"] = "prompt/human/input/lead",
             ["prompt.human.input.secretHint"] = "prompt/human/input/secretHint",
@@ -2769,7 +2771,7 @@ public sealed class AppStrings
     /// Always matches windows/Browxai.App/Strings/en-US/Resources.resw 1:1.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> EnglishFallbackTable =
-        new Dictionary<string, string>(1359, StringComparer.Ordinal)
+        new Dictionary<string, string>(1360, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "Node is too old",
             ["doctor.install.node-too-old.body"] = "browxai needs Node 22 or later.",
@@ -3995,6 +3997,7 @@ public sealed class AppStrings
             ["prompt.human.confirm.lead"] = "Your answer is sent back to the agent. Press Escape to cancel.",
             ["prompt.human.choose.title"] = "An AI agent wants you to pick an option",
             ["prompt.human.choose.lead"] = "Your choice is sent back to the agent. Click Cancel to skip.",
+            ["prompt.human.choose.placeholder"] = "Pick an option",
             ["prompt.human.input.title"] = "An AI agent wants you to type an answer",
             ["prompt.human.input.lead"] = "What you type is sent back to the agent. Click Cancel to skip.",
             ["prompt.human.input.secretHint"] = "Your text stays hidden as you type.",

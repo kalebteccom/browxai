@@ -177,6 +177,7 @@ let promptStringsEnglishFallback: [String: String] = [
     "prompt.human.confirm.lead": "Your answer is sent back to the agent. Press Escape to cancel.",
     "prompt.human.choose.title": "An AI agent wants you to pick an option",
     "prompt.human.choose.lead": "Your choice is sent back to the agent. Click Cancel to skip.",
+    "prompt.human.choose.placeholder": "Pick an option",
     "prompt.human.input.title": "An AI agent wants you to type an answer",
     "prompt.human.input.lead": "What you type is sent back to the agent. Click Cancel to skip.",
     "prompt.human.input.secretHint": "Your text stays hidden as you type.",

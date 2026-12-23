@@ -105,6 +105,7 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "prompt.human.confirm.lead": "Tu respuesta se enviará al agente. Pulsa Escape para cancelar.",
   "prompt.human.choose.title": "Un agente de IA te pide elegir una opción",
   "prompt.human.choose.lead": "Tu elección se enviará al agente. Haz clic en Cancelar para omitir.",
+  "prompt.human.choose.placeholder": "Elige una opción",
   "prompt.human.input.title": "Un agente de IA te pide escribir una respuesta",
   "prompt.human.input.lead":
     "Lo que escribas se enviará al agente. Haz clic en Cancelar para omitir.",

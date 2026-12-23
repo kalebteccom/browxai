@@ -807,7 +807,8 @@ OP/operator.token` and `stat -f %i OP/operator.sock` are unchanged.
       `kind: "choose"` with 3 choices, then with 10. Expected: No is the
       default and Yes returns `true`; three numbered buttons after Cancel,
       each choice listed in full in the text; ten choices in a numbered pop-up
-      menu with Cancel (default) and Choose, which returns the index picked.
+      menu that starts on `Pick an option`, with Cancel (default) and Choose.
+      Choose is disabled until an option is picked and returns its index.
       Escape aborts each.
     - An off-allowlist navigation. Have the agent `navigate` to
       `https://example.org/`. Expected: "Allow a page off the allowed

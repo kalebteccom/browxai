@@ -47,7 +47,8 @@ let promptMaxChoiceButtons = 3
 /// What sits under the text.
 enum PromptAccessory: Equatable {
     case none
-    /// A pop-up menu with these items, numbered, first selected.
+    /// A pop-up menu with these items, numbered, under a placeholder. Nothing is picked until
+    /// the person picks it.
     case choices([String])
     /// A text field. `secret` makes it a secure field that shows dots.
     case text(secret: Bool)
@@ -85,6 +86,8 @@ struct PromptContent: Equatable {
     /// What Escape does.
     let escape: PromptAction
     let accessory: PromptAccessory
+    /// What the pop-up menu shows until a choice is picked.
+    var choicePlaceholder: String = ""
     let needsOwnerAuthentication: Bool
     /// For the system sheet: "Browxai is trying to <reason>." Fixed/localized text only.
     let authenticationReason: String?
@@ -310,7 +313,8 @@ func buildHumanPrompt(_ request: OperatorRequest, strings: AppStrings = .mainBun
     if request.truncated { lines.append(strings.text("prompt.generic.truncated")) }
     return PromptContent(
         kind: request.kind, title: title, informative: lines.joined(separator: "\n"), buttons: buttons,
-        actions: actions, escape: .abort, accessory: accessory, needsOwnerAuthentication: false, authenticationReason: nil)
+        actions: actions, escape: .abort, accessory: accessory,
+        choicePlaceholder: strings.text("prompt.human.choose.placeholder"), needsOwnerAuthentication: false, authenticationReason: nil)
 }
 
 /// The alert for any request. A desktop app open on a named macOS app uses the
@@ -348,6 +352,11 @@ enum PromptPress: Equatable {
     case escape
     /// The app took it down (`abortModal`), or it ended some other way.
     case abandoned
+}
+
+/// The choice behind a pop-up menu row. Row 0 is the placeholder, so it is no choice.
+func promptPickedChoice(menuIndex: Int) -> Int? {
+    menuIndex > 0 ? menuIndex - 1 : nil
 }
 
 /// What the presenter reports. `selected`, `text`, and `rememberAlways` are

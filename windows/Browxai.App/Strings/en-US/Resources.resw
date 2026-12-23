@@ -3732,6 +3732,9 @@
   <data name="prompt.human.choose.lead" xml:space="preserve">
     <value>Your choice is sent back to the agent. Click Cancel to skip.</value>
   </data>
+  <data name="prompt.human.choose.placeholder" xml:space="preserve">
+    <value>Pick an option</value>
+  </data>
   <data name="prompt.human.input.title" xml:space="preserve">
     <value>An AI agent wants you to type an answer</value>
   </data>
