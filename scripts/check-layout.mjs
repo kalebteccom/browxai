@@ -169,7 +169,7 @@ async function audit({ theme, phone, scenario, tapMin, linkMin, tol }) {
     let t = "";
     for (let n = w.nextNode(); n; n = w.nextNode()) {
       const p = n.parentElement;
-      if (!n.textContent.trim() || !p || p.closest("svg,.sr-only,.browx-sr-only")) continue;
+      if (!n.textContent.trim() || !p || p.closest("svg,.sr-only")) continue;
       if (rect(p).width > 1 && p.checkVisibility({ checkVisibilityCSS: true })) t += n.textContent;
     }
     return t.trim();
@@ -238,7 +238,7 @@ async function audit({ theme, phone, scenario, tapMin, linkMin, tol }) {
   // ---- overflow: key elements covered at their corners ----
   const keySel =
     "header.header,.browx-btn,.browx-copy,h1,site-search button,starlight-menu-button button," +
-    "starlight-theme-select select,.browx-card,.browx-window,dialog[open] input,dialog[open] .dialog-frame";
+    "starlight-theme-select select,.browx-card,.browx-snap,dialog[open] input,dialog[open] .dialog-frame";
   for (const el of root.querySelectorAll(keySel)) {
     if (!visible(el)) continue;
     const r = rect(el);
@@ -417,7 +417,7 @@ async function audit({ theme, phone, scenario, tapMin, linkMin, tol }) {
   // ---- centering on the landing page (no sidebar) ----
   if (document.querySelector(".browx-hero") && scenario !== "search") {
     const boxes =
-      ".browx-hero,.browx-diagram,.browx-section,.browx-shots,.browx-shot,.browx-shot-step,.browx-facts,.browx-posture";
+      ".browx-hero,.browx-diagram,.browx-section,.browx-shots,.browx-shot,.browx-facts,.browx-posture";
     for (const el of document.querySelectorAll(boxes)) {
       if (!visible(el)) continue;
       const r = rect(el);
@@ -430,7 +430,7 @@ async function audit({ theme, phone, scenario, tapMin, linkMin, tol }) {
 
   // ---- equal insets: left and right padding of containers ----
   const padSel =
-    ".header,.browx-credit,footer,.browx-card,.browx-window,.browx-window-bar,.content-panel,.sl-container,.pagination-links a,.browx-btn,.browx-copy,.browx-install,dialog .dialog-frame,.browx-posture-zone,.browx-cap";
+    ".header,.browx-credit,footer,.browx-card,.browx-snap,.content-panel,.sl-container,.pagination-links a,.browx-btn,.browx-copy,.browx-install,dialog .dialog-frame,.browx-posture-zone";
   for (const el of root.querySelectorAll(padSel)) {
     if (!visible(el)) continue;
     const s = cs(el);

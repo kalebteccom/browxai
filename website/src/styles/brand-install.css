@@ -1,11 +1,11 @@
-/* Landing hero parts: call-to-action buttons, install command, copy button, facts and the product window. */
+/* Landing hero parts: call-to-action buttons, install command, copy button, facts and the snapshot sample. */
 
 .browx-cta {
   margin-top: var(--space-6);
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3);
-  align-items: center;
+  align-items: stretch;
 }
 .browx-cta a {
   text-decoration: none;
@@ -13,10 +13,10 @@
 .browx-btn {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  justify-content: center;
   font-family: var(--browx-font-display);
   font-weight: 600;
-  border-radius: 0.55rem;
+  border-radius: var(--browx-radius-control);
   padding: var(--space-3) var(--space-4h);
   transition: transform 0.12s ease;
   /* A long label wraps inside the button, so it never widens the page. */
@@ -52,13 +52,6 @@
   border-color: var(--sl-color-text-accent);
   background: var(--browx-tint);
 }
-.browx-btn:is(:disabled, [aria-disabled="true"]) {
-  opacity: 0.5;
-  cursor: not-allowed;
-  transform: none;
-  pointer-events: none;
-}
-
 /* Install one-liner: the landing's command chip. */
 .browx-install {
   margin-top: var(--space-6);
@@ -71,7 +64,7 @@
   font-size: 0.85rem;
   color: var(--sl-color-gray-2);
   border: 1px solid var(--sl-color-hairline-shade);
-  border-radius: 0.5rem;
+  border-radius: var(--browx-radius-control);
   padding: var(--space-2) var(--space-3);
   background: var(--browx-surface);
 }
@@ -90,8 +83,10 @@
   padding: 0;
   user-select: all;
 }
-/* Copy button. The three labels sit in one grid cell, so the button is as wide
-   as the longest and the state changes without moving the line. */
+/* Copy button: plain text inside the bordered command chip. The three labels sit
+   in one grid cell, so the button is as wide as the longest and the state changes
+   without moving the line. It keeps its space while it waits for the script, so
+   the chip never resizes. */
 .browx-copy {
   display: inline-grid;
   align-content: center;
@@ -107,84 +102,56 @@
   line-height: 1.3;
   color: var(--sl-color-gray-2);
   background: transparent;
-  border: 1px solid var(--sl-color-hairline-shade);
-  border-radius: 0.4rem;
+  border: 0;
+  border-radius: var(--browx-radius-control);
   cursor: pointer;
 }
-.browx-copy[hidden] {
-  display: none;
+.browx-copy:not([data-ready]) {
+  visibility: hidden;
 }
 .browx-copy:hover {
-  border-color: var(--sl-color-text-accent);
-  color: var(--sl-color-white);
+  color: var(--sl-color-text-accent);
 }
 .browx-copy:active {
-  border-color: var(--sl-color-text-accent);
   background: var(--browx-tint);
-  color: var(--sl-color-white);
-}
-.browx-copy:is(:disabled, [aria-disabled="true"]) {
-  opacity: 0.5;
-  cursor: not-allowed;
+  color: var(--sl-color-text-accent);
 }
 .browx-copy .lbl {
   grid-area: 1 / 1;
   text-align: center;
   visibility: hidden;
 }
-.browx-copy[data-state="idle"] .lbl-idle,
+.browx-copy[data-ready][data-state="idle"] .lbl-idle,
 .browx-copy[data-state="copied"] .lbl-copied,
 .browx-copy[data-state="failed"] .lbl-failed {
   visibility: visible;
 }
 .browx-copy[data-state="copied"] {
-  border-color: var(--sl-color-green);
   color: var(--sl-color-green-high);
 }
 .browx-copy[data-state="failed"] {
-  border-color: var(--sl-color-red);
   color: var(--sl-color-red-high);
 }
 
-/* The one plain link under the install command. A block-level flex box, so it
-   sits on its own line, and 44px tall. */
-.browx-hero-link {
-  display: flex;
-  align-items: center;
-  width: fit-content;
-  min-height: var(--browx-tap);
-  margin-top: var(--space-2);
-  font-weight: 500;
-  color: var(--sl-color-text-accent);
-  text-underline-offset: 0.18em;
-}
-.browx-hero-link:hover {
-  text-decoration-thickness: 2px;
-}
-.browx-hero-link:active {
-  color: var(--sl-color-accent-high);
-  text-decoration-thickness: 2px;
-}
-
-/* License, Node and MCP clients, under the hero. */
+/* Platforms and MCP clients, at the foot of the landing page. */
 .browx-facts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
-  gap: var(--space-3) var(--space-6);
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: var(--space-4);
   max-width: 1140px;
   margin: 0 auto;
   padding: var(--space-4) 0;
-  border-block: 1px solid var(--sl-color-hairline-shade);
-  font-size: 0.88rem;
+  font-size: 0.9rem;
 }
 .browx-facts dt {
   font-weight: 600;
-  font-family: var(--browx-font-body);
-  font-size: 0.7rem;
-  color: var(--sl-color-gray-3);
+  color: var(--sl-color-white);
 }
 .browx-facts dd {
-  margin: var(--space-0h) 0 0;
+  display: flex;
+  align-items: center;
+  min-height: var(--browx-tap);
+  margin: 0;
   color: var(--sl-color-gray-2);
   line-height: 1.45;
 }
@@ -201,86 +168,49 @@
   color: var(--sl-color-accent-high);
 }
 
-/* The product window on the right of the hero: a solid surface with a flat border. */
-.browx-window {
-  border: 1px solid var(--browx-border);
-  border-radius: 0.85rem;
-  overflow: hidden;
-  background: var(--browx-surface);
-  color: var(--sl-color-text);
-}
-.browx-window-bar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--browx-border);
-  background: var(--sl-color-bg);
-}
-.browx-window-dots {
-  display: inline-flex;
-  gap: var(--space-1h);
-}
-.browx-window-dots i {
-  width: 0.62rem;
-  height: 0.62rem;
-  border-radius: 999px;
-  background: var(--sl-color-gray-5);
-}
-.browx-window-title {
-  font-family: var(--browx-font-body);
-  font-size: 0.74rem;
-  color: var(--sl-color-gray-3);
-}
-
-/* The compact snapshot tree, laid out on a grid so columns line up. A row is
-   role, "name" and [ref=eN], the three things `snapshot` prints on a plain
-   row. Columns are sized in ch, so they track the monospace face and the
-   widest cell (`textbox`, `"Password"`, `[ref=e3]`) always fits. */
+/* The snapshot sample on the right of the hero. A row is role, "name" and
+   [ref=eN], the three things `snapshot` prints on a plain row. All rows share one
+   grid, so the columns line up at any name length and in every language. */
 .browx-snap {
+  display: grid;
+  grid-template-columns: repeat(3, max-content);
+  column-gap: var(--space-3);
   margin: 0;
-  padding: var(--space-4) var(--space-4h) var(--space-4h);
+  padding: var(--space-4) var(--space-4h);
   font-family: var(--browx-font-mono);
   font-size: 0.82rem;
   line-height: 1.8;
+  white-space: nowrap;
   overflow-x: auto;
 }
-.browx-snap-note {
-  color: var(--sl-color-gray-3);
+.browx-snap-call {
+  grid-column: 1 / -1;
   margin-bottom: var(--space-2);
+  color: var(--sl-color-gray-3);
 }
 .browx-snap .row {
-  display: grid;
-  grid-template-columns: 7ch 10ch 8ch;
-  gap: var(--space-2);
-  white-space: nowrap;
+  display: contents;
 }
-.browx-snap .row.indent {
-  padding-left: var(--space-4h);
+.browx-snap .row.indent .t-role {
+  padding-inline-start: var(--space-4h);
 }
 .browx-snap .t-role {
-  color: var(--sl-color-white);
+  color: var(--sl-color-gray-2);
 }
 .browx-snap .t-str {
-  color: #6fcdb6;
+  color: var(--sl-color-white);
 }
-:root[data-theme="light"] .browx-snap .t-str {
-  color: #0f766e;
-}
-.browx-snap .t-acc {
+.browx-snap .t-ref {
   color: var(--sl-color-text-accent);
 }
-/* Shrink the snapshot on small screens so it fits without an inner scroll. At
-   320px the three columns plus the indent need about 200px. */
+/* Smaller type on small screens, so the sample fits without an inner scroll. */
 @media (max-width: 34rem) {
   .browx-snap {
+    column-gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
     font-size: 0.72rem;
-    padding: var(--space-3) var(--space-4) var(--space-4);
   }
-  .browx-snap .row {
-    gap: var(--space-1h);
-  }
-  .browx-snap .row.indent {
-    padding-left: var(--space-3);
+  .browx-snap .row.indent .t-role {
+    padding-inline-start: var(--space-3);
   }
 }

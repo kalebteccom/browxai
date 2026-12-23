@@ -2,8 +2,8 @@
   {
     "rule": "spacing-token",
     "path": "website/src/styles/brand.css",
-    "count": 2,
-    "reason": "Visually hidden pattern: margin -1px on the screen-reader text class, and em-based padding on the inline code chip, which must scale with the code font size"
+    "count": 1,
+    "reason": "Em-based padding on the inline code chip, which must scale with the code font size"
   },
   {
     "rule": "spacing-token",

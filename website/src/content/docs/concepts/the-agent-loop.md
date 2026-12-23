@@ -19,7 +19,7 @@ page, locate a target, act on it. browxai is shaped around that cycle.
       <path class="bx-arc" d="M124 266 A118 118 0 0 1 54 196" marker-end="url(#al-arrow)" />
       <path class="bx-arc" d="M54 124 A118 118 0 0 1 124 54" marker-end="url(#al-arrow)" />
     </svg>
-    <span class="bx-hub" aria-hidden="true">ActionResult<small>closes the loop</small></span>
+    <span class="bx-hub" aria-hidden="true">ActionResult</span>
     <div class="bx-step bx-step--n" aria-hidden="true"><span class="bx-step-k">navigate</span><span class="bx-step-d">go to a URL</span></div>
     <div class="bx-step bx-step--e" aria-hidden="true"><span class="bx-step-k">snapshot</span><span class="bx-step-d">read the page as refs</span></div>
     <div class="bx-step bx-step--s" aria-hidden="true"><span class="bx-step-k">find</span><span class="bx-step-d">locate a target</span></div>

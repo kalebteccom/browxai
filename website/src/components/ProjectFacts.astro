@@ -1,23 +1,18 @@
 ---
-// The three facts a newcomer checks first, kept short so the landing page stays
-// near 80 words a screen. Version, status and repo links live in the footer and
-// the docs.
-import { LICENSE_URL } from "../lib/package-info";
-
+// Where browxai runs and which clients it works with. Version, licence and repo
+// links live in the footer.
 const isEs = Astro.locals.starlightRoute?.lang === "es";
 const copy = isEs
   ? {
-      licenseLabel: "Licencia",
       platformsLabel: "Plataformas",
-      platformsValue: "App para macOS; CLI con Node 22+",
+      platformsValue: "App para macOS. CLI para macOS, Linux y Windows.",
       clientsLabel: "Clientes MCP",
       clientsHref: "/es/getting-started/#conéctalo-a-un-cliente-mcp",
       clientsValue: "Cualquiera, por stdio",
     }
   : {
-      licenseLabel: "License",
       platformsLabel: "Platforms",
-      platformsValue: "macOS app; CLI on Node 22+",
+      platformsValue: "macOS app. CLI for macOS, Linux and Windows.",
       clientsLabel: "MCP clients",
       clientsHref: "/getting-started/#wire-it-into-an-mcp-client",
       clientsValue: "Any, over stdio",
@@ -25,10 +20,6 @@ const copy = isEs
 ---
 
 <dl class="browx-facts not-content">
-  <div>
-    <dt>{copy.licenseLabel}</dt>
-    <dd><a href={LICENSE_URL}>MIT</a></dd>
-  </div>
   <div>
     <dt>{copy.platformsLabel}</dt>
     <dd>{copy.platformsValue}</dd>
