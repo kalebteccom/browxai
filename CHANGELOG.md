@@ -45,6 +45,24 @@ surface" covers.
 - The Windows app's Health pane shows a blocking finding's severity in the red status colour, and MCP Clients shows its error text in a defined colour. Both asked for a colour the app did not define. Rows inside a settings card no longer draw a second border.
 - Opening a second artifact in the replay player removes the first one's stage and listeners. A click on a network or console row during playback now lands, because a panel redraws only when its rows change.
 
+### Security
+
+- `perf_audit` and `layout_thrash_trace` stop holding trace events past the `perf_start` limits (256 MiB, `BROWX_PERF_TRACE_MAX_MB`, and 1 GiB across the server). The call then fails and writes nothing. Before, they kept every event the page emitted.
+- `browxai at-rest seal` reports an `auth_save` slot that is a symbolic link as a failure and leaves it alone. Before, it replaced the link, counted the slot as sealed and left the file behind the link in plaintext.
+
+### Changed
+
+- `extract` treats text with more than one number (`"4.5 out of 5"`, `"12,50"`) as a miss for a `number` field. Before, it joined the digits, so those gave `4.55` and `1250`.
+- An `extract` `collection` query that is the role of a node in the scope takes the nodes with that role only, and never the scope itself. Before, `row` also returned `rowgroup` and `rowheader` nodes and any node with "row" in its name.
+
+### Fixed
+
+- `extract` reads a number next to a word that contains an "e" (`"Price: 5"`, `"3 items"`). Before, it was a miss. A `boolean` field reads `"No"` and `"False"` as false.
+- `extract` returns the text of each item for a query-matched `collection` with `items: {type:"string"}`. Before, every item was a miss.
+- `perf_audit` gives each response the size its own request finished with. Before, the size went to the newest response without one, so the oversize-image check could miss an image or name the wrong URL.
+- Opening a session, attaching to a browser and sign-in detection wait at most 10 seconds for each debugging session the browser opens or target it looks up. Before, a browser that stopped answering held them with no limit.
+- `screenshot_on` with the `network-mutation` trigger no longer remembers reads and failed requests while it waits, and coverage releases its stylesheet list when a run ends.
+
 ## [0.35.0] - 2026-12-23
 
 **Upgrading from 0.34.0.** With `BROWX_AT_REST_KEY_FILE` set, `auth_load`, `inject_storage_state`, `open_session` and `profile_restore` refuse plaintext saved logins and snapshots, so run `browxai at-rest seal` once after setting the key. With no key file set, saved logins and snapshots work as before. `stop_har` writes and scrubs the HAR at once, so read the file after `stop_har` (`finalizesOn` is `"stop_har"`). Heap snapshots over 480 MiB, traces over 256 MiB, downloads over 1 GiB and HAR recordings over 256 MiB now fail, are refused, or stop. Raise the last three with `BROWX_PERF_TRACE_MAX_MB`, `BROWX_DOWNLOAD_MAX_MB` and `BROWX_HAR_RECORD_MAX_MB` in the server's environment. A permission, notification or fs-picker call refused for its payload is recorded with `handledAs: "refused"`, and under a `raise` policy the action fails. A plugin whose files no longer match `plugins-lock.json` is not loaded (a `file:` install loads with a warning): check the change, then run `browxai plugin sync --accept-changed`. `browxai serve` can take 35 seconds to stop, so give a job manager or `docker stop` 40 seconds, and `serve --socket` exits 2 when another daemon already listens on the path. `extract` reports text with no readable number as a miss for a `number` field, where `"N/A"` used to give `0`. A stdio server now stops when its MCP client closes the pipes, so keep standard input open for as long as you need the server. A plugin whose installed package name differs from the name it declares, such as an npm alias, no longer loads.
