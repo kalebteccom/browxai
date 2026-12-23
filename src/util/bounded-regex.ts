@@ -9,9 +9,9 @@ import { createContext, Script } from "node:vm";
 export const REGEX_BUDGET_MS = 250;
 
 export class RegexTimeoutError extends Error {
-  constructor(source: string) {
+  constructor() {
     super(
-      `the pattern /${source.slice(0, 200)}/ took longer than ${REGEX_BUDGET_MS} ms on one text, so it was stopped. ` +
+      `the pattern took longer than ${REGEX_BUDGET_MS} ms on one text, so it was stopped. ` +
         "Use a pattern with no nested repetition.",
     );
     this.name = "RegexTimeoutError";
@@ -29,7 +29,7 @@ export function testBounded(re: RegExp, text: string): boolean {
     return match.runInContext(slot, { timeout: REGEX_BUDGET_MS }) === true;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ERR_SCRIPT_EXECUTION_TIMEOUT") {
-      throw new RegexTimeoutError(re.source);
+      throw new RegexTimeoutError();
     }
     throw err;
   } finally {
