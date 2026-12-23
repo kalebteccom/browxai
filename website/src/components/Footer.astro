@@ -9,15 +9,11 @@ const version = packageVersion();
 <Default><slot /></Default>
 
 <nav class="browx-credit" aria-label="Footer">
-  browxai{version && ` v${version}`}
-  <span class="sep" aria-hidden="true">·</span>
+  <span>browxai{version && ` v${version}`}</span>
   <a href={LICENSE_URL}>MIT licensed</a>
-  <span class="sep" aria-hidden="true">·</span>
   <a href={REPO_URL}>GitHub</a>
-  <span class="sep" aria-hidden="true">·</span>
   <a href={NPM_URL}>npm</a>
-  <span class="sep" aria-hidden="true">·</span>
-  Made by <a href="https://kalebtec.com">Kalebtec</a>
+  <span class="maker">Made by <a href="https://kalebtec.com">Kalebtec</a></span>
 </nav>
 
 <script>

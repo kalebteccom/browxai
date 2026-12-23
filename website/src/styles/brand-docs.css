@@ -42,6 +42,8 @@
   border-radius: 0.5rem;
   font-size: 0.9rem;
   line-height: 1.5;
+  /* One weight in every state, so the current page never re-wraps its label. */
+  font-weight: 400;
   /* A 1px gap between stacked links, below the smallest spacing token. */
   margin-block: 0.0625rem;
   color: var(--sl-color-gray-2);
@@ -61,7 +63,6 @@
 #starlight__sidebar .top-level a[aria-current="page"] {
   background: color-mix(in srgb, var(--sl-color-text-accent) 13%, var(--sl-color-bg-sidebar));
   color: var(--sl-color-text-accent);
-  font-weight: 600;
 }
 #starlight__sidebar .top-level ul ul {
   border-inline-start-color: var(--sl-color-hairline-shade);

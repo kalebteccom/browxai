@@ -230,17 +230,6 @@ main:has(.browx-404) {
   color: var(--sl-color-text-accent);
 }
 
-.browx-kicker {
-  font-weight: 600;
-  font-family: var(--browx-font-body);
-  font-size: 0.82rem;
-  color: var(--sl-color-text-accent);
-  margin: 0 0 var(--space-5);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
 .browx-lede {
   font-size: clamp(1.05rem, 1.6vw, 1.28rem);
   line-height: 1.6;

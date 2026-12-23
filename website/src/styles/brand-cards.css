@@ -50,14 +50,6 @@
 .browx-card-text a:active {
   text-decoration-thickness: 2px;
 }
-.browx-card .browx-card-mark {
-  font-weight: 600;
-  font-family: var(--browx-font-body);
-  color: var(--sl-color-text-accent);
-  font-size: 0.78rem;
-  display: block;
-  margin-bottom: var(--space-3);
-}
 
 .browx-section {
   margin-top: clamp(var(--space-8), 8vw, 5.5rem);
@@ -121,9 +113,6 @@
   max-width: 40rem;
   margin-inline: auto;
 }
-.browx-404 .browx-kicker {
-  margin-bottom: var(--space-3);
-}
 .browx-404-code {
   font-family: var(--browx-font-display);
   font-weight: 700;
@@ -133,8 +122,6 @@
   margin: var(--space-1) 0 var(--space-3);
 }
 .browx-404-code .x {
-  /* An inline-block box is one line tall; an inline one reaches over the kicker. */
-  display: inline-block;
   color: var(--sl-color-text-accent);
 }
 .browx-404-msg {
@@ -152,7 +139,7 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  column-gap: var(--space-2);
+  column-gap: var(--space-5);
   margin-top: var(--space-5h);
   padding-top: var(--space-4h);
   border-top: 1px solid var(--sl-color-hairline-shade);
@@ -174,6 +161,8 @@
   color: var(--sl-color-accent-high);
   text-decoration: underline;
 }
-.browx-credit .sep {
-  opacity: 0.5;
+.browx-credit .maker {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
 }

@@ -72,10 +72,7 @@ nav.sidebar > button {
   }
 }
 
-/* At large text a card column or capability chip keeps to the viewport. */
-.browx-grid {
-  grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr));
-}
+/* At large text a capability chip keeps to the viewport. */
 .browx-cap {
   max-width: 100%;
   white-space: normal;

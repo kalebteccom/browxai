@@ -232,9 +232,6 @@
   font-size: 0.74rem;
   color: var(--sl-color-gray-3);
 }
-.browx-window-title .dot {
-  color: var(--sl-color-text-accent);
-}
 
 /* The compact snapshot tree, laid out on a grid so columns line up. A row is
    role, "name" and [ref=eN], the three things `snapshot` prints on a plain
