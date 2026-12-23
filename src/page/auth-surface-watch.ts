@@ -13,7 +13,7 @@
 
 import { randomBytes } from "node:crypto";
 import type { CDPSession, Page, Request, Response } from "playwright-core";
-import { withDeadline } from "../util/deadline.js";
+import { withDeadline, teardownCall } from "../util/deadline.js";
 import { AUTH_SURFACE_FN, type AuthSurfaceCounts } from "./auth-surface.js";
 import { AuthAutoRules, type PageSurface, type SurfaceSnapshot } from "./auth-surface-rules.js";
 import { AutoDetector, type AutoDetection, type DetectorState } from "./auth-surface-settle.js";
@@ -90,7 +90,7 @@ class PageProber {
   }
 
   async close(): Promise<void> {
-    await this.cdp.detach().catch(() => undefined);
+    await teardownCall(this.cdp.detach());
   }
 
   /** One read of the page: its URL and whether it shows a sign-in surface,

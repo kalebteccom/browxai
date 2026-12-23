@@ -124,7 +124,7 @@ class Guard {
       page.once("close", () => this.forget(id));
       return id;
     } finally {
-      await s.detach().catch(() => undefined);
+      await teardownCall(s.detach());
     }
   }
 
