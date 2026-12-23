@@ -446,7 +446,7 @@ public static class TrayFlyoutModel
         var rows = new List<TrayFlyoutRow>
         {
             BuildHelperRow(snapshot.Helper, pendingAction, busy, s),
-            BuildStartupRow(snapshot, busy, s),
+            BuildStartupRow(snapshot, pendingAction, busy, s),
         };
         // The headline and toggle already say running or stopped. A row appears only for a problem.
         if (snapshot.Daemon.Status is not (DaemonRuntimeStatus.Running or DaemonRuntimeStatus.Stopped))
@@ -466,7 +466,13 @@ public static class TrayFlyoutModel
             IconStatus: iconStatus,
             Headline: headline,
             Subline: subline,
-            ServiceOn: serviceOn,
+            // While a start or stop is pending the switch shows the requested position.
+            ServiceOn: pendingAction switch
+            {
+                TrayPendingAction.StartDaemon => true,
+                TrayPendingAction.StopDaemon => false,
+                _ => serviceOn,
+            },
             ServiceToggleAction: serviceToggleAction,
             ServiceToggleEnabled: !busy,
             Rows: rows,
@@ -824,7 +830,11 @@ public static class TrayFlyoutModel
         };
     }
 
-    private static TrayFlyoutRow BuildStartupRow(TrayStatusSnapshot snapshot, bool busy, AppStrings s)
+    private static TrayFlyoutRow BuildStartupRow(
+        TrayStatusSnapshot snapshot,
+        TrayPendingAction? pendingAction,
+        bool busy,
+        AppStrings s)
     {
         var title = s.Text("tray.row.startup");
         var presentation = StartupTaskModel.MapState(
@@ -863,7 +873,9 @@ public static class TrayFlyoutModel
                 Action: action,
                 ActionEnabled: presentation.ToggleInteractive,
                 ControlKind: TrayRowControlKind.Toggle,
-                ToggleIsOn: presentation.IsEnabled,
+                ToggleIsOn: pendingAction == TrayPendingAction.ToggleStartup
+                    ? !presentation.IsEnabled
+                    : presentation.IsEnabled,
                 SettingsUri: presentation.SettingsUri);
         }
 

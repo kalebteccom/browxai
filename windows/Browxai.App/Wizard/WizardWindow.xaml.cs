@@ -52,7 +52,8 @@ public sealed partial class WizardWindow : Window
     private WizardLiveSnapshot? _snapshot;
     private WindowsWizardSessionState _session = WindowsWizardSessionState.Initial;
     private bool _hasInitializedSession;
-    private bool _busy;
+    private readonly BusyRenderGate _busyGate = new();
+    private bool _busy => _busyGate.IsBusy;
     private bool _dialogOpen;
     private bool _startingService;
     private int _servicePollTicks;
@@ -319,6 +320,7 @@ public sealed partial class WizardWindow : Window
 
     private void RenderLoadFailedState()
     {
+        _busyGate.NoteRender();
         StopServicePolling();
         _stepFocusTargets.Clear();
         HideNavigationButtons();
@@ -378,8 +380,17 @@ public sealed partial class WizardWindow : Window
 
     private void SetBusy(bool busy)
     {
-        _busy = busy;
-        UpdateFooterInteractivity();
+        if (busy)
+        {
+            _busyGate.Enter();
+        }
+        else if (_busyGate.Exit() && !_closed)
+        {
+            // Step controls built during the operation were created disabled.
+            if (_loadFailed && _snapshot is null) RenderLoadFailedState();
+            else RenderCurrentStep();
+        }
+        if (!_closed) UpdateFooterInteractivity();
     }
 
     private void UpdateFooterInteractivity()
@@ -406,6 +417,7 @@ public sealed partial class WizardWindow : Window
         {
             return;
         }
+        _busyGate.NoteRender();
 
         var targetFocusKey = preserveFocusKey ?? _lastFocusedStepControlKey;
         var vm = WizardStateModel.BuildViewModel(_session, _snapshot.Facts, _snapshot.Record, strings: _strings);
@@ -724,7 +736,10 @@ public sealed partial class WizardWindow : Window
                 Style = SettingsUiHelpers.ResolveStyle("BrowxaiBrandButtonStyle"),
             };
             AutomationProperties.SetName(startBtn, startTitle);
-            startBtn.Click += (_, _) => ObserveUiTask(HandleStartServiceAsync());
+            startBtn.Click += (_, _) =>
+            {
+                if (!_busy) ObserveUiTask(HandleStartServiceAsync());
+            };
             RegisterFocusTarget("service.start", startBtn);
             cardStack.Children.Add(startBtn);
 
@@ -786,7 +801,7 @@ public sealed partial class WizardWindow : Window
             var openTitle = LocalizedAppStrings.Render(_strings, "windows.settings.general.startup-open-windows");
             var openBtn = new Button { Content = openTitle, MinHeight = 44 };
             AutomationProperties.SetName(openBtn, openTitle);
-            openBtn.Click += (_, _) => ObserveUiTask(_bridge.OpenWindowsStartupSettingsAsync());
+            openBtn.Click += (_, _) => ObserveUiTask(HandleOpenStartupSettingsAsync());
             RegisterFocusTarget("service.startup-open-windows", openBtn);
             startupStack.Children.Add(openBtn);
         }
@@ -884,7 +899,12 @@ public sealed partial class WizardWindow : Window
                     IsEnabled = !_busy && !_bridge.IsConfigReadOnly && !string.IsNullOrEmpty(snap.BridgeExecutablePath),
                 };
                 AutomationProperties.SetName(actionBtn, $"{btnLabel} {captured.Descriptor.DisplayName}");
-                actionBtn.Click += (_, _) => ObserveUiTask(HandleMcpClientActionAsync(captured, op, focusKey));
+                actionBtn.Click += (_, _) =>
+                {
+                    if (_busy) return;
+                    actionBtn.IsEnabled = false;
+                    ObserveUiTask(HandleMcpClientActionAsync(captured, op, focusKey));
+                };
                 RegisterFocusTarget(focusKey, actionBtn);
                 stack.Children.Add(actionBtn);
             }
@@ -1127,7 +1147,12 @@ public sealed partial class WizardWindow : Window
                 Style = SettingsUiHelpers.ResolveStyle("BrowxaiBrandButtonStyle"),
             };
             AutomationProperties.SetName(installBtn, actionTitle);
-            installBtn.Click += (_, _) => ObserveUiTask(HandleInstallOrRepairCommandLinkAsync(isRepair));
+            installBtn.Click += (_, _) =>
+            {
+                if (_busy) return;
+                installBtn.IsEnabled = false;
+                ObserveUiTask(HandleInstallOrRepairCommandLinkAsync(isRepair));
+            };
             RegisterFocusTarget("command.install-or-repair", installBtn);
             cardStack.Children.Add(installBtn);
         }
@@ -1251,6 +1276,39 @@ public sealed partial class WizardWindow : Window
         return true;
     }
 
+    private async Task<bool> ApplyExclusiveAsync(
+        WindowsWizardTransition transition,
+        bool moveFocusToHeading = false,
+        string? preserveFocusKey = null)
+    {
+        SetBusy(true);
+        try
+        {
+            return await ApplyTransitionAsync(transition, moveFocusToHeading, preserveFocusKey);
+        }
+        catch (Exception)
+        {
+            ShowWriteErrorBanner(LocalizedAppStrings.Render(_strings, "windows.wizard.write-error"));
+            return false;
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private async Task HandleOpenStartupSettingsAsync()
+    {
+        try
+        {
+            await _bridge.OpenWindowsStartupSettingsAsync();
+        }
+        catch (Exception)
+        {
+            SetFooterFeedback(SettingsLocalizationModel.FormatUserFacingError(_strings, "generic"));
+        }
+    }
+
     private async void OnRetryWriteClick(object sender, RoutedEventArgs e)
     {
         try
@@ -1277,12 +1335,20 @@ public sealed partial class WizardWindow : Window
 
     private async Task HandleLanguageSelectedAsync(WindowsWizardLanguageChoice choice)
     {
+        if (_busy)
+        {
+            RenderCurrentStep(preserveFocusKey: "welcome.language");
+            return;
+        }
         var at = SetupRecordModel.FormatStamp(DateTimeOffset.UtcNow);
         var tr = WizardStateModel.SelectLanguage(_session, choice, at);
-        var applied = await ApplyTransitionAsync(tr, moveFocusToHeading: false, preserveFocusKey: "welcome.language");
-        if (applied)
+        if (await ApplyExclusiveAsync(tr, preserveFocusKey: "welcome.language"))
         {
             _bridge.ApplyLanguageSelection(choice);
+        }
+        else
+        {
+            RenderCurrentStep(preserveFocusKey: "welcome.language");
         }
     }
 
@@ -1325,7 +1391,12 @@ public sealed partial class WizardWindow : Window
 
     private async Task HandleStartupToggledAsync(bool desiredEnabled)
     {
-        if (_busy || _snapshot is null) return;
+        if (_snapshot is null) return;
+        if (_busy)
+        {
+            RenderCurrentStep(preserveFocusKey: "service.startup-toggle");
+            return;
+        }
         SetBusy(true);
         try
         {
@@ -1428,8 +1499,16 @@ public sealed partial class WizardWindow : Window
 
     private async Task HandleDraftDesktopAppsChangedAsync(bool enabled)
     {
+        if (_busy)
+        {
+            RenderCurrentStep(preserveFocusKey: "consent.desktop-toggle");
+            return;
+        }
         var tr = WizardStateModel.SetDraftDesktopApps(_session, enabled, SetupRecordModel.FormatStamp(DateTimeOffset.UtcNow));
-        await ApplyTransitionAsync(tr, moveFocusToHeading: false, preserveFocusKey: "consent.desktop-toggle");
+        if (!await ApplyExclusiveAsync(tr, preserveFocusKey: "consent.desktop-toggle"))
+        {
+            RenderCurrentStep(preserveFocusKey: "consent.desktop-toggle");
+        }
     }
 
     private async Task ShowExamplePromptAsync()
@@ -1527,14 +1606,16 @@ public sealed partial class WizardWindow : Window
 
     private async Task HandleJumpToStepAsync(WindowsWizardStep step)
     {
+        if (_busy) return;
         var tr = WizardStateModel.JumpToStep(_session, step, SetupRecordModel.FormatStamp(DateTimeOffset.UtcNow));
-        await ApplyTransitionAsync(tr, moveFocusToHeading: true);
+        await ApplyExclusiveAsync(tr, moveFocusToHeading: true);
     }
 
     private async Task HandleReviewSetupAsync()
     {
+        if (_busy) return;
         var tr = WizardStateModel.ReviewSetup(_session, SetupRecordModel.FormatStamp(DateTimeOffset.UtcNow));
-        await ApplyTransitionAsync(tr, moveFocusToHeading: true);
+        await ApplyExclusiveAsync(tr, moveFocusToHeading: true);
     }
 
     private async void OnBackClick(object sender, RoutedEventArgs e)
@@ -1543,7 +1624,7 @@ public sealed partial class WizardWindow : Window
         {
             if (_busy) return;
             var tr = WizardStateModel.GoBack(_session, SetupRecordModel.FormatStamp(DateTimeOffset.UtcNow));
-            await ApplyTransitionAsync(tr, moveFocusToHeading: true);
+            await ApplyExclusiveAsync(tr, moveFocusToHeading: true);
         }
         catch (Exception)
         {
@@ -1557,7 +1638,7 @@ public sealed partial class WizardWindow : Window
         {
             if (_busy) return;
             var tr = WizardStateModel.FinishLater(_session, SetupRecordModel.FormatStamp(DateTimeOffset.UtcNow));
-            await ApplyTransitionAsync(tr, moveFocusToHeading: false);
+            await ApplyExclusiveAsync(tr, moveFocusToHeading: false);
         }
         catch (Exception)
         {
@@ -1571,7 +1652,7 @@ public sealed partial class WizardWindow : Window
         {
             if (_busy) return;
             var tr = WizardStateModel.SkipCurrentStep(_session, SetupRecordModel.FormatStamp(DateTimeOffset.UtcNow));
-            await ApplyTransitionAsync(tr, moveFocusToHeading: true);
+            await ApplyExclusiveAsync(tr, moveFocusToHeading: true);
         }
         catch (Exception)
         {
@@ -1591,7 +1672,7 @@ public sealed partial class WizardWindow : Window
                 return;
             }
             var tr = WizardStateModel.GoNext(_session, _snapshot.Facts, _snapshot.Record, at);
-            await ApplyTransitionAsync(tr, moveFocusToHeading: true);
+            await ApplyExclusiveAsync(tr, moveFocusToHeading: true);
         }
         catch (Exception)
         {

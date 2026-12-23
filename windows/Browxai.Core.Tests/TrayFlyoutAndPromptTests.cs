@@ -492,6 +492,15 @@ public sealed class TrayFlyoutAndPromptTests
         var chooseShow = flow.Present(chooseReq);
         var chooseContent = chooseShow.Single(e => e.Kind == PromptUIEffectKind.Show).Content!;
         Assert.Equal(PromptAccessoryKind.Choices, chooseContent.Accessory.Kind);
+        var clock = 0L;
+        var chooseController = new PromptModalController(chooseContent, () => clock);
+        chooseController.OnActivated();
+        clock = PromptActivationGuard.ActivationGuardMs;
+        Assert.True(chooseController.IsButtonEnabledNow(0, selected: -1));
+        Assert.False(chooseController.IsButtonEnabledNow(1, selected: -1));
+        Assert.Null(chooseController.TryPressButton(1));
+        Assert.True(chooseController.IsButtonEnabledNow(1, selected: 2));
+        Assert.NotNull(chooseController.TryPressButton(1, selected: 2));
         var chooseDone = flow.AlertReturned(chooseReq.Id, new PromptReturn(PromptPress.Button(1), Selected: 2));
         var chooseAns = chooseDone.Single(e => e.Kind == PromptUIEffectKind.Answer).Answer!;
         Assert.Equal(OperatorDecision.Done, chooseAns.Decision);
@@ -821,5 +830,42 @@ public sealed class TrayFlyoutAndPromptTests
         Assert.DoesNotContain("topsecret", allRendered, StringComparison.Ordinal);
         Assert.DoesNotContain("hunter2", allRendered, StringComparison.Ordinal);
         Assert.Contains("[redacted]", allRendered, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(TrayPendingAction.StartDaemon, false, true)]
+    [InlineData(TrayPendingAction.StopDaemon, true, false)]
+    public void Pending_Service_Toggle_Shows_The_Requested_Position(TrayPendingAction pending, bool running, bool expectedOn)
+    {
+        var snapshot = new TrayStatusSnapshot(
+            Daemon: running ? DaemonRuntimeState.Running(pid: 4242) : DaemonRuntimeState.Stopped,
+            Helper: DesktopHelperRuntimeState.Off,
+            StartupMode: StartupRegistrationMode.MsixStartupTask,
+            StartupState: WindowsStartupState.Disabled,
+            AppVersion: "0.30.0");
+
+        var vm = TrayFlyoutModel.BuildFlyoutModel(snapshot, pending);
+
+        Assert.Equal(expectedOn, vm.ServiceOn);
+        Assert.False(vm.ServiceToggleEnabled);
+    }
+
+    [Theory]
+    [InlineData(WindowsStartupState.Disabled, true)]
+    [InlineData(WindowsStartupState.Enabled, false)]
+    public void Pending_Startup_Toggle_Shows_The_Requested_Position(WindowsStartupState state, bool expectedOn)
+    {
+        var snapshot = new TrayStatusSnapshot(
+            Daemon: DaemonRuntimeState.Stopped,
+            Helper: DesktopHelperRuntimeState.Off,
+            StartupMode: StartupRegistrationMode.MsixStartupTask,
+            StartupState: state,
+            AppVersion: "0.30.0");
+
+        var vm = TrayFlyoutModel.BuildFlyoutModel(snapshot, TrayPendingAction.ToggleStartup);
+        var row = vm.Rows.Single(r => r.ControlKind == TrayRowControlKind.Toggle);
+
+        Assert.Equal(expectedOn, row.ToggleIsOn);
+        Assert.False(row.ActionEnabled);
     }
 }

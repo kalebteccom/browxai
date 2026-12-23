@@ -29,6 +29,7 @@ public sealed partial class McpClientsPane : UserControl
     private bool _busy;
 
     public event Action<bool>? BusyChanged;
+    public event Action<Func<SettingsHostSnapshot, SettingsHostSnapshot>>? SnapshotChanged;
 
     public McpClientsPane(ISettingsHostBridge bridge)
     {
@@ -193,6 +194,12 @@ public sealed partial class McpClientsPane : UserControl
         return (SettingsPaneHelpers.MakeSectionCard(outcome.Descriptor.DisplayName, null, items.ToArray()), connectBtn);
     }
 
+    private void PublishClients()
+    {
+        var clients = _clients;
+        SnapshotChanged?.Invoke(s => s with { McpClients = clients });
+    }
+
     private async Task RefreshClientsAsync()
     {
         if (_busy) return;
@@ -203,6 +210,7 @@ public sealed partial class McpClientsPane : UserControl
         try
         {
             _clients = await _bridge.InspectMcpClientsAsync();
+            PublishClients();
             SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
         }
         catch (Exception)
@@ -251,6 +259,7 @@ public sealed partial class McpClientsPane : UserControl
             try
             {
                 _clients = await _bridge.InspectMcpClientsAsync();
+                PublishClients();
             }
             catch (Exception)
             {

@@ -25,6 +25,7 @@ public sealed partial class HealthPane : UserControl
     private readonly Button _refreshButton;
     private SettingsHostSnapshot? _snapshot;
     private bool _busy;
+    private bool _refreshing;
 
     public event Action<SettingsWindowPane>? NavigateRequested;
     public event Action? ReloadRequested;
@@ -47,6 +48,9 @@ public sealed partial class HealthPane : UserControl
             LocalizedAppStrings.Render(_strings, "windows.settings.health.refresh"),
             () =>
             {
+                if (_refreshing) return;
+                _refreshing = true;
+                _refreshButton!.IsEnabled = false;
                 SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
                 ReloadRequested?.Invoke();
             });
@@ -60,6 +64,7 @@ public sealed partial class HealthPane : UserControl
     public void BindState(SettingsHostSnapshot snapshot)
     {
         _snapshot = snapshot;
+        CompleteRefresh();
         FindingsPanel.Children.Clear();
 
         if (snapshot.IsFallbackRead)
@@ -86,6 +91,15 @@ public sealed partial class HealthPane : UserControl
         {
             FindingsPanel.Children.Add(BuildFindingCard(finding));
         }
+    }
+
+    /// <summary>Ends the Refresh pending state, whether or not the reload succeeded.</summary>
+    public void CompleteRefresh()
+    {
+        if (!_refreshing) return;
+        _refreshing = false;
+        _refreshButton.IsEnabled = !_busy;
+        SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
     }
 
     private Border BuildFindingCard(DoctorFindingSpec finding)
@@ -136,9 +150,10 @@ public sealed partial class HealthPane : UserControl
         if (fix is null) return null;
         if (fix is DoctorAppFixAction.ServiceStart or DoctorAppFixAction.ServiceRestart)
         {
-            var btn = SettingsPaneHelpers.MakeButton(
+            Button? btn = null;
+            btn = SettingsPaneHelpers.MakeButton(
                 LocalizedAppStrings.Render(_strings, "windows.settings.health.fix-start-service"),
-                () => SettingsPaneHelpers.ObserveUiTask(StartServiceFromHealthAsync()));
+                () => SettingsPaneHelpers.ObserveUiTask(StartServiceFromHealthAsync(btn!)));
             btn.IsEnabled = !_busy;
             return btn;
         }
@@ -175,10 +190,11 @@ public sealed partial class HealthPane : UserControl
         return SettingsPaneHelpers.MakeButton(btnText, () => NavigateRequested?.Invoke(capturedTarget));
     }
 
-    private async Task StartServiceFromHealthAsync()
+    private async Task StartServiceFromHealthAsync(Button source)
     {
         if (_busy) return;
         _busy = true;
+        source.IsEnabled = false;
         _refreshButton.IsEnabled = false;
         BusyChanged?.Invoke(true);
         SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
@@ -200,7 +216,8 @@ public sealed partial class HealthPane : UserControl
         finally
         {
             _busy = false;
-            _refreshButton.IsEnabled = true;
+            source.IsEnabled = true;
+            _refreshButton.IsEnabled = !_refreshing;
             BusyChanged?.Invoke(false);
         }
     }

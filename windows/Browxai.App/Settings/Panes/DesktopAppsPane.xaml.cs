@@ -137,6 +137,11 @@ public sealed partial class DesktopAppsPane : UserControl
         var resetBtn = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.open-button");
         OpenTpmResetButton.Content = resetBtn;
         AutomationProperties.SetName(OpenTpmResetButton, resetBtn);
+
+        foreach (var box in _numericBoxes.Keys)
+        {
+            SettingsPaneHelpers.TrackDraft(box, () => PendingStateChanged?.Invoke());
+        }
     }
 
     public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session)
