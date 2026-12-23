@@ -475,7 +475,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "wizard.action.copy": "Copiar",
   "wizard.action.copied": "Copiado al portapapeles",
   "wizard.step.welcome": "Bienvenida",
-  "wizard.step.service": "Servicio en segundo plano",
+  "wizard.step.service": "Servicio",
   "wizard.step.clients": "Conecta tu herramienta de IA",
   "wizard.step.consent": "Lo que pueden hacer los agentes",
   "wizard.step.permissions": "Permisos de escritorio",
@@ -494,20 +494,19 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "wizard.service.card-title": "Servicio de Browxai",
   "wizard.service.status.running": "En marcha",
   "wizard.service.detail.running":
-    "El servicio en segundo plano está en marcha y listo para tus herramientas de IA.",
+    "El servicio está en marcha y listo para tus herramientas de IA.",
   "wizard.service.status.needs-approval": "Necesita tu aprobación",
   "wizard.service.detail.needs-approval":
-    "macOS te pide permitir Browxai en Ítems de inicio para que el servicio en segundo plano pueda iniciarse.",
+    "macOS te pide permitir Browxai en Ítems de inicio para que el servicio pueda iniciarse.",
   "wizard.service.action.open-login-items": "Abrir Ítems de inicio",
   "wizard.service.status.not-responding": "No responde",
-  "wizard.service.detail.not-responding":
-    "El servicio en segundo plano está en marcha, pero aún no respondió.",
+  "wizard.service.detail.not-responding": "El servicio está en marcha, pero aún no respondió.",
   "wizard.service.action.restart": "Reiniciar",
   "wizard.service.action.restarting": "Reiniciando...",
   "wizard.service.status.not-running": "Detenido",
   "wizard.service.status.starting": "Iniciando...",
   "wizard.service.detail.not-running":
-    "Inicia el servicio en segundo plano para que tus herramientas de IA puedan conectarse a Browxai.",
+    "Inicia el servicio para que tus herramientas de IA puedan conectarse a Browxai.",
   "wizard.service.action.start": "Iniciar",
   "wizard.service.polling-note": "Comprobando automáticamente hasta que el servicio esté listo.",
   "wizard.clients.intro":
@@ -906,7 +905,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "tray.status.stopped": "Detenido",
   "tray.status.stopped-subline": "Actívalo para conectar tus herramientas de IA",
   "tray.status.stopped-error": "Detenido (error)",
-  "tray.status.stopped-error-subline": "El servicio en segundo plano se cerró de forma inesperada",
+  "tray.status.stopped-error-subline": "El servicio se cerró de forma inesperada",
   "tray.status.finish-setup": "Termina de configurar Browxai",
   "tray.status.finish-setup-subline":
     "Completa la configuración para conectar tus herramientas de IA",
@@ -927,10 +926,9 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "tray.action.quit-app": "Salir de Browxai",
   "tray.action.open-startup-settings": "Abrir inicio en Configuración",
   "tray.action.open-wizard": "Configurar de nuevo",
-  "tray.row.service": "Servicio en segundo plano",
+  "tray.row.service": "Servicio",
   "tray.row.helper": "Ayudante de escritorio",
   "tray.row.startup": "Iniciar al entrar en Windows",
-  "tray.row.detail.running-pid": "En marcha (PID {pid})",
   "tray.row.detail.running-version": "En marcha (v{version})",
   "tray.row.detail.paused": "En pausa",
   "tray.row.detail.off": "Desactivado",
@@ -961,7 +959,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "tray.feedback.channel-rejected": "Se bloqueó una conexión en segundo plano por tu seguridad.",
   "tray.feedback.setup-record-corrupt":
     "No se pudo leer tu archivo de configuración guardado. Abre Configurar de nuevo para repararlo.",
-  "tray.a11y.service-toggle": "Activar o desactivar el servicio en segundo plano de Browxai",
+  "tray.a11y.service-toggle": "Activar o desactivar el servicio de Browxai",
   "tray.a11y.toggle-on": "Activado",
   "tray.a11y.toggle-off": "Desactivado",
   "windows.prompt.approval-window-title": "Aprobación de Browxai",
@@ -1014,9 +1012,9 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.unsaved.stay": "Seguir editando",
   "windows.settings.saved.live": "Guardado. Los cambios ya están activos.",
   "windows.settings.saved.restarted":
-    "Guardado. Browxai reinició su servicio en segundo plano para aplicar estos cambios.",
+    "Guardado. Browxai reinició su servicio para aplicar estos cambios.",
   "windows.settings.saved.restart-needed":
-    "Guardado. Inicia o reinicia el servicio en segundo plano de Browxai para aplicar estos cambios.",
+    "Guardado. Inicia o reinicia el servicio de Browxai para aplicar estos cambios.",
   "windows.settings.apply.title": "¿Aplicar cambios en los ajustes?",
   "windows.settings.apply.subtitle.one": "Revisa {count} cambio pendiente antes de guardar.",
   "windows.settings.apply.subtitle.other": "Revisa {count} cambios pendientes antes de guardar.",
@@ -1029,7 +1027,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.apply.owner-auth-note":
     "Windows Hello o tu contraseña de Windows confirmarán este cambio.",
   "windows.settings.apply.restart-daemon":
-    "Al guardar se reinicia el servicio en segundo plano de Browxai para aplicar estos cambios.",
+    "Al guardar se reinicia el servicio de Browxai para aplicar estos cambios.",
   "windows.settings.apply.restart-session":
     "Estos cambios se aplican a nuevas sesiones sin reiniciar el servicio.",
   "windows.settings.apply.auth-reason": "guardar cambios en los ajustes de Browxai",
@@ -1097,7 +1095,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.seal.always-allow-hidden-banner":
     "Guardar apps para abrirlas sin preguntar se oculta en las solicitudes de aprobación hasta que la protección de seguridad de tu equipo esté sana. Aún puedes aprobar solicitudes una por una.",
   "windows.settings.fallback.banner":
-    "Browxai no pudo verificar tus ajustes guardados ahora mismo, por lo que la edición está desactivada para evitar sobrescribir tu archivo. Inicia el servicio en segundo plano y recarga.",
+    "Browxai no pudo verificar tus ajustes guardados ahora mismo, por lo que la edición está desactivada para evitar sobrescribir tu archivo. Inicia el servicio y recarga.",
   "windows.settings.technical-details": "Detalles técnicos",
   "windows.settings.picker.title-allow": "Añadir app para abrir sin preguntar",
   "windows.settings.picker.title-ban": "Bloquear una app de escritorio",
@@ -1152,7 +1150,6 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.approvals.secret-desc":
     "Pregunta antes de rellenar una contraseña guardada en un campo de tu PC o teléfono.",
   "windows.settings.approvals.reverse-badge": "Si está activado, pregunta; si no, rechaza",
-  "windows.settings.approvals.standard-badge": "Activado pregunta antes de actuar",
   "windows.settings.advanced.intro":
     "Revisa los valores efectivos en ejecución, gestiona los valores del entorno de inicio e importa o exporta ajustes compartibles.",
   "windows.settings.advanced.meta-title": "Archivo de ajustes y estado de protección",
@@ -1166,9 +1163,9 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.advanced.filter-placeholder": "Filtrar ajustes efectivos",
   "windows.settings.advanced.override-tag": "Anulado por el entorno de inicio",
   "windows.settings.advanced.ps-unset-hint":
-    "PowerShell: {command} (reinicia el servicio en segundo plano de Browxai después)",
+    "PowerShell: {command} (reinicia el servicio de Browxai después)",
   "windows.settings.advanced.machine-env-hint":
-    "Esta anulación está definida para todo el equipo. Quítala en Propiedades del sistema, Variables de entorno y luego reinicia el servicio en segundo plano de Browxai.",
+    "Esta anulación está definida para todo el equipo. Quítala en Propiedades del sistema, Variables de entorno y luego reinicia el servicio de Browxai.",
   "windows.settings.advanced.adopt": "Adoptar",
   "windows.settings.advanced.adopt-all": "Adoptar todo",
   "windows.settings.advanced.adopt-none":
@@ -1191,7 +1188,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.err.seal-locked":
     "El almacén de seguridad de tu equipo está bloqueado. Desbloquea Windows e inténtalo de nuevo.",
   "windows.settings.err.seal-unreadable":
-    "Browxai no pudo verificar la protección de permisos guardados. Inicia el servicio en segundo plano, recarga e inténtalo de nuevo.",
+    "Browxai no pudo verificar la protección de permisos guardados. Inicia el servicio, recarga e inténtalo de nuevo.",
   "windows.settings.err.seal-degraded":
     "No se pueden guardar apps para abrir sin preguntar mientras la protección básica de Windows está activa. Comprueba el chip de seguridad de tu equipo e inténtalo de nuevo.",
   "windows.settings.err.seal-needs-reset":
@@ -1217,7 +1214,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.err.generic":
     "Ocurrió un problema al completar esa acción. Recarga e inténtalo de nuevo.",
   "windows.settings.widen.plugins":
-    "Carga paquetes de complementos adicionales en el servicio en segundo plano de Browxai.",
+    "Carga paquetes de complementos adicionales en el servicio de Browxai.",
   "windows.settings.widen.storage":
     "Cambia la carpeta de espacio de trabajo o de extensiones que Browxai lee y escribe.",
   "windows.settings.widen.credentials":
@@ -1262,24 +1259,21 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.common.default-option": "Predeterminado",
   "windows.settings.common.loading": "Cargando...",
   "windows.settings.overview.intro":
-    "Consulta el estado en vivo del servicio en segundo plano de Browxai, el asistente de escritorio, el canal de aprobaciones y los cambios pendientes.",
-  "windows.settings.overview.service-label": "Servicio en segundo plano",
+    "Consulta el estado en vivo del servicio de Browxai, del asistente de escritorio y del canal de aprobaciones.",
+  "windows.settings.overview.service-label": "Servicio",
   "windows.settings.overview.helper-label": "Asistente de escritorio",
   "windows.settings.overview.channel-label": "Canal de aprobaciones",
   "windows.settings.overview.channel-connected": "Conectado y autenticado",
   "windows.settings.overview.channel-waiting": "Esperando conexión del servicio",
   "windows.settings.overview.channel-off": "Inactivo",
-  "windows.settings.overview.pending-label": "Cambios pendientes",
-  "windows.settings.overview.pending-none": "Sin cambios sin guardar",
   "windows.settings.overview.version-label": "Versión de la app",
-  "windows.settings.overview.quick-actions": "Acciones rápidas",
   "windows.settings.overview.open-health": "Abrir Salud",
   "windows.settings.overview.open-desktop": "Abrir Apps de escritorio",
   "windows.settings.health.intro":
     "Revisa las comprobaciones locales de salud de tu equipo y copia un informe sin datos privados para diagnóstico.",
   "windows.settings.health.all-clear": "Todas las comprobaciones locales de salud están bien.",
   "windows.settings.health.fallback-notice":
-    "No se pudieron verificar tus ajustes guardados ahora mismo. Inicia el servicio en segundo plano y actualiza antes de confiar en estas comprobaciones.",
+    "No se pudieron verificar tus ajustes guardados ahora mismo. Inicia el servicio y actualiza antes de confiar en estas comprobaciones.",
   "windows.settings.health.refresh": "Actualizar comprobaciones",
   "windows.settings.health.copy-report": "Copiar informe con datos ocultos",
   "windows.settings.health.copy-note":
@@ -1477,7 +1471,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Gestiona la retención de registros y abre la carpeta local de registros de Browxai en el Explorador de Windows.",
   "windows.settings.diagnostics.retention-hint":
     "Días para conservar los registros de diagnóstico, de 0 a 3650 (predeterminado 30; 0 desactiva la limpieza automática).",
-  "windows.settings.diagnostics.log-section": "Registros del servicio en segundo plano",
+  "windows.settings.diagnostics.log-section": "Registros del servicio",
   "windows.settings.diagnostics.log-path-label": "Ubicación de registros: {path}",
   "windows.settings.diagnostics.open-explorer": "Abrir en el Explorador",
   "windows.settings.diagnostics.open-explorer-help":
@@ -1543,16 +1537,12 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Cambia de inmediato el idioma de Ajustes de Browxai para esta sesión.",
   "windows.settings.general.language-en": "Inglés (English)",
   "windows.settings.general.language-es": "Español",
-  "windows.settings.general.setup-title": "Configurar de nuevo",
   "windows.settings.general.setup-desc":
     "Repasa la configuración guiada de Browxai para revisar el servicio, las herramientas de IA, las capacidades y la herramienta de línea de comandos.",
   "windows.settings.general.setup-button": "Configurar de nuevo",
   "windows.settings.general.command-title": "Herramienta de línea de comandos",
   "windows.settings.general.command-desc":
     "Gestiona el comando browxai para nuevas ventanas de terminal.",
-  "windows.settings.general.updates-title": "Actualizaciones",
-  "windows.settings.general.updates-desc":
-    "Las instalaciones de Microsoft Store se actualizan automáticamente desde la Store. Las copias independientes mantienen la versión que instalaste.",
   "windows.settings.title.capabilities-enabled": "Capacidades",
   "windows.settings.title.approvals-confirm-required": "Comprobaciones de confirmación",
   "windows.settings.title.sites-allowed-origins": "Sitios permitidos",
@@ -1647,7 +1637,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.title.credentials-native-secret-names": "Nombres de secretos guardados",
   "windows.settings.title.credentials-oathtool-seeds": "Códigos de oathtool",
   "windows.settings.title.credentials-captcha-api-key": "Clave de API de captcha",
-  "windows.settings.title.launcher-socket": "Socket del servicio en segundo plano",
+  "windows.settings.title.launcher-socket": "Socket del servicio",
   "windows.settings.title.launcher-operator-socket": "Socket del canal de aprobación",
   "windows.settings.title.launcher-operator-token": "Secreto del canal de aprobación",
   "windows.settings.title.trust-desktop-helper-socket":
@@ -1678,13 +1668,10 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Tu archivo de configuración fue guardado por una versión más nueva de Browxai y no se sobrescribirá.",
   "windows.wizard.welcome.summary":
     "Browxai permite a tus herramientas de IA usar un navegador y, con tu permiso, las apps de este PC con Windows.",
-  "windows.wizard.welcome.updates-title": "Actualizaciones",
-  "windows.wizard.welcome.updates-note":
-    "Las instalaciones de Microsoft Store reciben actualizaciones automáticamente. Las copias independientes mantienen la versión que instalaste.",
   "windows.wizard.service.startup-note":
     "Opcional: activa Iniciar al entrar en Windows para que Browxai esté listo al abrir tu sesión.",
   "windows.wizard.service.next-disabled-hint":
-    "Inicia el servicio en segundo plano para continuar o elige Omitir por ahora.",
+    "Inicia el servicio para continuar o elige Omitir por ahora.",
   "windows.wizard.clients.intro":
     "Conecta Browxai a una herramienta de IA instalada en este PC. Nada cambia hasta que eliges Conectar.",
   "windows.wizard.clients.status-not-found": "No encontrada",

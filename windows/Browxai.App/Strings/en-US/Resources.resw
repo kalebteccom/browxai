@@ -550,7 +550,7 @@
     <value>Welcome</value>
   </data>
   <data name="wizard.step.service" xml:space="preserve">
-    <value>Background service</value>
+    <value>Service</value>
   </data>
   <data name="wizard.step.clients" xml:space="preserve">
     <value>Connect your AI tool</value>
@@ -598,13 +598,13 @@
     <value>Running</value>
   </data>
   <data name="wizard.service.detail.running" xml:space="preserve">
-    <value>The background service is running and ready for your AI tools.</value>
+    <value>The service is running and ready for your AI tools.</value>
   </data>
   <data name="wizard.service.status.needs-approval" xml:space="preserve">
     <value>Needs your approval</value>
   </data>
   <data name="wizard.service.detail.needs-approval" xml:space="preserve">
-    <value>macOS asks you to allow Browxai in Login Items so the background service can start.</value>
+    <value>macOS asks you to allow Browxai in Login Items so the service can start.</value>
   </data>
   <data name="wizard.service.action.open-login-items" xml:space="preserve">
     <value>Open Login Items</value>
@@ -613,7 +613,7 @@
     <value>Not responding</value>
   </data>
   <data name="wizard.service.detail.not-responding" xml:space="preserve">
-    <value>The background service is running but did not answer yet.</value>
+    <value>The service is running but did not answer yet.</value>
   </data>
   <data name="wizard.service.action.restart" xml:space="preserve">
     <value>Restart</value>
@@ -628,7 +628,7 @@
     <value>Starting...</value>
   </data>
   <data name="wizard.service.detail.not-running" xml:space="preserve">
-    <value>Start the background service so your AI tools can connect to Browxai.</value>
+    <value>Start the service so your AI tools can connect to Browxai.</value>
   </data>
   <data name="wizard.service.action.start" xml:space="preserve">
     <value>Start</value>
@@ -1531,7 +1531,7 @@
     <value>Stopped (error)</value>
   </data>
   <data name="tray.status.stopped-error-subline" xml:space="preserve">
-    <value>The background service exited unexpectedly</value>
+    <value>The service exited unexpectedly</value>
   </data>
   <data name="tray.status.finish-setup" xml:space="preserve">
     <value>Finish setting up Browxai</value>
@@ -1573,34 +1573,31 @@
     <value>Stopping...</value>
   </data>
   <data name="tray.action.start-service" xml:space="preserve">
-    <value>Start Service</value>
+    <value>Start service</value>
   </data>
   <data name="tray.action.stop-service" xml:space="preserve">
-    <value>Stop Service</value>
+    <value>Stop service</value>
   </data>
   <data name="tray.action.stop-helper" xml:space="preserve">
-    <value>Stop Desktop Helper</value>
+    <value>Stop desktop helper</value>
   </data>
   <data name="tray.action.quit-app" xml:space="preserve">
     <value>Quit Browxai</value>
   </data>
   <data name="tray.action.open-startup-settings" xml:space="preserve">
-    <value>Open Startup Settings</value>
+    <value>Open startup settings</value>
   </data>
   <data name="tray.action.open-wizard" xml:space="preserve">
     <value>Set up again</value>
   </data>
   <data name="tray.row.service" xml:space="preserve">
-    <value>Background service</value>
+    <value>Service</value>
   </data>
   <data name="tray.row.helper" xml:space="preserve">
     <value>Desktop helper</value>
   </data>
   <data name="tray.row.startup" xml:space="preserve">
     <value>Start at logon</value>
-  </data>
-  <data name="tray.row.detail.running-pid" xml:space="preserve">
-    <value>Running (PID {pid})</value>
   </data>
   <data name="tray.row.detail.running-version" xml:space="preserve">
     <value>Running (v{version})</value>
@@ -1675,7 +1672,7 @@
     <value>Saved setup record couldn't be read. Open Set up again to repair it.</value>
   </data>
   <data name="tray.a11y.service-toggle" xml:space="preserve">
-    <value>Toggle Browxai background service</value>
+    <value>Toggle Browxai service</value>
   </data>
   <data name="tray.a11y.toggle-on" xml:space="preserve">
     <value>On</value>
@@ -1768,7 +1765,7 @@
     <value>Capabilities</value>
   </data>
   <data name="windows.settings.pane.desktop-apps" xml:space="preserve">
-    <value>Desktop Apps</value>
+    <value>Desktop apps</value>
   </data>
   <data name="windows.settings.pane.browser" xml:space="preserve">
     <value>Browser</value>
@@ -1816,10 +1813,10 @@
     <value>Saved. Changes are active now.</value>
   </data>
   <data name="windows.settings.saved.restarted" xml:space="preserve">
-    <value>Saved. Browxai restarted its background service to apply these changes.</value>
+    <value>Saved. Browxai restarted its service to apply these changes.</value>
   </data>
   <data name="windows.settings.saved.restart-needed" xml:space="preserve">
-    <value>Saved. Start or restart the Browxai background service to apply these changes.</value>
+    <value>Saved. Start or restart the Browxai service to apply these changes.</value>
   </data>
   <data name="windows.settings.apply.title" xml:space="preserve">
     <value>Apply settings changes?</value>
@@ -1852,7 +1849,7 @@
     <value>Windows Hello or your Windows password will confirm this change.</value>
   </data>
   <data name="windows.settings.apply.restart-daemon" xml:space="preserve">
-    <value>Saving restarts the Browxai background service to apply these changes.</value>
+    <value>Saving restarts the Browxai service to apply these changes.</value>
   </data>
   <data name="windows.settings.apply.restart-session" xml:space="preserve">
     <value>These changes apply to new sessions without restarting the service.</value>
@@ -1969,7 +1966,7 @@
     <value>Saving apps to open without asking is hidden on approval prompts until your PC's security protection is healthy. You can still approve requests one at a time.</value>
   </data>
   <data name="windows.settings.fallback.banner" xml:space="preserve">
-    <value>Browxai could not verify your saved settings right now, so editing is disabled to prevent overwriting your file. Start the background service and reload.</value>
+    <value>Browxai could not verify your saved settings right now, so editing is disabled to prevent overwriting your file. Start the service and reload.</value>
   </data>
   <data name="windows.settings.technical-details" xml:space="preserve">
     <value>Technical details</value>
@@ -2097,9 +2094,6 @@
   <data name="windows.settings.approvals.reverse-badge" xml:space="preserve">
     <value>On asks; off refuses</value>
   </data>
-  <data name="windows.settings.approvals.standard-badge" xml:space="preserve">
-    <value>On asks before acting</value>
-  </data>
   <data name="windows.settings.advanced.intro" xml:space="preserve">
     <value>Inspect effective runtime values, manage launch environment overrides, and import or export shareable settings.</value>
   </data>
@@ -2128,10 +2122,10 @@
     <value>Launch environment override</value>
   </data>
   <data name="windows.settings.advanced.ps-unset-hint" xml:space="preserve">
-    <value>PowerShell: {command} (restart the Browxai background service afterward)</value>
+    <value>PowerShell: {command} (restart the Browxai service afterward)</value>
   </data>
   <data name="windows.settings.advanced.machine-env-hint" xml:space="preserve">
-    <value>This override is set system-wide for this PC. Remove it in System properties, Environment variables, then restart the Browxai background service.</value>
+    <value>This override is set system-wide for this PC. Remove it in System properties, Environment variables, then restart the Browxai service.</value>
   </data>
   <data name="windows.settings.advanced.adopt" xml:space="preserve">
     <value>Adopt</value>
@@ -2176,7 +2170,7 @@
     <value>Your PC's security store is locked. Unlock Windows and try again.</value>
   </data>
   <data name="windows.settings.err.seal-unreadable" xml:space="preserve">
-    <value>Browxai could not verify saved permission protection. Start the background service, reload, and try again.</value>
+    <value>Browxai could not verify saved permission protection. Start the service, reload, and try again.</value>
   </data>
   <data name="windows.settings.err.seal-degraded" xml:space="preserve">
     <value>Apps that open without asking cannot be saved while basic Windows protection is active. Check your PC's security chip and try again.</value>
@@ -2215,7 +2209,7 @@
     <value>Something went wrong while completing that action. Reload and try again.</value>
   </data>
   <data name="windows.settings.widen.plugins" xml:space="preserve">
-    <value>Load additional plugin packages into the Browxai background service.</value>
+    <value>Load additional plugin packages into the Browxai service.</value>
   </data>
   <data name="windows.settings.widen.storage" xml:space="preserve">
     <value>Change the workspace or browser extensions folder that Browxai reads and writes.</value>
@@ -2290,10 +2284,10 @@
     <value>Loading...</value>
   </data>
   <data name="windows.settings.overview.intro" xml:space="preserve">
-    <value>See live status for the Browxai background service, desktop helper, approval channel, and pending edits.</value>
+    <value>See live status for the Browxai service, desktop helper, and approval channel.</value>
   </data>
   <data name="windows.settings.overview.service-label" xml:space="preserve">
-    <value>Background service</value>
+    <value>Service</value>
   </data>
   <data name="windows.settings.overview.helper-label" xml:space="preserve">
     <value>Desktop helper</value>
@@ -2310,23 +2304,14 @@
   <data name="windows.settings.overview.channel-off" xml:space="preserve">
     <value>Inactive</value>
   </data>
-  <data name="windows.settings.overview.pending-label" xml:space="preserve">
-    <value>Pending changes</value>
-  </data>
-  <data name="windows.settings.overview.pending-none" xml:space="preserve">
-    <value>No unsaved changes</value>
-  </data>
   <data name="windows.settings.overview.version-label" xml:space="preserve">
     <value>App version</value>
-  </data>
-  <data name="windows.settings.overview.quick-actions" xml:space="preserve">
-    <value>Quick actions</value>
   </data>
   <data name="windows.settings.overview.open-health" xml:space="preserve">
     <value>Open Health</value>
   </data>
   <data name="windows.settings.overview.open-desktop" xml:space="preserve">
-    <value>Open Desktop Apps</value>
+    <value>Open desktop apps</value>
   </data>
   <data name="windows.settings.health.intro" xml:space="preserve">
     <value>Review local health checks for your PC and copy a private-data-free report for troubleshooting.</value>
@@ -2335,7 +2320,7 @@
     <value>All local health checks look good.</value>
   </data>
   <data name="windows.settings.health.fallback-notice" xml:space="preserve">
-    <value>Saved settings could not be verified right now. Start the background service and refresh before relying on these checks.</value>
+    <value>Saved settings could not be verified right now. Start the service and refresh before relying on these checks.</value>
   </data>
   <data name="windows.settings.health.refresh" xml:space="preserve">
     <value>Refresh checks</value>
@@ -2734,7 +2719,7 @@
     <value>Days to keep diagnostic logs, from 0 to 3650 (default 30; 0 disables automatic cleanup).</value>
   </data>
   <data name="windows.settings.diagnostics.log-section" xml:space="preserve">
-    <value>Background service logs</value>
+    <value>Service logs</value>
   </data>
   <data name="windows.settings.diagnostics.log-path-label" xml:space="preserve">
     <value>Log location: {path}</value>
@@ -2886,9 +2871,6 @@
   <data name="windows.settings.general.language-es" xml:space="preserve">
     <value>Spanish (Español)</value>
   </data>
-  <data name="windows.settings.general.setup-title" xml:space="preserve">
-    <value>Set up again</value>
-  </data>
   <data name="windows.settings.general.setup-desc" xml:space="preserve">
     <value>Walk through the guided Browxai setup again to review the service, AI tools, capabilities, and command line tool.</value>
   </data>
@@ -2900,12 +2882,6 @@
   </data>
   <data name="windows.settings.general.command-desc" xml:space="preserve">
     <value>Manage the browxai command for new terminal windows.</value>
-  </data>
-  <data name="windows.settings.general.updates-title" xml:space="preserve">
-    <value>Updates</value>
-  </data>
-  <data name="windows.settings.general.updates-desc" xml:space="preserve">
-    <value>Microsoft Store installs update automatically through the Store. Standalone copies stay on the version you installed.</value>
   </data>
   <data name="windows.settings.title.capabilities-enabled" xml:space="preserve">
     <value>Capabilities</value>
@@ -3160,7 +3136,7 @@
     <value>Captcha API key</value>
   </data>
   <data name="windows.settings.title.launcher-socket" xml:space="preserve">
-    <value>Background service socket</value>
+    <value>Service socket</value>
   </data>
   <data name="windows.settings.title.launcher-operator-socket" xml:space="preserve">
     <value>Approval channel socket</value>
@@ -3213,17 +3189,11 @@
   <data name="windows.wizard.welcome.summary" xml:space="preserve">
     <value>Browxai lets your AI tools use a browser, and with your permission, the apps on this Windows PC.</value>
   </data>
-  <data name="windows.wizard.welcome.updates-title" xml:space="preserve">
-    <value>Updates</value>
-  </data>
-  <data name="windows.wizard.welcome.updates-note" xml:space="preserve">
-    <value>Microsoft Store installs receive updates automatically. Standalone copies stay on the version you installed.</value>
-  </data>
   <data name="windows.wizard.service.startup-note" xml:space="preserve">
     <value>Optional: turn on Start at logon so Browxai is ready when you sign in to Windows.</value>
   </data>
   <data name="windows.wizard.service.next-disabled-hint" xml:space="preserve">
-    <value>Start the background service to continue, or choose Skip for now.</value>
+    <value>Start the service to continue, or choose Skip for now.</value>
   </data>
   <data name="windows.wizard.clients.intro" xml:space="preserve">
     <value>Connect Browxai to an AI tool installed on this PC. Nothing changes until you choose Connect.</value>

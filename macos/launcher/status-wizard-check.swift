@@ -1613,7 +1613,7 @@ extension StatusModelCheck {
         check(esServiceStopped.footer.skipTitle == "Omitir por ahora", "wizard s16: ES Skip button")
         check(esServiceStopped.footer.nextTitle == "Continuar", "wizard s16: ES Continue button")
         if case .service(let s) = esServiceStopped.content {
-            check(s.title == "Servicio en segundo plano", "wizard s16: ES service title")
+            check(s.title == "Servicio", "wizard s16: ES service title")
             check(s.statusLabel == "Detenido" && s.actionTitle == "Iniciar", "wizard s16: ES service stopped")
             esCollected += [s.title, s.statusLabel, s.detail ?? "", s.actionTitle ?? ""]
         }

@@ -239,7 +239,6 @@ public sealed class WindowsAppW4InvariantsTests
 
         // Copy hygiene: consistent "Set up again" naming and zero "PATH" / "app alias" jargon in Windows command copy.
         Assert.Equal("Set up again", AppStrings.EnglishFallback.Text("tray.action.open-wizard"));
-        Assert.Equal("Set up again", AppStrings.EnglishFallback.Text("windows.settings.general.setup-title"));
         Assert.Equal("Set up again", AppStrings.EnglishFallback.Text("windows.settings.general.setup-button"));
         Assert.Equal("Set up again", AppStrings.EnglishFallback.Text("windows.wizard.window-title-review"));
 

@@ -550,7 +550,7 @@
     <value>Bienvenida</value>
   </data>
   <data name="wizard.step.service" xml:space="preserve">
-    <value>Servicio en segundo plano</value>
+    <value>Servicio</value>
   </data>
   <data name="wizard.step.clients" xml:space="preserve">
     <value>Conecta tu herramienta de IA</value>
@@ -598,13 +598,13 @@
     <value>En marcha</value>
   </data>
   <data name="wizard.service.detail.running" xml:space="preserve">
-    <value>El servicio en segundo plano está en marcha y listo para tus herramientas de IA.</value>
+    <value>El servicio está en marcha y listo para tus herramientas de IA.</value>
   </data>
   <data name="wizard.service.status.needs-approval" xml:space="preserve">
     <value>Necesita tu aprobación</value>
   </data>
   <data name="wizard.service.detail.needs-approval" xml:space="preserve">
-    <value>macOS te pide permitir Browxai en Ítems de inicio para que el servicio en segundo plano pueda iniciarse.</value>
+    <value>macOS te pide permitir Browxai en Ítems de inicio para que el servicio pueda iniciarse.</value>
   </data>
   <data name="wizard.service.action.open-login-items" xml:space="preserve">
     <value>Abrir Ítems de inicio</value>
@@ -613,7 +613,7 @@
     <value>No responde</value>
   </data>
   <data name="wizard.service.detail.not-responding" xml:space="preserve">
-    <value>El servicio en segundo plano está en marcha, pero aún no respondió.</value>
+    <value>El servicio está en marcha, pero aún no respondió.</value>
   </data>
   <data name="wizard.service.action.restart" xml:space="preserve">
     <value>Reiniciar</value>
@@ -628,7 +628,7 @@
     <value>Iniciando...</value>
   </data>
   <data name="wizard.service.detail.not-running" xml:space="preserve">
-    <value>Inicia el servicio en segundo plano para que tus herramientas de IA puedan conectarse a Browxai.</value>
+    <value>Inicia el servicio para que tus herramientas de IA puedan conectarse a Browxai.</value>
   </data>
   <data name="wizard.service.action.start" xml:space="preserve">
     <value>Iniciar</value>
@@ -1531,7 +1531,7 @@
     <value>Detenido (error)</value>
   </data>
   <data name="tray.status.stopped-error-subline" xml:space="preserve">
-    <value>El servicio en segundo plano se cerró de forma inesperada</value>
+    <value>El servicio se cerró de forma inesperada</value>
   </data>
   <data name="tray.status.finish-setup" xml:space="preserve">
     <value>Termina de configurar Browxai</value>
@@ -1591,16 +1591,13 @@
     <value>Configurar de nuevo</value>
   </data>
   <data name="tray.row.service" xml:space="preserve">
-    <value>Servicio en segundo plano</value>
+    <value>Servicio</value>
   </data>
   <data name="tray.row.helper" xml:space="preserve">
     <value>Ayudante de escritorio</value>
   </data>
   <data name="tray.row.startup" xml:space="preserve">
     <value>Iniciar al entrar en Windows</value>
-  </data>
-  <data name="tray.row.detail.running-pid" xml:space="preserve">
-    <value>En marcha (PID {pid})</value>
   </data>
   <data name="tray.row.detail.running-version" xml:space="preserve">
     <value>En marcha (v{version})</value>
@@ -1675,7 +1672,7 @@
     <value>No se pudo leer tu archivo de configuración guardado. Abre Configurar de nuevo para repararlo.</value>
   </data>
   <data name="tray.a11y.service-toggle" xml:space="preserve">
-    <value>Activar o desactivar el servicio en segundo plano de Browxai</value>
+    <value>Activar o desactivar el servicio de Browxai</value>
   </data>
   <data name="tray.a11y.toggle-on" xml:space="preserve">
     <value>Activado</value>
@@ -1816,10 +1813,10 @@
     <value>Guardado. Los cambios ya están activos.</value>
   </data>
   <data name="windows.settings.saved.restarted" xml:space="preserve">
-    <value>Guardado. Browxai reinició su servicio en segundo plano para aplicar estos cambios.</value>
+    <value>Guardado. Browxai reinició su servicio para aplicar estos cambios.</value>
   </data>
   <data name="windows.settings.saved.restart-needed" xml:space="preserve">
-    <value>Guardado. Inicia o reinicia el servicio en segundo plano de Browxai para aplicar estos cambios.</value>
+    <value>Guardado. Inicia o reinicia el servicio de Browxai para aplicar estos cambios.</value>
   </data>
   <data name="windows.settings.apply.title" xml:space="preserve">
     <value>¿Aplicar cambios en los ajustes?</value>
@@ -1852,7 +1849,7 @@
     <value>Windows Hello o tu contraseña de Windows confirmarán este cambio.</value>
   </data>
   <data name="windows.settings.apply.restart-daemon" xml:space="preserve">
-    <value>Al guardar se reinicia el servicio en segundo plano de Browxai para aplicar estos cambios.</value>
+    <value>Al guardar se reinicia el servicio de Browxai para aplicar estos cambios.</value>
   </data>
   <data name="windows.settings.apply.restart-session" xml:space="preserve">
     <value>Estos cambios se aplican a nuevas sesiones sin reiniciar el servicio.</value>
@@ -1969,7 +1966,7 @@
     <value>Guardar apps para abrirlas sin preguntar se oculta en las solicitudes de aprobación hasta que la protección de seguridad de tu equipo esté sana. Aún puedes aprobar solicitudes una por una.</value>
   </data>
   <data name="windows.settings.fallback.banner" xml:space="preserve">
-    <value>Browxai no pudo verificar tus ajustes guardados ahora mismo, por lo que la edición está desactivada para evitar sobrescribir tu archivo. Inicia el servicio en segundo plano y recarga.</value>
+    <value>Browxai no pudo verificar tus ajustes guardados ahora mismo, por lo que la edición está desactivada para evitar sobrescribir tu archivo. Inicia el servicio y recarga.</value>
   </data>
   <data name="windows.settings.technical-details" xml:space="preserve">
     <value>Detalles técnicos</value>
@@ -2097,9 +2094,6 @@
   <data name="windows.settings.approvals.reverse-badge" xml:space="preserve">
     <value>Si está activado, pregunta; si no, rechaza</value>
   </data>
-  <data name="windows.settings.approvals.standard-badge" xml:space="preserve">
-    <value>Activado pregunta antes de actuar</value>
-  </data>
   <data name="windows.settings.advanced.intro" xml:space="preserve">
     <value>Revisa los valores efectivos en ejecución, gestiona los valores del entorno de inicio e importa o exporta ajustes compartibles.</value>
   </data>
@@ -2128,10 +2122,10 @@
     <value>Anulado por el entorno de inicio</value>
   </data>
   <data name="windows.settings.advanced.ps-unset-hint" xml:space="preserve">
-    <value>PowerShell: {command} (reinicia el servicio en segundo plano de Browxai después)</value>
+    <value>PowerShell: {command} (reinicia el servicio de Browxai después)</value>
   </data>
   <data name="windows.settings.advanced.machine-env-hint" xml:space="preserve">
-    <value>Esta anulación está definida para todo el equipo. Quítala en Propiedades del sistema, Variables de entorno y luego reinicia el servicio en segundo plano de Browxai.</value>
+    <value>Esta anulación está definida para todo el equipo. Quítala en Propiedades del sistema, Variables de entorno y luego reinicia el servicio de Browxai.</value>
   </data>
   <data name="windows.settings.advanced.adopt" xml:space="preserve">
     <value>Adoptar</value>
@@ -2176,7 +2170,7 @@
     <value>El almacén de seguridad de tu equipo está bloqueado. Desbloquea Windows e inténtalo de nuevo.</value>
   </data>
   <data name="windows.settings.err.seal-unreadable" xml:space="preserve">
-    <value>Browxai no pudo verificar la protección de permisos guardados. Inicia el servicio en segundo plano, recarga e inténtalo de nuevo.</value>
+    <value>Browxai no pudo verificar la protección de permisos guardados. Inicia el servicio, recarga e inténtalo de nuevo.</value>
   </data>
   <data name="windows.settings.err.seal-degraded" xml:space="preserve">
     <value>No se pueden guardar apps para abrir sin preguntar mientras la protección básica de Windows está activa. Comprueba el chip de seguridad de tu equipo e inténtalo de nuevo.</value>
@@ -2215,7 +2209,7 @@
     <value>Ocurrió un problema al completar esa acción. Recarga e inténtalo de nuevo.</value>
   </data>
   <data name="windows.settings.widen.plugins" xml:space="preserve">
-    <value>Carga paquetes de complementos adicionales en el servicio en segundo plano de Browxai.</value>
+    <value>Carga paquetes de complementos adicionales en el servicio de Browxai.</value>
   </data>
   <data name="windows.settings.widen.storage" xml:space="preserve">
     <value>Cambia la carpeta de espacio de trabajo o de extensiones que Browxai lee y escribe.</value>
@@ -2290,10 +2284,10 @@
     <value>Cargando...</value>
   </data>
   <data name="windows.settings.overview.intro" xml:space="preserve">
-    <value>Consulta el estado en vivo del servicio en segundo plano de Browxai, el asistente de escritorio, el canal de aprobaciones y los cambios pendientes.</value>
+    <value>Consulta el estado en vivo del servicio de Browxai, del asistente de escritorio y del canal de aprobaciones.</value>
   </data>
   <data name="windows.settings.overview.service-label" xml:space="preserve">
-    <value>Servicio en segundo plano</value>
+    <value>Servicio</value>
   </data>
   <data name="windows.settings.overview.helper-label" xml:space="preserve">
     <value>Asistente de escritorio</value>
@@ -2310,17 +2304,8 @@
   <data name="windows.settings.overview.channel-off" xml:space="preserve">
     <value>Inactivo</value>
   </data>
-  <data name="windows.settings.overview.pending-label" xml:space="preserve">
-    <value>Cambios pendientes</value>
-  </data>
-  <data name="windows.settings.overview.pending-none" xml:space="preserve">
-    <value>Sin cambios sin guardar</value>
-  </data>
   <data name="windows.settings.overview.version-label" xml:space="preserve">
     <value>Versión de la app</value>
-  </data>
-  <data name="windows.settings.overview.quick-actions" xml:space="preserve">
-    <value>Acciones rápidas</value>
   </data>
   <data name="windows.settings.overview.open-health" xml:space="preserve">
     <value>Abrir Salud</value>
@@ -2335,7 +2320,7 @@
     <value>Todas las comprobaciones locales de salud están bien.</value>
   </data>
   <data name="windows.settings.health.fallback-notice" xml:space="preserve">
-    <value>No se pudieron verificar tus ajustes guardados ahora mismo. Inicia el servicio en segundo plano y actualiza antes de confiar en estas comprobaciones.</value>
+    <value>No se pudieron verificar tus ajustes guardados ahora mismo. Inicia el servicio y actualiza antes de confiar en estas comprobaciones.</value>
   </data>
   <data name="windows.settings.health.refresh" xml:space="preserve">
     <value>Actualizar comprobaciones</value>
@@ -2734,7 +2719,7 @@
     <value>Días para conservar los registros de diagnóstico, de 0 a 3650 (predeterminado 30; 0 desactiva la limpieza automática).</value>
   </data>
   <data name="windows.settings.diagnostics.log-section" xml:space="preserve">
-    <value>Registros del servicio en segundo plano</value>
+    <value>Registros del servicio</value>
   </data>
   <data name="windows.settings.diagnostics.log-path-label" xml:space="preserve">
     <value>Ubicación de registros: {path}</value>
@@ -2886,9 +2871,6 @@
   <data name="windows.settings.general.language-es" xml:space="preserve">
     <value>Español</value>
   </data>
-  <data name="windows.settings.general.setup-title" xml:space="preserve">
-    <value>Configurar de nuevo</value>
-  </data>
   <data name="windows.settings.general.setup-desc" xml:space="preserve">
     <value>Repasa la configuración guiada de Browxai para revisar el servicio, las herramientas de IA, las capacidades y la herramienta de línea de comandos.</value>
   </data>
@@ -2900,12 +2882,6 @@
   </data>
   <data name="windows.settings.general.command-desc" xml:space="preserve">
     <value>Gestiona el comando browxai para nuevas ventanas de terminal.</value>
-  </data>
-  <data name="windows.settings.general.updates-title" xml:space="preserve">
-    <value>Actualizaciones</value>
-  </data>
-  <data name="windows.settings.general.updates-desc" xml:space="preserve">
-    <value>Las instalaciones de Microsoft Store se actualizan automáticamente desde la Store. Las copias independientes mantienen la versión que instalaste.</value>
   </data>
   <data name="windows.settings.title.capabilities-enabled" xml:space="preserve">
     <value>Capacidades</value>
@@ -3160,7 +3136,7 @@
     <value>Clave de API de captcha</value>
   </data>
   <data name="windows.settings.title.launcher-socket" xml:space="preserve">
-    <value>Socket del servicio en segundo plano</value>
+    <value>Socket del servicio</value>
   </data>
   <data name="windows.settings.title.launcher-operator-socket" xml:space="preserve">
     <value>Socket del canal de aprobación</value>
@@ -3213,17 +3189,11 @@
   <data name="windows.wizard.welcome.summary" xml:space="preserve">
     <value>Browxai permite a tus herramientas de IA usar un navegador y, con tu permiso, las apps de este PC con Windows.</value>
   </data>
-  <data name="windows.wizard.welcome.updates-title" xml:space="preserve">
-    <value>Actualizaciones</value>
-  </data>
-  <data name="windows.wizard.welcome.updates-note" xml:space="preserve">
-    <value>Las instalaciones de Microsoft Store reciben actualizaciones automáticamente. Las copias independientes mantienen la versión que instalaste.</value>
-  </data>
   <data name="windows.wizard.service.startup-note" xml:space="preserve">
     <value>Opcional: activa Iniciar al entrar en Windows para que Browxai esté listo al abrir tu sesión.</value>
   </data>
   <data name="windows.wizard.service.next-disabled-hint" xml:space="preserve">
-    <value>Inicia el servicio en segundo plano para continuar o elige Omitir por ahora.</value>
+    <value>Inicia el servicio para continuar o elige Omitir por ahora.</value>
   </data>
   <data name="windows.wizard.clients.intro" xml:space="preserve">
     <value>Conecta Browxai a una herramienta de IA instalada en este PC. Nada cambia hasta que eliges Conectar.</value>

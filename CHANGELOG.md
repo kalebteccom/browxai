@@ -8,14 +8,26 @@ surface" covers.
 
 ## Unreleased
 
+### Added
+
+- The replay player keeps the open tab, the playhead and the network and console filters in the URL fragment, so a reload or a copied link opens the same view.
+- The replay player works from the keyboard. On the timeline, the arrow keys, Page Up, Page Down, Home and End seek. The arrow keys also move between steps, tabs and list rows. An `Open file` button opens another artifact, and a file that does not open leaves the current replay as it was.
+
 ### Changed
 
-- The macOS app calls the background process "service" everywhere. The right-click menu reads `Background service: Running`, `Stop Service` and `Restart Service`; before, the menu and several panes said "Daemon". Section titles are in sentence case, and a row's facts sit side by side with a gap where they were joined with `|`.
-- The replay player marks the current step and row with a background, writes labels in sentence case, and shows a coverage badge only for an unclosed span or a failure. Each step in the list is a button, so the keyboard reaches it. The header no longer repeats the duration or counts steps and DOM events.
+- Clicking a step in the replay player shows the page after that step, and clicking it again keeps it there. The step's details have buttons for the page before and after. Before, the first click showed the page before the step and a second click switched to the page after.
+- The replay player marks the current step and row with a background, writes labels in sentence case, and shows a coverage badge only for an unclosed span or a failure. The header no longer repeats the duration or counts steps and DOM events. `Jump to failure` shows only when a step failed. The recorded page fits the width of its area, and a narrow screen gets one column.
+- In the `await_human` panel on the page, the button that sends typed text or a list choice reads `Send answer`. It read `OK`. A status message no longer moves the buttons.
+- The macOS app calls the background process "service" everywhere. The right-click menu reads `Background service: Running`, `Stop service` and `Restart service`; before, the menu and several panes said "Daemon". Menu rows and section titles are in sentence case, and a row's facts sit side by side with a gap where they were joined with `|`.
+- The macOS menu has one `Start at login` row with a checkmark while it is on, in place of the `Login Item` line and its `Enable Login Item` and `Disable Login Item` rows. The permission row names what is missing, such as `Allow Accessibility`.
+- In the macOS app, each pane's name shows once, in the title bar, and an orange dot marks only a row that needs attention. Permissions and MCP Clients each use one card. `Make default` for a desktop app is now in the list of apps that open without asking, and the separate desktop app editor is gone.
+- The Windows app shows pane introductions and secondary explanations as tooltips. Approval risks and consent text stay on screen. The tray flyout shows a service row only when the service has a problem, Overview no longer lists pending changes, and the notes about updates are gone from General and the setup wizard.
+- The Windows tray and Settings labels are in sentence case: `Start service`, `Stop service`, `Stop desktop helper`, `Open startup settings`, `Desktop apps` and `Open desktop apps`. The Windows tray, Settings and setup wizard, and the macOS setup wizard, say "service" where they said "background service", in English and Spanish.
 
 ### Fixed
 
-- The Windows app's Health pane shows a blocking finding's severity in the red status colour. It asked for a colour the app did not define. Rows inside a settings card no longer draw a second border.
+- The Windows app's Health pane shows a blocking finding's severity in the red status colour, and MCP Clients shows its error text in a defined colour. Both asked for a colour the app did not define. Rows inside a settings card no longer draw a second border.
+- Opening a second artifact in the replay player removes the first one's stage and listeners. A click on a network or console row during playback now lands, because a panel redraws only when its rows change.
 
 ## [0.35.0] - 2026-12-23
 

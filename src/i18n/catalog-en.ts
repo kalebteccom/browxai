@@ -466,7 +466,7 @@ export const EN = {
   "wizard.action.copy": "Copy",
   "wizard.action.copied": "Copied to the clipboard",
   "wizard.step.welcome": "Welcome",
-  "wizard.step.service": "Background service",
+  "wizard.step.service": "Service",
   "wizard.step.clients": "Connect your AI tool",
   "wizard.step.consent": "What agents may do",
   "wizard.step.permissions": "Desktop permissions",
@@ -484,20 +484,18 @@ export const EN = {
   "wizard.welcome.language-label": "Language",
   "wizard.service.card-title": "Browxai service",
   "wizard.service.status.running": "Running",
-  "wizard.service.detail.running": "The background service is running and ready for your AI tools.",
+  "wizard.service.detail.running": "The service is running and ready for your AI tools.",
   "wizard.service.status.needs-approval": "Needs your approval",
   "wizard.service.detail.needs-approval":
-    "macOS asks you to allow Browxai in Login Items so the background service can start.",
+    "macOS asks you to allow Browxai in Login Items so the service can start.",
   "wizard.service.action.open-login-items": "Open Login Items",
   "wizard.service.status.not-responding": "Not responding",
-  "wizard.service.detail.not-responding":
-    "The background service is running but did not answer yet.",
+  "wizard.service.detail.not-responding": "The service is running but did not answer yet.",
   "wizard.service.action.restart": "Restart",
   "wizard.service.action.restarting": "Restarting...",
   "wizard.service.status.not-running": "Not running",
   "wizard.service.status.starting": "Starting...",
-  "wizard.service.detail.not-running":
-    "Start the background service so your AI tools can connect to Browxai.",
+  "wizard.service.detail.not-running": "Start the service so your AI tools can connect to Browxai.",
   "wizard.service.action.start": "Start",
   "wizard.service.polling-note": "Checking automatically until the service is ready.",
   "wizard.clients.intro":
@@ -886,7 +884,7 @@ export const EN = {
   "tray.status.stopped": "Stopped",
   "tray.status.stopped-subline": "Turn it on to connect AI tools",
   "tray.status.stopped-error": "Stopped (error)",
-  "tray.status.stopped-error-subline": "The background service exited unexpectedly",
+  "tray.status.stopped-error-subline": "The service exited unexpectedly",
   "tray.status.finish-setup": "Finish setting up Browxai",
   "tray.status.finish-setup-subline": "Complete setup to connect your AI tools",
   "tray.status.unreadable": "Couldn't read Browxai status",
@@ -900,16 +898,15 @@ export const EN = {
   "tray.action.finish-setup": "Finish setup (step {step} of {total})",
   "tray.action.stop": "Stop",
   "tray.action.stopping": "Stopping...",
-  "tray.action.start-service": "Start Service",
-  "tray.action.stop-service": "Stop Service",
-  "tray.action.stop-helper": "Stop Desktop Helper",
+  "tray.action.start-service": "Start service",
+  "tray.action.stop-service": "Stop service",
+  "tray.action.stop-helper": "Stop desktop helper",
   "tray.action.quit-app": "Quit Browxai",
-  "tray.action.open-startup-settings": "Open Startup Settings",
+  "tray.action.open-startup-settings": "Open startup settings",
   "tray.action.open-wizard": "Set up again",
-  "tray.row.service": "Background service",
+  "tray.row.service": "Service",
   "tray.row.helper": "Desktop helper",
   "tray.row.startup": "Start at logon",
-  "tray.row.detail.running-pid": "Running (PID {pid})",
   "tray.row.detail.running-version": "Running (v{version})",
   "tray.row.detail.paused": "Paused",
   "tray.row.detail.off": "Off",
@@ -937,7 +934,7 @@ export const EN = {
   "tray.feedback.channel-rejected": "A background connection was blocked for your safety.",
   "tray.feedback.setup-record-corrupt":
     "Saved setup record couldn't be read. Open Set up again to repair it.",
-  "tray.a11y.service-toggle": "Toggle Browxai background service",
+  "tray.a11y.service-toggle": "Toggle Browxai service",
   "tray.a11y.toggle-on": "On",
   "tray.a11y.toggle-off": "Off",
   "windows.prompt.approval-window-title": "Browxai approval",
@@ -973,7 +970,7 @@ export const EN = {
   "windows.settings.pane.overview": "Overview",
   "windows.settings.pane.health": "Health",
   "windows.settings.pane.capabilities": "Capabilities",
-  "windows.settings.pane.desktop-apps": "Desktop Apps",
+  "windows.settings.pane.desktop-apps": "Desktop apps",
   "windows.settings.pane.browser": "Browser",
   "windows.settings.pane.attach": "Attach",
   "windows.settings.pane.phones": "Phones",
@@ -990,9 +987,9 @@ export const EN = {
   "windows.settings.unsaved.stay": "Keep editing",
   "windows.settings.saved.live": "Saved. Changes are active now.",
   "windows.settings.saved.restarted":
-    "Saved. Browxai restarted its background service to apply these changes.",
+    "Saved. Browxai restarted its service to apply these changes.",
   "windows.settings.saved.restart-needed":
-    "Saved. Start or restart the Browxai background service to apply these changes.",
+    "Saved. Start or restart the Browxai service to apply these changes.",
   "windows.settings.apply.title": "Apply settings changes?",
   "windows.settings.apply.subtitle.one": "Review {count} pending change before saving.",
   "windows.settings.apply.subtitle.other": "Review {count} pending changes before saving.",
@@ -1005,7 +1002,7 @@ export const EN = {
   "windows.settings.apply.owner-auth-note":
     "Windows Hello or your Windows password will confirm this change.",
   "windows.settings.apply.restart-daemon":
-    "Saving restarts the Browxai background service to apply these changes.",
+    "Saving restarts the Browxai service to apply these changes.",
   "windows.settings.apply.restart-session":
     "These changes apply to new sessions without restarting the service.",
   "windows.settings.apply.auth-reason": "save Browxai settings changes",
@@ -1066,7 +1063,7 @@ export const EN = {
   "windows.settings.seal.always-allow-hidden-banner":
     "Saving apps to open without asking is hidden on approval prompts until your PC's security protection is healthy. You can still approve requests one at a time.",
   "windows.settings.fallback.banner":
-    "Browxai could not verify your saved settings right now, so editing is disabled to prevent overwriting your file. Start the background service and reload.",
+    "Browxai could not verify your saved settings right now, so editing is disabled to prevent overwriting your file. Start the service and reload.",
   "windows.settings.technical-details": "Technical details",
   "windows.settings.picker.title-allow": "Add app to open without asking",
   "windows.settings.picker.title-ban": "Block a desktop app",
@@ -1120,7 +1117,6 @@ export const EN = {
   "windows.settings.approvals.secret-desc":
     "Asks before filling a saved password into a field on your PC or phone.",
   "windows.settings.approvals.reverse-badge": "On asks; off refuses",
-  "windows.settings.approvals.standard-badge": "On asks before acting",
   "windows.settings.advanced.intro":
     "Inspect effective runtime values, manage launch environment overrides, and import or export shareable settings.",
   "windows.settings.advanced.meta-title": "Settings file and protection status",
@@ -1134,9 +1130,9 @@ export const EN = {
   "windows.settings.advanced.filter-placeholder": "Filter effective settings",
   "windows.settings.advanced.override-tag": "Launch environment override",
   "windows.settings.advanced.ps-unset-hint":
-    "PowerShell: {command} (restart the Browxai background service afterward)",
+    "PowerShell: {command} (restart the Browxai service afterward)",
   "windows.settings.advanced.machine-env-hint":
-    "This override is set system-wide for this PC. Remove it in System properties, Environment variables, then restart the Browxai background service.",
+    "This override is set system-wide for this PC. Remove it in System properties, Environment variables, then restart the Browxai service.",
   "windows.settings.advanced.adopt": "Adopt",
   "windows.settings.advanced.adopt-all": "Adopt all",
   "windows.settings.advanced.adopt-none": "No adoptable launch environment overrides found.",
@@ -1158,7 +1154,7 @@ export const EN = {
   "windows.settings.err.seal-locked":
     "Your PC's security store is locked. Unlock Windows and try again.",
   "windows.settings.err.seal-unreadable":
-    "Browxai could not verify saved permission protection. Start the background service, reload, and try again.",
+    "Browxai could not verify saved permission protection. Start the service, reload, and try again.",
   "windows.settings.err.seal-degraded":
     "Apps that open without asking cannot be saved while basic Windows protection is active. Check your PC's security chip and try again.",
   "windows.settings.err.seal-needs-reset":
@@ -1183,8 +1179,7 @@ export const EN = {
     "Could not read or save the settings file right now. Check disk access and try again.",
   "windows.settings.err.generic":
     "Something went wrong while completing that action. Reload and try again.",
-  "windows.settings.widen.plugins":
-    "Load additional plugin packages into the Browxai background service.",
+  "windows.settings.widen.plugins": "Load additional plugin packages into the Browxai service.",
   "windows.settings.widen.storage":
     "Change the workspace or browser extensions folder that Browxai reads and writes.",
   "windows.settings.widen.credentials":
@@ -1227,24 +1222,21 @@ export const EN = {
   "windows.settings.common.default-option": "Default",
   "windows.settings.common.loading": "Loading...",
   "windows.settings.overview.intro":
-    "See live status for the Browxai background service, desktop helper, approval channel, and pending edits.",
-  "windows.settings.overview.service-label": "Background service",
+    "See live status for the Browxai service, desktop helper, and approval channel.",
+  "windows.settings.overview.service-label": "Service",
   "windows.settings.overview.helper-label": "Desktop helper",
   "windows.settings.overview.channel-label": "Approval channel",
   "windows.settings.overview.channel-connected": "Connected and authenticated",
   "windows.settings.overview.channel-waiting": "Waiting for service connection",
   "windows.settings.overview.channel-off": "Inactive",
-  "windows.settings.overview.pending-label": "Pending changes",
-  "windows.settings.overview.pending-none": "No unsaved changes",
   "windows.settings.overview.version-label": "App version",
-  "windows.settings.overview.quick-actions": "Quick actions",
   "windows.settings.overview.open-health": "Open Health",
-  "windows.settings.overview.open-desktop": "Open Desktop Apps",
+  "windows.settings.overview.open-desktop": "Open desktop apps",
   "windows.settings.health.intro":
     "Review local health checks for your PC and copy a private-data-free report for troubleshooting.",
   "windows.settings.health.all-clear": "All local health checks look good.",
   "windows.settings.health.fallback-notice":
-    "Saved settings could not be verified right now. Start the background service and refresh before relying on these checks.",
+    "Saved settings could not be verified right now. Start the service and refresh before relying on these checks.",
   "windows.settings.health.refresh": "Refresh checks",
   "windows.settings.health.copy-report": "Copy redacted report",
   "windows.settings.health.copy-note":
@@ -1436,7 +1428,7 @@ export const EN = {
     "Manage log retention and open Browxai's local log folder in Windows Explorer.",
   "windows.settings.diagnostics.retention-hint":
     "Days to keep diagnostic logs, from 0 to 3650 (default 30; 0 disables automatic cleanup).",
-  "windows.settings.diagnostics.log-section": "Background service logs",
+  "windows.settings.diagnostics.log-section": "Service logs",
   "windows.settings.diagnostics.log-path-label": "Log location: {path}",
   "windows.settings.diagnostics.open-explorer": "Open in Explorer",
   "windows.settings.diagnostics.open-explorer-help":
@@ -1501,15 +1493,11 @@ export const EN = {
     "Switch the Browxai Settings display language immediately for this session.",
   "windows.settings.general.language-en": "English",
   "windows.settings.general.language-es": "Spanish (Español)",
-  "windows.settings.general.setup-title": "Set up again",
   "windows.settings.general.setup-desc":
     "Walk through the guided Browxai setup again to review the service, AI tools, capabilities, and command line tool.",
   "windows.settings.general.setup-button": "Set up again",
   "windows.settings.general.command-title": "Command line tool",
   "windows.settings.general.command-desc": "Manage the browxai command for new terminal windows.",
-  "windows.settings.general.updates-title": "Updates",
-  "windows.settings.general.updates-desc":
-    "Microsoft Store installs update automatically through the Store. Standalone copies stay on the version you installed.",
   "windows.settings.title.capabilities-enabled": "Capabilities",
   "windows.settings.title.approvals-confirm-required": "Confirmation checks",
   "windows.settings.title.sites-allowed-origins": "Allowed sites",
@@ -1596,7 +1584,7 @@ export const EN = {
   "windows.settings.title.credentials-native-secret-names": "Saved secret names",
   "windows.settings.title.credentials-oathtool-seeds": "Oathtool codes",
   "windows.settings.title.credentials-captcha-api-key": "Captcha API key",
-  "windows.settings.title.launcher-socket": "Background service socket",
+  "windows.settings.title.launcher-socket": "Service socket",
   "windows.settings.title.launcher-operator-socket": "Approval channel socket",
   "windows.settings.title.launcher-operator-token": "Approval channel secret",
   "windows.settings.title.trust-desktop-helper-socket": "Desktop helper socket override",
@@ -1622,13 +1610,10 @@ export const EN = {
     "Your setup record was saved by a newer version of Browxai and will not be overwritten.",
   "windows.wizard.welcome.summary":
     "Browxai lets your AI tools use a browser, and with your permission, the apps on this Windows PC.",
-  "windows.wizard.welcome.updates-title": "Updates",
-  "windows.wizard.welcome.updates-note":
-    "Microsoft Store installs receive updates automatically. Standalone copies stay on the version you installed.",
   "windows.wizard.service.startup-note":
     "Optional: turn on Start at logon so Browxai is ready when you sign in to Windows.",
   "windows.wizard.service.next-disabled-hint":
-    "Start the background service to continue, or choose Skip for now.",
+    "Start the service to continue, or choose Skip for now.",
   "windows.wizard.clients.intro":
     "Connect Browxai to an AI tool installed on this PC. Nothing changes until you choose Connect.",
   "windows.wizard.clients.status-not-found": "Not found",
