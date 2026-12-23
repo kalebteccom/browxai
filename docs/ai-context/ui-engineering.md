@@ -49,7 +49,7 @@ Surfaces covered: the docs site (`website/`), the replay player and its panels (
 
 ## Consistency and clean-up
 
-- **U5.1** Reuse the shared primitive, and change all its sibling views together. In the macOS companion window, `metadataFlow` lays out a row's facts and `settingFacts` a setting's source.
+- **U5.1** Reuse the shared primitive, and change all its sibling views together. In the macOS companion window, `metadataFlow` lays out a row's facts and `settingFacts` a setting's source. In the replay player, `panels/panel-list.ts` is the list with a filter and a details pane, and `dom.ts` holds the row keys and formats.
 - **U5.2** One clear visual anchor per page.
 - **U5.3** Official logos for brands and integrations where they help scanning.
 - **U5.4** Monospace is for literal machine text. Menus use the body font.
