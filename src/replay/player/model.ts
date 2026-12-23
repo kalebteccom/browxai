@@ -51,13 +51,10 @@ export interface Step {
   error?: string;
   expected?: unknown;
   actual?: unknown;
-  screenshot?: number;
   /** Playhead position showing the page as the tool found it. */
   before: number;
   /** Playhead position showing the page the tool left behind. */
   after: number;
-  callIndex?: number;
-  resultIndex?: number;
 }
 
 export type MarkerKind = "action" | "action-failed" | "assert-pass" | "assert-fail" | "unknown";
@@ -97,7 +94,6 @@ export interface TimelineModel {
   spans: Span[];
   unknownTypes: UnknownTypeSummary[];
   idle: IdleRange[];
-  counts: Record<string, number>;
   malformedCount: number;
 }
 
@@ -125,38 +121,32 @@ function at(v: unknown): number {
  *  which is how a session killed mid-action reads on the timeline. */
 class CallStack {
   private readonly byTool = new Map<string, number[]>();
-  readonly open: { index: number; tool: string; t: number }[] = [];
+  private readonly open: number[] = [];
 
-  push(index: number, tool: string, t: number): void {
-    this.open.push({ index, tool, t });
+  push(tool: string, t: number): void {
+    this.open.push(t);
     const slots = this.byTool.get(tool);
     if (slots) slots.push(this.open.length - 1);
     else this.byTool.set(tool, [this.open.length - 1]);
   }
 
-  take(tool: string): { index: number; t: number } | undefined {
+  /** The time of that call. */
+  take(tool: string): number | undefined {
     const slots = this.byTool.get(tool);
     const slot = slots?.pop();
     if (slot === undefined) return undefined;
-    const entry = this.open[slot];
-    if (!entry) return undefined;
-    this.open.splice(slot, 1);
+    const [t] = this.open.splice(slot, 1);
     for (const list of this.byTool.values()) {
       for (let i = 0; i < list.length; i++) {
         const v = list[i];
         if (v !== undefined && v > slot) list[i] = v - 1;
       }
     }
-    return { index: entry.index, t: entry.t };
+    return t;
   }
 }
 
-function resultStep(
-  event: ReplayEvent,
-  index: number,
-  call: { index: number; t: number } | undefined,
-  order: number,
-): Step {
+function resultStep(event: ReplayEvent, calledAt: number | undefined, order: number): Step {
   const p = payloadOf(event);
   const kind: StepKind = event.type === "assert/result" ? "assert" : "action";
   const step: Step = {
@@ -164,15 +154,12 @@ function resultStep(
     kind,
     tool: str(p.tool, "(unnamed)"),
     ok: typeof p.ok === "boolean" ? p.ok : undefined,
-    before: call ? call.t : at(event.t),
+    before: calledAt ?? at(event.t),
     after: at(event.t),
-    resultIndex: index,
   };
-  if (call) step.callIndex = call.index;
   if (typeof p.error === "string") step.error = p.error;
   if (p.expected !== undefined) step.expected = p.expected;
   if (p.actual !== undefined) step.actual = p.actual;
-  if (typeof p.screenshot === "number") step.screenshot = p.screenshot;
   return step;
 }
 
@@ -258,25 +245,19 @@ export function buildTimeline(
   const spans: Span[] = [];
   const openSpans = new Map<string, Span>();
   const unknown = new Map<string, UnknownTypeSummary>();
-  const counts: Record<string, number> = {};
   const calls = new CallStack();
   const times: number[] = [];
   let duration = 0;
 
-  events.forEach((event, index) => {
+  for (const event of events) {
     const t = at(event.t);
     duration = Math.max(duration, t);
     times.push(t);
-    counts[event.type] = (counts[event.type] ?? 0) + 1;
 
-    if (event.type === "action/call") calls.push(index, str(payloadOf(event).tool, ""), t);
+    if (event.type === "action/call") calls.push(str(payloadOf(event).tool, ""), t);
     else if (event.type === "action/result" || event.type === "assert/result") {
-      const step = resultStep(
-        event,
-        index,
-        calls.take(str(payloadOf(event).tool, "")),
-        steps.length,
-      );
+      const calledAt = calls.take(str(payloadOf(event).tool, ""));
+      const step = resultStep(event, calledAt, steps.length);
       steps.push(step);
       markers.push(markerFor(step));
     } else if (event.type === "annotate/span") collectSpans(openSpans, spans, event);
@@ -286,7 +267,7 @@ export function buildTimeline(
       else unknown.set(event.type, { type: event.type, count: 1, firstT: t });
       markers.push({ t, kind: "unknown", label: event.type });
     }
-  });
+  }
 
   closeOpenSpans(openSpans, duration);
   times.sort((a, b) => a - b);
@@ -298,7 +279,6 @@ export function buildTimeline(
     spans,
     unknownTypes: [...unknown.values()].sort((a, b) => a.firstT - b.firstT),
     idle: idleRanges(times, duration, gap),
-    counts,
     malformedCount: opts.malformed ?? 0,
   };
 }
@@ -326,6 +306,25 @@ export function stepIndexAt(model: TimelineModel, t: number): number {
 /** True when `t` falls in dead air, so the scrubber can jump it. */
 export function idleAt(model: TimelineModel, t: number): IdleRange | undefined {
   return model.idle.find((r) => t >= r.from && t < r.to);
+}
+
+/** The playhead after a key press on the timeline strip, or undefined for a key
+ *  that does not move it. An arrow moves 1% of the recording and at least
+ *  100 ms, a page key moves 10%. */
+export function seekForKey(key: string, t: number, duration: number): number | undefined {
+  const small = Math.max(100, duration / 100);
+  const moves: Record<string, number> = {
+    ArrowRight: t + small,
+    ArrowUp: t + small,
+    ArrowLeft: t - small,
+    ArrowDown: t - small,
+    PageUp: t + duration / 10,
+    PageDown: t - duration / 10,
+    Home: 0,
+    End: duration,
+  };
+  const target = Object.hasOwn(moves, key) ? moves[key] : undefined;
+  return target === undefined ? undefined : Math.min(Math.max(0, target), duration);
 }
 
 export interface ReplayHealth {

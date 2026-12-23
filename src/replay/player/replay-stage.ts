@@ -188,15 +188,6 @@ export class ReplayStage {
     return Math.max(0, this.meta.startTime + this.replayer.getCurrentTime() - this.clockOrigin);
   }
 
-  /** Timeline window the DOM stream actually covers, so the UI can shade the
-   *  part of the scrubber with no page behind it. */
-  coverage(): { from: number; to: number } {
-    return {
-      from: Math.max(0, this.meta.startTime - this.clockOrigin),
-      to: Math.max(0, this.meta.endTime - this.clockOrigin),
-    };
-  }
-
   seek(t: number): void {
     this.playing = false;
     this.replayer.pause(this.seekOffsetFor(t));

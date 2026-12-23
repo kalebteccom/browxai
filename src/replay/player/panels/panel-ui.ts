@@ -10,9 +10,7 @@
 // through `displayText`, and the cell carries `data-redacted` for the CSS.
 
 import { isRedacted } from "../../schema.js";
-import { formatMs } from "../view.js";
-
-export { formatMs };
+import { el, plural } from "../dom.js";
 
 /** Long enough to recognise a URL or a frame, short enough that one row stays
  *  one row. The full value stays in the cell's `title`. */
@@ -48,13 +46,6 @@ export function formatBytes(value: unknown): string {
   if (value < 1024) return `${Math.round(value)} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
   return `${(value / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-export function el(tag: string, className?: string, text?: string): HTMLElement {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
 }
 
 /** The text a filter matches against for one value: exactly what the panel
@@ -101,12 +92,28 @@ export function headRow(className: string, labels: readonly string[]): HTMLEleme
   return node;
 }
 
+const drawn = new WeakMap<HTMLElement, string>();
+
+/** Draw a list only when `signature`, everything its rows show, has changed.
+ *  Playback asks for a draw 60 times a second. Rows replaced at that rate take
+ *  no click, because the row under the pointer at mouse down is gone at mouse
+ *  up. Returns whether it drew. */
+export function drawIfChanged(
+  container: HTMLElement,
+  signature: string,
+  build: () => readonly HTMLElement[],
+): boolean {
+  if (drawn.get(container) === signature) return false;
+  drawn.set(container, signature);
+  replaceKeepingFocus(container, build());
+  return true;
+}
+
 /** Replace a list's rows and hand keyboard focus back to the row that had it.
- *  A panel re-renders on every seek, and a row a keyboard user just activated is
- *  one of the nodes that gets replaced; without this, focus drops to the page
- *  body and the next key press starts over from the top. Rows carry their
- *  identity in `data-key`. */
-export function replaceKeepingFocus(container: HTMLElement, nodes: readonly HTMLElement[]): void {
+ *  A row a keyboard user just activated can be one of the nodes that gets
+ *  replaced; without this, focus drops to the page body and the next key press
+ *  starts over from the top. Rows carry their identity in `data-key`. */
+function replaceKeepingFocus(container: HTMLElement, nodes: readonly HTMLElement[]): void {
   const active = document.activeElement;
   const key =
     active instanceof HTMLElement && container.contains(active) ? active.dataset.key : undefined;
@@ -122,10 +129,12 @@ export function replaceKeepingFocus(container: HTMLElement, nodes: readonly HTML
 export function textFilter(
   id: string,
   label: string,
+  placeholder: string,
 ): { label: HTMLElement; input: HTMLInputElement } {
   const input = el("input", "panel-filter") as HTMLInputElement;
   input.type = "search";
   input.id = id;
+  input.placeholder = placeholder;
   input.autocomplete = "off";
   input.spellcheck = false;
   const wrap = el("label", "control", `${label} `);
@@ -133,11 +142,28 @@ export function textFilter(
   return { label: wrap, input };
 }
 
+/** A labelled choice. The first option is the default. */
+export function choiceFilter(
+  id: string,
+  label: string,
+  options: readonly (readonly [value: string, label: string])[],
+): { label: HTMLElement; select: HTMLSelectElement } {
+  const select = el("select", "panel-filter") as HTMLSelectElement;
+  select.id = id;
+  for (const [value, text] of options) {
+    const option = el("option", undefined, text) as HTMLOptionElement;
+    option.value = value;
+    select.append(option);
+  }
+  const wrap = el("label", "control", `${label} `);
+  wrap.append(select);
+  return { label: wrap, select };
+}
+
 /** The empty state. A panel over an event type the log does not contain says so
  *  and renders nothing else — it never fails to mount. */
 export function emptyState(text: string, hint?: string): HTMLElement {
   const node = el("div", "panel-empty");
-  node.dataset.empty = "true";
   node.append(el("p", "panel-empty-text", text));
   if (hint) node.append(el("p", "panel-empty-hint", hint));
   return node;
@@ -147,7 +173,7 @@ export function emptyState(text: string, hint?: string): HTMLElement {
  *  the player says what it left out. */
 export function overflowNote(hidden: number, noun: string): HTMLElement | undefined {
   if (hidden <= 0) return undefined;
-  return el("div", "panel-note", `${hidden} earlier ${noun} not shown.`);
+  return el("div", "panel-note", `${plural(hidden, `earlier ${noun}`)} not shown.`);
 }
 
 /** Selection and playhead state on a row, as attributes the CSS and the tests
@@ -155,8 +181,6 @@ export function overflowNote(hidden: number, noun: string): HTMLElement | undefi
  *  `aria-current` says which row the playhead is on. */
 export function setSelected(node: HTMLElement, selected: boolean): void {
   node.setAttribute("aria-pressed", String(selected));
-  if (selected) node.dataset.selected = "true";
-  else delete node.dataset.selected;
 }
 
 export function setCurrent(node: HTMLElement, current: boolean): void {

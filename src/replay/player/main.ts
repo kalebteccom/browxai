@@ -10,11 +10,13 @@
 
 import { PANELS_SLOT_ID } from "../panel-loader.js";
 import { openArtifact, type OpenProgress } from "./artifact-open.js";
+import { arrowKeysBetween } from "./dom.js";
 import {
   buildTimeline,
   findFirstFailure,
   healthOf,
   idleAt,
+  seekForKey,
   stepIndexAt,
   type Step,
   type TimelineModel,
@@ -29,6 +31,7 @@ import { mountPanels, type PanelHost } from "./panels/panel-host.js";
 import { sandboxedPanel } from "./panels/sandbox-panel.js";
 import { wsPanel } from "./panels/ws-panel.js";
 import { ReplayStage } from "./replay-stage.js";
+import { keepFitted } from "./stage-fit.js";
 import {
   bindShell,
   highlightStep,
@@ -36,6 +39,7 @@ import {
   renderError,
   renderMeta,
   renderPlayhead,
+  renderPlaying,
   clearNotice,
   renderNotice,
   renderProgress,
@@ -45,6 +49,7 @@ import {
   setState,
   type Shell,
 } from "./view.js";
+import { createViewState, type ViewState } from "./view-state.js";
 
 export const EMBEDDED_ARTIFACT_ID = "browx-embedded-artifact";
 
@@ -55,7 +60,6 @@ interface Session {
    *  the stage, and the only other thing a seek has to tell. */
   panels: PanelHost | undefined;
   t: number;
-  skipIdle: boolean;
 }
 
 /** The fingerprints of the panels browxai ships, compiled in by the player
@@ -66,6 +70,19 @@ declare const __FIRST_PARTY_FINGERPRINTS__: readonly string[];
 let current: Session | undefined;
 
 let intake: PanelIntake | undefined;
+
+/** The open tab, the playhead and the filters, in the URL. Set by `start`. */
+let view: ViewState | undefined;
+
+/** The start of the recording is the default, so it is not written. */
+function keepTime(t: number): void {
+  view?.set("t", t > 0 ? String(Math.round(t)) : "");
+}
+
+function keptTime(): number {
+  const t = Number(view?.get("t"));
+  return Number.isFinite(t) ? t : 0;
+}
 
 function panelIntake(shell: Shell): PanelIntake {
   intake ??= createPanelIntake({
@@ -100,91 +117,101 @@ function progressText(p: OpenProgress): string {
   return `Opening artifact: ${p.phase}`;
 }
 
-function seek(shell: Shell, session: Session, t: number, fromStrip = false): void {
-  let target = Math.min(Math.max(0, t), session.model.duration);
-  if (session.skipIdle && fromStrip) {
-    const idle = idleAt(session.model, target);
-    if (idle) target = idle.to;
-  }
+/** Move the playhead to `t` and pause there. `step` names the step to show when
+ *  the caller picked one: the end of a step can also be the start of the next. */
+function seek(shell: Shell, session: Session, t: number, step?: Step): void {
+  const target = Math.min(Math.max(0, t), session.model.duration);
   session.t = target;
   session.stage?.seek(target);
+  renderPlaying(shell, false);
   session.panels?.seek(target);
   renderPlayhead(shell, target, session.model);
-  const index = stepIndexAt(session.model, target);
+  const index = step?.index ?? stepIndexAt(session.model, target);
   highlightStep(shell, index);
-  renderStepDetail(shell, session.model.steps[index]);
+  renderStepDetail(shell, session.model.steps[index], target);
+  keepTime(target);
 }
 
 function selectStep(shell: Shell, session: Session, step: Step, at: "before" | "after"): void {
-  session.stage?.pause();
-  shell.playPause.textContent = "Play";
-  seek(shell, session, at === "before" ? step.before : step.after);
-  highlightStep(shell, step.index);
-  renderStepDetail(shell, step);
-  shell.stepDetail.dataset.at = at;
+  seek(shell, session, at === "before" ? step.before : step.after, step);
 }
 
-function wireStrip(shell: Shell, session: Session): void {
+function stepOf(session: Session, node: HTMLElement | null): Step | undefined {
+  const index = node?.dataset.stepIndex;
+  return index ? session.model.steps[Number(index)] : undefined;
+}
+
+// The shell outlives an artifact, so its listeners are attached once and act on
+// whatever session is open.
+
+function wireStrip(shell: Shell): void {
   shell.strip.addEventListener("click", (ev) => {
-    const target = ev.target as HTMLElement;
-    const markStep = target.dataset.stepIndex;
-    if (markStep !== undefined && markStep !== "") {
-      const step = session.model.steps[Number(markStep)];
-      if (step) {
-        selectStep(shell, session, step, "after");
-        return;
-      }
+    if (!current) return;
+    const step = stepOf(current, (ev.target as HTMLElement).closest<HTMLElement>(".mark"));
+    if (step) {
+      selectStep(shell, current, step, "after");
+      return;
     }
     const rect = shell.strip.getBoundingClientRect();
     if (rect.width <= 0) return;
-    const ratio = (ev.clientX - rect.left) / rect.width;
-    seek(shell, session, ratio * session.model.duration, true);
+    const t = ((ev.clientX - rect.left) / rect.width) * current.model.duration;
+    const idle = shell.skipIdle.checked ? idleAt(current.model, t) : undefined;
+    seek(shell, current, idle ? idle.to : t);
+  });
+  shell.strip.addEventListener("keydown", (ev) => {
+    if (!current || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+    const t = seekForKey(ev.key, current.t, current.model.duration);
+    if (t === undefined) return;
+    ev.preventDefault();
+    seek(shell, current, t);
   });
 }
 
-function wireSteps(shell: Shell, session: Session): void {
+function wireSteps(shell: Shell): void {
   shell.steps.addEventListener("click", (ev) => {
-    const li = (ev.target as HTMLElement).closest<HTMLElement>("li.step");
-    const index = li?.dataset.stepIndex;
-    if (index === undefined) return;
-    const step = session.model.steps[Number(index)];
-    if (!step) return;
-    // A second click on the selected step flips to the other side of it, which
-    // is the whole before/after question a reviewer is asking.
-    const showAfter =
-      shell.stepDetail.dataset.stepIndex === index && shell.stepDetail.dataset.at !== "after";
-    selectStep(shell, session, step, showAfter ? "after" : "before");
+    if (!current) return;
+    const step = stepOf(current, (ev.target as HTMLElement).closest<HTMLElement>("li.step"));
+    if (step) selectStep(shell, current, step, "after");
+  });
+  arrowKeysBetween(shell.steps, ".step-row");
+  shell.stepDetail.addEventListener("click", (ev) => {
+    const side = (ev.target as HTMLElement).closest<HTMLElement>(".detail-side")?.dataset.at;
+    if (!current || side === undefined) return;
+    const step = stepOf(current, shell.stepDetail);
+    if (step) selectStep(shell, current, step, side === "before" ? "before" : "after");
   });
 }
 
-function wireTransport(shell: Shell, session: Session): void {
+function wireTransport(shell: Shell): void {
   shell.playPause.addEventListener("click", () => {
-    if (!session.stage) return;
-    if (session.stage.isPlaying) {
-      session.stage.pause();
-      shell.playPause.textContent = "Play";
+    if (!current?.stage) return;
+    if (current.stage.isPlaying) {
+      current.stage.pause();
+      renderPlaying(shell, false);
+      keepTime(current.t);
       return;
     }
-    session.stage.play(session.t >= session.model.duration ? 0 : session.t);
-    shell.playPause.textContent = "Pause";
+    current.stage.play(current.t >= current.model.duration ? 0 : current.t);
+    renderPlaying(shell, true);
   });
-  shell.speed.addEventListener("change", () => {
-    session.stage?.setSpeed(Number(shell.speed.value) || 1);
-  });
-  shell.skipIdle.addEventListener("change", () => {
-    session.skipIdle = shell.skipIdle.checked;
-    session.stage?.setSkipInactive(session.skipIdle);
-  });
+  shell.speed.addEventListener("change", () => applyPlaybackOptions(shell));
+  shell.skipIdle.addEventListener("change", () => applyPlaybackOptions(shell));
   shell.jumpFailure.addEventListener("click", () => {
-    const failure = findFirstFailure(session.model);
-    if (!failure) return;
-    selectStep(shell, session, failure, "after");
+    const failure = current && findFirstFailure(current.model);
+    if (current && failure) selectStep(shell, current, failure, "after");
   });
+}
+
+/** The controls keep their values when another artifact opens, so its stage
+ *  takes them from the controls too. */
+function applyPlaybackOptions(shell: Shell): void {
+  current?.stage?.setSpeed(Number(shell.speed.value) || 1);
+  current?.stage?.setSkipInactive(shell.skipIdle.checked);
 }
 
 function markFailurePresence(shell: Shell, session: Session): void {
   const failure = findFirstFailure(session.model);
-  shell.jumpFailure.disabled = !failure;
+  shell.jumpFailure.hidden = !failure;
   shell.jumpFailure.dataset.failureStep = failure ? String(failure.index) : "";
 }
 
@@ -195,19 +222,17 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
     onProgress: (p) => renderProgress(shell, progressText(p)),
   });
   const model = buildTimeline(artifact.events, { malformed: artifact.malformed });
-  // A second artifact replaces the first: its panels, their frames and their
-  // message listeners go before the new ones mount.
+  // A second artifact replaces the first: its panels, their frames, its stage
+  // and their listeners go before the new ones mount. The time in the URL was a
+  // time in the first one.
   const previous = current;
+  current = undefined;
   previous?.panels?.dispose();
+  previous?.stage?.destroy();
+  if (previous) keepTime(0);
   const panelsIn = panelIntake(shell);
   panelsIn.detach();
-  const session: Session = {
-    model,
-    stage: undefined,
-    panels: undefined,
-    t: 0,
-    skipIdle: false,
-  };
+  const session: Session = { model, stage: undefined, panels: undefined, t: 0 };
 
   renderMeta(shell, artifact.manifest);
   renderBanners(shell, healthOf(artifact.manifest, model, artifact.digestVerified));
@@ -219,13 +244,16 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
     root: shell.stage,
     clockOrigin: artifact.manifest.clockOrigin,
     onTime: (t) => {
+      const index = stepIndexAt(model, t);
       session.t = t;
       session.panels?.seek(t);
       renderPlayhead(shell, t, model);
-      highlightStep(shell, stepIndexAt(model, t));
+      highlightStep(shell, index);
+      renderStepDetail(shell, model.steps[index], t);
     },
     onFinish: () => {
-      shell.playPause.textContent = "Play";
+      renderPlaying(shell, false);
+      keepTime(session.t);
     },
   });
   shell.stageEmpty.hidden = session.stage !== undefined;
@@ -238,18 +266,17 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
     tabs: shell.panelTabs,
     body: shell.panelBody,
     index: indexEvents(artifact.events),
-    panels: [networkPanel(), wsPanel(), consolePanel(), coveragePanel()],
+    panels: [networkPanel(view), wsPanel(), consolePanel(view), coveragePanel()],
     seekTo: (t) => seek(shell, session, t),
+    open: view?.get("tab"),
+    onOpen: (id) => view?.set("tab", id),
     tier: artifact.manifest.tier,
   });
 
-  wireStrip(shell, session);
-  wireSteps(shell, session);
-  wireTransport(shell, session);
-  seek(shell, session, 0);
   current = session;
+  applyPlaybackOptions(shell);
+  seek(shell, session, keptTime());
   renderProgress(shell, "");
-  shell.dropzone.hidden = true;
   // Manifest panels mount a task later. The DOM replay above has just built its
   // frame and rendered into it, and a second frame added in the same task keeps
   // Chromium from finishing the first one: the page never fires `load`, and a
@@ -261,6 +288,18 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
     void panelsIn.attach(session.panels);
     setState(shell, "ready");
   }, 0);
+}
+
+/** A file that does not open leaves an open replay as it was. */
+function failedToOpen(shell: Shell, err: unknown): void {
+  const message = err instanceof Error ? err.message : String(err);
+  renderProgress(shell, "");
+  if (!current) {
+    renderError(shell, message);
+    return;
+  }
+  setState(shell, "ready");
+  renderNotice(shell, "Could not open that file. The open replay is unchanged.", message);
 }
 
 function wireInput(shell: Shell): void {
@@ -281,18 +320,25 @@ function wireInput(shell: Shell): void {
     void file
       .arrayBuffer()
       .then((buf) => load(shell, new Uint8Array(buf)))
-      .catch((err: unknown) =>
-        renderError(shell, err instanceof Error ? err.message : String(err)),
-      );
+      .catch((err: unknown) => failedToOpen(shell, err));
   };
-  shell.filePicker.addEventListener("change", () => take(shell.filePicker.files?.[0]));
+  shell.filePicker.addEventListener("change", () => {
+    take(shell.filePicker.files?.[0]);
+    // Picking the same file again counts as a change only from an empty value.
+    shell.filePicker.value = "";
+  });
+  shell.openFile.addEventListener("click", () => shell.filePicker.click());
   for (const name of ["dragenter", "dragover"]) {
     document.addEventListener(name, (ev) => {
       ev.preventDefault();
       shell.dropzone.classList.add("is-over");
     });
   }
-  document.addEventListener("dragleave", () => shell.dropzone.classList.remove("is-over"));
+  document.addEventListener("dragleave", (ev) => {
+    // Moving between two elements also fires this. Only leaving the page has no
+    // element on the other side.
+    if (ev.relatedTarget === null) shell.dropzone.classList.remove("is-over");
+  });
   document.addEventListener("drop", (ev) => {
     ev.preventDefault();
     shell.dropzone.classList.remove("is-over");
@@ -302,16 +348,24 @@ function wireInput(shell: Shell): void {
 
 export function start(): void {
   const shell = bindShell();
+  view = createViewState();
   wireInput(shell);
+  wireStrip(shell);
+  wireSteps(shell);
+  wireTransport(shell);
+  keepFitted(shell.stageWrap, shell.stage);
+  view.onNavigate(() => {
+    if (!current) return;
+    current.panels?.select(view?.get("tab") || "network");
+    seek(shell, current, keptTime());
+  });
   panelIntake(shell).loadEmbedded(document.getElementById(PANELS_SLOT_ID)?.textContent ?? "");
   const embedded = embeddedArtifact();
   if (!embedded) {
     setState(shell, "empty");
     return;
   }
-  void load(shell, embedded).catch((err: unknown) =>
-    renderError(shell, err instanceof Error ? err.message : String(err)),
-  );
+  void load(shell, embedded).catch((err: unknown) => failedToOpen(shell, err));
 }
 
 if (typeof document !== "undefined") {

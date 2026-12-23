@@ -13,7 +13,8 @@
 // `displayText` the table cells use, and it adds nothing the log does not carry.
 
 import { isRedacted } from "../../schema.js";
-import { displayText, el } from "./panel-ui.js";
+import { el } from "../dom.js";
+import { displayText } from "./panel-ui.js";
 
 /** One long body is one long text node, not a reason to freeze the tab. */
 export const MAX_DETAIL_CHARS = 20_000;
@@ -79,7 +80,6 @@ function sectionNode(section: DetailSection): HTMLElement {
     }
     return node;
   }
-  node.dataset.empty = "true";
   node.append(el("p", "pd-note", section.empty ?? "Nothing recorded."));
   return node;
 }

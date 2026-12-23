@@ -567,10 +567,11 @@ describe("ReplaySession on native mobile and desktop sessions", () => {
     expect(opened.digestVerified).toBe(true);
     const model = buildTimeline(opened.events);
     expect(model.unknownTypes).toEqual([]);
-    expect(model.counts["native/hierarchy"]).toBe(2);
-    expect(model.counts["capture/segment"]).toBe(1);
+    const index = indexEvents(opened.events);
+    expect(index.count("native/hierarchy")).toBe(2);
+    expect(index.count("capture/segment")).toBe(1);
     expect(model.steps.map((s) => s.tool)).toEqual(["click", "app_foreground", "click"]);
-    const consoleRows = buildConsoleRows(indexEvents(opened.events));
+    const consoleRows = buildConsoleRows(index);
     expect(consoleRows).toHaveLength(1);
     expect(consoleRows[0]?.text).toBe("Shop: token=<EARLY_KEY> late=<LATE_KEY>");
 

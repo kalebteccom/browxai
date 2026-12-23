@@ -10,7 +10,7 @@
 // `CONSENT_TEXT` so the wording sits in one place for a review and a test.
 
 import type { PanelManifest } from "../../panel-manifest.js";
-import { el } from "./panel-ui.js";
+import { el } from "../dom.js";
 
 export const CONSENT_TEXT = {
   title: (panel: string): string => `Run the panel "${panel}"?`,
