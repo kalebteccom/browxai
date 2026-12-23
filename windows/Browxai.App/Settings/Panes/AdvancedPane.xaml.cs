@@ -50,7 +50,7 @@ public sealed partial class AdvancedPane : UserControl
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.advanced");
         PaneTitleText.Text = paneTitle;
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.advanced.intro"));
         TpmResetTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.banner-title");
         TpmResetBodyText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.banner-body");
         var resetBtn = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.open-button");
@@ -130,15 +130,11 @@ public sealed partial class AdvancedPane : UserControl
             {
                 ["timestamp"] = formattedTimestamp,
             });
-            MetaPathText.Visibility = Visibility.Visible;
-            MetaLastWriteText.Visibility = Visibility.Visible;
         }
         else
         {
             MetaSummaryText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.meta-unavailable");
             MetaTechnicalExpander.Visibility = Visibility.Collapsed;
-            MetaPathText.Visibility = Visibility.Collapsed;
-            MetaLastWriteText.Visibility = Visibility.Collapsed;
         }
         RebuildEffectiveRows(FilterBox.Text);
     }
@@ -166,8 +162,12 @@ public sealed partial class AdvancedPane : UserControl
 
         var stack = new StackPanel { Spacing = 3 };
         stack.Children.Add(new TextBlock { Text = OperatorPromptModel.SanitizeOneLine(row.Title, 80), Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle"), TextWrapping = TextWrapping.Wrap });
-        var detail = LocalizedAppStrings.Render(_strings, "settings-write.source.label", new Dictionary<string, string>(StringComparer.Ordinal) { ["source"] = FormatSourceLabel(row.Source) })
-            + $", {FormatRowValue(row)}";
+        var detail = LocalizedAppStrings.Render(_strings, "settings-write.source.label", new Dictionary<string, string>(StringComparer.Ordinal) { ["source"] = FormatSourceLabel(row.Source) });
+        var value = FormatRowValue(row);
+        if (!string.Equals(value, FormatSourceLabel(row.Source), StringComparison.Ordinal))
+        {
+            detail += $", {value}";
+        }
         stack.Children.Add(new TextBlock { Text = detail, Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"), TextWrapping = TextWrapping.Wrap });
 
         if (row.IsLaunchEnvOverride)

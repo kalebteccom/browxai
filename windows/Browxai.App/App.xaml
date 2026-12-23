@@ -48,6 +48,11 @@
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 
+            <!-- Expanders sit inside bordered cards, so they draw no border of their own -->
+            <Thickness x:Key="ExpanderHeaderBorderThickness">0</Thickness>
+            <Thickness x:Key="ExpanderContentDownBorderThickness">0</Thickness>
+            <Thickness x:Key="ExpanderContentUpBorderThickness">0</Thickness>
+
             <!-- Brand primary button style (used on Deny and Finish setup; adapts cleanly to Light/Dark/HighContrast) -->
             <Style x:Key="BrowxaiBrandButtonStyle" TargetType="Button">
                 <Setter Property="MinHeight" Value="44" />

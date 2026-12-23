@@ -6,6 +6,7 @@
     Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
     BorderThickness="1"
+    CloseButtonStyle="{StaticResource BrowxaiDialogButtonStyle}"
     DefaultButton="Close"
     IsPrimaryButtonEnabled="False"
     PrimaryButtonStyle="{StaticResource BrowxaiBrandButtonStyle}"
@@ -14,12 +15,8 @@
     <ScrollViewer x:Name="ResetScrollViewer" MaxWidth="500" MaxHeight="360" IsTabStop="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="12">
             <TextBlock x:Name="BodyText" Style="{ThemeResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-            <Border Padding="12,10" CornerRadius="6" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                <StackPanel Spacing="6">
-                    <TextBlock x:Name="BansNoteText" Style="{ThemeResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                    <TextBlock x:Name="AuthNoteText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                </StackPanel>
-            </Border>
+            <TextBlock x:Name="BansNoteText" Style="{ThemeResource BodyTextBlockStyle}" TextWrapping="Wrap" />
+            <TextBlock x:Name="AuthNoteText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
             <TextBlock x:Name="StatusText" MinHeight="24" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource BrowxaiStatusWarningBrush}" TextWrapping="Wrap" />
         </StackPanel>
     </ScrollViewer>

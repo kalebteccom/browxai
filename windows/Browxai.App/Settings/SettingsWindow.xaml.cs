@@ -376,16 +376,12 @@ public sealed partial class SettingsWindow : Window
         {
             control.Visibility = key == pane ? Visibility.Visible : Visibility.Collapsed;
         }
-        if (pane == SettingsWindowPane.Overview && _snapshot is not null && _session is not null)
-        {
-            _overviewPane.BindState(_snapshot, _session);
-        }
     }
 
     private void BindActivePanes()
     {
         if (_snapshot is null || _session is null) return;
-        _overviewPane.BindState(_snapshot, _session);
+        _overviewPane.BindState(_snapshot);
         _healthPane.BindState(_snapshot);
         _capabilitiesPane.BindState(_snapshot, _session, WindowHandle);
         _desktopAppsPane.BindState(_snapshot, _session);
@@ -410,10 +406,6 @@ public sealed partial class SettingsWindow : Window
         var hasPending = _session is { HasPendingChanges: true };
         ApplyButton.IsEnabled = canMutate && hasPending;
         DiscardButton.IsEnabled = canMutate && hasPending;
-        if (_snapshot is not null && _session is not null && _currentPane == SettingsWindowPane.Overview)
-        {
-            _overviewPane.BindState(_snapshot, _session);
-        }
         if (!hasPending) { PendingSummaryText.Text = string.Empty; return; }
 
         var count = Math.Max(1, diffs.Count);
@@ -489,6 +481,8 @@ public sealed partial class SettingsWindow : Window
                 },
                 PrimaryButtonText = LocalizedAppStrings.Render(_strings, "windows.settings.unsaved.confirm"),
                 CloseButtonText = LocalizedAppStrings.Render(_strings, "windows.settings.unsaved.stay"),
+                PrimaryButtonStyle = SettingsUiHelpers.ResolveStyle("BrowxaiBrandButtonStyle"),
+                CloseButtonStyle = SettingsUiHelpers.ResolveStyle("BrowxaiDialogButtonStyle"),
                 DefaultButton = ContentDialogButton.Close,
                 Background = SettingsUiHelpers.ResolveBrush("SolidBackgroundFillColorSecondaryBrush"),
                 BorderBrush = SettingsUiHelpers.ResolveBrush("CardStrokeColorDefaultBrush"),

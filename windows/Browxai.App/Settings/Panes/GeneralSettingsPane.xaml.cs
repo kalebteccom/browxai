@@ -18,7 +18,7 @@ namespace Browxai.App.Settings.Panes;
 /// try/catch before standalone Task Scheduler registration; single-flight guard; always resets UI
 /// toggle to real observed state on cancel/failure; <c>ms-settings:startupapps</c> link),
 /// in-memory EN/ES (<c>tú</c>) language selector (disabled while any pane has an in-flight operation),
-/// and honest non-promising rows for guided setup and updates.
+/// and a row for guided setup.
 /// </summary>
 public sealed partial class GeneralSettingsPane : UserControl
 {
@@ -50,17 +50,20 @@ public sealed partial class GeneralSettingsPane : UserControl
 
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.general");
         PaneTitleText.Text = paneTitle;
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.general.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.general.intro"));
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
         var (startupRow, startupToggle) = SettingsPaneHelpers.MakeToggleRow(
             _strings,
             LocalizedAppStrings.Render(_strings, "windows.settings.general.startup-title"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.general.startup-desc"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.general.startup-readonly-note"),
+            null,
+            null,
             desired => SettingsPaneHelpers.ObserveUiTask(HandleStartupToggledAsync(desired)));
         _startupToggle = startupToggle;
+        SettingsPaneHelpers.SetHelp(
+            startupToggle,
+            $"{LocalizedAppStrings.Render(_strings, "windows.settings.general.startup-desc")} {LocalizedAppStrings.Render(_strings, "windows.settings.general.startup-readonly-note")}");
 
         _startupDetailText = new TextBlock
         {
@@ -73,7 +76,7 @@ public sealed partial class GeneralSettingsPane : UserControl
             () => SettingsPaneHelpers.ObserveUiTask(OpenStartupAppsSettingsAsync()));
 
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
-            LocalizedAppStrings.Render(_strings, "windows.settings.general.startup-title"),
+            null,
             null,
             startupRow,
             _startupDetailText,
@@ -82,7 +85,6 @@ public sealed partial class GeneralSettingsPane : UserControl
         var (langRow, langCombo) = SettingsPaneHelpers.MakeComboRow(
             LocalizedAppStrings.Render(_strings, "windows.settings.general.language-title"),
             LocalizedAppStrings.Render(_strings, "windows.settings.general.language-desc"),
-            null,
             [
                 new("en", LocalizedAppStrings.Render(_strings, "windows.settings.general.language-en")),
                 new("es", LocalizedAppStrings.Render(_strings, "windows.settings.general.language-es")),
@@ -90,10 +92,7 @@ public sealed partial class GeneralSettingsPane : UserControl
             OnLanguageChanged);
         _languageCombo = langCombo;
 
-        SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
-            LocalizedAppStrings.Render(_strings, "windows.settings.general.language-title"),
-            null,
-            langRow));
+        SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(null, null, langRow));
 
         _setupRecordNoticeBar = new InfoBar
         {
@@ -105,9 +104,10 @@ public sealed partial class GeneralSettingsPane : UserControl
         var openWizardBtn = SettingsPaneHelpers.MakeButton(
             LocalizedAppStrings.Render(_strings, "windows.settings.general.setup-button"),
             () => _bridge.OpenSetupWizard(reviewMode: true));
+        SettingsPaneHelpers.SetHelp(openWizardBtn, LocalizedAppStrings.Render(_strings, "windows.settings.general.setup-desc"));
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
-            LocalizedAppStrings.Render(_strings, "windows.settings.general.setup-title"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.general.setup-desc"),
+            null,
+            null,
             _setupRecordNoticeBar,
             openWizardBtn));
 
@@ -131,10 +131,6 @@ public sealed partial class GeneralSettingsPane : UserControl
             LocalizedAppStrings.Render(_strings, "windows.settings.general.command-desc"),
             _commandStatusText,
             commandBtnRow));
-
-        SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
-            LocalizedAppStrings.Render(_strings, "windows.settings.general.updates-title"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.general.updates-desc")));
     }
 
     public void BindState(SettingsHostSnapshot snapshot, nint parentHwnd)

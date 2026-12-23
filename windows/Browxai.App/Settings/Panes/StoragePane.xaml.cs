@@ -37,7 +37,7 @@ public sealed partial class StoragePane : UserControl
 
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.storage");
         PaneTitleText.Text = paneTitle;
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.storage.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.storage.intro"));
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
@@ -46,7 +46,6 @@ public sealed partial class StoragePane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "storage.workspace"),
             LocalizedAppStrings.Render(_strings, "windows.settings.storage.workspace-hint"),
             string.Empty,
-            null,
             StageWorkspacePath);
         AutomationProperties.SetHelpText(wsBox, wsRisk);
         _workspaceBox = wsBox;
@@ -55,7 +54,6 @@ public sealed partial class StoragePane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "storage.defaultProfile"),
             LocalizedAppStrings.Render(_strings, "windows.settings.storage.profile-hint"),
             string.Empty,
-            null,
             v => StagePathSetting("storage.defaultProfile", v, _profileBox!));
         _profileBox = profBox;
 
@@ -64,7 +62,6 @@ public sealed partial class StoragePane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "storage.extensionsDir"),
             null,
             string.Empty,
-            null,
             v => StagePathSetting("storage.extensionsDir", v, _extensionsBox!));
         AutomationProperties.SetHelpText(extBox, extRisk);
         _extensionsBox = extBox;
@@ -72,10 +69,10 @@ public sealed partial class StoragePane : UserControl
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             null,
             null,
-            SettingsPaneHelpers.MakeWideningInfoBar(wsRisk),
+            SettingsPaneHelpers.MakeRiskText(wsRisk),
             wsRow,
             profRow,
-            SettingsPaneHelpers.MakeWideningInfoBar(extRisk),
+            SettingsPaneHelpers.MakeRiskText(extRisk),
             extRow));
     }
 

@@ -669,8 +669,8 @@ internal static class SettingsUiHelpers
         string backgroundBrushKey) =>
         new()
         {
-            Padding = new Microsoft.UI.Xaml.Thickness(12, 8, 12, 8),
-            CornerRadius = new Microsoft.UI.Xaml.CornerRadius(6),
+            Padding = new Microsoft.UI.Xaml.Thickness(14),
+            CornerRadius = new Microsoft.UI.Xaml.CornerRadius(8),
             BorderThickness = new Microsoft.UI.Xaml.Thickness(1),
             BorderBrush = ResolveBrush("CardStrokeColorDefaultBrush"),
             Background = ResolveBrush(backgroundBrushKey),
@@ -681,12 +681,14 @@ internal static class SettingsUiHelpers
     /// One row of a list that already sits inside a bordered card. It has a fill and no border,
     /// so bordered containers never nest.
     /// </summary>
-    public static Microsoft.UI.Xaml.Controls.Border MakeFlatRow(Microsoft.UI.Xaml.UIElement child) =>
+    public static Microsoft.UI.Xaml.Controls.Border MakeFlatRow(
+        Microsoft.UI.Xaml.UIElement child,
+        string backgroundBrushKey = "SolidBackgroundFillColorSecondaryBrush") =>
         new()
         {
             Padding = new Microsoft.UI.Xaml.Thickness(12, 8, 12, 8),
             CornerRadius = new Microsoft.UI.Xaml.CornerRadius(6),
-            Background = ResolveBrush("SolidBackgroundFillColorSecondaryBrush"),
+            Background = ResolveBrush(backgroundBrushKey),
             Child = child,
         };
 }

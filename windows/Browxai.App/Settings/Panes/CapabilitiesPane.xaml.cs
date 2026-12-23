@@ -16,7 +16,7 @@ namespace Browxai.App.Settings.Panes;
 /// <summary>
 /// WinUI 3 Settings &gt; Capabilities pane (RFC 0020 / RFC 0023 / RFC 0028 W3c2):
 /// Renders all 20 offered capabilities with localized EN/ES (<c>tú</c>) display names,
-/// one plain sentence explaining what each capability allows, and risk tier badges.
+/// one plain sentence explaining what each capability allows, and a warning line for the risky tiers.
 /// Surgical <c>config.json</c> narrowing repair uses strictly <see cref="SettingsEditSession.SeededBaseline"/>
 /// (never unsaved toggles), requires RFC 0020 §5.2 confirmation, and enforces RFC 0020 §9.1
 /// HWND-parented Windows Hello / password authentication when unmasking a human-gate capability.
@@ -78,7 +78,8 @@ public sealed partial class CapabilitiesPane : UserControl
 
         RepairHostPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-title"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-desc"),
+            null,
+            SettingsPaneHelpers.MakeDisclosureText(LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-desc")),
             _repairStatusText,
             _repairProjectNoteText,
             repairButtons));
@@ -346,11 +347,11 @@ public sealed partial class CapabilitiesPane : UserControl
         {
             var capName = SettingsLocalizationModel.FormatCapabilityDisplayName(_strings, cap);
             var capWarning = SettingsLocalizationModel.FormatCapabilityDescription(_strings, cap);
-            content.Children.Add(SettingsPaneHelpers.MakeWideningInfoBar($"{capName}: {capWarning}"));
+            content.Children.Add(SettingsPaneHelpers.MakeRiskText($"{capName}: {capWarning}"));
         }
         if (unmaskedHumanGates.Count > 0)
         {
-            content.Children.Add(SettingsPaneHelpers.MakeWideningInfoBar(
+            content.Children.Add(SettingsPaneHelpers.MakeRiskText(
                 LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-confirm-auth-note")));
         }
 
@@ -361,6 +362,8 @@ public sealed partial class CapabilitiesPane : UserControl
             Content = content,
             PrimaryButtonText = LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-confirm-button"),
             CloseButtonText = LocalizedAppStrings.Render(_strings, "settings-write.sheet.cancel"),
+            PrimaryButtonStyle = SettingsUiHelpers.ResolveStyle("BrowxaiBrandButtonStyle"),
+            CloseButtonStyle = SettingsUiHelpers.ResolveStyle("BrowxaiDialogButtonStyle"),
             DefaultButton = ContentDialogButton.Close,
             Background = SettingsUiHelpers.ResolveBrush("SolidBackgroundFillColorSecondaryBrush"),
             BorderBrush = SettingsUiHelpers.ResolveBrush("CardStrokeColorDefaultBrush"),

@@ -6,6 +6,7 @@
     Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
     BorderThickness="1"
+    CloseButtonStyle="{StaticResource BrowxaiDialogButtonStyle}"
     DefaultButton="Close"
     PrimaryButtonStyle="{StaticResource BrowxaiBrandButtonStyle}"
     PrimaryButtonClick="OnPrimaryButtonClick">
@@ -21,9 +22,7 @@
         <ScrollViewer x:Name="DiffScrollViewer" Grid.Row="1" MaxHeight="300" IsTabStop="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="DiffListPanel" Spacing="8" />
         </ScrollViewer>
-        <Border x:Name="OwnerAuthCard" Grid.Row="2" Padding="12,10" CornerRadius="6" BorderThickness="1" BorderBrush="{ThemeResource BrowxaiStatusWarningBrush}" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Visibility="Collapsed">
-            <TextBlock x:Name="OwnerAuthNoticeText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-        </Border>
+        <TextBlock x:Name="OwnerAuthNoticeText" Grid.Row="2" Visibility="Collapsed" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
         <TextBlock x:Name="RestartNoticeText" Grid.Row="3" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
         <TextBlock x:Name="StatusText" Grid.Row="4" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource BrowxaiStatusStoppedBrush}" TextWrapping="Wrap" />
     </Grid>

@@ -474,6 +474,16 @@ public sealed partial class WizardWindow : Window
                 break;
         }
 
+        // A step with its own filled button leaves Next unfilled.
+        if (_stepFocusTargets.ContainsKey("service.start") || _stepFocusTargets.ContainsKey("command.install-or-repair"))
+        {
+            NextButton.ClearValue(FrameworkElement.StyleProperty);
+        }
+        else
+        {
+            NextButton.Style = SettingsUiHelpers.ResolveStyle("BrowxaiBrandButtonStyle");
+        }
+
         ApplyPostRenderFocus(moveFocusToHeading, targetFocusKey);
     }
 
@@ -626,32 +636,10 @@ public sealed partial class WizardWindow : Window
     {
         StepContentPanel.Children.Add(new TextBlock
         {
-            Text = LocalizedAppStrings.Render(_strings, "wizard.welcome.title"),
-            Style = SettingsUiHelpers.ResolveStyle("SubtitleTextBlockStyle"),
-            TextWrapping = TextWrapping.Wrap,
-        });
-        StepContentPanel.Children.Add(new TextBlock
-        {
             Text = LocalizedAppStrings.Render(_strings, "windows.wizard.welcome.summary"),
             Style = SettingsUiHelpers.ResolveStyle("BodyTextBlockStyle"),
             TextWrapping = TextWrapping.Wrap,
         });
-
-        var updatesStack = new StackPanel { Spacing = 4 };
-        updatesStack.Children.Add(new TextBlock
-        {
-            Text = LocalizedAppStrings.Render(_strings, "windows.wizard.welcome.updates-title"),
-            Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle"),
-            TextWrapping = TextWrapping.Wrap,
-        });
-        updatesStack.Children.Add(new TextBlock
-        {
-            Text = LocalizedAppStrings.Render(_strings, "windows.wizard.welcome.updates-note"),
-            Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-            Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
-            TextWrapping = TextWrapping.Wrap,
-        });
-        StepContentPanel.Children.Add(SettingsUiHelpers.MakeFlatCard(updatesStack, "CardBackgroundFillColorDefaultBrush"));
 
         var langLabel = LocalizedAppStrings.Render(_strings, "wizard.welcome.language-label");
         var langCombo = new ComboBox { MinHeight = 44, MinWidth = 220 };

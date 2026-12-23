@@ -34,7 +34,7 @@ public sealed partial class SitesPane : UserControl
 
         var paneTitle = LocalizedAppStrings.Render(_strings, "sites.pane.title");
         PaneTitleText.Text = paneTitle;
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "sites.pane.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "sites.pane.intro"));
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
 
         var emptyWidenText = LocalizedAppStrings.Render(_strings, "sites.allowed.empty-widen-risk");

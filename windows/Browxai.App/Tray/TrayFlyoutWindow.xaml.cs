@@ -295,8 +295,6 @@ public sealed partial class TrayFlyoutWindow : Window
             {
                 Padding = new Thickness(10, 8, 10, 8),
                 CornerRadius = new CornerRadius(6),
-                BorderThickness = new Thickness(1),
-                BorderBrush = ResolveThemeBrush("CardStrokeColorDefaultBrush"),
                 Background = ResolveThemeBrush("CardBackgroundFillColorDefaultBrush"),
             };
 
