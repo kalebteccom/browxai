@@ -27,6 +27,7 @@ import { stagingTag } from "../util/restore-staging.js";
 import { isSafeName } from "../util/workspace.js";
 import { sealSnapshot } from "./profile-snapshot.js";
 import { parseSealLeftover, recoverSealLeftovers } from "./seal-leftovers.js";
+import { isLink } from "./snapshot-swap.js";
 import { authSlotPurpose } from "./storage.js";
 
 export interface SealCounts {
@@ -50,6 +51,9 @@ const zero = (): SealCounts => ({ sealed: 0, already: 0, otherKey: 0, failed: 0 
 function sealSlot(dir: string, name: string, key: AtRestKey): "sealed" | "already" | "other-key" {
   // `dir` is `<workspace.root>/.auth-states`, workspace-rooted by construction.
   const path = join(dir, `${name}.json`);
+  // The rename below would replace the link and leave the plaintext it points at.
+  if (isLink(path))
+    throw new Error("it is a symbolic link, so it was left as it is. Replace it with the file");
   const raw = readFileSync(path);
   const id = envelopeKeyId(raw);
   if (id) return id === key.id ? "already" : "other-key";

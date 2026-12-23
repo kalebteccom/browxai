@@ -5,12 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -79,6 +81,19 @@ describe("sealWorkspace", () => {
     expect(isAtRestEncrypted(readFileSync(p))).toBe(true);
     expect(readdirSync(join(ws, ".auth-states"))).toEqual([`${name}.json`]);
     expect(authLoad(ws, name).cookies[0]?.value).toBe(COOKIE);
+  });
+
+  it("reports a slot that is a link, since the file behind it would stay in clear", () => {
+    const target = join(ws, "elsewhere.json");
+    writeFileSync(target, STATE);
+    const p = slot("linked", STATE);
+    rmSync(p);
+    symlinkSync(target, p);
+    const r = sealWorkspace(ws, loadAtRestKeyring({ BROWX_AT_REST_KEY_FILE: makeKey("k") }));
+    expect(r.slots).toEqual({ sealed: 0, already: 0, otherKey: 0, failed: 1 });
+    expect(r.failures[0]).toContain('slot "linked": it is a symbolic link');
+    expect(lstatSync(p).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, "utf8")).toBe(STATE);
   });
 
   it("counts a slot under an old key and leaves it", () => {
