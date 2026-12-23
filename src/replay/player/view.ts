@@ -78,15 +78,12 @@ function el(tag: string, className?: string, text?: string): HTMLElement {
   return node;
 }
 
-export function renderMeta(shell: Shell, manifest: ReplayManifest, model: TimelineModel): void {
+export function renderMeta(shell: Shell, manifest: ReplayManifest): void {
   shell.meta.replaceChildren(
     el("span", "meta-item", `session ${manifest.sessionId}`),
     el("span", "meta-item", `tier ${manifest.tier}`),
     el("span", "meta-item", `schema v${manifest.schemaVersion}`),
     el("span", "meta-item", `browxai ${manifest.browxaiVersion}`),
-    el("span", "meta-item", `${model.steps.length} steps`),
-    el("span", "meta-item", `${model.domEventCount} DOM events`),
-    el("span", "meta-item", formatMs(model.duration)),
   );
 }
 
@@ -110,7 +107,7 @@ export function renderBanners(shell: Shell, health: ReplayHealth): void {
       banner(
         "truncated",
         "This replay is incomplete.",
-        `Capture stopped at ${formatMs(cut.at)} (${cut.reason}) and ${cut.droppedEvents} events were dropped. Everything after that point is missing from the recording, not from the page.`,
+        `Capture stopped at ${formatMs(cut.at)} (${cut.reason}) and ${cut.droppedEvents} events were dropped. Nothing after that point was recorded.`,
       ),
     );
   }
@@ -146,7 +143,7 @@ export function renderBanners(shell: Shell, health: ReplayHealth): void {
       banner(
         "digest-skipped",
         "Integrity not checked.",
-        "This log was too large to hash, or SubtleCrypto is unavailable here.",
+        "This log was too large to hash, or this browser cannot hash it here.",
       ),
     );
   }
@@ -154,9 +151,9 @@ export function renderBanners(shell: Shell, health: ReplayHealth): void {
 }
 
 function stepLabel(step: Step): string {
-  if (step.ok === undefined) return "no result";
-  if (step.kind === "assert") return step.ok ? "pass" : "fail";
-  return step.ok ? "ok" : "failed";
+  if (step.ok === undefined) return "No result";
+  if (step.kind === "assert") return step.ok ? "Passed" : "Failed";
+  return step.ok ? "OK" : "Failed";
 }
 
 export function renderSteps(shell: Shell, model: TimelineModel): void {
@@ -166,12 +163,15 @@ export function renderSteps(shell: Shell, model: TimelineModel): void {
     li.dataset.tool = step.tool;
     li.dataset.kind = step.kind;
     li.dataset.ok = step.ok === undefined ? "unknown" : String(step.ok);
-    li.append(
+    const row = el("button", "step-row") as HTMLButtonElement;
+    row.type = "button";
+    row.append(
       el("span", "step-n", String(step.index + 1)),
       el("span", "step-tool", step.tool),
       el("span", "step-verdict", stepLabel(step)),
       el("span", "step-t", formatMs(step.after)),
     );
+    li.append(row);
     return li;
   });
   if (items.length === 0) items.push(el("li", "step step-empty", "No actions in this artifact."));
@@ -206,14 +206,14 @@ export function renderStepDetail(shell: Shell, step: Step | undefined): void {
   }
   shell.stepDetail.dataset.stepIndex = String(step.index);
   const rows = [
-    detailRow("tool", step.tool),
-    detailRow("verdict", stepLabel(step)),
-    detailRow("before", formatMs(step.before)),
-    detailRow("after", formatMs(step.after)),
+    detailRow("Tool", step.tool),
+    detailRow("Verdict", stepLabel(step)),
+    detailRow("Before", formatMs(step.before)),
+    detailRow("After", formatMs(step.after)),
   ];
-  if (step.error) rows.push(detailRow("error", brief(step.error)));
-  if (step.expected !== undefined) rows.push(detailRow("expected", brief(step.expected)));
-  if (step.actual !== undefined) rows.push(detailRow("actual", brief(step.actual)));
+  if (step.error) rows.push(detailRow("Error", brief(step.error)));
+  if (step.expected !== undefined) rows.push(detailRow("Expected", brief(step.expected)));
+  if (step.actual !== undefined) rows.push(detailRow("Actual", brief(step.actual)));
   shell.stepDetail.replaceChildren(...rows);
 }
 
@@ -245,7 +245,7 @@ export function renderStrip(shell: Shell, model: TimelineModel): void {
     band.dataset.label = span.label;
     band.style.left = `${pct(span.from, model.duration)}%`;
     band.style.width = `${Math.max(0.4, pct(span.to - span.from, model.duration))}%`;
-    band.title = span.note ? `${span.label} — ${span.note}` : span.label;
+    band.title = span.note ? `${span.label}: ${span.note}` : span.label;
     nodes.push(band);
   }
   const markers = model.markers.slice(0, MAX_STRIP_MARKERS);

@@ -95,7 +95,6 @@ describe("player timeline model", () => {
       actual: "hidden",
     });
     expect(model.duration).toBe(280);
-    expect(model.domEventCount).toBe(3);
     // Each step is marked on the strip with the kind it colours by.
     const kinds = model.markers.filter((m) => m.kind !== "unknown").map((m) => m.kind);
     expect(kinds).toEqual(["action", "action-failed", "assert-pass", "assert-fail"]);

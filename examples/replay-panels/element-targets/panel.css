@@ -58,7 +58,11 @@ body {
 
 .target-row[aria-current="true"] {
   opacity: 1;
-  box-shadow: inset 3px 0 0 #4493f8;
+  background: #18212b;
+}
+
+.target-row[aria-current="true"] .target-time {
+  color: #4493f8;
 }
 
 .target-row[aria-pressed="true"] {

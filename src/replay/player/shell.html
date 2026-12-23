@@ -24,16 +24,14 @@
       <div id="stage-col">
         <section id="stage-wrap">
           <div id="stage"></div>
-          <p id="stage-empty" hidden>
-            This artifact carries no DOM stream. The timeline, the step list and jump-to-failure
-            still work; the page itself was not recorded.
-          </p>
+          <p id="stage-empty" hidden>The page was not recorded in this artifact.</p>
           <div id="dropzone">
             <p>Drop a <code>.browx</code> artifact here</p>
-            <p class="dropzone-hint">A panel manifest (<code>.json</code>) adds a tab.</p>
             <input
               id="file-picker"
               type="file"
+              aria-label="Choose a .browx artifact"
+              title="A panel manifest (.json) adds a tab"
               accept=".browx,.json,application/zip,application/json"
             />
           </div>

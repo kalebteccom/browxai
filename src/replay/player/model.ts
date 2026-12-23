@@ -98,7 +98,6 @@ export interface TimelineModel {
   unknownTypes: UnknownTypeSummary[];
   idle: IdleRange[];
   counts: Record<string, number>;
-  domEventCount: number;
   malformedCount: number;
 }
 
@@ -263,7 +262,6 @@ export function buildTimeline(
   const calls = new CallStack();
   const times: number[] = [];
   let duration = 0;
-  let domEventCount = 0;
 
   events.forEach((event, index) => {
     const t = at(event.t);
@@ -271,8 +269,7 @@ export function buildTimeline(
     times.push(t);
     counts[event.type] = (counts[event.type] ?? 0) + 1;
 
-    if (event.type === "dom/rrweb") domEventCount++;
-    else if (event.type === "action/call") calls.push(index, str(payloadOf(event).tool, ""), t);
+    if (event.type === "action/call") calls.push(index, str(payloadOf(event).tool, ""), t);
     else if (event.type === "action/result" || event.type === "assert/result") {
       const step = resultStep(
         event,
@@ -302,7 +299,6 @@ export function buildTimeline(
     unknownTypes: [...unknown.values()].sort((a, b) => a.firstT - b.firstT),
     idle: idleRanges(times, duration, gap),
     counts,
-    domEventCount,
     malformedCount: opts.malformed ?? 0,
   };
 }

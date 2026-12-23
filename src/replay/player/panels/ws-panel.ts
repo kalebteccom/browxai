@@ -294,9 +294,12 @@ function headerNode(view: WsConnectionView): HTMLElement {
 
 function frameNode(frame: WsFrameRow): HTMLElement {
   const dir = frame.dir === "sent" ? "sent" : "recv";
+  const direction = el("span", "pcell pcell-dir");
+  direction.append(el("span", undefined, dir));
+  if (frame.event !== undefined) direction.append(el("span", "pcell-event", frame.event));
   const node = row(frame.t, "prow-ws-frame", [
     el("span", "pcell pcell-t", formatMs(frame.t)),
-    el("span", "pcell pcell-dir", frame.event === undefined ? dir : `${dir} · ${frame.event}`),
+    direction,
     cell(frame.payload, "pcell-frame"),
   ]);
   node.dataset.dir = frame.dir;

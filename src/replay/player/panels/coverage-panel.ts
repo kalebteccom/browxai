@@ -171,10 +171,11 @@ function spanBar(view: CoverageGroupView, duration: number): HTMLElement {
   return bar;
 }
 
-function verdict(view: CoverageGroupView): HTMLElement {
+/** A badge for an exception only: a span that closed with no failure has none. */
+function verdict(view: CoverageGroupView): HTMLElement | undefined {
   if (view.unclosed) return badge("unclosed", "unclosed");
   if (view.failures > 0) return badge(`${view.failures} failed`, "fail");
-  return badge(view.steps.length === 0 ? "no steps" : "closed", "ok");
+  return undefined;
 }
 
 function headerNode(view: CoverageGroupView, duration: number): HTMLElement {
@@ -187,7 +188,8 @@ function headerNode(view: CoverageGroupView, duration: number): HTMLElement {
   node.dataset.state = view.state;
   node.dataset.label = view.label;
   node.dataset.unclosed = String(view.unclosed);
-  node.append(verdict(view));
+  const exception = verdict(view);
+  if (exception) node.append(exception);
   if (view.note !== undefined) node.title = view.note;
   return node;
 }

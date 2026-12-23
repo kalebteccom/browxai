@@ -95,9 +95,9 @@ function embeddedArtifact(): Uint8Array | undefined {
 
 function progressText(p: OpenProgress): string {
   if (p.phase === "events") {
-    return `Reading log — ${p.events.toLocaleString()} events, ${Math.round(p.bytes / 1024)} KB`;
+    return `Reading log: ${p.events.toLocaleString()} events, ${Math.round(p.bytes / 1024)} KB`;
   }
-  return `Opening artifact — ${p.phase}`;
+  return `Opening artifact: ${p.phase}`;
 }
 
 function seek(shell: Shell, session: Session, t: number, fromStrip = false): void {
@@ -209,7 +209,7 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
     skipIdle: false,
   };
 
-  renderMeta(shell, artifact.manifest, model);
+  renderMeta(shell, artifact.manifest);
   renderBanners(shell, healthOf(artifact.manifest, model, artifact.digestVerified));
   renderSteps(shell, model);
   renderStrip(shell, model);
@@ -248,7 +248,7 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
   wireTransport(shell, session);
   seek(shell, session, 0);
   current = session;
-  renderProgress(shell, `${artifact.events.length.toLocaleString()} events`);
+  renderProgress(shell, "");
   shell.dropzone.hidden = true;
   // Manifest panels mount a task later. The DOM replay above has just built its
   // frame and rendered into it, and a second frame added in the same task keeps
@@ -307,7 +307,6 @@ export function start(): void {
   const embedded = embeddedArtifact();
   if (!embedded) {
     setState(shell, "empty");
-    renderProgress(shell, "Drop a .browx artifact to open it.");
     return;
   }
   void load(shell, embedded).catch((err: unknown) =>
