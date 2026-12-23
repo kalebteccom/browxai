@@ -32,11 +32,13 @@ function n(
   return { ref: `e${++seq}`, role, name, children, ...extra };
 }
 
-/** Placeholder Page — never reached by the pure-tree tests; throws on use. */
+/** Placeholder Page — never reached by the pure-tree tests; throws on use. Like a
+ *  real Page it has no `then`, which an async function returning it looks up. */
 const noPage = new Proxy(
   {},
   {
     get(_t, prop: string) {
+      if (prop === "then") return undefined;
       throw new Error(`pure-tree test must not touch page.${String(prop)}`);
     },
   },
