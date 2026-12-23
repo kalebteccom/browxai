@@ -48,11 +48,11 @@ surface" covers.
 ### Security
 
 - `perf_audit` and `layout_thrash_trace` stop holding trace events past the `perf_start` limits (256 MiB, `BROWX_PERF_TRACE_MAX_MB`, and 1 GiB across the server). The call then fails and writes nothing. Before, they kept every event the page emitted.
-- `browxai at-rest seal` reports an `auth_save` slot that is a symbolic link as a failure and leaves it alone. Before, it replaced the link, counted the slot as sealed and left the file behind the link in plaintext.
+- `browxai at-rest seal` reports an `auth_save` slot or a profile snapshot that is a symbolic link as a failure and leaves it alone. Before, it replaced a slot's link, counted the slot as sealed and left the file behind it in plaintext, and it skipped a linked snapshot without a word.
 
 ### Changed
 
-- `extract` treats text with more than one number (`"4.5 out of 5"`, `"12,50"`) as a miss for a `number` field. Before, it joined the digits, so those gave `4.55` and `1250`.
+- `extract` treats text with more than one number (`"4.5 out of 5"`, `"12,50"`) as a miss for a `number` field. Before, it joined the digits, so those gave `4.55` and `1250`. A plain space, a tab or a line break ends a number, so `"1 299"` is a miss unless the space is a no-break one. A dash with a space after it, or one that follows a letter, is no longer a minus sign: `"Items - 5"` is `5`.
 - An `extract` `collection` query that is the role of a node in the scope takes the nodes with that role only, and never the scope itself. Before, `row` also returned `rowgroup` and `rowheader` nodes and any node with "row" in its name.
 
 ### Fixed
@@ -60,7 +60,8 @@ surface" covers.
 - `extract` reads a number next to a word that contains an "e" (`"Price: 5"`, `"3 items"`). Before, it was a miss. A `boolean` field reads `"No"` and `"False"` as false.
 - `extract` returns the text of each item for a query-matched `collection` with `items: {type:"string"}`. Before, every item was a miss.
 - `perf_audit` gives each response the size its own request finished with. Before, the size went to the newest response without one, so the oversize-image check could miss an image or name the wrong URL.
-- Opening a session, attaching to a browser and sign-in detection wait at most 10 seconds for each debugging session the browser opens or target it looks up. Before, a browser that stopped answering held them with no limit.
+- Opening a session, attaching to a browser and sign-in detection wait at most 10 seconds for each debugging session the browser opens or target it looks up. Before, a browser that stopped answering held them with no limit. An attach whose browser does not say in time whether it is an Electron app fails.
+- `coverage_start`, `coverage_stop` and `perf_audit` wait at most 10 seconds for each coverage answer. The coverage tools then fail, and `perf_audit` reports without coverage and adds a warning. Before, a page stuck in a loop held them with no limit.
 - `screenshot_on` with the `network-mutation` trigger no longer remembers reads and failed requests while it waits, and coverage releases its stylesheet list when a run ends.
 
 ## [0.35.0] - 2026-12-23
