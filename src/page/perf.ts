@@ -73,7 +73,11 @@ export class PerfTracingState {
    *  capture budget): its events are gone. */
   private overflow: { bytes: number; limit: number; global: boolean } | null = null;
 
-  constructor(private readonly inFlight: CaptureBytesInFlight = captureBytesInFlight) {}
+  constructor(
+    private readonly inFlight: CaptureBytesInFlight = captureBytesInFlight,
+    /** The tool a limit is reported by. */
+    private readonly tool = "perf_stop",
+  ) {}
 
   /** Give the held events' bytes back to the daemon-wide budget. */
   private releaseHeld(): void {
@@ -215,9 +219,9 @@ export class PerfTracingState {
     this.dropOverflowed();
     throw new Error(
       global
-        ? `perf_stop: heap snapshots and traces running in this server together passed ${mib(limit)} after about ${seconds}s, so the trace was discarded and nothing was written. Try again when the other captures finish.`
-        : `perf_stop: the trace passed the ${mib(limit)} limit after about ${seconds}s and was discarded, nothing was written. ` +
-            `Trace a shorter window or fewer categories. ${raiseHint(PERF_TRACE_MAX_MB_ENV, MAX_CAPTURE_LIMITS_MB.perfTrace)}`,
+        ? `${this.tool}: heap snapshots and traces running in this server together passed ${mib(limit)} after about ${seconds}s, so the trace was discarded and nothing was written. Try again when the other captures finish.`
+        : `${this.tool}: the trace passed the ${mib(limit)} limit after about ${seconds}s and was discarded, nothing was written. ` +
+            `Trace a shorter window${this.tool === "perf_stop" ? " or fewer categories" : ""}. ${raiseHint(PERF_TRACE_MAX_MB_ENV, MAX_CAPTURE_LIMITS_MB.perfTrace)}`,
     );
   }
 
