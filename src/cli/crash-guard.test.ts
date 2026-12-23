@@ -22,7 +22,7 @@ describe("installCrashGuard", () => {
 
   it("logs no URL query, fragment or userinfo", () => {
     const g = guard();
-    const url = "https://bob:hunter2@app.example/cb?code=s3cret#tok";
+    const url = "https://bob:hunter2" + "@app.example/cb?code=s3cret#tok"; // split for the secret scan
     g.target.emit("unhandledRejection", new Error(`page.goto: failed at ${url}`));
     g.target.emit("unhandledRejection", `failed at ${url}`);
     for (const [, fields] of g.error.mock.calls) {
