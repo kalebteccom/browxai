@@ -3,11 +3,14 @@
 const TRUTHY_TOKENS = new Set<unknown>(["true", 1, "1", "yes", "on"]);
 const FALSY_TOKENS = new Set<unknown>(["false", 0, "0", "no", "off"]);
 
-/** One number in text: a sign, which may sit before a currency symbol, then digits
- *  with or without thousands separators, a decimal part and an exponent. The bound
- *  on groups keeps a long run of them linear to scan. */
+/** One number in text: a sign that touches it and follows no letter or digit (so
+ *  "Items - 5" and "SKU-5" are 5), a currency symbol, digits, a decimal part and an
+ *  exponent. Groups may be parted by commas, or by apostrophes or no-break spaces.
+ *  A plain space, a tab or a line break also parts two neighbouring values ("4" and
+ *  "123" in adjacent cells), so it always ends a number. The bound on groups keeps a
+ *  long run of them linear to scan. */
 const NUMBER =
-  /([-\u2212]?)\p{Sc}?\s?((?:\d{1,3}(?:[,\s'\u2019]\d{2,3}){0,8}[,\s'\u2019]\d{3}(?!\d)|\d+)(?:\.\d+)?|\.\d+)(e[-+]?\d+(?![a-z\d]))?/giu;
+  /(?:(?<![\p{L}\p{N}])([-\u2212]))?(?:\p{Sc}[ \u00a0\u202f]?([-\u2212]?))?((?:\d{1,3}(?:,\d{2,3}){0,8},\d{3}(?!\d)|\d{1,3}(['\u2019\u00a0\u202f])\d{3}(?:\4\d{3}){0,8}(?!\d)|\d+)(?:\.\d+)?|\.\d+)(e[-+]?\d+(?![a-z\d]))?/giu;
 
 /** The number in `raw`, or null when it holds none or more than one ("4.5 out of 5",
  *  "10-20", a date): joining their digits would make up a value. */
@@ -16,10 +19,10 @@ export function coerceNumber(raw: unknown): number | null {
   const found = String(raw).matchAll(NUMBER);
   const first = found.next();
   if (first.done || !found.next().done) return null;
-  const [, sign, digits, exponent = ""] = first.value;
-  const n = Number(digits!.replace(/[,\s'\u2019]/g, "") + exponent);
+  const [, before, afterCurrency, digits, , exponent = ""] = first.value;
+  const n = Number(digits!.replace(/[,'\u2019\u00a0\u202f]/g, "") + exponent);
   if (!Number.isFinite(n)) return null;
-  return sign && n !== 0 ? -n : n;
+  return (before || afterCurrency) && n !== 0 ? -n : n;
 }
 
 export function coerceBoolean(raw: unknown): boolean {
