@@ -70,6 +70,7 @@ surface" covers.
 
 ### Fixed
 
+- A Safari session no longer runs the browser profile checks. It opens no profile, so it is not refused with `profile-in-use`, and a browser session on the workspace default profile opens alongside it.
 - The `rowKey` of `find` and `text_search` results shows whitespace collapsed, as `rowText` does, and a registered secret in it is masked first.
 - A session on a browser browxai launched keeps its egress guard until that browser has closed when the open fails partway.
 - A registered secret of 6 characters or more that holds line breaks or repeated spaces is also masked with each run of whitespace written as one space, in every tool result. Before, a result that shows element text on one line showed such a value.

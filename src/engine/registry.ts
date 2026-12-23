@@ -147,9 +147,9 @@ export interface EngineEntry {
   readonly videoUnsupported?: EngineVideoUnsupported;
   /** Set to `false` by an engine whose session never opens a browser profile
    *  directory: the desktop-app and native device engines drive an app or a
-   *  device, and `opts.profileDir` means nothing to them. The session factory
-   *  then runs none of the profile guards for it and records no profile, so a
-   *  session on it never collides with a browser session on the default
+   *  device, safari an ephemeral automation window, and `opts.profileDir` means
+   *  nothing to them. The session factory then runs none of the profile guards
+   *  for it and records no profile, so a session on it never collides with a browser session on the default
    *  profile. Absent means the engine uses one. */
   readonly usesBrowserProfile?: false;
   /** Set by the engine whose managed and incognito sessions launch Chromium through

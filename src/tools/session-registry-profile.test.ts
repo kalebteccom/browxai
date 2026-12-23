@@ -1,5 +1,5 @@
 // Which engines open a browser profile, and what that means for the profile
-// guards. A desktop-app or native device session opens none, so it neither
+// guards. A desktop-app, native device or safari session opens none, so it neither
 // collides with a browser session on the workspace default profile nor holds
 // one for a later browser session to collide with. Two browser sessions on one
 // profile still refuse with `profile-in-use`, and two desktop sessions on one
@@ -58,7 +58,7 @@ const USES_BROWSER_PROFILE: Readonly<Record<EngineKind, boolean>> = {
   firefox: true,
   webkit: true,
   android: true,
-  safari: true,
+  safari: false,
   electron: true,
   "ios-app": false,
   "android-app": false,

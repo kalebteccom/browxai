@@ -58,6 +58,8 @@ registerEngine({
       "safari-video-unsupported: video recording is not supported on the safari engine because safaridriver exposes no screen recorder.",
     hint: "Open a chromium, firefox, or webkit session with `open_session({recordVideo})` to record browser video.",
   },
+  // Each session is an ephemeral automation window: no profile directory is opened.
+  usesBrowserProfile: false,
   makeAdapter: makeSafariAdapter,
   makeSubstrates: (deps) => safariSubstrateBundle(deps),
   postWire: (entry, deps) => safariPostWire(entry, deps),
