@@ -1,7 +1,13 @@
 import { EventEmitter } from "node:events";
 import type { CDPSession } from "playwright-core";
-import { describe, it, expect } from "vitest";
-import { CoverageTrackerState, parseJsCoverage, parseCssCoverage } from "./coverage.js";
+import { describe, it, expect, vi } from "vitest";
+import { DeadlineError } from "../util/deadline.js";
+import {
+  COVERAGE_ANSWER_MS,
+  CoverageTrackerState,
+  parseJsCoverage,
+  parseCssCoverage,
+} from "./coverage.js";
 
 describe("parseJsCoverage", () => {
   it("treats a count:1 function's nested 0-count blocks as dead", () => {
@@ -116,5 +122,30 @@ describe("CoverageTrackerState start that fails halfway", () => {
     expect(sent.at(-1)).toBe("Profiler.stopPreciseCoverage");
     expect(cdp.listenerCount("CSS.styleSheetAdded")).toBe(0);
     expect(state.isRunning()).toBe(false);
+  });
+});
+
+describe("CoverageTrackerState over a page that stops answering", () => {
+  it.each([
+    { during: "start", stuck: "Profiler.startPreciseCoverage" },
+    { during: "stop", stuck: "Profiler.takePreciseCoverage" },
+  ])("$during fails at the limit and leaves nothing running", async ({ during, stuck }) => {
+    vi.useFakeTimers();
+    try {
+      const cdp = Object.assign(new EventEmitter(), {
+        send: (method: string) =>
+          method === stuck ? new Promise(() => undefined) : Promise.resolve({}),
+      }) as unknown as CDPSession & EventEmitter;
+      const state = new CoverageTrackerState();
+      if (during === "stop") await state.start(cdp);
+      const call = during === "stop" ? state.stop(cdp) : state.start(cdp);
+      const refused = expect(call).rejects.toBeInstanceOf(DeadlineError);
+      await vi.advanceTimersByTimeAsync(COVERAGE_ANSWER_MS);
+      await refused;
+      expect(state.isRunning()).toBe(false);
+      expect(cdp.eventNames()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

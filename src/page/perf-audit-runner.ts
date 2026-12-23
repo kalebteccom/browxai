@@ -10,7 +10,12 @@ import type { CDPSession } from "playwright-core";
 import { writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join, dirname, resolve, sep } from "node:path";
 import { PerfTracingState, type TraceEvent } from "./perf.js";
-import { CoverageTrackerState, type JsCoverageEntry, type CssCoverageEntry } from "./coverage.js";
+import {
+  CoverageTrackerState,
+  pageAnswer,
+  type JsCoverageEntry,
+  type CssCoverageEntry,
+} from "./coverage.js";
 import {
   composeReport,
   resolveCategories,
@@ -160,11 +165,11 @@ export async function collectAuditData(
   cdp.on("Network.responseReceived", net.onResponseReceived);
   cdp.on("Network.loadingFinished", net.onLoadingFinished);
   try {
-    await cdp.send("Network.enable").catch(() => undefined);
+    await pageAnswer(cdp.send("Network.enable")).catch(() => undefined);
     await trace.start(cdp, { categories: AUDIT_TRACE_CATEGORIES });
     await coverage.start(cdp).catch(() => undefined);
     await new Promise<void>((res) => setTimeout(res, durationMs));
-    data.traceEvents = (await trace.stop(cdp)).events;
+    data.traceEvents = (await trace.stop(cdp, true)).events;
     const covResult = await coverage.stop(cdp).catch(() => undefined);
     if (covResult && !covResult.notRunning) {
       data.jsCoverage = covResult.jsCoverage;
@@ -175,6 +180,7 @@ export async function collectAuditData(
     cdp.off("Network.loadingFinished", net.onLoadingFinished);
     // Both do nothing after a stop that worked.
     await trace.closeIfRunning(cdp);
+    trace.releaseHeld();
     await coverage.closeIfRunning(cdp);
   }
   return data;
@@ -251,6 +257,9 @@ export async function runPerfAudit(
     responses: data.responses,
   };
   const report = composeReport(ctx, categoriesRun, format);
+  if (!data.jsCoverage) {
+    report.warnings.push("The page did not report coverage, so unused code was not checked.");
+  }
 
   return {
     report,

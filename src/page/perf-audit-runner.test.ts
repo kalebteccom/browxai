@@ -5,12 +5,13 @@ import { CaptureBytesInFlight } from "../util/capture-limits.js";
 import { collectAuditData } from "./perf-audit-runner.js";
 
 /** A CDP session that runs `during` once the trace starts and ends the trace when told. */
-function fakeCdp(during: (cdp: EventEmitter) => void) {
+function fakeCdp(during: (cdp: EventEmitter) => void, onSend?: (method: string) => void) {
   const cdp = new EventEmitter();
   const sent: string[] = [];
   Object.assign(cdp, {
     send: async (method: string) => {
       sent.push(method);
+      onSend?.(method);
       if (method === "Tracing.start") during(cdp);
       if (method === "Tracing.end") setImmediate(() => cdp.emit("Tracing.tracingComplete"));
       return {};
@@ -52,11 +53,17 @@ describe("collectAuditData", () => {
 
   it("returns the events of a trace within the limit and gives its bytes back", async () => {
     const budget = new CaptureBytesInFlight(100);
-    const { cdp } = fakeCdp((c) => {
-      c.emit("Tracing.dataCollected", { value: [{ name: "one" }] });
-    });
+    let heldInCoverage = 0;
+    const { cdp } = fakeCdp(
+      (c) => void c.emit("Tracing.dataCollected", { value: [{ name: "one" }] }),
+      (method) => {
+        if (method === "Profiler.takePreciseCoverage") heldInCoverage = budget.current();
+      },
+    );
     const data = await collectAuditData(cdp, 1, budget);
     expect(data.traceEvents).toEqual([{ name: "one" }]);
+    // Counted for as long as the audit still collects.
+    expect(heldInCoverage).toBeGreaterThan(0);
     expect(budget.current()).toBe(0);
     expect(cdp.eventNames()).toEqual([]);
   });
