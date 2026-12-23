@@ -19,6 +19,7 @@
 //     and leaves the WebView open on detach (`owned: false`).
 
 import type { Browser, BrowserContext, Page } from "playwright-core";
+import { targetInfoOf } from "../../util/cdp-open.js";
 import { log } from "../../util/logging.js";
 import {
   attachPoolExhausted,
@@ -144,20 +145,13 @@ function matchesSelector(
 }
 
 async function pageTargetInfo(page: Page): Promise<AndroidCdpTargetInfo | undefined> {
-  const cdp = await page.context().newCDPSession(page);
-  try {
-    const { targetInfo } = (await cdp.send("Target.getTargetInfo")) as {
-      targetInfo: { targetId: string; type?: string; url?: string; browserContextId?: string };
-    };
-    return {
-      targetId: targetInfo.targetId,
-      type: targetInfo.type ?? "page",
-      url: targetInfo.url ?? page.url(),
-      ...(targetInfo.browserContextId ? { browserContextId: targetInfo.browserContextId } : {}),
-    };
-  } finally {
-    await cdp.detach().catch(() => undefined);
-  }
+  const info = await targetInfoOf(page.context(), page);
+  return {
+    targetId: info.targetId,
+    type: info.type ?? "page",
+    url: info.url ?? page.url(),
+    ...(info.browserContextId ? { browserContextId: info.browserContextId } : {}),
+  };
 }
 
 /** Inspect targets and incognito contexts on an attached Chromium/Android browser. */

@@ -2,7 +2,7 @@
 // page targets reachable over it. Connection ownership lives here rather than in
 // the session factory so N sessions attached to one Chrome open one connection.
 
-import { teardownCall } from "../util/deadline.js";
+import { targetInfoOf } from "../util/cdp-open.js";
 import type { Browser, Page } from "playwright-core";
 import { orClose } from "../util/or-close.js";
 import type { PoolTarget, TargetSource } from "./attach-pool.js";
@@ -83,15 +83,7 @@ export async function acquireConnection(
 }
 
 async function pageTargetId(page: Page): Promise<string> {
-  const cdp = await page.context().newCDPSession(page);
-  try {
-    const { targetInfo } = (await cdp.send("Target.getTargetInfo")) as {
-      targetInfo: { targetId: string };
-    };
-    return targetInfo.targetId;
-  } finally {
-    await teardownCall(cdp.detach());
-  }
+  return (await targetInfoOf(page.context(), page)).targetId;
 }
 
 /** The pool's view of an attached browser: every live page across every context
