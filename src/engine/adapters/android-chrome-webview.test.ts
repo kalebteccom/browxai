@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import type { Browser, BrowserContext, Page } from "playwright-core";
+import { CDP_OPEN_MS } from "../../util/cdp-open.js";
+import { DeadlineError } from "../../util/deadline.js";
 import {
   ChromeSocketUnreachableError,
   extractWsUrl,
@@ -865,4 +867,32 @@ describe("close-during-start race safety: AndroidCdpAdapter + SessionRegistry", 
     expect(teardown).toHaveBeenCalledTimes(1);
     expect(registry.has("slow-android")).toBe(false);
   });
+});
+
+describe("inspectAndroidBrowserTargets over a browser that stops answering", () => {
+  it.each(["Target.getBrowserContexts", "Target.getTargets"])(
+    "fails at the limit when %s has no answer, and detaches",
+    async (stuck) => {
+      vi.useFakeTimers();
+      try {
+        const detach = vi.fn(async () => undefined);
+        const browser = {
+          contexts: () => [],
+          newBrowserCDPSession: async () => ({
+            send: (method: string) =>
+              method === stuck ? new Promise(() => undefined) : Promise.resolve({}),
+            detach,
+          }),
+        } as unknown as Browser;
+        const refused = expect(inspectAndroidBrowserTargets(browser)).rejects.toBeInstanceOf(
+          DeadlineError,
+        );
+        await vi.advanceTimersByTimeAsync(CDP_OPEN_MS);
+        await refused;
+        expect(detach).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });

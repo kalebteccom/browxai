@@ -10,6 +10,12 @@ import { DeadlineError, teardownCall, withDeadline } from "./deadline.js";
 /** How long the browser may take to open a CDP session or name a page's target. */
 export const CDP_OPEN_MS = 10_000;
 
+/** The browser's answer to a command it handles itself, or a `DeadlineError` after
+ *  `CDP_OPEN_MS`. */
+export function browserAnswer<T>(answer: Promise<T>): Promise<T> {
+  return withDeadline(answer, CDP_OPEN_MS, "cdp-target-info");
+}
+
 /** The session `open` returns, or a `DeadlineError` after `CDP_OPEN_MS`. One that
  *  arrives later is detached, since nobody holds it by then. */
 export async function openCdp(open: () => Promise<CDPSession>): Promise<CDPSession> {
@@ -32,7 +38,7 @@ export function openPageCdp(page: Page): Promise<CDPSession> {
   return openCdp(() => page.context().newCDPSession(page));
 }
 
-/** What the browser says about a page's target.. */
+/** What the browser says about a page's target. */
 export interface PageTargetInfo {
   targetId: string;
   type?: string;
@@ -44,11 +50,7 @@ export interface PageTargetInfo {
 export async function targetInfoOf(context: BrowserContext, page: Page): Promise<PageTargetInfo> {
   const cdp = await openCdp(() => context.newCDPSession(page));
   try {
-    const { targetInfo } = await withDeadline(
-      cdp.send("Target.getTargetInfo"),
-      CDP_OPEN_MS,
-      "cdp-target-info",
-    );
+    const { targetInfo } = await browserAnswer(cdp.send("Target.getTargetInfo"));
     return targetInfo;
   } finally {
     await teardownCall(cdp.detach());

@@ -10,6 +10,8 @@
 
 import { describe, it, expect, vi } from "vitest";
 import type { Browser } from "playwright-core";
+import { CDP_OPEN_MS } from "../../util/cdp-open.js";
+import { DeadlineError } from "../../util/deadline.js";
 import { profileAttachedBrowser } from "./electron-detect.js";
 
 /** Measured: VS Code 1.122.1 on Electron 39.8.8, macOS. */
@@ -91,6 +93,27 @@ describe("profileAttachedBrowser — which app is on the other end", () => {
     expect(profile.engine).toBe("electron");
     expect(profile.detail.electron).toBe("30.0.1");
     expect(profile.detail.app).toBe("an Electron app");
+  });
+
+  it.each([
+    { label: "the session never opens", open: () => new Promise(() => undefined) },
+    {
+      label: "the version never comes",
+      open: async () => ({
+        send: () => new Promise(() => undefined),
+        detach: async () => undefined,
+      }),
+    },
+  ])("fails, and does not guess chromium, when $label", async ({ open }) => {
+    vi.useFakeTimers();
+    try {
+      const browser = { newBrowserCDPSession: open } as unknown as Browser;
+      const refused = expect(profileAttachedBrowser(browser)).rejects.toBeInstanceOf(DeadlineError);
+      await vi.advanceTimersByTimeAsync(CDP_OPEN_MS);
+      await refused;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("detaches the probe session so it never leaks onto the attached app", async () => {
