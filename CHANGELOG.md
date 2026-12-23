@@ -8,6 +8,15 @@ surface" covers.
 
 ## Unreleased
 
+### Changed
+
+- The macOS app calls the background process "service" everywhere. The right-click menu reads `Background service: Running`, `Stop Service` and `Restart Service`; before, the menu and several panes said "Daemon". Section titles are in sentence case, and a row's facts sit side by side with a gap where they were joined with `|`.
+- The replay player marks the current step and row with a background, writes labels in sentence case, and shows a coverage badge only for an unclosed span or a failure. Each step in the list is a button, so the keyboard reaches it. The header no longer repeats the duration or counts steps and DOM events.
+
+### Fixed
+
+- The Windows app's Health pane shows a blocking finding's severity in the red status colour. It asked for a colour the app did not define. Rows inside a settings card no longer draw a second border.
+
 ## [0.35.0] - 2026-12-23
 
 **Upgrading from 0.34.0.** With `BROWX_AT_REST_KEY_FILE` set, `auth_load`, `inject_storage_state`, `open_session` and `profile_restore` refuse plaintext saved logins and snapshots, so run `browxai at-rest seal` once after setting the key. With no key file set, saved logins and snapshots work as before. `stop_har` writes and scrubs the HAR at once, so read the file after `stop_har` (`finalizesOn` is `"stop_har"`). Heap snapshots over 480 MiB, traces over 256 MiB, downloads over 1 GiB and HAR recordings over 256 MiB now fail, are refused, or stop. Raise the last three with `BROWX_PERF_TRACE_MAX_MB`, `BROWX_DOWNLOAD_MAX_MB` and `BROWX_HAR_RECORD_MAX_MB` in the server's environment. A permission, notification or fs-picker call refused for its payload is recorded with `handledAs: "refused"`, and under a `raise` policy the action fails. A plugin whose files no longer match `plugins-lock.json` is not loaded (a `file:` install loads with a warning): check the change, then run `browxai plugin sync --accept-changed`. `browxai serve` can take 35 seconds to stop, so give a job manager or `docker stop` 40 seconds, and `serve --socket` exits 2 when another daemon already listens on the path. `extract` reports text with no readable number as a miss for a `number` field, where `"N/A"` used to give `0`. A stdio server now stops when its MCP client closes the pipes, so keep standard input open for as long as you need the server. A plugin whose installed package name differs from the name it declares, such as an npm alias, no longer loads.

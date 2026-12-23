@@ -174,7 +174,7 @@ PR-time `architecture-fitness-auditor` agent re-runs the suite against the diff.
 
 ## UI and copy rules
 
-Any change to `website/`, the README, published docs or user-visible strings follows [`docs/ui-rules.md`](docs/ui-rules.md). The rules in short:
+Any change to `website/`, the README, published docs or user-visible strings follows [`docs/ui-rules.md`](docs/ui-rules.md). Every surface that draws UI, including the replay player, the in-page control and the macOS and Windows apps, also follows the Kalebtec UI engineering standard, rules U1 to U6 in [`docs/ai-context/ui-engineering.md`](docs/ai-context/ui-engineering.md). `node scripts/check-design-rules.mjs` enforces the statically checkable rows. The rules in short:
 
 - Flat look, `--space-*` tokens, 44px tap targets, visible `:focus-visible`, transitions on `transform` and `opacity` only with a reduced-motion substitution, no horizontal scroll at 320px.
 - Plain copy. No em dashes, no "rather than" or "not just", no operator detail on public pages. A copy change updates every locale.

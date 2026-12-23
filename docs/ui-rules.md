@@ -2,6 +2,8 @@
 
 Rules for the documentation site (`website/`), the README and the published docs. Two scripts check most of them: `node scripts/check-design-rules.mjs` and `node scripts/check-copy-rules.mjs`. `node scripts/check-layout.mjs` checks the built site in Chromium.
 
+The Kalebtec UI engineering standard (rules U1 to U6) applies on top, to the site and to every other surface that draws UI: [`docs/ai-context/ui-engineering.md`](ai-context/ui-engineering.md).
+
 ## Look
 
 - Flat. Solid surfaces and 1px borders. No gradients, glow, blur, glass or accent shadows.

@@ -8,6 +8,7 @@ This subtree is the agent-facing companion to the public `docs/` site. It is **n
 - Figuring out where new code goes, or what to call it → read `architecture/hexagonal-and-ddd.md` (the layer map, ubiquitous language, the where-does-it-go decision rule).
 - Creating or splitting a file/module → read `architecture/module-and-file-size.md` (the one-reason-to-change size budget and its ratchet).
 - Touching the browser-engine seam (session launch, `cdp()`, a new engine) → read `architecture/engine-adapters.md` (the `BrowserEngine` port + adapter contract).
+- Changing anything a person sees (site, replay player, in-page control, macOS or Windows app, string catalogs) → read `ui-engineering.md`.
 - Editing a tool handler → read `tool-registration/server-tool-registry.md` and `page-side-functions/`.
 - Writing a test → read `testing/qa-patterns.md` and `testing/unit-vs-keystone.md`.
 - Working on capabilities or any posture-broadening surface → read `architecture/capability-posture-map.md` and `secrets-and-egress/network-body-and-secrets.md`.
