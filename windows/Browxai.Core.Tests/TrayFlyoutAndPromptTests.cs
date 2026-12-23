@@ -492,6 +492,15 @@ public sealed class TrayFlyoutAndPromptTests
         var chooseShow = flow.Present(chooseReq);
         var chooseContent = chooseShow.Single(e => e.Kind == PromptUIEffectKind.Show).Content!;
         Assert.Equal(PromptAccessoryKind.Choices, chooseContent.Accessory.Kind);
+        var clock = 0L;
+        var chooseController = new PromptModalController(chooseContent, () => clock);
+        chooseController.OnActivated();
+        clock = PromptActivationGuard.ActivationGuardMs;
+        Assert.True(chooseController.IsButtonEnabledNow(0, selected: -1));
+        Assert.False(chooseController.IsButtonEnabledNow(1, selected: -1));
+        Assert.Null(chooseController.TryPressButton(1));
+        Assert.True(chooseController.IsButtonEnabledNow(1, selected: 2));
+        Assert.NotNull(chooseController.TryPressButton(1, selected: 2));
         var chooseDone = flow.AlertReturned(chooseReq.Id, new PromptReturn(PromptPress.Button(1), Selected: 2));
         var chooseAns = chooseDone.Single(e => e.Kind == PromptUIEffectKind.Answer).Answer!;
         Assert.Equal(OperatorDecision.Done, chooseAns.Decision);

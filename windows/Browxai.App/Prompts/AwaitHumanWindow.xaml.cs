@@ -128,7 +128,7 @@ public sealed partial class AwaitHumanWindow : Window
         {
             case PromptAccessoryKind.Choices when content.Accessory.Choices is { Count: > 0 } choices:
                 ChoicesListView.ItemsSource = choices;
-                ChoicesListView.SelectedIndex = 0;
+                ChoicesListView.SelectionChanged += (_, _) => SyncButtonEnabledStates();
                 ChoicesListView.Visibility = Visibility.Visible;
                 break;
             case PromptAccessoryKind.Text:
@@ -243,7 +243,7 @@ public sealed partial class AwaitHumanWindow : Window
     {
         for (var i = 0; i < _actionButtons.Count; i++)
         {
-            _actionButtons[i].IsEnabled = _controller.IsButtonEnabledNow(i);
+            _actionButtons[i].IsEnabled = _controller.IsButtonEnabledNow(i, ChoicesListView.SelectedIndex);
         }
     }
 

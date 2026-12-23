@@ -116,11 +116,16 @@ public sealed class PromptModalController
     /// Returns true if pressing button <paramref name="buttonIndex"/> is currently allowed.
     /// Safe refusal actions (Deny, Abort, Confirm(false)) are ALWAYS enabled at t = 0 ms;
     /// affirmative actions (Allow, Done, Confirm(true), Pick, PickSelected, SubmitText)
-    /// require the 750 ms activation guard to have elapsed.
+    /// require the 750 ms activation guard to have elapsed. PickSelected also requires
+    /// <paramref name="selected"/>: the list opens with nothing picked.
     /// </summary>
-    public bool IsButtonEnabledNow(int buttonIndex)
+    public bool IsButtonEnabledNow(int buttonIndex, int? selected = null)
     {
         if (_completed || buttonIndex < 0 || buttonIndex >= _content.Actions.Count)
+        {
+            return false;
+        }
+        if (_content.Actions[buttonIndex].Kind == PromptActionKind.PickSelected && selected is not >= 0)
         {
             return false;
         }
@@ -146,7 +151,7 @@ public sealed class PromptModalController
         string? text = null,
         bool rememberAlways = false)
     {
-        if (!IsButtonEnabledNow(buttonIndex))
+        if (!IsButtonEnabledNow(buttonIndex, selected))
         {
             return null;
         }
