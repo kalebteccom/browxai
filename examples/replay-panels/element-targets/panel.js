@@ -32,7 +32,6 @@ registerPanel({
 
     const list = document.createElement("div");
     list.className = "list";
-    list.setAttribute("role", "list");
     const details = document.createElement("dl");
     details.className = "details";
     details.tabIndex = 0;
@@ -50,11 +49,11 @@ registerPanel({
         def.textContent = value;
         details.append(term, def);
       };
-      add("action", String(event.payload.tool || ""));
-      add("time", (event.t / 1000).toFixed(2) + " s");
-      add("selector", typeof target.selector === "string" ? target.selector : "");
-      add("ref", typeof target.ref === "string" ? target.ref : "");
-      add("box x, y, w, h", box(target));
+      add("Action", String(event.payload.tool || ""));
+      add("Time", (event.t / 1000).toFixed(2) + " s");
+      add("Selector", typeof target.selector === "string" ? target.selector : "");
+      add("Ref", typeof target.ref === "string" ? target.ref : "");
+      add("Box (x, y, width, height)", box(target));
     };
 
     const rows = calls.map((event) => {
@@ -62,7 +61,6 @@ registerPanel({
       const row = document.createElement("button");
       row.type = "button";
       row.className = "target-row";
-      row.setAttribute("role", "listitem");
       // The player moves the playhead to data-t when this row is clicked.
       row.dataset.t = String(Math.round(event.t));
 

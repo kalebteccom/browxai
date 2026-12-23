@@ -21,7 +21,8 @@
 
 import type { PanelManifest } from "../../panel-manifest.js";
 import type { ReplayEvent } from "../../schema.js";
-import { el, emptyState } from "./panel-ui.js";
+import { el } from "../dom.js";
+import { emptyState } from "./panel-ui.js";
 import {
   buildPanelDocument,
   PANEL_CHANNEL,

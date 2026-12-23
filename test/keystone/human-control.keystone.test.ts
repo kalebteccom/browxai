@@ -256,7 +256,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
         expect(await stillPending(many.answered, 300), "picking an option sends nothing").toBe(
           "pending",
         );
-        await press(r, "OK");
+        await press(r, "Send answer");
         expect((await many.answered).data).toEqual({ kind: "choose", value: 2 });
 
         const typed = ask(r, "input");
@@ -264,7 +264,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
         const field = await pointOf(r, s2.tag, "input");
         await r.page.mouse.click(field.x, field.y);
         await r.page.keyboard.type("hello there");
-        await press(r, "OK");
+        await press(r, "Send answer");
         expect((await typed.answered).data).toEqual({ kind: "input", value: "hello there" });
       } finally {
         await close(r);

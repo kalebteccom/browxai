@@ -27,30 +27,20 @@ import {
   windowUpTo,
   type EventSource,
 } from "./event-index.js";
-import {
-  clearDetail,
-  detailPane,
-  renderDetail,
-  type DetailField,
-  type DetailSection,
-} from "./panel-detail.js";
-import type { PanelApi, PanelDef } from "./panel-host.js";
+import { el, formatMs, plural } from "../dom.js";
+import type { ViewState } from "../view-state.js";
+import type { DetailField, DetailSection } from "./panel-detail.js";
+import type { PanelDef } from "./panel-host.js";
+import { mountListPanel, type ListFilter, type ListWindow } from "./panel-list.js";
 import {
   cell,
   displayText,
-  el,
   EM_DASH,
   emptyState,
   formatBytes,
-  formatMs,
-  headRow,
   matchesText,
   overflowNote,
-  replaceKeepingFocus,
   row,
-  setCurrent,
-  setSelected,
-  textFilter,
 } from "./panel-ui.js";
 
 export const NETWORK_EVENT_TYPES = ["net/request", "net/response", "net/failed"] as const;
@@ -266,7 +256,7 @@ export function resolveNetwork(
 export function statusText(view: NetRowView): string {
   if (view.state === "pending") return "in flight";
   if (view.state === "failed") return view.error ?? "failed";
-  return view.status === undefined ? "—" : String(view.status);
+  return view.status === undefined ? EM_DASH : String(view.status);
 }
 
 // ---------- the details pane ----------
@@ -346,26 +336,22 @@ export function networkDetail(net: NetRow, tier?: CaptureTier): DetailSection[] 
 
 // ---------- the rows ----------
 
-function rowNode(view: NetRowView, selected: boolean, current: boolean): HTMLElement {
+function rowNode(view: NetRowView): HTMLElement {
   const node = row(view.startT, "prow-net", [
     cell(view.method, "pcell-method"),
     cell(view.url, "pcell-url"),
     cell(statusText(view), "pcell-status"),
     cell(view.resourceType === "" ? undefined : view.resourceType, "pcell-type"),
     cell(view.size, "pcell-size", formatBytes(view.size)),
-    el("span", "pcell pcell-dur", view.durationMs === undefined ? "—" : formatMs(view.durationMs)),
+    el(
+      "span",
+      "pcell pcell-dur",
+      view.durationMs === undefined ? EM_DASH : formatMs(view.durationMs),
+    ),
   ]);
   node.dataset.state = view.state;
   node.dataset.requestId = view.requestId;
-  node.dataset.key = view.key;
-  if (view.orphan) node.dataset.orphan = "true";
-  setSelected(node, selected);
-  setCurrent(node, current);
   return node;
-}
-
-function plural(n: number, noun: string): string {
-  return `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 /** The count line in the toolbar. It is always rendered, so a filter that
@@ -379,67 +365,16 @@ export function statusLine(
     : plural(resolved.total, "request");
 }
 
-interface Ui {
-  rows: readonly NetRow[];
-  byKey: ReadonlyMap<string, NetRow>;
-  tier: CaptureTier | undefined;
-  filter: NetFilter;
-  selected: string | undefined;
-  /** The key last scrolled to, so playback scrolls when the current row
-   *  changes and a redraw at the same place leaves the reviewer's scroll alone. */
-  scrolledTo: string | undefined;
-  table: HTMLElement;
-  detail: HTMLElement;
-  status: HTMLElement;
-}
-
-function drawTable(ui: Ui, t: number): void {
-  const resolved = resolveNetwork(ui.rows, t, MAX_ROWS, ui.filter);
-  ui.status.textContent = statusLine(resolved, ui.filter);
-  ui.table.dataset.rowCount = String(resolved.rows.length);
-  if (resolved.rows.length === 0) {
-    ui.table.replaceChildren(
-      emptyState(resolved.total === 0 ? NETWORK_NONE_YET : NETWORK_FILTERED),
-    );
-    ui.scrolledTo = undefined;
-    return;
-  }
-  const currentKey = resolved.rows[resolved.rows.length - 1]?.key;
-  const nodes: HTMLElement[] = [
-    headRow("prow-net", ["Method", "URL", "Status", "Type", "Size", "Time"]),
-  ];
-  const note = overflowNote(resolved.hidden, "requests");
-  if (note) nodes.push(note);
-  for (const view of resolved.rows) {
-    nodes.push(rowNode(view, view.key === ui.selected, view.key === currentKey));
-  }
-  replaceKeepingFocus(ui.table, nodes);
-  if (currentKey !== ui.scrolledTo) {
-    ui.scrolledTo = currentKey;
-    const current = ui.table.querySelector<HTMLElement>('[data-current="true"]');
-    current?.scrollIntoView({ block: "nearest" });
-  }
-}
-
-function drawDetail(ui: Ui): void {
-  const net = ui.selected === undefined ? undefined : ui.byKey.get(ui.selected);
-  if (net === undefined) {
-    clearDetail(ui.detail);
-    return;
-  }
-  renderDetail(
-    ui.detail,
-    `${net.method} ${displayText(net.url, 120)}`,
-    networkDetail(net, ui.tier),
-  );
-}
-
-function selectRow(ui: Ui, key: string): void {
-  ui.selected = key;
-  for (const node of Array.from(ui.table.querySelectorAll<HTMLElement>(".prow[data-key]"))) {
-    setSelected(node, node.dataset.key === key);
-  }
-  drawDetail(ui);
+function windowAt(rows: readonly NetRow[], t: number, chosen: ListFilter): ListWindow<NetRowView> {
+  const filter: NetFilter = { text: chosen.text, state: chosen.choice as NetStatusFilter };
+  const resolved = resolveNetwork(rows, t, MAX_ROWS, filter);
+  const note = overflowNote(resolved.hidden, "request");
+  return {
+    rows: resolved.rows,
+    ...(note ? { note } : {}),
+    status: statusLine(resolved, filter),
+    empty: resolved.total === 0 ? NETWORK_NONE_YET : NETWORK_FILTERED,
+  };
 }
 
 const STATUS_OPTIONS: readonly [NetStatusFilter, string][] = [
@@ -450,23 +385,13 @@ const STATUS_OPTIONS: readonly [NetStatusFilter, string][] = [
   ["failed", "Failed to load"],
 ];
 
-function statusSelect(): HTMLSelectElement {
-  const select = el("select", "panel-filter") as HTMLSelectElement;
-  select.id = "network-status";
-  for (const [value, label] of STATUS_OPTIONS) {
-    const option = el("option", undefined, label) as HTMLOptionElement;
-    option.value = value;
-    select.append(option);
-  }
-  return select;
-}
-
-export function networkPanel(): PanelDef {
+export function networkPanel(view?: ViewState): PanelDef {
+  let release: (() => void) | undefined;
   return {
     id: "network",
     title: "Network",
     eventTypes: [...NETWORK_EVENT_TYPES],
-    mount(container: HTMLElement, api: PanelApi) {
+    mount(container, api) {
       const rows = buildNetworkRows(api);
       if (rows.length === 0) {
         container.replaceChildren(
@@ -474,43 +399,27 @@ export function networkPanel(): PanelDef {
         );
         return;
       }
-      const text = textFilter("network-filter", "Filter");
-      text.input.placeholder = "Method, URL, status or type";
-      const statusLabel = el("label", "control", "Status ");
-      const state = statusSelect();
-      statusLabel.append(state);
-      const status = el("span", "panel-status");
-      const toolbar = el("div", "panel-toolbar");
-      toolbar.append(text.label, statusLabel, status);
-
-      const ui: Ui = {
-        rows,
-        byKey: new Map<string, NetRow>(rows.map((net): [string, NetRow] => [net.key, net])),
-        tier: api.tier,
-        filter: NO_NET_FILTER,
-        selected: undefined,
-        scrolledTo: undefined,
-        table: el("div", "panel-table"),
-        detail: detailPane("Request details"),
-        status,
-      };
-      const split = el("div", "panel-split");
-      split.append(ui.detail, ui.table);
-      container.replaceChildren(toolbar, split);
-
-      const draw = (): void => drawTable(ui, api.playhead());
-      const refilter = (): void => {
-        ui.filter = { text: text.input.value, state: state.value as NetStatusFilter };
-        draw();
-      };
-      text.input.addEventListener("input", refilter);
-      state.addEventListener("change", refilter);
-      ui.table.addEventListener("click", (ev) => {
-        const node = (ev.target as HTMLElement | null)?.closest<HTMLElement>(".prow[data-key]");
-        if (node?.dataset.key !== undefined) selectRow(ui, node.dataset.key);
+      release = mountListPanel<NetRowView>(container, api, view, {
+        text: { id: "network-filter", placeholder: "Method, URL, status or type", key: "net" },
+        choice: { id: "network-status", label: "Status", key: "status", options: STATUS_OPTIONS },
+        rowClass: "prow-net",
+        columns: ["Method", "URL", "Status", "Type", "Size", "Duration"],
+        detailLabel: "Request details",
+        resolve: (t, filter) => windowAt(rows, t, filter),
+        renderRow: rowNode,
+        stateOf: (net) => net.state,
+        // Rows are keyed by their position.
+        detail: (key) => {
+          const net = rows[Number(key)];
+          return (
+            net && {
+              heading: `${net.method} ${displayText(net.url, 120)}`,
+              sections: networkDetail(net, api.tier),
+            }
+          );
+        },
       });
-      api.onSeek(draw);
-      draw();
     },
+    dispose: () => release?.(),
   };
 }

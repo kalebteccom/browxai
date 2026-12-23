@@ -189,15 +189,15 @@ export const HUMAN_CONTROL_FN = function (
     st.notice = "";
     st.visible = false;
     st.armedAt = Infinity;
-    build(st, s);
+    const announce = build(st, s);
     if (g.__browxGuard) g.__browxGuard.bind(st.host, st.root, s.armMs);
     ensure(st);
     watch(st);
-    say(st, s.strings.title);
+    announce.textContent = s.strings.title;
     moved(st);
   }
 
-  function build(st: St, s: HumanControlSpec): void {
+  function build(st: St, s: HumanControlSpec): HTMLElement {
     const nodes = g.__browxBuild!(s);
     st.host = nodes.host;
     st.root = nodes.root;
@@ -205,6 +205,7 @@ export const HUMAN_CONTROL_FN = function (
     st.status = nodes.status;
     st.field = nodes.field;
     st.select = nodes.select;
+    return nodes.announce;
   }
 
   function say(st: St, text: string): void {

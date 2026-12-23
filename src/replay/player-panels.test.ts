@@ -495,6 +495,8 @@ describe("forward compatibility — a log this build does not understand", () =>
  *  containment, not anyone's markup. */
 interface FakeNode {
   tagName: string;
+  id: string;
+  tabIndex: number;
   className: string;
   textContent: string;
   hidden: boolean;
@@ -513,6 +515,8 @@ interface FakeNode {
 function fakeNode(tagName: string): FakeNode {
   const node: FakeNode = {
     tagName,
+    id: "",
+    tabIndex: 0,
     className: "",
     textContent: "",
     hidden: false,
@@ -704,32 +708,71 @@ describe("panel host", () => {
     });
   });
 
-  it("counts the tab badge on the declared type a panel says to count", () => {
+  it("marks a tab empty only when the log has none of the panel's declared types", () => {
     withFakeDocument(() => {
-      const tabs = fakeNode("div");
-      const body = fakeNode("div");
-      mountPanels({
-        tabs: tabs as unknown as HTMLElement,
-        body: body as unknown as HTMLElement,
-        index: indexEvents(sampleEvents()),
-        panels: [
-          {
-            id: "a",
-            title: "A",
-            eventTypes: ["net/request", "net/response"],
-            mount: () => undefined,
-          },
-          {
-            id: "b",
-            title: "B",
-            eventTypes: ["net/request", "net/response"],
-            countType: "net/request",
-            mount: () => undefined,
-          },
-        ],
-        seekTo: () => undefined,
+      const make = (id: string, eventTypes: string[]): PanelDef => ({
+        id,
+        title: id,
+        eventTypes,
+        mount: () => undefined,
       });
-      expect(tabs.children.map((t) => t.dataset.count)).toEqual(["3", "2"]);
+      const { tabs } = mountFake([
+        make("both", ["net/request", "net/response"]),
+        make("one", ["never/recorded", "net/request"]),
+        make("none", ["never/recorded"]),
+      ]);
+      expect(tabs.children.map((t) => t.dataset.empty)).toEqual(["false", "false", "true"]);
+    });
+  });
+
+  it("ties each tab to its section and keeps one tab in the tab order", () => {
+    withFakeDocument(() => {
+      const make = (id: string): PanelDef => ({
+        id,
+        title: id,
+        eventTypes: [],
+        mount: () => undefined,
+      });
+      const { tabs, body, host } = mountFake([make("first"), make("second")]);
+      expect(tabs.children.map((t) => t.attrs["aria-controls"])).toEqual(
+        body.children.map((s) => s.id),
+      );
+      expect(body.children.map((s) => s.attrs["aria-labelledby"])).toEqual(
+        tabs.children.map((t) => t.id),
+      );
+      expect(tabs.children.map((t) => t.tabIndex)).toEqual([0, -1]);
+      host.select("second");
+      expect(tabs.children.map((t) => t.tabIndex)).toEqual([-1, 0]);
+    });
+  });
+
+  it("opens the tab the URL names, also when that panel is added later", () => {
+    withFakeDocument(() => {
+      const make = (id: string): PanelDef => ({
+        id,
+        title: id,
+        eventTypes: [],
+        mount: () => undefined,
+      });
+      const picked: string[] = [];
+      const open = (id: string): PanelHost =>
+        mountPanels({
+          tabs: fakeNode("div") as unknown as HTMLElement,
+          body: fakeNode("div") as unknown as HTMLElement,
+          index: indexEvents([]),
+          panels: [make("first"), make("second")],
+          seekTo: () => undefined,
+          open: id,
+          onOpen: (tab) => picked.push(tab),
+        });
+      expect(open("second").activeId()).toBe("second");
+      const late = open("late");
+      expect(late.activeId()).toBe("first");
+      late.add(make("late"));
+      expect(late.activeId()).toBe("late");
+      expect(open("unknown").activeId()).toBe("first");
+      // Only the reviewer's own choice is reported.
+      expect(picked).toEqual([]);
     });
   });
 });

@@ -1183,6 +1183,115 @@ describePlayer("replay player keystone — capture with browxai, review with bro
   );
 
   it(
+    "keeps the open tab, the time and the filters in the URL across a reload",
+    async () => {
+      const { page, done } = await openPlayerPage(playerUrl);
+      const view = (): Promise<unknown> =>
+        page.evaluate(() => ({
+          tab: document.querySelector<HTMLElement>('.panel-tab[aria-selected="true"]')?.dataset
+            .panelId,
+          t: document.getElementById("clock")?.dataset.t,
+          text: document.querySelector<HTMLInputElement>("#console-filter")?.value,
+          level: document.querySelector<HTMLSelectElement>("#console-level")?.value,
+        }));
+      try {
+        // Opening the player writes nothing.
+        expect(page.url()).toBe(playerUrl);
+        await page.locator("#steps li.step").last().click();
+        const t = await page.locator("#clock").getAttribute("data-t");
+        await page.click('.panel-tab[data-panel-id="console"]');
+        await page.fill("#console-filter", "fixture");
+        await page.selectOption("#console-level", "error");
+        const wanted = { tab: "console", t, text: "fixture", level: "error" };
+        expect(await view()).toEqual(wanted);
+        await page.waitForURL((url) => url.hash.includes("level=error"));
+        await page.reload();
+        await page.waitForSelector('body[data-player-state="ready"]', { timeout: 30_000 });
+        expect(await view()).toEqual(wanted);
+      } finally {
+        await done();
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "works from the keyboard: the strip, the step list and the tabs",
+    async () => {
+      const { page, done } = await openPlayerPage(playerUrl);
+      const active = (): Promise<string | undefined> =>
+        page.evaluate(() => {
+          const el = document.activeElement as HTMLElement | null;
+          return el?.dataset.panelId ?? el?.closest<HTMLElement>("li.step")?.dataset.stepIndex;
+        });
+      try {
+        const strip = page.locator("#strip");
+        await strip.focus();
+        await page.keyboard.press("End");
+        expect(await strip.getAttribute("aria-valuenow")).toBe(
+          await strip.getAttribute("aria-valuemax"),
+        );
+        await page.keyboard.press("Home");
+        expect(await strip.getAttribute("aria-valuenow")).toBe("0");
+
+        await page.locator(".step-row").first().focus();
+        await page.keyboard.press("ArrowDown");
+        expect(await active()).toBe("1");
+        await page.keyboard.press("Enter");
+        expect(await page.locator("#step-detail").getAttribute("data-step-index")).toBe("1");
+        expect(await active()).toBe("1");
+
+        await page.locator('.panel-tab[data-panel-id="network"]').focus();
+        await page.keyboard.press("ArrowRight");
+        expect(await active()).toBe("ws");
+        expect(await page.locator(".panel-ws").isVisible()).toBe(true);
+        expect(await page.locator(".panel-network").isVisible()).toBe(false);
+      } finally {
+        await done();
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "opens a second artifact in the same page with one stage, one set of tabs and live controls",
+    async () => {
+      const { page, done } = await openPlayerPage(playerUrl);
+      try {
+        await page.setInputFiles("#file-picker", await remoteAssetsArtifact());
+        await waitFor(async () => (await page.locator("#steps li.step").count()) === 1, {
+          timeoutMs: 20_000,
+          what: "the second artifact's step list",
+        });
+        await page.waitForSelector('body[data-player-state="ready"]', { timeout: 30_000 });
+        expect(await page.locator("#stage iframe").count()).toBe(1);
+        expect(await page.locator("#panel-tabs .panel-tab").count()).toBe(5);
+
+        // One click, one toggle: the controls are not wired once per artifact.
+        const label = await page.evaluate(() => {
+          const button = document.getElementById("play-pause");
+          button?.click();
+          return button?.textContent;
+        });
+        expect(label).toBe("Pause");
+
+        // A file that does not open leaves this replay as it is.
+        await page.setInputFiles("#file-picker", {
+          name: "broken.browx",
+          mimeType: "application/zip",
+          buffer: Buffer.from("not a zip"),
+        });
+        await page.waitForSelector(".banner-notice", { timeout: 10_000 });
+        expect(await page.locator("body").getAttribute("data-player-state")).toBe("ready");
+        expect(await page.locator("#steps li.step").count()).toBe(1);
+      } finally {
+        await done();
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
     "opens a recording full of remote URLs and contacts none of them",
     async () => {
       const url = await packPlayer(await remoteAssetsArtifact(), "remote-assets.html");
@@ -1248,6 +1357,23 @@ describePlayer("replay player keystone — capture with browxai, review with bro
           n: 1,
         });
         expect(highlighted.ok).toBe(true);
+
+        // The failure opens on the page the step left behind, and Before shows
+        // the page it found, still on the same step.
+        const sides = `(() => {
+          const pane = document.getElementById('step-detail');
+          const [before, after] = pane.querySelectorAll('.detail-side');
+          return {
+            step: pane.dataset.stepIndex,
+            pressed: [before, after].map(b => b.getAttribute('aria-pressed')),
+          };
+        })()`;
+        const at = async (): Promise<unknown> =>
+          (await call<{ value?: unknown }>("eval_js", { session: "failure", expr: sides })).value;
+        const step = String(captured.failingStepIndex);
+        expect(await at()).toMatchObject({ step, pressed: [expect.any(String), "true"] });
+        await call("click", { session: "failure", selector: '.detail-side[data-at="before"]' });
+        expect(await at()).toMatchObject({ step, pressed: ["true", expect.any(String)] });
 
         // The playhead moved off zero: the DOM replay really seeked.
         const clock = await call<{ ok: boolean; value?: unknown }>("eval_js", {
@@ -2069,8 +2195,8 @@ describePlayer("replay player keystone — capture with browxai, review with bro
         await expectNoLeak(since);
         // The rest of the player is unaffected by the failed panel.
         expect(
-          await page.locator('.panel-tab[data-panel-id="network"]').getAttribute("data-count"),
-        ).not.toBeNull();
+          await page.locator('.panel-tab[data-panel-id="network"]').getAttribute("data-empty"),
+        ).toBe("false");
       } finally {
         await done();
       }
