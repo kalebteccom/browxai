@@ -8,12 +8,9 @@ surface" covers.
 
 ## Unreleased
 
-**Upgrading.** This release adds encryption at rest for saved logins and profile snapshots, caps what a page can make the daemon hold, and changes how HAR recording finishes. What changes for you:
+## [0.35.0] - 2026-12-23
 
-- With `BROWX_AT_REST_KEY_FILE` set, `auth_load`, `inject_storage_state`, `open_session` and `profile_restore` refuse plaintext saved logins and plaintext snapshots. Run `browxai at-rest seal` once after setting the key to encrypt the existing ones. With no key file set, nothing changes.
-- `stop_har` writes and scrubs the HAR at once, for an `open_session({ har })` recording too, and leaves routes set with `route` in place. Read the file after `stop_har`; `finalizesOn` is `"stop_har"`.
-- Heap snapshots over 480 MiB, traces over 256 MiB, downloads over 1 GiB and HAR recordings over 256 MiB now fail, are deleted, or stop, with a warning or a reason. Raise a limit with `BROWX_HEAP_SNAPSHOT_MAX_MB`, `BROWX_PERF_TRACE_MAX_MB`, `BROWX_DOWNLOAD_MAX_MB` or `BROWX_HAR_RECORD_MAX_MB` in the server's environment, up to each one's maximum.
-- A permission, notification or fs-picker call refused for its payload now leaves a record with `handledAs: "refused"`, and under a `raise` policy the action fails.
+**Upgrading from 0.34.0.** With `BROWX_AT_REST_KEY_FILE` set, `auth_load`, `inject_storage_state`, `open_session` and `profile_restore` refuse plaintext saved logins and snapshots, so run `browxai at-rest seal` once after setting the key. With no key file set, saved logins and snapshots work as before. `stop_har` writes and scrubs the HAR at once, so read the file after `stop_har` (`finalizesOn` is `"stop_har"`). Heap snapshots over 480 MiB, traces over 256 MiB, downloads over 1 GiB and HAR recordings over 256 MiB now fail, are refused, or stop. Raise the last three with `BROWX_PERF_TRACE_MAX_MB`, `BROWX_DOWNLOAD_MAX_MB` and `BROWX_HAR_RECORD_MAX_MB` in the server's environment. A permission, notification or fs-picker call refused for its payload is recorded with `handledAs: "refused"`, and under a `raise` policy the action fails. A plugin whose files no longer match `plugins-lock.json` is not loaded (a `file:` install loads with a warning): check the change, then run `browxai plugin sync --accept-changed`. `browxai serve` can take 35 seconds to stop, so give a job manager or `docker stop` 40 seconds, and `serve --socket` exits 2 when another daemon already listens on the path. `extract` reports text with no readable number as a miss for a `number` field, where `"N/A"` used to give `0`.
 
 ### Security
 
