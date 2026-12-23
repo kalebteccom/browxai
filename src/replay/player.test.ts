@@ -172,20 +172,26 @@ describe("keyboard", () => {
 });
 
 describe("the view in the URL", () => {
-  it("round-trips the tab, the time and the filters, text with separators included", () => {
-    const view = { tab: "console", t: "1200", net: "a&b=#c d", level: "error" };
+  it("round-trips the tab, the time and the filter choices", () => {
+    const view = { tab: "console", t: "1200", status: "failed", level: "a&b=#c d" };
     expect(parseView(`#${formatView(view)}`)).toEqual(view);
+  });
+
+  // A panel frame reads the player's URL through `document.baseURI`.
+  it("keeps filter text out of the URL, in both directions", () => {
+    expect(formatView({ tab: "network", net: "token", log: "secret" })).toBe("tab=network");
+    expect(parseView("#net=token&log=secret")).toEqual({});
   });
 
   it("writes nothing for a default view and ignores keys it does not own", () => {
     expect(formatView({})).toBe("");
-    expect(formatView({ tab: "", net: "" })).toBe("");
+    expect(formatView({ tab: "", level: "" })).toBe("");
     expect(parseView("")).toEqual({});
     expect(parseView("#other=1&__proto__=x&tab=ws")).toEqual({ tab: "ws" });
   });
 
   it("caps a long value", () => {
-    expect(parseView(`#net=${"x".repeat(5000)}`).net).toHaveLength(200);
+    expect(parseView(`#tab=${"x".repeat(5000)}`).tab).toHaveLength(200);
   });
 
   it("writes a change to the fragment once, and reads a fragment the person changed", () => {
@@ -215,6 +221,28 @@ describe("the view in the URL", () => {
     stop();
     handlers.forEach((fn) => fn());
     expect(told).toBe(1);
+  });
+});
+
+describe("the filter text of a view", () => {
+  it("is kept in the history entry and read back from it", () => {
+    const written: Array<[unknown, string]> = [];
+    const timers: Array<() => void> = [];
+    const win = {
+      location: { href: "file:///r/replay.html#tab=console", hash: "#tab=console" },
+      history: {
+        state: { log: "kept", tab: "ws" },
+        replaceState: (state: unknown, _t: string, url: string) => written.push([state, url]),
+      },
+      addEventListener: () => undefined,
+      setTimeout: (fn: () => void) => timers.push(fn),
+      clearTimeout: () => undefined,
+    };
+    const view = createViewState(win as unknown as Window);
+    expect([view.get("log"), view.get("tab")]).toEqual(["kept", "console"]);
+    view.set("net", "token");
+    timers[0]?.();
+    expect(written).toEqual([[{ net: "token", log: "kept" }, "file:///r/replay.html#tab=console"]]);
   });
 });
 

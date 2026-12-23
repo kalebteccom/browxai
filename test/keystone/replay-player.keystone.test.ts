@@ -1205,6 +1205,7 @@ describePlayer("replay player keystone — capture with browxai, review with bro
         const wanted = { tab: "console", t, text: "fixture", level: "error" };
         expect(await view()).toEqual(wanted);
         await page.waitForURL((url) => url.hash.includes("level=error"));
+        expect(page.url()).not.toContain("fixture");
         await page.reload();
         await page.waitForSelector('body[data-player-state="ready"]', { timeout: 30_000 });
         expect(await view()).toEqual(wanted);
