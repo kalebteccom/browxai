@@ -174,7 +174,7 @@ public sealed class AppStringsTests
 
         // XML-escaped characters round-trip cleanly.
         Assert.Equal("Settings > Desktop Apps", enStrings.Text("settings.desktopApps.settingsPlace"));
-        Assert.Equal("Turn off & restart", enStrings.Text("settings.capability.button.turnOffRestart"));
+        Assert.Equal("Turn off and restart", enStrings.Text("settings.capability.button.turnOffRestart"));
         Assert.Equal("Ajustes > Apps de escritorio", esStrings.Text("settings.desktopApps.settingsPlace"));
 
         // Simulated MRT Core ResourceLoader receives forward-slash paths only.

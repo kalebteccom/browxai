@@ -207,7 +207,10 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
       );
     }
     expect(enXml).toContain("<value>Settings &gt; Desktop Apps</value>");
-    expect(enXml).toContain("<value>Turn off &amp; restart</value>");
+    expect(enXml).toContain("<value>Turn off and restart</value>");
+    // No catalog string holds an ampersand now, so the escape is proved on a planted one.
+    const planted = { ...EN, "settings.capability.button.turnOffRestart": "Turn off & restart" };
+    expect(generateReswFile(planted, "en")).toContain("<value>Turn off &amp; restart</value>");
     expect(esXml).toContain("<value>Ajustes &gt; Apps de escritorio</value>");
   });
 

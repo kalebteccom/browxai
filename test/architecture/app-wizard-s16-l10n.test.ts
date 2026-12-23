@@ -181,6 +181,7 @@ const TECHNICAL_LITERAL_ALLOWLIST = new Set<string>([
   "reason",
   // Defaults / capability / env / wire / client identifiers
   "com.kalebtec.browxai.wizard.finish-later.v1",
+  "com.kalebtec.browxai.onboarding.completed.v1",
   "native-desktop",
   "credentials",
   "capabilities.enabled",
