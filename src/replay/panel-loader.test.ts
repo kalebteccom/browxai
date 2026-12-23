@@ -200,4 +200,8 @@ describe("the player shell", () => {
     // In force before the first style and script.
     expect(SHELL.indexOf("Content-Security-Policy")).toBeLessThan(SHELL.indexOf("<style>"));
   });
+
+  it("sets a blank base URL, which is what a panel frame inherits", () => {
+    expect(SHELL).toContain('<base href="about:blank" />');
+  });
 });

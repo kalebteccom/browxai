@@ -10,7 +10,7 @@ surface" covers.
 
 ### Added
 
-- The replay player keeps the open tab, the playhead, the status filter and the level filter in the URL fragment, so a reload or a copied link opens the same view. Text typed into a filter survives a reload and stays out of the URL, where a panel frame could read it.
+- The replay player keeps the open tab, the playhead, the status filter and the level filter in the URL fragment, so a reload or a copied link opens the same view. Text typed into a filter survives a reload and stays out of the URL.
 - The replay player works from the keyboard. On the timeline, the arrow keys, Page Up, Page Down, Home and End seek. The arrow keys also move between steps, tabs and list rows. An `Open file` button opens another artifact, and a file that does not open leaves the current replay as it was.
 
 ### Changed
@@ -29,6 +29,7 @@ surface" covers.
 
 ### Fixed
 
+- A third-party replay player panel could read the player's file path and URL fragment through `document.baseURI`. The player now sets its base URL to `about:blank`, which the panel frame inherits.
 - In the `await_human` panel, Enter or Escape that ends an input method composition no longer sends or cancels. A countdown no longer writes over a status message, and Not yet hands keyboard focus to Done.
 - In the replay player, the artifact picked last is the one that opens. Play starts over after playback finished. A panel manifest dropped before an artifact says it was taken. Dragged text no longer shows the drop area.
 - The Windows app's Health pane shows a blocking finding's severity in the red status colour, and MCP Clients shows its error text in a defined colour. Both asked for a colour the app did not define. Rows inside a settings card no longer draw a second border.

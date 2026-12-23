@@ -729,7 +729,9 @@ async function packPlayer(
   // instead of on a real external reference.
   const markup = shell
     .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/<style[\s\S]*?<\/style>/gi, "");
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    // The one allowed href: it names no resource.
+    .replace('<base href="about:blank" />', "");
   expect(markup).not.toMatch(/\s(?:src|href)\s*=/);
   const styles = shell.match(/<style[\s\S]*?<\/style>/gi)?.join("") ?? "";
   expect(styles).not.toMatch(/@import|url\(/i);
@@ -795,6 +797,40 @@ const hostile = (url: string): string => `['ht', 'tp://${new URL(url).host}'].jo
 /** What a panel without an error path of its own does to report: it throws the
  *  tally, and the player shows the message in the panel's tab. */
 const REPORT = "Promise.reject(new Error(JSON.stringify(out)));";
+
+/** Looks for the player's URL everywhere a base URL shows up in a panel, and
+ *  reports the values that name the player file or its fragment. The report is
+ *  cut at a few hundred characters, so it carries only what leaked. */
+function baseUrlPanel(): PanelManifest {
+  return panelFrom(
+    "base-url",
+    `registerPanel({ mount() {
+    const seen = [];
+    const look = (read) => { try { seen.push(String(read())); } catch (e) {} };
+    const all = () => {
+      look(() => document.baseURI);
+      look(() => document.getElementById('root').baseURI);
+      look(() => document.URL);
+      look(() => document.referrer);
+      look(() => document.implementation.createHTMLDocument('').baseURI);
+      look(() => new Document().baseURI);
+      look(() => {
+        const a = document.createElement('a');
+        a.setAttribute('href', '#row');
+        return a.href;
+      });
+    };
+    all();
+    for (const el of document.querySelectorAll('base')) el.remove();
+    all();
+    const out = {
+      base: document.baseURI,
+      leaked: seen.filter((v) => v.includes('.html') || v.includes('idle=skip')),
+    };
+    ${REPORT}
+  } });`,
+  );
+}
 
 /** Tries every route to the leak server that a script can build from strings.
  *  Reports what each attempt did once all of them settled. */
@@ -2179,6 +2215,22 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       // no Trusted Types directives in its panel policy. The shipped player is
       // never built this way.
       await runProbe("probe-panel-no-tt.html", { stripTrustedTypes: true });
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "keeps the player's path and fragment out of reach of a panel",
+    async () => {
+      const url = await packPlayer(captured.artifactPath, "base-url.html", [baseUrlPanel()]);
+      const { page, done } = await openPlayerPage(`${url}#idle=skip`);
+      try {
+        expect(page.url()).toContain("base-url.html#idle=skip");
+        await approvePanels(page, 1);
+        expect(await tallyOf(page, "base-url")).toEqual({ base: "about:blank", leaked: [] });
+      } finally {
+        await done();
+      }
     },
     KEYSTONE_TIMEOUT,
   );

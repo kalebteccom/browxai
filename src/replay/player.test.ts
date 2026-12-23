@@ -182,7 +182,7 @@ describe("the view in the URL", () => {
     expect(parseView(`#${formatView(view)}`)).toEqual(view);
   });
 
-  // A panel frame reads the player's URL through `document.baseURI`.
+  // Typed text can be sensitive, and a copied link carries the URL.
   it("keeps filter text out of the URL, in both directions", () => {
     expect(formatView({ tab: "network", net: "token", log: "secret" })).toBe("tab=network");
     expect(parseView("#net=token&log=secret")).toEqual({});
