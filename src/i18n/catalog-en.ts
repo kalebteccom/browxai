@@ -1778,7 +1778,7 @@ export const EN = {
   "prompt.human.control.button.cancel": "Cancel",
   "prompt.human.control.button.yes": "Yes",
   "prompt.human.control.button.no": "No",
-  "prompt.human.control.button.ok": "OK",
+  "prompt.human.control.button.ok": "Send answer",
   "prompt.human.control.choice": "Choice",
   "prompt.human.control.field": "Your answer",
   "prompt.human.control.notice.input":

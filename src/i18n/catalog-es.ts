@@ -1841,7 +1841,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "prompt.human.control.button.cancel": "Cancelar",
   "prompt.human.control.button.yes": "Sí",
   "prompt.human.control.button.no": "No",
-  "prompt.human.control.button.ok": "Aceptar",
+  "prompt.human.control.button.ok": "Enviar respuesta",
   "prompt.human.control.choice": "Opción",
   "prompt.human.control.field": "Tu respuesta",
   "prompt.human.control.notice.input":
