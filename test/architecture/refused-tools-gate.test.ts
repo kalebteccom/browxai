@@ -65,6 +65,7 @@ function register(kind: EngineKind, refusedTools?: ReadonlyMap<string, string>):
   registerEngine({
     kind,
     capabilities: { engine: kind, subInterfaces: ALL_SUBS, deep: false, refusedTools },
+    usesBrowserProfile: false, // in memory, so its sessions share no profile directory
     makeAdapter: async () => syntheticSession(kind),
     makeSubstrates: (deps) => inMemorySubstrateBundle(deps, "answering"),
     postWire: () => {},

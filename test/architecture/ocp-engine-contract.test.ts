@@ -76,6 +76,7 @@ describe("L1 — a new engine adapter plugs in with zero core edits", () => {
     registerEngine({
       kind: SYNTH,
       capabilities: new InMemoryBrowserSession().capabilities,
+      usesBrowserProfile: false, // in memory, so its sessions share no profile directory
       makeAdapter: async () => new InMemoryBrowserSession(), // Promise<BrowserSession>
       // `deps` is the composition root's per-server SubstrateDeps; the in-memory
       // substrates need no host config, so the synthetic engine ignores them.

@@ -193,6 +193,7 @@ function registerProbe(kind: EngineKind, subs: EngineCapabilities["subInterfaces
   registerEngine({
     kind,
     capabilities: { engine: kind, subInterfaces: subs, deep: false },
+    usesBrowserProfile: false, // in memory, so its sessions share no profile directory
     makeAdapter: async () => syntheticSession(kind, subs.has("page")),
     makeSubstrates: (deps) => inMemorySubstrateBundle(deps, "answering"),
     postWire: () => {},
