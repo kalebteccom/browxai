@@ -30,7 +30,7 @@ struct OperatorIOError: Error, Equatable {
     static let randomFailed = OperatorIOError(code: "random-failed", message: "No secure random bytes were available, so the operator channel is off.")
     static let tokenWriteFailed = OperatorIOError(code: "token-write-failed", message: "The operator channel's token file could not be written, so the channel is off.")
     static let tokenUnreadable = OperatorIOError(
-        code: "token-unreadable", message: "The operator channel's token file is missing or not safe to read, so the daemon starts without the channel.")
+        code: "token-unreadable", message: "The operator channel's token file is missing or not safe to read, so the service starts without the channel.")
 }
 
 // MARK: - Random (T1)

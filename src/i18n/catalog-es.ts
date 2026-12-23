@@ -512,7 +512,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "wizard.service.polling-note": "Comprobando automáticamente hasta que el servicio esté listo.",
   "wizard.clients.intro":
     "Conecta Browxai a una herramienta de IA instalada en este Mac o copia un comando de abajo. Nada cambia hasta que confirmes.",
-  "wizard.clients.terminal-commands": "COMANDOS DE TERMINAL",
+  "wizard.clients.terminal-commands": "Comandos de terminal",
   "wizard.clients.snippet.run-once": "Ejecuta esto una vez en Terminal.",
   "wizard.consent.defaults-title": "Automatización de navegador (activada por defecto)",
   "wizard.consent.defaults-summary":
@@ -672,7 +672,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "approvals.pane.title": "Aprobaciones",
   "approvals.pane.intro":
     "Elige qué acciones piden tu confirmación antes de que un agente de IA continúe. Desactivar una comprobación permite que los agentes actúen sin preguntar.",
-  "approvals.section.hooks": "COMPROBACIONES DE CONFIRMACIÓN",
+  "approvals.section.hooks": "Comprobaciones de confirmación",
   "approvals.hook.navigate-off-allowlist.title": "Sitios fuera de tu lista permitida",
   "approvals.hook.navigate-off-allowlist.desc":
     "Pregunta antes de navegar a un sitio web que no está en tu lista permitida.",
@@ -777,7 +777,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Introduce el número de días para conservar las carpetas de diagnóstico de sesión, o 0 para conservar todos los archivos.",
   "diagnostics.retention.placeholder": "30",
   "diagnostics.retention.validation-invalid": "Introduce un número entero de días (0 o mayor).",
-  "diagnostics.log.section": "REGISTRO DEL SERVICIO",
+  "diagnostics.log.section": "Registro del servicio",
   "diagnostics.log.title": "Archivo de registro del servicio",
   "diagnostics.log.desc":
     "Ruta de solo lectura donde el servicio en segundo plano de Browxai escribe su registro.",
@@ -789,7 +789,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "tools.pane.title": "Herramientas",
   "tools.pane.intro":
     "Configura qué herramientas ven los clientes MCP, la validación estricta de esquemas para extract y los complementos habilitados.",
-  "tools.section.listing": "LISTA DE HERRAMIENTAS",
+  "tools.section.listing": "Lista de herramientas",
   "tools.profile.title": "Perfil de herramientas",
   "tools.profile.desc":
     "Elige cuántas herramientas se muestran a los clientes MCP. Las herramientas fuera del perfil siguen disponibles por su nombre.",
@@ -801,7 +801,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Elige si se listan solo las herramientas ejecutables o todas las registradas, incluidas las desactivadas.",
   "tools.list.option.enabled": "Solo herramientas habilitadas",
   "tools.list.option.all": "Todas las herramientas registradas",
-  "tools.section.behavior": "COMPORTAMIENTO",
+  "tools.section.behavior": "Comportamiento",
   "tools.extract-strict.title": "Claves estrictas en extract",
   "tools.extract-strict.desc":
     "Convierte las advertencias por claves de origen desconocidas en extract en rechazos.",

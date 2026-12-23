@@ -33,7 +33,7 @@ final class OperatorFakeDaemonControl: OperatorDaemonControl {
         lock.lock()
         count += 1
         lock.unlock()
-        return "Daemon restarted"
+        return "Service restarted"
     }
 }
 
@@ -104,9 +104,9 @@ extension StatusModelCheck {
             return buildCapabilityRows(inputs).first { $0.name == operatorChannelCapability }.map(appHostedChannelRow)
         }
         let on = channelRow(.known(Set(defaultCapabilityNames + [operatorChannelCapability])))
-        check(on?.state == .ok && on?.toggle == nil && on?.detail.hasPrefix("On: the Browxai app hands the daemon this channel") == true, "pane: operator-channel on in the live set says on")
+        check(on?.state == .ok && on?.toggle == nil && on?.detail.hasPrefix("On: the Browxai app hands the service this channel") == true, "pane: operator-channel on in the live set says on")
         let off = channelRow(.known(Set(defaultCapabilityNames)))
-        check(off?.state == .off && off?.detail.hasPrefix("Off for the running daemon.") == true, "pane: operator-channel off in the live set says off")
+        check(off?.state == .off && off?.detail.hasPrefix("Off for the running service.") == true, "pane: operator-channel off in the live set says off")
         let stopped = channelRow(.stopped)
         check(stopped?.state == .unknown && stopped?.toggle == nil, "pane: operator-channel with no daemon is unknown")
         for row in [on, off, stopped].compactMap({ $0 }) {

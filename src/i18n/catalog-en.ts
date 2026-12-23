@@ -502,7 +502,7 @@ export const EN = {
   "wizard.service.polling-note": "Checking automatically until the service is ready.",
   "wizard.clients.intro":
     "Connect Browxai to an AI tool installed on this Mac, or copy a command below. Nothing changes until you confirm.",
-  "wizard.clients.terminal-commands": "TERMINAL COMMANDS",
+  "wizard.clients.terminal-commands": "Terminal commands",
   "wizard.clients.snippet.run-once": "Run this once in Terminal.",
   "wizard.consent.defaults-title": "Browser automation (on by default)",
   "wizard.consent.defaults-summary":
@@ -659,7 +659,7 @@ export const EN = {
   "approvals.pane.title": "Approvals",
   "approvals.pane.intro":
     "Choose which actions ask for your confirmation before an AI agent proceeds. Turning a check off lets agents act without asking.",
-  "approvals.section.hooks": "CONFIRMATION CHECKS",
+  "approvals.section.hooks": "Confirmation checks",
   "approvals.hook.navigate-off-allowlist.title": "Sites outside your allowed list",
   "approvals.hook.navigate-off-allowlist.desc":
     "Asks before navigating to a website that is not on your allowed list.",
@@ -759,19 +759,19 @@ export const EN = {
     "Enter the number of days to keep diagnostic session folders, or 0 to keep all files.",
   "diagnostics.retention.placeholder": "30",
   "diagnostics.retention.validation-invalid": "Enter a whole number of days (0 or higher).",
-  "diagnostics.log.section": "SERVICE LOG",
-  "diagnostics.log.title": "Daemon log file",
+  "diagnostics.log.section": "Service log",
+  "diagnostics.log.title": "Service log file",
   "diagnostics.log.desc":
     "Read-only path where the Browxai background service writes its log output.",
   "diagnostics.log.reveal-button": "Reveal in Finder",
   "diagnostics.log.copy-button": "Copy path",
-  "diagnostics.log.copied": "Daemon log path copied.",
-  "diagnostics.log.missing": "The daemon log file has not been created yet.",
+  "diagnostics.log.copied": "Service log path copied.",
+  "diagnostics.log.missing": "The service log file has not been created yet.",
 
   "tools.pane.title": "Tools",
   "tools.pane.intro":
     "Configure which tools MCP clients see, strict schema validation for extract, and enabled plugins.",
-  "tools.section.listing": "TOOL LISTING",
+  "tools.section.listing": "Tool listing",
   "tools.profile.title": "Tool profile",
   "tools.profile.desc":
     "Choose how many tools are listed to MCP clients. Tools outside the profile stay callable by name.",
@@ -783,7 +783,7 @@ export const EN = {
     "Choose whether to list only runnable tools or every registered tool, including disabled ones.",
   "tools.list.option.enabled": "Enabled tools only",
   "tools.list.option.all": "All registered tools",
-  "tools.section.behavior": "BEHAVIOR",
+  "tools.section.behavior": "Behavior",
   "tools.extract-strict.title": "Strict extract hint keys",
   "tools.extract-strict.desc": "Turn unknown extract source hint key warnings into refusals.",
   "tools.extract-strict.value.on": "On",

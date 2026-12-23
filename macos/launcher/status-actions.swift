@@ -89,7 +89,7 @@ func performDaemonStop(label: String = pinnedAgentLabel) -> String {
         return "Stop refused (unexpected agent label)"
     }
     let res = runLaunchctl(arguments: args, timeoutSec: 3.0)
-    if res.timedOut { return "Stop daemon timed out" }
+    if res.timedOut { return "Stop service timed out" }
     if res.exitCode != 0 {
         let detail = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         return detail.isEmpty
@@ -97,8 +97,8 @@ func performDaemonStop(label: String = pinnedAgentLabel) -> String {
             : "Stop failed (\(detail))"
     }
     return waitForDaemonState(label: label, wantRunning: false, deadlineSec: daemonStopWaitSec)
-        ? "Daemon stopped"
-        : "Stop requested (daemon still exiting)"
+        ? "Service stopped"
+        : "Stop requested (service still exiting)"
 }
 
 func performDaemonRestart(label: String = pinnedAgentLabel) -> String {
@@ -116,7 +116,7 @@ func performDaemonRestart(label: String = pinnedAgentLabel) -> String {
             : "Restart failed on stop (\(detail))"
     }
     guard waitForDaemonState(label: label, wantRunning: false, deadlineSec: daemonStopWaitSec) else {
-        return "Restart aborted (daemon did not stop within \(Int(daemonStopWaitSec))s)"
+        return "Restart aborted (service did not stop within \(Int(daemonStopWaitSec))s)"
     }
     let startRes = runLaunchctl(arguments: startArgs, timeoutSec: 3.0)
     if startRes.timedOut { return "Restart failed (start timed out)" }
@@ -127,8 +127,8 @@ func performDaemonRestart(label: String = pinnedAgentLabel) -> String {
             : "Restart failed on start (\(detail))"
     }
     return waitForDaemonState(label: label, wantRunning: true, deadlineSec: 3.0)
-        ? "Daemon restarted"
-        : "Daemon restart requested"
+        ? "Service restarted"
+        : "Service restart requested"
 }
 
 // MARK: - Login Item Register / Unregister (macOS 13+)
@@ -376,7 +376,7 @@ func performRequestHelperPermissions(
                 : strings.text("wizard.permissions.screen-recording-prompted")
         case nil:
             if perms.accessibility && perms.screenRecording {
-                return "Accessibility and Screen Recording granted"
+                return "Accessibility and Screen Recording are allowed"
             }
             return "Prompt sent (finish granting in System Settings)"
         }

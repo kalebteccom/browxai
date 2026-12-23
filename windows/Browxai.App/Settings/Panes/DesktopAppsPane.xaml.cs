@@ -284,7 +284,7 @@ public sealed partial class DesktopAppsPane : UserControl
             Grid.SetColumn(btn, 1);
             grid.Children.Add(btn);
         }
-        return SettingsUiHelpers.MakeFlatCard(grid);
+        return SettingsUiHelpers.MakeFlatRow(grid);
     }
 
     private void RebuildDefaultAppPicker(DaemonSettings proposed, bool canEdit)

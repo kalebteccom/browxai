@@ -640,7 +640,7 @@
     <value>Connect Browxai to an AI tool installed on this Mac, or copy a command below. Nothing changes until you confirm.</value>
   </data>
   <data name="wizard.clients.terminal-commands" xml:space="preserve">
-    <value>TERMINAL COMMANDS</value>
+    <value>Terminal commands</value>
   </data>
   <data name="wizard.clients.snippet.run-once" xml:space="preserve">
     <value>Run this once in Terminal.</value>
@@ -1045,7 +1045,7 @@
     <value>Choose which actions ask for your confirmation before an AI agent proceeds. Turning a check off lets agents act without asking.</value>
   </data>
   <data name="approvals.section.hooks" xml:space="preserve">
-    <value>CONFIRMATION CHECKS</value>
+    <value>Confirmation checks</value>
   </data>
   <data name="approvals.hook.navigate-off-allowlist.title" xml:space="preserve">
     <value>Sites outside your allowed list</value>
@@ -1252,10 +1252,10 @@
     <value>Enter a whole number of days (0 or higher).</value>
   </data>
   <data name="diagnostics.log.section" xml:space="preserve">
-    <value>SERVICE LOG</value>
+    <value>Service log</value>
   </data>
   <data name="diagnostics.log.title" xml:space="preserve">
-    <value>Daemon log file</value>
+    <value>Service log file</value>
   </data>
   <data name="diagnostics.log.desc" xml:space="preserve">
     <value>Read-only path where the Browxai background service writes its log output.</value>
@@ -1267,10 +1267,10 @@
     <value>Copy path</value>
   </data>
   <data name="diagnostics.log.copied" xml:space="preserve">
-    <value>Daemon log path copied.</value>
+    <value>Service log path copied.</value>
   </data>
   <data name="diagnostics.log.missing" xml:space="preserve">
-    <value>The daemon log file has not been created yet.</value>
+    <value>The service log file has not been created yet.</value>
   </data>
   <data name="tools.pane.title" xml:space="preserve">
     <value>Tools</value>
@@ -1279,7 +1279,7 @@
     <value>Configure which tools MCP clients see, strict schema validation for extract, and enabled plugins.</value>
   </data>
   <data name="tools.section.listing" xml:space="preserve">
-    <value>TOOL LISTING</value>
+    <value>Tool listing</value>
   </data>
   <data name="tools.profile.title" xml:space="preserve">
     <value>Tool profile</value>
@@ -1309,7 +1309,7 @@
     <value>All registered tools</value>
   </data>
   <data name="tools.section.behavior" xml:space="preserve">
-    <value>BEHAVIOR</value>
+    <value>Behavior</value>
   </data>
   <data name="tools.extract-strict.title" xml:space="preserve">
     <value>Strict extract hint keys</value>

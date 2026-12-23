@@ -108,7 +108,7 @@ public sealed partial class HealthPane : UserControl
                 Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
                 Foreground = SettingsUiHelpers.ResolveBrush(
                     finding.Severity == DoctorFindingSeverity.Blocking
-                        ? "BrowxaiStatusErrorBrush"
+                        ? "BrowxaiStatusStoppedBrush"
                         : finding.Severity == DoctorFindingSeverity.Attention
                             ? "BrowxaiStatusWarningBrush"
                             : "TextFillColorSecondaryBrush"),

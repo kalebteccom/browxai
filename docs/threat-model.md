@@ -924,7 +924,7 @@ here:
 - **A token mismatch restarts the daemon.** browxai closes the channel for good
   when the app's proof fails, so a daemon started with an older token never
   connects again. The app restarts it, through the same launchctl path and
-  validated agent label as Restart Daemon, at launch when a daemon is already
+  validated agent label as Restart Service, at launch when a daemon is already
   running and when the connected daemon fails the handshake. A restart ends every
   session the daemon holds. It happens at most once per 30 seconds and three
   times in a row without a successful handshake.

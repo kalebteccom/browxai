@@ -583,7 +583,7 @@ internal sealed class StringListEditorControl
             Grid.SetColumn(removeBtn, 1);
             row.Children.Add(removeBtn);
 
-            _itemsPanel.Children.Add(SettingsUiHelpers.MakeFlatCard(row));
+            _itemsPanel.Children.Add(SettingsUiHelpers.MakeFlatRow(row));
         }
     }
 }

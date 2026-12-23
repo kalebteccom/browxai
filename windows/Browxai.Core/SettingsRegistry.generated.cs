@@ -941,8 +941,8 @@ public static class SettingsRegistry
             Gate: SettingGate.None, OwnerValues: [],
             OnInvalid: SettingOnInvalid.FailClosed, Restart: SettingRestart.Daemon,
             Pane: SettingPane.Advanced, Control: "read-only",
-            Title: "Daemon socket path", Keywords: ["socket", "daemon", "launcher"],
-            Exportable: false, Status: SettingStatus.HardLine, HardLine: new SettingHardLine(SettingHardLineRule.H2, "The launcher chooses the daemon socket path.", true)),
+            Title: "Service socket path", Keywords: ["socket", "daemon", "launcher"],
+            Exportable: false, Status: SettingStatus.HardLine, HardLine: new SettingHardLine(SettingHardLineRule.H2, "The launcher chooses the service socket path.", true)),
         new SettingSpec(
             Id: "launcher.operatorSocket", Env: "BROWX_OPERATOR_SOCKET", ConfigKey: null, FileKey: null,
             Kind: [SettingKind.SecretAdjacent], Type: SettingType.Path, Validator: null,
@@ -1040,7 +1040,7 @@ public static class SettingsRegistry
             Gate: SettingGate.None, OwnerValues: [],
             OnInvalid: null, Restart: null,
             Pane: null, Control: null,
-            Title: "npm runtime daemon restart on update", Keywords: [],
+            Title: "npm runtime service restart on update", Keywords: [],
             Exportable: false, Status: SettingStatus.NotApp, HardLine: null),
         new SettingSpec(
             Id: "runtime.dir", Env: "BROWX_RUNTIME_DIR", ConfigKey: null, FileKey: null,

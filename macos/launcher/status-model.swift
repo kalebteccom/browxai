@@ -581,19 +581,19 @@ func buildStatusMenuRows(
     let daemonTitle: String
     switch snapshot.daemon {
     case .running(let pid):
-        daemonTitle = pid != nil ? "Daemon: Running (PID \(pid!))" : "Daemon: Running"
+        daemonTitle = pid != nil ? "Background service: Running (PID \(pid!))" : "Background service: Running"
     case .stopped:
-        daemonTitle = "Daemon: Stopped"
+        daemonTitle = "Background service: Stopped"
     case .unknown(let detail):
-        daemonTitle = "Daemon: Unknown (\(detail))"
+        daemonTitle = "Background service: Unknown (\(detail))"
     }
     rows.append(MenuRow(title: daemonTitle, enabled: false, action: .none, separatorBefore: false))
 
     switch snapshot.daemon {
     case .running:
-        let stopTitle = pendingAction == .daemonStop ? "Stopping Daemon..." : "Stop Daemon"
+        let stopTitle = pendingAction == .daemonStop ? "Stopping Service..." : "Stop Service"
         let restartTitle =
-            pendingAction == .daemonRestart ? "Restarting Daemon..." : "Restart Daemon"
+            pendingAction == .daemonRestart ? "Restarting Service..." : "Restart Service"
         rows.append(
             MenuRow(title: stopTitle, enabled: !busy, action: .daemonStop, separatorBefore: false))
         rows.append(
@@ -601,13 +601,13 @@ func buildStatusMenuRows(
                 title: restartTitle, enabled: !busy, action: .daemonRestart, separatorBefore: false)
         )
     case .stopped:
-        let startTitle = pendingAction == .daemonStart ? "Starting Daemon..." : "Start Daemon"
+        let startTitle = pendingAction == .daemonStart ? "Starting Service..." : "Start Service"
         rows.append(
             MenuRow(title: startTitle, enabled: !busy, action: .daemonStart, separatorBefore: false)
         )
     case .unknown:
-        let startTitle = pendingAction == .daemonStart ? "Starting Daemon..." : "Start Daemon"
-        let stopTitle = pendingAction == .daemonStop ? "Stopping Daemon..." : "Stop Daemon"
+        let startTitle = pendingAction == .daemonStart ? "Starting Service..." : "Start Service"
+        let stopTitle = pendingAction == .daemonStop ? "Stopping Service..." : "Stop Service"
         rows.append(
             MenuRow(title: startTitle, enabled: !busy, action: .daemonStart, separatorBefore: false)
         )
@@ -679,8 +679,8 @@ func buildStatusMenuRows(
         } else {
             helperTitle = "Desktop Helper: Running (v\(summary.helperVersion))"
         }
-        axTitle = "Accessibility: " + (summary.accessibility ? "Granted" : "Not granted")
-        srTitle = "Screen Recording: " + (summary.screenRecording ? "Granted" : "Not granted")
+        axTitle = "Accessibility: " + (summary.accessibility ? "Allowed" : "Not allowed")
+        srTitle = "Screen Recording: " + (summary.screenRecording ? "Allowed" : "Not allowed")
         showRequestPermissions = !summary.accessibility || !summary.screenRecording
     case .notRunning:
         helperTitle = "Desktop Helper: Not running (socket not active)"

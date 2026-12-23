@@ -99,7 +99,7 @@ extension StatusModelCheck {
         for name in ["self-approval", "human-gate-override"] {
             check(rows.first { $0.name == name }?.toggle == CapabilityPaneToggle(isOn: false, action: .capabilitySetting(.toggle(name, on: true)), enabled: true), "pane: \(name) has a switch")
         }
-        check(pane.groups.map { $0.title } == ["ON BY DEFAULT", "OFF BY DEFAULT", "HIGH REACH", "ASKS YOU FIRST", "ENVIRONMENT ONLY"], "pane: group titles")
+        check(pane.groups.map { $0.title } == ["On by default", "Off by default", "High reach", "Asks you first", "Environment only"], "pane: group titles")
         check(pane.groups[3].rows.map { $0.name } == ["self-approval", "human-gate-override"], "pane: the human-gate group holds the two capabilities that remove a check")
         check(pane.groups[3].blurb.contains("Touch ID, your Apple Watch or your login password") && pane.groups[3].blurb.contains("Turning one off does not."), "pane: human-gate group says what turning one on asks for")
         check(Set(pane.groups[4].rows.map { $0.name }) == Set(capabilityTierTable.filter { !$0.tier.offeredInPane }.map { $0.name }), "pane: env-only group holds exactly the tier never offered")
@@ -119,13 +119,13 @@ extension StatusModelCheck {
         check(rows.first { $0.name == "read" }?.state == .ok && rows.first { $0.name == "read" }?.detail == "On.", "pane: read on")
 
         check(pane.saved.state == .warning && pane.saved.headline == "Your saved list narrows Browxai", "pane: saved card warns")
-        check(pane.saved.detail.contains("leaves out native-desktop, so the daemon keeps it off"), "pane: saved card names what the list leaves out")
+        check(pane.saved.detail.contains("leaves out native-desktop, so the service keeps it off"), "pane: saved card names what the list leaves out")
         check(pane.saved.button == CompanionButton(title: "Remove saved list", action: .capabilitySetting(.removeSavedList), enabled: true), "pane: repair button removes the list")
 
         check(pane.sources == [
             CapabilityPaneSource(label: "Ceiling", value: "Browxai settings file, ~/Library/Application Support/Browxai/daemon-settings.json"),
             CapabilityPaneSource(label: "Saved", value: "~/.browxai/config.json, user.capabilities"),
-            CapabilityPaneSource(label: "Live", value: "The daemon reports read, navigation, action and human"),
+            CapabilityPaneSource(label: "Live", value: "The service reports read, navigation, action and human"),
         ], "pane: sources name each input")
         check(pane.notices.isEmpty, "pane: no notice once the launcher applies the file")
         check(paneText(pane).allSatisfy { !$0.contains("does not pass") && !$0.contains("This build") }, "pane: no not-passed-yet copy left")
@@ -148,19 +148,19 @@ extension StatusModelCheck {
         let unknown = buildCapabilityPane(paneFiles(live: .unknown), busy: false, home: paneHome)
         check(unknown.sources[0].value == "The default set: read, navigation, action and human", "pane: default ceiling")
         check(unknown.sources[1].value == "~/.browxai/config.json does not exist", "pane: no config")
-        check(unknown.sources[2].value == "Browxai could not ask the daemon", "pane: live unknown source")
-        check(allRows(unknown).first { $0.name == "read" }.map { $0.detail == "Browxai could not ask the daemon." && $0.state == .unknown } == true, "pane: daemonUnknown reason on a row")
+        check(unknown.sources[2].value == "Browxai could not ask the service", "pane: live unknown source")
+        check(allRows(unknown).first { $0.name == "read" }.map { $0.detail == "Browxai could not ask the service." && $0.state == .unknown } == true, "pane: daemonUnknown reason on a row")
         check(allRows(unknown).first { $0.name == "eval" }?.detail == "Off by default.", "pane: off by default")
         check(unknown.saved.headline == "No saved config" && unknown.saved.detail == "No saved capability list turns anything off." && unknown.saved.button == nil, "pane: no saved config, no button, no ceiling or filename")
         check(unknown.desktop.notes == ["These apps are reachable only while native-desktop is on.", "No apps added yet. Add one to let agents use it."], "pane: desktop notes")
 
         let stopped = buildCapabilityPane(paneFiles(live: .stopped), busy: false, home: paneHome)
-        check(stopped.sources[2].value == "The daemon is stopped", "pane: stopped source")
-        check(allRows(stopped).first { $0.name == "read" }?.detail == "The daemon is stopped. It turns this on when it starts.", "pane: daemonStopped reason")
+        check(stopped.sources[2].value == "The service is stopped", "pane: stopped source")
+        check(allRows(stopped).first { $0.name == "read" }?.detail == "The service is stopped. It turns this on when it starts.", "pane: daemonStopped reason")
 
         let pending = buildCapabilityPane(
             paneFiles(settings: #"{"version":1,"capabilities":["read","navigation","action","human","eval"]}"#), busy: false, home: paneHome)
-        check(allRows(pending).first { $0.name == "eval" }.map { $0.detail == "Off now. On after the daemon restarts." && $0.state == .warning } == true, "pane: pending restart shown")
+        check(allRows(pending).first { $0.name == "eval" }.map { $0.detail == "Off now. On after the service restarts." && $0.state == .warning } == true, "pane: pending restart shown")
 
         let busy = buildCapabilityPane(
             paneFiles(settings: #"{"version":1,"desktopApps":["com.example.A","com.example.B"],"desktopApp":"com.example.A"}"#,
@@ -171,8 +171,8 @@ extension StatusModelCheck {
         check(busy.desktop.rows[1].buttons.map { $0.title } == ["Make default", "Remove"] && busy.desktop.rows[0].buttons.map { $0.title } == ["Remove"], "pane: Make default only on a non-default app")
 
         let many = buildCapabilityPane(paneFiles(live: .known(["read", "zzz"])), busy: false, home: paneHome)
-        check(many.sources[2].value == "The daemon reports read and zzz", "pane: unknown live names still shown")
-        check(buildCapabilityPane(paneFiles(live: .known([])), busy: false, home: paneHome).sources[2].value == "The daemon reports no capability on", "pane: empty live set")
+        check(many.sources[2].value == "The service reports read and zzz", "pane: unknown live names still shown")
+        check(buildCapabilityPane(paneFiles(live: .known([])), busy: false, home: paneHome).sources[2].value == "The service reports no capability on", "pane: empty live set")
     }
 
     static func checkPaneRefusalStates() {
@@ -184,7 +184,7 @@ extension StatusModelCheck {
         check(allRows(ipane).compactMap { $0.toggle }.allSatisfy { !$0.enabled } && !ipane.desktop.addButton.enabled, "pane: invalid settings disable writes")
         check(refusal(prepareCapabilityChange(.toggle("eval", on: true), files: invalid, home: paneHome))?.hasSuffix("Nothing was changed.") == true, "pane: invalid settings refuse a toggle")
         let unreadable = CapabilityPaneFiles(settings: .unreadable("The file is a link or not a plain file, so it was left alone."), workspace: nil, config: nil, inheritedCapabilities: nil, inheritedDesktopApps: nil, configReadonly: false, live: .stopped)
-        check(refusal(prepareCapabilityChange(.addDesktopApp("com.example.A", name: nil, makeDefault: false), files: unreadable, home: paneHome)) == "The Browxai settings file was left alone. The file is a link or not a plain file, so it was left alone. The daemon starts with the default capabilities and no desktop app until it can be read. Nothing was changed.", "pane: unreadable settings refuse")
+        check(refusal(prepareCapabilityChange(.addDesktopApp("com.example.A", name: nil, makeDefault: false), files: unreadable, home: paneHome)) == "The Browxai settings file was left alone. The file is a link or not a plain file, so it was left alone. The service starts with the default capabilities and no desktop app until it can be read. Nothing was changed.", "pane: unreadable settings refuse")
 
         // The launcher fails closed on such a file (Q4), and the pane shows that state.
         let ivFiles = paneFiles(
@@ -194,12 +194,12 @@ extension StatusModelCheck {
         check(daemonSettingsUnusable(ivFiles) && !daemonSettingsUnusable(paneFiles()), "pane: unusable settings detected")
         check(ivPane.sources[0].value == "The default set, because the Browxai settings file cannot be used", "pane: fail-closed ceiling named")
         check(allRows(ivPane).first { $0.name == "eval" }?.toggle?.isOn == false, "pane: an inherited capability is off while the file fails closed")
-        check(allRows(ivPane).first { $0.name == "eval" }?.detail == "Off: the Browxai settings file cannot be used, so the daemon starts with the default set.", "pane: fail-closed reason on a row")
-        check(allRows(buildCapabilityPane(paneFiles(settings: "{", live: .known(["read", "navigation", "action", "human", "eval"])), busy: false, home: paneHome)).first { $0.name == "eval" }?.detail == "On now. Off after the daemon restarts.", "pane: a daemon started before the file broke shows the pending change")
-        check(allRows(buildCapabilityPane(paneFiles(settings: "{", live: .stopped), busy: false, home: paneHome)).first { $0.name == "eval" }?.detail == "Off: the Browxai settings file cannot be used, so the daemon starts with the default set.", "pane: fail-closed reason text")
-        check(ivPane.notices.first?.contains("The daemon starts with the default capabilities and no desktop app") == true, "pane: notice says what the daemon starts with")
+        check(allRows(ivPane).first { $0.name == "eval" }?.detail == "Off: the Browxai settings file cannot be used, so the service starts with the default set.", "pane: fail-closed reason on a row")
+        check(allRows(buildCapabilityPane(paneFiles(settings: "{", live: .known(["read", "navigation", "action", "human", "eval"])), busy: false, home: paneHome)).first { $0.name == "eval" }?.detail == "On now. Off after the service restarts.", "pane: a daemon started before the file broke shows the pending change")
+        check(allRows(buildCapabilityPane(paneFiles(settings: "{", live: .stopped), busy: false, home: paneHome)).first { $0.name == "eval" }?.detail == "Off: the Browxai settings file cannot be used, so the service starts with the default set.", "pane: fail-closed reason text")
+        check(ivPane.notices.first?.contains("The service starts with the default capabilities and no desktop app") == true, "pane: notice says what the daemon starts with")
         check(!ivPane.notices.contains { $0.hasPrefix("BROWX_CAPABILITIES in the launch environment") }, "pane: no inherited-ceiling notice while the file fails closed")
-        check(ivPane.desktop.notes.contains("The daemon reaches no desktop app while the settings file cannot be used.") && !ivPane.desktop.notes.contains { $0.hasPrefix("BROWX_DESKTOP_APPS") }, "pane: desktop note while the file fails closed")
+        check(ivPane.desktop.notes.contains("The service reaches no desktop app while the settings file cannot be used.") && !ivPane.desktop.notes.contains { $0.hasPrefix("BROWX_DESKTOP_APPS") }, "pane: desktop note while the file fails closed")
 
         // BROWX_CONFIG_READONLY.
         let ro = paneFiles(config: #"{"user":{"capabilities":["read"]}}"#, readonly: true)
@@ -223,7 +223,7 @@ extension StatusModelCheck {
         let project = buildCapabilityPane(paneFiles(config: #"{"user":{"capabilities":["read"]},"project":{"capabilities":["read","navigation"]}}"#), busy: false, home: paneHome)
         check(project.saved.state == .warning && project.saved.detail.contains("project.capabilities in the same file wins over the user list. It leaves out action and human. Browxai does not edit the project list."), "pane: project list wins")
         check(project.sources[1].value == "~/.browxai/config.json, project.capabilities", "pane: project source")
-        check(allRows(project).first { $0.name == "action" }?.detail == "On now. Off after the daemon restarts. Browxai cannot turn it on here: project.capabilities in ~/.browxai/config.json leaves it out, and Browxai does not edit the project list.", "pane: live set still holds what the project list drops, and the switch says why it cannot turn it on")
+        check(allRows(project).first { $0.name == "action" }?.detail == "On now. Off after the service restarts. Browxai cannot turn it on here: project.capabilities in ~/.browxai/config.json leaves it out, and Browxai does not edit the project list.", "pane: live set still holds what the project list drops, and the switch says why it cannot turn it on")
         check(allRows(project).first { $0.name == "action" }?.toggle.map { !$0.isOn && !$0.enabled } == true, "pane: a project-shadowed switch shows off and is disabled")
         let projectStopped = buildCapabilityPane(paneFiles(config: #"{"project":{"capabilities":["read"]}}"#, live: .stopped), busy: false, home: paneHome)
         check(allRows(projectStopped).first { $0.name == "action" }?.detail.contains("project.capabilities") == true, "pane: project narrowing reason")
@@ -231,7 +231,7 @@ extension StatusModelCheck {
         check(projectOnly.saved.button == nil && projectOnly.saved.headline == "A project list is saved", "pane: no button without a user list")
         let malformed = buildCapabilityPane(paneFiles(config: #"{"user":{"capabilities":"read"}}"#), busy: false, home: paneHome)
         check(malformed.saved.headline == "Saved config cannot be read" && malformed.saved.button == nil, "pane: malformed config card")
-        check(malformed.notices.contains("Your saved config (~/.browxai/config.json) cannot be read, and the Browxai daemon will not start until it is fixed."), "pane: malformed config notice")
+        check(malformed.notices.contains("Your saved config (~/.browxai/config.json) cannot be read, and the Browxai service will not start until it is fixed."), "pane: malformed config notice")
         check(refusal(prepareCapabilityChange(.removeSavedList, files: paneFiles(config: #"{"user":{"capabilities":"read"}}"#), home: paneHome)) == CapabilityRepairRefusal.malformed(.listNotStrings("user.capabilities")).message, "pane: malformed config refuses the repair")
         let noWs = paneFiles(workspace: nil)
         check(buildCapabilityPane(noWs, busy: false, home: paneHome).saved.headline == "Saved config not found", "pane: relative workspace")
@@ -268,7 +268,7 @@ extension StatusModelCheck {
         check(nd.confirmation.title == "Turn on native-desktop?" && nd.confirmation.confirmLabel == "Turn on and restart" && nd.confirmation.cancelLabel == "Cancel", "pane: sheet title and labels name the restart")
         check(nd.confirmation.paragraphs.count == 3, "pane: three paragraphs")
         check(nd.confirmation.paragraphs[0] == capabilityWarningText["native-desktop"] && nd.confirmation.paragraphs[1] == capabilityTierCopy(.highReach), "pane: warning and tier copy")
-        check(nd.confirmation.paragraphs[2] == "Browxai saves this in its settings file (~/Library/Application Support/Browxai/daemon-settings.json, with a backup) and restarts the Browxai daemon. Open sessions will close.", "pane: save sentence with the restart")
+        check(nd.confirmation.paragraphs[2] == "Browxai saves this in its settings file (~/Library/Application Support/Browxai/daemon-settings.json, with a backup) and restarts the Browxai service. Open sessions will close.", "pane: save sentence with the restart")
         check(nd.confirmation.paragraphs.allSatisfy { !$0.contains("\u{2014}") && !$0.contains("does not pass") }, "pane: no em dash, no not-passed-yet notice")
 
         // A stopped daemon picks the change up when it starts: no restart.
@@ -277,7 +277,7 @@ extension StatusModelCheck {
             return
         }
         check(!ndStopped.restartsDaemon && ndStopped.confirmation.confirmLabel == "Turn on", "pane: stopped daemon, no restart on the button")
-        check(ndStopped.confirmation.paragraphs.last == "Browxai saves this in its settings file (~/Library/Application Support/Browxai/daemon-settings.json, with a backup). The Browxai daemon applies it the next time it starts. Open sessions stay open until then.", "pane: stopped daemon, next-start sentence")
+        check(ndStopped.confirmation.paragraphs.last == "Browxai saves this in its settings file (~/Library/Application Support/Browxai/daemon-settings.json, with a backup). The Browxai service applies it the next time it starts. Open sessions stay open until then.", "pane: stopped daemon, next-start sentence")
         check(capabilityChangeRestartsDaemon(paneFiles(live: .unknown)) && capabilityChangeRestartsDaemon(paneFiles()) && !capabilityChangeRestartsDaemon(paneFiles(live: .stopped)), "pane: restart unless the daemon is known to be stopped")
 
         check(prepared(prepareCapabilityChange(.toggle("clipboard", on: true), files: paneFiles(), home: paneHome))?.warns == false, "pane: standard tier does not warn")
@@ -326,12 +326,12 @@ extension StatusModelCheck {
             workspace: paneHome + "/.browxai", ceiling: ["read", "navigation", "action", "human", "native-desktop"],
             configReadonly: false, expected: Data(#"{"user":{"capabilities":["read"],"headless":true}}"#.utf8)), "pane: repair removes the list with the bytes it showed")
         check(repair.confirmation.title == "Remove your saved capability list?" && repair.confirmation.confirmLabel == "Remove list and restart" && !repair.warns && repair.restartsDaemon, "pane: repair sheet restarts a running daemon")
-        check(repair.confirmation.paragraphs.last == "Browxai restarts the Browxai daemon so it applies the change now. Open sessions will close.", "pane: repair sheet says the daemon restarts")
+        check(repair.confirmation.paragraphs.last == "Browxai restarts the Browxai service so it applies the change now. Open sessions will close.", "pane: repair sheet says the daemon restarts")
         check(repair.confirmation.paragraphs.first == "Browxai removes user.capabilities from ~/.browxai/config.json, with a backup. No other setting changes, and the saved config no longer narrows the capabilities Browxai turns on.", "pane: repair sheet names the file and key")
 
         // S2 sheet with a restart stays as it was.
         check(capabilityConfirmation(.turnOn("eval"), openSessions: 2)?.confirmLabel == "Turn on and restart", "pane: S2 restart label unchanged by default")
-        check(daemonSettingsSaveSentence(restartsDaemon: true, openSessions: 1).hasSuffix("and restarts the Browxai daemon. 1 open session will close."), "pane: restart sentence")
+        check(daemonSettingsSaveSentence(restartsDaemon: true, openSessions: 1).hasSuffix("and restarts the Browxai service. 1 open session will close."), "pane: restart sentence")
     }
 
     static func checkPaneDesktopChanges() {
@@ -350,7 +350,7 @@ extension StatusModelCheck {
         let second = prepared(add(" com.example.B ", name: "Bee"))
         check(settingsWrite(second) == DaemonSettings(capabilities: ["read", "native-desktop"], desktopApps: ["com.example.A", "com.example.B"], desktopApp: "com.example.A"), "desktop: trimmed, and the one app that was the default stays it")
         check(second?.confirmation.title == "Allow agents to read and act on Bee?" && second?.confirmation.confirmLabel == "Allow and restart" && second?.warns == false && second?.restartsDaemon == true, "desktop: add sheet")
-        check(second?.confirmation.paragraphs.contains { $0.hasSuffix("and restarts the Browxai daemon. Open sessions will close.") } == true, "desktop: add sheet names the restart")
+        check(second?.confirmation.paragraphs.contains { $0.hasSuffix("and restarts the Browxai service. Open sessions will close.") } == true, "desktop: add sheet names the restart")
         check(second?.confirmation.paragraphs.last == "After you confirm, macOS asks for Touch ID, your Apple Watch or your login password. Browxai saves nothing unless that succeeds.", "desktop: add sheet names owner authentication last")
         check(second?.confirmation.paragraphs.first == "Sessions on Bee (com.example.B) can click, type and read its windows while it is in front.", "desktop: add sheet says what it allows")
         check(second?.confirmation.paragraphs.contains("Sessions that name no app keep opening on com.example.A.") == true, "desktop: sheet names the kept default")
@@ -433,13 +433,13 @@ extension StatusModelCheck {
         check(firstResult == .written(hadBackup: false), "pane write: first write, got \(firstResult)")
         check(!first.restartsDaemon, "pane write: a stopped daemon is not restarted")
         check(!capabilityWriteNeedsRestart(firstResult, prepared: first), "pane write: no restart for a stopped daemon")
-        check(capabilityWriteMessage(firstResult, write: first.write) == "Saved. The Browxai daemon applies it the next time it starts.", "pane write: message for a stopped daemon")
+        check(capabilityWriteMessage(firstResult, write: first.write) == "Saved. The Browxai service applies it the next time it starts.", "pane write: message for a stopped daemon")
         let restarting = PreparedCapabilityChange(confirmation: first.confirmation, write: first.write, warns: false, restartsDaemon: true)
         check(capabilityWriteNeedsRestart(firstResult, prepared: restarting), "pane write: a written change restarts")
         check(!capabilityWriteNeedsRestart(.unchanged, prepared: restarting) && !capabilityWriteNeedsRestart(.refused("x"), prepared: restarting), "pane write: nothing written, no restart")
-        check(capabilityWriteMessage(firstResult, write: first.write, restartLine: "Daemon restarted") == "Saved. Daemon restarted. The pane shows what the daemon reports now.", "pane write: message after a restart")
-        check(capabilityWriteMessage(firstResult, write: first.write, restartLine: "Restart failed (stop timed out)") == "Saved. Restart failed (stop timed out). The change stays saved. The Browxai daemon applies it the next time it starts.", "pane write: restart failure shown as it is")
-        check(daemonRestartedLine == "Daemon restarted", "pane write: the success line performDaemonRestart returns")
+        check(capabilityWriteMessage(firstResult, write: first.write, restartLine: "Service restarted") == "Saved. Service restarted. The pane shows what the service reports now.", "pane write: message after a restart")
+        check(capabilityWriteMessage(firstResult, write: first.write, restartLine: "Restart failed (stop timed out)") == "Saved. Restart failed (stop timed out). The change stays saved. The Browxai service applies it the next time it starts.", "pane write: restart failure shown as it is")
+        check(daemonRestartedLine == "Service restarted", "pane write: the success line performDaemonRestart returns")
         check(shouldRetryLiveProbe(.unknown, attempt: 0) && shouldRetryLiveProbe(.unknown, attempt: 3) && !shouldRetryLiveProbe(.unknown, attempt: 4), "pane write: the live probe retries a bounded number of times")
         check(!shouldRetryLiveProbe(.known(["read"]), attempt: 0) && !shouldRetryLiveProbe(.stopped, attempt: 0), "pane write: the live probe stops on an answer or a stopped daemon")
         check(probeLiveCapabilitiesAfterRestart(daemon: .stopped, nodePath: "/nonexistent/node", cliPath: "/nonexistent/cli.js", socketPath: "/tmp/x.sock") == .stopped, "pane write: post-restart probe of a stopped daemon returns at once")

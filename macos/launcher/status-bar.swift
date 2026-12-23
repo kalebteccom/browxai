@@ -2305,7 +2305,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(lastDaemonSocketPath, forType: .string)
-        lastFeedback = ActionFeedback(message: "Copied daemon socket path")
+        lastFeedback = ActionFeedback(message: "Copied socket path")
         renderCurrentState()
     }
 

@@ -77,9 +77,9 @@ func daemonSettingsBlockedReason(_ files: CapabilityPaneFiles) -> String? {
     switch daemonSettingsState(files.settings) {
     case .absent, .valid: return nil
     case .invalid(let error):
-        return "The Browxai settings file cannot be used. \(error.message) The daemon starts with the default capabilities and no desktop app until you fix or remove \(daemonSettingsDisplayPath) and reload."
+        return "The Browxai settings file cannot be used. \(error.message) The service starts with the default capabilities and no desktop app until you fix or remove \(daemonSettingsDisplayPath) and reload."
     case .unreadable(let why):
-        return "The Browxai settings file was left alone. \(why) The daemon starts with the default capabilities and no desktop app until it can be read."
+        return "The Browxai settings file was left alone. \(why) The service starts with the default capabilities and no desktop app until it can be read."
     }
 }
 
@@ -205,13 +205,13 @@ func appHostedChannelRow(_ row: CapabilityRow) -> CapabilityPaneRow {
     switch row.live {
     case true?:
         state = .ok
-        detail = "On: the Browxai app hands the daemon this channel at start, so a high-reach app open asks you. Approvals in the status menu says whether it is connected."
+        detail = "On: the Browxai app hands the service this channel at start, so a high-reach app open asks you. Approvals in the status menu says whether it is connected."
     case false?:
         state = .off
-        detail = "Off for the running daemon. The Browxai app turns it on at the daemon's next start while the app is signed and running."
+        detail = "Off for the running service. The Browxai app turns it on at the service's next start while the app is signed and running."
     case nil:
         state = .unknown
-        detail = "The Browxai app turns it on at the daemon's start while the app is signed and running. Approvals in the status menu says whether it is connected."
+        detail = "The Browxai app turns it on at the service's start while the app is signed and running. Approvals in the status menu says whether it is connected."
     }
     return CapabilityPaneRow(name: row.name, state: state, detail: detail, toggle: nil)
 }
@@ -263,10 +263,10 @@ func buildCapabilityPane(
     sources.append(CapabilityPaneSource(label: "Saved", value: savedValue))
     let liveValue: String
     switch files.live {
-    case .stopped: liveValue = "The daemon is stopped"
-    case .unknown: liveValue = "Browxai could not ask the daemon"
+    case .stopped: liveValue = "The service is stopped"
+    case .unknown: liveValue = "Browxai could not ask the service"
     case .known(let set):
-        liveValue = set.isEmpty ? "The daemon reports no capability on" : "The daemon reports " + spokenList(tableOrdered(set) + set.subtracting(Set(capabilityTierTable.map { $0.name })).sorted())
+        liveValue = set.isEmpty ? "The service reports no capability on" : "The service reports " + spokenList(tableOrdered(set) + set.subtracting(Set(capabilityTierTable.map { $0.name })).sorted())
     }
     sources.append(CapabilityPaneSource(label: "Live", value: liveValue))
 
@@ -283,7 +283,7 @@ func buildCapabilityPane(
         }
     }
     if case .malformed? = savedState {
-        notices.append("Your saved config (\(configLabel)) cannot be read, and the Browxai daemon will not start until it is fixed.")
+        notices.append("Your saved config (\(configLabel)) cannot be read, and the Browxai service will not start until it is fixed.")
     }
 
     // Capability groups. A switch shows the effective state, what the daemon
@@ -312,15 +312,15 @@ func buildCapabilityPane(
         CapabilityPaneGroup(title: title, blurb: blurb, rows: rows.filter { tiers.contains($0.tier) }.map(paneRow))
     }
     let groups = [
-        group("ON BY DEFAULT", capabilityTierCopy(.standardDefault) ?? "", [.standardDefault]),
-        group("OFF BY DEFAULT", capabilityTierCopy(.standard) ?? "", [.standard]),
-        group("HIGH REACH", capabilityTierCopy(.highReach) ?? "", [.highReach]),
+        group("On by default", capabilityTierCopy(.standardDefault) ?? "", [.standardDefault]),
+        group("Off by default", capabilityTierCopy(.standard) ?? "", [.standard]),
+        group("High reach", capabilityTierCopy(.highReach) ?? "", [.highReach]),
         group(
-            "ASKS YOU FIRST",
+            "Asks you first",
             "These remove a check that asks you. Turning one on asks for Touch ID, your Apple Watch or your login password before Browxai saves it. Turning one off does not.",
             [.humanGate]),
         group(
-            "ENVIRONMENT ONLY",
+            "Environment only",
             "Browxai never turns these on from this window. Each needs another setting in the environment.",
             [.needsSetup]),
     ]
@@ -338,7 +338,7 @@ func buildCapabilityPane(
         desktopNotes.append("These apps are reachable only while native-desktop is on.")
     }
     if blocked != nil {
-        desktopNotes.append("The daemon reaches no desktop app while the settings file cannot be used.")
+        desktopNotes.append("The service reaches no desktop app while the settings file cannot be used.")
     } else if let env = files.inheritedDesktopApps, settings?.desktopApps == nil {
         desktopNotes.append("BROWX_DESKTOP_APPS in the launch environment lists \(env.count == 1 ? "1 app" : "\(env.count) apps"). Your first change here starts a list in the settings file, which then wins.")
     }
@@ -374,7 +374,7 @@ func buildCapabilityPane(
             enabled: desktopEnabled && entries.count < maxDesktopApps))
 
     let footer = [
-        "The ceiling here sets the Browxai daemon. AI tools you connect in MCP Clients reach the daemon through browxai bridge, so it applies to them. An entry from an older version of Browxai starts its own server and does not follow this pane until you update it in MCP Clients.",
+        "The ceiling here sets the Browxai service. AI tools you connect in MCP Clients reach the service through browxai bridge, so it applies to them. An entry from an older version of Browxai starts its own server and does not follow this pane until you update it in MCP Clients.",
         "A saved list in \(configLabel) applies to every Browxai server at its next start.",
         "A saved list is a preference: a connected agent can narrow it with set_config or clear it with reset_config. Only the ceiling holds against an agent.",
         "Code running as you on this Mac, such as an agent with a shell, can edit these files too.",
@@ -392,7 +392,7 @@ private func savedCard(
     case nil:
         return CapabilitySavedCard(
             state: .unknown, headline: "Saved config not found",
-            detail: "BROWX_WORKSPACE is a relative path, so Browxai cannot tell which config.json the daemon reads.",
+            detail: "BROWX_WORKSPACE is a relative path, so Browxai cannot tell which config.json the service reads.",
             button: nil)
     case .absent?:
         return CapabilitySavedCard(
@@ -403,7 +403,7 @@ private func savedCard(
     case .malformed?:
         return CapabilitySavedCard(
             state: .warning, headline: "Saved config cannot be read",
-            detail: "\(configLabel) is not a config the daemon accepts, and the daemon will not start until it is fixed. Browxai does not edit it.",
+            detail: "\(configLabel) is not a config the service accepts, and the service will not start until it is fixed. Browxai does not edit it.",
             button: nil)
     case .parsed(let lists)?:
         var parts: [String] = []
@@ -417,7 +417,7 @@ private func savedCard(
             } else {
                 cardState = .warning
                 headline = "Your saved list narrows Browxai"
-                parts.append("user.capabilities in \(configLabel) leaves out \(spokenList(leftOut)), so the daemon keeps \(leftOut.count == 1 ? "it" : "them") off even though \(leftOut.count == 1 ? "it is" : "they are") turned on here. (settings.saved-list-narrows)")
+                parts.append("user.capabilities in \(configLabel) leaves out \(spokenList(leftOut)), so the service keeps \(leftOut.count == 1 ? "it" : "them") off even though \(leftOut.count == 1 ? "it is" : "they are") turned on here. (settings.saved-list-narrows)")
             }
         } else {
             headline = lists.project == nil ? "No saved capability list" : "A project list is saved"
@@ -614,8 +614,8 @@ func prepareCapabilityChange(
             paragraphs.removeLast()
             paragraphs.append(savedListStepParagraph(name, configLabel: configLabel, alsoSettings: false))
             paragraphs.append(restarts
-                ? "Browxai restarts the Browxai daemon so it applies the change now. " + openSessionsSentence(nil)
-                : "The Browxai daemon applies it the next time it starts. Open sessions stay open until then.")
+                ? "Browxai restarts the Browxai service so it applies the change now. " + openSessionsSentence(nil)
+                : "The Browxai service applies it the next time it starts. Open sessions stay open until then.")
         }
         let sheet = CapabilityConfirmation(
             title: base.title, paragraphs: paragraphs, confirmLabel: base.confirmLabel, cancelLabel: base.cancelLabel)
@@ -640,7 +640,7 @@ func prepareCapabilityChange(
 
     case .removeSavedList:
         guard let workspace = files.workspace, let read = files.config else {
-            return refuse("Browxai cannot tell which config.json the daemon reads, because BROWX_WORKSPACE is a relative path. Nothing was changed.")
+            return refuse("Browxai cannot tell which config.json the service reads, because BROWX_WORKSPACE is a relative path. Nothing was changed.")
         }
         guard case .bytes(let data) = read else {
             if case .unreadable(let why) = read { return refuse(why + " Nothing was changed.") }
@@ -776,7 +776,7 @@ func capabilityWriteNeedsRestart(_ result: SettingsWriteResult, prepared: Prepar
 }
 
 /// `performDaemonRestart()` reports success with exactly this line.
-let daemonRestartedLine = "Daemon restarted"
+let daemonRestartedLine = "Service restarted"
 
 /// The result line after a write, in the pane's words. `restartLine` is what
 /// `performDaemonRestart()` returned when a restart followed the write. It is
@@ -795,14 +795,14 @@ func capabilityWriteMessage(
         switch write {
         case .settingsFile, .turnOn:
             saved = "Saved."
-            later = "The Browxai daemon applies it the next time it starts."
+            later = "The Browxai service applies it the next time it starts."
         case .removeSavedList:
             saved = "Removed user.capabilities."
             later = "Every Browxai server that reads the file applies it at its next start."
         }
         guard let line = restartLine else { return saved + " " + later }
         if line == daemonRestartedLine {
-            return saved + " \(line). The pane shows what the daemon reports now."
+            return saved + " \(line). The pane shows what the service reports now."
         }
         return saved + " \(line). The change stays saved. " + later
     }

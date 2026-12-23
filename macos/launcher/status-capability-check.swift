@@ -191,8 +191,8 @@ extension StatusModelCheck {
         let pending = buildCapabilityRows(CapabilityRowInputs(
             settingsFile: defaultCapabilityNames + ["native-desktop"], inherited: ["read", "eval"],
             saved: SavedCapabilityLists(), live: .known(defaults.union(["eval"]))))
-        check(row(pending, "native-desktop")?.reason == .pendingRestart && row(pending, "native-desktop")?.reasonText == "Off now. On after the daemon restarts.", "rows: turned on, waiting for a restart")
-        check(row(pending, "eval")?.reason == .pendingRestart && row(pending, "eval")?.reasonText == "On now. Off after the daemon restarts.", "rows: turned off, waiting for a restart")
+        check(row(pending, "native-desktop")?.reason == .pendingRestart && row(pending, "native-desktop")?.reasonText == "Off now. On after the service restarts.", "rows: turned on, waiting for a restart")
+        check(row(pending, "eval")?.reason == .pendingRestart && row(pending, "eval")?.reasonText == "On now. Off after the service restarts.", "rows: turned off, waiting for a restart")
         check(row(pending, "eval")?.inheritedEnv == true && row(pending, "read")?.inheritedEnv == true && row(pending, "action")?.inheritedEnv == false, "rows: inherited column when it differs from the file")
         check(row(pending, "canvas")?.reasonText == "Off: the Browxai settings file does not turn it on.", "rows: off by the settings file")
 
@@ -211,7 +211,7 @@ extension StatusModelCheck {
         check(row(empty, "read")?.reason == .narrowedBySavedUser && row(empty, "read")?.expected == false, "rows: empty saved list")
         let unknown = buildCapabilityRows(CapabilityRowInputs(
             settingsFile: nil, inherited: nil, saved: SavedCapabilityLists(), live: .unknown))
-        check(row(unknown, "read")?.reason == .daemonUnknown && row(unknown, "read")?.reasonText == "Browxai could not ask the daemon.", "rows: daemon could not be asked")
+        check(row(unknown, "read")?.reason == .daemonUnknown && row(unknown, "read")?.reasonText == "Browxai could not ask the service.", "rows: daemon could not be asked")
 
         // Toggles.
         check(row(incident, "self-approval")?.toggleEnabled == true && row(incident, "human-gate-override")?.toggleEnabled == true, "rows: human-gate capabilities have a toggle")

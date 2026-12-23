@@ -640,7 +640,7 @@
     <value>Conecta Browxai a una herramienta de IA instalada en este Mac o copia un comando de abajo. Nada cambia hasta que confirmes.</value>
   </data>
   <data name="wizard.clients.terminal-commands" xml:space="preserve">
-    <value>COMANDOS DE TERMINAL</value>
+    <value>Comandos de terminal</value>
   </data>
   <data name="wizard.clients.snippet.run-once" xml:space="preserve">
     <value>Ejecuta esto una vez en Terminal.</value>
@@ -1045,7 +1045,7 @@
     <value>Elige qué acciones piden tu confirmación antes de que un agente de IA continúe. Desactivar una comprobación permite que los agentes actúen sin preguntar.</value>
   </data>
   <data name="approvals.section.hooks" xml:space="preserve">
-    <value>COMPROBACIONES DE CONFIRMACIÓN</value>
+    <value>Comprobaciones de confirmación</value>
   </data>
   <data name="approvals.hook.navigate-off-allowlist.title" xml:space="preserve">
     <value>Sitios fuera de tu lista permitida</value>
@@ -1252,7 +1252,7 @@
     <value>Introduce un número entero de días (0 o mayor).</value>
   </data>
   <data name="diagnostics.log.section" xml:space="preserve">
-    <value>REGISTRO DEL SERVICIO</value>
+    <value>Registro del servicio</value>
   </data>
   <data name="diagnostics.log.title" xml:space="preserve">
     <value>Archivo de registro del servicio</value>
@@ -1279,7 +1279,7 @@
     <value>Configura qué herramientas ven los clientes MCP, la validación estricta de esquemas para extract y los complementos habilitados.</value>
   </data>
   <data name="tools.section.listing" xml:space="preserve">
-    <value>LISTA DE HERRAMIENTAS</value>
+    <value>Lista de herramientas</value>
   </data>
   <data name="tools.profile.title" xml:space="preserve">
     <value>Perfil de herramientas</value>
@@ -1309,7 +1309,7 @@
     <value>Todas las herramientas registradas</value>
   </data>
   <data name="tools.section.behavior" xml:space="preserve">
-    <value>COMPORTAMIENTO</value>
+    <value>Comportamiento</value>
   </data>
   <data name="tools.extract-strict.title" xml:space="preserve">
     <value>Claves estrictas en extract</value>

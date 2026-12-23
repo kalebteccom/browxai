@@ -234,7 +234,7 @@ func buildMcpSnippets(wrapperPath: String?, commandOnPath: Bool = false) -> [Mcp
         snippets.append(
             McpSnippet(
                 title: "Claude Desktop, Cursor and .mcp.json",
-                subtitle: "Uses the launcher inside this app and the Browxai daemon, so nothing else needs installing.",
+                subtitle: "Uses the launcher inside this app and the Browxai service, so nothing else needs installing.",
                 text: """
                     {
                       "mcpServers": {
@@ -286,19 +286,19 @@ func buildMcpSnippets(wrapperPath: String?, commandOnPath: Bool = false) -> [Mcp
 // MARK: - Integrated clients (one-click connect)
 
 func mcpConnectedDetail(_ configFileLabel: String) -> String {
-    "Browxai is set up in \(configFileLabel) and uses the Browxai daemon through browxai bridge."
+    "Browxai is set up in \(configFileLabel) and uses the Browxai service through browxai bridge."
 }
 
 func mcpOwnServerDetail(_ clientTitle: String) -> String {
     "This entry is from an older version of Browxai. It starts a separate Browxai server for \(clientTitle), "
-        + "which ignores the Capabilities pane. Update it to use the Browxai daemon, then restart \(clientTitle)."
+        + "which ignores the Capabilities pane. Update it to use the Browxai service, then restart \(clientTitle)."
 }
 
 /// The line under the MCP Clients cards.
 let mcpClientsFooter =
-    "Every entry Browxai writes runs browxai bridge, so the client uses the Browxai daemon and the ceiling "
-    + "set in the Capabilities pane. A daemon restart ends the sessions it holds. The bridge connects again "
-    + "when the daemon is back."
+    "Every entry Browxai writes runs browxai bridge, so the client uses the Browxai service and the ceiling "
+    + "set in the Capabilities pane. A service restart ends the sessions it holds. The bridge connects again "
+    + "when the service is back."
 
 struct McpClientButton: Equatable {
     let title: String

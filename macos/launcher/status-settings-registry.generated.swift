@@ -1021,8 +1021,8 @@ private func settingSpecsPart7() -> [SettingSpec] {
         gate: .none, ownerValues: [],
         onInvalid: .failClosed, restart: .daemon,
         pane: .advanced, control: "read-only",
-        title: "Daemon socket path", keywords: ["socket", "daemon", "launcher"],
-        exportable: false, status: .hardLine, hardLine: SettingHardLine(rule: .h2, reason: "The launcher chooses the daemon socket path.", showReadOnly: true)),
+        title: "Service socket path", keywords: ["socket", "daemon", "launcher"],
+        exportable: false, status: .hardLine, hardLine: SettingHardLine(rule: .h2, reason: "The launcher chooses the service socket path.", showReadOnly: true)),
     SettingSpec(
         id: "launcher.operatorSocket", env: "BROWX_OPERATOR_SOCKET", configKey: nil, fileKey: nil,
         kind: [.secretAdjacent], type: .path, validator: nil,
@@ -1125,7 +1125,7 @@ private func settingSpecsPart8() -> [SettingSpec] {
         gate: .none, ownerValues: [],
         onInvalid: nil, restart: nil,
         pane: nil, control: nil,
-        title: "npm runtime daemon restart on update", keywords: [],
+        title: "npm runtime service restart on update", keywords: [],
         exportable: false, status: .notApp, hardLine: nil),
     SettingSpec(
         id: "runtime.dir", env: "BROWX_RUNTIME_DIR", configKey: nil, fileKey: nil,

@@ -243,7 +243,7 @@ public sealed partial class CredentialsPane : UserControl
                     ["name"] = SettingsLocalizationModel.ResolveSettingTitle(_strings, id),
                     ["status"] = statusText,
                 });
-            _secretsPresencePanel.Children.Add(SettingsUiHelpers.MakeFlatCard(new TextBlock
+            _secretsPresencePanel.Children.Add(SettingsUiHelpers.MakeFlatRow(new TextBlock
             {
                 Text = line,
                 Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle"),

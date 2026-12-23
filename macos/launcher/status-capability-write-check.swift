@@ -112,11 +112,11 @@ extension StatusModelCheck {
         check(on.title == "Turn on native-desktop?" && on.confirmLabel == "Turn on and restart", "confirm: turn on title and label")
         check(on.paragraphs.count == 3 && on.paragraphs[0] == capabilityWarningText["native-desktop"], "confirm: warning text first")
         check(on.paragraphs[1].hasPrefix("High reach."), "confirm: high-reach tier copy")
-        check(on.paragraphs[2] == "Browxai saves this in its settings file (~/Library/Application Support/Browxai/daemon-settings.json, with a backup) and restarts the Browxai daemon. 2 open sessions will close.", "confirm: names the file and the restart")
+        check(on.paragraphs[2] == "Browxai saves this in its settings file (~/Library/Application Support/Browxai/daemon-settings.json, with a backup) and restarts the Browxai service. 2 open sessions will close.", "confirm: names the file and the restart")
         let off = capabilityConfirmation(.turnOff("eval"), openSessions: nil)
         check(off?.title == "Turn off eval?" && off?.paragraphs.count == 1 && off?.paragraphs.first?.hasSuffix("Open sessions will close.") == true, "confirm: turn off has no tier copy")
         check(capabilityConfirmation(.turnOn("clipboard"), openSessions: 0)?.paragraphs.count == 2, "confirm: no warning row, standard copy")
-        check(capabilityConfirmation(.turnOn("read"), openSessions: 1)?.paragraphs == ["Browxai saves this in its settings file (~/Library/Application Support/Browxai/daemon-settings.json, with a backup) and restarts the Browxai daemon. 1 open session will close."], "confirm: a default capability")
+        check(capabilityConfirmation(.turnOn("read"), openSessions: 1)?.paragraphs == ["Browxai saves this in its settings file (~/Library/Application Support/Browxai/daemon-settings.json, with a backup) and restarts the Browxai service. 1 open session will close."], "confirm: a default capability")
         check(capabilityConfirmation(.turnOn("live-view"), openSessions: 0) == nil && capabilityConfirmation(.turnOff("credentials"), openSessions: 0) == nil && capabilityConfirmation(.turnOff("nope"), openSessions: 0) == nil, "confirm: nothing for a capability the pane does not offer")
         let gateOn = capabilityConfirmation(.turnOn("self-approval"), openSessions: 0)
         check(gateOn?.paragraphs.count == 3 && gateOn?.paragraphs[0] == capabilityWarningText["self-approval"] && gateOn?.paragraphs[1] == capabilityTierCopy(.humanGate), "confirm: a human-gate capability carries its warning and the tier copy")
@@ -138,7 +138,7 @@ extension StatusModelCheck {
             check(sheet?.title == "Remove your saved capability list?" && sheet?.paragraphs.count == 2 && sheet?.paragraphs[0].contains("~/ws/config.json") == true, "confirm: remove list")
             let restarting = capabilityConfirmation(.repairSaved(plan), openSessions: 1, configDisplayPath: "~/ws/config.json")
             check(restarting?.confirmLabel == "Remove list and restart", "confirm: repair with a restart names it on the button")
-            check(restarting?.paragraphs.count == 3 && restarting?.paragraphs.last == "Browxai restarts the Browxai daemon so it applies the change now. 1 open session will close.", "confirm: repair with a restart says so")
+            check(restarting?.paragraphs.count == 3 && restarting?.paragraphs.last == "Browxai restarts the Browxai service so it applies the change now. 1 open session will close.", "confirm: repair with a restart says so")
         } else {
             check(false, "confirm: remove plan")
         }

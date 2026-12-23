@@ -52,7 +52,7 @@
 //   swiftc -O -target arm64-apple-macos12.0 -parse-as-library -lbsm \
 //     macos/launcher/status-model.swift macos/launcher/status-icon.swift \
 //     macos/launcher/status-popover-model.swift macos/launcher/status-popover.swift \
-//     macos/launcher/status-companion-model.swift macos/launcher/status-onboarding-model.swift \
+//     macos/launcher/status-companion-model.swift \
 //     macos/launcher/status-mcp-model.swift macos/launcher/status-mcp-config.swift \
 //     macos/launcher/status-mcp-runner.swift macos/launcher/status-mcp-json-model.swift \
 //     macos/launcher/status-mcp-json-io.swift macos/desktop-helper/peer-auth.swift \
@@ -694,19 +694,19 @@ enum StatusModelCheck {
         let busyRows = buildStatusMenuRows(
             readySnapshot,
             pendingAction: .daemonRestart,
-            feedback: ActionFeedback(message: "Daemon restarted"),
+            feedback: ActionFeedback(message: "Service restarted"),
             homeDirectory: "/Users/alice"
         )
         check(
-            busyRows.contains { $0.title == "Restarting Daemon..." && !$0.enabled },
+            busyRows.contains { $0.title == "Restarting Service..." && !$0.enabled },
             "pending restart disables row with progress title"
         )
         check(
-            busyRows.contains { $0.title == "Stop Daemon" && !$0.enabled },
+            busyRows.contains { $0.title == "Stop Service" && !$0.enabled },
             "other blocking actions disabled while busy"
         )
         check(
-            busyRows.contains { $0.title == "Status: Daemon restarted" && !$0.enabled },
+            busyRows.contains { $0.title == "Status: Service restarted" && !$0.enabled },
             "inline feedback row displays last action result"
         )
 
@@ -1272,31 +1272,7 @@ enum StatusModelCheck {
         check(settingsModel.diagnostics.contains("Socket: /tmp/browxai.sock"), "diagnostics: socket line")
         check(releaseNotesURLString.hasPrefix("https://"), "release notes URL is https")
 
-        // First-run welcome model (macos/launcher/status-onboarding-model.swift)
-        check(OnboardingStep.allCases.map { $0.title } == ["Welcome to Browxai", "Set up Browxai", "You're all set"], "onboarding: step titles")
-        check(OnboardingStep.welcome.previous == nil && OnboardingStep.done.next == nil, "onboarding: step bounds")
-        check(OnboardingStep.welcome.next == .setup && OnboardingStep.done.previous == .setup, "onboarding: step order")
-        check(OnboardingStep.setup.position == "2 of 3", "onboarding: step position")
-        check(shouldShowOnboarding(completedFlag: false) && !shouldShowOnboarding(completedFlag: true), "onboarding: shown once")
         check(onboardingCompletedDefaultsKey.hasPrefix("com.kalebtec.browxai."), "onboarding: defaults key namespace")
-
-        let onbReady = buildOnboardingSetup(popSnap())
-        check(onbReady.requiredReady, "onboarding: running with grants is ready")
-        check(onbReady.summary == "Everything Browxai needs is on.", "onboarding: ready summary")
-        check(onboardingPrimaryTitle(.setup, setup: onbReady) == "Continue", "onboarding: ready primary title")
-        let onbMissing = buildOnboardingSetup(compSnap)
-        check(!onbMissing.requiredReady, "onboarding: missing permission is not ready")
-        check(onboardingPrimaryTitle(.setup, setup: onbMissing) == "Continue anyway", "onboarding: not ready primary title")
-        check(onboardingPrimaryTitle(.welcome, setup: nil) == "Get started" && onboardingPrimaryTitle(.done, setup: nil) == "Finish", "onboarding: other primary titles")
-        let onbStopped = buildOnboardingSetup(popSnap(daemon: .stopped, helper: .notRunning))
-        check(!onbStopped.requiredReady, "onboarding: stopped service is not ready")
-        check(onbStopped.rows.first { $0.title == "Background service" }?.action == .daemonStart, "onboarding: service row offers Start when stopped")
-        check(onbStopped.summary == "Start the background service first.", "onboarding: stopped summary")
-        check(onbReady.rows.first { $0.title == "Background service" }?.action == MenuRow.Action.none, "onboarding: running service row has no button")
-        check(
-            buildOnboardingSetup(popSnap(daemon: .stopped, helper: .notRunning), pendingAction: .daemonStart)
-                .rows.first { $0.title == "Background service" }?.actionEnabled == false,
-            "onboarding: Start disabled while starting")
 
         // MCP client integration (status-mcp-model.swift, status-mcp-config.swift, status-mcp-runner.swift)
         let w = "/Applications/Browxai.app/Contents/Resources/bin/browxai"
@@ -1329,7 +1305,7 @@ enum StatusModelCheck {
             confirm.body.contains("'/Users/a b/.local/bin/claude' mcp add --scope user browxai -- " + w + " bridge")
                 && confirm.body.contains("~/.claude.json"),
             "mcp confirm: exact command and file")
-        check(confirm.body.contains("The entry runs browxai bridge, so Claude Code uses the Browxai daemon"), "mcp confirm: add names the bridge")
+        check(confirm.body.contains("The entry runs browxai bridge, so Claude Code uses the Browxai service"), "mcp confirm: add names the bridge")
         let updConfirm = mcpConfirmationText(
             client: .codex, operation: .update, binaryPath: "/b/codex",
             steps: mcpArgvSteps(client: .codex, operation: .update, wrapperPath: w)!)

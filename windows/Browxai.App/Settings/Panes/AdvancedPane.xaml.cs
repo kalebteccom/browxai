@@ -198,7 +198,7 @@ public sealed partial class AdvancedPane : UserControl
             Grid.SetColumn(btn, 1);
             grid.Children.Add(btn);
         }
-        return SettingsUiHelpers.MakeFlatCard(grid);
+        return SettingsUiHelpers.MakeFlatRow(grid);
     }
 
     private string FormatSourceLabel(EffectiveSettingSource source) => source switch

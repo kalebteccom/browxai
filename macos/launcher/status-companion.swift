@@ -436,6 +436,44 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         makeLabel(text, font: .systemFont(ofSize: 11, weight: .semibold), color: .secondaryLabelColor)
     }
 
+    /// Short facts about one item, side by side with a gap. A fact that does not fit starts a
+    /// new line, so nothing is joined with separator characters or cut.
+    private func metadataFlow(_ labels: [NSTextField], width: CGFloat, trailing: Bool = false) -> NSView {
+        let gap: CGFloat = 14
+        let lines = NSStackView()
+        lines.orientation = .vertical
+        lines.alignment = trailing ? .trailing : .leading
+        lines.spacing = 1
+        var line: [NSView] = []
+        var used: CGFloat = 0
+        func endLine() {
+            guard !line.isEmpty else { return }
+            let row = NSStackView(views: line)
+            row.orientation = .horizontal
+            row.alignment = .firstBaseline
+            row.spacing = gap
+            lines.addArrangedSubview(row)
+            line = []
+            used = 0
+        }
+        for label in labels {
+            // 4 points cover the text field's own side padding.
+            let needed = ceil(label.attributedStringValue.size().width) + 4
+            if !line.isEmpty && used + gap + needed > width { endLine() }
+            if needed > width {
+                label.maximumNumberOfLines = 2
+                label.lineBreakMode = .byWordWrapping
+                label.preferredMaxLayoutWidth = width
+            }
+            used += (line.isEmpty ? 0 : gap) + needed
+            line.append(label)
+        }
+        endLine()
+        lines.translatesAutoresizingMaskIntoConstraints = false
+        lines.widthAnchor.constraint(lessThanOrEqualToConstant: width).isActive = true
+        return lines
+    }
+
     private func button(_ model: CompanionButton) -> ActionButton {
         let b = ActionButton(title: model.title, target: self, action: #selector(buttonClicked(_:)))
         b.rowAction = model.action
@@ -516,14 +554,14 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         header.spacing = 14
         stack.addArrangedSubview(fixedWidth(header, width))
 
-        stack.addArrangedSubview(sectionTitle("COMPONENTS"))
+        stack.addArrangedSubview(sectionTitle("Components"))
         stack.addArrangedSubview(
             groupedCard(
                 model.rows.map {
                     makeComponentRow($0, width: rowWidth, target: self, action: #selector(buttonClicked(_:)))
                 }, width: width))
 
-        stack.addArrangedSubview(sectionTitle("DETAILS"))
+        stack.addArrangedSubview(sectionTitle("Details"))
         var detailRows: [NSView] = []
         for detail in overview.details {
             let label = makeLabel(detail.label, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
@@ -648,7 +686,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         intro.preferredMaxLayoutWidth = width
         stack.addArrangedSubview(fixedWidth(intro, width))
 
-        stack.addArrangedSubview(sectionTitle("CONNECT"))
+        stack.addArrangedSubview(sectionTitle("Connect"))
         stack.addArrangedSubview(
             groupedCard(cards.map { mcpClientRow($0, width: width - 28) }, width: width))
         let footer = makeLabel(mcpClientsFooter, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 4)
@@ -714,13 +752,13 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
     private func fillSettings(_ stack: NSStackView, _ settings: CompanionSettings, width: CGFloat) {
         stack.addArrangedSubview(paneTitle("Settings"))
         if let updates = settings.updates {
-            stack.addArrangedSubview(sectionTitle("UPDATES"))
+            stack.addArrangedSubview(sectionTitle("Updates"))
             stack.addArrangedSubview(groupedCard(
                 makeUpdateSectionRows(
                     updates, width: width - 28, target: self, buttonAction: #selector(buttonClicked(_:)),
                     switchAction: #selector(capabilitySwitchChanged(_:))),
                 width: width))
-            stack.addArrangedSubview(sectionTitle("GENERAL"))
+            stack.addArrangedSubview(sectionTitle("General"))
         }
         if let row = settings.loginRow {
             stack.addArrangedSubview(
@@ -728,7 +766,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
                     [makeComponentRow(row, width: width - 28, target: self, action: #selector(buttonClicked(_:)))],
                     width: width))
         }
-        stack.addArrangedSubview(sectionTitle("MORE"))
+        stack.addArrangedSubview(sectionTitle("More"))
         let chunks = stride(from: 0, to: settings.buttons.count, by: 2).map {
             Array(settings.buttons[$0..<min($0 + 2, settings.buttons.count)])
         }
@@ -846,7 +884,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
             }, width: width))
         }
 
-        stack.addArrangedSubview(sectionTitle("SAVED CONFIG"))
+        stack.addArrangedSubview(sectionTitle("Saved config"))
         let saved = pane.saved
         stack.addArrangedSubview(groupedCard([
             capabilityRow(
@@ -854,7 +892,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
                 trailing: saved.button.map { [smallButton($0)] } ?? [], width: rowWidth),
         ], width: width))
 
-        stack.addArrangedSubview(sectionTitle("DESKTOP APPS"))
+        stack.addArrangedSubview(sectionTitle("Desktop apps"))
         if let lists = lastDesktopLists {
             fillDesktopLists(stack, lists, reload: pane.reload, width: width)
         } else {
@@ -914,16 +952,17 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
     private func desktopListsRowView(
         iconPath: String?,
         title: String,
-        subtitleLines: [String],
+        facts: [String],
         trailing: [NSView],
         width: CGFloat
     ) -> NSView {
         let textWidth = max(140, width - 44 - CGFloat(trailing.count) * 90)
         let titleLabel = makeLabel(title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
         var textViews: [NSView] = [titleLabel]
-        for line in subtitleLines where !line.isEmpty {
-            textViews.append(wrapped(line, size: 11, color: .secondaryLabelColor, width: textWidth, lines: 2))
+        let factLabels = facts.filter { !$0.isEmpty }.map {
+            makeLabel($0, font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
         }
+        if !factLabels.isEmpty { textViews.append(metadataFlow(factLabels, width: textWidth)) }
         let texts = NSStackView(views: textViews)
         texts.orientation = .vertical
         texts.alignment = .leading
@@ -1000,7 +1039,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
                 return desktopListsRowView(
                     iconPath: row.iconPath,
                     title: row.displayName,
-                    subtitleLines: [meta.joined(separator: "  |  ")],
+                    facts: meta,
                     trailing: row.removeButton.map { [smallButton($0)] } ?? [],
                     width: rowWidth)
             }, width: width))
@@ -1043,7 +1082,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
                 return desktopListsRowView(
                     iconPath: row.iconPath,
                     title: row.displayName,
-                    subtitleLines: [meta.joined(separator: "  |  ")],
+                    facts: meta,
                     trailing: row.removeButton.map { [smallButton($0)] } ?? [],
                     width: rowWidth)
             }, width: width))
@@ -1086,8 +1125,8 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         }
 
         var tags: [String] = [model.sourceLabel]
-        if let rule = model.hardLineRule {
-            tags.append("read-only (\(rule.rawValue))")
+        if model.hardLineRule != nil {
+            tags.append("read-only")
         }
         if model.containsCredentials {
             tags.append("contains credentials")
@@ -1098,12 +1137,10 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
 
         let name = makeLabel(model.title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
         let keyName = model.envName ?? model.configKey ?? model.id
-        let subtitle = makeLabel(
-            "\(keyName)  |  \(tags.joined(separator: "  |  "))",
-            font: .monospacedSystemFont(ofSize: 10, weight: .regular),
-            color: .secondaryLabelColor,
-            lines: 2)
-        subtitle.preferredMaxLayoutWidth = max(140, width - 160)
+        let keyLabel = makeLabel(
+            keyName, font: .monospacedSystemFont(ofSize: 10, weight: .regular), color: .secondaryLabelColor)
+        let tagLabels = tags.map { makeLabel($0, font: .systemFont(ofSize: 10), color: .secondaryLabelColor) }
+        let subtitle = metadataFlow([keyLabel] + tagLabels, width: max(140, width - 160))
 
         var leftViews: [NSView] = [name, subtitle]
         if let reason = model.hardLineReason, model.isHardLine {
@@ -1136,7 +1173,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         let rowWidth = width - 28
         stack.addArrangedSubview(paneTitle("Advanced"))
         stack.addArrangedSubview(fixedWidth(wrapped(
-            "Read-only view of the effective settings the Browxai daemon started with, plus saved config overrides. Secret and secret-adjacent settings show only whether they are set.",
+            "Read-only view of the effective settings the Browxai service started with, plus saved config overrides. Secret and secret-adjacent settings show only whether they are set.",
             size: 13, color: .secondaryLabelColor, width: width, lines: 3), width))
 
         let header = pane.header
@@ -1151,12 +1188,12 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
             metaRows.append(advancedMetaRow(label: "Recorded", value: recordedAt + pidNote, width: rowWidth))
         }
         if header.isStale {
-            let liveNote = header.runningDaemonPid.map { "Running daemon PID \($0) differs from recorded start." }
+            let liveNote = header.runningDaemonPid.map { "Running service PID \($0) differs from recorded start." }
                 ?? "Record does not match the running service."
             metaRows.append(advancedMetaRow(label: "Status", value: "Out of date. " + liveNote, width: rowWidth))
         }
         if header.pendingCount > 0 {
-            let plural = header.pendingCount == 1 ? "1 setting differs from what the daemon started with." : "\(header.pendingCount) settings differ from what the daemon started with."
+            let plural = header.pendingCount == 1 ? "1 setting differs from what the service started with." : "\(header.pendingCount) settings differ from what the service started with."
             metaRows.append(advancedMetaRow(label: "Pending", value: plural + " Restart the service to apply.", width: rowWidth))
         }
         stack.addArrangedSubview(groupedCard(metaRows, width: width))
@@ -1180,14 +1217,14 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
 
         let hardLines = pane.hardLineRows
         if !hardLines.isEmpty {
-            stack.addArrangedSubview(sectionTitle("HARD-LINE SETTINGS (READ-ONLY)"))
+            stack.addArrangedSubview(sectionTitle("Read-only settings"))
             stack.addArrangedSubview(
                 groupedCard(hardLines.map { advancedSettingRowView($0, width: rowWidth) }, width: width))
         }
 
         let settable = pane.settableRows
         if !settable.isEmpty {
-            stack.addArrangedSubview(sectionTitle("EFFECTIVE SETTINGS"))
+            stack.addArrangedSubview(sectionTitle("Effective settings"))
             stack.addArrangedSubview(
                 groupedCard(settable.map { advancedSettingRowView($0, width: rowWidth) }, width: width))
         }
@@ -1219,13 +1256,10 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
             stack.addArrangedSubview(settingsPaneNoticesCard(pane.notices, width: width))
         }
 
-        var metaParts: [String] = [pane.sourceLabel]
-        if let unusual = pane.unusualFormatTag { metaParts.append(unusual) }
-        if let pending = pane.pendingLabel { metaParts.append(pending) }
-        let metaLine = makeLabel(
-            metaParts.joined(separator: "  |  "),
-            font: .systemFont(ofSize: 12),
-            color: (pane.pendingRestart || pane.unusualFormatTag != nil) ? .systemOrange : .secondaryLabelColor)
+        let metaLine = settingFacts(
+            sourceLabel: pane.sourceLabel, unusualFormatTag: pane.unusualFormatTag,
+            pendingRestart: pane.pendingRestart, pendingLabel: pane.pendingLabel,
+            width: rowWidth * 0.6, trailing: false)
         var headerViews: [NSView] = [metaLine, spacerView()]
         if let resetBtn = pane.resetButton {
             headerViews.append(smallButton(resetBtn))
@@ -1273,16 +1307,13 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         stack.addArrangedSubview(topActions)
 
         for section in pane.sections {
-            var metaParts: [String] = [section.sourceLabel]
-            if let unusual = section.unusualFormatTag { metaParts.append(unusual) }
-            if let pending = section.pendingLabel { metaParts.append(pending) }
             let headerRow = NSStackView(views: [
                 makeLabel(section.title, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor),
                 spacerView(),
-                makeLabel(
-                    metaParts.joined(separator: "  |  "),
-                    font: .systemFont(ofSize: 11),
-                    color: (section.pendingRestart || section.unusualFormatTag != nil) ? .systemOrange : .secondaryLabelColor),
+                settingFacts(
+                    sourceLabel: section.sourceLabel, unusualFormatTag: section.unusualFormatTag,
+                    pendingRestart: section.pendingRestart, pendingLabel: section.pendingLabel,
+                    width: width * 0.6),
             ])
             headerRow.orientation = .horizontal
             headerRow.alignment = .centerY
@@ -1330,19 +1361,21 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Diagnostics and Tools panes (RFC 0023 S9 Tools, S11 Diagnostics)
 
-    private func settingMetaLabel(
+    /// Where a setting's value comes from, plus its unusual-format and pending-restart notes.
+    private func settingFacts(
         sourceLabel: String,
         unusualFormatTag: String?,
         pendingRestart: Bool,
-        pendingLabel: String?
-    ) -> NSTextField {
-        var metaParts: [String] = [sourceLabel]
-        if let unusual = unusualFormatTag { metaParts.append(unusual) }
-        if let pending = pendingLabel { metaParts.append(pending) }
-        return makeLabel(
-            metaParts.joined(separator: "  |  "),
-            font: .systemFont(ofSize: 11),
-            color: (pendingRestart || unusualFormatTag != nil) ? .systemOrange : .secondaryLabelColor)
+        pendingLabel: String?,
+        width: CGFloat,
+        trailing: Bool = true
+    ) -> NSView {
+        let color: NSColor =
+            (pendingRestart || unusualFormatTag != nil) ? .systemOrange : .secondaryLabelColor
+        let labels = [sourceLabel, unusualFormatTag, pendingLabel].compactMap { $0 }.map {
+            makeLabel($0, font: .systemFont(ofSize: 11), color: color)
+        }
+        return metadataFlow(labels, width: width, trailing: trailing)
     }
 
     private func fillDiagnostics(_ stack: NSStackView, _ pane: DiagnosticsPane, width: CGFloat) {
@@ -1364,11 +1397,11 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         let retHeader = NSStackView(views: [
             makeLabel(ret.title, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor),
             spacerView(),
-            settingMetaLabel(
+            settingFacts(
                 sourceLabel: ret.sourceLabel,
                 unusualFormatTag: ret.unusualFormatTag,
                 pendingRestart: ret.pendingRestart,
-                pendingLabel: ret.pendingLabel),
+                pendingLabel: ret.pendingLabel, width: width * 0.6),
         ])
         retHeader.orientation = .horizontal
         retHeader.alignment = .centerY
@@ -1451,11 +1484,11 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         let metaRow = NSStackView(views: [
             wrapped(row.description, size: 11, color: .secondaryLabelColor, width: max(180, rowWidth - 160), lines: 3),
             spacerView(),
-            settingMetaLabel(
+            settingFacts(
                 sourceLabel: row.sourceLabel,
                 unusualFormatTag: row.unusualFormatTag,
                 pendingRestart: row.pendingRestart,
-                pendingLabel: row.pendingLabel),
+                pendingLabel: row.pendingLabel, width: 150),
         ])
         metaRow.orientation = .horizontal
         metaRow.alignment = .top
@@ -1517,11 +1550,11 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         let strictMeta = NSStackView(views: [
             wrapped(strict.description, size: 11, color: .secondaryLabelColor, width: max(180, rowWidth - 160), lines: 3),
             spacerView(),
-            settingMetaLabel(
+            settingFacts(
                 sourceLabel: strict.sourceLabel,
                 unusualFormatTag: strict.unusualFormatTag,
                 pendingRestart: strict.pendingRestart,
-                pendingLabel: strict.pendingLabel),
+                pendingLabel: strict.pendingLabel, width: 150),
         ])
         strictMeta.orientation = .horizontal
         strictMeta.alignment = .top
@@ -1543,11 +1576,11 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         let pluginsHeader = NSStackView(views: [
             makeLabel(plugins.title, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor),
             spacerView(),
-            settingMetaLabel(
+            settingFacts(
                 sourceLabel: plugins.sourceLabel,
                 unusualFormatTag: plugins.unusualFormatTag,
                 pendingRestart: plugins.pendingRestart,
-                pendingLabel: plugins.pendingLabel),
+                pendingLabel: plugins.pendingLabel, width: width * 0.6),
         ])
         pluginsHeader.orientation = .horizontal
         pluginsHeader.alignment = .centerY

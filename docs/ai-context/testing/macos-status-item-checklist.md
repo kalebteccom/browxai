@@ -58,18 +58,18 @@ stays open. The timer stops itself once all are closed.
    - Expected from Terminal: `Browxai.app/Contents/MacOS/browxai-launcher --version`
      prints `browxai <version> (macOS app, launcher 1)` and exits `0`; running
      with no args in a Terminal prints usage to stderr and exits `2`.
-2. **Daemon actions (`Start`, `Stop`, `Restart`)**
-   - When stopped (`Daemon: Stopped`): `Start Daemon` is shown (not `Stop` or
+2. **Background service actions (`Start`, `Stop`, `Restart`)**
+   - When stopped (`Background service: Stopped`): `Start Service` is shown (not `Stop` or
      `Restart`). Clicking it reads the login agent's `SMAppService` status first
      (`status-start-agent-model.swift`). With the agent `Enabled` it runs
      `/bin/launchctl kickstart gui/<uid>/<label>`, disables blocking rows with
-     `Starting Daemon...`, and updates the status row to
-     `Daemon: Running (PID <pid>)` plus `Status: Browxai service started`.
+     `Starting Service...`, and updates the status row to
+     `Background service: Running (PID <pid>)` plus `Status: Browxai service started`.
    - **Fresh install, agent not registered.** On a clean user account with a
      fresh signed install, quit any copy, run `launchctl print gui/$(id -u)/com.kalebtec.browxai.agent`
      (expect "could not find service"), launch the app and click `Start` in the
      welcome's Set up step (repeat once with the popover switch and once with
-     `Start Daemon` in the right-click menu, unregistering in between with the
+     `Start Service` in the right-click menu, unregistering in between with the
      `Start at login` switch and `Stop`). Expected: the line
      `Starting the Browxai service` appears while it runs, then
      `Browxai service started. Start at login is now on.`; the service row reads
@@ -85,15 +85,15 @@ stays open. The timer stops itself once all are closed.
      `macOS found no Browxai service to register in this copy of the app.`
      (or `macOS did not register the Browxai service.`), never a launchctl
      message or a path.
-   - When running (`Daemon: Running (PID <pid>)`): `Stop Daemon` and
-     `Restart Daemon` are shown.
-   - Clicking `Stop Daemon` runs `/bin/launchctl kill SIGTERM gui/<uid>/<label>`
+   - When running (`Background service: Running (PID <pid>)`): `Stop Service` and
+     `Restart Service` are shown.
+   - Clicking `Stop Service` runs `/bin/launchctl kill SIGTERM gui/<uid>/<label>`
      (not `bootout`): the daemon exits cleanly (`0`), `KeepAlive.SuccessfulExit`
      does not restart it, the Login Item remains `Enabled` (not unregistered),
-     and the menu shows `Daemon: Stopped` + `Status: Daemon stopped`.
-   - Clicking `Restart Daemon` stops via `kill SIGTERM`, waits up to 5 s for
+     and the menu shows `Background service: Stopped` + `Status: Service stopped`.
+   - Clicking `Restart Service` stops via `kill SIGTERM`, waits up to 5 s for
      stopped, then runs `kickstart`, updating to a new PID and
-     `Status: Daemon restarted`.
+     `Status: Service restarted`.
 3. **Login Item toggle and Settings**
    - On macOS 13+:
      - `Not Registered` shows `Enable Login Item` (`SMAppService.agent.register()`).
@@ -126,8 +126,8 @@ stays open. The timer stops itself once all are closed.
      `Desktop Helper: Running (permissions missing)`, `Accessibility: ...`,
      `Screen Recording: ...`, and `Request Accessibility / Screen Recording`.
    - **Running, both permissions granted:** menu shows
-     `Desktop Helper: Running (v0.1.0)`, `Accessibility: Granted`,
-     `Screen Recording: Granted`, and hides both `Start Helper` and
+     `Desktop Helper: Running (v0.1.0)`, `Accessibility: Allowed`,
+     `Screen Recording: Allowed`, and hides both `Start Helper` and
      `Request Accessibility / Screen Recording`.
 5. **Permissions actions and System Settings links**
    - Clicking `Request Accessibility / Screen Recording` sends JSON-RPC
@@ -142,7 +142,7 @@ stays open. The timer stops itself once all are closed.
    - `Version: <appVersion> (Node <nodeVersion>)`, `Signature: Team <TEAM_ID>`
      (or `Signature: unsigned`).
    - Clicking `Copy Socket Path (...)` copies the full expanded daemon socket
-     path to the clipboard and shows `Status: Copied daemon socket path`.
+     path to the clipboard and shows `Status: Copied socket path`.
    - Clicking `Quit Browxai` exits the status bar process cleanly without
      stopping the launchd daemon.
    - Leaving the menu closed for 15 s performs zero background probe polling.
@@ -341,11 +341,11 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       through browxai bridge.
     - With the daemon running, Live lists the daemon's capabilities (compare with
       `browxai call get_config`). Stop the daemon from the popover. Expected:
-      within a few seconds Live says the daemon is stopped and the rows say
-      "The daemon is stopped. It turns this on when it starts." Start it again.
+      within a few seconds Live says the service is stopped and the rows say
+      "The service is stopped. It turns this on when it starts." Start it again.
       Expected: Live lists the set again. With the daemon running but the socket
       path broken (for example `launchctl setenv BROWX_SOCKET /tmp/none.sock`
-      and relaunch the app), Expected: "Browxai could not ask the daemon."
+      and relaunch the app), Expected: "Browxai could not ask the service."
       Undo the setenv afterwards.
     - Environment only rows (credentials, captcha, native-secrets,
       operator-channel, live-view) have no switch. Asks you first holds
@@ -379,7 +379,7 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       `~/Library/Application Support/Browxai/daemon-settings.json` and saying
       the daemon applies it the next time it starts, and Cancel and Turn on.
       Cancel. Expected: the switch goes back to off and no file appears. Repeat
-      and confirm. Expected: "Saved. The Browxai daemon applies it the next time
+      and confirm. Expected: "Saved. The Browxai service applies it the next time
       it starts." at the bottom, the daemon stays stopped, and the file exists
       at mode 600 in a 700 folder and holds the four defaults plus clipboard.
       Start the daemon again.
@@ -467,11 +467,11 @@ get_config` lists native-desktop, and a macos-app session opens on an
     The launcher reads the settings file at every daemon start. A change in the
     pane restarts a running daemon. Use the same backups as step 12.
     - Restart. With the daemon running, turn on clipboard. Expected: a sheet
-      whose save paragraph ends "and restarts the Browxai daemon. Open sessions
+      whose save paragraph ends "and restarts the Browxai service. Open sessions
       will close." and a Turn on and restart button. Open a session from a
       connected client first, then confirm. Expected: the popover shows the
-      daemon restarting, then "Saved. Daemon restarted. The pane shows what the
-      daemon reports now." The daemon's pid changed (popover or
+      daemon restarting, then "Saved. Service restarted. The pane shows what the
+      service reports now." The daemon's pid changed (popover or
       `launchctl print gui/$(id -u)/com.kalebtec.browxai.agent`), and the open
       session is gone.
     - Effective state. Within about ten seconds of the restart, Live lists
@@ -771,7 +771,7 @@ OP/operator.token` and `stat -f %i OP/operator.sock` are unchanged.
       it starts without the operator channel (`app-unsigned`), and a
       high-reach open refuses with `desktop-app-needs-person`.
     - Capabilities pane. Open Capabilities with the channel on. Expected: the
-      `operator-channel` row under ENVIRONMENT ONLY is green and says the app
+      `operator-channel` row under Environment only is green and says the app
       hands the daemon this channel, with no switch.
 
 19. **Approvals: every other prompt answered in the app**

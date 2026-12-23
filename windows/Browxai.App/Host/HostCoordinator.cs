@@ -333,7 +333,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         var snapshot = BuildSnapshot();
         var model = TrayFlyoutModel.BuildFlyoutModel(snapshot, _pendingAction, _feedback, _strings);
         _flyoutWindow?.ApplyViewModel(model);
-        _trayIcon?.UpdateStatus(model.IconStatus, $"{model.FooterVersionText} - {model.Headline}");
+        _trayIcon?.UpdateStatus(model.IconStatus, $"{model.FooterVersionText}: {model.Headline}");
     }
 
     private void ToggleFlyout()
