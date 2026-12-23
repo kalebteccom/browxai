@@ -132,7 +132,12 @@ export function createPanelIntake(hooks: IntakeHooks): PanelIntake {
       refused = set.refused;
       known = set.panels;
       report();
-      if (host === undefined) return;
+      if (host === undefined) {
+        // No tab can appear yet, so say the file was taken.
+        const held = added[0];
+        if (held) hooks.progress(`Panel "${held.title}" is ready. Open a replay to use it.`);
+        return;
+      }
       for (const manifest of added) {
         if (isFirstParty(manifest, hooks.pinned)) host.add(hooks.toDef(manifest));
       }

@@ -177,6 +177,11 @@ describe("the view in the URL", () => {
     expect(parseView(`#${formatView(view)}`)).toEqual(view);
   });
 
+  it("round-trips the playback speed and Skip idle", () => {
+    const view = { speed: "4", idle: "skip" };
+    expect(parseView(`#${formatView(view)}`)).toEqual(view);
+  });
+
   // A panel frame reads the player's URL through `document.baseURI`.
   it("keeps filter text out of the URL, in both directions", () => {
     expect(formatView({ tab: "network", net: "token", log: "secret" })).toBe("tab=network");

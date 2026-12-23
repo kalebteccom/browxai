@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
-// What the reviewer is looking at. The open tab, the playhead and the filter
-// choices are kept in the URL fragment. The player opens from `file://`, where a
+// What the reviewer is looking at. The open tab, the playhead, the filter
+// choices and the playback options are kept in the URL fragment. The player opens from `file://`, where a
 // fragment is the one part of the URL that can change, so a reload or a copied
 // link comes back to the same view.
 //
@@ -15,7 +15,7 @@
 // in a request, and each value read back from it is used as text, a number or a
 // lookup, never as markup.
 
-const URL_KEYS = ["tab", "t", "status", "level"] as const;
+const URL_KEYS = ["tab", "t", "status", "level", "speed", "idle"] as const;
 /** Typed by the reviewer: see the top of this file. */
 const TEXT_KEYS = ["net", "log"] as const;
 

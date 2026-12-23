@@ -414,6 +414,7 @@ describe("panel intake", () => {
     await r.intake.takeFile(file("early.json", JSON.stringify(manifest("early"))));
     expect(r.asked).toEqual([]);
     expect(r.defsMade).toEqual([]);
+    expect(r.progress).toEqual(['Panel "Panel early" is ready. Open a replay to use it.']);
     r.answers.set("early", true);
     await r.intake.attach(r.host);
     expect(r.asked).toEqual(["early"]);
