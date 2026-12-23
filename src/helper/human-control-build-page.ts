@@ -110,7 +110,10 @@ export const HUMAN_CONTROL_BUILD_FN = function (): HumanControlBuild {
       s.choices.forEach((c, i) => row.append(button(c, "choice", i, false)));
     } else if (s.kind === "choose") {
       panel.append(chooser(nodes, s));
-      row.append(button(t.ok, "ok", 0, true));
+      const send = button(t.ok, "ok", 0, true);
+      send.setAttribute("disabled", "");
+      nodes.select!.addEventListener("change", () => send.removeAttribute("disabled"));
+      row.append(send);
     }
     if (s.kind === "input" && !s.secret) {
       panel.append(field(nodes, t.field), el("p", "notice", t.notice));
@@ -127,6 +130,14 @@ export const HUMAN_CONTROL_BUILD_FN = function (): HumanControlBuild {
   function chooser(nodes: HumanControlNodes, s: HumanControlSpec): HTMLElement {
     const label = el("label", "label", s.strings.choice);
     const select = document.createElement("select");
+    // Nothing is chosen for the person: Send answer stays off until they pick.
+    // The option has no value, and being disabled it cannot be picked again.
+    const none = document.createElement("option");
+    none.value = "";
+    none.textContent = s.strings.pick;
+    none.disabled = true;
+    none.selected = true;
+    select.append(none);
     s.choices.forEach((c, i) => {
       const o = document.createElement("option");
       o.value = String(i);

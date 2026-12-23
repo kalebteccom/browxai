@@ -15,6 +15,8 @@ surface" covers.
 
 ### Changed
 
+- With more than three choices, the `await_human` panel opens on `Choose one` and `Send answer` stays off until the person picks. It preselected the first choice.
+- The replay player also keeps the speed and `Skip idle` in the URL fragment.
 - Clicking a step in the replay player shows the page after that step, and clicking it again keeps it there. The step's details have buttons for the page before and after. Before, the first click showed the page before the step and a second click switched to the page after.
 - The replay player marks the current step and row with a background, writes labels in sentence case, and shows a coverage badge only for an unclosed span or a failure. The header no longer repeats the duration or counts steps and DOM events. `Jump to failure` shows only when a step failed. The recorded page fits the width of its area, and a narrow screen gets one column.
 - In the `await_human` panel on the page, the button that sends typed text or a list choice reads `Send answer`. It read `OK`. A status message no longer moves the buttons.
@@ -26,6 +28,8 @@ surface" covers.
 
 ### Fixed
 
+- In the `await_human` panel, Enter or Escape that ends an input method composition no longer sends or cancels. A countdown no longer writes over a status message, and Not yet hands keyboard focus to Done.
+- In the replay player, the artifact picked last is the one that opens. Play starts over after playback finished. A panel manifest dropped before an artifact says it was taken. Dragged text no longer shows the drop area.
 - The Windows app's Health pane shows a blocking finding's severity in the red status colour, and MCP Clients shows its error text in a defined colour. Both asked for a colour the app did not define. Rows inside a settings card no longer draw a second border.
 - Opening a second artifact in the replay player removes the first one's stage and listeners. A click on a network or console row during playback now lands, because a panel redraws only when its rows change.
 

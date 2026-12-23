@@ -16,6 +16,8 @@ export interface HumanControlStrings {
   no: string;
   ok: string;
   choice: string;
+  /** The entry a long choice list opens on, before the person picks one. */
+  pick: string;
   field: string;
   notice: string;
   clickAgain: string;

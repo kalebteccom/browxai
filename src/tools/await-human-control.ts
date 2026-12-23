@@ -99,6 +99,7 @@ export function controlSpec(
       no: t("prompt.human.control.button.no"),
       ok: t("prompt.human.control.button.ok"),
       choice: t("prompt.human.control.choice"),
+      pick: t("prompt.human.control.pick"),
       field: t("prompt.human.control.field"),
       notice,
       clickAgain: t("prompt.human.control.click-again"),

@@ -36,6 +36,7 @@ describe("controlSpec", () => {
       "c",
     );
     expect(spec.choices).toHaveLength(32);
+    expect(spec.strings.pick).not.toBe("");
     expect(spec.choices[0]!.length).toBe(100);
   });
 

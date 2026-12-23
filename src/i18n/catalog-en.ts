@@ -1761,6 +1761,7 @@ export const EN = {
   "prompt.human.control.button.no": "No",
   "prompt.human.control.button.ok": "Send answer",
   "prompt.human.control.choice": "Choice",
+  "prompt.human.control.pick": "Choose one",
   "prompt.human.control.field": "Your answer",
   "prompt.human.control.notice.input":
     "This page can see what you type here. Don't type a password.",

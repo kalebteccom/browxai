@@ -150,7 +150,8 @@ export const HUMAN_CONTROL_FN = function (
   function countdown(st: St, on: boolean, s: HumanControlSpec | undefined): void {
     const cd = g.__browxCountdown;
     if (!cd) return;
-    if (!on || !s || st.spec?.ticket !== s.ticket || !st.root || !st.status) return cd.stop();
+    const mine = !!s && st.spec?.ticket === s.ticket;
+    if (!on || !s || !mine || st.sent || !st.root || !st.status) return cd.stop();
     cd.start(st.root, st.status, s.strings.countdown, s.countdownMs);
   }
 
@@ -209,6 +210,7 @@ export const HUMAN_CONTROL_FN = function (
   }
 
   function say(st: St, text: string): void {
+    if (g.__browxCountdown?.note(text)) return;
     if (st.status) st.status.textContent = text;
   }
 
@@ -397,6 +399,8 @@ export const HUMAN_CONTROL_FN = function (
     st.seen.add(e);
     const focused = st.root.activeElement;
     if (!e.isTrusted || st.sent || st.suspended || st.gaveUp || !focused) return;
+    // Enter and Escape that end an input method composition belong to the text.
+    if (e.isComposing) return;
     if (e.key === "Escape") attempt(st, st.root.querySelector('[data-act="cancel"]'), focused);
     else if (e.key === "Enter" && focused === st.field) {
       attempt(st, st.root.querySelector('[data-act="ok"]'), focused);
@@ -456,12 +460,21 @@ export const HUMAN_CONTROL_FN = function (
     emit(st.spec, act);
     if (act.act === "notyet") {
       st.sent = false;
-      return g.__browxCountdown?.stop();
+      return dismissCountdown(st);
     }
+    g.__browxCountdown?.stop();
     say(st, st.spec.strings.sent);
     st.root!.querySelectorAll("button, input, select").forEach((n) => {
       (n as HTMLButtonElement).disabled = true;
     });
+  }
+
+  /** Not yet hides itself. Focus goes to Done, or a keyboard user would be
+   *  dropped back at the top of the page. */
+  function dismissCountdown(st: St): void {
+    const had = st.root!.activeElement?.getAttribute("data-act") === "notyet";
+    g.__browxCountdown?.stop();
+    if (had) st.root!.querySelector<HTMLElement>('[data-act="done"]')?.focus();
   }
 
   function emit(s: HumanControlSpec, a: Act): void {
