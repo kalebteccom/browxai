@@ -2,6 +2,7 @@
 // page targets reachable over it. Connection ownership lives here rather than in
 // the session factory so N sessions attached to one Chrome open one connection.
 
+import { teardownCall } from "../util/deadline.js";
 import type { Browser, Page } from "playwright-core";
 import { orClose } from "../util/or-close.js";
 import type { PoolTarget, TargetSource } from "./attach-pool.js";
@@ -89,7 +90,7 @@ async function pageTargetId(page: Page): Promise<string> {
     };
     return targetInfo.targetId;
   } finally {
-    await cdp.detach().catch(() => undefined);
+    await teardownCall(cdp.detach());
   }
 }
 

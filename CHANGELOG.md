@@ -10,6 +10,8 @@ surface" covers.
 
 **Upgrading.** This release adds encryption at rest for saved logins and profile snapshots, caps what a page can make the daemon hold, and changes how HAR recording finishes. What changes for you:
 
+- A page that stops answering no longer holds a session open or an `await_human`
+  result while a CDP session detaches.
 - With `BROWX_AT_REST_KEY_FILE` set, `auth_load`, `inject_storage_state`, `open_session` and `profile_restore` refuse plaintext saved logins and plaintext snapshots. Run `browxai at-rest seal` once after setting the key to encrypt the existing ones. With no key file set, nothing changes.
 - `stop_har` writes and scrubs the HAR at once, for an `open_session({ har })` recording too, and leaves routes set with `route` in place. Read the file after `stop_har`; `finalizesOn` is `"stop_har"`.
 - Heap snapshots over 480 MiB, traces over 256 MiB, downloads over 1 GiB and HAR recordings over 256 MiB now fail, are deleted, or stop, with a warning or a reason. Raise a limit with `BROWX_HEAP_SNAPSHOT_MAX_MB`, `BROWX_PERF_TRACE_MAX_MB`, `BROWX_DOWNLOAD_MAX_MB` or `BROWX_HAR_RECORD_MAX_MB` in the server's environment, up to each one's maximum.
