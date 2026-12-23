@@ -16,6 +16,7 @@ import { IMPLICIT_QUERY } from "./extract-types.js";
 import { warnExplicitNlQueryRetired } from "./extract-warnings.js";
 import { collectUnknownHintKeys } from "./extract-schema.js";
 import { findInElement, uniqueElementForRef } from "./extract-element.js";
+import { coerceBoolean, coerceNumber } from "./extract-coerce.js";
 
 interface ResolveCtx {
   schema: ExtractSchema;
@@ -291,9 +292,19 @@ function treeSearch<TAcc>(
   return acc;
 }
 
+/** The items of a query collection under `tree`, which is the scope and so never an
+ *  item itself. A query that is the role of some node there takes the nodes of that
+ *  role only: as a substring, "row" also fits "rowgroup", "rowheader" and any name
+ *  with "row" in it, and each would be an extra item. */
 function scanTreeForCollection(tree: A11yNode, query: string): A11yNode[] {
   const lower = query.toLowerCase();
+  const byRole = treeSearch<A11yNode[]>(tree, [], (out, node) => {
+    if (node !== tree && node.role.toLowerCase() === lower) out.push(node);
+    return out;
+  });
+  if (byRole.length > 0) return byRole;
   return treeSearch<A11yNode[]>(tree, [], (out, node) => {
+    if (node === tree) return out;
     const hay = `${node.role}|${node.name ?? ""}|${node.testId ?? ""}`.toLowerCase();
     if (hay.includes(lower)) out.push(node);
     return out;
@@ -328,6 +339,7 @@ async function resolveLeaf(ctx: ResolveCtx): Promise<unknown> {
   if (!query && ctx.scopeLocator) {
     return readLeafFromLocator(ctx, ctx.scopeLocator, hint);
   }
+  if (!query && ctx.node) return readScopeNode(ctx, ctx.node, hint);
   if (!query) return missLeaf(ctx);
   // v0.3.3: explicit per-field `query` is RETIRED. The implicit
   // name-as-query lowering still flows through here (marked via
@@ -369,6 +381,19 @@ async function resolveLeafInElement(
   const found = await findInElement(ctx.scopeLocator, query, ctx.testAttributes, !hint.attr);
   if (found) return readLeafFromLocator(ctx, found, hint);
   return hint.attr ? readLeafFromLocator(ctx, ctx.scopeLocator, hint) : missLeaf(ctx);
+}
+
+/** The text of a snapshot node that is itself the value, such as an item of
+ *  `{collection:"listitem", items:{type:"string"}}`. Read from its element, or from
+ *  the snapshot when that element cannot be told apart from others. */
+async function readScopeNode(
+  ctx: ResolveCtx,
+  node: NodeScope,
+  hint: ExtractSourceHint,
+): Promise<unknown> {
+  const element = await node.element();
+  if (element) return readLeafFromLocator(ctx, element, hint);
+  return ctx.scopeTree ? readLeafFromNode(ctx, ctx.scopeTree, hint) : missLeaf(ctx);
 }
 
 function missLeaf(ctx: ResolveCtx): unknown {
@@ -468,26 +493,6 @@ function readLeafFromNode(ctx: ResolveCtx, node: A11yNode, hint: ExtractSourceHi
   const txt = (node.name ?? node.value ?? node.text ?? "").toString().trim();
   if (!txt) return missLeaf(ctx);
   return typedLeaf(ctx, txt);
-}
-
-const TRUTHY_TOKENS = new Set<unknown>(["true", 1, "1", "yes", "on"]);
-const FALSY_TOKENS = new Set<unknown>(["false", 0, "0", "no", "off"]);
-
-/** The number in `raw`, or null. Text with no digit is null: `Number("")`, which
- *  is what stripping leaves of "N/A", is 0. */
-function coerceNumber(raw: unknown): number | null {
-  if (typeof raw === "number") return raw;
-  const text = String(raw);
-  if (!/[0-9]/.test(text)) return null;
-  const n = Number(text.replace(/[^0-9.\-eE]/g, ""));
-  return Number.isFinite(n) ? n : null;
-}
-
-function coerceBoolean(raw: unknown): boolean {
-  if (typeof raw === "boolean") return raw;
-  if (TRUTHY_TOKENS.has(raw)) return true;
-  if (FALSY_TOKENS.has(raw)) return false;
-  return Boolean(raw);
 }
 
 export function coerceLeaf(raw: unknown, type: ExtractSchema["type"]): unknown {
