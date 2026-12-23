@@ -56,7 +56,7 @@ public sealed partial class ApprovalsPane : UserControl
         var paneTitle = LocalizedAppStrings.Render(_strings, "approvals.pane.title");
         PaneTitleText.Text = paneTitle;
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
-        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "approvals.pane.intro"));
+        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "approvals.pane.intro");
         var onText = LocalizedAppStrings.Render(_strings, "tray.a11y.toggle-on");
         var offText = LocalizedAppStrings.Render(_strings, "tray.a11y.toggle-off");
         var reverseBadge = LocalizedAppStrings.Render(_strings, "windows.settings.approvals.reverse-badge");
@@ -78,7 +78,7 @@ public sealed partial class ApprovalsPane : UserControl
             {
                 stack.Children.Add(new TextBlock { Text = reverseBadge, Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"), TextWrapping = TextWrapping.Wrap });
             }
-            SettingsPaneHelpers.SetHelp(stack, risk);
+            stack.Children.Add(SettingsPaneHelpers.MakeDisclosureText(risk));
             Grid.SetColumn(stack, 0);
             grid.Children.Add(stack);
 

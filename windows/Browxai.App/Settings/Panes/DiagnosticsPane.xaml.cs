@@ -43,12 +43,16 @@ public sealed partial class DiagnosticsPane : UserControl
 
         var (retRow, retBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "diagnostics.retentionDays"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.diagnostics.retention-hint"),
+            null,
             "30",
             StageRetentionDays,
             maxWidth: 200);
         _retentionBox = retBox;
-        SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(null, null, retRow));
+        SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
+            null,
+            null,
+            retRow,
+            SettingsPaneHelpers.MakeDisclosureText(LocalizedAppStrings.Render(_strings, "windows.settings.diagnostics.retention-hint"))));
 
         _logPathText = new TextBlock
         {

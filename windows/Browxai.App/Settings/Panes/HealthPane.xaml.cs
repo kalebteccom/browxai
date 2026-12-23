@@ -39,6 +39,7 @@ public sealed partial class HealthPane : UserControl
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.health");
         PaneTitleText.Text = paneTitle;
         SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.health.intro"));
+        CopyNoteText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.health.copy-note");
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
@@ -53,7 +54,6 @@ public sealed partial class HealthPane : UserControl
         var copyButton = SettingsPaneHelpers.MakeButton(
             LocalizedAppStrings.Render(_strings, "windows.settings.health.copy-report"),
             OnCopyRedactedReport);
-        SettingsPaneHelpers.SetHelp(copyButton, LocalizedAppStrings.Render(_strings, "windows.settings.health.copy-note"));
         ActionsPanel.Children.Add(copyButton);
     }
 

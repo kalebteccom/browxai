@@ -66,6 +66,16 @@ internal static class SettingsPaneHelpers
         };
     }
 
+    /// <summary>Consent or risk text a person reads before acting. It stays on screen.</summary>
+    public static TextBlock MakeDisclosureText(string message) =>
+        new()
+        {
+            Text = OperatorPromptModel.SanitizeOneLine(message, 320),
+            Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
+            Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
+            TextWrapping = TextWrapping.Wrap,
+        };
+
     public static Border MakeSectionCard(string? title, string? subtitle, params UIElement[] children)
     {
         var panel = new StackPanel { Spacing = 10 };
@@ -376,7 +386,8 @@ internal sealed class StringListEditorControl
         string? riskHelpText,
         Func<string, IReadOnlyList<string>, (bool Accepted, string? ErrorCode)> tryAdd,
         Func<string, IReadOnlyList<string>, (bool Accepted, string? ErrorCode)> tryRemove,
-        bool isWarningRisk = false)
+        bool isWarningRisk = false,
+        bool descriptionIsDisclosure = true)
     {
         _strings = strings;
         _title = OperatorPromptModel.SanitizeOneLine(title, 140);
@@ -386,6 +397,10 @@ internal sealed class StringListEditorControl
         _tryRemove = tryRemove;
 
         var content = new StackPanel { Spacing = 8 };
+        if (descriptionIsDisclosure)
+        {
+            content.Children.Add(SettingsPaneHelpers.MakeDisclosureText(description));
+        }
         if (!string.IsNullOrWhiteSpace(riskHelpText))
         {
             if (isWarningRisk)
@@ -394,7 +409,7 @@ internal sealed class StringListEditorControl
             }
             else
             {
-                SettingsPaneHelpers.SetHelp(content, riskHelpText);
+                content.Children.Add(SettingsPaneHelpers.MakeDisclosureText(riskHelpText));
             }
         }
 
@@ -451,7 +466,7 @@ internal sealed class StringListEditorControl
         _itemsPanel = new StackPanel { Spacing = 6 };
         content.Children.Add(_itemsPanel);
 
-        RootCard = SettingsPaneHelpers.MakeSectionCard(_title, description, content);
+        RootCard = SettingsPaneHelpers.MakeSectionCard(_title, descriptionIsDisclosure ? null : description, content);
     }
 
     public void Bind(IReadOnlyList<string> items, bool canEdit)

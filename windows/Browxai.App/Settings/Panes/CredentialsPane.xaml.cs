@@ -148,6 +148,7 @@ public sealed partial class CredentialsPane : UserControl
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.credentials.captcha-section"),
             null,
+            SettingsPaneHelpers.MakeRiskText(providerRisk),
             capProvRow, capBaseRow, capPollRow, capTimeoutRow));
 
         _secretNamesEditor = new StringListEditorControl(

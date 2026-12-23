@@ -49,7 +49,7 @@ public sealed partial class CapabilitiesPane : UserControl
 
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.capabilities");
         PaneTitleText.Text = paneTitle;
-        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.intro"));
+        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.intro");
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
@@ -78,7 +78,8 @@ public sealed partial class CapabilitiesPane : UserControl
 
         RepairHostPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-title"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-desc"),
+            null,
+            SettingsPaneHelpers.MakeDisclosureText(LocalizedAppStrings.Render(_strings, "windows.settings.capabilities.repair-desc")),
             _repairStatusText,
             _repairProjectNoteText,
             repairButtons));

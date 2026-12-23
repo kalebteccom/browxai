@@ -162,7 +162,8 @@ public sealed partial class BrowserPane : UserControl
             emptyLabel,
             null,
             (item, cur) => StageListAdd("browser.testAttributes", cur, item),
-            (item, cur) => StageListRemove("browser.testAttributes", cur, item));
+            (item, cur) => StageListRemove("browser.testAttributes", cur, item),
+            descriptionIsDisclosure: false);
         SectionsPanel.Children.Add(_testAttrsEditor.RootCard);
 
         _overlaysEditor = new StringListEditorControl(
@@ -174,7 +175,8 @@ public sealed partial class BrowserPane : UserControl
             emptyLabel,
             null,
             (item, cur) => StageListAdd("browser.hideOverlaySelectors", cur, item),
-            (item, cur) => StageListRemove("browser.hideOverlaySelectors", cur, item));
+            (item, cur) => StageListRemove("browser.hideOverlaySelectors", cur, item),
+            descriptionIsDisclosure: false);
         SectionsPanel.Children.Add(_overlaysEditor.RootCard);
 
         // 3 store-only operational keys persisted directly to config.json (restart: session).
@@ -237,7 +239,8 @@ public sealed partial class BrowserPane : UserControl
 
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.browser.session-section"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.browser.session-note"),
+            null,
+            SettingsPaneHelpers.MakeDisclosureText(LocalizedAppStrings.Render(_strings, "windows.settings.browser.session-note")),
             _sessionFeedbackText,
             timeoutRow, _saveTimeoutBtn,
             deviceRow, _saveDeviceBtn,

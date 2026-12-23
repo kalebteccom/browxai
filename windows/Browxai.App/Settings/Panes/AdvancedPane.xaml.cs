@@ -62,7 +62,7 @@ public sealed partial class AdvancedPane : UserControl
         MetaTechnicalExpander.Header = techHeader;
         AutomationProperties.SetName(MetaTechnicalExpander, techHeader);
         TransferTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.transfer-title");
-        SettingsPaneHelpers.SetHelp(TransferTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.advanced.transfer-desc"));
+        TransferDescText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.transfer-desc");
         var exportText = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.export-button");
         var importText = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.import-button");
         ExportButton.Content = exportText;

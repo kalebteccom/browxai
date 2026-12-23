@@ -90,7 +90,8 @@ public sealed partial class ToolsPane : UserControl
             LocalizedAppStrings.Render(_strings, "windows.settings.tools.plugins-risk"),
             (item, cur) => StageListAdd("tools.plugins", cur, item),
             (item, cur) => StageListRemove("tools.plugins", cur, item),
-            isWarningRisk: true);
+            isWarningRisk: true,
+            descriptionIsDisclosure: false);
         SectionsPanel.Children.Add(_pluginsEditor.RootCard);
 
         _workspacePluginsNote = new TextBlock
