@@ -47,7 +47,7 @@ public sealed partial class CredentialsPane : UserControl
 
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.credentials");
         PaneTitleText.Text = paneTitle;
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.credentials.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.credentials.intro"));
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
@@ -57,7 +57,6 @@ public sealed partial class CredentialsPane : UserControl
 
         var (providerRow, providerCombo) = SettingsPaneHelpers.MakeComboRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "credentials.provider"),
-            null,
             null,
             [
                 new(null, defaultOpt),
@@ -84,7 +83,6 @@ public sealed partial class CredentialsPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "credentials.origins"),
             LocalizedAppStrings.Render(_strings, "windows.settings.credentials.origins-hint"),
             LocalizedAppStrings.Render(_strings, "windows.settings.credentials.origins-placeholder"),
-            null,
             StageOriginsMap,
             acceptsReturn: true);
         _originsBox = originsBox;
@@ -92,27 +90,27 @@ public sealed partial class CredentialsPane : UserControl
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.credentials.vault-section"),
             null,
-            SettingsPaneHelpers.MakeWideningInfoBar(providerRisk),
+            SettingsPaneHelpers.MakeRiskText(providerRisk),
             providerRow, maskedRow, originsRow));
 
         var (oathRow, oathBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "credentials.oathtoolBin"),
-            null, string.Empty, null, v => StageString("credentials.oathtoolBin", v));
+            null, string.Empty, v => StageString("credentials.oathtoolBin", v));
         _oathtoolBinBox = oathBox;
 
         var (opRow, opBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "credentials.onePasswordBin"),
-            null, string.Empty, null, v => StageString("credentials.onePasswordBin", v));
+            null, string.Empty, v => StageString("credentials.onePasswordBin", v));
         _onePasswordBinBox = opBox;
 
         var (bwRow, bwBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "credentials.bitwardenBin"),
-            null, string.Empty, null, v => StageString("credentials.bitwardenBin", v));
+            null, string.Empty, v => StageString("credentials.bitwardenBin", v));
         _bitwardenBinBox = bwBox;
 
         var (lpRow, lpBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "credentials.lastpassBin"),
-            null, string.Empty, null, v => StageString("credentials.lastpassBin", v));
+            null, string.Empty, v => StageString("credentials.lastpassBin", v));
         _lastpassBinBox = lpBox;
 
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
@@ -122,7 +120,6 @@ public sealed partial class CredentialsPane : UserControl
 
         var (capProvRow, capProvCombo) = SettingsPaneHelpers.MakeComboRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "credentials.captchaProvider"),
-            null,
             null,
             [
                 new(null, defaultOpt),
@@ -135,23 +132,22 @@ public sealed partial class CredentialsPane : UserControl
 
         var (capBaseRow, capBaseBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "credentials.captchaApiBase"),
-            null, "https://api.2captcha.com", null, v => StageString("credentials.captchaApiBase", v));
+            null, "https://api.2captcha.com", v => StageString("credentials.captchaApiBase", v));
         _captchaApiBaseBox = capBaseBox;
 
         var (capPollRow, capPollBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "credentials.captchaPollMs"),
-            null, "5000", null, v => StageInt("credentials.captchaPollMs", v), maxWidth: 200);
+            null, "5000", v => StageInt("credentials.captchaPollMs", v), maxWidth: 200);
         _captchaPollMsBox = capPollBox;
 
         var (capTimeoutRow, capTimeoutBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "credentials.captchaTimeoutMs"),
-            null, "120000", null, v => StageInt("credentials.captchaTimeoutMs", v), maxWidth: 200);
+            null, "120000", v => StageInt("credentials.captchaTimeoutMs", v), maxWidth: 200);
         _captchaTimeoutMsBox = capTimeoutBox;
 
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.credentials.captcha-section"),
             null,
-            SettingsPaneHelpers.MakeWideningInfoBar(providerRisk),
             capProvRow, capBaseRow, capPollRow, capTimeoutRow));
 
         _secretNamesEditor = new StringListEditorControl(

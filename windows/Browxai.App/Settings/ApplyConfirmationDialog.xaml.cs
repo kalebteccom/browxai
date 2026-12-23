@@ -86,7 +86,7 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
         if (_gateDecision.NeedsOwnerAuthentication)
         {
             OwnerAuthNoticeText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.apply.owner-auth-note");
-            OwnerAuthCard.Visibility = Visibility.Visible;
+            OwnerAuthNoticeText.Visibility = Visibility.Visible;
         }
 
         RestartNoticeText.Text = LocalizedAppStrings.Render(
@@ -154,10 +154,7 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
             });
         }
 
-        var card = SettingsUiHelpers.MakeFlatCard(stack, "CardBackgroundFillColorDefaultBrush");
-        if (diff.IsWidening)
-            card.BorderBrush = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush");
-        return card;
+        return SettingsUiHelpers.MakeFlatRow(stack, "CardBackgroundFillColorDefaultBrush");
     }
 
     private FrameworkElement BuildListChangeLine(SettingsListDiffLine item, bool isAdded, bool showHighReachRisk)

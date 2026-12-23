@@ -38,7 +38,7 @@ public sealed partial class McpClientsPane : UserControl
 
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.mcp-clients");
         PaneTitleText.Text = paneTitle;
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.mcp.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.mcp.intro"));
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
@@ -125,7 +125,7 @@ public sealed partial class McpClientsPane : UserControl
                     outcome.Status.Kind == McpClientConfigStatusKind.Connected
                         ? "TextFillColorPrimaryBrush"
                         : outcome.Status.Kind == McpClientConfigStatusKind.Unreadable
-                            ? "BrowxaiStatusErrorBrush"
+                            ? "BrowxaiStatusStoppedBrush"
                             : "TextFillColorSecondaryBrush"),
                 TextWrapping = TextWrapping.Wrap,
             },
@@ -142,16 +142,12 @@ public sealed partial class McpClientsPane : UserControl
         if (!string.IsNullOrWhiteSpace(outcome.Descriptor.RecommendedToolProfile))
         {
             var friendlyProfile = SettingsLocalizationModel.FormatToolProfileDisplayName(_strings, outcome.Descriptor.RecommendedToolProfile);
-            items.Add(new TextBlock
-            {
-                Text = LocalizedAppStrings.Render(
+            SettingsPaneHelpers.SetHelp(
+                (TextBlock)items[0],
+                LocalizedAppStrings.Render(
                     _strings,
                     "windows.settings.mcp.profile-tip",
-                    new Dictionary<string, string>(StringComparer.Ordinal) { ["profile"] = friendlyProfile }),
-                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-                Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
-                TextWrapping = TextWrapping.Wrap,
-            });
+                    new Dictionary<string, string>(StringComparer.Ordinal) { ["profile"] = friendlyProfile }));
         }
 
         if (outcome.Status.Kind == McpClientConfigStatusKind.Unreadable && !string.IsNullOrWhiteSpace(outcome.ErrorCode))
@@ -160,7 +156,7 @@ public sealed partial class McpClientsPane : UserControl
             {
                 Text = SettingsLocalizationModel.FormatUserFacingError(_strings, outcome.ErrorCode),
                 Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-                Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusErrorBrush"),
+                Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusStoppedBrush"),
                 TextWrapping = TextWrapping.Wrap,
             });
         }
@@ -174,8 +170,7 @@ public sealed partial class McpClientsPane : UserControl
             primaryLabel,
             () => SettingsPaneHelpers.ObserveUiTask(ApplyClientActionAsync(
                 captured,
-                isUpdate ? McpConfigOperation.Update : McpConfigOperation.Add)),
-            brand: outcome.Status.Kind != McpClientConfigStatusKind.Connected);
+                isUpdate ? McpConfigOperation.Update : McpConfigOperation.Add)));
         AutomationProperties.SetName(connectBtn, $"{primaryLabel}: {captured.Descriptor.DisplayName}");
         connectBtn.IsEnabled = canMutate
             && outcome.Status.Kind != McpClientConfigStatusKind.Connected

@@ -37,8 +37,8 @@
                 <!-- Canonical Windows Identity & Verified Signer Card (RFC 0028 S2) -->
                 <Border
                     x:Name="IdentityCard"
-                    Padding="12,10"
-                    CornerRadius="6"
+                    Padding="14"
+                    CornerRadius="8"
                     BorderThickness="1"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
@@ -68,8 +68,8 @@
         <Border
             x:Name="AlwaysAllowContainer"
             Grid.Row="2"
-            Padding="12,10"
-            CornerRadius="6"
+            Padding="14"
+            CornerRadius="8"
             BorderThickness="1"
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"

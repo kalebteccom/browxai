@@ -56,18 +56,16 @@ public sealed partial class ApprovalsPane : UserControl
         var paneTitle = LocalizedAppStrings.Render(_strings, "approvals.pane.title");
         PaneTitleText.Text = paneTitle;
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "approvals.pane.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "approvals.pane.intro"));
         var onText = LocalizedAppStrings.Render(_strings, "tray.a11y.toggle-on");
         var offText = LocalizedAppStrings.Render(_strings, "tray.a11y.toggle-off");
         var reverseBadge = LocalizedAppStrings.Render(_strings, "windows.settings.approvals.reverse-badge");
-        var standardBadge = LocalizedAppStrings.Render(_strings, "windows.settings.approvals.standard-badge");
 
         foreach (var row in HookRows)
         {
             var title = LocalizedAppStrings.Render(_strings, row.TitleKey);
             var desc = LocalizedAppStrings.Render(_strings, row.DescKey);
             var risk = LocalizedAppStrings.Render(_strings, row.RiskKey);
-            var badge = row.ReverseWidening ? reverseBadge : standardBadge;
 
             var grid = new Grid { ColumnSpacing = 12 };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -76,7 +74,11 @@ public sealed partial class ApprovalsPane : UserControl
             var stack = new StackPanel { Spacing = 4 };
             stack.Children.Add(new TextBlock { Text = title, Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle"), TextWrapping = TextWrapping.Wrap });
             stack.Children.Add(new TextBlock { Text = desc, Style = SettingsUiHelpers.ResolveStyle("BodyTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"), TextWrapping = TextWrapping.Wrap });
-            stack.Children.Add(new TextBlock { Text = $"{badge}. {risk}", Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"), TextWrapping = TextWrapping.Wrap });
+            if (row.ReverseWidening)
+            {
+                stack.Children.Add(new TextBlock { Text = reverseBadge, Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"), TextWrapping = TextWrapping.Wrap });
+            }
+            SettingsPaneHelpers.SetHelp(stack, risk);
             Grid.SetColumn(stack, 0);
             grid.Children.Add(stack);
 

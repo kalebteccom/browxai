@@ -37,7 +37,7 @@ public sealed partial class DiagnosticsPane : UserControl
 
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.diagnostics");
         PaneTitleText.Text = paneTitle;
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.diagnostics.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.diagnostics.intro"));
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
@@ -45,7 +45,6 @@ public sealed partial class DiagnosticsPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "diagnostics.retentionDays"),
             LocalizedAppStrings.Render(_strings, "windows.settings.diagnostics.retention-hint"),
             "30",
-            null,
             StageRetentionDays,
             maxWidth: 200);
         _retentionBox = retBox;

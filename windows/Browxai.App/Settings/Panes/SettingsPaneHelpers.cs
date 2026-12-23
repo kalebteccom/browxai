@@ -34,6 +34,15 @@ internal static class SettingsPaneHelpers
         AutomationProperties.SetName(scrollViewer, OperatorPromptModel.SanitizeOneLine(paneTitle, 120));
     }
 
+    /// <summary>Secondary explanation, on demand as a tooltip and as UI Automation help text.</summary>
+    public static void SetHelp(FrameworkElement element, string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var safe = OperatorPromptModel.SanitizeOneLine(text, 320);
+        ToolTipService.SetToolTip(element, safe);
+        AutomationProperties.SetHelpText(element, safe);
+    }
+
     public static void SetFeedback(TextBlock feedbackText, string? message, bool isWarningOrError = false)
     {
         feedbackText.MinHeight = 36;
@@ -44,21 +53,17 @@ internal static class SettingsPaneHelpers
             isWarningOrError ? "BrowxaiStatusWarningBrush" : "TextFillColorSecondaryBrush");
     }
 
-    /// <summary>
-    /// Creates a consistent flat non-closable warning <see cref="InfoBar"/> for widening notices.
-    /// </summary>
-    public static InfoBar MakeWideningInfoBar(string message, bool isOpen = true)
+    /// <summary>Warning text for a setting that widens what agents can do.</summary>
+    public static TextBlock MakeRiskText(string message)
     {
         var safe = OperatorPromptModel.SanitizeOneLine(message, 320);
-        var bar = new InfoBar
+        return new TextBlock
         {
-            Severity = InfoBarSeverity.Warning,
-            IsClosable = false,
-            IsOpen = isOpen,
-            Message = safe,
+            Text = safe,
+            Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
+            Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush"),
+            TextWrapping = TextWrapping.Wrap,
         };
-        AutomationProperties.SetName(bar, safe);
-        return bar;
     }
 
     public static Border MakeSectionCard(string? title, string? subtitle, params UIElement[] children)
@@ -66,39 +71,23 @@ internal static class SettingsPaneHelpers
         var panel = new StackPanel { Spacing = 10 };
         if (!string.IsNullOrWhiteSpace(title))
         {
-            panel.Children.Add(new TextBlock
+            var heading = new TextBlock
             {
                 Text = OperatorPromptModel.SanitizeOneLine(title, 140),
                 Style = SettingsUiHelpers.ResolveStyle("SubtitleTextBlockStyle"),
                 TextWrapping = TextWrapping.Wrap,
-            });
-        }
-        if (!string.IsNullOrWhiteSpace(subtitle))
-        {
-            panel.Children.Add(new TextBlock
-            {
-                Text = OperatorPromptModel.SanitizeOneLine(subtitle, 320),
-                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-                Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
-                TextWrapping = TextWrapping.Wrap,
-            });
+            };
+            SetHelp(heading, subtitle);
+            panel.Children.Add(heading);
         }
         foreach (var child in children)
         {
             panel.Children.Add(child);
         }
-        return new Border
-        {
-            Padding = new Thickness(14),
-            CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
-            BorderBrush = SettingsUiHelpers.ResolveBrush("CardStrokeColorDefaultBrush"),
-            Background = SettingsUiHelpers.ResolveBrush("CardBackgroundFillColorDefaultBrush"),
-            Child = panel,
-        };
+        return SettingsUiHelpers.MakeFlatCard(panel, "CardBackgroundFillColorDefaultBrush");
     }
 
-    public static (StackPanel Row, TextBlock ValueText) MakeKeyValueRow(string label, string value, bool selectable = false)
+    public static (StackPanel Row, TextBlock ValueText) MakeKeyValueRow(string label, string value)
     {
         var panel = new StackPanel { Spacing = 2 };
         panel.Children.Add(new TextBlock
@@ -113,7 +102,6 @@ internal static class SettingsPaneHelpers
             Text = OperatorPromptModel.SanitizeOneLine(value, 320),
             Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle"),
             TextWrapping = TextWrapping.Wrap,
-            IsTextSelectionEnabled = selectable,
         };
         panel.Children.Add(valueBlock);
         return (panel, valueBlock);
@@ -150,13 +138,14 @@ internal static class SettingsPaneHelpers
         }
         if (!string.IsNullOrWhiteSpace(riskHelpText))
         {
-            labels.Children.Add(new TextBlock
+            if (isWarningRisk)
             {
-                Text = OperatorPromptModel.SanitizeOneLine(riskHelpText, 280),
-                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-                Foreground = SettingsUiHelpers.ResolveBrush(isWarningRisk ? "BrowxaiStatusWarningBrush" : "TextFillColorSecondaryBrush"),
-                TextWrapping = TextWrapping.Wrap,
-            });
+                labels.Children.Add(MakeRiskText(riskHelpText));
+            }
+            else
+            {
+                SetHelp(labels, riskHelpText);
+            }
         }
         Grid.SetColumn(labels, 0);
         grid.Children.Add(labels);
@@ -186,39 +175,19 @@ internal static class SettingsPaneHelpers
         string title,
         string? hint,
         string? placeholder,
-        string? riskHelpText,
         Action<string> onLostFocus,
-        bool isWarningRisk = false,
         bool acceptsReturn = false,
         double? maxWidth = null)
     {
         var panel = new StackPanel { Spacing = 4 };
-        panel.Children.Add(new TextBlock
+        var label = new TextBlock
         {
             Text = OperatorPromptModel.SanitizeOneLine(title, 140),
             Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle"),
             TextWrapping = TextWrapping.Wrap,
-        });
-        if (!string.IsNullOrWhiteSpace(hint))
-        {
-            panel.Children.Add(new TextBlock
-            {
-                Text = OperatorPromptModel.SanitizeOneLine(hint, 280),
-                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-                Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
-                TextWrapping = TextWrapping.Wrap,
-            });
-        }
-        if (!string.IsNullOrWhiteSpace(riskHelpText))
-        {
-            panel.Children.Add(new TextBlock
-            {
-                Text = OperatorPromptModel.SanitizeOneLine(riskHelpText, 280),
-                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-                Foreground = SettingsUiHelpers.ResolveBrush(isWarningRisk ? "BrowxaiStatusWarningBrush" : "TextFillColorSecondaryBrush"),
-                TextWrapping = TextWrapping.Wrap,
-            });
-        }
+        };
+        SetHelp(label, hint);
+        panel.Children.Add(label);
 
         var box = new TextBox
         {
@@ -233,10 +202,9 @@ internal static class SettingsPaneHelpers
             box.Width = maxWidth.Value;
         }
         AutomationProperties.SetName(box, OperatorPromptModel.SanitizeOneLine(title, 140));
-        var help = riskHelpText ?? hint;
-        if (!string.IsNullOrWhiteSpace(help))
+        if (!string.IsNullOrWhiteSpace(hint))
         {
-            AutomationProperties.SetHelpText(box, OperatorPromptModel.SanitizeOneLine(help, 280));
+            AutomationProperties.SetHelpText(box, OperatorPromptModel.SanitizeOneLine(hint, 280));
         }
         box.LostFocus += (_, _) => onLostFocus(box.Text);
         panel.Children.Add(box);
@@ -246,38 +214,18 @@ internal static class SettingsPaneHelpers
     public static (StackPanel Row, ComboBox Combo) MakeComboRow(
         string title,
         string? hint,
-        string? riskHelpText,
         ComboOption[] options,
-        Action<string?> onChanged,
-        bool isWarningRisk = false)
+        Action<string?> onChanged)
     {
         var panel = new StackPanel { Spacing = 4 };
-        panel.Children.Add(new TextBlock
+        var label = new TextBlock
         {
             Text = OperatorPromptModel.SanitizeOneLine(title, 140),
             Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle"),
             TextWrapping = TextWrapping.Wrap,
-        });
-        if (!string.IsNullOrWhiteSpace(hint))
-        {
-            panel.Children.Add(new TextBlock
-            {
-                Text = OperatorPromptModel.SanitizeOneLine(hint, 280),
-                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-                Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
-                TextWrapping = TextWrapping.Wrap,
-            });
-        }
-        if (!string.IsNullOrWhiteSpace(riskHelpText))
-        {
-            panel.Children.Add(new TextBlock
-            {
-                Text = OperatorPromptModel.SanitizeOneLine(riskHelpText, 280),
-                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-                Foreground = SettingsUiHelpers.ResolveBrush(isWarningRisk ? "BrowxaiStatusWarningBrush" : "TextFillColorSecondaryBrush"),
-                TextWrapping = TextWrapping.Wrap,
-            });
-        }
+        };
+        SetHelp(label, hint);
+        panel.Children.Add(label);
 
         var combo = new ComboBox
         {
@@ -287,10 +235,9 @@ internal static class SettingsPaneHelpers
             ItemsSource = options,
         };
         AutomationProperties.SetName(combo, OperatorPromptModel.SanitizeOneLine(title, 140));
-        var help = riskHelpText ?? hint;
-        if (!string.IsNullOrWhiteSpace(help))
+        if (!string.IsNullOrWhiteSpace(hint))
         {
-            AutomationProperties.SetHelpText(combo, OperatorPromptModel.SanitizeOneLine(help, 280));
+            AutomationProperties.SetHelpText(combo, OperatorPromptModel.SanitizeOneLine(hint, 280));
         }
         combo.SelectionChanged += (_, _) =>
         {
@@ -443,17 +390,11 @@ internal sealed class StringListEditorControl
         {
             if (isWarningRisk)
             {
-                content.Children.Add(SettingsPaneHelpers.MakeWideningInfoBar(riskHelpText));
+                content.Children.Add(SettingsPaneHelpers.MakeRiskText(riskHelpText));
             }
             else
             {
-                content.Children.Add(new TextBlock
-                {
-                    Text = OperatorPromptModel.SanitizeOneLine(riskHelpText, 280),
-                    Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
-                    Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
-                    TextWrapping = TextWrapping.Wrap,
-                });
+                SettingsPaneHelpers.SetHelp(content, riskHelpText);
             }
         }
 

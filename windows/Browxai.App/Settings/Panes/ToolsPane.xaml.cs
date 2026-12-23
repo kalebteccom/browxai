@@ -42,13 +42,12 @@ public sealed partial class ToolsPane : UserControl
 
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.tools");
         PaneTitleText.Text = paneTitle;
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.tools.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.tools.intro"));
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
         var (listRow, listCombo) = SettingsPaneHelpers.MakeComboRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "tools.toolList"),
-            null,
             null,
             [
                 new("all", LocalizedAppStrings.Render(_strings, "windows.settings.tools.list-all")),
@@ -59,7 +58,6 @@ public sealed partial class ToolsPane : UserControl
 
         var (profRow, profCombo) = SettingsPaneHelpers.MakeComboRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "tools.toolProfile"),
-            null,
             null,
             [
                 new("full", LocalizedAppStrings.Render(_strings, "windows.settings.tools.profile-full")),

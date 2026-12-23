@@ -38,8 +38,7 @@ public sealed partial class HealthPane : UserControl
 
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.health");
         PaneTitleText.Text = paneTitle;
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.health.intro");
-        CopyNoteText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.health.copy-note");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.health.intro"));
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
@@ -51,10 +50,11 @@ public sealed partial class HealthPane : UserControl
                 ReloadRequested?.Invoke();
             });
         ActionsPanel.Children.Add(_refreshButton);
-        ActionsPanel.Children.Add(SettingsPaneHelpers.MakeButton(
+        var copyButton = SettingsPaneHelpers.MakeButton(
             LocalizedAppStrings.Render(_strings, "windows.settings.health.copy-report"),
-            OnCopyRedactedReport,
-            brand: true));
+            OnCopyRedactedReport);
+        SettingsPaneHelpers.SetHelp(copyButton, LocalizedAppStrings.Render(_strings, "windows.settings.health.copy-note"));
+        ActionsPanel.Children.Add(copyButton);
     }
 
     public void BindState(SettingsHostSnapshot snapshot)
@@ -64,7 +64,7 @@ public sealed partial class HealthPane : UserControl
 
         if (snapshot.IsFallbackRead)
         {
-            FindingsPanel.Children.Add(SettingsPaneHelpers.MakeWideningInfoBar(
+            FindingsPanel.Children.Add(SettingsPaneHelpers.MakeRiskText(
                 LocalizedAppStrings.Render(_strings, "windows.settings.health.fallback-notice")));
         }
 
@@ -100,28 +100,27 @@ public sealed partial class HealthPane : UserControl
         var titleText = LocalizedAppStrings.Render(_strings, finding.TitleKey);
         var bodyText = LocalizedAppStrings.Render(_strings, finding.BodyKey);
 
-        var items = new List<UIElement>
+        var items = new List<UIElement>();
+        if (finding.Severity is DoctorFindingSeverity.Blocking or DoctorFindingSeverity.Attention)
         {
-            new TextBlock
+            items.Add(new TextBlock
             {
                 Text = severityText,
                 Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
                 Foreground = SettingsUiHelpers.ResolveBrush(
                     finding.Severity == DoctorFindingSeverity.Blocking
                         ? "BrowxaiStatusStoppedBrush"
-                        : finding.Severity == DoctorFindingSeverity.Attention
-                            ? "BrowxaiStatusWarningBrush"
-                            : "TextFillColorSecondaryBrush"),
+                        : "BrowxaiStatusWarningBrush"),
                 TextWrapping = TextWrapping.Wrap,
-            },
-            new TextBlock
-            {
-                Text = bodyText,
-                Style = SettingsUiHelpers.ResolveStyle("BodyTextBlockStyle"),
-                Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
-                TextWrapping = TextWrapping.Wrap,
-            },
-        };
+            });
+        }
+        items.Add(new TextBlock
+        {
+            Text = bodyText,
+            Style = SettingsUiHelpers.ResolveStyle("BodyTextBlockStyle"),
+            Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
+            TextWrapping = TextWrapping.Wrap,
+        });
 
         var fixButton = BuildSafeFixButton(finding.AppFix);
         if (fixButton is not null)

@@ -15,7 +15,7 @@
                 <StackPanel Spacing="8">
                     <TextBlock x:Name="TpmResetTitleText" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
                     <TextBlock x:Name="TpmResetBodyText" Style="{ThemeResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                    <Button x:Name="OpenTpmResetButton" MinHeight="44" Style="{StaticResource BrowxaiBrandButtonStyle}" Click="OnOpenTpmResetClick" />
+                    <Button x:Name="OpenTpmResetButton" MinHeight="44" Click="OnOpenTpmResetClick" />
                 </StackPanel>
             </Border>
 
@@ -27,10 +27,7 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Spacing="2">
-                            <TextBlock x:Name="AllowTitleText" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
-                            <TextBlock x:Name="AllowSubtitleText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                        </StackPanel>
+                        <TextBlock x:Name="AllowTitleText" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" Grid.Column="0" VerticalAlignment="Center" />
                         <Button x:Name="AddAllowButton" Grid.Column="1" MinHeight="44" Click="OnAddAllowClick" />
                         <Button x:Name="RevokeAllButton" Grid.Column="2" MinHeight="44" Click="OnRevokeAllClick" />
                     </Grid>
@@ -46,10 +43,7 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Spacing="2">
-                            <TextBlock x:Name="BanTitleText" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
-                            <TextBlock x:Name="BanSubtitleText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                        </StackPanel>
+                        <TextBlock x:Name="BanTitleText" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" Grid.Column="0" VerticalAlignment="Center" />
                         <Button x:Name="AddBanButton" Grid.Column="1" MinHeight="44" Click="OnAddBanClick" />
                     </Grid>
                     <TextBlock x:Name="BuiltInBanSummaryText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
@@ -64,7 +58,6 @@
                     <ComboBox x:Name="DefaultAppComboBox" MinHeight="44" MinWidth="260" HorizontalAlignment="Stretch" SelectionChanged="OnDefaultAppSelectionChanged" />
                     <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
                     <TextBlock x:Name="AxTreeTitleText" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                    <TextBlock x:Name="AxTreeDescText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                     <StackPanel x:Name="AxTreePanel" Spacing="6" />
                 </StackPanel>
             </Border>

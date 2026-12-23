@@ -77,7 +77,7 @@ public sealed partial class DesktopAppsPane : UserControl
         PaneTitleText.Text = paneTitle;
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         AllowTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.title.desktop-apps");
-        AllowSubtitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.allow-subtitle");
+        SettingsPaneHelpers.SetHelp(AllowTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.desktop.allow-subtitle"));
         AllowEmptyText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.allow.empty");
         var addAllow = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.add-allow");
         var revokeAll = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.revoke-all");
@@ -87,7 +87,7 @@ public sealed partial class DesktopAppsPane : UserControl
         AutomationProperties.SetName(RevokeAllButton, revokeAll);
 
         BanTitleText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.ban.title");
-        BanSubtitleText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.ban.subtitle");
+        SettingsPaneHelpers.SetHelp(BanTitleText, LocalizedAppStrings.Render(_strings, "settings.desktopApps.ban.subtitle"));
         BanEmptyText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.ban.empty");
         BuiltInBanSummaryText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.builtin-line");
         var addBan = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.add-ban");
@@ -97,7 +97,7 @@ public sealed partial class DesktopAppsPane : UserControl
         DefaultAppLabel.Text = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.default-app-title");
         AutomationProperties.SetName(DefaultAppComboBox, DefaultAppLabel.Text);
         AxTreeTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.ax-tree-title");
-        AxTreeDescText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.ax-tree-desc");
+        SettingsPaneHelpers.SetHelp(AxTreeTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.desktop.ax-tree-desc"));
 
         BehaviorTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.behavior-title");
         var quitText = LocalizedAppStrings.Render(_strings, "windows.settings.desktop.quit-on-close");

@@ -40,7 +40,7 @@ public sealed partial class PhonesPane : UserControl
 
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.phones");
         PaneTitleText.Text = paneTitle;
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.phones.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.phones.intro"));
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
@@ -55,7 +55,7 @@ public sealed partial class PhonesPane : UserControl
             TextWrapping = TextWrapping.Wrap,
         };
         AutomationProperties.SetName(iosNoteText, $"{iosTitle}: {iosBody}");
-        SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(iosTitle, null, iosNoteText));
+        SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(null, null, iosNoteText));
 
         // Android section with ONE concise widening InfoBar (not repeated across every card).
         var androidRisk = LocalizedAppStrings.Render(_strings, "windows.settings.phones.android-risk");
@@ -63,7 +63,6 @@ public sealed partial class PhonesPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "phones.androidAppSerial"),
             null,
             string.Empty,
-            null,
             v => StageString("phones.androidAppSerial", v),
             maxWidth: 320);
         _androidSerialBox = serialBox;
@@ -72,7 +71,6 @@ public sealed partial class PhonesPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "phones.androidAppId"),
             null,
             "com.example.app",
-            null,
             v => StageString("phones.androidAppId", v),
             maxWidth: 320);
         _androidAppIdBox = appIdBox;
@@ -93,7 +91,6 @@ public sealed partial class PhonesPane : UserControl
                 SettingsLocalizationModel.ResolveSettingTitle(_strings, captured),
                 null,
                 string.Empty,
-                null,
                 v => StageInt(captured, v),
                 maxWidth: 200);
             _limitBoxes[captured] = box;
@@ -113,7 +110,7 @@ public sealed partial class PhonesPane : UserControl
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.phones.android-title"),
             null,
-            SettingsPaneHelpers.MakeWideningInfoBar(androidRisk),
+            SettingsPaneHelpers.MakeRiskText(androidRisk),
             serialRow, appIdRow, limitsExpander));
 
         var addLabel = LocalizedAppStrings.Render(_strings, "sites.button.add");
