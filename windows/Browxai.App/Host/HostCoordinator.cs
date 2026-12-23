@@ -348,6 +348,48 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
 
     private async Task HandleTrayActionAsync(TrayActionKind action, string? settingsUri)
     {
+        try
+        {
+            await DispatchTrayActionAsync(action, settingsUri).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            EnqueueUi(() =>
+            {
+                _pendingAction = null;
+                _feedback ??= new TrayActionFeedback(
+                    SettingsLocalizationModel.FormatUserFacingError(_strings, "generic"));
+                RefreshTrayUi();
+            });
+        }
+    }
+
+    /// <summary>Re-enables the tray controls when a pending operation throws.</summary>
+    private async Task<T> ClearPendingOnFaultAsync<T>(Task<T> operation)
+    {
+        await ClearPendingOnFaultAsync((Task)operation).ConfigureAwait(false);
+        return await operation.ConfigureAwait(false);
+    }
+
+    private async Task ClearPendingOnFaultAsync(Task operation)
+    {
+        try
+        {
+            await operation.ConfigureAwait(false);
+        }
+        catch
+        {
+            EnqueueUi(() =>
+            {
+                _pendingAction = null;
+                RefreshTrayUi();
+            });
+            throw;
+        }
+    }
+
+    private async Task DispatchTrayActionAsync(TrayActionKind action, string? settingsUri)
+    {
         if (_disposed || _isShuttingDown)
         {
             return;
@@ -407,7 +449,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             RefreshTrayUi();
         });
 
-        var outcome = await _supervisor.StartDaemonAsync().ConfigureAwait(false);
+        var outcome = await ClearPendingOnFaultAsync(_supervisor.StartDaemonAsync()).ConfigureAwait(false);
         EnqueueUi(() =>
         {
             _pendingAction = null;
@@ -454,7 +496,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             return true;
         }).ConfigureAwait(false);
 
-        await _supervisor.StopDaemonAsync().ConfigureAwait(false);
+        await ClearPendingOnFaultAsync(_supervisor.StopDaemonAsync()).ConfigureAwait(false);
         EnqueueUi(() =>
         {
             _pendingAction = null;
@@ -538,10 +580,10 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 }
 
                 var digest = StartupTaskModel.ComputeUnpackagedEnableDigest(exePath);
-                var authResult = await Task.Run(() => _authenticator.AuthenticateForOwnerProof(
+                var authResult = await ClearPendingOnFaultAsync(Task.Run(() => _authenticator.AuthenticateForOwnerProof(
                     parentHwnd,
                     StartupTaskModel.UnpackagedEnableAuthReason,
-                    digest)).ConfigureAwait(false);
+                    digest))).ConfigureAwait(false);
                 if (!authResult.IsAuthenticated || authResult.Proof is null)
                 {
                     EnqueueUi(() =>
@@ -561,11 +603,11 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             }
         }
 
-        var result = await _startupRegistration.ApplyToggleAsync(
+        var result = await ClearPendingOnFaultAsync(_startupRegistration.ApplyToggleAsync(
             desiredEnabled: desiredEnabled,
             explicitUserOptIn: true,
             unpackagedExecutablePath: exePath,
-            ownerAuthProof: proof).ConfigureAwait(false);
+            ownerAuthProof: proof)).ConfigureAwait(false);
 
         EnqueueUi(() =>
         {
@@ -594,17 +636,10 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         {
             return;
         }
-        try
+        // Throws on refusal so the tray, Settings and wizard callers can say the page did not open.
+        if (!await Windows.System.Launcher.LaunchUriAsync(new Uri(StartupTaskModel.WindowsStartupSettingsUri)))
         {
-            var launched = await Windows.System.Launcher.LaunchUriAsync(new Uri(StartupTaskModel.WindowsStartupSettingsUri));
-            if (!launched)
-            {
-                // Ignore if Windows Settings could not open in a headless session.
-            }
-        }
-        catch
-        {
-            // Ignore launcher failures on headless sessions.
+            throw new InvalidOperationException("Windows Settings did not open.");
         }
     }
 

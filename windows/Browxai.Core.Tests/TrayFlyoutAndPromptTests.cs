@@ -822,4 +822,41 @@ public sealed class TrayFlyoutAndPromptTests
         Assert.DoesNotContain("hunter2", allRendered, StringComparison.Ordinal);
         Assert.Contains("[redacted]", allRendered, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData(TrayPendingAction.StartDaemon, false, true)]
+    [InlineData(TrayPendingAction.StopDaemon, true, false)]
+    public void Pending_Service_Toggle_Shows_The_Requested_Position(TrayPendingAction pending, bool running, bool expectedOn)
+    {
+        var snapshot = new TrayStatusSnapshot(
+            Daemon: running ? DaemonRuntimeState.Running(pid: 4242) : DaemonRuntimeState.Stopped,
+            Helper: DesktopHelperRuntimeState.Off,
+            StartupMode: StartupRegistrationMode.MsixStartupTask,
+            StartupState: WindowsStartupState.Disabled,
+            AppVersion: "0.30.0");
+
+        var vm = TrayFlyoutModel.BuildFlyoutModel(snapshot, pending);
+
+        Assert.Equal(expectedOn, vm.ServiceOn);
+        Assert.False(vm.ServiceToggleEnabled);
+    }
+
+    [Theory]
+    [InlineData(WindowsStartupState.Disabled, true)]
+    [InlineData(WindowsStartupState.Enabled, false)]
+    public void Pending_Startup_Toggle_Shows_The_Requested_Position(WindowsStartupState state, bool expectedOn)
+    {
+        var snapshot = new TrayStatusSnapshot(
+            Daemon: DaemonRuntimeState.Stopped,
+            Helper: DesktopHelperRuntimeState.Off,
+            StartupMode: StartupRegistrationMode.MsixStartupTask,
+            StartupState: state,
+            AppVersion: "0.30.0");
+
+        var vm = TrayFlyoutModel.BuildFlyoutModel(snapshot, TrayPendingAction.ToggleStartup);
+        var row = vm.Rows.Single(r => r.ControlKind == TrayRowControlKind.Toggle);
+
+        Assert.Equal(expectedOn, row.ToggleIsOn);
+        Assert.False(row.ActionEnabled);
+    }
 }
