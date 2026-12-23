@@ -474,6 +474,9 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "wizard.badge.optional": "Opcional",
   "wizard.action.copy": "Copiar",
   "wizard.action.copied": "Copiado al portapapeles",
+  "wizard.action.copy-failed": "No se pudo copiar al portapapeles. Inténtalo de nuevo.",
+  "wizard.record.save-failed":
+    "No se pudo guardar el progreso de la configuración. Puedes seguir, pero Browxai puede volver a preguntarte la próxima vez.",
   "wizard.step.welcome": "Bienvenida",
   "wizard.step.service": "Servicio",
   "wizard.step.clients": "Conecta tu herramienta de IA",
@@ -526,6 +529,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Algunas respuestas y ajustes piden Touch ID, Apple Watch o tu contraseña del Mac.",
   "wizard.consent.show-example": "Mostrar un ejemplo",
   "wizard.consent.save-failed": "No se pudo guardar el cambio de ajustes. No se cambió nada.",
+  "wizard.consent.saving": "Guardando tu elección...",
   "wizard.example.sample-session": "Asistente de ejemplo",
   "wizard.example.sample-summary": "Abrir Notas para leer tu lista de la reunión",
   "wizard.example.sample-app": "Notas",

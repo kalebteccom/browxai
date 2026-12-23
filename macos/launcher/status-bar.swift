@@ -19,6 +19,10 @@ private final class CapabilityReportBox {
     var report: CapabilityChangeReport?
 }
 
+/// Reads what a pane shows, on the probe queue, for the service state it is handed. The closure
+/// it returns stores the result on the main thread.
+private typealias PaneRead = (DaemonState, _ socketPath: String) -> () -> Void
+
 final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate,
     NSMenuItemValidation
 {
@@ -41,9 +45,19 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var lastMcp: [McpClientDetection] = []
     private var lastMcpJson: [McpJsonDetection] = []
     private var isRefreshing = false
-    private var pendingAction: PendingAction? = nil
+    private var pendingAction: PendingAction? = nil {
+        didSet {
+            guard pendingAction == nil, quitWaitsForAction else { return }
+            quitWaitsForAction = false
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+    }
+    /// Quit was asked for while an action that must finish was running.
+    private var quitWaitsForAction = false
     private var lastFeedback: ActionFeedback? = nil
     private var lastSnapshot: StatusSnapshot? = nil
+    /// The rows the open or last opened right-click menu holds. Nil for the loading menu.
+    private var shownMenuRows: [MenuRow]? = nil
     private var lastDaemonSocketPath: String
     /// Shared setup record and App Wizard live state (RFC 0024 Slices S11-S13).
     private let setupRecordFS = DarwinSetupRecordFileSystem()
@@ -134,6 +148,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         companion.onWillClose = { [weak self] in self?.windowDidClose() }
         companion.onSelectPane = { [weak self] pane in
             self?.companionPane = pane
+            // A refusal belongs to the pane it happened in.
+            self?.lastApprovalsSitesNotice = nil
+            self?.updateCompanion()
             if pane == .mcpClients { self?.refreshMcp() }
             if pane == .capabilities { self?.refreshCapabilities() }
             if pane == .approvals || pane == .sites || pane == .diagnostics || pane == .tools {
@@ -199,6 +216,16 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         false
     }
 
+    /// Quitting between the stop and the start of a restart would leave the service off, so Quit
+    /// waits for the action that runs. `pendingAction` answers when it ends.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard pendingAction?.holdsQuit == true else { return .terminateNow }
+        quitWaitsForAction = true
+        lastFeedback = ActionFeedback(message: "Browxai quits when the current change is done.")
+        renderCurrentState()
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
         popoverPanel.close()
@@ -259,6 +286,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         host.onDesktopOpenNotice = { [weak openNotices] notice in openNotices?.handle(notice) }
         host.onReady = { [weak self, weak host] in
             guard let self = self else { return }
+            // The service that just connected reads the saved lists.
+            self.lastDesktopListsNotice = nil
             self.probeQueue.async {
                 guard let host = host else { return }
                 let synced = syncVerifiedLiveDesktopLists { lists in host.sendDesktopLists(lists) }
@@ -572,6 +601,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         if popoverPanel.isShown { popoverPanel.close() }
         enterDockMode()
         wizardClosedExplicitly = false
+        // A result from before the wizard opened is not about any of its steps.
+        if pendingAction == nil { lastFeedback = nil }
         let strings = currentAppStrings()
         if let snapshot = lastSnapshot {
             let facts = buildWizardFacts(snapshot: snapshot, strings: strings)
@@ -593,10 +624,15 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let facts = buildWizardFacts(snapshot: snapshot, strings: strings)
         wizardState = wizardRefreshStep(state: wizardState, facts: facts)
         wizardState.pendingAction = pendingAction
-        if wizardState.currentStep == .service {
-            wizardState.serviceFeedback = lastFeedback
-        } else if wizardState.currentStep == .clients, let msg = lastFeedback?.message, !msg.isEmpty {
-            wizardState.clientsFeedback = msg
+        // The last result shows on the step it happened on. Moving to another step clears it.
+        switch wizardState.currentStep {
+        case .service: wizardState.serviceFeedback = lastFeedback
+        case .clients: wizardState.clientsFeedback = lastFeedback?.message
+        case .permissions: wizardState.permissionsFeedback = lastFeedback?.message
+        case .command:
+            wizardState.commandFeedback = pendingAction == .commandLinkInstall
+                ? strings.text("wizard.command.installing") : lastFeedback?.message
+        case .welcome, .consent, .done: break
         }
         let vm = buildAppWizardViewModel(
             state: wizardState,
@@ -608,23 +644,39 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         onboarding.update(viewModel: vm, commandLinkStepModel: stepModel, strings: strings)
     }
 
+    /// Save setup progress off the main thread. A write that fails is said on the open wizard, or
+    /// in the result line when the wizard is closed.
+    private func writeWizardRecord(_ update: SetupRecordUpdate) {
+        let fs = setupRecordFS
+        let path = currentSetupRecordPath()
+        probeQueue.async { [weak self] in
+            let result = writeSetupRecord(at: path, update: update, now: Date(), fs: fs)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                switch result {
+                case .written(let written):
+                    self.setupRecord = written
+                    self.wizardState.recordFailure = nil
+                case .refused:
+                    let line = self.currentAppStrings().text("wizard.record.save-failed")
+                    if self.onboarding.isShown {
+                        self.wizardState.recordFailure = line
+                    } else {
+                        self.lastFeedback = ActionFeedback(message: line)
+                    }
+                }
+                self.renderCurrentState()
+            }
+        }
+    }
+
     private func applyWizardTransition(_ transition: AppWizardTransition) {
+        if transition.state.currentStep != wizardState.currentStep && pendingAction == nil { lastFeedback = nil }
         wizardState = transition.state
         if let finishLater = transition.effect.setFinishLaterFlag {
             UserDefaults.standard.set(finishLater, forKey: appWizardFinishLaterDefaultsKey)
         }
-        if let update = transition.effect.recordUpdate {
-            let fs = setupRecordFS
-            let path = currentSetupRecordPath()
-            probeQueue.async { [weak self] in
-                if case .written(let written) = writeSetupRecord(at: path, update: update, now: Date(), fs: fs) {
-                    DispatchQueue.main.async {
-                        self?.setupRecord = written
-                        self?.renderCurrentState()
-                    }
-                }
-            }
-        }
+        if let update = transition.effect.recordUpdate { writeWizardRecord(update) }
         if transition.effect.shouldClose {
             wizardClosedExplicitly = true
             onboarding.window?.close()
@@ -739,10 +791,16 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let decision = cmdSnap.outcome.decision
         let bundleURL = layout.contents.deletingLastPathComponent()
         let home = NSHomeDirectory()
-        wizardState.commandFeedback = strings.text("wizard.command.installing")
-        updateOnboarding()
-
-        probeQueue.async { [weak self] in
+        var updatedSnap: WizardCommandLinkSnapshot? = nil
+        runAsyncAction(.commandLinkInstall, then: { [weak self] in self?.wizardCommandLink = updatedSnap }) {
+            func reprobe() {
+                updatedSnap = probeWizardCommandLinkSnapshot(
+                    appBundleURL: bundleURL,
+                    wrapperPath: resolvedPackagedWrapper(appContents: bundleURL.appendingPathComponent("Contents")),
+                    home: home,
+                    strings: strings
+                )
+            }
             let installResult: CommandLinkInstallResult
             switch decision {
             case .link(_, let dir):
@@ -753,22 +811,13 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             case .noSafeDirectory:
                 installResult = installAppFallbackCommandLinkAndRecord(appBundleURL: bundleURL, home: home)
             case .alreadyLinked, .caskManaged, .shadowed:
-                return
+                // Nothing to install: the step's own text says where the command stands.
+                reprobe()
+                return ""
             }
-            let message = formatWizardCommandLinkInstallResult(
+            reprobe()
+            return formatWizardCommandLinkInstallResult(
                 installResult, decision: decision, home: home, strings: strings)
-            let updatedSnap = probeWizardCommandLinkSnapshot(
-                appBundleURL: bundleURL,
-                wrapperPath: resolvedPackagedWrapper(appContents: bundleURL.appendingPathComponent("Contents")),
-                home: home,
-                strings: strings
-            )
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.wizardCommandLink = updatedSnap
-                self.wizardState.commandFeedback = message
-                self.renderCurrentState()
-            }
         }
     }
 
@@ -1037,16 +1086,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 at: setupStamp(Date()),
                 draft: .set(wizardState.draft.toSetupDraft(step: wizardState.currentStep))
             )
-            let fs = setupRecordFS
-            let path = currentSetupRecordPath()
-            probeQueue.async { [weak self] in
-                if case .written(let written) = writeSetupRecord(at: path, update: update, now: Date(), fs: fs) {
-                    DispatchQueue.main.async {
-                        self?.setupRecord = written
-                        self?.renderCurrentState()
-                    }
-                }
-            }
+            writeWizardRecord(update)
         }
         wizardClosedExplicitly = false
         windowDidClose()
@@ -1067,17 +1107,27 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         startOpenTimer()
     }
 
-    private func copyToClipboard(_ text: String) {
+    private func copyToClipboard(_ text: String, copied: String? = nil) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        lastFeedback = ActionFeedback(message: currentAppStrings().text("wizard.action.copied"))
+        let strings = currentAppStrings()
+        lastFeedback = ActionFeedback(
+            message: pasteboard.setString(text, forType: .string)
+                ? copied ?? strings.text("wizard.action.copied") : strings.text("wizard.action.copy-failed"))
         renderCurrentState()
     }
 
     /// The list of every release, or one release's pinned page (`releaseNotesURL`).
     private func openReleaseNotes(tag: String?) {
-        if let url = URL(string: releaseNotesURL(tag: tag)) { NSWorkspace.shared.open(url) }
+        let address = releaseNotesURL(tag: tag)
+        reportOpen(URL(string: address).map { NSWorkspace.shared.open($0) } ?? false, "Couldn't open \(address)")
+    }
+
+    /// Say so when macOS could not open what a button points at.
+    private func reportOpen(_ opened: Bool, _ failure: String) {
+        guard !opened else { return }
+        lastFeedback = ActionFeedback(message: failure)
+        renderCurrentState()
     }
 
     // MARK: - Updates
@@ -1147,16 +1197,26 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     /// Re-read the client config files and tool locations off the main thread.
     private func refreshMcp() {
+        let read = mcpRead()
         probeQueue.async { [weak self] in
+            let store = read(.stopped, "")
+            DispatchQueue.main.async {
+                store()
+                self?.updateCompanion()
+                self?.updateOnboarding()
+                self?.updatePopover()
+            }
+        }
+    }
+
+    /// The clients' configs. They do not depend on the service.
+    private func mcpRead() -> PaneRead {
+        { [weak self] _, _ in
             let detections = detectAllMcpClients()
             let jsonDetections = detectAllMcpJsonClients()
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.lastMcp = detections
-                self.lastMcpJson = jsonDetections
-                self.updateCompanion()
-                self.updateOnboarding()
-                self.updatePopover()
+            return {
+                self?.lastMcp = detections
+                self?.lastMcpJson = jsonDetections
             }
         }
     }
@@ -1173,7 +1233,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let text = mcpJsonConfirmationText(client: client, operation: operation)
         guard confirmMcpChange(title: text.title, body: text.body, operation: operation) else { return }
         let contents = layout.contents
-        runAsyncAction(.mcpOperation, then: { [weak self] in self?.refreshMcp() }) {
+        runAsyncAction(.mcpJsonOperation(client, operation), rereads: [mcpRead()]) {
             performMcpJsonOperation(client: client, operation: operation, appContents: contents)
         }
     }
@@ -1199,7 +1259,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             client: client, operation: operation, binaryPath: tool.path, steps: steps)
         guard confirmMcpChange(title: text.title, body: text.body, operation: operation) else { return }
         let contents = layout.contents
-        runAsyncAction(.mcpOperation, then: { [weak self] in self?.refreshMcp() }) {
+        runAsyncAction(.mcpOperation(client, operation), rereads: [mcpRead()]) {
             performMcpOperation(client: client, operation: operation, appContents: contents)
         }
     }
@@ -1215,9 +1275,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func updateCompanion() {
         guard companion.isShown || lastSnapshot != nil else { return }
         guard let snapshot = lastSnapshot else { return }
+        let feedback = visibleFeedback(lastFeedback, pendingAction: pendingAction)
         companion.update(
             overview: buildCompanionOverview(
-                snapshot, pendingAction: pendingAction, feedback: lastFeedback,
+                snapshot, pendingAction: pendingAction, feedback: feedback,
                 updateHint: updateAvailableHint(updateModel, strings: currentAppStrings()),
                 finishSetupLine: currentFinishSetupLine(snapshot: snapshot)),
             cards: buildPermissionCards(snapshot, pendingAction: pendingAction),
@@ -1273,7 +1334,11 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 current.lastNotice = lastApprovalsSitesNotice
                 return buildToolsPane(current, strings: .mainBundle)
             },
-            advanced: advancedInput.map { buildAdvancedPane($0) })
+            advanced: advancedInput.map {
+                var pane = buildAdvancedPane($0)
+                pane.busy = pendingAction != nil
+                return pane
+            })
     }
 
     // MARK: - Approvals and Sites panes (RFC 0023 Slice S7)
@@ -1281,22 +1346,37 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func refreshApprovalsSites() {
         guard !isReadingSettingsPane else { return }
         isReadingSettingsPane = true
-        let daemon = lastSnapshot?.daemon ?? .unknown("not checked yet")
+        refreshPane(settingsPaneRead()) { [weak self] in self?.isReadingSettingsPane = false }
+    }
+
+    private func settingsPaneRead() -> PaneRead {
         let environment = ProcessInfo.processInfo.environment
-        let lastNotice = lastApprovalsSitesNotice
-        probeQueue.async { [weak self] in
-            let input = readSettingsPaneInput(
-                environment: environment,
-                daemonState: daemon,
-                lastNotice: lastNotice)
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.isReadingSettingsPane = false
-                self.settingsPaneInput = input
-                self.settingsPaneDaemon = daemon
-                self.updateCompanion()
+        return { [weak self] daemon, _ in
+            let input = readSettingsPaneInput(environment: environment, daemonState: daemon)
+            return {
+                self?.settingsPaneInput = input
+                self?.settingsPaneDaemon = daemon
             }
         }
+    }
+
+    /// Read a pane off the main thread for the service as last seen, then show it.
+    private func refreshPane(_ read: @escaping PaneRead, done: @escaping () -> Void) {
+        let daemon = lastSnapshot?.daemon ?? .unknown("not checked yet")
+        let socket = lastSnapshot?.daemonSocketPath ?? resolveDaemonSocketDisplayPath()
+        probeQueue.async { [weak self] in
+            let store = read(daemon, socket)
+            DispatchQueue.main.async {
+                done()
+                store()
+                self?.updateCompanion()
+            }
+        }
+    }
+
+    /// A Reload button: the controls wait and the result line says when the read is done.
+    private func reloadPane(_ read: @escaping PaneRead) {
+        runAsyncAction(.reload, rereads: [read]) { "Settings reloaded" }
     }
 
     private func handleApprovalsSitesAction(_ action: ApprovalsSitesAction) {
@@ -1304,7 +1384,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         switch action {
         case .reloadApprovals, .reloadSites:
             lastApprovalsSitesNotice = nil
-            refreshApprovalsSites()
+            reloadPane(settingsPaneRead())
         case .toggleConfirmHook(let hook, let on):
             confirmAndRunSettingsPaneMutation(.toggleConfirmHook(hook: hook, enabled: on))
         case .resetSetting(let id):
@@ -1318,45 +1398,67 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             let body = isAllowed
                 ? strings.text("sites.allowed.add-body")
                 : strings.text("sites.blocked.add-body")
-            guard let raw = promptForTextEntry(
+            promptAndRunPaneWrite(
                 title: title,
                 body: body,
                 placeholder: strings.text("sites.allowed.placeholder"),
-                confirmLabel: strings.text("sites.button.add"),
-                cancelLabel: strings.text("settings-write.sheet.cancel"))
-            else { return }
-            confirmAndRunSettingsPaneMutation(.addOrigin(settingId: settingId, origin: raw))
+                confirmLabel: strings.text("sites.button.add")
+            ) { prepareSettingsPaneWrite(.addOrigin(settingId: settingId, origin: $0), input: $1, strings: strings) }
         case .removeOrigin(let settingId, let origin):
             confirmAndRunSettingsPaneMutation(.removeOrigin(settingId: settingId, origin: origin))
         case .promptAddExtraScheme:
             guard pendingAction == nil else { return }
-            guard let raw = promptForTextEntry(
+            promptAndRunPaneWrite(
                 title: strings.text("sites.schemes.add-title"),
                 body: strings.text("sites.schemes.add-body"),
                 placeholder: strings.text("sites.schemes.placeholder"),
-                confirmLabel: strings.text("sites.button.add"),
-                cancelLabel: strings.text("settings-write.sheet.cancel"))
-            else { return }
-            confirmAndRunSettingsPaneMutation(.addExtraScheme(scheme: raw))
+                confirmLabel: strings.text("sites.button.add")
+            ) { prepareSettingsPaneWrite(.addExtraScheme(scheme: $0), input: $1, strings: strings) }
         case .removeExtraScheme(let scheme):
             confirmAndRunSettingsPaneMutation(.removeExtraScheme(scheme: scheme))
         }
     }
 
     private func confirmAndRunSettingsPaneMutation(_ mutation: SettingsPaneMutation) {
-        guard pendingAction == nil else { return }
-        let strings = AppStrings.mainBundle
+        guard pendingAction == nil, let input = currentSettingsPaneInput() else { return }
+        let prepared = prepareSettingsPaneWrite(mutation, input: input, strings: .mainBundle)
+        confirmAndRunPreparedSettingsWrite(prepared, daemonState: input.daemonState)
+    }
+
+    /// What the panes last read, with the service's state now. Nil, and said so, before the first read.
+    private func currentSettingsPaneInput() -> SettingsPaneInput? {
         guard var input = settingsPaneInput else {
-            lastFeedback = ActionFeedback(message: strings.text("settings-write.reading"))
+            lastFeedback = ActionFeedback(message: AppStrings.mainBundle.text("settings-write.reading"))
             renderCurrentState()
-            return
+            return nil
         }
         input.busy = pendingAction != nil
-        if let daemon = lastSnapshot?.daemon {
-            input.daemonState = daemon
+        if let daemon = lastSnapshot?.daemon { input.daemonState = daemon }
+        return input
+    }
+
+    /// Ask for one value and write it. A value that is not valid comes back in the field with the
+    /// reason, so nothing has to be typed again.
+    private func promptAndRunPaneWrite(
+        title: String, body: String, placeholder: String, initialValue: String = "", confirmLabel: String,
+        prepare: (String, SettingsPaneInput) -> Result<PreparedSettingsPaneWrite, SettingsPaneWriteRefusal>
+    ) {
+        var value = initialValue
+        var text = body
+        while let raw = promptForTextEntry(
+            title: title, body: text, placeholder: placeholder, initialValue: value, confirmLabel: confirmLabel,
+            cancelLabel: AppStrings.mainBundle.text("settings-write.sheet.cancel"))
+        {
+            guard pendingAction == nil, let input = currentSettingsPaneInput() else { return }
+            let prepared = prepare(raw, input)
+            if case .failure(.validationFailed(_, let message)) = prepared {
+                value = raw
+                text = "\(message)\n\n\(body)"
+                continue
+            }
+            confirmAndRunPreparedSettingsWrite(prepared, daemonState: input.daemonState)
+            return
         }
-        let prepared = prepareSettingsPaneWrite(mutation, input: input, strings: strings)
-        confirmAndRunPreparedSettingsWrite(prepared, daemonState: input.daemonState)
     }
 
     // MARK: - Diagnostics and Tools panes (RFC 0023 S9 Tools, S11 Diagnostics)
@@ -1366,21 +1468,19 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         switch action {
         case .reloadDiagnostics, .reloadTools:
             lastApprovalsSitesNotice = nil
-            refreshApprovalsSites()
+            reloadPane(settingsPaneRead())
         case .promptSetRetentionDays:
             guard pendingAction == nil else { return }
             let currentDays = settingsPaneInput.map {
                 buildDiagnosticsPane($0, strings: strings).retention.currentDays
             } ?? 30
-            guard let raw = promptForTextEntry(
+            promptAndRunPaneWrite(
                 title: strings.text("diagnostics.retention.prompt-title"),
                 body: strings.text("diagnostics.retention.prompt-body"),
                 placeholder: strings.text("diagnostics.retention.placeholder"),
                 initialValue: String(currentDays),
-                confirmLabel: strings.text("settings-write.sheet.confirm"),
-                cancelLabel: strings.text("settings-write.sheet.cancel"))
-            else { return }
-            confirmAndRunDiagnosticsToolsMutation(.setRetentionDays(rawText: raw))
+                confirmLabel: strings.text("settings-write.sheet.confirm")
+            ) { prepareDiagnosticsToolsWrite(.setRetentionDays(rawText: $0), input: $1, strings: strings) }
         case .revealDaemonLog:
             switch resolveSafeDaemonLogRevealTarget() {
             case .file(let path):
@@ -1393,12 +1493,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 renderCurrentState()
             }
         case .copyDaemonLogPath:
-            let path = daemonLogPath()
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(path, forType: .string)
-            lastFeedback = ActionFeedback(message: strings.text("diagnostics.log.copied"))
-            renderCurrentState()
+            copyToClipboard(daemonLogPath(), copied: strings.text("diagnostics.log.copied"))
         case .selectToolProfile(let value):
             confirmAndRunDiagnosticsToolsMutation(.setToolProfile(value))
         case .selectToolList(let value):
@@ -1407,14 +1502,12 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             confirmAndRunDiagnosticsToolsMutation(.setExtractStrict(on))
         case .promptAddPlugin:
             guard pendingAction == nil else { return }
-            guard let raw = promptForTextEntry(
+            promptAndRunPaneWrite(
                 title: strings.text("tools.plugins.add-title"),
                 body: strings.text("tools.plugins.add-body"),
                 placeholder: strings.text("tools.plugins.placeholder"),
-                confirmLabel: strings.text("tools.button.add"),
-                cancelLabel: strings.text("settings-write.sheet.cancel"))
-            else { return }
-            confirmAndRunDiagnosticsToolsMutation(.addPlugin(raw))
+                confirmLabel: strings.text("tools.button.add")
+            ) { prepareDiagnosticsToolsWrite(.addPlugin($0), input: $1, strings: strings) }
         case .removePlugin(let name):
             confirmAndRunDiagnosticsToolsMutation(.removePlugin(name))
         case .resetSetting(let id):
@@ -1423,18 +1516,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     private func confirmAndRunDiagnosticsToolsMutation(_ mutation: DiagnosticsToolsMutation) {
-        guard pendingAction == nil else { return }
-        let strings = AppStrings.mainBundle
-        guard var input = settingsPaneInput else {
-            lastFeedback = ActionFeedback(message: strings.text("settings-write.reading"))
-            renderCurrentState()
-            return
-        }
-        input.busy = pendingAction != nil
-        if let daemon = lastSnapshot?.daemon {
-            input.daemonState = daemon
-        }
-        let prepared = prepareDiagnosticsToolsWrite(mutation, input: input, strings: strings)
+        guard pendingAction == nil, let input = currentSettingsPaneInput() else { return }
+        let prepared = prepareDiagnosticsToolsWrite(mutation, input: input, strings: .mainBundle)
         confirmAndRunPreparedSettingsWrite(prepared, daemonState: input.daemonState)
     }
 
@@ -1450,6 +1533,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             lastApprovalsSitesNotice = message
             renderCurrentState()
         case .success(let prepared):
+            lastApprovalsSitesNotice = nil
             let validatedLabel = validatedCurrentAgentLabel()
             if case .running = daemonState, validatedLabel == nil {
                 refuseInvalidBundleID()
@@ -1496,11 +1580,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let environment = ProcessInfo.processInfo.environment
         let strings = AppStrings.mainBundle
         var notice: String? = nil
-        runAsyncAction(.capabilityWrite, then: { [weak self] in
-            self?.lastApprovalsSitesNotice = notice
-            self?.refreshApprovalsSites()
-            if self?.advancedInput != nil { self?.refreshAdvanced() }
-        }) {
+        let rereads = [settingsPaneRead()] + (advancedInput == nil ? [] : [advancedRead()])
+        runAsyncAction(
+            .capabilityWrite, rereads: rereads, then: { [weak self] in self?.lastApprovalsSitesNotice = notice }
+        ) {
             let outcome = performSettingsPaneWrite(
                 prepared,
                 authProof: authProof,
@@ -1528,21 +1611,20 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func refreshAdvanced() {
         guard !isReadingAdvanced else { return }
         isReadingAdvanced = true
-        let daemon = lastSnapshot?.daemon ?? .unknown("not checked yet")
-        let socket = lastSnapshot?.daemonSocketPath ?? resolveDaemonSocketDisplayPath()
+        refreshPane(advancedRead()) { [weak self] in self?.isReadingAdvanced = false }
+    }
+
+    private func advancedRead() -> PaneRead {
         let node = layout.node
         let cli = layout.cli
         let environment = ProcessInfo.processInfo.environment
-        probeQueue.async { [weak self] in
+        return { [weak self] daemon, socket in
             let input = readAdvancedPaneInput(
                 daemon: daemon, nodePath: node, cliPath: cli, socketPath: socket,
                 environment: environment)
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.isReadingAdvanced = false
-                self.advancedInput = input
-                self.advancedDaemon = daemon
-                self.updateCompanion()
+            return {
+                self?.advancedInput = input
+                self?.advancedDaemon = daemon
             }
         }
     }
@@ -1550,12 +1632,14 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     // MARK: - Capabilities pane
 
     /// Re-read both settings files and ask the daemon for its live set, off the main thread.
-    /// `afterRestart` asks again while a daemon that just restarted does not answer yet.
-    private func refreshCapabilities(afterRestart: Bool = false) {
+    private func refreshCapabilities() {
         guard !isReadingCapabilities else { return }
         isReadingCapabilities = true
-        let daemon = lastSnapshot?.daemon ?? .unknown("not checked yet")
-        let socket = lastSnapshot?.daemonSocketPath ?? resolveDaemonSocketDisplayPath()
+        refreshPane(capabilitiesRead()) { [weak self] in self?.isReadingCapabilities = false }
+    }
+
+    /// `afterRestart` asks again while a daemon that just restarted does not answer yet.
+    private func capabilitiesRead(afterRestart: Bool = false) -> PaneRead {
         let node = layout.node
         let cli = layout.cli
         let facts = desktopAppFacts
@@ -1564,7 +1648,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let allowSearch = allowSearchQuery
         let banSearch = banSearchQuery
         let lastNotice = lastDesktopListsNotice
-        probeQueue.async { [weak self] in
+        return { [weak self] daemon, socket in
             let live = afterRestart
                 ? probeLiveCapabilitiesAfterRestart(daemon: daemon, nodePath: node, cliPath: cli, socketPath: socket)
                 : probeLiveCapabilities(daemon: daemon, nodePath: node, cliPath: cli, socketPath: socket)
@@ -1578,13 +1662,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 allowSearch: allowSearch,
                 banSearch: banSearch,
                 lastNotice: lastNotice)
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.isReadingCapabilities = false
-                self.capabilityFiles = files
-                self.desktopListsInput = listsInput
-                self.capabilityDaemon = daemon
-                self.updateCompanion()
+            return {
+                self?.capabilityFiles = files
+                self?.desktopListsInput = listsInput
+                self?.capabilityDaemon = daemon
             }
         }
     }
@@ -1594,7 +1675,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .reload:
             lastCapabilityReport = nil
             lastDesktopListsNotice = nil
-            refreshCapabilities()
+            reloadPane(capabilitiesRead())
         case .toggle(let name, let on):
             confirmAndRunCapabilityChange(.toggle(name, on: on))
         case .removeSavedList:
@@ -1619,7 +1700,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             confirmAndRunDesktopListsMutation(.removeBan(bundleId: id, facts: facts))
         case .reviewSealState:
             lastDesktopListsNotice = nil
-            refreshCapabilities()
+            reloadPane(capabilitiesRead())
         }
     }
 
@@ -1643,6 +1724,11 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             unboundAllows = []
             existingBans = []
         }
+        // Reading every app's signature takes a while. The controls wait, so a second click
+        // cannot queue a second picker.
+        pendingAction = .listApps
+        lastFeedback = nil
+        renderCurrentState()
         probeQueue.async { [weak self] in
             let installed = discoverInstalledMacosApps()
             let filtered = isAllow
@@ -1652,7 +1738,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 : filterInstalledAppsForBanPicker(
                     candidates: installed, existingFileBans: existingBans)
             DispatchQueue.main.async {
-                guard let self = self, self.pendingAction == nil else { return }
+                guard let self = self else { return }
+                self.pendingAction = nil
+                self.renderCurrentState()
                 let strings = AppStrings.mainBundle
                 let title = isAllow
                     ? strings.text("settings.desktopApps.allow.title")
@@ -1727,10 +1815,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let facts = desktopAppFacts
         let strings = AppStrings.mainBundle
         var savedNotice: String? = nil
-        runAsyncAction(.capabilityWrite, then: { [weak self] in
-            self?.lastDesktopListsNotice = savedNotice
-            self?.refreshCapabilities()
-        }) {
+        runAsyncAction(
+            .capabilityWrite, rereads: [capabilitiesRead()],
+            then: { [weak self] in self?.lastDesktopListsNotice = savedNotice }
+        ) {
             let outcome = performDesktopListsWrite(
                 prepared, authProof: authProof, facts: facts, strings: strings
             ) { lists in
@@ -1810,10 +1898,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let node = layout.node
         let cli = layout.cli
         let environment = ProcessInfo.processInfo.environment
-        runAsyncAction(.capabilityWrite, then: { [weak self] in
-            self?.lastCapabilityReport = box.report
-            self?.refreshCapabilities(afterRestart: prepared.restartsDaemon)
-        }) {
+        runAsyncAction(
+            .capabilityWrite, rereads: [capabilitiesRead(afterRestart: prepared.restartsDaemon)],
+            then: { [weak self] in self?.lastCapabilityReport = box.report }
+        ) {
             let report = runConfirmedCapabilityChange(
                 prepared,
                 restart: { label.map { performDaemonRestart(label: $0) } ?? "Restart refused (unexpected agent label)" },
@@ -1838,7 +1926,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let model: PopoverModel
         if let snapshot = lastSnapshot {
             model = buildPopoverModel(
-                snapshot, pendingAction: pendingAction, feedback: lastFeedback,
+                snapshot, pendingAction: pendingAction,
+                feedback: visibleFeedback(lastFeedback, pendingAction: pendingAction),
                 updateHint: updateAvailableHint(updateModel, strings: strings),
                 finishSetupLine: currentFinishSetupLine(snapshot: snapshot),
                 strings: strings)
@@ -1908,7 +1997,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .capabilitySetting(let action): handleCapabilityAction(action)
         case .approvalsSitesSetting(let action): handleApprovalsSitesAction(action)
         case .diagnosticsToolsSetting(let action): handleDiagnosticsToolsAction(action)
-        case .reloadAdvanced: refreshAdvanced()
+        case .reloadAdvanced: reloadPane(advancedRead())
         case .quit: quitApp(nil)
         }
     }
@@ -1963,6 +2052,13 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isRefreshing = false
+                // The service started or stopped on its own since the last result, so a line such
+                // as "Service stopped" is out of date.
+                if self.pendingAction == nil, let before = self.lastSnapshot,
+                    (before.daemon == .stopped) != (snapshot.daemon == .stopped)
+                {
+                    self.lastFeedback = nil
+                }
                 self.lastSnapshot = snapshot
                 self.lastDaemonSocketPath = snapshot.daemonSocketPath
                 if probeWizard {
@@ -1999,15 +2095,18 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
+    /// Run `work` off the main thread. `rereads` reads the panes the change shows in before the
+    /// action ends, so no control comes back with its old value. `then` runs before the result shows.
     private func runAsyncAction(
-        _ action: PendingAction, then: (() -> Void)? = nil, work: @escaping () -> String
+        _ action: PendingAction, rereads: [PaneRead] = [], then: (() -> Void)? = nil, work: @escaping () -> String
     ) {
-        runAsyncFeedbackAction(action, then: then) { ActionFeedback(message: work()) }
+        runAsyncFeedbackAction(action, rereads: rereads, then: then) { ActionFeedback(message: work()) }
     }
 
     /// The same, for work whose line carries a button (Start's Open Login Items).
     private func runAsyncFeedbackAction(
-        _ action: PendingAction, then: (() -> Void)? = nil, work: @escaping () -> ActionFeedback
+        _ action: PendingAction, rereads: [PaneRead] = [], then: (() -> Void)? = nil,
+        work: @escaping () -> ActionFeedback
     ) {
         guard pendingAction == nil else { return }
         pendingAction = action
@@ -2024,6 +2123,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 return false
             }()
             let caps = readWizardEffectiveCapabilities(daemon: snapshot.daemon)
+            let stores = rereads.map { $0(snapshot.daemon, snapshot.daemonSocketPath) }
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.pendingAction = nil
@@ -2032,8 +2132,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 self.lastDaemonSocketPath = snapshot.daemonSocketPath
                 self.wizardServiceAnswering = answering
                 self.wizardCapabilitiesEffective = caps
-                self.renderCurrentState()
+                stores.forEach { $0() }
                 then?()
+                self.renderCurrentState()
             }
         }
     }
@@ -2051,14 +2152,18 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let rows = buildStatusMenuRows(
             snapshot,
             pendingAction: pendingAction,
-            feedback: lastFeedback,
+            feedback: visibleFeedback(lastFeedback, pendingAction: pendingAction),
             updatePhase: updateDisplayPhase(updateSectionInput()),
             approvals: approvalsState
         )
+        // Rebuilding an unchanged menu while it is open would drop the highlighted row.
+        guard rows != shownMenuRows else { return }
+        shownMenuRows = rows
         renderRows(rows)
     }
 
     private func renderLoadingMenu() {
+        shownMenuRows = nil
         menu.removeAllItems()
         let loading = NSMenuItem(title: "Refreshing status...", action: nil, keyEquivalent: "")
         loading.isEnabled = false
@@ -2282,19 +2387,19 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     @objc private func openAccessibilitySettings(_ sender: Any?) {
-        openSystemSettingsPaneOnMain(accessibilitySettingsURLString)
+        reportOpen(
+            openSystemSettingsPaneOnMain(accessibilitySettingsURLString),
+            "Couldn't open System Settings. Open Privacy & Security, then Accessibility.")
     }
 
     @objc private func openScreenRecordingSettings(_ sender: Any?) {
-        openSystemSettingsPaneOnMain(screenRecordingSettingsURLString)
+        reportOpen(
+            openSystemSettingsPaneOnMain(screenRecordingSettingsURLString),
+            "Couldn't open System Settings. Open Privacy & Security, then Screen Recording.")
     }
 
     @objc private func copySocketPath(_ sender: Any?) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(lastDaemonSocketPath, forType: .string)
-        lastFeedback = ActionFeedback(message: "Copied socket path")
-        renderCurrentState()
+        copyToClipboard(lastDaemonSocketPath, copied: "Copied socket path")
     }
 
     @objc private func quitApp(_ sender: Any?) {

@@ -895,6 +895,27 @@ enum StatusModelCheck {
         check(!popBusy.serviceToggleEnabled, "popover: switch disabled while an action runs")
         check(popBusy.rows.first { $0.title == "Desktop helper" }?.actionTitle == "Starting...", "popover: pending helper title")
         check(popBusy.rows.allSatisfy { !$0.actionEnabled || $0.action == .openLoginItemsSettings }, "popover: buttons disabled while busy")
+        let popStarting = buildPopoverModel(
+            popSnap(daemon: .stopped, login: .notRegistered, helper: .notRunning), pendingAction: .daemonStart)
+        check(popStarting.serviceOn && !popStarting.serviceToggleEnabled, "popover: the switch stays on, disabled, while the service starts")
+        let popStopping = buildPopoverModel(popSnap(), pendingAction: .daemonStop)
+        check(!popStopping.serviceOn && popStopping.serviceToggleAction == .daemonStop, "popover: the switch stays off while the service stops")
+        let popLoginOn = buildPopoverModel(popSnap(login: .notRegistered), pendingAction: .loginItemRegister)
+            .rows.first { $0.title == "Start at login" }
+        check(
+            popLoginOn?.control == .toggle(isOn: true) && popLoginOn?.detail == "Turning on..." && popLoginOn?.actionEnabled == false,
+            "popover: Start at login says it is turning on")
+        check(visibleFeedback(nil, pendingAction: nil) == nil, "feedback: nothing to say when idle")
+        check(
+            visibleFeedback(ActionFeedback(message: ""), pendingAction: .capabilityWrite)?.message == "Saving the change...",
+            "feedback: a running action says what it does")
+        check(
+            visibleFeedback(ActionFeedback(message: "Saved"), pendingAction: .capabilityWrite)?.message == "Saved",
+            "feedback: a reported line wins over the progress line")
+        check(
+            PendingAction.daemonRestart.holdsQuit && PendingAction.capabilityWrite.holdsQuit
+                && !PendingAction.reload.holdsQuit && !PendingAction.capabilityAuthentication.holdsQuit,
+            "quit: waits for a restart and a write only")
         check(popBusy.feedback == nil, "popover: empty feedback is dropped")
         check(
             buildPopoverModel(popSnap(), feedback: ActionFeedback(message: "Copied")).feedback == "Copied",
@@ -1516,8 +1537,16 @@ enum StatusModelCheck {
         check(cardsOld[0].detail.contains("ignores the Capabilities pane") && cardsOld[0].detail.contains("restart Claude Code"), "mcp cards: the older entry says why and what next")
         let cardsBusy = buildMcpClientCards(
             detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil)],
-            wrapperPath: cardW, pendingAction: .mcpOperation)
+            wrapperPath: cardW, pendingAction: .mcpOperation(.claudeCode, .add))
         check(cardsBusy[0].buttons[0].enabled == false && cardsBusy[0].buttons[0].title == "Connecting...", "mcp cards: disabled while an operation runs")
+        let cardsRemoving = buildMcpClientCards(
+            detections: [
+                McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil),
+                McpClientDetection(client: .codex, binaryPath: "/b/codex", configuredCommand: "/other/browxai"),
+            ], wrapperPath: cardW, pendingAction: .mcpOperation(.codex, .remove))
+        check(cardsRemoving[0].buttons.map { $0.title } == ["Connect"], "mcp cards: another client's operation is not shown here")
+        check(cardsRemoving[1].buttons.map { $0.title } == ["Update", "Removing..."], "mcp cards: only the pressed button shows progress")
+        check((cardsRemoving[0].buttons + cardsRemoving[1].buttons).allSatisfy { !$0.enabled }, "mcp cards: every button waits for the operation")
         let cardsNoWrapper = buildMcpClientCards(
             detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil)],
             wrapperPath: nil, pendingAction: nil)
@@ -1682,8 +1711,8 @@ enum StatusModelCheck {
             ], wrapperPath: cardW, pendingAction: nil)
         check(jcardsOther[0].headline == "Config can't be changed" && jcardsOther[0].buttons.isEmpty && jcardsOther[0].detail.contains("not valid JSON"), "json cards: unreadable config offers nothing to click")
         check(jcardsOther[1].headline == "Not found" && jcardsOther[1].buttons.isEmpty, "json cards: missing client")
-        let jcardsBusy = buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: cardW, pendingAction: .mcpOperation)
-        check(jcardsBusy[1].buttons[0].enabled == false, "json cards: disabled while an operation runs")
+        let jcardsBusy = buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: cardW, pendingAction: .mcpJsonOperation(.cursor, .add))
+        check(jcardsBusy[1].buttons[0].title == "Connecting..." && jcardsBusy[1].buttons[0].enabled == false, "json cards: disabled while an operation runs")
         check(buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: nil, pendingAction: nil)[1].buttons[0].enabled == false, "json cards: no launcher disables Connect")
 
         // Accessibility action outcome (macos/desktop-helper/ax-action-model.swift)

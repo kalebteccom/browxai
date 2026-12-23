@@ -212,7 +212,15 @@ struct AppWizardSessionState: Equatable {
     var serviceFeedback: ActionFeedback? = nil
     var clientsFeedback: String? = nil
     var consentFeedback: String? = nil
+    var permissionsFeedback: String? = nil
     var commandFeedback: String? = nil
+    /// The setup record could not be written, so progress will not be there next time.
+    var recordFailure: String? = nil
+
+    /// The desktop apps change is being authenticated or saved: its outcome decides the next step.
+    var isSavingConsent: Bool {
+        currentStep == .consent && (pendingAction == .capabilityWrite || pendingAction == .capabilityAuthentication)
+    }
 }
 
 /// Entry mode when opening the app wizard.
@@ -675,6 +683,8 @@ struct AppWizardConsentContent: Equatable {
     let recordedStatusLabel: String?
     let canChangeRecorded: Bool
     let feedback: String?
+    /// The change is on its way: the switch waits and `feedback` says so.
+    let isSaving: Bool
 }
 
 enum AppWizardPermissionKind: String, CaseIterable, Equatable {
@@ -713,6 +723,7 @@ struct AppWizardPermissionsContent: Equatable {
     let helperPromptSummary: String
     let rows: [AppWizardPermissionRow]
     let needsPolling: Bool
+    let feedback: String?
 }
 
 enum AppWizardCommandStatus: Equatable {
@@ -785,6 +796,7 @@ struct AppWizardViewModel: Equatable {
     let content: AppWizardStepContent
     let footer: AppWizardFooter
     let resumeNotice: String?
+    let recordFailure: String?
     let allRequiredStepsDone: Bool
 }
 
@@ -1058,7 +1070,8 @@ private func buildWizardPermissionsContent(
         title: AppWizardStep.permissions.title(strings: strings),
         helperPromptSummary: strings.text("wizard.permissions.summary"),
         rows: rows,
-        needsPolling: needsPolling
+        needsPolling: needsPolling,
+        feedback: state.permissionsFeedback
     )
 }
 
@@ -1233,7 +1246,8 @@ func buildAppWizardViewModel(
                 examplePrompt: state.showingExamplePrompt ? buildWizardExamplePrompt(strings: strings) : nil,
                 recordedStatusLabel: recordedLabel,
                 canChangeRecorded: recordedConsent != nil,
-                feedback: state.consentFeedback
+                feedback: state.isSavingConsent ? strings.text("wizard.consent.saving") : state.consentFeedback,
+                isSaving: state.isSavingConsent
             )
         )
     case .permissions:
@@ -1249,7 +1263,7 @@ func buildAppWizardViewModel(
     }
 
     let allRequiredDone = evaluated.allSatisfy { !$0.required || $0.done }
-    let canGoBack = stepIndex > 0
+    let canGoBack = stepIndex > 0 && !state.isSavingConsent
     let canGoNext: Bool
     let nextTitle: String
     switch resolvedStep {
@@ -1257,7 +1271,7 @@ func buildAppWizardViewModel(
         canGoNext = true
         nextTitle = strings.text("wizard.footer.get-started")
     case .consent:
-        canGoNext = true
+        canGoNext = state.pendingAction == nil
         nextTitle = strings.text("wizard.footer.continue")
     case .clients, .command:
         canGoNext = true
@@ -1272,7 +1286,7 @@ func buildAppWizardViewModel(
             : strings.text("wizard.done.close")
     }
 
-    let canSkip = resolvedStep != .welcome && resolvedStep != .done && !currentStatus.done
+    let canSkip = resolvedStep != .welcome && resolvedStep != .done && !currentStatus.done && !state.isSavingConsent
     let footer = AppWizardFooter(
         stepNumber: stepIndex + 1,
         totalSteps: orderedSteps.count,
@@ -1296,6 +1310,7 @@ func buildAppWizardViewModel(
         content: content,
         footer: footer,
         resumeNotice: state.resumeNotice,
+        recordFailure: state.recordFailure,
         allRequiredStepsDone: allRequiredDone
     )
 }

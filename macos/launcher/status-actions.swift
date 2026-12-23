@@ -377,7 +377,7 @@ func performRequestHelperPermissions(
     }
 }
 
-func openSystemSettingsPaneOnMain(_ urlString: String) {
-    guard let url = URL(string: urlString) else { return }
-    _ = NSWorkspace.shared.open(url)
+func openSystemSettingsPaneOnMain(_ urlString: String) -> Bool {
+    guard let url = URL(string: urlString) else { return false }
+    return NSWorkspace.shared.open(url)
 }

@@ -703,6 +703,19 @@ extension StatusModelCheck {
         // 6c. Consent step view model + "Show an example" (side-effect-free, uses status-prompt-model.swift).
         let fresh = wizardFreshFacts()
         let consentState = AppWizardSessionState(currentStep: .consent)
+        var savingState = consentState
+        savingState.pendingAction = .capabilityWrite
+        savingState.recordFailure = "not saved"
+        let vmSaving = buildAppWizardViewModel(state: savingState, facts: fresh, record: nil, timeZone: utc)
+        check(
+            !vmSaving.footer.canGoNext && !vmSaving.footer.canGoBack && !vmSaving.footer.canSkip,
+            "wizard consent: navigation waits while the change is saved")
+        check(vmSaving.recordFailure == "not saved", "wizard: a failed progress save is shown")
+        if case .consent(let c) = vmSaving.content {
+            check(c.isSaving && c.feedback == "Saving your choice...", "wizard consent: the change says it is being saved")
+        } else {
+            check(false, "wizard consent: the change says it is being saved")
+        }
         let vmBeforeExample = buildAppWizardViewModel(state: consentState, facts: fresh, record: nil, timeZone: utc)
         if case .consent(let c) = vmBeforeExample.content {
             check(c.defaultCapabilities == defaultCapabilityNames, "wizard consent: default capabilities listed")
@@ -753,6 +766,13 @@ extension StatusModelCheck {
         facts.snapshot = wizardSnapshot(helper: .notRunning)
         let permState = AppWizardSessionState(currentStep: .permissions)
         let vmDown = buildAppWizardViewModel(state: permState, facts: facts, record: nil)
+        var permFailed = permState
+        permFailed.permissionsFeedback = "Cannot start helper: missing"
+        if case .permissions(let p) = buildAppWizardViewModel(state: permFailed, facts: facts, record: nil).content {
+            check(p.feedback == "Cannot start helper: missing", "wizard permissions: a failed action shows its result")
+        } else {
+            check(false, "wizard permissions: a failed action shows its result")
+        }
         if case .permissions(let p) = vmDown.content {
             check(p.rows.count == 2 && p.rows.map(\.kind) == [.accessibility, .screenRecording], "wizard permissions: one row per permission")
             check(p.rows.allSatisfy { $0.status == .helperNotRunning && $0.action == .startHelper }, "wizard permissions: Start helper when down")

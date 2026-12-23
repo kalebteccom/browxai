@@ -284,6 +284,8 @@ struct AdvancedPane: Equatable {
     let notices: [String]
     let rows: [AdvancedSettingRow]
     let configReadonly: Bool
+    /// An action runs, so Reload waits.
+    var busy = false
 
     var hardLineRows: [AdvancedSettingRow] {
         rows.filter(\.isHardLine)

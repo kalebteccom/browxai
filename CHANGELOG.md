@@ -26,6 +26,11 @@ surface" covers.
 
 ### Fixed
 
+- In the macOS app, the desktop app search fields keep what you type, with the caret and the focus, and filter as you type. The window redrew every three seconds and cleared them. An unchanged window, panel or menu is no longer redrawn, so an open pop-up menu or a press in progress survives a refresh.
+- The macOS app says what is running until it ends: the result line names a save, a restart, an authentication or a reload, and the service and `Start at login` switches stay where you put them, disabled. A setting's switch or an MCP client's button is enabled again only after the app has read the saved state back. Progress such as `Connecting...` shows only on the client and button you pressed.
+- A second click on `Add` in the desktop app lists, or on the setup wizard's command line install, no longer starts it twice. `Quit Browxai` during a service restart or a save waits for it to finish, so the service is not left stopped.
+- The macOS app reports failures it used to hide: a helper or permission request that fails in the setup wizard, setup progress that could not be saved, a copy that failed, and a settings page or link macOS could not open. An invalid website, scheme, plugin name or number of days comes back in its field with the reason, and Return submits the value.
+- Results in the macOS app no longer outlive what they describe. A refusal stays in the pane it happened in, a wizard step does not show the previous step's result, and `Service stopped` goes away when the service starts again.
 - The Windows app's Health pane shows a blocking finding's severity in the red status colour, and MCP Clients shows its error text in a defined colour. Both asked for a colour the app did not define. Rows inside a settings card no longer draw a second border.
 - Opening a second artifact in the replay player removes the first one's stage and listeners. A click on a network or console row during playback now lands, because a panel redraws only when its rows change.
 

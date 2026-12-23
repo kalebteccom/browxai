@@ -455,11 +455,54 @@ enum PendingAction: Equatable {
     case startHelper
     case stopHelper
     case requestPermissions
-    case mcpOperation
+    /// One client's config is being changed. Only that client's card says so.
+    case mcpOperation(McpClient, McpOperation)
+    case mcpJsonOperation(McpJsonClient, McpOperation)
     /// A confirmed write from the Capabilities pane.
     case capabilityWrite
     /// The system authentication sheet is up for a Capabilities pane change.
     case capabilityAuthentication
+    /// Reading the installed apps for the app picker.
+    case listApps
+    /// The wizard's "Command line tool" step is linking the command.
+    case commandLinkInstall
+    /// A Reload button: the pane's files and the service's answer are being read again.
+    case reload
+
+    /// True while quitting would leave the service stopped or a change half made.
+    var holdsQuit: Bool {
+        switch self {
+        case .daemonRestart, .capabilityWrite, .mcpOperation, .mcpJsonOperation, .commandLinkInstall: return true
+        default: return false
+        }
+    }
+
+    /// The result line's text until the action has a result.
+    var progressLine: String {
+        switch self {
+        case .daemonStart: return "Starting the Browxai service..."
+        case .daemonStop: return "Stopping the Browxai service..."
+        case .daemonRestart: return "Restarting the Browxai service..."
+        case .loginItemRegister: return "Turning on \(startAtLoginLabel)..."
+        case .loginItemUnregister: return "Turning off \(startAtLoginLabel)..."
+        case .startHelper: return "Starting the desktop helper..."
+        case .stopHelper: return "Stopping the desktop helper..."
+        case .requestPermissions: return "Asking macOS for permission..."
+        case .mcpOperation(let client, _): return "Changing the \(client.title) config..."
+        case .mcpJsonOperation(let client, _): return "Changing the \(client.title) config..."
+        case .capabilityWrite: return "Saving the change..."
+        case .capabilityAuthentication: return "Waiting for you to authenticate..."
+        case .listApps: return "Looking for installed apps..."
+        case .commandLinkInstall: return "Installing the browxai command..."
+        case .reload: return "Reading the settings again..."
+        }
+    }
+}
+
+/// The result line every surface shows: the last result, or what is running now.
+func visibleFeedback(_ feedback: ActionFeedback?, pendingAction: PendingAction?) -> ActionFeedback? {
+    if let feedback = feedback, !feedback.message.isEmpty { return feedback }
+    return pendingAction.map { ActionFeedback(message: $0.progressLine) }
 }
 
 struct ActionFeedback: Equatable {

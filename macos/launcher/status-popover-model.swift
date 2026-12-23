@@ -281,10 +281,16 @@ func buildPopoverModel(
         }
     }
 
-    // Master switch
-    var serviceOn = false
-    if case .running = snapshot.daemon { serviceOn = true }
-    let toggleAction: MenuRow.Action = serviceOn ? .daemonStop : .daemonStart
+    // Master switch. While a start or stop runs it stays, disabled, where the person put it.
+    var serviceRunning = false
+    if case .running = snapshot.daemon { serviceRunning = true }
+    let toggleAction: MenuRow.Action = serviceRunning ? .daemonStop : .daemonStart
+    let serviceOn: Bool
+    switch pendingAction {
+    case .daemonStart?: serviceOn = true
+    case .daemonStop?: serviceOn = false
+    default: serviceOn = serviceRunning
+    }
 
     var rows: [PopoverRow] = []
 
@@ -352,11 +358,18 @@ func buildPopoverModel(
     switch login {
     case .enabled, .notRegistered:
         let isOn = login == .enabled
+        let shownOn: Bool
+        let shownDetail: String
+        switch pendingAction {
+        case .loginItemRegister?: (shownOn, shownDetail) = (true, "Turning on...")
+        case .loginItemUnregister?: (shownOn, shownDetail) = (false, "Turning off...")
+        default: (shownOn, shownDetail) = (isOn, loginDetail)
+        }
         rows.append(
             PopoverRow(
-                title: startAtLoginLabel, detail: loginDetail, state: isOn ? .ok : .off,
+                title: startAtLoginLabel, detail: shownDetail, state: isOn ? .ok : .off,
                 actionTitle: nil, action: isOn ? .loginItemUnregister : .loginItemRegister, actionEnabled: !busy,
-                control: .toggle(isOn: isOn)))
+                control: .toggle(isOn: shownOn)))
     case .requiresApproval:
         rows.append(
             PopoverRow(

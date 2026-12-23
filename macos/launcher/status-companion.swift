@@ -192,6 +192,12 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
     private var lastDiagnostics: DiagnosticsPane?
     private var lastTools: ToolsPane?
     private var lastAdvanced: AdvancedPane?
+    /// A control was used, so it may show a state the models do not have.
+    private var controlTouched = false
+    private var isRendering = false
+    /// Kept across renders, so typed text, the caret and the focus survive a refresh.
+    private lazy var allowSearchField = makeSearchField(action: #selector(allowSearchChanged(_:)))
+    private lazy var banSearchField = makeSearchField(action: #selector(banSearchChanged(_:)))
 
     var isShown: Bool { window?.isVisible ?? false }
 
@@ -275,6 +281,21 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         tools: ToolsPane? = nil,
         advanced: AdvancedPane? = nil
     ) {
+        // The refresh runs every few seconds. Rebuilding an unchanged pane would close an open
+        // pop-up menu and drop a press in progress, a text selection and the keyboard focus.
+        let changed: Bool
+        switch selectedPane {
+        case .overview: changed = lastOverview != overview
+        case .permissions: changed = lastOverview == nil || lastCards != cards
+        case .capabilities: changed = lastCapabilities != capabilities || lastDesktopLists != desktopLists
+        case .approvals: changed = lastApprovals != approvals
+        case .sites: changed = lastSites != sites
+        case .diagnostics: changed = lastDiagnostics != diagnostics
+        case .tools: changed = lastTools != tools
+        case .mcpClients: changed = lastOverview == nil || lastMcpCards != mcpCards || lastSnippets != snippets
+        case .settings: changed = lastSettings != settings
+        case .advanced: changed = lastAdvanced != advanced
+        }
         lastOverview = overview
         lastCards = cards
         lastSnippets = snippets
@@ -288,21 +309,28 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         lastTools = tools
         lastAdvanced = advanced
         content.setStatus(overview.popover.feedback)
-        renderSelectedPane()
+        if changed || controlTouched { renderSelectedPane() }
     }
 
     @objc private func allowSearchChanged(_ sender: NSSearchField) {
-        onAllowSearchChange?(sender.stringValue)
+        // Taking the field out of the pane ends its editing, which can send its action again.
+        if !isRendering { onAllowSearchChange?(sender.stringValue) }
     }
 
     @objc private func banSearchChanged(_ sender: NSSearchField) {
-        onBanSearchChange?(sender.stringValue)
+        if !isRendering { onBanSearchChange?(sender.stringValue) }
     }
 
     /// A button or a switch. A switch reports the change it asks for: the controller confirms
-    /// or writes, and the next render puts the switch back if nothing changed.
+    /// or writes, and the render after it puts the switch back if nothing changed.
     @objc private func controlUsed(_ sender: Any) {
-        if let carrier = sender as? RowActionCarrying { onAction?(carrier.rowAction) }
+        if let carrier = sender as? RowActionCarrying { run(carrier.rowAction) }
+    }
+
+    private func run(_ action: MenuRow.Action) {
+        controlTouched = true
+        onAction?(action)
+        if controlTouched { renderSelectedPane() }
     }
 
     @objc private func advancedToggled(_ sender: Any?) {
@@ -314,12 +342,33 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         guard let popup = sender as? ActionPopUpButton else { return }
         let idx = popup.indexOfSelectedItem
         guard idx >= 0 && idx < popup.optionActions.count else { return }
-        onAction?(popup.optionActions[idx])
+        // Choosing the value that is already set asks for nothing.
+        guard idx != popup.shownIndex else { return }
+        run(popup.optionActions[idx])
     }
 
     // MARK: - Panes
 
     private func renderSelectedPane() {
+        let fields = [allowSearchField, banSearchField]
+        let editing = fields.first { $0.currentEditor() != nil }
+        let editor = editing?.currentEditor() as? NSTextView
+        // A character is being composed (Japanese, an accent). Rebuilding would lose it, and the
+        // next refresh draws the pane.
+        if let editor = editor, editor.hasMarkedText(), selectedPane == .capabilities {
+            controlTouched = true
+            return
+        }
+        let caret = editor?.selectedRange()
+        controlTouched = false
+        isRendering = true
+        defer {
+            isRendering = false
+            if let field = editing, field.window != nil {
+                field.window?.makeFirstResponder(field)
+                if let caret = caret { field.currentEditor()?.selectedRange = caret }
+            }
+        }
         let doc = content.document
         for sub in doc.subviews { sub.removeFromSuperview() }
         let stack = NSStackView()
@@ -700,17 +749,22 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         return iconView
     }
 
-    private func searchField(value: String, placeholder: String, label: String, action: Selector) -> NSSearchField {
+    /// Filters as the person types.
+    private func makeSearchField(action: Selector) -> NSSearchField {
         let field = NSSearchField()
-        field.stringValue = value
-        field.placeholderString = placeholder
-        field.sendsWholeSearchString = true
+        field.sendsSearchStringImmediately = true
         field.controlSize = .small
         field.target = self
         field.action = action
-        field.setAccessibilityLabel("\(placeholder): \(label)")
         field.translatesAutoresizingMaskIntoConstraints = false
         field.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        return field
+    }
+
+    private func searchField(_ field: NSSearchField, value: String, placeholder: String, label: String) -> NSSearchField {
+        if field.stringValue != value { field.stringValue = value }
+        field.placeholderString = placeholder
+        field.setAccessibilityLabel("\(placeholder): \(label)")
         return field
     }
 
@@ -729,8 +783,8 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         addSectionHeader(
             stack, lists.allowTitle, text: "\(lists.allowSubtitle) \(lists.allowRuleText)",
             control: lists.totalAllowCount == 0 ? nil : searchField(
-                value: lists.allowSearch, placeholder: lists.searchPlaceholder, label: lists.allowTitle,
-                action: #selector(allowSearchChanged(_:))),
+                allowSearchField, value: lists.allowSearch, placeholder: lists.searchPlaceholder,
+                label: lists.allowTitle),
             width: width)
         if let banner = lists.sealBanner {
             stack.addArrangedSubview(makeGroupedCard(width: width) { inner in
@@ -760,8 +814,8 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         addSectionHeader(
             stack, lists.banTitle, text: "\(lists.banSubtitle) \(lists.builtInBanSummary)",
             control: lists.totalBanCount == 0 ? nil : searchField(
-                value: lists.banSearch, placeholder: lists.searchPlaceholder, label: lists.banTitle,
-                action: #selector(banSearchChanged(_:))),
+                banSearchField, value: lists.banSearch, placeholder: lists.searchPlaceholder,
+                label: lists.banTitle),
             width: width)
         stack.addArrangedSubview(makeGroupedCard(width: width) { inner in
             guard !lists.banRows.isEmpty else {
@@ -809,7 +863,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
     private func fillAdvanced(_ stack: NSStackView, _ pane: AdvancedPane, width: CGFloat) {
         addIntro(
             stack, "The settings the Browxai service started with, plus saved config overrides. You can't change them here. Secret settings show only whether they are set.",
-            reload: CompanionButton(title: "Reload", action: .reloadAdvanced, enabled: true), width: width)
+            reload: CompanionButton(title: "Reload", action: .reloadAdvanced, enabled: !pane.busy), width: width)
         addNotices(stack, pane.notices, width: width)
 
         let header = pane.header
@@ -922,7 +976,10 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
         let popup = ActionPopUpButton(frame: .zero, pullsDown: false)
         popup.optionActions = row.options.map(\.action)
         for opt in row.options { popup.addItem(withTitle: opt.title) }
-        if let idx = row.options.firstIndex(where: { $0.value == row.selectedValue }) { popup.selectItem(at: idx) }
+        if let idx = row.options.firstIndex(where: { $0.value == row.selectedValue }) {
+            popup.selectItem(at: idx)
+            popup.shownIndex = idx
+        }
         popup.isEnabled = row.enabled
         popup.target = self
         popup.action = #selector(popUpChanged(_:))
@@ -974,10 +1031,13 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
 
 private final class ActionPopUpButton: NSPopUpButton {
     var optionActions: [MenuRow.Action] = []
+    /// The option the setting holds, -1 when its value is none of them.
+    var shownIndex = -1
 }
 
 /// Ask for one value: an origin, a URL scheme, a plugin name or a number of days.
-/// Returns the entered string when confirmed, or nil when cancelled.
+/// Returns the entered string when confirmed, or nil when cancelled. Return adds the text:
+/// every caller asks for confirmation before it writes.
 func promptForTextEntry(
     title: String,
     body: String,
@@ -989,8 +1049,10 @@ func promptForTextEntry(
     let alert = NSAlert()
     alert.messageText = title
     alert.informativeText = body
-    alert.addButton(withTitle: cancelLabel)
-    alert.addButton(withTitle: confirmLabel)
+    let cancel = alert.addButton(withTitle: cancelLabel)
+    let confirm = alert.addButton(withTitle: confirmLabel)
+    cancel.keyEquivalent = "\u{1b}"
+    confirm.keyEquivalent = "\r"
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
     field.placeholderString = placeholder
     field.stringValue = initialValue

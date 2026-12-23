@@ -465,6 +465,9 @@ export const EN = {
   "wizard.badge.optional": "Optional",
   "wizard.action.copy": "Copy",
   "wizard.action.copied": "Copied to the clipboard",
+  "wizard.action.copy-failed": "Couldn't copy to the clipboard. Try again.",
+  "wizard.record.save-failed":
+    "Couldn't save your setup progress. You can go on, but Browxai may ask again next time.",
   "wizard.step.welcome": "Welcome",
   "wizard.step.service": "Service",
   "wizard.step.clients": "Connect your AI tool",
@@ -515,6 +518,7 @@ export const EN = {
     "Some answers and settings ask for Touch ID, Apple Watch, or your Mac password.",
   "wizard.consent.show-example": "Show an example",
   "wizard.consent.save-failed": "The settings change could not be saved. Nothing was changed.",
+  "wizard.consent.saving": "Saving your choice...",
   "wizard.example.sample-session": "Example assistant",
   "wizard.example.sample-summary": "Open Notes to read your meeting checklist",
   "wizard.example.sample-app": "Notes",

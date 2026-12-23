@@ -329,7 +329,7 @@ func buildMcpClientCards(
         func button(_ title: String, _ op: McpOperation, enabled: Bool) -> McpClientButton {
             McpClientButton(title: title, action: .mcpOperation(client, op), enabled: enabled)
         }
-        let running = pendingAction == .mcpOperation
+        func running(_ op: McpOperation) -> Bool { pendingAction == .mcpOperation(client, op) }
         switch mcpClientStatus(detection, wrapperPath: wrapperPath) {
         case .notInstalled:
             return McpClientCard(
@@ -343,27 +343,27 @@ func buildMcpClientCards(
                 : "Adds Browxai to \(client.configFileLabel)."
             return McpClientCard(
                 id: "cli-" + client.binaryName, title: client.title, state: .unknown, headline: "Not connected", detail: detail,
-                buttons: [button(running ? "Connecting..." : "Connect", .add, enabled: canAdd)])
+                buttons: [button(running(.add) ? "Connecting..." : "Connect", .add, enabled: canAdd)])
         case .connected:
             return McpClientCard(
                 id: "cli-" + client.binaryName, title: client.title, state: .ok, headline: "Connected",
                 detail: mcpConnectedDetail(client.configFileLabel),
-                buttons: [button(running ? "Removing..." : "Remove", .remove, enabled: canWrite && !busy)])
+                buttons: [button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: canWrite && !busy)])
         case .ownServer:
             return McpClientCard(
                 id: "cli-" + client.binaryName, title: client.title, state: .warning, headline: "Runs its own server",
                 detail: mcpOwnServerDetail(client.title),
                 buttons: [
-                    button(running ? "Updating..." : "Update", .update, enabled: canAdd),
-                    button("Remove", .remove, enabled: canWrite && !busy),
+                    button(running(.update) ? "Updating..." : "Update", .update, enabled: canAdd),
+                    button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: canWrite && !busy),
                 ])
         case .differentPath(let path):
             return McpClientCard(
                 id: "cli-" + client.binaryName, title: client.title, state: .warning, headline: "Connected to a different launcher",
                 detail: "Currently points at \(path).",
                 buttons: [
-                    button(running ? "Updating..." : "Update", .update, enabled: canAdd),
-                    button("Remove", .remove, enabled: canWrite && !busy),
+                    button(running(.update) ? "Updating..." : "Update", .update, enabled: canAdd),
+                    button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: canWrite && !busy),
                 ])
         }
     }
@@ -388,7 +388,7 @@ func buildMcpJsonClientCards(
         func button(_ title: String, _ op: McpOperation, enabled: Bool) -> McpClientButton {
             McpClientButton(title: title, action: .mcpJsonOperation(client, op), enabled: enabled)
         }
-        let running = pendingAction == .mcpOperation
+        func running(_ op: McpOperation) -> Bool { pendingAction == .mcpJsonOperation(client, op) }
         switch mcpJsonStatus(detection, wrapperPath: wrapperPath) {
         case .notInstalled:
             // A client that is only offered when it is detected gets no "Not found" card at all.
@@ -401,8 +401,8 @@ func buildMcpJsonClientCards(
                 id: id, title: client.title, state: .warning, headline: "Switched off",
                 detail: "The browxai entry in \(client.configFileLabel) is disabled, so \(client.title) does not run it.",
                 buttons: [
-                    button(running ? "Enabling..." : "Enable", .update, enabled: canAdd),
-                    button("Remove", .remove, enabled: !busy),
+                    button(running(.update) ? "Enabling..." : "Enable", .update, enabled: canAdd),
+                    button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: !busy),
                 ])
         case .unreadable(let reason):
             return McpClientCard(
@@ -415,27 +415,27 @@ func buildMcpJsonClientCards(
                 : "Adds Browxai to \(client.configFileLabel). A backup is saved first."
             return McpClientCard(
                 id: id, title: client.title, state: .unknown, headline: "Not connected", detail: detail,
-                buttons: [button(running ? "Connecting..." : "Connect", .add, enabled: canAdd)])
+                buttons: [button(running(.add) ? "Connecting..." : "Connect", .add, enabled: canAdd)])
         case .connected:
             return McpClientCard(
                 id: id, title: client.title, state: .ok, headline: "Connected",
                 detail: mcpConnectedDetail(client.configFileLabel),
-                buttons: [button(running ? "Removing..." : "Remove", .remove, enabled: !busy)])
+                buttons: [button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: !busy)])
         case .ownServer:
             return McpClientCard(
                 id: id, title: client.title, state: .warning, headline: "Runs its own server",
                 detail: mcpOwnServerDetail(client.title) + " A backup is saved first.",
                 buttons: [
-                    button(running ? "Updating..." : "Update", .update, enabled: canAdd),
-                    button("Remove", .remove, enabled: !busy),
+                    button(running(.update) ? "Updating..." : "Update", .update, enabled: canAdd),
+                    button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: !busy),
                 ])
         case .differentPath(let path):
             return McpClientCard(
                 id: id, title: client.title, state: .warning, headline: "Connected to a different launcher",
                 detail: "Currently points at \(path).",
                 buttons: [
-                    button(running ? "Updating..." : "Update", .update, enabled: canAdd),
-                    button("Remove", .remove, enabled: !busy),
+                    button(running(.update) ? "Updating..." : "Update", .update, enabled: canAdd),
+                    button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: !busy),
                 ])
         }
     }

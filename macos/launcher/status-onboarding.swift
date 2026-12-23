@@ -193,6 +193,8 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
     private var strings: AppStrings = .mainBundle
     private var languageOptions: [AppWizardLanguageChoice] = AppWizardLanguageChoice.allCases
     private var exampleSheetController: AppWizardExampleSheetController?
+    /// A control was used, so it may show a state the view model does not have.
+    private var controlTouched = false
 
     var isShown: Bool { window?.isVisible ?? false }
 
@@ -230,11 +232,16 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
         commandLinkStepModel: CommandLinkStepModel?,
         strings: AppStrings = .mainBundle
     ) {
+        // The refresh runs every few seconds. Rebuilding an unchanged step would close the
+        // language menu and drop a press in progress and the keyboard focus.
+        let title = strings.text("wizard.window.title")
+        let changed = self.viewModel != viewModel || self.commandLinkStepModel != commandLinkStepModel
+            || window?.title != title
         self.viewModel = viewModel
         self.commandLinkStepModel = commandLinkStepModel
         self.strings = strings
-        window?.title = strings.text("wizard.window.title")
-        if isShown {
+        window?.title = title
+        if isShown && (changed || controlTouched) {
             render()
         }
     }
@@ -331,6 +338,7 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func render() {
+        controlTouched = false
         for sub in scrollDocument.subviews { sub.removeFromSuperview() }
         for sub in footer.arrangedSubviews {
             footer.removeArrangedSubview(sub)
@@ -360,6 +368,10 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
 
         if let resumeNotice = vm.resumeNotice, !resumeNotice.isEmpty {
             stack.addArrangedSubview(makeWrappedLabel(resumeNotice, size: 12, width: contentWidth))
+        }
+
+        if let failure = vm.recordFailure {
+            stack.addArrangedSubview(makeNoticeRow(failure, width: contentWidth))
         }
 
         switch vm.content {
@@ -495,6 +507,7 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
         let desktopTitle = strings.text("wizard.consent.desktop-title")
         let desktop = NSSwitch()
         desktop.state = c.desktopAppsEnabled ? .on : .off
+        desktop.isEnabled = !c.isSaving
         desktop.target = self
         desktop.action = #selector(desktopAppsSwitchChanged(_:))
         desktop.setAccessibilityLabel(desktopTitle)
@@ -515,7 +528,9 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
                     width: inner),
             ]
         })
-        if let feedback = c.feedback, !feedback.isEmpty {
+        if c.isSaving {
+            addFeedback(stack, c.feedback, width: width)
+        } else if let feedback = c.feedback, !feedback.isEmpty {
             stack.addArrangedSubview(makeNoticeRow(feedback, width: width))
         }
     }
@@ -553,6 +568,7 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
             }
         })
 
+        addFeedback(stack, p.feedback, width: width)
         if p.needsPolling {
             stack.addArrangedSubview(
                 makeWrappedLabel(strings.text("wizard.permissions.polling-note"), size: 11, width: width))
@@ -695,11 +711,18 @@ final class AppWizardWindowController: NSWindowController, NSWindowDelegate {
     @objc private func languageChanged(_ sender: NSPopUpButton) {
         let idx = sender.indexOfSelectedItem
         guard idx >= 0, idx < languageOptions.count else { return }
-        onSelectLanguage?(languageOptions[idx])
+        run { onSelectLanguage?(languageOptions[idx]) }
     }
 
     @objc private func desktopAppsSwitchChanged(_ sender: NSSwitch) {
-        onToggleDesktopAppsDraft?(sender.state == .on)
+        run { onToggleDesktopAppsDraft?(sender.state == .on) }
+    }
+
+    /// Run a change, then put the control back when the change did not redraw the step.
+    private func run(_ change: () -> Void) {
+        controlTouched = true
+        change()
+        if controlTouched { render() }
     }
 
     @objc private func showExampleClicked(_ sender: Any?) {

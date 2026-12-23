@@ -19,13 +19,13 @@ namespace Browxai.Core;
 /// </summary>
 public sealed class AppStrings
 {
-    public const int KeyCount = 1356;
+    public const int KeyCount = 1359;
 
     /// <summary>
     /// Maps each original catalog ID to its MakePRI-safe .resw &lt;data name="..."&gt; key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToReswKey =
-        new Dictionary<string, string>(1356, StringComparer.Ordinal)
+        new Dictionary<string, string>(1359, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor.install.node-too-old.title",
             ["doctor.install.node-too-old.body"] = "doctor.install.node-too-old.body",
@@ -189,6 +189,8 @@ public sealed class AppStrings
             ["wizard.badge.optional"] = "wizard.badge.optional",
             ["wizard.action.copy"] = "wizard.action.copy",
             ["wizard.action.copied"] = "wizard.action.copied",
+            ["wizard.action.copy-failed"] = "wizard.action.copy-failed",
+            ["wizard.record.save-failed"] = "wizard.record.save-failed",
             ["wizard.step.welcome"] = "wizard.step.welcome",
             ["wizard.step.service"] = "wizard.step.service",
             ["wizard.step.clients"] = "wizard.step.clients",
@@ -231,6 +233,7 @@ public sealed class AppStrings
             ["wizard.consent.approvals-line-2"] = "wizard.consent.approvals-line-2",
             ["wizard.consent.show-example"] = "wizard.consent.show-example",
             ["wizard.consent.save-failed"] = "wizard.consent.save-failed",
+            ["wizard.consent.saving"] = "wizard.consent.saving",
             ["wizard.example.sample-session"] = "wizard.example.sample-session",
             ["wizard.example.sample-summary"] = "wizard.example.sample-summary",
             ["wizard.example.sample-app"] = "wizard.example.sample-app",
@@ -1389,7 +1392,7 @@ public sealed class AppStrings
     /// Maps each original catalog ID to its MRT Core ResourceLoader.GetString(...) forward-slash key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToResourceLoaderKey =
-        new Dictionary<string, string>(1356, StringComparer.Ordinal)
+        new Dictionary<string, string>(1359, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor/install/node-too-old/title",
             ["doctor.install.node-too-old.body"] = "doctor/install/node-too-old/body",
@@ -1553,6 +1556,8 @@ public sealed class AppStrings
             ["wizard.badge.optional"] = "wizard/badge/optional",
             ["wizard.action.copy"] = "wizard/action/copy",
             ["wizard.action.copied"] = "wizard/action/copied",
+            ["wizard.action.copy-failed"] = "wizard/action/copy-failed",
+            ["wizard.record.save-failed"] = "wizard/record/save-failed",
             ["wizard.step.welcome"] = "wizard/step/welcome",
             ["wizard.step.service"] = "wizard/step/service",
             ["wizard.step.clients"] = "wizard/step/clients",
@@ -1595,6 +1600,7 @@ public sealed class AppStrings
             ["wizard.consent.approvals-line-2"] = "wizard/consent/approvals-line-2",
             ["wizard.consent.show-example"] = "wizard/consent/show-example",
             ["wizard.consent.save-failed"] = "wizard/consent/save-failed",
+            ["wizard.consent.saving"] = "wizard/consent/saving",
             ["wizard.example.sample-session"] = "wizard/example/sample-session",
             ["wizard.example.sample-summary"] = "wizard/example/sample-summary",
             ["wizard.example.sample-app"] = "wizard/example/sample-app",
@@ -2763,7 +2769,7 @@ public sealed class AppStrings
     /// Always matches windows/Browxai.App/Strings/en-US/Resources.resw 1:1.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> EnglishFallbackTable =
-        new Dictionary<string, string>(1356, StringComparer.Ordinal)
+        new Dictionary<string, string>(1359, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "Node is too old",
             ["doctor.install.node-too-old.body"] = "browxai needs Node 22 or later.",
@@ -2927,6 +2933,8 @@ public sealed class AppStrings
             ["wizard.badge.optional"] = "Optional",
             ["wizard.action.copy"] = "Copy",
             ["wizard.action.copied"] = "Copied to the clipboard",
+            ["wizard.action.copy-failed"] = "Couldn't copy to the clipboard. Try again.",
+            ["wizard.record.save-failed"] = "Couldn't save your setup progress. You can go on, but Browxai may ask again next time.",
             ["wizard.step.welcome"] = "Welcome",
             ["wizard.step.service"] = "Service",
             ["wizard.step.clients"] = "Connect your AI tool",
@@ -2969,6 +2977,7 @@ public sealed class AppStrings
             ["wizard.consent.approvals-line-2"] = "Some answers and settings ask for Touch ID, Apple Watch, or your Mac password.",
             ["wizard.consent.show-example"] = "Show an example",
             ["wizard.consent.save-failed"] = "The settings change could not be saved. Nothing was changed.",
+            ["wizard.consent.saving"] = "Saving your choice...",
             ["wizard.example.sample-session"] = "Example assistant",
             ["wizard.example.sample-summary"] = "Open Notes to read your meeting checklist",
             ["wizard.example.sample-app"] = "Notes",

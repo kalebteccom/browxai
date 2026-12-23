@@ -546,6 +546,12 @@
   <data name="wizard.action.copied" xml:space="preserve">
     <value>Copied to the clipboard</value>
   </data>
+  <data name="wizard.action.copy-failed" xml:space="preserve">
+    <value>Couldn't copy to the clipboard. Try again.</value>
+  </data>
+  <data name="wizard.record.save-failed" xml:space="preserve">
+    <value>Couldn't save your setup progress. You can go on, but Browxai may ask again next time.</value>
+  </data>
   <data name="wizard.step.welcome" xml:space="preserve">
     <value>Welcome</value>
   </data>
@@ -671,6 +677,9 @@
   </data>
   <data name="wizard.consent.save-failed" xml:space="preserve">
     <value>The settings change could not be saved. Nothing was changed.</value>
+  </data>
+  <data name="wizard.consent.saving" xml:space="preserve">
+    <value>Saving your choice...</value>
   </data>
   <data name="wizard.example.sample-session" xml:space="preserve">
     <value>Example assistant</value>

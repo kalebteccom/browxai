@@ -86,14 +86,17 @@ func promptForInstalledAppPicker(
     let alert = NSAlert()
     alert.messageText = title
     alert.informativeText = body
-    alert.addButton(withTitle: cancelLabel)
+    let cancel = alert.addButton(withTitle: cancelLabel)
     guard !candidates.isEmpty else {
         alert.informativeText = strings.text("settings.desktopApps.pickerEmpty")
         NSApp.activate(ignoringOtherApps: true)
         _ = alert.runModal()
         return nil
     }
-    alert.addButton(withTitle: confirmLabel)
+    // Return takes the chosen app: the caller asks for confirmation before it writes.
+    let confirm = alert.addButton(withTitle: confirmLabel)
+    cancel.keyEquivalent = "\u{1b}"
+    confirm.keyEquivalent = "\r"
 
     let width: CGFloat = 340
     let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: width, height: 28), pullsDown: false)

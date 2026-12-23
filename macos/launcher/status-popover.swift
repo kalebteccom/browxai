@@ -2,7 +2,7 @@
 //
 // Renders a PopoverModel: header with the mark, headline and the background service
 // switch, one row per component, an optional feedback line, and a footer. The view
-// holds no state of its own; every refresh rebuilds the stack from the model.
+// holds no state of its own; a refresh rebuilds the stack when the model changed.
 
 import AppKit
 import Foundation
@@ -297,6 +297,8 @@ final class StatusPopoverViewController: NSViewController {
 
     private let root = NSStackView()
     private var currentModel: PopoverModel?
+    /// A control was used, so it may show a state the model does not have.
+    private var controlTouched = false
 
     override func loadView() {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: statusPopoverWidth, height: 200))
@@ -318,6 +320,10 @@ final class StatusPopoverViewController: NSViewController {
     }
 
     func update(_ model: PopoverModel) {
+        // The refresh runs every few seconds. Rebuilding an unchanged panel would drop a press
+        // in progress and the keyboard focus.
+        guard controlTouched || model != currentModel else { return }
+        controlTouched = false
         currentModel = model
         _ = view  // force loadView
         for v in root.arrangedSubviews {
@@ -437,11 +443,18 @@ final class StatusPopoverViewController: NSViewController {
 
     @objc private func serviceSwitchChanged(_ sender: NSSwitch) {
         guard let model = currentModel else { return }
-        onAction?(model.serviceToggleAction)
+        run(model.serviceToggleAction)
     }
 
     @objc private func rowButtonClicked(_ sender: Any) {
-        if let carrier = sender as? RowActionCarrying { onAction?(carrier.rowAction) }
+        if let carrier = sender as? RowActionCarrying { run(carrier.rowAction) }
+    }
+
+    /// Run an action, then put a switch back when the action did not redraw the panel.
+    private func run(_ action: MenuRow.Action) {
+        controlTouched = true
+        onAction?(action)
+        if controlTouched, let model = currentModel { update(model) }
     }
 }
 

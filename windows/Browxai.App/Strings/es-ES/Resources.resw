@@ -546,6 +546,12 @@
   <data name="wizard.action.copied" xml:space="preserve">
     <value>Copiado al portapapeles</value>
   </data>
+  <data name="wizard.action.copy-failed" xml:space="preserve">
+    <value>No se pudo copiar al portapapeles. Inténtalo de nuevo.</value>
+  </data>
+  <data name="wizard.record.save-failed" xml:space="preserve">
+    <value>No se pudo guardar el progreso de la configuración. Puedes seguir, pero Browxai puede volver a preguntarte la próxima vez.</value>
+  </data>
   <data name="wizard.step.welcome" xml:space="preserve">
     <value>Bienvenida</value>
   </data>
@@ -671,6 +677,9 @@
   </data>
   <data name="wizard.consent.save-failed" xml:space="preserve">
     <value>No se pudo guardar el cambio de ajustes. No se cambió nada.</value>
+  </data>
+  <data name="wizard.consent.saving" xml:space="preserve">
+    <value>Guardando tu elección...</value>
   </data>
   <data name="wizard.example.sample-session" xml:space="preserve">
     <value>Asistente de ejemplo</value>
