@@ -246,6 +246,7 @@ public sealed partial class BrowserPane : UserControl
             timeoutRow, _saveTimeoutBtn,
             deviceRow, _saveDeviceBtn,
             vpInputs, _saveViewportBtn));
+        SettingsPaneHelpers.TrackDraft(_channelBox, () => PendingStateChanged?.Invoke());
     }
 
     public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session)

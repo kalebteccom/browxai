@@ -152,6 +152,10 @@ public sealed partial class PhonesPane : UserControl
             (item, cur) => StageListAdd("phones.androidDeviceUrlSchemes", cur, item),
             (item, cur) => StageListRemove("phones.androidDeviceUrlSchemes", cur, item));
         SectionsPanel.Children.Add(_androidSchemesEditor.RootCard);
+        foreach (var box in _limitBoxes.Values.Append(_androidSerialBox).Append(_androidAppIdBox))
+        {
+            SettingsPaneHelpers.TrackDraft(box, () => PendingStateChanged?.Invoke());
+        }
     }
 
     public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session)

@@ -32,6 +32,17 @@ public sealed class ViewStateModelTests
     }
 
     [Theory]
+    [InlineData(true, true, null, null, true)]
+    [InlineData(true, false, "9222", "", true)]
+    [InlineData(true, false, "", "9222", true)]
+    [InlineData(true, false, "9222", "9222", false)]
+    [InlineData(true, false, "9222", null, false)]
+    [InlineData(false, true, "9222", "", false)]
+    public void Apply_Enables_For_Staged_Or_Typed_Edits(
+        bool canMutate, bool hasPending, string? focusedText, string? textAtFocus, bool expected) =>
+        Assert.Equal(expected, SettingsDraftModel.CanApply(canMutate, hasPending, focusedText, textAtFocus));
+
+    [Theory]
     [InlineData("10", "10", "20", "20")]
     [InlineData("15", "10", "10", "15")]
     [InlineData("15", "10", "15", "15")]

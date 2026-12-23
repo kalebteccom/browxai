@@ -168,6 +168,10 @@ public sealed partial class CredentialsPane : UserControl
             LocalizedAppStrings.Render(_strings, "windows.settings.credentials.secrets-section"),
             LocalizedAppStrings.Render(_strings, "windows.settings.credentials.secrets-presence-note"),
             _secretsPresencePanel));
+        foreach (var box in new[] { _originsBox, _oathtoolBinBox, _onePasswordBinBox, _bitwardenBinBox, _lastpassBinBox, _captchaApiBaseBox, _captchaPollMsBox, _captchaTimeoutMsBox })
+        {
+            SettingsPaneHelpers.TrackDraft(box, () => PendingStateChanged?.Invoke());
+        }
     }
 
     public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session)

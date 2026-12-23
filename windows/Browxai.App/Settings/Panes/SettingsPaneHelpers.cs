@@ -221,6 +221,21 @@ internal static class SettingsPaneHelpers
         return (panel, box);
     }
 
+    /// <summary>
+    /// For a box that stages on lost focus: reports typing so Apply enables before focus moves.
+    /// The text held at focus is kept in <see cref="FrameworkElement.Tag"/>. Subscribe after the
+    /// staging handler, so the final report sees the staged result.
+    /// </summary>
+    public static void TrackDraft(TextBox box, Action changed)
+    {
+        box.GotFocus += (_, _) => box.Tag = box.Text;
+        box.TextChanged += (_, _) =>
+        {
+            if (box.FocusState != FocusState.Unfocused) changed();
+        };
+        box.LostFocus += (_, _) => changed();
+    }
+
     public static (StackPanel Row, ComboBox Combo) MakeComboRow(
         string title,
         string? hint,

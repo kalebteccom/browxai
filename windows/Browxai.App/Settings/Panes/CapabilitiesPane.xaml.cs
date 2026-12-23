@@ -199,6 +199,9 @@ public sealed partial class CapabilitiesPane : UserControl
         var stage = _session.StageCapabilities(ordered);
         if (!stage.Accepted)
         {
+            _suppressEvents = true;
+            if (_toggles.TryGetValue(capabilityName, out var rejected)) rejected.IsOn = !isOn;
+            _suppressEvents = false;
             SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, stage.ErrorCode), isWarningOrError: true);
             return;
         }

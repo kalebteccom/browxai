@@ -123,6 +123,10 @@ public sealed partial class AttachPane : UserControl
             LocalizedAppStrings.Render(_strings, "windows.settings.attach.android-section"),
             null,
             serialRow, webviewRow, targetIdRow, targetUrlRow));
+        foreach (var box in new[] { _cdpEndpointBox, _poolMaxBox, _leaseTtlBox, _androidSerialBox, _androidWebviewBox, _androidTargetIdBox, _androidTargetUrlBox })
+        {
+            SettingsPaneHelpers.TrackDraft(box, () => PendingStateChanged?.Invoke());
+        }
     }
 
     public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session)

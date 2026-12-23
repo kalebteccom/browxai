@@ -139,7 +139,15 @@ public sealed partial class ApprovalsPane : UserControl
 
         ValidationText.Text = string.Empty;
         var ordered = HookRows.Select(r => r.HookId).Where(active.Contains).ToList();
-        if (_session.StageSetting("approvals.confirmRequired", SettingValue.FromStringList(ordered)).Accepted)
-            PendingStateChanged?.Invoke();
+        var stage = _session.StageSetting("approvals.confirmRequired", SettingValue.FromStringList(ordered));
+        if (!stage.Accepted)
+        {
+            _suppressEvents = true;
+            toggle.IsOn = !toggle.IsOn;
+            _suppressEvents = false;
+            ValidationText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, stage.ErrorCode);
+            return;
+        }
+        PendingStateChanged?.Invoke();
     }
 }

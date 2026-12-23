@@ -74,6 +74,10 @@ public sealed partial class StoragePane : UserControl
             profRow,
             SettingsPaneHelpers.MakeRiskText(extRisk),
             extRow));
+        foreach (var box in new[] { _workspaceBox, _profileBox, _extensionsBox })
+        {
+            SettingsPaneHelpers.TrackDraft(box, () => PendingStateChanged?.Invoke());
+        }
     }
 
     public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session)

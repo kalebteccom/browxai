@@ -70,6 +70,7 @@ public sealed partial class DiagnosticsPane : UserControl
             null,
             _logPathText,
             _openExplorerButton));
+        SettingsPaneHelpers.TrackDraft(_retentionBox, () => PendingStateChanged?.Invoke());
     }
 
     public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session)

@@ -12,6 +12,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Windows.Graphics;
 using WinRT.Interop;
 
@@ -419,8 +420,10 @@ public sealed partial class SettingsWindow : Window
         var canMutate = _session is { CanMutate: true } && _snapshot is { IsFallbackRead: false };
         var diffs = _session?.BuildDiffSummary(_strings, DoctorFindingPlatform.Windows, _bridge.SelfIdentity) ?? [];
         var hasPending = _session is { HasPendingChanges: true };
-        ApplyButton.IsEnabled = canMutate && hasPending;
-        DiscardButton.IsEnabled = canMutate && hasPending;
+        var focused = RootGrid.XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as TextBox : null;
+        var canApply = SettingsDraftModel.CanApply(canMutate, hasPending, focused?.Text, focused?.Tag as string);
+        ApplyButton.IsEnabled = canApply;
+        DiscardButton.IsEnabled = canApply;
         if (!hasPending) { PendingSummaryText.Text = string.Empty; return; }
 
         var count = Math.Max(1, diffs.Count);

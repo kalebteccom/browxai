@@ -28,6 +28,19 @@ public sealed class BusyRenderGate
     }
 }
 
+/// <summary>Footer rule for edits that are not yet in the edit session.</summary>
+public static class SettingsDraftModel
+{
+    /// <summary>
+    /// A focused field whose text differs from what it held at focus counts as an edit: it stages
+    /// when the click on Apply or Discard moves focus.
+    /// </summary>
+    public static bool CanApply(bool canMutate, bool hasPending, string? focusedText, string? textAtFocus) =>
+        canMutate
+        && (hasPending
+            || (textAtFocus is not null && !string.Equals(focusedText, textAtFocus, System.StringComparison.Ordinal)));
+}
+
 /// <summary>Rebinding rule for a text field that is saved by its own button.</summary>
 public static class DraftTextModel
 {
