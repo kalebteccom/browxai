@@ -43,6 +43,10 @@ export interface SerialiseOptions {
   maskText?: (text: string) => string;
 }
 
+/** The most characters of a test id on a row. A page can put any text in the
+ *  attribute. A cut one ends in `…` and does not work as a selector. */
+const MAX_TEST_ID_LEN = 80;
+
 /** Render an A11yNode tree to the compact `role "name" [ref=eN] [state]` form. */
 export function serialise(root: A11yNode, opts: SerialiseOptions = {}): string {
   const indent = opts.indent ?? "  ";
@@ -305,7 +309,7 @@ function formatNode(
   // the agent can transcribe it directly. Falls back to `data-testid` when the source
   // didn't tell us which attr matched.
   const tid = node.testId
-    ? ` [${node.testIdAttr ?? "data-testid"}=${JSON.stringify(cleanPageText(o.maskText(node.testId)))}]`
+    ? ` [${node.testIdAttr ?? "data-testid"}=${JSON.stringify(truncate(cleanPageText(o.maskText(node.testId)), MAX_TEST_ID_LEN))}]`
     : "";
   const src = node.source === "dom" ? " [from-dom]" : node.source === "both" ? " [from-both]" : "";
   return `${pad}${node.role}${nm} [ref=${node.ref}]${tid}${src}${fmtState(node, o.maskText)}`;

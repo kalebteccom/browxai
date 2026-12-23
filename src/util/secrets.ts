@@ -126,6 +126,12 @@ export class SecretRegistry {
     return this.byName.size;
   }
 
+  /** True when a registered value holds a character outside ASCII, whose UTF-8
+   *  bytes a mask over Latin-1 text does not match. */
+  hasNonAsciiValue(): boolean {
+    return [...this.byName.values()].some((e) => /[\u0080-\uffff]/.test(e.value));
+  }
+
   /** The longest form the mask matches, less one; 0 when nothing is
    *  registered. A value that starts before a cut at `n` ends before
    *  `n + maskSlack()`, so a sink that masks `n + maskSlack()` characters

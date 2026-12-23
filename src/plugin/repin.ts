@@ -1,0 +1,70 @@
+// Writes a plugin's pin into the lock after `browxai plugin install`, `upgrade` or
+// `sync` ran the package manager. The manager does not notice a file edited inside an
+// installed package, so a new hash at an unchanged version is an edit nobody
+// installed. It is kept out of the lock until the operator passes ACCEPT_CHANGED_FLAG.
+
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { isFileInstall } from "./content-pin.js";
+import { type LockEntry, type LockFile, sha256OfPackage } from "./lock-store.js";
+import { readRegistryIntegrity } from "./registry-integrity.js";
+import type { PluginPaths } from "./resolver.js";
+
+export const ACCEPT_CHANGED_FLAG = "--accept-changed";
+
+/** Pin entry for `plugins-lock.json`: the installed version and content hash. */
+function pinEntry(paths: PluginPaths, name: string, source: string): LockEntry | null {
+  const pkgRoot = join(paths.nodeModulesDir, name);
+  const pkgJsonPath = join(pkgRoot, "package.json");
+  if (!existsSync(pkgJsonPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as { version?: string };
+    const version = parsed.version ?? "0.0.0";
+    const integrity = readRegistryIntegrity(paths.installDir, name, version);
+    return {
+      name,
+      version,
+      source,
+      contentSha256: sha256OfPackage(pkgRoot),
+      ...(integrity ? { integrity } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface RepinResult {
+  /** The entry on disk now, or null when the package is not installed. */
+  readonly entry: LockEntry | null;
+  /** True when the old pin was kept because the contents changed at one version. */
+  readonly held: boolean;
+}
+
+/** Re-pin `name` in `lock` (in memory) and say on stderr when its hash moved. */
+export function repin(
+  paths: PluginPaths,
+  lock: LockFile,
+  name: string,
+  opts: { readonly source: string; readonly acceptChanged: boolean },
+): RepinResult {
+  const entry = pinEntry(paths, name, opts.source);
+  if (!entry) return { entry: null, held: false };
+  const prev = lock.entries[name];
+  if (prev && prev.contentSha256 !== entry.contentSha256) {
+    const hashes =
+      `  pinned:  ${prev.version} ${prev.contentSha256}\n` +
+      `  on disk: ${entry.version} ${entry.contentSha256}\n`;
+    const expected = prev.version !== entry.version || isFileInstall(prev) || isFileInstall(entry);
+    if (!expected && !opts.acceptChanged) {
+      process.stderr.write(
+        `browxai plugin: ${name} changed on disk at the same version. The old pin was kept, and the server refuses to load the plugin.\n${hashes}` +
+          `  Audit ${join(paths.nodeModulesDir, name)}. To pin the new contents, run \`browxai plugin sync ${ACCEPT_CHANGED_FLAG}\`. ` +
+          `To drop them, run \`browxai plugin remove ${name}\` and install it again.\n`,
+      );
+      return { entry, held: true };
+    }
+    process.stderr.write(`browxai plugin: ${name} has a new pin\n${hashes}`);
+  }
+  lock.entries[name] = entry;
+  return { entry, held: false };
+}

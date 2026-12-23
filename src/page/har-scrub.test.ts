@@ -2,26 +2,55 @@
 // dropped with their names kept, and registered secrets are masked in header
 // values, URLs, request bodies and text response bodies.
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   chmodSync,
   existsSync,
   mkdtempSync,
   mkdirSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
   readFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { scrubHarFile } from "./har-scrub.js";
+import {
+  MASK_MAX_LINES,
+  harFinalizer,
+  scrubFailureReason,
+  scrubHarFile,
+  scanSidecarNames,
+  sessionHarFinalizer,
+  tightenHarDir,
+} from "./har-scrub.js";
+import { harDiscardWarning } from "./har-scrub-result.js";
+import { trackHarRecording, untrackHarRecording } from "./har-active.js";
+import { newHarRecorderState } from "./har.js";
 import { SecretRegistry } from "../util/secrets.js";
+
+/** File names whose chmod fails as it does for a file another user owns. */
+const foreign = vi.hoisted(() => new Set<string>());
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    chmodSync: (p: string, mode: number) => {
+      if (foreign.has(p.split("/").at(-1)!)) {
+        throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+      }
+      actual.chmodSync(p, mode);
+    },
+  };
+});
 
 let ws: string;
 beforeEach(() => {
   ws = mkdtempSync(join(tmpdir(), "browx-har-scrub-"));
 });
 afterEach(() => {
+  foreign.clear();
   rmSync(ws, { recursive: true, force: true });
 });
 
@@ -156,9 +185,74 @@ describe("scrubHarFile", () => {
     expect(readFileSync(join(ws, "outside.txt"), "utf8")).toBe("hunter2");
   });
 
+  it("reports a missing file and a zip archive without throwing", () => {
+    expect(scrubHarFile(ws, join(ws, "never.har"), registry())).toEqual({
+      scrubbed: false,
+      reason: "missing",
+    });
+    expect(scrubHarFile(ws, join(ws, "bundle.zip"), registry())).toEqual({
+      scrubbed: false,
+      reason: "zip",
+    });
+  });
+});
+
+describe("scrubHarFile fails closed", () => {
+  it("deletes a HAR it cannot parse, and the sidecar files it names", () => {
+    const path = join(ws, "cut.har");
+    writeFileSync(join(ws, "aa11.json"), '{"secret":"x"}');
+    writeFileSync(join(ws, "bb22.txt"), "body");
+    writeFileSync(join(ws, "keep.txt"), "unrelated");
+    // Cut short mid-file, as a recorder that ran out of memory leaves it.
+    const whole = JSON.stringify({
+      log: {
+        entries: [
+          {
+            request: { headers: [{ name: "Cookie", value: "sid=abc123" }] },
+            response: { content: { _file: "aa11.json" } },
+          },
+          { response: { content: { _file: "bb22.txt" } } },
+        ],
+      },
+    });
+    writeFileSync(path, whole.slice(0, -4));
+    const r = scrubHarFile(ws, path, registry());
+    expect(r.scrubbed).toBe(false);
+    expect(r.reason).toBe("unscrubbable");
+    expect(r.discarded).toMatchObject({ why: "not valid JSON", sidecars: 2, deleted: true });
+    expect(r.discarded!.bytes).toBe(whole.length - 4);
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(join(ws, "aa11.json"))).toBe(false);
+    expect(existsSync(join(ws, "bb22.txt"))).toBe(false);
+    expect(existsSync(join(ws, "keep.txt"))).toBe(true);
+  });
+
+  it("keeps, masked, a sidecar another HAR in the directory also names", () => {
+    writeFileSync(join(ws, "shared.json"), '{"password":"hunter2"}');
+    writeFileSync(join(ws, "own.txt"), "body");
+    const good = JSON.stringify(
+      harWith({ content: { mimeType: "application/json", _file: "shared.json" } }),
+    );
+    writeFileSync(join(ws, "good.har"), good);
+    const path = join(ws, "cut.har");
+    writeFileSync(
+      path,
+      '{"log":{"entries":[{"response":{"content":{"_file":"shared.json"}}},{"response":{"content":{"_file":"own.txt"}}}',
+    );
+    const r = scrubHarFile(ws, path, registry());
+    expect(r.discarded).toMatchObject({ sidecars: 1, kept: 1, deleted: true });
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(join(ws, "own.txt"))).toBe(false);
+    expect(readFileSync(join(ws, "shared.json"), "utf8")).toBe('{"password":"<PASSWORD>"}');
+    expect(readFileSync(join(ws, "good.har"), "utf8")).toBe(good);
+    expect(harDiscardWarning(path, r.discarded!)).toContain(
+      "1 sidecar file(s) another HAR also uses were kept",
+    );
+  });
+
   // 0400 has no bit to tighten and refuses the owner's write. Root ignores it.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "deletes a HAR it cannot rewrite, and still masks its sidecar",
+    "deletes a HAR it cannot write back, and the sidecar only it names",
     () => {
       const path = join(ws, "readonly.har");
       const body = join(ws, "0a1b2c.json");
@@ -170,39 +264,451 @@ describe("scrubHarFile", () => {
         ),
       );
       chmodSync(path, 0o400);
-      expect(() => scrubHarFile(ws, path, registry())).toThrow(/readonly\.har.*was deleted/);
+      const r = scrubHarFile(ws, path, registry());
+      expect(r.discarded).toMatchObject({ why: "file error EACCES", sidecars: 1, deleted: true });
       expect(existsSync(path)).toBe(false);
-      expect(readFileSync(body, "utf8")).toBe('{"password":"<PASSWORD>"}');
+      expect(existsSync(body)).toBe(false);
     },
   );
 
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "deletes a sidecar body it cannot rewrite",
-    () => {
-      const path = join(ws, "attach-readonly.har");
-      const body = join(ws, "0a1b2c.json");
-      writeFileSync(body, '{"password":"hunter2"}');
-      chmodSync(body, 0o400);
+  it("never deletes a file outside the HAR's directory through a crafted _file", () => {
+    mkdirSync(join(ws, "sub"));
+    const path = join(ws, "sub", "x.har");
+    writeFileSync(join(ws, "outside.txt"), "keep");
+    writeFileSync(path, '{"log":{"entries":[{"response":{"content":{"_file":"../outside.txt"}}}');
+    expect(scrubHarFile(ws, path, null).discarded?.deleted).toBe(true);
+    expect(existsSync(join(ws, "outside.txt"))).toBe(true);
+  });
+
+  it("finds sidecar names across the scan's chunk boundaries", () => {
+    const path = join(ws, "long.har");
+    // The chunk ends inside `cc33.bin`.
+    const pad = "p".repeat(1024 * 1024 - 28);
+    writeFileSync(path, `{"log":{"x":"${pad}","_file":"cc33.bin","entries":[]}}`);
+    const scan = scanSidecarNames(path);
+    expect([...scan.names]).toEqual(["cc33.bin"]);
+    expect(scan).toMatchObject({ readAll: true, closed: true });
+  });
+
+  it("describes the failure without quoting the file", () => {
+    let parseErr: unknown;
+    try {
+      JSON.parse('{"Cookie":"sid=abc123"');
+    } catch (e) {
+      parseErr = e;
+    }
+    expect(scrubFailureReason(parseErr)).toBe("not valid JSON");
+    expect(scrubFailureReason(Object.assign(new Error("x"), { code: "ERR_STRING_TOO_LONG" }))).toBe(
+      "too large to read into memory",
+    );
+    const w = harDiscardWarning("/w/a.har", {
+      bytes: 600_000_000,
+      why: "too large to read into memory",
+      sidecars: 0,
+      deleted: true,
+    });
+    expect(w).toMatch(
+      /600000000 bytes\) could not be scrubbed \(too large to read into memory\), so it was deleted/,
+    );
+    expect(w).not.toContain("abc123");
+  });
+
+  it("the finalizer returns a warning only when the file was deleted", () => {
+    const ok = join(ws, "ok.har");
+    writeFileSync(ok, JSON.stringify(harWith({})));
+    const bad = join(ws, "bad.har");
+    writeFileSync(bad, "{");
+    const finalize = harFinalizer(ws, null, false);
+    expect(finalize(ok)).toEqual({ warning: null, done: true });
+    expect(finalize(bad).warning).toMatch(
+      /could not be scrubbed \(not valid JSON\), so it was deleted/,
+    );
+    // A file not written yet stays queued.
+    expect(finalize(join(ws, "later.har"))).toEqual({ warning: null, done: false });
+  });
+});
+
+describe("discarding a HAR beside others it may share sidecars with", () => {
+  /** A cut-short HAR naming `body.json`, and that sidecar. */
+  function cutHar(name = "cut.har"): string {
+    writeFileSync(join(ws, "body.json"), '{"password":"hunter2"}');
+    const path = join(ws, name);
+    writeFileSync(path, '{"log":{"entries":[{"response":{"content":{"_file":"body.json"}}}');
+    return path;
+  }
+  const body = () => readFileSync(join(ws, "body.json"), "utf8");
+  const MASKED = '{"password":"<PASSWORD>"}';
+
+  it("keeps the sidecars, masked, while another recording runs in the directory", () => {
+    const path = cutHar();
+    const running = join(ws, "running");
+    trackHarRecording(path);
+    trackHarRecording(running);
+    try {
+      const r = scrubHarFile(ws, path, registry());
+      expect(r.discarded).toMatchObject({ sidecars: 0, kept: 1, keptUnsure: true, deleted: true });
+      expect(body()).toBe(MASKED);
+      expect(existsSync(path)).toBe(false);
+      expect(harDiscardWarning(path, r.discarded!)).toContain(
+        "1 sidecar file(s) were kept, because another recording in the directory may use them",
+      );
+    } finally {
+      untrackHarRecording(running);
+      untrackHarRecording(path);
+    }
+  });
+
+  it("deletes them when the only other recording runs in another directory", () => {
+    const path = cutHar();
+    mkdirSync(join(ws, "sub"));
+    const elsewhere = join(ws, "sub", "x.har");
+    trackHarRecording(path);
+    trackHarRecording(elsewhere);
+    try {
+      expect(scrubHarFile(ws, path, registry()).discarded).toMatchObject({ sidecars: 1 });
+      expect(existsSync(join(ws, "body.json"))).toBe(false);
+    } finally {
+      untrackHarRecording(elsewhere);
+      untrackHarRecording(path);
+    }
+  });
+
+  it("keeps them when another HAR is empty or cut short", () => {
+    // The last one is cut between two entries, so it ends in a brace.
+    const cuts = ["", '{"log":{"entries":[{"response":', '{"log":{"entries":[{"response":{}}'];
+    for (const other of cuts) {
+      writeFileSync(join(ws, "other.har"), other);
+      const r = scrubHarFile(ws, cutHar(), registry());
+      expect(r.discarded).toMatchObject({ sidecars: 0, kept: 1, keptUnsure: true });
+      expect(body()).toBe(MASKED);
+    }
+  });
+
+  it("keeps them when another HAR cannot be read", () => {
+    // Mode bits do not stop root, or anyone on Windows.
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    writeFileSync(join(ws, "locked.har"), "{}", { mode: 0o000 });
+    const r = scrubHarFile(ws, cutHar(), registry());
+    expect(r.discarded).toMatchObject({ sidecars: 0, kept: 1, keptUnsure: true });
+    expect(body()).toBe(MASKED);
+  });
+
+  it("keeps one a recording saved without a .har extension names", () => {
+    writeFileSync(
+      join(ws, "recording"),
+      JSON.stringify(
+        harWith({ content: { mimeType: "application/json", _file: "body.json" } }),
+        null,
+        2,
+      ),
+    );
+    writeFileSync(join(ws, "notes.txt"), "not a recording");
+    const r = scrubHarFile(ws, cutHar(), registry());
+    expect(r.discarded).toMatchObject({ sidecars: 0, kept: 1 });
+    expect(r.discarded).not.toHaveProperty("keptUnsure");
+    expect(body()).toBe(MASKED);
+  });
+});
+
+describe("request body sidecars", () => {
+  /** A HAR whose one request body is in `file`, as Playwright's attach mode
+   *  writes it: `text` empty, the bytes in `postData._file`. */
+  function attached(file: string, mimeType: string): string {
+    const path = join(ws, "attach.har");
+    const postData = { mimeType, text: "", params: [], _file: file };
+    writeFileSync(
+      path,
+      JSON.stringify({ log: { entries: [{ request: { postData }, response: {} }] } }),
+    );
+    return path;
+  }
+
+  it("masks a form post and makes its file owner-only", () => {
+    writeFileSync(join(ws, "f0.dat"), "user=alice&password=hunter2", { mode: 0o644 });
+    const path = attached("f0.dat", "application/x-www-form-urlencoded");
+    expect(scrubHarFile(ws, path, registry(), true)).toEqual({ scrubbed: true });
+    expect(readFileSync(join(ws, "f0.dat"), "utf8")).toBe("user=alice&password=<PASSWORD>");
+    if (process.platform !== "win32") expect(statSync(join(ws, "f0.dat")).mode & 0o777).toBe(0o600);
+  });
+
+  it("makes the file owner-only when no secret is registered", () => {
+    if (process.platform === "win32") return;
+    writeFileSync(join(ws, "f1.json"), '{"password":"hunter2"}', { mode: 0o644 });
+    scrubHarFile(ws, attached("f1.json", "application/json"), null, true);
+    expect(statSync(join(ws, "f1.json")).mode & 0o777).toBe(0o600);
+  });
+
+  it("masks a multipart form and keeps the uploaded file's bytes", () => {
+    const r = registry();
+    r.register({ name: "PIN", value: "contrase\u00f1a" });
+    const upload = Buffer.from([0x89, 0x50, 0xff, 0x00, 0x0a, 0xfe, 0xc3, 0x28]);
+    const form = (password: string, pin: string) =>
+      Buffer.concat([
+        Buffer.from(
+          `--b\r\nContent-Disposition: form-data; name="password"\r\n\r\n${password}\r\n` +
+            `--b\r\nContent-Disposition: form-data; name="pin"\r\n\r\n${pin}\r\n` +
+            `--b\r\nContent-Disposition: form-data; name="f"; filename="a.png"\r\n\r\n`,
+        ),
+        upload,
+        Buffer.from("\r\n--b--\r\n"),
+      ]);
+    writeFileSync(join(ws, "f2.dat"), form("hunter2", "contrase\u00f1a"));
+    scrubHarFile(ws, attached("f2.dat", "multipart/form-data; boundary=b"), r, true);
+    expect(readFileSync(join(ws, "f2.dat")).equals(form("<PASSWORD>", "<PIN>"))).toBe(true);
+  });
+
+  describe("a body with too many lines for the per-line pass", () => {
+    const body = (password: string) =>
+      Buffer.concat([
+        Buffer.from([0xff, 0xfe]),
+        Buffer.from(`password=${password}` + "\n".repeat(MASK_MAX_LINES)),
+      ]);
+    const nonAscii = () => {
+      const r = registry();
+      r.register({ name: "PIN", value: "contrase\u00f1a" });
+      return r;
+    };
+
+    it("is masked and kept when every registered value is ASCII", () => {
+      writeFileSync(join(ws, "big.dat"), body("hunter2"));
+      const path = attached("big.dat", "application/octet-stream");
+      expect(scrubHarFile(ws, path, registry(), true)).toEqual({ scrubbed: true });
+      expect(readFileSync(join(ws, "big.dat")).equals(body("<PASSWORD>"))).toBe(true);
+    });
+
+    it("is deleted with a warning when a registered value is not ASCII", () => {
+      writeFileSync(join(ws, "big.dat"), body("hunter2"));
+      const path = attached("big.dat", "application/octet-stream");
+      const { warning } = harFinalizer(ws, nonAscii(), true)(path);
+      expect(existsSync(join(ws, "big.dat"))).toBe(false);
+      expect(warning).toMatch(/"big\.dat" \(too large to process\) .*so they were deleted/);
+    });
+
+    it("is kept with a warning when another HAR names it", () => {
+      writeFileSync(join(ws, "big.dat"), body("hunter2"));
+      const path = attached("big.dat", "application/octet-stream");
+      writeFileSync(join(ws, "other.har"), readFileSync(path));
+      const { warning } = harFinalizer(ws, nonAscii(), true)(path);
+      expect(existsSync(join(ws, "big.dat"))).toBe(true);
+      expect(warning).toMatch(/"big\.dat" .*were kept, .*may hold secrets in clear/);
+    });
+  });
+
+  it("names a request body file it cannot mask", () => {
+    mkdirSync(join(ws, "f3.dat"));
+    const path = attached("f3.dat", "application/octet-stream");
+    expect(harFinalizer(ws, registry(), true)(path).warning).toMatch(/sidecar file\(s\) "f3\.dat"/);
+  });
+
+  it("on a discard, deletes its own and keeps a shared one, masked past binary parts", () => {
+    const binary = (password: string) =>
+      Buffer.concat([Buffer.from(`password=${password}\n`), Buffer.from([0xff, 0xfe, 0x00])]);
+    writeFileSync(join(ws, "shared.dat"), binary("hunter2"), { mode: 0o644 });
+    writeFileSync(join(ws, "own.dat"), "password=hunter2");
+    attached("shared.dat", "application/octet-stream");
+    const cut = join(ws, "cut.har");
+    writeFileSync(
+      cut,
+      '{"log":{"entries":[{"request":{"postData":{"_file":"shared.dat"}}},{"request":{"postData":{"_file":"own.dat"}}}',
+    );
+    const r = scrubHarFile(ws, cut, registry(), true);
+    expect(r.discarded).toMatchObject({ sidecars: 1, kept: 1, deleted: true });
+    expect(existsSync(join(ws, "own.dat"))).toBe(false);
+    expect(readFileSync(join(ws, "shared.dat")).equals(binary("<PASSWORD>"))).toBe(true);
+    if (process.platform !== "win32")
+      expect(statSync(join(ws, "shared.dat")).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("scrub edges", () => {
+  it("a sidecar link that leaves the workspace does not stop the discard of the rest", () => {
+    const outside = mkdtempSync(join(tmpdir(), "browx-har-outside-"));
+    try {
+      writeFileSync(join(outside, "target.txt"), "keep");
+      symlinkSync(join(outside, "target.txt"), join(ws, "ln.txt"));
+      writeFileSync(join(ws, "zz99.txt"), "body");
+      const path = join(ws, "broken.har");
       writeFileSync(
         path,
-        JSON.stringify(
-          harWith({ content: { mimeType: "application/json", _file: "0a1b2c.json" } }),
-        ),
+        '{"log":{"entries":[{"response":{"content":{"_file":"ln.txt"}}},{"response":{"content":{"_file":"zz99.txt"}}}',
       );
-      expect(() => scrubHarFile(ws, path, registry())).toThrow(/0a1b2c\.json.*was deleted/);
-      expect(existsSync(body)).toBe(false);
-      expect(readFileSync(path, "utf8")).not.toContain("tok-999");
-    },
-  );
+      const r = scrubHarFile(ws, path, null);
+      expect(r.discarded?.deleted).toBe(true);
+      expect(existsSync(join(ws, "zz99.txt"))).toBe(false);
+      expect(existsSync(join(outside, "target.txt"))).toBe(true);
+      expect(readFileSync(join(outside, "target.txt"), "utf8")).toBe("keep");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
 
-  it("reports a missing file and a zip archive without throwing", () => {
-    expect(scrubHarFile(ws, join(ws, "never.har"), registry())).toEqual({
-      scrubbed: false,
-      reason: "missing",
+  it("a sidecar that cannot be masked is named, the HAR stays scrubbed, and the rest are handled", () => {
+    const path = join(ws, "s.har");
+    mkdirSync(join(ws, "dir.json")); // a directory where a text sidecar should be
+    writeFileSync(join(ws, "ok.json"), '{"p":"hunter2"}');
+    writeFileSync(
+      path,
+      JSON.stringify({
+        log: {
+          entries: [
+            { response: { content: { mimeType: "application/json", _file: "dir.json" } } },
+            { response: { content: { mimeType: "application/json", _file: "ok.json" } } },
+          ],
+        },
+      }),
+    );
+    const out = harFinalizer(ws, registry(), false)(path);
+    expect(out.done).toBe(true);
+    expect(out.warning).toMatch(/was scrubbed, but its sidecar file\(s\) "dir\.json"/);
+    expect(out.warning).not.toMatch(/left in place/);
+    expect(readFileSync(join(ws, "ok.json"), "utf8")).toBe('{"p":"<PASSWORD>"}');
+  });
+
+  it("masks page titles and WebSocket message data", () => {
+    const path = join(ws, "ws.har");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        log: {
+          pages: [{ title: "hello hunter2" }],
+          entries: [{ _webSocketMessages: [{ type: "send", data: "pw=hunter2" }] }],
+        },
+      }),
+    );
+    scrubHarFile(ws, path, registry());
+    const text = readFileSync(path, "utf8");
+    expect(text).not.toContain("hunter2");
+    expect(text).toContain("<PASSWORD>");
+  });
+
+  it("makes every sidecar owner-only, and the leftover files in har/ at session open", () => {
+    if (process.platform === "win32") return;
+    const path = join(ws, "m.har");
+    writeFileSync(join(ws, "img.png"), "x", { mode: 0o644 });
+    writeFileSync(
+      path,
+      JSON.stringify(harWith({ content: { mimeType: "image/png", _file: "img.png" } })),
+    );
+    scrubHarFile(ws, path, null);
+    expect(statSync(join(ws, "img.png")).mode & 0o777).toBe(0o600);
+    mkdirSync(join(ws, "har", "sub"), { recursive: true });
+    writeFileSync(join(ws, "har", "left.har"), "{}", { mode: 0o644 });
+    tightenHarDir(ws);
+    expect(statSync(join(ws, "har", "left.har")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(ws, "har", "sub")).isDirectory()).toBe(true);
+    expect(statSync(join(ws, "har", "sub")).mode & 0o700).toBe(0o700);
+  });
+});
+
+// 0400 has no bit to tighten and refuses the owner's write. Root ignores it.
+describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "a sidecar whose masked text cannot be written back",
+  () => {
+    const RAW = '{"password":"hunter2"}';
+    /** A whole HAR naming `body.json`, which is read-only. */
+    function harWithLockedBody(): string {
+      const path = join(ws, "s.har");
+      writeFileSync(join(ws, "body.json"), RAW);
+      chmodSync(join(ws, "body.json"), 0o400);
+      writeFileSync(
+        path,
+        JSON.stringify(harWith({ content: { mimeType: "application/json", _file: "body.json" } })),
+      );
+      return path;
+    }
+
+    it("is deleted, and the warning says so", () => {
+      const path = harWithLockedBody();
+      const { warning } = harFinalizer(ws, registry(), false)(path);
+      expect(existsSync(join(ws, "body.json"))).toBe(false);
+      expect(existsSync(path)).toBe(true);
+      expect(warning).toMatch(/"body\.json" \(file error EACCES\) .*so they were deleted/);
     });
-    expect(scrubHarFile(ws, join(ws, "bundle.zip"), registry())).toEqual({
-      scrubbed: false,
-      reason: "zip",
+
+    it("is kept with a warning when another HAR names it", () => {
+      const path = harWithLockedBody();
+      writeFileSync(join(ws, "other.har"), readFileSync(path));
+      const { warning } = harFinalizer(ws, registry(), false)(path);
+      expect(readFileSync(join(ws, "body.json"), "utf8")).toBe(RAW);
+      expect(warning).toMatch(/"body\.json" .*were kept, .*may hold secrets in clear/);
     });
+
+    it("is kept with a warning while another recording runs in the directory", () => {
+      const path = harWithLockedBody();
+      const running = join(ws, "running.har");
+      trackHarRecording(running);
+      try {
+        const r = scrubHarFile(ws, path, registry());
+        expect(r.sidecarFailures).toEqual([
+          { name: "body.json", why: "file error EACCES", left: "needed" },
+        ]);
+        expect(readFileSync(join(ws, "body.json"), "utf8")).toBe(RAW);
+      } finally {
+        untrackHarRecording(running);
+      }
+    });
+
+    it("stays when there is no secret to mask", () => {
+      expect(scrubHarFile(ws, harWithLockedBody(), null)).toEqual({ scrubbed: true });
+      expect(existsSync(join(ws, "body.json"))).toBe(true);
+    });
+  },
+);
+
+describe("a sidecar that cannot be deleted", () => {
+  it("is named in the warning of a discarded HAR", () => {
+    mkdirSync(join(ws, "dir.json"));
+    const path = join(ws, "cut.har");
+    writeFileSync(path, '{"log":{"entries":[{"response":{"content":{"_file":"dir.json"}}}');
+    const { warning } = harFinalizer(ws, registry(), false)(path);
+    expect(existsSync(path)).toBe(false);
+    expect(warning).toContain('"dir.json" could not be deleted');
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a file whose mode cannot be changed", () => {
+  /** A HAR and its sidecar, both readable by other users. */
+  function looseHar(): string {
+    const path = join(ws, "loose.har");
+    writeFileSync(join(ws, "body.json"), '{"password":"hunter2"}');
+    writeFileSync(
+      path,
+      JSON.stringify(harWith({ content: { mimeType: "application/json", _file: "body.json" } })),
+    );
+    chmodSync(join(ws, "body.json"), 0o644);
+    chmodSync(path, 0o644);
+    return path;
+  }
+
+  it("is masked, kept and named in the agent's warning, for the HAR and a sidecar", () => {
+    const path = looseHar();
+    foreign.add("loose.har").add("body.json");
+    const finalize = harFinalizer(ws, registry(), false);
+    const said = /was scrubbed, but "loose\.har", "body\.json" could not be made owner-only/;
+    expect(finalize(path).warning).toMatch(said);
+    expect(readFileSync(join(ws, "body.json"), "utf8")).toBe('{"password":"<PASSWORD>"}');
+    // The server log names a file once. The agent is told on every scrub.
+    expect(finalize(path).warning).toMatch(said);
+  });
+
+  it("is named when it is kept from a discarded HAR", () => {
+    looseHar();
+    foreign.add("body.json");
+    const cut = join(ws, "cut.har");
+    writeFileSync(cut, '{"log":{"entries":[{"response":{"content":{"_file":"body.json"}}}');
+    const { warning } = harFinalizer(ws, registry(), false)(cut);
+    expect(warning).toContain('"body.json" could not be made owner-only');
+    expect(readFileSync(join(ws, "body.json"), "utf8")).toBe('{"password":"<PASSWORD>"}');
+  });
+
+  it("reaches the agent when a new session finds it in har/", () => {
+    mkdirSync(join(ws, "har"));
+    writeFileSync(join(ws, "har", "left.har"), "{}");
+    chmodSync(join(ws, "har", "left.har"), 0o644);
+    foreign.add("left.har");
+    const state = newHarRecorderState();
+    sessionHarFinalizer(ws, null, false, state);
+    expect(state.warnings).toEqual([expect.stringContaining('"left.har"')]);
+    expect(state.notices).toEqual(state.warnings);
   });
 });

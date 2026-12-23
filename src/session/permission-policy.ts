@@ -100,12 +100,20 @@ export interface PermissionPolicy {
 
 /** One captured permission request, exposed on `ActionResult.permissionRequests[]`. */
 export interface PermissionRecord {
-  permission: SupportedPermission;
+  /** `"unknown"` only on a refused call whose permission could not be read. */
+  permission: SupportedPermission | "unknown";
   /** origin of the page that made the request; undefined when not parseable. */
   origin?: string;
-  /** What the server actually did. `"raised"` means the wrapper rejected
-   *  AND the policy was `raise`, so the action will be marked failed. */
-  handledAs: "allowed" | "denied" | "raised" | "asked-human";
+  /** What the server actually did. `"raised"` means the policy was `raise`
+   *  and the call was rejected page-side, so the action will be marked failed;
+   *  that includes a call refused for its payload, which also sets `refusal`.
+   *  `"refused"` is such a call under any other policy: it got the
+   *  deny-equivalent. */
+  handledAs: "allowed" | "denied" | "raised" | "asked-human" | "refused";
+  /** Set when the page's call was refused before it was read (its payload
+   *  was not a string or was over the size cap). The call got the
+   *  deny-equivalent. */
+  refusal?: "not-a-string" | "over-size";
   /** epoch ms — used by the action-window slice. */
   ts: number;
 }

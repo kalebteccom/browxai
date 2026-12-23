@@ -24,6 +24,8 @@ import { redactedWindowsPipeLabel } from "../util/windows-pipe.js";
 import { PACKAGE_VERSION } from "../util/version.js";
 import { firstStartLine } from "./runtime-notes.js";
 import { connectClientServer, createClientServer } from "./serve-client.js";
+import { closeClients, type ServeClient } from "./serve-clients.js";
+import { installCrashGuard } from "./crash-guard.js";
 import { onShutdownSignals, serveExit } from "./serve-exit.js";
 import { createDefaultWindowsPipeListener } from "./serve-windows-pipe.js";
 import {
@@ -161,7 +163,7 @@ export async function runServe(rawArgs: string[]): Promise<number> {
 function wireClientStream(
   socket: Duplex,
   browxai: Awaited<ReturnType<typeof createServer>>,
-  liveConnections: Set<{ close: () => Promise<void> }>,
+  liveConnections: Set<ServeClient>,
   drain: Drain | undefined,
 ): void {
   void (async () => {
@@ -170,7 +172,8 @@ function wireClientStream(
       const mcp = createClientServer(browxai);
       const transport = new SocketTransport(socket);
       unsubscribe = await connectClientServer(mcp, browxai, transport);
-      const conn = {
+      const conn: ServeClient = {
+        stream: socket,
         close: async () => {
           await mcp.close().catch(() => undefined);
           await transport.close().catch(() => undefined);
@@ -219,7 +222,7 @@ export async function startServeForTests(opts: ServeOptions): Promise<{
 
   if (!isWindowsPipe) {
     try {
-      removeStaleSocket(socketPath);
+      await removeStaleSocket(socketPath);
     } catch (err) {
       if (err instanceof SocketPathError) throw err;
       /* race; the listen() below will fail loudly if it actually mattered */
@@ -233,10 +236,20 @@ export async function startServeForTests(opts: ServeOptions): Promise<{
     daemonSocket: socketLabel(socketPath),
   });
 
-  const liveConnections = new Set<{ close: () => Promise<void> }>();
+  const liveConnections = new Set<ServeClient>();
+  // Every open client stream, the ones still being set up included.
+  const streams = new Set<Duplex>();
+  let stopping = false;
   const drain = opts.drain ? drainFor(opts.drain, browxai, () => liveConnections.size) : undefined;
-  const onClient = (stream: Duplex): void =>
+  const onClient = (stream: Duplex): void => {
+    if (stopping) {
+      stream.destroy();
+      return;
+    }
+    streams.add(stream);
+    stream.once("close", () => streams.delete(stream));
     wireClientStream(stream, browxai, liveConnections, drain);
+  };
 
   const netServer: Server = createNetServer((socket) => onClient(socket));
 
@@ -250,25 +263,22 @@ export async function startServeForTests(opts: ServeOptions): Promise<{
 
   const shutdown = async (): Promise<void> => {
     drain?.stop();
-    for (const conn of liveConnections) {
-      await conn.close().catch(() => undefined);
-    }
+    stopping = true;
+    // The listener stops accepting now and finishes closing once every client socket
+    // is gone, so nothing before the session teardown waits for it. The Windows helper
+    // relays the client streams, so it stops after they are closed.
+    const listenerClosed = isWindowsPipe
+      ? undefined
+      : new Promise<void>((resolve) => {
+          netServer.close(() => resolve());
+        });
+    // Closing the listener also unlinks the socket path, by name: libuv does it, and it
+    // removes whatever is there. A socket another process put at this path while the
+    // daemon ran goes too. `removeStaleSocket` stops a second daemon from doing that.
+    await closeClients(liveConnections, streams);
     liveConnections.clear();
-    if (isWindowsPipe && opts.hardenedWindowsListener) {
-      await opts.hardenedWindowsListener.close().catch(() => undefined);
-    } else {
-      await new Promise<void>((resolve) => {
-        netServer.close(() => resolve());
-      });
-    }
     await browxai.shutdown().catch(() => undefined);
-    if (!isWindowsPipe) {
-      try {
-        removeStaleSocket(socketPath);
-      } catch {
-        /* tolerated */
-      }
-    }
+    await (listenerClosed ?? opts.hardenedWindowsListener?.close().catch(() => undefined));
   };
 
   return { server: netServer, shutdown, connections: () => liveConnections.size };
@@ -313,8 +323,9 @@ async function startServe(opts: ServeOptions): Promise<number> {
   log.info("serve listening", { socket: socketLabel(opts.socketPath) });
 
   // Keep the process alive until a signal. A signal always ends in exit 0
-  // within 10 seconds (serve-exit.ts).
+  // within SIGNAL_EXIT_BOUND_MS (serve-exit.ts).
   onShutdownSignals((sig) => exit.signal(sig));
+  installCrashGuard(exit);
 
   // Block indefinitely.
   await new Promise<void>(() => {

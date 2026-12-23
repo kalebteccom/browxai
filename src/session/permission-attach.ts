@@ -11,8 +11,10 @@
 //   - `readPermissionStates` reads it back via the native Permissions API.
 
 import type { BrowserContext, Page } from "playwright-core";
+import { capRecordText, textCutFor } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
-import { bindingGuard } from "./binding-guard.js";
+import type { SecretRegistry } from "../util/secrets.js";
+import { bindingGuard, peekPayloadToken } from "./binding-guard.js";
 import {
   SUPPORTED_PERMISSIONS,
   type PermissionAskHandler,
@@ -38,6 +40,7 @@ export async function attachPermissionPolicy(
   context: BrowserContext,
   state: PermissionPolicyState,
   askHandler: PermissionAskHandler,
+  secrets?: SecretRegistry | null,
 ): Promise<void> {
   if (state.hasContext(context)) return;
   state.markContext(context);
@@ -49,11 +52,12 @@ export async function attachPermissionPolicy(
   try {
     const checkHandler = async (_source: unknown, payload: string): Promise<string> => {
       try {
-        const o = JSON.parse(payload) as { permission?: string; origin?: string };
+        const o = JSON.parse(payload) as { permission?: unknown; origin?: unknown };
         const name = o.permission;
-        const origin = o.origin;
+        // The page sends the origin, and can send any string: cut it for the record.
+        const origin = capRecordText(o.origin, textCutFor(secrets));
         const cdpName =
-          name && SUPPORTED_PERMISSIONS.includes(name as SupportedPermission)
+          typeof name === "string" && SUPPORTED_PERMISSIONS.includes(name as SupportedPermission)
             ? (name as SupportedPermission)
             : undefined;
         if (!cdpName) {
@@ -92,6 +96,19 @@ export async function attachPermissionPolicy(
       "__browx_permission_check",
       bindingGuard.wrap("permission_check", "decision", checkHandler, {
         denyResult: () => "deny",
+        // A refused call is recorded, so it shows in `permissionRequests` and
+        // a `raise` policy still fails the action. It answers deny.
+        onRefused: (payload, refusal) => {
+          const permission = peekPayloadToken(payload, "permission", SUPPORTED_PERMISSIONS);
+          const mode = permission ? state.modeFor(permission) : state.current().mode;
+          state.record({
+            permission: permission ?? "unknown",
+            handledAs: mode === "raise" ? "raised" : "refused",
+            refusal,
+            ts: Date.now(),
+          });
+          return "deny";
+        },
       }),
     );
     await context.exposeBinding(

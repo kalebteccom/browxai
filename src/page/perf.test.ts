@@ -12,6 +12,7 @@ import {
   defaultTracePath,
   type TraceEvent,
 } from "./perf.js";
+import { CaptureBytesInFlight } from "../util/capture-limits.js";
 
 type CdpCall = { method: string; params: Record<string, unknown> };
 
@@ -52,6 +53,33 @@ describe("PerfTracingState — start/stop lifecycle", () => {
     expect(calls[0]!.method).toBe("Tracing.start");
     const traceConfig = calls[0]!.params.traceConfig as { includedCategories: string[] };
     expect(traceConfig.includedCategories).toEqual(DEFAULT_TRACE_CATEGORIES);
+  });
+
+  it("a start the browser refuses leaves no listener behind", async () => {
+    const { cdp } = fakeCdp();
+    cdp.send.mockRejectedValueOnce(new Error("Tracing has already been started"));
+    const state = new PerfTracingState();
+    await expect(state.start(cdp as never)).rejects.toThrow("already been started");
+    expect(cdp._listenerCount("Tracing.dataCollected")).toBe(0);
+    expect(cdp._listenerCount("Tracing.tracingComplete")).toBe(0);
+    expect(state.isRunning()).toBe(false);
+  });
+
+  it("stop leaves no timer running", async () => {
+    vi.useFakeTimers();
+    try {
+      const { cdp } = fakeCdp();
+      cdp.send.mockImplementation(async (method: string) => {
+        if (method === "Tracing.end") await cdp._emit("Tracing.tracingComplete", {});
+        return {};
+      });
+      const state = new PerfTracingState();
+      await state.start(cdp as never);
+      await state.stop(cdp as never);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stop returns the buffered events, clears state and tears the listeners down", async () => {
@@ -107,6 +135,123 @@ describe("PerfTracingState — start/stop lifecycle", () => {
     });
     await state.closeIfRunning(cdp as never);
     expect(state.isRunning()).toBe(false);
+  });
+});
+
+describe("PerfTracingState — trace size limit", () => {
+  const batch = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ name: "UserTiming", args: { i, pad: "p".repeat(80) } }));
+
+  it("frees the events, ends the trace and refuses perf_stop past maxBytes", async () => {
+    const { cdp, calls } = fakeCdp();
+    const state = new PerfTracingState();
+    await state.start(cdp as never, { maxBytes: 4_000 });
+    await cdp._emit("Tracing.dataCollected", { value: batch(10) });
+    expect(state.heldEvents()).toBe(10);
+    await cdp._emit("Tracing.dataCollected", { value: batch(40) });
+    expect(state.heldEvents()).toBe(0);
+    expect(calls.map((c) => c.method)).toEqual(["Tracing.start", "Tracing.end"]);
+    // Later batches are ignored.
+    await cdp._emit("Tracing.dataCollected", { value: batch(40) });
+    expect(state.heldEvents()).toBe(0);
+    await expect(state.stop(cdp as never)).rejects.toThrow(
+      /passed the 0\.0 MiB limit .* discarded, nothing was written.*BROWX_PERF_TRACE_MAX_MB/,
+    );
+    expect(state.isRunning()).toBe(false);
+    expect(cdp._listenerCount("Tracing.dataCollected")).toBe(0);
+    // The refusal is reported once; the next stop has nothing running.
+    expect((await state.stop(cdp as never)).notRunning).toBe(true);
+  });
+
+  it("stops a trace past the daemon-wide budget and frees what it held", async () => {
+    const { cdp } = fakeCdp();
+    const shared = new CaptureBytesInFlight(3_000);
+    const state = new PerfTracingState(shared);
+    await state.start(cdp as never, { maxBytes: 1_000_000 });
+    await cdp._emit("Tracing.dataCollected", { value: batch(10) });
+    expect(shared.current()).toBeGreaterThan(0);
+    await cdp._emit("Tracing.dataCollected", { value: batch(40) });
+    expect(shared.current()).toBe(0);
+    await expect(state.stop(cdp as never)).rejects.toThrow(/together passed/);
+  });
+
+  it("frees its bytes from the daemon-wide budget at perf_stop", async () => {
+    const { cdp } = fakeCdp();
+    const shared = new CaptureBytesInFlight(1_000_000);
+    const state = new PerfTracingState(shared);
+    await state.start(cdp as never);
+    await cdp._emit("Tracing.dataCollected", { value: batch(10) });
+    const stopP = state.stop(cdp as never);
+    await cdp._emit("Tracing.tracingComplete", {});
+    await stopP;
+    expect(shared.current()).toBe(0);
+  });
+
+  it("a fresh perf_start after an overflow starts clean", async () => {
+    const { cdp } = fakeCdp();
+    const state = new PerfTracingState();
+    await state.start(cdp as never, { maxBytes: 100 });
+    await cdp._emit("Tracing.dataCollected", { value: batch(5) });
+    const r = await state.start(cdp as never, { maxBytes: 100_000 });
+    expect(r.restarted).toBe(true);
+    expect(cdp._listenerCount("Tracing.dataCollected")).toBe(1);
+    await cdp._emit("Tracing.dataCollected", { value: batch(5) });
+    expect(state.heldEvents()).toBe(5);
+  });
+
+  // Chromium sends `Tracing.dataCollected` after `Tracing.end`.
+  it("refuses perf_stop when the events that pass the limit arrive after Tracing.end", async () => {
+    const { cdp } = fakeCdp();
+    const shared = new CaptureBytesInFlight(1_000_000);
+    const state = new PerfTracingState(shared);
+    await state.start(cdp as never, { maxBytes: 4_000 });
+    const refused = expect(state.stop(cdp as never)).rejects.toThrow(
+      /passed the 0\.0 MiB limit .* discarded, nothing was written/,
+    );
+    await cdp._emit("Tracing.dataCollected", { value: batch(10) });
+    await cdp._emit("Tracing.dataCollected", { value: batch(40) });
+    await cdp._emit("Tracing.tracingComplete", {});
+    await refused;
+    expect(shared.current()).toBe(0);
+    expect(state.isRunning()).toBe(false);
+    expect((await state.stop(cdp as never)).notRunning).toBe(true);
+  });
+
+  it("a restart whose old trace overflows in its flush starts clean", async () => {
+    const { cdp } = fakeCdp();
+    const state = new PerfTracingState();
+    await state.start(cdp as never, { maxBytes: 4_000 });
+    const restart = state.start(cdp as never, { maxBytes: 100_000 });
+    await cdp._emit("Tracing.dataCollected", { value: batch(50) });
+    await cdp._emit("Tracing.tracingComplete", {});
+    expect((await restart).restarted).toBe(true);
+    await cdp._emit("Tracing.dataCollected", { value: batch(5) });
+    expect(state.heldEvents()).toBe(5);
+  });
+
+  it("teardown forgets an overflow from its own flush", async () => {
+    const { cdp } = fakeCdp();
+    const state = new PerfTracingState();
+    await state.start(cdp as never, { maxBytes: 4_000 });
+    const closing = state.closeIfRunning(cdp as never);
+    await cdp._emit("Tracing.dataCollected", { value: batch(50) });
+    await cdp._emit("Tracing.tracingComplete", {});
+    await closing;
+    expect((await state.stop(cdp as never)).notRunning).toBe(true);
+  });
+
+  it("refuses to read a trace file over the limit", () => {
+    const ws = mkdtempSync(join(tmpdir(), "perf-cap-"));
+    const prev = process.env.BROWX_PERF_TRACE_MAX_MB;
+    process.env.BROWX_PERF_TRACE_MAX_MB = "1";
+    try {
+      writeFileSync(join(ws, "big.json"), "x".repeat(1024 * 1024 + 1));
+      expect(() => readTraceFile(ws, "big.json", "perf_insights")).toThrow(/it was not read/);
+    } finally {
+      if (prev === undefined) delete process.env.BROWX_PERF_TRACE_MAX_MB;
+      else process.env.BROWX_PERF_TRACE_MAX_MB = prev;
+      rmSync(ws, { recursive: true, force: true });
+    }
   });
 });
 

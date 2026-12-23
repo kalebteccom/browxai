@@ -44,8 +44,15 @@ export interface CappedPayload {
   truncated?: boolean;
 }
 
+/** `text` with storage of its own. V8 implements a cut as a view into the string
+ *  it was cut from, so a kept 8 KiB head keeps a 2 MB URL alive with it. */
+export function copyText(text: string): string {
+  return Buffer.from(text, "utf16le").toString("utf16le");
+}
+
 /**
- * Cap `raw` at `max` characters. Text within the cap comes back as given,
+ * Cap `raw` at `max` characters. A cut payload has its own storage, so a ring
+ * that keeps it does not keep `raw`. Text within the cap comes back as given,
  * since every reader masks it whole later. Longer text is masked, then cut.
  *
  * `slack` bounds the masked window to `max + slack` characters. When masking
@@ -61,7 +68,7 @@ export function capMasked(
   slack = Infinity,
 ): CappedPayload {
   if (raw.length <= max) return { payload: raw };
-  if (!mask) return { payload: raw.slice(0, max), truncated: true };
+  if (!mask) return { payload: copyText(raw.slice(0, max)), truncated: true };
   let end = Math.min(raw.length, max + slack);
   let masked = mask(raw.slice(0, end));
   // bound: `end` grows by at least 1 on every pass and stops at `raw.length`.
@@ -70,7 +77,7 @@ export function capMasked(
     masked = mask(raw.slice(0, end));
   }
   if (end >= raw.length && masked.length <= max) return { payload: masked };
-  return { payload: masked.slice(0, max), truncated: true };
+  return { payload: copyText(masked.slice(0, max)), truncated: true };
 }
 
 /** The frame-ring name for `capMasked` over the whole payload. */
@@ -134,4 +141,20 @@ export function clipPageText(
  *  that fits. */
 export function pageReadLength(cap: number, slack: number): number {
   return cap + slack + 1;
+}
+
+/** The most characters a page-policy record (dialog, notification, permission,
+ *  fs-picker) keeps of one page-supplied string. Each ring holds 200 records,
+ *  and before this cap every field was kept whole. */
+export const RECORD_TEXT_MAX_CHARS = 8 * 1024;
+
+/** A page-supplied record field, masked then cut to `RECORD_TEXT_MAX_CHARS`
+ *  with a marker naming how much was dropped. A value that is not a string is
+ *  dropped: the page can send any JSON shape through a binding. */
+export function capRecordText(raw: unknown, cut: TextCut = PLAIN_CUT): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  if (raw.length <= RECORD_TEXT_MAX_CHARS) return raw;
+  const capped = capMasked(raw, RECORD_TEXT_MAX_CHARS, cut.mask, cut.slack);
+  if (!capped.truncated) return capped.payload;
+  return `${capped.payload}… [truncated ${raw.length - RECORD_TEXT_MAX_CHARS} chars]`;
 }

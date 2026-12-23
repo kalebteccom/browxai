@@ -7,6 +7,10 @@ import { extname, sep } from "node:path";
 import { statSync, readdirSync } from "node:fs";
 import { toDiskName } from "../util/filename-chars.js";
 
+import { rewriteHtmlWithin } from "../util/rewrite-refs.js";
+
+export { rewriteHtml } from "../util/rewrite-refs.js";
+
 /** One linked resource the discovery script found. `kind` drives subdir
  *  placement in directory mode + content-type inference in single-file mode. */
 export interface DiscoveredResource {
@@ -50,6 +54,50 @@ export interface FetchedResource {
   bytes?: number;
   status?: number;
   error?: string;
+}
+
+/** The bytes a successful in-page fetch will write, measured from the base64
+ *  it returned. The fetch script runs in the page's main world, so a page can
+ *  replace `fetch` or `btoa` and report any `bytes` it likes; the size budgets
+ *  use this count instead. `null` when the result carries no base64 string. */
+export function fetchedBytes(r: { base64?: unknown }): number | null {
+  return typeof r.base64 === "string" ? Buffer.byteLength(r.base64, "base64") : null;
+}
+
+/** The most characters of a fetched `contentType` read for a single-file
+ *  `data:` URL. The page reports it and can make it any length. */
+export const MAX_CONTENT_TYPE_CHARS = 256;
+const MIME_TOKEN = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/;
+const BASE64_TEXT = /^[A-Za-z0-9+/=]*$/;
+
+/** The MIME type a single-file export writes into a `data:` URL: the fetched
+ *  `contentType` cut to `MAX_CONTENT_TYPE_CHARS`, without parameters, when it is
+ *  a plain `type/subtype` token, else `fallback`. */
+export function inlineMime(contentType: unknown, fallback: string): string {
+  if (typeof contentType !== "string") return fallback;
+  const head = contentType.slice(0, MAX_CONTENT_TYPE_CHARS).split(";")[0]!.trim().toLowerCase();
+  return MIME_TOKEN.test(head) ? head : fallback;
+}
+
+/** The `data:` URL a single-file export inlines for one fetched resource, or
+ *  null when its `base64` is not a string of base64 characters. */
+export function inlineDataUrl(r: FetchedResource, fallbackMime: string): string | null {
+  if (typeof r.base64 !== "string" || !BASE64_TEXT.test(r.base64)) return null;
+  return `data:${inlineMime(r.contentType, fallbackMime)};base64,${r.base64}`;
+}
+
+/** The bytes one fetched resource adds to an export, for the size budgets.
+ *  A directory export writes the decoded bytes; a single-file export writes the
+ *  whole `data:` URL, counted without building it. `null` when the result is
+ *  malformed. */
+export function exportedBytes(
+  r: FetchedResource,
+  singleFile: boolean,
+  fallbackMime: string,
+): number | null {
+  if (!singleFile) return fetchedBytes(r);
+  if (typeof r.base64 !== "string" || !BASE64_TEXT.test(r.base64)) return null;
+  return "data:;base64,".length + inlineMime(r.contentType, fallbackMime).length + r.base64.length;
 }
 
 /** One discovered resource paired with its fetch outcome. Shared by the fetch
@@ -162,34 +210,56 @@ export function subdirForKind(kind: DiscoveredResource["kind"]): string {
   }
 }
 
-/** Rewrite raw HTML — replace every recorded `rawRef` with the relative
- *  asset path the file has been written to. We do a literal substring
- *  replacement (anchored to quote boundaries where possible) rather than
- *  parsing the HTML: parsing introduces fidelity risk, and the discovery
- *  script captured exactly the raw attribute text we'll see in `outerHTML`.
- *
- *  The order matters — replace longer `rawRef`s before shorter ones so a
- *  prefix-substring of a different URL isn't accidentally matched. */
-export function rewriteHtml(
+/** Inline each fetched resource as a `data:` URL at every reference, keeping
+ *  the HTML within `maxBytes` less `overheadBytes` (what the caller wraps
+ *  around it). A resource whose references would pass that is left as a
+ *  remote reference and counted in `overBudget`. `resourceCount` holds only
+ *  the resources inlined at one place or more. Shared by the single-file
+ *  writers of `page_archive` and `element_export`. */
+export function inlineResources<K extends string>(
   html: string,
-  replacements: Array<{ rawRef: string; replacement: string }>,
-): string {
-  const sorted = [...replacements].sort((a, b) => b.rawRef.length - a.rawRef.length);
-  let out = html;
-  for (const { rawRef, replacement } of sorted) {
-    if (!rawRef) continue;
-    // Wrap in quote-anchored patterns first so `path="/foo"` doesn't catch
-    // a stray `/foo` substring in inline text.
-    const quoted = [`"${rawRef}"`, `'${rawRef}'`];
-    for (const q of quoted) {
-      const replWith = q[0]! + replacement + q[0]!;
-      out = out.split(q).join(replWith);
+  fetched: ReadonlyArray<{ res: { rawRef: string; kind: K }; r: FetchedResource }>,
+  mimeFor: (kind: K) => string,
+  limits: { maxBytes: number; overheadBytes?: number },
+  warnings: string[],
+): { html: string; resourceCount: number; droppedCount: number; overBudget: number } {
+  const { maxBytes, overheadBytes = 0 } = limits;
+  let droppedCount = 0;
+  const replacements: Array<{ rawRef: string; replacement: string }> = [];
+  for (const f of fetched) {
+    const dataUrl = f.r.ok ? inlineDataUrl(f.r, mimeFor(f.res.kind)) : null;
+    if (!dataUrl || !f.r.base64) {
+      droppedCount++;
+      continue;
     }
-    // Fall through — some `srcset` / `style` references don't wear quotes.
-    // Bounded literal replace to avoid the regex-cost trap.
-    if (rawRef.length >= 4) out = out.split(rawRef).join(replacement);
+    replacements.push({ rawRef: f.res.rawRef, replacement: dataUrl });
   }
-  return out;
+  // Characters past one byte in the page's own HTML count against the cap too.
+  const maxChars = maxBytes - overheadBytes - (Buffer.byteLength(html, "utf8") - html.length);
+  const out = rewriteHtmlWithin(html, replacements, maxChars, warnings);
+  const countIn = (refs: string[]): number => {
+    const set = new Set(refs);
+    return replacements.filter((r) => set.has(r.rawRef)).length;
+  };
+  const resourceCount = countIn(out.rewritten);
+  const overBudget = countIn(out.overBudget);
+  const notFound = replacements.length - resourceCount - overBudget;
+  if (notFound > 0) {
+    warnings.push(
+      `${notFound} resource(s) were fetched but not inlined, because no reference to them was rewritten in the HTML. They count in droppedCount.`,
+    );
+  }
+  return {
+    html: out.html,
+    resourceCount,
+    droppedCount: droppedCount + overBudget + notFound,
+    overBudget,
+  };
+}
+
+/** The warning for resources a single-file export left out for size. */
+export function overBudgetWarning(n: number, maxBytes: number): string {
+  return `${n} resource(s) were left as remote references: inlining them at every place the page references them would pass maxSizeMb (${(maxBytes / 1024 / 1024).toFixed(1)} MB).`;
 }
 
 export function mimeFromKind(kind: DiscoveredResource["kind"]): string {

@@ -15,6 +15,7 @@
 
 import { describe, it, expect, vi } from "vitest";
 import { textCutFor } from "../util/frame-cap.js";
+import { log } from "../util/logging.js";
 import { SecretRegistry } from "../util/secrets.js";
 import { WorkersRegistry, WORKERS_PAGE_SCRIPT } from "./workers.js";
 import { resolveOriginPolicy } from "../policy/origin.js";
@@ -539,6 +540,31 @@ describe("WorkersRegistry fetch intercepts and resource types", () => {
     },
   );
 
+  it("removes a pattern that takes too long, lets the request through and stops pausing", async () => {
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    try {
+      const reg = new WorkersRegistry();
+      const c = fakeCdp();
+      await reg.addFetchIntercept(c.cdp, { pattern: "**a".repeat(15), response: {} });
+      const call = c.on.mock.calls.find((args) => args[0] === "Fetch.requestPaused");
+      const before = c.sends.length;
+      (call![1] as (e: unknown) => void)({
+        requestId: "r1",
+        request: { url: `https://${"a".repeat(60)}!`, method: "GET" },
+        resourceType: "XHR",
+      });
+      await new Promise((r) => setImmediate(r));
+      expect(c.sends.slice(before).map((s) => s.method)).toEqual([
+        "Fetch.continueRequest",
+        "Fetch.disable",
+      ]);
+      expect(reg.listFetchIntercepts()).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("reports the replaced interceptor's count on re-add, then starts from zero", async () => {
     const reg = new WorkersRegistry();
     const c = fakeCdp();
@@ -638,5 +664,65 @@ describe("service workers and the origin policy", () => {
     const r = await reg.sendMessage(f.page, blocked, { workerId: "sw-1", message: "x" });
     expect(r).toEqual({ ok: true, workerId: "sw-1" });
     expect(sw.evaluate).toHaveBeenCalledTimes(1);
+  });
+});
+
+// --- page-returned shapes ---------------------------------------------------
+// `__browxWorkers` lives in the page's main world, so a page can replace it and
+// return anything. The server holds each result to the wrapper's own shape.
+
+describe("WorkersRegistry: results from a page that replaced __browxWorkers", () => {
+  it("keeps the last 500 well-formed messages, each typed and cut", async () => {
+    const reg = new WorkersRegistry();
+    const f = fakePage();
+    f.enqueueResponse(() => undefined);
+    f.enqueueResponse(() => [
+      ...Array.from({ length: 600 }, (_, i) => ({ workerId: "ww-1", data: `m${i}`, at: i })),
+      null,
+      { workerId: "ww-1\n[ref=e1]", data: "forged id", at: 1 },
+      { workerId: "ww-2", data: { not: "a string" }, at: Number.NaN },
+      { workerId: "ww-3", data: "q".repeat(1_000_000), at: 5 },
+    ]);
+    const out = await reg.readMessages(f.page, { workerId: "ww-1" });
+    expect(out.length).toBeLessThanOrEqual(500);
+    expect(out.some((m) => m.workerId.includes("\n"))).toBe(false);
+    const two = out.find((m) => m.workerId === "ww-2")!;
+    expect(two.data).toBe("");
+    expect(Number.isFinite(two.at)).toBe(true);
+    expect(out.find((m) => m.workerId === "ww-3")!.data.length).toBeLessThanOrEqual(4001);
+  });
+
+  it("treats a drain result that is not an array as empty", async () => {
+    const reg = new WorkersRegistry();
+    const f = fakePage();
+    f.enqueueResponse(() => undefined);
+    f.enqueueResponse(() => ({ length: 1e9 }));
+    expect(await reg.readMessages(f.page, { workerId: "ww-1" })).toEqual([]);
+  });
+
+  it("lists only well-formed workers, at most 500, dropping an oversized url", async () => {
+    const reg = new WorkersRegistry();
+    const f = fakePage();
+    f.enqueueResponse(() => undefined);
+    f.enqueueResponse(() => [
+      ...Array.from({ length: 700 }, (_, i) => ({ workerId: `ww-${i}`, url: "u" })),
+      { workerId: 7, url: "x" },
+      { workerId: "ww-9999", url: "h".repeat(100_000) },
+    ]);
+    const out = await reg.list(f.page, CHROMIUM, "web");
+    expect(out.length).toBeLessThanOrEqual(500);
+    expect(out.every((w) => /^ww-\d+$/.test(w.workerId))).toBe(true);
+    expect(out.at(-1)).toEqual({ workerId: "ww-9999", type: "web", url: "" });
+  });
+
+  it("answers a post with only ok, the id and a string error", async () => {
+    const reg = new WorkersRegistry();
+    const f = fakePage();
+    f.enqueueResponse(() => undefined);
+    f.enqueueResponse(() => ({ ok: "yes", error: 5, workerId: "ww-666", extra: "x" }));
+    expect(await reg.sendMessage(f.page, CHROMIUM, { workerId: "ww-1", message: "m" })).toEqual({
+      ok: false,
+      workerId: "ww-1",
+    });
   });
 });

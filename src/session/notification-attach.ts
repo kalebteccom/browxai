@@ -9,7 +9,9 @@
 // import cycle.
 
 import type { BrowserContext } from "playwright-core";
+import { capRecordText, textCutFor } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
+import type { SecretRegistry } from "../util/secrets.js";
 import { bindingGuard } from "./binding-guard.js";
 import {
   type NotificationAskHandler,
@@ -34,11 +36,15 @@ import { NOTIFICATION_PAGE_SCRIPT } from "./notification-page-script.js";
  * Idempotent on the same context (the state's `WeakSet<BrowserContext>` guard).
  * Errors during install are logged and swallowed — when bindings fail the
  * wrapper falls back to call-through (browser default).
+ *
+ * Every field comes from the page, so each is type-checked and cut to
+ * `RECORD_TEXT_MAX_CHARS`, masked with `secrets` before the cut.
  */
 export async function attachNotificationPolicy(
   context: BrowserContext,
   state: NotificationPolicyState,
   askHandler: NotificationAskHandler,
+  secrets?: SecretRegistry | null,
 ): Promise<void> {
   if (state.hasContext(context)) return;
   state.markContext(context);
@@ -52,23 +58,21 @@ export async function attachNotificationPolicy(
         "decision",
         async (_source, payload: string) => {
           try {
-            const o = JSON.parse(payload) as {
-              title?: string;
-              body?: string;
-              icon?: string;
-              tag?: string;
-              origin?: string;
-            };
-            const title = String(o.title ?? "");
-            const origin = o.origin;
+            const o = JSON.parse(payload) as Record<string, unknown>;
+            const cut = textCutFor(secrets);
+            const title = capRecordText(scalarText(o.title), cut) ?? "";
+            const body = capRecordText(scalarText(o.body), cut);
+            const icon = capRecordText(scalarText(o.icon), cut);
+            const tag = capRecordText(scalarText(o.tag), cut);
+            const origin = capRecordText(o.origin, cut);
             const mode = state.current().mode;
             const ts = Date.now();
             const baseRec: Omit<NotificationRecord, "handledAs"> = {
               title,
               timestamp: ts,
-              ...(o.body !== undefined ? { body: o.body } : {}),
-              ...(o.icon !== undefined ? { icon: o.icon } : {}),
-              ...(o.tag !== undefined ? { tag: o.tag } : {}),
+              ...(body !== undefined ? { body } : {}),
+              ...(icon !== undefined ? { icon } : {}),
+              ...(tag !== undefined ? { tag } : {}),
               ...(origin !== undefined ? { origin } : {}),
             };
             switch (mode) {
@@ -81,9 +85,9 @@ export async function attachNotificationPolicy(
               case "ask-human": {
                 const decision = await askHandler({
                   title,
-                  ...(o.body !== undefined ? { body: o.body } : {}),
-                  ...(o.icon !== undefined ? { icon: o.icon } : {}),
-                  ...(o.tag !== undefined ? { tag: o.tag } : {}),
+                  ...(body !== undefined ? { body } : {}),
+                  ...(icon !== undefined ? { icon } : {}),
+                  ...(tag !== undefined ? { tag } : {}),
                   ...(origin !== undefined ? { origin } : {}),
                 }).catch(() => "deny" as const);
                 state.record({ ...baseRec, handledAs: "asked-human" });
@@ -101,7 +105,21 @@ export async function attachNotificationPolicy(
             return "allow";
           }
         },
-        { denyResult: () => "deny" },
+        {
+          denyResult: () => "deny",
+          // A refused call is recorded, so it shows in `notifications` and a
+          // `raise` policy still fails the action. It answers deny.
+          onRefused: (_payload, refusal) => {
+            const raise = state.current().mode === "raise";
+            state.record({
+              title: "",
+              timestamp: Date.now(),
+              handledAs: raise ? "raised" : "refused",
+              refusal,
+            });
+            return "deny";
+          },
+        },
       ),
     );
   } catch (err) {
@@ -129,6 +147,13 @@ export async function attachNotificationPolicy(
       error: err instanceof Error ? err.message : String(err),
     });
   }
+}
+
+/** The constructor's options pass through to the binding unconverted, so a
+ *  number or boolean is turned into text as the browser would; any other
+ *  non-string is dropped. */
+function scalarText(v: unknown): unknown {
+  return typeof v === "number" || typeof v === "boolean" ? String(v) : v;
 }
 
 function syncDecisionSeed(mode: NotificationPolicyMode): string {

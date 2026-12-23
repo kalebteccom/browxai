@@ -1,6 +1,7 @@
 import { withDeadline } from "../util/deadline.js";
 import { mouseAction } from "../page/gestures.js";
 import { snapshotProfile, restoreProfile } from "../session/profile-snapshot.js";
+import { clearSnapshotLeftovers } from "../session/seal-leftovers.js";
 import { SESSION_ARG } from "./schemas.js";
 import { gestureErrorResponse, gestureResponse } from "./gesture-envelope.js";
 import type { GateHost, ToolHost, ToolResponse } from "./host.js";
@@ -161,7 +162,7 @@ export function registerInputTools(host: ToolHost): void {
         capability: "human",
         description:
           action === "profile_snapshot"
-            ? 'Copy a persistent profile directory into a named snapshot under `<workspace>/profile-snapshots/`, to checkpoint a clean authenticated state before a destructive test. Restore it with `profile_restore`. `profile` defaults to "default". Every session must be closed first (use `list_sessions` and `close_sessions`), because copying a live profile directory corrupts it. Requires the `file-io` capability (off by default).'
+            ? 'Copy a persistent profile directory into a named snapshot under `<workspace>/profile-snapshots/`, to checkpoint a clean authenticated state before a destructive test. Restore it with `profile_restore`. `profile` defaults to "default". Every session must be closed first (use `list_sessions` and `close_sessions`), because copying a live profile directory corrupts it. When the operator configured an at-rest key, each file in the snapshot is encrypted and the result says `encrypted: true`. Requires the `file-io` capability (off by default).'
             : "Restore a named profile snapshot over a profile directory, to reset to a clean checkpoint between destructive runs. Every session must be closed first (use `list_sessions` and `close_sessions`). A snapshot that `profile_snapshot` did not write, or whose files changed since, is refused: each snapshot carries a signed manifest. Needs the `action` capability.",
         inputSchema: {
           snapshot: z.string().describe("Snapshot name (letters/digits/._- only)."),
@@ -186,6 +187,7 @@ export function registerInputTools(host: ToolHost): void {
           });
         }
         try {
+          clearSnapshotLeftovers(workspace.root);
           const r =
             action === "profile_snapshot"
               ? snapshotProfile(workspace.root, profile, snapshot, workspace.defaultProfile())

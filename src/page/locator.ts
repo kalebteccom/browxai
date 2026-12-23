@@ -6,6 +6,7 @@
 import type { Frame, Locator, Page } from "playwright-core";
 import type { RefLocatorInputs, RefRegistry } from "./refs.js";
 import { refFrameOf } from "./ref-frames.js";
+import { withDeadline } from "../util/deadline.js";
 
 // `ActionTarget` (the ref / selector / coords descriptor) is engine-blind
 // argument vocabulary and lives on `actions-types.ts` with the rest of it;
@@ -63,10 +64,11 @@ export async function resolveTargetChecked(
   }
   const primary = locatorFor(page, refs, target);
   const inputs = refs.locatorOf(target.ref);
+  if (inputs?.cut) await refuseSharedHead(primary, target.ref);
   if (!inputs?.cssPath) return { resolved: { kind: "locator", loc: primary } };
   let count: number;
   try {
-    count = await primary.count();
+    count = await countWithin(primary);
   } catch {
     count = 1; // can't tell → don't second-guess the primary path
   }
@@ -74,7 +76,7 @@ export async function resolveTargetChecked(
   const concrete = page.locator(inputs.cssPath).first();
   let concreteCount: number;
   try {
-    concreteCount = await concrete.count();
+    concreteCount = await countWithin(concrete);
   } catch {
     concreteCount = 0;
   }
@@ -95,6 +97,26 @@ export async function resolveTargetChecked(
       `and the concrete path captured at discovery no longer resolves; acting ` +
       `on .first() — verify the result, the element may have moved or re-rendered.`,
   };
+}
+
+/** Longest wait for a match count. It runs before the action window opens, and a
+ *  page stuck in a loop never answers. */
+const COUNT_MS = 2_000;
+
+function countWithin(loc: Locator): Promise<number> {
+  return withDeadline(loc.count(), COUNT_MS, "match-count");
+}
+
+/** Refuse a ref whose record a size cap cut when what is left of it fits more
+ *  than one element: the first of them may not be the one the agent saw. */
+async function refuseSharedHead(loc: Locator, ref: string): Promise<void> {
+  const matches = await countWithin(loc).catch(() => 1);
+  if (matches <= 1) return;
+  throw new Error(
+    `ref "${ref}" is ambiguous: its accessible name or test id is too long to keep whole, and ` +
+      `${matches} elements match the part that was kept. Nothing was done. Pass a \`selector\` ` +
+      `or \`coords\` for the element you mean.`,
+  );
 }
 
 /**
@@ -181,6 +203,12 @@ function locatorFromInputs(root: LocatorRoot, inputs: RefLocatorInputs): Locator
   // captured at walk time.
   if (inputs.source === "dom" && inputs.cssPath) {
     return root.locator(inputs.cssPath).first();
+  }
+  // A cap cut this record, so role and name can fit other elements too. No
+  // `.first()`: Playwright then refuses an action or a read that matches several.
+  if (inputs.cut) {
+    const role = inputs.role as Parameters<Page["getByRole"]>[0];
+    return inputs.name ? root.getByRole(role, { name: inputs.name }) : root.getByRole(role);
   }
   // Tier 2: role + name — strong when the a11y pass saw it.
   if (inputs.name) {

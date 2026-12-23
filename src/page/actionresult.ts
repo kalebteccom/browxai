@@ -7,23 +7,15 @@
 // The always-on cheap signals (navigation / structure / console / pageErrors / element)
 // are real. `tree_diff` is a follow-on.
 
-import type { A11yNode } from "./a11y.js";
-import type { NetworkEntry, NetworkSummary, MutationEntry } from "./network.js";
 import { estimateTokens } from "../util/tokens.js";
 import { withDeadline, DeadlineError, DEFAULT_ACTION_TIMEOUT_MS } from "../util/deadline.js";
 import { invariant } from "../util/invariant.js";
-import { textCutFor } from "../util/frame-cap.js";
 import { classifyFailure } from "../util/failure.js";
 import { type DialogRecord, UNHANDLED_DIALOG_HINT } from "../session/dialog.js";
 import { type PermissionRecord, UNHANDLED_PERMISSION_HINT } from "../session/permission.js";
 import { type NotificationRecord, UNHANDLED_NOTIFICATION_HINT } from "../session/notification.js";
 import { type FsPickerRecord, UNHANDLED_FS_PICKER_HINT } from "../session/fs-picker.js";
-import {
-  challengeDeadlineFailure,
-  watchForChallenge,
-  type ChallengeBlock,
-  type ChallengeWatch,
-} from "./challenge.js";
+import { challengeDeadlineFailure, type ChallengeBlock } from "./challenge.js";
 import {
   type ActionOutcome,
   applyPolicyRaise,
@@ -42,32 +34,30 @@ import {
 // public surface (callers importing `SnapshotMode` from `./actionresult.js`) is
 // unchanged.
 export type { SnapshotMode } from "./actionresult-shape.js";
-import type { SnapshotMode, Region } from "./actionresult-shape.js";
+import type { SnapshotMode, Region, RegionDiff } from "./actionresult-shape.js";
 import {
   buildSnapshotDelta,
   describeNavigation,
   diffRegions,
-  sleep,
   summariseConsoleErrors,
-  topLevelRegions,
+  capPageErrors,
 } from "./actionresult-shape.js";
+import type { WindowNetwork } from "./network-window.js";
+import { capRegions } from "./actionresult-caps.js";
+import { ringUrl } from "./network-types.js";
+import { CHALLENGE_READ_MS, WindowDeadline } from "./window-deadline.js";
+import {
+  closeTap,
+  openActionWindow,
+  readNewTabs,
+  readTree,
+  settleAfterDispatch,
+  stateUnavailable,
+  type PageState,
+} from "./actionresult-window.js";
 
 /** Playwright's own timeout shape — the inner-op half of a deadline expiry. */
 const TIMEOUT_MESSAGE = /timeout( \d+ms)? exceeded|timeouterror/i;
-
-/** The network slice when there is no CDP tap (off Chromium, where the
- *  Playwright-event network tap is used instead). Matches `NetworkTap.close()`'s
- *  shape so the envelope builder downstream is engine-blind: zero requests, zero
- *  mutations. Frozen so it is never mutated by a downstream consumer. */
-const EMPTY_NETWORK: {
-  summary: NetworkSummary;
-  requests: NetworkEntry[];
-  mutations: MutationEntry[];
-} = Object.freeze({
-  summary: { total: 0, byType: {}, failed: 0 },
-  requests: [],
-  mutations: [],
-});
 
 // The ActionResult type surface lives in `actionresult-types.ts`; re-exported
 // here so callers import the types from `./actionresult.js` unchanged.
@@ -118,10 +108,12 @@ export async function runInActionWindow(
   const settleMs = opts.settleMs ?? 400;
   const warnings = initialWarnings(opts);
 
+  // The body has `deadlineMs`; every page read around it is bounded by this.
+  const window = new WindowDeadline(deadlineMs, settleMs);
+
   // --- pre-state ---
-  const pre = await openActionWindow(ctx);
-  const { urlBefore, tabsBefore, tBefore, preTree, preRegions } = pre;
-  if (pre.net) await pre.net.open();
+  const pre = await openActionWindow(ctx, window, warnings);
+  const { urlBefore, tabsBefore, tBefore } = pre;
 
   // --- dispatch ---
   const dispatch = await dispatchActionBody(body, deadlineMs, descriptor.type, warnings);
@@ -134,16 +126,15 @@ export async function runInActionWindow(
   // --- post-state ---
   const frameNavigatedMain = pre.detach();
   const urlAfter = ctx.page.url();
-  const postTree = await ctx.snapshot
-    .a11yTree(ctx.refs, ctx.testAttributes, textCutFor(ctx.secrets))
-    .catch(() => null);
-  const postRegions = postTree ? topLevelRegions(postTree) : new Map<string, Region>();
-  const network = pre.net ? await pre.net.close() : EMPTY_NETWORK;
+  const post = await readTree(ctx, window);
+  if (post.timedOut) warnings.push(stateUnavailable("after", window.treeMs));
+  const network = await closeTap(pre.net, window, warnings);
 
   // anti-bot gate detection — reported, never solved. A deadline that expired
   // behind a detected gate is re-explained: the generic anti-wedge message would
   // send the caller into a retry loop that cannot clear a challenge.
-  const challenge = await pre.challenge.detect();
+  const probed = await window.read(pre.challenge.detect(), CHALLENGE_READ_MS, "challenge");
+  const challenge = probed.timedOut ? undefined : probed.value;
   if (challenge && dispatch.timedOut) ({ error, failure } = challengeDeadlineFailure(challenge));
 
   // policy capture — dialogs / permission requests / notifications / fs-picker
@@ -156,15 +147,14 @@ export async function runInActionWindow(
     ctx,
     descriptor,
     opts,
+    window,
     warnings,
     tBefore,
     urlBefore,
     urlAfter,
     frameNavigatedMain,
-    preTree,
-    postTree,
-    preRegions,
-    postRegions,
+    pre: pre.state,
+    post,
     tabsBefore,
     network,
     policy,
@@ -201,94 +191,20 @@ export async function runInActionWindow(
   };
 }
 
-/** Let CDP events and framework reconciliations drain before the post-state is
- *  read: a fixed delay, then a bounded networkidle wait that noisy SPAs never
- *  satisfy — so the wait is best-effort and its expiry is not a failure. */
-async function settleAfterDispatch(ctx: ActionContext, settleMs: number): Promise<void> {
-  await sleep(settleMs);
-  try {
-    await ctx.page.waitForLoadState("networkidle", { timeout: 1500 });
-  } catch {
-    /* noisy SPAs never idle */
-  }
-}
-
-/** The network slice shape `NetworkTap.close()` (and its Playwright twin) emit. */
-type NetworkClose = {
-  summary: NetworkSummary;
-  requests: NetworkEntry[];
-  mutations: MutationEntry[];
-};
-
-interface OpenWindow {
-  urlBefore: string;
-  tabsBefore: Set<string>;
-  tBefore: number;
-  preTree: A11yNode | null;
-  preRegions: Map<string, Region>;
-  net: ReturnType<NonNullable<ActionContext["network"]>["openActionTap"]> | null;
-  challenge: ChallengeWatch;
-  detach: () => boolean;
-}
-
-/** Open the action window: capture pre-state (url / tabs / time / a11y tree +
- *  top-level regions), wire the cross-browser `framenavigated` listener, and mint
- *  the per-action network tap from the engine's substrate. `detach()` removes the
- *  listener and reports whether the main frame fully navigated. The order
- *  (pre-tree → listener → tap) is preserved verbatim from the inline version. */
-async function openActionWindow(ctx: ActionContext): Promise<OpenWindow> {
-  const urlBefore = ctx.page.url();
-  const tabsBefore = new Set(ctx.pages().map((p) => p.url()));
-  const tBefore = Date.now();
-  const preTree = await ctx.snapshot
-    .a11yTree(ctx.refs, ctx.testAttributes, textCutFor(ctx.secrets))
-    .catch(() => null);
-  const preRegions = preTree ? topLevelRegions(preTree) : new Map<string, Region>();
-  // Playwright's `framenavigated` is cross-browser and fires on the same main-frame
-  // nav the CDP `Page.frameNavigated` did, so navigation detection works on every
-  // engine (the CDP `Page.enable` + raw listener it replaced was Chromium-only).
-  let frameNavigatedMain = false;
-  const onFrameNav = (frame: import("playwright-core").Frame) => {
-    if (frame === ctx.page.mainFrame()) frameNavigatedMain = true;
-  };
-  ctx.page.on("framenavigated", onFrameNav);
-  // The per-action network tap comes from the engine's substrate: chromium → the
-  // CDP NetworkTap; firefox/webkit → the Playwright context-event tap. Both emit
-  // the same `{summary, requests, mutations}` close shape, so the envelope builder
-  // is engine-blind. (`ctx.secrets` was wired into the substrate at session
-  // creation; the tap inherits it.)
-  const net = ctx.network ? ctx.network.openActionTap() : null;
-  const challenge = watchForChallenge(ctx.page, textCutFor(ctx.secrets).mask);
-  return {
-    urlBefore,
-    tabsBefore,
-    tBefore,
-    preTree,
-    preRegions,
-    net,
-    challenge,
-    detach: () => {
-      ctx.page.off("framenavigated", onFrameNav);
-      return frameNavigatedMain;
-    },
-  };
-}
-
 interface ShapeInput {
   ctx: ActionContext;
   descriptor: DispatchedAction;
   opts: ActionWindowOptions;
+  window: WindowDeadline;
   warnings: string[];
   tBefore: number;
   urlBefore: string;
   urlAfter: string;
   frameNavigatedMain: boolean;
-  preTree: A11yNode | null;
-  postTree: A11yNode | null;
-  preRegions: Map<string, Region>;
-  postRegions: Map<string, Region>;
+  pre: PageState;
+  post: PageState;
   tabsBefore: Set<string>;
-  network: NetworkClose;
+  network: WindowNetwork;
   policy: ReturnType<typeof capturePolicy>;
   challenge: ChallengeBlock | undefined;
 }
@@ -304,6 +220,17 @@ interface ShapedResult {
   tokensEstimate: number;
 }
 
+/** The regions that appeared and went between the two tree reads. A read that
+ *  timed out says nothing about the page, so a diff against it would report
+ *  every region of the other side as appeared or removed. */
+function compareStates(p: ShapeInput): RegionDiff {
+  const diff =
+    p.pre.timedOut || p.post.timedOut
+      ? diffRegions(new Map(), new Map())
+      : diffRegions(p.pre.regions, p.post.regions);
+  return capRegions(diff, p.ctx.secrets, p.warnings);
+}
+
 /** Assemble the post-state result blocks (navigation, structure, console,
  *  snapshotDelta, network, the optional policy/download blocks, token estimate).
  *  Pure shaping over already-captured window data — pulled out of
@@ -316,28 +243,27 @@ async function shapeActionResult(p: ShapeInput): Promise<ShapedResult> {
     p.frameNavigatedMain,
     p.descriptor.url,
   );
-  const structure = diffRegions(p.preRegions, p.postRegions);
-  for (const page of ctx.pages()) {
-    if (!p.tabsBefore.has(page.url())) {
-      structure.newTabs.push({ url: page.url(), title: await page.title().catch(() => "") });
-    }
-  }
+  // `pushState` takes a URL of any length. The diff above used the whole one.
+  navigation.from = ringUrl(navigation.from, ctx.secrets ?? null).url;
+  navigation.to = ringUrl(navigation.to, ctx.secrets ?? null).url;
+  const structure = compareStates(p);
+  structure.newTabs = await readNewTabs(p);
   const consoleSlice = buildConsoleSlice(ctx, tBefore, warnings);
-  const pageErrors = ctx.console.pageErrorsSince(tBefore);
+  const pageErrors = capPageErrors(ctx.console.pageErrorsSince(tBefore), warnings);
 
   const snapshotDelta = computeSnapshotDelta({
     mode: p.opts.mode ?? "scoped_snapshot",
     descriptor: p.descriptor,
     structure,
-    preTree: p.preTree,
-    postTree: p.postTree,
+    pre: p.pre,
+    post: p.post,
     urlBefore: p.urlBefore,
     urlAfter: p.urlAfter,
     maxTokens: p.opts.maxResultTokens ?? 600,
     warnings,
     maskText: ctx.secrets ? (t) => ctx.secrets!.applyMaskInText(t) : undefined,
   });
-  const networkBlock = await buildActionNetworkBlock(
+  const networkBlock = buildActionNetworkBlock(
     ctx,
     p.network,
     p.opts.networkRequestCap ?? 10,
@@ -376,28 +302,21 @@ async function shapeActionResult(p: ShapeInput): Promise<ShapedResult> {
   };
 }
 
-/** Compute the egress-off-allowlist count + WS slice and fold them into the
- *  `network` result block, and add the egress guard's refusals to `warnings`. The egress count feeds the security model's
- *  network-egress-visibility surface (docs/threat-model.md §"What browxai
- *  defends against" #2); it is 0 when no allowlist is configured. */
-async function buildActionNetworkBlock(
+/** Fold the WS slice into the `network` result block, and add the egress guard's
+ *  refusals to `warnings`. The off-allowlist count is the tap's own. */
+function buildActionNetworkBlock(
   ctx: ActionContext,
-  network: NetworkClose,
+  network: WindowNetwork,
   requestCap: number,
   tBefore: number,
   warnings: string[],
-): Promise<ReturnType<typeof buildNetworkBlock>> {
-  const egressOffAllowlist =
-    ctx.originPolicy && ctx.originPolicy.allowed.length > 0
-      ? (await import("../policy/confirm.js")).countEgressOffAllowlist(
-          network.requests,
-          ctx.originPolicy,
-        )
-      : 0;
+): ReturnType<typeof buildNetworkBlock> {
   const wsSlice = ctx.ws ? ctx.ws.since(tBefore) : [];
   // The egress guard's refusals in this window, one line each.
   if (ctx.egress) warnings.push(...ctx.egress.since(tBefore));
-  return buildNetworkBlock(network, wsSlice, egressOffAllowlist, requestCap, warnings);
+  // A HAR recording its budget stopped since the last action.
+  if (ctx.harNotices) warnings.push(...ctx.harNotices());
+  return buildNetworkBlock(network, wsSlice, requestCap, warnings);
 }
 
 /** Run the action body, raced against the hard anti-wedge deadline. A wedged
@@ -508,8 +427,8 @@ function computeSnapshotDelta(args: {
   mode: SnapshotMode;
   descriptor: DispatchedAction;
   structure: { appeared: Region[]; removed: Region[] };
-  preTree: A11yNode | null;
-  postTree: A11yNode | null;
+  pre: PageState;
+  post: PageState;
   urlBefore: string;
   urlAfter: string;
   maxTokens: number;
@@ -518,11 +437,13 @@ function computeSnapshotDelta(args: {
 }): ActionResult["snapshotDelta"] {
   const navigationChanged = args.urlBefore !== args.urlAfter;
   const structureChanged =
-    !!args.postTree &&
-    !!args.preTree &&
+    !!args.post.tree &&
+    !!args.pre.tree &&
     (args.structure.appeared.length > 0 || args.structure.removed.length > 0);
+  // With a side unread, "no change" is not known, so nothing is omitted for it.
+  const compared = !args.pre.timedOut && !args.post.timedOut;
   let effectiveMode = args.mode;
-  if (args.mode === "scoped_snapshot" && !navigationChanged && !structureChanged) {
+  if (args.mode === "scoped_snapshot" && compared && !navigationChanged && !structureChanged) {
     effectiveMode = "none";
     args.warnings.push(
       'snapshotDelta auto-omitted (mode: scoped_snapshot) — no nav/structure change; pass mode:"full" if you need the post-action tree anyway',
@@ -531,7 +452,7 @@ function computeSnapshotDelta(args: {
   const scopeRefs: string[] = [];
   if (args.descriptor.ref) scopeRefs.push(args.descriptor.ref);
   for (const r of args.structure.appeared) scopeRefs.push(r.ref);
-  return buildSnapshotDelta(effectiveMode, args.postTree, args.maxTokens, args.warnings, {
+  return buildSnapshotDelta(effectiveMode, args.post.tree, args.maxTokens, args.warnings, {
     refs: scopeRefs,
     maskText: args.maskText,
   });

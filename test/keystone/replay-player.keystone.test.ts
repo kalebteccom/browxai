@@ -602,6 +602,104 @@ async function captureSession(): Promise<Captured> {
   }
 }
 
+/** An artifact whose recorded page points every kind of subresource at the leak
+ *  server: in the first snapshot, and again in a node added later. */
+async function remoteAssetsArtifact(): Promise<string> {
+  const clockOrigin = Date.now() - 10_000;
+  const at = (path: string): string => `${leak.url}/recorded/${path}`;
+  let id = 1;
+  const el = (
+    tagName: string,
+    attributes: Record<string, unknown> = {},
+    childNodes = [] as unknown[],
+  ) => ({
+    type: 2,
+    tagName,
+    attributes,
+    childNodes,
+    id: id++,
+  });
+  const text = (textContent: string) => ({ type: 3, textContent, id: id++ });
+  const css =
+    `@import url("${at("import.css")}");` +
+    `@font-face { font-family: remote; src: url("${at("face.woff2")}"); }` +
+    `body { font-family: remote; background: url("${at("background.png")}"); }`;
+  const head = el("head", {}, [
+    el("link", { rel: "stylesheet", href: at("sheet.css") }),
+    el("link", { rel: "preload", as: "image", href: at("preload.png") }),
+    el("link", { rel: "prefetch", href: at("prefetch.html") }),
+    el("link", { rel: "preconnect", href: `http://127.0.0.1:${leak.tcpPort}` }),
+    el("style", { _cssText: css }),
+  ]);
+  const body = el("body", {}, [
+    el("p", { id: "recorded" }, [text(MARKER)]),
+    el("p", { style: `background-image: url("${at("inline.png")}")` }, [text("inline")]),
+    el("img", { src: at("img.png") }),
+    el("img", { srcset: `${at("srcset.png")} 1x` }),
+    el("video", { src: at("video.mp4"), poster: at("poster.png"), preload: "auto" }),
+    el("object", { data: at("object.html") }),
+  ]);
+  const html = el("html", {}, [head, body]);
+  const added = el("img", { src: at("added.png"), id: "added" });
+  const payloads = [
+    { type: 4, data: { href: leak.url, width: 800, height: 600 } },
+    {
+      type: 2,
+      data: {
+        node: { type: 0, childNodes: [html], id: id++ },
+        initialOffset: { left: 0, top: 0 },
+      },
+    },
+    {
+      type: 3,
+      data: {
+        source: 0,
+        texts: [],
+        attributes: [],
+        removes: [],
+        adds: [{ parentId: body.id, nextId: null, node: added }],
+      },
+    },
+  ];
+  const log = await ReplayLog.open({
+    workspaceRoot: workspace,
+    path: "replay/remote-assets.jsonl",
+    clockOrigin,
+  });
+  payloads.forEach((p, i) =>
+    log.append({
+      t: i * 10,
+      type: "dom/rrweb",
+      v: 1,
+      payload: { ...p, timestamp: clockOrigin + i * 10 },
+    }),
+  );
+  // Later than the DOM stream, so its step seeks past all of it.
+  log.append({
+    t: 100,
+    type: "action/call",
+    v: 1,
+    payload: { tool: "click", args: {} },
+  });
+  log.append({ t: 110, type: "action/result", v: 1, payload: { tool: "click", ok: true } });
+  const stats = await log.close();
+  const written = await writeArtifact({
+    workspaceRoot: workspace,
+    path: "replay/remote-assets.browx",
+    manifest: {
+      schemaVersion: 1,
+      sessionId: "remote-assets",
+      clockOrigin,
+      tier: "replay",
+      browxaiVersion: "keystone",
+      engine: "chromium",
+      counts: stats.counts,
+    },
+    events: await readFile(stats.path),
+  });
+  return written.path;
+}
+
 /** Build the real single-file player and embed the artifact in it. */
 async function packPlayer(
   artifactPath: string,
@@ -1079,6 +1177,29 @@ describePlayer("replay player keystone — capture with browxai, review with bro
         expect(replayed.typed).toBe(TYPED);
       } finally {
         await server.shutdown().catch(() => undefined);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "opens a recording full of remote URLs and contacts none of them",
+    async () => {
+      const url = await packPlayer(await remoteAssetsArtifact(), "remote-assets.html");
+      const since = await quietMark();
+      const { page, done } = await openPlayerPage(url);
+      try {
+        await page.locator("#steps li.step").first().click();
+        // The page was rebuilt, the later node included, so the URLs were live.
+        const replayed = page.frameLocator("#stage iframe");
+        await replayed.locator("#added").waitFor({ state: "attached", timeout: 30_000 });
+        expect(await replayed.locator("#recorded").textContent()).toBe(MARKER);
+        expect(await replayed.locator("#added").getAttribute("src")).toBe(
+          `${leak.url}/recorded/added.png`,
+        );
+        await expectNoLeak(since);
+      } finally {
+        await done();
       }
     },
     KEYSTONE_TIMEOUT,

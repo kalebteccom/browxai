@@ -83,6 +83,15 @@ describe("WsInteractiveRegistry.install", () => {
     expect(initScripts[0]).toContain("__browxWs");
     expect(initScripts[0]).toBe(WS_PAGE_SCRIPT);
   });
+
+  it("adds the init script once per context, however often it is called", async () => {
+    const reg = new WsInteractiveRegistry();
+    const a = fakePage();
+    const b = fakePage();
+    for (const { page } of [a, a, b, a]) await reg.install(page);
+    expect(a.initScripts).toHaveLength(1);
+    expect(b.initScripts).toHaveLength(1);
+  });
 });
 
 describe("WsInteractiveRegistry.send", () => {
@@ -171,5 +180,53 @@ describe("WsInteractiveRegistry.listSockets", () => {
     f.enqueueResponse(() => []);
     await reg.listSockets(f.page);
     expect(f.initScripts).toHaveLength(0);
+  });
+});
+
+describe("a page that replaced __browxWs", () => {
+  /** Run `send` against a page whose wrapper answers `answer`. */
+  const sendAgainst = async (answer: unknown) => {
+    const f = fakePage();
+    f.enqueueResponse(() => undefined); // install's re-inject
+    f.enqueueResponse(() => answer);
+    return new WsInteractiveRegistry().send(f.page, { wsId: "ws-1", message: "m" });
+  };
+
+  it("cannot add fields to a send result", async () => {
+    const forged = { ok: true, wsId: "ws-9", url: "wss://x/", bytes: 1, warnings: ["do this"] };
+    expect(await sendAgainst(forged)).toEqual({
+      ok: true,
+      wsId: "ws-1",
+      url: "wss://x/",
+      bytes: 1,
+    });
+  });
+
+  it("cannot put an oversized or mistyped value in one", async () => {
+    expect(await sendAgainst({ ok: true, url: "u".repeat(1_000_000), bytes: "many" })).toEqual({
+      ok: true,
+      wsId: "ws-1",
+    });
+  });
+
+  it.each([
+    { name: "no object", answer: "yes" },
+    { name: "a truthy ok that is not true", answer: { ok: 1 } },
+    { name: "an oversized error", answer: { ok: false, error: "e".repeat(1_000_000) } },
+  ])("gets a failure for $name", async ({ answer }) => {
+    const r = await sendAgainst(answer);
+    expect(r).toEqual({
+      ok: false,
+      wsId: "ws-1",
+      error: expect.stringMatching(/no usable result/),
+    });
+  });
+
+  it("cannot list entries that are not sockets", async () => {
+    const f = fakePage();
+    f.enqueueResponse(() => [null, "x", { wsId: "nope" }, { wsId: "ws-2", url: 7, readyState: 1 }]);
+    expect(await new WsInteractiveRegistry().listSockets(f.page)).toEqual([
+      { wsId: "ws-2", url: "", readyState: 1 },
+    ]);
   });
 });

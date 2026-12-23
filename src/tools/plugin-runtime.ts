@@ -47,18 +47,19 @@ export const PLUGIN_INFO_TOOL_CAPABILITY: Readonly<Record<string, Capability>> =
   plugins_info: "read",
 };
 
-/** Name every non-first-party plugin that loaded, with the capabilities it
- *  declared. Plugins run in-process with full Node access and the runtime gates
+/** Name every non-first-party plugin whose entry module was imported, with the
+ *  capabilities it declared. One that failed to load is named too, since its code
+ *  may have run. Plugins run in-process with full Node access and the runtime gates
  *  every trust tier identically, so this is the operator's only unprompted
  *  notice that third-party code is now inside the server process. */
-export function warnNonFirstPartyPlugins(loaded: ReadonlyArray<PluginRecord>): void {
-  const outside = loaded.filter((p) => p.manifest.trust !== "kalebtec");
+export function warnNonFirstPartyPlugins(imported: ReadonlyArray<PluginRecord>): void {
+  const outside = imported.filter((p) => p.manifest.trust !== "kalebtec");
   if (outside.length === 0) return;
   const lines = outside.map((p) => {
     const caps = p.declaredCapabilities.length
       ? p.declaredCapabilities.join(", ")
       : "none declared";
-    return `  - ${p.manifest.name}@${p.manifest.version} [${p.manifest.trust}] capabilities: ${caps}`;
+    return `  - ${p.manifest.name}@${p.manifest.version} [${p.manifest.trust}] capabilities: ${caps}${p.status === "loaded" ? "" : " (failed to load, but its code may have run)"}`;
   });
   log.warn(
     `${outside.length} non-first-party plugin(s) loaded in-process with full Node access:\n` +
@@ -275,7 +276,7 @@ export async function wirePluginRuntime(
         log.warn(`plugin runtime: ${p.manifest.name} status=${p.status}: ${p.statusReason ?? ""}`);
       }
     }
-    warnNonFirstPartyPlugins(loaded);
+    warnNonFirstPartyPlugins(pluginRecords.filter((p) => p.imported === true));
   } catch (e) {
     // Cycle errors and only cycle errors abort startup loudly. All other
     // failures get downgraded inside startPluginRuntime to a per-plugin

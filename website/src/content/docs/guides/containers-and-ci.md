@@ -441,7 +441,9 @@ docker exec browxai-reference browxai call open_session '{"session":"work","mode
 ```
 
 The compose file sets `BROWX_SOCKET`, so neither command needs `--socket`. To stop
-the daemon, run `docker compose -f deploy/compose.yaml down`. The workspace volume
+the daemon, run `docker compose -f deploy/compose.yaml down -t 40`. The daemon can
+take 35 seconds to close its sessions, and Docker kills it after 10 by default. A
+killed daemon leaves a HAR being recorded unscrubbed. The workspace volume
 stays until you remove it with `docker volume rm browxai-reference_workspace`.
 
 To ask a person before any site outside a list, uncomment `BROWX_ALLOWED_ORIGINS`
@@ -646,8 +648,11 @@ root) can connect, and Linux checks the numeric uid.
   container there.
 
 The daemon removes a stale socket at its path when it starts, so
-`docker restart browxai-daemon` works. The daemon handles SIGTERM by closing its
-connections and removing the socket, so `docker stop` is the way to end it.
+`docker restart -t 40 browxai-daemon` works. When another daemon is listening there,
+the start exits 2. The daemon handles SIGTERM by closing its connections and
+sessions and removing the socket, so end it with `docker stop -t 40 browxai-daemon`.
+The close can take 35 seconds, and Docker kills the daemon after 10 by default. A
+killed daemon leaves a HAR being recorded unscrubbed.
 
 ## A CI job
 

@@ -67,6 +67,7 @@ describe("helpTarget", () => {
 describe("subcommand usage registry", () => {
   it("registers a usage for every subcommand except plugin, which answers help itself", () => {
     expect(registeredCommands().sort()).toEqual([
+      "at-rest",
       "bridge",
       "call",
       "chrome",
@@ -82,6 +83,7 @@ describe("subcommand usage registry", () => {
     expect(usageFor("plugin")).toBeUndefined();
     expect(commandFor("plugin")).toBeDefined();
     for (const name of [
+      "at-rest",
       "chrome",
       "desktop",
       "doctor",

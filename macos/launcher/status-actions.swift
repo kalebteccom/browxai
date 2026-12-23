@@ -79,6 +79,11 @@ func performDaemonStart(
     return runStartAgent(seams)
 }
 
+/// How long Stop and Restart wait for the daemon to exit. The same as ExitTimeOut in
+/// macos/launchagent.plist.in, after which launchd kills it. A stop with no wedged
+/// session ends the wait much sooner.
+private let daemonStopWaitSec: TimeInterval = 40.0
+
 func performDaemonStop(label: String = pinnedAgentLabel) -> String {
     guard let args = launchctlStopArgs(uid: getuid(), label: label) else {
         return "Stop refused (unexpected agent label)"
@@ -91,7 +96,7 @@ func performDaemonStop(label: String = pinnedAgentLabel) -> String {
             ? "Stop failed (launchctl exit \(res.exitCode))"
             : "Stop failed (\(detail))"
     }
-    return waitForDaemonState(label: label, wantRunning: false, deadlineSec: 5.0)
+    return waitForDaemonState(label: label, wantRunning: false, deadlineSec: daemonStopWaitSec)
         ? "Daemon stopped"
         : "Stop requested (daemon still exiting)"
 }
@@ -110,8 +115,8 @@ func performDaemonRestart(label: String = pinnedAgentLabel) -> String {
             ? "Restart failed on stop (exit \(stopRes.exitCode))"
             : "Restart failed on stop (\(detail))"
     }
-    guard waitForDaemonState(label: label, wantRunning: false, deadlineSec: 5.0) else {
-        return "Restart aborted (daemon did not stop within 5s)"
+    guard waitForDaemonState(label: label, wantRunning: false, deadlineSec: daemonStopWaitSec) else {
+        return "Restart aborted (daemon did not stop within \(Int(daemonStopWaitSec))s)"
     }
     let startRes = runLaunchctl(arguments: startArgs, timeoutSec: 3.0)
     if startRes.timedOut { return "Restart failed (start timed out)" }

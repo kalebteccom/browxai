@@ -260,6 +260,7 @@ function queryMatchesIn(
             path: stored.nativePath ?? "",
             frameId: stored.frameId,
             bounds: null,
+            ...(stored.cut ? { cut: true as const } : {}),
           }
         : undefined);
     if (!recipe) {

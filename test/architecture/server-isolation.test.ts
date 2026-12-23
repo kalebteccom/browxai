@@ -102,6 +102,7 @@ beforeAll(() => {
     registerEngine({
       kind: PROBE,
       capabilities: PROBE_CAPS,
+      usesBrowserProfile: false, // in memory, so its sessions share no profile directory
       makeAdapter: async () => new ProbeBrowserSession(),
       // RECORD the per-server SubstrateDeps, then defer to the in-memory bundle so
       // the factory's snapshot/network wiring succeeds with no real browser.

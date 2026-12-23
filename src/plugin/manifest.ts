@@ -82,9 +82,8 @@ export const dependsOnEntrySchema = z.object({
  *                    server still starts. Empty array means "no
  *                    capability-gated tools" — perfectly fine.
  *
- *   trust            Trust tier. The CLI tags this based on the install
- *                    source; authors may set it on `kalebtec` packages but
- *                    the CLI overrides on community / local installs.
+ *   trust            Accepted and ignored. The tier follows the install the
+ *                    lock records, or the operator's `plugins.json` override.
  *
  *   dependsOn        Other browxai plugins this one calls into. The
  *                    runtime composes these into a directed graph;
@@ -115,8 +114,8 @@ export type BrowxaiManifestData = z.infer<typeof browxaiManifestSchema>;
  * Fully-resolved plugin manifest the runtime works with. Composes the
  * Zod-validated `browxai` field with metadata read off the rest of
  * `package.json` (name, version, description), the absolute path the
- * plugin was loaded from, and the resolved trust tier (CLI-overridden
- * for community / local installs).
+ * plugin was loaded from, and the resolved trust tier (from the install,
+ * or the operator's override).
  */
 export interface ResolvedManifest {
   /** npm package name (`package.json#name`). */
@@ -129,7 +128,7 @@ export interface ResolvedManifest {
   readonly path: string;
   /** Absolute path to the JS entry file (resolved from `register`). */
   readonly entryPath: string;
-  /** Resolved trust tier (CLI tags community / local installs). */
+  /** Resolved trust tier, never the manifest's own claim. */
   readonly trust: TrustTier;
   /** Parsed + validated `package.json#browxai` field. */
   readonly browxai: BrowxaiManifestData;

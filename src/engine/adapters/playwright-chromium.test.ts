@@ -88,3 +88,38 @@ describe("PlaywrightChromiumAdapter launch page handling", () => {
     expect(fresh.evaluate).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("a launch that fails after the browser started", () => {
+  it("closes the persistent context, so its profile is not left locked", async () => {
+    const { page } = makePage();
+    const close = vi.fn(async () => undefined);
+    browserType.launchPersistentContext.mockResolvedValue({
+      pages: () => [page],
+      newPage: async () => page,
+      newCDPSession: async () => {
+        throw new Error("Target closed");
+      },
+      close,
+    });
+    await expect(
+      new PlaywrightChromiumAdapter().launchPersistent({ profileDir: "/tmp/p", options: {} }),
+    ).rejects.toThrow("Target closed");
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the browser when the context is refused, and throws the refusal", async () => {
+    const close = vi.fn(async () => {
+      throw new Error("close failed");
+    });
+    browserType.launch.mockResolvedValue({
+      newContext: async () => {
+        throw new Error("storageState: invalid cookie");
+      },
+      close,
+    });
+    await expect(
+      new PlaywrightChromiumAdapter().launchEphemeral({ launchOptions: {}, contextOptions: {} }),
+    ).rejects.toThrow("invalid cookie");
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+});

@@ -25,6 +25,7 @@
 
 import type { BrowserContext, Page } from "playwright-core";
 import type { SecretRegistry } from "../util/secrets.js";
+import type { OffAllowlistTest } from "./network-window.js";
 // RFC 0004 P4 / D10 — the off-Chromium Playwright network classes are imported
 // DIRECTLY from their defining module, not re-exported through the `network.js`
 // barrel. The barrel re-export was a genuine RUNTIME cycle
@@ -89,8 +90,8 @@ export class PlaywrightNetworkSubstrate implements NetworkSubstrate {
     this.ws.setSecrets(secrets);
   }
 
-  openActionTap(): ActionNetworkTap {
-    return new PlaywrightNetworkTap(this.context, this.secrets);
+  openActionTap(isOffAllowlist?: OffAllowlistTest): ActionNetworkTap {
+    return new PlaywrightNetworkTap(this.context, this.secrets, isOffAllowlist);
   }
 
   async fetchBody(requestId: string, secrets: SecretRegistry | null): Promise<FetchBodyResult> {

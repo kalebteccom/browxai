@@ -10,9 +10,16 @@
 // guard / file shape can change without touching the CDP lifecycle, and the
 // insights extractor can consume `TraceEvent` without dragging in tracing state.
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from "node:fs";
 import { join, dirname, resolve, sep } from "node:path";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
+import {
+  MAX_CAPTURE_LIMITS_MB,
+  PERF_TRACE_MAX_MB_ENV,
+  captureLimitsFrom,
+  mib,
+  raiseHint,
+} from "../util/capture-limits.js";
 
 /** Default trace categories — covers the cases DevTools' Performance panel
  *  uses for its core insights (frames, paint, layout, long tasks, user
@@ -105,6 +112,16 @@ export function readTraceFile(
   const resolved = resolvePerfTracePath(workspaceRoot, filePath, tool);
   if (!existsSync(resolved)) {
     throw new Error(`${tool}: trace file not found at "${resolved}" — call perf_stop first`);
+  }
+  // perf_insights reads any workspace file; refuse one past the trace limit
+  // before it is read and parsed.
+  const limit = captureLimitsFrom().perfTraceBytes;
+  const size = statSync(resolved).size;
+  if (size > limit) {
+    throw new Error(
+      `${tool}: "${resolved}" is ${mib(size)}, over the ${mib(limit)} trace limit; it was not read. ` +
+        raiseHint(PERF_TRACE_MAX_MB_ENV, MAX_CAPTURE_LIMITS_MB.perfTrace),
+    );
   }
   const raw = readFileSync(resolved, "utf8");
   let parsed: unknown;

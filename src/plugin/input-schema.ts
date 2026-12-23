@@ -103,9 +103,9 @@ export interface ToolInput {
 /**
  * The registration input for a plugin tool's declared `inputSchema`.
  * `undefined` stays `undefined` and `{}` becomes an empty shape (an argless
- * tool). Throws when a raw shape holds a value that is not a zod schema, so a
- * malformed declaration fails the plugin's load with a message that names the
- * field.
+ * tool). Throws when a raw shape holds a value that is not a zod schema, or
+ * mixes zod versions, so a malformed declaration fails the plugin's load with a
+ * message that says why.
  */
 export function toToolInput(
   toolName: string,
@@ -125,6 +125,13 @@ export function toToolInput(
           `Declare fields with zod, or pass a JSON Schema object ({ type: "object", properties, required }).`,
       );
     }
+  }
+  // The SDK refuses a shape that mixes the two, after the tool is half registered.
+  const zod4Fields = Object.values(schema).filter((v) => "_zod" in v).length;
+  if (zod4Fields > 0 && zod4Fields < Object.keys(schema).length) {
+    throw new Error(
+      `plugin tool "${toolName}": inputSchema mixes zod 3 and zod 4 schemas. Declare every field with one zod version.`,
+    );
   }
   return { shape: schema, passthrough: false };
 }

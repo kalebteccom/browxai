@@ -25,6 +25,7 @@ import {
 import { openArtifact, parseEventLine, ArtifactOpenError } from "./player/artifact-open.js";
 import {
   domPayloads,
+  dropHostHints,
   isPlayable,
   ReplayStage,
   type RrwebGlobal,
@@ -387,6 +388,23 @@ describe("rrweb envelope adapter", () => {
     expect(isPlayable([{ type: 4 }])).toBe(false);
     expect(isPlayable([{ type: 4 }, { type: 3 }])).toBe(false);
     expect(isPlayable([{ type: 4 }, { type: 2 }])).toBe(true);
+  });
+
+  it("takes connection hints out of a snapshot, an added node and an attribute change", () => {
+    const link = (rel: unknown) => ({ type: 2, tagName: "link", attributes: { rel, href: "//h" } });
+    const payloads = [
+      {
+        type: 2,
+        data: { node: { type: 0, childNodes: [link("Preconnect"), link("stylesheet")] } },
+      },
+      { type: 3, data: { source: 0, adds: [{ node: link("icon dns-prefetch") }] } },
+      { type: 3, data: { source: 0, attributes: [{ id: 4, attributes: { rel: "prefetch" } }] } },
+      { type: 3, data: { source: 0, attributes: [{ id: 4, attributes: { rel: null } }] } },
+      { type: 3, data: { source: 0, adds: [{ node: link(["preconnect"]) }] } },
+    ];
+    payloads.forEach(dropHostHints);
+    const rels = [...JSON.stringify(payloads).matchAll(/"rel":("[^"]*"|null)/g)].map((m) => m[1]);
+    expect(rels).toEqual(['""', '"stylesheet"', '"icon"', '""', "null", '""']);
   });
 
   it("returns no stage for a log with no DOM stream, instead of throwing", () => {

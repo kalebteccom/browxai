@@ -240,6 +240,7 @@ export class NativeElementSubstrate implements ElementSubstrate {
       path: stored.nativePath ?? "",
       frameId: stored.frameId,
       bounds: null,
+      ...(stored.cut ? { cut: true } : {}),
     };
   }
 }

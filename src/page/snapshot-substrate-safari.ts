@@ -105,6 +105,7 @@ export class SafariClassicSnapshotSubstrate implements SnapshotSubstrate {
   /** The synthetic main-frame root — keyed/stable so its ref persists across
    *  snapshots, identical to the Playwright substrate's root. */
   private makeRoot(refs: RefRegistry, url: string): A11yNode {
+    refs.beginTree();
     const rootKey = elementKey({ role: "WebArea", path: "__main__" });
     const rootRef = refs.forKey(rootKey, { role: "WebArea", source: "dom" });
     return {

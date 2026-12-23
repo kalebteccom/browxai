@@ -57,6 +57,9 @@ export interface PluginApi {
    * Register a tool. The name MUST start with `<namespace>.` — passing
    * anything else (or the bare namespace alone) throws synchronously.
    *
+   * Tools become callable together, once `register()` has resolved. When it
+   * throws, none of them do. A call made after that is ignored and logged.
+   *
    *   - `name`         The full tool name (`figma.move_node`). Will appear
    *                    on MCP `tools/list` exactly as given.
    *   - `def`          Tool description + optional input schema: a zod
@@ -130,6 +133,9 @@ export interface PluginRecord {
   readonly declaredCapabilities: ReadonlyArray<string>;
   /** ISO timestamp of when the manifest was read off disk. */
   readonly declaredAt: string;
+  /** True once the runtime started importing the entry module. The plugin's code may
+   *  have run in the server process, whatever `status` says. */
+  readonly imported?: boolean;
   /** ISO timestamp of when this plugin loaded. Only set when status === "loaded". */
   readonly enabledAt?: string;
 }

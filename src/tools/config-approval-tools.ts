@@ -7,6 +7,7 @@ import {
 } from "../util/capabilities.js";
 import { policyWidening } from "../util/config-ceiling.js";
 import { ConfigWriteError } from "../util/config-file-write.js";
+import { declaredPluginNames, pluginPaths } from "../plugin/resolver.js";
 import { resolveOriginPolicy } from "../policy/origin.js";
 import { TOOL_LIST_MODES } from "../util/tool-list.js";
 import { TOOL_PROFILES } from "../util/tool-profile.js";
@@ -140,15 +141,21 @@ export function registerConfigApprovalTools(host: ToolHost): void {
           ...new Set([...resolved.capabilities, ...startTimeCapabilitiesOn(caps)]),
         ].sort();
         // the LIVE enabled plugin set is whatever the runtime
-        // loaded at server start (status === "loaded"). Persisted plugins
-        // come from the resolved config layer. They diverge after a
-        // `set_config({plugins})` until a restart — same posture as
-        // capabilities.
+        // loaded at server start (status === "loaded"). A restart is pending
+        // when the set declared now (plugins.json plus the resolved config)
+        // differs from the set declared at start, which has one record per
+        // plugin whether it loaded or not. Comparing with the loaded set
+        // instead would flag a plugin that failed, or that only the file
+        // names, and no restart would clear it.
         const livePlugins = host.pluginRecords
           .filter((p) => p.status === "loaded")
           .map((p) => p.manifest.name)
           .sort();
-        const persistedPlugins = [...resolved.plugins].sort();
+        const startPlugins = host.pluginRecords.map((p) => p.manifest.name).sort();
+        const persistedPlugins = declaredPluginNames(
+          pluginPaths(host.workspace.root),
+          resolved.plugins,
+        );
         // `toolList` is read once at start too: report the live value, and flag
         // a saved one that differs.
         const liveToolList = host.resolvedConfig.toolList ?? "enabled";
@@ -187,11 +194,11 @@ export function registerConfigApprovalTools(host: ToolHost): void {
             note: "`capabilities` was changed via set_config or the environment, but the server resolves it once at start. The change applies after you restart the browxai server. Tool gating enforces `active` until then.",
           };
         }
-        if (livePlugins.join(",") !== persistedPlugins.join(",")) {
+        if (startPlugins.join(",") !== persistedPlugins.join(",")) {
           body.pluginsPendingRestart = {
             active: livePlugins,
             persisted: persistedPlugins,
-            note: "`plugins` was changed via set_config, but the server resolves it once at start. The change applies after you restart the browxai server. Plugin tool registration enforces `active` until then.",
+            note: "The declared plugins were changed via set_config, the environment or plugins.json, but the server resolves them once at start. The change applies after you restart the browxai server. Plugin tool registration enforces `active` until then.",
           };
         }
       } else {

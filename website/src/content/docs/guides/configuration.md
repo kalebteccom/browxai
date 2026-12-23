@@ -162,6 +162,9 @@ not config.
 - `BROWX_FIREFOX_CHANNEL`, unset. The same knob for Firefox sessions.
 - `BROWX_AUTOMATION_SWITCH`, unset. `1` or `true` restores Playwright's `--enable-automation` switch on chromium launches.
 - `BROWX_DEFAULT_PROFILE`, unset. Absolute path of the workspace default profile directory, in place of `<workspace>/profile`. Persistent sessions with no `profile`, `browxai chrome start` and `chrome login` all use it.
+- `BROWX_AT_REST_KEY_FILE`, unset. Absolute path of an owner-only file holding a base64 32-byte key. When set, saved logins and profile snapshots are encrypted at rest. See [Encrypting saved logins at rest](#encrypting-saved-logins-at-rest). Environment only.
+- `BROWX_AT_REST_OLD_KEY_FILES`, unset. Earlier key files, separated by `:` (`;` on Windows), kept to read files written before a key rotation. Environment only.
+- `BROWX_HEAP_SNAPSHOT_MAX_MB` (default `480`, at most `480`), `BROWX_PERF_TRACE_MAX_MB` (default `256`, at most `384`), `BROWX_DOWNLOAD_MAX_MB` (default `1024`, at most `65536`) and `BROWX_HAR_RECORD_MAX_MB` (default `256`, at most `384`). Size limits in whole MiB on heap snapshots, performance traces, captured downloads and HAR recordings. Environment only, so `set_config` cannot change them.
 - `BROWX_HIDE_OVERLAY_SELECTORS`, unset. Comma-separated CSS selectors for the `hideOverlaySelectors` key.
 - `BROWX_DISABLE_WEB_SECURITY`, unset. `1` or `true` launches managed and incognito sessions with the same-origin policy and CORS off. The only way to turn it on.
 - `BROWX_PLUGINS`, unset. Plugin names a saved `plugins` config list may name. `plugins.json`, written by `browxai plugin install`, is unaffected.
@@ -170,6 +173,74 @@ not config.
 - `BROWX_TOOL_PROFILE`, default `full`. `core` makes `tools/list` report 24 core tools, plugin tools and `tool_catalog`. Every other tool stays callable by name through the same capability gate.
 - `BROWX_CONFIG_READONLY`, unset. `1` or `true` leaves out the write tools and refuses config writes.
 - `BROWX_CREDENTIAL_ORIGINS`, unset. Origins each `get_credential` account may be typed into, as `acct=https://app.example.com|https://sso.example.com,other=host`. `get_credential` refuses an account that is not listed, before the vault is asked. An entry that does not parse is ignored with a startup warning. Read at start.
+
+## Encrypting saved logins at rest
+
+`auth_save` slots, `dump_storage_state({ path })` files and `profile_snapshot`
+copies hold cookies and tokens. They're owner-only on POSIX, which keeps other
+local users out but not a backup, a synced folder or a copied workspace. Name a
+key file and browxai encrypts them with AES-256-GCM. There's no switch beyond the
+key: with no key file set, files are written exactly as before.
+
+Make a key outside the workspace and point the server at it:
+
+```sh
+openssl rand -base64 32 > ~/.config/browxai/at-rest.key && chmod 600 ~/.config/browxai/at-rest.key
+export BROWX_AT_REST_KEY_FILE=~/.config/browxai/at-rest.key
+```
+
+Create the directory first if it doesn't exist. The file must be a regular file
+you own with mode `0600` or tighter, in a directory other users can't write.
+browxai refuses any other key file and stops reading and writing these files
+until it's fixed. It never falls back to plaintext. On Windows the mode isn't
+checked: restrict the file's ACL to your account. There's no variable for a raw
+key, because browsers and helpers browxai starts inherit its environment.
+
+Then encrypt the files you already have, once:
+
+```sh
+browxai at-rest seal
+```
+
+It encrypts every plaintext `auth_save` slot and profile snapshot in the
+workspace with the current key, prints counts, and is safe to run again. It
+trusts the plaintext slots it finds, so run it right after setting the key. A
+plaintext snapshot whose signed manifest doesn't match its files is refused and
+left alone. If a run is cut short, run it again: it removes the earlier copy the
+first one left, or puts the snapshot back and seals it, and lists what it did.
+`dump_storage_state` files at other paths aren't touched: dump them
+again.
+
+With a key set:
+
+- `auth_save`, `dump_storage_state` and `profile_snapshot` write encrypted files and
+  report `encrypted: true`. `auth_list` reports `encrypted` per slot.
+- `auth_load`, `inject_storage_state`, `open_session` and `profile_restore` refuse
+  plaintext files, with an error that says what to do: `browxai at-rest seal` for a
+  slot or snapshot, a new dump or an inline blob for a state file. Anyone who can
+  write the workspace could plant a plaintext slot, so with a key set only
+  encrypted files are trusted.
+- A slot is bound to its name: copying `alice.json` over `bob.json` fails.
+- A wrong key, a changed or truncated file, or an unknown format version fails
+  with an error naming the file and the key id. Key material and file contents
+  never appear in errors or logs.
+- A profile snapshot encrypts each file. Directory and file names stay readable.
+
+To rotate, make a new key, point `BROWX_AT_REST_KEY_FILE` at it, and list the old
+file in `BROWX_AT_REST_OLD_KEY_FILES`. New writes use the new key, and each file is
+read with the key its header names. Save slots and take snapshots again to move
+them to the new key (`browxai at-rest seal` counts files under an old key and
+leaves them). Then remove the old file from `BROWX_AT_REST_OLD_KEY_FILES` before
+you delete it: a listed key file that's missing refuses every read and write.
+Setting only `BROWX_AT_REST_OLD_KEY_FILES` reads encrypted files and plaintext
+ones and writes new ones in plaintext, which is how you turn encryption off.
+
+Lose the key and the encrypted files are gone: back it up apart from the
+workspace. Not covered: `dump_storage_state` returns the blob to the agent, and
+MCP transcripts, HARs, traces, recordings and OS backups (APFS snapshots, Time
+Machine) taken before a file was sealed sit outside at-rest encryption. Putting
+back an older genuine encrypted file isn't detected. The macOS Keychain isn't
+supported as a key source yet.
 
 For every key and variable, see
 [CLI and configuration](/reference/tool-reference/cli-and-configuration/) in the

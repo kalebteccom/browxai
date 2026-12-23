@@ -87,9 +87,16 @@ export interface NotificationRecord {
   timestamp: number;
   /** origin of the page that constructed it; undefined when not parseable. */
   origin?: string;
-  /** What the server actually did. `"raised"` means the wrapper threw AND
-   *  the policy was `raise`, so the action will be marked failed. */
-  handledAs: "allowed" | "denied" | "raised" | "asked-human";
+  /** What the server actually did. `"raised"` means the policy was `raise`
+   *  and the call was rejected page-side, so the action will be marked failed;
+   *  that includes a call refused for its payload, which also sets `refusal`.
+   *  `"refused"` is such a call under any other policy: it got the
+   *  deny-equivalent. */
+  handledAs: "allowed" | "denied" | "raised" | "asked-human" | "refused";
+  /** Set when the page's call was refused before it was read (its payload
+   *  was not a string or was over the size cap). The call got the
+   *  deny-equivalent. */
+  refusal?: "not-a-string" | "over-size";
 }
 
 /** Hint emitted on `ActionResult.failure.hint` when `raise` mode fired.

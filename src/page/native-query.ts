@@ -89,6 +89,13 @@ function eq(a: string | undefined, b: string): boolean {
   return (a ?? "").trim() === b.trim();
 }
 
+/** Whether a node still fits a recipe a size cap cut. A name is matched by the
+ *  head that was kept, a test id only when it was kept. */
+function fitsCutRecipe(node: A11yNode, recipe: NativeRefRecipe): boolean {
+  if (!recipe.name || node.role !== recipe.role) return false;
+  return (node.name ?? "").trim().startsWith(recipe.name.trim());
+}
+
 /** Match a parsed query against a composed view. Returns every match, because
  *  the count is the caller's decision and hiding it is the defect. */
 export function matchNativeQuery(view: NativeRecipeView, query: NativeQuery): NativeMatch[] {
@@ -137,6 +144,9 @@ export function resolveRecipe(view: NativeRecipeView, recipe: NativeRefRecipe): 
     const narrowed = byTestId.filter((m) => m.node.role === recipe.role);
     return narrowed.length === 1 ? narrowed : byTestId;
   }
+  // Every element that shares the head comes back, and the substrate refuses on
+  // the count. The path is no fallback: it would pick whatever stands there now.
+  if (recipe.cut) return all.filter((m) => fitsCutRecipe(m.node, recipe));
   if (recipe.name) {
     const byName = all.filter((m) => eq(m.node.name, recipe.name!) && m.node.role === recipe.role);
     if (byName.length) return byName;

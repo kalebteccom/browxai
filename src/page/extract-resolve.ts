@@ -15,18 +15,42 @@ import type {
 import { IMPLICIT_QUERY } from "./extract-types.js";
 import { warnExplicitNlQueryRetired } from "./extract-warnings.js";
 import { collectUnknownHintKeys } from "./extract-schema.js";
+import { findInElement, uniqueElementForRef } from "./extract-element.js";
 
 interface ResolveCtx {
   schema: ExtractSchema;
   path: string;
   page: Page;
-  scopeTree: A11yNode;
+  testAttributes: readonly string[];
+  /** The scope's accessibility subtree. Absent when the scope is a CSS match,
+   *  which has only `scopeLocator`: the page's tree must not stand in for it, or
+   *  a property name would match outside the scope. */
+  scopeTree?: A11yNode;
   scopeLocator?: Locator;
+  /** Set when the scope is one node of the snapshot, which has a subtree and no
+   *  Locator: an item of a query-matched collection, or the call's `ref`. */
+  node?: NodeScope;
+  refs?: RefRegistry;
   evidence: ExtractEvidence;
   requiredMisses: string[];
   /** Selectors that matched no element, each with the first field that used it. */
   unmatched: Map<string, string>;
 }
+
+interface NodeScope {
+  /** The node's element, or undefined when it cannot be told apart from others.
+   *  Called only for a field that needs it. */
+  element: () => Promise<Locator | undefined>;
+  /** What the caller can do when there is no element, for the miss. */
+  fix: string;
+}
+
+const ITEM_FIX =
+  "the collection matched by query and this item's element could not be told apart from others. " +
+  "Use a CSS `collection`.";
+const REF_FIX =
+  "the element behind `ref` could not be told apart from others. " +
+  "Pass `scope` with a CSS selector that matches it, in place of `ref`.";
 
 /** One short warning per selector that matched nothing, so an empty `data` with
  *  `ok:true` says which selector to fix. Capped so a many-field schema stays small. */
@@ -51,8 +75,14 @@ function unmatchedWarnings(unmatched: Map<string, string>): string[] {
 export async function resolveAgainstTree(args: {
   schema: ExtractSchema;
   page: Page;
-  scopeTree: A11yNode;
+  scopeTree?: A11yNode;
   scopeLocator?: Locator;
+  /** The ref `scopeTree` is the subtree of, when the call was scoped by `ref`. */
+  scopeRef?: string;
+  /** Test attributes a property name is matched against in a scope with no tree. */
+  testAttributes?: readonly string[];
+  /** The registry the tree's refs were minted in, to find a tree node's element. */
+  refs?: RefRegistry;
 }): Promise<{
   data: unknown;
   evidence: ExtractEvidence;
@@ -70,8 +100,11 @@ export async function resolveAgainstTree(args: {
     schema: args.schema,
     path: "",
     page: args.page,
+    testAttributes: args.testAttributes ?? ["data-testid"],
     scopeTree: args.scopeTree,
     scopeLocator: args.scopeLocator,
+    refs: args.refs,
+    node: args.scopeRef ? nodeScope(args, args.scopeRef, REF_FIX) : undefined,
     evidence,
     requiredMisses,
     unmatched,
@@ -143,13 +176,13 @@ async function resolveArray(ctx: ResolveCtx): Promise<unknown[]> {
   const items = ctx.schema.items!;
   // Try CSS selector first; if it doesn't match, fall back to a tree-scan
   // by query (find()-style ranking restricted to repeated containers).
-  const collectionLocators = await resolveCollection(
-    ctx.page,
-    ctx.scopeLocator,
-    ctx.scopeTree,
-    hint.collection,
-  );
+  const collectionLocators = await resolveCollection(ctx, hint.collection);
   ctx.evidence.selectorsUsed.push(hint.collection);
+  if (!collectionLocators) {
+    noteNotTried(ctx, "collection", hint.collection);
+    if (ctx.schema.required) ctx.requiredMisses.push(ctx.path);
+    return [];
+  }
   if (collectionLocators.length === 0) {
     noteUnmatched(ctx, hint.collection);
     ctx.evidence.partialMisses.push(
@@ -165,8 +198,9 @@ async function resolveArray(ctx: ResolveCtx): Promise<unknown[]> {
       ...ctx,
       schema: items,
       path: `${ctx.path}[${i}]`,
-      scopeTree: entry.subTree ?? ctx.scopeTree,
+      scopeTree: entry.subTree,
       scopeLocator: entry.loc,
+      node: entry.subTree && nodeScope(ctx, entry.subTree.ref, ITEM_FIX),
     });
     if (itemValue !== MISS) out.push(itemValue);
   }
@@ -178,18 +212,53 @@ interface CollectionEntry {
   subTree?: A11yNode;
 }
 
-async function resolveCollection(
-  page: Page,
-  scope: Locator | undefined,
-  scopeTree: A11yNode,
-  collection: string,
-): Promise<CollectionEntry[]> {
-  // Try as a CSS selector first.
-  const root = scope ?? page;
+/** The scope of one snapshot node. Finds its element on the first call and keeps
+ *  the answer. */
+function nodeScope(at: { page: Page; refs?: RefRegistry }, ref: string, fix: string): NodeScope {
+  let found: Promise<Locator | undefined> | undefined;
+  const find = async (): Promise<Locator | undefined> =>
+    at.refs && uniqueElementForRef(at.page, at.refs, ref);
+  return { element: () => (found ??= find()), fix };
+}
+
+function noteNotTried(ctx: ResolveCtx, key: "selector" | "collection", css: string): void {
+  ctx.evidence.partialMisses.push(
+    `${ctx.path || "(root)"}: ${key} "${css}" was not tried: ${ctx.node?.fix}`,
+  );
+}
+
+async function countOf(page: Page, css: string): Promise<number> {
   try {
-    const loc = root.locator(collection);
-    const count = await loc.count();
-    if (count > 0) {
+    return await page.locator(css).count();
+  } catch {
+    return 0;
+  }
+}
+
+/** Where a CSS selector is resolved: the scope's element, or the page when there
+ *  is no scope. Undefined for a snapshot node whose element is not known. The page
+ *  must not stand in for it, or the field would read the page's first match. */
+async function selectorRoot(ctx: ResolveCtx): Promise<Locator | Page | undefined> {
+  if (ctx.scopeLocator) return ctx.scopeLocator;
+  return ctx.node ? ctx.node.element() : ctx.page;
+}
+
+/** Undefined when `collection` is a CSS selector and there is no element to
+ *  resolve it in. */
+async function resolveCollection(
+  ctx: ResolveCtx,
+  collection: string,
+): Promise<CollectionEntry[] | undefined> {
+  // Try as a CSS selector first.
+  const { scopeTree } = ctx;
+  const root = await selectorRoot(ctx);
+  // A CSS selector read as a query matches by substring ("li" fits "listitem" and
+  // "list"), so one that works on the page is not handed to the tree-scan.
+  if (!root && (await countOf(ctx.page, collection)) > 0) return undefined;
+  try {
+    const loc = root?.locator(collection);
+    const count = loc ? await loc.count() : 0;
+    if (loc && count > 0) {
       const out: CollectionEntry[] = [];
       for (let i = 0; i < count; i++) out.push({ loc: loc.nth(i) });
       return out;
@@ -198,9 +267,10 @@ async function resolveCollection(
     /* fall through to tree-scan */
   }
   // Fallback: tree-scan for nodes matching the query (containers in repeated
-  // structures pick up `context.collection`). No backing Locator — the
-  // sub-schema resolves over the subtree alone. Adopters needing
+  // structures pick up `context.collection`). Names resolve over the subtree;
+  // a `selector` needs the item's element (`nodeScope`). Adopters needing
   // attr/prop reads inside a list should use the CSS-selector form.
+  if (!scopeTree) return [];
   const matches = scanTreeForCollection(scopeTree, collection);
   return matches.map((node) => ({ subTree: node }));
 }
@@ -235,7 +305,11 @@ async function resolveLeaf(ctx: ResolveCtx): Promise<unknown> {
   // 1. selector path: resolve a Locator directly within scope.
   if (hint.selector) {
     ctx.evidence.selectorsUsed.push(hint.selector);
-    const root = ctx.scopeLocator ?? ctx.page;
+    const root = await selectorRoot(ctx);
+    if (!root) {
+      noteNotTried(ctx, "selector", hint.selector);
+      return missLeaf(ctx);
+    }
     let loc: Locator;
     try {
       loc = root.locator(hint.selector).first();
@@ -273,6 +347,7 @@ async function resolveLeaf(ctx: ResolveCtx): Promise<unknown> {
     );
   }
   ctx.evidence.selectorsUsed.push(query);
+  if (!ctx.scopeTree) return resolveLeafInElement(ctx, query, hint);
   const node = scanTreeForBestMatch(ctx.scopeTree, query);
   if (!node) return missLeaf(ctx);
   ctx.evidence.refsUsed.push(node.ref);
@@ -280,6 +355,20 @@ async function resolveLeaf(ctx: ResolveCtx): Promise<unknown> {
   // overwhelming majority of deterministic extract use-cases land here —
   // it's why the tree-walk is the primary path.
   return readLeafFromNode(ctx, node, hint);
+}
+
+/** A property-name leaf whose scope is a CSS match: look inside that element. An
+ *  `attr` with no match inside reads the element itself, so `{attr:"href"}`
+ *  works on a collection of links. */
+async function resolveLeafInElement(
+  ctx: ResolveCtx,
+  query: string,
+  hint: ExtractSourceHint,
+): Promise<unknown> {
+  if (!ctx.scopeLocator) return missLeaf(ctx);
+  const found = await findInElement(ctx.scopeLocator, query, ctx.testAttributes, !hint.attr);
+  if (found) return readLeafFromLocator(ctx, found, hint);
+  return hint.attr ? readLeafFromLocator(ctx, ctx.scopeLocator, hint) : missLeaf(ctx);
 }
 
 function missLeaf(ctx: ResolveCtx): unknown {
@@ -322,6 +411,13 @@ export function scanTreeForBestMatch(tree: A11yNode, query: string): A11yNode | 
   return best?.node;
 }
 
+/** `raw` as the schema's type. A value that has no reading as that type ("N/A"
+ *  for a number) is a miss, so it is reported and `required` / `default` apply. */
+function typedLeaf(ctx: ResolveCtx, raw: unknown): unknown {
+  const value = coerceLeaf(raw, ctx.schema.type);
+  return value === null ? missLeaf(ctx) : value;
+}
+
 async function readLeafFromLocator(
   ctx: ResolveCtx,
   loc: Locator,
@@ -337,7 +433,7 @@ async function readLeafFromLocator(
     if (hint.attr) {
       const v = await loc.getAttribute(hint.attr);
       if (v === null) return missLeaf(ctx);
-      return coerceLeaf(v, ctx.schema.type);
+      return typedLeaf(ctx, v);
     }
     if (hint.prop || hint.value) {
       const propName = hint.prop ?? "value";
@@ -346,12 +442,12 @@ async function readLeafFromLocator(
         propName,
       );
       if (v === undefined || v === null) return missLeaf(ctx);
-      return coerceLeaf(v, ctx.schema.type);
+      return typedLeaf(ctx, v);
     }
     // Default: visible text.
     const text = (await loc.innerText().catch(() => "")).trim();
     if (!text) return missLeaf(ctx);
-    return coerceLeaf(text, ctx.schema.type);
+    return typedLeaf(ctx, text);
   } catch {
     return missLeaf(ctx);
   }
@@ -367,19 +463,23 @@ function readLeafFromNode(ctx: ResolveCtx, node: A11yNode, hint: ExtractSourceHi
   }
   // value-bearing nodes carry CDP-side `value` on the a11y node.
   if (hint.value && node.value !== undefined) {
-    return coerceLeaf(node.value, ctx.schema.type);
+    return typedLeaf(ctx, node.value);
   }
   const txt = (node.name ?? node.value ?? node.text ?? "").toString().trim();
   if (!txt) return missLeaf(ctx);
-  return coerceLeaf(txt, ctx.schema.type);
+  return typedLeaf(ctx, txt);
 }
 
 const TRUTHY_TOKENS = new Set<unknown>(["true", 1, "1", "yes", "on"]);
 const FALSY_TOKENS = new Set<unknown>(["false", 0, "0", "no", "off"]);
 
+/** The number in `raw`, or null. Text with no digit is null: `Number("")`, which
+ *  is what stripping leaves of "N/A", is 0. */
 function coerceNumber(raw: unknown): number | null {
   if (typeof raw === "number") return raw;
-  const n = Number(String(raw).replace(/[^0-9.\-eE]/g, ""));
+  const text = String(raw);
+  if (!/[0-9]/.test(text)) return null;
+  const n = Number(text.replace(/[^0-9.\-eE]/g, ""));
   return Number.isFinite(n) ? n : null;
 }
 
@@ -402,22 +502,4 @@ export function coerceLeaf(raw: unknown, type: ExtractSchema["type"]): unknown {
     case "array":
       return raw;
   }
-}
-
-/** Best-effort Locator for a ref — mirrors the lighter case in locator.ts
- *  without hard-coupling here; we don't need full provenance routing for
- *  extraction (the tree-walk does most of the work). */
-export function locatorForRef(page: Page, refs: RefRegistry, ref: string): Locator | undefined {
-  const inputs = refs.locatorOf(ref);
-  if (!inputs) return undefined;
-  if (inputs.testId) {
-    const attr = inputs.testIdAttr ?? "data-testid";
-    return page.locator(`[${attr}=${JSON.stringify(inputs.testId)}]`).first();
-  }
-  if (inputs.cssPath) return page.locator(inputs.cssPath).first();
-  if (inputs.name)
-    return page
-      .getByRole(inputs.role as Parameters<Page["getByRole"]>[0], { name: inputs.name })
-      .first();
-  return page.getByRole(inputs.role as Parameters<Page["getByRole"]>[0]).first();
 }

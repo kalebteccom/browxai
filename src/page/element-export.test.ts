@@ -160,6 +160,48 @@ describe("elementExport — single-file mode", () => {
     expect(written).toContain("data:image/png;base64,");
     expect(written).not.toContain("https://example.test/hero.png");
   });
+
+  it("keeps a single-file export inside maxSizeMb when one resource is referenced 5,000 times", async () => {
+    const url = "https://example.test/r.png";
+    const b64 = Buffer.from("B".repeat(3000)).toString("base64");
+    const locator = fakeLocator({
+      html: `<div>${`<img src="${url}">`.repeat(5000)}</div>`,
+      css: "",
+      resources: [{ url, kind: "image", rawRef: url }],
+    });
+    const page = fakePage({ [url]: { ok: true, base64: b64, contentType: "image/png" } });
+    const r = await elementExport(page, locator, WS, "s1", {
+      ref: "e1",
+      intoDir: "rep.html",
+      format: "single-file",
+      maxSizeMb: 1,
+    });
+    expect(r.sizeBytes).toBeLessThanOrEqual(1024 * 1024);
+    expect(r.droppedCount).toBe(1);
+  });
+
+  it("sanitizes the page's contentType and drops a base64 that is not base64 text", async () => {
+    const urls = ["https://example.test/a.png", "https://example.test/b.png"];
+    const locator = fakeLocator({
+      html: `<div>${urls.map((u) => `<img src="${u}">`).join("")}</div>`,
+      css: "",
+      resources: urls.map((url) => ({ url, kind: "image", rawRef: url })),
+    });
+    const page = fakePage({
+      [urls[0]!]: { ok: true, base64: TINY_PNG_B64, contentType: `image/${"x".repeat(100_000)}` },
+      [urls[1]!]: { ok: true, base64: '"><script>x</script>', contentType: "image/png" },
+    });
+    const r = await elementExport(page, locator, WS, "s1", {
+      ref: "e1",
+      intoDir: "el2.html",
+      format: "single-file",
+    });
+    expect(r.resourceCount).toBe(1);
+    expect(r.droppedCount).toBe(1);
+    const written = readFileSync(r.path, "utf8");
+    expect(written).not.toContain("xxxxxxxx");
+    expect(written).not.toContain("<script>x");
+  });
 });
 
 describe("elementExport — workspace escape rejection", () => {
@@ -240,5 +282,27 @@ describe("elementExport — secrets-masking caveat always present", () => {
     const page = fakePage({});
     const r = await elementExport(page, locator, WS, "s1", { ref: "e1", intoDir: "warn" });
     expect(r.warnings.some((w) => w.toLowerCase().includes("cross-origin"))).toBe(true);
+  });
+});
+
+describe("elementExport with a reference over the rewrite cap", () => {
+  it.each(["directory", "single-file"] as const)("warns in %s mode", async (format) => {
+    const ref = `https://example.test/a.png#${"x".repeat(10_000)}`;
+    const locator = fakeLocator({
+      html: `<img src="${ref}">`,
+      css: "",
+      resources: [{ url: ref, kind: "image", rawRef: ref }],
+    });
+    const page = fakePage({
+      [ref]: { ok: true, base64: TINY_PNG_B64, contentType: "image/png", bytes: 68 },
+    });
+    const r = await elementExport(page, locator, WS, "s1", {
+      ref: "e1",
+      intoDir: "capped.html",
+      format,
+    });
+    expect(r.warnings).toContainEqual(expect.stringContaining("were not rewritten"));
+    const file = format === "directory" ? join(r.path, "element.html") : r.path;
+    expect(readFileSync(file, "utf8")).toContain(ref);
   });
 });

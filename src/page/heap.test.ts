@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,6 +11,8 @@ import {
   queryRetainers,
   readHeapSnapshotFile,
 } from "./heap.js";
+import { assertHeapSnapshotReadable } from "./heap-parse.js";
+import { CaptureBytesInFlight } from "../util/capture-limits.js";
 
 type CdpCall = { method: string; params: Record<string, unknown> };
 
@@ -122,6 +124,74 @@ describe("takeHeapSnapshot — CDP plumbing", () => {
     });
     await expect(takeHeapSnapshot(cdp as never)).rejects.toThrow("boom");
     expect(cdp._listenerCount("HeapProfiler.addHeapSnapshotChunk")).toBe(0);
+  });
+});
+
+describe("heap snapshot size limit", () => {
+  it("drops the chunks past maxBytes and refuses the snapshot", async () => {
+    const { cdp } = fakeCdp();
+    let seenAfterCap = 0;
+    cdp.send = vi.fn(async (method: string) => {
+      if (method === "HeapProfiler.takeHeapSnapshot") {
+        for (let i = 0; i < 10; i++) {
+          await cdp._emit("HeapProfiler.addHeapSnapshotChunk", { chunk: "x".repeat(100) });
+          seenAfterCap++;
+        }
+      }
+      return {};
+    });
+    await expect(takeHeapSnapshot(cdp as never, 450)).rejects.toThrow(
+      /passed the 0\.0 MiB limit and was discarded.*BROWX_HEAP_SNAPSHOT_MAX_MB, up to 480 MiB/,
+    );
+    expect(seenAfterCap).toBe(10);
+    expect(cdp._listenerCount("HeapProfiler.addHeapSnapshotChunk")).toBe(0);
+  });
+
+  it("discards a snapshot past the daemon-wide budget shared with other captures", async () => {
+    const { cdp } = fakeCdp();
+    const shared = new CaptureBytesInFlight(250);
+    expect(shared.reserve(100)).toBe(true); // another capture holds 100
+    cdp.send = vi.fn(async () => {
+      for (let i = 0; i < 3; i++) {
+        await cdp._emit("HeapProfiler.addHeapSnapshotChunk", { chunk: "x".repeat(100) });
+      }
+      return {};
+    });
+    await expect(takeHeapSnapshot(cdp as never, 10_000, shared)).rejects.toThrow(
+      /together passed .* nothing was written/,
+    );
+    expect(shared.current()).toBe(100);
+  });
+
+  it("gives its bytes back to the daemon-wide budget when it finishes", async () => {
+    const { cdp } = fakeCdp();
+    const shared = new CaptureBytesInFlight(1000);
+    cdp.send = vi.fn(async () => {
+      await cdp._emit("HeapProfiler.addHeapSnapshotChunk", { chunk: "y".repeat(300) });
+      return {};
+    });
+    await takeHeapSnapshot(cdp as never, 1000, shared);
+    expect(shared.current()).toBe(0);
+  });
+
+  it("keeps a snapshot of exactly maxBytes", async () => {
+    const { cdp } = fakeCdp();
+    cdp.send = vi.fn(async () => {
+      await cdp._emit("HeapProfiler.addHeapSnapshotChunk", { chunk: "y".repeat(300) });
+      return {};
+    });
+    expect(await takeHeapSnapshot(cdp as never, 300)).toHaveLength(300);
+  });
+
+  it("refuses to read a snapshot file over the limit", () => {
+    const dir = mkdtempSync(join(tmpdir(), "heap-cap-"));
+    const file = join(dir, "big.heapsnapshot");
+    writeFileSync(file, "z".repeat(2048));
+    expect(() => assertHeapSnapshotReadable(file, "heap_retainers", 1024)).toThrow(
+      /over the 0\.0 MiB heap snapshot limit; it was not read/,
+    );
+    expect(() => assertHeapSnapshotReadable(file, "heap_retainers", 4096)).not.toThrow();
+    rmSync(dir, { recursive: true, force: true });
   });
 });
 

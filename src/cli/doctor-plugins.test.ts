@@ -195,6 +195,17 @@ describe("lock health", () => {
     expect(row?.fix).toContain("browxai plugin sync");
   });
 
+  it("✗ an unusable plugins-lock.json is one row, with no per-plugin pin rows", () => {
+    declare({ "plugin-good": {} });
+    install("plugin-good", { namespace: "good" });
+    writeFileSync(join(root, "plugins-lock.json"), '{"lockfileVersion": 1, "entr');
+    const checks = run();
+    const row = find(checks, /plugins-lock\.json is unusable/);
+    expect(row?.ok).toBe(false);
+    expect(row?.fix).toContain("browxai plugin sync --accept-changed");
+    expect(find(checks, /no pin in plugins-lock\.json/)).toBeUndefined();
+  });
+
   it("✗ sha256 mismatch vs the installed package is loud and fail-closed", () => {
     declare({ "plugin-good": {} });
     install("plugin-good", { namespace: "good" });
@@ -204,7 +215,7 @@ describe("lock health", () => {
     expect(row?.ok).toBe(false);
     expect(row?.detail).toMatch(/not what was pinned/i);
     expect(row?.fix).toMatch(/do not trust the install until audited/);
-    expect(row?.fix).toContain("browxai plugin sync");
+    expect(row?.fix).toContain("browxai plugin sync --accept-changed");
   });
 
   it("✗ installed + declared plugin missing its lock pin → sync", () => {

@@ -1,5 +1,13 @@
 import { describe, it, expect } from "vitest";
-import { RefRegistry, elementKey } from "./refs.js";
+import {
+  REF_MAX_NAME_CHARS,
+  REF_MAX_TEST_ID_CHARS,
+  REFS_KEEP_TREES,
+  REFS_SOFT_MAX,
+  RefRegistry,
+  elementKey,
+} from "./refs.js";
+import { SecretRegistry } from "../util/secrets.js";
 import { bindRefFrame, refFrameOf } from "./ref-frames.js";
 
 describe("elementKey", () => {
@@ -131,5 +139,99 @@ describe("frame binding (ref-frames side table)", () => {
     expect(refA).toBe(refB);
     bindRefFrame(a, refA, fakeFrame("f-a"));
     expect(refFrameOf(b, refB)).toBeUndefined();
+  });
+});
+
+describe("bounds on what a page can make the registry keep", () => {
+  /** A page that renames all of its elements on every tree. */
+  const churn = (r: RefRegistry, trees: number, perTree: number): string[] => {
+    let last: string[] = [];
+    for (let t = 0; t < trees; t++) {
+      r.beginTree();
+      last = Array.from({ length: perTree }, (_, i) => r.forKey(`tree${t}-${i}`));
+    }
+    return last;
+  };
+
+  it("forgets refs no recent tree held, and keeps named and recent ones", () => {
+    const r = new RefRegistry();
+    r.beginTree();
+    const named = r.forKey("named");
+    r.nameRef("anchor", named);
+    const old = r.forKey("old");
+    bindRefFrame(r, old, { __tag: "f" } as any);
+    const last = churn(r, 30, 2_000);
+    expect(r.size()).toBeLessThanOrEqual(REFS_SOFT_MAX + 2_000);
+    expect(r.has(old)).toBe(false);
+    expect(refFrameOf(r, old)).toBeUndefined();
+    expect(r.has(r.refByNameLookup("anchor")!)).toBe(true);
+    expect(last.every((ref) => r.has(ref))).toBe(true);
+    // A forgotten element that comes back gets a new ref, never an old number.
+    expect(r.forKey("old")).not.toBe(old);
+  });
+
+  it("keeps every ref of the last trees, however large they are", () => {
+    const r = new RefRegistry();
+    r.beginTree();
+    const first = r.forKey("first");
+    churn(r, REFS_KEEP_TREES, REFS_SOFT_MAX / 2);
+    expect(r.has(first)).toBe(true);
+    r.beginTree();
+    expect(r.has(first)).toBe(false);
+  });
+
+  it("keeps what a snapshot showed through a watch on a churning page", async () => {
+    const r = new RefRegistry();
+    r.beginTree();
+    const shown = r.forKey("shown");
+    let firstSample = "";
+    for (let t = 0; t < 60; t++) {
+      await r.sample(async () => {
+        r.beginTree();
+        for (let i = 0; i < 2_000; i++) r.forKey(`s${t}-${i}`);
+        // The element is on screen at first, and then it goes.
+        if (t < 5) r.forKey("shown");
+        if (t === 0) firstSample = r.forKey("s0-0");
+      });
+    }
+    expect(r.has(shown)).toBe(true);
+    // What only the samples saw is still bounded.
+    expect(r.has(firstSample)).toBe(false);
+    expect(r.size()).toBeLessThanOrEqual(REFS_SOFT_MAX + 2_000);
+    // Ordinary reads age it as before.
+    churn(r, REFS_KEEP_TREES + 2, 2_000);
+    expect(r.has(shown)).toBe(false);
+  });
+
+  it("keeps the head of a long name and tells two long names apart", () => {
+    const r = new RefRegistry();
+    const name = "n".repeat(1_000_000);
+    const a = r.forKey(elementKey({ role: "button", name, path: "p" }), { role: "button", name });
+    const b = r.forKey(elementKey({ role: "button", name: `${name}!`, path: "p" }));
+    expect(a).not.toBe(b);
+    expect(r.locatorOf(a)!.name).toBe("n".repeat(REF_MAX_NAME_CHARS));
+  });
+
+  it("does not split a registered value at the cut", () => {
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "TOKEN", value: "tok_0123456789abcdef" });
+    const r = new RefRegistry(secrets);
+    const ref = r.forKey("k");
+    r.augmentLocator(ref, {
+      role: "button",
+      name: `${"n".repeat(REF_MAX_NAME_CHARS - 8)}tok_0123456789abcdef and more`,
+    });
+    expect(r.locatorOf(ref)!.name).toMatch(/^n+$/);
+  });
+
+  it("does not keep a test id too long to be one", () => {
+    const r = new RefRegistry();
+    const ref = r.forKey("k", {
+      role: "button",
+      name: "Save",
+      testId: "t".repeat(REF_MAX_TEST_ID_CHARS + 1),
+      testIdAttr: "data-testid",
+    });
+    expect(r.locatorOf(ref)).toMatchObject({ role: "button", name: "Save", testId: undefined });
   });
 });

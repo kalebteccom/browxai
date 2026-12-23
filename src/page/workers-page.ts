@@ -62,6 +62,23 @@ export function clipWorkerData(data: string, cut: TextCut): string {
   );
 }
 
+/** Entries the page-side rings hold, and so the most a read takes from them. */
+const PAGE_RING_MAX = 500;
+/** Longest worker script URL a listing keeps; a longer one is dropped. */
+const WORKER_URL_MAX = 2048;
+/** A Web Worker id as the page-side wrapper mints it. */
+const WW_ID = /^ww-\d{1,12}$/;
+
+/** `__browxWorkers` lives in the page's main world, so the page can replace it
+ *  and return anything from `list`, `post` and `drain`. These checks hold the
+ *  results to the shape and size the page-side wrapper produces. */
+function asEntries(raw: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(-PAGE_RING_MAX)
+    .filter((e): e is Record<string, unknown> => typeof e === "object" && e !== null);
+}
+
 export const WORKERS_PAGE_SCRIPT = `(() => {
   if (window.__browxWorkers) return;
   var NativeWorker = window.Worker;
@@ -232,7 +249,12 @@ export class WorkersPageChannel {
         const w = globalThis.__browxWorkers;
         return w ? w.list() : [];
       });
-      for (const e of ws) out.push({ workerId: e.workerId, type: "web", url: e.url });
+      for (const e of asEntries(ws)) {
+        if (typeof e.workerId !== "string" || !WW_ID.test(e.workerId)) continue;
+        // Dropped whole, not cut: a cut could keep the head of a secret.
+        const url = typeof e.url === "string" && e.url.length <= WORKER_URL_MAX ? e.url : "";
+        out.push({ workerId: e.workerId, type: "web", url });
+      }
     } catch {
       /* page navigation race — empty is fine */
     }
@@ -253,7 +275,14 @@ export class WorkersPageChannel {
       },
       { id: workerId, msg: message },
     );
-    return { ...r, workerId };
+    const res = (typeof r === "object" && r !== null ? r : {}) as { ok?: unknown; error?: unknown };
+    return {
+      ok: res.ok === true,
+      workerId,
+      ...(typeof res.error === "string" && res.error.length <= WORKER_DATA_MAX
+        ? { error: res.error }
+        : {}),
+    };
   }
 
   /** Drain the page-side ring of FROM-worker messages. */
@@ -268,7 +297,13 @@ export class WorkersPageChannel {
         },
         { id: workerId ?? null },
       );
-      for (const m of drained) out.push({ workerId: m.workerId, data: m.data, at: m.at });
+      for (const m of asEntries(drained)) {
+        if (typeof m.workerId !== "string" || !WW_ID.test(m.workerId)) continue;
+        // The honest wrapper never keeps more than PAGE_READ characters.
+        const data = typeof m.data === "string" ? m.data.slice(0, PAGE_READ) : "";
+        const at = typeof m.at === "number" && Number.isFinite(m.at) ? m.at : Date.now();
+        out.push({ workerId: m.workerId, data, at });
+      }
     } catch {
       /* race — empty is fine */
     }

@@ -67,6 +67,7 @@ import { parseNativeSecretNames } from "../../src/page/native-secret-policy.js";
 import { resolveCaptchaProvider } from "../../src/page/solve-captcha.js";
 import { operatorExtensionsDir } from "../../src/session/extensions.js";
 import { assertByobAttach } from "../../src/session/byob-attach.js";
+import { mebibytesFrom } from "../../src/util/capture-limits.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const GENERATED_SWIFT = "macos/launcher/status-settings-registry.generated.swift";
@@ -479,6 +480,18 @@ describe("settings registry parity", () => {
     expect(() =>
       wholeNumberFrom({ BROWX_DESKTOP_HUMAN_IDLE_MS: "-1" }, "BROWX_DESKTOP_HUMAN_IDLE_MS", 1500),
     ).toThrow();
+
+    for (const raw of envsOf("positive-int")) {
+      expect(
+        mebibytesFrom({ BROWX_HEAP_SNAPSHOT_MAX_MB: raw }, "BROWX_HEAP_SNAPSHOT_MAX_MB", 7),
+      ).toBe(Number(raw));
+    }
+    expect(
+      mebibytesFrom({ BROWX_HEAP_SNAPSHOT_MAX_MB: "0" }, "BROWX_HEAP_SNAPSHOT_MAX_MB", 7),
+    ).toBe(7);
+    expect(
+      mebibytesFrom({ BROWX_HEAP_SNAPSHOT_MAX_MB: "-5" }, "BROWX_HEAP_SNAPSHOT_MAX_MB", 7),
+    ).toBe(7);
 
     for (const raw of envsOf("bool-01")) {
       expect(quitOnCloseFrom({ BROWX_DESKTOP_QUIT_ON_CLOSE: raw })).toBe(raw === "1");

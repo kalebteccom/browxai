@@ -101,4 +101,7 @@ export interface ActionContext {
   /** the session's egress guard log. Requests it refused during the action
    *  window become one-line `warnings`. */
   egress?: import("../policy/egress-log.js").EgressLog;
+  /** Takes the HAR budget stops not yet shown on an `ActionResult`; each
+   *  becomes a `warnings` line on the next one. */
+  harNotices?: () => string[];
 }

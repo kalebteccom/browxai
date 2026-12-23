@@ -32,11 +32,13 @@ function n(
   return { ref: `e${++seq}`, role, name, children, ...extra };
 }
 
-/** Placeholder Page — never reached by the pure-tree tests; throws on use. */
+/** Placeholder Page — never reached by the pure-tree tests; throws on use. Like a
+ *  real Page it has no `then`, which an async function returning it looks up. */
 const noPage = new Proxy(
   {},
   {
     get(_t, prop: string) {
+      if (prop === "then") return undefined;
       throw new Error(`pure-tree test must not touch page.${String(prop)}`);
     },
   },
@@ -127,6 +129,9 @@ describe("coerceLeaf", () => {
       type: "number",
       out: null,
     },
+    { name: "returns null for text with no digit", value: "N/A", type: "number", out: null },
+    { name: "returns null for an empty string", value: "", type: "number", out: null },
+    { name: "keeps a real zero", value: "$0.00", type: "number", out: 0 },
     { name: "coerces a true boolean-ish string", value: "true", type: "boolean", out: true },
     { name: "coerces a false boolean-ish string", value: "0", type: "boolean", out: false },
     { name: "stringifies non-strings", value: 42, type: "string", out: "42" },
@@ -190,6 +195,28 @@ describe("resolveAgainstTree — implicit property-name = query rule", () => {
       scopeTree: tree,
     });
     expect(out.data).toEqual({ missing: "fallback" });
+  });
+});
+
+describe("resolveAgainstTree — a number field over text with no number", () => {
+  const over = (price: Partial<ExtractSchema>) => {
+    seq = 0;
+    return resolveAgainstTree({
+      schema: { type: "object", properties: { price: { type: "number", ...price } } },
+      page: noPage,
+      scopeTree: n("WebArea", undefined, [n("text", "Sold out", [], { testId: "price" })]),
+    });
+  };
+
+  it("is a partial miss, with no value in data", async () => {
+    const out = await over({});
+    expect(out.data).toEqual({});
+    expect(out.evidence.partialMisses).toEqual(["price"]);
+  });
+
+  it("fails a required field and applies a default", async () => {
+    expect((await over({ required: true })).requiredMisses).toEqual(["price"]);
+    expect((await over({ default: -1 })).data).toEqual({ price: -1 });
   });
 });
 

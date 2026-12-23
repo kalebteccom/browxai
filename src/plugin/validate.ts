@@ -28,6 +28,8 @@ import {
   resolveDeclaredPlugin,
   type ResolveResult,
 } from "./resolver.js";
+import { pinRefusal } from "./content-pin.js";
+import { inspectLock } from "./lock-store.js";
 import { buildDepGraph, DepGraphCycleError, type DepGraphResult } from "./depgraph.js";
 import type { RuntimeStartOptions } from "./host-hooks.js";
 import type { PluginRecord } from "./types.js";
@@ -57,13 +59,15 @@ export interface ValidatedPlan {
  */
 export function validatePlugins(opts: RuntimeStartOptions): ValidatedPlan {
   const paths = pluginPaths(opts.workspaceRoot);
-  const fromFile = readDeclaration(paths).filter((d) => d.enabled);
+  const fromFile = readDeclaration(paths);
   // Union with any plugins declared via the config store. The config
   // store entry is a simple `string[]` (npm names) — file entries (which
   // can also carry a per-entry trust override) take precedence on name
-  // collision.
+  // collision, a disabled entry included: `enabled: false` in the file
+  // keeps a plugin off whatever the config or BROWX_PLUGINS names.
   const known = new Set(fromFile.map((d) => d.name));
-  const merged = [...fromFile];
+  const switchedOff = new Set(fromFile.filter((d) => !d.enabled).map((d) => d.name));
+  const merged = fromFile.filter((d) => d.enabled);
   const earlyDisabled: PluginRecord[] = [];
   const declaredAt = new Date().toISOString();
   for (const name of opts.extraDeclared ?? []) {
@@ -96,6 +100,11 @@ export function validatePlugins(opts: RuntimeStartOptions): ValidatedPlan {
       }
       continue;
     }
+    if (switchedOff.has(name)) {
+      log.info(
+        `plugin runtime: ${name} is named in the config or BROWX_PLUGINS, but plugins.json sets "enabled": false, so it stays off`,
+      );
+    }
     if (!known.has(name)) {
       merged.push({ name, enabled: true });
       known.add(name);
@@ -124,6 +133,8 @@ export function validatePlugins(opts: RuntimeStartOptions): ValidatedPlan {
   // apiVersion + dep targets. Anything that fails is downgraded to a
   // load-error record we'll surface at the end.
   const validResolved = new Map<string, ResolvedManifest>();
+  const lockState = inspectLock(paths);
+  const unpinned: string[] = [];
 
   for (const [name, res] of resolved) {
     if (res.kind === "not-installed") {
@@ -176,7 +187,27 @@ export function validatePlugins(opts: RuntimeStartOptions): ValidatedPlan {
       });
       continue;
     }
+    const refusal = pinRefusal(lockState, name, res.manifest.path);
+    if (refusal) {
+      earlyDisabled.push({
+        manifest: res.manifest,
+        status: "load-error",
+        tools: [],
+        transitiveDeps: [],
+        statusReason: refusal,
+        declaredCapabilities: res.manifest.browxai.capabilities,
+        declaredAt,
+      });
+      continue;
+    }
+    if (!lockState.lock.entries[name]) unpinned.push(name);
     validResolved.set(name, res.manifest);
+  }
+  if (unpinned.length > 0) {
+    log.warn(
+      `plugin runtime: no pin in plugins-lock.json for ${unpinned.join(", ")}, so the installed contents were not checked. ` +
+        `\`browxai plugin sync\` pins the plugins that plugins.json declares.`,
+    );
   }
 
   // browxaiVersion advisory. The manifest field is the host range the

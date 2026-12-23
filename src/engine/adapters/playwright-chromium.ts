@@ -23,6 +23,7 @@ import { resolveBrowserType } from "../select.js";
 import { capabilitiesFor } from "../capabilities.js";
 import { withNoDisplayHint } from "../../util/missing-browser-hint.js";
 import type { EngineCapabilities, EngineKind } from "../types.js";
+import { orClose } from "../../util/or-close.js";
 import { freshPersistentPage, settlePage } from "./fresh-page.js";
 
 /** Chromium always mints an eager CDP session, so its launch handles carry a
@@ -70,10 +71,12 @@ export class PlaywrightChromiumAdapter {
       .catch((err: unknown) => {
         throw withNoDisplayHint(err, spec.options?.headless);
       });
-    const page = await freshPersistentPage(context, this.engine);
-    await settlePage(page);
-    const cdp = await context.newCDPSession(page);
-    return { context, page, cdp };
+    return orClose(context, async () => {
+      const page = await freshPersistentPage(context, this.engine);
+      await settlePage(page);
+      const cdp = await context.newCDPSession(page);
+      return { context, page, cdp };
+    });
   }
 
   /** Ephemeral launch — wraps `launch` + `newContext` + the eager
@@ -83,11 +86,13 @@ export class PlaywrightChromiumAdapter {
     const browser = await browserType.launch(spec.launchOptions).catch((err: unknown) => {
       throw withNoDisplayHint(err, spec.launchOptions.headless);
     });
-    const context = await browser.newContext(spec.contextOptions);
-    const page = await context.newPage();
-    await settlePage(page);
-    const cdp = await context.newCDPSession(page);
-    return { browser, context, page, cdp };
+    return orClose(browser, async () => {
+      const context = await browser.newContext(spec.contextOptions);
+      const page = await context.newPage();
+      await settlePage(page);
+      const cdp = await context.newCDPSession(page);
+      return { browser, context, page, cdp };
+    });
   }
 
   /** BYOB attach over CDP — the transport hop only. The connection is owned by

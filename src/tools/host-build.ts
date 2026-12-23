@@ -70,6 +70,7 @@ import { enterHeldCall, heldCallsFor, type HeldCallDeps } from "./human-hold-inf
 import { nativeSecretsServerFor } from "./native-secret-hold.js";
 import { isRunningInMacosApp } from "../util/app-context.js";
 import { capabilityDisabledHint } from "./capability-hint.js";
+import { takeHarNotices } from "../page/har.js";
 
 /** The createServer locals the host's closures close over. Each field is the
  *  exact local `createServer` built before the host literal; the closures move
@@ -304,6 +305,11 @@ export function buildHost(deps: HostDeps): ToolHost {
       const attr = inputs.testIdAttr ?? "data-testid";
       return { selectorHint: `[${attr}="${inputs.testId}"]`, stability: "high" };
     }
+    // A replayed hint takes the first match, and a name a size cap cut can fit
+    // several elements, so the step gets the structural path or no hint.
+    if (inputs.cut) {
+      return inputs.cssPath ? { selectorHint: inputs.cssPath, stability: "low" } : undefined;
+    }
     if (inputs.name)
       return { selectorHint: `role=${inputs.role}[name="${inputs.name}"]`, stability: "medium" };
     return { selectorHint: `role=${inputs.role}`, stability: "low" };
@@ -333,6 +339,7 @@ export function buildHost(deps: HostDeps): ToolHost {
     notification: e.notification,
     fsPicker: e.fsPicker,
     ...(e.egress ? { egress: e.egress } : {}),
+    harNotices: () => takeHarNotices(e.har),
     // pass the secrets registry only when the capability is on; the
     // registry exists per-session regardless (kept on SessionEntry so
     // setters wired at creation can reference it), but the action layer

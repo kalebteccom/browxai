@@ -8,6 +8,14 @@ import { SecretRegistry } from "./secrets.js";
 import { EgressSanitiser } from "./egress-sanitiser.js";
 import { ConsoleBuffer } from "../page/console.js";
 import { NetworkBuffer, NetworkTap, WsBuffer, fetchResponseBody } from "../page/network.js";
+import {
+  capRegions,
+  RESULT_MAX_TEXT_CHARS,
+  RESULT_MAX_URL_CHARS,
+  resultUrl,
+} from "../page/actionresult-caps.js";
+import { NETWORK_MAX_URL_CHARS } from "../page/network-types.js";
+import { WS_MAX_EVENT_NAME_CHARS } from "./endpoint-urls.js";
 import { verifyPredicate } from "../page/verify.js";
 import { maskToolResponse } from "../tools/host-egress-mask.js";
 import { cacheEntryForCaps } from "../tools/storage-caches-tools.js";
@@ -94,7 +102,7 @@ describe("sink: network_read (NetworkBuffer)", () => {
       // URL sanitiser may patternise the path segment; secrets layer
       // independently catches a literal value in the URL. Either way, the
       // raw key must NOT appear in the egressed URL.
-      expect(requests[0]!.url).not.toContain("raw-key-9999");
+      expect(requests[0]!.url).toBe("https://api.example.com/<API_KEY>/data");
     });
   });
 });
@@ -207,7 +215,92 @@ describe("sink: NetworkTap (ActionResult.network)", () => {
     });
     fire("Network.responseReceived", { requestId: "r1", response: { status: 200 } });
     const { requests } = await tap.close();
-    expect(requests[0]!.url).not.toContain("raw-key-9999");
+    expect(requests[0]!.url).toBe("https://api.example.com/<API_KEY>/data");
+  });
+});
+
+describe("sink: NetworkTap mutations", () => {
+  it("masks registered values in the URL pattern and in the response keys", async () => {
+    const { cdp, fire } = fakeCdp();
+    (cdp as { send: unknown }).send = vi.fn(async () => ({
+      body: '{"acct_hunter2":1,"id":2}',
+      base64Encoded: false,
+    }));
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "PASSWORD", value: "hunter2" });
+    const tap = new NetworkTap(cdp, secrets);
+    await tap.open();
+    fire("Network.requestWillBeSent", {
+      requestId: "r1",
+      request: { method: "POST", url: "https://api.example.com/u/hunter2" },
+      type: "XHR",
+    });
+    fire("Network.responseReceived", { requestId: "r1", response: { status: 200 } });
+    fire("Network.loadingFinished", { requestId: "r1" });
+    const { mutations } = await tap.close();
+    expect(mutations).toHaveLength(1);
+    expect(mutations[0]!.urlPattern).toBe("https://api.example.com/u/<PASSWORD>");
+    expect(mutations[0]!.responseShape).toEqual(["acct_<PASSWORD>", "id"]);
+  });
+});
+
+describe("sink: values cut to a cap", () => {
+  const value = "tok_0123456789abcdef";
+  const registry = (): SecretRegistry => {
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "TOKEN", value });
+    return secrets;
+  };
+  /** `max` characters of filler, with the value crossing the cut. */
+  const across = (max: number): string => "x".repeat(max - 6) + value + "y".repeat(max);
+
+  it("leaves no head of a value in a request URL", async () => {
+    const { cdp, fire } = fakeCdp();
+    const tap = new NetworkTap(cdp, registry());
+    await tap.open();
+    const base = "https://api.example.com/";
+    fire("Network.requestWillBeSent", {
+      requestId: "r1",
+      request: { method: "GET", url: base + across(NETWORK_MAX_URL_CHARS - base.length) },
+      type: "XHR",
+    });
+    fire("Network.responseReceived", { requestId: "r1", response: { status: 200 } });
+    const { requests } = await tap.close();
+    expect(requests[0]!.urlChars).toBeGreaterThan(NETWORK_MAX_URL_CHARS);
+    expect(requests[0]!.url).not.toContain("tok_");
+  });
+
+  it("leaves none in an SSE event name", async () => {
+    const { cdp, fire } = fakeCdp();
+    const ws = new WsBuffer(cdp);
+    ws.setSecrets(registry());
+    await ws.attach();
+    fire("Network.eventSourceMessageReceived", {
+      requestId: "s",
+      eventName: across(WS_MAX_EVENT_NAME_CHARS),
+      data: "{}",
+    });
+    const { event } = ws.recent().frames[0]!;
+    expect(event).toHaveLength(WS_MAX_EVENT_NAME_CHARS + 1);
+    expect(event).not.toContain("tok_");
+  });
+
+  it("leaves none in a region name or a tab URL on an ActionResult", () => {
+    const secrets = registry();
+    const diff = capRegions(
+      {
+        appeared: [{ role: "alert", name: across(RESULT_MAX_TEXT_CHARS), ref: "e1" }],
+        removed: [],
+        newTabs: [],
+      },
+      secrets,
+      [],
+    );
+    expect(diff.appeared[0]!.name).toHaveLength(RESULT_MAX_TEXT_CHARS);
+    expect(diff.appeared[0]!.name).not.toContain("tok_");
+    const url = resultUrl(across(RESULT_MAX_URL_CHARS), secrets);
+    expect(url).toMatch(/url cut/);
+    expect(url).not.toContain("tok_");
   });
 });
 
@@ -403,7 +496,8 @@ describe("sink: watch — NetworkTap secrets threading + regions[].name masking 
     });
     fire("Network.responseReceived", { requestId: "r1", response: { status: 200 } });
     const { requests } = await tap.close();
-    expect(requests[0]!.url).not.toContain("hunter2");
+    // The URL sanitiser drops the query whole; the path half is the test above.
+    expect(requests[0]!.url).toBe("https://api.example.com/login?…");
   });
 
   it("masks registered values in WatchResult.regions[].name (a11y node names)", () => {

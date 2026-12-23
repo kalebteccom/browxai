@@ -100,6 +100,7 @@ function register(kind: EngineKind, withElement: boolean): void {
   registerEngine({
     kind,
     capabilities: { engine: kind, subInterfaces: subInterfaces(withElement), deep: false },
+    usesBrowserProfile: false, // in memory, so its sessions share no profile directory
     makeAdapter: async () => session(kind, withElement),
     makeSubstrates: (deps) => {
       const bundle = inMemorySubstrateBundle(deps);

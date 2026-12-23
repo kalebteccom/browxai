@@ -266,6 +266,72 @@ describe("gotoWithCommitResend", () => {
     expect(settledAt! - started).toBeLessThan(250);
   });
 
+  /** The resend leaves at 201ms (1ms to the response, a 200ms stall). The first
+   *  navigation commits at 231ms and resolves at 236ms. Playwright rejects the
+   *  resend as interrupted at 211ms while its request stays live, and `after`
+   *  decides what the browser then does with that request. */
+  const lateFirst = (url: string, after: (page: FakePage, resent: object) => void): FakePage =>
+    new FakePage([
+      async (p) => {
+        await tick(1);
+        p.emit("response", response(200));
+        await tick(230);
+        p.emit("framenavigated", MAIN);
+        await tick(5);
+        p.emit("domcontentloaded");
+        return null;
+      },
+      async (p) => {
+        const resent = {
+          isNavigationRequest: () => true,
+          frame: () => MAIN,
+          redirectedFrom: () => null,
+        };
+        p.emit("request", resent);
+        await tick(10);
+        after(p, resent);
+        throw new Error(
+          `page.goto: Navigation to "${url}" is interrupted by another navigation to "${url}"`,
+        );
+      },
+    ]);
+
+  async function settleTime(page: FakePage, url: string): Promise<number> {
+    const started = Date.now();
+    let settledAt = Number.NaN;
+    const pending = gotoWithCommitResend(page.asPage(), url, 5000, 200).then((res) => {
+      settledAt = Date.now();
+      return res;
+    });
+    await vi.runAllTimersAsync();
+    await expect(pending).resolves.toEqual({ resent: true });
+    for (const event of ["request", "requestfailed", "response", "domcontentloaded"]) {
+      expect(page.listenerCount(event)).toBe(0);
+    }
+    return settledAt - started;
+  }
+
+  it("waits for the resent document when the first navigation wins", async () => {
+    const page = lateFirst("http://x/", (p) => {
+      setTimeout(() => p.emit("framenavigated", MAIN), 60);
+      setTimeout(() => p.emit("domcontentloaded"), 80);
+    });
+    // Interrupted at 211ms, the resent document parses at 291ms.
+    await expect(settleTime(page, "http://x/")).resolves.toBe(291);
+  });
+
+  it("returns as soon as the resent request fails", async () => {
+    const page = lateFirst("http://x/", (p, resent) => {
+      setTimeout(() => p.emit("requestfailed", resent), 40);
+    });
+    await expect(settleTime(page, "http://x/")).resolves.toBe(251);
+  });
+
+  it("stops waiting one stall window after the first navigation when the resend goes quiet", async () => {
+    const page = lateFirst("http://x/", () => undefined);
+    await expect(settleTime(page, "http://x/")).resolves.toBe(436);
+  });
+
   it("recovers from mutual same-URL interruption when the page commits and loads the URL", async () => {
     const url = "http://127.0.0.1:35617/";
     const err = `page.goto: Navigation to "${url}" is interrupted by another navigation to "${url}"`;

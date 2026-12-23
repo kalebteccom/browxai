@@ -24,6 +24,7 @@ import { mkdirSync, writeFileSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { CDPSession, Page } from "playwright-core";
 import type { SessionNetworkRing, NetworkEntry } from "./network.js";
+import { testBounded } from "../util/bounded-regex.js";
 import { log } from "../util/logging.js";
 import { filenameFromUrl, resolveCollision, timestampForDir } from "./asset-export-naming.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
@@ -163,7 +164,7 @@ function bytesMatch(entry: NetworkEntry, minBytes?: number, maxBytes?: number): 
 export function matchesFilter(entry: NetworkEntry, filter: NormalisedAssetFilter): boolean {
   if (!statusMatches(entry, filter.status)) return false;
   if (!mimeMatches(entry, filter.mime)) return false;
-  if (filter.urlPattern && !filter.urlPattern.test(entry.url)) return false;
+  if (filter.urlPattern && !testBounded(filter.urlPattern, entry.url)) return false;
   return bytesMatch(entry, filter.minBytes, filter.maxBytes);
 }
 
@@ -215,6 +216,14 @@ export async function fetchBodyBytes(
     } catch {
       // body discarded by the renderer — fall through to the in-page fetch.
     }
+  }
+  // The ring kept only the head of a long URL (a `data:` URL, usually), so
+  // there is no URL to fetch again: the browser's copy was the only source.
+  if (entry.urlChars !== undefined) {
+    return {
+      ok: false,
+      error: `the browser no longer holds the body, and the ${entry.urlChars}-character URL was cut in the network ring`,
+    };
   }
   // Fallback: in-page `fetch()`. CORS caveat — cross-origin URLs without
   // permissive headers will throw; we report it as a drop, not a crash.

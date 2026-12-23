@@ -1,5 +1,10 @@
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { HAR_STOP_DEADLINE_MS, HAR_WRITE_DEADLINE_MS } from "../page/har.js";
+import { trackHarRecording, untrackHarRecording } from "../page/har-active.js";
+import { TEARDOWN_PAGE_CALL_MS } from "../util/deadline.js";
+import { CLIENT_CLOSE_BOUND_MS } from "./serve-clients.js";
 import { DRAIN_EXIT_CODE } from "./serve-drain.js";
 import {
   onShutdownSignals,
@@ -69,7 +74,7 @@ describe("serveExit", () => {
     expect(h.exits).toEqual([0]);
   });
 
-  it("exits 0 at the 10 second bound when shutdown hangs", async () => {
+  it("exits 0 at the bound when shutdown hangs", async () => {
     const h = harness(hang);
     h.exit.signal("SIGTERM");
     await settle();
@@ -139,6 +144,49 @@ describe("serveExit", () => {
     expect(h.calls()).toBe(1);
   });
 
+  it("lets the first signal after a lost client pass, and exits at once on the next", async () => {
+    const h = harness(hang);
+    h.exit.clientGone("standard input closed");
+    await settle();
+    h.exit.signal("SIGTERM");
+    expect(h.exits).toEqual([]);
+    expect(h.calls()).toBe(1);
+    h.exit.signal("SIGTERM");
+    expect(h.exits).toEqual([0]);
+  });
+
+  it("shuts down before it exits 1 on an uncaught exception", async () => {
+    let resolve!: () => void;
+    const h = harness(() => new Promise<void>((r) => (resolve = r)));
+    h.exit.crash(new Error("boom"));
+    await settle();
+    expect(h.calls()).toBe(1);
+    expect(h.exits).toEqual([]);
+    h.exit.crash(new Error("again"));
+    resolve();
+    await settle();
+    expect(h.exits).toEqual([1]);
+    expect(h.calls()).toBe(1);
+  });
+
+  it("exits 1 at the bound when the shutdown after an exception hangs", async () => {
+    const h = harness(hang);
+    h.exit.crash(new Error("boom"));
+    await settle();
+    h.advance(SIGNAL_EXIT_BOUND_MS);
+    expect(h.exits).toEqual([1]);
+  });
+
+  it("an exception during a stop does not change its exit code", async () => {
+    const h = harness(hang);
+    h.exit.signal("SIGTERM");
+    await settle();
+    h.exit.crash(new Error("boom"));
+    expect(h.exits).toEqual([]);
+    h.advance(SIGNAL_EXIT_BOUND_MS);
+    expect(h.exits).toEqual([0]);
+  });
+
   it("does not exit twice when shutdown settles after the bound", async () => {
     let resolve!: () => void;
     const h = harness(() => new Promise<void>((r) => (resolve = r)));
@@ -148,6 +196,66 @@ describe("serveExit", () => {
     resolve();
     await settle();
     expect(h.exits).toEqual([0]);
+  });
+});
+
+describe("the HARs an exit leaves unscrubbed", () => {
+  const PATH = "/ws/har/wedged.har";
+  const named = (h: ReturnType<typeof harness>) =>
+    h.lines.filter((l) => l.level === "warn" && l.msg.includes(PATH)).length;
+
+  it.each([
+    ["the bound", (h: ReturnType<typeof harness>) => h.advance(SIGNAL_EXIT_BOUND_MS)],
+    ["a second signal", (h: ReturnType<typeof harness>) => h.exit.signal("SIGINT")],
+  ])("are named when %s ends the process", async (_label, end) => {
+    trackHarRecording(PATH);
+    try {
+      const h = harness(hang);
+      h.exit.signal("SIGTERM");
+      await settle();
+      expect(named(h)).toBe(0);
+      end(h);
+      expect(h.exits).toEqual([0]);
+      expect(named(h)).toBe(1);
+    } finally {
+      untrackHarRecording(PATH);
+    }
+  });
+
+  it("are not reported once the teardown has scrubbed them", async () => {
+    trackHarRecording(PATH);
+    const h = harness(async () => untrackHarRecording(PATH));
+    h.exit.signal("SIGTERM");
+    await settle();
+    expect(h.exits).toEqual([0]);
+    expect(named(h)).toBe(0);
+  });
+});
+
+describe("SIGNAL_EXIT_BOUND_MS", () => {
+  /** Page calls one teardown can wait for, one after another: trace, coverage,
+   *  replay DOM stream, human control, binding, live view, the session's own CDP
+   *  session, and two for the egress guard. */
+  const PAGE_CALLS = 9;
+  const BROWSER_CLOSE_MS = 5_000;
+
+  it("covers the slowest teardown of one session", () => {
+    const worst =
+      CLIENT_CLOSE_BOUND_MS +
+      PAGE_CALLS * TEARDOWN_PAGE_CALL_MS +
+      HAR_STOP_DEADLINE_MS +
+      BROWSER_CLOSE_MS +
+      HAR_WRITE_DEADLINE_MS;
+    expect(SIGNAL_EXIT_BOUND_MS).toBeGreaterThan(worst);
+  });
+
+  it("is below the login agent's ExitTimeOut", () => {
+    const plist = readFileSync(
+      new URL("../../macos/launchagent.plist.in", import.meta.url),
+      "utf8",
+    );
+    const seconds = /<key>ExitTimeOut<\/key>\s*<integer>(\d+)<\/integer>/.exec(plist)?.[1];
+    expect(Number(seconds) * 1000).toBeGreaterThan(SIGNAL_EXIT_BOUND_MS);
   });
 });
 

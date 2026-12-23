@@ -83,6 +83,9 @@ export class SocketTransport implements Transport {
     if (this._closed) return;
     this._closed = true;
     this._socket.removeListener("data", this._onData);
+    // The peer can still reset the connection while the queued output flushes. With no
+    // listener that error would be an uncaught exception for the whole process.
+    this._socket.on("error", () => undefined);
     this._socket.removeListener("error", this._onError);
     this._socket.removeListener("close", this._onClose);
     this._readBuffer.clear();

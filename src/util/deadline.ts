@@ -88,3 +88,24 @@ export function withDeadline<T>(p: Promise<T>, ms: number, label: string): Promi
     if (timer) clearTimeout(timer);
   });
 }
+
+/** How long a trace may take to send the rest of its events after `Tracing.end`. */
+const TRACE_FLUSH_MS = 30_000;
+
+/** Wait for a trace's `Tracing.tracingComplete`, for at most `TRACE_FLUSH_MS`. Leaves no
+ *  timer behind. Never throws. */
+export async function traceFlushed(complete: Promise<void>): Promise<void> {
+  await withDeadline(complete, TRACE_FLUSH_MS, "trace-flush").catch(() => undefined);
+}
+
+/** How long teardown waits for one answer from a page. */
+export const TEARDOWN_PAGE_CALL_MS = 1_000;
+
+/** Wait for a clean-up call the page has to answer, such as removing a CDP
+ *  binding, for at most `TEARDOWN_PAGE_CALL_MS`. A page stuck in a loop never
+ *  answers, and the close that follows ends the call anyway. Detaching a page's CDP
+ *  session is such a call: Playwright first sends the page
+ *  `Runtime.runIfWaitingForDebugger` and waits for the answer. Never throws. */
+export async function teardownCall(p: Promise<unknown>): Promise<void> {
+  await withDeadline(p, TEARDOWN_PAGE_CALL_MS, "teardown").catch(() => undefined);
+}

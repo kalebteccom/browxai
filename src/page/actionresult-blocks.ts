@@ -5,7 +5,9 @@
 // changing any output shape (the blocks are byte-identical to the inline
 // versions). No page contact — every input is already-captured data.
 
+import { capFrame, capMutation, capRequest } from "./actionresult-caps.js";
 import type { DispatchedAction } from "./actionresult.js";
+import { WINDOW_MAX_MUTATIONS, WINDOW_MAX_REQUESTS, type WindowNetwork } from "./network-window.js";
 import type { NetworkEntry, NetworkSummary, MutationEntry, WsFrame } from "./network.js";
 import type { DialogRecord } from "../session/dialog.js";
 import type { PermissionRecord } from "../session/permission.js";
@@ -113,6 +115,7 @@ export interface DownloadBlock {
   mimeType?: string;
   sizeBytes: number;
   path: string;
+  refused?: string;
 }
 
 export function buildDownloadsBlock(slice: CapturedDownload[]): DownloadBlock[] | undefined {
@@ -126,14 +129,9 @@ export function buildDownloadsBlock(slice: CapturedDownload[]): DownloadBlock[] 
     };
     if (d.rawSuggestedFilename !== undefined) out.rawSuggestedFilename = d.rawSuggestedFilename;
     if (d.mimeType !== undefined) out.mimeType = d.mimeType;
+    if (d.refused !== undefined) out.refused = d.refused;
     return out;
   });
-}
-
-export interface NetworkCloseResult {
-  summary: NetworkSummary;
-  requests: NetworkEntry[];
-  mutations: MutationEntry[];
 }
 
 export interface NetworkBlock {
@@ -144,26 +142,45 @@ export interface NetworkBlock {
   wsFrames?: WsFrame[];
 }
 
+/** One line per cap the window's network capture went past. */
+function droppedWarnings(dropped: WindowNetwork["dropped"]): string[] {
+  const out: string[] = [];
+  if (dropped && dropped.requests > 0) {
+    out.push(
+      `network: past the ${WINDOW_MAX_REQUESTS} requests kept for one action, ${dropped.requests} more are not listed. Call network_read for the recent ones`,
+    );
+  }
+  if (dropped && dropped.mutations > 0) {
+    out.push(
+      `network.mutations truncated (showing the first ${WINDOW_MAX_MUTATIONS} of ${WINDOW_MAX_MUTATIONS + dropped.mutations})`,
+    );
+  }
+  return out;
+}
+
 /** Build the `network` result block. Within the per-request cap the full
  *  request rows ride along; over the cap they're omitted with a warning
  *  pointing at `network_read`. Mutations + WS frames attach when present. */
 export function buildNetworkBlock(
-  network: NetworkCloseResult,
+  network: WindowNetwork,
   wsSlice: WsFrame[],
-  egressOffAllowlist: number,
   requestCap: number,
   warnings: string[],
 ): NetworkBlock {
-  const mutationsBlock = network.mutations.length > 0 ? { mutations: network.mutations } : {};
-  const wsBlock = wsSlice.length > 0 ? { wsFrames: wsSlice } : {};
+  warnings.push(...droppedWarnings(network.dropped));
+  const offAllowlist = network.offAllowlist ?? 0;
+  const egressBlock = offAllowlist > 0 ? { egressOffAllowlist: offAllowlist } : {};
+  const mutationsBlock =
+    network.mutations.length > 0 ? { mutations: network.mutations.map(capMutation) } : {};
+  const wsBlock = wsSlice.length > 0 ? { wsFrames: wsSlice.map(capFrame) } : {};
   if (network.summary.total === 0) {
-    return { summary: network.summary, ...mutationsBlock, ...wsBlock };
+    return { summary: network.summary, ...egressBlock, ...mutationsBlock, ...wsBlock };
   }
   if (network.requests.length <= requestCap) {
     return {
       summary: network.summary,
-      requests: network.requests,
-      ...(egressOffAllowlist > 0 ? { egressOffAllowlist } : {}),
+      requests: network.requests.map(capRequest),
+      ...egressBlock,
       ...mutationsBlock,
       ...wsBlock,
     };
@@ -173,7 +190,7 @@ export function buildNetworkBlock(
   );
   return {
     summary: network.summary,
-    ...(egressOffAllowlist > 0 ? { egressOffAllowlist } : {}),
+    ...egressBlock,
     ...mutationsBlock,
     ...wsBlock,
   };

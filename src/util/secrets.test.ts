@@ -490,7 +490,7 @@ describe("SecretRegistry.applyMaskDeep — recursive object/array masking", () =
     const r = new SecretRegistry();
     r.register({ name: "TOKEN", value: "tok_abc123" });
     const out = r.applyMaskDeep({ byToken: { tok_abc123: 1, "x-tok_abc123": 2 }, other: 3 });
-    expect(Object.keys(out.byToken as object)).toEqual(["<TOKEN>", "x-<TOKEN>"]);
+    expect(Object.keys(out.byToken)).toEqual(["<TOKEN>", "x-<TOKEN>"]);
     expect(JSON.stringify(out)).not.toContain("tok_abc123");
   });
 

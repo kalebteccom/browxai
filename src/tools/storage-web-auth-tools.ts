@@ -230,7 +230,7 @@ export function registerStorageWebAuthTools(
       // A server without `file-io` refuses before the hold asks a human.
       byobPrecheck: () => authSaveFileRefusal(),
       description:
-        "Save the session's current storage state (cookies and per-origin localStorage) to a named slot at `$BROWX_WORKSPACE/.auth-states/<name>.json`, to reuse a login. Names are letters, digits and `._-` only, and an existing slot of the same name is overwritten. Reuse it with `open_session({authState})` for a new session, or `auth_load` for a live one. Use `cookies_set` for a single cookie and `dump_storage_state` for the blob without a slot. Cookie values may carry credentials: the slot file keeps them as the browser holds them, so treat it as sensitive. Requires the `file-io` capability (off by default), because the slot is a workspace file.",
+        "Save the session's current storage state (cookies and per-origin localStorage) to a named slot at `$BROWX_WORKSPACE/.auth-states/<name>.json`, to reuse a login. Names are letters, digits and `._-` only, and an existing slot of the same name is overwritten. Reuse it with `open_session({authState})` for a new session, or `auth_load` for a live one. Use `cookies_set` for a single cookie and `dump_storage_state` for the blob without a slot. Cookie values may carry credentials: the slot file keeps them as the browser holds them, so treat it as sensitive. When the operator configured an at-rest key the slot is encrypted, and the result says `encrypted: true`. Requires the `file-io` capability (off by default), because the slot is a workspace file.",
       inputSchema: {
         name: z.string().describe("Slot name (letters/digits/`._-` only)."),
         ...SESSION_ARG,
@@ -291,7 +291,7 @@ export function registerStorageWebAuthTools(
     {
       capability: "read",
       description:
-        "Enumerate every named auth-state slot in the workspace. Returns `{name, path, bytes, modifiedAt}` per slot, sorted by name. Read-only.",
+        "Enumerate every named auth-state slot in the workspace. Returns `{name, path, bytes, modifiedAt, encrypted}` per slot, sorted by name. Read-only.",
       inputSchema: {},
     },
     async () => {

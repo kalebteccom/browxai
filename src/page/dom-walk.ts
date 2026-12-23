@@ -63,13 +63,58 @@ export interface DomWalkOptions {
 /** Longest name a DOM-walk entry carries, in characters. */
 const NAME_MAX = 120;
 
-/** Mask each entry's name, then cut it to `NAME_MAX` the way the page used to. */
-function clipNames(entries: DomWalkEntry[], cut: TextCut): DomWalkEntry[] {
-  return entries.map((e) =>
-    typeof e.name === "string" && e.name.length > NAME_MAX
-      ? { ...e, name: clipPageText(e.name, NAME_MAX, cut) }
-      : e,
-  );
+/** A role or tag token: what an ARIA role, an HTML tag or an `<input type>`
+ *  can be. Anything else would land raw in a snapshot row. */
+const TOKEN = /^[a-z][a-z0-9._:-]{0,63}$/;
+/** An attribute name, as a test-id attribute is. */
+const ATTR_NAME = /^[a-z][a-z0-9_.:-]{0,63}$/i;
+
+/** The first whitespace-separated token of `v`, lowercased, when it is a
+ *  plain token. An ARIA `role` is a token list and the first one wins. */
+function token(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const first = v.trim().split(/\s+/, 1)[0]!.toLowerCase();
+  return TOKEN.test(first) ? first : undefined;
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
+/**
+ * Check the entries a page-side walk returned, then mask each name and cut it
+ * to `NAME_MAX` the way the page used to.
+ *
+ * The walk runs in the page's main world, so the page can return anything: a
+ * `role` attribute is free text, and a page that patches DOM methods controls
+ * every field. The role, tag, input type and test-id attribute name are written
+ * into a snapshot row unquoted, so a newline or a `[ref=eN]` in one would forge
+ * a row. Each must be a plain token: a role falls back to `generic`, the others
+ * to empty. Free-text fields must be strings, and at most `max` entries are
+ * kept.
+ */
+function cleanEntries(raw: unknown, cut: TextCut, max: number): DomWalkEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DomWalkEntry[] = [];
+  for (const e of raw.slice(0, Math.max(0, max)) as Array<Record<string, unknown> | null>) {
+    if (!e || typeof e !== "object") continue;
+    const name = str(e.name);
+    const testIdAttr = str(e.testIdAttr);
+    const entry: DomWalkEntry = {
+      role: token(e.role) ?? "generic",
+      name: name.length > NAME_MAX ? clipPageText(name, NAME_MAX, cut) : name,
+      testId: str(e.testId),
+      testIdAttr: ATTR_NAME.test(testIdAttr) ? testIdAttr : "",
+      tag: token(e.tag) ?? "",
+      id: str(e.id),
+      structuralPath: str(e.structuralPath),
+      cssPath: str(e.cssPath),
+    };
+    if (typeof e.hasHref === "boolean") entry.hasHref = e.hasHref;
+    if (e.inputType !== undefined) entry.inputType = token(e.inputType) ?? "";
+    out.push(entry);
+  }
+  return out;
 }
 
 const DEFAULT_TEST_ATTRS = ["data-testid", "data-test", "data-cy", "data-qa"];
@@ -108,7 +153,7 @@ export async function runDomWalk(
       returnByValue: true,
       awaitPromise: false,
     })) as { result: { value?: DomWalkEntry[] } };
-    return clipNames(result.value ?? [], cut);
+    return cleanEntries(result.value, cut, max);
   } catch {
     return [];
   }
@@ -174,7 +219,7 @@ export async function runDomWalkOnFrame(
         nameRead: pageReadLength(NAME_MAX, cut.slack),
       },
     );
-    return clipNames(raw ?? [], cut);
+    return cleanEntries(raw, cut, max);
   } catch {
     return [];
   }
@@ -203,7 +248,7 @@ export async function runDomWalkViaExecute(
       `return (${PAGE_SCRIPT})(arguments[0], arguments[1], arguments[2], arguments[3])`,
       [testAttrs, max, walkOpen, pageReadLength(NAME_MAX, cut.slack)],
     );
-    return clipNames((raw as DomWalkEntry[]) ?? [], cut);
+    return cleanEntries(raw, cut, max);
   } catch {
     return [];
   }
@@ -294,8 +339,13 @@ const PAGE_SCRIPT = `function(testAttrs, max, walkOpenShadow, nameRead) {
       if (el.placeholder) return el.placeholder.trim().slice(0, nameRead);
       if (el.value && el.type !== 'password') return String(el.value).trim().slice(0, nameRead);
     }
-    var text = (el.textContent || '').replace(/\\s+/g, ' ').trim();
-    if (text && text.length <= 120) return text;
+    var content = el.textContent || '';
+    // Over 120 non-space characters can never collapse to 120 or fewer, so a
+    // container holding a whole app is not rewritten only to be thrown away.
+    if (!/^(?:\\s*\\S){121}/.test(content)) {
+      var text = content.replace(/\\s+/g, ' ').trim();
+      if (text && text.length <= 120) return text;
+    }
     // title attribute as last-resort label source. Icon-only buttons
     // commonly carry their visible label here when neither aria-label nor
     // textContent (the icon's empty span) is set.

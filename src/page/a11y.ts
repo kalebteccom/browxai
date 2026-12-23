@@ -158,6 +158,7 @@ export async function getA11yTree(
   // `[ref=eN]` is re-resolved at action time, so a rotated ref is a stale
   // handle, not a wrong click.
   const seen = new Set<string>();
+  refs.beginTree();
 
   /** Materialise one raw node (no children) and mint its ref. */
   const materialise = (raw: RawAXNode, path: string): A11yNode => {

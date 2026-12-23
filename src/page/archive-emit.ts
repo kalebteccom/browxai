@@ -19,6 +19,8 @@ import {
   subdirForKind,
   rewriteHtml,
   mimeFromKind,
+  inlineResources,
+  overBudgetWarning,
   directorySize,
   type Fetched,
   type ArchiveEmitResult,
@@ -38,6 +40,7 @@ export function emitArchiveDirectory(
   html: string,
   fetched: Fetched[],
   runningBytes: number,
+  warnings: string[],
 ): ArchiveEmitResult {
   mkdirSync(resolved, { recursive: true });
   const assetsRoot = join(resolved, "assets");
@@ -58,7 +61,7 @@ export function emitArchiveDirectory(
     replacements.push({ rawRef: f.res.rawRef, replacement: `assets/${subdir}/${filename}` });
     resourceCount++;
   }
-  const rewritten = rewriteHtml(html, replacements);
+  const rewritten = rewriteHtml(html, replacements, warnings);
   // workspace-rooted: `resolved` ⊆ $BROWX_WORKSPACE (resolveWorkspacePath gated it).
   writeFileSync(join(resolved, "index.html"), rewritten, "utf8");
   let sizeBytes: number;
@@ -77,22 +80,14 @@ export function emitArchiveSingleFile(
   html: string,
   fetched: Fetched[],
   warnings: string[],
+  maxBytes: number,
 ): ArchiveEmitResult {
   // workspace-rooted: dirname(resolved) is the parent of a $BROWX_WORKSPACE path.
   mkdirSync(dirname(resolved), { recursive: true });
-  let resourceCount = 0;
-  let droppedCount = 0;
-  const replacements: Array<{ rawRef: string; replacement: string }> = [];
-  for (const f of fetched) {
-    if (!f.r.ok || !f.r.base64) {
-      droppedCount++;
-      continue;
-    }
-    const mime = (f.r.contentType ?? "").split(";")[0]!.trim() || mimeFromKind(f.res.kind);
-    replacements.push({ rawRef: f.res.rawRef, replacement: `data:${mime};base64,${f.r.base64}` });
-    resourceCount++;
-  }
-  const rewritten = rewriteHtml(html, replacements);
+  const inlined = inlineResources(html, fetched, mimeFromKind, { maxBytes }, warnings);
+  const { resourceCount, droppedCount } = inlined;
+  if (inlined.overBudget > 0) warnings.push(overBudgetWarning(inlined.overBudget, maxBytes));
+  const rewritten = inlined.html;
   // workspace-rooted: `resolved` ⊆ $BROWX_WORKSPACE (resolveWorkspacePath gated it).
   writeFileSync(resolved, rewritten, "utf8");
   const sizeBytes = statSync(resolved).size;

@@ -8,10 +8,12 @@
 // active hardened private-DACL Windows pipe listener is wired.
 
 import { lstatSync, unlinkSync, type Stats } from "node:fs";
-import type { Server } from "node:net";
+import { createConnection, type Server } from "node:net";
 import { resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { isPipePath } from "../transport/socket-guard.js";
+import { log } from "../util/logging.js";
+import { socketHolder } from "./serve-socket-holder.js";
 
 export { isPipePath };
 
@@ -61,26 +63,96 @@ export function resolveSocketPath(path: string): string {
   return isPipePath(path) ? path : resolve(path);
 }
 
-/** Remove a leftover socket from an earlier run, so `listen` does not fail with
- *  EADDRINUSE. Only a socket is removed: a regular file, a directory or a symlink
- *  at the path is left alone and the call throws `SocketPathError`. A path with
- *  nothing at it is fine. Returns whether something was removed. */
-export function removeStaleSocket(path: string): boolean {
-  let stat: Stats;
+/** Which file a socket is, so a later unlink can tell it from a newer one. */
+export interface SocketIdentity {
+  readonly dev: number;
+  readonly ino: number;
+}
+
+function lstatOrUndefined(path: string): Stats | undefined {
   try {
-    stat = lstatSync(path);
+    return lstatSync(path);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw err;
   }
+}
+
+/** The identity of the socket at `path`, or undefined when no socket is there. */
+export function socketIdentity(path: string): SocketIdentity | undefined {
+  const stat = lstatOrUndefined(path);
+  return stat?.isSocket() ? { dev: stat.dev, ino: stat.ino } : undefined;
+}
+
+/** Unlink the socket at `path` only when it is still `identity`. Returns whether it
+ *  was removed. */
+export function removeOwnSocket(path: string, identity: SocketIdentity | undefined): boolean {
+  const now = socketIdentity(path);
+  if (!identity || !now || now.dev !== identity.dev || now.ino !== identity.ino) return false;
+  unlinkSync(path);
+  return true;
+}
+
+/** Whether the socket at `path` takes a connection. False when it is refused, which on
+ *  macOS also happens when a live listener's backlog is full (see `socketHolder`). Any
+ *  other failure (no permission, a full backlog on Linux) leaves it unknown and throws
+ *  `SocketPathError`. */
+function acceptsConnection(path: string): Promise<boolean> {
+  return new Promise<boolean>((resolveProbe, rejectProbe) => {
+    const probe = createConnection(path);
+    probe.once("connect", () => {
+      probe.destroy();
+      resolveProbe(true);
+    });
+    probe.once("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "ECONNREFUSED" || err.code === "ENOENT") {
+        resolveProbe(false);
+        return;
+      }
+      rejectProbe(
+        new SocketPathError(
+          `browxai serve: could not tell whether a daemon is listening on ${path} ` +
+            `(${err.code ?? err.message}), so it was left alone. Pass a different --socket path.`,
+        ),
+      );
+    });
+  });
+}
+
+/** Remove a leftover socket from an earlier run, so `listen` does not fail with
+ *  EADDRINUSE. Only a socket nothing listens on is removed. A live daemon's socket, a
+ *  regular file, a directory or a symlink at the path is left alone and the call
+ *  rejects with `SocketPathError`. A path with nothing at it is fine. Resolves to
+ *  whether something was removed. `holderOf` names the process that has a socket open
+ *  although it refused the connection. */
+export async function removeStaleSocket(
+  path: string,
+  holderOf: (path: string) => Promise<number | undefined> = socketHolder,
+): Promise<boolean> {
+  const stat = lstatOrUndefined(path);
+  if (!stat) return false;
   if (!stat.isSocket()) {
     throw new SocketPathError(
       `browxai serve: ${path} already exists and is not a socket, so it was left alone. ` +
         "Pass a different --socket path, or remove it yourself.",
     );
   }
-  unlinkSync(path);
-  return true;
+  const live = await acceptsConnection(path);
+  const holder = live ? undefined : await holderOf(path);
+  if (holder !== undefined) {
+    throw new SocketPathError(
+      `browxai serve: process ${holder} has ${path} open but refused a connection, so this daemon did not start. ` +
+        "It may be suspended or overloaded. Stop it first, or pass a different --socket path.",
+    );
+  }
+  if (live) {
+    throw new SocketPathError(
+      `browxai serve: another process is already listening on ${path}, so this daemon did not start. ` +
+        "Stop that one first, or pass a different --socket path.",
+    );
+  }
+  // A daemon that started during the probe has its own socket here by now.
+  return removeOwnSocket(path, stat);
 }
 
 /** Listen on `path`, creating an owner-only Unix socket on POSIX.
@@ -107,12 +179,19 @@ export function listenPrivate(
     process.umask(previousMask);
   };
   return new Promise<void>((resolveListen, rejectListen) => {
-    server.once("error", (err) => {
+    const onListenError = (err: Error): void => {
       restoreMask();
       rejectListen(err);
-    });
+    };
+    server.once("error", onListenError);
     server.listen(path, () => {
       restoreMask();
+      server.off("error", onListenError);
+      // A connection the system could not accept (no file descriptor left) is reported
+      // here. The listener goes on, and so do the clients already connected.
+      server.on("error", (err) => {
+        log.warn("browxai serve: could not accept a connection", { error: err.message });
+      });
       resolveListen();
     });
   });

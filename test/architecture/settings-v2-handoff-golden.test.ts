@@ -22,7 +22,6 @@ import {
   DEFAULT_CAPABILITIES,
   resolveCapabilities,
   resolveConfirmHooks,
-  type Capability,
 } from "../../src/util/capabilities.js";
 import { envLayer } from "../../src/util/config-store.js";
 import { parseChromiumSandbox } from "../../src/util/chromium-sandbox.js";
@@ -384,9 +383,7 @@ describe("settings-v2-handoff.json handoff goldens (RFC 0023 S3)", () => {
         expect(expectedCaps.length, c.name).toBeGreaterThan(0);
         const defaultCaps = new Set<string>(DEFAULT_CAPABILITIES);
         for (const cap of expectedCaps) {
-          expect(defaultCaps.has(cap as Capability), `${c.name}: ${cap} must be in defaults`).toBe(
-            true,
-          );
+          expect(defaultCaps.has(cap), `${c.name}: ${cap} must be in defaults`).toBe(true);
         }
         const inheritedCapsRaw = c.inheritedEnv.BROWX_CAPABILITIES;
         const inheritedCaps = inheritedCapsRaw

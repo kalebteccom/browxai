@@ -16,6 +16,12 @@
   KeepAlive restarts the daemon after a crash or a signal. A clean exit (status 0)
   stays stopped, so stopping the daemon on purpose does not start a loop.
   ThrottleInterval spaces the restarts at least ten seconds apart.
+
+  ExitTimeOut is how long launchd waits after SIGTERM before it kills the daemon.
+  The daemon exits 0 within 35 seconds (SIGNAL_EXIT_BOUND_MS in
+  src/cli/serve-exit.ts), which leaves a HAR recording time to be scrubbed. A kill
+  before that skips the scrub and counts as a failed exit, so KeepAlive would
+  start the daemon again.
 -->
 <plist version="1.0">
 <dict>
@@ -41,6 +47,8 @@
   </dict>
   <key>ThrottleInterval</key>
   <integer>10</integer>
+  <key>ExitTimeOut</key>
+  <integer>40</integer>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>

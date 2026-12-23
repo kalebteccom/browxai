@@ -51,6 +51,8 @@ import { resolveWorkspaceWritePath } from "../session/storage.js";
 import { stripControlHosts } from "../helper/human-control-filter.js";
 import {
   buildFetchScript,
+  exportedBytes,
+  mimeFromKind,
   type DiscoveredResource,
   type FetchedResource,
   type Fetched,
@@ -104,14 +106,15 @@ export interface ArchiveResult {
   path: string;
   /** Total archive size on disk, in bytes. */
   sizeBytes: number;
-  /** Resources successfully fetched + included. */
+  /** Resources fetched and included: saved as a file, or inlined at one place
+   *  or more in single-file mode. */
   resourceCount: number;
-  /** Resources skipped — unsupported scheme, fetch failure, oversize, or
-   *  size budget exhausted. The total `discovered = resourceCount + droppedCount`. */
+  /** Resources skipped — unsupported scheme, fetch failure, oversize,
+   *  size budget exhausted, or not inlined in single-file mode. The total `discovered = resourceCount + droppedCount`. */
   droppedCount: number;
   /** Non-fatal advisories — secrets-masking caveat (always), CSP `connect-src`
    *  blocks (when seen), oversized single-file output, per-resource oversize
-   *  hits. The set is small + deterministic; never noise. */
+   *  hits, references left unrewritten by a cap. The set is small + deterministic; never noise. */
   warnings: string[];
 }
 
@@ -268,12 +271,17 @@ export async function pageArchive(
     "page_archive output is UNMASKED — secrets-masking would corrupt the archive (literal-substring substitution breaks inline JSON / CSS / binary bytes). Treat the archive as sensitive material, same posture as dump_storage_state.",
   ];
   // 2. Fetch each resource (bounded concurrency + size budgets), then 3. emit.
-  const phase = await fetchArchiveResources(page, discovered.resources, maxBytes);
+  const phase = await fetchArchiveResources(
+    page,
+    discovered.resources,
+    maxBytes,
+    format === "single-file",
+  );
   appendArchiveWarnings(phase, maxSizeMb, warnings);
   const emit =
     format === "directory"
-      ? emitArchiveDirectory(resolved, discovered.html, phase.fetched, phase.runningBytes)
-      : emitArchiveSingleFile(resolved, discovered.html, phase.fetched, warnings);
+      ? emitArchiveDirectory(resolved, discovered.html, phase.fetched, phase.runningBytes, warnings)
+      : emitArchiveSingleFile(resolved, discovered.html, phase.fetched, warnings, maxBytes);
 
   return {
     ok: true,
@@ -298,13 +306,21 @@ const ARCHIVE_CSP_HINTS = ["connect-src", "refused to connect", "content securit
 
 /** Classify one fetched resource against the per-resource + total budget,
  *  mutating the running totals. Returns the (possibly budget-rejected) entry. */
-function classifyArchiveFetched(f: Fetched, maxBytes: number, phase: ArchiveFetchPhase): Fetched {
+function classifyArchiveFetched(
+  f: Fetched,
+  maxBytes: number,
+  phase: ArchiveFetchPhase,
+  singleFile: boolean,
+): Fetched {
   if (!f.r.ok) {
     const err = (f.r.error ?? "").toLowerCase();
     if (ARCHIVE_CSP_HINTS.some((h) => err.includes(h))) phase.cspBlocked++;
     return f;
   }
-  const bytes = f.r.bytes ?? 0;
+  // Measured here: the page reports `bytes` and can lie about it. A
+  // single-file archive counts the `data:` URL it will write.
+  const bytes = exportedBytes(f.r, singleFile, mimeFromKind(f.res.kind));
+  if (bytes === null) return { res: f.res, r: { ok: false, error: "malformed fetch result" } };
   if (bytes > PER_RESOURCE_HARD_MB * 1024 * 1024) {
     phase.perResourceOversize++;
     return {
@@ -326,6 +342,7 @@ async function fetchArchiveResources(
   page: ArchivePage,
   resources: DiscoveredResource[],
   maxBytes: number,
+  singleFile: boolean,
 ): Promise<ArchiveFetchPhase> {
   const CONCURRENCY = 6;
   const phase: ArchiveFetchPhase = {
@@ -345,7 +362,9 @@ async function fetchArchiveResources(
         }
       }),
     );
-    for (const f of settled) phase.fetched.push(classifyArchiveFetched(f, maxBytes, phase));
+    for (const f of settled) {
+      phase.fetched.push(classifyArchiveFetched(f, maxBytes, phase, singleFile));
+    }
     if (phase.budgetExhausted) {
       for (let j = i + CONCURRENCY; j < resources.length; j++) {
         phase.fetched.push({

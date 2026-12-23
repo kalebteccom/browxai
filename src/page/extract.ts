@@ -56,7 +56,7 @@ import type {
   ExtractFailure,
 } from "./extract-types.js";
 import { warnLlmAssistedRetired } from "./extract-warnings.js";
-import { resolveAgainstTree, locatorForRef } from "./extract-resolve.js";
+import { resolveAgainstTree } from "./extract-resolve.js";
 import {
   fail,
   dedupe,
@@ -141,13 +141,14 @@ function failPrepared<T>(
 }
 
 /** Compose the snapshot and resolve the requested scope (whole tree, a ref
- *  subtree, or a CSS-selector scope), validating the empty-scope invariant. */
+ *  subtree, or a CSS-selector scope), validating the empty-scope invariant. A
+ *  CSS scope returns no tree: the snapshot does not say which nodes are under it. */
 async function resolveScope(
   page: Page,
   substrate: SnapshotSubstrate,
   refs: RefRegistry,
   opts: ExtractOptions,
-): Promise<Prepared<{ scopeTree: A11yNode; scopeLocator?: Locator }>> {
+): Promise<Prepared<{ scopeTree?: A11yNode; scopeLocator?: Locator; scopeRef?: string }>> {
   if (opts.ref && opts.scope) {
     return failPrepared("invalid-schema", "exactly one of `ref` or `scope`", "both provided");
   }
@@ -174,7 +175,7 @@ async function resolveScope(
     }
     return {
       ok: true,
-      value: { scopeTree: sub, scopeLocator: locatorForRef(page, refs, opts.ref) },
+      value: { scopeTree: sub, scopeRef: opts.ref },
     };
   }
   if (opts.scope) {
@@ -190,7 +191,7 @@ async function resolveScope(
         "0 matches",
       );
     }
-    return { ok: true, value: { scopeTree: tree, scopeLocator } };
+    return { ok: true, value: { scopeLocator } };
   }
   return { ok: true, value: { scopeTree: tree } };
 }
@@ -212,13 +213,16 @@ export async function extract(
 
   const scoped = await resolveScope(page, substrate, refs, opts);
   if (!scoped.ok) return scoped.failure;
-  const { scopeTree, scopeLocator } = scoped.value;
+  const { scopeTree, scopeLocator, scopeRef } = scoped.value;
 
   const { data, evidence, requiredMisses, warnings } = await resolveAgainstTree({
     schema: relaxedSchema,
     page,
     scopeTree,
     scopeLocator,
+    scopeRef,
+    testAttributes: opts.testAttributes,
+    refs,
   });
   // Educational A/B notes ride at the head of partialMisses so the agent
   // sees them on the same observation as the resolved data.

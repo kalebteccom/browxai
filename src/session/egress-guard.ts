@@ -27,6 +27,7 @@
 //
 // What still gets through is in docs/threat-model.md, "Egress guard".
 
+import { teardownCall } from "../util/deadline.js";
 import type { BrowserContext, CDPSession, Disposable, Page } from "playwright-core";
 import type { EgressLog } from "../policy/egress-log.js";
 import { connectionVerdict, type EgressVerdict } from "../policy/egress-policy.js";
@@ -287,7 +288,8 @@ class Guard {
     if (waiting) await node.send("Runtime.runIfWaitingForDebugger").catch(() => undefined);
   }
 
-  private dropChild(sessionId: string): void {
+  /** Forget a child session whose target went away. */
+  dropChild(sessionId: string): void {
     const child = this.children.get(sessionId);
     if (!child) return;
     this.children.delete(sessionId);
@@ -365,7 +367,7 @@ class Guard {
       await parent.send("Target.detachFromTarget", { sessionId }).catch(() => undefined);
     }
     this.children.clear();
-    for (const s of this.sessions) await s.detach().catch(() => undefined);
+    await Promise.all(this.sessions.map((s) => teardownCall(s.detach())));
     this.sessions.length = 0;
     this.armed.clear();
     this.owned.clear();
@@ -389,6 +391,9 @@ async function preflightFromBrowser(guard: Guard, first: Page): Promise<boolean>
   guard.browserRoot = rootNode(guard.keep(await browser.newBrowserCDPSession()));
   const root = guard.browserRoot;
   root.on((method, p) => {
+    // A page or worker that closed. Kept, each would add a session and a target id for
+    // the life of the session.
+    if (method === "Target.detachedFromTarget") return guard.dropChild(String(p.sessionId));
     if (method !== "Target.targetCreated") return;
     const info = p.targetInfo as TargetInfo;
     if (!DISCOVERED.has(info.type) || !guard.isOwned(info)) return;
@@ -488,7 +493,7 @@ export async function installEgressGuard(
     context.off("response", onResponse);
     context.off("page", onPage);
     await guard.dispose();
-    for (const s of scripts) await s.dispose().catch(() => undefined);
+    await Promise.all(scripts.map((s) => teardownCall(s.dispose())));
   };
   try {
     if (target.cdp && first) fromBrowser = await preflightFromBrowser(guard, first);

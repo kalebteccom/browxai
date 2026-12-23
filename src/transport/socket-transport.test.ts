@@ -33,7 +33,7 @@ async function started(maxMessageBytes?: number) {
   transport.onerror = (e) => errors.push(e);
   transport.onclose = () => closed++;
   await transport.start();
-  return { socket, messages, errors, closed: () => closed };
+  return { socket, transport, messages, errors, closed: () => closed };
 }
 
 const line = (id: number) =>
@@ -207,5 +207,15 @@ describe("SocketTransport malformed input", () => {
     expect(() => socket.emit("data", Buffer.alloc(20, 0x61))).not.toThrow();
     expect(socket.destroyed).toBe(true);
     expect(closed).toBe(1);
+  });
+});
+
+describe("SocketTransport close", () => {
+  it("survives an error the socket reports after close", async () => {
+    const t = await started();
+    await t.transport.close();
+    expect(() => t.socket.emit("error", new Error("write ECONNRESET"))).not.toThrow();
+    expect(t.closed()).toBe(1);
+    expect(t.errors).toHaveLength(0);
   });
 });

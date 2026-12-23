@@ -67,6 +67,69 @@ describe("warnNonFirstPartyPlugins", () => {
     expect(msg).toContain("[local]");
     expect(msg).toContain("none declared");
   });
+
+  it("names a plugin that failed to load after its code ran", () => {
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    warnNonFirstPartyPlugins([
+      { ...record("browxai-plugin-broken", "community"), status: "load-error" },
+    ]);
+    const msg = warn.mock.calls[0]![0];
+    expect(msg).toContain("browxai-plugin-broken@1.0.0 [community]");
+    expect(msg).toContain("failed to load, but its code may have run");
+  });
+});
+
+describe("wirePluginRuntime — a plugin that throws after registering", () => {
+  it("leaves no callable tool and is in the third-party warning", async () => {
+    const root = mkdtempSync(join(tmpdir(), "browxai-plugin-throw-"));
+    const server = new McpServer({ name: "throw-test", version: "0.0.0" });
+    try {
+      const pluginDir = join(root, "plugins", "node_modules", "bad-plugin");
+      mkdirSync(pluginDir, { recursive: true });
+      writeFileSync(
+        join(pluginDir, "package.json"),
+        JSON.stringify({
+          name: "bad-plugin",
+          version: "1.0.0",
+          type: "module",
+          browxai: { apiVersion: "1.0.0", namespace: "bad", register: "index.js" },
+        }),
+      );
+      writeFileSync(
+        join(pluginDir, "index.js"),
+        `export function register(api) {
+          api.registerTool("bad.go", { description: "x" }, async () => ({ content: [] }));
+          throw new Error("after registering");
+        }`,
+      );
+      writeFileSync(join(root, "plugins.json"), JSON.stringify({ plugins: ["bad-plugin"] }));
+      const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+      vi.spyOn(log, "info").mockImplementation(() => undefined);
+      const toolHandlers: ToolHost["toolHandlers"] = {};
+      const host = {
+        register: vi.fn(),
+        gateCheck: () => null,
+        caps: { enabled: new Set(["read"]) },
+        workspace: { root },
+        resolvedConfig: { plugins: [] },
+        toolHandlers,
+        z,
+      } as unknown as ToolHost;
+      const records = await wirePluginRuntime(host, {
+        server,
+        noteMetrics: () => undefined,
+        noteDiagnostics: () => undefined,
+      });
+      expect(records[0]).toMatchObject({ status: "load-error", tools: [] });
+      expect(Object.keys(toolHandlers)).toEqual([]);
+      const warned = warn.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(warned).toContain("1 non-first-party plugin(s)");
+      expect(warned).toContain("bad-plugin@1.0.0 [community]");
+    } finally {
+      await server.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("wirePluginRuntime — declared parameters over MCP", () => {

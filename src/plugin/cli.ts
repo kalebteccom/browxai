@@ -24,9 +24,9 @@ import { pluginPaths, type PluginPaths } from "./resolver.js";
 import { registerPluginCommand, pluginCommandFor } from "./command-registry.js";
 import { parseFileSpec } from "./file-spec.js";
 import { runPluginInit } from "./init-command.js";
-import { type LockEntry, readLock, writeLock, sha256OfPackage } from "./lock-store.js";
+import { inspectLock, type LockFile, readLock, writeLock } from "./lock-store.js";
 import { checkPmTarget, runPm } from "./pm-runner.js";
-import { readRegistryIntegrity } from "./registry-integrity.js";
+import { ACCEPT_CHANGED_FLAG, repin } from "./repin.js";
 import { inferTrustFromInstallIdentity, isVerifiedFirstParty } from "./trust.js";
 
 // Back-compat barrel — preserve the public surface of `./cli.js` for callers
@@ -72,30 +72,6 @@ function writePluginsJson(
 ): void {
   mkdirSync(paths.root, { recursive: true });
   writeFileSync(paths.declarationFile, JSON.stringify(data, null, 2) + "\n", "utf8");
-}
-
-/**
- * Pin entry for `plugins-lock.json` — recompute version + sha256 after
- * an install / upgrade / sync operation.
- */
-function pinEntry(paths: PluginPaths, name: string, source: string): LockEntry | null {
-  const pkgRoot = join(paths.nodeModulesDir, name);
-  const pkgJsonPath = join(pkgRoot, "package.json");
-  if (!existsSync(pkgJsonPath)) return null;
-  try {
-    const parsed = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as { version?: string };
-    const version = parsed.version ?? "0.0.0";
-    const integrity = readRegistryIntegrity(paths.installDir, name, version);
-    return {
-      name,
-      version,
-      source,
-      contentSha256: sha256OfPackage(pkgRoot),
-      ...(integrity ? { integrity } : {}),
-    };
-  } catch {
-    return null;
-  }
 }
 
 /** Resolve the plugin name a registry `add` spec installs: strip a trailing
@@ -152,7 +128,25 @@ function findActualPackageName(paths: PluginPaths, hint: string): string {
   return hint;
 }
 
-async function cmdInstall(requested: string, cwd?: string): Promise<number> {
+/** False, with the reason on stderr, when the lock file exists and cannot be used.
+ *  Writing it back would drop every pin it held, so a verb that writes the lock stops
+ *  before it runs the package manager. */
+function lockIsUsable(paths: PluginPaths): boolean {
+  const { problem } = inspectLock(paths);
+  if (!problem) return true;
+  process.stderr.write(
+    `browxai plugin: ${paths.lockFile} is unusable: ${problem}. Nothing was changed.\n` +
+      `  Restore the file. Or audit every package in ${paths.nodeModulesDir} and run \`browxai plugin sync ${ACCEPT_CHANGED_FLAG}\` to write a new lock, ` +
+      `then install each file: plugin again so the lock records its path.\n`,
+  );
+  return false;
+}
+
+async function cmdInstall(
+  requested: string,
+  acceptChanged: boolean,
+  cwd?: string,
+): Promise<number> {
   const ws = resolveWorkspace();
   const paths = pluginPaths(ws.root);
   try {
@@ -169,6 +163,7 @@ async function cmdInstall(requested: string, cwd?: string): Promise<number> {
     process.stderr.write(`browxai plugin: cannot install "${requested}": ${file.error}\n`);
     return 1;
   }
+  if (!lockIsUsable(paths)) return 1;
   const spec = file ? file.spec : requested;
   process.stderr.write(`browxai plugin: installing "${spec}" into ${paths.installDir}\n`);
   const code = await runPm(paths, "add", spec);
@@ -180,8 +175,8 @@ async function cmdInstall(requested: string, cwd?: string): Promise<number> {
   // Persist into plugins-lock.json, then plugins.json. The trust tier reads
   // the pinned entry: the recorded spec and the registry integrity.
   const lock = readLock(paths);
-  const pinned = pinEntry(paths, name, spec);
-  if (pinned) lock.entries[name] = pinned;
+  const { entry: pinned, held } = repin(paths, lock, name, { source: spec, acceptChanged });
+  if (held) return 1;
   writeLock(paths, lock);
   const data = readPluginsJson(paths);
   const trust = inferTrustFromInstallIdentity(
@@ -200,6 +195,7 @@ async function cmdInstall(requested: string, cwd?: string): Promise<number> {
 async function cmdRemove(name: string): Promise<number> {
   const ws = resolveWorkspace();
   const paths = pluginPaths(ws.root);
+  if (!lockIsUsable(paths)) return 1;
   process.stderr.write(`browxai plugin: removing "${name}"\n`);
   const code = await runPm(paths, "remove", name);
   if (code !== 0) {
@@ -282,9 +278,22 @@ function cmdInfo(name: string): number {
   return 0;
 }
 
-async function cmdUpgrade(name: string | undefined): Promise<number> {
+/** Re-pin each name from its recorded source. Returns how many pins were held back. */
+function repinAll(
+  paths: PluginPaths,
+  lock: LockFile,
+  names: readonly string[],
+  acceptChanged: boolean,
+): number {
+  return names.filter(
+    (n) => repin(paths, lock, n, { source: lock.entries[n]?.source ?? n, acceptChanged }).held,
+  ).length;
+}
+
+async function cmdUpgrade(name: string | undefined, acceptChanged: boolean): Promise<number> {
   const ws = resolveWorkspace();
   const paths = pluginPaths(ws.root);
+  if (!lockIsUsable(paths)) return 1;
   process.stderr.write(`browxai plugin: ${name ? `upgrading ${name}` : "upgrading all"}\n`);
   const code = await runPm(paths, "update", name);
   if (code !== 0) {
@@ -294,17 +303,13 @@ async function cmdUpgrade(name: string | undefined): Promise<number> {
   // Re-pin the lock for affected entries.
   const lock = readLock(paths);
   const targets = name ? [name] : Object.keys(lock.entries);
-  for (const t of targets) {
-    const prevSource = lock.entries[t]?.source ?? t;
-    const pinned = pinEntry(paths, t, prevSource);
-    if (pinned) lock.entries[t] = pinned;
-  }
+  const held = repinAll(paths, lock, targets, acceptChanged);
   writeLock(paths, lock);
   process.stderr.write(`browxai plugin: ${RESTART_NOTICE}\n`);
-  return 0;
+  return held > 0 ? 1 : 0;
 }
 
-async function cmdSync(): Promise<number> {
+async function cmdSync(acceptChanged: boolean): Promise<number> {
   const ws = resolveWorkspace();
   const paths = pluginPaths(ws.root);
   const data = readPluginsJson(paths);
@@ -313,6 +318,8 @@ async function cmdSync(): Promise<number> {
     process.stdout.write("browxai plugin: nothing to sync (no plugins declared)\n");
     return 0;
   }
+  // With the flag the operator accepts what is installed, so a new lock is written.
+  if (!acceptChanged && !lockIsUsable(paths)) return 1;
   process.stderr.write(`browxai plugin: syncing ${declared.length} declared plugin(s)\n`);
   // Run a single bare `install` so the package manager reconciles
   // everything against the install dir's package.json (covers file:
@@ -324,12 +331,14 @@ async function cmdSync(): Promise<number> {
   }
   // Refresh lock for everything.
   const lock = readLock(paths);
-  for (const name of declared) {
-    const prevSource = lock.entries[name]?.source ?? name;
-    const pinned = pinEntry(paths, name, prevSource);
-    if (pinned) lock.entries[name] = pinned;
-  }
+  const held = repinAll(paths, lock, declared, acceptChanged);
   writeLock(paths, lock);
+  if (held > 0) {
+    process.stderr.write(
+      `browxai plugin: sync kept the old pin of ${held} changed plugin(s), listed above. ${RESTART_NOTICE}\n`,
+    );
+    return 1;
+  }
   process.stderr.write(`browxai plugin: sync done. ${RESTART_NOTICE}\n`);
   return 0;
 }
@@ -344,6 +353,8 @@ function help(): number {
       `  upgrade [<pkg>]   upgrade one plugin (or all when omitted)\n` +
       `  sync              reconcile installed node_modules with plugins.json\n` +
       `  init <name>       scaffold a new plugin package (writes files, installs nothing)\n\n` +
+      `install, upgrade and sync keep the old pin and exit 1 when a plugin's files changed at the\n` +
+      `same version. Pass ${ACCEPT_CHANGED_FLAG} to pin the new contents after you audit them.\n\n` +
       `Every command except init writes to <workspace>/. Plugins are loaded once, when the\n` +
       `server starts, so restart the server after any change.\n`,
   );
@@ -355,12 +366,22 @@ function help(): number {
 // checks the old `case` performed) and returns the SAME exit code, so the
 // dispatch in `runPlugin` is a pure registry lookup. Adding a verb is one
 // `registerPluginCommand(...)` line here, not a new `switch` arm.
-registerPluginCommand("install", (rest, cwd) => {
+/** Split ACCEPT_CHANGED_FLAG off a verb's arguments. */
+function takeAcceptChanged(args: readonly string[]): {
+  acceptChanged: boolean;
+  rest: readonly string[];
+} {
+  const rest = args.filter((a) => a !== ACCEPT_CHANGED_FLAG);
+  return { acceptChanged: rest.length < args.length, rest };
+}
+
+registerPluginCommand("install", (args, cwd) => {
+  const { acceptChanged, rest } = takeAcceptChanged(args);
   if (!rest[0]) {
     process.stderr.write("browxai plugin install: missing <pkg> argument\n");
     return 1;
   }
-  return cmdInstall(rest[0], cwd);
+  return cmdInstall(rest[0], acceptChanged, cwd);
 });
 registerPluginCommand("remove", (rest) => {
   if (!rest[0]) {
@@ -377,8 +398,11 @@ registerPluginCommand("info", (rest) => {
   }
   return cmdInfo(rest[0]);
 });
-registerPluginCommand("upgrade", (rest) => cmdUpgrade(rest[0]));
-registerPluginCommand("sync", () => cmdSync());
+registerPluginCommand("upgrade", (args) => {
+  const { acceptChanged, rest } = takeAcceptChanged(args);
+  return cmdUpgrade(rest[0], acceptChanged);
+});
+registerPluginCommand("sync", (args) => cmdSync(takeAcceptChanged(args).acceptChanged));
 // `init` writes a new package into the caller's directory. It never touches the
 // workspace, the package manager or the network.
 registerPluginCommand("init", (rest, cwd) => runPluginInit(rest, cwd));

@@ -23,18 +23,30 @@ import {
   mutationWithoutShape,
   mutationWithShape,
   MAX_BODY_BYTES_TO_PARSE,
-  MUTATION_METHODS,
+  ringMethod,
+  ringUrl,
 } from "./network-types.js";
+import { type OffAllowlistTest, WindowLog, type WindowNetwork } from "./network-window.js";
+
+/** A write-shaped request whose response arrived and whose body has not. */
+interface AwaitedBody {
+  /** Decoded bytes received so far. */
+  bytes: number;
+  /** Body complete and small enough: probe it. */
+  probe: () => void;
+  /** Report the mutation without a response shape. */
+  skip: () => void;
+}
 
 export class NetworkTap {
-  private requests = new Map<
-    string,
-    { method: string; url: string; type: string; startedAt: number }
-  >();
-  private finished: NetworkEntry[] = [];
-  private mutationPromises: Array<Promise<MutationEntry | null>> = [];
+  private log: WindowLog<string>;
+  /** Mutations waiting for their body to finish, by request id. */
+  private bodies = new Map<string, AwaitedBody>();
   private listeners: Array<() => void> = [];
   private enabled = false;
+  /** Set by `close()`. An `open()` still waiting on the browser then adds no
+   *  listeners, which nothing would remove. */
+  private closed = false;
 
   /** Optional per-session secrets registry. When non-null, every URL +
    *  response-shape key that leaves through `close()` is run through the
@@ -42,116 +54,93 @@ export class NetworkTap {
   constructor(
     private cdp: CDPSession,
     private secrets: SecretRegistry | null = null,
-  ) {}
+    private isOffAllowlist?: OffAllowlistTest,
+  ) {
+    this.log = new WindowLog(secrets, isOffAllowlist);
+  }
 
   async open(): Promise<void> {
     if (!this.enabled) {
       await this.cdp.send("Network.enable");
       this.enabled = true;
     }
-    this.requests.clear();
-    this.finished = [];
-    this.mutationPromises = [];
+    if (this.closed) return;
+    this.log = new WindowLog(this.secrets, this.isOffAllowlist);
+    this.bodies.clear();
 
     const onRequest = (e: {
       requestId: string;
       request: { method: string; url: string };
       type?: string;
     }) => {
-      this.requests.set(e.requestId, {
+      this.log.request(e.requestId, {
         method: e.request.method,
         url: e.request.url,
         type: e.type ?? "Other",
-        startedAt: Date.now(),
       });
     };
     const onResponse = (e: { requestId: string; response: { status: number } }) => {
-      const r = this.requests.get(e.requestId);
-      if (!r) return;
-      const ms = Date.now() - r.startedAt;
-      this.finished.push({
-        method: r.method,
-        url: r.url,
-        status: e.response.status,
-        type: r.type,
-        ms,
-      });
-      // write-shaped + 2xx → kick off a bounded body probe for `mutations`.
-      // Captured request fields are snapshotted into the closure since the entry
-      // gets deleted below.
-      if (MUTATION_METHODS.has(r.method) && e.response.status >= 200 && e.response.status < 300) {
-        this.mutationPromises.push(
-          probeMutation(this.cdp, e.requestId, {
-            method: r.method,
-            url: r.url,
-            status: e.response.status,
-            durationMs: ms,
-          }),
-        );
-      }
-      this.requests.delete(e.requestId);
+      const detail = this.log.responded(e.requestId, e.response.status);
+      if (detail) this.awaitBody(e.requestId, detail);
     };
+    // The body is fetched only once it is complete and known to be small:
+    // `getResponseBody` has no size limit, so checking afterwards is too late.
+    const onData = (e: { requestId: string; dataLength: number }) => {
+      const body = this.bodies.get(e.requestId);
+      if (!body) return;
+      body.bytes += e.dataLength;
+      if (body.bytes > MAX_BODY_BYTES_TO_PARSE) body.skip();
+    };
+    const onFinished = (e: { requestId: string }) => this.bodies.get(e.requestId)?.probe();
     const onFailed = (e: { requestId: string }) => {
-      const r = this.requests.get(e.requestId);
-      if (!r) return;
-      this.finished.push({
-        method: r.method,
-        url: r.url,
-        type: r.type,
-        failed: true,
-        ms: Date.now() - r.startedAt,
-      });
-      this.requests.delete(e.requestId);
+      this.bodies.get(e.requestId)?.skip();
+      this.log.failed(e.requestId);
     };
 
     this.cdp.on("Network.requestWillBeSent", onRequest);
     this.cdp.on("Network.responseReceived", onResponse);
+    this.cdp.on("Network.dataReceived", onData);
+    this.cdp.on("Network.loadingFinished", onFinished);
     this.cdp.on("Network.loadingFailed", onFailed);
     this.listeners = [
       () => this.cdp.off("Network.requestWillBeSent", onRequest),
       () => this.cdp.off("Network.responseReceived", onResponse),
+      () => this.cdp.off("Network.dataReceived", onData),
+      () => this.cdp.off("Network.loadingFinished", onFinished),
       () => this.cdp.off("Network.loadingFailed", onFailed),
     ];
+  }
+
+  private awaitBody(requestId: string, detail: MutationDetail): void {
+    this.log.probe(
+      detail,
+      new Promise((resolve) => {
+        const settle = (entry: MutationEntry | Promise<MutationEntry | null>): void => {
+          this.bodies.delete(requestId);
+          resolve(entry);
+        };
+        this.bodies.set(requestId, {
+          bytes: 0,
+          probe: () => settle(probeMutation(this.cdp, requestId, detail)),
+          skip: () => settle(mutationWithoutShape(detail)),
+        });
+      }),
+    );
   }
 
   /**
    * Stop listening and produce a `{ summary, requests, mutations }` snapshot of
    * the window. `requests` only includes the "interesting" entries (non-noise,
    * non-beacon). Noise still counts toward `summary.byType.other`. `mutations`
-   * is awaited from the response-body probes kicked off during the window.
+   * waits a bounded time for the response-body probes started in the window; a
+   * response whose body is still arriving is reported without its shape.
    */
-  async close(): Promise<{
-    summary: NetworkSummary;
-    requests: NetworkEntry[];
-    mutations: MutationEntry[];
-  }> {
+  async close(): Promise<WindowNetwork> {
+    this.closed = true;
     for (const off of this.listeners) off();
     this.listeners = [];
-    // The summary/interesting fold is the shared `foldInteresting` rule (RFC 0004
-    // P3 / D4) — noise/beacon entries collapse into `summary.byType.other` and stay
-    // out of `requests`, failures count toward `summary.failed`, and surviving
-    // entries are URL-masked at egress. The ring keeps the raw url so beacon
-    // detection / url-substring filtering still see the real value; masking
-    // composes with the URL sanitiser (regex on URL shape vs literal value scan).
-    const { summary, requests: interesting } = foldInteresting(this.finished, this.secrets);
-    const mutationsRaw = (await Promise.all(this.mutationPromises)).filter(
-      (m): m is MutationEntry => m !== null,
-    );
-    // mask mutation URLs + responseShape keys at egress. A response-key name
-    // (`sessionToken`, `apiSecret`) typically won't literally equal a
-    // registered value, but the key list is still string data — applying the
-    // egress layer here keeps the rule "every egress sink masks" absolute.
-    const mutations: MutationEntry[] = mutationsRaw.map((m) => {
-      const out: MutationEntry = {
-        ...m,
-        urlPattern: this.secrets ? this.secrets.applyMaskInText(m.urlPattern) : m.urlPattern,
-      };
-      if (m.responseShape && this.secrets) {
-        out.responseShape = m.responseShape.map((k) => this.secrets!.applyMaskInText(k));
-      }
-      return out;
-    });
-    return { summary, requests: interesting, mutations };
+    for (const body of [...this.bodies.values()]) body.skip();
+    return this.log.close();
   }
 }
 
@@ -227,6 +216,13 @@ async function probeMutation(
   }
 }
 
+/** The most requests `NetworkBuffer` holds while they wait for a response. A
+ *  request leaves that map only on a response or a failure, so a page that
+ *  starts requests which never answer (a hung long-poll, a server that holds
+ *  the socket) grows it for the life of the session. Past the cap the oldest
+ *  pending request is forgotten; if it answers later it is not in the ring. */
+export const NETWORK_MAX_PENDING_REQUESTS = 2048;
+
 /**
  * Session-wide ring buffer of network requests. Same shape as NetworkTap but
  * always-on for the lifetime of the session — exposed via the `network_read`
@@ -236,7 +232,7 @@ async function probeMutation(
 export class NetworkBuffer {
   private requests = new Map<
     string,
-    { method: string; url: string; type: string; startedAt: number }
+    { method: string; url: string; urlChars?: number; type: string; startedAt: number }
   >();
   private ring: NetworkEntry[] = [];
   /** requestId → entry pointer for the entries currently in `ring`. Lets
@@ -276,12 +272,18 @@ export class NetworkBuffer {
     this.cdp.on(
       "Network.requestWillBeSent",
       (e: { requestId: string; request: { method: string; url: string }; type?: string }) => {
+        this.requests.delete(e.requestId);
+        // Cut before it is held: the pending map and the ring keep this string.
         this.requests.set(e.requestId, {
-          method: e.request.method,
-          url: e.request.url,
+          method: ringMethod(e.request.method, this.secrets),
+          ...ringUrl(e.request.url, this.secrets),
           type: e.type ?? "Other",
           startedAt: Date.now(),
         });
+        if (this.requests.size > NETWORK_MAX_PENDING_REQUESTS) {
+          const oldest = this.requests.keys().next();
+          if (!oldest.done) this.requests.delete(oldest.value);
+        }
       },
     );
     this.cdp.on(
@@ -292,6 +294,7 @@ export class NetworkBuffer {
         const entry: NetworkEntry = {
           method: r.method,
           url: r.url,
+          ...(r.urlChars !== undefined ? { urlChars: r.urlChars } : {}),
           status: e.response.status,
           type: r.type,
           ms: Date.now() - r.startedAt,
@@ -322,6 +325,7 @@ export class NetworkBuffer {
       this.push({
         method: r.method,
         url: r.url,
+        ...(r.urlChars !== undefined ? { urlChars: r.urlChars } : {}),
         type: r.type,
         failed: true,
         ms: Date.now() - r.startedAt,

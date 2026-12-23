@@ -65,6 +65,7 @@ function register(kind: EngineKind, realPlaywrightAdapter: boolean): void {
   registerEngine({
     kind,
     capabilities: caps(kind),
+    usesBrowserProfile: false, // in memory, so its sessions share no profile directory
     makeAdapter: async () => session(kind),
     makeSubstrates: (deps) => {
       const bundle = inMemorySubstrateBundle(deps);

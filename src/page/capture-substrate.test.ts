@@ -8,7 +8,7 @@ import {
   type CaptureSubstrate,
 } from "./capture-substrate.js";
 import type { SafariSessionHandle } from "../engine/index.js";
-import type { Page } from "playwright-core";
+import type { Page, Video } from "playwright-core";
 import type { RefRegistry } from "./refs.js";
 
 // The CaptureSubstrate port routing/gating. PlaywrightCaptureSubstrate is the
@@ -117,7 +117,7 @@ describe("CaptureSubstrate screenshot (Safari and Playwright adapters)", () => {
 // `finalizeVideoOnClose`; both are the port's now.
 
 /** A `Page` stand-in that records the two calls these members make. */
-function recordingPage(opts: { video?: { saveAs: (p: string) => Promise<void> } | null } = {}): {
+function recordingPage(opts: { video?: Pick<Video, "saveAs" | "delete"> | null } = {}): {
   page: () => Page;
   pdfCalls: Array<Record<string, unknown>>;
   videoLookups: number;
@@ -131,7 +131,9 @@ function recordingPage(opts: { video?: { saveAs: (p: string) => Promise<void> } 
     },
     video: () => {
       state.videoLookups += 1;
-      return opts.video === undefined ? { saveAs: async () => {} } : opts.video;
+      return opts.video === undefined
+        ? { saveAs: async () => {}, delete: async () => {} }
+        : opts.video;
     },
   } as unknown as Page;
   return {

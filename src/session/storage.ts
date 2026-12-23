@@ -31,7 +31,17 @@
 // is documented; no extra work here.
 
 import { sep, join } from "node:path";
-import { readFileSync, mkdirSync, existsSync, readdirSync, statSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import type { BrowserContext, Page } from "playwright-core";
 import {
   assertSafeName,
@@ -42,6 +52,45 @@ import {
   resolveWorkspaceWritePath,
 } from "../util/workspace.js";
 import { ensurePrivateDir, PRIVATE_DIR_MODE, writePrivateFile } from "../util/private-write.js";
+import {
+  AtRestError,
+  STATE_FILE_REMEDY,
+  isAtRestEncrypted,
+  openFromDisk,
+  sealForWrite,
+} from "../util/at-rest.js";
+
+/** The at-rest purpose a `dump_storage_state` file is sealed under. */
+const STORAGE_STATE_PURPOSE = "storage-state";
+
+/** The at-rest purpose of the `auth_save` slot `name`. The slot name is bound
+ *  into the tag, so a slot copied over another name is refused. */
+export function authSlotPurpose(name: string): string {
+  return `${STORAGE_STATE_PURPOSE}\0slot\0${name}`;
+}
+
+/** Parse a storage-state file's bytes, decrypting an at-rest envelope first.
+ *  A decrypted body that is not JSON is reported without the parser's message,
+ *  which quotes the text. */
+function parseStateBytes(
+  raw: Buffer,
+  at: { purpose: string; label: string; remedy?: string },
+  onBadJson: (detail: string) => Error,
+): unknown {
+  const { bytes, encrypted } = openFromDisk(raw, at.purpose, at.label, undefined, at.remedy);
+  try {
+    return JSON.parse(bytes.toString("utf8"));
+  } catch (err) {
+    if (encrypted) throw onBadJson("decrypted contents are not JSON");
+    throw onBadJson(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/** Wrap an at-rest failure in the tool's prefix; rethrow anything else. */
+function atRestFailure(tool: string, e: unknown): never {
+  if (e instanceof AtRestError) throw new Error(`${tool}: ${e.message}`);
+  throw e;
+}
 
 // The plain-data storage vocabulary lives in `storage-types.ts` so the
 // StorageSubstrate port can name it without reaching playwright-core through
@@ -70,20 +119,25 @@ export async function dumpStorageState(
   context: BrowserContext,
   workspaceRoot: string,
   opts: { path?: string } = {},
-): Promise<{ state: StorageStateBlob; path?: string; bytes?: number }> {
+): Promise<{ state: StorageStateBlob; path?: string; bytes?: number; encrypted?: boolean }> {
   const state = await context.storageState();
   if (opts.path === undefined) return { state };
   // `resolved` is workspace-rooted by construction — `resolveWorkspacePath`
   // (above) rejects any path outside `workspace.root` / $BROWX_WORKSPACE.
   const resolved = resolveWorkspaceWritePath(workspaceRoot, opts.path, "dump_storage_state");
-  const json = JSON.stringify(state, null, 2);
+  let sealed: { bytes: Buffer; encrypted: boolean };
+  try {
+    sealed = sealForWrite(JSON.stringify(state, null, 2), STORAGE_STATE_PURPOSE);
+  } catch (e) {
+    atRestFailure("dump_storage_state", e);
+  }
   // ensure parent dir exists — still under workspace.root by construction.
   // A directory created here is owner-only; one that exists is the caller's
   // choice and keeps its mode. The file holds cookie values, so it is 0600.
   const parent = resolved.substring(0, Math.max(resolved.lastIndexOf(sep), 0));
   if (parent && !existsSync(parent)) mkdirSync(parent, { recursive: true, mode: PRIVATE_DIR_MODE });
-  writePrivateFile(resolved, json);
-  return { state, path: resolved, bytes: Buffer.byteLength(json, "utf8") };
+  writePrivateFile(resolved, sealed.bytes);
+  return { state, path: resolved, bytes: sealed.bytes.length, encrypted: sealed.encrypted };
 }
 
 /** Read + validate a state blob from a workspace-rooted file path. */
@@ -98,14 +152,20 @@ export function readStorageStateFile(
       `${tool}: storage-state file not found at "${resolved}". Check the path, or write one first with dump_storage_state({ path }).`,
     );
   }
-  const raw = readFileSync(resolved, "utf8");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    throw new Error(
-      `${tool}: storage-state file "${resolved}" is not valid JSON (${err instanceof Error ? err.message : String(err)})`,
+    parsed = parseStateBytes(
+      readFileSync(resolved),
+      {
+        purpose: STORAGE_STATE_PURPOSE,
+        label: `storage-state file "${resolved}"`,
+        remedy: STATE_FILE_REMEDY,
+      },
+      (detail) =>
+        new Error(`${tool}: storage-state file "${resolved}" is not valid JSON (${detail})`),
     );
+  } catch (e) {
+    atRestFailure(tool, e);
   }
   validateStorageStateShape(parsed, tool);
   return parsed as StorageStateBlob;
@@ -374,6 +434,7 @@ export async function authSave(
   bytes: number;
   cookies: number;
   origins: number;
+  encrypted: boolean;
 }> {
   // `dest` + `dir` below are rooted at `workspaceRoot` ($BROWX_WORKSPACE) by
   // construction — `authStatePath` validates the name through `assertSafeName`
@@ -385,16 +446,22 @@ export async function authSave(
   // cookies and tokens, so the directory is 0700 and the file 0600.
   ensurePrivateDir(dir);
   const state = await context.storageState();
-  const json = JSON.stringify(state, null, 2);
+  let sealed: { bytes: Buffer; encrypted: boolean };
+  try {
+    sealed = sealForWrite(JSON.stringify(state, null, 2), authSlotPurpose(name));
+  } catch (e) {
+    atRestFailure("auth_save", e);
+  }
   // workspace.root-rooted by construction (see comment above).
-  writePrivateFile(dest, json);
+  writePrivateFile(dest, sealed.bytes);
   return {
     ok: true,
     name,
     path: dest,
-    bytes: Buffer.byteLength(json, "utf8"),
+    bytes: sealed.bytes.length,
     cookies: state.cookies.length,
     origins: state.origins.length,
+    encrypted: sealed.encrypted,
   };
 }
 
@@ -407,27 +474,53 @@ export function authLoad(workspaceRoot: string, name: string): StorageStateBlob 
       `auth_load: no named state "${name}". Call auth_save({ name }) first, or auth_list to see what exists.`,
     );
   }
-  const raw = readFileSync(path, "utf8");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    throw new Error(
-      `auth_load: named state "${name}" is corrupt JSON (${err instanceof Error ? err.message : String(err)}). Save it again with auth_save, or remove it with auth_delete.`,
+    parsed = parseStateBytes(
+      readFileSync(path),
+      { purpose: authSlotPurpose(name), label: `named state "${name}"` },
+      (detail) =>
+        new Error(
+          `auth_load: named state "${name}" is corrupt JSON (${detail}). Save it again with auth_save, or remove it with auth_delete.`,
+        ),
     );
+  } catch (e) {
+    atRestFailure("auth_load", e);
   }
   validateStorageStateShape(parsed, "auth_load");
   return parsed as StorageStateBlob;
 }
 
+/** One `auth_list` row. `encrypted` is true when the slot is an at-rest
+ *  envelope (read from its first bytes; nothing is decrypted). */
+export interface AuthSlotInfo {
+  name: string;
+  path: string;
+  bytes: number;
+  modifiedAt: string;
+  encrypted: boolean;
+}
+
+function startsEncrypted(path: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const head = Buffer.alloc(16);
+    const n = readSync(fd, head, 0, head.length, 0);
+    return isAtRestEncrypted(head.subarray(0, n));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 /** Enumerate every named state in the workspace. Read-only; returns
  *  `{name, path, bytes, modifiedAt}` per slot. */
-export function authList(
-  workspaceRoot: string,
-): Array<{ name: string; path: string; bytes: number; modifiedAt: string }> {
+export function authList(workspaceRoot: string): AuthSlotInfo[] {
   const dir = join(workspaceRoot, AUTH_STATES_DIR);
   if (!existsSync(dir)) return [];
-  const out: Array<{ name: string; path: string; bytes: number; modifiedAt: string }> = [];
+  const out: AuthSlotInfo[] = [];
   for (const entry of readdirSync(dir)) {
     if (!entry.endsWith(".json")) continue;
     const name = entry.slice(0, -".json".length);
@@ -435,7 +528,13 @@ export function authList(
     const path = join(dir, entry);
     try {
       const st = statSync(path);
-      out.push({ name, path, bytes: st.size, modifiedAt: new Date(st.mtimeMs).toISOString() });
+      out.push({
+        name,
+        path,
+        bytes: st.size,
+        modifiedAt: new Date(st.mtimeMs).toISOString(),
+        encrypted: startsEncrypted(path),
+      });
     } catch {
       /* skip unreadable */
     }

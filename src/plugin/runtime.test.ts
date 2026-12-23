@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sha256OfPackage } from "./lock-store.js";
 import { startPluginRuntime, PLUGIN_CALL_GRAPH_VIOLATION } from "./runtime.js";
 import type { PluginToolHandler } from "./types.js";
 
@@ -537,5 +538,214 @@ describe("startPluginRuntime — workspace escape attempts", () => {
       expect(p.status).toBe("load-error");
       expect(p.statusReason).toMatch(/invalid plugin package name/i);
     }
+  });
+});
+
+describe("startPluginRuntime — registration is all or nothing", () => {
+  const start = () =>
+    startPluginRuntime({
+      workspaceRoot,
+      enabledCapabilities: new Set(["read"] as never),
+      host: makeHost(host),
+    });
+  const tool = (name: string): string =>
+    `api.registerTool("${name}", { description: "x" }, async () => ({ content: [] }));`;
+
+  it.each([
+    ["throws", `throw new Error("late failure");`],
+    ["rejects", `await Promise.reject(new Error("late failure"));`],
+    [
+      "declares a malformed schema",
+      `api.registerTool("a.bad", { description: "x", inputSchema: { f: 1 } }, async () => ({ content: [] }));`,
+    ],
+  ])("leaves no tool behind when register() %s", async (_how, failure) => {
+    makePlugin(workspaceRoot, {
+      name: "plugin-a",
+      namespace: "a",
+      source: `export async function register(api) { ${tool("a.one")} ${tool("a.two")} ${failure} }`,
+    });
+    writeDecl(workspaceRoot, ["plugin-a"]);
+    const r = await start();
+    expect(r.plugins[0]).toMatchObject({ status: "load-error", tools: [], imported: true });
+    expect(r.toolCount).toBe(0);
+    expect([...host.tools.keys()]).toEqual([]);
+  });
+
+  it("refuses a duplicate name within one plugin", async () => {
+    makePlugin(workspaceRoot, {
+      name: "plugin-a",
+      namespace: "a",
+      source: `export function register(api) { ${tool("a.one")} ${tool("a.one")} }`,
+    });
+    writeDecl(workspaceRoot, ["plugin-a"]);
+    const r = await start();
+    expect(r.plugins[0]?.statusReason).toMatch(/already registered/);
+    expect([...host.tools.keys()]).toEqual([]);
+  });
+
+  it("ignores and logs a registerTool call made after register() resolved", async () => {
+    const { log } = await import("../util/logging.js");
+    const error = vi.spyOn(log, "error").mockImplementation(() => undefined);
+    makePlugin(workspaceRoot, {
+      name: "plugin-a",
+      namespace: "a",
+      source: `export function register(api) {
+        ${tool("a.one")}
+        globalThis.__browxLateRegister = () => { ${tool("a.late")} };
+      }`,
+    });
+    writeDecl(workspaceRoot, ["plugin-a"]);
+    const r = await start();
+    const late = (globalThis as { __browxLateRegister?: () => void }).__browxLateRegister;
+    Reflect.deleteProperty(globalThis, "__browxLateRegister");
+    expect(late).toBeTypeOf("function");
+    expect(() => late?.()).not.toThrow();
+    expect(r.plugins[0]?.tools).toEqual(["a.one"]);
+    expect([...host.tools.keys()]).toEqual(["a.one"]);
+    expect(String(error.mock.calls[0]?.[0])).toContain('registerTool("a.late")');
+    error.mockRestore();
+  });
+});
+
+describe("startPluginRuntime — enabled: false", () => {
+  const start = (extraDeclared: ReadonlyArray<string>) =>
+    startPluginRuntime({
+      workspaceRoot,
+      enabledCapabilities: new Set(["read"] as never),
+      host: makeHost(host),
+      extraDeclared,
+    });
+
+  it("keeps a plugin off when BROWX_PLUGINS names it too, and still loads the others", async () => {
+    for (const [name, namespace] of [
+      ["plugin-off", "off"],
+      ["plugin-on", "on"],
+    ] as const) {
+      makePlugin(workspaceRoot, {
+        name,
+        namespace,
+        source: `export function register(api) {
+          api.registerTool("${namespace}.hi", { description: "x" }, async () => ({ content: [] }));
+        }`,
+      });
+    }
+    writeFileSync(
+      join(workspaceRoot, "plugins.json"),
+      JSON.stringify({ plugins: { "plugin-off": { enabled: false } } }),
+    );
+    const only = await start(["plugin-off"]);
+    expect(only.plugins).toEqual([]);
+    const both = await start(["plugin-off", "plugin-on"]);
+    expect(both.plugins.map((p) => [p.manifest.name, p.status])).toEqual([["plugin-on", "loaded"]]);
+    expect([...host.tools.keys()]).toEqual(["on.hi"]);
+  });
+});
+
+describe("startPluginRuntime — content pin", () => {
+  const pkgDir = (): string => join(workspaceRoot, "plugins", "node_modules", "plugin-a");
+
+  function installPinned(source: string): string {
+    makePlugin(workspaceRoot, {
+      name: "plugin-a",
+      namespace: "a",
+      source: `export function register(api) {
+        api.registerTool("a.hello", { description: "x" }, async () => ({ content: [] }));
+      }`,
+    });
+    writeDecl(workspaceRoot, ["plugin-a"]);
+    const contentSha256 = sha256OfPackage(pkgDir());
+    writeFileSync(
+      join(workspaceRoot, "plugins-lock.json"),
+      JSON.stringify({
+        lockfileVersion: 1,
+        entries: { "plugin-a": { name: "plugin-a", version: "1.0.0", source, contentSha256 } },
+      }),
+    );
+    return contentSha256;
+  }
+
+  /** Rewrite the entry so that importing it leaves a mark on `globalThis`. */
+  function tamper(): void {
+    writeFileSync(
+      join(pkgDir(), "index.js"),
+      "globalThis.__browxTamperedPluginRan = true; export function register(){}",
+    );
+  }
+  const tamperedRan = (): boolean => "__browxTamperedPluginRan" in globalThis;
+
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, "__browxTamperedPluginRan");
+    vi.restoreAllMocks();
+  });
+
+  const start = () =>
+    startPluginRuntime({
+      workspaceRoot,
+      enabledCapabilities: new Set(["read"] as never),
+      host: makeHost(host),
+    });
+
+  it("loads a plugin that matches its pin", async () => {
+    installPinned("plugin-a");
+    const r = await start();
+    expect(r.plugins[0]?.status).toBe("loaded");
+    expect(host.tools.has("a.hello")).toBe(true);
+  });
+
+  it("refuses a registry install whose files changed, without importing it", async () => {
+    const pinned = installPinned("plugin-a");
+    tamper();
+    const r = await start();
+    expect(r.plugins[0]?.status).toBe("load-error");
+    expect(r.plugins[0]?.statusReason).toContain(pinned);
+    expect(r.plugins[0]?.statusReason).toContain(sha256OfPackage(pkgDir()));
+    expect(r.plugins[0]?.statusReason).toContain("browxai plugin sync --accept-changed");
+    expect(tamperedRan()).toBe(false);
+  });
+
+  it("loads a changed file: install with a warning", async () => {
+    const { log } = await import("../util/logging.js");
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    installPinned("file:/work/plugin-a");
+    tamper();
+    const r = await start();
+    expect(r.plugins[0]?.status).toBe("loaded");
+    expect(tamperedRan()).toBe(true);
+    expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).toMatch(
+      /plugin-a installed contents do not match the pin/,
+    );
+  });
+
+  it.each([
+    ["truncated", '{"lockfileVersion": 1, "entries": {"plugin-a"', /not valid JSON/],
+    ["empty", "", /not valid JSON/],
+    ["of an unknown version", '{"lockfileVersion": 2, "entries": {}}', /lockfileVersion is 2/],
+    ["without entries", '{"lockfileVersion": 1}', /no `entries` object/],
+    [
+      "with a null entry",
+      '{"lockfileVersion": 1, "entries": {"plugin-a": null}}',
+      /"plugin-a" is not an object/,
+    ],
+  ])("loads nothing when the lock file is %s", async (_what, text, reason) => {
+    installPinned("file:/work/plugin-a");
+    tamper();
+    writeFileSync(join(workspaceRoot, "plugins-lock.json"), text);
+    const r = await start();
+    expect(r.plugins[0]?.status).toBe("load-error");
+    expect(r.plugins[0]?.statusReason).toMatch(/plugins-lock\.json is unusable/);
+    expect(r.plugins[0]?.statusReason).toMatch(reason);
+    expect(tamperedRan()).toBe(false);
+  });
+
+  it("loads a plugin with no pin, and warns that it was not checked", async () => {
+    const { log } = await import("../util/logging.js");
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    installPinned("plugin-a");
+    rmSync(join(workspaceRoot, "plugins-lock.json"));
+    const r = await start();
+    expect(r.plugins[0]?.status).toBe("loaded");
+    expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).toMatch(
+      /no pin in plugins-lock\.json for plugin-a/,
+    );
   });
 });

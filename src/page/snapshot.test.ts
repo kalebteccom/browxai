@@ -194,3 +194,17 @@ describe("serialise — Chromium's text and layout leaves", () => {
     expect(lines[2]).toBe('  button "Go" [ref=e4]');
   });
 });
+
+describe("serialise: a long test id", () => {
+  it("is cut to 80 characters with a mark", () => {
+    const tree = node("button", "Go", "e1", [], { testId: "t".repeat(1_000_000) });
+    expect(serialise(tree)).toBe(`button "Go" [ref=e1] [data-testid="${"t".repeat(79)}…"]`);
+  });
+
+  it("is masked before the cut", () => {
+    const testId = `${"t".repeat(75)}tok_0123456789`;
+    const maskText = (s: string) => s.replaceAll("tok_0123456789", "<TOKEN>");
+    const out = serialise(node("button", "Go", "e1", [], { testId }), { maskText });
+    expect(out).not.toContain("tok_");
+  });
+});

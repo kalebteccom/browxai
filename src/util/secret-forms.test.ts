@@ -155,10 +155,25 @@ describe("secretForms: how many forms a value gets", () => {
   it("stays within the cap for a value every escape rewrites", () => {
     const value = "a&b\"c<d>e'f/ñ\\";
     const forms = secretForms(value);
-    expect(MAX_FORMS_PER_SECRET).toBe(24);
+    expect(MAX_FORMS_PER_SECRET).toBe(25);
     expect(forms.length).toBeLessThanOrEqual(MAX_FORMS_PER_SECRET);
     // 8 JSON-escaped and 10 HTML-escaped forms, all distinct for this value.
     expect(forms).toHaveLength(baseForms(value).length + 18);
     expect(forms[0]).toBe(value);
+  });
+});
+
+describe("secretForms and whitespace a reader collapses", () => {
+  it.each([
+    { value: "correct\nhorse", form: "correct horse" },
+    { value: "correct  horse", form: "correct horse" },
+    { value: "-----BEGIN KEY-----\nabc\n", form: "-----BEGIN KEY----- abc" },
+  ])("lists the one-line form of $value", ({ value, form }) => {
+    expect(secretForms(value)).toContain(form);
+  });
+
+  it("adds none for a value it would not change, or that gets too short", () => {
+    expect(secretForms("correct horse").filter((f) => f === "correct horse")).toHaveLength(1);
+    expect(secretForms("a     b")).not.toContain("a b");
   });
 });

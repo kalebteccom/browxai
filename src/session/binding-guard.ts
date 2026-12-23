@@ -25,6 +25,11 @@
 // taken before the page bucket.
 //
 // Shedding is logged as a coalesced counter, never per call.
+//
+// The budget limits how often a page calls, not how much it sends. A payload
+// that is not a string, or is longer than its class allows, is refused before
+// the handler parses it: a decision answers its deny-equivalent, a write
+// rejects page-side, and a notice or replay event is dropped.
 
 import { log } from "../util/logging.js";
 
@@ -109,6 +114,53 @@ export const DEFAULT_BUDGETS: Record<BindingClass, BindingBudget> = {
   },
 };
 
+/** The longest payload, in UTF-16 code units, each class accepts. The page
+ *  scripts send one JSON string per call. A decision carries a permission name,
+ *  a notification's text or a device filter list, and a notice a name and an
+ *  origin. A replay event longer than the replay log's pending-bytes cap
+ *  (8 MiB) is dropped by the log anyway, so the binding refuses it before
+ *  parsing. A write carries a file chunk whose JSON escaping can reach six
+ *  times its byte size; the fs-picker handler caps the bytes before it decodes
+ *  anything, so the class has no payload cap here. */
+export const MAX_PAYLOAD_CHARS: Record<BindingClass, number> = {
+  decision: 64 * 1024,
+  observe: 4 * 1024,
+  write: Number.POSITIVE_INFINITY,
+  replay: 8 * 1024 * 1024,
+};
+
+/** Thrown back to the page for a refused write payload, so the page's promise
+ *  rejects instead of reading as "written". */
+export class BindingPayloadRefused extends Error {
+  constructor(name: string) {
+    super(`browxai: ${name} payload refused, it is not a string or is over the size cap`);
+    this.name = "TypeError";
+  }
+}
+
+/** Why a payload was refused before its handler ran. */
+export type PayloadRefusal = "not-a-string" | "over-size";
+
+/** How many characters of a refused payload `peekPayloadToken` reads. */
+const PEEK_CHARS = 256;
+
+/** Read one string field from the head of a refused payload, without parsing
+ *  it: the page scripts write the decision's name (`permission`, `api`) as
+ *  the first key. The value counts only when it is one of `allowed`, so the
+ *  record never holds page text. */
+export function peekPayloadToken<T extends string>(
+  payload: unknown,
+  key: string,
+  allowed: readonly T[],
+): T | undefined {
+  if (typeof payload !== "string") return undefined;
+  const m = new RegExp(`"${key}"\\s*:\\s*"([A-Za-z0-9_-]{1,64})"`).exec(
+    payload.slice(0, PEEK_CHARS),
+  );
+  const v = m?.[1];
+  return v !== undefined && (allowed as readonly string[]).includes(v) ? (v as T) : undefined;
+}
+
 /** Minimum gap between two shed-counter log lines. */
 export const SHED_LOG_INTERVAL_MS = 5_000;
 
@@ -148,6 +200,7 @@ const CLASSES: readonly BindingClass[] = ["decision", "observe", "write", "repla
 export interface BindingGuardOptions {
   now?: () => number;
   budgets?: Record<BindingClass, BindingBudget>;
+  maxPayloadChars?: Record<BindingClass, number>;
   /** Receives each coalesced shed counter. Defaults to a warn log. */
   report?: (fields: { shed: number; bindings: Record<string, number>; windowMs: number }) => void;
 }
@@ -155,6 +208,7 @@ export interface BindingGuardOptions {
 export class BindingGuard {
   private readonly now: () => number;
   private readonly budgets: Record<BindingClass, BindingBudget>;
+  private readonly maxPayloadChars: Record<BindingClass, number>;
   private readonly report: NonNullable<BindingGuardOptions["report"]>;
   private readonly pages = new WeakMap<object, PageState>();
   private readonly frames = new WeakMap<object, Map<BindingClass, TokenBucket>>();
@@ -168,6 +222,7 @@ export class BindingGuard {
     // A monotonic clock: a wall-clock step must not refill or drain a bucket.
     this.now = opts.now ?? (() => performance.now());
     this.budgets = opts.budgets ?? DEFAULT_BUDGETS;
+    this.maxPayloadChars = opts.maxPayloadChars ?? MAX_PAYLOAD_CHARS;
     this.report =
       opts.report ??
       ((f) => log.warn("browx-binding: binding calls shed over the per-page budget", f));
@@ -176,12 +231,18 @@ export class BindingGuard {
   /** Wrap a binding callback. `denyResult` is the deny-equivalent a call over
    *  budget resolves to while the tier-1 bucket has tokens; omit it for a
    *  binding that has no safe reply. `onShed` runs for every shed call (tier 1
-   *  and 2) so a binding can fail closed on its own state. */
+   *  and 2) so a binding can fail closed on its own state. `onRefused` answers
+   *  a call whose payload was refused, so a decision binding can record the
+   *  attempt; it gets the raw payload, which it must not parse. */
   wrap<R>(
     name: string,
     cls: BindingClass,
     handler: (source: BindingSource, payload: string) => R | Promise<R>,
-    opts: { denyResult?: () => R; onShed?: (payload: string) => void } = {},
+    opts: {
+      denyResult?: () => R;
+      onShed?: (payload: string) => void;
+      onRefused?: (payload: unknown, reason: PayloadRefusal) => R;
+    } = {},
   ): (source: BindingSource, payload: string) => R | Promise<R> {
     return (source, payload) => {
       const state = this.stateFor(source, cls);
@@ -204,6 +265,23 @@ export class BindingGuard {
         // A fresh promise per call: a shared one would collect every shed call
         // as a reaction and grow without bound.
         return new Promise<never>(() => undefined);
+      }
+      // Budget first, so a flood of oversized calls still sheds silently.
+      if (typeof payload !== "string" || payload.length > this.maxPayloadChars[cls]) {
+        this.shed(`${name}:refused-payload`);
+        if (opts.onRefused) {
+          try {
+            return opts.onRefused(
+              payload,
+              typeof payload === "string" ? "over-size" : "not-a-string",
+            );
+          } catch {
+            // A failing record hook still answers the deny-equivalent below.
+          }
+        }
+        if (opts.denyResult) return opts.denyResult();
+        if (cls === "write") throw new BindingPayloadRefused(name);
+        return undefined as R;
       }
       state.inFlight++;
       let result: R | Promise<R>;

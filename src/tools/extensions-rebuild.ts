@@ -25,6 +25,7 @@ import { attachNotificationPolicy } from "../session/notification.js";
 import { attachFsPickerPolicy, type FsPickerFile } from "../session/fs-picker.js";
 import { attachDeviceEmulation } from "../session/device-emu.js";
 import { RefRegistry } from "../page/refs.js";
+import { closeForRelaunch } from "../page/har.js";
 import { engineEntry } from "../engine/registry.js";
 import { hostFreeSubstrateDeps } from "../session/substrate-deps.js";
 import { WsInteractiveRegistry } from "../page/ws-interactive.js";
@@ -35,6 +36,8 @@ import { applyOverlayHide } from "../helper/overlay-hide.js";
 import { applyStealth } from "../helper/stealth.js";
 import { requireCdp, requirePage } from "../engine/index.js";
 import { log } from "../util/logging.js";
+import { orClose } from "../util/or-close.js";
+import type { BrowserSession } from "../session/types.js";
 import type { CapabilityConfig } from "../util/capabilities.js";
 import type { ConfigStore, ResolvedConfig } from "../util/config-store.js";
 import type { Workspace } from "../util/workspace.js";
@@ -52,7 +55,14 @@ export interface ExtensionRebuildDeps {
   /** The server's egress guard policy. Absent: the session keeps the policy
    *  its guard log already holds. */
   egressPolicy?: EgressPolicy;
+  /** Whether the registry still holds this entry. A session closed while its browser
+   *  restarts was torn down on its old browser, so nothing else closes the new one. */
+  isOpen: (e: SessionEntry) => boolean;
 }
+
+/** The rebuild each session runs now. One at a time: a second one started in the middle
+ *  would launch on a profile the first one's browser holds. */
+const rebuilding = new WeakMap<SessionEntry, Promise<void>>();
 
 /** Rebuild the persistent session's browser context with the entry's current
  *  extension list reflected as launch flags. Closes the existing BrowserSession +
@@ -60,11 +70,25 @@ export interface ExtensionRebuildDeps {
  *  pieces in-place so the registry mapping (sessionId → entry) stays valid. Caller
  *  MUST have verified the entry is `persistent` and not headless (via the
  *  extension-refusal check). */
-export async function rebuildPersistentForExtensions(
+export function rebuildPersistentForExtensions(
   e: SessionEntry,
   deps: ExtensionRebuildDeps,
 ): Promise<void> {
-  const { caps, configStore, workspace, opts, resolvedConfig, egressPolicy } = deps;
+  const run = (): Promise<void> => rebuild(e, deps);
+  const last = rebuilding.get(e);
+  const next = last ? last.then(run, run) : run();
+  rebuilding.set(e, next);
+  return next;
+}
+
+function assertStillOpen(e: SessionEntry, deps: ExtensionRebuildDeps): void {
+  if (deps.isOpen(e)) return;
+  throw new Error(`session "${e.id}" was closed while its browser restarted`);
+}
+
+async function rebuild(e: SessionEntry, deps: ExtensionRebuildDeps): Promise<void> {
+  assertStillOpen(e, deps);
+  const { configStore, workspace, opts, resolvedConfig } = deps;
   const headless = opts.headless ?? resolvedConfig.headless;
   const launchConfig = configStore.resolve();
   const disableWebSecurity = launchConfig.disableWebSecurity === true;
@@ -85,7 +109,9 @@ export async function rebuildPersistentForExtensions(
   // Tear down the current session BEFORE relaunching — Chromium will not
   // open a second persistent context on the same profile dir.
   await e.bridge.detach().catch(() => undefined);
-  await e.session.close().catch(() => undefined);
+  // A running HAR recording is stopped and scrubbed before its context closes:
+  // Playwright would otherwise write the raw file, cookies included.
+  await closeForRelaunch(e.har, () => e.session.close());
   // Resolve device fresh from the current resolved config (no spec stored
   // post-creation; the device-emulation state on `e.deviceEmulation` is
   // re-applied below).
@@ -104,15 +130,24 @@ export async function rebuildPersistentForExtensions(
     ...(channel ? { channel } : {}),
     ...(extensionPaths.length ? { extensionPaths } : {}),
   });
-  // The relaunched browser has none of the egress guard's sessions. Guard it
-  // first, before anything else is wired and before it becomes the entry's session; when that fails, close it, so the
-  // session is left with no browser and never with an unguarded one.
-  try {
-    await installSessionEgressGuard(e, egressPolicy, sess);
-  } catch (err) {
-    await sess.close().catch(() => undefined);
-    throw err;
-  }
+  // When a step fails, or the session was closed meanwhile, the new browser closes too:
+  // the session is left with no browser, and none runs that nothing would close.
+  await orClose(sess, async () => {
+    await wireRelaunched(e, sess, deps);
+    assertStillOpen(e, deps);
+  });
+}
+
+/** Wire the relaunched browser and make it the entry's session. */
+async function wireRelaunched(
+  e: SessionEntry,
+  sess: BrowserSession,
+  deps: ExtensionRebuildDeps,
+): Promise<void> {
+  const { caps, configStore, workspace, egressPolicy } = deps;
+  // The relaunched browser has none of the egress guard's sessions. Guard it first,
+  // before anything else is wired and before it becomes the entry's session.
+  await installSessionEgressGuard(e, egressPolicy, sess);
   // Rebuild the per-session inner pieces. The secrets / dialog policy /
   // device-emulation state survive on the entry (intentional — they are
   // operator-supplied across rebuilds); buffers and refs are replaced
@@ -138,7 +173,7 @@ export async function rebuildPersistentForExtensions(
   networkSub.setSecrets(e.secrets);
   const br = e.bridge.successor();
   await br.attach(requirePage(sess).context());
-  attachDialogPolicy(requirePage(sess).context(), e.dialog);
+  attachDialogPolicy(requirePage(sess).context(), e.dialog, e.secrets);
   // Re-attach permission policy on the rebuilt context. The state's
   // wired-contexts WeakSet ensures the new context is treated as fresh
   // (the old one was torn down), so the binding + init-script install
@@ -149,7 +184,7 @@ export async function rebuildPersistentForExtensions(
     async (permission, origin) => {
       const ticket = br.newTicket();
       log.info(
-        `permission ask-human: ${permission}${origin ? ` (${origin})` : ""} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
+        `permission ask-human: ${permission}${origin ? ` (${JSON.stringify(origin)})` : ""} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
       );
       try {
         const sig = await br.awaitSignal(
@@ -165,6 +200,7 @@ export async function rebuildPersistentForExtensions(
         return "deny";
       }
     },
+    e.secrets,
   );
   await applyPermissionCdpBaseline(requirePage(sess).context(), e.permission).catch(
     () => undefined,
@@ -173,20 +209,25 @@ export async function rebuildPersistentForExtensions(
   // state's wired-contexts WeakSet ensures the new context is treated as
   // fresh (the old one was torn down), so the binding + init-script install
   // afresh and the sync-decision hint is re-seeded.
-  await attachNotificationPolicy(requirePage(sess).context(), e.notification, async (n) => {
-    const ticket = br.newTicket();
-    log.info(
-      `notification ask-human: ${JSON.stringify({ title: n.title, origin: n.origin })} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
-    );
-    try {
-      const sig = await br.awaitSignal("respond", 300_000, ticket, notificationPrompt(n));
-      const data = sig.data as { kind?: string; value?: unknown } | null;
-      if (data && data.kind === "confirm" && data.value === true) return "allow";
-      return "deny";
-    } catch {
-      return "deny";
-    }
-  });
+  await attachNotificationPolicy(
+    requirePage(sess).context(),
+    e.notification,
+    async (n) => {
+      const ticket = br.newTicket();
+      log.info(
+        `notification ask-human: ${JSON.stringify({ title: n.title, origin: n.origin })} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
+      );
+      try {
+        const sig = await br.awaitSignal("respond", 300_000, ticket, notificationPrompt(n));
+        const data = sig.data as { kind?: string; value?: unknown } | null;
+        if (data && data.kind === "confirm" && data.value === true) return "allow";
+        return "deny";
+      } catch {
+        return "deny";
+      }
+    },
+    e.secrets,
+  );
   // Re-attach fs-picker policy on the rebuilt context. WeakSet inside the
   // state treats the new context as fresh — binding + init script are
   // re-installed, write-target handles for the previous context are
@@ -198,7 +239,7 @@ export async function rebuildPersistentForExtensions(
     async (api, suggestedName) => {
       const ticket = br.newTicket();
       log.info(
-        `fs-picker ask-human: ${api}${suggestedName ? ` (${suggestedName})` : ""} → ${br.humanHint()}, call __browx.respond({kind:"fs_picker_respond", value:{files:[…]}}, "${ticket}")`,
+        `fs-picker ask-human: ${api}${suggestedName ? ` (${JSON.stringify(suggestedName)})` : ""} → ${br.humanHint()}, call __browx.respond({kind:"fs_picker_respond", value:{files:[…]}}, "${ticket}")`,
       );
       try {
         const sig = await br.awaitSignal("respond", 300_000, ticket);
@@ -215,6 +256,8 @@ export async function rebuildPersistentForExtensions(
         return null;
       }
     },
+    undefined,
+    e.secrets,
   ).catch(() => undefined);
   await applyOverlayHide(requirePage(sess).context(), configStore.resolve().hideOverlaySelectors);
   // Re-apply per-context stealth init-script (capability `stealth`) on the
@@ -268,7 +311,7 @@ export async function rebuildPersistentForExtensions(
   e.network = networkBuf;
   e.ws = wsBuf;
   e.bridge = br;
-  e.refs = new RefRegistry();
+  e.refs = new RefRegistry(e.secrets);
   // The rebuild minted a fresh CDP session on the new context; re-derive the
   // snapshot substrate through the same engine-owned bundle so it captures the
   // live handle.

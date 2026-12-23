@@ -202,4 +202,53 @@ describe("EmulationRegistry — composition + reset", () => {
     expect(reg.currentNetwork()).toBeUndefined();
     expect(reg.currentCpu()).toBeUndefined();
   });
+  it("opens no CDP session on navigation when there is nothing to re-apply", async () => {
+    const { cdp: cdp1 } = fakeCdp();
+    const { cdp: cdp2 } = fakeCdp();
+    const page = fakePage(cdp2);
+    const opened = vi.fn(async () => cdp2);
+    (page as unknown as { context: () => unknown }).context = () => ({ newCDPSession: opened });
+    const reg = new EmulationRegistry();
+    await reg.applyNetwork(cdp1 as never, page as never, {});
+    await reg.applyCpu(cdp1 as never, page as never, {});
+    for (let i = 0; i < 5; i++) {
+      await (page as unknown as { _emit: (e: string, a: unknown) => Promise<void> })._emit(
+        "framenavigated",
+        frame(true),
+      );
+    }
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it("re-applies the state current after the CDP session opens, not the state at navigation", async () => {
+    const { cdp: cdp1 } = fakeCdp();
+    const { cdp: cdp2, calls: navCalls } = fakeCdp();
+    const page = fakePage(cdp2);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    (page as unknown as { context: () => unknown }).context = () => ({
+      newCDPSession: async () => {
+        await gate;
+        return cdp2;
+      },
+    });
+    const reg = new EmulationRegistry();
+    await reg.applyNetwork(cdp1 as never, page as never, { latencyMs: 200 });
+    await reg.applyCpu(cdp1 as never, page as never, { throttleRate: 4 });
+    const nav = (page as unknown as { _emit: (e: string, a: unknown) => Promise<void> })._emit(
+      "framenavigated",
+      frame(true),
+    );
+    // While the session opens, the agent goes offline and resets the CPU.
+    await reg.applyNetwork(cdp1 as never, page as never, { offline: true });
+    await reg.applyCpu(cdp1 as never, page as never, {});
+    release();
+    await nav;
+    expect(navCalls).toEqual([
+      {
+        method: "Network.emulateNetworkConditions",
+        params: { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+      },
+    ]);
+  });
 });

@@ -68,6 +68,35 @@ export function isPlayable(payloads: readonly RrwebPayload[]): boolean {
   );
 }
 
+/** `<link>` types that contact a host and render nothing. No
+ *  Content-Security-Policy directive covers the first two. */
+const HOST_HINTS = new Set(["preconnect", "dns-prefetch", "prefetch", "prerender"]);
+
+/** Take the connection hints out of every `rel` in a payload, in place: a full
+ *  snapshot, a node added later, or a later change to the attribute. The page
+ *  that was recorded chose these hosts, and opening its replay must not contact
+ *  them. rrweb puts any non-boolean value through `toString`, so this does too. */
+export function dropHostHints(payload: unknown): void {
+  const stack: unknown[] = [payload];
+  // bound: each value of the parsed payload is pushed once, and JSON has no cycles.
+  while (stack.length > 0) {
+    const value = stack.pop();
+    if (typeof value !== "object" || value === null) continue;
+    const record = value as Record<string, unknown>;
+    for (const [key, child] of Object.entries(record)) {
+      if (key.toLowerCase() !== "rel" || child === null) stack.push(child);
+      else record[key] = withoutHostHints(child);
+    }
+  }
+}
+
+function withoutHostHints(rel: unknown): unknown {
+  if (typeof rel === "boolean") return rel;
+  const tokens = String(rel).split(/\s+/);
+  const kept = tokens.filter((token) => !HOST_HINTS.has(token.toLowerCase()));
+  return kept.length === tokens.length ? rel : kept.join(" ");
+}
+
 export interface StageOptions {
   root: HTMLElement;
   /** `ReplayManifest.clockOrigin`: our `t` is relative to it, rrweb's
@@ -116,6 +145,7 @@ export class ReplayStage {
     const payloads = domPayloads(events);
     const rrweb = rrwebGlobal(opts.rrweb);
     if (!rrweb || !isPlayable(payloads)) return undefined;
+    payloads.forEach(dropHostHints);
     const replayer = new rrweb.Replayer(payloads, {
       root: opts.root,
       speed: 1,
@@ -123,7 +153,7 @@ export class ReplayStage {
       showWarning: false,
       showDebug: false,
       mouseTail: false,
-      // A replay opened from file:// cannot fetch the origin's stylesheets, so
+      // The player's policy refuses the origin's stylesheets, so
       // an un-inlined <link> would render an unstyled page and read as a bug in
       // the capture. Blocking the class makes the gap visible instead.
       blockClass: "browx-replay-blocked",

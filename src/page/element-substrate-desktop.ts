@@ -245,6 +245,7 @@ export class DesktopElementSubstrate implements ElementSubstrate {
       path: stored.nativePath ?? "",
       frameId: stored.frameId,
       bounds: null,
+      ...(stored.cut ? { cut: true } : {}),
     };
   }
 }

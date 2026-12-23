@@ -31,6 +31,7 @@
 // below that is "obviously dead, fix first").
 
 import type { CDPSession } from "playwright-core";
+import { teardownCall } from "../util/deadline.js";
 
 /** Per-script JS coverage entry — one per Script URL the profiler observed. */
 export interface JsCoverageEntry {
@@ -138,7 +139,13 @@ export class CoverageTrackerState {
     };
     cdp.on("CSS.styleSheetAdded", onAdded);
     this.onStyleSheetAdded = onAdded;
-    await cdp.send("CSS.startRuleUsageTracking");
+    try {
+      await cdp.send("CSS.startRuleUsageTracking");
+    } catch (err) {
+      // Not running, so no stop would end the JS coverage or take the listener off.
+      await this.stopInternal(cdp);
+      throw err;
+    }
     this.running = true;
     this.startedAt = Date.now();
     return { startedAt: this.startedAt, restarted };
@@ -179,7 +186,7 @@ export class CoverageTrackerState {
 
   private async stopInternal(cdp: CDPSession): Promise<void> {
     try {
-      await cdp.send("Profiler.stopPreciseCoverage").catch(() => undefined);
+      await teardownCall(cdp.send("Profiler.stopPreciseCoverage"));
     } catch {
       /* best-effort */
     }

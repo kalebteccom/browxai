@@ -216,11 +216,13 @@ describe("readCapturedBytes", () => {
 
 describe("attachDownloadCapture", () => {
   type DownloadListener = (download: unknown) => void;
-  function fakeContextAndDownload(suggestedFilename: string) {
+  function fakeContextAndDownload(suggestedFilename: string, body = "DATA") {
     let listener: DownloadListener | undefined;
+    let onClose: (() => void) | undefined;
     const context = {
       on: (event: string, cb: DownloadListener) => {
         if (event === "download") listener = cb;
+        if (event === "close") onClose = cb as () => void;
       },
     };
     const saveCalls: string[] = [];
@@ -229,13 +231,27 @@ describe("attachDownloadCapture", () => {
       suggestedFilename: () => suggestedFilename,
       saveAs: vi.fn(async (path: string) => {
         saveCalls.push(path);
-        writeFileSync(path, "DATA");
+        writeFileSync(path, body);
       }),
       cancel: vi.fn(async () => {
         cancelled++;
       }),
+      delete: vi.fn(async () => undefined),
+      // The browser's finished temp file, outside the storage dir.
+      path: vi.fn(async () => {
+        const tmp = join(mkdtempSync(join(tmpdir(), "brx-dl-tmp-")), "t");
+        writeFileSync(tmp, body);
+        return tmp;
+      }),
     };
-    return { context, download, listener: () => listener, saveCalls, cancelled: () => cancelled };
+    return {
+      context,
+      download,
+      listener: () => listener,
+      saveCalls,
+      cancelled: () => cancelled,
+      close: () => onClose?.(),
+    };
   }
 
   it("discards the download when captureOn=false (cancels, records nothing)", async () => {
@@ -285,6 +301,152 @@ describe("attachDownloadCapture", () => {
       expect(all[0]!.path.startsWith(dir)).toBe(true);
       expect(existsSync(all[0]!.path)).toBe(true);
       expect(readFileSync(all[0]!.path, "utf8")).toBe("DATA");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("deletes Playwright's copy once the file is saved", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "brx-dl-"));
+    try {
+      const reg = new DownloadsRegistry(dir);
+      reg.captureOn = true;
+      const f = fakeContextAndDownload("a.txt");
+      attachDownloadCapture(f.context as any, reg);
+      f.listener()!(f.download);
+      await vi.waitFor(() => expect(f.download.delete).toHaveBeenCalledTimes(1), {
+        timeout: 2_000,
+        interval: 5,
+      });
+      expect(reg.list()).toHaveLength(1);
+      expect(reg.inFlight).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a download over the per-file limit: deletes both copies and records why", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "brx-dl-"));
+    try {
+      const reg = new DownloadsRegistry(dir);
+      reg.captureOn = true;
+      reg.maxBytes = 10;
+      const f = fakeContextAndDownload("big.bin", "x".repeat(11));
+      attachDownloadCapture(f.context as any, reg);
+      f.listener()!(f.download);
+      await vi.waitFor(() => expect(f.download.delete).toHaveBeenCalledTimes(1), {
+        timeout: 2_000,
+        interval: 5,
+      });
+      const [entry] = reg.list();
+      expect(entry!.path).toBe("");
+      expect(entry!.sizeBytes).toBe(11);
+      expect(entry!.refused).toMatch(/over the 0\.0 MiB download limit.*BROWX_DOWNLOAD_MAX_MB/);
+      expect(f.saveCalls).toEqual([]);
+      expect(() => readCapturedBytes(reg, entry!.id)).toThrow(/was not kept/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never copies an oversized download into the workspace", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "brx-dl-"));
+    try {
+      const reg = new DownloadsRegistry(dir);
+      reg.captureOn = true;
+      reg.maxBytes = 10;
+      const f = fakeContextAndDownload("big.bin", "x".repeat(11));
+      attachDownloadCapture(f.context as any, reg);
+      f.listener()!(f.download);
+      await vi.waitFor(() => expect(reg.list()).toHaveLength(1), { timeout: 2_000, interval: 5 });
+      expect(f.saveCalls).toEqual([]);
+      expect(reg.list()[0]!.refused).toMatch(/up to 65536 MiB/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives the slot back and cancels when the download never finishes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "brx-dl-"));
+    try {
+      const reg = new DownloadsRegistry(dir);
+      reg.captureOn = true;
+      reg.maxWaitMs = 20;
+      const f = fakeContextAndDownload("stuck.bin");
+      f.download.path.mockImplementation(() => new Promise<string>(() => undefined));
+      attachDownloadCapture(f.context as any, reg);
+      f.listener()!(f.download);
+      await vi.waitFor(() => expect(f.cancelled()).toBe(1), { timeout: 2_000, interval: 5 });
+      expect(reg.inFlight).toBe(0);
+      expect(f.saveCalls).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives the slot back when the context closes mid-download", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "brx-dl-"));
+    try {
+      const reg = new DownloadsRegistry(dir);
+      reg.captureOn = true;
+      const f = fakeContextAndDownload("stuck.bin");
+      f.download.path.mockImplementation(() => new Promise<string>(() => undefined));
+      attachDownloadCapture(f.context as any, reg);
+      f.listener()!(f.download);
+      await vi.waitFor(() => expect(reg.inFlight).toBe(1), { timeout: 2_000, interval: 5 });
+      f.close();
+      await vi.waitFor(() => expect(reg.inFlight).toBe(0), { timeout: 2_000, interval: 5 });
+      expect(f.cancelled()).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("cancels a download past the in-flight limit and records it as refused", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "brx-dl-"));
+    try {
+      const reg = new DownloadsRegistry(dir);
+      reg.captureOn = true;
+      reg.inFlight = DownloadsRegistry.MAX_IN_FLIGHT;
+      const f = fakeContextAndDownload("c.txt");
+      attachDownloadCapture(f.context as any, reg);
+      f.listener()!(f.download);
+      await vi.waitFor(() => expect(f.cancelled()).toBe(1), { timeout: 2_000, interval: 5 });
+      expect(f.saveCalls).toEqual([]);
+      const [entry] = reg.since(0);
+      expect(entry).toMatchObject({ suggestedFilename: "c.txt", path: "", sizeBytes: 0 });
+      expect(entry!.refused).toMatch(/^8 downloads were already being saved.*cancelled/);
+      expect(() => readCapturedBytes(reg, entry!.id)).toThrow(/"c\.txt" was not kept: 8 downloads/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a refused download never evicts a saved file, and refusals have their own cap", () => {
+    const dir = mkdtempSync(join(tmpdir(), "brx-dl-"));
+    try {
+      const reg = new DownloadsRegistry(dir);
+      const fields = { suggestedFilename: "x.txt", sizeBytes: 0, capturedAt: Date.now() };
+      const refuse = () => reg.record({ ...fields, path: "", refused: "too many" });
+      const save = (i: number) => {
+        const path = join(dir, `saved-${i}.txt`);
+        writeFileSync(path, "DATA");
+        return reg.record({ ...fields, path });
+      };
+      const files = Array.from({ length: DownloadsRegistry.MAX_FILES }, (_, i) => save(i));
+      // At the file cap with no older refusal to drop.
+      refuse();
+      expect(reg.get(files[0]!.id)).toBeDefined();
+      expect(existsSync(files[0]!.path)).toBe(true);
+      for (let i = 0; i < 300; i++) refuse();
+      expect(files.every((f) => existsSync(f.path) && reg.get(f.id))).toBe(true);
+      expect(reg.list().filter((d) => d.refused)).toHaveLength(DownloadsRegistry.MAX_REFUSED);
+      // One more file evicts the oldest file and no refusal.
+      save(files.length);
+      expect(reg.get(files[0]!.id)).toBeUndefined();
+      expect(existsSync(files[0]!.path)).toBe(false);
+      expect(existsSync(files[1]!.path)).toBe(true);
+      expect(reg.list().filter((d) => d.refused)).toHaveLength(DownloadsRegistry.MAX_REFUSED);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

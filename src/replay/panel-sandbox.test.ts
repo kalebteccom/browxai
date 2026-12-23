@@ -13,7 +13,7 @@ import {
   PANEL_CHANNEL,
   PANEL_SANDBOX,
   panelCsp,
-  PLAYER_FRAME_POLICY,
+  PLAYER_PAGE_POLICY,
   tierSatisfies,
 } from "./player/panels/panel-sandbox.js";
 import { sha256Base64, sha256Hex } from "./sha256.js";
@@ -214,7 +214,14 @@ describe("frame attributes and player policy", () => {
   });
 
   it("restricts frame navigation to about: and form submission to nothing", () => {
-    expect(PLAYER_FRAME_POLICY).toBe("frame-src about:; form-action 'none'");
+    expect(PLAYER_PAGE_POLICY).toContain("frame-src about:; form-action 'none'");
+  });
+
+  it("lets the player page load nothing from a host", () => {
+    const directives = PLAYER_PAGE_POLICY.split("; ").map((d) => d.split(" "));
+    expect(directives[0]).toEqual(["default-src", "'none'"]);
+    const sources = new Set(directives.flatMap((d) => d.slice(1)));
+    expect([...sources].sort()).toEqual(["'none'", "'unsafe-inline'", "about:", "blob:", "data:"]);
   });
 });
 

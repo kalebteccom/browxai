@@ -55,6 +55,17 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
     why: "a focus signature that is compared, never emitted",
   },
   { file: "src/page/refs.ts", line: 'digest("hex").slice(0, 16)', why: "a hash" },
+  { file: "src/page/network-types.ts", line: ".slice(0, 12);", why: "a hash of the masked URL" },
+  {
+    file: "src/page/archive-assets.ts",
+    line: "contentType.slice(0, MAX_CONTENT_TYPE_CHARS)",
+    why: "read only to match a MIME token; anything else is replaced by a constant",
+  },
+  {
+    file: "src/session/binding-guard.ts",
+    line: "payload.slice(0, PEEK_CHARS)",
+    why: "read only to match a known permission or API name, never kept",
+  },
   {
     file: "src/page/overflow-detect-types.ts",
     line: "el.parentChain.slice(0, 5)",
@@ -67,6 +78,11 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
   },
   { file: "src/page/plan.ts", line: "alternatives.slice(0, 4)", why: "an array of candidates" },
   { file: "src/page/frames.ts", line: 'digest("hex").slice(0, 12)', why: "a hash" },
+  {
+    file: "src/page/structural.ts",
+    line: "name.slice(0, left)",
+    why: "the window of a row's text `clipMasked` masks before the cut, with the mask's slack dropped",
+  },
   { file: "src/page/memory-diff.ts", line: "rows.slice(0, 3)", why: "an array of rows" },
   {
     file: "src/page/workers-sw.ts",
@@ -106,6 +122,12 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
   { file: "src/page/shadow-trees.ts", line: "t.slice(0, textRead)", why: SLACK_READ },
   { file: "src/page/shortcut.ts", line: "trim().slice(0, ${nameRead})", why: SLACK_READ },
   { file: "src/page/workers-page.ts", line: "data.slice(0, ${PAGE_READ})", why: SLACK_READ },
+  {
+    file: "src/page/workers-page.ts",
+    line: "m.data.slice(0, PAGE_READ)",
+    why:
+      "the server repeats the page-side read for a page that replaced the wrapper; " + SLACK_READ,
+  },
   {
     file: "src/page/snapshot-text.ts",
     line: "return text.slice(0, end)",
@@ -159,6 +181,11 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
   { file: "src/page/perf-audit.ts", line: "sortedIssues.slice(0, n)", why: "an array of issues" },
   { file: "src/page/find.ts", line: "scored.slice(0, max)", why: "an array of candidates" },
   {
+    file: "src/page/har-scrub-result.ts",
+    line: "names.slice(0, LEFTOVER_NAMES)",
+    why: "an array of file names",
+  },
+  {
     file: "src/page/layout-thrash.ts",
     line: "eventsByOrigin.slice(0, MAX_ORIGINS)",
     why: "an array of origins",
@@ -208,6 +235,11 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
     file: "src/page/actionresult-shape.ts",
     line: "errors.slice(0, ERROR_MAX_TOTAL_ENTRIES)",
     why: "an array of errors",
+  },
+  {
+    file: "src/page/refs.ts",
+    line: "const head = raw.slice(0, end)",
+    why: "`headOf`, which keeps the cut only when it splits no registered value; the name is matched against the page, so it stays unmasked",
   },
   // src/session and src/util.
   {
@@ -287,7 +319,7 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
   },
   {
     file: "src/util/frame-cap.ts",
-    line: "raw.slice(0, max), truncated: true",
+    line: "copyText(raw.slice(0, max)), truncated: true",
     why: "`capMasked` with no mask: nothing is registered",
   },
   {

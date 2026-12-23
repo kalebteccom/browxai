@@ -266,11 +266,16 @@ export function acquireTarget(
   });
 }
 
+/** Give a session's target back, and close the tab when the session created it. An
+ *  idle session can lose its lease to `reclaimExpired`; its own tab still closes here,
+ *  unless another session has leased it since. */
 export async function releaseTarget(
   leases: AttachLeaseTable,
   sessionId: string,
-  page: Page,
+  target: AcquiredTarget,
 ): Promise<void> {
-  const lease = leases.release(sessionId);
-  if (lease?.owned) await page.close().catch(() => undefined);
+  const lease = leases.get(sessionId);
+  if (lease?.targetId === target.targetId) leases.release(sessionId);
+  else if (leases.list().some((l) => l.targetId === target.targetId)) return;
+  if (target.created) await target.page.close().catch(() => undefined);
 }

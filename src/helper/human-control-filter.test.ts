@@ -39,6 +39,27 @@ describe("serialised output", () => {
     );
   });
 
+  it("strips attributed and upper-case hosts and leaves longer tag names", () => {
+    const upper = tag.toUpperCase();
+    const html = `a<${upper} x="1"></${upper}>b<${tag}x></${tag}>c<${tag}></${tag}>d`;
+    expect(stripControlHosts(html)).toBe(`ab<${tag}x></${tag}>cd`);
+  });
+
+  it("stays fast on an opening tag repeated with nothing closing it", () => {
+    const html = `<!--${`<${tag} `.repeat(50_000)}`;
+    const started = performance.now();
+    expect(stripControlHosts(html)).toBe(html);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it("strips hosts from a large page of alternating case", () => {
+    const filler = "Aa".repeat(4_000_000);
+    const started = performance.now();
+    const out = stripControlHosts(`${filler}<${tag}></${tag}>${filler}`);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(out === filler + filler).toBe(true);
+  });
+
   it("drops only empty host entries from dom_export jsonl", () => {
     const nodes = [
       { tag: "html", depth: 0 },

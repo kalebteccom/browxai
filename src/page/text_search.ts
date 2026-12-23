@@ -70,10 +70,14 @@ export async function textSearch(
   const candidates = searchTreeForText(walkRoot, opts.text, opts.exact ?? false, max * 4);
 
   const matches: TextSearchMatch[] = [];
-  for (const node of candidates) {
-    if (matches.length >= max) break;
-    const match = await classifyMatch(node, includeHidden, cdp);
-    if (match) matches.push(match);
+  // A batch holds as many candidates as matches still wanted. Each adds at most
+  // one, so these are the nodes a one-at-a-time loop would probe too.
+  // bound: `next` grows by at least 1 per pass, up to `candidates.length`.
+  for (let next = 0; next < candidates.length && matches.length < max;) {
+    const batch = candidates.slice(next, next + max - matches.length);
+    next += batch.length;
+    const probed = await Promise.all(batch.map((n) => classifyMatch(n, includeHidden, cdp)));
+    for (const match of probed) if (match) matches.push(match);
   }
 
   return { count: matches.length, matches: withMaskedContexts(matches, opts.textCut), warnings };

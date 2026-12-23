@@ -29,7 +29,8 @@ import {
   type DeclaredPlugin,
 } from "../plugin/resolver.js";
 import { buildDepGraph, DepGraphCycleError } from "../plugin/depgraph.js";
-import { readLock, sha256OfPackage } from "../plugin/cli.js";
+import { sha256OfPackage } from "../plugin/cli.js";
+import { inspectLock } from "../plugin/lock-store.js";
 import { installedPluginNames } from "./doctor-plugins-scan.js";
 import { docsUrl } from "../util/docs-links.js";
 
@@ -237,7 +238,7 @@ export function pluginChecks(opts: PluginChecksOptions): Check[] {
   // 4. Lock health. The lock pins file-declared plugins (the CLI install
   //    flow maintains it); config-store-only declarations carry no pin.
   const lockExists = existsSync(paths.lockFile);
-  const lock = readLock(paths);
+  const { lock, problem: lockProblem } = inspectLock(paths);
   const lockChecks: Check[] = [];
   const pinOk = new Set<string>();
   if (fromFile.length > 0 && !lockExists) {
@@ -248,7 +249,14 @@ export function pluginChecks(opts: PluginChecksOptions): Check[] {
       fix: "run `browxai plugin sync` to regenerate the lock",
     });
   }
-  if (lockExists) {
+  if (lockProblem) {
+    lockChecks.push({
+      name: CHECK_NAME,
+      ok: false,
+      detail: `plugins-lock.json is unusable: ${lockProblem}. The server loads no plugin until it is fixed`,
+      fix: "restore the file, or audit the installed plugins and run `browxai plugin sync --accept-changed`",
+    });
+  } else if (lockExists) {
     for (const decl of fromFile) {
       const pkgRoot = join(paths.nodeModulesDir, decl.name);
       if (!existsSync(join(pkgRoot, "package.json"))) continue; // not installed — drift already flagged
@@ -263,7 +271,7 @@ export function pluginChecks(opts: PluginChecksOptions): Check[] {
       if (entry.contentSha256 !== sha256OfPackage(pkgRoot)) {
         note(decl.name, {
           detail: `${decl.name} contentSha256 MISMATCH vs plugins-lock.json. The installed contents are not what was pinned`,
-          fix: "do not trust the install until audited; after verifying the package contents, re-pin with `browxai plugin sync`",
+          fix: "do not trust the install until audited; after verifying the package contents, re-pin with `browxai plugin sync --accept-changed`",
         });
         continue;
       }

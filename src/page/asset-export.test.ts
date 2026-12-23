@@ -284,6 +284,48 @@ describe("assetExport integration", () => {
     }
   });
 
+  it("exports an entry whose URL the ring cut from the browser's copy, and never refetches the cut URL", async () => {
+    const root = mkdtempSync(join(tmpdir(), "browx-asset-"));
+    try {
+      const cut: NetworkEntry = {
+        method: "GET",
+        url: "data:image/png;base64,AAAA…[url cut, sha256:0123456789ab]",
+        urlChars: 2_000_000,
+        type: "Image",
+        status: 200,
+        mimeType: "image/png",
+        requestId: "r1",
+      };
+      const page = stubPageWith(() => ({ ok: true, base64: "WA==" }));
+      const withBody = {
+        send: vi.fn(async () => ({
+          body: Buffer.from("PNG").toString("base64"),
+          base64Encoded: true,
+        })),
+      } as unknown as CDPSession;
+      const ok = await assetExport(
+        { cdp: withBody, page, buffer: bufferWith([cut]), workspaceRoot: root, sessionId: "s" },
+        { filter: {}, intoDir: "a" },
+      );
+      expect(ok.persistedCount).toBe(1);
+      const dropped = await assetExport(
+        {
+          cdp: stubCdpNoBody(),
+          page,
+          buffer: bufferWith([cut]),
+          workspaceRoot: root,
+          sessionId: "s",
+        },
+        { filter: {}, intoDir: "b" },
+      );
+      expect(dropped.persistedCount).toBe(0);
+      expect(dropped.warnings.join("\n")).toMatch(/URL was cut in the network ring/);
+      expect(page.evaluate).not.toHaveBeenCalled();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("filters by mime + urlPattern, persists, writes _manifest.json", async () => {
     const root = mkdtempSync(join(tmpdir(), "browx-asset-"));
     try {

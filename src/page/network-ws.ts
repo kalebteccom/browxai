@@ -12,7 +12,8 @@
 
 import type { CDPSession } from "playwright-core";
 import type { SecretRegistry } from "../util/secrets.js";
-import { capFramePayload, type CappedPayload } from "../util/frame-cap.js";
+import { capEventName, EndpointUrls } from "../util/endpoint-urls.js";
+import { capFramePayload, type CappedPayload, type Mask } from "../util/frame-cap.js";
 
 // `WsFrame` (the frame shape) and `sanitizeFrame` (the egress sanitiser) are
 // engine-blind domain, shared with the off-Chromium Playwright WS ring, so they
@@ -25,7 +26,7 @@ import type { WsFrame } from "./network-types.js";
 import { sanitizeFrame } from "./network-types.js";
 
 export class WsBuffer {
-  private urls = new Map<string, string>(); // requestId → endpoint url
+  private urls = new EndpointUrls(() => this.mask());
   private ring: WsFrame[] = [];
   private enabled = false;
   /** Optional per-session secrets registry; egress masking is applied on
@@ -47,9 +48,13 @@ export class WsBuffer {
     this.secrets = secrets;
   }
 
-  private trunc(s: string): CappedPayload {
+  private mask(): Mask | null {
     const secrets = this.secrets;
-    return capFramePayload(s, this.maxPayload, secrets ? (t) => secrets.applyMaskInText(t) : null);
+    return secrets ? (t) => secrets.applyMaskInText(t) : null;
+  }
+
+  private trunc(s: string): CappedPayload {
+    return capFramePayload(s, this.maxPayload, this.mask());
   }
 
   private push(f: WsFrame): void {
@@ -62,14 +67,21 @@ export class WsBuffer {
     await this.cdp.send("Network.enable").catch(() => undefined); // idempotent w/ NetworkBuffer
     this.enabled = true;
     this.cdp.on("Network.webSocketCreated", (e: { requestId: string; url: string }) => {
-      this.urls.set(e.requestId, e.url);
+      this.urls.track(e.requestId, e.url);
     });
     this.cdp.on(
       "Network.requestWillBeSent",
       (e: { requestId: string; request: { url: string }; type?: string }) => {
-        if (e.type === "EventSource") this.urls.set(e.requestId, e.request.url);
+        if (e.type === "EventSource") this.urls.track(e.requestId, e.request.url);
       },
     );
+    // A closed socket or a finished event stream sends no more frames.
+    const forget = (e: { requestId: string }) => {
+      this.urls.forget(e.requestId);
+    };
+    this.cdp.on("Network.webSocketClosed", forget);
+    this.cdp.on("Network.loadingFinished", forget);
+    this.cdp.on("Network.loadingFailed", forget);
     const onFrame =
       (dir: "sent" | "recv") =>
       (e: {
@@ -78,7 +90,7 @@ export class WsBuffer {
         response: { opcode: number; payloadData: string };
       }) => {
         this.push({
-          url: this.urls.get(e.requestId) ?? "",
+          url: this.urls.of(e.requestId),
           dir,
           kind: "ws",
           opcode: e.response.opcode,
@@ -92,10 +104,10 @@ export class WsBuffer {
       "Network.eventSourceMessageReceived",
       (e: { requestId: string; eventName?: string; data: string }) => {
         this.push({
-          url: this.urls.get(e.requestId) ?? "",
+          url: this.urls.of(e.requestId),
           dir: "recv",
           kind: "sse",
-          event: e.eventName || undefined,
+          event: e.eventName ? capEventName(e.eventName, this.mask()) : undefined,
           ...this.trunc(e.data ?? ""),
           ts: Date.now(),
         });

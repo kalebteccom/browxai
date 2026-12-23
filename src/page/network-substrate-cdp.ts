@@ -18,6 +18,7 @@
 
 import type { CDPSession, Page } from "playwright-core";
 import type { SecretRegistry } from "../util/secrets.js";
+import type { OffAllowlistTest } from "./network-window.js";
 import { NetworkBuffer, WsBuffer, NetworkTap, fetchResponseBody } from "./network.js";
 import { RouteRegistry, installRoute, removeRoute } from "./routes.js";
 import type {
@@ -68,8 +69,8 @@ export class CdpNetworkSubstrate implements NetworkSubstrate {
     this.ws.setSecrets(secrets);
   }
 
-  openActionTap(): ActionNetworkTap {
-    return new NetworkTap(this.cdp, this.secrets);
+  openActionTap(isOffAllowlist?: OffAllowlistTest): ActionNetworkTap {
+    return new NetworkTap(this.cdp, this.secrets, isOffAllowlist);
   }
 
   async fetchBody(requestId: string, secrets: SecretRegistry | null): Promise<FetchBodyResult> {

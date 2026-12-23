@@ -265,4 +265,24 @@ describe("ClockRegistry — state persistence + reset", () => {
     ]);
     expect(reg.current()).toBeUndefined();
   });
+  it("opens no CDP session on navigation when there is nothing to re-apply", async () => {
+    const { cdp: cdp1 } = fakeCdp();
+    const { cdp: cdp2 } = fakeCdp();
+    const page = fakePage(cdp2);
+    const opened = vi.fn(async () => cdp2);
+    (page as unknown as { context: () => unknown }).context = () => ({ newCDPSession: opened });
+    const reg = new ClockRegistry();
+    await reg.apply(cdp1 as never, page as never, {
+      mode: "freeze",
+      atIso: "2030-01-15T12:00:00.000Z",
+    });
+    await reg.apply(cdp1 as never, page as never, { mode: "release" });
+    for (let i = 0; i < 5; i++) {
+      await (page as unknown as { _emit: (e: string, a: unknown) => Promise<void> })._emit(
+        "framenavigated",
+        frame(true),
+      );
+    }
+    expect(opened).not.toHaveBeenCalled();
+  });
 });

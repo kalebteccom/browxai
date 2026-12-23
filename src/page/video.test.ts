@@ -153,7 +153,12 @@ describe("stopVideo state machine", () => {
 
 /** Minimal fake `Page.video()` — records every `saveAs` call. */
 function fakePageWithVideo(
-  opts: { savePath?: string; throwsOnSaveAs?: boolean; nullVideo?: boolean } = {},
+  opts: {
+    savePath?: string;
+    throwsOnSaveAs?: boolean;
+    nullVideo?: boolean;
+    staged?: string;
+  } = {},
 ) {
   const saveAsCalls: string[] = [];
   const video = opts.nullVideo
@@ -163,6 +168,9 @@ function fakePageWithVideo(
           saveAsCalls.push(p);
           if (opts.throwsOnSaveAs) throw new Error("simulated saveAs failure");
           if (opts.savePath) writeFileSync(opts.savePath, "fake-webm-bytes");
+        }),
+        delete: vi.fn(async () => {
+          if (opts.staged) rmSync(opts.staged);
         }),
       };
   const page = {
@@ -195,6 +203,27 @@ describe("finalizeVideoOnClose", () => {
     await finalizeVideoOnClose(page, state);
     expect(saveAsCalls).toEqual([]);
     expect(state.finalized).toBe(false);
+  });
+
+  it.each([
+    { name: "removes the staged copy and its directory once saved", other: false, fails: false },
+    {
+      name: "keeps the directory when another tab's recording is in it",
+      other: true,
+      fails: false,
+    },
+    { name: "keeps the staged recording when the save failed", other: false, fails: true },
+  ])("$name", async ({ other, fails }) => {
+    const stagingDir = resolveVideoStagingDir(ws, "s");
+    const staged = join(stagingDir, "a.webm");
+    writeFileSync(staged, "raw");
+    if (other) writeFileSync(join(stagingDir, "b.webm"), "raw");
+    const { page } = fakePageWithVideo({ staged, throwsOnSaveAs: fails });
+    const targetPath = join(ws, "videos/out.webm");
+    const state = { ...newVideoRecorderState(), active: true, targetPath, stagingDir };
+    await finalizeVideoOnClose(page, state);
+    expect(existsSync(staged)).toBe(fails);
+    expect(existsSync(stagingDir)).toBe(other || fails);
   });
 
   it("swallows saveAs errors and does NOT flip finalized (teardown must not throw)", async () => {

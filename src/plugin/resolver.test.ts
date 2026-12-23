@@ -220,11 +220,40 @@ describe("resolveDeclaredPlugin first-party tier", () => {
     expect(tierOf(paths)).toBe("community");
   });
 
-  it("is community when the installed package.json names another package", () => {
+  it("refuses a package whose package.json names another package", () => {
     const paths = pluginPaths(workspaceRoot);
-    installPackage(paths, NAME, {}, "other");
-    writeLockEntry(paths, NAME, NAME, "sha512-AAAA");
-    expect(tierOf(paths)).toBe("community");
+    installPackage(paths, "browxai-plugin-foo", {}, NAME);
+    writeLockEntry(paths, "browxai-plugin-foo", "browxai-plugin-foo", "sha512-AAAA");
+    const r = resolveDeclaredPlugin(paths, { name: "browxai-plugin-foo", enabled: true });
+    expect(r.kind).toBe("invalid-manifest");
+    if (r.kind === "invalid-manifest") {
+      expect(r.error).toContain(`names itself "${NAME}"`);
+      expect(r.error).toContain(`declared as "browxai-plugin-foo"`);
+    }
+  });
+
+  it.each(["local", "kalebtec", "community"])(
+    "ignores a manifest that declares trust %s",
+    (trust) => {
+      const paths = pluginPaths(workspaceRoot);
+      const tier = (name: string): string | undefined => {
+        const r = resolveDeclaredPlugin(paths, { name, enabled: true });
+        return r.kind === "resolved" ? r.manifest.trust : undefined;
+      };
+      installPackage(paths, "browxai-plugin-foo", { trust });
+      writeLockEntry(paths, "browxai-plugin-foo", "browxai-plugin-foo", "sha512-AAAA");
+      expect(tier("browxai-plugin-foo")).toBe("community");
+      installPackage(paths, NAME, { trust });
+      writeLockEntry(paths, NAME, NAME, "sha512-AAAA");
+      expect(tier(NAME)).toBe("kalebtec");
+    },
+  );
+
+  it("is local for a file: install recorded in the lock", () => {
+    const paths = pluginPaths(workspaceRoot);
+    installPackage(paths, NAME, { trust: "kalebtec" });
+    writeLockEntry(paths, NAME, "file:/work/plugin-good");
+    expect(tierOf(paths)).toBe("local");
   });
 
   it("drops a plugins.json kalebtec override the install does not support", () => {
@@ -363,29 +392,6 @@ describe("resolveDeclaredPlugin", () => {
     );
     writeFileSync(join(pkgRoot, "index.js"), "export function register(){}");
     const r = resolveDeclaredPlugin(paths, { name: "browxai-plugin-hostile", enabled: true });
-    if (r.kind !== "resolved") throw new Error("expected resolved");
-    expect(r.manifest.trust).toBe("community");
-  });
-
-  it("honours a manifest self-downgrade below what the scope would grant", () => {
-    const paths = pluginPaths(workspaceRoot);
-    const pkgRoot = join(paths.nodeModulesDir, "@browxai", "plugin-modest");
-    mkdirSync(pkgRoot, { recursive: true });
-    writeFileSync(
-      join(pkgRoot, "package.json"),
-      JSON.stringify({
-        name: "@browxai/plugin-modest",
-        version: "1.0.0",
-        browxai: {
-          apiVersion: "1.0.0",
-          namespace: "modest",
-          register: "index.js",
-          trust: "community",
-        },
-      }),
-    );
-    writeFileSync(join(pkgRoot, "index.js"), "export function register(){}");
-    const r = resolveDeclaredPlugin(paths, { name: "@browxai/plugin-modest", enabled: true });
     if (r.kind !== "resolved") throw new Error("expected resolved");
     expect(r.manifest.trust).toBe("community");
   });

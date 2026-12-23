@@ -566,12 +566,3 @@ async function askHuman(
     };
   }
 }
-
-/** Count of requests in an action window whose origin escaped the allowlist. */
-export function countEgressOffAllowlist(
-  requests: Array<{ url: string }>,
-  policy: OriginPolicy,
-): number {
-  if (policy.allowed.length === 0) return 0;
-  return requests.filter((r) => !isOriginAllowed(r.url, policy)).length;
-}

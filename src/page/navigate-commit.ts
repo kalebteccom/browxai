@@ -8,6 +8,9 @@
 // response followed by no commit for `COMMIT_STALL_MS` is treated as stalled:
 // the navigation is sent again once, inside the same deadline. A slow server
 // is never resent, because the stall clock starts only once its response is in.
+// The first navigation can still commit after the resend left. The resend is
+// then live in the browser and may replace the document, so the call also waits
+// for it to settle, for at most another `stallMs`.
 //
 // Seen on Firefox and Chromium too: the page commits the requested URL and
 // parses it, yet `goto` never resolves and the action deadline expires. So
@@ -17,7 +20,7 @@
 
 /// <reference lib="dom" />
 
-import type { Frame, Page, Response } from "playwright-core";
+import type { Frame, Page, Request, Response } from "playwright-core";
 import { log } from "../util/logging.js";
 
 /** How long a navigation may sit between its document response and the commit
@@ -151,6 +154,65 @@ async function waitUntilLoaded(
   return false;
 }
 
+/** Follows the resent navigation in the browser, which can outlive its `goto`:
+ *  Playwright rejects that `goto` as interrupted as soon as the first
+ *  navigation commits, without cancelling the resent load. Create it just before
+ *  the resend, when neither navigation has committed. */
+function watchResend(page: ResendablePage) {
+  let request: Request | undefined;
+  let commits = 0;
+  let settled = false;
+  let notify: (() => void) | undefined;
+  const settle = (): void => {
+    settled = true;
+    notify?.();
+  };
+  const onRequest = (req: Request): void => {
+    if (!req.isNavigationRequest() || req.frame() !== page.mainFrame()) return;
+    if (!request || req.redirectedFrom() === request) request = req;
+  };
+  const onRequestFailed = (req: Request): void => {
+    if (req === request) settle();
+  };
+  const onResponse = (res: Response): void => {
+    const status = res.status();
+    if (res.request() === request && (status === 204 || status === 205)) settle();
+  };
+  const onFrameNavigated = (frame: Frame): void => {
+    if (frame === page.mainFrame()) commits += 1;
+  };
+  // Two commits are the first navigation's and then the resend's.
+  const onParsed = (): void => {
+    if (commits >= 2) settle();
+  };
+  page.on("request", onRequest);
+  page.on("requestfailed", onRequestFailed);
+  page.on("response", onResponse);
+  page.on("framenavigated", onFrameNavigated);
+  page.on("domcontentloaded", onParsed);
+  return {
+    /** True once the resent navigation has failed or parsed its document,
+     *  false when neither happened within `boundMs`. */
+    async settledWithin(boundMs: number): Promise<boolean> {
+      if (settled) return true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await new Promise<void>((resolve) => {
+        notify = resolve;
+        timer = setTimeout(resolve, boundMs);
+      });
+      clearTimeout(timer);
+      return settled;
+    },
+    dispose(): void {
+      page.off("request", onRequest);
+      page.off("requestfailed", onRequestFailed);
+      page.off("response", onResponse);
+      page.off("framenavigated", onFrameNavigated);
+      page.off("domcontentloaded", onParsed);
+    },
+  };
+}
+
 interface ResentGotoContext {
   page: ResendablePage;
   url: string;
@@ -160,61 +222,60 @@ interface ResentGotoContext {
   newDocument: () => boolean;
 }
 
+type ResentOutcome =
+  { ok: true; by: "first" | "second" } | { ok: false; err: unknown; sameUrl: boolean };
+
 /** Race the still-live first `goto` and the resend `goto`: either resolving
- *  succeeds; a same-URL interruption on the resend waits for the first `goto`
- *  and, if both rejected mutually, confirms the page actually loaded `url`. */
-async function awaitResentGoto(ctx: ResentGotoContext): Promise<void> {
+ *  succeeds, and the result names which one did. A same-URL interruption on the
+ *  resend waits for the first `goto` and, if both rejected mutually, confirms the page actually loaded `url`. */
+async function awaitResentGoto(ctx: ResentGotoContext): Promise<"first" | "second"> {
   const { url, first, second, deadlineAt, newDocument } = ctx;
-  const outcome = await new Promise<{ ok: true } | { ok: false; err: unknown; sameUrl: boolean }>(
-    (resolve) => {
-      let done = false;
-      let firstFailed = false;
-      let secondSameUrlErr: unknown = undefined;
-      let hasSecondSameUrlErr = false;
+  const outcome = await new Promise<ResentOutcome>((resolve) => {
+    let done = false;
+    let firstFailed = false;
+    let secondSameUrlErr: unknown = undefined;
+    let hasSecondSameUrlErr = false;
 
-      const finish = (
-        result: { ok: true } | { ok: false; err: unknown; sameUrl: boolean },
-      ): void => {
-        if (done) return;
-        done = true;
-        resolve(result);
-      };
+    const finish = (result: ResentOutcome): void => {
+      if (done) return;
+      done = true;
+      resolve(result);
+    };
 
-      first.then(
-        () => finish({ ok: true }),
-        () => {
-          firstFailed = true;
-          if (hasSecondSameUrlErr) {
-            finish({ ok: false, err: secondSameUrlErr, sameUrl: true });
+    first.then(
+      () => finish({ ok: true, by: "first" }),
+      () => {
+        firstFailed = true;
+        if (hasSecondSameUrlErr) {
+          finish({ ok: false, err: secondSameUrlErr, sameUrl: true });
+        }
+      },
+    );
+
+    second.then(
+      () => finish({ ok: true, by: "second" }),
+      (err: unknown) => {
+        if (isSameUrlInterruption(err, url)) {
+          secondSameUrlErr = err;
+          hasSecondSameUrlErr = true;
+          if (firstFailed) {
+            finish({ ok: false, err, sameUrl: true });
           }
-        },
-      );
+          return;
+        }
+        finish({ ok: false, err, sameUrl: false });
+      },
+    );
+  });
 
-      second.then(
-        () => finish({ ok: true }),
-        (err: unknown) => {
-          if (isSameUrlInterruption(err, url)) {
-            secondSameUrlErr = err;
-            hasSecondSameUrlErr = true;
-            if (firstFailed) {
-              finish({ ok: false, err, sameUrl: true });
-            }
-            return;
-          }
-          finish({ ok: false, err, sameUrl: false });
-        },
-      );
-    },
-  );
-
-  if (outcome.ok) return;
+  if (outcome.ok) return outcome.by;
   if (outcome.sameUrl && isNavigablePage(ctx.page)) {
     const remaining = Math.max(0, deadlineAt - Date.now());
     if (remaining > 0 && (await waitUntilLoaded(ctx.page, url, remaining, newDocument))) {
       log.info("navigate: resend interrupted by same-URL navigation that loaded the document", {
         remainingMs: remaining,
       });
-      return;
+      return "second";
     }
   }
   throw outcome.err;
@@ -253,18 +314,30 @@ export async function gotoWithCommitResend(
       remainingMs: remaining,
     });
     onResend?.();
+    const resend = watchResend(page);
     const second = page.goto(url, { waitUntil: "domcontentloaded", timeout: remaining });
     // Keep a late rejection on the resend handled when the first attempt
     // resolves first.
     second.catch(() => undefined);
-    await awaitResentGoto({
-      page,
-      url,
-      first: first.pending,
-      second,
-      deadlineAt: started + budgetMs,
-      newDocument: () => !alreadyThere || committed,
-    });
+    try {
+      const winner = await awaitResentGoto({
+        page,
+        url,
+        first: first.pending,
+        second,
+        deadlineAt: started + budgetMs,
+        newDocument: () => !alreadyThere || committed,
+      });
+      if (winner === "first") {
+        const boundMs = Math.max(0, Math.min(stallMs, started + budgetMs - Date.now()));
+        const resendSettled = await resend.settledWithin(boundMs);
+        log.info("navigate: the first navigation loaded after the resend left", {
+          resendSettled,
+        });
+      }
+    } finally {
+      resend.dispose();
+    }
     return { resent: true };
   } finally {
     page.off("framenavigated", onFrameNavigated);

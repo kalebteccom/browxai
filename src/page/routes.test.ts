@@ -224,3 +224,21 @@ describe("the skipped-request count", () => {
     });
   });
 });
+
+describe("a route that cannot be answered", () => {
+  it.each([
+    { name: "a canned response the browser refuses", type: "fetch", failing: "fulfill" },
+    { name: "a fallback on a closed page", type: "document", failing: "fallback" },
+  ] as const)("aborts the request and never rejects: $name", async ({ type, failing }) => {
+    const { page, registered } = fakePage();
+    const reg = new RouteRegistry();
+    await reg.add(page as never, { urlPattern: "**/x", status: 99 });
+    const abort = vi.fn(async () => {
+      throw new Error("Target page, context or browser has been closed");
+    });
+    const route = { ...fakeRoute("GET", type), abort };
+    route[failing].mockRejectedValue(new Error("Invalid http status code or phrase"));
+    await expect(registered[0]!.handler(route)).resolves.toBeUndefined();
+    expect(abort).toHaveBeenCalledTimes(1);
+  });
+});

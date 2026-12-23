@@ -109,7 +109,8 @@ export function generatePlaywrightLocator(inputs: RefLocatorInputs): GeneratedLo
     const role = inputs.role;
     return {
       playwright: `page.getByRole(${jsStringLiteral(role)}, { name: ${jsStringLiteral(inputs.name)} })`,
-      stability: "high",
+      // A name a size cap cut can fit several elements.
+      stability: inputs.cut ? "low" : "high",
       components: [
         { kind: "role", value: role, name: inputs.name },
         { kind: "text", value: inputs.name },

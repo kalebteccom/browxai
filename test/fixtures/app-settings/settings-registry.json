@@ -1,12 +1,12 @@
 {
   "version": 1,
   "counts": {
-    "total": 117,
+    "total": 123,
     "settable": 81,
     "hardLine": 12,
-    "notApp": 10,
+    "notApp": 16,
     "notASetting": 14,
-    "envVars": 113,
+    "envVars": 119,
     "configKeys": 17
   },
   "topLevelFileKeys": [

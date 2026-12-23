@@ -19,18 +19,41 @@ import { walk, type A11yNode, type StructuralContext } from "./a11y.js";
 const ROW_KEY_MAX = 80;
 const ROW_TEXT_MAX = 200;
 
-/** The uncut row key and text behind a context whose fields were cut, so a
- *  reader with a secrets mask masks before the cut (`maskedContext`). */
-const uncut = new WeakMap<StructuralContext, { rowKey?: string; rowText?: string }>();
+/** Characters of a row's text joined before the cut when nothing is masked: past
+ *  `ROW_TEXT_MAX`, with room for the whitespace that collapses. */
+const ROW_TEXT_READ = 800;
+/** The same window for a reader with a secrets mask, plus the mask's own slack. */
+const ROW_TEXT_MASK_READ = 4096;
 
-/** `ctx` with `rowKey` / `rowText` masked with `cut.mask` before they are cut.
- *  The context itself when nothing is registered or nothing was cut. */
+/** The row behind a context whose text is not the page's own: it was cut, or its
+ *  whitespace was collapsed. A reader with a secrets mask masks the page's text first
+ *  (`maskedContext`), since a value with a newline or two spaces in it no longer matches
+ *  after the collapse. It holds the row's place in the shared list of names. The row's
+ *  text is joined again when it is read, up to a bound, so a page cannot make each node
+ *  keep its own copy of a long row. */
+const changed = new WeakMap<StructuralContext, Row>();
+
+const collapse = (text: string): string => text.replace(/\s+/g, " ");
+
+/** `ctx` with `rowKey` / `rowText` masked with `cut.mask` before they are collapsed and
+ *  cut. The context itself when nothing is registered or its text is the page's own. */
 export function maskedContext(ctx: StructuralContext, cut: TextCut): StructuralContext {
-  const full = cut.mask ? uncut.get(ctx) : undefined;
-  if (!full) return ctx;
+  const { mask } = cut;
+  const row = mask ? changed.get(ctx) : undefined;
+  if (!mask || !row) return ctx;
+  // Masked again after the collapse, for a value the page wrote with extra whitespace.
+  const maskAndCollapse = (text: string): string => mask(collapse(mask(text)));
   const out: StructuralContext = { ...ctx };
-  if (full.rowKey) out.rowKey = clipMasked(full.rowKey, ROW_KEY_MAX, cut.mask, { marker: "…" });
-  if (full.rowText) out.rowText = clipMasked(full.rowText, ROW_TEXT_MAX, cut.mask, { marker: "…" });
+  const key = rowKeyOf(row);
+  if (key) out.rowKey = clipMasked(key, ROW_KEY_MAX, maskAndCollapse, { marker: "…" });
+  const read = readRowText(row, ROW_TEXT_MASK_READ + cut.slack);
+  if (read.text) {
+    out.rowText = clipMasked(read.text, ROW_TEXT_MAX, maskAndCollapse, {
+      marker: "…",
+      cut: read.cut,
+      slack: cut.slack,
+    });
+  }
   return out;
 }
 
@@ -47,127 +70,179 @@ const COLLECTION_ROLES = new Set(["table", "grid", "treegrid", "rowgroup", "list
 const ROW_ROLE = "row";
 const CELL_ROLES = new Set(["cell", "gridcell", "rowheader"]);
 
+/** One row, list item or card. Its visible names are `names[start..end)`: a
+ *  subtree is a contiguous run of the depth-first walk. */
+interface Row {
+  collection: string;
+  headers?: readonly string[];
+  names: readonly string[];
+  start: number;
+  end: number;
+  /** The key and text as shown, computed once and shared by every node in the row.
+   *  `differs` is set when they are not the page's own text. */
+  shown?: { rowKey?: string; rowText?: string; differs: boolean };
+}
+
+interface Cell {
+  /** The row the cell is a direct child of, if its parent is one. */
+  row?: Row;
+  index: number;
+}
+
+/** What a node hands down to its children. */
+interface Scope {
+  /** The row this node itself is. */
+  self?: Row;
+  /** Nearest `row` / `listitem`, the node included. */
+  row?: Row;
+  /** Nearest `row` / `listitem` / `article`, the node included. An article
+   *  counts as a row only under a `feed`. */
+  card?: Row;
+  inFeed: boolean;
+  cell?: Cell;
+  collection?: { role: string; headers?: readonly string[] };
+  /** Children visited so far, which is the next child's index. */
+  visited: number;
+}
+
 /**
  * Walk the tree once and tag each descendant of a recognised repeated
  * container with its structural context. Mutates nodes in place.
  *
  * Idempotent — re-running on the same tree produces the same annotations
  * (each node's `context` is overwritten with the freshly computed value).
+ *
+ * Linear in the number of nodes. The page decides how many nodes one row holds,
+ * and this runs synchronously on every snapshot, so nothing here may walk a row
+ * once per node in it.
  */
 export function annotateStructuralContext(tree: A11yNode): void {
-  const parents = new Map<A11yNode, A11yNode>();
-  const ancestors = new Map<A11yNode, A11yNode[]>();
-  ancestors.set(tree, []);
-  for (const { node } of walk(tree)) {
-    const chain = ancestors.get(node) ?? [];
-    for (const c of node.children) {
-      parents.set(c, node);
-      ancestors.set(c, [node, ...chain]);
+  const names: string[] = [];
+  const found: Array<{ node: A11yNode; row: Row; column?: string }> = [];
+  /** The scopes from the root down to the node being visited. */
+  const path: Scope[] = [];
+  const leaveTo = (depth: number): void => {
+    // bound: `path` loses one entry per pass and holds at most `MAX_WALK_DEPTH + 1`.
+    while (path.length > depth) {
+      const left = path.pop()!;
+      if (left.self) left.self.end = names.length;
     }
-  }
-
-  // Pre-compute column headers per collection root. Look for the first child
-  // row whose cells are all `role=columnheader` — that's the header row.
-  const columnHeadersByRoot = new Map<A11yNode, string[]>();
-  for (const { node: root } of walk(tree)) {
-    if (!COLLECTION_ROLES.has(root.role)) continue;
-    const headerRow = findHeaderRow(root);
-    if (!headerRow) continue;
-    columnHeadersByRoot.set(
-      root,
-      headerRow.children.filter((c) => c.role === "columnheader").map((c) => (c.name ?? "").trim()),
-    );
-  }
-
-  for (const { node } of walk(tree)) {
-    const chain = ancestors.get(node);
-    if (!chain) continue;
-    const row = findRowContainer(node, chain);
-    if (!row) continue;
-    node.context = buildStructuralContext(node, chain, row, parents, columnHeadersByRoot);
-  }
-}
-
-/** Resolve the column header for `node` within `row` — index the node's cell
- *  ancestor (or the node itself) against the collection root's header list. */
-function resolveColumn(
-  node: A11yNode,
-  chain: A11yNode[],
-  row: A11yNode,
-  collectionRoot: A11yNode | undefined,
-  columnHeadersByRoot: Map<A11yNode, string[]>,
-): string | undefined {
-  if (!collectionRoot || !columnHeadersByRoot.has(collectionRoot)) return undefined;
-  const headers = columnHeadersByRoot.get(collectionRoot)!;
-  const cellAncestor =
-    chain.find((a) => CELL_ROLES.has(a.role)) ?? (CELL_ROLES.has(node.role) ? node : undefined);
-  if (!cellAncestor) return undefined;
-  const idx = row.children.indexOf(cellAncestor);
-  return idx >= 0 && idx < headers.length ? headers[idx] || undefined : undefined;
-}
-
-/** Build the `StructuralContext` for a node inside a resolved row container. */
-function buildStructuralContext(
-  node: A11yNode,
-  chain: A11yNode[],
-  row: A11yNode,
-  parents: Map<A11yNode, A11yNode>,
-  columnHeadersByRoot: Map<A11yNode, string[]>,
-): StructuralContext {
-  const collectionRoot = nearestCollectionRoot(row, parents);
-  const ctx: StructuralContext = {
-    collection: collectionRoot ? collectionRoot.role : `${row.role}-list`,
   };
-  const rowKey = firstNonEmptyName(row);
-  const column = resolveColumn(node, chain, row, collectionRoot, columnHeadersByRoot);
-  const rowText = collectVisibleText(row);
-  if (rowKey) ctx.rowKey = clipMasked(rowKey, ROW_KEY_MAX, null, { marker: "…" });
-  if (column) ctx.column = column;
-  if (rowText) ctx.rowText = clipMasked(rowText, ROW_TEXT_MAX, null, { marker: "…" });
-  if ((rowKey && ctx.rowKey !== rowKey) || (rowText && ctx.rowText !== rowText)) {
-    uncut.set(ctx, { rowKey, rowText });
+
+  for (const { node, depth } of walk(tree)) {
+    leaveTo(depth);
+    const parent = path.at(-1) ?? { inFeed: false, visited: 0 };
+    const own: Cell | undefined = CELL_ROLES.has(node.role)
+      ? { row: parent.self, index: parent.visited }
+      : undefined;
+    parent.visited++;
+    const scope = scopeFor(node, parent, own, names);
+    path.push(scope);
+
+    const row = parent.inFeed ? scope.card : scope.row;
+    if (row) found.push({ node, row, column: columnOf(parent.cell ?? own, row) });
+
+    const name = (node.name ?? "").trim();
+    if (name) names.push(name);
   }
+  leaveTo(0);
+
+  for (const { node, row, column } of found) node.context = buildStructuralContext(row, column);
+}
+
+function scopeFor(
+  node: A11yNode,
+  parent: Scope,
+  own: Cell | undefined,
+  names: readonly string[],
+): Scope {
+  const isRow = node.role === ROW_ROLE || node.role === "listitem";
+  const isCard = isRow || node.role === "article";
+  const self: Row | undefined = isCard
+    ? {
+        collection: parent.collection?.role ?? `${node.role}-list`,
+        headers: parent.collection?.headers,
+        names,
+        start: names.length,
+        end: names.length,
+      }
+    : undefined;
+  return {
+    self,
+    row: isRow ? self : parent.row,
+    card: self ?? parent.card,
+    inFeed: parent.inFeed || node.role === "feed",
+    cell: own ?? parent.cell,
+    collection: COLLECTION_ROLES.has(node.role)
+      ? { role: node.role, headers: headersOf(node) }
+      : parent.collection,
+    visited: 0,
+  };
+}
+
+/** Column headers of a collection root: the names in the first child row that
+ *  holds `role=columnheader` cells. */
+function headersOf(root: A11yNode): string[] | undefined {
+  return findHeaderRow(root)
+    ?.children.filter((c) => c.role === "columnheader")
+    .map((c) => (c.name ?? "").trim());
+}
+
+/** The column header for a node in `row`: its cell's index among the row's
+ *  children against the collection root's header list. */
+function columnOf(cell: Cell | undefined, row: Row): string | undefined {
+  if (!row.headers || !cell || cell.row !== row) return undefined;
+  return row.headers[cell.index] || undefined;
+}
+
+function buildStructuralContext(row: Row, column: string | undefined): StructuralContext {
+  const { rowKey, rowText, differs } = (row.shown ??= shownRow(row));
+  const ctx: StructuralContext = { collection: row.collection };
+  if (rowKey) ctx.rowKey = rowKey;
+  if (column) ctx.column = column;
+  if (rowText) ctx.rowText = rowText;
+  if (differs) changed.set(ctx, row);
   return ctx;
 }
 
-function findRowContainer(node: A11yNode, ancestorChain: A11yNode[]): A11yNode | undefined {
-  // `node` itself qualifies if it's a row/listitem — agents often act on the row.
-  if (node.role === ROW_ROLE || node.role === "listitem" || isArticleInFeed(node, ancestorChain)) {
-    return node;
-  }
-  for (const a of ancestorChain) {
-    if (a.role === ROW_ROLE) return a;
-    if (a.role === "listitem") return a;
-    if (isArticleInFeed(a, ancestorChain)) return a;
-  }
-  return undefined;
+function shownRow(row: Row): NonNullable<Row["shown"]> {
+  const key = rowKeyOf(row);
+  const read = readRowText(row, ROW_TEXT_READ);
+  const rowText = clipMasked(read.text, ROW_TEXT_MAX, collapse, { marker: "…", cut: read.cut });
+  return {
+    rowKey: key && clipMasked(key, ROW_KEY_MAX, collapse, { marker: "…" }),
+    rowText,
+    differs: rowText !== read.text || (key?.length ?? 0) > ROW_KEY_MAX,
+  };
 }
 
-function isArticleInFeed(node: A11yNode, chain: A11yNode[]): boolean {
-  if (node.role !== "article") return false;
-  // Only treat `article` as a row when the chain shows a `feed` ancestor —
-  // otherwise a standalone article isn't a repeated container.
-  return chain.some((a) => a.role === "feed");
+/** The first non-empty name in the row. */
+function rowKeyOf(row: Row): string | undefined {
+  return row.start < row.end ? row.names[row.start] : undefined;
 }
 
-function nearestCollectionRoot(
-  row: A11yNode,
-  parents: Map<A11yNode, A11yNode>,
-): A11yNode | undefined {
-  let cur: A11yNode | undefined = parents.get(row);
-  while (cur) {
-    if (COLLECTION_ROLES.has(cur.role)) return cur;
-    cur = parents.get(cur);
+/** The row's names joined with spaces, their own whitespace as the page wrote it, from
+ *  at most `limit` characters of them. `cut` is set when the row holds more. */
+function readRowText(row: Row, limit: number): { text: string; cut: boolean } {
+  const parts: string[] = [];
+  let left = limit;
+  let cut = false;
+  // bound: `left` drops on every pass and the loop ends once it is used up.
+  for (let i = row.start; i < row.end && !cut; i++) {
+    const name = row.names[i]!;
+    if (left > 0) parts.push(name.slice(0, left));
+    cut = name.length > left;
+    left -= name.length + 1;
   }
-  return undefined;
+  return { text: parts.join(" "), cut };
 }
 
 function findHeaderRow(root: A11yNode): A11yNode | undefined {
   // Search at most two levels deep for a row whose children are all
   // `columnheader`s (skip nested rowgroups gracefully).
   const queue: Array<{ node: A11yNode; depth: number }> = [{ node: root, depth: 0 }];
-  while (queue.length) {
-    const { node, depth } = queue.shift()!;
+  // bound: two levels of children under `root`, each queued once.
+  for (const { node, depth } of queue) {
     if (node.role === ROW_ROLE && node.children.some((c) => c.role === "columnheader")) {
       return node;
     }
@@ -176,22 +251,4 @@ function findHeaderRow(root: A11yNode): A11yNode | undefined {
     }
   }
   return undefined;
-}
-
-function firstNonEmptyName(row: A11yNode): string | undefined {
-  for (const { node } of walk(row)) {
-    const n = (node.name ?? "").trim();
-    if (n) return n;
-  }
-  return undefined;
-}
-
-function collectVisibleText(node: A11yNode): string {
-  const parts: string[] = [];
-  for (const { node: n } of walk(node)) {
-    const name = (n.name ?? "").trim();
-    if (name) parts.push(name);
-  }
-  const joined = parts.join(" ").replace(/\s+/g, " ").trim();
-  return joined;
 }
