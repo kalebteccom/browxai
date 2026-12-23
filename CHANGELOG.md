@@ -15,6 +15,7 @@ surface" covers.
 
 ### Changed
 
+- A `choose` `await_human` with more than 32 choices returns `omittedChoices`, and the panel on the page says how many options it left out. The panel dropped them without saying so.
 - With more than three choices, the `await_human` panel opens on `Choose one` and `Send answer` stays off until the person picks. It preselected the first choice.
 - The replay player also keeps the speed and `Skip idle` in the URL fragment.
 - Clicking a step in the replay player shows the page after that step, and clicking it again keeps it there. The step's details have buttons for the page before and after. Before, the first click showed the page before the step and a second click switched to the page after.

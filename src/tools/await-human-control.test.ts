@@ -37,6 +37,7 @@ describe("controlSpec", () => {
     );
     expect(spec.choices).toHaveLength(32);
     expect(spec.strings.pick).not.toBe("");
+    expect(spec.strings.omitted).toContain("8");
     expect(spec.choices[0]!.length).toBe(100);
   });
 

@@ -110,6 +110,7 @@ export const HUMAN_CONTROL_BUILD_FN = function (): HumanControlBuild {
       s.choices.forEach((c, i) => row.append(button(c, "choice", i, false)));
     } else if (s.kind === "choose") {
       panel.append(chooser(nodes, s));
+      if (s.strings.omitted) panel.append(el("p", "notice", s.strings.omitted));
       const send = button(t.ok, "ok", 0, true);
       send.setAttribute("disabled", "");
       nodes.select!.addEventListener("change", () => send.removeAttribute("disabled"));

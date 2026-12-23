@@ -24,6 +24,7 @@ import { DETECTION_COUNTDOWN_MS } from "../helper/human-detection.js";
 import { mintControlTag } from "../helper/human-control-filter.js";
 import type { HumanControlKind, HumanControlSpec } from "../helper/human-control-types.js";
 import { HUMAN_CONTROL_CSS } from "../helper/human-control-style.js";
+import { MAX_CHOICES } from "../helper/operator-frames.js";
 import { resolveLang } from "../i18n/locale.js";
 import { createTranslator } from "../i18n/translate.js";
 import { log } from "../util/logging.js";
@@ -34,7 +35,6 @@ export const CONTROL_ARM_MS = 600;
 /** How long a counted click waits for the visibility observer before it sends. */
 const CONTROL_SETTLE_MS = 250;
 const MAX_PROMPT_CHARS = 500;
-const MAX_CHOICES = 32;
 const MAX_CHOICE_CHARS = 100;
 
 export interface ControlAsk {
@@ -43,6 +43,17 @@ export interface ControlAsk {
   choices?: string[];
   secret: boolean;
   ticket: string;
+}
+
+/** The `omittedChoices` field of an `await_human` result: how many choices the
+ *  panel and the operator app leave out of a `choose` list longer than they
+ *  draw. Empty when both show the whole list. */
+export function omittedChoices(
+  kind: string,
+  choices: readonly string[] | undefined,
+): { omittedChoices?: number } {
+  const over = kind === "choose" ? (choices?.length ?? 0) - MAX_CHOICES : 0;
+  return over > 0 ? { omittedChoices: over } : {};
 }
 
 /** One line of plain text: control characters and runs of space become one
@@ -78,6 +89,7 @@ export function controlSpec(
   const notice = ask.secret
     ? t("prompt.human.control.notice.secret", { world: `"${world}"`, call })
     : t("prompt.human.control.notice.input");
+  const { omittedChoices: left } = omittedChoices(ask.kind, ask.choices);
   return {
     tag: mintControlTag(),
     kind: ask.kind,
@@ -100,6 +112,7 @@ export function controlSpec(
       ok: t("prompt.human.control.button.ok"),
       choice: t("prompt.human.control.choice"),
       pick: t("prompt.human.control.pick"),
+      omitted: left ? t("prompt.human.control.omitted", { count: left }) : "",
       field: t("prompt.human.control.field"),
       notice,
       clickAgain: t("prompt.human.control.click-again"),

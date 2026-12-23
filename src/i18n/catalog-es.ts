@@ -1827,6 +1827,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "prompt.human.control.button.ok": "Enviar respuesta",
   "prompt.human.control.choice": "Opción",
   "prompt.human.control.pick": "Elige una",
+  "prompt.human.control.omitted": "Opciones sin mostrar: {count}",
   "prompt.human.control.field": "Tu respuesta",
   "prompt.human.control.notice.input":
     "Esta página puede ver lo que escribes aquí. No escribas una contraseña.",

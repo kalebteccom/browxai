@@ -207,3 +207,25 @@ describe("await_human secret: the frame and the answer", () => {
     expect(secrets.names()).toEqual([]);
   });
 });
+
+describe("await_human choose: a list longer than a person is shown", () => {
+  const list = (n: number): string[] => Array.from({ length: n }, (_, i) => `option ${i}`);
+
+  it("reports how many choices were left out", async () => {
+    const { call } = setup({ secretsOn: false, answer: 3 });
+    const out = await call({ kind: "choose", prompt: "pick", choices: list(40) });
+    expect(out).toMatchObject({ value: 3, omittedChoices: 8 });
+  });
+
+  it("says nothing when every choice is shown", async () => {
+    const { call } = setup({ secretsOn: false, answer: 3 });
+    const out = await call({ kind: "choose", prompt: "pick", choices: list(32) });
+    expect(out).not.toHaveProperty("omittedChoices");
+  });
+
+  it("reports them on a wait the person aborted", async () => {
+    const { call } = setup({ secretsOn: false, decision: "abort" });
+    const out = await call({ kind: "choose", prompt: "pick", choices: list(33) });
+    expect(out).toMatchObject({ aborted: true, omittedChoices: 1 });
+  });
+});
