@@ -1183,7 +1183,7 @@ describePlayer("replay player keystone — capture with browxai, review with bro
   );
 
   it(
-    "keeps the open tab, the time and the filters in the URL across a reload",
+    "keeps the open tab, the time and the filters across a reload",
     async () => {
       const { page, done } = await openPlayerPage(playerUrl);
       const view = (): Promise<unknown> =>

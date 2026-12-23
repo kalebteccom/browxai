@@ -2,7 +2,7 @@
 // The list-with-details view the network and console panels share: a toolbar
 // with a text filter and one choice, the rows up to the playhead, and a pane
 // with the selected row in full. A panel supplies what its rows are and how one
-// is drawn. The filters are kept in the URL through `ViewState`.
+// is drawn. The filters are kept through `ViewState`: the choice in the URL, typed text in `history.state`.
 
 import { arrowKeysBetween, el, scrollWithin } from "../dom.js";
 import type { ViewKey, ViewState } from "../view-state.js";
