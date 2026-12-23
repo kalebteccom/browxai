@@ -234,8 +234,8 @@ describe("the HARs an exit leaves unscrubbed", () => {
 
 describe("SIGNAL_EXIT_BOUND_MS", () => {
   /** Page calls one teardown can wait for, one after another: trace, coverage,
-   *  replay DOM stream, human control, binding, live view, and up to three for
-   *  the egress guard. */
+   *  replay DOM stream, human control, binding, live view, the session's own CDP
+   *  session, and two for the egress guard. */
   const PAGE_CALLS = 9;
   const BROWSER_CLOSE_MS = 5_000;
 

@@ -366,10 +366,11 @@ export class BrowxBridge {
     const sessions = [...this.channels.values()].map((c) => c.cdp);
     this.channels.clear();
     await Promise.all(
-      sessions.map(async (cdp) => {
-        await teardownCall(cdp.send("Runtime.removeBinding", { name: this.binding }));
-        await cdp.detach().catch(() => undefined);
-      }),
+      sessions.flatMap((cdp) => [
+        // Sent in this order, so the binding is gone before the session is.
+        teardownCall(cdp.send("Runtime.removeBinding", { name: this.binding })),
+        teardownCall(cdp.detach()),
+      ]),
     );
   }
 

@@ -2,10 +2,12 @@ import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BrowserContext, Page } from "playwright-core";
+import type { Browser, BrowserContext, CDPSession, Page } from "playwright-core";
+import { TEARDOWN_PAGE_CALL_MS } from "../util/deadline.js";
 import {
   buildIncognitoLaunchOptions,
   buildManagedLaunch,
+  finalizeIncognitoSession,
   finalizeManagedSession,
 } from "./launch-options.js";
 
@@ -87,5 +89,28 @@ describe("finalizeManagedSession with a storage state the browser refuses", () =
       ),
     ).rejects.toThrow("invalid cookie");
     expect(close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("closing a session whose page never answers the CDP detach", () => {
+  it.each(["managed", "incognito"] as const)("%s: the browser still closes", async (mode) => {
+    vi.useFakeTimers();
+    try {
+      const page = {} as Page;
+      const cdp = { detach: () => new Promise(() => undefined) } as unknown as CDPSession;
+      const close = vi.fn(async () => undefined);
+      const context = { close } as unknown as BrowserContext;
+      const browser = { close: async () => undefined } as unknown as Browser;
+      const session =
+        mode === "managed"
+          ? await finalizeManagedSession("chromium", {}, "/tmp/profile", { context, page, cdp })
+          : finalizeIncognitoSession("chromium", { browser, context, page, cdp });
+      const closed = session.close();
+      await vi.advanceTimersByTimeAsync(TEARDOWN_PAGE_CALL_MS);
+      await closed;
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

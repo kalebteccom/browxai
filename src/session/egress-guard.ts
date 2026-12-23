@@ -367,7 +367,7 @@ class Guard {
       await parent.send("Target.detachFromTarget", { sessionId }).catch(() => undefined);
     }
     this.children.clear();
-    for (const s of this.sessions) await s.detach().catch(() => undefined);
+    await Promise.all(this.sessions.map((s) => teardownCall(s.detach())));
     this.sessions.length = 0;
     this.armed.clear();
     this.owned.clear();
@@ -493,7 +493,7 @@ export async function installEgressGuard(
     context.off("response", onResponse);
     context.off("page", onPage);
     await guard.dispose();
-    for (const s of scripts) await teardownCall(s.dispose());
+    await Promise.all(scripts.map((s) => teardownCall(s.dispose())));
   };
   try {
     if (target.cdp && first) fromBrowser = await preflightFromBrowser(guard, first);

@@ -29,6 +29,24 @@ describe("BrowxBridge — detach state", () => {
     }
   });
 
+  it("detach() ends when the page never answers the CDP detach either", async () => {
+    vi.useFakeTimers();
+    try {
+      const b = new BrowxBridge();
+      const never = () => new Promise(() => undefined);
+      (b as unknown as { channels: Map<unknown, unknown> }).channels.set(
+        {},
+        { cdp: { send: never, detach: never } },
+      );
+      const ended = vi.fn();
+      void b.detach().then(ended);
+      await vi.advanceTimersByTimeAsync(TEARDOWN_PAGE_CALL_MS);
+      expect(ended).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each<[string, boolean, "respond" | "proceed", RegExp]>([
     // An unattached bridge stands in for an engine without CDP: there is no
     // isolated world to answer from, so a caller must not be left waiting.

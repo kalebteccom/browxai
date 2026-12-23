@@ -11,6 +11,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { CDPSession, Page } from "playwright-core";
+import { teardownCall } from "../util/deadline.js";
 import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 import {
@@ -157,7 +158,7 @@ export function finalizeAttachedSession(
       log.info(
         "session.byob: detaching, and the browser stays open because browxai does not own it",
       );
-      await cdp.detach().catch(() => undefined);
+      await teardownCall(cdp.detach());
       await releaseTarget(attachLeases, sessionId, target);
       await release();
     },

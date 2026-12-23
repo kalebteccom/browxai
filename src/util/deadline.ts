@@ -103,7 +103,9 @@ export const TEARDOWN_PAGE_CALL_MS = 1_000;
 
 /** Wait for a clean-up call the page has to answer, such as removing a CDP
  *  binding, for at most `TEARDOWN_PAGE_CALL_MS`. A page stuck in a loop never
- *  answers, and the close that follows ends the call anyway. Never throws. */
+ *  answers, and the close that follows ends the call anyway. Detaching a page's CDP
+ *  session is such a call: Playwright first sends the page
+ *  `Runtime.runIfWaitingForDebugger` and waits for the answer. Never throws. */
 export async function teardownCall(p: Promise<unknown>): Promise<void> {
   await withDeadline(p, TEARDOWN_PAGE_CALL_MS, "teardown").catch(() => undefined);
 }

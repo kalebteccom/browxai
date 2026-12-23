@@ -16,6 +16,7 @@ import type {
   CDPSession,
   Page,
 } from "playwright-core";
+import { teardownCall } from "../util/deadline.js";
 import { log } from "../util/logging.js";
 import { orClose } from "../util/or-close.js";
 import { resolveWorkspace } from "../util/workspace.js";
@@ -157,7 +158,7 @@ export async function finalizeManagedSession(
       if (closed) return;
       closed = true;
       log.info("session.managed: closing");
-      if (cdpHandle) await cdpHandle.detach().catch(() => undefined);
+      if (cdpHandle) await teardownCall(cdpHandle.detach());
       await context.close().catch(() => undefined);
     },
   };
@@ -250,7 +251,7 @@ export function finalizeIncognitoSession(
       if (closed) return;
       closed = true;
       log.info("session.incognito: closing (ephemeral context + browser discarded)");
-      if (cdpHandle) await cdpHandle.detach().catch(() => undefined);
+      if (cdpHandle) await teardownCall(cdpHandle.detach());
       await context.close().catch(() => undefined);
       await browser?.close().catch(() => undefined);
     },
