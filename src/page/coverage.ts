@@ -170,10 +170,11 @@ export class CoverageTrackerState {
     } catch {
       cssRaw = { ruleUsage: [] };
     }
+    const headers = this.cssHeaders;
     await this.stopInternal(cdp);
     return {
       jsCoverage: parseJsCoverage(jsRaw.result ?? []),
-      cssCoverage: parseCssCoverage(cssRaw.ruleUsage ?? [], this.cssHeaders),
+      cssCoverage: parseCssCoverage(cssRaw.ruleUsage ?? [], headers),
       durationMs,
     };
   }
@@ -198,6 +199,8 @@ export class CoverageTrackerState {
       }
       this.onStyleSheetAdded = null;
     }
+    // One entry per stylesheet the page added, of no use once the run ends.
+    this.cssHeaders = new Map();
     this.running = false;
   }
 }

@@ -14,6 +14,7 @@ import type {
   ToolResponse,
 } from "./host.js";
 import type { CaptureResult } from "../page/capture-substrate.js";
+import { watchMutations } from "../page/mutation-watch.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { errorResultWithEstimate, jsonResult } from "./json-result.js";
 import { withHumanControlHidden } from "../helper/human-control.js";
@@ -21,8 +22,6 @@ import { withHumanControlHidden } from "../helper/human-control.js";
 type CapturePage = ReturnType<typeof requirePage>;
 type CaptureCdp = ReturnType<typeof requireCdp>;
 type OnTrigger = "navigation" | "console-error" | "network-mutation" | "dialog";
-
-const MUTATION_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 /** Subscribe the requested trigger to its event surface, accumulating disposers.
  *  Each branch wires the no-arg `onFire` signal the screenshot controller wants. */
@@ -49,25 +48,7 @@ function subscribeOnTrigger(
     disposers.push(() => page.off("console", onConsole as (m: unknown) => void));
     disposers.push(() => page.off("pageerror", onPageError));
   } else if (trigger === "network-mutation") {
-    // Fire only on write-shaped 2xx responses (NetworkTap's heuristic). CDP
-    // Network is usually already enabled; a second enable is a no-op.
-    const pending = new Map<string, string>();
-    const onRequest = (e2: { requestId: string; request: { method: string } }) => {
-      pending.set(e2.requestId, e2.request.method);
-    };
-    const onResponse = (e2: { requestId: string; response: { status: number } }) => {
-      const method = pending.get(e2.requestId);
-      if (!method) return;
-      if (MUTATION_METHODS.has(method) && e2.response.status >= 200 && e2.response.status < 300) {
-        onFire();
-      }
-      pending.delete(e2.requestId);
-    };
-    void cdp.send("Network.enable").catch(() => undefined);
-    cdp.on("Network.requestWillBeSent", onRequest);
-    cdp.on("Network.responseReceived", onResponse);
-    disposers.push(() => cdp.off("Network.requestWillBeSent", onRequest));
-    disposers.push(() => cdp.off("Network.responseReceived", onResponse));
+    disposers.push(watchMutations(cdp, onFire));
   } else if (trigger === "dialog") {
     const onDialog = () => onFire();
     page.on("dialog", onDialog);
