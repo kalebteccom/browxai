@@ -126,9 +126,16 @@ export function sealWorkspace(
   report.snapshots.failed += leftovers.failures.length;
   const snapDir = join(workspaceRoot, "profile-snapshots");
   const isSnapshot = (n: string): boolean =>
-    isSafeName(n) && parseSealLeftover(n) === null && lstatSync(join(snapDir, n)).isDirectory();
+    isSafeName(n) &&
+    parseSealLeftover(n) === null &&
+    (isLink(join(snapDir, n)) || lstatSync(join(snapDir, n)).isDirectory());
   for (const name of listNames(snapDir, isSnapshot)) {
     try {
+      // The files behind a link would stay in clear, so it cannot go unsaid.
+      if (isLink(join(snapDir, name)))
+        throw new Error(
+          "it is a symbolic link, so it was left as it is. Replace it with the directory",
+        );
       tally(report.snapshots, sealSnapshot(workspaceRoot, name, key));
     } catch (e) {
       report.snapshots.failed += 1;

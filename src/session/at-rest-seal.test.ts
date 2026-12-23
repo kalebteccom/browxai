@@ -96,6 +96,20 @@ describe("sealWorkspace", () => {
     expect(readFileSync(target, "utf8")).toBe(STATE);
   });
 
+  it("reports a snapshot directory that is a link and leaves it", () => {
+    const target = join(ws, "elsewhere");
+    mkdirSync(target);
+    writeFileSync(join(target, "Cookies"), COOKIE);
+    mkdirSync(join(ws, "profile-snapshots"));
+    const link = join(ws, "profile-snapshots", "linked");
+    symlinkSync(target, link, "dir");
+    const r = sealWorkspace(ws, loadAtRestKeyring({ BROWX_AT_REST_KEY_FILE: makeKey("k") }));
+    expect(r.snapshots).toEqual({ sealed: 0, already: 0, otherKey: 0, failed: 1 });
+    expect(r.failures[0]).toContain('snapshot "linked": it is a symbolic link');
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(target, "Cookies"), "utf8")).toBe(COOKIE);
+  });
+
   it("counts a slot under an old key and leaves it", () => {
     const oldKey = makeKey("old");
     vi.stubEnv("BROWX_AT_REST_KEY_FILE", oldKey);
