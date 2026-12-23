@@ -31,6 +31,7 @@ public sealed partial class AdvancedPane : UserControl
     private SettingsEditSession? _session;
     private AdvancedPaneSnapshot? _advSnapshot;
     private nint _parentHwnd;
+    private bool _transferBusy;
 
     public event Action? PendingStateChanged;
     public event Action? OpenTpmResetRequested;
@@ -99,8 +100,8 @@ public sealed partial class AdvancedPane : UserControl
         var canEdit = _advSnapshot.CanMutateSettings && !_snapshot.IsFallbackRead;
         TpmResetCard.Visibility = _advSnapshot.ShowDeleteBothTpmReset ? Visibility.Visible : Visibility.Collapsed;
         OpenTpmResetButton.IsEnabled = canEdit;
-        ExportButton.IsEnabled = canEdit;
-        ImportButton.IsEnabled = canEdit;
+        ExportButton.IsEnabled = canEdit && !_transferBusy;
+        ImportButton.IsEnabled = canEdit && !_transferBusy;
         AdoptAllButton.IsEnabled = canEdit && _advSnapshot.Rows.Any(r => r.CanAdopt);
 
         if (_advSnapshot.SettingsFile is { } meta)
@@ -251,10 +252,20 @@ public sealed partial class AdvancedPane : UserControl
         if (staged > 0) PendingStateChanged?.Invoke();
     }
 
+    private void SetTransferBusy(bool busy)
+    {
+        _transferBusy = busy;
+        var canEdit = _advSnapshot?.CanMutateSettings == true && _snapshot is { IsFallbackRead: false };
+        ExportButton.IsEnabled = canEdit && !busy;
+        ImportButton.IsEnabled = canEdit && !busy;
+    }
+
     private async void OnExportClick(object sender, RoutedEventArgs e)
     {
+        if (_transferBusy) return;
         try
         {
+            SetTransferBusy(true);
             if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead)
             {
                 FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
@@ -287,12 +298,15 @@ public sealed partial class AdvancedPane : UserControl
         {
             FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "export-write-failed");
         }
+        finally { SetTransferBusy(false); }
     }
 
     private async void OnImportClick(object sender, RoutedEventArgs e)
     {
+        if (_transferBusy) return;
         try
         {
+            SetTransferBusy(true);
             if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead)
             {
                 FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
@@ -331,6 +345,7 @@ public sealed partial class AdvancedPane : UserControl
         {
             ShowImportFailed("invalid-import");
         }
+        finally { SetTransferBusy(false); }
     }
 
     private void ShowImportFailed(string code) =>

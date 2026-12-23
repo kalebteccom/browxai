@@ -41,6 +41,7 @@ public sealed partial class GeneralSettingsPane : UserControl
     private bool _languageSwitchAllowed = true;
 
     public event Action<bool>? BusyChanged;
+    public event Action<Func<SettingsHostSnapshot, SettingsHostSnapshot>>? SnapshotChanged;
 
     public GeneralSettingsPane(ISettingsHostBridge bridge)
     {
@@ -235,6 +236,7 @@ public sealed partial class GeneralSettingsPane : UserControl
             var res = await _bridge.InstallOrRepairCommandLinkAsync();
             var fresh = await _bridge.LoadSnapshotAsync();
             _snapshot = fresh;
+            SnapshotChanged?.Invoke(s => s with { CommandInspection = fresh.CommandInspection });
             string feedback;
             bool isWarningOrError;
             if (res.Ok)
@@ -290,6 +292,7 @@ public sealed partial class GeneralSettingsPane : UserControl
             var res = await _bridge.UninstallCommandLinkAsync();
             var fresh = await _bridge.LoadSnapshotAsync();
             _snapshot = fresh;
+            SnapshotChanged?.Invoke(s => s with { CommandInspection = fresh.CommandInspection });
             var feedback = res.Ok
                 ? LocalizedAppStrings.Render(_strings, "windows.wizard.command.removed")
                 : (res.ErrorCode == "shim-remove-partial"
@@ -360,6 +363,7 @@ public sealed partial class GeneralSettingsPane : UserControl
             SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
             var result = await _bridge.ApplyStartupToggleAsync(desiredEnabled, _parentHwnd);
             _snapshot = _snapshot with { StartupState = result.ResultingState };
+            SnapshotChanged?.Invoke(s => s with { StartupState = result.ResultingState });
             if (result.Succeeded)
             {
                 SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);

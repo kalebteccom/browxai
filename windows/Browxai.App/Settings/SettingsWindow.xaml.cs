@@ -116,6 +116,13 @@ public sealed partial class SettingsWindow : Window
         _healthPane.ReloadRequested += () => ObserveUiTask(RefreshNonEditSnapshotAsync());
         _healthPane.BusyChanged += OnPaneBusyChanged;
 
+        // Panes that write outside the edit session patch the shared snapshot, so a later rebind
+        // (Discard, language switch, another pane) does not restore the pre-write state.
+        void PatchSnapshot(Func<SettingsHostSnapshot, SettingsHostSnapshot> patch)
+        {
+            if (_snapshot is not null) _snapshot = patch(_snapshot);
+        }
+
         _capabilitiesPane = new CapabilitiesPane(_bridge);
         _capabilitiesPane.PendingStateChanged += UpdatePendingBar;
         _capabilitiesPane.ReloadRequested += () => ObserveUiTask(RefreshNonEditSnapshotAsync());
@@ -157,13 +164,20 @@ public sealed partial class SettingsWindow : Window
 
         _mcpClientsPane = new McpClientsPane(_bridge);
         _mcpClientsPane.BusyChanged += OnPaneBusyChanged;
+        _mcpClientsPane.SnapshotChanged += PatchSnapshot;
 
         _generalSettingsPane = new GeneralSettingsPane(_bridge);
         _generalSettingsPane.BusyChanged += OnPaneBusyChanged;
+        _generalSettingsPane.SnapshotChanged += PatchSnapshot;
         _generalSettingsPane.SetLanguageSwitchEnabled(!IsAnyPaneBusy);
 
         _advancedPane = new AdvancedPane(_bridge);
-        _advancedPane.PendingStateChanged += UpdatePendingBar;
+        // Import and Adopt stage values owned by other panes, so every pane rebinds from the session.
+        _advancedPane.PendingStateChanged += () =>
+        {
+            BindActivePanes();
+            UpdatePendingBar();
+        };
         _advancedPane.OpenTpmResetRequested += () => ObserveUiTask(OpenTpmResetDialogAsync());
         _advancedPane.ApplyRequested += () => ObserveUiTask(OpenApplyDialogAsync());
         _advancedPane.ConfirmDiscardBeforeImportAsync = ConfirmDiscardUnsavedChangesAsync;
@@ -223,7 +237,7 @@ public sealed partial class SettingsWindow : Window
     }
 
     public Task ReloadSnapshotIfCleanAsync() =>
-        _session is { HasPendingChanges: true } ? Task.CompletedTask : ReloadSnapshotAsync();
+        _session is { HasPendingChanges: true } ? Task.CompletedTask : RefreshNonEditSnapshotAsync();
 
     public async Task RefreshNonEditSnapshotAsync()
     {
@@ -258,6 +272,7 @@ public sealed partial class SettingsWindow : Window
         {
             UpdateFallbackBanner(isFallback: true);
             StatusBannerText.Text = LocalizedAppStrings.Render(_strings, "settings-write.file-unusable");
+            _healthPane.CompleteRefresh();
         }
     }
 
@@ -499,13 +514,17 @@ public sealed partial class SettingsWindow : Window
         try
         {
             if (!await ConfirmDiscardUnsavedChangesAsync()) return;
-            StatusBannerText.Text = string.Empty;
+            var loading = LocalizedAppStrings.Render(_strings, "windows.settings.common.loading");
+            ReloadButton.IsEnabled = false;
+            StatusBannerText.Text = loading;
             await ReloadSnapshotAsync();
+            if (StatusBannerText.Text == loading) StatusBannerText.Text = string.Empty;
         }
         catch (Exception)
         {
             StatusBannerText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "file-read-failed");
         }
+        finally { ReloadButton.IsEnabled = true; }
     }
 
     private void OnDiscardClick(object sender, RoutedEventArgs e)

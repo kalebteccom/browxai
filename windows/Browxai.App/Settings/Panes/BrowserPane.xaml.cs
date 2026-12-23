@@ -46,6 +46,7 @@ public sealed partial class BrowserPane : UserControl
     private SettingsEditSession? _session;
     private bool _suppressEvents;
     private bool _storeWriteBusy;
+    private readonly Dictionary<TextBox, string> _boundDrafts = new();
 
     public event Action? PendingStateChanged;
     public event Action? ReloadRequested;
@@ -278,20 +279,32 @@ public sealed partial class BrowserPane : UserControl
 
             var storeCanEdit = canEdit && !_storeWriteBusy;
             var sv = snapshot.StoreOnlyValues;
-            _timeoutBox.Text = sv.ActionTimeoutMs?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
-            _deviceBox.Text = sv.DefaultDevice ?? string.Empty;
-            _vpWidthBox.Text = sv.DefaultViewportWidth?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
-            _vpHeightBox.Text = sv.DefaultViewportHeight?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+            BindDraft(_timeoutBox, sv.ActionTimeoutMs?.ToString(CultureInfo.InvariantCulture));
+            BindDraft(_deviceBox, sv.DefaultDevice);
+            BindDraft(_vpWidthBox, sv.DefaultViewportWidth?.ToString(CultureInfo.InvariantCulture));
+            BindDraft(_vpHeightBox, sv.DefaultViewportHeight?.ToString(CultureInfo.InvariantCulture));
 
-            _timeoutBox.IsEnabled = storeCanEdit;
-            _saveTimeoutBtn.IsEnabled = storeCanEdit;
-            _deviceBox.IsEnabled = storeCanEdit;
-            _saveDeviceBtn.IsEnabled = storeCanEdit;
-            _vpWidthBox.IsEnabled = storeCanEdit;
-            _vpHeightBox.IsEnabled = storeCanEdit;
-            _saveViewportBtn.IsEnabled = storeCanEdit;
+            SetStoreControlsEnabled(storeCanEdit);
         }
         finally { _suppressEvents = false; }
+    }
+
+    private void BindDraft(TextBox box, string? saved)
+    {
+        var lastBound = _boundDrafts.TryGetValue(box, out var previous) ? previous : string.Empty;
+        box.Text = DraftTextModel.Rebind(box.Text, lastBound, saved ?? string.Empty);
+        _boundDrafts[box] = saved ?? string.Empty;
+    }
+
+    private void SetStoreControlsEnabled(bool enabled)
+    {
+        _timeoutBox.IsEnabled = enabled;
+        _saveTimeoutBtn.IsEnabled = enabled;
+        _deviceBox.IsEnabled = enabled;
+        _saveDeviceBtn.IsEnabled = enabled;
+        _vpWidthBox.IsEnabled = enabled;
+        _vpHeightBox.IsEnabled = enabled;
+        _saveViewportBtn.IsEnabled = enabled;
     }
 
     private void StageBool(string settingId, bool value)
@@ -385,6 +398,7 @@ public sealed partial class BrowserPane : UserControl
         }
         _storeWriteBusy = true;
         BusyChanged?.Invoke(true);
+        SetStoreControlsEnabled(false);
         SettingsPaneHelpers.SetFeedback(_sessionFeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
         try
         {
@@ -404,6 +418,7 @@ public sealed partial class BrowserPane : UserControl
         finally
         {
             _storeWriteBusy = false;
+            SetStoreControlsEnabled(!_snapshot.IsConfigReadOnly && !_snapshot.IsFallbackRead);
             BusyChanged?.Invoke(false);
         }
     }
