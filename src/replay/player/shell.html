@@ -6,6 +6,10 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; frame-src about:; form-action 'none'"
     />
+    <!-- A panel's srcdoc frame takes this document's base URL as its own, so without this
+         `document.baseURI` in a third-party panel reads the player's path and fragment. It
+         has to sit here: a panel can remove a base element of its own document. -->
+    <base href="about:blank" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>browxai session replay</title>
     <style>

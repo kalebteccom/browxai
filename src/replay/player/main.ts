@@ -60,6 +60,9 @@ interface Session {
    *  the stage, and the only other thing a seek has to tell. */
   panels: PanelHost | undefined;
   t: number;
+  /** Playback reached the end of the recorded page. That can be short of the
+   *  timeline's end, so Play goes by this to start over. */
+  finished: boolean;
 }
 
 /** The fingerprints of the panels browxai ships, compiled in by the player
@@ -71,7 +74,12 @@ let current: Session | undefined;
 
 let intake: PanelIntake | undefined;
 
-/** The open tab, the playhead and the filters, in the URL. Set by `start`. */
+/** The newest request to open an artifact. An older one that is still reading
+ *  is dropped, so the file picked last is the one on screen. */
+let latestOpen = 0;
+
+/** The open tab, the playhead, the filters and the playback options, in the
+ *  URL. Set by `start`. */
 let view: ViewState | undefined;
 
 /** The start of the recording is the default, so it is not written. */
@@ -122,6 +130,7 @@ function progressText(p: OpenProgress): string {
 function seek(shell: Shell, session: Session, t: number, step?: Step): void {
   const target = Math.min(Math.max(0, t), session.model.duration);
   session.t = target;
+  session.finished = false;
   session.stage?.seek(target);
   renderPlaying(shell, false);
   session.panels?.seek(target);
@@ -191,15 +200,30 @@ function wireTransport(shell: Shell): void {
       keepTime(current.t);
       return;
     }
-    current.stage.play(current.t >= current.model.duration ? 0 : current.t);
+    const over = current.finished || current.t >= current.model.duration;
+    current.finished = false;
+    current.stage.play(over ? 0 : current.t);
     renderPlaying(shell, true);
   });
-  shell.speed.addEventListener("change", () => applyPlaybackOptions(shell));
-  shell.skipIdle.addEventListener("change", () => applyPlaybackOptions(shell));
+  const changed = (): void => {
+    view?.set("speed", shell.speed.value === "1" ? "" : shell.speed.value);
+    view?.set("idle", shell.skipIdle.checked ? "skip" : "");
+    applyPlaybackOptions(shell);
+  };
+  shell.speed.addEventListener("change", changed);
+  shell.skipIdle.addEventListener("change", changed);
   shell.jumpFailure.addEventListener("click", () => {
     const failure = current && findFirstFailure(current.model);
     if (current && failure) selectStep(shell, current, failure, "after");
   });
+}
+
+/** Put the kept speed and Skip idle back on their controls. */
+function readPlaybackOptions(shell: Shell): void {
+  shell.speed.value = view?.get("speed") || "1";
+  // A value from the URL that is not an option selects nothing.
+  if (shell.speed.selectedIndex < 0) shell.speed.value = "1";
+  shell.skipIdle.checked = view?.get("idle") === "skip";
 }
 
 /** The controls keep their values when another artifact opens, so its stage
@@ -215,12 +239,16 @@ function markFailurePresence(shell: Shell, session: Session): void {
   shell.jumpFailure.dataset.failureStep = failure ? String(failure.index) : "";
 }
 
-async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
+async function load(shell: Shell, bytes: Uint8Array, request: number): Promise<void> {
+  if (request !== latestOpen) return;
   setState(shell, "loading");
   renderProgress(shell, "Opening artifact…");
   const artifact = await openArtifact(bytes, {
-    onProgress: (p) => renderProgress(shell, progressText(p)),
+    onProgress: (p) => {
+      if (request === latestOpen) renderProgress(shell, progressText(p));
+    },
   });
+  if (request !== latestOpen) return;
   const model = buildTimeline(artifact.events, { malformed: artifact.malformed });
   // A second artifact replaces the first: its panels, their frames, its stage
   // and their listeners go before the new ones mount. The time in the URL was a
@@ -232,7 +260,7 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
   if (previous) keepTime(0);
   const panelsIn = panelIntake(shell);
   panelsIn.detach();
-  const session: Session = { model, stage: undefined, panels: undefined, t: 0 };
+  const session: Session = { model, stage: undefined, panels: undefined, t: 0, finished: false };
 
   renderMeta(shell, artifact.manifest);
   renderBanners(shell, healthOf(artifact.manifest, model, artifact.digestVerified));
@@ -252,6 +280,7 @@ async function load(shell: Shell, bytes: Uint8Array): Promise<void> {
       renderStepDetail(shell, model.steps[index], t);
     },
     onFinish: () => {
+      session.finished = true;
       renderPlaying(shell, false);
       keepTime(session.t);
     },
@@ -317,10 +346,13 @@ function wireInput(shell: Shell): void {
         );
       return;
     }
+    const request = ++latestOpen;
     void file
       .arrayBuffer()
-      .then((buf) => load(shell, new Uint8Array(buf)))
-      .catch((err: unknown) => failedToOpen(shell, err));
+      .then((buf) => load(shell, new Uint8Array(buf), request))
+      .catch((err: unknown) => {
+        if (request === latestOpen) failedToOpen(shell, err);
+      });
   };
   shell.filePicker.addEventListener("change", () => {
     take(shell.filePicker.files?.[0]);
@@ -331,7 +363,10 @@ function wireInput(shell: Shell): void {
   for (const name of ["dragenter", "dragover"]) {
     document.addEventListener(name, (ev) => {
       ev.preventDefault();
-      shell.dropzone.classList.add("is-over");
+      // Dragged text or a link is not something the player can open.
+      if ((ev as DragEvent).dataTransfer?.types.includes("Files")) {
+        shell.dropzone.classList.add("is-over");
+      }
     });
   }
   document.addEventListener("dragleave", (ev) => {
@@ -353,10 +388,13 @@ export function start(): void {
   wireStrip(shell);
   wireSteps(shell);
   wireTransport(shell);
+  readPlaybackOptions(shell);
   keepFitted(shell.stageWrap, shell.stage);
   view.onNavigate(() => {
     if (!current) return;
     current.panels?.select(view?.get("tab") || "network");
+    readPlaybackOptions(shell);
+    applyPlaybackOptions(shell);
     seek(shell, current, keptTime());
   });
   panelIntake(shell).loadEmbedded(document.getElementById(PANELS_SLOT_ID)?.textContent ?? "");
@@ -365,7 +403,10 @@ export function start(): void {
     setState(shell, "empty");
     return;
   }
-  void load(shell, embedded).catch((err: unknown) => failedToOpen(shell, err));
+  const request = ++latestOpen;
+  void load(shell, embedded, request).catch((err: unknown) => {
+    if (request === latestOpen) failedToOpen(shell, err);
+  });
 }
 
 if (typeof document !== "undefined") {

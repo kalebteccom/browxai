@@ -1,21 +1,22 @@
 /// <reference lib="dom" />
-// What the reviewer is looking at. The open tab, the playhead and the filter
-// choices are kept in the URL fragment. The player opens from `file://`, where a
+// What the reviewer is looking at. The open tab, the playhead, the filter
+// choices and the playback options are kept in the URL fragment. The player opens from `file://`, where a
 // fragment is the one part of the URL that can change, so a reload or a copied
 // link comes back to the same view.
 //
-// Text typed into a filter stays out of the URL. A sandboxed panel frame is a
-// `srcdoc` document, which takes the player's URL, fragment included, as its
-// base URL, so `document.baseURI` in a third-party panel would read it. The text
-// is kept in `history.state`, which survives a reload and which a frame of
-// another origin cannot reach.
+// Text typed into a filter stays out of the URL, so a copied link does not carry
+// it. It is kept in `history.state`, which survives a reload and which a frame
+// of another origin cannot reach.
+//
+// The player's base URL is `about:blank` (see `shell.html`), so a URL written
+// here has to be absolute.
 //
 // Only a choice the reviewer made is written. A player that was opened and left
 // alone keeps the URL it was opened with. The fragment never leaves the machine
 // in a request, and each value read back from it is used as text, a number or a
 // lookup, never as markup.
 
-const URL_KEYS = ["tab", "t", "status", "level"] as const;
+const URL_KEYS = ["tab", "t", "status", "level", "speed", "idle"] as const;
 /** Typed by the reviewer: see the top of this file. */
 const TEXT_KEYS = ["net", "log"] as const;
 

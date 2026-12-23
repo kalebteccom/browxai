@@ -178,7 +178,9 @@ describe("the default player", () => {
     const html = await buildPlayerHtml();
     const markup = html
       .replace(/<script[\s\S]*?<\/script>/gi, "")
-      .replace(/<style[\s\S]*?<\/style>/gi, "");
+      .replace(/<style[\s\S]*?<\/style>/gi, "")
+      // The one allowed href: it names no resource.
+      .replace('<base href="about:blank" />', "");
     expect(markup).not.toMatch(/\s(?:src|href)\s*=/);
   });
 });

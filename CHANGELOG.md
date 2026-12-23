@@ -10,11 +10,14 @@ surface" covers.
 
 ### Added
 
-- The replay player keeps the open tab, the playhead, the status filter and the level filter in the URL fragment, so a reload or a copied link opens the same view. Text typed into a filter survives a reload and stays out of the URL, where a panel frame could read it.
+- The replay player keeps the open tab, the playhead, the status filter and the level filter in the URL fragment, so a reload or a copied link opens the same view. Text typed into a filter survives a reload and stays out of the URL.
 - The replay player works from the keyboard. On the timeline, the arrow keys, Page Up, Page Down, Home and End seek. The arrow keys also move between steps, tabs and list rows. An `Open file` button opens another artifact, and a file that does not open leaves the current replay as it was.
 
 ### Changed
 
+- A `choose` `await_human` with more than 32 choices returns `omittedChoices`, and the panel on the page says how many options it left out. The panel dropped them without saying so.
+- With more than three choices, the `await_human` panel opens on `Choose one` and `Send answer` stays off until the person picks. It preselected the first choice.
+- The replay player also keeps the speed and `Skip idle` in the URL fragment.
 - Clicking a step in the replay player shows the page after that step, and clicking it again keeps it there. The step's details have buttons for the page before and after. Before, the first click showed the page before the step and a second click switched to the page after.
 - The replay player marks the current step and row with a background, writes labels in sentence case, and shows a coverage badge only for an unclosed span or a failure. The header no longer repeats the duration or counts steps and DOM events. `Jump to failure` shows only when a step failed. The recorded page fits the width of its area, and a narrow screen gets one column.
 - In the `await_human` panel on the page, the button that sends typed text or a list choice reads `Send answer`. It read `OK`. A status message no longer moves the buttons.
@@ -32,6 +35,9 @@ surface" covers.
 - The macOS app reports failures it used to hide: a helper or permission request that fails in the setup wizard, setup progress that could not be saved, a copy that failed, and a settings page or link macOS could not open. An invalid website, scheme, plugin name or number of days comes back in its field with the reason, and Return submits the value.
 - When an agent asks you to pick from more than three options, the macOS alert starts on `Pick an option`, and `Choose` stays disabled until you pick one. It started on the first option, so one click sent an answer nobody had chosen.
 - Results in the macOS app no longer outlive what they describe. A refusal stays in the pane it happened in, a wizard step does not show the previous step's result, and `Service stopped` goes away when the service starts again.
+- A third-party replay player panel could read the player's file path and URL fragment through `document.baseURI`. The player now sets its base URL to `about:blank`, which the panel frame inherits.
+- In the `await_human` panel, Enter or Escape that ends an input method composition no longer sends or cancels. A countdown no longer writes over a status message, and Not yet hands keyboard focus to Done.
+- In the replay player, the artifact picked last is the one that opens. Play starts over after playback finished. A panel manifest dropped before an artifact says it was taken. Dragged text no longer shows the drop area.
 - The Windows app's Health pane shows a blocking finding's severity in the red status colour, and MCP Clients shows its error text in a defined colour. Both asked for a colour the app did not define. Rows inside a settings card no longer draw a second border.
 - Opening a second artifact in the replay player removes the first one's stage and listeners. A click on a network or console row during playback now lands, because a panel redraws only when its rows change.
 

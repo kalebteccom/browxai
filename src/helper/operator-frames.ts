@@ -78,7 +78,7 @@ export const SESSION_LIMIT: Record<PromptClass, number> = { hook: 8, human: 8, p
  *  64 KiB the receiver accepts. A frame over the limit is refused as well. */
 const MAX_SUMMARY_CHARS = 1_000;
 const MAX_PROMPT_CHARS = 2_000;
-const MAX_CHOICES = 32;
+export const MAX_CHOICES = 32;
 const MAX_CHOICE_CHARS = 100;
 const MAX_NAME_CHARS = 128;
 /** A Windows `path:` identity can be a long path. */
