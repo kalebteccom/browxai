@@ -1,27 +1,32 @@
-body {
-  display: flex;
-  flex-direction: column;
+/* The rows and the details pane sit side by side, like the player's own list
+   tabs. Both scroll on their own, so selecting a row moves nothing. */
+#root {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(14em, 26em);
+  height: 100%;
+  font-size: 12px;
 }
 
 .empty {
+  grid-column: 1 / -1;
   margin: 0;
-  padding: 12px;
+  padding: 16px 12px;
   color: #8b98a5;
 }
 
 .list {
-  flex: 1;
   overflow: auto;
 }
 
 .target-row {
+  position: relative;
   display: grid;
-  grid-template-columns: 5rem 7rem 1fr;
+  grid-template-columns: 5em 8em minmax(0, 1fr);
   gap: 10px;
   width: 100%;
   min-height: 32px;
   align-items: center;
-  padding: 4px 10px;
+  padding: 3px 26px 3px 12px;
   border: 0;
   border-bottom: 1px solid #1c232a;
   background: transparent;
@@ -31,8 +36,12 @@ body {
   cursor: pointer;
 }
 
-.target-row:hover {
-  background: #1b222a;
+.target-row::after {
+  content: "›";
+  content: "›" / "";
+  position: absolute;
+  right: 12px;
+  color: #8b98a5;
 }
 
 .target-row:focus-visible,
@@ -45,11 +54,15 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.target-tool,
 .target-what {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.target-what {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .target-row[data-past] {
@@ -65,22 +78,34 @@ body {
   color: #4493f8;
 }
 
+.target-row:hover {
+  background: #1b2229;
+}
+
+.target-row:active {
+  background: #243241;
+}
+
 .target-row[aria-pressed="true"] {
-  background: #1f262e;
+  opacity: 1;
+  background: #1d2b3d;
 }
 
 .details {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-content: start;
   gap: 2px 12px;
   margin: 0;
-  padding: 8px 10px;
-  border-top: 1px solid #242c34;
-  background: #11161a;
+  padding: 8px 12px;
+  border-left: 1px solid #242c34;
+  overflow: auto;
 }
 
-.details:empty {
-  display: none;
+.details:empty::before {
+  content: "Select a row to see its details.";
+  grid-column: 1 / -1;
+  color: #8b98a5;
 }
 
 .details dt {
@@ -90,5 +115,23 @@ body {
 .details dd {
   margin: 0;
   overflow-wrap: anywhere;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@media (pointer: coarse) {
+  .target-row {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 800px) {
+  #root {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
+  }
+
+  .details {
+    border-top: 1px solid #242c34;
+    border-left: 0;
+  }
 }

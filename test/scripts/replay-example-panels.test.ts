@@ -238,15 +238,15 @@ describe("element-targets panel", () => {
     const details = h.root.all("details")[0];
     const terms = details?.children.map((c) => c.textContent);
     expect(terms).toEqual([
-      "action",
+      "Action",
       "click",
-      "time",
+      "Time",
       "1.20 s",
-      "selector",
+      "Selector",
       "#save",
-      "ref",
+      "Ref",
       "e3",
-      "box x, y, w, h",
+      "Box (x, y, width, height)",
       "10, 20, 80, 24",
     ]);
   });
