@@ -684,9 +684,6 @@
   <data name="wizard.permissions.summary" xml:space="preserve">
     <value>macOS prompts name "Browxai Desktop Helper". Allow each permission below.</value>
   </data>
-  <data name="wizard.permissions.helper-note" xml:space="preserve">
-    <value>The macOS prompt names "Browxai Desktop Helper".</value>
-  </data>
   <data name="wizard.permissions.accessibility" xml:space="preserve">
     <value>Accessibility</value>
   </data>
@@ -1253,12 +1250,6 @@
   </data>
   <data name="diagnostics.log.section" xml:space="preserve">
     <value>Service log</value>
-  </data>
-  <data name="diagnostics.log.title" xml:space="preserve">
-    <value>Service log file</value>
-  </data>
-  <data name="diagnostics.log.desc" xml:space="preserve">
-    <value>Read-only path where the Browxai background service writes its log output.</value>
   </data>
   <data name="diagnostics.log.reveal-button" xml:space="preserve">
     <value>Reveal in Finder</value>
@@ -1882,10 +1873,10 @@
     <value>Lets AI agents open {count} added apps without asking each time.</value>
   </data>
   <data name="windows.settings.widen.unblock-app-one" xml:space="preserve">
-    <value>Remove {appName} from Blocked Apps so AI agents can ask to open it again.</value>
+    <value>Remove {appName} from Blocked apps so AI agents can ask to open it again.</value>
   </data>
   <data name="windows.settings.widen.unblock-app-many" xml:space="preserve">
-    <value>Remove apps from Blocked Apps so AI agents can ask to open them again.</value>
+    <value>Remove apps from Blocked apps so AI agents can ask to open them again.</value>
   </data>
   <data name="windows.settings.widen.ax-tree" xml:space="preserve">
     <value>Let AI agents read web pages displayed inside the selected desktop apps.</value>
@@ -3861,9 +3852,6 @@
   <data name="settings.desktopApps.allow.empty" xml:space="preserve">
     <value>No apps here yet. Browxai asks you before an agent opens any app. Add one you trust to skip that.</value>
   </data>
-  <data name="settings.desktopApps.allow.row" xml:space="preserve">
-    <value>{appName} opens without asking.</value>
-  </data>
   <data name="settings.desktopApps.allow.riskTag" xml:space="preserve">
     <value>Broad access: {riskClass}</value>
   </data>
@@ -3940,19 +3928,40 @@
     <value>Cancel</value>
   </data>
   <data name="settings.desktopApps.allow.revokeAll.confirm" xml:space="preserve">
-    <value>Remove All</value>
+    <value>Remove all</value>
+  </data>
+  <data name="settings.desktopApps.default.tag" xml:space="preserve">
+    <value>Default</value>
+  </data>
+  <data name="settings.desktopApps.default.title" xml:space="preserve">
+    <value>Make {appName} the default?</value>
+  </data>
+  <data name="settings.desktopApps.default.body" xml:space="preserve">
+    <value>When an agent names no app, Browxai opens {appName}.</value>
+  </data>
+  <data name="settings.desktopApps.default.restart" xml:space="preserve">
+    <value>Browxai saves this and restarts its service, which closes everything agents have open.</value>
+  </data>
+  <data name="settings.desktopApps.default.button" xml:space="preserve">
+    <value>Make default</value>
+  </data>
+  <data name="settings.desktopApps.default.confirm" xml:space="preserve">
+    <value>Make default</value>
+  </data>
+  <data name="settings.desktopApps.default.confirmRestart" xml:space="preserve">
+    <value>Make default and restart</value>
+  </data>
+  <data name="settings.desktopApps.default.cancel" xml:space="preserve">
+    <value>Cancel</value>
   </data>
   <data name="settings.desktopApps.ban.title" xml:space="preserve">
-    <value>Blocked Apps</value>
+    <value>Blocked apps</value>
   </data>
   <data name="settings.desktopApps.ban.subtitle" xml:space="preserve">
     <value>AI agents can never open these apps, and Browxai won't ask you.</value>
   </data>
   <data name="settings.desktopApps.ban.empty" xml:space="preserve">
     <value>No apps blocked yet. Add any app you never want AI agents to touch.</value>
-  </data>
-  <data name="settings.desktopApps.ban.row" xml:space="preserve">
-    <value>{appName} is blocked for AI agents.</value>
   </data>
   <data name="settings.desktopApps.ban.envTag" xml:space="preserve">
     <value>From environment</value>
@@ -3973,7 +3982,7 @@
     <value>Cancel</value>
   </data>
   <data name="settings.desktopApps.ban.add.confirm" xml:space="preserve">
-    <value>Block App</value>
+    <value>Block app</value>
   </data>
   <data name="settings.desktopApps.ban.remove.title" xml:space="preserve">
     <value>Unblock {appName}?</value>
@@ -4102,7 +4111,7 @@
     <value>Turn on and restart</value>
   </data>
   <data name="settings.capability.button.turnOffRestart" xml:space="preserve">
-    <value>Turn off &amp; restart</value>
+    <value>Turn off and restart</value>
   </data>
   <data name="settings.axTree.row.label" xml:space="preserve">
     <value>Read web pages</value>
@@ -4149,14 +4158,5 @@
   </data>
   <data name="prompt.desktop.alwaysUsed.action" xml:space="preserve">
     <value>Open Settings</value>
-  </data>
-  <data name="prompt.desktop.cooldown" xml:space="preserve">
-    <value>Paused requests for {appName} for {minutes} min after 3 denials.</value>
-  </data>
-  <data name="prompt.desktop.banned" xml:space="preserve">
-    <value>Blocked an AI agent from opening {appName}.</value>
-  </data>
-  <data name="prompt.desktop.self" xml:space="preserve">
-    <value>Blocked an AI agent from opening Browxai itself.</value>
   </data>
 </root>

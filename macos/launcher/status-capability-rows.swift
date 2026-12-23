@@ -210,30 +210,3 @@ func capabilityReasonText(
         return "Browxai could not ask the service."
     }
 }
-
-// MARK: - Desktop apps
-
-/// What a session open on a listed app gets, from the table in desktop-app-policy.ts.
-enum DesktopEntryVerdict: Equatable {
-    case allow
-    case confirmEveryOpen(category: String)
-    case refuse
-}
-
-func desktopEntryVerdict(_ bundleId: String) -> DesktopEntryVerdict {
-    if isBuiltInPermabanned(bundleId) { return .refuse }
-    if let category = desktopHighReachCategory(bundleId) { return .confirmEveryOpen(category: category) }
-    return .allow
-}
-
-func desktopEntryVerdictText(_ verdict: DesktopEntryVerdict) -> String {
-    switch verdict {
-    case .allow:
-        return "Opens with no prompt."
-    case .confirmEveryOpen(let category):
-        let label = category.replacingOccurrences(of: "-", with: " ")
-        return "\(label.prefix(1).uppercased())\(label.dropFirst()): every session open asks you first."
-    case .refuse:
-        return "Browxai cannot control itself."
-    }
-}

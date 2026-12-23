@@ -702,7 +702,6 @@ struct AppWizardPermissionRow: Equatable {
     let title: String
     let status: AppWizardPermissionStatus
     let statusLabel: String
-    let helperPromptNote: String
     let relaunchHint: String?
     let actionTitle: String?
     let action: AppWizardPermissionAction?
@@ -949,7 +948,6 @@ private func buildWizardPermissionsContent(
     strings: AppStrings
 ) -> AppWizardPermissionsContent {
     let busy = state.pendingAction != nil
-    let helperNote = strings.text("wizard.permissions.helper-note")
 
     func row(
         kind: AppWizardPermissionKind,
@@ -965,7 +963,6 @@ private func buildWizardPermissionsContent(
                 title: title,
                 status: .helperNotRunning,
                 statusLabel: strings.text("wizard.permissions.status.helper-not-running"),
-                helperPromptNote: helperNote,
                 relaunchHint: nil,
                 actionTitle: state.pendingAction == .startHelper
                     ? strings.text("wizard.service.status.starting")
@@ -979,7 +976,6 @@ private func buildWizardPermissionsContent(
                 title: title,
                 status: .granted,
                 statusLabel: strings.text("wizard.permissions.status.allowed"),
-                helperPromptNote: helperNote,
                 relaunchHint: nil,
                 actionTitle: nil,
                 action: nil,
@@ -992,7 +988,6 @@ private func buildWizardPermissionsContent(
                     title: title,
                     status: .needsRelaunch,
                     statusLabel: strings.text("wizard.permissions.status.needs-relaunch"),
-                    helperPromptNote: helperNote,
                     relaunchHint: strings.text("wizard.permissions.relaunch-hint"),
                     actionTitle: strings.text("wizard.permissions.action.restart-helper"),
                     action: .restartHelper,
@@ -1005,7 +1000,6 @@ private func buildWizardPermissionsContent(
                     title: title,
                     status: .denied,
                     statusLabel: strings.text("wizard.permissions.status.denied"),
-                    helperPromptNote: helperNote,
                     relaunchHint: nil,
                     actionTitle: strings.text("wizard.permissions.action.open-settings"),
                     action: .openSettings(kind),
@@ -1017,7 +1011,6 @@ private func buildWizardPermissionsContent(
                 title: title,
                 status: .notAsked,
                 statusLabel: strings.text("wizard.permissions.status.not-asked"),
-                helperPromptNote: helperNote,
                 relaunchHint: nil,
                 actionTitle: state.pendingAction == .requestPermissions
                     ? strings.text("wizard.permissions.action.asking")

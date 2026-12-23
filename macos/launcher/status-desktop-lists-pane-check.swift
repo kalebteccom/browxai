@@ -14,6 +14,112 @@ extension StatusModelCheck {
         checkDesktopListsIOAndLiveSync()
         checkDesktopListsArcNoPromptEntry()
         checkDesktopListsNaming()
+        checkDesktopListsDefaultApp()
+    }
+
+    /// "Make default": which rows offer it, what the sheet says, and that the sealed file keeps it.
+    static func checkDesktopListsDefaultApp() {
+        let fm = FileManager.default
+        guard let home = makeTempHome("lists-default") else {
+            check(false, "default app: temp home")
+            return
+        }
+        defer { try? fm.removeItem(atPath: home) }
+        chmod(home, 0o700)
+        try? fm.createDirectory(
+            atPath: home + "/Library/Application Support/Browxai", withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        let key = Data(repeating: 0x44, count: desktopSealKeyBytes)
+        let now = Date(timeIntervalSince1970: 1_796_724_120)
+        let ts = formatDesktopTimestamp(now)
+        func entry(_ id: String) -> DesktopAlwaysAllowEntry {
+            DesktopAlwaysAllowEntry(id: id, added: ts, via: .settings, teamId: "ABCDE12345")
+        }
+        func settings(_ ids: [String], app: String?, bans: [String] = []) -> DaemonSettings {
+            DaemonSettings(
+                version: daemonSettingsVersionV2, desktopApp: app, desktopAlwaysAllow: ids.map(entry),
+                desktopPermaban: bans.map { DesktopPermabanEntry(id: $0, added: ts) })
+        }
+        let a = "com.example.A", b = "com.example.B", c = "com.example.C"
+        let kc = InMemoryDesktopSealKeychainStore(
+            .present(DesktopSealKeychainRecord(key: key, generation: 1, lastGoodPermaban: [])))
+        func bytes(_ value: DaemonSettings) -> Data? {
+            guard case .success(let sealed) = sealDaemonSettings(value, key: key, generation: 1),
+                case .success(let data) = encodeDaemonSettings(sealed)
+            else { return nil }
+            return data
+        }
+        func input(_ value: DaemonSettings, env: [String] = []) -> DesktopListsPaneInput {
+            DesktopListsPaneInput(
+                settingsFile: bytes(value).map { .bytes($0) } ?? .absent, keychain: kc.read(), usage: nil,
+                inheritedAllows: env, inheritedBans: [],
+                appFacts: [b.lowercased(): DesktopAppFacts(displayName: "Bee", signer: .apple)],
+                liveChannelConnected: true)
+        }
+
+        let two = input(settings([a, b], app: a))
+        let rows = buildDesktopListsPane(two, strings: .englishFallback).allowRows
+        check(rows.map(\.defaultTag) == ["Default", nil], "default app: only the default row has the tag")
+        check(
+            rows.map(\.makeDefaultButton) == [nil, CompanionButton(
+                title: "Make default", action: .capabilitySetting(.makeDefaultDesktopApp(b)), enabled: true)],
+            "default app: only another app offers Make default")
+        let single = buildDesktopListsPane(input(settings([a], app: a)), strings: .englishFallback).allowRows
+        check(single.allSatisfy { $0.defaultTag == nil && $0.makeDefaultButton == nil }, "default app: nothing to choose with one app")
+        let mixed = buildDesktopListsPane(input(settings([a, b], app: nil, bans: [b]), env: [c]), strings: .englishFallback).allowRows
+        check(
+            mixed.filter { $0.makeDefaultButton != nil }.map(\.bundleId) == [a],
+            "default app: a blocked app and an environment entry don't offer it")
+        var busy = two
+        busy.busy = true
+        check(
+            buildDesktopListsPane(busy, strings: .englishFallback).allowRows[1].makeDefaultButton?.enabled == false,
+            "default app: disabled while a change runs")
+
+        func prepare(_ id: String, restarts: Bool = true) -> Result<PreparedDesktopListsChange, DesktopListsChangeRefusal> {
+            prepareDesktopListsChange(
+                .makeDefault(bundleId: id, facts: two.appFacts[id.lowercased()], restartsService: restarts),
+                input: two, strings: .englishFallback, now: now)
+        }
+        check(prepare(a) == .failure(.duplicate), "default app: already the default")
+        check(prepare(c) == .failure(.notListed), "default app: not on the list")
+        guard case .success(let change) = prepare("COM.EXAMPLE.b"), case .success(let later) = prepare(b, restarts: false) else {
+            check(false, "default app: prepares")
+            return
+        }
+        check(
+            change.confirmation == CapabilityConfirmation(
+                title: "Make Bee the default?",
+                paragraphs: [
+                    "When an agent names no app, Browxai opens Bee.",
+                    "Browxai saves this and restarts its service, which closes everything agents have open.",
+                ], confirmLabel: "Make default and restart", cancelLabel: "Cancel"),
+            "default app: the sheet names the app and the restart")
+        check(
+            !later.restartsService && later.confirmation.confirmLabel == "Make default"
+                && later.confirmation.paragraphs.last == "Saved changes apply the next time the Browxai service starts.",
+            "default app: a stopped service applies it at its next start")
+        check(
+            change.nextSettings.desktopApp == b && change.authorizedDesktopApp == b && !change.needsOwnerAuthentication,
+            "default app: uses the listed spelling and needs no owner authentication")
+
+        guard let data = bytes(settings([a, b], app: a)) else {
+            check(false, "default app: fixture encodes")
+            return
+        }
+        fm.createFile(atPath: daemonSettingsPath(home: home), contents: data, attributes: [.posixPermissions: 0o600])
+        let outcome = performDesktopListsWrite(
+            change, authProof: nil, facts: FakeDesktopAppFactsProvider(), strings: .englishFallback, keychain: kc,
+            home: home, now: now, generateKey: { key }, sendLiveLists: { _ in true })
+        check(outcome == .saved(liveSynced: true), "default app: saved, got \(outcome)")
+        if case .valid(let written) = readDaemonSettings(home: home) {
+            check(written.desktopApp == b && written.allowedDesktopIds == [a, b], "default app: the file holds the new default and both apps")
+            check(
+                verifyDesktopListsSeal(settings: written, keychain: kc.read()) == .verified,
+                "default app: the seal still verifies")
+        } else {
+            check(false, "default app: the written file reads back")
+        }
     }
 
     static func checkDesktopListsPaneViewModel() {

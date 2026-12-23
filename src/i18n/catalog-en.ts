@@ -522,7 +522,6 @@ export const EN = {
   "wizard.example.sample-app": "Notes",
   "wizard.permissions.summary":
     'macOS prompts name "Browxai Desktop Helper". Allow each permission below.',
-  "wizard.permissions.helper-note": 'The macOS prompt names "Browxai Desktop Helper".',
   "wizard.permissions.accessibility": "Accessibility",
   "wizard.permissions.screen-recording": "Screen Recording",
   "wizard.permissions.status.helper-not-running": "Helper not running",
@@ -760,9 +759,6 @@ export const EN = {
   "diagnostics.retention.placeholder": "30",
   "diagnostics.retention.validation-invalid": "Enter a whole number of days (0 or higher).",
   "diagnostics.log.section": "Service log",
-  "diagnostics.log.title": "Service log file",
-  "diagnostics.log.desc":
-    "Read-only path where the Browxai background service writes its log output.",
   "diagnostics.log.reveal-button": "Reveal in Finder",
   "diagnostics.log.copy-button": "Copy path",
   "diagnostics.log.copied": "Service log path copied.",
@@ -1020,9 +1016,9 @@ export const EN = {
   "windows.settings.widen.allow-app-many":
     "Lets AI agents open {count} added apps without asking each time.",
   "windows.settings.widen.unblock-app-one":
-    "Remove {appName} from Blocked Apps so AI agents can ask to open it again.",
+    "Remove {appName} from Blocked apps so AI agents can ask to open it again.",
   "windows.settings.widen.unblock-app-many":
-    "Remove apps from Blocked Apps so AI agents can ask to open them again.",
+    "Remove apps from Blocked apps so AI agents can ask to open them again.",
   "windows.settings.widen.ax-tree":
     "Let AI agents read web pages displayed inside the selected desktop apps.",
   "windows.settings.widen.approvals":

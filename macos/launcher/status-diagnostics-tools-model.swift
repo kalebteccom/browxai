@@ -479,8 +479,6 @@ struct DiagnosticsRetentionSection: Equatable {
 
 struct DiagnosticsLogSection: Equatable {
     let sectionTitle: String
-    let title: String
-    let description: String
     let displayPath: String
     let fullPath: String
     let revealButton: CompanionButton
@@ -488,7 +486,6 @@ struct DiagnosticsLogSection: Equatable {
 }
 
 struct DiagnosticsPane: Equatable {
-    let title: String
     let intro: String
     let configReadonly: Bool
     let notices: [String]
@@ -554,8 +551,6 @@ func buildDiagnosticsPane(
     let displayLogPath = abbreviateHomePath(fullLogPath, homeDirectory: homeDirectory)
     let log = DiagnosticsLogSection(
         sectionTitle: strings.text("diagnostics.log.section"),
-        title: strings.text("diagnostics.log.title"),
-        description: strings.text("diagnostics.log.desc"),
         displayPath: displayLogPath,
         fullPath: fullLogPath,
         revealButton: CompanionButton(
@@ -568,7 +563,6 @@ func buildDiagnosticsPane(
             enabled: true))
 
     return DiagnosticsPane(
-        title: strings.text("diagnostics.pane.title"),
         intro: strings.text("diagnostics.pane.intro"),
         configReadonly: input.configReadonly,
         notices: notices,
@@ -644,7 +638,6 @@ struct ToolsPluginsSection: Equatable {
 }
 
 struct ToolsPane: Equatable {
-    let title: String
     let intro: String
     let listingSectionTitle: String
     let behaviorSectionTitle: String
@@ -820,7 +813,6 @@ func buildToolsPane(
             : nil)
 
     return ToolsPane(
-        title: strings.text("tools.pane.title"),
         intro: strings.text("tools.pane.intro"),
         listingSectionTitle: strings.text("tools.section.listing"),
         behaviorSectionTitle: strings.text("tools.section.behavior"),

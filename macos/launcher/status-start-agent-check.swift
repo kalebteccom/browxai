@@ -64,7 +64,7 @@ extension StatusModelCheck {
         ] {
             check(
                 startAgentPlan(state, serviceRunning: true) == .alreadyRunning,
-                "start plan: running wins over \(state.summary)")
+                "start plan: running wins over \(startAtLoginStatusText(state))")
         }
         check(startAgentPlanRegistersLoginItem(.registerThenStart), "start plan: register then start turns Start at login on")
         for plan: StartAgentPlan in [.kickstart, .requiresApproval, .alreadyRunning, .unavailableOnThisOS] {

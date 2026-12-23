@@ -679,13 +679,21 @@ enum StatusModelCheck {
         check(readyRows.contains { $0.action == .daemonStop && $0.enabled }, "running daemon shows Stop")
         check(readyRows.contains { $0.action == .daemonRestart && $0.enabled }, "running daemon shows Restart")
         check(!readyRows.contains { $0.action == .daemonStart }, "running daemon hides Start")
-        check(readyRows.contains { $0.action == .loginItemUnregister && $0.enabled }, "enabled login item shows Disable")
-        check(!readyRows.contains { $0.action == .startHelper }, "running helper hides Start Helper")
-        check(readyRows.contains { $0.action == .stopHelper && $0.enabled }, "running helper shows Stop Helper")
+        check(readyRows.contains { $0.action == .loginItemUnregister && $0.enabled }, "enabled login item can be turned off")
+        let loginRow = readyRows.first { $0.action == .loginItemUnregister }
+        check(loginRow?.title == "Start at login" && loginRow?.isChecked == true, "menu: Start at login is one checked row")
+        check(readyRows.filter { $0.title.contains("Start at login") }.count == 1, "menu: Start at login shows once")
+        check(readyRows.allSatisfy { !$0.title.lowercased().contains("login item") }, "menu: one name for Start at login")
+        check(
+            buildStatusMenuRows(readySnapshot, pendingAction: .loginItemUnregister, homeDirectory: "/Users/alice")
+                .contains { $0.title == "Turning off Start at login..." && !$0.enabled },
+            "menu: pending Start at login shows a disabled progress title")
+        check(!readyRows.contains { $0.action == .startHelper }, "running helper hides Start helper")
+        check(readyRows.contains { $0.action == .stopHelper && $0.enabled }, "running helper shows Stop helper")
         check(
             buildStatusMenuRows(readySnapshot, pendingAction: .stopHelper, homeDirectory: "/Users/alice")
-                .contains { $0.title == "Stopping Helper..." && !$0.enabled },
-            "pending Stop Helper shows a disabled progress title")
+                .contains { $0.title == "Stopping helper..." && !$0.enabled },
+            "pending Stop helper shows a disabled progress title")
         check(!readyRows.contains { $0.action == .requestPermissions }, "all-granted helper hides Request Permissions")
         check(readyRows.contains { $0.action == .openAccessibilitySettings }, "shows Open Accessibility Settings")
         check(readyRows.contains { $0.action == .openScreenRecordingSettings }, "shows Open Screen Recording Settings")
@@ -698,11 +706,11 @@ enum StatusModelCheck {
             homeDirectory: "/Users/alice"
         )
         check(
-            busyRows.contains { $0.title == "Restarting Service..." && !$0.enabled },
+            busyRows.contains { $0.title == "Restarting service..." && !$0.enabled },
             "pending restart disables row with progress title"
         )
         check(
-            busyRows.contains { $0.title == "Stop Service" && !$0.enabled },
+            busyRows.contains { $0.title == "Stop service" && !$0.enabled },
             "other blocking actions disabled while busy"
         )
         check(
@@ -710,7 +718,7 @@ enum StatusModelCheck {
             "inline feedback row displays last action result"
         )
 
-        // Helper running + permissions missing shows Request Permissions, hides Start Helper
+        // Helper running + permissions missing shows Request Permissions, hides Start helper
         let missingPermSnapshot = StatusSnapshot(
             daemon: .stopped,
             loginItem: .requiresApproval,
@@ -732,15 +740,17 @@ enum StatusModelCheck {
         check(!missingPermRows.contains { $0.action == .daemonStop }, "stopped daemon hides Stop")
         check(
             missingPermRows.contains { $0.action == .openLoginItemsSettings && $0.enabled },
-            "requiresApproval shows Open Login Items Settings"
+            "requiresApproval shows Open Login Items"
         )
+        check(missingPermRows.contains { $0.title == "Start at login: Needs your approval" }, "menu: approval state names Start at login")
+        check(missingPermRows.contains { $0.title == "Turn off Start at login" && $0.enabled }, "menu: an unapproved agent can still be turned off")
         check(
-            missingPermRows.contains { $0.action == .requestPermissions && $0.enabled },
-            "missing permissions shows Request Accessibility / Screen Recording"
+            missingPermRows.contains { $0.title == "Allow Screen Recording" && $0.action == .requestPermissions && $0.enabled },
+            "missing permissions names the one to allow"
         )
-        check(!missingPermRows.contains { $0.action == .startHelper }, "running helper hides Start Helper")
+        check(!missingPermRows.contains { $0.action == .startHelper }, "running helper hides Start helper")
 
-        // Helper not running + macOS 12 shows Start Helper & no dead launchctl hint
+        // Helper not running + macOS 12 shows Start helper & no dead launchctl hint
         let coldStartMac12 = StatusSnapshot(
             daemon: .stopped,
             loginItem: .unsupportedMacOS12,
@@ -751,8 +761,8 @@ enum StatusModelCheck {
             daemonSocketPath: "/tmp/browxai.sock"
         )
         let coldRows = buildStatusMenuRows(coldStartMac12, homeDirectory: "/Users/alice")
-        check(coldRows.contains { $0.action == .startHelper && $0.enabled }, "not-running helper shows Start Helper")
-        check(!coldRows.contains { $0.action == .stopHelper }, "not-running helper hides Stop Helper")
+        check(coldRows.contains { $0.action == .startHelper && $0.enabled }, "not-running helper shows Start helper")
+        check(!coldRows.contains { $0.action == .stopHelper }, "not-running helper hides Stop helper")
         check(!coldRows.contains { $0.action == .requestPermissions }, "not-running helper hides Request Permissions")
         check(
             !coldRows.contains { $0.title.contains("launchctl") },
@@ -835,8 +845,8 @@ enum StatusModelCheck {
         check(popHealthy.footer == "Version 1.2.3 (Node 26.0.0)", "popover: footer shows app and node version")
         check(
             popHealthy.rows.map { $0.title }
-                == ["Background service", "Desktop helper", "Accessibility", "Screen Recording", "Start at login"],
-            "popover: row order")
+                == ["Desktop helper", "Accessibility", "Screen Recording", "Start at login"],
+            "popover: row order, with the service in the header only")
         check(popHealthy.rows.filter { $0.action != .none }.map { $0.action } == [.stopHelper, .loginItemUnregister],
             "popover: healthy offers the helper Stop and the login item toggle")
         check(
@@ -870,9 +880,9 @@ enum StatusModelCheck {
             "popover: unregistered login item renders as an off switch")
         check(
             buildPopoverModel(popSnap(login: .requiresApproval)).rows.last?.control == .button,
-            "popover: login item needing approval keeps its Open Settings button")
+            "popover: login item needing approval keeps its button")
         check(
-            popHealthy.rows.first { $0.title == "Background service" }?.control == .button,
+            popHealthy.rows.first { $0.title == "Accessibility" }?.control == .button,
             "popover: other rows default to a button control")
         check(buildPopoverModel(popSnap(daemon: .unknown("x"))).health == .attention, "popover: unknown daemon needs attention")
         check(
@@ -1269,6 +1279,7 @@ enum StatusModelCheck {
         check(settingsModel.buttons[2].action == .copyText(settingsModel.diagnostics), "settings: diagnostics copy payload")
         check(settingsModel.diagnostics.hasPrefix("Browxai 1.2.3 (Node 26.0.0)\nmacOS Version 14.5 (Build X)"), "diagnostics: header lines")
         check(settingsModel.diagnostics.contains("Screen Recording: Not allowed"), "diagnostics: permission state")
+        check(settingsModel.diagnostics.contains("Background service: Running (PID "), "diagnostics: service state")
         check(settingsModel.diagnostics.contains("Socket: /tmp/browxai.sock"), "diagnostics: socket line")
         check(releaseNotesURLString.hasPrefix("https://"), "release notes URL is https")
 
@@ -1495,7 +1506,7 @@ enum StatusModelCheck {
             detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: cardW, configuredArgs: ["bridge"])],
             wrapperPath: cardW, pendingAction: nil)
         check(cards1[0].headline == "Connected" && cards1[0].buttons.map { $0.title } == ["Remove"], "mcp cards: connected offers Remove")
-        check(cards1[0].detail.contains("browxai bridge"), "mcp cards: connected names the bridge")
+        check(cards1[0].detail == "Set up in \(McpClient.claudeCode.configFileLabel).", "mcp cards: connected names the config file")
         check(cards1[1].headline == "Not found" && cards1[1].buttons.isEmpty, "mcp cards: missing client has no button")
         let cardsOld = buildMcpClientCards(
             detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: cardW)],
@@ -1663,7 +1674,7 @@ enum StatusModelCheck {
             wrapperPath: cardW, pendingAction: nil)
         check(jcardsOld[0].headline == "Runs its own server" && jcardsOld[0].buttons.map { $0.action } == [.mcpJsonOperation(.claudeDesktop, .update), .mcpJsonOperation(.claudeDesktop, .remove)], "json cards: the older entry is offered Update")
         check(jcardsOld[0].detail.contains("backup"), "json cards: the update names the backup")
-        check(mcpClientsFooter.contains("browxai bridge") && !mcpClientsFooter.contains("\u{2014}"), "mcp footer: names the bridge, no em dash")
+        check(mcpClientsFooter.contains("switches in Capabilities") && mcpClientsFooter.contains("ends their open sessions") && !mcpClientsFooter.contains("\u{2014}"), "mcp footer: names the switches and the restart, no em dash")
         let jcardsOther = buildMcpJsonClientCards(
             detections: [
                 McpJsonDetection(client: .claudeDesktop, installed: true, file: .unreadable("The file is not valid JSON.")),

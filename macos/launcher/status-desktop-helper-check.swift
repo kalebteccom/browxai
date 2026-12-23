@@ -127,7 +127,7 @@ extension StatusModelCheck {
             message
                 == "Accessibility could not read the windows of pid 4242 (kAXErrorCannotComplete). "
                 + "The app may be busy, or may not expose its windows to Accessibility. "
-                + "Retry; if it keeps failing, restart the desktop helper (Stop Helper, then Start Helper in Browxai.app).",
+                + "Retry; if it keeps failing, restart the desktop helper (Stop helper, then Start helper in Browxai.app).",
             "ax read: the refusal text")
     }
 

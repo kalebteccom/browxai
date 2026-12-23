@@ -132,7 +132,7 @@ export const DESKTOP_EN = {
   "prompt.abandon.cancelled": "An approval prompt was cancelled by the agent.",
   "prompt.abandon.disconnected": "An approval prompt closed because Browxai disconnected.",
 
-  // 3. Settings: Apps that open without asking, Blocked Apps, Feature & Web Page Reading Sheets
+  // 3. Settings: Apps that open without asking, Blocked apps, Feature & Web Page Reading Sheets
   "settings.desktopApps.settingsPlace": "Settings > Desktop Apps",
   "settings.desktopApps.allow.title": "Apps that open without asking",
   "settings.desktopApps.allow.subtitle": "Agents open these apps with no prompt and no Touch ID.",
@@ -140,7 +140,6 @@ export const DESKTOP_EN = {
     "Every other app is still allowed, but Browxai asks you first. Blocked apps stay blocked.",
   "settings.desktopApps.allow.empty":
     "No apps here yet. Browxai asks you before an agent opens any app. Add one you trust to skip that.",
-  "settings.desktopApps.allow.row": "{appName} opens without asking.",
   "settings.desktopApps.allow.riskTag": "Broad access: {riskClass}",
   "settings.desktopApps.allow.stillAsksTag": "Still asks each time",
   "settings.desktopApps.allow.envTag": "From environment",
@@ -176,13 +175,21 @@ export const DESKTOP_EN = {
   "settings.desktopApps.allow.revokeAll.body.other":
     "This removes {count} apps from the list. Browxai will ask before an agent opens them again.",
   "settings.desktopApps.allow.revokeAll.cancel": "Cancel",
-  "settings.desktopApps.allow.revokeAll.confirm": "Remove All",
-  "settings.desktopApps.ban.title": "Blocked Apps",
+  "settings.desktopApps.allow.revokeAll.confirm": "Remove all",
+  "settings.desktopApps.default.tag": "Default",
+  "settings.desktopApps.default.title": "Make {appName} the default?",
+  "settings.desktopApps.default.body": "When an agent names no app, Browxai opens {appName}.",
+  "settings.desktopApps.default.restart":
+    "Browxai saves this and restarts its service, which closes everything agents have open.",
+  "settings.desktopApps.default.button": "Make default",
+  "settings.desktopApps.default.confirm": "Make default",
+  "settings.desktopApps.default.confirmRestart": "Make default and restart",
+  "settings.desktopApps.default.cancel": "Cancel",
+  "settings.desktopApps.ban.title": "Blocked apps",
   "settings.desktopApps.ban.subtitle":
     "AI agents can never open these apps, and Browxai won't ask you.",
   "settings.desktopApps.ban.empty":
     "No apps blocked yet. Add any app you never want AI agents to touch.",
-  "settings.desktopApps.ban.row": "{appName} is blocked for AI agents.",
   "settings.desktopApps.ban.envTag": "From environment",
   "settings.desktopApps.ban.builtInLine":
     "Browxai, System Settings, and Mac security dialogs are always blocked for safety.",
@@ -192,7 +199,7 @@ export const DESKTOP_EN = {
   "settings.desktopApps.ban.add.overridesAllow":
     "{appName} opens without asking today. Blocking it wins right away.",
   "settings.desktopApps.ban.add.cancel": "Cancel",
-  "settings.desktopApps.ban.add.confirm": "Block App",
+  "settings.desktopApps.ban.add.confirm": "Block app",
   "settings.desktopApps.ban.remove.title": "Unblock {appName}?",
   "settings.desktopApps.ban.remove.body":
     "AI agents can ask to use {appName} again. Browxai will still ask you first.",
@@ -256,7 +263,7 @@ export const DESKTOP_EN = {
     "Touch ID and password checks are unavailable, so {featureNames} stayed off.",
   "settings.capability.button.cancel": "Cancel",
   "settings.capability.button.turnOnRestart": "Turn on and restart",
-  "settings.capability.button.turnOffRestart": "Turn off & restart",
+  "settings.capability.button.turnOffRestart": "Turn off and restart",
   "settings.axTree.row.label": "Read web pages",
   "settings.axTree.row.onHint": "AI agents can read web pages shown inside {appName}.",
   "settings.axTree.sheet.title": "Read pages in {appName}?",
@@ -279,9 +286,6 @@ export const DESKTOP_EN = {
   "prompt.desktop.persistSaved": "{appName} now opens without asking.",
   "prompt.desktop.alwaysUsed": "An AI agent opened {appName} without asking (it is on your list).",
   "prompt.desktop.alwaysUsed.action": "Open Settings",
-  "prompt.desktop.cooldown": "Paused requests for {appName} for {minutes} min after 3 denials.",
-  "prompt.desktop.banned": "Blocked an AI agent from opening {appName}.",
-  "prompt.desktop.self": "Blocked an AI agent from opening Browxai itself.",
 
   // 5. Agent-Visible Refusal & Warning Text
   "agent.desktop.needsPerson":

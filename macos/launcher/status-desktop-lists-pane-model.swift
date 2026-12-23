@@ -18,6 +18,8 @@
 //     * Removing from Permaban -> REQUIRES owner authentication.
 //     * Removing from Permanent Allow, Revoke all (file entries only), and
 //       adding to Permaban -> narrow only, NO owner authentication.
+//     * Making a listed app the default -> reaches no new app, NO owner
+//       authentication (`desktop.defaultApp` has gate none in the registry).
 // - Adding an app already on the OTHER list surfaces an explicit conflict state
 //   and NEVER silently removes the conflicting entry.
 // - Built-in bans appear as ONE summary line with no rows and no controls.
@@ -109,13 +111,16 @@ struct DesktopListsAllowRow: Equatable {
     /// Shown for migrated / unbound file entries that ask until verified & re-bound.
     let needsVerifyTag: String?
     let lastUsedText: String
-    let detail: String
     /// Set for a high-reach app (browser, terminal, password manager, ...): the
     /// row says it has broad access so the person sees why it is on the list.
     let riskTag: String?
     /// Set for a high-reach entry that still asks every open: an environment entry
     /// or a migrated entry nobody confirmed in Settings yet (rows R7).
     let stillAsksTag: String?
+    /// Set on the app a session opens when it names none, while the list has several.
+    let defaultTag: String?
+    /// Nil on the default app, a blocked app, an environment entry and an only entry.
+    let makeDefaultButton: CompanionButton?
     let removeButton: CompanionButton?
 }
 
@@ -126,7 +131,6 @@ struct DesktopListsBanRow: Equatable {
     let fromFile: Bool
     let fromEnv: Bool
     let envTag: String?
-    let detail: String
     let removeButton: CompanionButton?
 }
 
@@ -373,6 +377,10 @@ func buildDesktopListsPane(
         let stillAsksTag: String? = (rowCategory != nil && (!fromFile || migratedHighReach))
             ? strings.text("settings.desktopApps.allow.stillAsksTag")
             : nil
+        // With one app on the list a session has only that one to open, so there is nothing to choose.
+        let isDefault = combinedAllowIds.count > 1
+            && settings?.desktopApp.map { sameBundleId($0, id) } == true
+        let canBeDefault = combinedAllowIds.count > 1 && !isDefault && fromFile && !isConflicted
         allAllowRows.append(DesktopListsAllowRow(
             bundleId: id,
             displayName: name,
@@ -386,9 +394,15 @@ func buildDesktopListsPane(
             conflictTag: isConflicted ? strings.text("settings.desktopApps.allow.conflictTag") : nil,
             needsVerifyTag: needsVerifyTag,
             lastUsedText: lastUsed,
-            detail: strings.text("settings.desktopApps.allow.row", ["appName": name]),
             riskTag: riskTag,
             stillAsksTag: stillAsksTag,
+            defaultTag: isDefault ? strings.text("settings.desktopApps.default.tag") : nil,
+            makeDefaultButton: canBeDefault
+                ? CompanionButton(
+                    title: strings.text("settings.desktopApps.default.button"),
+                    action: .capabilitySetting(.makeDefaultDesktopApp(id)),
+                    enabled: canWrite)
+                : nil,
             removeButton: removeBtn))
     }
 
@@ -415,7 +429,6 @@ func buildDesktopListsPane(
             fromFile: fromFile,
             fromEnv: fromEnv,
             envTag: fromEnv ? strings.text("settings.desktopApps.ban.envTag") : nil,
-            detail: strings.text("settings.desktopApps.ban.row", ["appName": name]),
             removeButton: removeBtn))
     }
 
@@ -534,6 +547,9 @@ enum DesktopListsMutation: Equatable {
     case revokeAllAllows
     case addBan(InstalledAppCandidate)
     case removeBan(bundleId: String, facts: DesktopAppFacts?)
+    /// The service reads the default app only when it starts, so `restartsService` says
+    /// whether saving restarts it.
+    case makeDefault(bundleId: String, facts: DesktopAppFacts?, restartsService: Bool)
 }
 
 enum DesktopListsChangeRefusal: Error, Equatable {
@@ -586,6 +602,9 @@ struct PreparedDesktopListsChange: Equatable {
     /// Localized Touch ID reason when `needsOwnerAuthentication` is true.
     let authenticationReason: String?
     let warns: Bool
+    /// The default app this change sets. The sealed writer keeps no other new default.
+    var authorizedDesktopApp: String? = nil
+    var restartsService: Bool = false
 }
 
 /// Canonical SHA-256 hex digest over a Settings > Desktop Apps change's
@@ -892,6 +911,43 @@ func prepareDesktopListsChange(
             needsOwnerAuthentication: true,
             authenticationReason: strings.text("settings.desktopApps.authReason.banRemove", ["appName": name]),
             warns: true))
+
+    case .makeDefault(let bundleId, let facts, let restartsService):
+        guard let listed = currentAllows.first(where: { sameBundleId($0.id, bundleId) })?.id else {
+            return .failure(.notListed)
+        }
+        guard !effectiveBansLower.contains(listed.lowercased()) else { return .failure(.notListed) }
+        if let current = migrated.desktopApp, sameBundleId(current, listed) { return .failure(.duplicate) }
+        var next = migrated
+        next.desktopApp = listed
+        if case .failure(let err) = encodeDaemonSettings(next) {
+            return .failure(.encodeFailed(err))
+        }
+        let name = settingsDesktopAppDisplayName(bundleId: listed, facts: facts, strings: strings)
+        let sheet = CapabilityConfirmation(
+            title: strings.text("settings.desktopApps.default.title", ["appName": name]),
+            paragraphs: [
+                strings.text("settings.desktopApps.default.body", ["appName": name]),
+                restartsService
+                    ? strings.text("settings.desktopApps.default.restart")
+                    : strings.text("settings-write.sheet.restart-stopped"),
+            ],
+            confirmLabel: restartsService
+                ? strings.text("settings.desktopApps.default.confirmRestart")
+                : strings.text("settings.desktopApps.default.confirm"),
+            cancelLabel: strings.text("settings.desktopApps.default.cancel"))
+        return .success(PreparedDesktopListsChange(
+            confirmation: sheet,
+            nextSettings: next,
+            expected: expected,
+            authorizedAllowIds: [],
+            changeDigest: desktopListsChangeDigest(operation: "makeDefault", targetIds: [listed]),
+            allowHighReach: false,
+            needsOwnerAuthentication: false,
+            authenticationReason: nil,
+            warns: false,
+            authorizedDesktopApp: listed,
+            restartsService: restartsService))
     }
 }
 

@@ -684,9 +684,6 @@
   <data name="wizard.permissions.summary" xml:space="preserve">
     <value>Los avisos de macOS nombran a "Browxai Desktop Helper". Permite cada permiso abajo.</value>
   </data>
-  <data name="wizard.permissions.helper-note" xml:space="preserve">
-    <value>El aviso de macOS nombra a "Browxai Desktop Helper".</value>
-  </data>
   <data name="wizard.permissions.accessibility" xml:space="preserve">
     <value>Accesibilidad</value>
   </data>
@@ -1253,12 +1250,6 @@
   </data>
   <data name="diagnostics.log.section" xml:space="preserve">
     <value>Registro del servicio</value>
-  </data>
-  <data name="diagnostics.log.title" xml:space="preserve">
-    <value>Archivo de registro del servicio</value>
-  </data>
-  <data name="diagnostics.log.desc" xml:space="preserve">
-    <value>Ruta de solo lectura donde el servicio en segundo plano de Browxai escribe su registro.</value>
   </data>
   <data name="diagnostics.log.reveal-button" xml:space="preserve">
     <value>Mostrar en Finder</value>
@@ -3861,9 +3852,6 @@
   <data name="settings.desktopApps.allow.empty" xml:space="preserve">
     <value>Aún no hay apps aquí. Browxai te pregunta antes de que un agente abra cualquier app. Añade una de confianza para evitarlo.</value>
   </data>
-  <data name="settings.desktopApps.allow.row" xml:space="preserve">
-    <value>{appName} se abre sin preguntar.</value>
-  </data>
   <data name="settings.desktopApps.allow.riskTag" xml:space="preserve">
     <value>Acceso amplio: {riskClass}</value>
   </data>
@@ -3942,6 +3930,30 @@
   <data name="settings.desktopApps.allow.revokeAll.confirm" xml:space="preserve">
     <value>Quitar todas</value>
   </data>
+  <data name="settings.desktopApps.default.tag" xml:space="preserve">
+    <value>Predeterminada</value>
+  </data>
+  <data name="settings.desktopApps.default.title" xml:space="preserve">
+    <value>¿Usar {appName} por defecto?</value>
+  </data>
+  <data name="settings.desktopApps.default.body" xml:space="preserve">
+    <value>Si un agente no indica una app, Browxai abre {appName}.</value>
+  </data>
+  <data name="settings.desktopApps.default.restart" xml:space="preserve">
+    <value>Browxai guarda esto y reinicia su servicio, lo que cierra todo lo que los agentes tengan abierto.</value>
+  </data>
+  <data name="settings.desktopApps.default.button" xml:space="preserve">
+    <value>Usar por defecto</value>
+  </data>
+  <data name="settings.desktopApps.default.confirm" xml:space="preserve">
+    <value>Usar por defecto</value>
+  </data>
+  <data name="settings.desktopApps.default.confirmRestart" xml:space="preserve">
+    <value>Usar por defecto y reiniciar</value>
+  </data>
+  <data name="settings.desktopApps.default.cancel" xml:space="preserve">
+    <value>Cancelar</value>
+  </data>
   <data name="settings.desktopApps.ban.title" xml:space="preserve">
     <value>Apps bloqueadas</value>
   </data>
@@ -3950,9 +3962,6 @@
   </data>
   <data name="settings.desktopApps.ban.empty" xml:space="preserve">
     <value>Aún no hay apps bloqueadas. Añade cualquier app que no quieras que use la IA.</value>
-  </data>
-  <data name="settings.desktopApps.ban.row" xml:space="preserve">
-    <value>{appName} está bloqueada para agentes de IA.</value>
   </data>
   <data name="settings.desktopApps.ban.envTag" xml:space="preserve">
     <value>Del entorno</value>
@@ -4149,14 +4158,5 @@
   </data>
   <data name="prompt.desktop.alwaysUsed.action" xml:space="preserve">
     <value>Abrir Ajustes</value>
-  </data>
-  <data name="prompt.desktop.cooldown" xml:space="preserve">
-    <value>Solicitudes para {appName} en pausa {minutes} min tras 3 rechazos.</value>
-  </data>
-  <data name="prompt.desktop.banned" xml:space="preserve">
-    <value>Se impidió que un agente de IA abriera {appName}.</value>
-  </data>
-  <data name="prompt.desktop.self" xml:space="preserve">
-    <value>Se impidió que un agente de IA abriera el propio Browxai.</value>
   </data>
 </root>

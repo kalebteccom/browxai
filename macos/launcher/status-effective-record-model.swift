@@ -29,7 +29,6 @@ import Foundation
 let daemonEffectiveFileName = "daemon-effective.json"
 /// Relative to the home directory, beside `daemon-settings.json`.
 let daemonEffectiveRelativePath = "Library/Application Support/Browxai/" + daemonEffectiveFileName
-let daemonEffectiveDisplayPath = "~/" + daemonEffectiveRelativePath
 let daemonEffectiveVersion = 1
 /// Bounded read/write size for `daemon-effective.json` (512 KiB).
 let maxDaemonEffectiveBytes = 512 * 1024

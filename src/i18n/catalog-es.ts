@@ -532,7 +532,6 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "wizard.example.sample-app": "Notas",
   "wizard.permissions.summary":
     'Los avisos de macOS nombran a "Browxai Desktop Helper". Permite cada permiso abajo.',
-  "wizard.permissions.helper-note": 'El aviso de macOS nombra a "Browxai Desktop Helper".',
   "wizard.permissions.accessibility": "Accesibilidad",
   "wizard.permissions.screen-recording": "Grabación de pantalla",
   "wizard.permissions.status.helper-not-running": "El asistente no está en marcha",
@@ -778,9 +777,6 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "diagnostics.retention.placeholder": "30",
   "diagnostics.retention.validation-invalid": "Introduce un número entero de días (0 o mayor).",
   "diagnostics.log.section": "Registro del servicio",
-  "diagnostics.log.title": "Archivo de registro del servicio",
-  "diagnostics.log.desc":
-    "Ruta de solo lectura donde el servicio en segundo plano de Browxai escribe su registro.",
   "diagnostics.log.reveal-button": "Mostrar en Finder",
   "diagnostics.log.copy-button": "Copiar ruta",
   "diagnostics.log.copied": "Ruta del registro del servicio copiada.",

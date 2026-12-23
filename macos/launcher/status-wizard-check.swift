@@ -756,7 +756,7 @@ extension StatusModelCheck {
         if case .permissions(let p) = vmDown.content {
             check(p.rows.count == 2 && p.rows.map(\.kind) == [.accessibility, .screenRecording], "wizard permissions: one row per permission")
             check(p.rows.allSatisfy { $0.status == .helperNotRunning && $0.action == .startHelper }, "wizard permissions: Start helper when down")
-            check(p.rows.allSatisfy { $0.helperPromptNote.contains("Browxai Desktop Helper") }, "wizard permissions: names Browxai Desktop Helper")
+            check(p.helperPromptSummary.contains("Browxai Desktop Helper"), "wizard permissions: names Browxai Desktop Helper once")
             check(p.needsPolling, "wizard permissions: polls while incomplete")
         } else {
             check(false, "wizard permissions: expected permissions content")
@@ -1296,7 +1296,6 @@ extension StatusModelCheck {
             workspace: nil,
             config: nil,
             inheritedCapabilities: ["read"],
-            inheritedDesktopApps: nil,
             configReadonly: false,
             live: .stopped
         )
@@ -1431,7 +1430,6 @@ extension StatusModelCheck {
             workspace: nil,
             config: nil,
             inheritedCapabilities: nil,
-            inheritedDesktopApps: nil,
             configReadonly: false,
             live: .known(["read", "navigation", "action", "human"])
         )
@@ -1460,7 +1458,6 @@ extension StatusModelCheck {
                 workspace: nil,
                 config: nil,
                 inheritedCapabilities: nil,
-                inheritedDesktopApps: nil,
                 configReadonly: false,
                 live: .known(["read", "navigation", "action", "human"])
             )
@@ -1682,7 +1679,7 @@ extension StatusModelCheck {
             check(p.rows.count == 2, "wizard s16: ES permissions rows count")
             check(p.rows[0].title == "Accesibilidad" && p.rows[0].actionTitle == "Abrir Ajustes", "wizard s16: ES Accessibility denied row")
             check(p.rows[1].title == "Grabación de pantalla" && p.rows[1].actionTitle == "Reiniciar asistente", "wizard s16: ES Screen Recording relaunch row")
-            esCollected += [p.title, p.helperPromptSummary] + p.rows.flatMap { [$0.title, $0.statusLabel, $0.helperPromptNote, $0.relaunchHint ?? "", $0.actionTitle ?? ""] }
+            esCollected += [p.title, p.helperPromptSummary] + p.rows.flatMap { [$0.title, $0.statusLabel, $0.relaunchHint ?? "", $0.actionTitle ?? ""] }
         }
 
         // Command step + all 6 CommandLinkStepModel decisions (ES)
@@ -1808,7 +1805,7 @@ extension StatusModelCheck {
                     texts += [ex.badge, ex.note, ex.content.title, ex.content.informative] + ex.content.buttons
                 }
             case .permissions(let p):
-                texts += [p.title, p.helperPromptSummary] + p.rows.flatMap { [$0.title, $0.statusLabel, $0.helperPromptNote] }
+                texts += [p.title, p.helperPromptSummary] + p.rows.flatMap { [$0.title, $0.statusLabel] }
             case .command(let c):
                 texts += [c.title, c.headline, c.statusLabel]
                 if let t = c.targetDescription { texts.append(t) }

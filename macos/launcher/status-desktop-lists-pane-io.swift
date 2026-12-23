@@ -114,6 +114,7 @@ func performDesktopListsWrite(
         prepared.nextSettings,
         expected: prepared.expected,
         authorizedAllowIds: prepared.authorizedAllowIds,
+        authorizedDesktopApp: prepared.authorizedDesktopApp,
         keychain: keychain,
         home: home,
         now: now,

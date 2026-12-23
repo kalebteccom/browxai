@@ -721,9 +721,7 @@ extension StatusModelCheck {
         // 12. English and Spanish localization parity (zero unfilled placeholders, localized sheets)
         let esApprovals = buildApprovalsPane(emptyInput, strings: esStrings)
         let esSites = buildSitesPane(emptyInput, strings: esStrings)
-        check(esApprovals.title == "Aprobaciones", "s7: Spanish approvals pane title")
         check(esApprovals.sourceLabel == "Origen: predeterminado", "s7: Spanish source label")
-        check(esSites.title == "Sitios", "s7: Spanish sites pane title")
         check(
             esSites.sections.map(\.title) == ["Orígenes permitidos", "Orígenes bloqueados", "Esquemas de URL adicionales"],
             "s7: Spanish sites section titles")

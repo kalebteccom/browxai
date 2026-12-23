@@ -12,8 +12,6 @@ extension StatusModelCheck {
         checkPaneDaemonStates()
         checkPaneRefusalStates()
         checkPaneToggleChanges()
-        checkPaneDesktopChanges()
-        checkPaneSuggestions()
         checkPaneWrites()
     }
 
@@ -21,22 +19,21 @@ extension StatusModelCheck {
 
     static func paneFiles(
         settings: String? = nil, config: String? = nil, workspace: String? = "/Users/someone/.browxai",
-        inherited: [String]? = nil, inheritedApps: [String]? = nil, readonly: Bool = false,
+        inherited: [String]? = nil, readonly: Bool = false,
         live: LiveCapabilities = .known(["read", "navigation", "action", "human"])
     ) -> CapabilityPaneFiles {
         CapabilityPaneFiles(
             settings: settings.map { .bytes(Data($0.utf8)) } ?? .absent,
             workspace: workspace,
             config: workspace == nil ? nil : (config.map { .bytes(Data($0.utf8)) } ?? .absent),
-            inheritedCapabilities: inherited, inheritedDesktopApps: inheritedApps,
+            inheritedCapabilities: inherited,
             configReadonly: readonly, live: live)
     }
 
     static func paneText(_ pane: CapabilityPane) -> [String] {
         var out = pane.sources.map { $0.value } + pane.notices + pane.footer
         for group in pane.groups { out += [group.title, group.blurb] + group.rows.map { $0.detail } }
-        out += [pane.saved.headline, pane.saved.detail, pane.desktop.intro] + pane.desktop.notes
-        out += pane.desktop.rows.map { $0.detail }
+        out += [pane.saved.headline, pane.saved.detail] + [pane.desktopNote].compactMap { $0 }
         return out
     }
 
@@ -63,7 +60,6 @@ extension StatusModelCheck {
     static func checkPaneInputs() {
         check(configReadonlyFromEnvironment(["BROWX_CONFIG_READONLY": " TRUE "]) && configReadonlyFromEnvironment(["BROWX_CONFIG_READONLY": "1"]), "pane: BROWX_CONFIG_READONLY on")
         check(!configReadonlyFromEnvironment(["BROWX_CONFIG_READONLY": "0"]) && !configReadonlyFromEnvironment([:]), "pane: BROWX_CONFIG_READONLY off")
-        check(splitDesktopAppList(" a.b , ,c.d ") == ["a.b", "c.d"] && splitDesktopAppList(" , ") == nil && splitDesktopAppList(nil) == nil, "pane: desktop list split")
         check(configDisplayPath(workspace: paneHome + "/.browxai", home: paneHome) == "~/.browxai/config.json", "pane: config named as ~/.browxai/config.json")
         check(configDisplayPath(workspace: "/srv/ws", home: paneHome) == "/srv/ws/config.json", "pane: a workspace outside home keeps its path")
         check(daemonSettingsDisplayPath == "~/Library/Application Support/Browxai/daemon-settings.json", "pane: settings file display path")
@@ -123,20 +119,19 @@ extension StatusModelCheck {
         check(pane.saved.button == CompanionButton(title: "Remove saved list", action: .capabilitySetting(.removeSavedList), enabled: true), "pane: repair button removes the list")
 
         check(pane.sources == [
-            CapabilityPaneSource(label: "Ceiling", value: "Browxai settings file, ~/Library/Application Support/Browxai/daemon-settings.json"),
-            CapabilityPaneSource(label: "Saved", value: "~/.browxai/config.json, user.capabilities"),
-            CapabilityPaneSource(label: "Live", value: "The service reports read, navigation, action and human"),
+            CapabilityPaneSource(label: "Turned on by", value: "Browxai settings file, ~/Library/Application Support/Browxai/daemon-settings.json"),
+            CapabilityPaneSource(label: "Saved list", value: "~/.browxai/config.json, user.capabilities"),
+            CapabilityPaneSource(label: "Running now", value: "The service reports read, navigation, action and human"),
         ], "pane: sources name each input")
         check(pane.notices.isEmpty, "pane: no notice once the launcher applies the file")
         check(paneText(pane).allSatisfy { !$0.contains("does not pass") && !$0.contains("This build") }, "pane: no not-passed-yet copy left")
-        check(pane.footer.first?.contains("through browxai bridge, so it applies to them") == true, "pane: footer says bridge entries follow the ceiling")
-        check(pane.footer.first?.contains("An entry from an older version of Browxai starts its own server") == true, "pane: footer names the older entries")
+        check(pane.footer.first?.hasPrefix("These switches limit every AI tool connected in MCP Clients.") == true, "pane: footer says connected tools follow the switches")
+        check(pane.footer.first?.contains("An entry from an older version of Browxai starts its own server and ignores them") == true, "pane: footer names the older entries")
+        check(pane.footer.contains { $0.contains("A connected agent can change or clear that list") }, "pane: footer says an agent can change the saved list")
+        check(pane.footer.contains { $0.contains("such as an agent with a shell, can edit these files too") }, "pane: footer names code running as the person")
+        check(paneText(pane).allSatisfy { !$0.lowercased().contains("ceiling") }, "pane: no internal term for the switches")
 
-        check(pane.desktop.rows.count == 1, "pane: one desktop app")
-        check(pane.desktop.rows.first.map { $0.isDefault && $0.state == .warning && $0.detail == "Browser: every session open asks you first. Sessions open on it by default." } == true, "pane: a single app is the default, and Arc asks first")
-        check(pane.desktop.rows.first?.buttons == [CompanionButton(title: "Remove", action: .capabilitySetting(.removeDesktopApp("company.thebrowser.Browser")), enabled: true)], "pane: single app offers Remove only")
-        check(pane.desktop.notes.isEmpty, "pane: no desktop note while native-desktop is requested")
-        check(pane.desktop.addButton.enabled && pane.reload.enabled, "pane: add and reload enabled")
+        check(pane.desktopNote == nil && pane.reload.enabled, "pane: no desktop note while native-desktop is requested")
 
         let text = paneText(pane)
         check(text.allSatisfy { !$0.contains(paneHome) }, "pane: no absolute home path in the copy")
@@ -152,7 +147,7 @@ extension StatusModelCheck {
         check(allRows(unknown).first { $0.name == "read" }.map { $0.detail == "Browxai could not ask the service." && $0.state == .unknown } == true, "pane: daemonUnknown reason on a row")
         check(allRows(unknown).first { $0.name == "eval" }?.detail == "Off by default.", "pane: off by default")
         check(unknown.saved.headline == "No saved config" && unknown.saved.detail == "No saved capability list turns anything off." && unknown.saved.button == nil, "pane: no saved config, no button, no ceiling or filename")
-        check(unknown.desktop.notes == ["These apps are reachable only while native-desktop is on.", "No apps added yet. Add one to let agents use it."], "pane: desktop notes")
+        check(unknown.desktopNote == "These lists apply only while native-desktop is on.", "pane: desktop note while native-desktop is off")
 
         let stopped = buildCapabilityPane(paneFiles(live: .stopped), busy: false, home: paneHome)
         check(stopped.sources[2].value == "The service is stopped", "pane: stopped source")
@@ -166,9 +161,7 @@ extension StatusModelCheck {
             paneFiles(settings: #"{"version":1,"desktopApps":["com.example.A","com.example.B"],"desktopApp":"com.example.A"}"#,
                 config: #"{"user":{"capabilities":["read"]}}"#), busy: true, home: paneHome)
         check(allRows(busy).compactMap { $0.toggle }.allSatisfy { !$0.enabled }, "pane: busy disables every switch")
-        check(!busy.desktop.addButton.enabled && !busy.reload.enabled && busy.saved.button?.enabled == false, "pane: busy disables the buttons")
-        check(busy.desktop.rows.flatMap { $0.buttons }.allSatisfy { !$0.enabled }, "pane: busy disables app buttons")
-        check(busy.desktop.rows[1].buttons.map { $0.title } == ["Make default", "Remove"] && busy.desktop.rows[0].buttons.map { $0.title } == ["Remove"], "pane: Make default only on a non-default app")
+        check(!busy.reload.enabled && busy.saved.button?.enabled == false, "pane: busy disables the buttons")
 
         let many = buildCapabilityPane(paneFiles(live: .known(["read", "zzz"])), busy: false, home: paneHome)
         check(many.sources[2].value == "The service reports read and zzz", "pane: unknown live names still shown")
@@ -181,15 +174,15 @@ extension StatusModelCheck {
         let ipane = buildCapabilityPane(invalid, busy: false, home: paneHome)
         check(ipane.notices.contains { $0.hasPrefix("The Browxai settings file cannot be used. live-view is set in the environment only") }, "pane: invalid settings named")
         check(!daemonSettingsUnusable(paneFiles(settings: #"{"version":1,"capabilities":["read","self-approval"]}"#)), "pane: a settings file with a human-gate capability is usable")
-        check(allRows(ipane).compactMap { $0.toggle }.allSatisfy { !$0.enabled } && !ipane.desktop.addButton.enabled, "pane: invalid settings disable writes")
+        check(allRows(ipane).compactMap { $0.toggle }.allSatisfy { !$0.enabled }, "pane: invalid settings disable writes")
         check(refusal(prepareCapabilityChange(.toggle("eval", on: true), files: invalid, home: paneHome))?.hasSuffix("Nothing was changed.") == true, "pane: invalid settings refuse a toggle")
-        let unreadable = CapabilityPaneFiles(settings: .unreadable("The file is a link or not a plain file, so it was left alone."), workspace: nil, config: nil, inheritedCapabilities: nil, inheritedDesktopApps: nil, configReadonly: false, live: .stopped)
-        check(refusal(prepareCapabilityChange(.addDesktopApp("com.example.A", name: nil, makeDefault: false), files: unreadable, home: paneHome)) == "The Browxai settings file was left alone. The file is a link or not a plain file, so it was left alone. The service starts with the default capabilities and no desktop app until it can be read. Nothing was changed.", "pane: unreadable settings refuse")
+        let unreadable = CapabilityPaneFiles(settings: .unreadable("The file is a link or not a plain file, so it was left alone."), workspace: nil, config: nil, inheritedCapabilities: nil, configReadonly: false, live: .stopped)
+        check(refusal(prepareCapabilityChange(.toggle("eval", on: true), files: unreadable, home: paneHome)) == "The Browxai settings file was left alone. The file is a link or not a plain file, so it was left alone. The service starts with the default capabilities and no desktop app until it can be read. Nothing was changed.", "pane: unreadable settings refuse")
 
         // The launcher fails closed on such a file (Q4), and the pane shows that state.
         let ivFiles = paneFiles(
             settings: #"{"version":1,"capabilities":["read","operator-channel"],"desktopApps":["com.example.A"]}"#,
-            inherited: ["read", "navigation", "action", "human", "eval"], inheritedApps: ["com.example.Z"])
+            inherited: ["read", "navigation", "action", "human", "eval"])
         let ivPane = buildCapabilityPane(ivFiles, busy: false, home: paneHome)
         check(daemonSettingsUnusable(ivFiles) && !daemonSettingsUnusable(paneFiles()), "pane: unusable settings detected")
         check(ivPane.sources[0].value == "The default set, because the Browxai settings file cannot be used", "pane: fail-closed ceiling named")
@@ -199,7 +192,6 @@ extension StatusModelCheck {
         check(allRows(buildCapabilityPane(paneFiles(settings: "{", live: .stopped), busy: false, home: paneHome)).first { $0.name == "eval" }?.detail == "Off: the Browxai settings file cannot be used, so the service starts with the default set.", "pane: fail-closed reason text")
         check(ivPane.notices.first?.contains("The service starts with the default capabilities and no desktop app") == true, "pane: notice says what the daemon starts with")
         check(!ivPane.notices.contains { $0.hasPrefix("BROWX_CAPABILITIES in the launch environment") }, "pane: no inherited-ceiling notice while the file fails closed")
-        check(ivPane.desktop.notes.contains("The service reaches no desktop app while the settings file cannot be used.") && !ivPane.desktop.notes.contains { $0.hasPrefix("BROWX_DESKTOP_APPS") }, "pane: desktop note while the file fails closed")
 
         // BROWX_CONFIG_READONLY.
         let ro = paneFiles(config: #"{"user":{"capabilities":["read"]}}"#, readonly: true)
@@ -209,12 +201,10 @@ extension StatusModelCheck {
 
         // Inherited environment.
         let envOnly = buildCapabilityPane(paneFiles(inherited: ["read", "eval"]), busy: false, home: paneHome)
-        check(envOnly.sources[0].value == "BROWX_CAPABILITIES in the launch environment" && envOnly.notices.contains { $0.hasPrefix("BROWX_CAPABILITIES in the launch environment sets the ceiling.") }, "pane: inherited ceiling named")
+        check(envOnly.sources[0].value == "BROWX_CAPABILITIES in the launch environment" && envOnly.notices.contains { $0.hasPrefix("BROWX_CAPABILITIES in the launch environment decides what is on.") }, "pane: inherited ceiling named")
         let differs = buildCapabilityPane(paneFiles(settings: #"{"version":1,"capabilities":["read"]}"#, inherited: ["read", "eval"]), busy: false, home: paneHome)
         check(differs.notices.contains { $0.contains("differs from the settings file. The settings file wins. A launchctl setenv is the likely source.") }, "pane: inherited list differs")
         check(!buildCapabilityPane(paneFiles(settings: #"{"version":1,"capabilities":["read"]}"#, inherited: ["read"]), busy: false, home: paneHome).notices.contains { $0.contains("differs") }, "pane: same inherited list, no notice")
-        let envApps = buildCapabilityPane(paneFiles(inheritedApps: ["com.example.A", "com.example.B"]), busy: false, home: paneHome)
-        check(envApps.desktop.notes.contains { $0.hasPrefix("BROWX_DESKTOP_APPS in the launch environment lists 2 apps.") }, "pane: inherited app list named")
         let envLiveView = buildCapabilityPane(paneFiles(inherited: ["read", "live-view", "self-approval"]), busy: false, home: paneHome)
         check(allRows(envLiveView).first { $0.name == "live-view" }.map { $0.state == .ok && $0.toggle == nil && $0.detail.hasPrefix("On: BROWX_CAPABILITIES") } == true, "pane: env-only capability shown read-only when the environment sets it")
         check(allRows(envLiveView).first { $0.name == "self-approval" }?.toggle.map { $0.isOn && $0.action == .capabilitySetting(.toggle("self-approval", on: false)) } == true, "pane: a human-gate capability from the environment shows its switch on, and the switch turns it off")
@@ -288,8 +278,8 @@ extension StatusModelCheck {
 
         let existing = #"{"version":1,"capabilities":["read"],"desktopApps":["com.example.A"]}"#
         check(refusal(prepareCapabilityChange(.toggle("read", on: false), files: paneFiles(settings: existing), home: paneHome)) == "The Browxai settings file turns every capability off. Nothing was changed.", "pane: cannot turn the last one off")
-        check(refusal(prepareCapabilityChange(.toggle("read", on: true), files: paneFiles(settings: existing), home: paneHome)) == "read is already on in the ceiling. Nothing was changed.", "pane: already on")
-        check(refusal(prepareCapabilityChange(.toggle("eval", on: false), files: paneFiles(settings: existing), home: paneHome)) == "eval is already off in the ceiling. Nothing was changed.", "pane: already off")
+        check(refusal(prepareCapabilityChange(.toggle("read", on: true), files: paneFiles(settings: existing), home: paneHome)) == "read is already on. Nothing was changed.", "pane: already on")
+        check(refusal(prepareCapabilityChange(.toggle("eval", on: false), files: paneFiles(settings: existing), home: paneHome)) == "eval is already off. Nothing was changed.", "pane: already off")
         let keep = prepared(prepareCapabilityChange(.toggle("eval", on: true), files: paneFiles(settings: existing), home: paneHome))
         check(keep?.write == .turnOn(
             "eval", savedList: .keep(workspace: paneHome + "/.browxai", shown: .absent),
@@ -334,80 +324,6 @@ extension StatusModelCheck {
         check(daemonSettingsSaveSentence(restartsDaemon: true, openSessions: 1).hasSuffix("and restarts the Browxai service. 1 open session will close."), "pane: restart sentence")
     }
 
-    static func checkPaneDesktopChanges() {
-        let one = #"{"version":1,"capabilities":["read","native-desktop"],"desktopApps":["com.example.A"]}"#
-        let files = paneFiles(settings: one)
-        func add(_ id: String, name: String? = nil, makeDefault: Bool = false, files f: CapabilityPaneFiles? = nil) -> Result<PreparedCapabilityChange, CapabilityPaneRefusal> {
-            prepareCapabilityChange(.addDesktopApp(id, name: name, makeDefault: makeDefault), files: f ?? files, home: paneHome)
-        }
-        check(refusal(add("   ")) == "Type a bundle id, such as com.example.App, or pick a running app. Nothing was changed.", "desktop: empty entry")
-        check(refusal(add("not a bundle")) == "not a bundle is not a bundle id. Nothing was changed.", "desktop: not a bundle id")
-        check(refusal(add("single")) == "single is not a bundle id. Nothing was changed.", "desktop: one label is not a bundle id")
-        check(refusal(add("com.kalebtec.browxai")) == "Browxai cannot control itself. Nothing was changed.", "desktop: the app itself refused")
-        check(refusal(add("COM.KALEBTEC.BROWXAI.DESKTOP-HELPER")) == "Browxai cannot control itself. Nothing was changed.", "desktop: the helper refused without regard to case")
-        check(refusal(add("COM.EXAMPLE.a")) == "COM.EXAMPLE.a is listed twice. Nothing was changed.", "desktop: duplicate without regard to case")
-
-        let second = prepared(add(" com.example.B ", name: "Bee"))
-        check(settingsWrite(second) == DaemonSettings(capabilities: ["read", "native-desktop"], desktopApps: ["com.example.A", "com.example.B"], desktopApp: "com.example.A"), "desktop: trimmed, and the one app that was the default stays it")
-        check(second?.confirmation.title == "Allow agents to read and act on Bee?" && second?.confirmation.confirmLabel == "Allow and restart" && second?.warns == false && second?.restartsDaemon == true, "desktop: add sheet")
-        check(second?.confirmation.paragraphs.contains { $0.hasSuffix("and restarts the Browxai service. Open sessions will close.") } == true, "desktop: add sheet names the restart")
-        check(second?.confirmation.paragraphs.last == "After you confirm, macOS asks for Touch ID, your Apple Watch or your login password. Browxai saves nothing unless that succeeds.", "desktop: add sheet names owner authentication last")
-        check(second?.confirmation.paragraphs.first == "Sessions on Bee (com.example.B) can click, type and read its windows while it is in front.", "desktop: add sheet says what it allows")
-        check(second?.confirmation.paragraphs.contains("Sessions that name no app keep opening on com.example.A.") == true, "desktop: sheet names the kept default")
-        check(second?.confirmation.paragraphs.contains { $0.contains("reachable only while native-desktop") } == false, "desktop: no capability note while native-desktop is requested")
-        let asDefault = prepared(add("com.example.B", makeDefault: true))
-        check(settingsWrite(asDefault)?.desktopApp == "com.example.B" && asDefault?.confirmation.paragraphs.contains("Sessions that name no app open on com.example.B.") == true, "desktop: make the new app the default")
-
-        let chrome = prepared(add("com.google.Chrome"))
-        check(chrome?.warns == true && chrome?.confirmation.paragraphs.contains("Browser: every session open asks you first.") == true, "desktop: high-reach app carries the risk copy")
-        check(chrome?.confirmation.paragraphs.contains { $0.hasPrefix("High reach.") } == true, "desktop: high-reach paragraph")
-
-        let fresh = prepared(add("com.example.A", files: paneFiles(inheritedApps: ["com.example.Z"])))
-        check(settingsWrite(fresh) == DaemonSettings(capabilities: nil, desktopApps: ["com.example.A"], desktopApp: nil), "desktop: first app into a new file")
-        check(fresh?.confirmation.paragraphs.contains("The settings file list replaces BROWX_DESKTOP_APPS from the launch environment.") == true, "desktop: sheet says the env list is replaced")
-        check(fresh?.confirmation.paragraphs.contains("These apps are reachable only while native-desktop is on.") == true, "desktop: sheet says native-desktop is off")
-
-        let full = "{\"version\":1,\"desktopApps\":[" + (0..<maxDesktopApps).map { "\"com.example.a\($0)\"" }.joined(separator: ",") + "],\"desktopApp\":\"com.example.a0\"}"
-        check(refusal(add("com.example.more", files: paneFiles(settings: full))) == "65 apps are listed, and at most 64 are allowed. Nothing was changed.", "desktop: at most 64 apps")
-        check(!buildCapabilityPane(paneFiles(settings: full), busy: false, home: paneHome).desktop.addButton.enabled, "desktop: add disabled at the limit")
-
-        // Remove and default.
-        let two = paneFiles(settings: #"{"version":1,"desktopApps":["com.example.A","com.example.B","com.example.C"],"desktopApp":"com.example.A"}"#)
-        check(refusal(prepareCapabilityChange(.removeDesktopApp("com.example.A"), files: two, home: paneHome)) == "com.example.A is the default app. Make another app the default first. Nothing was changed.", "desktop: default removal refused while two remain")
-        let removeB = prepared(prepareCapabilityChange(.removeDesktopApp("COM.EXAMPLE.B"), files: two, home: paneHome))
-        check(settingsWrite(removeB) == DaemonSettings(capabilities: nil, desktopApps: ["com.example.A", "com.example.C"], desktopApp: "com.example.A"), "desktop: remove without regard to case")
-        check(removeB?.confirmation.title == "Stop agents from using com.example.B?" && removeB?.confirmation.confirmLabel == "Remove and restart", "desktop: remove sheet")
-        check(refusal(prepareCapabilityChange(.removeDesktopApp("com.example.Q"), files: two, home: paneHome)) == "com.example.Q is not on the list. Nothing was changed.", "desktop: remove unlisted")
-        let pair = paneFiles(settings: #"{"version":1,"desktopApps":["com.example.A","com.example.B"],"desktopApp":"com.example.A"}"#)
-        let removeDefault = prepared(prepareCapabilityChange(.removeDesktopApp("com.example.A"), files: pair, home: paneHome))
-        check(settingsWrite(removeDefault) == DaemonSettings(capabilities: nil, desktopApps: ["com.example.B"], desktopApp: "com.example.B"), "desktop: removing the default leaves the only app as default")
-        let removeLast = prepared(prepareCapabilityChange(.removeDesktopApp("com.example.A"), files: files, home: paneHome))
-        check(settingsWrite(removeLast)?.desktopApps == [] && removeLast?.confirmation.paragraphs.contains("No app is left on the list, so no desktop session can open.") == true, "desktop: remove the last app")
-        let makeB = prepared(prepareCapabilityChange(.makeDefaultDesktopApp("com.example.b"), files: two, home: paneHome))
-        check(settingsWrite(makeB)?.desktopApp == "com.example.B" && makeB?.confirmation.title == "Open sessions on com.example.B by default?", "desktop: make default uses the listed spelling")
-        check(makeB?.confirmation.confirmLabel == "Make default and restart" && makeB?.confirmation.paragraphs.count == 2, "desktop: make default sheet names the restart")
-        check(refusal(prepareCapabilityChange(.makeDefaultDesktopApp("com.example.A"), files: two, home: paneHome)) == "com.example.A is already the default app. Nothing was changed.", "desktop: already default")
-        check(refusal(prepareCapabilityChange(.makeDefaultDesktopApp("com.example.Q"), files: two, home: paneHome)) == "com.example.Q is not on the list. Nothing was changed.", "desktop: default unlisted")
-
-        let highReachRow = buildCapabilityPane(paneFiles(settings: #"{"version":1,"desktopApps":["com.apple.Terminal","com.example.A"],"desktopApp":"com.example.A"}"#), busy: false, home: paneHome).desktop.rows
-        check(highReachRow.first.map { $0.state == .warning && $0.detail == "Terminal: every session open asks you first." && !$0.isDefault } == true, "desktop: high-reach row")
-        check(highReachRow.last.map { $0.isDefault && $0.detail.hasSuffix("Sessions open on it by default.") } == true, "desktop: explicit default row")
-    }
-
-    static func checkPaneSuggestions() {
-        let running = [
-            RunningAppInfo(bundleId: "com.example.Zed", name: "zed"),
-            RunningAppInfo(bundleId: "com.kalebtec.browxai", name: "Browxai"),
-            RunningAppInfo(bundleId: "com.example.Arc", name: "Arc"),
-            RunningAppInfo(bundleId: "bad id", name: "Bad"),
-            RunningAppInfo(bundleId: "COM.EXAMPLE.ARC", name: "Arc copy"),
-            RunningAppInfo(bundleId: "com.example.listed", name: "Listed"),
-            RunningAppInfo(bundleId: "com.example.Beta", name: "Arc"),
-        ]
-        let out = desktopAppSuggestions(running: running, listed: ["COM.example.Listed"])
-        check(out.map { $0.bundleId } == ["com.example.Arc", "com.example.Beta", "com.example.Zed"], "suggestions: valid, not Browxai, not listed, one per id, by name, got \(out.map { $0.bundleId })")
-    }
-
     static func checkPaneWrites() {
         let fm = FileManager.default
         guard let home = makeTempHome("pane-write") else {
@@ -450,22 +366,22 @@ extension StatusModelCheck {
         check(stale == .refused("The Browxai settings file changed while it was being edited. Nothing was changed. Reload and try again."), "pane write: stale view refused, got \(stale)")
         check(capabilityWriteMessage(stale, write: first.write).hasPrefix("The Browxai settings file changed"), "pane write: refusal shown as it is")
 
-        // Reload, add an app, then change the file under the pane.
+        // Reload, flip a switch, then change the file under the pane.
         files = readCapabilityPaneFiles(environment: env, home: home, live: .stopped)
-        guard let addApp = prepared(prepareCapabilityChange(.addDesktopApp("com.example.A", name: nil, makeDefault: false), files: files, home: home)) else {
-            check(false, "pane write: add prepared")
+        guard let turnOnEval = prepared(prepareCapabilityChange(.toggle("eval", on: true), files: files, home: home)) else {
+            check(false, "pane write: switch prepared")
             return
         }
         _ = writeDaemonSettings(DaemonSettings(capabilities: ["read"], desktopApps: nil, desktopApp: nil), expected: fm.contents(atPath: daemonSettingsPath(home: home)), home: home, now: t0.addingTimeInterval(60))
-        let changedUnder = performCapabilityPaneWrite(addApp.write, home: home, now: t0.addingTimeInterval(120))
+        let changedUnder = performCapabilityPaneWrite(turnOnEval.write, home: home, now: t0.addingTimeInterval(120))
         check(changedUnder == .refused("The Browxai settings file changed while it was being edited. Nothing was changed. Reload and try again."), "pane write: change under the pane refused")
         check(readDaemonSettings(home: home) == .valid(DaemonSettings(capabilities: ["read"], desktopApps: nil, desktopApp: nil)), "pane write: the other writer's file is kept")
         files = readCapabilityPaneFiles(environment: env, home: home, live: .stopped)
-        if let again = prepared(prepareCapabilityChange(.addDesktopApp("com.example.A", name: nil, makeDefault: false), files: files, home: home)) {
-            check(performCapabilityPaneWrite(again.write, home: home, now: t0.addingTimeInterval(180)) == .written(hadBackup: true), "pane write: after reload the add lands")
-            check(readDaemonSettings(home: home) == .valid(DaemonSettings(capabilities: ["read"], desktopApps: ["com.example.A"], desktopApp: nil)), "pane write: app saved")
+        if let again = prepared(prepareCapabilityChange(.toggle("eval", on: true), files: files, home: home)) {
+            check(performCapabilityPaneWrite(again.write, home: home, now: t0.addingTimeInterval(180)) == .written(hadBackup: true), "pane write: after reload the switch lands")
+            check(readDaemonSettings(home: home) == .valid(DaemonSettings(capabilities: ["read", "eval"], desktopApps: nil, desktopApp: nil)), "pane write: switch saved")
         } else {
-            check(false, "pane write: add after reload prepared")
+            check(false, "pane write: switch after reload prepared")
         }
 
         // The saved list repair: removeList, only that key changes.

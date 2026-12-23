@@ -1171,17 +1171,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             return
         }
         let text = mcpJsonConfirmationText(client: client, operation: operation)
-        let alert = NSAlert()
-        alert.alertStyle = operation == .remove ? .warning : .informational
-        alert.messageText = text.title
-        alert.informativeText = text.body
-        alert.addButton(withTitle: "Cancel")
-        let confirm = alert.addButton(
-            withTitle: operation == .add ? "Connect" : (operation == .update ? "Update" : "Remove"))
-        if operation == .remove, #available(macOS 11.0, *) { confirm.hasDestructiveAction = true }
-        if popoverPanel.isShown { popoverPanel.close() }
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        guard confirmMcpChange(title: text.title, body: text.body, operation: operation) else { return }
         let contents = layout.contents
         runAsyncAction(.mcpOperation, then: { [weak self] in self?.refreshMcp() }) {
             performMcpJsonOperation(client: client, operation: operation, appContents: contents)
@@ -1207,21 +1197,19 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
         let text = mcpConfirmationText(
             client: client, operation: operation, binaryPath: tool.path, steps: steps)
-        let alert = NSAlert()
-        alert.alertStyle = operation == .remove ? .warning : .informational
-        alert.messageText = text.title
-        alert.informativeText = text.body
-        alert.addButton(withTitle: "Cancel")
-        let confirm = alert.addButton(
-            withTitle: operation == .add ? "Connect" : (operation == .update ? "Update" : "Remove"))
-        if operation == .remove, #available(macOS 11.0, *) { confirm.hasDestructiveAction = true }
-        if popoverPanel.isShown { popoverPanel.close() }
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        guard confirmMcpChange(title: text.title, body: text.body, operation: operation) else { return }
         let contents = layout.contents
         runAsyncAction(.mcpOperation, then: { [weak self] in self?.refreshMcp() }) {
             performMcpOperation(client: client, operation: operation, appContents: contents)
         }
+    }
+
+    private func confirmMcpChange(title: String, body: String, operation: McpOperation) -> Bool {
+        if popoverPanel.isShown { popoverPanel.close() }
+        let confirm = operation == .add ? "Connect" : (operation == .update ? "Update" : "Remove")
+        return runChangeConfirmation(
+            title: title, body: body, confirmLabel: confirm, cancelLabel: "Cancel",
+            warns: operation == .remove, destructive: operation == .remove)
     }
 
     private func updateCompanion() {
@@ -1330,7 +1318,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             let body = isAllowed
                 ? strings.text("sites.allowed.add-body")
                 : strings.text("sites.blocked.add-body")
-            guard let raw = promptForSitesEntry(
+            guard let raw = promptForTextEntry(
                 title: title,
                 body: body,
                 placeholder: strings.text("sites.allowed.placeholder"),
@@ -1342,7 +1330,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             confirmAndRunSettingsPaneMutation(.removeOrigin(settingId: settingId, origin: origin))
         case .promptAddExtraScheme:
             guard pendingAction == nil else { return }
-            guard let raw = promptForSitesEntry(
+            guard let raw = promptForTextEntry(
                 title: strings.text("sites.schemes.add-title"),
                 body: strings.text("sites.schemes.add-body"),
                 placeholder: strings.text("sites.schemes.placeholder"),
@@ -1384,7 +1372,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             let currentDays = settingsPaneInput.map {
                 buildDiagnosticsPane($0, strings: strings).retention.currentDays
             } ?? 30
-            guard let raw = promptForSitesEntry(
+            guard let raw = promptForTextEntry(
                 title: strings.text("diagnostics.retention.prompt-title"),
                 body: strings.text("diagnostics.retention.prompt-body"),
                 placeholder: strings.text("diagnostics.retention.placeholder"),
@@ -1400,9 +1388,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             case .directory(let dirPath):
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: dirPath)])
             case .missing:
-                let message = strings.text("diagnostics.log.missing")
-                lastApprovalsSitesNotice = message
-                lastFeedback = ActionFeedback(message: message)
+                lastFeedback = nil
+                lastApprovalsSitesNotice = strings.text("diagnostics.log.missing")
                 renderCurrentState()
             }
         case .copyDaemonLogPath:
@@ -1420,7 +1407,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             confirmAndRunDiagnosticsToolsMutation(.setExtractStrict(on))
         case .promptAddPlugin:
             guard pendingAction == nil else { return }
-            guard let raw = promptForSitesEntry(
+            guard let raw = promptForTextEntry(
                 title: strings.text("tools.plugins.add-title"),
                 body: strings.text("tools.plugins.add-body"),
                 placeholder: strings.text("tools.plugins.placeholder"),
@@ -1459,8 +1446,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         switch result {
         case .failure(let refusal):
             let message = refusal.localizedMessage(strings: strings)
+            lastFeedback = nil
             lastApprovalsSitesNotice = message
-            lastFeedback = ActionFeedback(message: message)
             renderCurrentState()
         case .success(let prepared):
             let validatedLabel = validatedCurrentAgentLabel()
@@ -1470,7 +1457,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             }
             runSettingsPaneWriteGate(
                 prepared,
-                confirm: runSettingsPaneConfirmation,
+                confirm: { runChangeConfirmation($0.confirmation, warns: $0.warns) },
                 authenticator: ownerAuthenticator,
                 strings: strings,
                 authenticating: { [weak self] in
@@ -1486,8 +1473,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 case .cancelled:
                     self.renderCurrentState()
                 case .refused(let line):
+                    self.lastFeedback = nil
                     self.lastApprovalsSitesNotice = line
-                    self.lastFeedback = ActionFeedback(message: line)
                     self.renderCurrentState()
                 case .proceed(let authProof):
                     self.runSettingsPaneWrite(
@@ -1526,10 +1513,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 })
             switch outcome {
             case .refused(let message):
+                // The pane shows a refusal in full. Repeating it in the result line would say it twice.
                 notice = message
-                return message
+                return ""
             case .saved(_, let message):
-                notice = message
                 return message
             }
         }
@@ -1612,19 +1599,12 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             confirmAndRunCapabilityChange(.toggle(name, on: on))
         case .removeSavedList:
             confirmAndRunCapabilityChange(.removeSavedList)
-        case .addDesktopApp:
-            guard pendingAction == nil else { return }
-            var listed: [String] = []
-            if let files = capabilityFiles, case .valid(let settings) = daemonSettingsState(files.settings) {
-                listed = settings.desktopApps ?? []
-            }
-            let suggestions = desktopAppSuggestions(running: currentRunningApps(), listed: listed)
-            guard let request = promptForDesktopApp(suggestions: suggestions) else { return }
-            confirmAndRunCapabilityChange(request)
-        case .removeDesktopApp(let id):
-            confirmAndRunCapabilityChange(.removeDesktopApp(id))
         case .makeDefaultDesktopApp(let id):
-            confirmAndRunCapabilityChange(.makeDefaultDesktopApp(id))
+            // Not known to be stopped counts as running, as for a capability change.
+            let restarts = lastSnapshot?.daemon != .stopped
+            confirmAndRunDesktopListsMutation(
+                .makeDefault(
+                    bundleId: id, facts: desktopListsInput?.appFacts[id.lowercased()], restartsService: restarts))
         case .addAlwaysAllowApp:
             pickAndRunDesktopListsAdd(isAllow: true)
         case .removeAlwaysAllowApp(let id):
@@ -1710,7 +1690,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .success(let prepared):
             runDesktopListsChangeGate(
                 prepared,
-                confirm: runDesktopListsConfirmation,
+                confirm: { runChangeConfirmation($0.confirmation, warns: $0.warns) },
                 authenticator: ownerAuthenticator,
                 strings: strings,
                 authenticating: { [weak self] in
@@ -1729,13 +1709,20 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     self.lastFeedback = ActionFeedback(message: line)
                     self.renderCurrentState()
                 case .proceed(let authProof):
-                    self.runDesktopListsWrite(prepared, authProof: authProof)
+                    let label = self.validatedCurrentAgentLabel()
+                    if prepared.restartsService && label == nil {
+                        self.refuseInvalidBundleID()
+                        return
+                    }
+                    self.runDesktopListsWrite(prepared, authProof: authProof, label: label)
                 }
             }
         }
     }
 
-    private func runDesktopListsWrite(_ prepared: PreparedDesktopListsChange, authProof: OwnerAuthProof?) {
+    private func runDesktopListsWrite(
+        _ prepared: PreparedDesktopListsChange, authProof: OwnerAuthProof?, label: String?
+    ) {
         let host = operatorHost
         let facts = desktopAppFacts
         let strings = AppStrings.mainBundle
@@ -1753,12 +1740,12 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             case .refused(let message):
                 return message
             case .saved(let liveSynced):
-                if !liveSynced {
-                    let later = strings.text("settings.desktopApps.liveLater")
-                    savedNotice = later
-                    return later
+                // The restarted service reads the lists and the default app from the file.
+                if prepared.restartsService, let label = label {
+                    return strings.text("settings-write.saved-restarted", ["restart": performDaemonRestart(label: label)])
                 }
-                savedNotice = nil
+                // The pane keeps this line, so the result line says only that it was saved.
+                if !liveSynced { savedNotice = strings.text("settings.desktopApps.liveLater") }
                 return strings.text("settings.desktopApps.saved")
             }
         }
@@ -1791,7 +1778,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 label = validated
             }
             runCapabilityChangeGate(
-                prepared, confirm: runCapabilityConfirmation, authenticator: ownerAuthenticator,
+                prepared, confirm: { runChangeConfirmation($0.confirmation, warns: $0.warns) }, authenticator: ownerAuthenticator,
                 authenticating: { [weak self] in
                     guard let self = self else { return }
                     self.pendingAction = .capabilityAuthentication
@@ -2184,6 +2171,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 item.target = self
             }
             item.isEnabled = row.enabled
+            item.state = row.isChecked ? .on : .off
             menu.addItem(item)
         }
     }
@@ -2409,7 +2397,7 @@ final class UserNotificationDesktopOpenNotifier: NSObject, DesktopOpenUserNotifi
 }
 
 /// The daemon restart the operator host asks for, on the same launchctl path and
-/// validated agent label as Restart Daemon. Without a valid label nothing restarts.
+/// validated agent label as Restart service. Without a valid label nothing restarts.
 final class LaunchdOperatorDaemonControl: OperatorDaemonControl {
     private let label: String?
 

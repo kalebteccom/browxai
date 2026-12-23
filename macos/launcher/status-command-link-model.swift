@@ -22,10 +22,6 @@ let commandLinkRecordVersion = 1
 let commandLinkRecordMaxBytes = 16 * 1024
 /// Exact export line shown when no safe PATH directory exists.
 let commandLinkFallbackExportLine = #"export PATH="$HOME/.local/bin:$PATH""#
-/// Post-replace hint for shells that cached the previous `browxai` path.
-let commandLinkPostReplaceHint = AppStrings.englishFallback.text("wizard.command.post-replace-hint")
-/// Note shown when the login-shell PATH probe failed and launchd PATH was used.
-let commandLinkFallbackPathNote = AppStrings.englishFallback.text("wizard.command.fallback-path-note")
 
 /// Temporary roots excluded from PATH link eligibility.
 private let commandLinkTempRoots = [

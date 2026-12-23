@@ -90,7 +90,6 @@ extension StatusModelCheck {
             environment: [:],
             daemonState: .running(pid: 77))
         let defaultDiag = buildDiagnosticsPane(emptyInput, homeDirectory: home, strings: enStrings)
-        check(defaultDiag.title == "Diagnostics", "diag: default title")
         check(defaultDiag.retention.currentDays == 30, "diag: default retention is 30 days")
         check(defaultDiag.retention.formattedValue == "30 days", "diag: formatted default retention")
         check(defaultDiag.retention.source == .default, "diag: default source")
@@ -196,7 +195,6 @@ extension StatusModelCheck {
         // 5. Default Tools pane state (EN and ES)
         let defaultToolsEn = buildToolsPane(emptyInput, strings: enStrings)
         let defaultToolsEs = buildToolsPane(emptyInput, strings: esStrings)
-        check(defaultToolsEn.title == "Tools" && defaultToolsEs.title == "Herramientas", "tools: localized pane titles")
         check(defaultToolsEn.toolProfile.selectedValue == "full", "tools: default profile is full")
         check(defaultToolsEn.toolProfile.options.map(\.value) == ["full", "core", "agy-compact"], "tools: canonical profile order")
         check(defaultToolsEn.toolList.selectedValue == "enabled", "tools: default list mode is enabled")

@@ -292,6 +292,13 @@ struct AdvancedPane: Equatable {
     var settableRows: [AdvancedSettingRow] {
         rows.filter { !$0.isHardLine }
     }
+
+    /// Settings with a value from somewhere, or one that needs attention. The pane opens on these.
+    var changedSettableRows: [AdvancedSettingRow] {
+        settableRows.filter {
+            ($0.source != .default && $0.source != .unknown) || $0.isWarning || $0.pending || $0.containsCredentials
+        }
+    }
 }
 
 /// True for every registry entry displayed in the Advanced pane (RFC 0023 section 5.5):

@@ -107,16 +107,3 @@ func promptForInstalledAppPicker(
     guard idx >= 0 && idx < candidates.count else { return nil }
     return candidates[idx]
 }
-
-/// Show the localized confirmation sheet for one Settings > Desktop Apps change.
-/// Cancel is always the first (default) button; returns true only on confirm.
-func runDesktopListsConfirmation(_ prepared: PreparedDesktopListsChange) -> Bool {
-    let alert = NSAlert()
-    alert.alertStyle = prepared.warns ? .warning : .informational
-    alert.messageText = prepared.confirmation.title
-    alert.informativeText = prepared.confirmation.paragraphs.joined(separator: "\n\n")
-    alert.addButton(withTitle: prepared.confirmation.cancelLabel)
-    alert.addButton(withTitle: prepared.confirmation.confirmLabel)
-    NSApp.activate(ignoringOtherApps: true)
-    return alert.runModal() == .alertSecondButtonReturn
-}

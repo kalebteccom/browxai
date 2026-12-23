@@ -359,15 +359,3 @@ func desktopPersistSavedNotice(appName: String, strings: AppStrings = .mainBundl
 func desktopPersistFailedNotice(appName: String, strings: AppStrings = .mainBundle) -> String {
     strings.text("prompt.desktop.persistFailed", ["appName": appName])
 }
-
-func desktopCooldownNotice(appName: String, minutes: Int, strings: AppStrings = .mainBundle) -> String {
-    strings.text("prompt.desktop.cooldown", ["appName": appName, "minutes": String(minutes)])
-}
-
-func desktopBannedNotice(appName: String, strings: AppStrings = .mainBundle) -> String {
-    strings.text("prompt.desktop.banned", ["appName": appName])
-}
-
-func desktopSelfBlockedNotice(strings: AppStrings = .mainBundle) -> String {
-    strings.text("prompt.desktop.self")
-}

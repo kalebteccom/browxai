@@ -131,13 +131,13 @@ func performDaemonRestart(label: String = pinnedAgentLabel) -> String {
         : "Service restart requested"
 }
 
-// MARK: - Login Item Register / Unregister (macOS 13+)
+// MARK: - Start at login (macOS 13+)
 
 /// The one SMAppService register call for the login agent. The Start at login switch
 /// and Start both use it. Nil on success, the error text otherwise.
 func registerLoginAgentService(plistName: String) -> String? {
     guard plistName == pinnedAgentPlistName else { return "unexpected plist" }
-    guard #available(macOS 13.0, *) else { return "SMAppService needs macOS 13 or later" }
+    guard #available(macOS 13.0, *) else { return "it needs macOS 13 or later" }
     do {
         try SMAppService.agent(plistName: plistName).register()
     } catch {
@@ -147,32 +147,26 @@ func registerLoginAgentService(plistName: String) -> String? {
 }
 
 func performLoginItemRegister(plistName: String = pinnedAgentPlistName) -> String {
-    guard plistName == pinnedAgentPlistName else {
-        return "Login item register refused (unexpected plist)"
-    }
-    guard #available(macOS 13.0, *) else {
-        return "macOS 13+ required; run 'browxai-launcher login-item register' in Terminal"
-    }
     if let reason = registerLoginAgentService(plistName: plistName) {
-        return "Login item register failed: \(reason)"
+        return "Could not turn on \(startAtLoginLabel): \(reason)"
     }
-    return "Login item: \(probeLoginItemState(plistName: plistName).summary)"
+    switch probeLoginItemState(plistName: plistName) {
+    case .enabled: return "\(startAtLoginLabel) is on"
+    case .requiresApproval: return startAgentApprovalLine
+    case let state: return "\(startAtLoginLabel): \(startAtLoginStatusText(state))"
+    }
 }
 
 func performLoginItemUnregister(plistName: String = pinnedAgentPlistName) -> String {
-    guard plistName == pinnedAgentPlistName else {
-        return "Login item unregister refused (unexpected plist)"
-    }
-    guard #available(macOS 13.0, *) else {
-        return "macOS 13+ required; unload via launchctl bootout in Terminal"
-    }
-    let service = SMAppService.agent(plistName: plistName)
+    let failed = "Could not turn off \(startAtLoginLabel): "
+    guard plistName == pinnedAgentPlistName else { return failed + "unexpected plist" }
+    guard #available(macOS 13.0, *) else { return failed + "it needs macOS 13 or later" }
     do {
-        try service.unregister()
+        try SMAppService.agent(plistName: plistName).unregister()
     } catch {
-        return "Login item unregister failed: \(error.localizedDescription)"
+        return failed + error.localizedDescription
     }
-    return "Login item disabled"
+    return "\(startAtLoginLabel) is off"
 }
 
 func openLoginItemsSettingsOnMain() {

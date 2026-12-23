@@ -209,7 +209,6 @@
 "wizard.example.sample-summary" = "Abrir Notas para leer tu lista de la reunión";
 "wizard.example.sample-app" = "Notas";
 "wizard.permissions.summary" = "Los avisos de macOS nombran a \"Browxai Desktop Helper\". Permite cada permiso abajo.";
-"wizard.permissions.helper-note" = "El aviso de macOS nombra a \"Browxai Desktop Helper\".";
 "wizard.permissions.accessibility" = "Accesibilidad";
 "wizard.permissions.screen-recording" = "Grabación de pantalla";
 "wizard.permissions.status.helper-not-running" = "El asistente no está en marcha";
@@ -399,8 +398,6 @@
 "diagnostics.retention.placeholder" = "30";
 "diagnostics.retention.validation-invalid" = "Introduce un número entero de días (0 o mayor).";
 "diagnostics.log.section" = "Registro del servicio";
-"diagnostics.log.title" = "Archivo de registro del servicio";
-"diagnostics.log.desc" = "Ruta de solo lectura donde el servicio en segundo plano de Browxai escribe su registro.";
 "diagnostics.log.reveal-button" = "Mostrar en Finder";
 "diagnostics.log.copy-button" = "Copiar ruta";
 "diagnostics.log.copied" = "Ruta del registro del servicio copiada.";
@@ -1268,7 +1265,6 @@
 "settings.desktopApps.allow.subtitle" = "Los agentes abren estas apps sin preguntar y sin pedir Touch ID.";
 "settings.desktopApps.allow.rule" = "Las demás apps también están permitidas, pero Browxai te pregunta antes. Las bloqueadas siguen bloqueadas.";
 "settings.desktopApps.allow.empty" = "Aún no hay apps aquí. Browxai te pregunta antes de que un agente abra cualquier app. Añade una de confianza para evitarlo.";
-"settings.desktopApps.allow.row" = "{appName} se abre sin preguntar.";
 "settings.desktopApps.allow.riskTag" = "Acceso amplio: {riskClass}";
 "settings.desktopApps.allow.stillAsksTag" = "Sigue preguntando cada vez";
 "settings.desktopApps.allow.envTag" = "Del entorno";
@@ -1295,10 +1291,17 @@
 "settings.desktopApps.allow.revokeAll.body.other" = "Esto quita {count} apps de la lista. Browxai preguntará antes de que un agente las abra de nuevo.";
 "settings.desktopApps.allow.revokeAll.cancel" = "Cancelar";
 "settings.desktopApps.allow.revokeAll.confirm" = "Quitar todas";
+"settings.desktopApps.default.tag" = "Predeterminada";
+"settings.desktopApps.default.title" = "¿Usar {appName} por defecto?";
+"settings.desktopApps.default.body" = "Si un agente no indica una app, Browxai abre {appName}.";
+"settings.desktopApps.default.restart" = "Browxai guarda esto y reinicia su servicio, lo que cierra todo lo que los agentes tengan abierto.";
+"settings.desktopApps.default.button" = "Usar por defecto";
+"settings.desktopApps.default.confirm" = "Usar por defecto";
+"settings.desktopApps.default.confirmRestart" = "Usar por defecto y reiniciar";
+"settings.desktopApps.default.cancel" = "Cancelar";
 "settings.desktopApps.ban.title" = "Apps bloqueadas";
 "settings.desktopApps.ban.subtitle" = "Los agentes de IA nunca pueden abrir estas apps y Browxai no te preguntará.";
 "settings.desktopApps.ban.empty" = "Aún no hay apps bloqueadas. Añade cualquier app que no quieras que use la IA.";
-"settings.desktopApps.ban.row" = "{appName} está bloqueada para agentes de IA.";
 "settings.desktopApps.ban.envTag" = "Del entorno";
 "settings.desktopApps.ban.builtInLine" = "Browxai, Configuración del Sistema y pantallas de seguridad siempre están bloqueados.";
 "settings.desktopApps.ban.add.title" = "¿Bloquear {appName}?";
@@ -1364,6 +1367,3 @@
 "prompt.desktop.persistSaved" = "{appName} ahora se abre sin preguntar.";
 "prompt.desktop.alwaysUsed" = "Un agente de IA abrió {appName} sin preguntar (está en tu lista).";
 "prompt.desktop.alwaysUsed.action" = "Abrir Ajustes";
-"prompt.desktop.cooldown" = "Solicitudes para {appName} en pausa {minutes} min tras 3 rechazos.";
-"prompt.desktop.banned" = "Se impidió que un agente de IA abriera {appName}.";
-"prompt.desktop.self" = "Se impidió que un agente de IA abriera el propio Browxai.";

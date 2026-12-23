@@ -203,9 +203,6 @@ const PER_APP_SLOTS: ReadonlySet<DesktopMessageKey> = new Set([
   "prompt.desktop.persistFailed",
   "prompt.desktop.persistSaved",
   "prompt.desktop.alwaysUsed",
-  "prompt.desktop.cooldown",
-  "prompt.desktop.banned",
-  "settings.desktopApps.allow.row",
   "settings.desktopApps.allow.add.title",
   "settings.desktopApps.allow.add.body",
   "settings.desktopApps.allow.add.bodyHighReach",
@@ -213,7 +210,8 @@ const PER_APP_SLOTS: ReadonlySet<DesktopMessageKey> = new Set([
   "settings.desktopApps.allow.remove.title",
   "settings.desktopApps.allow.remove.body",
   "settings.desktopApps.allow.remove.envStillActive",
-  "settings.desktopApps.ban.row",
+  "settings.desktopApps.default.title",
+  "settings.desktopApps.default.body",
   "settings.desktopApps.ban.add.title",
   "settings.desktopApps.ban.add.body",
   "settings.desktopApps.ban.add.overridesAllow",
@@ -268,6 +266,7 @@ const SHORT_TAG_KEYS = new Set<string>([
   "prompt.appNameFallback",
   "prompt.generic.emptyValue",
   "prompt.human.emptyChoice",
+  "settings.desktopApps.default.tag",
   "settings.axTree.row.label",
 ]);
 
@@ -279,9 +278,6 @@ const NOTICE_KEYS = new Set<string>([
   "prompt.desktop.persistFailed",
   "prompt.desktop.persistSaved",
   "prompt.desktop.alwaysUsed",
-  "prompt.desktop.cooldown",
-  "prompt.desktop.banned",
-  "prompt.desktop.self",
 ]);
 
 function classifyDesktopSlot(key: DesktopMessageKey): SlotClass {

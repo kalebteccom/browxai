@@ -93,7 +93,7 @@ extension StatusModelCheck {
             "eval", savedList: .keep(workspace: ws, shown: .absent),
             settings: DaemonSettings(capabilities: ["read", "navigation", "action", "human", "eval", "native-desktop"], desktopApps: nil, desktopApp: nil),
             expected: Data(settings.utf8)), "plan: no config.json, step (i) checks it is still absent")
-        check(refusal(prepareCapabilityChange(.toggle("native-desktop", on: true), files: paneFiles(settings: settings, config: noKey), home: paneHome)) == "native-desktop is already on in the ceiling. Nothing was changed.", "plan: on in both files is already on")
+        check(refusal(prepareCapabilityChange(.toggle("native-desktop", on: true), files: paneFiles(settings: settings, config: noKey), home: paneHome)) == "native-desktop is already on. Nothing was changed.", "plan: on in both files is already on")
 
         // Refused before either write.
         func refused(_ name: String, _ files: CapabilityPaneFiles) -> String? {
