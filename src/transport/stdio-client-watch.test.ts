@@ -20,7 +20,13 @@ async function connected() {
     await vi.waitFor(() => expect(received).toHaveLength(id));
   };
   const answer = (id: number) => t.send({ jsonrpc: "2.0", id, result: {} });
-  return { stdin, stdout, onGone, ask, answer };
+  /** Everything written so far. One `read()` returns only the first chunk since Node 26. */
+  const written = (): string => {
+    let out = "";
+    for (let chunk; (chunk = stdout.read() as Buffer | null) !== null;) out += String(chunk);
+    return out;
+  };
+  return { stdin, stdout, onGone, ask, answer, written };
 }
 
 describe("ClientWatchedStdio", () => {
@@ -45,7 +51,7 @@ describe("ClientWatchedStdio", () => {
     expect(c.onGone).not.toHaveBeenCalled();
     await c.answer(2);
     await vi.waitFor(() => expect(c.onGone).toHaveBeenCalledTimes(1));
-    expect(String(c.stdout.read())).toContain('"id":2');
+    expect(c.written()).toContain('"id":2');
   });
 
   it("waits a bounded time for an answer that never comes", async () => {
