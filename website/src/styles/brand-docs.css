@@ -39,7 +39,7 @@
   align-items: center;
   min-height: var(--browx-tap);
   padding: var(--space-2) var(--space-3);
-  border-radius: 0.5rem;
+  border-radius: var(--browx-radius-control);
   font-size: 0.9rem;
   line-height: 1.5;
   /* One weight in every state, so the current page never re-wraps its label. */
@@ -52,11 +52,13 @@
   padding-block: var(--space-1h);
   font-size: 0.875rem;
 }
-#starlight__sidebar .top-level a:hover {
+#starlight__sidebar .top-level a:hover,
+.browx-sidebar-llms:hover {
   background: color-mix(in srgb, var(--sl-color-gray-5) 22%, var(--sl-color-bg-sidebar));
   color: var(--sl-color-white);
 }
-#starlight__sidebar .top-level a:active {
+#starlight__sidebar .top-level a:active,
+.browx-sidebar-llms:active {
   background: color-mix(in srgb, var(--sl-color-gray-5) 38%, var(--sl-color-bg-sidebar));
   color: var(--sl-color-white);
 }
@@ -68,40 +70,21 @@
   border-inline-start-color: var(--sl-color-hairline-shade);
 }
 
-/* The llms.txt affordance, pinned to the bottom of the sidebar. */
+/* The llms.txt link, pinned to the bottom of the sidebar. It looks like the links
+   above it and shares their hover and press states. */
 .browx-sidebar-llms {
-  margin: auto var(--space-2) var(--space-1h);
   display: flex;
   align-items: center;
   gap: var(--space-2);
   min-height: var(--browx-tap);
+  margin-top: auto;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--browx-border);
-  border-radius: 0.55rem;
-  font-family: var(--browx-font-body);
-  font-size: 0.82rem;
+  border-radius: var(--browx-radius-control);
+  font-size: 0.9rem;
   color: var(--sl-color-gray-2);
   text-decoration: none;
-  background: var(--browx-surface);
 }
-.browx-sidebar-llms:hover {
-  border-color: var(--browx-border-accent);
-  color: var(--sl-color-white);
-}
-.browx-sidebar-llms:active {
-  border-color: var(--sl-color-text-accent);
-  background: var(--browx-tint);
-  color: var(--sl-color-white);
-}
-.browx-sidebar-llms .ico {
-  color: var(--sl-color-text-accent);
-  flex-shrink: 0;
-}
-.browx-sidebar-llms .lbl {
-  flex: 1;
-}
-.browx-sidebar-llms .ext {
-  opacity: 0.55;
+.browx-sidebar-llms svg {
   flex-shrink: 0;
 }
 
@@ -121,11 +104,10 @@
 }
 
 /* Measure: the 45rem column fits about 100 characters a line. Cap running text
-   at 60ch: paragraphs, lists, quotes, callout bodies and table cells. Code
-   blocks keep the full column. A long unbroken token (a path, a URL) wraps at
-   the column edge instead of pushing the page sideways. */
+   at 60ch: paragraphs, lists, quotes and table cells. Code blocks keep the full
+   column. A long unbroken token (a path, a URL) wraps at the column edge instead
+   of pushing the page sideways. */
 .sl-markdown-content > :is(p, ul, ol, dl, blockquote):not(.not-content),
-.sl-markdown-content .starlight-aside__content,
 .sl-markdown-content details > :is(p, ul, ol, dl, blockquote, div),
 .sl-markdown-content :is(td, th) > :is(p, ul, ol) {
   max-width: 60ch;
@@ -149,7 +131,7 @@
    token never widens the page at 320px. Tables and code blocks keep their own
    scroll boxes, and a copyable chip scrolls inside itself. */
 .sl-markdown-content
-  :is(p, li, dt, dd, summary, blockquote, h2, h3, h4, h5, h6, .starlight-aside__content)
+  :is(p, li, dt, dd, summary, blockquote, h2, h3, h4, h5, h6)
   code:not(.browx-copyable, :where(pre *)) {
   overflow-wrap: anywhere;
 }
@@ -170,7 +152,7 @@
   overscroll-behavior-x: contain;
 }
 /* Phone widths: a table with few columns and short code (marked by
-   docs-enhance.ts) fills the column and wraps its cells, so it needs no sideways
+   rehype-table-wrap) fills the column and wraps its cells, so it needs no sideways
    scroll. Wide or code-heavy tables keep the scroll box above. */
 @media (max-width: 40rem) {
   .sl-markdown-content table[data-browx-wrap] {
@@ -189,7 +171,17 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 12rem;
 }
-.sl-markdown-content table:focus-visible {
-  outline: 2px solid var(--sl-color-text-accent);
-  outline-offset: 2px;
+
+/* Quotes and collapsible blocks: Starlight marks both with a line on the left
+   edge, violet on hover for the second. A quote gets a plain fill, and a
+   collapsible block needs only its caret. */
+.sl-markdown-content blockquote:not(:where(.not-content *)) {
+  border: 0;
+  border-radius: var(--browx-radius-card);
+  padding: var(--space-3) var(--space-4);
+  background: var(--browx-surface);
+}
+.sl-markdown-content details:not(:where(.not-content *)) {
+  border: 0;
+  padding-inline-start: 0;
 }

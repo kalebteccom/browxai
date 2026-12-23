@@ -1,5 +1,5 @@
 /*
- * Diagram: the agent loop (landing and concepts). Solid fills and flat borders only.
+ * Diagram: the agent loop (concepts/the-agent-loop). Solid fills and flat borders only.
  */
 
 /* The agent loop, drawn as a real cycle: four steps at the compass points of a
@@ -45,26 +45,14 @@
 .bx-hub {
   grid-area: c;
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--space-0h);
   width: 100%;
   height: 100%;
-  border-radius: 999px;
-  text-align: center;
   font-family: var(--browx-font-body);
   font-size: clamp(0.74rem, 2.4cqi, 0.92rem);
   font-weight: 600;
-  color: var(--sl-color-text-accent);
-  background: var(--browx-tint);
-  border: 1px dashed var(--browx-border-accent);
-}
-.bx-hub small {
-  font-family: var(--browx-font-body);
-  font-weight: 400;
-  font-size: 0.72em;
-  color: var(--sl-color-gray-3);
+  color: var(--sl-color-white);
 }
 
 /* Step cards: static labels, not controls. */
@@ -76,10 +64,6 @@
   min-width: 0;
   max-width: 9.5rem;
   text-align: center;
-  border-radius: 0.7rem;
-  border: 1px solid var(--browx-border);
-  background: var(--browx-surface);
-  color: var(--sl-color-text);
 }
 .bx-step--n {
   grid-area: n;
@@ -97,7 +81,7 @@
   font-family: var(--browx-font-display);
   font-weight: 600;
   font-size: 1.02rem;
-  color: var(--sl-color-text-accent);
+  color: var(--sl-color-white);
   line-height: 1.15;
 }
 .bx-step-d {
@@ -132,7 +116,7 @@
     width: 100%;
     position: relative;
   }
-  /* Down-arrow connectors between the stacked steps. */
+  /* Lines that fill the gap between the stacked steps. */
   .bx-step--n::after,
   .bx-step--e::after,
   .bx-step--s::after,
@@ -140,16 +124,14 @@
     content: "";
     position: absolute;
     left: 50%;
-    bottom: -1.2rem;
+    top: 100%;
     width: 2px;
-    height: 1.6rem;
+    height: var(--space-5);
     transform: translateX(-50%);
     background: var(--sl-color-text-accent);
   }
   .bx-hub {
-    aspect-ratio: 1 / 1;
-    width: 9rem;
-    margin-inline: auto;
-    font-size: 0.86rem;
+    height: auto;
+    font-size: 0.92rem;
   }
 }

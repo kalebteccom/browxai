@@ -4,6 +4,7 @@ import starlight from "@astrojs/starlight";
 import { readFileSync } from "node:fs";
 import { unified } from "@astrojs/markdown-remark";
 import starlightLinksValidator from "starlight-links-validator";
+import rehypeCopyableCode from "./plugins/rehype-copyable-code.mjs";
 import rehypeStripAgentAsides from "./plugins/rehype-strip-agent-asides.mjs";
 import rehypeTableWrap from "./plugins/rehype-table-wrap.mjs";
 import { toolReferencePages } from "./scripts/tool-reference-pages.mjs";
@@ -31,7 +32,7 @@ export default defineConfig({
   // `--remote-debugging-port`.
   markdown: {
     processor: unified({
-      rehypePlugins: [rehypeStripAgentAsides, rehypeTableWrap],
+      rehypePlugins: [rehypeStripAgentAsides, rehypeTableWrap, rehypeCopyableCode],
       smartypants: { dashes: false },
     }),
   },
@@ -148,18 +149,14 @@ export default defineConfig({
         baseUrl: "https://github.com/kalebteccom/browxai/edit/main/website/",
       },
       customCss: [
-        "@fontsource/poppins/500.css",
         "@fontsource/poppins/600.css",
-        "@fontsource/poppins/700.css",
         "@fontsource/jetbrains-mono/400.css",
-        "@fontsource/jetbrains-mono/500.css",
         "./src/styles/brand-tokens.css",
         "./src/styles/brand.css",
         "./src/styles/brand-install.css",
         "./src/styles/brand-diagrams.css",
         "./src/styles/brand-figures.css",
         "./src/styles/brand-cards.css",
-        "./src/styles/blurrable-image.css",
         "./src/styles/brand-docs.css",
         "./src/styles/brand-docs-parts.css",
         "./src/styles/layout-fixes.css",

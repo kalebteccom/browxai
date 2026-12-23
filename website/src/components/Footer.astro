@@ -4,16 +4,20 @@
 import Default from "@astrojs/starlight/components/Footer.astro";
 import { LICENSE_URL, NPM_URL, REPO_URL, packageVersion } from "../lib/package-info";
 const version = packageVersion();
+const copy =
+  Astro.locals.starlightRoute.lang === "es"
+    ? { nav: "Pie de página", license: "Licencia MIT", madeBy: "Hecho por" }
+    : { nav: "Footer", license: "MIT licensed", madeBy: "Made by" };
 ---
 
 <Default><slot /></Default>
 
-<nav class="browx-credit" aria-label="Footer">
+<nav class="browx-credit" aria-label={copy.nav}>
   <span>browxai{version && ` v${version}`}</span>
-  <a href={LICENSE_URL}>MIT licensed</a>
+  <a href={LICENSE_URL}>{copy.license}</a>
   <a href={REPO_URL}>GitHub</a>
   <a href={NPM_URL}>npm</a>
-  <span class="maker">Made by <a href="https://kalebtec.com">Kalebtec</a></span>
+  <span class="maker">{copy.madeBy} <a href="https://kalebtec.com">Kalebtec</a></span>
 </nav>
 
 <script>

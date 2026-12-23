@@ -1,13 +1,5 @@
 /* Layout fixes from scripts/check-layout.mjs. Kept apart from brand.css. */
 
-/* A table marked to wrap on a phone (docs-enhance.ts) breaks long code tokens
-   too, so its min-content width fits a 320px column. */
-@media (max-width: 40rem) {
-  .sl-markdown-content table[data-browx-wrap] :is(th, td) code {
-    overflow-wrap: anywhere;
-  }
-}
-
 /* Menu button: centre the icon in its box. */
 nav.sidebar > button {
   display: flex;
@@ -72,13 +64,6 @@ nav.sidebar > button {
   }
 }
 
-/* At large text a capability chip keeps to the viewport. */
-.browx-cap {
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 /* Theme and language selects: Starlight draws them with no edge. A 1px gray-3
    border reaches 3:1 on both canvases, and 0.375rem inline padding leaves a
    clear gap between adjacent selects. The :not() lifts the rule over
@@ -88,7 +73,7 @@ nav.sidebar > button {
 }
 :is(starlight-theme-select, starlight-lang-select) select:not([data-x]) {
   border: 1px solid var(--sl-color-gray-3);
-  border-radius: 0.5rem;
+  border-radius: var(--browx-radius-control);
 }
 
 /* Header between 50rem and 72rem: cap rem-scaled chrome so the title, search

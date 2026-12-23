@@ -10,17 +10,10 @@
 .sl-markdown-content h3,
 .sl-markdown-content h4,
 h1#_top,
-.site-title,
-.hero h1,
-.content-panel h1 {
+.site-title {
   font-family: var(--browx-font-display);
   letter-spacing: -0.02em;
   font-weight: 600;
-}
-
-.site-title {
-  font-weight: 700;
-  letter-spacing: -0.03em;
 }
 
 /* Wrapping: every heading level and the display wordmarks balance, running text
@@ -32,11 +25,7 @@ h4,
 h5,
 h6,
 .site-title,
-.browx-wordmark,
-.browx-404-code,
-.browx-section-title,
-.browx-card h3,
-.bx-step-k {
+.browx-wordmark {
   text-wrap: balance;
 }
 p,
@@ -45,10 +34,7 @@ dd,
 figcaption,
 blockquote,
 .browx-lede,
-.browx-card-text,
-.browx-404-msg,
-.browx-section-sub,
-.browx-posture-note {
+.browx-card-text {
   text-wrap: pretty;
 }
 
@@ -122,7 +108,7 @@ main:has(.browx-404) {
   margin-inline: auto;
 }
 
-/* Hero: copy on the left, a product window on the right, vertically centered. */
+/* Hero: copy on the left, a snapshot sample on the right, vertically centered. */
 .browx-hero {
   position: relative;
   display: grid;
@@ -161,7 +147,13 @@ main:has(.browx-404) {
   font-weight: 500;
   color: var(--sl-color-gray-2);
   text-decoration: none;
-  border-radius: 0.5rem;
+  border-radius: var(--browx-radius-control);
+}
+/* From 50rem the header shows the GitHub and language controls, so these two hide. */
+@media (min-width: 50rem) {
+  .browx-topnav a.browx-topnav-narrow {
+    display: none;
+  }
 }
 .browx-topnav a:hover,
 .browx-topnav a:focus-visible {
@@ -186,18 +178,21 @@ main:has(.browx-404) {
   }
 }
 
-/* Keyboard focus: one visible ring on every hand-built control. */
+/* Keyboard focus: one visible ring on every control the site styles. It never
+   sets a radius, so focus does not change a control's shape. */
 .browx-btn:focus-visible,
 .browx-copy:focus-visible,
 .browx-topnav a:focus-visible,
 .browx-sidebar-llms:focus-visible,
 .browx-credit a:focus-visible,
 .browx-facts a:focus-visible,
-.browx-hero-link:focus-visible,
-.browx-card a:focus-visible {
+.browx-card a:focus-visible,
+.browx-copyable:focus-visible,
+.pagination-links a:focus-visible,
+.sl-markdown-content .sl-anchor-link:focus-visible,
+.sl-markdown-content table:focus-visible {
   outline: 2px solid var(--sl-color-text-accent);
-  outline-offset: 3px;
-  border-radius: 0.3rem;
+  outline-offset: 2px;
 }
 /* The sidebar scrolls, so an outset ring would be clipped. Draw it inside. */
 #starlight__sidebar .top-level a:focus-visible,
@@ -205,22 +200,9 @@ main:has(.browx-404) {
   outline-offset: -2px;
 }
 
-/* Text for screen readers only. */
-.browx-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
 .browx-wordmark {
   font-family: var(--browx-font-display);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: -0.04em;
   font-size: clamp(2.5rem, 6vw, 4rem);
   line-height: 0.98;
