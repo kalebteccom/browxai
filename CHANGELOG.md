@@ -52,9 +52,18 @@ surface" covers.
 - Opening a session, attaching to a browser and sign-in detection wait at most 10 seconds for each debugging session the browser opens or target it looks up. Before, a browser that stopped answering held them with no limit. An attach whose browser does not say in time whether it is an Electron app fails.
 - `coverage_start`, `coverage_stop` and `perf_audit` wait at most 10 seconds for each coverage answer. The coverage tools then fail, and `perf_audit` reports without coverage and adds a warning. Before, a page stuck in a loop held them with no limit.
 - `screenshot_on` with the `network-mutation` trigger no longer remembers reads and failed requests while it waits, and coverage releases its stylesheet list when a run ends.
+- Quitting the macOS app while the setup wizard saves the desktop apps choice no longer keeps the setting and loses the setup record. `Quit Browxai` waits for both. A Quit asked for while the wizard reads the current settings no longer opens a confirmation first.
+- Closing or reloading Windows Settings with text typed in a field that still has the focus asks before it discards the text. The language can't be switched while the TPM reset dialog is open.
+- In the replay player, a recorded dialog no longer takes the keyboard from the player when it opens.
+- In the `await_human` panel, a click refused while a sign-in countdown was waiting keeps its message next to the countdown.
+- `navigate` waits for a navigation it sent again in two cases where it could return on the earlier document: a history change in that document, and both navigations reported as interrupted.
+- `perf_audit` no longer warns about missing coverage when `unused-code` was not asked for.
+- Setting up the human channel on a page whose debugging session does not detach waits at most 1 second for the detach.
 
 ### Security
 
+- `page_archive` and `element_export` fetch at most 10,000 linked resources, and `perf_audit` keeps at most 5,000 responses and 16 MiB of URL text. The rest is counted in a warning. Before, the page decided how many.
+- `caches_get` without `network-body` leaves the body in the page. Before, the server read the whole body and then dropped it. For a text entry, `byteLength` is then the stored size.
 - `perf_audit` and `layout_thrash_trace` stop holding trace events past the `perf_start` limits (256 MiB, `BROWX_PERF_TRACE_MAX_MB`, and 1 GiB across the server). The call then fails and writes nothing. Before, they kept every event the page emitted.
 - `browxai at-rest seal` reports an `auth_save` slot or a profile snapshot that is a symbolic link as a failure and leaves it alone. Before, it replaced a slot's link, counted the slot as sealed and left the file behind it in plaintext, and it skipped a linked snapshot without a word.
 - Raised `hono` to 4.13.27 for a published advisory in its AWS Lambda adapters, which browxai does not use.
