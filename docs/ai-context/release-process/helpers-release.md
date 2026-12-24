@@ -68,7 +68,7 @@ SHA matching `release.yml`:
 6. `test-windows-x64` (`windows-latest`): installs dependencies with
    `pnpm install --frozen-lockfile --ignore-scripts` and runs the Windows
    TypeScript named-pipe Vitest suites.
-7. `attest`: downloads the Linux and Android artifacts into `release-assets/`
+7. `attest` (`environment: release`): downloads the Linux and Android artifacts into `release-assets/`
    and downloads `helper-win32-x64-unsigned` into a separate `unsigned-win32/`
    directory (never `release-assets/`), then creates GitHub SLSA build
    provenance attestations via `actions/attest-build-provenance`. This is the
@@ -100,7 +100,8 @@ SHA matching `release.yml`:
 1. Confirm `main` is green across desktop, Windows native, and android-helper CI
    gates, verify `node scripts/check-helpers-workflow.mjs` exits `0`, and
    confirm GitHub's `release` environment deployment branch/tag policy allows
-   `helpers-v*` tags (in addition to `v*.*.*`).
+   `helpers-v*.*.*` tags (in addition to `v*.*.*`). It allows only `v*.*.*` today,
+   so without that change the run stops before `attest`.
 2. Create and push the tag on the reviewed `main` commit:
    ```bash
    git checkout main && git pull --ff-only
@@ -108,8 +109,9 @@ SHA matching `release.yml`:
    git push origin helpers-v0.1.0
    ```
 3. Watch `.github/workflows/helpers.yml` in GitHub Actions. Verify
-   `check-workflow`, all five build/test jobs, and `attest` pass, then approve
-   the `release` environment gate for `publish-release`.
+   `check-workflow`, all five build/test jobs, `attest` and `publish-release`
+   pass. The `release` environment has no required reviewer, so nothing waits for
+   an approval. The draft release in the next step is where a person decides.
 4. Confirm the **draft** GitHub Release `helpers-v0.1.0` contains only the four
    CI-staged files (`browxai-desktop-helper-linux-x64`,
    `browxai-desktop-helper-linux-arm64`, `browxai-pinch.dex`,

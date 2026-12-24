@@ -217,7 +217,10 @@ export async function focusDesktopWindow(
   if (!lockableWindowId(handle.platform, window.windowId)) {
     throw unlockableWindowError(window.windowId);
   }
-  const humanErr = humanFirstFence(await handle.driver.humanIdleMs(), humanIdleMsFrom(env));
+  // Not read with the pause off, as in preflightDesktopInput.
+  const pauseMs = humanIdleMsFrom(env);
+  const humanErr =
+    pauseMs === 0 ? null : humanFirstFence(await handle.driver.humanIdleMs(), pauseMs);
   if (humanErr) throw humanErr;
   handle.guard.take("focus");
   handle.windowLock.grant(window.windowId);

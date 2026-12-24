@@ -566,7 +566,7 @@ let chosenSocket = expandTilde(
         ?? env["BROWX_DESKTOP_HELPER_SOCKET"].flatMap { $0.isEmpty ? nil : $0 }
         ?? defaultSocketPath()
 )
-let allowUnsigned = env[allowUnsignedPeerEnv] == "1"
+let allowUnsigned = unsignedPeerOverride(env: env)
 let idlePolicy = desktopHelperIdlePolicy(managed: managed, idleTimeout: idleTimeoutArg)
 let stopMarker = desktopHelperStopMarkerPath(socketPath: chosenSocket)
 if desktopHelperStartDecision(managed: managed, stopMarkerPresent: desktopHelperStopMarkerPresent(at: stopMarker))

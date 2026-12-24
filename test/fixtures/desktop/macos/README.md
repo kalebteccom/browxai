@@ -18,7 +18,7 @@ The keystone test locates the running app by bundle identifier `com.kalebtec.fix
 
    ```bash
    mkdir -p -m 700 "$HOME/.browxai-dev"
-   swiftc -O -target arm64-apple-macos14.0 \
+   swiftc -O -D BROWXAI_DEV_UNSIGNED_PEER -target arm64-apple-macos14.0 \
      macos/desktop-helper/protocol.swift \
      macos/desktop-helper/peer-auth.swift \
      macos/desktop-helper/accessibility.swift \
@@ -41,9 +41,9 @@ The keystone test locates the running app by bundle identifier `com.kalebtec.fix
      --socket "$HOME/.browxai-dev/desktop-helper.sock"
    ```
 
-   Only the helper process reads `BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER=1` (the Node driver and keystone test do not read it and cannot pass it). Without it, an unsigned local build has no Apple Team ID and rejects every peer (`helper has no Team ID; set BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER=1 for unsigned development`).
+   Only the helper process reads `BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER=1` (the Node driver and keystone test do not read it and cannot pass it). Without it, an unsigned local build has no Apple Team ID and rejects every peer (`helper has no Team ID; for unsigned development build it with -D BROWXAI_DEV_UNSIGNED_PEER and set BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER=1`). The variable works only in a helper compiled with `-D BROWXAI_DEV_UNSIGNED_PEER` that has no Team ID, as above. `scripts/macos/build-app.sh` never passes the flag, so a helper from `Browxai.app` ignores the variable.
 
-   > **Warning:** `BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER=1` disables the Apple Team ID and bundled-Node code-signature check (`com.kalebtec.browxai.node`) and accepts any same-UID process on the socket (logging each admitted connection to stderr). Use it for unsigned local development only; never set it on a signed release helper.
+   > **Warning:** `BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER=1` disables the Apple Team ID and bundled-Node code-signature check (`com.kalebtec.browxai.node`) and accepts any same-UID process on the socket (logging each admitted connection to stderr). Use it for unsigned local development only, and never pass the compiler flag in a build you distribute.
 
 3. Grant **Accessibility** and **Screen Recording** to the **Terminal** app (or whichever terminal emulator runs the helper) in **System Settings -> Privacy & Security**. Development binaries started from a terminal inherit the terminal app's TCC identity.
 

@@ -1,12 +1,14 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeNpm } from "./__fixtures__/runtime-tree.js";
 import type { RunResult } from "./runtime-exec.js";
 import {
+  ATTESTATIONS_MAX_BYTES,
   auditSignatures,
   beforeFor,
+  fetchAttestations,
   findNpmCli,
   npmEnv,
   npmInstall,
@@ -255,6 +257,27 @@ describe("parseView", () => {
     expect(parseView(done(0, JSON.stringify({ version: "../x" })), "latest")).toMatchObject({
       ok: false,
     });
+  });
+});
+
+describe("fetchAttestations", () => {
+  const url = "https://registry.npmjs.org/-/npm/v1/attestations/browxai@0.22.0";
+  const answer = (body: string) =>
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response(body, { status: 200 })));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reads the document", async () => {
+    answer(JSON.stringify({ attestations: [] }));
+    expect(await fetchAttestations(url)).toEqual({ ok: true, doc: { attestations: [] } });
+  });
+
+  it("gives up on an answer over the size limit", async () => {
+    answer(JSON.stringify({ pad: "x".repeat(ATTESTATIONS_MAX_BYTES) }));
+    const r = await fetchAttestations(url);
+    expect(r).toMatchObject({ ok: false });
+    expect(r.ok ? "" : r.message).toContain(`over ${ATTESTATIONS_MAX_BYTES} bytes`);
   });
 });
 

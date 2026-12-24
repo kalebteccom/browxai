@@ -181,8 +181,11 @@ export async function preflightDesktopInput(
     if (insideErr) throw insideErr;
   }
 
-  const idleMs = await handle.driver.humanIdleMs();
-  const humanErr = humanFirstFence(idleMs, humanIdleMsFrom(env));
+  // With the pause off the idle time is not read: a Linux display that cannot
+  // report one refuses the read.
+  const pauseMs = humanIdleMsFrom(env);
+  const humanErr =
+    pauseMs === 0 ? null : humanFirstFence(await handle.driver.humanIdleMs(), pauseMs);
   if (humanErr) throw humanErr;
 
   const fg = await handle.driver.frontmost();

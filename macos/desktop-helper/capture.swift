@@ -87,6 +87,7 @@ private func matchShareableWindow(windowId: String, in windows: [SCWindow]) -> S
         return exact
     }
     // Fallback when windowId is synthetic ("ax-<pid>-<index>"): match by owning pid, title, and frame.
+    // No match is `desktop-window-not-found`: another window of the app may show another document.
     let parts = windowId.split(separator: "-")
     if parts.count == 3, parts[0] == "ax",
         let pid = Int32(parts[1]),
@@ -108,7 +109,7 @@ private func matchShareableWindow(windowId: String, in windows: [SCWindow]) -> S
                 && abs(sc.frame.size.width - targetRect.size.width) <= 4
                 && abs(sc.frame.size.height - targetRect.size.height) <= 4
             return titleMatches && frameMatches
-        }) ?? windows.first(where: { $0.owningApplication?.processID == pid && $0.isOnScreen })
+        })
     }
     return nil
 }

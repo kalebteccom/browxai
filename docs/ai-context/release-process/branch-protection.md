@@ -50,15 +50,20 @@ no job produces blocks every PR forever. Verify against a real run
 
 Live on `main` today:
 
-| Property                                                 | State               |
-| -------------------------------------------------------- | ------------------- |
-| Restrict deletions                                       | enforced            |
-| Restrict force pushes (`non_fast_forward`)               | enforced            |
-| Require linear history                                   | enforced            |
-| Require a PR before merging                              | enforced            |
-| Squash-only merges                                       | enforced            |
-| The eight status checks above, branch must be up to date | enforced            |
-| Bypass list                                              | empty, as specified |
+| Property                                   | State               |
+| ------------------------------------------ | ------------------- |
+| Restrict deletions                         | enforced            |
+| Restrict force pushes (`non_fast_forward`) | enforced            |
+| Require linear history                     | enforced            |
+| Require a PR before merging                | enforced            |
+| Squash-only merges                         | enforced            |
+| Bypass list                                | empty, as specified |
+
+Read from the API on 2026-12-22, the ruleset requires one status check,
+`ci/woodpecker/push/woodpecker`, with the branch up to date. The names listed
+above are not required. It requires 0 approvals and no CODEOWNERS review. It is
+the only ruleset: tags have none, so anyone with push access can create, move or
+delete a `v*` or `helpers-v*` tag on any commit.
 
 Two properties are deliberately still open, because each one can lock the
 repo.
@@ -90,18 +95,36 @@ gets temporarily mis-edited.
 
 ## GitHub Environment: `release`
 
-The `release.yml` workflow's `publish` and `publish-plugins` jobs reference
-`environment: release`. The environment must be configured before the first
-release runs:
+Every job in `release.yml` that releases a package, signs provenance or writes to
+a GitHub Release references `environment: release`, and so do `attest` and
+`publish-release` in `helpers.yml`.
 
-- Required reviewers: `@rowinbot`, plus one additional Kalebtec org member
-  once secondary-maintainer staffing lands. Until then a single reviewer is
-  an acceptable launch posture.
-- Deployment branches: `main` and `release/*` only. No fork branches.
+Live today (read from the API on 2026-12-22):
+
+- Deployment refs: tags matching `v*.*.*`, and nothing else. No branch can
+  deploy. A `helpers-v*` tag does not match either, so a helper release stops
+  before it signs anything.
+- Required reviewers: none. No person approves a release. The registry jobs start
+  as soon as `build` and `reproducibility` pass.
+- Administrators can bypass the environment's rules.
 - Environment secrets: none. OIDC removes the need for `NPM_TOKEN`, and there
   is no scenario in which this environment should hold secrets.
-- Wait timer: off at v1.0; promote to a 5-minute wait if abuse signals appear
-  in adopter telemetry.
+- Wait timer: off.
+
+So a token that can push a tag can release. `check-tag` in `release.yml` stops a
+tag that is not on `main`, which catches a mistake. An attacker's commit can
+remove the job, since the workflow that runs is the one at the tagged commit.
+
+Still open, for the owner to set in GitHub:
+
+- A required reviewer on `release`, with administrator bypass off. The approval
+  has to need something a leaked token does not have. A reviewer on the same
+  account as the token stops nothing.
+- A tag ruleset on `v*` and `helpers-v*` that restricts creation, update and
+  deletion.
+- Immutable releases. The macOS zips are uploaded by hand after the Release
+  exists, so check that step first.
+- `helpers-v*.*.*` in the deployment refs, before the first helper release.
 
 ## npm trusted-publisher binding
 
@@ -118,6 +141,9 @@ tokens" per-package. That makes phishable long-lived tokens impossible. From
 that point forward, only OIDC plus interactive 2FA can publish.
 
 ## Org-level Actions policy (apply once per org)
+
+Not applied to this repository on 2026-12-22: all actions are allowed and SHA
+pinning is not required. The target is:
 
 - Allowed actions: "Allow `actions/*` + `github/*` + selected actions", an
   explicit allowlist matching the SHA-pinned actions in `release.yml`.

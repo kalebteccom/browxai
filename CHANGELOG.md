@@ -67,6 +67,15 @@ surface" covers.
 - `perf_audit` and `layout_thrash_trace` stop holding trace events past the `perf_start` limits (256 MiB, `BROWX_PERF_TRACE_MAX_MB`, and 1 GiB across the server). The call then fails and writes nothing. Before, they kept every event the page emitted.
 - `browxai at-rest seal` reports an `auth_save` slot or a profile snapshot that is a symbolic link as a failure and leaves it alone. Before, it replaced a slot's link, counted the slot as sealed and left the file behind it in plaintext, and it skipped a linked snapshot without a word.
 - Raised `hono` to 4.13.27 for a published advisory in its AWS Lambda adapters, which browxai does not use.
+- On an X11 display that cannot report idle time, the Linux desktop helper refuses input with `linux-app-x11-idle-unavailable`. It treated the person as away and typed over them. `BROWX_DESKTOP_HUMAN_IDLE_MS=0` turns the pause off, on Wayland too.
+- A macOS desktop screenshot of a window that is gone returns `desktop-window-not-found`. It could return another window of the same app.
+- A release tag that is not on `main`, or that differs from the package version, fails before anything is built. `scripts/release.sh` pushes only the tag it made.
+- The release documentation no longer says that a person approves each release. The `release` environment has no required reviewer.
+- The macOS desktop helper's peer check is stricter. Update the app.
+- The macOS app build checks the bundled Node against the SHA-256 committed in `packaging/node-pins.json`. It compared the download with a checksum file from the same server.
+- The release workflow no longer installs the newest npm CLI in the jobs that hold the OIDC token. They use the npm of an exactly pinned Node release.
+- Every release job that ships `dist` checks it against the digest the reproducibility job recorded, and an unexpected file in the artifact fails the release. The SBOM job runs with read access, and a separate job creates the GitHub Release after the reproducibility check.
+- `browxai runtime update` gives up on a provenance document over 1 MiB.
 
 ## [0.35.0] - 2026-12-23
 
