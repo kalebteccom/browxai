@@ -37,6 +37,7 @@ surface" covers.
 - Results in the macOS app no longer outlive what they describe. A refusal stays in the pane it happened in, a wizard step does not show the previous step's result, and `Service stopped` goes away when the service starts again.
 - A third-party replay player panel could read the player's file path and URL fragment through `document.baseURI`. The player now sets its base URL to `about:blank`, which the panel frame inherits.
 - In the `await_human` panel, Enter or Escape that ends an input method composition no longer sends or cancels. A countdown no longer writes over a status message, and Not yet hands keyboard focus to Done.
+- Reloading the replay player with a time in its URL no longer leaves the tab loading forever, and seeking past a recorded focus no longer takes the keyboard from the timeline.
 - In the replay player, the artifact picked last is the one that opens. Play starts over after playback finished. A panel manifest dropped before an artifact says it was taken. Dragged text no longer shows the drop area.
 - When an agent asks you to pick from more than three options, the Windows prompt starts with nothing picked, and `Choose` stays disabled until you pick one. It started on the first option.
 - The Windows tray's service and `Start at login` switches show the position you asked for while the change runs, and come back when it fails. A failure that used to leave the tray disabled now says so, and so does a Windows Settings page that did not open.

@@ -1278,6 +1278,17 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       const time = async (): Promise<number> =>
         Number(await page.locator("#clock").getAttribute("data-t"));
       const button = page.locator("#play-pause");
+      // The page is recorded from its navigation on, so playback starts there and
+      // not at 0. That can be past the middle of the timeline.
+      const log = await readFile(join(workspace, "replay", "events.jsonl"), "utf8");
+      const start = Math.min(
+        ...log
+          .split("\n")
+          .filter((line) => line !== "")
+          .map((line) => JSON.parse(line) as { t: number; type: string })
+          .filter((e) => e.type === "dom/rrweb")
+          .map((e) => e.t),
+      );
       try {
         await page.selectOption("#speed", "8");
         await page.check("#skip-idle");
@@ -1287,9 +1298,10 @@ describePlayer("replay player keystone — capture with browxai, review with bro
           what: "playback to finish",
         });
         const end = await time();
+        expect(end).toBeGreaterThan(start);
         await page.selectOption("#speed", "0.5");
         await button.click();
-        await waitFor(async () => (await time()) < end / 2, {
+        await waitFor(async () => (await time()) < (start + end) / 2, {
           timeoutMs: 10_000,
           what: "the playhead back near the start",
         });
@@ -1350,6 +1362,8 @@ describePlayer("replay player keystone — capture with browxai, review with bro
         expect(await strip.getAttribute("aria-valuenow")).toBe(
           await strip.getAttribute("aria-valuemax"),
         );
+        // The recording focused a field and a button. The strip keeps the focus.
+        expect(await page.evaluate(() => document.activeElement?.id)).toBe("strip");
         await page.keyboard.press("Home");
         expect(await strip.getAttribute("aria-valuenow")).toBe("0");
 

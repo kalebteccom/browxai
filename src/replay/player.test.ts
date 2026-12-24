@@ -533,6 +533,25 @@ describe("rrweb envelope adapter", () => {
     expect(stage).toBeUndefined();
   });
 
+  it("does not let rrweb replay a recorded focus, which would take the player's keys", () => {
+    let config: Record<string, unknown> | undefined;
+    const base = stubRrweb({ startTime: CLOCK_ORIGIN, endTime: CLOCK_ORIGIN, totalTime: 0 });
+    const stage = ReplayStage.create(sampleEvents(), {
+      root: {} as never,
+      clockOrigin: CLOCK_ORIGIN,
+      rrweb: {
+        Replayer: class extends base.Replayer {
+          constructor(events: unknown[], given?: Record<string, unknown>) {
+            super(events, given);
+            config = given;
+          }
+        },
+      },
+    });
+    expect(config?.triggerFocus).toBe(false);
+    stage?.destroy();
+  });
+
   it("translates browxai timeline ms into rrweb's offset from its first event", () => {
     const meta: RrwebMeta = {
       startTime: CLOCK_ORIGIN + 100,

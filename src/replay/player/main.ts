@@ -122,6 +122,17 @@ function embeddedArtifact(): Uint8Array | undefined {
   return text ? decodeBase64(text) : undefined;
 }
 
+/** Resolves once this document has fired `load`. rrweb opens the document of its
+ *  frame and never closes it, and an open child document holds back the parent's
+ *  `load`. A kept time renders the recorded page at once, so a replay built
+ *  before `load` keeps the tab loading for good. */
+function pageLoaded(): Promise<void> {
+  if (document.readyState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    window.addEventListener("load", () => setTimeout(resolve, 0), { once: true });
+  });
+}
+
 function progressText(p: OpenProgress): string {
   if (p.phase === "events") {
     return `Reading log: ${p.events.toLocaleString()} events, ${Math.round(p.bytes / 1024)} KB`;
@@ -324,11 +335,8 @@ async function load(shell: Shell, bytes: Uint8Array, request: number): Promise<v
   applyPlaybackOptions(shell);
   seek(shell, session, keptTime());
   renderProgress(shell, "");
-  // Manifest panels mount a task later. The DOM replay above has just built its
-  // frame and rendered into it, and a second frame added in the same task keeps
-  // Chromium from finishing the first one: the page never fires `load`, and a
-  // navigation that waits for it times out. One task is enough, so the panels
-  // come in right after, and the player reports `ready` once they are there.
+  // Manifest panels mount a task later, after the DOM replay above has built its
+  // frame, and the player reports `ready` once they are there.
   setTimeout(() => {
     if (current !== session || !session.panels) return;
     for (const manifest of panelsIn.firstParty()) session.panels.add(sandboxedPanel(manifest));
@@ -423,7 +431,10 @@ export function start(): void {
     setState(shell, "empty");
     return;
   }
-  open(shell, Promise.resolve(embedded));
+  open(
+    shell,
+    pageLoaded().then(() => embedded),
+  );
 }
 
 if (typeof document !== "undefined") {
