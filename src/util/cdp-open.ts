@@ -13,7 +13,7 @@ export const CDP_OPEN_MS = 10_000;
 /** The browser's answer to a command it handles itself, or a `DeadlineError` after
  *  `CDP_OPEN_MS`. */
 export function browserAnswer<T>(answer: Promise<T>): Promise<T> {
-  return withDeadline(answer, CDP_OPEN_MS, "cdp-target-info");
+  return withDeadline(answer, CDP_OPEN_MS, "cdp-browser-answer");
 }
 
 /** The session `open` returns, or a `DeadlineError` after `CDP_OPEN_MS`. One that
