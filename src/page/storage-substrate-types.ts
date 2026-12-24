@@ -5,7 +5,7 @@
 // `./storage-substrate.js` so callers import unchanged.
 
 import type { CookieInput, StorageStateBlob, WebStorageKind } from "../session/storage-types.js";
-import type { CacheEntryBody } from "../session/cache-storage-types.js";
+import type { CacheEntryBody, CacheEntryMeta } from "../session/cache-storage-types.js";
 
 /** A cookie as returned by a `cookiesList`. The Playwright path returns the full
  *  Playwright cookie object; the Safari path returns the WebDriver cookie shape.
@@ -92,7 +92,12 @@ export interface CachesListResult {
 }
 export type CachesGetResult =
   | { found: false; cacheName: string; url: string; origin: string }
-  | (CacheEntryBody & { found: true; cacheName: string; url: string; origin: string });
+  | ((CacheEntryBody | CacheEntryMeta) & {
+      found: true;
+      cacheName: string;
+      url: string;
+      origin: string;
+    });
 export interface CachesPutResult {
   ok: true;
   cacheName: string;
@@ -170,7 +175,10 @@ export interface StorageSubstrate {
     args: { cacheName: string; urlPattern?: string },
     tool: string,
   ): Promise<CachesListResult>;
-  cachesGet(args: { cacheName: string; url: string }, tool: string): Promise<CachesGetResult>;
+  cachesGet(
+    args: { cacheName: string; url: string; omitBody?: boolean },
+    tool: string,
+  ): Promise<CachesGetResult>;
   cachesPut(
     args: {
       cacheName: string;

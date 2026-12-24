@@ -50,8 +50,8 @@ function cacheOriginGuard(page: Page, tool: string): void {
 // StorageSubstrate port can name it without reaching playwright-core through
 // this module's helpers. Re-exported here so every existing importer is
 // unchanged.
-export type { CacheEntryBody } from "./cache-storage-types.js";
-import type { CacheEntryBody } from "./cache-storage-types.js";
+export type { CacheEntryBody, CacheEntryMeta } from "./cache-storage-types.js";
+import type { CacheEntryBody, CacheEntryMeta } from "./cache-storage-types.js";
 
 // ---- reads -----------------------------------------------------------------
 
@@ -94,14 +94,20 @@ export async function cachesList(
 }
 
 /** Return the response body of a single entry. Text-like content types
- *  arrive as a UTF-8 string; everything else as base64. */
+ *  arrive as a UTF-8 string; everything else as base64. With `omitBody` only
+ *  its size leaves the page. */
 export async function cachesGet(
   page: Page,
-  args: { cacheName: string; url: string },
+  args: { cacheName: string; url: string; omitBody?: boolean },
   tool: string,
 ): Promise<
   | { found: false; cacheName: string; url: string; origin: string }
-  | (CacheEntryBody & { found: true; cacheName: string; url: string; origin: string })
+  | ((CacheEntryBody | CacheEntryMeta) & {
+      found: true;
+      cacheName: string;
+      url: string;
+      origin: string;
+    })
 > {
   if (!args.cacheName) throw new Error(`${tool}: \`cacheName\` is required`);
   if (!args.url) throw new Error(`${tool}: \`url\` is required`);
@@ -114,6 +120,10 @@ export async function cachesGet(
     `var headers = {}; res.headers.forEach(function (v, k) { headers[k] = v; }); ` +
     `var ct = res.headers.get("content-type"); ` +
     `var isText = ct && /^(text\\/|application\\/(json|javascript|xml|x-www-form-urlencoded))|charset=/i.test(ct); ` +
+    (args.omitBody
+      ? `var size = (await res.arrayBuffer()).byteLength; ` +
+        `return { found: true, kind: isText ? "text" : "binary", byteLength: size, bodyOmitted: true, contentType: ct, status: res.status, headers: headers, cacheName: ${JSON.stringify(args.cacheName)}, url: ${JSON.stringify(args.url)}, origin: location.origin }; `
+      : "") +
     `if (isText) { var t = await res.text(); return { found: true, kind: "text", text: t, contentType: ct, status: res.status, headers: headers, cacheName: ${JSON.stringify(args.cacheName)}, url: ${JSON.stringify(args.url)}, origin: location.origin }; } ` +
     `var buf = await res.arrayBuffer(); ` +
     `var bytes = new Uint8Array(buf); var bin = ""; ` +
@@ -122,7 +132,12 @@ export async function cachesGet(
     `return { found: true, kind: "binary", contentBase64: b64, byteLength: bytes.length, contentType: ct, status: res.status, headers: headers, cacheName: ${JSON.stringify(args.cacheName)}, url: ${JSON.stringify(args.url)}, origin: location.origin }; })()`;
   return await page.evaluate<
     | { found: false; cacheName: string; url: string; origin: string }
-    | (CacheEntryBody & { found: true; cacheName: string; url: string; origin: string })
+    | ((CacheEntryBody | CacheEntryMeta) & {
+        found: true;
+        cacheName: string;
+        url: string;
+        origin: string;
+      })
   >(expr);
 }
 

@@ -26,7 +26,7 @@ export function cacheEntryForCaps(entryIn: object, bodyAllowed: boolean): Record
       : raw;
   if (bodyAllowed) return entry;
   const { text, contentBase64, ...meta } = entry;
-  if (text === undefined && contentBase64 === undefined) return entry;
+  if (text === undefined && contentBase64 === undefined && meta.bodyOmitted !== true) return entry;
   return {
     ...meta,
     bodyOmitted: true,
@@ -192,14 +192,15 @@ export function registerStorageCachesTools(
         const e = await entryFor(session);
         const sg = subInterfaceGate("caches_get", "storage", e);
         if (sg) return sg;
+        // The body rides `network-body`: the compound gate answers whether it
+        // is on. Without it the body stays in the page, and the entry's metadata
+        // is returned either way.
+        const bodyAllowed = gateCheck("caches_get", ["network-body"]) === null;
         const r = await withDeadline(
-          storageFor(e).cachesGet({ cacheName, url }, "caches_get"),
+          storageFor(e).cachesGet({ cacheName, url, omitBody: !bodyAllowed }, "caches_get"),
           cfgActionTimeout(),
           "caches_get",
         );
-        // The body rides `network-body`: the compound gate answers whether it
-        // is on, and the entry's metadata is returned either way.
-        const bodyAllowed = gateCheck("caches_get", ["network-body"]) === null;
         return okText({ ok: true, ...cacheEntryForCaps(r, bodyAllowed) });
       } catch (err) {
         return errText("caches_get", err);

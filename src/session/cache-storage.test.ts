@@ -162,6 +162,31 @@ describe("Cache API CRUD", () => {
       expect(got.found).toBe(false);
     });
 
+    it.each([
+      ["text/plain", "text"],
+      ["image/png", "binary"],
+    ])("omitBody returns the size of a %s entry and no body", async (contentType, kind) => {
+      const { page } = fakePage("https://example.com/");
+      const key = { cacheName: "v1", url: "https://example.com/x" };
+      await cachesPut(
+        page as any,
+        { ...key, response: { body: "héllo", headers: { "content-type": contentType } } },
+        "caches_put",
+      );
+      const got = await cachesGet(page as any, { ...key, omitBody: true }, "caches_get");
+      expect(got).toEqual({
+        found: true,
+        kind,
+        byteLength: 6,
+        bodyOmitted: true,
+        contentType,
+        status: 200,
+        headers: { "content-type": contentType },
+        ...key,
+        origin: "https://example.com",
+      });
+    });
+
     it("rejects body + contentBase64 together", async () => {
       const { page } = fakePage("https://example.com/");
 

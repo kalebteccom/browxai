@@ -24,3 +24,13 @@ export type CacheEntryBody =
       status: number;
       headers: Record<string, string>;
     };
+
+/** The same entry read without its body: the body stays in the page. */
+export interface CacheEntryMeta {
+  kind: "text" | "binary";
+  byteLength: number;
+  bodyOmitted: true;
+  contentType: string | null;
+  status: number;
+  headers: Record<string, string>;
+}
