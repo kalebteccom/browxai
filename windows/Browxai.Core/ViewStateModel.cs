@@ -39,6 +39,13 @@ public static class SettingsDraftModel
         canMutate
         && (hasPending
             || (textAtFocus is not null && !string.Equals(focusedText, textAtFocus, System.StringComparison.Ordinal)));
+
+    /// <summary>
+    /// Whether closing or reloading would lose an edit. A staged change always counts. Typed text
+    /// counts only where it could be saved.
+    /// </summary>
+    public static bool HasUnsaved(bool canMutate, bool hasPending, string? focusedText, string? textAtFocus) =>
+        hasPending || CanApply(canMutate, hasPending: false, focusedText, textAtFocus);
 }
 
 /// <summary>Rebinding rule for a text field that is saved by its own button.</summary>
