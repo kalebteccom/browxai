@@ -968,7 +968,9 @@ describeChromium("in-page await_human control (real Chromium)", () => {
           veto: () => void (vetoed = true),
           outcome: new Promise(() => undefined),
         });
-        const shownLine = async (): Promise<string> => textOf(await controlTree(r.page, s.tag));
+        // The host's own children are empty: what it shows is in its shadow root.
+        const shownLine = async (): Promise<string> =>
+          textOf((await controlTree(r.page, s.tag)).shadowRoots![0]!);
         // Not yet is in the tree while hidden, so wait for the countdown's own line.
         await waitFor(async () => (await shownLine()).includes("continuing in"), {
           what: "the countdown",
@@ -986,6 +988,8 @@ describeChromium("in-page await_human control (real Chromium)", () => {
         await waitFor(async () => ((await controlState(r))?.focusMs ?? 0) >= 700, {
           what: "focus to rest on Done",
         });
+        // The emptied status line changes the panel's size, which re-arms it.
+        await armedState(r);
         await r.page.keyboard.press("Enter");
         expect((await ack.answered).name).toBe("proceed");
       } finally {
