@@ -249,6 +249,9 @@ describeChromium("in-page await_human control (real Chromium)", () => {
 
         const many = ask(r, "choose", { choices: ["alpha", "bravo", "charlie", "delta"] });
         const s = await armedState(r);
+        // Nothing is preselected: a click on Send answer before a pick is dead.
+        await press(r, "Send answer");
+        expect(await stillPending(many.answered, 600), "no choice was made").toBe("pending");
         const sel = await pointOf(r, s.tag, "select");
         await r.page.mouse.click(sel.x, sel.y);
         await r.page.keyboard.type("c");
@@ -256,7 +259,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
         expect(await stillPending(many.answered, 300), "picking an option sends nothing").toBe(
           "pending",
         );
-        await press(r, "OK");
+        await press(r, "Send answer");
         expect((await many.answered).data).toEqual({ kind: "choose", value: 2 });
 
         const typed = ask(r, "input");
@@ -264,7 +267,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
         const field = await pointOf(r, s2.tag, "input");
         await r.page.mouse.click(field.x, field.y);
         await r.page.keyboard.type("hello there");
-        await press(r, "OK");
+        await press(r, "Send answer");
         expect((await typed.answered).data).toEqual({ kind: "input", value: "hello there" });
       } finally {
         await close(r);
@@ -906,6 +909,89 @@ describeChromium("in-page await_human control (real Chromium)", () => {
         expect(inSelect, "a choice in the list is not found either").toBe(false);
         await r.page.keyboard.press("Escape");
         c.answered.catch(() => undefined);
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "Enter and Escape that belong to a text composition answer nothing",
+    async () => {
+      const r = await rig();
+      try {
+        const typed = ask(r, "input");
+        const s = await armedState(r);
+        const field = await pointOf(r, s.tag, "input");
+        await r.page.mouse.click(field.x, field.y);
+        await waitFor(async () => ((await controlState(r))?.focusMs ?? 0) >= 700, {
+          what: "focus to rest on the field",
+        });
+        const cdp = await r.context.newCDPSession(r.page);
+        await cdp.send("Input.imeSetComposition", {
+          text: "ka",
+          selectionStart: 2,
+          selectionEnd: 2,
+        });
+        for (const [key, code] of [
+          ["Enter", 13],
+          ["Escape", 27],
+        ] as const) {
+          await cdp.send("Input.dispatchKeyEvent", {
+            type: "rawKeyDown",
+            key,
+            code: key,
+            windowsVirtualKeyCode: code,
+          });
+        }
+        expect(await stillPending(typed.answered, 800)).toBe("pending");
+      } finally {
+        await close(r);
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "during a countdown a refused click stays explained, and Not yet keeps the focus",
+    async () => {
+      const r = await rig();
+      try {
+        const ack = ask(r, "acknowledge");
+        const s = await armedState(r);
+        let vetoed = false;
+        r.bridge.control.countdown({
+          ticket: ack.ticket,
+          detected: { rule: "auto", url: `${base}/plain` },
+          countdownMs: 20_000,
+          veto: () => void (vetoed = true),
+          outcome: new Promise(() => undefined),
+        });
+        // The host's own children are empty: what it shows is in its shadow root.
+        const shownLine = async (): Promise<string> =>
+          textOf((await controlTree(r.page, s.tag)).shadowRoots![0]!);
+        // Not yet is in the tree while hidden, so wait for the countdown's own line.
+        await waitFor(async () => (await shownLine()).includes("continuing in"), {
+          what: "the countdown",
+        });
+        await armedState(r);
+        // No rest on the button first, so the click does not count.
+        const done = await pointOf(r, s.tag, "Done");
+        await r.page.mouse.click(done.x, done.y);
+        // Observation window: several countdown ticks must not write over it.
+        await r.page.waitForTimeout(1_500);
+        expect(await shownLine()).toContain("Click again");
+
+        await press(r, "Not yet");
+        await waitFor(async () => vetoed, { what: "the veto" });
+        await waitFor(async () => ((await controlState(r))?.focusMs ?? 0) >= 700, {
+          what: "focus to rest on Done",
+        });
+        // The emptied status line changes the panel's size, which re-arms it.
+        await armedState(r);
+        await r.page.keyboard.press("Enter");
+        expect((await ack.answered).name).toBe("proceed");
       } finally {
         await close(r);
       }

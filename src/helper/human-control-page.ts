@@ -86,6 +86,8 @@ export const HUMAN_CONTROL_FN = function (
     timer: number;
     raisedAt: number;
     seen: WeakSet<Event>;
+    /** A countdown that came while a click settled, and when it came. */
+    held: { spec: HumanControlSpec; at: number } | null;
   }
   type Run = (op: HumanControlOp, spec?: HumanControlSpec) => HumanControlState;
   const g = globalThis as unknown as {
@@ -126,6 +128,7 @@ export const HUMAN_CONTROL_FN = function (
       timer: 0,
       raisedAt: -Infinity,
       seen: new WeakSet(),
+      held: null,
     };
     if (st.top) {
       window.addEventListener("click", (e) => onClick(st, e), true);
@@ -150,8 +153,25 @@ export const HUMAN_CONTROL_FN = function (
   function countdown(st: St, on: boolean, s: HumanControlSpec | undefined): void {
     const cd = g.__browxCountdown;
     if (!cd) return;
-    if (!on || !s || st.spec?.ticket !== s.ticket || !st.root || !st.status) return cd.stop();
+    const mine = !!s && st.spec?.ticket === s.ticket;
+    st.held = null;
+    if (!on || !s || !mine || !st.root || !st.status) return cd.stop();
+    // A click is settling. If it is refused the person still gets the countdown.
+    if (st.sent) {
+      st.held = { spec: s, at: performance.now() };
+      return cd.stop();
+    }
     cd.start(st.root, st.status, s.strings.countdown, s.countdownMs);
+  }
+
+  /** Start a countdown held back by a click that did not count, for the time it has left. */
+  function resumeHeld(st: St): void {
+    const held = st.held;
+    st.held = null;
+    const cd = g.__browxCountdown;
+    if (!held || !cd || !st.root || !st.status || st.spec?.ticket !== held.spec.ticket) return;
+    const left = held.spec.countdownMs - (performance.now() - held.at);
+    if (left > 0) cd.start(st.root, st.status, held.spec.strings.countdown, left);
   }
 
   function report(st: St): HumanControlState {
@@ -189,15 +209,15 @@ export const HUMAN_CONTROL_FN = function (
     st.notice = "";
     st.visible = false;
     st.armedAt = Infinity;
-    build(st, s);
+    const announce = build(st, s);
     if (g.__browxGuard) g.__browxGuard.bind(st.host, st.root, s.armMs);
     ensure(st);
     watch(st);
-    say(st, s.strings.title);
+    announce.textContent = s.strings.title;
     moved(st);
   }
 
-  function build(st: St, s: HumanControlSpec): void {
+  function build(st: St, s: HumanControlSpec): HTMLElement {
     const nodes = g.__browxBuild!(s);
     st.host = nodes.host;
     st.root = nodes.root;
@@ -205,9 +225,11 @@ export const HUMAN_CONTROL_FN = function (
     st.status = nodes.status;
     st.field = nodes.field;
     st.select = nodes.select;
+    return nodes.announce;
   }
 
   function say(st: St, text: string): void {
+    if (g.__browxCountdown?.note(text)) return;
     if (st.status) st.status.textContent = text;
   }
 
@@ -368,6 +390,7 @@ export const HUMAN_CONTROL_FN = function (
     st.select = null;
     st.suspended = false;
     st.inert = false;
+    st.held = null;
   }
 
   function pause(st: St, on: boolean): void {
@@ -396,6 +419,8 @@ export const HUMAN_CONTROL_FN = function (
     st.seen.add(e);
     const focused = st.root.activeElement;
     if (!e.isTrusted || st.sent || st.suspended || st.gaveUp || !focused) return;
+    // Enter and Escape that end an input method composition belong to the text.
+    if (e.isComposing) return;
     if (e.key === "Escape") attempt(st, st.root.querySelector('[data-act="cancel"]'), focused);
     else if (e.key === "Enter" && focused === st.field) {
       attempt(st, st.root.querySelector('[data-act="ok"]'), focused);
@@ -424,6 +449,9 @@ export const HUMAN_CONTROL_FN = function (
 
   function attempt(st: St, target: Element | null, via: MouseEvent | Element): void {
     if (!target || !st.spec) return;
+    // A disabled button (Send answer before a pick) gets no click from the
+    // browser, and Enter in the field must not send through it either.
+    if ((target as HTMLButtonElement).disabled) return;
     const why = refusal(st, target, via);
     if (why) return refuse(st, why, true);
     const act: Act = {
@@ -450,17 +478,29 @@ export const HUMAN_CONTROL_FN = function (
     const steady = !!guard && guard.rearmedAt() === at.rearmed && at.seq === st.hiddenSeq;
     if (!steady || !st.visible || moved(st) || st.gaveUp || !st.host || !st.host.isConnected) {
       st.sent = false;
-      return refuse(st, "hidden", true);
+      refuse(st, "hidden", true);
+      return resumeHeld(st);
     }
     emit(st.spec, act);
     if (act.act === "notyet") {
       st.sent = false;
-      return g.__browxCountdown?.stop();
+      st.held = null;
+      return dismissCountdown(st);
     }
+    st.held = null;
+    g.__browxCountdown?.stop();
     say(st, st.spec.strings.sent);
     st.root!.querySelectorAll("button, input, select").forEach((n) => {
       (n as HTMLButtonElement).disabled = true;
     });
+  }
+
+  /** Not yet hides itself. Focus goes to Done, or a keyboard user would be
+   *  dropped back at the top of the page. */
+  function dismissCountdown(st: St): void {
+    const had = st.root!.activeElement?.getAttribute("data-act") === "notyet";
+    g.__browxCountdown?.stop();
+    if (had) st.root!.querySelector<HTMLElement>('[data-act="done"]')?.focus();
   }
 
   function emit(s: HumanControlSpec, a: Act): void {

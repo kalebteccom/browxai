@@ -64,7 +64,7 @@ extension StatusModelCheck {
         ] {
             check(
                 startAgentPlan(state, serviceRunning: true) == .alreadyRunning,
-                "start plan: running wins over \(state.summary)")
+                "start plan: running wins over \(startAtLoginStatusText(state))")
         }
         check(startAgentPlanRegistersLoginItem(.registerThenStart), "start plan: register then start turns Start at login on")
         for plan: StartAgentPlan in [.kickstart, .requiresApproval, .alreadyRunning, .unavailableOnThisOS] {
@@ -199,10 +199,6 @@ extension StatusModelCheck {
         check(pop.feedbackAction == .openLoginItemsSettings, "start popover: the button opens Login Items")
         let plain = buildPopoverModel(snap, feedback: ActionFeedback(message: "Copied"))
         check(plain.feedbackActionTitle == nil && plain.feedbackAction == .none, "start popover: a plain line has no button")
-        let onb = buildOnboardingSetup(snap, feedback: startAgentApprovalFeedback)
-        check(onb.feedback == startAgentApprovalLine, "start welcome: the setup step shows the line")
-        check(onb.feedbackAction == .openLoginItemsSettings, "start welcome: the setup step offers Open Login Items")
-        check(buildOnboardingSetup(snap).feedback == nil, "start welcome: no feedback, no line")
         let overview = buildCompanionOverview(snap, feedback: startAgentApprovalFeedback)
         check(
             overview.buttons.contains { $0.title == "Open Login Items" && $0.action == .openLoginItemsSettings },

@@ -14,8 +14,10 @@ import Shot from "../../components/Shot.astro";
 <nav class="browx-topnav not-content" aria-label="Site">
   <a href="/getting-started/">Docs</a>
   <a href="/security/threat-model/">Security</a>
-  <a href="https://github.com/kalebteccom/browxai">GitHub</a>
-  <a href="/es/" lang="es">
+  <a href="https://github.com/kalebteccom/browxai" class="browx-topnav-narrow">
+    GitHub
+  </a>
+  <a href="/es/" lang="es" class="browx-topnav-narrow">
     Español
   </a>
 </nav>
@@ -24,59 +26,51 @@ import Shot from "../../components/Shot.astro";
   <div class="browx-hero-copy">
     <div class="browx-wordmark">brow<span class="x">x</span>ai</div>
     <div class="browx-lede">
-      One MCP tool surface to read, find and drive web pages and native apps.
+      An MCP server that lets an AI agent drive web pages and native apps with the same tools.
     </div>
     <div class="browx-cta">
       <a
         href="/getting-started/#personal-mac-download-the-app"
         class="browx-btn browx-btn--primary"
       >
-        Personal Mac: download the app
+        Download the Mac app
       </a>
       <a
         href="/getting-started/#server-vm-linux-or-windows-the-command-line"
         class="browx-btn browx-btn--ghost"
       >
-        Server, VM, Linux or Windows: CLI
+        Install the CLI
       </a>
     </div>
     <InstallCommand command="brew install --cask kalebteccom/tap/browxai" />
-    <a href="/getting-started/" class="browx-hero-link">Get started</a>
   </div>
 
-  <div class="browx-window" aria-hidden="true">
-    <div class="browx-window-bar">
-      <span class="browx-window-dots"><i></i><i></i><i></i></span>
-      <span class="browx-window-title">agent <span class="dot">·</span> snapshot()</span>
+  <div class="browx-snap" aria-hidden="true">
+    <div class="browx-snap-call">snapshot()</div>
+    <div class="row">
+      <span class="t-role">form</span>
+      <span class="t-str">"Sign in"</span>
+      <span class="t-ref">[ref=e3]</span>
     </div>
-    <div class="browx-snap">
-      <div class="browx-snap-note"># a page an agent can read</div>
-      <div class="row">
-        <span class="t-role">form</span>
-        <span class="t-str">"Sign in"</span>
-        <span class="t-acc">[ref=e3]</span>
-      </div>
-      <div class="row indent">
-        <span class="t-role">textbox</span>
-        <span class="t-str">"Email"</span>
-        <span class="t-acc">[ref=e4]</span>
-      </div>
-      <div class="row indent">
-        <span class="t-role">textbox</span>
-        <span class="t-str">"Password"</span>
-        <span class="t-acc">[ref=e5]</span>
-      </div>
-      <div class="row indent">
-        <span class="t-role">button</span>
-        <span class="t-str">"Continue"</span>
-        <span class="t-acc">[ref=e6]</span>
-      </div>
+    <div class="row indent">
+      <span class="t-role">textbox</span>
+      <span class="t-str">"Email"</span>
+      <span class="t-ref">[ref=e4]</span>
+    </div>
+    <div class="row indent">
+      <span class="t-role">textbox</span>
+      <span class="t-str">"Password"</span>
+      <span class="t-ref">[ref=e5]</span>
+    </div>
+    <div class="row indent">
+      <span class="t-role">button</span>
+      <span class="t-str">"Continue"</span>
+      <span class="t-ref">[ref=e6]</span>
     </div>
   </div>
 </div>
 
 <div class="browx-shots not-content">
-  <span class="browx-shot-step">Read</span>
   <Shot
     name="snapshot"
     alt={{
@@ -89,7 +83,6 @@ import Shot from "../../components/Shot.astro";
       narrow: "Same app at 390 px, with mobile layout refs.",
     }}
   />
-  <span class="browx-shot-step">Find</span>
   <Shot
     name="marks"
     alt={{
@@ -102,7 +95,6 @@ import Shot from "../../components/Shot.astro";
       narrow: "Numbered marks at 390 px: pick a candidate and click.",
     }}
   />
-  <span class="browx-shot-step">Act</span>
   <Shot
     name="act-diff"
     alt={{
@@ -122,17 +114,15 @@ import Shot from "../../components/Shot.astro";
 
 <div class="browx-grid">
   <div class="browx-card">
-    <span class="browx-card-mark">Native</span>
-    <h3>Native apps, same tools</h3>
+    <h3>Native apps</h3>
     <div class="browx-card-text">
       Use <code>native-device</code> to drive apps on an <a href="/concepts/overview/#native-apps-desktop-apps-and-sessions">Android emulator or the iOS Simulator</a>.
     </div>
   </div>
   <div class="browx-card">
-    <span class="browx-card-mark">Capabilities</span>
-    <h3>Four on, the rest off</h3>
+    <h3>Capabilities</h3>
     <div class="browx-card-text">
-      Four core capabilities start enabled; everything else stays off behind <a href="/concepts/capabilities-and-safety/">tested gates</a>.
+      Page reading, navigation, actions and human confirmation start on. Every other capability stays <a href="/concepts/capabilities-and-safety/">off until you enable it</a>.
     </div>
   </div>
 </div>

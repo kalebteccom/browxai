@@ -38,7 +38,7 @@ export function macosHelperSocketPath(
   return override || defaultMacosHelperSocketPath(home);
 }
 
-/** File name of the operator Stop marker the Browxai.app Stop Helper action writes. */
+/** File name of the operator Stop marker the Browxai.app Stop helper action writes. */
 export const MACOS_HELPER_STOP_MARKER = "desktop-helper.stopped";
 
 /** The Stop marker sits in the socket's own directory. */
@@ -106,7 +106,7 @@ function operatorStopped(markerPath: string): DesktopError {
   return new DesktopError(
     DESKTOP_CODES.stopped,
     "the operator stopped Browxai Desktop Helper, so a session does not start it. " +
-      `Start it again from Browxai.app (Start Helper), which removes ${markerPath}.`,
+      `Start it again from Browxai.app (Start helper), which removes ${markerPath}.`,
   );
 }
 

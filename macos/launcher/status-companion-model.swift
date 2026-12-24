@@ -17,15 +17,16 @@ enum CompanionPane: Int, CaseIterable, Equatable {
     case settings
     case advanced
 
+    /// The sidebar row and the window title. No pane repeats it in its content.
     var title: String {
         switch self {
         case .overview: return "Overview"
         case .permissions: return "Permissions"
         case .capabilities: return "Capabilities"
-        case .approvals: return "Approvals"
-        case .sites: return "Sites"
-        case .diagnostics: return "Diagnostics"
-        case .tools: return "Tools"
+        case .approvals: return AppStrings.mainBundle.text("approvals.pane.title")
+        case .sites: return AppStrings.mainBundle.text("sites.pane.title")
+        case .diagnostics: return AppStrings.mainBundle.text("diagnostics.pane.title")
+        case .tools: return AppStrings.mainBundle.text("tools.pane.title")
         case .mcpClients: return "MCP Clients"
         case .settings: return "Settings"
         case .advanced: return "Advanced"
@@ -234,7 +235,7 @@ func buildMcpSnippets(wrapperPath: String?, commandOnPath: Bool = false) -> [Mcp
         snippets.append(
             McpSnippet(
                 title: "Claude Desktop, Cursor and .mcp.json",
-                subtitle: "Uses the launcher inside this app and the Browxai daemon, so nothing else needs installing.",
+                subtitle: "Uses the launcher inside this app and the Browxai service, so nothing else needs installing.",
                 text: """
                     {
                       "mcpServers": {
@@ -286,19 +287,18 @@ func buildMcpSnippets(wrapperPath: String?, commandOnPath: Bool = false) -> [Mcp
 // MARK: - Integrated clients (one-click connect)
 
 func mcpConnectedDetail(_ configFileLabel: String) -> String {
-    "Browxai is set up in \(configFileLabel) and uses the Browxai daemon through browxai bridge."
+    "Set up in \(configFileLabel)."
 }
 
 func mcpOwnServerDetail(_ clientTitle: String) -> String {
     "This entry is from an older version of Browxai. It starts a separate Browxai server for \(clientTitle), "
-        + "which ignores the Capabilities pane. Update it to use the Browxai daemon, then restart \(clientTitle)."
+        + "which ignores the Capabilities pane. Update it to use the Browxai service, then restart \(clientTitle)."
 }
 
 /// The line under the MCP Clients cards.
 let mcpClientsFooter =
-    "Every entry Browxai writes runs browxai bridge, so the client uses the Browxai daemon and the ceiling "
-    + "set in the Capabilities pane. A daemon restart ends the sessions it holds. The bridge connects again "
-    + "when the daemon is back."
+    "Connected tools share the Browxai service, so the switches in Capabilities apply to them. "
+    + "Restarting the service ends their open sessions, and they connect again when it is back."
 
 struct McpClientButton: Equatable {
     let title: String
@@ -329,12 +329,12 @@ func buildMcpClientCards(
         func button(_ title: String, _ op: McpOperation, enabled: Bool) -> McpClientButton {
             McpClientButton(title: title, action: .mcpOperation(client, op), enabled: enabled)
         }
-        let running = pendingAction == .mcpOperation
+        func running(_ op: McpOperation) -> Bool { pendingAction == .mcpOperation(client, op) }
         switch mcpClientStatus(detection, wrapperPath: wrapperPath) {
         case .notInstalled:
             return McpClientCard(
                 id: "cli-" + client.binaryName, title: client.title, state: .off, headline: "Not found",
-                detail: "\(client.title) is not installed here. Use the manual setup below.",
+                detail: "Use the manual setup below.",
                 buttons: [])
         case .notConnected:
             let detail =
@@ -342,28 +342,28 @@ func buildMcpClientCards(
                 ? "This build has no packaged launcher. Use the manual setup below."
                 : "Adds Browxai to \(client.configFileLabel)."
             return McpClientCard(
-                id: "cli-" + client.binaryName, title: client.title, state: .warning, headline: "Not connected", detail: detail,
-                buttons: [button(running ? "Connecting..." : "Connect", .add, enabled: canAdd)])
+                id: "cli-" + client.binaryName, title: client.title, state: .unknown, headline: "Not connected", detail: detail,
+                buttons: [button(running(.add) ? "Connecting..." : "Connect", .add, enabled: canAdd)])
         case .connected:
             return McpClientCard(
                 id: "cli-" + client.binaryName, title: client.title, state: .ok, headline: "Connected",
                 detail: mcpConnectedDetail(client.configFileLabel),
-                buttons: [button(running ? "Removing..." : "Remove", .remove, enabled: canWrite && !busy)])
+                buttons: [button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: canWrite && !busy)])
         case .ownServer:
             return McpClientCard(
                 id: "cli-" + client.binaryName, title: client.title, state: .warning, headline: "Runs its own server",
                 detail: mcpOwnServerDetail(client.title),
                 buttons: [
-                    button(running ? "Updating..." : "Update", .update, enabled: canAdd),
-                    button("Remove", .remove, enabled: canWrite && !busy),
+                    button(running(.update) ? "Updating..." : "Update", .update, enabled: canAdd),
+                    button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: canWrite && !busy),
                 ])
         case .differentPath(let path):
             return McpClientCard(
                 id: "cli-" + client.binaryName, title: client.title, state: .warning, headline: "Connected to a different launcher",
                 detail: "Currently points at \(path).",
                 buttons: [
-                    button(running ? "Updating..." : "Update", .update, enabled: canAdd),
-                    button("Remove", .remove, enabled: canWrite && !busy),
+                    button(running(.update) ? "Updating..." : "Update", .update, enabled: canAdd),
+                    button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: canWrite && !busy),
                 ])
         }
     }
@@ -388,21 +388,21 @@ func buildMcpJsonClientCards(
         func button(_ title: String, _ op: McpOperation, enabled: Bool) -> McpClientButton {
             McpClientButton(title: title, action: .mcpJsonOperation(client, op), enabled: enabled)
         }
-        let running = pendingAction == .mcpOperation
+        func running(_ op: McpOperation) -> Bool { pendingAction == .mcpJsonOperation(client, op) }
         switch mcpJsonStatus(detection, wrapperPath: wrapperPath) {
         case .notInstalled:
             // A client that is only offered when it is detected gets no "Not found" card at all.
             if client.omitWhenNotDetected { return nil }
             return McpClientCard(
                 id: id, title: client.title, state: .off, headline: "Not found",
-                detail: "\(client.title) is not installed here. Use the manual setup below.", buttons: [])
+                detail: "Use the manual setup below.", buttons: [])
         case .disabled:
             return McpClientCard(
                 id: id, title: client.title, state: .warning, headline: "Switched off",
                 detail: "The browxai entry in \(client.configFileLabel) is disabled, so \(client.title) does not run it.",
                 buttons: [
-                    button(running ? "Enabling..." : "Enable", .update, enabled: canAdd),
-                    button("Remove", .remove, enabled: !busy),
+                    button(running(.update) ? "Enabling..." : "Enable", .update, enabled: canAdd),
+                    button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: !busy),
                 ])
         case .unreadable(let reason):
             return McpClientCard(
@@ -414,28 +414,28 @@ func buildMcpJsonClientCards(
                 ? "This build has no packaged launcher. Use the manual setup below."
                 : "Adds Browxai to \(client.configFileLabel). A backup is saved first."
             return McpClientCard(
-                id: id, title: client.title, state: .warning, headline: "Not connected", detail: detail,
-                buttons: [button(running ? "Connecting..." : "Connect", .add, enabled: canAdd)])
+                id: id, title: client.title, state: .unknown, headline: "Not connected", detail: detail,
+                buttons: [button(running(.add) ? "Connecting..." : "Connect", .add, enabled: canAdd)])
         case .connected:
             return McpClientCard(
                 id: id, title: client.title, state: .ok, headline: "Connected",
                 detail: mcpConnectedDetail(client.configFileLabel),
-                buttons: [button(running ? "Removing..." : "Remove", .remove, enabled: !busy)])
+                buttons: [button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: !busy)])
         case .ownServer:
             return McpClientCard(
                 id: id, title: client.title, state: .warning, headline: "Runs its own server",
                 detail: mcpOwnServerDetail(client.title) + " A backup is saved first.",
                 buttons: [
-                    button(running ? "Updating..." : "Update", .update, enabled: canAdd),
-                    button("Remove", .remove, enabled: !busy),
+                    button(running(.update) ? "Updating..." : "Update", .update, enabled: canAdd),
+                    button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: !busy),
                 ])
         case .differentPath(let path):
             return McpClientCard(
                 id: id, title: client.title, state: .warning, headline: "Connected to a different launcher",
                 detail: "Currently points at \(path).",
                 buttons: [
-                    button(running ? "Updating..." : "Update", .update, enabled: canAdd),
-                    button("Remove", .remove, enabled: !busy),
+                    button(running(.update) ? "Updating..." : "Update", .update, enabled: canAdd),
+                    button(running(.remove) ? "Removing..." : "Remove", .remove, enabled: !busy),
                 ])
         }
     }
@@ -464,6 +464,7 @@ func buildDiagnostics(
     for detail in overview.details where detail.label != "Version" {
         lines.append("\(detail.label): \(detail.value)")
     }
+    lines.append("Background service: \(serviceStatusText(snapshot.daemon))")
     for row in overview.popover.rows {
         lines.append("\(row.title): \(row.detail)")
     }
@@ -482,7 +483,7 @@ func buildCompanionSettings(
     let diagnostics = buildDiagnostics(snapshot, macOSVersion: macOSVersion, homeDirectory: homeDirectory)
     return CompanionSettings(
         updates: updates.map { buildUpdateSection($0, strings: strings) },
-        loginRow: popover.rows.first { $0.title == "Start at login" },
+        loginRow: popover.rows.first { $0.title == startAtLoginLabel },
         buttons: [
             CompanionButton(title: "Set up again", action: .showOnboarding, enabled: true),
             // "All release notes": the Updates section shows one version's notes and "View on GitHub".

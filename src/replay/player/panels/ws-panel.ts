@@ -20,13 +20,13 @@ import {
   upToIndex,
   type EventSource,
 } from "./event-index.js";
-import type { PanelApi, PanelDef } from "./panel-host.js";
+import { arrowKeysBetween, el, formatMs } from "../dom.js";
+import type { PanelDef } from "./panel-host.js";
 import {
   cell,
   displayText,
-  el,
+  drawIfChanged,
   emptyState,
-  formatMs,
   headRow,
   overflowNote,
   row,
@@ -280,61 +280,66 @@ function urlText(view: WsConnectionView): string {
   return view.url === undefined || view.url === "" ? "(no url)" : displayText(view.url);
 }
 
-function headerNode(view: WsConnectionView): HTMLElement {
+function kindText(kind: string): string {
+  return kind === "ws" ? "WebSocket" : kind.toUpperCase();
+}
+
+function headerNode(view: WsConnectionView, key: string): HTMLElement {
   const node = row(view.openT, "prow-ws-head", [
     cell(view.url, "pcell-url", view.urlKey === "" ? urlText(view) : view.urlKey),
-    el("span", "pcell pcell-kind", view.kind),
-    el("span", "pcell pcell-frames", `${view.sent}↑ ${view.received}↓`),
+    el("span", "pcell pcell-kind", kindText(view.kind)),
+    el("span", "pcell pcell-frames", `${view.sent} sent, ${view.received} received`),
     el("span", "pcell pcell-state", closeText(view)),
   ]);
   node.dataset.state = view.state;
-  if (view.inferred) node.dataset.inferred = "true";
+  node.dataset.key = key;
   return node;
 }
 
-function frameNode(frame: WsFrameRow): HTMLElement {
-  const dir = frame.dir === "sent" ? "sent" : "recv";
+function frameNode(frame: WsFrameRow, key: string): HTMLElement {
+  const direction = el("span", "pcell pcell-dir");
+  direction.append(el("span", undefined, frame.dir === "sent" ? "Sent" : "Received"));
+  if (frame.event !== undefined) direction.append(el("span", "pcell-event", frame.event));
+  const cut = frame.truncated ? " (cut at capture)" : "";
   const node = row(frame.t, "prow-ws-frame", [
     el("span", "pcell pcell-t", formatMs(frame.t)),
-    el("span", "pcell pcell-dir", frame.event === undefined ? dir : `${dir} · ${frame.event}`),
-    cell(frame.payload, "pcell-frame"),
+    direction,
+    cell(frame.payload, "pcell-frame", `${displayText(frame.payload)}${cut}`),
   ]);
   node.dataset.dir = frame.dir;
-  if (frame.truncated) node.dataset.truncated = "true";
+  node.dataset.key = key;
   return node;
 }
 
-function connectionNode(view: WsConnectionView): HTMLElement {
+function connectionNode(view: WsConnectionView, key: string): HTMLElement {
   const block = el("div", "ws-conn");
-  block.dataset.url = view.urlKey;
-  block.dataset.state = view.state;
-  block.append(headerNode(view));
-  const note = overflowNote(view.hiddenFrames, "frames");
+  block.append(headerNode(view, key));
+  const note = overflowNote(view.hiddenFrames, "frame");
   if (note) block.append(note);
   if (view.visibleFrames.length === 0) {
     block.append(el("div", "panel-note", "No frames yet on this connection."));
-  } else {
-    for (const frame of view.visibleFrames) block.append(frameNode(frame));
   }
+  view.visibleFrames.forEach((frame, i) => {
+    block.append(frameNode(frame, `${key}-${view.hiddenFrames + i}`));
+  });
   return block;
 }
 
-function render(container: HTMLElement, conns: readonly WsConnection[], t: number): void {
-  if (conns.length === 0) {
-    container.replaceChildren(emptyState(WS_EMPTY));
-    return;
-  }
+function render(table: HTMLElement, conns: readonly WsConnection[], t: number): void {
   const resolved = resolveWs(conns, t);
-  if (resolved.rows.length === 0) {
-    container.replaceChildren(emptyState(WS_NONE_YET));
-    return;
-  }
-  const nodes: HTMLElement[] = [headRow("prow-ws-head", ["URL", "Kind", "Frames", "State"])];
-  const note = overflowNote(resolved.hidden, "connections");
-  if (note) nodes.push(note);
-  for (const view of resolved.rows) nodes.push(connectionNode(view));
-  container.replaceChildren(...nodes);
-  container.dataset.rowCount = String(resolved.rows.length);
+  // A connection that is listed changes in two ways: a frame arrives or it closes.
+  const signature = resolved.rows
+    .map((view, i) => `${resolved.hidden + i} ${view.state} ${view.sent + view.received}`)
+    .join("\n");
+  drawIfChanged(table, signature, () => {
+    if (resolved.rows.length === 0) return [emptyState(WS_NONE_YET)];
+    const note = overflowNote(resolved.hidden, "connection");
+    return [
+      headRow("prow-ws-head", ["URL", "Kind", "Frames", "State"]),
+      ...(note ? [note] : []),
+      ...resolved.rows.map((view, i) => connectionNode(view, String(resolved.hidden + i))),
+    ];
+  });
 }
 
 export function wsPanel(): PanelDef {
@@ -342,10 +347,15 @@ export function wsPanel(): PanelDef {
     id: "ws",
     title: "WebSockets",
     eventTypes: [...WS_EVENT_TYPES],
-    mount(container: HTMLElement, api: PanelApi) {
+    mount(container, api) {
       const conns = buildWsConnections(api);
+      if (conns.length === 0) {
+        container.replaceChildren(emptyState(WS_EMPTY));
+        return;
+      }
       const table = el("div", "panel-table");
       container.replaceChildren(table);
+      arrowKeysBetween(table, ".prow[data-key]");
       api.onSeek((t) => render(table, conns, t));
       render(table, conns, api.playhead());
     },

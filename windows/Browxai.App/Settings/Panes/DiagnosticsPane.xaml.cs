@@ -37,19 +37,22 @@ public sealed partial class DiagnosticsPane : UserControl
 
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.diagnostics");
         PaneTitleText.Text = paneTitle;
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.diagnostics.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.diagnostics.intro"));
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
         var (retRow, retBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "diagnostics.retentionDays"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.diagnostics.retention-hint"),
-            "30",
             null,
+            "30",
             StageRetentionDays,
             maxWidth: 200);
         _retentionBox = retBox;
-        SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(null, null, retRow));
+        SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
+            null,
+            null,
+            retRow,
+            SettingsPaneHelpers.MakeDisclosureText(LocalizedAppStrings.Render(_strings, "windows.settings.diagnostics.retention-hint"))));
 
         _logPathText = new TextBlock
         {
@@ -67,6 +70,7 @@ public sealed partial class DiagnosticsPane : UserControl
             null,
             _logPathText,
             _openExplorerButton));
+        SettingsPaneHelpers.TrackDraft(_retentionBox, () => PendingStateChanged?.Invoke());
     }
 
     public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session)
@@ -79,7 +83,7 @@ public sealed partial class DiagnosticsPane : UserControl
             var canEdit = !snapshot.IsConfigReadOnly && !snapshot.IsFallbackRead;
             var proposed = session.BuildProposedSettings();
 
-            _retentionBox.Text = SettingsPaneHelpers.GetIntSettingText(proposed, "diagnostics.retentionDays");
+            SettingsPaneHelpers.SetBoundText(_retentionBox, SettingsPaneHelpers.GetIntSettingText(proposed, "diagnostics.retentionDays"));
             _retentionBox.IsEnabled = canEdit;
 
             _logPathText.Text = LocalizedAppStrings.Render(

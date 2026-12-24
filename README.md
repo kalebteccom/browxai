@@ -5,7 +5,7 @@
 <h1 align="center">browxai</h1>
 
 <p align="center"><strong>browxai is an MCP server that lets an AI agent drive a web page or a native app with the same tools.</strong><br/>
-<a href="https://browxai.com">browxai.com</a> · <a href="brand/">brand kit</a></p>
+<a href="https://browxai.com">browxai.com</a>&emsp;<a href="brand/">brand kit</a></p>
 
 Point any MCP client (Claude Code, Codex, Pi, …) or a typed TypeScript script at it. `snapshot`, `find`, `click` and `fill` work the same on a web page in Chromium, Firefox, WebKit, Safari or Chrome on an Android phone, on an app in an Android emulator or the iOS Simulator, on a desktop Electron app you already have open, and (with `native-desktop` opted in) on native desktop apps on macOS, Windows and Linux.
 

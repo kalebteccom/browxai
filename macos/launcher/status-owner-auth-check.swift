@@ -163,14 +163,14 @@ extension StatusModelCheck {
 
         // Adding a desktop app widens desktop.apps (RFC 0025 section 3.3: gate owner);
         // removing one or changing the default needs no owner authentication.
-        let addApp = prepared(prepareCapabilityChange(.addDesktopApp("com.example.A", name: nil, makeDefault: false), files: paneFiles(settings: gateFile), home: paneHome))
-        check(addApp.map { evaluateCapabilityWriteGate($0.write).gate == .owner } == true, "auth sheet: adding a desktop app requires owner authentication")
-        check(addApp?.confirmation.paragraphs.last?.hasPrefix("After you confirm, macOS asks for Touch ID") == true, "auth sheet: adding a desktop app notes owner authentication")
-        let withApps = #"{"version":1,"capabilities":["read","self-approval"],"desktopApps":["com.example.A","com.example.B"],"desktopApp":"com.example.A"}"#
-        let rmApp = prepared(prepareCapabilityChange(.removeDesktopApp("com.example.B"), files: paneFiles(settings: withApps), home: paneHome))
-        check(rmApp.map { evaluateCapabilityWriteGate($0.write).gate == .none } == true && rmApp?.confirmation.paragraphs.contains { $0.contains("Touch ID") } == false, "auth sheet: removing a desktop app narrows with no owner auth")
-        let defaultApp = prepared(prepareCapabilityChange(.makeDefaultDesktopApp("com.example.B"), files: paneFiles(settings: withApps), home: paneHome))
-        check(defaultApp.map { evaluateCapabilityWriteGate($0.write).gate == .none } == true && defaultApp?.confirmation.paragraphs.contains { $0.contains("Touch ID") } == false, "auth sheet: changing default desktop app needs no owner auth")
+        let withApps = Data(#"{"version":1,"capabilities":["read","self-approval"],"desktopApps":["com.example.A","com.example.B"],"desktopApp":"com.example.A"}"#.utf8)
+        func appsGate(_ apps: [String], _ app: String?) -> SettingGate {
+            evaluateCapabilityWriteGate(.settingsFile(
+                DaemonSettings(capabilities: ["read", "self-approval"], desktopApps: apps, desktopApp: app), expected: withApps)).gate
+        }
+        check(appsGate(["com.example.A", "com.example.B", "com.example.C"], "com.example.A") == .owner, "auth sheet: adding a desktop app requires owner authentication")
+        check(appsGate(["com.example.A"], "com.example.A") == .none, "auth sheet: removing a desktop app narrows with no owner auth")
+        check(appsGate(["com.example.A", "com.example.B"], "com.example.B") == .none, "auth sheet: changing default desktop app needs no owner auth")
 
         // Removing a saved list that held a human-gate capability off asks too.
         let release = prepared(prepareCapabilityChange(.removeSavedList, files: paneFiles(settings: gateFile, config: #"{"user":{"capabilities":["read"]}}"#), home: paneHome))

@@ -55,7 +55,7 @@ enum CapabilityTurnOnBlock: Equatable {
         case .configReadonly:
             return "Browxai cannot turn it on here: user.capabilities in \(configLabel) leaves it out, and BROWX_CONFIG_READONLY is set."
         case .malformed:
-            return "Browxai cannot turn it on here: \(configLabel) cannot be read, and the daemon will not start until it is fixed."
+            return "Browxai cannot turn it on here: \(configLabel) cannot be read, and the service will not start until it is fixed."
         case .unreadable(let why):
             return "Browxai cannot turn it on here: it cannot check \(configLabel). \(why)"
         }
@@ -205,7 +205,7 @@ func capabilitySwitchWriteFailure(_ target: CapabilitySwitchTarget, steps: Capab
         // The saved list holds the name now, but the ceiling still leaves it out,
         // so the set the daemon runs, now and at its next start, is unchanged.
         return CapabilityChangeReport(
-            line: "\(name) stays off. Browxai added it to user.capabilities in \(label), but did not update the Browxai settings file. \(withoutNothingChanged(message)) The daemon was not restarted, and the capabilities it runs are unchanged.",
+            line: "\(name) stays off. Browxai added it to user.capabilities in \(label), but did not update the Browxai settings file. \(withoutNothingChanged(message)) The service was not restarted, and the capabilities it runs are unchanged.",
             warns: true)
     }
     return CapabilityChangeReport(line: "\(name) stays \(target.on ? "off" : "on"). \(message)", warns: true)
@@ -225,7 +225,7 @@ func capabilityStillOffReason(_ name: String, files: CapabilityPaneFiles, home: 
     inputs.live = .stopped
     let (_, source) = capabilityCeiling(inputs)
     guard let row = buildCapabilityRows(inputs).first(where: { $0.name == name }) else {
-        return "the daemon does not report it after the restart"
+        return "the service does not report it after the restart"
     }
     switch row.reason {
     case .notRequested:
@@ -233,14 +233,14 @@ func capabilityStillOffReason(_ name: String, files: CapabilityPaneFiles, home: 
         case .settingsFile: return "the Browxai settings file does not turn it on"
         case .inheritedEnv: return "BROWX_CAPABILITIES in the launch environment leaves it out"
         case .defaults: return "it is off by default"
-        case .settingsFileUnusable: return "the Browxai settings file cannot be used, so the daemon starts with the default set"
+        case .settingsFileUnusable: return "the Browxai settings file cannot be used, so the service starts with the default set"
         }
     case .narrowedBySavedUser:
         return "your saved config (\(label), user.capabilities) leaves it out"
     case .narrowedBySavedProject:
         return "your saved config (\(label), project.capabilities) leaves it out"
     case .on, .pendingRestart, .daemonStopped, .daemonUnknown:
-        return "the daemon does not report it after the restart"
+        return "the service does not report it after the restart"
     }
 }
 
@@ -262,12 +262,12 @@ func capabilitySwitchResult(
                 warns: true, repair: name)
         }
         return CapabilityChangeReport(
-            line: "Saved, but \(name) is still on: the daemon still reports it after the restart.", warns: true)
+            line: "Saved, but \(name) is still on: the service still reports it after the restart.", warns: true)
     case .unknown:
         return CapabilityChangeReport(
-            line: "Saved, but Browxai could not ask the daemon whether \(name) is \(target.on ? "on" : "off").", warns: true)
+            line: "Saved, but Browxai could not ask the service whether \(name) is \(target.on ? "on" : "off").", warns: true)
     case .stopped:
-        return CapabilityChangeReport(line: "Saved, but the daemon is not running after the restart.", warns: true)
+        return CapabilityChangeReport(line: "Saved, but the service is not running after the restart.", warns: true)
     }
 }
 

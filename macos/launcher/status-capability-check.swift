@@ -191,8 +191,8 @@ extension StatusModelCheck {
         let pending = buildCapabilityRows(CapabilityRowInputs(
             settingsFile: defaultCapabilityNames + ["native-desktop"], inherited: ["read", "eval"],
             saved: SavedCapabilityLists(), live: .known(defaults.union(["eval"]))))
-        check(row(pending, "native-desktop")?.reason == .pendingRestart && row(pending, "native-desktop")?.reasonText == "Off now. On after the daemon restarts.", "rows: turned on, waiting for a restart")
-        check(row(pending, "eval")?.reason == .pendingRestart && row(pending, "eval")?.reasonText == "On now. Off after the daemon restarts.", "rows: turned off, waiting for a restart")
+        check(row(pending, "native-desktop")?.reason == .pendingRestart && row(pending, "native-desktop")?.reasonText == "Off now. On after the service restarts.", "rows: turned on, waiting for a restart")
+        check(row(pending, "eval")?.reason == .pendingRestart && row(pending, "eval")?.reasonText == "On now. Off after the service restarts.", "rows: turned off, waiting for a restart")
         check(row(pending, "eval")?.inheritedEnv == true && row(pending, "read")?.inheritedEnv == true && row(pending, "action")?.inheritedEnv == false, "rows: inherited column when it differs from the file")
         check(row(pending, "canvas")?.reasonText == "Off: the Browxai settings file does not turn it on.", "rows: off by the settings file")
 
@@ -211,7 +211,7 @@ extension StatusModelCheck {
         check(row(empty, "read")?.reason == .narrowedBySavedUser && row(empty, "read")?.expected == false, "rows: empty saved list")
         let unknown = buildCapabilityRows(CapabilityRowInputs(
             settingsFile: nil, inherited: nil, saved: SavedCapabilityLists(), live: .unknown))
-        check(row(unknown, "read")?.reason == .daemonUnknown && row(unknown, "read")?.reasonText == "Browxai could not ask the daemon.", "rows: daemon could not be asked")
+        check(row(unknown, "read")?.reason == .daemonUnknown && row(unknown, "read")?.reasonText == "Browxai could not ask the service.", "rows: daemon could not be asked")
 
         // Toggles.
         check(row(incident, "self-approval")?.toggleEnabled == true && row(incident, "human-gate-override")?.toggleEnabled == true, "rows: human-gate capabilities have a toggle")
@@ -228,15 +228,6 @@ extension StatusModelCheck {
 
     static func checkDesktopEntries() {
         check(validateDesktopEntries(["com.example.mail", "mail", "COM.EXAMPLE.MAIL", "com.kalebtec.browxai", "com.apple.Terminal"]) == [.valid, .notBundleId, .duplicate, .selfApp, .valid], "desktop: entry validation")
-        check(desktopEntryVerdict("com.apple.Terminal") == .confirmEveryOpen(category: "terminal"), "desktop: terminal asks")
-        check(desktopEntryVerdictText(desktopEntryVerdict("COM.GOOGLE.CHROME")) == "Browser: every session open asks you first.", "desktop: browser text")
-        check(desktopEntryVerdictText(desktopEntryVerdict("com.apple.keychainaccess")) == "Password manager: every session open asks you first.", "desktop: category label")
-        check(desktopEntryVerdictText(desktopEntryVerdict("company.thebrowser.Browser")) == "Browser: every session open asks you first.", "desktop: Arc is a browser")
-        check(desktopEntryVerdictText(desktopEntryVerdict("com.example.mail")) == "Opens with no prompt.", "desktop: unlisted app opens")
-        check(desktopEntryVerdict("com.kalebtec.browxai.desktop-helper") == .refuse && desktopEntryVerdictText(.refuse) == "Browxai cannot control itself.", "desktop: Browxai refused")
-        check(desktopEntryVerdict("com.kalebtec.browxai.fixture-macos") == .refuse, "desktop: Browxai family refused")
-        check(desktopEntryVerdict("com.kalebtec.fixture-macos") == .allow, "desktop: non-family fixture allowed")
-        check(desktopEntryVerdict("com.apple.systempreferences") == .refuse, "desktop: built-in permaban refused")
     }
 
     static func checkCapabilityFileReads() {

@@ -58,18 +58,18 @@ stays open. The timer stops itself once all are closed.
    - Expected from Terminal: `Browxai.app/Contents/MacOS/browxai-launcher --version`
      prints `browxai <version> (macOS app, launcher 1)` and exits `0`; running
      with no args in a Terminal prints usage to stderr and exits `2`.
-2. **Daemon actions (`Start`, `Stop`, `Restart`)**
-   - When stopped (`Daemon: Stopped`): `Start Daemon` is shown (not `Stop` or
+2. **Background service actions (`Start`, `Stop`, `Restart`)**
+   - When stopped (`Background service: Stopped`): `Start service` is shown (not `Stop` or
      `Restart`). Clicking it reads the login agent's `SMAppService` status first
      (`status-start-agent-model.swift`). With the agent `Enabled` it runs
      `/bin/launchctl kickstart gui/<uid>/<label>`, disables blocking rows with
-     `Starting Daemon...`, and updates the status row to
-     `Daemon: Running (PID <pid>)` plus `Status: Browxai service started`.
+     `Starting service...`, and updates the status row to
+     `Background service: Running (PID <pid>)` plus `Status: Browxai service started`.
    - **Fresh install, agent not registered.** On a clean user account with a
      fresh signed install, quit any copy, run `launchctl print gui/$(id -u)/com.kalebtec.browxai.agent`
      (expect "could not find service"), launch the app and click `Start` in the
      welcome's Set up step (repeat once with the popover switch and once with
-     `Start Daemon` in the right-click menu, unregistering in between with the
+     `Start service` in the right-click menu, unregistering in between with the
      `Start at login` switch and `Stop`). Expected: the line
      `Starting the Browxai service` appears while it runs, then
      `Browxai service started. Start at login is now on.`; the service row reads
@@ -85,72 +85,74 @@ stays open. The timer stops itself once all are closed.
      `macOS found no Browxai service to register in this copy of the app.`
      (or `macOS did not register the Browxai service.`), never a launchctl
      message or a path.
-   - When running (`Daemon: Running (PID <pid>)`): `Stop Daemon` and
-     `Restart Daemon` are shown.
-   - Clicking `Stop Daemon` runs `/bin/launchctl kill SIGTERM gui/<uid>/<label>`
+   - When running (`Background service: Running (PID <pid>)`): `Stop service` and
+     `Restart service` are shown.
+   - Clicking `Stop service` runs `/bin/launchctl kill SIGTERM gui/<uid>/<label>`
      (not `bootout`): the daemon exits cleanly (`0`), `KeepAlive.SuccessfulExit`
-     does not restart it, the Login Item remains `Enabled` (not unregistered),
-     and the menu shows `Daemon: Stopped` + `Status: Daemon stopped`.
-   - Clicking `Restart Daemon` stops via `kill SIGTERM`, waits up to 5 s for
+     does not restart it, `Start at login` stays on (not unregistered),
+     and the menu shows `Background service: Stopped` + `Status: Service stopped`.
+   - Clicking `Restart service` stops via `kill SIGTERM`, waits up to 5 s for
      stopped, then runs `kickstart`, updating to a new PID and
-     `Status: Daemon restarted`.
-3. **Login Item toggle and Settings**
-   - On macOS 13+:
-     - `Not Registered` shows `Enable Login Item` (`SMAppService.agent.register()`).
-     - `Enabled` shows `Disable Login Item` (`SMAppService.agent.unregister()`).
-       `Start` on an unregistered agent makes the same register call, so the
-       item reads `Enabled` afterwards. Turning it off after that makes the
+     `Status: Service restarted`.
+3. **Start at login**
+   - On macOS 13+ the menu has one `Start at login` row with a checkmark while it is on.
+     - Unchecked: choosing it registers the agent (`SMAppService.agent.register()`) and the
+       `Status:` line reads `Start at login is on`.
+     - Checked: choosing it unregisters the agent (`SMAppService.agent.unregister()`) and the
+       line reads `Start at login is off`. `Start` on an unregistered agent makes the same
+       register call, so the row is checked afterwards. Turning it off after that makes the
        unchanged unregister call: record whether the running daemon keeps
        running (`launchctl print`) and compare with a build from before this
        change; the two must match.
-     - `Requires Approval (System Settings)` shows `Open Login Items Settings`
-       (`SMAppService.openSystemSettingsLoginItems()`) and `Disable Login Item`.
-   - On macOS 12: hides the toggle and displays a read-only hint to run
-     `browxai-launcher login-item register` in Terminal for the `launchctl` script.
-4. **Desktop Helper (`Start Helper`, `Stop Helper` + three states)**
+     - Waiting for approval: a plain `Start at login: Needs your approval` line, then
+       `Open Login Items` (`SMAppService.openSystemSettingsLoginItems()`) and
+       `Turn off Start at login`.
+   - On macOS 12: a plain `Start at login: Needs macOS 13 or later` line with no action.
+   - Expected everywhere: the popover, Settings and the menu all say `Start at login`.
+     `Login Items` appears only as the name of the System Settings page.
+4. **Desktop Helper (`Start helper`, `Stop helper` + three states)**
    - **Cold start (helper not running):** nothing registers the
      `com.kalebtec.browxai.desktop-helper` launchd agent yet, so the helper
      runs only when started. Expected:
-     - `Desktop Helper: Not running (socket not active)`
-     - `Start Helper` row is visible and enabled (only shown in this state).
-     - Clicking `Start Helper` validates `Contents/Library/LoginItems/Browxai Desktop Helper.app`
+     - `Desktop helper: Not running`
+     - `Start helper` row is visible and enabled (only shown in this state).
+     - Clicking `Start helper` validates `Contents/Library/LoginItems/Browxai Desktop Helper.app`
        inside `Bundle.main` (exists, directory, `CFBundleIdentifier == com.kalebtec.browxai.desktop-helper`),
        removes the operator Stop marker `desktop-helper.stopped` next to the
        socket, launches it via `NSWorkspace.openApplication` with
        `arguments = ["serve", "--managed"]` and `activates = false` (equivalent to
        `open -g -a ... --args serve --managed`), and polls `desktop-helper.sock` up to 5 s.
-   - **Running (any permission state):** `Stop Helper` is shown, and the popover's
+   - **Running (any permission state):** `Stop helper` is shown, and the popover's
      Desktop helper row has a Stop button. Clicking it writes the Stop marker
      and polls until the socket stops answering (`Status: Helper stopped`).
-   - **Running, permissions missing:** `Start Helper` disappears; menu shows
-     `Desktop Helper: Running (permissions missing)`, `Accessibility: ...`,
-     `Screen Recording: ...`, and `Request Accessibility / Screen Recording`.
+   - **Running, permissions missing:** `Start helper` disappears; menu shows
+     `Desktop helper: Running (permissions missing)`, `Accessibility: ...`,
+     `Screen Recording: ...`, and an Allow row naming what is missing (`Allow Accessibility`,
+     `Allow Screen Recording`, or `Allow Accessibility and Screen Recording`).
    - **Running, both permissions granted:** menu shows
-     `Desktop Helper: Running (v0.1.0)`, `Accessibility: Granted`,
-     `Screen Recording: Granted`, and hides both `Start Helper` and
-     `Request Accessibility / Screen Recording`.
+     `Desktop helper: Running (v0.1.0)`, `Accessibility: Allowed`,
+     `Screen Recording: Allowed`, and hides both `Start helper` and the Allow row.
 5. **Permissions actions and System Settings links**
-   - Clicking `Request Accessibility / Screen Recording` sends JSON-RPC
+   - Clicking `Allow Accessibility and Screen Recording` sends JSON-RPC
      `requestPermissions` over the verified Unix socket to the helper (triggering
      macOS TCC prompts for `Browxai Desktop Helper.app`, harmless to click
      repeatedly) and reports the outcome in the `Status:` row.
-   - `Open Accessibility Settings` opens
+   - `Open Accessibility settings` opens
      `x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility`.
-   - `Open Screen Recording Settings` opens
+   - `Open Screen Recording settings` opens
      `x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture`.
 6. **Version, Signature, Socket Copy, Quit, and no idle polling**
    - `Version: <appVersion> (Node <nodeVersion>)`, `Signature: Team <TEAM_ID>`
      (or `Signature: unsigned`).
-   - Clicking `Copy Socket Path (...)` copies the full expanded daemon socket
-     path to the clipboard and shows `Status: Copied daemon socket path`.
+   - Clicking `Copy socket path (...)` copies the full expanded daemon socket
+     path to the clipboard and shows `Status: Copied socket path`.
    - Clicking `Quit Browxai` exits the status bar process cleanly without
      stopping the launchd daemon.
    - Leaving the menu closed for 15 s performs zero background probe polling.
 
 7. **Popover (left-click) and right-click menu**
    - Left-click the menu bar mark. Expected: a popover opens under the icon with a
-     header (mark, headline, background service switch), rows for Background
-     service, Desktop helper, Accessibility, Screen Recording and Start at login,
+     header (mark, headline, background service switch), rows for Desktop helper, Accessibility, Screen Recording and Start at login,
      and a footer with the version and Quit. Click the icon again or click
      elsewhere to close it.
    - Right-click (or Control-click) the mark. Expected: the full menu from steps
@@ -159,23 +161,23 @@ stays open. The timer stops itself once all are closed.
      switch settles to the real state, and a one-line result shows under the rows.
    - With Screen Recording or Accessibility not granted. Expected: an orange dot
      on the menu bar icon, the headline reads "Browxai needs attention", and the
-     missing row has an Allow button. The mark itself stays a template icon.
+     missing row has an orange dot after its title and an Allow button. Rows that work, are
+     off or are unknown have no dot. The mark itself stays a template icon.
    - Look at the popover in Light and Dark appearance. Expected: readable text in
      both, no clipped rows, no truncated headline.
 
 8. **Companion window and single instance**
    - In the popover click Open Browxai. Expected: a window titled Browxai opens in
-     front with a sidebar (Overview, Permissions). Overview shows the headline,
-     the service switch, the five component rows, Version and Socket (no signature row)
-     (Copy puts the full socket path on the clipboard) and Restart service while
-     the daemon runs. Permissions shows an Accessibility card and a Screen
-     Recording card with Allow (only when missing) and Open Settings.
+     front with a sidebar. Overview shows the headline, uncut, with the service
+     switch and Restart service (while the daemon runs) beside it, the four component rows, Version
+     and Socket (Copy puts the full socket path on the clipboard). Permissions shows one
+     card with an Accessibility row and a Screen Recording row, each with Allow (only when
+     missing) and Open Settings.
    - Close the window, then double-click Browxai.app in Finder while it runs.
      Expected: the window comes back to the front and there is still exactly one
      menu bar icon. Run `open -n /path/to/Browxai.app`. Expected: the first
      instance shows its window and the new process exits, so no second icon.
-   - With the window open, change a permission in System Settings. Expected: the
-     card state follows within a few seconds without reopening the window.
+   - With the window open, change a permission in System Settings. Expected: the row follows within a few seconds without reopening the window.
    - Check the window chrome. Expected: the traffic lights sit over a full-height
      translucent sidebar (a floating glass sidebar on macOS 26), the selected pane
      name shows in the title bar over the content, up and down arrow keys move
@@ -184,8 +186,8 @@ stays open. The timer stops itself once all are closed.
    - Check the Overview layout. Expected: components and details in rounded
      grouped cards with thin separators, Start at login as a switch that turns
      the login item on and off, and after an action (for example Start helper)
-     a one line result in a strip at the bottom edge that disappears on the next
-     refresh without an action.
+     a one line result in a strip at the bottom edge. The strip's room is always there, so
+     nothing above it moves when a result appears or goes. Hovering a cut line shows all of it.
    - Dock behavior. With no window open there is no Dock icon and Browxai is not in
      Cmd+Tab. Click Open Browxai. Expected: the Browxai icon appears in the Dock, the
      app shows in Cmd+Tab, and the menu bar shows Browxai, Edit and Window menus with
@@ -194,18 +196,24 @@ stays open. The timer stops itself once all are closed.
      only the window closes, the status item stays, the daemon keeps running, and the
      Dock icon disappears. Open the app from Finder while the window is open.
      Expected: the window comes to the front and there is still one status item.
+   - Go through every pane at the minimum and a wide window size. Expected: the pane
+     name shows once, in the title bar; every row has the same title, text and control
+     layout; no card holds another bordered box; and Reload sits beside the intro on
+     Capabilities, Approvals, Sites, Diagnostics, Tools and Advanced. A setting at its
+     default names no source.
+   - Advanced opens on Changed settings. Show all settings expands the list, and Show
+     changed settings folds it again.
    - Check Light and Dark appearance for readable text and no clipped rows.
 
 9. **MCP Clients and Settings panes**
-   - Open the companion window, choose MCP Clients. Expected: a Connect group
-     with a Claude Code row and a Codex row showing Connected, Not connected or
+   - Open the companion window, choose MCP Clients. Expected: one card with a Claude Code row and a Codex row showing Connected, Not connected or
      Not found from your real config files (`~/.claude.json`,
      `~/.codex/config.toml`), and a collapsed Manual setup section (open when no
      client is installed).
    - Click Connect on Claude Code. Expected: a confirmation naming the exact
      `claude mcp add --scope user browxai -- <app>/Contents/Resources/bin/browxai bridge`
      command and `~/.claude.json`, a paragraph saying the entry runs browxai
-     bridge and uses the Browxai daemon, with Cancel as the default button. Cancel
+     bridge and uses the Browxai service, with Cancel as the default button. Cancel
      changes nothing. Confirm. Expected: "Connected to Claude Code. Restart
      Claude Code to load it.", the row turns Connected, and `claude mcp list`
      shows browxai. Repeat for Codex (`codex mcp list`). Remove each. Expected:
@@ -241,8 +249,7 @@ stays open. The timer stops itself once all are closed.
      Claude Code line in a terminal. Expected: it registers the server with no
      quoting problems, also from a copy of the app at a path with a space.
    - Choose Settings. Expected: the Updates section first (step 15), then
-     Start at login with its Turn on or Turn off
-     button, All release notes (opens the GitHub releases page), Copy diagnostics
+     Set up again and the Start at login switch, All release notes (opens the GitHub releases page), Copy diagnostics
      (clipboard holds the version, macOS, signature, socket and component
      states, with no tokens) and Quit Browxai.
    - Close the window. Expected: no refresh activity afterwards.
@@ -257,12 +264,12 @@ stays open. The timer stops itself once all are closed.
     - Get started. Expected: a checklist for the background service, desktop
       helper, Accessibility, Screen Recording and start at login, with Start,
       Allow and Turn on buttons where something is missing. Grant Screen Recording
-      in System Settings. Expected: the row turns green within a few seconds
+      in System Settings. Expected: the row's dot goes away within a few seconds
       without leaving the window, and the primary button reads Continue.
     - Continue. Expected: a config snippet with Copy snippet and Open Browxai, and
       a Finish button. Finish closes the window.
     - Relaunch the app. Expected: no welcome window. Companion window, Settings,
-      Show welcome. Expected: the welcome opens again at step 1.
+      Set up again. Expected: the welcome opens again at step 1.
     - Close the welcome with the window close button halfway through. Expected:
       it does not come back on the next launch.
 
@@ -270,10 +277,10 @@ stays open. The timer stops itself once all are closed.
     Needs a signed `Browxai.app` built from this branch, `native-desktop` on and
     `BROWX_DESKTOP_APPS` set (for example `com.apple.finder`). `RUN` below is
     `~/Library/Application Support/Browxai/run`.
-    - Start the helper from the menu (`Start Helper`). Leave it alone for 6
+    - Start the helper from the menu (`Start helper`). Leave it alone for 6
       minutes (longer than the old 5 minute idle exit). Expected:
       `pgrep -fl browxai-desktop-helper` still lists it, with `--managed` in its
-      arguments, and the menu still reads `Desktop Helper: Running`.
+      arguments, and the menu still reads `Desktop helper: Running`.
     - Kill it hard: `pkill -9 -f browxai-desktop-helper`. Expected: the menu
       shows `Not running` within a few seconds, and `RUN/desktop-helper.sock` is
       gone or refuses (`nc -U "$RUN/desktop-helper.sock" </dev/null` fails).
@@ -284,7 +291,7 @@ stays open. The timer stops itself once all are closed.
       session.
     - Kill it again and at once open two `macos-app` sessions from two
       clients. Expected: exactly one new helper pid.
-    - Click `Stop Helper`. Expected: `Status: Helper stopped`, the menu reads
+    - Click `Stop helper`. Expected: `Status: Helper stopped`, the menu reads
       `Not running`, `ls -l "$RUN/desktop-helper.stopped"` shows a mode 600
       file, and `pgrep` lists no helper.
     - With the Stop in place, `open_session` on `macos-app`. Expected: it refuses
@@ -292,9 +299,9 @@ stays open. The timer stops itself once all are closed.
       Wait 30 s and check again: still none.
     - Log out and back in (or restart the Mac), then check `pgrep` again.
       Expected: no helper, and the session open still refuses.
-    - Click `Start Helper`. Expected: the marker is gone, the helper answers,
+    - Click `Start helper`. Expected: the marker is gone, the helper answers,
       and `open_session` on `macos-app` opens.
-    - Restart the helper: `Stop Helper`, then `Start Helper`. Expected: a new
+    - Restart the helper: `Stop helper`, then `Start helper`. Expected: a new
       helper pid, and `browxai desktop permissions` answers at once.
     - List windows on a running app. With TextEdit open with two windows,
       open a `macos-app` session on it and call `desktop_window_list`.
@@ -313,7 +320,7 @@ stays open. The timer stops itself once all are closed.
       the menu's `Status:` line reads "Restarted the desktop helper left from
       an older build: ..." and `pgrep -fl browxai-desktop-helper` lists a new
       pid started after the replace. Relaunch again: no restart.
-    - Stop stays stopped. Click `Stop Helper`, replace the app or `touch` the
+    - Stop stays stopped. Click `Stop helper`, replace the app or `touch` the
       helper executable again, relaunch `Browxai.app`. Expected: no helper
       starts, `desktop-helper.stopped` is still there, and the `Status:` line
       says nothing about a restart.
@@ -323,7 +330,7 @@ stays open. The timer stops itself once all are closed.
       `idle timeout reached, exiting`.
     - Only if the launchd agent gets registered later: `launchctl print
 gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
-      `kill -9` on the helper brings it back after about 10 s, and `Stop Helper`
+      `kill -9` on the helper brings it back after about 10 s, and `Stop helper`
       leaves it down (state `not running`, last exit code 0).
 
 12. **Capabilities pane**
@@ -331,21 +338,19 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
     daemon picks the change up. Before you start, copy `~/.browxai/config.json`,
     `~/Library/Application Support/Browxai/daemon-settings.json` (if present)
     and the MCP client configs somewhere safe, and restore them at the end.
-    - Open the companion window. Expected: the sidebar reads Overview,
-      Permissions, Capabilities, MCP Clients, Settings. Choose Capabilities.
-      Expected: "Reading capability settings..." for at most a few seconds, then
-      the pane: a sources card (Ceiling, Saved, Live), no notice about the
+    - Open the companion window. Choose Capabilities.
+      Expected: "Checking Browxai..." for at most a few seconds, then
+      the pane: a sources card (Turned on by, Saved list, Running now), no notice about the
       launcher, five groups (On by default, Off by default, High reach,
-      Asks you first, Environment only), Saved config, Desktop apps, Add app..., Reload and
-      four footer lines, the first saying MCP Clients entries reach the daemon
-      through browxai bridge.
-    - With the daemon running, Live lists the daemon's capabilities (compare with
+      Asks you first, Environment only), Saved config, Apps that open without asking, Blocked apps and
+      three footer lines, the first saying the switches limit every tool connected in MCP Clients.
+    - With the daemon running, Running now lists the daemon's capabilities (compare with
       `browxai call get_config`). Stop the daemon from the popover. Expected:
-      within a few seconds Live says the daemon is stopped and the rows say
-      "The daemon is stopped. It turns this on when it starts." Start it again.
-      Expected: Live lists the set again. With the daemon running but the socket
+      within a few seconds Running now says the service is stopped and the rows say
+      "The service is stopped. It turns this on when it starts." Start it again.
+      Expected: Running now lists the set again. With the daemon running but the socket
       path broken (for example `launchctl setenv BROWX_SOCKET /tmp/none.sock`
-      and relaunch the app), Expected: "Browxai could not ask the daemon."
+      and relaunch the app), Expected: "Browxai could not ask the service."
       Undo the setenv afterwards.
     - Environment only rows (credentials, captcha, native-secrets,
       operator-channel, live-view) have no switch. Asks you first holds
@@ -379,7 +384,7 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       `~/Library/Application Support/Browxai/daemon-settings.json` and saying
       the daemon applies it the next time it starts, and Cancel and Turn on.
       Cancel. Expected: the switch goes back to off and no file appears. Repeat
-      and confirm. Expected: "Saved. The Browxai daemon applies it the next time
+      and confirm. Expected: "Saved. The Browxai service applies it the next time
       it starts." at the bottom, the daemon stays stopped, and the file exists
       at mode 600 in a 700 folder and holds the four defaults plus clipboard.
       Start the daemon again.
@@ -393,10 +398,8 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       kept. Click Reload. Expected: the pane shows your edit.
     - Put `"live-view"` into the file's capabilities by hand and Reload.
       Expected: a notice naming the problem and saying the daemon starts with
-      the default capabilities and no desktop app, Ceiling reads "The default
-      set, because the Browxai settings file cannot be used", the desktop apps
-      note says the daemon reaches no desktop app, and every switch, Add app...
-      and the app buttons are disabled. Restore the file.
+      the default capabilities and no desktop app, Turned on by reads "The default
+      set, because the Browxai settings file cannot be used", and every switch and app list button is disabled. Restore the file.
     - Saved list. Write `{"user":{"capabilities":["read","navigation","action","human"]},"headless":false}`
       into `~/.browxai/config.json` with native-desktop on in the settings file,
       and Reload. Expected: the native-desktop row is orange and says
@@ -407,7 +410,7 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       paragraph saying Browxai restarts the daemon so it applies the change now,
       and Remove list and restart. Confirm. Expected: the file keeps `headless`
       and every other key, only `user.capabilities` is gone, a backup sits next
-      to it, the daemon restarts, and native-desktop turns green.
+      to it, the daemon restarts, and native-desktop's switch is on with no dot.
     - Stale saved list, switch on. With the daemon running, write the same
       `{"user":{"capabilities":["read","navigation","action","human"]},"headless":false}`
       into `~/.browxai/config.json` with native-desktop on in the settings
@@ -420,7 +423,7 @@ gui/$(id -u)/com.kalebtec.browxai.desktop-helper` shows `--managed`,
       paragraph. Confirm, and run no CLI command. Expected: `user.capabilities`
       ends with `"native-desktop"`, `headless` and every other byte are as they
       were, a backup sits next to the file, the daemon restarts, the status line
-      and the Last change card at the top of the pane read "Saved.
+      at the bottom edge reads "Saved.
       native-desktop is on.", the orange line is gone, `browxai call
 get_config` lists native-desktop, and a macos-app session opens on an
       allowed app.
@@ -446,17 +449,26 @@ get_config` lists native-desktop, and a macos-app session opens on an
       capability the user list leaves out is off and disabled, its row naming
       BROWX_CONFIG_READONLY. `shasum` both files before and after: unchanged.
       Undo the setenv.
-    - Desktop apps. Click Add app.... Expected: a sheet with a picker of running
-      apps (Browxai itself is not in it) and a bundle id field. Pick an app and
-      Continue. Expected: "Allow agents to read and act on <name>?" naming the
-      app and its bundle id. Confirm. Expected: the row shows "Opens with no
-      prompt. Sessions open on it by default." Add `com.apple.Terminal` by
-      typing it. Expected: a warning sheet saying every session open asks you
-      first, and a paragraph saying sessions keep opening on the first app.
-      Type `com.kalebtec.browxai` and `not a bundle`. Expected: "Browxai cannot
-      control itself." and "not a bundle is not a bundle id.", nothing written.
-      Remove the default app while two others remain. Expected: refused with
-      "Make another app the default first." Use Make default, then Remove.
+    - Desktop apps. Under Apps that open without asking, click Add to list.
+      Expected: a picker of installed apps with no text field, and Browxai itself is
+      not in it. Pick an app and confirm with Touch ID. Expected: the row shows its
+      icon, name and signer. Add a browser. Expected: a warning sheet that names the
+      risk. Turn native-desktop off. Expected: a line saying the lists apply only
+      while native-desktop is on.
+    - Default app. With two apps on the list and the daemon running, click Make
+      default on one. Expected: "Make <name> the default?", a line saying the service
+      restarts and everything agents have open closes, Make default and restart, and no
+      Touch ID. Confirm. Expected: the daemon's pid changes, the row reads Default and
+      loses the button, the other row offers it,
+      `ps eww <daemon pid> | tr ' ' '\n' | grep BROWX_DESKTOP_APP=` names the app, and
+      no "Saved app permissions were paused" card appears. A `macos-app` session that
+      names no app opens on it. With one app on the list no row has the button or
+      the word Default. Stop the daemon and change the default again. Expected: the sheet
+      says the change applies at the next start and the daemon stays stopped.
+    - Remove the default app. Expected: it leaves the list and no other app becomes
+      the default by itself.
+    - Blocked apps. Click Block app and pick one. Expected: no Touch ID. Unblock it.
+      Expected: Touch ID.
     - Light and Dark appearance: readable text, no clipped rows, switches and
       buttons line up at the window's minimum width (640 pt) and when wider.
     - Close the window. Expected: no further `node ... call get_config` process
@@ -467,32 +479,31 @@ get_config` lists native-desktop, and a macos-app session opens on an
     The launcher reads the settings file at every daemon start. A change in the
     pane restarts a running daemon. Use the same backups as step 12.
     - Restart. With the daemon running, turn on clipboard. Expected: a sheet
-      whose save paragraph ends "and restarts the Browxai daemon. Open sessions
+      whose save paragraph ends "and restarts the Browxai service. Open sessions
       will close." and a Turn on and restart button. Open a session from a
       connected client first, then confirm. Expected: the popover shows the
-      daemon restarting, then "Saved. Daemon restarted. The pane shows what the
-      daemon reports now." The daemon's pid changed (popover or
+      daemon restarting, then "Saved. Service restarted. The pane shows what the
+      service reports now." The daemon's pid changed (popover or
       `launchctl print gui/$(id -u)/com.kalebtec.browxai.agent`), and the open
       session is gone.
-    - Effective state. Within about ten seconds of the restart, Live lists
-      clipboard and the clipboard row reads "On." with no pending restart.
+    - Effective state. Within about ten seconds of the restart, Running now lists clipboard and the clipboard row reads "On." with no pending restart.
       `browxai call get_config` in a terminal shows the same set.
       `ps eww <daemon pid> | tr ' ' '\n' | grep BROWX_` shows
       `BROWX_CAPABILITIES` with the file's list and no other new `BROWX_*`
       variable.
-    - Desktop apps. Add an app and confirm "Allow and restart". Expected:
-      `BROWX_DESKTOP_APPS` in the daemon's environment holds it, and a
-      `macos-app` session on it opens when native-desktop is on. Remove it.
-      Expected: the variable is gone after the restart.
+    - Desktop apps. Add an app to the list that opens without asking and restart the
+      service. Expected: `BROWX_DESKTOP_APPS` in the daemon's environment holds it, and
+      a `macos-app` session on it opens when native-desktop is on. Remove it and restart.
+      Expected: the variable is gone.
     - Precedence. `launchctl setenv BROWX_CAPABILITIES read,navigation,action,human,eval`,
       restart the daemon from the popover, and Reload. Expected: a notice that
       the launch environment differs from the settings file and the file wins,
-      and Live does not list eval. Undo the setenv.
+      and Running now does not list eval. Undo the setenv.
     - Fail closed. Write `{"version":1,"capabilities":["read","operator-channel"]}`
       into the settings file and restart the daemon from the popover. Expected:
       `~/Library/Logs/Browxai/browxai.log` has a line saying the settings file
       cannot be used (capability-not-offered) and the daemon starts with the
-      default capabilities and no desktop app. Live lists read, navigation,
+      default capabilities and no desktop app. Running now lists read, navigation,
       action and human, `BROWX_DESKTOP_APPS` is absent from the daemon's
       environment, and the pane shows the notice from step 12. Make the file a
       symlink to a valid copy and restart. Expected: the same fail-closed start.
@@ -562,7 +573,7 @@ get_config` lists native-desktop, and a macos-app session opens on an
     offer against the current release, build the app with a lower version in
     `package.json` (for example `0.0.1`).
     - Fresh state. Quit Browxai, move `STATE` aside, launch, open the companion
-      window, choose Settings. Expected: an UPDATES section above GENERAL with
+      window, choose Settings. Expected: an Updates section above General with
       a status line "Not checked yet. Browxai checks once a day.", a Check for
       Updates... button, "Check for updates automatically" switched on and
       enabled, and "Install updates automatically" switched off and disabled
@@ -571,13 +582,12 @@ get_config` lists native-desktop, and a macos-app session opens on an
       `nettop -p <app pid>` or a proxy).
     - Check for Updates.... Expected: the line reads "Checking for updates..."
       and the button is disabled until the answer arrives. Up to date: "Browxai
-      X is up to date. Last checked HH:MM." with a green dot. `STATE` now
+      X is up to date. Last checked HH:MM." with no dot. `STATE` now
       exists, mode 600 in a 700 folder, with `lastCheck` and `highWater`.
     - Press it again within a minute. Expected: nothing is sent, and the bottom
       line reads "Browxai checked less than a minute ago. Try again after
       HH:MM."
-    - Offer (lower-version build). Expected: "Browxai 0.27.0 is available.", a
-      row naming the version, "Released YYYY-MM-DD.", "This version of Browxai
+    - Offer (lower-version build). Expected: "Browxai 0.27.0 is available.", a row naming the version, "Released YYYY-MM-DD.", "This version of Browxai
       can't install updates yet. Download <version> from the release page, then
       replace Browxai in Applications." and an Open release page button that opens
       `https://github.com/kalebteccom/browxai/releases/tag/v<version>` in the
@@ -586,7 +596,7 @@ get_config` lists native-desktop, and a macos-app session opens on an
       button that opens Settings. The popover shows "Update available: <new
       version>" above its footer; clicking it opens Settings. Copy
       diagnostics holds no update line.
-    - All release notes, under GENERAL. Expected: opens
+    - All release notes, under General. Expected: opens
       `https://github.com/kalebteccom/browxai/releases`.
     - Offline. Turn Wi-Fi off and press Check for Updates.... Expected: "Could
       not reach GitHub. Last checked HH:MM." with an orange dot, the line
@@ -671,7 +681,7 @@ true` in `STATE`.
     trusted for the test) that rewrites the `body` of
     `https://api.github.com/repos/kalebteccom/browxai/releases/latest`.
     - Offer. Open Settings and press Check for Updates.... Expected: under the
-      "Browxai <version>" row, a bordered box about 180 pt tall shows the
+      "Browxai <version>" row, a scrolling area about 180 pt tall, with no border of its own, shows the
       release's notes drawn from their Markdown: headings larger and bold,
       `-` bullets as bullets, `**bold**` bold, `code` in a monospaced font, with
       none of the marks (`##`, `**`, backticks) left. A `[text](url)` link reads
@@ -689,7 +699,7 @@ true` in `STATE`.
       selection stay.
     - Open release page. Expected: the browser opens
       `https://github.com/kalebteccom/browxai/releases/tag/v<version>`.
-      All release notes under MORE opens
+      All release notes under General opens
       `https://github.com/kalebteccom/browxai/releases`.
     - Adversarial body (proxy). Serve a body with `\u001b[31mred\u001b[0m`, a
       right-to-left override (`\u202e`) inside a word, a NUL, CRLF line ends,
@@ -706,7 +716,7 @@ true` in `STATE`.
 18. **Approvals: a high-reach app open approved in the app**
     Needs a `Browxai.app` signed with the Developer ID team, built from this
     branch, the login agent registered, `native-desktop` on in Capabilities,
-    `company.thebrowser.Browser` (Arc) on the desktop apps list, the desktop
+    `company.thebrowser.Browser` (Arc) on the list of apps that open without asking, the desktop
     helper running with its grants, and an MCP client on the app's daemon.
     `OP` below is `~/Library/Application Support/Browxai/operator`.
     - Launch with a daemon running. Note the daemon PID in the menu, quit the
@@ -771,7 +781,7 @@ OP/operator.token` and `stat -f %i OP/operator.sock` are unchanged.
       it starts without the operator channel (`app-unsigned`), and a
       high-reach open refuses with `desktop-app-needs-person`.
     - Capabilities pane. Open Capabilities with the channel on. Expected: the
-      `operator-channel` row under ENVIRONMENT ONLY is green and says the app
+      `operator-channel` row under Environment only says the app
       hands the daemon this channel, with no switch.
 
 19. **Approvals: every other prompt answered in the app**
@@ -797,7 +807,8 @@ OP/operator.token` and `stat -f %i OP/operator.sock` are unchanged.
       `kind: "choose"` with 3 choices, then with 10. Expected: No is the
       default and Yes returns `true`; three numbered buttons after Cancel,
       each choice listed in full in the text; ten choices in a numbered pop-up
-      menu with Cancel (default) and Choose, which returns the index picked.
+      menu that starts on `Pick an option`, with Cancel (default) and Choose.
+      Choose is disabled until an option is picked and returns its index.
       Escape aborts each.
     - An off-allowlist navigation. Have the agent `navigate` to
       `https://example.org/`. Expected: "Allow a page off the allowed
@@ -825,7 +836,7 @@ OP/operator.token` and `stat -f %i OP/operator.sock` are unchanged.
 ## Unverified in S2
 
 - Live GUI launch and interactive menu clicks (`Start`/`Stop`/`Restart` daemon,
-  `Enable`/`Disable` login item, `Start Helper`, `Request Accessibility / Screen Recording`,
+  `Start at login`, `Start helper`, `Allow Accessibility and Screen Recording`,
   System Settings deep links) on a signed, notarized `Browxai.app`.
 - Live `requestPermissions` call from signed `browxai-launcher`
   (`.launcherStatus`) to signed `browxai-desktop-helper`.

@@ -19,9 +19,13 @@ import {
   findFirstFailure,
   healthOf,
   idleAt,
+  seekForKey,
   stepIndexAt,
   DEFAULT_IDLE_GAP_MS,
 } from "./player/model.js";
+import { moveIndex } from "./player/dom.js";
+import { fitScale } from "./player/stage-fit.js";
+import { createViewState, formatView, parseView } from "./player/view-state.js";
 import { openArtifact, parseEventLine, ArtifactOpenError } from "./player/artifact-open.js";
 import {
   domPayloads,
@@ -95,7 +99,6 @@ describe("player timeline model", () => {
       actual: "hidden",
     });
     expect(model.duration).toBe(280);
-    expect(model.domEventCount).toBe(3);
     // Each step is marked on the strip with the kind it colours by.
     const kinds = model.markers.filter((m) => m.kind !== "unknown").map((m) => m.kind);
     expect(kinds).toEqual(["action", "action-failed", "assert-pass", "assert-fail"]);
@@ -143,6 +146,120 @@ describe("player timeline model", () => {
   });
 });
 
+describe("keyboard", () => {
+  it("moves the playhead from the strip and keeps it inside the recording", () => {
+    expect(seekForKey("ArrowRight", 5000, 20_000)).toBe(5200);
+    expect(seekForKey("ArrowLeft", 5000, 20_000)).toBe(4800);
+    expect(seekForKey("PageUp", 5000, 20_000)).toBe(7000);
+    expect(seekForKey("Home", 5000, 20_000)).toBe(0);
+    expect(seekForKey("End", 5000, 20_000)).toBe(20_000);
+    expect(seekForKey("ArrowLeft", 50, 20_000)).toBe(0);
+    expect(seekForKey("ArrowRight", 19_990, 20_000)).toBe(20_000);
+    // A short recording still moves by a step a person can see.
+    expect(seekForKey("ArrowRight", 0, 1000)).toBe(100);
+    for (const key of ["a", "Tab", "toString"]) expect(seekForKey(key, 0, 1000)).toBeUndefined();
+  });
+
+  it("moves between rows and tabs without leaving the list", () => {
+    expect(moveIndex("ArrowDown", 0, 3, "vertical")).toBe(1);
+    expect(moveIndex("ArrowDown", 2, 3, "vertical")).toBe(2);
+    expect(moveIndex("ArrowUp", 0, 3, "vertical")).toBe(0);
+    expect(moveIndex("End", 0, 3, "vertical")).toBe(2);
+    expect(moveIndex("ArrowRight", 0, 3, "horizontal")).toBe(1);
+    expect(moveIndex("ArrowRight", 0, 3, "vertical")).toBeUndefined();
+    expect(moveIndex("ArrowDown", 0, 0, "vertical")).toBeUndefined();
+  });
+});
+
+describe("the view in the URL", () => {
+  it("round-trips the tab, the time and the filter choices", () => {
+    const view = { tab: "console", t: "1200", status: "failed", level: "a&b=#c d" };
+    expect(parseView(`#${formatView(view)}`)).toEqual(view);
+  });
+
+  it("round-trips the playback speed and Skip idle", () => {
+    const view = { speed: "4", idle: "skip" };
+    expect(parseView(`#${formatView(view)}`)).toEqual(view);
+  });
+
+  // Typed text can be sensitive, and a copied link carries the URL.
+  it("keeps filter text out of the URL, in both directions", () => {
+    expect(formatView({ tab: "network", net: "token", log: "secret" })).toBe("tab=network");
+    expect(parseView("#net=token&log=secret")).toEqual({});
+  });
+
+  it("writes nothing for a default view and ignores keys it does not own", () => {
+    expect(formatView({})).toBe("");
+    expect(formatView({ tab: "", level: "" })).toBe("");
+    expect(parseView("")).toEqual({});
+    expect(parseView("#other=1&__proto__=x&tab=ws")).toEqual({ tab: "ws" });
+  });
+
+  it("caps a long value", () => {
+    expect(parseView(`#tab=${"x".repeat(5000)}`).tab).toHaveLength(200);
+  });
+
+  it("writes a change to the fragment once, and reads a fragment the person changed", () => {
+    const written: string[] = [];
+    const timers: Array<() => void> = [];
+    const handlers: Array<() => void> = [];
+    const location = { href: "file:///r/replay.html", hash: "" };
+    const win = {
+      location,
+      history: { replaceState: (_s: unknown, _t: string, url: string) => written.push(url) },
+      addEventListener: (_type: string, fn: () => void) => handlers.push(fn),
+      setTimeout: (fn: () => void) => timers.push(fn),
+      clearTimeout: () => undefined,
+    };
+    const view = createViewState(win as unknown as Window);
+    view.set("tab", "ws");
+    view.set("t", "40");
+    expect(timers).toHaveLength(1);
+    timers[0]?.();
+    expect(written).toEqual(["file:///r/replay.html#tab=ws&t=40"]);
+
+    let told = 0;
+    const stop = view.onNavigate(() => (told += 1));
+    location.hash = "#tab=console";
+    handlers.forEach((fn) => fn());
+    expect([view.get("tab"), view.get("t"), told]).toEqual(["console", "", 1]);
+    stop();
+    handlers.forEach((fn) => fn());
+    expect(told).toBe(1);
+  });
+});
+
+describe("the filter text of a view", () => {
+  it("is kept in the history entry and read back from it", () => {
+    const written: Array<[unknown, string]> = [];
+    const timers: Array<() => void> = [];
+    const win = {
+      location: { href: "file:///r/replay.html#tab=console", hash: "#tab=console" },
+      history: {
+        state: { log: "kept", tab: "ws" },
+        replaceState: (state: unknown, _t: string, url: string) => written.push([state, url]),
+      },
+      addEventListener: () => undefined,
+      setTimeout: (fn: () => void) => timers.push(fn),
+      clearTimeout: () => undefined,
+    };
+    const view = createViewState(win as unknown as Window);
+    expect([view.get("log"), view.get("tab")]).toEqual(["kept", "console"]);
+    view.set("net", "token");
+    timers[0]?.();
+    expect(written).toEqual([[{ net: "token", log: "kept" }, "file:///r/replay.html#tab=console"]]);
+  });
+});
+
+describe("stage fit", () => {
+  it("shrinks a page wider than the stage and never enlarges one", () => {
+    expect(fitScale(960, 1280)).toBe(0.75);
+    expect(fitScale(1600, 1280)).toBe(1);
+    expect(fitScale(0, 1280)).toBe(1);
+    expect(fitScale(960, Number.NaN)).toBe(1);
+  });
+});
+
 describe("jump to failure", () => {
   it.each<[string, () => ReplayEvent[], Record<string, unknown> | undefined]>([
     [
@@ -185,8 +302,7 @@ describe("forward compatibility — an unknown event type", () => {
     expect(unknown).toEqual([{ t: 270, kind: "unknown", label: "telemetry/flamechart" }]);
     expect(model.steps.some((s) => s.tool.includes("flamechart"))).toBe(false);
     // `framework/redux-action` is in the schema's union with no v1 panel. It is
-    // known, so the exact list above leaves it out, and it is still counted.
-    expect(model.counts["framework/redux-action"]).toBe(1);
+    // known, so the exact list above leaves it out.
   });
 
   it("survives a known type whose payload is the wrong shape entirely", () => {
@@ -417,6 +533,25 @@ describe("rrweb envelope adapter", () => {
     expect(stage).toBeUndefined();
   });
 
+  it("does not let rrweb replay a recorded focus, which would take the player's keys", () => {
+    let config: Record<string, unknown> | undefined;
+    const base = stubRrweb({ startTime: CLOCK_ORIGIN, endTime: CLOCK_ORIGIN, totalTime: 0 });
+    const stage = ReplayStage.create(sampleEvents(), {
+      root: {} as never,
+      clockOrigin: CLOCK_ORIGIN,
+      rrweb: {
+        Replayer: class extends base.Replayer {
+          constructor(events: unknown[], given?: Record<string, unknown>) {
+            super(events, given);
+            config = given;
+          }
+        },
+      },
+    });
+    expect(config?.triggerFocus).toBe(false);
+    stage?.destroy();
+  });
+
   it("translates browxai timeline ms into rrweb's offset from its first event", () => {
     const meta: RrwebMeta = {
       startTime: CLOCK_ORIGIN + 100,
@@ -433,7 +568,6 @@ describe("rrweb envelope adapter", () => {
     expect(stage?.offsetFor(0)).toBe(0);
     expect(stage?.offsetFor(600)).toBe(500);
     expect(stage?.offsetFor(999_999)).toBe(1000);
-    expect(stage?.coverage()).toEqual({ from: 100, to: 1100 });
     stage?.destroy();
   });
 

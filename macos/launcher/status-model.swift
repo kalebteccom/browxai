@@ -281,22 +281,28 @@ enum LoginItemState: Equatable {
     case notFound
     case unsupportedMacOS12
     case unknown(String)
+}
 
-    var summary: String {
-        switch self {
-        case .enabled:
-            return "Enabled"
-        case .requiresApproval:
-            return "Requires Approval (System Settings)"
-        case .notRegistered:
-            return "Not Registered"
-        case .notFound:
-            return "Not Found (needs signed app)"
-        case .unsupportedMacOS12:
-            return "Requires macOS 13 or later"
-        case .unknown(let detail):
-            return "Unknown (\(detail))"
-        }
+/// The one name for launching the service at login, on every surface.
+let startAtLoginLabel = "Start at login"
+
+func startAtLoginStatusText(_ state: LoginItemState) -> String {
+    switch state {
+    case .enabled: return "On"
+    case .requiresApproval: return "Needs your approval"
+    case .notRegistered: return "Off"
+    case .notFound: return "Needs the signed app"
+    case .unsupportedMacOS12: return "Needs macOS 13 or later"
+    case .unknown(let detail): return "Unknown (\(detail))"
+    }
+}
+
+/// Running with its PID, stopped, or why the state is not known, for the menu and diagnostics.
+func serviceStatusText(_ state: DaemonState) -> String {
+    switch state {
+    case .running(let pid): return pid.map { "Running (PID \($0))" } ?? "Running"
+    case .stopped: return "Stopped"
+    case .unknown(let detail): return "Unknown (\(detail))"
     }
 }
 
@@ -449,11 +455,54 @@ enum PendingAction: Equatable {
     case startHelper
     case stopHelper
     case requestPermissions
-    case mcpOperation
+    /// One client's config is being changed. Only that client's card says so.
+    case mcpOperation(McpClient, McpOperation)
+    case mcpJsonOperation(McpJsonClient, McpOperation)
     /// A confirmed write from the Capabilities pane.
     case capabilityWrite
     /// The system authentication sheet is up for a Capabilities pane change.
     case capabilityAuthentication
+    /// Reading the installed apps for the app picker.
+    case listApps
+    /// The wizard's "Command line tool" step is linking the command.
+    case commandLinkInstall
+    /// A Reload button: the pane's files and the service's answer are being read again.
+    case reload
+
+    /// True while quitting would leave the service stopped or a change half made.
+    var holdsQuit: Bool {
+        switch self {
+        case .daemonRestart, .capabilityWrite, .mcpOperation, .mcpJsonOperation, .commandLinkInstall: return true
+        default: return false
+        }
+    }
+
+    /// The result line's text until the action has a result.
+    var progressLine: String {
+        switch self {
+        case .daemonStart: return "Starting the Browxai service..."
+        case .daemonStop: return "Stopping the Browxai service..."
+        case .daemonRestart: return "Restarting the Browxai service..."
+        case .loginItemRegister: return "Turning on \(startAtLoginLabel)..."
+        case .loginItemUnregister: return "Turning off \(startAtLoginLabel)..."
+        case .startHelper: return "Starting the desktop helper..."
+        case .stopHelper: return "Stopping the desktop helper..."
+        case .requestPermissions: return "Asking macOS for permission..."
+        case .mcpOperation(let client, _): return "Changing the \(client.title) config..."
+        case .mcpJsonOperation(let client, _): return "Changing the \(client.title) config..."
+        case .capabilityWrite: return "Saving the change..."
+        case .capabilityAuthentication: return "Waiting for you to authenticate..."
+        case .listApps: return "Looking for installed apps..."
+        case .commandLinkInstall: return "Installing the browxai command..."
+        case .reload: return "Reading the settings again..."
+        }
+    }
+}
+
+/// The result line every surface shows: the last result, or what is running now.
+func visibleFeedback(_ feedback: ActionFeedback?, pendingAction: PendingAction?) -> ActionFeedback? {
+    if let feedback = feedback, !feedback.message.isEmpty { return feedback }
+    return pendingAction.map { ActionFeedback(message: $0.progressLine) }
 }
 
 struct ActionFeedback: Equatable {
@@ -553,6 +602,8 @@ struct MenuRow: Equatable {
     let enabled: Bool
     let action: Action
     let separatorBefore: Bool
+    /// A checkmark before the title, for a row that turns one setting on and off.
+    var isChecked: Bool = false
 }
 
 /// Shorten a home-directory prefix to `~/` for readable menu display while keeping
@@ -578,22 +629,16 @@ func buildStatusMenuRows(
     let busy = pendingAction != nil
 
     // 1. Daemon status & actions
-    let daemonTitle: String
-    switch snapshot.daemon {
-    case .running(let pid):
-        daemonTitle = pid != nil ? "Daemon: Running (PID \(pid!))" : "Daemon: Running"
-    case .stopped:
-        daemonTitle = "Daemon: Stopped"
-    case .unknown(let detail):
-        daemonTitle = "Daemon: Unknown (\(detail))"
-    }
-    rows.append(MenuRow(title: daemonTitle, enabled: false, action: .none, separatorBefore: false))
+    rows.append(
+        MenuRow(
+            title: "Background service: \(serviceStatusText(snapshot.daemon))", enabled: false, action: .none,
+            separatorBefore: false))
 
     switch snapshot.daemon {
     case .running:
-        let stopTitle = pendingAction == .daemonStop ? "Stopping Daemon..." : "Stop Daemon"
+        let stopTitle = pendingAction == .daemonStop ? "Stopping service..." : "Stop service"
         let restartTitle =
-            pendingAction == .daemonRestart ? "Restarting Daemon..." : "Restart Daemon"
+            pendingAction == .daemonRestart ? "Restarting service..." : "Restart service"
         rows.append(
             MenuRow(title: stopTitle, enabled: !busy, action: .daemonStop, separatorBefore: false))
         rows.append(
@@ -601,13 +646,13 @@ func buildStatusMenuRows(
                 title: restartTitle, enabled: !busy, action: .daemonRestart, separatorBefore: false)
         )
     case .stopped:
-        let startTitle = pendingAction == .daemonStart ? "Starting Daemon..." : "Start Daemon"
+        let startTitle = pendingAction == .daemonStart ? "Starting service..." : "Start service"
         rows.append(
             MenuRow(title: startTitle, enabled: !busy, action: .daemonStart, separatorBefore: false)
         )
     case .unknown:
-        let startTitle = pendingAction == .daemonStart ? "Starting Daemon..." : "Start Daemon"
-        let stopTitle = pendingAction == .daemonStop ? "Stopping Daemon..." : "Stop Daemon"
+        let startTitle = pendingAction == .daemonStart ? "Starting service..." : "Start service"
+        let stopTitle = pendingAction == .daemonStop ? "Stopping service..." : "Stop service"
         rows.append(
             MenuRow(title: startTitle, enabled: !busy, action: .daemonStart, separatorBefore: false)
         )
@@ -620,83 +665,72 @@ func buildStatusMenuRows(
         rows.append(MenuRow(title: approvalsRowTitle(approvals), enabled: false, action: .none, separatorBefore: false))
     }
 
-    // 2. Login Item status & actions
-    rows.append(
-        MenuRow(
-            title: "Login Item: \(snapshot.loginItem.summary)",
-            enabled: false,
-            action: .none,
-            separatorBefore: true
-        )
-    )
+    // 2. Start at login: one checkable row. An approval macOS still waits for gets a line of its own.
+    let loginStatus = "\(startAtLoginLabel): \(startAtLoginStatusText(snapshot.loginItem))"
     switch snapshot.loginItem {
-    case .enabled:
-        let title =
-            pendingAction == .loginItemUnregister
-            ? "Disabling Login Item..." : "Disable Login Item"
+    case .enabled, .notRegistered:
+        let isOn = snapshot.loginItem == .enabled
+        let title: String
+        switch pendingAction {
+        case .loginItemRegister: title = "Turning on \(startAtLoginLabel)..."
+        case .loginItemUnregister: title = "Turning off \(startAtLoginLabel)..."
+        default: title = startAtLoginLabel
+        }
         rows.append(
             MenuRow(
-                title: title, enabled: !busy, action: .loginItemUnregister, separatorBefore: false))
-    case .notRegistered:
-        let title =
-            pendingAction == .loginItemRegister ? "Enabling Login Item..." : "Enable Login Item"
-        rows.append(
-            MenuRow(
-                title: title, enabled: !busy, action: .loginItemRegister, separatorBefore: false))
+                title: title, enabled: !busy, action: isOn ? .loginItemUnregister : .loginItemRegister,
+                separatorBefore: true, isChecked: isOn))
     case .requiresApproval:
+        rows.append(MenuRow(title: loginStatus, enabled: false, action: .none, separatorBefore: true))
         rows.append(
             MenuRow(
-                title: "Open Login Items Settings",
-                enabled: true,
-                action: .openLoginItemsSettings,
-                separatorBefore: false
-            )
-        )
-        let title =
-            pendingAction == .loginItemUnregister
-            ? "Disabling Login Item..." : "Disable Login Item"
+                title: startAgentApprovalButtonTitle, enabled: true, action: .openLoginItemsSettings,
+                separatorBefore: false))
         rows.append(
             MenuRow(
-                title: title, enabled: !busy, action: .loginItemUnregister, separatorBefore: false))
+                title: pendingAction == .loginItemUnregister
+                    ? "Turning off \(startAtLoginLabel)..." : "Turn off \(startAtLoginLabel)",
+                enabled: !busy, action: .loginItemUnregister, separatorBefore: false))
     case .unsupportedMacOS12, .notFound, .unknown:
-        break
+        rows.append(MenuRow(title: loginStatus, enabled: false, action: .none, separatorBefore: true))
     }
 
-    // 3. Desktop Helper & Permissions
+    // 3. Desktop helper and permissions
     let helperTitle: String
     let axTitle: String
     let srTitle: String
     var showStartHelper = false
     var showStopHelper = false
-    var showRequestPermissions = false
+    var missingPermissions: [String] = []
     switch snapshot.helper {
     case .reachable(let summary):
         showStopHelper = true
         if summary.stopped {
-            helperTitle = "Desktop Helper: Running (v\(summary.helperVersion), paused)"
+            helperTitle = "Desktop helper: Running (v\(summary.helperVersion), paused)"
         } else if !summary.accessibility || !summary.screenRecording {
-            helperTitle = "Desktop Helper: Running (permissions missing)"
+            helperTitle = "Desktop helper: Running (permissions missing)"
         } else {
-            helperTitle = "Desktop Helper: Running (v\(summary.helperVersion))"
+            helperTitle = "Desktop helper: Running (v\(summary.helperVersion))"
         }
-        axTitle = "Accessibility: " + (summary.accessibility ? "Granted" : "Not granted")
-        srTitle = "Screen Recording: " + (summary.screenRecording ? "Granted" : "Not granted")
-        showRequestPermissions = !summary.accessibility || !summary.screenRecording
+        axTitle = "Accessibility: " + (summary.accessibility ? "Allowed" : "Not allowed")
+        srTitle = "Screen Recording: " + (summary.screenRecording ? "Allowed" : "Not allowed")
+        if !summary.accessibility { missingPermissions.append("Accessibility") }
+        if !summary.screenRecording { missingPermissions.append("Screen Recording") }
     case .notRunning:
-        helperTitle = "Desktop Helper: Not running (socket not active)"
+        helperTitle = "Desktop helper: Not running"
         axTitle = "Accessibility: Unknown (helper not running)"
         srTitle = "Screen Recording: Unknown (helper not running)"
         showStartHelper = true
     case .unreachable(let reason):
-        helperTitle = "Desktop Helper: Unreachable (\(reason))"
-        axTitle = "Accessibility: Unknown (helper unreachable)"
-        srTitle = "Screen Recording: Unknown (helper unreachable)"
+        helperTitle = "Desktop helper: Not answering (\(reason))"
+        axTitle = "Accessibility: Unknown (helper not answering)"
+        srTitle = "Screen Recording: Unknown (helper not answering)"
     }
 
     rows.append(MenuRow(title: helperTitle, enabled: false, action: .none, separatorBefore: true))
     if showStartHelper {
         let startHelperTitle =
-            pendingAction == .startHelper ? "Starting Helper..." : "Start Helper"
+            pendingAction == .startHelper ? "Starting helper..." : "Start helper"
         rows.append(
             MenuRow(
                 title: startHelperTitle,
@@ -708,7 +742,7 @@ func buildStatusMenuRows(
     }
     if showStopHelper {
         let stopHelperTitle =
-            pendingAction == .stopHelper ? "Stopping Helper..." : "Stop Helper"
+            pendingAction == .stopHelper ? "Stopping helper..." : "Stop helper"
         rows.append(
             MenuRow(
                 title: stopHelperTitle,
@@ -720,10 +754,10 @@ func buildStatusMenuRows(
     }
     rows.append(MenuRow(title: axTitle, enabled: false, action: .none, separatorBefore: false))
     rows.append(MenuRow(title: srTitle, enabled: false, action: .none, separatorBefore: false))
-    if showRequestPermissions {
+    if !missingPermissions.isEmpty {
         let reqTitle =
             pendingAction == .requestPermissions
-            ? "Requesting Permissions..." : "Request Accessibility / Screen Recording"
+            ? "Asking..." : "Allow \(missingPermissions.joined(separator: " and "))"
         rows.append(
             MenuRow(
                 title: reqTitle,
@@ -735,7 +769,7 @@ func buildStatusMenuRows(
     }
     rows.append(
         MenuRow(
-            title: "Open Accessibility Settings",
+            title: "Open Accessibility settings",
             enabled: true,
             action: .openAccessibilitySettings,
             separatorBefore: false
@@ -743,7 +777,7 @@ func buildStatusMenuRows(
     )
     rows.append(
         MenuRow(
-            title: "Open Screen Recording Settings",
+            title: "Open Screen Recording settings",
             enabled: true,
             action: .openScreenRecordingSettings,
             separatorBefore: false
@@ -784,7 +818,7 @@ func buildStatusMenuRows(
         MenuRow(title: signatureTitle, enabled: false, action: .none, separatorBefore: false))
     rows.append(
         MenuRow(
-            title: "Copy Socket Path (\(displaySocket))",
+            title: "Copy socket path (\(displaySocket))",
             enabled: true,
             action: .copySocket,
             separatorBefore: false

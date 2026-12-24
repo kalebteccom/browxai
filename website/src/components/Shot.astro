@@ -8,7 +8,6 @@
 // variant. Each variant carries its own alt text because the narrow capture
 // shows different refs than the wide one.
 import manifest from "../../public/shots/manifest.generated.json";
-import { blurrableImageModel, type SrcSetByFormat } from "./blurrable-image/markup";
 
 type ShotName = "snapshot" | "marks" | "act-diff";
 
@@ -17,7 +16,7 @@ interface ManifestEntry {
   readonly height: number;
   readonly color: string;
   readonly src: string;
-  readonly srcSet: SrcSetByFormat;
+  readonly srcSet: { readonly avif: string; readonly webp: string; readonly png: string };
 }
 
 interface Props {
@@ -43,43 +42,28 @@ const entries = manifest.images as Record<string, ManifestEntry>;
         const key = `${name}.${t}.${w.px}.png`;
         const entry = entries[key];
         if (!entry) throw new Error(`Shot: missing manifest entry for ${key}`);
-        const model = blurrableImageModel({
-          src: entry.src,
-          alt: alt[w.key],
-          width: entry.width,
-          height: entry.height,
-          color: entry.color,
-          srcSet: entry.srcSet,
-          sizes: w.sizes,
-          fade: false,
-          className: "bs",
-        });
         return (
-          <span class={model.className} style={model.style} data-t={t} data-w={w.key}>
-            <picture>
-              {model.sources.map((source) => (
-                <source type={source.type} srcset={source.srcSet} sizes={source.sizes} />
-              ))}
-              <img
-                class="blurrable-image__img"
-                src={model.img.src}
-                srcset={model.img.srcSet ?? undefined}
-                sizes={model.img.sizes ?? undefined}
-                alt={model.img.alt}
-                width={model.img.width}
-                height={model.img.height}
-                loading={model.img.loading}
-                decoding={model.img.decoding}
-                fetchpriority={model.img.fetchPriority ?? undefined}
-              />
-            </picture>
-          </span>
+          <picture data-t={t} data-w={w.key}>
+            <source type="image/avif" srcset={entry.srcSet.avif} sizes={w.sizes} />
+            <source type="image/webp" srcset={entry.srcSet.webp} sizes={w.sizes} />
+            <img
+              src={entry.src}
+              srcset={entry.srcSet.png}
+              sizes={w.sizes}
+              alt={alt[w.key]}
+              width={entry.width}
+              height={entry.height}
+              style={`--shot-color: ${entry.color}`}
+              loading="lazy"
+              decoding="async"
+            />
+          </picture>
         );
       }),
     )
   }
   <figcaption>
-    <span class="bs-cap" data-w="wide">{caption.wide}</span>
-    <span class="bs-cap" data-w="narrow">{caption.narrow ?? caption.wide}</span>
+    <span class="cap" data-w="wide">{caption.wide}</span>
+    <span class="cap" data-w="narrow">{caption.narrow ?? caption.wide}</span>
   </figcaption>
 </figure>

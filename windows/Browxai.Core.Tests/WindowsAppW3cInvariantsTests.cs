@@ -1326,14 +1326,6 @@ public sealed class WindowsAppW3cInvariantsTests
         Assert.Equal("Opens without asking", en.Text("windows.settings.picker.badge-allowed"));
         Assert.Equal("Abre sin preguntar", es.Text("windows.settings.picker.badge-allowed"));
 
-        // Windows updates row honestly states Microsoft Store automatic updates and standalone behavior.
-        var updatesEn = en.Text("windows.settings.general.updates-desc");
-        var updatesEs = es.Text("windows.settings.general.updates-desc");
-        Assert.Contains("Microsoft Store", updatesEn, StringComparison.Ordinal);
-        Assert.Contains("Microsoft Store", updatesEs, StringComparison.Ordinal);
-        Assert.DoesNotContain("in this build", updatesEn, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("esta compilación", updatesEs, StringComparison.OrdinalIgnoreCase);
-
         // Passive toast uses the Windows no-prompt key cleanly.
         var toast = Browxai.Platform.Windows.HostStringRenderer.FormatDesktopOpenNotice(en, "Arc");
         Assert.Contains("without asking", toast.Body, StringComparison.OrdinalIgnoreCase);
@@ -1354,7 +1346,6 @@ public sealed class WindowsAppW3cInvariantsTests
             "windows.settings.err.seal-degraded",
             "windows.settings.widen.allow-app-one",
             "windows.settings.widen.allow-app-many",
-            "windows.settings.general.updates-desc",
         };
         foreach (var key in checkedKeys)
         {

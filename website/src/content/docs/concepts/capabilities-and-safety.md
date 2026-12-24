@@ -11,41 +11,39 @@ For the full trust analysis, read the [threat model](/security/threat-model/).
 This page is the working summary.
 
 <div class="browx-posture not-content" role="img" aria-label="The safe-by-default capability posture. Four capabilities are on by default: read, navigation, action, and human. Every other capability, including eval, byob-attach, network-body, clipboard, file-io, secrets, extensions, credentials, stealth, captcha, device-emulation, canvas, diagnostics, replay, native-device, native-desktop, native-secrets, self-approval, human-gate-override, operator-channel, and live-view, is off until you opt in at server start.">
-  <div class="browx-posture-zone is-on">
-    <span class="browx-posture-head"><span class="dot"></span>on by default</span>
-    <span class="browx-posture-note">read-only or bounded, always safe to run</span>
-    <div class="browx-cap-row">
-      <span class="browx-cap is-on">read</span>
-      <span class="browx-cap is-on">navigation</span>
-      <span class="browx-cap is-on">action</span>
-      <span class="browx-cap is-on">human</span>
+  <div class="browx-posture-zone">
+    <span class="browx-posture-head">On by default</span>
+    <div class="browx-posture-caps">
+      <code>read</code>
+      <code>navigation</code>
+      <code>action</code>
+      <code>human</code>
     </div>
   </div>
   <div class="browx-posture-zone is-off">
-    <span class="browx-posture-head"><span class="dot"></span>off until you opt in</span>
-    <span class="browx-posture-note">sharp surfaces, each enabled deliberately</span>
-    <div class="browx-cap-row">
-      <span class="browx-cap is-off">eval</span>
-      <span class="browx-cap is-off">byob-attach</span>
-      <span class="browx-cap is-off">network-body</span>
-      <span class="browx-cap is-off">clipboard</span>
-      <span class="browx-cap is-off">file-io</span>
-      <span class="browx-cap is-off">secrets</span>
-      <span class="browx-cap is-off">extensions</span>
-      <span class="browx-cap is-off">credentials</span>
-      <span class="browx-cap is-off">stealth</span>
-      <span class="browx-cap is-off">captcha</span>
-      <span class="browx-cap is-off">device-emulation</span>
-      <span class="browx-cap is-off">canvas</span>
-      <span class="browx-cap is-off">diagnostics</span>
-      <span class="browx-cap is-off">replay</span>
-      <span class="browx-cap is-off">native-device</span>
-      <span class="browx-cap is-off">native-desktop</span>
-      <span class="browx-cap is-off">native-secrets</span>
-      <span class="browx-cap is-off">self-approval</span>
-      <span class="browx-cap is-off">human-gate-override</span>
-      <span class="browx-cap is-off">operator-channel</span>
-      <span class="browx-cap is-off">live-view</span>
+    <span class="browx-posture-head">Off until you opt in</span>
+    <div class="browx-posture-caps">
+      <code>eval</code>
+      <code>byob-attach</code>
+      <code>network-body</code>
+      <code>clipboard</code>
+      <code>file-io</code>
+      <code>secrets</code>
+      <code>extensions</code>
+      <code>credentials</code>
+      <code>stealth</code>
+      <code>captcha</code>
+      <code>device-emulation</code>
+      <code>canvas</code>
+      <code>diagnostics</code>
+      <code>replay</code>
+      <code>native-device</code>
+      <code>native-desktop</code>
+      <code>native-secrets</code>
+      <code>self-approval</code>
+      <code>human-gate-override</code>
+      <code>operator-channel</code>
+      <code>live-view</code>
     </div>
   </div>
 </div>
@@ -102,8 +100,9 @@ Off by default, each opted in deliberately:
   input. `open_session` checks it before anything boots.
 - `native-desktop` gates the three desktop-app engines, `macos-app`,
   `windows-app` and `linux-app`, and the five `desktop_*` tools. A session also
-  needs the app on `BROWX_DESKTOP_APPS`. No desktop helper ships yet, so every
-  desktop session refuses.
+  needs the app on `BROWX_DESKTOP_APPS`. The macOS helper ships inside
+  `Browxai.app` and needs macOS 14 or later. No Windows or Linux helper is
+  published yet, so sessions on those two engines refuse.
 - `native-secrets` lets a `fill` on `ios-app` or `android-app` take a
   registered `<NAME>` alias for a verified password field, so the agent never
   sees the password. It needs `secrets` and `native-device`, a name listed in

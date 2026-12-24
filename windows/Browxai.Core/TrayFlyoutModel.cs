@@ -445,10 +445,14 @@ public static class TrayFlyoutModel
 
         var rows = new List<TrayFlyoutRow>
         {
-            BuildDaemonRow(snapshot.Daemon, s),
             BuildHelperRow(snapshot.Helper, pendingAction, busy, s),
-            BuildStartupRow(snapshot, busy, s),
+            BuildStartupRow(snapshot, pendingAction, busy, s),
         };
+        // The headline and toggle already say running or stopped. A row appears only for a problem.
+        if (snapshot.Daemon.Status is not (DaemonRuntimeStatus.Running or DaemonRuntimeStatus.Stopped))
+        {
+            rows.Insert(0, BuildServiceProblemRow(snapshot.Daemon, s));
+        }
 
         var footerVersion = FormatFooterVersion(snapshot.AppVersion);
         var minFooterWidth = ComputeFooterMinimumWidthDip(footerVersion);
@@ -462,7 +466,13 @@ public static class TrayFlyoutModel
             IconStatus: iconStatus,
             Headline: headline,
             Subline: subline,
-            ServiceOn: serviceOn,
+            // While a start or stop is pending the switch shows the requested position.
+            ServiceOn: pendingAction switch
+            {
+                TrayPendingAction.StartDaemon => true,
+                TrayPendingAction.StopDaemon => false,
+                _ => serviceOn,
+            },
             ServiceToggleAction: serviceToggleAction,
             ServiceToggleEnabled: !busy,
             Rows: rows,
@@ -756,50 +766,22 @@ public static class TrayFlyoutModel
         return (s.Text("tray.status.needs-attention"), s.Text("tray.status.review-health"));
     }
 
-    private static TrayFlyoutRow BuildDaemonRow(DaemonRuntimeState daemon, AppStrings s)
+    private static TrayFlyoutRow BuildServiceProblemRow(DaemonRuntimeState daemon, AppStrings s)
     {
-        var title = s.Text("tray.row.service");
-        return daemon.Status switch
-        {
-            DaemonRuntimeStatus.Running => new TrayFlyoutRow(
-                Title: title,
-                Detail: daemon.Pid is { } pid
-                    ? s.Text("tray.row.detail.running-pid", new Dictionary<string, string>(StringComparer.Ordinal) { ["pid"] = pid.ToString() })
-                    : s.Text("tray.status.running"),
-                State: TrayRowVisualState.Ok,
-                ActionTitle: null,
-                Action: TrayActionKind.None,
-                ActionEnabled: false,
-                ControlKind: TrayRowControlKind.None),
-            DaemonRuntimeStatus.Stopped => new TrayFlyoutRow(
-                Title: title,
-                Detail: s.Text("tray.status.stopped"),
-                State: TrayRowVisualState.Off,
-                ActionTitle: null,
-                Action: TrayActionKind.None,
-                ActionEnabled: false,
-                ControlKind: TrayRowControlKind.None),
-            DaemonRuntimeStatus.Error => new TrayFlyoutRow(
-                Title: title,
-                Detail: string.IsNullOrWhiteSpace(daemon.Detail)
-                    ? s.Text("tray.row.detail.error")
-                    : s.Text("tray.row.detail.error-detail", new Dictionary<string, string>(StringComparer.Ordinal) { ["detail"] = SanitizeSafeStatusDetail(daemon.Detail, 60) }),
-                State: TrayRowVisualState.Warning,
-                ActionTitle: null,
-                Action: TrayActionKind.None,
-                ActionEnabled: false,
-                ControlKind: TrayRowControlKind.None),
-            _ => new TrayFlyoutRow(
-                Title: title,
-                Detail: string.IsNullOrWhiteSpace(daemon.Detail)
-                    ? s.Text("tray.row.detail.unknown")
-                    : s.Text("tray.row.detail.unknown-detail", new Dictionary<string, string>(StringComparer.Ordinal) { ["detail"] = SanitizeSafeStatusDetail(daemon.Detail, 60) }),
-                State: TrayRowVisualState.Unknown,
-                ActionTitle: null,
-                Action: TrayActionKind.None,
-                ActionEnabled: false,
-                ControlKind: TrayRowControlKind.None),
-        };
+        var failed = daemon.Status == DaemonRuntimeStatus.Error;
+        var detail = string.IsNullOrWhiteSpace(daemon.Detail)
+            ? s.Text(failed ? "tray.row.detail.error" : "tray.row.detail.unknown")
+            : s.Text(
+                failed ? "tray.row.detail.error-detail" : "tray.row.detail.unknown-detail",
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["detail"] = SanitizeSafeStatusDetail(daemon.Detail, 60) });
+        return new TrayFlyoutRow(
+            Title: s.Text("tray.row.service"),
+            Detail: detail,
+            State: failed ? TrayRowVisualState.Warning : TrayRowVisualState.Unknown,
+            ActionTitle: null,
+            Action: TrayActionKind.None,
+            ActionEnabled: false,
+            ControlKind: TrayRowControlKind.None);
     }
 
     private static TrayFlyoutRow BuildHelperRow(
@@ -848,7 +830,11 @@ public static class TrayFlyoutModel
         };
     }
 
-    private static TrayFlyoutRow BuildStartupRow(TrayStatusSnapshot snapshot, bool busy, AppStrings s)
+    private static TrayFlyoutRow BuildStartupRow(
+        TrayStatusSnapshot snapshot,
+        TrayPendingAction? pendingAction,
+        bool busy,
+        AppStrings s)
     {
         var title = s.Text("tray.row.startup");
         var presentation = StartupTaskModel.MapState(
@@ -887,7 +873,9 @@ public static class TrayFlyoutModel
                 Action: action,
                 ActionEnabled: presentation.ToggleInteractive,
                 ControlKind: TrayRowControlKind.Toggle,
-                ToggleIsOn: presentation.IsEnabled,
+                ToggleIsOn: pendingAction == TrayPendingAction.ToggleStartup
+                    ? !presentation.IsEnabled
+                    : presentation.IsEnabled,
                 SettingsUri: presentation.SettingsUri);
         }
 

@@ -1,7 +1,7 @@
 // The facts and actions `refreshStaleDesktopHelper` needs, read from the system:
 // the pid behind the helper socket (LOCAL_PEERPID on a `hello` connection), its
 // start time (sysctl) and executable path (proc_pidpath), the executable in this
-// bundle and its file times, and the operator Stop and Start Helper actions from
+// bundle and its file times, and the operator Stop and Start helper actions from
 // status-actions.swift.
 
 import Darwin

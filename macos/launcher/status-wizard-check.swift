@@ -703,6 +703,19 @@ extension StatusModelCheck {
         // 6c. Consent step view model + "Show an example" (side-effect-free, uses status-prompt-model.swift).
         let fresh = wizardFreshFacts()
         let consentState = AppWizardSessionState(currentStep: .consent)
+        var savingState = consentState
+        savingState.pendingAction = .capabilityWrite
+        savingState.recordFailure = "not saved"
+        let vmSaving = buildAppWizardViewModel(state: savingState, facts: fresh, record: nil, timeZone: utc)
+        check(
+            !vmSaving.footer.canGoNext && !vmSaving.footer.canGoBack && !vmSaving.footer.canSkip,
+            "wizard consent: navigation waits while the change is saved")
+        check(vmSaving.recordFailure == "not saved", "wizard: a failed progress save is shown")
+        if case .consent(let c) = vmSaving.content {
+            check(c.isSaving && c.feedback == "Saving your choice...", "wizard consent: the change says it is being saved")
+        } else {
+            check(false, "wizard consent: the change says it is being saved")
+        }
         let vmBeforeExample = buildAppWizardViewModel(state: consentState, facts: fresh, record: nil, timeZone: utc)
         if case .consent(let c) = vmBeforeExample.content {
             check(c.defaultCapabilities == defaultCapabilityNames, "wizard consent: default capabilities listed")
@@ -753,10 +766,17 @@ extension StatusModelCheck {
         facts.snapshot = wizardSnapshot(helper: .notRunning)
         let permState = AppWizardSessionState(currentStep: .permissions)
         let vmDown = buildAppWizardViewModel(state: permState, facts: facts, record: nil)
+        var permFailed = permState
+        permFailed.permissionsFeedback = "Cannot start helper: missing"
+        if case .permissions(let p) = buildAppWizardViewModel(state: permFailed, facts: facts, record: nil).content {
+            check(p.feedback == "Cannot start helper: missing", "wizard permissions: a failed action shows its result")
+        } else {
+            check(false, "wizard permissions: a failed action shows its result")
+        }
         if case .permissions(let p) = vmDown.content {
             check(p.rows.count == 2 && p.rows.map(\.kind) == [.accessibility, .screenRecording], "wizard permissions: one row per permission")
             check(p.rows.allSatisfy { $0.status == .helperNotRunning && $0.action == .startHelper }, "wizard permissions: Start helper when down")
-            check(p.rows.allSatisfy { $0.helperPromptNote.contains("Browxai Desktop Helper") }, "wizard permissions: names Browxai Desktop Helper")
+            check(p.helperPromptSummary.contains("Browxai Desktop Helper"), "wizard permissions: names Browxai Desktop Helper once")
             check(p.needsPolling, "wizard permissions: polls while incomplete")
         } else {
             check(false, "wizard permissions: expected permissions content")
@@ -1296,7 +1316,6 @@ extension StatusModelCheck {
             workspace: nil,
             config: nil,
             inheritedCapabilities: ["read"],
-            inheritedDesktopApps: nil,
             configReadonly: false,
             live: .stopped
         )
@@ -1431,7 +1450,6 @@ extension StatusModelCheck {
             workspace: nil,
             config: nil,
             inheritedCapabilities: nil,
-            inheritedDesktopApps: nil,
             configReadonly: false,
             live: .known(["read", "navigation", "action", "human"])
         )
@@ -1460,7 +1478,6 @@ extension StatusModelCheck {
                 workspace: nil,
                 config: nil,
                 inheritedCapabilities: nil,
-                inheritedDesktopApps: nil,
                 configReadonly: false,
                 live: .known(["read", "navigation", "action", "human"])
             )
@@ -1616,7 +1633,7 @@ extension StatusModelCheck {
         check(esServiceStopped.footer.skipTitle == "Omitir por ahora", "wizard s16: ES Skip button")
         check(esServiceStopped.footer.nextTitle == "Continuar", "wizard s16: ES Continue button")
         if case .service(let s) = esServiceStopped.content {
-            check(s.title == "Servicio en segundo plano", "wizard s16: ES service title")
+            check(s.title == "Servicio", "wizard s16: ES service title")
             check(s.statusLabel == "Detenido" && s.actionTitle == "Iniciar", "wizard s16: ES service stopped")
             esCollected += [s.title, s.statusLabel, s.detail ?? "", s.actionTitle ?? ""]
         }
@@ -1682,7 +1699,7 @@ extension StatusModelCheck {
             check(p.rows.count == 2, "wizard s16: ES permissions rows count")
             check(p.rows[0].title == "Accesibilidad" && p.rows[0].actionTitle == "Abrir Ajustes", "wizard s16: ES Accessibility denied row")
             check(p.rows[1].title == "Grabación de pantalla" && p.rows[1].actionTitle == "Reiniciar asistente", "wizard s16: ES Screen Recording relaunch row")
-            esCollected += [p.title, p.helperPromptSummary] + p.rows.flatMap { [$0.title, $0.statusLabel, $0.helperPromptNote, $0.relaunchHint ?? "", $0.actionTitle ?? ""] }
+            esCollected += [p.title, p.helperPromptSummary] + p.rows.flatMap { [$0.title, $0.statusLabel, $0.relaunchHint ?? "", $0.actionTitle ?? ""] }
         }
 
         // Command step + all 6 CommandLinkStepModel decisions (ES)
@@ -1808,7 +1825,7 @@ extension StatusModelCheck {
                     texts += [ex.badge, ex.note, ex.content.title, ex.content.informative] + ex.content.buttons
                 }
             case .permissions(let p):
-                texts += [p.title, p.helperPromptSummary] + p.rows.flatMap { [$0.title, $0.statusLabel, $0.helperPromptNote] }
+                texts += [p.title, p.helperPromptSummary] + p.rows.flatMap { [$0.title, $0.statusLabel] }
             case .command(let c):
                 texts += [c.title, c.headline, c.statusLabel]
                 if let t = c.targetDescription { texts.append(t) }

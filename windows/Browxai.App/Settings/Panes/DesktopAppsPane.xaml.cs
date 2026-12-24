@@ -137,6 +137,11 @@ public sealed partial class DesktopAppsPane : UserControl
         var resetBtn = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.open-button");
         OpenTpmResetButton.Content = resetBtn;
         AutomationProperties.SetName(OpenTpmResetButton, resetBtn);
+
+        foreach (var box in _numericBoxes.Keys)
+        {
+            SettingsPaneHelpers.TrackDraft(box, () => PendingStateChanged?.Invoke());
+        }
     }
 
     public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session)
@@ -190,7 +195,7 @@ public sealed partial class DesktopAppsPane : UserControl
             foreach (var (box, settingId) in _numericBoxes)
             {
                 box.IsEnabled = canEdit;
-                box.Text = ReadIntDisplay(proposed, settingId);
+                SettingsPaneHelpers.SetBoundText(box, ReadIntDisplay(proposed, settingId));
             }
 
             SealSummaryText.Text = SettingsLocalizationModel.FormatSealProtectionSummary(
@@ -284,7 +289,7 @@ public sealed partial class DesktopAppsPane : UserControl
             Grid.SetColumn(btn, 1);
             grid.Children.Add(btn);
         }
-        return SettingsUiHelpers.MakeFlatCard(grid);
+        return SettingsUiHelpers.MakeFlatRow(grid);
     }
 
     private void RebuildDefaultAppPicker(DaemonSettings proposed, bool canEdit)

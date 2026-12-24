@@ -1,37 +1,51 @@
+#root {
+  font-size: 12px;
+}
+
 .empty {
   margin: 0;
-  padding: 12px;
+  padding: 16px 12px;
   color: #8b98a5;
 }
 
 .response-row {
+  position: relative;
   display: grid;
-  grid-template-columns: 5rem 3rem 1fr;
+  grid-template-columns: 5em 3em minmax(0, 1fr);
   gap: 10px;
   width: 100%;
   min-height: 32px;
   align-items: center;
-  padding: 4px 10px;
+  padding: 3px 26px 3px 12px;
   border: 0;
   border-bottom: 1px solid #1c232a;
   background: transparent;
   color: inherit;
   font: inherit;
+  font-variant-numeric: tabular-nums;
   text-align: left;
   cursor: pointer;
 }
 
+.response-row::after {
+  content: "›";
+  content: "›" / "";
+  position: absolute;
+  right: 12px;
+  color: #8b98a5;
+}
+
 .response-row:hover {
-  background: #1b222a;
+  background: #1b2229;
+}
+
+.response-row:active {
+  background: #243241;
 }
 
 .response-row:focus-visible {
   outline: 2px solid #4493f8;
   outline-offset: -2px;
-}
-
-.response-time {
-  font-variant-numeric: tabular-nums;
 }
 
 .response-url {
@@ -42,4 +56,10 @@
 
 .response-row[data-past] {
   opacity: 0.6;
+}
+
+@media (pointer: coarse) {
+  .response-row {
+    min-height: 44px;
+  }
 }

@@ -46,6 +46,7 @@ public sealed partial class BrowserPane : UserControl
     private SettingsEditSession? _session;
     private bool _suppressEvents;
     private bool _storeWriteBusy;
+    private readonly Dictionary<TextBox, string> _boundDrafts = new();
 
     public event Action? PendingStateChanged;
     public event Action? ReloadRequested;
@@ -59,7 +60,7 @@ public sealed partial class BrowserPane : UserControl
 
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.browser");
         PaneTitleText.Text = paneTitle;
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.browser.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.browser.intro"));
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
@@ -68,7 +69,6 @@ public sealed partial class BrowserPane : UserControl
 
         var (engineRow, engineCombo) = SettingsPaneHelpers.MakeComboRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "browser.engine"),
-            null,
             null,
             [
                 new(null, defaultOpt),
@@ -84,14 +84,12 @@ public sealed partial class BrowserPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "browser.channel"),
             null,
             "msedge",
-            null,
             val => StageOptionalString("browser.channel", val),
             maxWidth: 280);
         _channelBox = channelBox;
 
         var (ffRow, ffCombo) = SettingsPaneHelpers.MakeComboRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "browser.firefoxChannel"),
-            null,
             null,
             [
                 new(null, defaultOpt),
@@ -125,7 +123,6 @@ public sealed partial class BrowserPane : UserControl
         var (sandboxRow, sandboxCombo) = SettingsPaneHelpers.MakeComboRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "browser.chromiumSandbox"),
             null,
-            null,
             [
                 new("auto", LocalizedAppStrings.Render(_strings, "windows.settings.browser.sandbox-auto")),
                 new("on", LocalizedAppStrings.Render(_strings, "windows.settings.browser.sandbox-on")),
@@ -148,9 +145,9 @@ public sealed partial class BrowserPane : UserControl
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.browser.security-section"),
             null,
-            SettingsPaneHelpers.MakeWideningInfoBar(sandboxRisk),
+            SettingsPaneHelpers.MakeRiskText(sandboxRisk),
             sandboxRow,
-            SettingsPaneHelpers.MakeWideningInfoBar(webSecRisk),
+            SettingsPaneHelpers.MakeRiskText(webSecRisk),
             webSecRow));
 
         var addLabel = LocalizedAppStrings.Render(_strings, "sites.button.add");
@@ -166,7 +163,8 @@ public sealed partial class BrowserPane : UserControl
             emptyLabel,
             null,
             (item, cur) => StageListAdd("browser.testAttributes", cur, item),
-            (item, cur) => StageListRemove("browser.testAttributes", cur, item));
+            (item, cur) => StageListRemove("browser.testAttributes", cur, item),
+            descriptionIsDisclosure: false);
         SectionsPanel.Children.Add(_testAttrsEditor.RootCard);
 
         _overlaysEditor = new StringListEditorControl(
@@ -178,7 +176,8 @@ public sealed partial class BrowserPane : UserControl
             emptyLabel,
             null,
             (item, cur) => StageListAdd("browser.hideOverlaySelectors", cur, item),
-            (item, cur) => StageListRemove("browser.hideOverlaySelectors", cur, item));
+            (item, cur) => StageListRemove("browser.hideOverlaySelectors", cur, item),
+            descriptionIsDisclosure: false);
         SectionsPanel.Children.Add(_overlaysEditor.RootCard);
 
         // 3 store-only operational keys persisted directly to config.json (restart: session).
@@ -186,7 +185,6 @@ public sealed partial class BrowserPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "browser.actionTimeoutMs"),
             null,
             "10000",
-            null,
             _ => { },
             maxWidth: 220);
         _timeoutBox = timeoutBox;
@@ -199,7 +197,6 @@ public sealed partial class BrowserPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "browser.defaultDevice"),
             null,
             "Desktop Chrome",
-            null,
             _ => { },
             maxWidth: 280);
         _deviceBox = deviceBox;
@@ -212,7 +209,6 @@ public sealed partial class BrowserPane : UserControl
             LocalizedAppStrings.Render(_strings, "windows.settings.browser.viewport-width"),
             null,
             "1280",
-            null,
             _ => { },
             maxWidth: 160);
         _vpWidthBox = vpWBox;
@@ -221,7 +217,6 @@ public sealed partial class BrowserPane : UserControl
             LocalizedAppStrings.Render(_strings, "windows.settings.browser.viewport-height"),
             null,
             "720",
-            null,
             _ => { },
             maxWidth: 160);
         _vpHeightBox = vpHBox;
@@ -245,11 +240,13 @@ public sealed partial class BrowserPane : UserControl
 
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.browser.session-section"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.browser.session-note"),
+            null,
+            SettingsPaneHelpers.MakeDisclosureText(LocalizedAppStrings.Render(_strings, "windows.settings.browser.session-note")),
             _sessionFeedbackText,
             timeoutRow, _saveTimeoutBtn,
             deviceRow, _saveDeviceBtn,
             vpInputs, _saveViewportBtn));
+        SettingsPaneHelpers.TrackDraft(_channelBox, () => PendingStateChanged?.Invoke());
     }
 
     public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session)
@@ -263,7 +260,7 @@ public sealed partial class BrowserPane : UserControl
             var proposed = session.BuildProposedSettings();
 
             SettingsPaneHelpers.SelectComboOption(_engineCombo, proposed.Settings.TryGetValue("browser.engine", out var eng) ? eng.StringValue : null);
-            _channelBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "browser.channel");
+            SettingsPaneHelpers.SetBoundText(_channelBox, SettingsPaneHelpers.GetStringSetting(proposed, "browser.channel"));
             SettingsPaneHelpers.SelectComboOption(_firefoxChannelCombo, proposed.Settings.TryGetValue("browser.firefoxChannel", out var ff) ? ff.StringValue : null);
             _headlessToggle.IsOn = SettingsPaneHelpers.GetBoolSetting(proposed, "browser.headless");
             _automationToggle.IsOn = SettingsPaneHelpers.GetBoolSetting(proposed, "browser.automationSwitch");
@@ -283,20 +280,32 @@ public sealed partial class BrowserPane : UserControl
 
             var storeCanEdit = canEdit && !_storeWriteBusy;
             var sv = snapshot.StoreOnlyValues;
-            _timeoutBox.Text = sv.ActionTimeoutMs?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
-            _deviceBox.Text = sv.DefaultDevice ?? string.Empty;
-            _vpWidthBox.Text = sv.DefaultViewportWidth?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
-            _vpHeightBox.Text = sv.DefaultViewportHeight?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+            BindDraft(_timeoutBox, sv.ActionTimeoutMs?.ToString(CultureInfo.InvariantCulture));
+            BindDraft(_deviceBox, sv.DefaultDevice);
+            BindDraft(_vpWidthBox, sv.DefaultViewportWidth?.ToString(CultureInfo.InvariantCulture));
+            BindDraft(_vpHeightBox, sv.DefaultViewportHeight?.ToString(CultureInfo.InvariantCulture));
 
-            _timeoutBox.IsEnabled = storeCanEdit;
-            _saveTimeoutBtn.IsEnabled = storeCanEdit;
-            _deviceBox.IsEnabled = storeCanEdit;
-            _saveDeviceBtn.IsEnabled = storeCanEdit;
-            _vpWidthBox.IsEnabled = storeCanEdit;
-            _vpHeightBox.IsEnabled = storeCanEdit;
-            _saveViewportBtn.IsEnabled = storeCanEdit;
+            SetStoreControlsEnabled(storeCanEdit);
         }
         finally { _suppressEvents = false; }
+    }
+
+    private void BindDraft(TextBox box, string? saved)
+    {
+        var lastBound = _boundDrafts.TryGetValue(box, out var previous) ? previous : string.Empty;
+        box.Text = DraftTextModel.Rebind(box.Text, lastBound, saved ?? string.Empty);
+        _boundDrafts[box] = saved ?? string.Empty;
+    }
+
+    private void SetStoreControlsEnabled(bool enabled)
+    {
+        _timeoutBox.IsEnabled = enabled;
+        _saveTimeoutBtn.IsEnabled = enabled;
+        _deviceBox.IsEnabled = enabled;
+        _saveDeviceBtn.IsEnabled = enabled;
+        _vpWidthBox.IsEnabled = enabled;
+        _vpHeightBox.IsEnabled = enabled;
+        _saveViewportBtn.IsEnabled = enabled;
     }
 
     private void StageBool(string settingId, bool value)
@@ -390,6 +399,7 @@ public sealed partial class BrowserPane : UserControl
         }
         _storeWriteBusy = true;
         BusyChanged?.Invoke(true);
+        SetStoreControlsEnabled(false);
         SettingsPaneHelpers.SetFeedback(_sessionFeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.common.loading"), isWarningOrError: false);
         try
         {
@@ -409,6 +419,7 @@ public sealed partial class BrowserPane : UserControl
         finally
         {
             _storeWriteBusy = false;
+            SetStoreControlsEnabled(!_snapshot.IsConfigReadOnly && !_snapshot.IsFallbackRead);
             BusyChanged?.Invoke(false);
         }
     }

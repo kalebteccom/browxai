@@ -65,7 +65,7 @@ extension StatusModelCheck {
             capabilityWarningText["native-desktop"] ?? "?",
             capabilityTierCopy(.highReach) ?? "?",
             "Browxai adds native-desktop to your saved list in ~/.browxai/config.json, with a backup. Nothing else in that file changes.",
-            "Browxai restarts the Browxai daemon so it applies the change now. Open sessions will close.",
+            "Browxai restarts the Browxai service so it applies the change now. Open sessions will close.",
         ], "plan: shadowed ON sheet names the saved list in place of the settings file, got \(shadowed.confirmation.paragraphs)")
         check(!evaluateCapabilityWriteGate(shadowed.write).needsOwnerAuthentication, "plan: a high-reach name needs no authentication")
 
@@ -93,7 +93,7 @@ extension StatusModelCheck {
             "eval", savedList: .keep(workspace: ws, shown: .absent),
             settings: DaemonSettings(capabilities: ["read", "navigation", "action", "human", "eval", "native-desktop"], desktopApps: nil, desktopApp: nil),
             expected: Data(settings.utf8)), "plan: no config.json, step (i) checks it is still absent")
-        check(refusal(prepareCapabilityChange(.toggle("native-desktop", on: true), files: paneFiles(settings: settings, config: noKey), home: paneHome)) == "native-desktop is already on in the ceiling. Nothing was changed.", "plan: on in both files is already on")
+        check(refusal(prepareCapabilityChange(.toggle("native-desktop", on: true), files: paneFiles(settings: settings, config: noKey), home: paneHome)) == "native-desktop is already on. Nothing was changed.", "plan: on in both files is already on")
 
         // Refused before either write.
         func refused(_ name: String, _ files: CapabilityPaneFiles) -> String? {
@@ -101,7 +101,7 @@ extension StatusModelCheck {
         }
         check(refused("eval", paneFiles(settings: settings, config: stale, readonly: true)) == "eval stays off. Browxai cannot turn it on here: user.capabilities in ~/.browxai/config.json leaves it out, and BROWX_CONFIG_READONLY is set. Nothing was changed.", "plan: readonly refuses")
         check(refused("native-desktop", paneFiles(settings: settings, config: #"{"project":{"capabilities":["read"]}}"#)) == "native-desktop stays off. Browxai cannot turn it on here: project.capabilities in ~/.browxai/config.json leaves it out, and Browxai does not edit the project list. Nothing was changed.", "plan: project scope refuses")
-        check(refused("eval", paneFiles(settings: settings, config: #"{"user":{"capabilities":"read"}}"#)) == "eval stays off. Browxai cannot turn it on here: ~/.browxai/config.json cannot be read, and the daemon will not start until it is fixed. Nothing was changed.", "plan: malformed refuses")
+        check(refused("eval", paneFiles(settings: settings, config: #"{"user":{"capabilities":"read"}}"#)) == "eval stays off. Browxai cannot turn it on here: ~/.browxai/config.json cannot be read, and the service will not start until it is fixed. Nothing was changed.", "plan: malformed refuses")
         var link = paneFiles(settings: settings)
         link.config = .unreadable("The file is a link or not a plain file, so it was left alone.")
         check(refused("eval", link) == "eval stays off. Browxai cannot turn it on here: it cannot check ~/.browxai/config.json. The file is a link or not a plain file, so it was left alone. Nothing was changed.", "plan: a symlinked config.json refuses")
@@ -187,7 +187,7 @@ extension StatusModelCheck {
         check(capabilitySwitchWriteFailure(target, steps: CapabilityWriteSteps(savedList: .refused(changed), settings: nil)) == CapabilityChangeReport(
             line: "eval stays off. Browxai could not add it to user.capabilities in ~/.browxai/config.json: Your saved config changed while it was being edited. Nothing was changed. Reload and try again.", warns: true), "copy: step (i) refused")
         check(capabilitySwitchWriteFailure(target, steps: CapabilityWriteSteps(savedList: .written(hadBackup: true), settings: .refused(settingsChanged))) == CapabilityChangeReport(
-            line: "eval stays off. Browxai added it to user.capabilities in ~/.browxai/config.json, but did not update the Browxai settings file. The Browxai settings file changed while it was being edited. Reload and try again. The daemon was not restarted, and the capabilities it runs are unchanged.", warns: true), "copy: step (ii) refused after step (i)")
+            line: "eval stays off. Browxai added it to user.capabilities in ~/.browxai/config.json, but did not update the Browxai settings file. The Browxai settings file changed while it was being edited. Reload and try again. The service was not restarted, and the capabilities it runs are unchanged.", warns: true), "copy: step (ii) refused after step (i)")
         check(capabilitySwitchWriteFailure(target, steps: CapabilityWriteSteps(savedList: nil, settings: .refused(settingsChanged))) == CapabilityChangeReport(
             line: "eval stays off. The Browxai settings file changed while it was being edited. Nothing was changed. Reload and try again.", warns: true), "copy: step (ii) refused alone")
         check(capabilitySwitchWriteFailure(offTarget, steps: CapabilityWriteSteps(savedList: nil, settings: .refused(settingsChanged)))?.line.hasPrefix("eval stays on. ") == true, "copy: OFF refused")
@@ -202,18 +202,18 @@ extension StatusModelCheck {
             capabilitySwitchResult(t, live: live, files: files, home: paneHome)
         }
         check(result(target, .known(["read", "eval"])) == CapabilityChangeReport(line: "Saved. eval is on.", warns: false), "copy: ON confirmed by the live set")
-        check(result(target, .known(["read"])) == CapabilityChangeReport(line: "Saved, but eval is still off: the daemon does not report it after the restart.", warns: true, repair: "eval"), "copy: ON missing from the live set")
+        check(result(target, .known(["read"])) == CapabilityChangeReport(line: "Saved, but eval is still off: the service does not report it after the restart.", warns: true, repair: "eval"), "copy: ON missing from the live set")
         check(result(target, .known(["read"]), paneFiles(settings: settings, config: #"{"user":{"capabilities":["read"]}}"#)).line == "Saved, but eval is still off: your saved config (~/.browxai/config.json, user.capabilities) leaves it out.", "copy: ON still narrowed by the user list")
         check(result(target, .known(["read"]), paneFiles(settings: settings, config: #"{"project":{"capabilities":["read"]}}"#)).line == "Saved, but eval is still off: your saved config (~/.browxai/config.json, project.capabilities) leaves it out.", "copy: ON narrowed by the project list")
         check(result(target, .known(["read"]), paneFiles(settings: #"{"version":1,"capabilities":["read"]}"#)).line == "Saved, but eval is still off: the Browxai settings file does not turn it on.", "copy: ON left out of the settings file")
         check(result(target, .known(["read"]), paneFiles()).line == "Saved, but eval is still off: it is off by default.", "copy: ON with no settings file")
         check(result(target, .known(["read"]), paneFiles(inherited: ["read"])).line == "Saved, but eval is still off: BROWX_CAPABILITIES in the launch environment leaves it out.", "copy: ON left out of the environment")
-        check(result(target, .known(["read"]), paneFiles(settings: "{")).line == "Saved, but eval is still off: the Browxai settings file cannot be used, so the daemon starts with the default set.", "copy: ON with an unusable settings file")
-        check(result(target, .unknown) == CapabilityChangeReport(line: "Saved, but Browxai could not ask the daemon whether eval is on.", warns: true), "copy: ON unknown")
-        check(result(target, .stopped) == CapabilityChangeReport(line: "Saved, but the daemon is not running after the restart.", warns: true), "copy: ON stopped")
+        check(result(target, .known(["read"]), paneFiles(settings: "{")).line == "Saved, but eval is still off: the Browxai settings file cannot be used, so the service starts with the default set.", "copy: ON with an unusable settings file")
+        check(result(target, .unknown) == CapabilityChangeReport(line: "Saved, but Browxai could not ask the service whether eval is on.", warns: true), "copy: ON unknown")
+        check(result(target, .stopped) == CapabilityChangeReport(line: "Saved, but the service is not running after the restart.", warns: true), "copy: ON stopped")
         check(result(offTarget, .known(["read"])) == CapabilityChangeReport(line: "Saved. eval is off.", warns: false), "copy: OFF confirmed by the live set")
-        check(result(offTarget, .known(["read", "eval"])) == CapabilityChangeReport(line: "Saved, but eval is still on: the daemon still reports it after the restart.", warns: true), "copy: OFF still in the live set")
-        check(result(offTarget, .unknown).line == "Saved, but Browxai could not ask the daemon whether eval is off.", "copy: OFF unknown")
+        check(result(offTarget, .known(["read", "eval"])) == CapabilityChangeReport(line: "Saved, but eval is still on: the service still reports it after the restart.", warns: true), "copy: OFF still in the live set")
+        check(result(offTarget, .unknown).line == "Saved, but Browxai could not ask the service whether eval is off.", "copy: OFF unknown")
 
         let lines = [
             CapabilityTurnOnBlock.projectList, .configReadonly, .malformed(.invalidJSON), .unreadable("The file could not be opened."),
@@ -252,7 +252,7 @@ extension StatusModelCheck {
     final class FakeDaemon {
         let home: String
         var restarts = 0
-        var restartLine = "Daemon restarted"
+        var restartLine = "Service restarted"
         var scripted: LiveCapabilities?
         var probes = 0
 
@@ -399,7 +399,7 @@ extension StatusModelCheck {
         writeFile(settingsPath, otherSettings)
         let r8 = daemon.run(twoStep)
         check(r8 == CapabilityChangeReport(
-            line: "canvas stays off. Browxai added it to user.capabilities in \(label), but did not update the Browxai settings file. The Browxai settings file changed while it was being edited. Reload and try again. The daemon was not restarted, and the capabilities it runs are unchanged.",
+            line: "canvas stays off. Browxai added it to user.capabilities in \(label), but did not update the Browxai settings file. The Browxai settings file changed while it was being edited. Reload and try again. The service was not restarted, and the capabilities it runs are unchanged.",
             warns: true), "run: step (ii) failure named, got \(r8.line)")
         check(!r8.line.hasPrefix("Saved") && daemon.restarts == restartsBefore, "run: no Saved, no restart")
         check(String(decoding: fm.contents(atPath: configPath) ?? Data(), as: UTF8.self) == #"{"user":{"capabilities":["read", "canvas"]}}"# && fm.contents(atPath: settingsPath) == otherSettings, "run: step (i) landed, the other writer's settings file kept")
@@ -486,12 +486,12 @@ extension StatusModelCheck {
         }
         daemon.scripted = .known(Set(toggleDefaults))
         let r11 = daemon.run(liveOn)
-        check(r11 == CapabilityChangeReport(line: "Saved, but diagnostics is still off: the daemon does not report it after the restart.", warns: true, repair: "diagnostics"), "run: missing from the live set is orange, got \(r11)")
+        check(r11 == CapabilityChangeReport(line: "Saved, but diagnostics is still off: the service does not report it after the restart.", warns: true, repair: "diagnostics"), "run: missing from the live set is orange, got \(r11)")
         check(!r11.line.hasPrefix("Saved. "), "run: never a plain Saved. when the live set lacks it")
         daemon.scripted = .unknown
         writeFile(configPath, Data(#"{"user":{"capabilities":["read"]}}"#.utf8))
         if let unknownOn = toggle("replay", true) {
-            check(daemon.run(unknownOn).line == "Saved, but Browxai could not ask the daemon whether replay is on.", "run: an unknown live set is orange")
+            check(daemon.run(unknownOn).line == "Saved, but Browxai could not ask the service whether replay is on.", "run: an unknown live set is orange")
         } else {
             check(false, "run: unknown ON prepared")
         }
@@ -501,17 +501,17 @@ extension StatusModelCheck {
         if let failRestart = toggle("device-emulation", true) {
             let probes = daemon.probes
             let r = daemon.run(failRestart)
-            check(r == CapabilityChangeReport(line: "Saved. Restart failed (stop timed out). The change stays saved. The Browxai daemon applies it the next time it starts.", warns: true) && daemon.probes == probes, "run: a failed restart is shown as it is, with no probe")
+            check(r == CapabilityChangeReport(line: "Saved. Restart failed (stop timed out). The change stays saved. The Browxai service applies it the next time it starts.", warns: true) && daemon.probes == probes, "run: a failed restart is shown as it is, with no probe")
         } else {
             check(false, "run: restart failure prepared")
         }
-        daemon.restartLine = "Daemon restarted"
+        daemon.restartLine = "Service restarted"
 
         // 12. A stopped daemon is not restarted or probed.
         writeFile(configPath, Data(#"{"user":{"capabilities":["read"]}}"#.utf8))
         if let stoppedOn = prepared(prepareCapabilityChange(.toggle("file-io", on: true), files: readCapabilityPaneFiles(environment: [:], home: home, live: .stopped), home: home)) {
             let before = (daemon.restarts, daemon.probes)
-            check(daemon.run(stoppedOn) == CapabilityChangeReport(line: "Saved. The Browxai daemon applies it the next time it starts.", warns: false) && daemon.restarts == before.0 && daemon.probes == before.1, "run: a stopped daemon is left stopped")
+            check(daemon.run(stoppedOn) == CapabilityChangeReport(line: "Saved. The Browxai service applies it the next time it starts.", warns: false) && daemon.restarts == before.0 && daemon.probes == before.1, "run: a stopped daemon is left stopped")
             check(String(decoding: fm.contents(atPath: configPath) ?? Data(), as: UTF8.self) == #"{"user":{"capabilities":["read", "file-io"]}}"#, "run: and both files hold file-io")
         } else {
             check(false, "run: stopped ON prepared")
@@ -520,7 +520,7 @@ extension StatusModelCheck {
         // 13. Other changes keep their lines through the same runner.
         writeFile(configPath, Data(#"{"user":{"capabilities":["read"]}}"#.utf8))
         if let remove = prepared(prepareCapabilityChange(.removeSavedList, files: readFiles(), home: home)) {
-            check(daemon.run(remove) == CapabilityChangeReport(line: "Removed user.capabilities. Daemon restarted. The pane shows what the daemon reports now.", warns: false), "run: Remove saved list keeps its line")
+            check(daemon.run(remove) == CapabilityChangeReport(line: "Removed user.capabilities. Service restarted. The pane shows what the service reports now.", warns: false), "run: Remove saved list keeps its line")
             check(String(decoding: fm.contents(atPath: configPath) ?? Data(), as: UTF8.self) == #"{"user":{}}"#, "run: and removes the list")
         } else {
             check(false, "run: remove prepared")

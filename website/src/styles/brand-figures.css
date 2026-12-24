@@ -1,99 +1,46 @@
 /* Figures: the capability posture (concepts/capabilities-and-safety) and session isolation (concepts/sessions-and-lifecycle). Solid fills and flat borders only. */
 
 /* ---- Capability posture (concepts/capabilities-and-safety) -------------- */
-/* Two zones: a small solid "on by default" set and a dimmed, dashed "off
-   until you opt in" set. Pure HTML/flex so every chip wraps; no SVG text. */
+/* Two cards of capability names: on by default, and off until you opt in. Side by
+   side until the column is narrower than both bases, then stacked. The rem bases
+   make the switch follow the text size. */
 .browx-posture {
-  /* Side by side (the 9rem and 15rem bases grow in the 0.9 : 1.5 ratio) until the column is
-     narrower than both bases, then stacked. The rem bases make the switch follow the text size. */
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-4);
   margin: var(--space-5) 0 var(--space-6);
-  container-type: inline-size;
 }
-.browx-posture > .browx-posture-zone.is-on {
-  flex: 0.9 1 9rem;
+.browx-posture-zone {
+  flex: 1 1 9rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-4);
 }
-.browx-posture > .browx-posture-zone.is-off {
-  flex: 1.5 1 15rem;
+.browx-posture-zone.is-off {
+  flex: 1.6 1 15rem;
 }
 @media (max-width: 40rem) {
   .browx-posture > .browx-posture-zone {
     flex-basis: 100%;
   }
 }
-.browx-posture-zone {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-4) var(--space-4) var(--space-4h);
-  border-radius: 0.8rem;
-  min-width: 0;
-  color: var(--sl-color-text);
-}
-.browx-posture-zone.is-on {
-  border: 1px solid var(--browx-border-accent);
-  background: var(--browx-tint);
-}
-.browx-posture-zone.is-off {
-  border: 1px dashed var(--browx-border);
-  background: var(--browx-surface);
-}
 .browx-posture-head {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-family: var(--browx-font-body);
-  font-size: 0.78rem;
   font-weight: 600;
+  color: var(--sl-color-white);
 }
-.browx-posture-zone.is-on .browx-posture-head {
-  color: var(--sl-color-text-accent);
-}
-.browx-posture-zone.is-off .browx-posture-head {
-  color: var(--sl-color-gray-3);
-}
-.browx-posture-head .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  flex-shrink: 0;
-}
-.browx-posture-zone.is-on .browx-posture-head .dot {
-  background: var(--sl-color-text-accent);
-}
-.browx-posture-zone.is-off .browx-posture-head .dot {
-  background: transparent;
-  border: 1.5px dashed var(--sl-color-gray-4);
-}
-.browx-posture-note {
-  font-size: 0.82rem;
-  color: var(--sl-color-gray-3);
-  line-height: 1.4;
-}
-.browx-cap-row {
+.browx-posture-caps {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-top: var(--space-0h);
+  gap: var(--space-1) var(--space-4);
 }
-.browx-cap {
-  font-weight: 600;
-  font-family: var(--browx-font-body);
-  font-size: 0.8rem;
-  padding: var(--space-1) var(--space-2);
-  border-radius: 0.45rem;
-  white-space: nowrap;
-}
-.browx-cap.is-on {
-  color: var(--browx-on-accent);
-  background: var(--browx-accent);
-}
-.browx-cap.is-off {
-  color: var(--sl-color-gray-3);
-  border: 1px dashed var(--browx-border);
-  background: var(--sl-color-bg);
+/* Plain names: the card is the only edge, so the inline-code chip is off here. */
+.browx-posture .browx-posture-caps code {
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow-wrap: anywhere;
 }
 
 /* ---- Session isolation (concepts/sessions-and-lifecycle) ---------------- */
@@ -113,15 +60,11 @@
   margin: 0 auto;
   padding: var(--space-3) var(--space-4);
   text-align: center;
-  border-radius: 0.7rem;
-  border: 1px solid var(--browx-border-accent);
-  background: var(--browx-tint);
-  color: var(--sl-color-text);
 }
 .browx-iso-server-k {
   font-family: var(--browx-font-display);
   font-weight: 600;
-  color: var(--sl-color-text-accent);
+  color: var(--sl-color-white);
 }
 .browx-iso-server-d {
   font-size: 0.8rem;
@@ -152,33 +95,18 @@
   gap: var(--space-1);
   padding: var(--space-3) var(--space-4);
   min-width: 0;
-  border-radius: 0.7rem;
-  border: 1px solid var(--browx-border);
-  background: var(--browx-surface);
-  color: var(--sl-color-text);
 }
 .browx-iso-id {
   font-family: var(--browx-font-body);
   font-size: 0.82rem;
   font-weight: 600;
-  color: var(--sl-color-text-accent);
+  color: var(--sl-color-white);
   word-break: break-word;
 }
 .browx-iso-trait {
   font-family: var(--browx-font-body);
   font-size: 0.78rem;
   color: var(--sl-color-gray-3);
-  display: flex;
-  align-items: center;
-  gap: var(--space-1h);
-}
-.browx-iso-trait::before {
-  content: "";
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  flex-shrink: 0;
-  background: var(--sl-color-text-accent);
 }
 @container (max-width: 34rem) {
   .browx-iso-fan {

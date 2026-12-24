@@ -145,7 +145,7 @@ func shouldDismissPanelOnWindowDidBecomeKey(isPanelWindow: Bool) -> Bool {
 enum OverallHealth: Equatable {
     /// Daemon running and the helper has what it needs (or the helper is not part of the picture).
     case healthy
-    /// Something the user can fix: helper not running, a permission missing, login item needs approval.
+    /// Something the user can fix: helper not running, a permission missing, Start at login waiting for approval.
     case attention
     /// Daemon stopped.
     case stopped
@@ -173,6 +173,16 @@ struct PopoverRow: Equatable {
     let action: MenuRow.Action
     let actionEnabled: Bool
     var control: PopoverRowControl = .button
+}
+
+/// Accessibility name of the header switch, which has no text of its own beside it.
+let browxaiServiceLabel = "Browxai service"
+
+/// The row that takes the person back to an unfinished setup, in the popover and the Overview.
+func finishSetupRow(_ line: String, strings: AppStrings = .mainBundle) -> PopoverRow {
+    PopoverRow(
+        title: line, detail: "", state: .off, actionTitle: strings.text("wizard.footer.continue"),
+        action: .resumeOnboarding, actionEnabled: true)
 }
 
 struct PopoverModel: Equatable {
@@ -265,37 +275,24 @@ func buildPopoverModel(
                 } else if !summary.screenRecording {
                     subline = "Screen Recording is off"
                 } else {
-                    subline = "Login item needs approval"
+                    subline = "Start at login needs your approval"
                 }
             }
         }
     }
 
-    // Master switch
-    var serviceOn = false
-    if case .running = snapshot.daemon { serviceOn = true }
-    let toggleAction: MenuRow.Action = serviceOn ? .daemonStop : .daemonStart
+    // Master switch. While a start or stop runs it stays, disabled, where the person put it.
+    var serviceRunning = false
+    if case .running = snapshot.daemon { serviceRunning = true }
+    let toggleAction: MenuRow.Action = serviceRunning ? .daemonStop : .daemonStart
+    let serviceOn: Bool
+    switch pendingAction {
+    case .daemonStart?: serviceOn = true
+    case .daemonStop?: serviceOn = false
+    default: serviceOn = serviceRunning
+    }
 
     var rows: [PopoverRow] = []
-
-    // Background service
-    let serviceDetail: String
-    let serviceState: PopoverRowState
-    switch snapshot.daemon {
-    case .running(let pid):
-        serviceDetail = pid.map { "Running (process \($0))" } ?? "Running"
-        serviceState = .ok
-    case .stopped:
-        serviceDetail = "Stopped"
-        serviceState = .off
-    case .unknown(let detail):
-        serviceDetail = "Unknown (\(detail))"
-        serviceState = .unknown
-    }
-    rows.append(
-        PopoverRow(
-            title: "Background service", detail: serviceDetail, state: serviceState,
-            actionTitle: nil, action: .none, actionEnabled: false))
 
     // Desktop helper and permissions
     switch snapshot.helper {
@@ -356,38 +353,32 @@ func buildPopoverModel(
     }
 
     // Start at login
-    switch snapshot.loginItem {
-    case .enabled:
+    let login = snapshot.loginItem
+    let loginDetail = startAtLoginStatusText(login)
+    switch login {
+    case .enabled, .notRegistered:
+        let isOn = login == .enabled
+        let shownOn: Bool
+        let shownDetail: String
+        switch pendingAction {
+        case .loginItemRegister?: (shownOn, shownDetail) = (true, "Turning on...")
+        case .loginItemUnregister?: (shownOn, shownDetail) = (false, "Turning off...")
+        default: (shownOn, shownDetail) = (isOn, loginDetail)
+        }
         rows.append(
             PopoverRow(
-                title: "Start at login", detail: "On", state: .ok,
-                actionTitle: nil, action: .loginItemUnregister, actionEnabled: !busy,
-                control: .toggle(isOn: true)))
-    case .notRegistered:
-        rows.append(
-            PopoverRow(
-                title: "Start at login", detail: "Off", state: .off,
-                actionTitle: nil, action: .loginItemRegister, actionEnabled: !busy,
-                control: .toggle(isOn: false)))
+                title: startAtLoginLabel, detail: shownDetail, state: isOn ? .ok : .off,
+                actionTitle: nil, action: isOn ? .loginItemUnregister : .loginItemRegister, actionEnabled: !busy,
+                control: .toggle(isOn: shownOn)))
     case .requiresApproval:
         rows.append(
             PopoverRow(
-                title: "Start at login", detail: "Needs your approval", state: .warning,
-                actionTitle: "Open Settings", action: .openLoginItemsSettings, actionEnabled: true))
-    case .unsupportedMacOS12:
+                title: startAtLoginLabel, detail: loginDetail, state: .warning,
+                actionTitle: startAgentApprovalButtonTitle, action: .openLoginItemsSettings, actionEnabled: true))
+    case .unsupportedMacOS12, .notFound, .unknown:
         rows.append(
             PopoverRow(
-                title: "Start at login", detail: "Needs macOS 13 or later", state: .unknown,
-                actionTitle: nil, action: .none, actionEnabled: false))
-    case .notFound:
-        rows.append(
-            PopoverRow(
-                title: "Start at login", detail: "Needs the signed app", state: .unknown,
-                actionTitle: nil, action: .none, actionEnabled: false))
-    case .unknown(let detail):
-        rows.append(
-            PopoverRow(
-                title: "Start at login", detail: "Unknown (\(detail))", state: .unknown,
+                title: startAtLoginLabel, detail: loginDetail, state: .unknown,
                 actionTitle: nil, action: .none, actionEnabled: false))
     }
 

@@ -196,44 +196,17 @@ func capabilityReasonText(
         case .settingsFile: return "Off: the Browxai settings file does not turn it on."
         case .inheritedEnv: return "Off: BROWX_CAPABILITIES in the launch environment leaves it out."
         case .defaults: return "Off by default."
-        case .settingsFileUnusable: return "Off: the Browxai settings file cannot be used, so the daemon starts with the default set."
+        case .settingsFileUnusable: return "Off: the Browxai settings file cannot be used, so the service starts with the default set."
         }
     case .narrowedBySavedUser:
         return "Off: your saved config (\(configLabel), user.capabilities) leaves it out."
     case .narrowedBySavedProject:
         return "Off: your saved config (\(configLabel), project.capabilities) leaves it out. The project list wins over the user list."
     case .pendingRestart:
-        return expected ? "Off now. On after the daemon restarts." : "On now. Off after the daemon restarts."
+        return expected ? "Off now. On after the service restarts." : "On now. Off after the service restarts."
     case .daemonStopped:
-        return "The daemon is stopped. It turns this on when it starts."
+        return "The service is stopped. It turns this on when it starts."
     case .daemonUnknown:
-        return "Browxai could not ask the daemon."
-    }
-}
-
-// MARK: - Desktop apps
-
-/// What a session open on a listed app gets, from the table in desktop-app-policy.ts.
-enum DesktopEntryVerdict: Equatable {
-    case allow
-    case confirmEveryOpen(category: String)
-    case refuse
-}
-
-func desktopEntryVerdict(_ bundleId: String) -> DesktopEntryVerdict {
-    if isBuiltInPermabanned(bundleId) { return .refuse }
-    if let category = desktopHighReachCategory(bundleId) { return .confirmEveryOpen(category: category) }
-    return .allow
-}
-
-func desktopEntryVerdictText(_ verdict: DesktopEntryVerdict) -> String {
-    switch verdict {
-    case .allow:
-        return "Opens with no prompt."
-    case .confirmEveryOpen(let category):
-        let label = category.replacingOccurrences(of: "-", with: " ")
-        return "\(label.prefix(1).uppercased())\(label.dropFirst()): every session open asks you first."
-    case .refuse:
-        return "Browxai cannot control itself."
+        return "Browxai could not ask the service."
     }
 }

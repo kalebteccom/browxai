@@ -16,6 +16,9 @@
 
 import Foundation
 
+/// Set by the welcome of an older app version. Read once, so that person is not asked to set up again.
+let onboardingCompletedDefaultsKey = "com.kalebtec.browxai.onboarding.completed.v1"
+
 /// The default capability set version this build shows in the consent step. A consent
 /// recorded for an older set counts as missing, so a release that changes the set asks again.
 let setupConsentDefaultsVersion = 1
@@ -222,11 +225,6 @@ func setupDoneLabel(
     }
 }
 
-let firstRunHeadline = AppStrings.englishFallback.text("first-run.headline")
-let firstRunNotSetUpLabel = AppStrings.englishFallback.text("first-run.status.not-set-up")
-let firstRunSkippedLabel = AppStrings.englishFallback.text("first-run.status.skipped")
-let firstRunNeedsAttentionLabel = AppStrings.englishFallback.text("first-run.status.needs-attention")
-let firstRunApprovalsBeforeStart = AppStrings.englishFallback.text("first-run.approvals.before-start")
 
 /// The approvals row. Before any daemon connected, waiting is expected, not a fault.
 func firstRunApprovalsTitle(

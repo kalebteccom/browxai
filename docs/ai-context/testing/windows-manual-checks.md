@@ -77,7 +77,7 @@ redacted report to the verification record.
      `Esc` dismissal with `WH_MOUSE_LL` uninstalled while hidden. Flyout closes
      before Windows Hello, UAC, or Browxai approval dialogs and never stays
      topmost above them. Right-click shows the native fallback menu (`Start
-Service` / `Stop Service`, `Open Browxai`, `Stop Desktop Helper`, `Quit
+service` / `Stop service`, `Open Browxai`, `Stop desktop helper`, `Quit
 Browxai`). Footer `Browxai vX.Y.Z` never truncates with ellipsis and shows
      full tooltip details.
    - **Source:** [`docs/rfcs/0028-windows-native-app.md`](../../rfcs/0028-windows-native-app.md)
@@ -106,11 +106,11 @@ Browxai`). Footer `Browxai vX.Y.Z` never truncates with ellipsis and shows
 
 5. **Companion Settings window (all 16 panes) and localization (`en-US` / `es-ES`)**
    - **Command / check:** Open `Browxai` from the tray and walk all 16
-     `NavigationView` panes (`Overview`, `Health`, `Capabilities`, `Desktop Apps`,
+     `NavigationView` panes (`Overview`, `Health`, `Capabilities`, `Desktop apps`,
      `Approvals`, `Sites`, `Browser`, `Attach`, `Phones`, `Credentials`,
      `Storage`, `Diagnostics`, `Tools`, `MCP Clients`, `Settings`, `Advanced`)
      plus sidebar search:
-     - **Desktop Apps:** Test installed-app picker (Win32 + MSIX), adding/removing
+     - **Desktop apps:** Test installed-app picker (Win32 + MSIX), adding/removing
        Permanent Allow and Permaban entries, and confirming built-in self-app and
        `consent.exe` / `CredentialUIBroker.exe` / `LogonUI.exe` bans cannot be
        removed.
@@ -135,7 +135,7 @@ Browxai`). Footer `Browxai vX.Y.Z` never truncates with ellipsis and shows
 
 6. **W4 First-Run Experience Wizard and isolated `"Example"` prompt**
    - **Command / check:** Move aside `%APPDATA%\browxai\setup-record.json`, launch
-     Browxai, and walk the wizard (`Welcome` -> `Background service` ->
+     Browxai, and walk the wizard (`Welcome` -> `Service` ->
      `Connect your AI tool` -> `What agents may do` -> `Command line tool` ->
      `Done`). Exercise `Back`, `Finish later`, and `Resume` from the tray flyout.
      Confirm the macOS-only desktop permissions step is omitted cleanly. Open

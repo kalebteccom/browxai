@@ -284,6 +284,8 @@ struct AdvancedPane: Equatable {
     let notices: [String]
     let rows: [AdvancedSettingRow]
     let configReadonly: Bool
+    /// An action runs, so Reload waits.
+    var busy = false
 
     var hardLineRows: [AdvancedSettingRow] {
         rows.filter(\.isHardLine)
@@ -291,6 +293,13 @@ struct AdvancedPane: Equatable {
 
     var settableRows: [AdvancedSettingRow] {
         rows.filter { !$0.isHardLine }
+    }
+
+    /// Settings with a value from somewhere, or one that needs attention. The pane opens on these.
+    var changedSettableRows: [AdvancedSettingRow] {
+        settableRows.filter {
+            ($0.source != .default && $0.source != .unknown) || $0.isWarning || $0.pending || $0.containsCredentials
+        }
     }
 }
 
@@ -751,15 +760,15 @@ func buildAdvancedPane(
         if isStale, let livePid = runningPid {
             let recordedPidText = record.daemonPid.map(String.init) ?? "unknown"
             notices.append(
-                "This effective settings record is out of date: the running daemon (PID \(livePid)) does not match the recorded launcher start (PID \(recordedPidText)). Restart the Browxai service to refresh it.")
+                "This effective settings record is out of date: the running service (PID \(livePid)) does not match the recorded launcher start (PID \(recordedPidText)). Restart the Browxai service to refresh it.")
         }
         if record.settingsFile.handoffStatus == .failClosed {
             let code = record.settingsFile.failClosedCode ?? "unknown"
             notices.append(
-                "The last daemon start failed closed on the settings file (\(code)). Widening settings were reset to safe defaults.")
+                "The last service start failed closed on the settings file (\(code)). Widening settings were reset to safe defaults.")
         } else if let sealCode = record.settingsFile.sealFailureCode {
             notices.append(
-                "The settings seal failed at the last daemon start (\(sealCode)). File desktop allows and widening settings were dropped.")
+                "The settings seal failed at the last service start (\(sealCode)). File desktop allows and widening settings were dropped.")
         }
     } else {
         switch input.effectiveRecord {
@@ -769,7 +778,7 @@ func buildAdvancedPane(
                     "The Browxai service is running, but no effective settings record was found (it may have been started outside the app launcher or the launcher could not write the record). Restart the service to refresh it.")
             } else {
                 notices.append(
-                    "No effective settings record was found yet. Start or restart the Browxai service to record what the daemon runs with.")
+                    "No effective settings record was found yet. Start or restart the Browxai service to record what the service runs with.")
             }
         case .unreadable(let why):
             notices.append("The effective settings record was left alone. \(why)")

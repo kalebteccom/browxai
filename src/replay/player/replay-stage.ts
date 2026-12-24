@@ -153,6 +153,10 @@ export class ReplayStage {
       showWarning: false,
       showDebug: false,
       mouseTail: false,
+      // Replaying a recorded focus moves the real focus into the replay frame,
+      // and the player's keys stop working. `inert` on the stage does not stop
+      // a script's `focus()` inside the frame.
+      triggerFocus: false,
       // The player's policy refuses the origin's stylesheets, so
       // an un-inlined <link> would render an unstyled page and read as a bug in
       // the capture. Blocking the class makes the gap visible instead.
@@ -186,15 +190,6 @@ export class ReplayStage {
 
   currentT(): number {
     return Math.max(0, this.meta.startTime + this.replayer.getCurrentTime() - this.clockOrigin);
-  }
-
-  /** Timeline window the DOM stream actually covers, so the UI can shade the
-   *  part of the scrubber with no page behind it. */
-  coverage(): { from: number; to: number } {
-    return {
-      from: Math.max(0, this.meta.startTime - this.clockOrigin),
-      to: Math.max(0, this.meta.endTime - this.clockOrigin),
-    };
   }
 
   seek(t: number): void {

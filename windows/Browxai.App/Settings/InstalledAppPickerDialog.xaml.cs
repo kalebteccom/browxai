@@ -29,6 +29,7 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
     private readonly IReadOnlyList<string> _existingBans;
     private readonly CancellationTokenSource _loadCts = new();
     private IReadOnlyList<InstalledWindowsAppCandidate> _allCandidates = [];
+    private bool _loaded;
 
     public InstalledWindowsAppCandidate? SelectedApp { get; private set; }
 
@@ -78,6 +79,7 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
 
             var result = await _bridge.EnumerateInstalledAppsAsync(_existingAllows, _existingBans, _loadCts.Token);
             _allCandidates = result.Apps;
+            _loaded = true;
             StatusText.Text = result.Truncated
                 ? LocalizedAppStrings.Render(
                     _strings,
@@ -114,7 +116,7 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
         HighReachWarningBar.IsOpen = false;
         HighReachWarningBar.Visibility = Visibility.Collapsed;
         foreach (var candidate in filtered) AppsListView.Items.Add(BuildCandidateItem(candidate));
-        EmptyText.Visibility = filtered.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyText.Visibility = _loaded && filtered.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private ListViewItem BuildCandidateItem(InstalledWindowsAppCandidate candidate)

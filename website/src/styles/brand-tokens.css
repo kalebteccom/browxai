@@ -50,6 +50,10 @@
   --space-8: 3rem;
   --space-10: 4rem;
 
+  /* Two corner sizes: one for controls, one for cards and figures. */
+  --browx-radius-control: 0.5rem;
+  --browx-radius-card: 0.75rem;
+
   /* Smallest height of a control: 44px at the default root size. */
   --browx-tap: 2.75rem;
 
@@ -79,7 +83,6 @@
   /* Solid surface, flat border, and an opaque accent tint. */
   --browx-surface: var(--sl-color-bg-sidebar);
   --browx-border: #3a2d57;
-  --browx-border-accent: color-mix(in srgb, var(--browx-violet-400) 45%, var(--sl-color-bg));
   --browx-tint: color-mix(in srgb, var(--browx-accent) 14%, var(--sl-color-bg));
 }
 
@@ -97,6 +100,5 @@
 
   --browx-surface: var(--sl-color-bg-sidebar);
   --browx-border: #d6c8ee;
-  --browx-border-accent: color-mix(in srgb, var(--browx-accent) 45%, var(--sl-color-bg));
   --browx-tint: color-mix(in srgb, var(--browx-accent) 9%, var(--sl-color-bg));
 }

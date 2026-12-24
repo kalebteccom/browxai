@@ -881,7 +881,7 @@ func serializeSettingValueForEnv(_ value: SettingValue) -> String {
         return list.joined(separator: ",")
     case .originMap(let map):
         return map.keys.sorted().map { key in
-            "\(key)=\((map[key] ?? []).joined(separator: "|"))"
+            "\(key)=\((map[key] ?? []).joined(separator: "|"))"  // ui-craft-ok: environment value syntax
         }.joined(separator: ",")
     case .viewport:
         return ""

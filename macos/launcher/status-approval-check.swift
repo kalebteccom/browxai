@@ -396,11 +396,6 @@ extension StatusModelCheck {
             desktopPersistSavedNotice(appName: "Notes", strings: .englishFallback) == "Notes now opens without asking."
                 && desktopPersistFailedNotice(appName: "Notes", strings: .englishFallback) == "Allowed Notes once, but couldn't save it. Next time will ask.",
             "notice: persist saved and persist failed match catalog")
-        check(
-            desktopCooldownNotice(appName: "Notes", minutes: 10, strings: .englishFallback) == "Paused requests for Notes for 10 min after 3 denials."
-                && desktopBannedNotice(appName: "Notes", strings: .englishFallback) == "Blocked an AI agent from opening Notes."
-                && desktopSelfBlockedNotice(strings: .englishFallback) == "Blocked an AI agent from opening Browxai itself.",
-            "notice: cooldown, banned, and self notices match catalog")
     }
 
     static func checkApprovalRememberableInvariants() {

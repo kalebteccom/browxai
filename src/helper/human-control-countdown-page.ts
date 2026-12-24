@@ -16,6 +16,9 @@ export interface HumanControlCountdown {
   /** Show `text` (with `{seconds}` filled) in `status`, counting down from
    *  `ms`, and unhide the Not yet button in `root`. */
   start(root: ShadowRoot, status: HTMLElement, text: string, ms: number): void;
+  /** Show `text` after the running countdown, so the next tick does not write
+   *  over it. False when none runs, and the caller writes the status itself. */
+  note(text: string): boolean;
   /** Take a running countdown down. Safe to call when none runs. */
   stop(): void;
 }
@@ -27,6 +30,7 @@ export const HUMAN_CONTROL_COUNTDOWN_FN = function (): HumanControlCountdown {
     button: null as HTMLElement | null,
     status: null as HTMLElement | null,
     text: "",
+    note: "",
     until: 0,
     timer: 0,
   };
@@ -34,7 +38,11 @@ export const HUMAN_CONTROL_COUNTDOWN_FN = function (): HumanControlCountdown {
   function render(): void {
     if (!st.status) return;
     const left = Math.max(0, Math.ceil((st.until - performance.now()) / 1000));
-    st.status.textContent = st.text.replace("{seconds}", String(left));
+    const line = st.text.replace("{seconds}", String(left));
+    const next = st.note ? `${line}. ${st.note}` : line;
+    // The status is a live region: writing the same words again would have a
+    // screen reader repeat them on every tick.
+    if (st.status.textContent !== next) st.status.textContent = next;
     if (left === 0) window.clearInterval(st.timer);
   }
 
@@ -49,12 +57,19 @@ export const HUMAN_CONTROL_COUNTDOWN_FN = function (): HumanControlCountdown {
       render();
       st.timer = window.setInterval(render, 200);
     },
+    note(text) {
+      if (!st.status) return false;
+      st.note = text;
+      render();
+      return true;
+    },
     stop() {
       window.clearInterval(st.timer);
       if (st.button) st.button.hidden = true;
       if (st.status && st.until > 0) st.status.textContent = "";
       st.button = null;
       st.status = null;
+      st.note = "";
       st.until = 0;
     },
   };

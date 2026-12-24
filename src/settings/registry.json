@@ -2296,13 +2296,13 @@
       "restart": "daemon",
       "pane": "advanced",
       "control": "read-only",
-      "title": "Daemon socket path",
+      "title": "Service socket path",
       "keywords": ["socket", "daemon", "launcher"],
       "export": false,
       "status": "hard-line",
       "hardLine": {
         "rule": "H2",
-        "reason": "The launcher chooses the daemon socket path.",
+        "reason": "The launcher chooses the service socket path.",
         "showReadOnly": true
       }
     },
@@ -2596,7 +2596,7 @@
       "restart": null,
       "pane": null,
       "control": null,
-      "title": "npm runtime daemon restart on update",
+      "title": "npm runtime service restart on update",
       "keywords": [],
       "export": false,
       "status": "not-app",

@@ -30,6 +30,7 @@ public sealed partial class TpmResetDialog : ContentDialog
 
     private TpmResetObservedStatus _observedStatus;
     private TpmResetDialogSession? _activeSession;
+    private bool _resetting;
 
     public SealResetResult? ResetResult { get; private set; }
 
@@ -63,6 +64,8 @@ public sealed partial class TpmResetDialog : ContentDialog
         AuthNoteText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.auth-note");
 
         Opened += (_, _) => OpenFreshSession(_observedStatus);
+        // Cancel and Esc cannot dismiss a reset already in flight; its result would be lost.
+        Closing += (_, args) => { if (_resetting) args.Cancel = true; };
         Closed += (_, _) =>
         {
             _guardTimer.Stop();
@@ -72,6 +75,7 @@ public sealed partial class TpmResetDialog : ContentDialog
 
     private void OnCloseButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
+        if (_resetting) return;
         _guardTimer.Stop();
         _stateMachine.CancelDialog();
     }
@@ -119,6 +123,7 @@ public sealed partial class TpmResetDialog : ContentDialog
         var deferral = args.GetDeferral();
         IsPrimaryButtonEnabled = false;
         _guardTimer.Stop();
+        _resetting = true;
         try
         {
             if (_bridge.IsConfigReadOnly)
@@ -210,6 +215,7 @@ public sealed partial class TpmResetDialog : ContentDialog
         }
         finally
         {
+            _resetting = false;
             deferral.Complete();
         }
     }

@@ -20,6 +20,7 @@ export interface HumanControlNodes {
   host: HTMLElement;
   root: ShadowRoot;
   panel: HTMLElement;
+  announce: HTMLElement;
   status: HTMLElement;
   field: HTMLInputElement | null;
   select: HTMLSelectElement | null;
@@ -68,15 +69,30 @@ export const HUMAN_CONTROL_BUILD_FN = function (): HumanControlBuild {
     panel.setAttribute("aria-label", s.strings.region);
     const head = el("div", "head");
     head.append(el("p", "brand", s.strings.brand), el("h2", "title", s.strings.title));
-    panel.append(head, el("p", "cue", s.strings.cue), el("p", "prompt", s.prompt));
-    const status = el("p", "status");
-    status.setAttribute("role", "status");
-    status.setAttribute("aria-live", "polite");
-    const nodes: HumanControlNodes = { host, root, panel, status, field: null, select: null };
+    // Two live regions. `announce` is for screen readers alone: the title is
+    // already on screen. `status` is the line above the buttons.
+    const announce = live("announce");
+    const status = live("status");
+    panel.append(head, el("p", "cue", s.strings.cue), el("p", "prompt", s.prompt), announce);
+    const nodes: HumanControlNodes = {
+      host,
+      root,
+      panel,
+      announce,
+      status,
+      field: null,
+      select: null,
+    };
     body(nodes, s);
-    panel.append(status);
     root.append(panel);
     return nodes;
+  }
+
+  function live(cls: string): HTMLElement {
+    const n = el("p", cls);
+    n.setAttribute("role", "status");
+    n.setAttribute("aria-live", "polite");
+    return n;
   }
 
   function body(nodes: HumanControlNodes, s: HumanControlSpec): void {
@@ -91,10 +107,14 @@ export const HUMAN_CONTROL_BUILD_FN = function (): HumanControlBuild {
     if (s.kind === "confirm")
       row.append(button(t.no, "no", 0, false), button(t.yes, "yes", 0, true));
     if (s.kind === "choose" && s.choices.length <= 3) {
-      s.choices.forEach((c, i) => row.append(button(c, "choice", i, i === 0)));
+      s.choices.forEach((c, i) => row.append(button(c, "choice", i, false)));
     } else if (s.kind === "choose") {
       panel.append(chooser(nodes, s));
-      row.append(button(t.ok, "ok", 0, true));
+      if (s.strings.omitted) panel.append(el("p", "notice", s.strings.omitted));
+      const send = button(t.ok, "ok", 0, true);
+      send.setAttribute("disabled", "");
+      nodes.select!.addEventListener("change", () => send.removeAttribute("disabled"));
+      row.append(send);
     }
     if (s.kind === "input" && !s.secret) {
       panel.append(field(nodes, t.field), el("p", "notice", t.notice));
@@ -103,12 +123,22 @@ export const HUMAN_CONTROL_BUILD_FN = function (): HumanControlBuild {
       panel.append(el("p", "notice", t.notice));
     }
     row.append(button(t.cancel, "cancel", 0, false));
-    panel.append(row);
+    // The panel hangs from the bottom of the window, so what is above the
+    // buttons can grow without moving them.
+    panel.append(nodes.status, row);
   }
 
   function chooser(nodes: HumanControlNodes, s: HumanControlSpec): HTMLElement {
     const label = el("label", "label", s.strings.choice);
     const select = document.createElement("select");
+    // Nothing is chosen for the person: Send answer stays off until they pick.
+    // The option has no value, and being disabled it cannot be picked again.
+    const none = document.createElement("option");
+    none.value = "";
+    none.textContent = s.strings.pick;
+    none.disabled = true;
+    none.selected = true;
+    select.append(none);
     s.choices.forEach((c, i) => {
       const o = document.createElement("option");
       o.value = String(i);

@@ -188,3 +188,74 @@ describe("check-design-rules: share card", { timeout: SPAWN_TEST_TIMEOUT }, () =
     expect(out).toContain(": no-gradient-glow:");
   });
 });
+
+describe("check-design-rules: UI craft", { timeout: SPAWN_TEST_TIMEOUT }, () => {
+  const PLAYER = "src/replay/player/player.css";
+  const SWIFT = "macos/launcher/status-pane.swift";
+  const CATALOG = "src/i18n/catalog-en.ts";
+  const cases: Array<[string, string, string, string]> = [
+    ["a sparkles symbol", "sparkle-icon", SWIFT, 'NSImage(systemSymbolName: "sparkles")\n'],
+    ["a left border accent", "left-accent", PLAYER, ".a { border-left: 3px solid red; }\n"],
+    [
+      "a left inset shadow",
+      "left-accent",
+      PLAYER,
+      ".a {\n  box-shadow: inset 2px 0 0 var(--accent);\n}\n",
+    ],
+    [
+      "a one-sided XAML border",
+      "left-accent",
+      "windows/Browxai.App/Pane.xaml",
+      '<Border BorderThickness="3,0,0,0" />\n',
+    ],
+    ["an endless pulse", "endless-motion", PLAYER, ".a { animation: pulse 1s infinite; }\n"],
+    [
+      "a weight change on selection",
+      "weight-shift",
+      PLAYER,
+      '.a[aria-selected="true"] {\n  font-weight: 600;\n}\n',
+    ],
+    ["a pipe join", "separator-join", SWIFT, 'let line = meta.joined(separator: "  |  ")\n'],
+    [
+      "a middot between elements",
+      "separator-join",
+      "website/src/components/A.astro",
+      "<p>a <span>·</span> b</p>\n",
+    ],
+    [
+      "a middot in a template string",
+      "separator-join",
+      "src/replay/player/view.ts",
+      "const s = `${a} · ${b}`;\n",
+    ],
+    [
+      "a Submit button",
+      "generic-button",
+      "src/replay/player/shell.html",
+      '<button type="button">Submit</button>\n',
+    ],
+    ["a section title in capitals", "all-caps-label", SWIFT, 'sectionTitle("SAVED CONFIG")\n'],
+    [
+      "a catalog string in capitals",
+      "all-caps-label",
+      CATALOG,
+      '  "log.section": "SERVICE LOG",\n',
+    ],
+    ["uppercase in a stylesheet", "all-caps-label", PLAYER, ".a { text-transform: uppercase; }\n"],
+  ];
+  it.each(cases)("%s fails with its rule", (_name, rule, path, content) => {
+    expectRule(rule, { [path]: content });
+  });
+
+  it("passes unions, acronyms, comments, tests and reviewed exceptions", () => {
+    const { code, out } = check({
+      "src/replay/player/view.ts": 'type A = "a" | "b";\n// a middot: `${a} · ${b}`\n',
+      "src/replay/player/view.test.ts": "const s = `${a} · ${b}`;\n",
+      [CATALOG]: '  "button.ok": "OK",\n  "pane.title": "MCP clients",\n',
+      [SWIFT]: 'values.joined(separator: "|")  // ui-craft-ok: environment value syntax\n',
+      [PLAYER]: ".a { font-weight: 600; }\n.a:hover { color: red; }\n",
+    });
+    expect(out).toContain("check-design-rules: ok");
+    expect(code).toBe(0);
+  });
+});

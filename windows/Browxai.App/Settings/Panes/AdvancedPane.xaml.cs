@@ -31,6 +31,7 @@ public sealed partial class AdvancedPane : UserControl
     private SettingsEditSession? _session;
     private AdvancedPaneSnapshot? _advSnapshot;
     private nint _parentHwnd;
+    private bool _transferBusy;
 
     public event Action? PendingStateChanged;
     public event Action? OpenTpmResetRequested;
@@ -50,7 +51,7 @@ public sealed partial class AdvancedPane : UserControl
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.advanced");
         PaneTitleText.Text = paneTitle;
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.advanced.intro"));
         TpmResetTitleText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.banner-title");
         TpmResetBodyText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.banner-body");
         var resetBtn = LocalizedAppStrings.Render(_strings, "windows.settings.tpm-reset.open-button");
@@ -99,8 +100,8 @@ public sealed partial class AdvancedPane : UserControl
         var canEdit = _advSnapshot.CanMutateSettings && !_snapshot.IsFallbackRead;
         TpmResetCard.Visibility = _advSnapshot.ShowDeleteBothTpmReset ? Visibility.Visible : Visibility.Collapsed;
         OpenTpmResetButton.IsEnabled = canEdit;
-        ExportButton.IsEnabled = canEdit;
-        ImportButton.IsEnabled = canEdit;
+        ExportButton.IsEnabled = canEdit && !_transferBusy;
+        ImportButton.IsEnabled = canEdit && !_transferBusy;
         AdoptAllButton.IsEnabled = canEdit && _advSnapshot.Rows.Any(r => r.CanAdopt);
 
         if (_advSnapshot.SettingsFile is { } meta)
@@ -130,15 +131,11 @@ public sealed partial class AdvancedPane : UserControl
             {
                 ["timestamp"] = formattedTimestamp,
             });
-            MetaPathText.Visibility = Visibility.Visible;
-            MetaLastWriteText.Visibility = Visibility.Visible;
         }
         else
         {
             MetaSummaryText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.meta-unavailable");
             MetaTechnicalExpander.Visibility = Visibility.Collapsed;
-            MetaPathText.Visibility = Visibility.Collapsed;
-            MetaLastWriteText.Visibility = Visibility.Collapsed;
         }
         RebuildEffectiveRows(FilterBox.Text);
     }
@@ -166,8 +163,12 @@ public sealed partial class AdvancedPane : UserControl
 
         var stack = new StackPanel { Spacing = 3 };
         stack.Children.Add(new TextBlock { Text = OperatorPromptModel.SanitizeOneLine(row.Title, 80), Style = SettingsUiHelpers.ResolveStyle("BodyStrongTextBlockStyle"), TextWrapping = TextWrapping.Wrap });
-        var detail = LocalizedAppStrings.Render(_strings, "settings-write.source.label", new Dictionary<string, string>(StringComparer.Ordinal) { ["source"] = FormatSourceLabel(row.Source) })
-            + $", {FormatRowValue(row)}";
+        var detail = LocalizedAppStrings.Render(_strings, "settings-write.source.label", new Dictionary<string, string>(StringComparer.Ordinal) { ["source"] = FormatSourceLabel(row.Source) });
+        var value = FormatRowValue(row);
+        if (!string.Equals(value, FormatSourceLabel(row.Source), StringComparison.Ordinal))
+        {
+            detail += $", {value}";
+        }
         stack.Children.Add(new TextBlock { Text = detail, Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"), Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"), TextWrapping = TextWrapping.Wrap });
 
         if (row.IsLaunchEnvOverride)
@@ -198,7 +199,7 @@ public sealed partial class AdvancedPane : UserControl
             Grid.SetColumn(btn, 1);
             grid.Children.Add(btn);
         }
-        return SettingsUiHelpers.MakeFlatCard(grid);
+        return SettingsUiHelpers.MakeFlatRow(grid);
     }
 
     private string FormatSourceLabel(EffectiveSettingSource source) => source switch
@@ -251,10 +252,20 @@ public sealed partial class AdvancedPane : UserControl
         if (staged > 0) PendingStateChanged?.Invoke();
     }
 
+    private void SetTransferBusy(bool busy)
+    {
+        _transferBusy = busy;
+        var canEdit = _advSnapshot?.CanMutateSettings == true && _snapshot is { IsFallbackRead: false };
+        ExportButton.IsEnabled = canEdit && !busy;
+        ImportButton.IsEnabled = canEdit && !busy;
+    }
+
     private async void OnExportClick(object sender, RoutedEventArgs e)
     {
+        if (_transferBusy) return;
         try
         {
+            SetTransferBusy(true);
             if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead)
             {
                 FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
@@ -287,12 +298,15 @@ public sealed partial class AdvancedPane : UserControl
         {
             FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "export-write-failed");
         }
+        finally { SetTransferBusy(false); }
     }
 
     private async void OnImportClick(object sender, RoutedEventArgs e)
     {
+        if (_transferBusy) return;
         try
         {
+            SetTransferBusy(true);
             if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead)
             {
                 FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
@@ -331,6 +345,7 @@ public sealed partial class AdvancedPane : UserControl
         {
             ShowImportFailed("invalid-import");
         }
+        finally { SetTransferBusy(false); }
     }
 
     private void ShowImportFailed(string code) =>

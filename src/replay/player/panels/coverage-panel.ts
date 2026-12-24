@@ -26,8 +26,9 @@ import {
   upToIndex,
   type EventSource,
 } from "./event-index.js";
-import type { PanelApi, PanelDef } from "./panel-host.js";
-import { badge, el, emptyState, formatMs, headRow, row } from "./panel-ui.js";
+import { arrowKeysBetween, el, formatMs, pct, plural } from "../dom.js";
+import type { PanelDef } from "./panel-host.js";
+import { badge, drawIfChanged, EM_DASH, emptyState, headRow, row } from "./panel-ui.js";
 
 export const COVERAGE_EVENT_TYPES = ["annotate/span", "action/result", "assert/result"] as const;
 
@@ -154,10 +155,6 @@ export function resolveCoverage(groups: readonly CoverageGroup[], t: number): Co
   });
 }
 
-function pct(value: number, duration: number): number {
-  return duration <= 0 ? 0 : Math.min(100, Math.max(0, (value / duration) * 100));
-}
-
 function spanBar(view: CoverageGroupView, duration: number): HTMLElement {
   const bar = el("span", "pcell cov-bar");
   for (const span of view.spans) {
@@ -165,79 +162,101 @@ function spanBar(view: CoverageGroupView, duration: number): HTMLElement {
     seg.dataset.open = String(span.open);
     seg.style.left = `${pct(span.from, duration)}%`;
     seg.style.width = `${Math.max(0.6, pct(span.to - span.from, duration))}%`;
-    seg.title = `${formatMs(span.from)} → ${span.open ? "unclosed" : formatMs(span.to)}`;
+    seg.title = `${formatMs(span.from)} to ${span.open ? "the end, unclosed" : formatMs(span.to)}`;
     bar.append(seg);
   }
   return bar;
 }
 
-function verdict(view: CoverageGroupView): HTMLElement {
+/** A badge for an exception only: a span that closed with no failure has none. */
+function verdict(view: CoverageGroupView): HTMLElement | undefined {
   if (view.unclosed) return badge("unclosed", "unclosed");
   if (view.failures > 0) return badge(`${view.failures} failed`, "fail");
-  return badge(view.steps.length === 0 ? "no steps" : "closed", "ok");
+  return undefined;
 }
 
 function headerNode(view: CoverageGroupView, duration: number): HTMLElement {
   const node = row(view.from, "prow-cov-head", [
     el("span", "pcell pcell-label", view.label),
     spanBar(view, duration),
-    el("span", "pcell pcell-steps", `${view.stepsSoFar}/${view.steps.length} steps`),
+    el("span", "pcell pcell-steps", `${view.stepsSoFar} of ${view.steps.length}`),
     el("span", "pcell pcell-state", view.state),
   ]);
   node.dataset.state = view.state;
-  node.dataset.label = view.label;
-  node.dataset.unclosed = String(view.unclosed);
-  node.append(verdict(view));
+  node.dataset.key = view.label;
+  const exception = verdict(view);
+  if (exception) node.append(exception);
   if (view.note !== undefined) node.title = view.note;
   return node;
 }
 
-function stepNode(step: CoverageStep, t: number): HTMLElement {
+function stepNode(step: CoverageStep, t: number, key: string): HTMLElement {
   const node = row(step.t, "prow-cov-step", [
     el("span", "pcell pcell-t", formatMs(step.t)),
     el("span", "pcell pcell-tool", step.tool),
-    el("span", "pcell pcell-verdict", step.ok === undefined ? "—" : step.ok ? "ok" : "failed"),
+    el("span", "pcell pcell-verdict", step.ok === undefined ? EM_DASH : step.ok ? "ok" : "failed"),
   ]);
+  node.dataset.key = key;
   node.dataset.ok = step.ok === undefined ? "unknown" : String(step.ok);
-  node.dataset.kind = step.kind;
   // Past the playhead, so it is coverage the reviewer has not watched yet.
   if (step.t > t) node.dataset.future = "true";
   return node;
 }
 
-function groupNode(view: CoverageGroupView, duration: number, t: number): HTMLElement {
+interface Ui {
+  table: HTMLElement;
+  groups: readonly CoverageGroup[];
+  duration: number;
+  /** The labels whose whole step list the reviewer asked for. */
+  expanded: Set<string>;
+}
+
+const stepKey = (label: string, i: number): string => `${label} ${i}`;
+
+function groupNode(ui: Ui, view: CoverageGroupView, t: number): HTMLElement {
   const block = el("div", "cov-group");
   block.dataset.label = view.label;
-  block.dataset.state = view.state;
   block.dataset.unclosed = String(view.unclosed);
-  block.append(headerNode(view, duration));
+  block.append(headerNode(view, ui.duration));
   if (view.steps.length === 0) {
     block.append(el("div", "panel-note", "No steps ran inside this span."));
     return block;
   }
-  for (const step of view.steps.slice(0, MAX_STEPS_PER_LABEL)) block.append(stepNode(step, t));
-  if (view.steps.length > MAX_STEPS_PER_LABEL) {
-    block.append(
-      el("div", "panel-note", `${view.steps.length - MAX_STEPS_PER_LABEL} more steps not shown.`),
+  const limit = ui.expanded.has(view.label) ? view.steps.length : MAX_STEPS_PER_LABEL;
+  view.steps
+    .slice(0, limit)
+    .forEach((step, i) => block.append(stepNode(step, t, stepKey(view.label, i))));
+  if (view.steps.length > limit) {
+    const more = el(
+      "button",
+      "panel-more",
+      `Show ${plural(view.steps.length - limit, "more step")}`,
     );
+    (more as HTMLButtonElement).type = "button";
+    more.dataset.more = view.label;
+    block.append(more);
   }
   return block;
 }
 
-function render(
-  container: HTMLElement,
-  groups: readonly CoverageGroup[],
-  duration: number,
-  t: number,
-): void {
-  if (groups.length === 0) {
-    container.replaceChildren(emptyState(COVERAGE_EMPTY));
-    return;
-  }
-  const nodes: HTMLElement[] = [headRow("prow-cov-head", ["Label", "Span", "Steps", "State"])];
-  for (const view of resolveCoverage(groups, t)) nodes.push(groupNode(view, duration, t));
-  container.replaceChildren(...nodes);
-  container.dataset.rowCount = String(groups.length);
+function render(ui: Ui, t: number): void {
+  const views = resolveCoverage(ui.groups, t);
+  const signature = views
+    .map((view) => `${view.state} ${view.stepsSoFar} ${ui.expanded.has(view.label)}`)
+    .join("\n");
+  drawIfChanged(ui.table, signature, () => [
+    headRow("prow-cov-head", ["Label", "Span", "Steps", "State"]),
+    ...views.map((view) => groupNode(ui, view, t)),
+  ]);
+}
+
+/** Show every step of a label and put focus on the first one that was hidden,
+ *  since the button that had it is gone. */
+function expand(ui: Ui, label: string, t: number): void {
+  ui.expanded.add(label);
+  render(ui, t);
+  const first = CSS.escape(stepKey(label, MAX_STEPS_PER_LABEL));
+  ui.table.querySelector<HTMLElement>(`[data-key="${first}"]`)?.focus();
 }
 
 export function coveragePanel(): PanelDef {
@@ -245,16 +264,22 @@ export function coveragePanel(): PanelDef {
     id: "coverage",
     title: "Coverage",
     eventTypes: [...COVERAGE_EVENT_TYPES],
-    // The badge counts spans. Summing the three declared types would count the
-    // step results too, and read as neither a label count nor a row count.
-    countType: "annotate/span",
-    mount(container: HTMLElement, api: PanelApi) {
+    mount(container, api) {
       const groups = buildCoverage(api);
-      const duration = api.duration;
+      if (groups.length === 0) {
+        container.replaceChildren(emptyState(COVERAGE_EMPTY));
+        return;
+      }
       const table = el("div", "panel-table");
+      const ui: Ui = { table, groups, duration: api.duration, expanded: new Set() };
       container.replaceChildren(table);
-      api.onSeek((t) => render(table, groups, duration, t));
-      render(table, groups, duration, api.playhead());
+      table.addEventListener("click", (ev) => {
+        const more = (ev.target as HTMLElement | null)?.closest<HTMLElement>("[data-more]");
+        if (more?.dataset.more !== undefined) expand(ui, more.dataset.more, api.playhead());
+      });
+      arrowKeysBetween(table, ".prow[data-key]");
+      api.onSeek((t) => render(ui, t));
+      render(ui, api.playhead());
     },
   };
 }

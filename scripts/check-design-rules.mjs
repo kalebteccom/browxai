@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Static design-rule guard (G1) for the docs site. No dependencies, no build.
+// Static design-rule guard (G1) for the docs site and the UI surfaces. No dependencies, no build.
 //
 //   no-dash                  em and en dashes (and a spaced hyphen standing in
 //                            for one) in user-visible copy: the published docs,
@@ -26,6 +26,11 @@
 //                           type guards, see scripts/design-type-rules.mjs.
 //   spacing-token           padding, margin or gap that is not a var(--space-*)
 //                            token, 0, auto, a percentage or a fluid clamp().
+//   sparkle-icon, left-accent, endless-motion, weight-shift, separator-join,
+//   generic-button, all-caps-label
+//                           UI craft guards over the site, the replay player,
+//                           the in-page control, the string catalogs and the
+//                           macOS and Windows apps, see scripts/ui-craft-rules.mjs.
 //
 // Allowlist: scripts/check-design-rules-allow.json, entries
 // { rule, path, count, reason }. A path takes exactly `count` findings of that
@@ -39,6 +44,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripCodeSpans } from "../website/scripts/lib/strip-code.mjs";
 import { ogEffects } from "./design-og-rules.mjs";
 import { hasMeasure, layoutMissing, noteLayout, typeFinding } from "./design-type-rules.mjs";
+import { uiCraftFindings } from "./ui-craft-rules.mjs";
 
 const ROOT = join(fileURLToPath(import.meta.url), "..", "..");
 const SITE = join(ROOT, "website");
@@ -275,6 +281,9 @@ async function main() {
   checkSource(join(SITE, "scripts", "gen-og.mjs"));
   for (const [n, detail] of ogEffects(join(SITE, "scripts", "gen-og.mjs")))
     report(join(SITE, "scripts", "gen-og.mjs"), n, "no-gradient-glow", detail);
+
+  for (const [path, line, rule, detail] of uiCraftFindings(ROOT))
+    report(join(ROOT, path), line, rule, detail);
 
   if (!motionGuard)
     for (const f of transitionFiles)

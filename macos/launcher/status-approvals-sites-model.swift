@@ -532,7 +532,6 @@ struct ApprovalHookRow: Equatable {
 }
 
 struct ApprovalsPane: Equatable {
-    let title: String
     let intro: String
     let sectionTitle: String
     let settingId: String
@@ -681,7 +680,6 @@ func buildApprovalsPane(
 
     let sourceText = settingsPaneSourceText(resolved.source, strings: strings)
     return ApprovalsPane(
-        title: strings.text("approvals.pane.title"),
         intro: strings.text("approvals.pane.intro"),
         sectionTitle: strings.text("approvals.section.hooks"),
         settingId: spec.id,
@@ -726,7 +724,6 @@ struct SitesSectionModel: Equatable {
 }
 
 struct SitesPane: Equatable {
-    let title: String
     let intro: String
     let configReadonly: Bool
     let notices: [String]
@@ -829,7 +826,6 @@ func buildSitesPane(
     }
 
     return SitesPane(
-        title: strings.text("sites.pane.title"),
         intro: strings.text("sites.pane.intro"),
         configReadonly: input.configReadonly,
         notices: notices,

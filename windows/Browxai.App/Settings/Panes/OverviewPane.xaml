@@ -5,10 +5,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <ScrollViewer x:Name="PaneScrollViewer" IsTabStop="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="14" Padding="0,0,0,24">
-            <StackPanel Spacing="4">
-                <TextBlock x:Name="PaneTitleText" Style="{ThemeResource TitleTextBlockStyle}" TextWrapping="Wrap" />
-                <TextBlock x:Name="PaneIntroText" Style="{ThemeResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-            </StackPanel>
+            <TextBlock x:Name="PaneTitleText" Style="{ThemeResource TitleTextBlockStyle}" TextWrapping="Wrap" />
             <StackPanel x:Name="ContentPanel" Spacing="12" />
         </StackPanel>
     </ScrollViewer>

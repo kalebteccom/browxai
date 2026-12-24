@@ -271,9 +271,9 @@ enum CapabilityRepairRefusal: Error, Equatable {
     var message: String {
         switch self {
         case .malformed:
-            return "The saved config cannot be read, and the Browxai daemon will not start until it is fixed. Nothing was changed."
+            return "The saved config cannot be read, and the Browxai service will not start until it is fixed. Nothing was changed."
         case .configReadonly:
-            return "BROWX_CONFIG_READONLY is set for the daemon, so its saved config is left alone. Nothing was changed."
+            return "BROWX_CONFIG_READONLY is set for the service, so its saved config is left alone. Nothing was changed."
         case .nothingToRepair:
             return "The saved config leaves out no capability. Nothing was changed."
         case .duplicateKey(let key):
@@ -456,9 +456,9 @@ func openSessionsSentence(_ count: Int?) -> String {
 func daemonSettingsSaveSentence(restartsDaemon: Bool, openSessions: Int?) -> String {
     let saved = "Browxai saves this in its settings file (~/" + daemonSettingsRelativePath + ", with a backup)"
     if restartsDaemon {
-        return saved + " and restarts the Browxai daemon. " + openSessionsSentence(openSessions)
+        return saved + " and restarts the Browxai service. " + openSessionsSentence(openSessions)
     }
-    return saved + ". The Browxai daemon applies it the next time it starts. Open sessions stay open until then."
+    return saved + ". The Browxai service applies it the next time it starts. Open sessions stay open until then."
 }
 
 /// The sheet for one change. Nil for a capability the pane does not offer.
@@ -507,7 +507,7 @@ func capabilityConfirmation(
             paragraphs.append("project.capabilities in the same file wins over the user list, so this changes nothing until that list goes.")
         }
         if restartsDaemon {
-            paragraphs.append("Browxai restarts the Browxai daemon so it applies the change now. " + openSessionsSentence(openSessions))
+            paragraphs.append("Browxai restarts the Browxai service so it applies the change now. " + openSessionsSentence(openSessions))
         }
         return CapabilityConfirmation(
             title: title, paragraphs: paragraphs, confirmLabel: label + andRestart, cancelLabel: "Cancel")

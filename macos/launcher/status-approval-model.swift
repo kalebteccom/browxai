@@ -153,14 +153,6 @@ func approvalCategoryLabel(_ category: String, strings: AppStrings = .mainBundle
     strings.text(approvalCategoryLabelKey(for: category))
 }
 
-/// Whether Allow on this desktop request needs owner authentication.
-/// RFC 0025 section 1.3 & Q1: EVERY desktop app prompt requires owner
-/// authentication on Allow (both Allow Once and Always Allow, normal and
-/// high-reach).
-func approvalNeedsOwnerAuthentication(_ request: OperatorRequest) -> Bool {
-    request.kind == .approval && request.scope == "native_desktop_app"
-}
-
 /// Only a desktop app open/launch on a named macOS app uses the dedicated
 /// desktop approval alert.
 func approvalIsShowable(_ request: OperatorRequest) -> Bool {
@@ -366,16 +358,4 @@ func desktopPersistSavedNotice(appName: String, strings: AppStrings = .mainBundl
 
 func desktopPersistFailedNotice(appName: String, strings: AppStrings = .mainBundle) -> String {
     strings.text("prompt.desktop.persistFailed", ["appName": appName])
-}
-
-func desktopCooldownNotice(appName: String, minutes: Int, strings: AppStrings = .mainBundle) -> String {
-    strings.text("prompt.desktop.cooldown", ["appName": appName, "minutes": String(minutes)])
-}
-
-func desktopBannedNotice(appName: String, strings: AppStrings = .mainBundle) -> String {
-    strings.text("prompt.desktop.banned", ["appName": appName])
-}
-
-func desktopSelfBlockedNotice(strings: AppStrings = .mainBundle) -> String {
-    strings.text("prompt.desktop.self")
 }

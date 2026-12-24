@@ -13,7 +13,9 @@
 // cannot reach inside the root, so the rules there need no `!important`.
 //
 // Targets are 44 px, focus is a visible outline, nothing animates, and the
-// panel scrolls under a fixed heading when the window is short.
+// panel scrolls under a fixed heading when the window is short. The status line
+// has its height reserved: a panel that grew when a message appeared would move
+// its box, and a box that moved re-arms the control.
 
 export const HUMAN_CONTROL_CSS = `
 :host {
@@ -36,6 +38,7 @@ export const HUMAN_CONTROL_CSS = `
 :host(:not(:popover-open)) { display: none !important; }
 .panel {
   box-sizing: border-box;
+  position: relative;
   display: grid;
   gap: 8px;
   width: min(360px, calc(100vw - 32px));
@@ -61,13 +64,14 @@ export const HUMAN_CONTROL_CSS = `
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
 }
 .head { position: sticky; top: 0; padding-top: 16px; background: inherit; display: grid; gap: 4px; }
-.brand, .title, .cue, .prompt, .notice, .status { margin: 0; }
+.brand, .title, .cue, .prompt, .notice, .status, .announce { margin: 0; }
 .brand { font-size: 12px; color: #4d4d4d; }
 .title { font-size: 15px; font-weight: 600; }
 .cue { font-size: 13px; font-weight: 600; }
 .prompt { overflow-wrap: anywhere; max-height: 8.4em; overflow: auto; }
 .notice, .status { font-size: 13px; }
-.status:empty { display: none; }
+.status { min-height: 1.4em; }
+.announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 [hidden] { display: none !important; }
 [data-text]::before { content: attr(data-text); }
 .label { display: grid; gap: 4px; }
@@ -79,9 +83,21 @@ button, input, select {
   border: 1px solid #767676;
   border-radius: 6px;
 }
-button { min-width: 44px; padding: 0 16px; color: inherit; background: #f2f2f2; cursor: pointer; }
+button {
+  min-width: 44px;
+  max-width: 100%;
+  padding: 8px 16px;
+  overflow-wrap: anywhere;
+  color: inherit;
+  background: #f2f2f2;
+  cursor: pointer;
+}
+button:hover { background: #e4e4e4; }
+button:active { background: #d6d6d6; }
 button.primary { color: #ffffff; background: #1f5fbf; border-color: #1f5fbf; }
-button:disabled { cursor: default; }
+button.primary:hover { background: #1a51a3; }
+button.primary:active { background: #154387; }
+button:disabled, input:disabled, select:disabled { opacity: 0.6; cursor: default; }
 input, select { width: 100%; padding: 0 8px; color: inherit; background: #ffffff; }
 button:focus-visible, input:focus-visible, select:focus-visible {
   outline: 3px solid #1f5fbf;
@@ -91,7 +107,11 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .panel { color: #f2f2f2; background: #1f1f1f; border-color: #8c8c8c; }
   .brand { color: #c4c4c4; }
   button { background: #333333; border-color: #8c8c8c; }
+  button:hover { background: #404040; }
+  button:active { background: #4d4d4d; }
   button.primary { background: #2f6fd0; border-color: #2f6fd0; }
+  button.primary:hover { background: #2860b5; }
+  button.primary:active { background: #21519a; }
   input, select { background: #2a2a2a; border-color: #8c8c8c; }
   button:focus-visible, input:focus-visible, select:focus-visible { outline-color: #8ab4f8; }
 }

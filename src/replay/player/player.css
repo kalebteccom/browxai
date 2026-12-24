@@ -3,9 +3,23 @@
    reviewer's machine may or may not be allowed to make. */
 
 :root {
+  color-scheme: dark;
+
+  /* Surfaces, darkest first. */
+  --well: #05070a;
   --bg: #0d1013;
+  --inset: #10151a;
   --panel: #151a1f;
+  --raised: #1f262e;
+
+  /* Row and button states. */
+  --hover: #1b2229;
+  --current: #18212b;
+  --selected: #1d2b3d;
+  --press: #243241;
+
   --line: #242c34;
+  --line-soft: #1c232a;
   --ink: #e6edf3;
   --dim: #8b98a5;
   --ok: #2ea043;
@@ -13,10 +27,29 @@
   --warn: #d29922;
   --accent: #4493f8;
   --span: #8957e5;
+
+  --text: 13px;
+  --text-small: 12px;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Every button, select and input has this height. Rows are denser on a pointer
+     that can hit them, and grow on a touch screen (below). */
+  --control: 44px;
+  --row: 32px;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --row: 44px;
+  }
 }
 
 * {
   box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
 }
 
 html,
@@ -31,7 +64,7 @@ body {
   background: var(--bg);
   color: var(--ink);
   font:
-    13px/1.45 ui-sans-serif,
+    var(--text) / 1.45 ui-sans-serif,
     system-ui,
     -apple-system,
     "Segoe UI",
@@ -39,66 +72,178 @@ body {
     sans-serif;
 }
 
+h1,
+h2 {
+  margin: 0;
+  font-size: var(--text);
+  font-weight: 600;
+}
+
+/* ── Shared controls ──────────────────────────────────────────────────────── */
+
+button,
+select,
+input[type="search"] {
+  min-height: var(--control);
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--raised);
+  color: var(--ink);
+  font: inherit;
+}
+
+button,
+select {
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+button:active:not(:disabled) {
+  background: var(--press);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* These fill a scrolling box, which would clip an outline drawn outside. */
+.prow:focus-visible,
+.step-row:focus-visible,
+.panel-tab:focus-visible,
+.panel-more:focus-visible,
+.panel-detail:focus-visible {
+  outline-offset: -2px;
+}
+
+.control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--control);
+  color: var(--dim);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+/* A row is a button as wide as its list. The chevron says so before hover. */
+.prow,
+.step-row {
+  position: relative;
+  display: grid;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  min-height: var(--row);
+  padding: 3px 26px 3px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+.prow:not(.prow-head)::after,
+.step-row::after {
+  content: "›";
+  content: "›" / "";
+  position: absolute;
+  right: 12px;
+  color: var(--dim);
+}
+
+.prow[data-current="true"] {
+  background: var(--current);
+}
+
+.prow[data-current="true"] .pcell:first-child {
+  color: var(--accent);
+}
+
+/* `button` keeps these above the hover rule: a selected row stays marked. */
+button.prow[aria-pressed="true"],
+button.step-row[aria-current],
+button.detail-side[aria-pressed="true"] {
+  background: var(--selected);
+}
+
+/* ── Header and banners ───────────────────────────────────────────────────── */
+
 #header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 16px;
-  padding: 10px 16px;
+  min-height: calc(var(--control) + 12px);
+  padding: 6px 16px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
 
 #header h1 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
 #meta {
   display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
+  gap: 16px;
+  min-width: 0;
   color: var(--dim);
-  font-size: 11px;
+  font-size: var(--text-small);
 }
 
 .meta-item {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-#banners:empty {
-  display: none;
+#progress {
+  margin-left: auto;
+  color: var(--dim);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+#open-file {
+  flex: none;
 }
 
 .banner {
   display: flex;
-  gap: 10px;
-  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--line);
-  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
-.banner-title {
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.banner-truncated,
-.banner-error,
-.banner-digest {
+.banner-alarm {
   background: #3d1418;
   color: #ffd7d5;
 }
 
-.banner-unknown,
-.banner-panels,
-.banner-malformed,
-.banner-digest-skipped {
+.banner-note {
   background: #2b2415;
   color: #f2cc60;
 }
+
+.banner-notice .banner-detail {
+  white-space: pre-line;
+}
+
+/* ── Stage ────────────────────────────────────────────────────────────────── */
 
 #layout {
   display: flex;
@@ -114,27 +259,40 @@ body {
   min-height: 0;
 }
 
+/* The gutter is reserved, so a scrollbar never changes the width the page is
+   fitted to. `safe` keeps the top of a tall page reachable. */
 #stage-wrap {
   position: relative;
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: grid;
-  place-items: center;
+  place-items: safe center;
   overflow: auto;
-  background: #05070a;
+  scrollbar-gutter: stable;
+  background: var(--well);
 }
 
+/* Sized to the scaled page by stage-fit.ts. */
 #stage {
+  overflow: hidden;
+}
+
+#stage .replayer-wrapper {
+  width: max-content;
   transform-origin: top left;
 }
 
+/* The recorded page brings its own colours, so it does not take the player's
+   dark scheme. */
 #stage iframe {
-  background: #fff;
   border: 0;
+  background: #fff;
+  color-scheme: normal;
 }
 
 #stage-empty {
-  max-width: 42ch;
+  padding: 0 16px;
   color: var(--dim);
   text-align: center;
 }
@@ -142,24 +300,61 @@ body {
 #dropzone {
   position: absolute;
   inset: 0;
-  display: grid;
+  display: none;
   place-content: center;
-  gap: 12px;
   justify-items: center;
-  background: rgba(5, 7, 10, 0.92);
+  gap: 12px;
+  padding: 16px;
   border: 1px dashed var(--line);
+  background: var(--well);
+}
+
+#dropzone p {
+  margin: 0;
+}
+
+#dropzone input {
+  max-width: 100%;
   color: var(--dim);
+  font: inherit;
+}
+
+#dropzone input::file-selector-button {
+  min-height: var(--control);
+  margin-right: 12px;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--raised);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
 }
 
 #dropzone.is-over {
   border-color: var(--accent);
-  color: var(--ink);
 }
 
+/* The drop area is for a player with no replay, and for a file held over one. */
+body[data-player-state="empty"] #dropzone,
+body[data-player-state="error"] #dropzone,
+#dropzone.is-over {
+  display: grid;
+}
+
+/* While an artifact loads these keep their place, so nothing moves when it is
+   ready. With no artifact there is nothing for them to hold. */
+body:is([data-player-state="boot"], [data-player-state="empty"], [data-player-state="error"])
+  :is(#panels, #steps-pane, #transport, #open-file, #meta) {
+  display: none;
+}
+
+/* ── Steps ────────────────────────────────────────────────────────────────── */
+
 #steps-pane {
-  width: 320px;
   display: flex;
   flex-direction: column;
+  width: 320px;
   border-left: 1px solid var(--line);
   background: var(--panel);
 }
@@ -168,59 +363,32 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
+  min-height: calc(var(--control) + 12px);
+  padding: 6px 12px;
   border-bottom: 1px solid var(--line);
-  font-weight: 600;
-}
-
-button,
-select {
-  background: #1f262e;
-  color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 4px 9px;
-  font: inherit;
-  cursor: pointer;
-}
-
-button:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 
 #steps {
   flex: 1;
-  overflow: auto;
+  min-height: 0;
   margin: 0;
   padding: 0;
+  overflow: auto;
   list-style: none;
 }
 
-li.step {
-  display: grid;
-  grid-template-columns: 2.2em 1fr auto auto;
-  gap: 8px;
-  align-items: baseline;
-  padding: 5px 12px;
-  border-bottom: 1px solid #1c232a;
-  cursor: pointer;
-}
-
-li.step:hover {
-  background: #1b2229;
-}
-
-li.step.is-current {
-  background: #1d2b3d;
-  box-shadow: inset 2px 0 0 var(--accent);
+.step-row {
+  grid-template-columns: 2.2em minmax(0, 1fr) 5.5em 4.5em;
 }
 
 .step-n,
 .step-t {
   color: var(--dim);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
+  font-size: var(--text-small);
+}
+
+.step-t {
+  text-align: right;
 }
 
 .step-tool {
@@ -230,13 +398,8 @@ li.step.is-current {
 }
 
 .step-verdict {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-li.step[data-ok="true"] .step-verdict {
-  color: var(--ok);
+  color: var(--dim);
+  font-size: var(--text-small);
 }
 
 li.step[data-ok="false"] .step-verdict {
@@ -247,39 +410,47 @@ li.step[data-ok="unknown"] .step-verdict {
   color: var(--warn);
 }
 
-li.step-empty {
-  display: block;
+.step-empty {
+  padding: 10px 12px;
   color: var(--dim);
-  cursor: default;
 }
 
+/* A fixed height, so its buttons stay under the pointer from step to step. */
 #step-detail {
-  border-top: 1px solid var(--line);
+  flex: none;
+  height: 11rem;
   padding: 8px 12px;
-  max-height: 34%;
+  border-top: 1px solid var(--line);
   overflow: auto;
-  font-size: 11px;
+  font-size: var(--text-small);
+}
+
+.detail-sides {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
 }
 
 .detail-row {
   display: grid;
-  grid-template-columns: 5.5em 1fr;
+  grid-template-columns: 5.5em minmax(0, 1fr);
   gap: 8px;
   padding: 2px 0;
 }
 
-.detail-label {
+.detail-label,
+.detail-empty {
   color: var(--dim);
 }
 
 .detail-value {
   overflow-wrap: anywhere;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--mono);
 }
 
-.detail-empty {
-  color: var(--dim);
-}
+/* ── Transport ────────────────────────────────────────────────────────────── */
 
 #transport {
   display: flex;
@@ -290,22 +461,26 @@ li.step-empty {
   background: var(--panel);
 }
 
-#clock,
-#progress {
+/* Wide enough for "Pause", so the strip does not move when playback starts. */
+#play-pause {
+  min-width: 5.5em;
+}
+
+#clock {
   color: var(--dim);
-  font-size: 11px;
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
 }
 
 #strip {
   position: relative;
   flex: 1;
-  height: 26px;
   min-width: 120px;
-  border: 1px solid var(--line);
+  height: var(--control);
   border-radius: 5px;
-  background: #10151a;
+  background: var(--inset);
   overflow: hidden;
   cursor: pointer;
 }
@@ -314,27 +489,36 @@ li.step-empty {
   position: absolute;
   top: 0;
   bottom: 0;
-  background: repeating-linear-gradient(135deg, #171d23, #171d23 4px, #10151a 4px, #10151a 8px);
+  background: repeating-linear-gradient(
+    135deg,
+    var(--panel),
+    var(--panel) 4px,
+    var(--inset) 4px,
+    var(--inset) 8px
+  );
 }
 
 .span-band {
   position: absolute;
   top: 0;
-  height: 4px;
+  height: 6px;
   background: var(--span);
-  opacity: 0.85;
 }
 
 .mark {
   position: absolute;
-  bottom: 3px;
+  bottom: 6px;
   width: 3px;
-  height: 15px;
-  padding: 0;
+  height: 20px;
   margin-left: -1px;
-  border: 0;
-  border-radius: 1px;
   background: var(--accent);
+}
+
+/* The mark is 3px wide and this is what the pointer has to hit. */
+.mark::after {
+  content: "";
+  position: absolute;
+  inset: -8px -4px;
 }
 
 .mark-assert-pass {
@@ -343,13 +527,13 @@ li.step-empty {
 
 .mark-assert-fail,
 .mark-action-failed {
+  height: 28px;
   background: var(--fail);
-  height: 19px;
 }
 
 .mark-unknown {
+  height: 10px;
   background: var(--warn);
-  height: 8px;
 }
 
 #playhead {
@@ -358,21 +542,8 @@ li.step-empty {
   bottom: 0;
   width: 2px;
   margin-left: -1px;
-  background: #fff;
+  background: var(--ink);
   pointer-events: none;
-}
-
-.control {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--dim);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-body[data-player-state="ready"] #dropzone {
-  display: none;
 }
 
 /* ── Panels: network / websockets / console / coverage ────────────────────── */
@@ -380,121 +551,120 @@ body[data-player-state="ready"] #dropzone {
 #panels {
   display: flex;
   flex-direction: column;
-  height: 40%;
-  min-height: 130px;
+  height: 45%;
+  min-height: 180px;
   border-top: 1px solid var(--line);
   background: var(--panel);
 }
 
-body:not([data-player-state="ready"]) #panels {
-  display: none;
-}
-
 #panel-tabs {
   display: flex;
-  gap: 4px;
-  padding: 6px 10px 0;
+  flex: none;
+  min-height: var(--control);
+  overflow-x: auto;
   border-bottom: 1px solid var(--line);
 }
 
 .panel-tab {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  border-bottom: 0;
-  border-radius: 5px 5px 0 0;
+  flex: none;
+  border: 0;
+  border-radius: 0;
   background: transparent;
+}
+
+.panel-tab[data-empty="true"] {
   color: var(--dim);
 }
 
-.panel-tab[aria-selected="true"] {
-  background: #1f262e;
-  color: var(--ink);
-  box-shadow: inset 0 2px 0 var(--accent);
-}
-
-.panel-tab[data-empty="true"] .panel-tab-count {
-  opacity: 0.5;
-}
-
-.panel-tab-count {
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  color: var(--dim);
+button.panel-tab[aria-selected="true"] {
+  background: var(--raised);
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 #panel-body {
   flex: 1;
   min-height: 0;
+}
+
+/* Each panel scrolls on its own, so a tab keeps its place. */
+.panel {
+  height: 100%;
   overflow: auto;
 }
 
-.panel[hidden] {
-  display: none;
+.panel-list {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 /* A manifest panel runs in a sandboxed frame that fills its tab. */
-.panel-sandboxed {
-  height: 100%;
-  min-height: 160px;
-}
-
 .panel-sandbox {
   display: block;
   width: 100%;
   height: 100%;
-  min-height: 160px;
   border: 0;
   background: var(--panel);
 }
 
-.banner-notice .banner-detail {
-  white-space: pre-line;
-}
-
 .panel-toolbar {
   display: flex;
-  gap: 10px;
-  padding: 6px 10px;
-  border-bottom: 1px solid #1c232a;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line-soft);
 }
 
-.panel-table {
-  display: flex;
-  flex-direction: column;
-  font-size: 11px;
+input.panel-filter {
+  width: 18em;
+  max-width: 100%;
+}
+
+/* Always rendered, so a count that changes never moves the rows. */
+.panel-status {
+  margin-left: auto;
+  color: var(--dim);
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
 }
 
-.prow {
+.panel-split {
   display: grid;
-  gap: 10px;
-  align-items: baseline;
-  width: 100%;
-  padding: 3px 10px;
-  border: 0;
-  border-bottom: 1px solid #1c232a;
-  border-radius: 0;
-  background: transparent;
-  text-align: left;
-  font: inherit;
-  color: inherit;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(14em, 26em);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "table detail";
 }
 
-.prow:hover {
-  background: #1b2229;
+.panel-table {
+  font-size: var(--text-small);
+}
+
+.panel-split > .panel-table {
+  grid-area: table;
+  overflow: auto;
+}
+
+/* First in the DOM so a keyboard user reaches it before the rows, placed to
+   the right by the grid. */
+.panel-detail {
+  grid-area: detail;
+  padding: 8px 12px;
+  border-left: 1px solid var(--line);
+  overflow: auto;
+  font-size: var(--text-small);
 }
 
 .prow-head {
   position: sticky;
   top: 0;
   z-index: 1;
+  border-bottom-color: var(--line);
   background: var(--panel);
   color: var(--dim);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  font-size: 10px;
-  cursor: default;
 }
 
 .pcell {
@@ -503,35 +673,41 @@ body:not([data-player-state="ready"]) #panels {
   white-space: nowrap;
 }
 
-.pcell[data-redacted] {
+.pcell[data-redacted],
+.pd-value[data-redacted],
+.pd-block[data-redacted] {
   color: var(--warn);
   font-style: italic;
 }
 
 .panel-note {
-  padding: 4px 10px;
+  padding: 6px 12px;
   color: var(--dim);
 }
 
+.panel-more {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--accent);
+  text-align: left;
+}
+
 .panel-empty {
-  padding: 16px;
-  max-width: 60ch;
+  padding: 16px 12px;
   color: var(--dim);
 }
 
 .panel-empty p {
   margin: 0 0 6px;
+  overflow-wrap: anywhere;
 }
 
 .pbadge {
   justify-self: start;
   padding: 0 6px;
   border-radius: 8px;
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  background: #22303c;
-  color: var(--dim);
 }
 
 .pbadge-unclosed {
@@ -544,45 +720,40 @@ body:not([data-player-state="ready"]) #panels {
   color: var(--fail);
 }
 
-.pbadge-ok {
-  background: #10281a;
-  color: var(--ok);
-}
-
 /* Network */
 
 .prow-net {
-  grid-template-columns: 4em minmax(6em, 1fr) 7em 6em 5em 4em;
+  grid-template-columns: 5em minmax(6em, 1fr) 9em 6em 6em 5em;
 }
 
 .prow-net[data-state="pending"] .pcell-status {
   color: var(--warn);
 }
 
-.prow-net[data-state="failed"],
-.prow-net[data-state="error"] {
+.prow-net:is([data-state="failed"], [data-state="error"]) {
   color: var(--fail);
 }
 
 /* WebSockets */
 
-.ws-conn {
-  border-bottom: 1px solid var(--line);
-}
-
 .prow-ws-head {
-  grid-template-columns: minmax(8em, 1fr) 4em 7em 12em;
-  color: var(--ink);
-}
-
-.prow-ws-head[data-state="open"] .pcell-state {
-  color: var(--ok);
+  grid-template-columns: minmax(6em, 1fr) 7em 12em 12em;
 }
 
 .prow-ws-frame {
-  grid-template-columns: 4em 8em minmax(0, 1fr);
-  padding-left: 22px;
+  grid-template-columns: 4em 10em minmax(0, 1fr);
+  padding-left: 28px;
   color: var(--dim);
+}
+
+.prow-ws-frame .pcell-dir {
+  display: flex;
+  gap: 8px;
+}
+
+.pcell-event {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .prow-ws-frame[data-dir="sent"] .pcell-dir {
@@ -603,35 +774,18 @@ body:not([data-player-state="ready"]) #panels {
   color: var(--fail);
 }
 
-.prow-console[data-source="page"] .pcell-level {
-  font-weight: 600;
-}
-
-/* Coverage */
-
-.cov-group {
-  border-bottom: 1px solid var(--line);
-}
+/* Coverage. The last column is for a badge, and is there without one too, so
+   the bars of every label share one scale. */
 
 .prow-cov-head {
-  grid-template-columns: minmax(6em, 14em) minmax(6em, 1fr) 8em 5em auto;
-  color: var(--ink);
-}
-
-.prow-cov-head[data-unclosed="true"] {
-  color: var(--warn);
-}
-
-.prow-cov-head[data-state="active"] {
-  background: #1d2b3d;
+  grid-template-columns: minmax(6em, 14em) minmax(6em, 1fr) 6em 5em 6em;
 }
 
 .cov-bar {
   position: relative;
   height: 8px;
-  align-self: center;
   border-radius: 4px;
-  background: #10151a;
+  background: var(--inset);
 }
 
 .cov-seg {
@@ -647,100 +801,36 @@ body:not([data-player-state="ready"]) #panels {
     135deg,
     var(--warn),
     var(--warn) 3px,
-    #10151a 3px,
-    #10151a 6px
+    var(--inset) 3px,
+    var(--inset) 6px
   );
 }
 
 .prow-cov-step {
   grid-template-columns: 4em minmax(0, 1fr) 5em;
-  padding-left: 22px;
+  padding-left: 28px;
   color: var(--dim);
 }
 
 .prow-cov-step[data-future="true"] {
-  opacity: 0.45;
+  opacity: 0.6;
 }
 
 .prow-cov-step[data-ok="false"] .pcell-verdict {
   color: var(--fail);
 }
 
-/* Panel filters, row state and the details pane (network and console) ───── */
-
-.panel-toolbar {
-  flex-wrap: wrap;
-  align-items: center;
-}
-
-/* The filters are the controls a reviewer reaches for, so they take the full
-   44px target. Rows stay dense on a pointer that can hit them, and grow on a
-   touch screen (below). */
-.panel-toolbar .panel-filter {
-  min-height: 44px;
-}
-
-input.panel-filter {
-  width: 18em;
-  max-width: 100%;
-  background: #1f262e;
-  color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 4px 9px;
-  font: inherit;
-}
-
-/* Always rendered, so a count that changes never moves the rows. */
-.panel-status {
-  margin-left: auto;
-  min-height: 1.45em;
-  color: var(--dim);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.panel-split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(14em, 26em);
-  grid-template-areas: "table detail";
-  align-items: start;
-}
-
-.panel-split > .panel-table {
-  grid-area: table;
-  min-width: 0;
-}
-
-/* First in the DOM so a keyboard user reaches it before the rows, placed to
-   the right by the grid. It keeps its place while the rows scroll. */
-.panel-detail {
-  grid-area: detail;
-  position: sticky;
-  top: 0;
-  min-width: 0;
-  min-height: 6em;
-  max-height: max(8em, calc(35vh - 2rem));
-  overflow: auto;
-  padding: 8px 12px;
-  border-left: 1px solid var(--line);
-  font-size: 11px;
-}
+/* The details pane */
 
 .pd-heading {
-  margin: 0 0 4px;
-  font-size: 12px;
-  font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .pd-title {
-  margin: 10px 0 4px;
+  margin: 12px 0 4px;
   color: var(--dim);
-  font-size: 10px;
+  font-size: var(--text-small);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
 }
 
 .pd-row {
@@ -758,13 +848,7 @@ input.panel-filter {
 .pd-value,
 .pd-block {
   overflow-wrap: anywhere;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-.pd-value[data-redacted],
-.pd-block[data-redacted] {
-  color: var(--warn);
-  font-style: italic;
+  font-family: var(--mono);
 }
 
 .pd-block {
@@ -773,9 +857,8 @@ input.panel-filter {
   max-height: 14em;
   overflow: auto;
   white-space: pre-wrap;
-  background: #10151a;
-  border: 1px solid var(--line);
   border-radius: 5px;
+  background: var(--inset);
 }
 
 .pd-note,
@@ -784,51 +867,8 @@ input.panel-filter {
   color: var(--dim);
 }
 
-/* The row open in the details pane, and the row the playhead is on. */
-.prow:active {
-  background: #243241;
-}
+/* ── The confirmation before a panel that is not part of browxai runs ─────── */
 
-.prow[aria-pressed="true"] {
-  background: #1d2b3d;
-}
-
-.prow[data-current="true"] {
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
-.prow:focus-visible,
-.panel-tab:focus-visible,
-.panel-filter:focus-visible,
-.panel-detail:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-@media (pointer: coarse) {
-  .prow:not(.prow-head),
-  .panel-tab {
-    min-height: 44px;
-    align-items: center;
-  }
-}
-
-@media (max-width: 700px) {
-  .panel-split {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      "detail"
-      "table";
-  }
-
-  .panel-detail {
-    position: static;
-    border-left: 0;
-    border-bottom: 1px solid var(--line);
-  }
-}
-
-/* The confirmation before a panel that is not part of browxai runs. */
 .panel-consent {
   width: min(560px, calc(100vw - 32px));
   padding: 20px;
@@ -845,6 +885,7 @@ input.panel-filter {
 .panel-consent-title {
   margin: 0 0 12px;
   font-size: 16px;
+  overflow-wrap: anywhere;
 }
 
 .panel-consent-text,
@@ -858,7 +899,7 @@ input.panel-filter {
 
 .panel-consent-facts {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 4px 12px;
   margin: 0 0 14px;
 }
@@ -878,13 +919,87 @@ input.panel-filter {
   gap: 10px;
 }
 
-.panel-consent-buttons button {
-  min-height: 44px;
-  min-width: 44px;
-  padding: 0 16px;
-}
+/* ── Narrow screens: one column, the page scrolls, the transport stays ────── */
 
-.panel-consent-buttons button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+@media (max-width: 800px) {
+  body {
+    height: auto;
+    min-height: 100%;
+  }
+
+  #header {
+    flex-wrap: wrap;
+    gap: 4px 16px;
+  }
+
+  #layout {
+    flex-direction: column;
+  }
+
+  #stage-col {
+    flex: none;
+  }
+
+  #stage-wrap {
+    flex: none;
+    height: 45vh;
+  }
+
+  #panels {
+    height: 28rem;
+  }
+
+  #steps-pane {
+    width: auto;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  #steps {
+    flex: none;
+    max-height: 24rem;
+  }
+
+  #transport {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    flex-wrap: wrap;
+  }
+
+  #strip {
+    order: -1;
+    flex-basis: 100%;
+  }
+
+  .panel-split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
+    grid-template-areas:
+      "table"
+      "detail";
+  }
+
+  .panel-detail {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  /* Type and size are in the details pane, and the kind is in the URL. */
+  .prow-net {
+    grid-template-columns: 4em minmax(0, 1fr) 6em 4em;
+  }
+
+  .prow-net > :is(:nth-child(4), :nth-child(5)),
+  .prow-ws-head > :nth-child(2) {
+    display: none;
+  }
+
+  .prow-ws-head {
+    grid-template-columns: minmax(0, 1fr) 10em 6em;
+  }
+
+  .prow-cov-head {
+    grid-template-columns: minmax(0, 1fr) 4em 4em 4em 5em;
+  }
 }

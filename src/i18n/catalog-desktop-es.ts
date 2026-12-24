@@ -105,6 +105,7 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "prompt.human.confirm.lead": "Tu respuesta se enviará al agente. Pulsa Escape para cancelar.",
   "prompt.human.choose.title": "Un agente de IA te pide elegir una opción",
   "prompt.human.choose.lead": "Tu elección se enviará al agente. Haz clic en Cancelar para omitir.",
+  "prompt.human.choose.placeholder": "Elige una opción",
   "prompt.human.input.title": "Un agente de IA te pide escribir una respuesta",
   "prompt.human.input.lead":
     "Lo que escribas se enviará al agente. Haz clic en Cancelar para omitir.",
@@ -139,7 +140,7 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "prompt.abandon.cancelled": "El agente canceló una solicitud de permiso.",
   "prompt.abandon.disconnected": "Una solicitud de permiso se cerró porque Browxai se desconectó.",
 
-  // 3. Settings: Apps that open without asking, Blocked Apps, Feature & Web Page Reading Sheets
+  // 3. Settings: Apps that open without asking, Blocked apps, Feature & Web Page Reading Sheets
   "settings.desktopApps.settingsPlace": "Ajustes > Apps de escritorio",
   "settings.desktopApps.allow.title": "Apps que se abren sin preguntar",
   "settings.desktopApps.allow.subtitle":
@@ -148,7 +149,6 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
     "Las demás apps también están permitidas, pero Browxai te pregunta antes. Las bloqueadas siguen bloqueadas.",
   "settings.desktopApps.allow.empty":
     "Aún no hay apps aquí. Browxai te pregunta antes de que un agente abra cualquier app. Añade una de confianza para evitarlo.",
-  "settings.desktopApps.allow.row": "{appName} se abre sin preguntar.",
   "settings.desktopApps.allow.riskTag": "Acceso amplio: {riskClass}",
   "settings.desktopApps.allow.stillAsksTag": "Sigue preguntando cada vez",
   "settings.desktopApps.allow.envTag": "Del entorno",
@@ -185,12 +185,20 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
     "Esto quita {count} apps de la lista. Browxai preguntará antes de que un agente las abra de nuevo.",
   "settings.desktopApps.allow.revokeAll.cancel": "Cancelar",
   "settings.desktopApps.allow.revokeAll.confirm": "Quitar todas",
+  "settings.desktopApps.default.tag": "Predeterminada",
+  "settings.desktopApps.default.title": "¿Usar {appName} por defecto?",
+  "settings.desktopApps.default.body": "Si un agente no indica una app, Browxai abre {appName}.",
+  "settings.desktopApps.default.restart":
+    "Browxai guarda esto y reinicia su servicio, lo que cierra todo lo que los agentes tengan abierto.",
+  "settings.desktopApps.default.button": "Usar por defecto",
+  "settings.desktopApps.default.confirm": "Usar por defecto",
+  "settings.desktopApps.default.confirmRestart": "Usar por defecto y reiniciar",
+  "settings.desktopApps.default.cancel": "Cancelar",
   "settings.desktopApps.ban.title": "Apps bloqueadas",
   "settings.desktopApps.ban.subtitle":
     "Los agentes de IA nunca pueden abrir estas apps y Browxai no te preguntará.",
   "settings.desktopApps.ban.empty":
     "Aún no hay apps bloqueadas. Añade cualquier app que no quieras que use la IA.",
-  "settings.desktopApps.ban.row": "{appName} está bloqueada para agentes de IA.",
   "settings.desktopApps.ban.envTag": "Del entorno",
   "settings.desktopApps.ban.builtInLine":
     "Browxai, Configuración del Sistema y pantallas de seguridad siempre están bloqueados.",
@@ -289,9 +297,6 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "prompt.desktop.persistSaved": "{appName} ahora se abre sin preguntar.",
   "prompt.desktop.alwaysUsed": "Un agente de IA abrió {appName} sin preguntar (está en tu lista).",
   "prompt.desktop.alwaysUsed.action": "Abrir Ajustes",
-  "prompt.desktop.cooldown": "Solicitudes para {appName} en pausa {minutes} min tras 3 rechazos.",
-  "prompt.desktop.banned": "Se impidió que un agente de IA abriera {appName}.",
-  "prompt.desktop.self": "Se impidió que un agente de IA abriera el propio Browxai.",
 
   // 5. Agent-Visible Refusal & Warning Text
   "agent.desktop.needsPerson":

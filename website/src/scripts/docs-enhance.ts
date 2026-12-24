@@ -1,23 +1,33 @@
 // Progressive enhancement for docs pages. Without JS the page reads the same.
-// 1. Inline code that holds a command or a BROWX_* name copies on click, and on
-//    Enter or Space when it is a tab stop (see FOCUS_LIMIT). The "Copied" bubble
-//    is a ::after (see brand-docs-parts.css), so nothing reflows.
+// 1. Inline code marked by rehype-copyable-code copies on click, and on Enter or
+//    Space when it is a tab stop (see FOCUS_LIMIT). The result shows in a ::after
+//    over the chip (see brand-docs-parts.css), so nothing reflows.
 // 2. A table that scrolls sideways becomes focusable, so a keyboard can scroll it.
 //    A table of short cells wraps on phone widths instead: rehype-table-wrap
 //    marks it at build time (see brand-docs.css), so nothing shifts after load.
 // The work runs when the main thread is idle. The tool reference holds 15k nodes,
 // and doing it before first input blocked the page for over a second.
-// BROWX_NAME and BROWX_NAME=value both copy. A value with a placeholder or an
-// ellipsis is not a command, so it stays plain.
-const COMMAND = /^(?:(?:browxai|npx|pnpm|npm) \S|BROWX_[A-Z0-9_]+(?:=[^\s<…]+)?$)/;
-const SKIP = "a, pre, summary, h1, h2, h3, h4, h5, h6";
-// Landing cards sit in a .not-content block but hold real commands.
-const skipped = (el: HTMLElement) =>
-  Boolean(el.closest(SKIP)) ||
-  (Boolean(el.closest(".not-content")) && !el.closest(".browx-card-text"));
+const text =
+  document.documentElement.lang === "es"
+    ? {
+        hint: "Haz clic para copiar",
+        copied: "Copiado",
+        failed: "Error al copiar",
+        failedStatus: "Error al copiar. El texto quedó seleccionado, pulsa Ctrl+C o Cmd+C.",
+        table: "Tabla",
+        of: "de",
+      }
+    : {
+        hint: "Click to copy",
+        copied: "Copied",
+        failed: "Copy failed",
+        failedStatus: "Copy failed. The text is selected, press Ctrl+C or Cmd+C.",
+        table: "Table",
+        of: "of",
+      };
 
 const live = document.createElement("div");
-live.className = "browx-sr-only";
+live.className = "sr-only";
 live.setAttribute("role", "status");
 document.body.append(live);
 
@@ -27,11 +37,10 @@ const flash = (el: HTMLElement, state: "copied" | "failed") => {
   window.clearTimeout(timer);
   if (active && active !== el) delete active.dataset.copyState;
   active = el;
+  el.dataset.copyLabel = text[state];
   el.dataset.copyState = state;
   live.textContent =
-    state === "copied"
-      ? `Copied ${el.textContent}`
-      : "Copy failed. The text is selected, press Ctrl+C or Cmd+C.";
+    state === "copied" ? `${text.copied}: ${el.textContent?.trim()}` : text.failedStatus;
   const ms = state === "copied" ? 1600 : 4000;
   timer = window.setTimeout(() => {
     delete el.dataset.copyState;
@@ -58,10 +67,8 @@ const copy = async (el: HTMLElement) => {
 // without the tab stops, and keyboard users copy from the block buttons.
 const FOCUS_LIMIT = 60;
 const FOCUS_MAX_CHARS = 80;
-const focusable = (el: HTMLElement, text: string) =>
-  text.length < FOCUS_MAX_CHARS && Boolean(el.closest("p, li, td, th"));
-
-// A command this short fits a 320px column on one line, so it never wraps.
+const focusable = (el: HTMLElement) =>
+  (el.textContent?.trim().length ?? 0) < FOCUS_MAX_CHARS && Boolean(el.closest("p, li, td, th"));
 
 const enhance = () => {
   // A page-outline entry is cut to one line in CSS; the title keeps the full text.
@@ -69,16 +76,12 @@ const enhance = () => {
     a.title = a.textContent?.trim() ?? "";
   });
 
-  const copyable = [...document.querySelectorAll<HTMLElement>(".sl-markdown-content code")].filter(
-    (el) => COMMAND.test(el.textContent?.trim() ?? "") && !skipped(el),
-  );
-  const focusCount = copyable.filter((el) => focusable(el, el.textContent?.trim() ?? "")).length;
+  const copyable = [...document.querySelectorAll<HTMLElement>("code.browx-copyable")];
+  const tabStops = copyable.filter(focusable).length <= FOCUS_LIMIT;
 
   copyable.forEach((el) => {
-    const text = el.textContent?.trim() ?? "";
-    el.classList.add("browx-copyable");
-    el.title = "Click to copy";
-    if (focusCount <= FOCUS_LIMIT && focusable(el, text)) {
+    el.title = text.hint;
+    if (tabStops && focusable(el)) {
       el.tabIndex = 0;
       el.setAttribute("role", "button");
       el.addEventListener("keydown", (e) => {
@@ -89,12 +92,12 @@ const enhance = () => {
     }
     el.addEventListener("click", () => {
       const picked = window.getSelection()?.toString().trim();
-      if (!picked || picked === text) void copy(el);
+      if (!picked || picked === el.textContent?.trim()) void copy(el);
     });
   });
 
   // The accessible name of a scrollable table is its nearest preceding heading, so
-  // a screen reader lists "Environment variables table" and not N identical stops.
+  // a screen reader lists "Table: Environment variables" and not N identical stops.
   // A second table under the same heading gets "(2 of 2)" style numbering.
   // One pass in document order pairs each table with its nearest preceding heading.
   const tables: HTMLElement[] = [];
@@ -117,9 +120,9 @@ const enhance = () => {
   byHeading.forEach((group, h) => {
     const base = h?.textContent?.trim();
     group.forEach((table, i) => {
-      if (!base) return labels.set(table, "Scrollable table");
-      const n = group.length > 1 ? ` (${i + 1} of ${group.length})` : "";
-      labels.set(table, `${base} table${n}`);
+      if (!base) return labels.set(table, text.table);
+      const n = group.length > 1 ? ` (${i + 1} ${text.of} ${group.length})` : "";
+      labels.set(table, `${text.table}: ${base}${n}`);
     });
   });
 
@@ -129,7 +132,7 @@ const enhance = () => {
       // No role override: the table keeps its table semantics.
       for (const [name, value] of [
         ["tabindex", "0"],
-        ["aria-label", labels.get(table) ?? "Scrollable table"],
+        ["aria-label", labels.get(table) ?? text.table],
       ]) {
         if (scrolls) table.setAttribute(name, value);
         else table.removeAttribute(name);

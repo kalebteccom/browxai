@@ -52,7 +52,7 @@
 //   swiftc -O -target arm64-apple-macos12.0 -parse-as-library -lbsm \
 //     macos/launcher/status-model.swift macos/launcher/status-icon.swift \
 //     macos/launcher/status-popover-model.swift macos/launcher/status-popover.swift \
-//     macos/launcher/status-companion-model.swift macos/launcher/status-onboarding-model.swift \
+//     macos/launcher/status-companion-model.swift \
 //     macos/launcher/status-mcp-model.swift macos/launcher/status-mcp-config.swift \
 //     macos/launcher/status-mcp-runner.swift macos/launcher/status-mcp-json-model.swift \
 //     macos/launcher/status-mcp-json-io.swift macos/desktop-helper/peer-auth.swift \
@@ -679,13 +679,21 @@ enum StatusModelCheck {
         check(readyRows.contains { $0.action == .daemonStop && $0.enabled }, "running daemon shows Stop")
         check(readyRows.contains { $0.action == .daemonRestart && $0.enabled }, "running daemon shows Restart")
         check(!readyRows.contains { $0.action == .daemonStart }, "running daemon hides Start")
-        check(readyRows.contains { $0.action == .loginItemUnregister && $0.enabled }, "enabled login item shows Disable")
-        check(!readyRows.contains { $0.action == .startHelper }, "running helper hides Start Helper")
-        check(readyRows.contains { $0.action == .stopHelper && $0.enabled }, "running helper shows Stop Helper")
+        check(readyRows.contains { $0.action == .loginItemUnregister && $0.enabled }, "enabled login item can be turned off")
+        let loginRow = readyRows.first { $0.action == .loginItemUnregister }
+        check(loginRow?.title == "Start at login" && loginRow?.isChecked == true, "menu: Start at login is one checked row")
+        check(readyRows.filter { $0.title.contains("Start at login") }.count == 1, "menu: Start at login shows once")
+        check(readyRows.allSatisfy { !$0.title.lowercased().contains("login item") }, "menu: one name for Start at login")
+        check(
+            buildStatusMenuRows(readySnapshot, pendingAction: .loginItemUnregister, homeDirectory: "/Users/alice")
+                .contains { $0.title == "Turning off Start at login..." && !$0.enabled },
+            "menu: pending Start at login shows a disabled progress title")
+        check(!readyRows.contains { $0.action == .startHelper }, "running helper hides Start helper")
+        check(readyRows.contains { $0.action == .stopHelper && $0.enabled }, "running helper shows Stop helper")
         check(
             buildStatusMenuRows(readySnapshot, pendingAction: .stopHelper, homeDirectory: "/Users/alice")
-                .contains { $0.title == "Stopping Helper..." && !$0.enabled },
-            "pending Stop Helper shows a disabled progress title")
+                .contains { $0.title == "Stopping helper..." && !$0.enabled },
+            "pending Stop helper shows a disabled progress title")
         check(!readyRows.contains { $0.action == .requestPermissions }, "all-granted helper hides Request Permissions")
         check(readyRows.contains { $0.action == .openAccessibilitySettings }, "shows Open Accessibility Settings")
         check(readyRows.contains { $0.action == .openScreenRecordingSettings }, "shows Open Screen Recording Settings")
@@ -694,23 +702,23 @@ enum StatusModelCheck {
         let busyRows = buildStatusMenuRows(
             readySnapshot,
             pendingAction: .daemonRestart,
-            feedback: ActionFeedback(message: "Daemon restarted"),
+            feedback: ActionFeedback(message: "Service restarted"),
             homeDirectory: "/Users/alice"
         )
         check(
-            busyRows.contains { $0.title == "Restarting Daemon..." && !$0.enabled },
+            busyRows.contains { $0.title == "Restarting service..." && !$0.enabled },
             "pending restart disables row with progress title"
         )
         check(
-            busyRows.contains { $0.title == "Stop Daemon" && !$0.enabled },
+            busyRows.contains { $0.title == "Stop service" && !$0.enabled },
             "other blocking actions disabled while busy"
         )
         check(
-            busyRows.contains { $0.title == "Status: Daemon restarted" && !$0.enabled },
+            busyRows.contains { $0.title == "Status: Service restarted" && !$0.enabled },
             "inline feedback row displays last action result"
         )
 
-        // Helper running + permissions missing shows Request Permissions, hides Start Helper
+        // Helper running + permissions missing shows Request Permissions, hides Start helper
         let missingPermSnapshot = StatusSnapshot(
             daemon: .stopped,
             loginItem: .requiresApproval,
@@ -732,15 +740,17 @@ enum StatusModelCheck {
         check(!missingPermRows.contains { $0.action == .daemonStop }, "stopped daemon hides Stop")
         check(
             missingPermRows.contains { $0.action == .openLoginItemsSettings && $0.enabled },
-            "requiresApproval shows Open Login Items Settings"
+            "requiresApproval shows Open Login Items"
         )
+        check(missingPermRows.contains { $0.title == "Start at login: Needs your approval" }, "menu: approval state names Start at login")
+        check(missingPermRows.contains { $0.title == "Turn off Start at login" && $0.enabled }, "menu: an unapproved agent can still be turned off")
         check(
-            missingPermRows.contains { $0.action == .requestPermissions && $0.enabled },
-            "missing permissions shows Request Accessibility / Screen Recording"
+            missingPermRows.contains { $0.title == "Allow Screen Recording" && $0.action == .requestPermissions && $0.enabled },
+            "missing permissions names the one to allow"
         )
-        check(!missingPermRows.contains { $0.action == .startHelper }, "running helper hides Start Helper")
+        check(!missingPermRows.contains { $0.action == .startHelper }, "running helper hides Start helper")
 
-        // Helper not running + macOS 12 shows Start Helper & no dead launchctl hint
+        // Helper not running + macOS 12 shows Start helper & no dead launchctl hint
         let coldStartMac12 = StatusSnapshot(
             daemon: .stopped,
             loginItem: .unsupportedMacOS12,
@@ -751,8 +761,8 @@ enum StatusModelCheck {
             daemonSocketPath: "/tmp/browxai.sock"
         )
         let coldRows = buildStatusMenuRows(coldStartMac12, homeDirectory: "/Users/alice")
-        check(coldRows.contains { $0.action == .startHelper && $0.enabled }, "not-running helper shows Start Helper")
-        check(!coldRows.contains { $0.action == .stopHelper }, "not-running helper hides Stop Helper")
+        check(coldRows.contains { $0.action == .startHelper && $0.enabled }, "not-running helper shows Start helper")
+        check(!coldRows.contains { $0.action == .stopHelper }, "not-running helper hides Stop helper")
         check(!coldRows.contains { $0.action == .requestPermissions }, "not-running helper hides Request Permissions")
         check(
             !coldRows.contains { $0.title.contains("launchctl") },
@@ -835,8 +845,8 @@ enum StatusModelCheck {
         check(popHealthy.footer == "Version 1.2.3 (Node 26.0.0)", "popover: footer shows app and node version")
         check(
             popHealthy.rows.map { $0.title }
-                == ["Background service", "Desktop helper", "Accessibility", "Screen Recording", "Start at login"],
-            "popover: row order")
+                == ["Desktop helper", "Accessibility", "Screen Recording", "Start at login"],
+            "popover: row order, with the service in the header only")
         check(popHealthy.rows.filter { $0.action != .none }.map { $0.action } == [.stopHelper, .loginItemUnregister],
             "popover: healthy offers the helper Stop and the login item toggle")
         check(
@@ -870,9 +880,9 @@ enum StatusModelCheck {
             "popover: unregistered login item renders as an off switch")
         check(
             buildPopoverModel(popSnap(login: .requiresApproval)).rows.last?.control == .button,
-            "popover: login item needing approval keeps its Open Settings button")
+            "popover: login item needing approval keeps its button")
         check(
-            popHealthy.rows.first { $0.title == "Background service" }?.control == .button,
+            popHealthy.rows.first { $0.title == "Accessibility" }?.control == .button,
             "popover: other rows default to a button control")
         check(buildPopoverModel(popSnap(daemon: .unknown("x"))).health == .attention, "popover: unknown daemon needs attention")
         check(
@@ -885,6 +895,27 @@ enum StatusModelCheck {
         check(!popBusy.serviceToggleEnabled, "popover: switch disabled while an action runs")
         check(popBusy.rows.first { $0.title == "Desktop helper" }?.actionTitle == "Starting...", "popover: pending helper title")
         check(popBusy.rows.allSatisfy { !$0.actionEnabled || $0.action == .openLoginItemsSettings }, "popover: buttons disabled while busy")
+        let popStarting = buildPopoverModel(
+            popSnap(daemon: .stopped, login: .notRegistered, helper: .notRunning), pendingAction: .daemonStart)
+        check(popStarting.serviceOn && !popStarting.serviceToggleEnabled, "popover: the switch stays on, disabled, while the service starts")
+        let popStopping = buildPopoverModel(popSnap(), pendingAction: .daemonStop)
+        check(!popStopping.serviceOn && popStopping.serviceToggleAction == .daemonStop, "popover: the switch stays off while the service stops")
+        let popLoginOn = buildPopoverModel(popSnap(login: .notRegistered), pendingAction: .loginItemRegister)
+            .rows.first { $0.title == "Start at login" }
+        check(
+            popLoginOn?.control == .toggle(isOn: true) && popLoginOn?.detail == "Turning on..." && popLoginOn?.actionEnabled == false,
+            "popover: Start at login says it is turning on")
+        check(visibleFeedback(nil, pendingAction: nil) == nil, "feedback: nothing to say when idle")
+        check(
+            visibleFeedback(ActionFeedback(message: ""), pendingAction: .capabilityWrite)?.message == "Saving the change...",
+            "feedback: a running action says what it does")
+        check(
+            visibleFeedback(ActionFeedback(message: "Saved"), pendingAction: .capabilityWrite)?.message == "Saved",
+            "feedback: a reported line wins over the progress line")
+        check(
+            PendingAction.daemonRestart.holdsQuit && PendingAction.capabilityWrite.holdsQuit
+                && !PendingAction.reload.holdsQuit && !PendingAction.capabilityAuthentication.holdsQuit,
+            "quit: waits for a restart and a write only")
         check(popBusy.feedback == nil, "popover: empty feedback is dropped")
         check(
             buildPopoverModel(popSnap(), feedback: ActionFeedback(message: "Copied")).feedback == "Copied",
@@ -1269,34 +1300,11 @@ enum StatusModelCheck {
         check(settingsModel.buttons[2].action == .copyText(settingsModel.diagnostics), "settings: diagnostics copy payload")
         check(settingsModel.diagnostics.hasPrefix("Browxai 1.2.3 (Node 26.0.0)\nmacOS Version 14.5 (Build X)"), "diagnostics: header lines")
         check(settingsModel.diagnostics.contains("Screen Recording: Not allowed"), "diagnostics: permission state")
+        check(settingsModel.diagnostics.contains("Background service: Running (PID "), "diagnostics: service state")
         check(settingsModel.diagnostics.contains("Socket: /tmp/browxai.sock"), "diagnostics: socket line")
         check(releaseNotesURLString.hasPrefix("https://"), "release notes URL is https")
 
-        // First-run welcome model (macos/launcher/status-onboarding-model.swift)
-        check(OnboardingStep.allCases.map { $0.title } == ["Welcome to Browxai", "Set up Browxai", "You're all set"], "onboarding: step titles")
-        check(OnboardingStep.welcome.previous == nil && OnboardingStep.done.next == nil, "onboarding: step bounds")
-        check(OnboardingStep.welcome.next == .setup && OnboardingStep.done.previous == .setup, "onboarding: step order")
-        check(OnboardingStep.setup.position == "2 of 3", "onboarding: step position")
-        check(shouldShowOnboarding(completedFlag: false) && !shouldShowOnboarding(completedFlag: true), "onboarding: shown once")
         check(onboardingCompletedDefaultsKey.hasPrefix("com.kalebtec.browxai."), "onboarding: defaults key namespace")
-
-        let onbReady = buildOnboardingSetup(popSnap())
-        check(onbReady.requiredReady, "onboarding: running with grants is ready")
-        check(onbReady.summary == "Everything Browxai needs is on.", "onboarding: ready summary")
-        check(onboardingPrimaryTitle(.setup, setup: onbReady) == "Continue", "onboarding: ready primary title")
-        let onbMissing = buildOnboardingSetup(compSnap)
-        check(!onbMissing.requiredReady, "onboarding: missing permission is not ready")
-        check(onboardingPrimaryTitle(.setup, setup: onbMissing) == "Continue anyway", "onboarding: not ready primary title")
-        check(onboardingPrimaryTitle(.welcome, setup: nil) == "Get started" && onboardingPrimaryTitle(.done, setup: nil) == "Finish", "onboarding: other primary titles")
-        let onbStopped = buildOnboardingSetup(popSnap(daemon: .stopped, helper: .notRunning))
-        check(!onbStopped.requiredReady, "onboarding: stopped service is not ready")
-        check(onbStopped.rows.first { $0.title == "Background service" }?.action == .daemonStart, "onboarding: service row offers Start when stopped")
-        check(onbStopped.summary == "Start the background service first.", "onboarding: stopped summary")
-        check(onbReady.rows.first { $0.title == "Background service" }?.action == MenuRow.Action.none, "onboarding: running service row has no button")
-        check(
-            buildOnboardingSetup(popSnap(daemon: .stopped, helper: .notRunning), pendingAction: .daemonStart)
-                .rows.first { $0.title == "Background service" }?.actionEnabled == false,
-            "onboarding: Start disabled while starting")
 
         // MCP client integration (status-mcp-model.swift, status-mcp-config.swift, status-mcp-runner.swift)
         let w = "/Applications/Browxai.app/Contents/Resources/bin/browxai"
@@ -1329,7 +1337,7 @@ enum StatusModelCheck {
             confirm.body.contains("'/Users/a b/.local/bin/claude' mcp add --scope user browxai -- " + w + " bridge")
                 && confirm.body.contains("~/.claude.json"),
             "mcp confirm: exact command and file")
-        check(confirm.body.contains("The entry runs browxai bridge, so Claude Code uses the Browxai daemon"), "mcp confirm: add names the bridge")
+        check(confirm.body.contains("The entry runs browxai bridge, so Claude Code uses the Browxai service"), "mcp confirm: add names the bridge")
         let updConfirm = mcpConfirmationText(
             client: .codex, operation: .update, binaryPath: "/b/codex",
             steps: mcpArgvSteps(client: .codex, operation: .update, wrapperPath: w)!)
@@ -1519,7 +1527,7 @@ enum StatusModelCheck {
             detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: cardW, configuredArgs: ["bridge"])],
             wrapperPath: cardW, pendingAction: nil)
         check(cards1[0].headline == "Connected" && cards1[0].buttons.map { $0.title } == ["Remove"], "mcp cards: connected offers Remove")
-        check(cards1[0].detail.contains("browxai bridge"), "mcp cards: connected names the bridge")
+        check(cards1[0].detail == "Set up in \(McpClient.claudeCode.configFileLabel).", "mcp cards: connected names the config file")
         check(cards1[1].headline == "Not found" && cards1[1].buttons.isEmpty, "mcp cards: missing client has no button")
         let cardsOld = buildMcpClientCards(
             detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: cardW)],
@@ -1529,8 +1537,16 @@ enum StatusModelCheck {
         check(cardsOld[0].detail.contains("ignores the Capabilities pane") && cardsOld[0].detail.contains("restart Claude Code"), "mcp cards: the older entry says why and what next")
         let cardsBusy = buildMcpClientCards(
             detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil)],
-            wrapperPath: cardW, pendingAction: .mcpOperation)
+            wrapperPath: cardW, pendingAction: .mcpOperation(.claudeCode, .add))
         check(cardsBusy[0].buttons[0].enabled == false && cardsBusy[0].buttons[0].title == "Connecting...", "mcp cards: disabled while an operation runs")
+        let cardsRemoving = buildMcpClientCards(
+            detections: [
+                McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil),
+                McpClientDetection(client: .codex, binaryPath: "/b/codex", configuredCommand: "/other/browxai"),
+            ], wrapperPath: cardW, pendingAction: .mcpOperation(.codex, .remove))
+        check(cardsRemoving[0].buttons.map { $0.title } == ["Connect"], "mcp cards: another client's operation is not shown here")
+        check(cardsRemoving[1].buttons.map { $0.title } == ["Update", "Removing..."], "mcp cards: only the pressed button shows progress")
+        check((cardsRemoving[0].buttons + cardsRemoving[1].buttons).allSatisfy { !$0.enabled }, "mcp cards: every button waits for the operation")
         let cardsNoWrapper = buildMcpClientCards(
             detections: [McpClientDetection(client: .claudeCode, binaryPath: "/b/claude", configuredCommand: nil)],
             wrapperPath: nil, pendingAction: nil)
@@ -1687,7 +1703,7 @@ enum StatusModelCheck {
             wrapperPath: cardW, pendingAction: nil)
         check(jcardsOld[0].headline == "Runs its own server" && jcardsOld[0].buttons.map { $0.action } == [.mcpJsonOperation(.claudeDesktop, .update), .mcpJsonOperation(.claudeDesktop, .remove)], "json cards: the older entry is offered Update")
         check(jcardsOld[0].detail.contains("backup"), "json cards: the update names the backup")
-        check(mcpClientsFooter.contains("browxai bridge") && !mcpClientsFooter.contains("\u{2014}"), "mcp footer: names the bridge, no em dash")
+        check(mcpClientsFooter.contains("switches in Capabilities") && mcpClientsFooter.contains("ends their open sessions") && !mcpClientsFooter.contains("\u{2014}"), "mcp footer: names the switches and the restart, no em dash")
         let jcardsOther = buildMcpJsonClientCards(
             detections: [
                 McpJsonDetection(client: .claudeDesktop, installed: true, file: .unreadable("The file is not valid JSON.")),
@@ -1695,8 +1711,8 @@ enum StatusModelCheck {
             ], wrapperPath: cardW, pendingAction: nil)
         check(jcardsOther[0].headline == "Config can't be changed" && jcardsOther[0].buttons.isEmpty && jcardsOther[0].detail.contains("not valid JSON"), "json cards: unreadable config offers nothing to click")
         check(jcardsOther[1].headline == "Not found" && jcardsOther[1].buttons.isEmpty, "json cards: missing client")
-        let jcardsBusy = buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: cardW, pendingAction: .mcpOperation)
-        check(jcardsBusy[1].buttons[0].enabled == false, "json cards: disabled while an operation runs")
+        let jcardsBusy = buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: cardW, pendingAction: .mcpJsonOperation(.cursor, .add))
+        check(jcardsBusy[1].buttons[0].title == "Connecting..." && jcardsBusy[1].buttons[0].enabled == false, "json cards: disabled while an operation runs")
         check(buildMcpJsonClientCards(detections: [McpJsonDetection(client: .cursor, installed: true, file: .absent)], wrapperPath: nil, pendingAction: nil)[1].buttons[0].enabled == false, "json cards: no launcher disables Connect")
 
         // Accessibility action outcome (macos/desktop-helper/ax-action-model.swift)

@@ -29,7 +29,8 @@
 
 import type { CaptureTier } from "../../schema.js";
 import type { EventIndex, EventRange, EventSource } from "./event-index.js";
-import { el, emptyState } from "./panel-ui.js";
+import { el, moveIndex } from "../dom.js";
+import { emptyState } from "./panel-ui.js";
 
 export interface PanelApi extends EventSource {
   /** The capture tier the manifest declares, when the host knows it. A panel
@@ -51,10 +52,6 @@ export interface PanelDef {
    *  hand it. Declaring them is what keeps a panel from reading the parts of
    *  the log that are none of its business. */
   eventTypes: readonly string[];
-  /** The type whose count the tab badge shows. Defaults to every declared type
-   *  summed, which is wrong for a panel whose rows are one type and whose other
-   *  types are context (coverage reads results to fill a span). */
-  countType?: string;
   mount(container: HTMLElement, api: PanelApi): void;
   /** Release what `mount` took outside the container, such as a window
    *  listener. The host calls it when the artifact the panel was mounted for is
@@ -82,6 +79,11 @@ export interface PanelHostOptions {
   panels: readonly PanelDef[];
   seekTo: (t: number) => void;
   tier?: CaptureTier;
+  /** The tab to open. A panel with this id can also arrive later through `add`,
+   *  and it opens then, unless the reviewer picked a tab first. */
+  open?: string | undefined;
+  /** The reviewer picked a tab. */
+  onOpen?: (id: string) => void;
 }
 
 interface Mounted {
@@ -92,13 +94,6 @@ interface Mounted {
   /** The playhead the panel last rendered, so selecting it is a no-op when it
    *  is already current. */
   renderedAt: number | undefined;
-}
-
-function countFor(index: EventIndex, def: PanelDef): number {
-  if (def.countType !== undefined) return index.count(def.countType);
-  let total = 0;
-  for (const type of def.eventTypes) total += index.count(type);
-  return total;
 }
 
 /** A panel reads the log only through the types it declared. An undeclared type
@@ -121,16 +116,19 @@ function guard(entry: Mounted, what: string, run: () => void): void {
   }
 }
 
-function makeTab(def: PanelDef, count: number): HTMLElement {
-  const tab = el("button", "panel-tab");
+/** An empty tab stays in the bar, dimmed, so a reviewer sees which ones hold
+ *  something without opening each. */
+function makeTab(def: PanelDef, empty: boolean): HTMLElement {
+  const tab = el("button", "panel-tab", def.title);
   (tab as HTMLButtonElement).type = "button";
   tab.dataset.panelId = def.id;
-  tab.dataset.count = String(count);
-  tab.dataset.empty = String(count === 0);
+  tab.dataset.empty = String(empty);
+  if (empty) tab.title = "Nothing recorded";
+  tab.id = `panel-tab-${def.id}`;
+  tab.tabIndex = -1;
   tab.setAttribute("role", "tab");
   tab.setAttribute("aria-selected", "false");
-  tab.append(el("span", "panel-tab-title", def.title));
-  tab.append(el("span", "panel-tab-count", count === 0 ? "0" : String(count)));
+  tab.setAttribute("aria-controls", `tabpanel-${def.id}`);
   return tab;
 }
 
@@ -138,6 +136,7 @@ export function mountPanels(opts: PanelHostOptions): PanelHost {
   const mounted: Mounted[] = [];
   let current = 0;
   let playhead = 0;
+  let wanted = opts.open;
 
   const notify = (entry: Mounted): void => {
     if (entry.renderedAt === playhead) return;
@@ -154,6 +153,8 @@ export function mountPanels(opts: PanelHostOptions): PanelHost {
     for (const [i, entry] of mounted.entries()) {
       const active = i === current;
       entry.tab.setAttribute("aria-selected", String(active));
+      // One stop in the tab order. The arrow keys move between tabs.
+      entry.tab.tabIndex = active ? 0 : -1;
       entry.section.hidden = !active;
     }
     const entry = mounted[current];
@@ -162,11 +163,13 @@ export function mountPanels(opts: PanelHostOptions): PanelHost {
 
   const add = (def: PanelDef): void => {
     if (mounted.some((m) => m.def.id === def.id)) return;
-    const count = countFor(opts.index, def);
-    const tab = makeTab(def, count);
+    const tab = makeTab(def, !def.eventTypes.some((type) => opts.index.count(type) > 0));
     const section = el("section", `panel panel-${def.id}`);
     section.dataset.panelId = def.id;
+    // Not `panel-`: a manifest panel can be called "tabs" or "body".
+    section.id = `tabpanel-${def.id}`;
     section.setAttribute("role", "tabpanel");
+    section.setAttribute("aria-labelledby", tab.id);
     section.hidden = true;
     const entry: Mounted = { def, tab, section, listeners: [], renderedAt: undefined };
     mounted.push(entry);
@@ -182,15 +185,28 @@ export function mountPanels(opts: PanelHostOptions): PanelHost {
         onSeek: (handler) => entry.listeners.push(handler),
       }),
     );
-    if (mounted.length === 1) select(def.id);
+    if (mounted.length === 1 || def.id === wanted) select(def.id);
   };
 
   for (const def of opts.panels) add(def);
 
+  const pick = (id: string): void => {
+    wanted = undefined;
+    select(id);
+    opts.onOpen?.(id);
+  };
   const onTabClick = (ev: Event): void => {
     const tab = (ev.target as HTMLElement | null)?.closest<HTMLElement>(".panel-tab");
     const id = tab?.dataset.panelId;
-    if (id !== undefined) select(id);
+    if (id !== undefined) pick(id);
+  };
+  const onTabKey = (ev: KeyboardEvent): void => {
+    const next = moveIndex(ev.key, current, mounted.length, "horizontal");
+    const entry = next === undefined ? undefined : mounted[next];
+    if (!entry) return;
+    ev.preventDefault();
+    pick(entry.def.id);
+    entry.tab.focus();
   };
   const onBodyClick = (ev: Event): void => {
     const node = (ev.target as HTMLElement | null)?.closest<HTMLElement>("[data-t]");
@@ -200,10 +216,12 @@ export function mountPanels(opts: PanelHostOptions): PanelHost {
     if (Number.isFinite(ms)) opts.seekTo(ms);
   };
   opts.tabs.addEventListener("click", onTabClick);
+  opts.tabs.addEventListener("keydown", onTabKey);
   opts.body.addEventListener("click", onBodyClick);
 
   const dispose = (): void => {
     opts.tabs.removeEventListener("click", onTabClick);
+    opts.tabs.removeEventListener("keydown", onTabKey);
     opts.body.removeEventListener("click", onBodyClick);
     for (const entry of mounted) {
       try {

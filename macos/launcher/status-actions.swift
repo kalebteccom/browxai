@@ -89,7 +89,7 @@ func performDaemonStop(label: String = pinnedAgentLabel) -> String {
         return "Stop refused (unexpected agent label)"
     }
     let res = runLaunchctl(arguments: args, timeoutSec: 3.0)
-    if res.timedOut { return "Stop daemon timed out" }
+    if res.timedOut { return "Stop service timed out" }
     if res.exitCode != 0 {
         let detail = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         return detail.isEmpty
@@ -97,8 +97,8 @@ func performDaemonStop(label: String = pinnedAgentLabel) -> String {
             : "Stop failed (\(detail))"
     }
     return waitForDaemonState(label: label, wantRunning: false, deadlineSec: daemonStopWaitSec)
-        ? "Daemon stopped"
-        : "Stop requested (daemon still exiting)"
+        ? "Service stopped"
+        : "Stop requested (service still exiting)"
 }
 
 func performDaemonRestart(label: String = pinnedAgentLabel) -> String {
@@ -116,7 +116,7 @@ func performDaemonRestart(label: String = pinnedAgentLabel) -> String {
             : "Restart failed on stop (\(detail))"
     }
     guard waitForDaemonState(label: label, wantRunning: false, deadlineSec: daemonStopWaitSec) else {
-        return "Restart aborted (daemon did not stop within \(Int(daemonStopWaitSec))s)"
+        return "Restart aborted (service did not stop within \(Int(daemonStopWaitSec))s)"
     }
     let startRes = runLaunchctl(arguments: startArgs, timeoutSec: 3.0)
     if startRes.timedOut { return "Restart failed (start timed out)" }
@@ -127,17 +127,17 @@ func performDaemonRestart(label: String = pinnedAgentLabel) -> String {
             : "Restart failed on start (\(detail))"
     }
     return waitForDaemonState(label: label, wantRunning: true, deadlineSec: 3.0)
-        ? "Daemon restarted"
-        : "Daemon restart requested"
+        ? "Service restarted"
+        : "Service restart requested"
 }
 
-// MARK: - Login Item Register / Unregister (macOS 13+)
+// MARK: - Start at login (macOS 13+)
 
 /// The one SMAppService register call for the login agent. The Start at login switch
 /// and Start both use it. Nil on success, the error text otherwise.
 func registerLoginAgentService(plistName: String) -> String? {
     guard plistName == pinnedAgentPlistName else { return "unexpected plist" }
-    guard #available(macOS 13.0, *) else { return "SMAppService needs macOS 13 or later" }
+    guard #available(macOS 13.0, *) else { return "it needs macOS 13 or later" }
     do {
         try SMAppService.agent(plistName: plistName).register()
     } catch {
@@ -147,32 +147,26 @@ func registerLoginAgentService(plistName: String) -> String? {
 }
 
 func performLoginItemRegister(plistName: String = pinnedAgentPlistName) -> String {
-    guard plistName == pinnedAgentPlistName else {
-        return "Login item register refused (unexpected plist)"
-    }
-    guard #available(macOS 13.0, *) else {
-        return "macOS 13+ required; run 'browxai-launcher login-item register' in Terminal"
-    }
     if let reason = registerLoginAgentService(plistName: plistName) {
-        return "Login item register failed: \(reason)"
+        return "Could not turn on \(startAtLoginLabel): \(reason)"
     }
-    return "Login item: \(probeLoginItemState(plistName: plistName).summary)"
+    switch probeLoginItemState(plistName: plistName) {
+    case .enabled: return "\(startAtLoginLabel) is on"
+    case .requiresApproval: return startAgentApprovalLine
+    case let state: return "\(startAtLoginLabel): \(startAtLoginStatusText(state))"
+    }
 }
 
 func performLoginItemUnregister(plistName: String = pinnedAgentPlistName) -> String {
-    guard plistName == pinnedAgentPlistName else {
-        return "Login item unregister refused (unexpected plist)"
-    }
-    guard #available(macOS 13.0, *) else {
-        return "macOS 13+ required; unload via launchctl bootout in Terminal"
-    }
-    let service = SMAppService.agent(plistName: plistName)
+    let failed = "Could not turn off \(startAtLoginLabel): "
+    guard plistName == pinnedAgentPlistName else { return failed + "unexpected plist" }
+    guard #available(macOS 13.0, *) else { return failed + "it needs macOS 13 or later" }
     do {
-        try service.unregister()
+        try SMAppService.agent(plistName: plistName).unregister()
     } catch {
-        return "Login item unregister failed: \(error.localizedDescription)"
+        return failed + error.localizedDescription
     }
-    return "Login item disabled"
+    return "\(startAtLoginLabel) is off"
 }
 
 func openLoginItemsSettingsOnMain() {
@@ -376,14 +370,14 @@ func performRequestHelperPermissions(
                 : strings.text("wizard.permissions.screen-recording-prompted")
         case nil:
             if perms.accessibility && perms.screenRecording {
-                return "Accessibility and Screen Recording granted"
+                return "Accessibility and Screen Recording are allowed"
             }
             return "Prompt sent (finish granting in System Settings)"
         }
     }
 }
 
-func openSystemSettingsPaneOnMain(_ urlString: String) {
-    guard let url = URL(string: urlString) else { return }
-    _ = NSWorkspace.shared.open(url)
+func openSystemSettingsPaneOnMain(_ urlString: String) -> Bool {
+    guard let url = URL(string: urlString) else { return false }
+    return NSWorkspace.shared.open(url)
 }

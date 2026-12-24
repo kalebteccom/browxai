@@ -15,7 +15,7 @@
                 <StackPanel Spacing="8">
                     <TextBlock x:Name="TpmResetTitleText" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
                     <TextBlock x:Name="TpmResetBodyText" Style="{ThemeResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                    <Button x:Name="OpenTpmResetButton" MinHeight="44" Style="{StaticResource BrowxaiBrandButtonStyle}" Click="OnOpenTpmResetClick" />
+                    <Button x:Name="OpenTpmResetButton" MinHeight="44" Click="OnOpenTpmResetClick" />
                 </StackPanel>
             </Border>
 

@@ -39,7 +39,7 @@ public sealed partial class AttachPane : UserControl
 
         var paneTitle = LocalizedAppStrings.Render(_strings, "windows.settings.pane.attach");
         PaneTitleText.Text = paneTitle;
-        PaneIntroText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.attach.intro");
+        SettingsPaneHelpers.SetHelp(PaneTitleText, LocalizedAppStrings.Render(_strings, "windows.settings.attach.intro"));
         SettingsPaneHelpers.ConfigurePaneScrollViewer(PaneScrollViewer, paneTitle);
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
@@ -47,7 +47,6 @@ public sealed partial class AttachPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "attach.cdpEndpoint"),
             null,
             "http://127.0.0.1:9222",
-            null,
             v => StageString("attach.cdpEndpoint", v));
         _cdpEndpointBox = cdpBox;
 
@@ -65,14 +64,13 @@ public sealed partial class AttachPane : UserControl
             LocalizedAppStrings.Render(_strings, "windows.settings.attach.cdp-section"),
             null,
             cdpRow,
-            SettingsPaneHelpers.MakeWideningInfoBar(claimRisk),
+            SettingsPaneHelpers.MakeRiskText(claimRisk),
             claimRow));
 
         var (poolRow, poolBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "attach.poolMax"),
             null,
             "8",
-            null,
             v => StageInt("attach.poolMax", v),
             maxWidth: 200);
         _poolMaxBox = poolBox;
@@ -81,7 +79,6 @@ public sealed partial class AttachPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "attach.leaseTtlMs"),
             null,
             "300000",
-            null,
             v => StageInt("attach.leaseTtlMs", v),
             maxWidth: 200);
         _leaseTtlBox = leaseBox;
@@ -95,7 +92,6 @@ public sealed partial class AttachPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "attach.androidSerial"),
             null,
             string.Empty,
-            null,
             v => StageString("attach.androidSerial", v),
             maxWidth: 320);
         _androidSerialBox = serialBox;
@@ -104,7 +100,6 @@ public sealed partial class AttachPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "attach.androidWebviewApp"),
             null,
             "com.example.app",
-            null,
             v => StageString("attach.androidWebviewApp", v),
             maxWidth: 320);
         _androidWebviewBox = webviewBox;
@@ -113,7 +108,6 @@ public sealed partial class AttachPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "attach.androidTargetId"),
             null,
             string.Empty,
-            null,
             v => StageString("attach.androidTargetId", v),
             maxWidth: 320);
         _androidTargetIdBox = targetIdBox;
@@ -122,7 +116,6 @@ public sealed partial class AttachPane : UserControl
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "attach.androidTargetUrl"),
             null,
             "https://example.com",
-            null,
             v => StageString("attach.androidTargetUrl", v));
         _androidTargetUrlBox = targetUrlBox;
 
@@ -130,6 +123,10 @@ public sealed partial class AttachPane : UserControl
             LocalizedAppStrings.Render(_strings, "windows.settings.attach.android-section"),
             null,
             serialRow, webviewRow, targetIdRow, targetUrlRow));
+        foreach (var box in new[] { _cdpEndpointBox, _poolMaxBox, _leaseTtlBox, _androidSerialBox, _androidWebviewBox, _androidTargetIdBox, _androidTargetUrlBox })
+        {
+            SettingsPaneHelpers.TrackDraft(box, () => PendingStateChanged?.Invoke());
+        }
     }
 
     public void BindState(SettingsHostSnapshot snapshot, SettingsEditSession session)
@@ -142,14 +139,14 @@ public sealed partial class AttachPane : UserControl
             var canEdit = !snapshot.IsConfigReadOnly && !snapshot.IsFallbackRead;
             var proposed = session.BuildProposedSettings();
 
-            _cdpEndpointBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "attach.cdpEndpoint");
+            SettingsPaneHelpers.SetBoundText(_cdpEndpointBox, SettingsPaneHelpers.GetStringSetting(proposed, "attach.cdpEndpoint"));
             _claimExistingToggle.IsOn = SettingsPaneHelpers.GetBoolSetting(proposed, "attach.claimExisting");
-            _poolMaxBox.Text = SettingsPaneHelpers.GetIntSettingText(proposed, "attach.poolMax");
-            _leaseTtlBox.Text = SettingsPaneHelpers.GetIntSettingText(proposed, "attach.leaseTtlMs");
-            _androidSerialBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidSerial");
-            _androidWebviewBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidWebviewApp");
-            _androidTargetIdBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidTargetId");
-            _androidTargetUrlBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidTargetUrl");
+            SettingsPaneHelpers.SetBoundText(_poolMaxBox, SettingsPaneHelpers.GetIntSettingText(proposed, "attach.poolMax"));
+            SettingsPaneHelpers.SetBoundText(_leaseTtlBox, SettingsPaneHelpers.GetIntSettingText(proposed, "attach.leaseTtlMs"));
+            SettingsPaneHelpers.SetBoundText(_androidSerialBox, SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidSerial"));
+            SettingsPaneHelpers.SetBoundText(_androidWebviewBox, SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidWebviewApp"));
+            SettingsPaneHelpers.SetBoundText(_androidTargetIdBox, SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidTargetId"));
+            SettingsPaneHelpers.SetBoundText(_androidTargetUrlBox, SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidTargetUrl"));
 
             _cdpEndpointBox.IsEnabled = canEdit;
             _claimExistingToggle.IsEnabled = canEdit;

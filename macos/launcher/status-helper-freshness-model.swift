@@ -5,7 +5,7 @@
 // and the daemon only start a helper when none answers. That helper keeps the
 // old code until it exits. At start the app compares the running helper with
 // the one on disk and, when it is stale, stops it through the operator Stop
-// path and starts it through Start Helper, the same two actions the menu runs.
+// path and starts it through Start helper, the same two actions the menu runs.
 // An operator Stop is never undone here: with the Stop marker present nothing
 // is started or stopped.
 //
@@ -103,7 +103,7 @@ protocol DesktopHelperLifecycleControl {
     func requestInFlight() -> Bool?
     /// Stop through the operator Stop path. True once the helper no longer answers.
     func stop() -> Bool
-    /// Start through the Start Helper path (which clears the Stop marker).
+    /// Start through the Start helper path (which clears the Stop marker).
     func start() -> String
 }
 
@@ -114,7 +114,7 @@ enum DesktopHelperRefreshOutcome: Equatable {
     case notRunning
     case fresh
     case unknown(DesktopHelperUnknownReason)
-    /// Stopped and started again. `start` is the Start Helper result line.
+    /// Stopped and started again. `start` is the Start helper result line.
     case restarted(DesktopHelperStaleReason, start: String)
     /// Stale, and the stop did not take within its wait. Started again anyway,
     /// which clears the Stop marker the stop wrote.

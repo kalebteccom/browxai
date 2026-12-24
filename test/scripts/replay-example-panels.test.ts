@@ -178,7 +178,9 @@ describe("the default player", () => {
     const html = await buildPlayerHtml();
     const markup = html
       .replace(/<script[\s\S]*?<\/script>/gi, "")
-      .replace(/<style[\s\S]*?<\/style>/gi, "");
+      .replace(/<style[\s\S]*?<\/style>/gi, "")
+      // The one allowed href: it names no resource.
+      .replace('<base href="about:blank" />', "");
     expect(markup).not.toMatch(/\s(?:src|href)\s*=/);
   });
 });
@@ -238,15 +240,15 @@ describe("element-targets panel", () => {
     const details = h.root.all("details")[0];
     const terms = details?.children.map((c) => c.textContent);
     expect(terms).toEqual([
-      "action",
+      "Action",
       "click",
-      "time",
+      "Time",
       "1.20 s",
-      "selector",
+      "Selector",
       "#save",
-      "ref",
+      "Ref",
       "e3",
-      "box x, y, w, h",
+      "Box (x, y, width, height)",
       "10, 20, 80, 24",
     ]);
   });

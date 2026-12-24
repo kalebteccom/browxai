@@ -21,7 +21,6 @@ func readCapabilityPaneFiles(
     return CapabilityPaneFiles(
         settings: settings, workspace: workspace, config: config,
         inheritedCapabilities: splitCapabilityList(environment["BROWX_CAPABILITIES"]),
-        inheritedDesktopApps: splitDesktopAppList(environment["BROWX_DESKTOP_APPS"]),
         configReadonly: configReadonlyFromEnvironment(environment), live: live)
 }
 

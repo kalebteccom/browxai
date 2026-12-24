@@ -86,14 +86,17 @@ func promptForInstalledAppPicker(
     let alert = NSAlert()
     alert.messageText = title
     alert.informativeText = body
-    alert.addButton(withTitle: cancelLabel)
+    let cancel = alert.addButton(withTitle: cancelLabel)
     guard !candidates.isEmpty else {
         alert.informativeText = strings.text("settings.desktopApps.pickerEmpty")
         NSApp.activate(ignoringOtherApps: true)
         _ = alert.runModal()
         return nil
     }
-    alert.addButton(withTitle: confirmLabel)
+    // Return takes the chosen app: the caller asks for confirmation before it writes.
+    let confirm = alert.addButton(withTitle: confirmLabel)
+    cancel.keyEquivalent = "\u{1b}"
+    confirm.keyEquivalent = "\r"
 
     let width: CGFloat = 340
     let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: width, height: 28), pullsDown: false)
@@ -106,17 +109,4 @@ func promptForInstalledAppPicker(
     let idx = picker.indexOfSelectedItem
     guard idx >= 0 && idx < candidates.count else { return nil }
     return candidates[idx]
-}
-
-/// Show the localized confirmation sheet for one Settings > Desktop Apps change.
-/// Cancel is always the first (default) button; returns true only on confirm.
-func runDesktopListsConfirmation(_ prepared: PreparedDesktopListsChange) -> Bool {
-    let alert = NSAlert()
-    alert.alertStyle = prepared.warns ? .warning : .informational
-    alert.messageText = prepared.confirmation.title
-    alert.informativeText = prepared.confirmation.paragraphs.joined(separator: "\n\n")
-    alert.addButton(withTitle: prepared.confirmation.cancelLabel)
-    alert.addButton(withTitle: prepared.confirmation.confirmLabel)
-    NSApp.activate(ignoringOtherApps: true)
-    return alert.runModal() == .alertSecondButtonReturn
 }

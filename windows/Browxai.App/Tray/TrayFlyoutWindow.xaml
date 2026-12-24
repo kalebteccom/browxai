@@ -85,7 +85,7 @@
                     Height="1"
                     Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
-                <!-- Dynamic status rows: Background service, Desktop helper (with G13 Stop), Start at logon -->
+                <!-- Dynamic status rows: service problems, Desktop helper (with G13 Stop), Start at logon -->
                 <StackPanel
                     x:Name="RowsPanel"
                     Spacing="8" />
@@ -96,8 +96,6 @@
                     MinHeight="36"
                     Padding="10,8"
                     CornerRadius="6"
-                    BorderThickness="1"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     Opacity="0">
                     <StackPanel Spacing="6">

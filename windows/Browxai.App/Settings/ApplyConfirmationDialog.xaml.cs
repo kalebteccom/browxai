@@ -29,6 +29,8 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
     private readonly IReadOnlyList<SettingsDiffItem> _diffs;
     private readonly bool _requiresDaemonRestart;
 
+    private bool _applying;
+
     public SettingsSaveOutcome? SaveOutcome { get; private set; }
     public DaemonSettingsWriteResult? WriteResult => SaveOutcome?.WriteResult;
 
@@ -51,6 +53,8 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
 
         InitializeComponent();
         BindLocalizedContent();
+        // Cancel and Esc cannot dismiss a write already in flight; its result would be lost.
+        Closing += (_, args) => { if (_applying) args.Cancel = true; };
     }
 
     private void BindLocalizedContent()
@@ -86,7 +90,7 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
         if (_gateDecision.NeedsOwnerAuthentication)
         {
             OwnerAuthNoticeText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.apply.owner-auth-note");
-            OwnerAuthCard.Visibility = Visibility.Visible;
+            OwnerAuthNoticeText.Visibility = Visibility.Visible;
         }
 
         RestartNoticeText.Text = LocalizedAppStrings.Render(
@@ -154,10 +158,7 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
             });
         }
 
-        var card = SettingsUiHelpers.MakeFlatCard(stack, "CardBackgroundFillColorDefaultBrush");
-        if (diff.IsWidening)
-            card.BorderBrush = SettingsUiHelpers.ResolveBrush("BrowxaiStatusWarningBrush");
-        return card;
+        return SettingsUiHelpers.MakeFlatRow(stack, "CardBackgroundFillColorDefaultBrush");
     }
 
     private FrameworkElement BuildListChangeLine(SettingsListDiffLine item, bool isAdded, bool showHighReachRisk)
@@ -261,6 +262,7 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
     {
         var deferral = args.GetDeferral();
         IsPrimaryButtonEnabled = false;
+        _applying = true;
         StatusText.Text = string.Empty;
         try
         {
@@ -301,6 +303,7 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
                 proof = authResult.Proof;
             }
 
+            StatusText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.common.loading");
             var outcome = await _bridge.WriteSettingsAsync(_expectedBeforeBytes, _proposed, proof, _requiresDaemonRestart);
             if (!outcome.WriteResult.Ok)
             {
@@ -318,6 +321,7 @@ public sealed partial class ApplyConfirmationDialog : ContentDialog
         finally
         {
             IsPrimaryButtonEnabled = true;
+            _applying = false;
             deferral.Complete();
         }
     }

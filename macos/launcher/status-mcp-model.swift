@@ -201,9 +201,9 @@ func mcpBridgeSentence(clientTitle: String, operation: McpOperation) -> String {
     case .remove:
         return ""
     case .add:
-        return "\n\nThe entry runs browxai bridge, so \(clientTitle) uses the Browxai daemon and the capabilities and desktop apps set in the Capabilities pane."
+        return "\n\nThe entry runs browxai bridge, so \(clientTitle) uses the Browxai service and the capabilities and desktop apps set in the Capabilities pane."
     case .update:
-        return "\n\nThe new entry runs browxai bridge, so \(clientTitle) uses the Browxai daemon and the capabilities and desktop apps set in the Capabilities pane. "
+        return "\n\nThe new entry runs browxai bridge, so \(clientTitle) uses the Browxai service and the capabilities and desktop apps set in the Capabilities pane. "
             + "The old entry is replaced. If it ran browxai with no arguments, it started its own server, which ignores that pane. "
             + "Restart \(clientTitle) after the update so it reconnects. Sessions the old entry opened end."
     }

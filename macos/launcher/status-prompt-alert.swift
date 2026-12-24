@@ -36,6 +36,31 @@ func compositeDesktopAlertIcon(appIcon: NSImage?, targetIcon: NSImage) -> NSImag
     }
 }
 
+/// A pop-up menu of choices under a placeholder. The button that sends the choice stays disabled
+/// until the person picks one, so no answer goes out that nobody chose.
+private final class ChoicePopUpButton: NSPopUpButton {
+    private weak var sendButton: NSButton?
+
+    init(width: CGFloat, placeholder: String, items: [String], sendButton: NSButton?) {
+        self.sendButton = sendButton
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 26), pullsDown: false)
+        autoenablesItems = false
+        // Items go in one by one: `addItems(withTitles:)` merges equal titles.
+        for title in [placeholder] + items { menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: "")) }
+        item(at: 0)?.isEnabled = false
+        selectItem(at: 0)
+        target = self
+        action = #selector(picked(_:))
+        sendButton?.isEnabled = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    var pickedChoice: Int? { promptPickedChoice(menuIndex: indexOfSelectedItem) }
+
+    @objc private func picked(_ sender: Any?) { sendButton?.isEnabled = pickedChoice != nil }
+}
+
 final class NSAlertPromptPresenter: PromptPresenter {
     private var showing = false
     private var abortRequested = false
@@ -68,18 +93,17 @@ final class NSAlertPromptPresenter: PromptPresenter {
             }
             alert.messageText = content.title
             alert.informativeText = content.informative
-            for title in content.buttons { alert.addButton(withTitle: title) }
-            var popUp: NSPopUpButton?
+            let buttons = content.buttons.map { alert.addButton(withTitle: $0) }
+            var popUp: ChoicePopUpButton?
             var field: NSTextField?
             var rememberBox: NSButton?
             switch content.accessory {
             case .none:
                 break
             case .choices(let items):
-                let menu = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: self.accessoryWidth, height: 26), pullsDown: false)
-                // Items go in one by one: `addItems(withTitles:)` merges equal titles.
-                for title in items { menu.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: "")) }
-                menu.selectItem(at: 0)
+                let menu = ChoicePopUpButton(
+                    width: self.accessoryWidth, placeholder: content.choicePlaceholder, items: items,
+                    sendButton: content.actions.firstIndex(of: .pickSelected).map { buttons[$0] })
                 alert.accessoryView = menu
                 popUp = menu
             case .text(let secret):
@@ -136,7 +160,7 @@ final class NSAlertPromptPresenter: PromptPresenter {
             let press = promptPress(modalResponseRaw: response.rawValue, buttonCount: content.buttons.count)
             var ret = PromptReturn(press: press)
             if case .button = press {
-                ret.selected = popUp?.indexOfSelectedItem
+                ret.selected = popUp?.pickedChoice
                 ret.text = field?.stringValue
                 ret.rememberAlways = rememberBox?.state == .on
             }

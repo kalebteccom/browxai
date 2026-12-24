@@ -2,7 +2,7 @@
 //
 // Renders a PopoverModel: header with the mark, headline and the background service
 // switch, one row per component, an optional feedback line, and a footer. The view
-// holds no state of its own; every refresh rebuilds the stack from the model.
+// holds no state of its own; a refresh rebuilds the stack when the model changed.
 
 import AppKit
 import Foundation
@@ -33,15 +33,6 @@ func makeLabel(
     return field
 }
 
-func popoverStateColor(_ state: PopoverRowState) -> NSColor {
-    switch state {
-    case .ok: return .systemGreen
-    case .warning: return .systemOrange
-    case .off: return .systemGray
-    case .unknown: return NSColor.systemGray.withAlphaComponent(0.45)
-    }
-}
-
 func popoverHealthTint(_ health: OverallHealth) -> NSColor {
     switch health {
     case .healthy: return .labelColor
@@ -50,61 +41,264 @@ func popoverHealthTint(_ health: OverallHealth) -> NSColor {
     }
 }
 
-func makeComponentRow(_ row: PopoverRow, width: CGFloat, target: AnyObject, action: Selector) -> NSView {
-    let dot = NSView()
-    dot.wantsLayer = true
-    dot.layer?.cornerRadius = 4
-    dot.layer?.backgroundColor = popoverStateColor(row.state).cgColor
-    dot.translatesAutoresizingMaskIntoConstraints = false
-    dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
-    dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
+// MARK: - Shared pieces
+//
+// The popover, the companion window and the setup wizard all draw from these, so a
+// row, a card, a switch or a confirmation looks the same everywhere.
 
-    let title = makeLabel(row.title, font: .systemFont(ofSize: 13), color: .labelColor)
-    let detail = makeLabel(
-        row.detail, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 2)
-    let texts = NSStackView(views: [title, detail])
-    texts.orientation = .vertical
-    texts.alignment = .leading
-    texts.spacing = 1
+/// Space between a card's border and its rows, on each side.
+let cardHorizontalInset: CGFloat = 14
+private let rowGap: CGFloat = 10
 
+/// Rounded bordered container. Colors resolve at draw time so Light and Dark follow the window.
+/// A card never holds another card.
+final class CardView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.borderWidth = 1
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    override func updateLayer() {
+        layer?.borderColor = NSColor.separatorColor.cgColor
+        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+    }
+    override var wantsUpdateLayer: Bool { true }
+}
+
+func fixedWidth(_ view: NSView, _ width: CGFloat) -> NSView {
+    view.translatesAutoresizingMaskIntoConstraints = false
+    view.widthAnchor.constraint(equalToConstant: width).isActive = true
+    return view
+}
+
+func makeSpacer() -> NSView {
     let spacer = NSView()
     spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
     spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-    var views: [NSView] = [dot, texts, spacer]
-    if case .toggle(let isOn) = row.control {
-        let toggle = ActionSwitch()
-        toggle.rowAction = row.action
-        toggle.state = isOn ? .on : .off
-        toggle.isEnabled = row.actionEnabled
-        toggle.target = target
-        toggle.action = action
-        toggle.setContentHuggingPriority(.required, for: .horizontal)
-        views.append(toggle)
-    } else if let actionTitle = row.actionTitle {
-        let button = ActionButton(
-            title: actionTitle, target: target, action: action)
-        button.rowAction = row.action
-        button.bezelStyle = .rounded
-        button.controlSize = .small
-        button.isEnabled = row.actionEnabled
-        button.setContentHuggingPriority(.required, for: .horizontal)
-        views.append(button)
-    }
-    let stack = NSStackView(views: views)
-    stack.orientation = .horizontal
-    stack.alignment = .centerY
-    stack.spacing = 10
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    stack.widthAnchor.constraint(equalToConstant: width).isActive = true
-    return stack
+    return spacer
 }
 
+func makeHairline(width: CGFloat) -> NSView {
+    let rule = NSBox()
+    rule.boxType = .separator
+    return fixedWidth(rule, width)
+}
+
+func makeSectionTitle(_ text: String) -> NSView {
+    makeLabel(text, font: .systemFont(ofSize: 11, weight: .semibold), color: .secondaryLabelColor)
+}
+
+/// Text that wraps at `width` and takes that much room.
+func makeWrappedLabel(
+    _ text: String, size: CGFloat, color: NSColor = .secondaryLabelColor, width: CGFloat, lines: Int = 6
+) -> NSView {
+    let label = makeLabel(text, font: .systemFont(ofSize: size), color: color, lines: lines)
+    label.preferredMaxLayoutWidth = width
+    return fixedWidth(label, width)
+}
+
+func makeHorizontalRow(_ views: [NSView], spacing: CGFloat = 8) -> NSStackView {
+    let row = NSStackView(views: views)
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = spacing
+    return row
+}
+
+func makeActionButton(
+    _ title: String, action: MenuRow.Action, enabled: Bool = true, small: Bool = true,
+    target: AnyObject, selector: Selector
+) -> ActionButton {
+    let button = ActionButton(title: title, target: target, action: selector)
+    button.rowAction = action
+    button.bezelStyle = .rounded
+    if small { button.controlSize = .small }
+    button.isEnabled = enabled
+    button.setContentHuggingPriority(.required, for: .horizontal)
+    return button
+}
+
+func makeActionSwitch(
+    _ title: String, isOn: Bool, action: MenuRow.Action, enabled: Bool,
+    target: AnyObject, selector: Selector
+) -> ActionSwitch {
+    let control = ActionSwitch()
+    control.state = isOn ? .on : .off
+    control.isEnabled = enabled
+    control.rowAction = action
+    control.target = target
+    control.action = selector
+    control.setAccessibilityLabel(title)
+    control.setContentHuggingPriority(.required, for: .horizontal)
+    return control
+}
+
+/// Orange dot for the one state worth noticing. Working, off and unknown rows have none:
+/// their detail line says it.
+func makeAttentionDot() -> NSView {
+    let dot = NSView()
+    dot.wantsLayer = true
+    dot.layer?.cornerRadius = 4
+    dot.layer?.backgroundColor = NSColor.systemOrange.cgColor
+    dot.translatesAutoresizingMaskIntoConstraints = false
+    dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
+    dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
+    return dot
+}
+
+/// Buttons of one row, one under the other, so they never squeeze the text.
+func makeControlColumn(_ views: [NSView]) -> NSView {
+    let column = NSStackView(views: views)
+    column.orientation = .vertical
+    column.alignment = .trailing
+    column.spacing = 6
+    return column
+}
+
+/// The one row every surface uses: an optional icon, a title with its lines under it, and
+/// controls at the end. The dot follows the title, so a state change moves no text.
+/// `lines` gets the width the text may take.
+func makeDetailRow(
+    icon: NSView? = nil, title: String, titleLines: Int = 1, attention: Bool = false,
+    controls: [NSView] = [], width: CGFloat, lines: (CGFloat) -> [NSView]
+) -> NSView {
+    let iconWidth = icon.map { $0.fittingSize.width + rowGap } ?? 0
+    let controlWidth = controls.reduce(CGFloat(0)) { $0 + min($1.fittingSize.width, width / 2) + rowGap }
+    let textWidth = max(120, width - iconWidth - controlWidth - rowGap)
+    let titleWidth = attention ? textWidth - 14 : textWidth
+
+    let name = makeLabel(
+        title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor, lines: titleLines)
+    if titleLines > 1 { name.preferredMaxLayoutWidth = titleWidth }
+    let texts = NSStackView(
+        views: [attention ? makeHorizontalRow([name, makeAttentionDot()], spacing: 6) : name] + lines(textWidth))
+    texts.orientation = .vertical
+    texts.alignment = .leading
+    texts.spacing = 2
+    return fixedWidth(
+        makeHorizontalRow([icon].compactMap { $0 } + [texts, makeSpacer()] + controls, spacing: rowGap), width)
+}
+
+func makeDetailRow(
+    icon: NSView? = nil, title: String, titleLines: Int = 1, detail: String, attention: Bool = false,
+    controls: [NSView] = [], width: CGFloat
+) -> NSView {
+    makeDetailRow(
+        icon: icon, title: title, titleLines: titleLines, attention: attention, controls: controls, width: width
+    ) { textWidth in
+        guard !detail.isEmpty else { return [] }
+        let label = makeLabel(detail, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 6)
+        label.preferredMaxLayoutWidth = textWidth
+        return [label]
+    }
+}
+
+/// A problem the person should read, with the same dot a row uses.
+func makeNoticeRow(_ text: String, width: CGFloat) -> NSView {
+    fixedWidth(
+        makeHorizontalRow(
+            [makeAttentionDot(), makeWrappedLabel(text, size: 12, color: .labelColor, width: width - 8 - rowGap)],
+            spacing: rowGap),
+        width)
+}
+
+/// Rows in one card with a hairline between them. `rows` gets the width inside the card.
+func makeGroupedCard(width: CGFloat, separated: Bool = true, rows: (CGFloat) -> [NSView]) -> NSView {
+    let innerWidth = width - 2 * cardHorizontalInset
+    let card = CardView()
+    let inner = NSStackView()
+    inner.orientation = .vertical
+    inner.alignment = .leading
+    inner.spacing = 10
+    inner.translatesAutoresizingMaskIntoConstraints = false
+    for (index, row) in rows(innerWidth).enumerated() {
+        if index > 0 && separated { inner.addArrangedSubview(makeHairline(width: innerWidth)) }
+        inner.addArrangedSubview(row)
+    }
+    card.addSubview(inner)
+    NSLayoutConstraint.activate([
+        inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: cardHorizontalInset),
+        inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -cardHorizontalInset),
+        inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+        inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
+    ])
+    return fixedWidth(card, width)
+}
+
+/// Text to paste elsewhere, with its Copy button.
+func makeSnippetCard(
+    title: String, detail: String, text: String, copyTitle: String, width: CGFloat,
+    target: AnyObject, selector: Selector
+) -> NSView {
+    makeGroupedCard(width: width, separated: false) { innerWidth in
+        let code = makeLabel(
+            text, font: .monospacedSystemFont(ofSize: 11, weight: .regular), color: .labelColor, lines: 8)
+        code.lineBreakMode = .byCharWrapping
+        code.isSelectable = true
+        code.preferredMaxLayoutWidth = innerWidth
+        let copy = makeActionButton(copyTitle, action: .copyText(text), target: target, selector: selector)
+        return [
+            makeDetailRow(title: title, detail: detail, controls: [copy], width: innerWidth),
+            fixedWidth(code, innerWidth),
+        ]
+    }
+}
+
+func makeComponentRow(_ row: PopoverRow, width: CGFloat, target: AnyObject, action: Selector) -> NSView {
+    var controls: [NSView] = []
+    if case .toggle(let isOn) = row.control {
+        controls = [makeActionSwitch(
+            row.title, isOn: isOn, action: row.action, enabled: row.actionEnabled, target: target, selector: action)]
+    } else if let actionTitle = row.actionTitle {
+        controls = [makeActionButton(
+            actionTitle, action: row.action, enabled: row.actionEnabled, target: target, selector: action)]
+    }
+    return makeDetailRow(
+        title: row.title, detail: row.detail, attention: row.state == .warning, controls: controls, width: width)
+}
+
+/// One AI tool: what Browxai found in its config, and the buttons that change it.
+func makeMcpClientRow(_ card: McpClientCard, width: CGFloat, target: AnyObject, selector: Selector) -> NSView {
+    let controls = card.buttons.map {
+        makeActionButton($0.title, action: $0.action, enabled: $0.enabled, target: target, selector: selector)
+    }
+    return makeDetailRow(
+        title: card.title, detail: "\(card.headline). \(card.detail)", attention: card.state == .warning,
+        controls: controls, width: width)
+}
+
+/// The confirmation every change goes through. Cancel is the first (default) button, so
+/// Return changes nothing. True only for the confirm button.
+func runChangeConfirmation(
+    title: String, body: String, confirmLabel: String, cancelLabel: String,
+    warns: Bool = false, destructive: Bool = false
+) -> Bool {
+    let alert = NSAlert()
+    alert.alertStyle = warns ? .warning : .informational
+    alert.messageText = title
+    alert.informativeText = body
+    alert.addButton(withTitle: cancelLabel)
+    let confirm = alert.addButton(withTitle: confirmLabel)
+    confirm.hasDestructiveAction = destructive
+    NSApp.activate(ignoringOtherApps: true)
+    return alert.runModal() == .alertSecondButtonReturn
+}
+
+func runChangeConfirmation(_ sheet: CapabilityConfirmation, warns: Bool) -> Bool {
+    runChangeConfirmation(
+        title: sheet.title, body: sheet.paragraphs.joined(separator: "\n\n"),
+        confirmLabel: sheet.confirmLabel, cancelLabel: sheet.cancelLabel, warns: warns)
+}
 
 final class StatusPopoverViewController: NSViewController {
     var onAction: ((MenuRow.Action) -> Void)?
 
     private let root = NSStackView()
     private var currentModel: PopoverModel?
+    /// A control was used, so it may show a state the model does not have.
+    private var controlTouched = false
 
     override func loadView() {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: statusPopoverWidth, height: 200))
@@ -126,6 +320,10 @@ final class StatusPopoverViewController: NSViewController {
     }
 
     func update(_ model: PopoverModel) {
+        // The refresh runs every few seconds. Rebuilding an unchanged panel would drop a press
+        // in progress and the keyboard focus.
+        guard controlTouched || model != currentModel else { return }
+        controlTouched = false
         currentModel = model
         _ = view  // force loadView
         for v in root.arrangedSubviews {
@@ -135,37 +333,26 @@ final class StatusPopoverViewController: NSViewController {
         let inner = statusPopoverWidth - statusPopoverHorizontalInset * 2
 
         if let finishSetup = model.finishSetupLine, !finishSetup.isEmpty {
-            let setupRow = PopoverRow(
-                title: finishSetup,
-                detail: "Pick up where you left off",
-                state: .off,
-                actionTitle: "Continue",
-                action: .resumeOnboarding,
-                actionEnabled: true
-            )
-            root.addArrangedSubview(makeRow(setupRow, width: inner))
-            root.addArrangedSubview(makeSeparator(width: inner))
+            root.addArrangedSubview(makeRow(finishSetupRow(finishSetup), width: inner))
+            root.addArrangedSubview(makeHairline(width: inner))
         }
         root.addArrangedSubview(makeHeader(model, width: inner))
-        root.addArrangedSubview(makeSeparator(width: inner))
+        root.addArrangedSubview(makeHairline(width: inner))
         for row in model.rows {
             root.addArrangedSubview(makeRow(row, width: inner))
         }
         if let feedback = model.feedback {
-            root.addArrangedSubview(makeSeparator(width: inner))
+            root.addArrangedSubview(makeHairline(width: inner))
             let label = makeLabel(
                 feedback, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, lines: 3)
             label.preferredMaxLayoutWidth = inner
             root.addArrangedSubview(label)
             if let title = model.feedbackActionTitle {
-                let button = ActionButton(title: title, target: self, action: #selector(rowButtonClicked(_:)))
-                button.rowAction = model.feedbackAction
-                button.bezelStyle = .rounded
-                button.controlSize = .small
-                root.addArrangedSubview(button)
+                root.addArrangedSubview(makeActionButton(
+                    title, action: model.feedbackAction, target: self, selector: #selector(rowButtonClicked(_:))))
             }
         }
-        root.addArrangedSubview(makeSeparator(width: inner))
+        root.addArrangedSubview(makeHairline(width: inner))
         if let hint = model.updateHint {
             // A plain link-style line: it opens the Updates section and installs nothing.
             let link = ActionButton(title: hint, target: self, action: #selector(rowButtonClicked(_:)))
@@ -190,14 +377,6 @@ final class StatusPopoverViewController: NSViewController {
 
     // MARK: - Pieces
 
-    private func makeSeparator(width: CGFloat) -> NSView {
-        let box = NSBox()
-        box.boxType = .separator
-        box.translatesAutoresizingMaskIntoConstraints = false
-        box.widthAnchor.constraint(equalToConstant: width).isActive = true
-        return box
-    }
-
     private func makeHeader(_ model: PopoverModel, width: CGFloat) -> NSView {
         let mark = NSImageView(image: makeBrowxaiMarkTemplateImage(pointSize: 30))
         mark.contentTintColor = popoverHealthTint(model.health)
@@ -219,6 +398,7 @@ final class StatusPopoverViewController: NSViewController {
         toggle.isEnabled = model.serviceToggleEnabled
         toggle.target = self
         toggle.action = #selector(serviceSwitchChanged(_:))
+        toggle.setAccessibilityLabel(browxaiServiceLabel)
         toggle.setContentHuggingPriority(.required, for: .horizontal)
 
         let row = NSStackView(views: [mark, texts, toggle])
@@ -242,21 +422,13 @@ final class StatusPopoverViewController: NSViewController {
         version.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         version.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let open = ActionButton(
-            title: model.openButtonTitle, target: self, action: #selector(rowButtonClicked(_:)))
-        open.rowAction = .openCompanion
-        open.bezelStyle = .rounded
-        open.controlSize = .small
-        open.setContentHuggingPriority(.required, for: .horizontal)
-        open.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let quit = ActionButton(
-            title: model.quitButtonTitle, target: self, action: #selector(rowButtonClicked(_:)))
-        quit.rowAction = .quit
-        quit.bezelStyle = .rounded
-        quit.controlSize = .small
-        quit.setContentHuggingPriority(.required, for: .horizontal)
-        quit.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let open = makeActionButton(
+            model.openButtonTitle, action: .openCompanion, target: self, selector: #selector(rowButtonClicked(_:)))
+        let quit = makeActionButton(
+            model.quitButtonTitle, action: .quit, target: self, selector: #selector(rowButtonClicked(_:)))
+        for button in [open, quit] {
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
 
         let stack = NSStackView(views: [version, open, quit])
         stack.orientation = .horizontal
@@ -271,11 +443,18 @@ final class StatusPopoverViewController: NSViewController {
 
     @objc private func serviceSwitchChanged(_ sender: NSSwitch) {
         guard let model = currentModel else { return }
-        onAction?(model.serviceToggleAction)
+        run(model.serviceToggleAction)
     }
 
     @objc private func rowButtonClicked(_ sender: Any) {
-        if let carrier = sender as? RowActionCarrying { onAction?(carrier.rowAction) }
+        if let carrier = sender as? RowActionCarrying { run(carrier.rowAction) }
+    }
+
+    /// Run an action, then put a switch back when the action did not redraw the panel.
+    private func run(_ action: MenuRow.Action) {
+        controlTouched = true
+        onAction?(action)
+        if controlTouched, let model = currentModel { update(model) }
     }
 }
 

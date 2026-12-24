@@ -365,6 +365,10 @@ extension StatusModelCheck {
             } else {
                 check(false, "choices \(n): a pop-up menu")
             }
+            check(c.choicePlaceholder == "Pick an option", "choices \(n): the menu opens on a placeholder")
+            check(promptPickedChoice(menuIndex: 0) == nil && promptPickedChoice(menuIndex: -1) == nil, "choices \(n): the placeholder is no choice")
+            check(promptPickedChoice(menuIndex: 1) == 0 && promptPickedChoice(menuIndex: n) == n - 1, "choices \(n): each menu row maps to its choice")
+            check(promptRun(r, PromptReturn(press: .button(1))).answer == OperatorUIAnswer(decision: .abort), "choices \(n): Choose with nothing picked aborts")
             check(!c.informative.contains("Options from agent (not verified):"), "choices \(n): the menu holds the list")
             check(promptRun(r, PromptReturn(press: .button(1), selected: n - 1)).answer == OperatorUIAnswer(decision: .done, value: .index(n - 1)), "choices \(n): the last item")
             check(promptRun(r, PromptReturn(press: .button(1), selected: n)).answer == OperatorUIAnswer(decision: .abort), "choices \(n): past the end aborts")

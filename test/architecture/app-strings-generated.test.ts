@@ -86,18 +86,18 @@ describe("generated macOS Localizable.strings", () => {
     const agentKeys = Object.keys(DESKTOP_EN).filter((k) => k.startsWith("agent."));
 
     expect(doctorKeys.length).toBeGreaterThan(0);
-    expect(wizardKeys.length).toBe(155);
+    expect(wizardKeys.length).toBe(157);
     expect(firstRunKeys.length).toBe(28);
     expect(healthKeys.length).toBe(30);
     expect(approvalsKeys.length).toBe(25);
     expect(sitesKeys.length).toBe(34);
-    expect(diagnosticsKeys.length).toBe(19);
+    expect(diagnosticsKeys.length).toBe(17);
     expect(toolsKeys.length).toBe(35);
     expect(settingsWriteKeys.length).toBe(42);
     expect(popoverKeys.length).toBe(4);
-    expect(trayKeys.length).toBe(59);
-    expect(windowsKeys.length).toBe(551);
-    expect(personDesktopKeys.length).toBe(211);
+    expect(trayKeys.length).toBe(58);
+    expect(windowsKeys.length).toBe(542);
+    expect(personDesktopKeys.length).toBe(215);
     expect(agentKeys.length).toBe(9);
 
     for (const k of [
@@ -162,7 +162,7 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     expect(read(CSHARP_APP_STRINGS_PATH)).toBe(generateAppStringsCSharp(EN, ES));
   });
 
-  it("has zero MakePRI dotted parent/leaf collisions, exact 1366-key parity, and excludes agent.*", () => {
+  it("has zero MakePRI dotted parent/leaf collisions, exact 1360-key parity, and excludes agent.*", () => {
     const enXml = read(RESW_PATHS.en);
     const esXml = read(RESW_PATHS.es);
     const cs = read(CSHARP_APP_STRINGS_PATH);
@@ -172,8 +172,8 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     const enKeys = enEntries.map((entry) => entry.name);
     const esKeys = esEntries.map((entry) => entry.name);
 
-    expect(enEntries.length).toBe(1366);
-    expect(esEntries.length).toBe(1366);
+    expect(enEntries.length).toBe(1360);
+    expect(esEntries.length).toBe(1360);
     expect(enKeys).toEqual(esKeys);
     expect(findMakePriCollisions(enKeys)).toEqual([]);
     expect(findMakePriCollisions(esKeys)).toEqual([]);
@@ -182,7 +182,7 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.self");
     expect(enKeys).toContain("prompt.desktop.alwaysUsed.action");
     expect(enKeys).not.toContain("prompt.desktop.alwaysUsed");
-    expect(cs).toContain("public const int KeyCount = 1366;");
+    expect(cs).toContain("public const int KeyCount = 1360;");
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt.desktop.alwaysUsed.self",');
     expect(cs).toContain('["prompt.desktop.alwaysUsed"] = "prompt/desktop/alwaysUsed/self",');
     expect(cs).toContain(
@@ -207,7 +207,10 @@ describe("generated Windows .resw catalogs and AppStrings.generated.cs", () => {
       );
     }
     expect(enXml).toContain("<value>Settings &gt; Desktop Apps</value>");
-    expect(enXml).toContain("<value>Turn off &amp; restart</value>");
+    expect(enXml).toContain("<value>Turn off and restart</value>");
+    // No catalog string holds an ampersand now, so the escape is proved on a planted one.
+    const planted = { ...EN, "settings.capability.button.turnOffRestart": "Turn off & restart" };
+    expect(generateReswFile(planted, "en")).toContain("<value>Turn off &amp; restart</value>");
     expect(esXml).toContain("<value>Ajustes &gt; Apps de escritorio</value>");
   });
 
