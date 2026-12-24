@@ -86,7 +86,7 @@ describe("generated macOS Localizable.strings", () => {
     const agentKeys = Object.keys(DESKTOP_EN).filter((k) => k.startsWith("agent."));
 
     expect(doctorKeys.length).toBeGreaterThan(0);
-    expect(wizardKeys.length).toBe(154);
+    expect(wizardKeys.length).toBe(157);
     expect(firstRunKeys.length).toBe(28);
     expect(healthKeys.length).toBe(30);
     expect(approvalsKeys.length).toBe(25);
@@ -97,7 +97,7 @@ describe("generated macOS Localizable.strings", () => {
     expect(popoverKeys.length).toBe(4);
     expect(trayKeys.length).toBe(58);
     expect(windowsKeys.length).toBe(542);
-    expect(personDesktopKeys.length).toBe(214);
+    expect(personDesktopKeys.length).toBe(215);
     expect(agentKeys.length).toBe(9);
 
     for (const k of [
