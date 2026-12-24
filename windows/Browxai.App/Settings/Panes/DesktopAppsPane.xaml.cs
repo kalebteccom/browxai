@@ -195,7 +195,7 @@ public sealed partial class DesktopAppsPane : UserControl
             foreach (var (box, settingId) in _numericBoxes)
             {
                 box.IsEnabled = canEdit;
-                box.Text = ReadIntDisplay(proposed, settingId);
+                SettingsPaneHelpers.SetBoundText(box, ReadIntDisplay(proposed, settingId));
             }
 
             SealSummaryText.Text = SettingsLocalizationModel.FormatSealProtectionSummary(

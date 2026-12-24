@@ -90,9 +90,9 @@ public sealed partial class StoragePane : UserControl
             var canEdit = !snapshot.IsConfigReadOnly && !snapshot.IsFallbackRead;
             var proposed = session.BuildProposedSettings();
 
-            _workspaceBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "storage.workspace");
-            _profileBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "storage.defaultProfile");
-            _extensionsBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "storage.extensionsDir");
+            SettingsPaneHelpers.SetBoundText(_workspaceBox, SettingsPaneHelpers.GetStringSetting(proposed, "storage.workspace"));
+            SettingsPaneHelpers.SetBoundText(_profileBox, SettingsPaneHelpers.GetStringSetting(proposed, "storage.defaultProfile"));
+            SettingsPaneHelpers.SetBoundText(_extensionsBox, SettingsPaneHelpers.GetStringSetting(proposed, "storage.extensionsDir"));
 
             _workspaceBox.IsEnabled = canEdit;
             _profileBox.IsEnabled = canEdit;

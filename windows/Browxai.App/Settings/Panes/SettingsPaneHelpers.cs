@@ -233,7 +233,22 @@ internal static class SettingsPaneHelpers
         {
             if (box.FocusState != FocusState.Unfocused) changed();
         };
-        box.LostFocus += (_, _) => changed();
+        box.LostFocus += (_, _) =>
+        {
+            box.Tag = null;
+            changed();
+        };
+    }
+
+    /// <summary>
+    /// Shows a bound value in a box tracked by <see cref="TrackDraft"/>. A box rebound while it
+    /// has focus takes the new text as the text at focus, so Apply does not count it as an edit.
+    /// </summary>
+    public static void SetBoundText(TextBox box, string text)
+    {
+        // Tag first: setting Text raises TextChanged, which reads it.
+        if (box.FocusState != FocusState.Unfocused) box.Tag = text;
+        box.Text = text;
     }
 
     public static (StackPanel Row, ComboBox Combo) MakeComboRow(

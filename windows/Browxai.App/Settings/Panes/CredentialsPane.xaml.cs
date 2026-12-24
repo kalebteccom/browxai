@@ -186,15 +186,15 @@ public sealed partial class CredentialsPane : UserControl
 
             SettingsPaneHelpers.SelectComboOption(_providerCombo, proposed.Settings.TryGetValue("credentials.provider", out var prov) ? prov.StringValue : null);
             _requireMaskedToggle.IsOn = SettingsPaneHelpers.GetBoolSetting(proposed, "credentials.requireMaskedInput", fallback: true);
-            _originsBox.Text = FormatOriginsMap(proposed);
-            _oathtoolBinBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "credentials.oathtoolBin");
-            _onePasswordBinBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "credentials.onePasswordBin");
-            _bitwardenBinBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "credentials.bitwardenBin");
-            _lastpassBinBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "credentials.lastpassBin");
+            SettingsPaneHelpers.SetBoundText(_originsBox, FormatOriginsMap(proposed));
+            SettingsPaneHelpers.SetBoundText(_oathtoolBinBox, SettingsPaneHelpers.GetStringSetting(proposed, "credentials.oathtoolBin"));
+            SettingsPaneHelpers.SetBoundText(_onePasswordBinBox, SettingsPaneHelpers.GetStringSetting(proposed, "credentials.onePasswordBin"));
+            SettingsPaneHelpers.SetBoundText(_bitwardenBinBox, SettingsPaneHelpers.GetStringSetting(proposed, "credentials.bitwardenBin"));
+            SettingsPaneHelpers.SetBoundText(_lastpassBinBox, SettingsPaneHelpers.GetStringSetting(proposed, "credentials.lastpassBin"));
             SettingsPaneHelpers.SelectComboOption(_captchaProviderCombo, proposed.Settings.TryGetValue("credentials.captchaProvider", out var cp) ? cp.StringValue : null);
-            _captchaApiBaseBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "credentials.captchaApiBase");
-            _captchaPollMsBox.Text = SettingsPaneHelpers.GetIntSettingText(proposed, "credentials.captchaPollMs");
-            _captchaTimeoutMsBox.Text = SettingsPaneHelpers.GetIntSettingText(proposed, "credentials.captchaTimeoutMs");
+            SettingsPaneHelpers.SetBoundText(_captchaApiBaseBox, SettingsPaneHelpers.GetStringSetting(proposed, "credentials.captchaApiBase"));
+            SettingsPaneHelpers.SetBoundText(_captchaPollMsBox, SettingsPaneHelpers.GetIntSettingText(proposed, "credentials.captchaPollMs"));
+            SettingsPaneHelpers.SetBoundText(_captchaTimeoutMsBox, SettingsPaneHelpers.GetIntSettingText(proposed, "credentials.captchaTimeoutMs"));
 
             _providerCombo.IsEnabled = canEdit;
             _requireMaskedToggle.IsEnabled = canEdit;

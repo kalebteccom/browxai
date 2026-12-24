@@ -357,7 +357,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             EnqueueUi(() =>
             {
                 _pendingAction = null;
-                _feedback ??= new TrayActionFeedback(
+                _feedback = new TrayActionFeedback(
                     SettingsLocalizationModel.FormatUserFacingError(_strings, "generic"));
                 RefreshTrayUi();
             });

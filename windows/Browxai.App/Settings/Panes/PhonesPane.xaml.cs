@@ -168,14 +168,14 @@ public sealed partial class PhonesPane : UserControl
             var canEdit = !snapshot.IsConfigReadOnly && !snapshot.IsFallbackRead;
             var proposed = session.BuildProposedSettings();
 
-            _androidSerialBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "phones.androidAppSerial");
-            _androidAppIdBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "phones.androidAppId");
+            SettingsPaneHelpers.SetBoundText(_androidSerialBox, SettingsPaneHelpers.GetStringSetting(proposed, "phones.androidAppSerial"));
+            SettingsPaneHelpers.SetBoundText(_androidAppIdBox, SettingsPaneHelpers.GetStringSetting(proposed, "phones.androidAppId"));
             _androidSerialBox.IsEnabled = canEdit;
             _androidAppIdBox.IsEnabled = canEdit;
 
             foreach (var (id, box) in _limitBoxes)
             {
-                box.Text = SettingsPaneHelpers.GetIntSettingText(proposed, id);
+                SettingsPaneHelpers.SetBoundText(box, SettingsPaneHelpers.GetIntSettingText(proposed, id));
                 box.IsEnabled = canEdit;
             }
 

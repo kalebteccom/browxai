@@ -139,14 +139,14 @@ public sealed partial class AttachPane : UserControl
             var canEdit = !snapshot.IsConfigReadOnly && !snapshot.IsFallbackRead;
             var proposed = session.BuildProposedSettings();
 
-            _cdpEndpointBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "attach.cdpEndpoint");
+            SettingsPaneHelpers.SetBoundText(_cdpEndpointBox, SettingsPaneHelpers.GetStringSetting(proposed, "attach.cdpEndpoint"));
             _claimExistingToggle.IsOn = SettingsPaneHelpers.GetBoolSetting(proposed, "attach.claimExisting");
-            _poolMaxBox.Text = SettingsPaneHelpers.GetIntSettingText(proposed, "attach.poolMax");
-            _leaseTtlBox.Text = SettingsPaneHelpers.GetIntSettingText(proposed, "attach.leaseTtlMs");
-            _androidSerialBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidSerial");
-            _androidWebviewBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidWebviewApp");
-            _androidTargetIdBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidTargetId");
-            _androidTargetUrlBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidTargetUrl");
+            SettingsPaneHelpers.SetBoundText(_poolMaxBox, SettingsPaneHelpers.GetIntSettingText(proposed, "attach.poolMax"));
+            SettingsPaneHelpers.SetBoundText(_leaseTtlBox, SettingsPaneHelpers.GetIntSettingText(proposed, "attach.leaseTtlMs"));
+            SettingsPaneHelpers.SetBoundText(_androidSerialBox, SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidSerial"));
+            SettingsPaneHelpers.SetBoundText(_androidWebviewBox, SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidWebviewApp"));
+            SettingsPaneHelpers.SetBoundText(_androidTargetIdBox, SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidTargetId"));
+            SettingsPaneHelpers.SetBoundText(_androidTargetUrlBox, SettingsPaneHelpers.GetStringSetting(proposed, "attach.androidTargetUrl"));
 
             _cdpEndpointBox.IsEnabled = canEdit;
             _claimExistingToggle.IsEnabled = canEdit;

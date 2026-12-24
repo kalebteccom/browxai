@@ -83,7 +83,7 @@ public sealed partial class DiagnosticsPane : UserControl
             var canEdit = !snapshot.IsConfigReadOnly && !snapshot.IsFallbackRead;
             var proposed = session.BuildProposedSettings();
 
-            _retentionBox.Text = SettingsPaneHelpers.GetIntSettingText(proposed, "diagnostics.retentionDays");
+            SettingsPaneHelpers.SetBoundText(_retentionBox, SettingsPaneHelpers.GetIntSettingText(proposed, "diagnostics.retentionDays"));
             _retentionBox.IsEnabled = canEdit;
 
             _logPathText.Text = LocalizedAppStrings.Render(

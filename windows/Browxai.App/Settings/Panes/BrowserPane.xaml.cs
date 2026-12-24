@@ -260,7 +260,7 @@ public sealed partial class BrowserPane : UserControl
             var proposed = session.BuildProposedSettings();
 
             SettingsPaneHelpers.SelectComboOption(_engineCombo, proposed.Settings.TryGetValue("browser.engine", out var eng) ? eng.StringValue : null);
-            _channelBox.Text = SettingsPaneHelpers.GetStringSetting(proposed, "browser.channel");
+            SettingsPaneHelpers.SetBoundText(_channelBox, SettingsPaneHelpers.GetStringSetting(proposed, "browser.channel"));
             SettingsPaneHelpers.SelectComboOption(_firefoxChannelCombo, proposed.Settings.TryGetValue("browser.firefoxChannel", out var ff) ? ff.StringValue : null);
             _headlessToggle.IsOn = SettingsPaneHelpers.GetBoolSetting(proposed, "browser.headless");
             _automationToggle.IsOn = SettingsPaneHelpers.GetBoolSetting(proposed, "browser.automationSwitch");
