@@ -74,9 +74,13 @@ let current: Session | undefined;
 
 let intake: PanelIntake | undefined;
 
-/** The newest request to open an artifact. An older one that is still reading
- *  is dropped, so the file picked last is the one on screen. */
+/** Each request to open an artifact has a number. The newest one on screen
+ *  is `shownOpen`: an older one that finishes reading after it is dropped, so
+ *  the file picked last ends up on screen. A newer one that fails leaves an
+ *  older one still reading to open. */
 let latestOpen = 0;
+let shownOpen = 0;
+const reading = new Set<number>();
 
 /** The open tab, the playhead, the filters and the playback options, in the
  *  URL. Set by `start`. */
@@ -239,16 +243,30 @@ function markFailurePresence(shell: Shell, session: Session): void {
   shell.jumpFailure.dataset.failureStep = failure ? String(failure.index) : "";
 }
 
+/** Read and open one artifact, numbered as described at `latestOpen`. */
+function open(shell: Shell, bytes: Promise<Uint8Array>): void {
+  const request = ++latestOpen;
+  reading.add(request);
+  void bytes
+    .then((b) => load(shell, b, request))
+    .catch((err: unknown) => {
+      reading.delete(request);
+      if (request > shownOpen) failedToOpen(shell, err);
+    })
+    .finally(() => reading.delete(request));
+}
+
 async function load(shell: Shell, bytes: Uint8Array, request: number): Promise<void> {
-  if (request !== latestOpen) return;
+  if (request < shownOpen) return;
   setState(shell, "loading");
   renderProgress(shell, "Opening artifact…");
   const artifact = await openArtifact(bytes, {
     onProgress: (p) => {
-      if (request === latestOpen) renderProgress(shell, progressText(p));
+      if (request === Math.max(...reading)) renderProgress(shell, progressText(p));
     },
   });
-  if (request !== latestOpen) return;
+  if (request < shownOpen) return;
+  shownOpen = request;
   const model = buildTimeline(artifact.events, { malformed: artifact.malformed });
   // A second artifact replaces the first: its panels, their frames, its stage
   // and their listeners go before the new ones mount. The time in the URL was a
@@ -323,6 +341,11 @@ async function load(shell: Shell, bytes: Uint8Array, request: number): Promise<v
 function failedToOpen(shell: Shell, err: unknown): void {
   const message = err instanceof Error ? err.message : String(err);
   renderProgress(shell, "");
+  // Another file is still reading: it opens, and this one gets a notice.
+  if (!current && reading.size > 0) {
+    renderNotice(shell, "Could not open that file. Another one is still opening.", message);
+    return;
+  }
   if (!current) {
     renderError(shell, message);
     return;
@@ -346,13 +369,10 @@ function wireInput(shell: Shell): void {
         );
       return;
     }
-    const request = ++latestOpen;
-    void file
-      .arrayBuffer()
-      .then((buf) => load(shell, new Uint8Array(buf), request))
-      .catch((err: unknown) => {
-        if (request === latestOpen) failedToOpen(shell, err);
-      });
+    open(
+      shell,
+      file.arrayBuffer().then((buf) => new Uint8Array(buf)),
+    );
   };
   shell.filePicker.addEventListener("change", () => {
     take(shell.filePicker.files?.[0]);
@@ -403,10 +423,7 @@ export function start(): void {
     setState(shell, "empty");
     return;
   }
-  const request = ++latestOpen;
-  void load(shell, embedded, request).catch((err: unknown) => {
-    if (request === latestOpen) failedToOpen(shell, err);
-  });
+  open(shell, Promise.resolve(embedded));
 }
 
 if (typeof document !== "undefined") {
