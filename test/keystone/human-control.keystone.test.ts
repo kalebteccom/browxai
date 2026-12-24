@@ -969,7 +969,8 @@ describeChromium("in-page await_human control (real Chromium)", () => {
           outcome: new Promise(() => undefined),
         });
         const shownLine = async (): Promise<string> => textOf(await controlTree(r.page, s.tag));
-        await waitFor(async () => (await shownLine()).includes("Not yet"), {
+        // Not yet is in the tree while hidden, so wait for the countdown's own line.
+        await waitFor(async () => (await shownLine()).includes("continuing in"), {
           what: "the countdown",
         });
         await armedState(r);
