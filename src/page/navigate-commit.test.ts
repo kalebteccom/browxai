@@ -22,6 +22,9 @@ function response(status: number, frame: object = MAIN, navigation = true) {
   };
 }
 
+/** The 200 that answers `request`. */
+const answerTo = (request: object) => ({ status: () => 200, request: () => request });
+
 type Step = (page: FakePage, call: number) => Promise<null>;
 
 class FakePage extends EventEmitter {
@@ -312,12 +315,63 @@ describe("gotoWithCommitResend", () => {
   }
 
   it("waits for the resent document when the first navigation wins", async () => {
-    const page = lateFirst("http://x/", (p) => {
+    const page = lateFirst("http://x/", (p, resent) => {
+      setTimeout(() => p.emit("response", answerTo(resent)), 50);
       setTimeout(() => p.emit("framenavigated", MAIN), 60);
       setTimeout(() => p.emit("domcontentloaded"), 80);
     });
     // Interrupted at 211ms, the resent document parses at 291ms.
     await expect(settleTime(page, "http://x/")).resolves.toBe(291);
+  });
+
+  it("does not take a history change in the first document for the resent document", async () => {
+    const page = lateFirst("http://x/", (p, resent) => {
+      // At 233ms, between the first document's commit and its parse.
+      setTimeout(() => p.emit("framenavigated", MAIN), 22);
+      setTimeout(() => p.emit("response", answerTo(resent)), 50);
+      setTimeout(() => p.emit("framenavigated", MAIN), 60);
+      setTimeout(() => p.emit("domcontentloaded"), 80);
+    });
+    await expect(settleTime(page, "http://x/")).resolves.toBe(291);
+  });
+
+  it("waits for the resent document when both gotos were interrupted", async () => {
+    const url = "http://x/";
+    const interrupted = `page.goto: Navigation to "${url}" is interrupted by another navigation to "${url}"`;
+    const page = new FakePage([
+      async (p) => {
+        await tick(1);
+        p.emit("response", response(200));
+        await tick(25);
+        throw new Error(interrupted);
+      },
+      async (p) => {
+        const resent = {
+          isNavigationRequest: () => true,
+          frame: () => MAIN,
+          redirectedFrom: () => null,
+        };
+        p.emit("request", resent);
+        await tick(10);
+        // The first navigation's document loads, then the resent one replaces it.
+        setTimeout(() => {
+          p.currentUrl = url;
+          p.emit("framenavigated", MAIN);
+        }, 15);
+        setTimeout(() => p.emit("response", answerTo(resent)), 19);
+        setTimeout(() => p.emit("framenavigated", MAIN), 24);
+        setTimeout(() => p.emit("domcontentloaded"), 29);
+        throw new Error(interrupted);
+      },
+    ]);
+    const started = Date.now();
+    let settledAt = Number.NaN;
+    const pending = gotoWithCommitResend(page.asPage(), url, 5000, 20).then(() => {
+      settledAt = Date.now();
+    });
+    await vi.runAllTimersAsync();
+    await pending;
+    expect(settledAt - started).toBe(60);
   });
 
   it("returns as soon as the resent request fails", async () => {
