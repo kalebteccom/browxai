@@ -26,6 +26,8 @@ surface" covers.
 - In the macOS app, each pane's name shows once, in the title bar, and an orange dot marks only a row that needs attention. Permissions and MCP Clients each use one card. `Make default` for a desktop app is now in the list of apps that open without asking, and the separate desktop app editor is gone.
 - The Windows app shows pane introductions and secondary explanations as tooltips. Approval risks and consent text stay on screen. The tray flyout shows a service row only when the service has a problem, Overview no longer lists pending changes, and the notes about updates are gone from General and the setup wizard.
 - The Windows tray and Settings labels are in sentence case: `Start service`, `Stop service`, `Stop desktop helper`, `Open startup settings`, `Desktop apps` and `Open desktop apps`. The Windows tray, Settings and setup wizard, and the macOS setup wizard, say "service" where they said "background service", in English and Spanish.
+- `extract` treats text with more than one number (`"4.5 out of 5"`, `"12,50"`) as a miss for a `number` field. Before, it joined the digits, so those gave `4.55` and `1250`. A plain space, a tab or a line break ends a number, so `"1 299"` is a miss unless the space is a no-break one. A dash with a space after it, or one that follows a letter, is no longer a minus sign: `"Items - 5"` is `5`.
+- An `extract` `collection` query that is the role of a node in the scope takes the nodes with that role only, and never the scope itself. Before, `row` also returned `rowgroup` and `rowheader` nodes and any node with "row" in its name.
 
 ### Fixed
 
@@ -44,19 +46,6 @@ surface" covers.
 - In Windows Settings, `Apply` and `Discard` are enabled while you type in a text setting. A switch the settings refuse goes back. Health `Refresh` no longer stays on `Loading`. Import and Adopt show their values in every pane, and a command line or MCP client change survives a reload of the panes. The apply and TPM reset dialogs can't be closed while they write. The setup wizard's controls are enabled again after a step that ran while they were drawn, and a second click on a running action does nothing.
 - The Windows app's Health pane shows a blocking finding's severity in the red status colour, and MCP Clients shows its error text in a defined colour. Both asked for a colour the app did not define. Rows inside a settings card no longer draw a second border.
 - Opening a second artifact in the replay player removes the first one's stage and listeners. A click on a network or console row during playback now lands, because a panel redraws only when its rows change.
-
-### Security
-
-- `perf_audit` and `layout_thrash_trace` stop holding trace events past the `perf_start` limits (256 MiB, `BROWX_PERF_TRACE_MAX_MB`, and 1 GiB across the server). The call then fails and writes nothing. Before, they kept every event the page emitted.
-- `browxai at-rest seal` reports an `auth_save` slot or a profile snapshot that is a symbolic link as a failure and leaves it alone. Before, it replaced a slot's link, counted the slot as sealed and left the file behind it in plaintext, and it skipped a linked snapshot without a word.
-
-### Changed
-
-- `extract` treats text with more than one number (`"4.5 out of 5"`, `"12,50"`) as a miss for a `number` field. Before, it joined the digits, so those gave `4.55` and `1250`. A plain space, a tab or a line break ends a number, so `"1 299"` is a miss unless the space is a no-break one. A dash with a space after it, or one that follows a letter, is no longer a minus sign: `"Items - 5"` is `5`.
-- An `extract` `collection` query that is the role of a node in the scope takes the nodes with that role only, and never the scope itself. Before, `row` also returned `rowgroup` and `rowheader` nodes and any node with "row" in its name.
-
-### Fixed
-
 - `extract` reads a number next to a word that contains an "e" (`"Price: 5"`, `"3 items"`). Before, it was a miss. A `boolean` field reads `"No"` and `"False"` as false.
 - `extract` returns the text of each item for a query-matched `collection` with `items: {type:"string"}`. Before, every item was a miss.
 - `perf_audit` gives each response the size its own request finished with. Before, the size went to the newest response without one, so the oversize-image check could miss an image or name the wrong URL.
@@ -66,6 +55,8 @@ surface" covers.
 
 ### Security
 
+- `perf_audit` and `layout_thrash_trace` stop holding trace events past the `perf_start` limits (256 MiB, `BROWX_PERF_TRACE_MAX_MB`, and 1 GiB across the server). The call then fails and writes nothing. Before, they kept every event the page emitted.
+- `browxai at-rest seal` reports an `auth_save` slot or a profile snapshot that is a symbolic link as a failure and leaves it alone. Before, it replaced a slot's link, counted the slot as sealed and left the file behind it in plaintext, and it skipped a linked snapshot without a word.
 - Raised `hono` to 4.13.27 for a published advisory in its AWS Lambda adapters, which browxai does not use.
 
 ## [0.35.0] - 2026-12-23
