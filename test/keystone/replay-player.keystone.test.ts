@@ -661,9 +661,53 @@ async function remoteAssetsArtifact(): Promise<string> {
       },
     },
   ];
+  return domArtifact("remote-assets", clockOrigin, payloads);
+}
+
+/** An artifact whose recorded page opens a modal dialog after its snapshot. */
+async function modalDialogArtifact(): Promise<string> {
+  const node = (id: number, tagName: string, childNodes: unknown[] = []) => ({
+    type: 2,
+    tagName,
+    attributes: {},
+    childNodes,
+    id,
+  });
+  const label = { type: 3, textContent: "Recorded button", id: 7 };
+  const dialog = node(5, "dialog", [node(6, "button", [label])]);
+  const html = node(2, "html", [node(3, "head"), node(4, "body", [dialog])]);
+  return domArtifact("modal-dialog", Date.now() - 10_000, [
+    { type: 4, data: { href: "https://recorded.example/", width: 800, height: 600 } },
+    {
+      type: 2,
+      data: {
+        node: { type: 0, childNodes: [html], id: 1 },
+        initialOffset: { left: 0, top: 0 },
+      },
+    },
+    {
+      type: 3,
+      data: {
+        source: 0,
+        texts: [],
+        attributes: [{ id: 5, attributes: { open: "", rr_open_mode: "modal" } }],
+        removes: [],
+        adds: [],
+      },
+    },
+  ]);
+}
+
+/** Write an artifact with `payloads` as its DOM stream, 10 ms apart, and one step
+ *  after them. */
+async function domArtifact(
+  name: string,
+  clockOrigin: number,
+  payloads: readonly object[],
+): Promise<string> {
   const log = await ReplayLog.open({
     workspaceRoot: workspace,
-    path: "replay/remote-assets.jsonl",
+    path: `replay/${name}.jsonl`,
     clockOrigin,
   });
   payloads.forEach((p, i) =>
@@ -685,10 +729,10 @@ async function remoteAssetsArtifact(): Promise<string> {
   const stats = await log.close();
   const written = await writeArtifact({
     workspaceRoot: workspace,
-    path: "replay/remote-assets.browx",
+    path: `replay/${name}.browx`,
     manifest: {
       schemaVersion: 1,
-      sessionId: "remote-assets",
+      sessionId: name,
       clockOrigin,
       tier: "replay",
       browxaiVersion: "keystone",
@@ -1379,6 +1423,30 @@ describePlayer("replay player keystone — capture with browxai, review with bro
         expect(await active()).toBe("ws");
         expect(await page.locator(".panel-ws").isVisible()).toBe(true);
         expect(await page.locator(".panel-network").isVisible()).toBe(false);
+      } finally {
+        await done();
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "keeps the keyboard in the player when the recorded page opens a modal dialog",
+    async () => {
+      const url = await packPlayer(await modalDialogArtifact(), "modal-dialog.html");
+      const { page, done } = await openPlayerPage(url);
+      const focused = (): Promise<string | undefined> =>
+        page.evaluate(() => document.activeElement?.id);
+      try {
+        const strip = page.locator("#strip");
+        await strip.focus();
+        await page.keyboard.press("End");
+        // Drawn as it was recorded, in the top layer.
+        await page.frameLocator("#stage iframe").locator("dialog:modal").waitFor();
+        expect(await focused()).toBe("strip");
+        await page.keyboard.press("Home");
+        expect(await strip.getAttribute("aria-valuenow")).toBe("0");
+        expect(await focused()).toBe("strip");
       } finally {
         await done();
       }

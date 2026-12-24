@@ -113,6 +113,39 @@ function rrwebGlobal(explicit?: RrwebGlobal): RrwebGlobal | undefined {
   return typeof candidate?.Replayer === "function" ? candidate : undefined;
 }
 
+/** Keep the keyboard in the player when the recorded page takes the focus, and
+ *  return what undoes it. rrweb opens a recorded `<dialog>` with `showModal()` or
+ *  `show()`, both of which focus something inside the replay frame. `inert` on the
+ *  stage and `triggerFocus: false` do not stop that. Focus that moves into a frame
+ *  blurs this window. The microtask runs once rrweb's script is done. */
+function keepFocusOut(root: HTMLElement): () => void {
+  const doc = root.ownerDocument as Document | undefined;
+  const view = doc?.defaultView;
+  if (!doc || !view) return () => undefined;
+  let left: HTMLElement | undefined;
+  const onFocusOut = (e: FocusEvent): void => {
+    const target = e.target as HTMLElement;
+    left = target;
+    // Kept for this turn only: focus the person moved elsewhere is not given back.
+    setTimeout(() => {
+      if (left === target) left = undefined;
+    }, 0);
+  };
+  const giveBack = (): void => {
+    const active = doc.activeElement as HTMLElement | null;
+    if (!active || !root.contains(active)) return;
+    if (left?.isConnected) left.focus({ preventScroll: true });
+    else active.blur();
+  };
+  const onBlur = (): void => queueMicrotask(giveBack);
+  doc.addEventListener("focusout", onFocusOut);
+  view.addEventListener("blur", onBlur);
+  return () => {
+    doc.removeEventListener("focusout", onFocusOut);
+    view.removeEventListener("blur", onBlur);
+  };
+}
+
 /** Wraps one `Replayer`, translating between browxai timeline ms and rrweb's
  *  offset-from-first-event ms. */
 export class ReplayStage {
@@ -122,7 +155,12 @@ export class ReplayStage {
   private timer: ReturnType<typeof setInterval> | undefined;
   private playing = false;
 
-  private constructor(replayer: RrwebReplayerLike, clockOrigin: number, opts: StageOptions) {
+  private constructor(
+    replayer: RrwebReplayerLike,
+    clockOrigin: number,
+    opts: StageOptions,
+    private readonly releaseFocus: () => void,
+  ) {
     this.replayer = replayer;
     this.meta = replayer.getMetaData();
     this.clockOrigin = clockOrigin;
@@ -163,7 +201,7 @@ export class ReplayStage {
       blockClass: "browx-replay-blocked",
       liveMode: false,
     });
-    return new ReplayStage(replayer, opts.clockOrigin, opts);
+    return new ReplayStage(replayer, opts.clockOrigin, opts, keepFocusOut(opts.root));
   }
 
   /** Our timeline ms -> rrweb offset, clamped into the stream's own window. */
@@ -221,6 +259,7 @@ export class ReplayStage {
 
   destroy(): void {
     if (this.timer !== undefined) clearInterval(this.timer);
+    this.releaseFocus();
     this.replayer.destroy();
   }
 }
