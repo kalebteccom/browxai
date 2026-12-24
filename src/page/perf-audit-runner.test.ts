@@ -1,8 +1,16 @@
 import { EventEmitter } from "node:events";
 import type { CDPSession } from "playwright-core";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CaptureBytesInFlight } from "../util/capture-limits.js";
-import { collectAuditData } from "./perf-audit-runner.js";
+import {
+  AUDIT_MAX_RESPONSES,
+  AUDIT_MAX_URL_CHARS,
+  collectAuditData,
+  runPerfAudit,
+} from "./perf-audit-runner.js";
 
 /** A CDP session that runs `during` once the trace starts and ends the trace when told. */
 function fakeCdp(during: (cdp: EventEmitter) => void, onSend?: (method: string) => void) {
@@ -39,6 +47,23 @@ describe("collectAuditData", () => {
     ]);
   });
 
+  it.each([
+    ["count", AUDIT_MAX_RESPONSES + 2, "https://x.test/", AUDIT_MAX_RESPONSES],
+    ["URL length", 3, "x".repeat(AUDIT_MAX_URL_CHARS / 2), 2],
+  ])("keeps responses up to the %s limit and counts the rest", async (_label, sent, url, kept) => {
+    const { cdp } = fakeCdp((c) => {
+      for (let i = 0; i < sent; i++) {
+        c.emit("Network.responseReceived", {
+          requestId: String(i),
+          response: { url, status: 200 },
+        });
+      }
+    });
+    const data = await collectAuditData(cdp, 1);
+    expect(data.responses).toHaveLength(kept);
+    expect(data.omittedResponses).toBe(sent - kept);
+  });
+
   it("fails past the byte limit, and leaves no listener, coverage or held bytes", async () => {
     const budget = new CaptureBytesInFlight(100);
     const { cdp, sent } = fakeCdp((c) => {
@@ -66,5 +91,31 @@ describe("collectAuditData", () => {
     expect(heldInCoverage).toBeGreaterThan(0);
     expect(budget.current()).toBe(0);
     expect(cdp.eventNames()).toEqual([]);
+  });
+});
+
+describe("runPerfAudit", () => {
+  it.each([
+    ["unused-code", 1],
+    ["long-tasks", 0],
+  ])("with only %s asked for, warns %i time(s) about missing coverage", async (category, times) => {
+    const workspace = mkdtempSync(join(tmpdir(), "browx-audit-"));
+    try {
+      const { cdp } = fakeCdp(
+        () => undefined,
+        (method) => {
+          if (method === "Profiler.startPreciseCoverage") throw new Error("not supported");
+        },
+      );
+      const { report } = await runPerfAudit(cdp, workspace, "s1", {
+        categories: [category],
+        durationMs: 1,
+      });
+      expect(report.warnings.filter((w) => w.includes("did not report coverage"))).toHaveLength(
+        times,
+      );
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
   });
 });

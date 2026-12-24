@@ -88,6 +88,12 @@ function defaultCoveragePath(workspaceRoot: string, sessionId: string): string {
   return join(workspaceRoot, "perf", `${safe}-coverage-${ts}.json`);
 }
 
+/** The most responses one audit keeps, and the most characters of URL they hold
+ *  together. The page decides how many requests it makes and how long a `data:`
+ *  URL is. */
+export const AUDIT_MAX_RESPONSES = 5_000;
+export const AUDIT_MAX_URL_CHARS = 16 * 1024 * 1024;
+
 interface NetworkResponseMeta {
   url: string;
   status: number;
@@ -103,6 +109,8 @@ interface NetworkResponseMeta {
 interface CollectedAuditData {
   traceEvents: TraceEvent[];
   responses: NetworkResponseMeta[];
+  /** Responses past the limits, which the analysers never see. */
+  omittedResponses: number;
   jsCoverage?: JsCoverageEntry[];
   cssCoverage?: CssCoverageEntry[];
 }
@@ -110,11 +118,12 @@ interface CollectedAuditData {
 /** The CDP network-response listeners. `loadingFinished` carries the whole
  *  transfer size, where `responseReceived` has only the bytes so far (the headers,
  *  usually), so it replaces the size of the response with the same request id. */
-function makeNetworkListeners(responses: NetworkResponseMeta[]): {
+function makeNetworkListeners(data: CollectedAuditData): {
   onResponseReceived: (e: unknown) => void;
   onLoadingFinished: (e: unknown) => void;
 } {
   const loading = new Map<string, NetworkResponseMeta>();
+  let urlChars = 0;
   return {
     onResponseReceived: (raw) => {
       const e = raw as {
@@ -129,6 +138,14 @@ function makeNetworkListeners(responses: NetworkResponseMeta[]): {
       };
       const r = e?.response;
       if (!r || typeof r.url !== "string") return;
+      if (
+        data.responses.length >= AUDIT_MAX_RESPONSES ||
+        urlChars + r.url.length > AUDIT_MAX_URL_CHARS
+      ) {
+        data.omittedResponses++;
+        return;
+      }
+      urlChars += r.url.length;
       const headers = r.headers ?? {};
       const meta: NetworkResponseMeta = {
         url: r.url,
@@ -138,7 +155,7 @@ function makeNetworkListeners(responses: NetworkResponseMeta[]): {
         cacheControl: headers["cache-control"] ?? headers["Cache-Control"],
       };
       loading.set(e.requestId, meta);
-      responses.push(meta);
+      data.responses.push(meta);
     },
     onLoadingFinished: (raw) => {
       const e = raw as { requestId: string; encodedDataLength?: number };
@@ -160,8 +177,8 @@ export async function collectAuditData(
 ): Promise<CollectedAuditData> {
   const trace = new PerfTracingState(inFlight, "perf_audit");
   const coverage = new CoverageTrackerState();
-  const data: CollectedAuditData = { traceEvents: [], responses: [] };
-  const net = makeNetworkListeners(data.responses);
+  const data: CollectedAuditData = { traceEvents: [], responses: [], omittedResponses: 0 };
+  const net = makeNetworkListeners(data);
   cdp.on("Network.responseReceived", net.onResponseReceived);
   cdp.on("Network.loadingFinished", net.onLoadingFinished);
   try {
@@ -257,8 +274,14 @@ export async function runPerfAudit(
     responses: data.responses,
   };
   const report = composeReport(ctx, categoriesRun, format);
-  if (!data.jsCoverage) {
+  // Only `unused-code` reads the coverage.
+  if (!data.jsCoverage && categoriesRun.includes("unused-code")) {
     report.warnings.push("The page did not report coverage, so unused code was not checked.");
+  }
+  if (data.omittedResponses > 0) {
+    report.warnings.push(
+      `${data.omittedResponses} network response(s) past the audit's limits were not checked.`,
+    );
   }
 
   return {
