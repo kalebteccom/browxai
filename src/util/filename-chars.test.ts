@@ -20,6 +20,10 @@ describe("toDiskName", () => {
     const reserved = [
       "CON",
       "con",
+      "CONIN$",
+      "conin$.txt",
+      "CONOUT$",
+      "conout$.log",
       "PRN",
       "AUX",
       "NUL",

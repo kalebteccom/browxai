@@ -117,6 +117,16 @@ function bare(r: ToolResponse): Body {
 /** A thrown error rendered in the ESTIMATED envelope. */
 function estimatedError(r: ToolResponse, message: string | RegExp): void {
   const body = estimated(r);
+  expect(Object.keys(body)).toEqual(["ok", "error", "failure"]);
+  expect(body.ok).toBe(false);
+  expect(body.failure).toMatchObject({ source: expect.any(String), hint: expect.any(String) });
+  if (typeof message === "string") expect(body.error).toBe(message);
+  else expect(body.error).toMatch(message);
+}
+
+/** A validation refusal rendered in the BARE envelope without a thrown failure. */
+function bareRefusal(r: ToolResponse, message: string | RegExp): void {
+  const body = bare(r);
   expect(Object.keys(body)).toEqual(["ok", "error"]);
   expect(body.ok).toBe(false);
   if (typeof message === "string") expect(body.error).toBe(message);
@@ -126,8 +136,9 @@ function estimatedError(r: ToolResponse, message: string | RegExp): void {
 /** A thrown error rendered in the BARE envelope. */
 function bareError(r: ToolResponse, message: string | RegExp): void {
   const body = bare(r);
-  expect(Object.keys(body)).toEqual(["ok", "error"]);
+  expect(Object.keys(body)).toEqual(["ok", "error", "failure"]);
   expect(body.ok).toBe(false);
+  expect(body.failure).toMatchObject({ source: expect.any(String), hint: expect.any(String) });
   if (typeof message === "string") expect(body.error).toBe(message);
   else expect(body.error).toMatch(message);
 }
@@ -433,7 +444,7 @@ describe("perf tools", () => {
   it("perf_stop renders not-running with an estimate", async () => {
     const h = handlersOf(
       registerDeepPerfTools,
-      withCdp({ stop: async () => ({ notRunning: true }) }),
+      withCdp({ stop: async () => ({ notRunning: true }), releaseHeld: () => undefined }),
     );
     const body = estimated(await h.perf_stop!({}));
     expect(Object.keys(body)).toEqual(["ok", "notRunning", "hint"]);
@@ -602,7 +613,7 @@ describe("read and observe tools", () => {
 describe("action tools", () => {
   it("drag without `to` renders its refusal bare", async () => {
     const h = handlersOf(registerActionGestureTools, noBrowser);
-    bareError(
+    bareRefusal(
       await h.drag!({ from: { ref: "e1" } }),
       "drag: `to` is required unless `preflight:true`",
     );
@@ -670,7 +681,7 @@ describe("mouse button tools", () => {
 describe("session lifecycle tools", () => {
   it("close_sessions with no selector renders its refusal bare", async () => {
     const h = handlersOf(registerSessionLifecycleTools, noBrowser);
-    bareError(
+    bareRefusal(
       await h.close_sessions!({}),
       "close_sessions: pass `prefix`, `idleMs` and/or `all:true` to say which sessions to close.",
     );

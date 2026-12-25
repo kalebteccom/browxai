@@ -1,7 +1,7 @@
 // A hand-written `devicectl list devices --json-output` result for unit tests.
 // The shape follows devicectl on Xcode 15 and 16. Every identifier, UDID, serial
 // and name is made up. Replace it with a masked sample from a Mac with Xcode 26.5
-// once one exists (RFC 0014 §17, item 1).
+// once one exists (RFC 0014 §17, item 1). `scripts/ios/devicectl-sample.mjs` masks one.
 
 export const PHONE_ID = "11111111-AAAA-4AAA-8AAA-111111111111";
 export const PHONE_UDID = "00008000-000A11CE0000001E";

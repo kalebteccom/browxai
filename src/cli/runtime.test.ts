@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -8,6 +8,7 @@ import {
   type TempRuntime,
 } from "./__fixtures__/runtime-tree.js";
 import { cliOf, versionDir } from "./runtime-layout.js";
+import { linkDir, linkLauncher } from "./runtime-link.js";
 import { readCurrent, readState, switchCurrent, writeState } from "./runtime-store.js";
 import { RUNTIME_USAGE, runRuntime, type RuntimeDeps } from "./runtime.js";
 import { PACKAGE_VERSION } from "../util/version.js";
@@ -290,5 +291,34 @@ describe("browxai runtime gc", () => {
     const r = await run(["gc"], { list: async () => undefined });
     expect(r.code).toBe(1);
     expect(r.err).toContain("no version was removed");
+  });
+});
+
+describe("browxai runtime on win32", () => {
+  it.each([[["install"]], [["install", "--link"]], [["update"]]])(
+    "refuses %j with exit 2 pointing at guides/windows.md and writes nothing",
+    async (args) => {
+      rt = tempRuntime({ create: false });
+      const r = await run(args, { ctx: { ...rt.ctx, platform: "win32" } });
+      expect(r.code).toBe(2);
+      expect(r.out).toBe("");
+      expect(r.err).toContain("guides/windows.md");
+      expect(existsSync(rt.paths.root)).toBe(false);
+    },
+  );
+
+  it("linkLauncher refuses on win32 and writes nothing", () => {
+    rt = tempRuntime({ create: false });
+    let out = "";
+    let err = "";
+    const ok = linkLauncher(
+      rt.paths,
+      { home: rt.home, env: {}, platform: "win32" },
+      { out: (t) => (out += t), err: (t) => (err += t) },
+    );
+    expect(ok).toBe(false);
+    expect(out).toBe("");
+    expect(err).toContain("guides/windows.md");
+    expect(existsSync(linkDir(rt.home))).toBe(false);
   });
 });

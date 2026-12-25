@@ -21,4 +21,8 @@ export {
   parseDialogPolicyArg,
 } from "./dialog-policy.js";
 
-export { installDialogHandler, attachDialogPolicy } from "./dialog-attach.js";
+export {
+  type AttachDialogOptions,
+  installDialogHandler,
+  attachDialogPolicy,
+} from "./dialog-attach.js";

@@ -72,8 +72,9 @@ export const BRIDGE_USAGE =
   "  or a line from the client over 32 MiB, 2 usage, 3 daemon unreachable, the\n" +
   "  socket is not yours, or a restarted daemon negotiated different terms.\n" +
   "\n" +
-  "  Example:\n" +
-  "    browxai bridge --socket /tmp/b.sock\n";
+  "  Examples:\n" +
+  "    browxai bridge --socket /tmp/b.sock             # macOS, Linux\n" +
+  "    browxai bridge --socket \\\\.\\pipe\\browxai        # Windows named pipe\n";
 
 /** How often the socket is tried while waiting for the daemon at start. */
 const CONNECT_RETRY_MS = 250;

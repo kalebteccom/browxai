@@ -73,6 +73,31 @@ export function emitArchiveDirectory(
   return { resourceCount, droppedCount, sizeBytes };
 }
 
+/** Finalize a directory-mode archive whose assets were already streamed to disk
+ *  as each fetch batch completed. */
+export function emitStreamedArchiveIndex(
+  resolved: string,
+  html: string,
+  replacements: Array<{ rawRef: string; replacement: string }>,
+  counts: { resourceCount: number; droppedCount: number; runningBytes: number },
+  warnings: string[],
+): ArchiveEmitResult {
+  mkdirSync(resolved, { recursive: true });
+  const rewritten = rewriteHtml(html, replacements, warnings);
+  writeFileSync(join(resolved, "index.html"), rewritten, "utf8");
+  let sizeBytes: number;
+  try {
+    sizeBytes = directorySize(resolved);
+  } catch {
+    sizeBytes = Buffer.byteLength(rewritten, "utf8") + counts.runningBytes;
+  }
+  return {
+    resourceCount: counts.resourceCount,
+    droppedCount: counts.droppedCount,
+    sizeBytes,
+  };
+}
+
 /** Emit the single-file archive — assets inlined as data: URIs in the HTML.
  *  Workspace-rooted by construction (`resolved` ⊆ $BROWX_WORKSPACE). */
 export function emitArchiveSingleFile(

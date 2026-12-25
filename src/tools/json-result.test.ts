@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { classifyFailure } from "../util/failure.js";
 import {
   errorBody,
   errorResult,
@@ -37,20 +38,34 @@ describe("jsonResultWithEstimate", () => {
 });
 
 describe("error envelopes", () => {
-  it("reads the message of an Error and stringifies anything else", () => {
-    expect(errorBody(new Error("boom"))).toEqual({ ok: false, error: "boom" });
-    expect(errorBody("plain")).toEqual({ ok: false, error: "plain" });
-    expect(errorBody(undefined)).toEqual({ ok: false, error: "undefined" });
+  it("reads the message of an Error and stringifies anything else, attaching failure.hint", () => {
+    expect(errorBody(new Error("boom"))).toEqual({
+      ok: false,
+      error: "boom",
+      failure: classifyFailure("boom"),
+    });
+    expect(errorBody("plain")).toEqual({
+      ok: false,
+      error: "plain",
+      failure: classifyFailure("plain"),
+    });
+    expect(errorBody(undefined)).toEqual({
+      ok: false,
+      error: "undefined",
+      failure: classifyFailure("undefined"),
+    });
   });
 
   it("renders bare", () => {
-    expect(text(errorResult(new Error("boom")))).toBe('{\n  "ok": false,\n  "error": "boom"\n}');
+    expect(text(errorResult(new Error("boom")))).toBe(
+      JSON.stringify({ ok: false, error: "boom", failure: classifyFailure("boom") }, null, 2),
+    );
   });
 
   it("renders with an estimate", () => {
-    // `{"ok":false,"error":"boom"}` is 27 characters.
+    const expected = { ok: false, error: "boom", failure: classifyFailure("boom") };
     expect(text(errorResultWithEstimate(new Error("boom")))).toBe(
-      '{\n  "ok": false,\n  "error": "boom",\n  "tokensEstimate": 7\n}',
+      text(jsonResultWithEstimate(expected)),
     );
   });
 });

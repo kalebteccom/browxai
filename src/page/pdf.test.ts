@@ -1,13 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { assertPdfSupported, defaultPdfPath, pdfSave } from "./pdf.js";
+import { assertPdfSupported, defaultPdfPath, PDF_SAVE_MAX_BYTES, pdfSave } from "./pdf.js";
 
 /** Minimal Playwright `page` stand-in. We mock `page.pdf` so the test never
- *  spawns a browser — the surface area we own is "did we route the args
- *  correctly and write to a workspace-rooted file"; the Chromium codepath
- *  itself is Playwright's concern. */
+ *  spawns a browser - the surface area we own is "did we route the args
+ *  correctly, enforce the byte cap in memory, and write to a workspace-rooted
+ *  file"; the Chromium codepath itself is Playwright's concern. */
 interface FakePdfArgs {
   path?: string;
   format?: string;
@@ -15,10 +15,7 @@ interface FakePdfArgs {
   printBackground?: boolean;
 }
 function fakePage(opts: { writeBytes?: number } = {}) {
-  const pdf = vi.fn(async (o: FakePdfArgs) => {
-    // Simulate Playwright writing the file synchronously.
-    if (o.path) writeFileSync(o.path, Buffer.alloc(opts.writeBytes ?? 1234));
-  });
+  const pdf = vi.fn(async (_o: FakePdfArgs) => Buffer.alloc(opts.writeBytes ?? 1234));
   return { page: { pdf } as never, pdf };
 }
 
@@ -71,7 +68,9 @@ describe("pdfSave", () => {
     expect(arg.format).toBe("Letter");
     expect(arg.scale).toBe(0.75);
     expect(arg.printBackground).toBe(true);
-    expect(arg.path).toBe(join(WS, "out.pdf"));
+    expect(arg.path).toBeUndefined();
+    expect(existsSync(join(WS, "out.pdf"))).toBe(true);
+    expect(readFileSync(join(WS, "out.pdf")).byteLength).toBe(2048);
   });
 
   it("uses sensible defaults (A4, scale 1, printBackground false)", async () => {
@@ -106,5 +105,41 @@ describe("pdfSave", () => {
     await expect(pdfSave(page, WS, "s1", { path: "x.pdf", scale: 0.05 })).rejects.toThrow(
       /scale must be in \[0\.1, 2\.0\]/,
     );
+  });
+
+  it("rejects a generated PDF exceeding PDF_SAVE_MAX_BYTES without writing a file", async () => {
+    expect(PDF_SAVE_MAX_BYTES).toBe(64 * 1024 * 1024);
+    const pdf = vi.fn(async () => Buffer.allocUnsafe(PDF_SAVE_MAX_BYTES + 1));
+    const outPath = join(WS, "nested", "huge.pdf");
+    await expect(pdfSave({ pdf } as never, WS, "s1", { path: "nested/huge.pdf" })).rejects.toThrow(
+      new RegExp(`exceeds the ${PDF_SAVE_MAX_BYTES}-byte host limit`),
+    );
+    expect(existsSync(outPath)).toBe(false);
+    expect(existsSync(join(WS, "nested"))).toBe(false);
+  });
+
+  it("preserves an existing file at args.path intact when pdf_save exceeds maxBytes", async () => {
+    const outPath = join(WS, "report.pdf");
+    const sentinel = "pre-existing-report-bytes-must-survive";
+    writeFileSync(outPath, sentinel, "utf8");
+
+    const pdf = vi.fn(async () => Buffer.allocUnsafe(PDF_SAVE_MAX_BYTES + 1));
+    await expect(pdfSave({ pdf } as never, WS, "s1", { path: "report.pdf" })).rejects.toThrow(
+      new RegExp(`exceeds the ${PDF_SAVE_MAX_BYTES}-byte host limit`),
+    );
+    expect(existsSync(outPath)).toBe(true);
+    expect(readFileSync(outPath, "utf8")).toBe(sentinel);
+    expect(readdirSync(WS)).toEqual(["report.pdf"]);
+  });
+
+  it("accepts a generated PDF right at the configured maxBytes limit", async () => {
+    const payload = Buffer.alloc(4096, 0x25);
+    const pdf = vi.fn(async () => payload);
+    const r = await pdfSave({ pdf } as never, WS, "s1", { path: "exact.pdf" }, 4096);
+    expect(r.ok).toBe(true);
+    expect(r.bytes).toBe(4096);
+    expect(existsSync(r.path)).toBe(true);
+    expect(readFileSync(r.path)).toEqual(payload);
+    expect(readdirSync(WS)).toEqual(["exact.pdf"]);
   });
 });

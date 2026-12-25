@@ -144,6 +144,9 @@ registerEngine({
   requiresCapability: "native-device",
   // An emulator or a handset, never a browser profile directory.
   usesBrowserProfile: false,
+  // Cold Android emulator boot allows 300s; give 330s overall so SessionRegistry
+  // does not abort emulator boot mid-flight.
+  startTimeoutMs: 330_000,
   makeAdapter: makeAndroidAppAdapter,
   makeSubstrates: (deps) => androidAppSubstrateBundle(deps),
   // Nothing to wire. The Playwright engines attach console, bridge, policy,

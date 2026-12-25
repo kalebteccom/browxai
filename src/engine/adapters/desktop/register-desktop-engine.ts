@@ -10,6 +10,10 @@ import { buildDesktopSession } from "../../../session/desktop-session.js";
 import { desktopSubstrateBundle } from "../../../page/substrate-bundle-desktop.js";
 import { connectorFor } from "./desktop-connect.js";
 import { launchDesktopSession } from "./desktop-launch.js";
+import { DESKTOP_OPEN_WAIT_MS } from "../../../policy/desktop-open-confirm.js";
+
+/** The registry's default start budget, which every step but the open prompt fits in. */
+const DESKTOP_START_STEPS_MS = 45_000;
 
 export function registerDesktopEngine(kind: DesktopEngineKind): void {
   registerEngine({
@@ -27,6 +31,11 @@ export function registerDesktopEngine(kind: DesktopEngineKind): void {
     },
     // A desktop app, never a browser profile directory.
     usesBrowserProfile: false,
+    // The open of a listed high-reach app waits up to 90 seconds for a person
+    // before the session exists, so the registry's 45-second start deadline
+    // would refuse it first and leave the prompt open. The prompt gets its wait,
+    // and the other steps keep the default budget.
+    startTimeoutMs: DESKTOP_OPEN_WAIT_MS + DESKTOP_START_STEPS_MS,
     // The open prompt runs before the session and its bridge exist, so it asks
     // on the server's operator channel, threaded in through `opts`.
     makeAdapter: async (opts) =>

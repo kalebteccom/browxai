@@ -45,8 +45,6 @@ import type { RefRegistry } from "./refs.js";
 import {
   SUBTREE_DISCOVERY_FN,
   buildFetchScript,
-  assetFilename,
-  subdirForKind,
   mimeFromKind,
   rewriteHtml,
   directorySize,
@@ -58,10 +56,16 @@ import {
   type ElementExportPage,
 } from "./element-export-discovery.js";
 import {
+  ARCHIVE_FETCH_CONCURRENCY,
+  PER_RESOURCE_HARD_BYTES,
+  PER_RESOURCE_HARD_MB,
+  SINGLE_FILE_HARD_MAX_MB,
   capResources,
   exportedBytes,
+  fetchLimitForRemaining,
   inlineResources,
   overBudgetWarning,
+  writeStreamedAsset,
 } from "./archive-assets.js";
 
 // The subtree-discovery + asset-emission helpers (and their types) live in
@@ -79,7 +83,6 @@ export type ElementExportFormat = "directory" | "single-file";
 
 const DEFAULT_MAX_SIZE_MB = 50;
 const SINGLE_FILE_SOFT_WARN_MB = 150;
-const PER_RESOURCE_HARD_MB = 50;
 
 export interface ElementExportArgs {
   /** Ref minted by a prior `snapshot()` / `find()` call. */
@@ -138,6 +141,9 @@ type Fetched = { res: DiscoveredResource; r: FetchedResource };
 
 interface FetchPhase {
   fetched: Fetched[];
+  replacements: Array<{ rawRef: string; replacement: string }>;
+  resourceCount: number;
+  droppedCount: number;
   cspBlocked: number;
   perResourceOversize: number;
   runningBytes: number;
@@ -155,6 +161,14 @@ function classifyFetched(
   singleFile: boolean,
 ): Fetched {
   if (!f.r.ok) {
+    if (f.r.tooLarge) {
+      if ((f.r.bytes ?? PER_RESOURCE_HARD_BYTES + 1) > PER_RESOURCE_HARD_BYTES) {
+        phase.perResourceOversize++;
+      } else {
+        phase.budgetExhausted = true;
+      }
+      return f;
+    }
     const err = (f.r.error ?? "").toLowerCase();
     if (CSP_HINTS.some((h) => err.includes(h))) phase.cspBlocked++;
     return f;
@@ -163,7 +177,7 @@ function classifyFetched(
   // single-file export counts the `data:` URL it will write.
   const bytes = exportedBytes(f.r, singleFile, mimeFromKind(f.res.kind));
   if (bytes === null) return { res: f.res, r: { ok: false, error: "malformed fetch result" } };
-  if (bytes > PER_RESOURCE_HARD_MB * 1024 * 1024) {
+  if (bytes > PER_RESOURCE_HARD_BYTES) {
     phase.perResourceOversize++;
     return {
       res: f.res,
@@ -178,40 +192,73 @@ function classifyFetched(
   return f;
 }
 
+function recordElementEntry(
+  classified: Fetched,
+  phase: FetchPhase,
+  assetsRoot: string | undefined,
+): void {
+  if (!assetsRoot) {
+    phase.fetched.push(classified);
+    return;
+  }
+  const rep = writeStreamedAsset(assetsRoot, classified.res, classified.r);
+  if (rep) {
+    phase.replacements.push(rep);
+    phase.resourceCount++;
+  } else {
+    phase.droppedCount++;
+  }
+}
+
 /** Fetch the discovered resources in bounded concurrency batches, applying the
- *  per-resource + total size budgets. Stops early once the budget is exhausted
- *  (the remaining resources are recorded as dropped). */
+ *  per-resource + total size budgets inside the page before buffering. Stops
+ *  early once the budget is exhausted (remaining resources count as dropped). */
 async function fetchElementResources(
   page: ElementExportPage,
   resources: readonly DiscoveredResource[],
-  maxBytes: number,
-  singleFile: boolean,
+  opts: { maxBytes: number; singleFile: boolean; assetsRoot?: string },
 ): Promise<FetchPhase> {
-  const CONCURRENCY = 6;
+  const { maxBytes, singleFile, assetsRoot } = opts;
   const phase: FetchPhase = {
     fetched: [],
+    replacements: [],
+    resourceCount: 0,
+    droppedCount: 0,
     cspBlocked: 0,
     perResourceOversize: 0,
     runningBytes: 0,
     budgetExhausted: false,
   };
-  for (let i = 0; i < resources.length; i += CONCURRENCY) {
+  for (let i = 0; i < resources.length; i += ARCHIVE_FETCH_CONCURRENCY) {
+    const fetchLimit = fetchLimitForRemaining(maxBytes - phase.runningBytes, singleFile);
     const settled = await Promise.all(
-      resources.slice(i, i + CONCURRENCY).map(async (res): Promise<Fetched> => {
+      resources.slice(i, i + ARCHIVE_FETCH_CONCURRENCY).map(async (res): Promise<Fetched> => {
         try {
-          return { res, r: (await page.evaluate(buildFetchScript(res.url))) as FetchedResource };
+          return {
+            res,
+            r: (await page.evaluate(buildFetchScript(res.url, fetchLimit))) as FetchedResource,
+          };
         } catch (e) {
           return { res, r: { ok: false, error: e instanceof Error ? e.message : String(e) } };
         }
       }),
     );
-    for (const f of settled) phase.fetched.push(classifyFetched(f, maxBytes, phase, singleFile));
+    for (const f of settled) {
+      recordElementEntry(classifyFetched(f, maxBytes, phase, singleFile), phase, assetsRoot);
+    }
     if (phase.budgetExhausted) {
-      for (let j = i + CONCURRENCY; j < resources.length; j++) {
-        phase.fetched.push({
-          res: resources[j]!,
-          r: { ok: false, error: "size budget exhausted" },
-        });
+      const remaining = resources.length - (i + ARCHIVE_FETCH_CONCURRENCY);
+      if (remaining > 0) {
+        if (assetsRoot) {
+          phase.droppedCount += remaining;
+        } else {
+          for (let j = i + ARCHIVE_FETCH_CONCURRENCY; j < resources.length; j++) {
+            phase.fetched.push({
+              res: resources[j]!,
+              r: { ok: false, error: "size budget exhausted" },
+            });
+          }
+        }
       }
       break;
     }
@@ -246,37 +293,18 @@ interface EmitResult {
   sizeBytes: number;
 }
 
-/** Emit the multi-file directory export — each fetched asset written under
- *  `assets/<kind>/`, the HTML rewritten to point at the relative paths. */
+/** Finalize the multi-file directory export whose assets were already streamed
+ *  to disk as each batch settled, rewriting element.html to relative paths. */
 function emitDirectory(
   resolved: string,
   discovered: SubtreeDiscovery,
-  fetched: Fetched[],
-  runningBytes: number,
+  phase: FetchPhase,
   warnings: string[],
 ): EmitResult {
   // workspace-rooted (resolveWorkspacePath rejects any escape from BROWX_WORKSPACE).
   mkdirSync(resolved, { recursive: true });
-  const assetsRoot = join(resolved, "assets");
-  mkdirSync(assetsRoot, { recursive: true });
-  let resourceCount = 0;
-  let droppedCount = 0;
-  const replacements: Array<{ rawRef: string; replacement: string }> = [];
-  for (const f of fetched) {
-    if (!f.r.ok || !f.r.base64) {
-      droppedCount++;
-      continue;
-    }
-    const subdir = subdirForKind(f.res.kind);
-    const dir = join(assetsRoot, subdir);
-    mkdirSync(dir, { recursive: true });
-    const filename = assetFilename(f.res.url, f.res.kind, f.r.contentType ?? "");
-    writeFileSync(join(dir, filename), Buffer.from(f.r.base64, "base64"));
-    replacements.push({ rawRef: f.res.rawRef, replacement: `assets/${subdir}/${filename}` });
-    resourceCount++;
-  }
   const standalone = wrapStandalone(
-    rewriteHtml(discovered.html, replacements, warnings),
+    rewriteHtml(discovered.html, phase.replacements, warnings),
     discovered.css,
     "",
   );
@@ -286,9 +314,13 @@ function emitDirectory(
   try {
     sizeBytes = directorySize(resolved);
   } catch {
-    sizeBytes = Buffer.byteLength(standalone, "utf8") + runningBytes;
+    sizeBytes = Buffer.byteLength(standalone, "utf8") + phase.runningBytes;
   }
-  return { resourceCount, droppedCount, sizeBytes };
+  return {
+    resourceCount: phase.resourceCount,
+    droppedCount: phase.droppedCount,
+    sizeBytes,
+  };
 }
 
 /** Emit the single-file export — assets inlined as data: URIs in the HTML. */
@@ -354,6 +386,11 @@ export async function elementExport(
   if (!(maxSizeMb > 0) || maxSizeMb > 10_000) {
     throw new Error(`element_export: maxSizeMb must be in (0, 10000] — got ${maxSizeMb}.`);
   }
+  if (format === "single-file" && maxSizeMb > SINGLE_FILE_HARD_MAX_MB) {
+    throw new Error(
+      `element_export: maxSizeMb for single-file format must be <= ${SINGLE_FILE_HARD_MAX_MB}, got ${maxSizeMb} (use format:"directory" for larger exports).`,
+    );
+  }
   const maxBytes = Math.floor(maxSizeMb * 1024 * 1024);
   const relPath = args.intoDir ?? defaultElementExportPath(sessionId, args.ref, format);
   const resolved = resolveWorkspaceWritePath(workspaceRoot, relPath, "element_export");
@@ -373,15 +410,25 @@ export async function elementExport(
     );
   }
 
-  // 2. Fetch resources in bounded batches.
+  // 2. Fetch resources in bounded batches, streaming directory-mode assets to disk.
   const { kept, overCount } = capResources(discovered.resources, warnings);
-  const phase = await fetchElementResources(page, kept, maxBytes, format === "single-file");
+  let assetsRoot: string | undefined;
+  if (format === "directory") {
+    mkdirSync(resolved, { recursive: true });
+    assetsRoot = join(resolved, "assets");
+    mkdirSync(assetsRoot, { recursive: true });
+  }
+  const phase = await fetchElementResources(page, kept, {
+    maxBytes,
+    singleFile: format === "single-file",
+    assetsRoot,
+  });
   appendFetchWarnings(phase, maxSizeMb, warnings);
 
   // 3. Emit the export.
   const emit =
     format === "directory"
-      ? emitDirectory(resolved, discovered, phase.fetched, phase.runningBytes, warnings)
+      ? emitDirectory(resolved, discovered, phase, warnings)
       : emitSingleFile(resolved, discovered, phase.fetched, warnings, maxBytes);
 
   return {

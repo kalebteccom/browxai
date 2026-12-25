@@ -35,6 +35,7 @@ import {
   type Drain,
   type DrainClock,
 } from "./serve-drain.js";
+import { reapSetting, startIdleReaper, type IdleReaper, type ReapClock } from "./serve-reap.js";
 import {
   assertWindowsPipeListenerWired,
   SocketPathError,
@@ -63,6 +64,12 @@ interface ServeOptions {
     readonly env: NodeJS.ProcessEnv;
     readonly clock?: DrainClock;
     readonly onDrain: (code: number) => void;
+  };
+  /** Optional idle session reaper overrides for tests (defaults to process.env). */
+  readonly idleReap?: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly clock?: ReapClock;
+    readonly intervalMs?: number;
   };
 }
 
@@ -241,6 +248,7 @@ export async function startServeForTests(opts: ServeOptions): Promise<{
   const streams = new Set<Duplex>();
   let stopping = false;
   const drain = opts.drain ? drainFor(opts.drain, browxai, () => liveConnections.size) : undefined;
+  const idleReaper = idleReaperFor(opts.idleReap, browxai);
   const onClient = (stream: Duplex): void => {
     if (stopping) {
       stream.destroy();
@@ -262,6 +270,7 @@ export async function startServeForTests(opts: ServeOptions): Promise<{
   });
 
   const shutdown = async (): Promise<void> => {
+    idleReaper?.stop();
     drain?.stop();
     stopping = true;
     // The listener stops accepting now and finishes closing once every client socket
@@ -303,6 +312,28 @@ function drainFor(
     clock: opts.clock ?? systemDrainClock,
     log: (line) => log.info(line),
     onDrain: opts.onDrain,
+  });
+}
+
+/** Opt-in idle session reaper for `browxai serve` (`BROWX_SESSION_IDLE_REAP_MS`). */
+function idleReaperFor(
+  opts: ServeOptions["idleReap"],
+  browxai: { reapIdleSessions: (idleMs: number) => Promise<string[]> },
+): IdleReaper | undefined {
+  const setting = reapSetting(opts?.env ?? process.env);
+  if (setting.warning) log.warn(`browxai serve: ${setting.warning}`);
+  if (!setting.on) return undefined;
+  return startIdleReaper({
+    idleMs: setting.idleMs,
+    reap: (idleMs) => browxai.reapIdleSessions(idleMs),
+    onReaped: (id) =>
+      log.info("browxai serve: reaped idle session", { session: id, idleMs: setting.idleMs }),
+    onError: (err) =>
+      log.warn("browxai serve: idle session reap failed", {
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    clock: opts?.clock,
+    intervalMs: opts?.intervalMs,
   });
 }
 

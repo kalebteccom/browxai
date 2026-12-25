@@ -10,6 +10,7 @@
 // from operator-managed config (config.json / set_config), never the page.
 
 import type { BrowserContext } from "playwright-core";
+import { boundPageCall } from "../util/deadline.js";
 import { log } from "../util/logging.js";
 
 const STYLE_ID = "__browx_overlay_hide";
@@ -50,7 +51,9 @@ export async function applyOverlayHide(
   const script = buildOverlayHideScript(selectors);
   await context.addInitScript({ content: script });
   for (const page of context.pages()) {
-    await page.evaluate(script).catch(() => undefined);
+    await boundPageCall(page.evaluate(script), "overlay-hide-page-inject", () => {
+      log.warn("overlay-hide: timed out injecting style into existing page; skipping");
+    });
   }
   log.info("overlay-hide: active", { count: selectors.length });
 }

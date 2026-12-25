@@ -101,6 +101,10 @@ export async function traceFlushed(complete: Promise<void>): Promise<void> {
 /** How long teardown waits for one answer from a page. */
 export const TEARDOWN_PAGE_CALL_MS = 1_000;
 
+/** How long a best-effort per-page init-script injection during session
+ *  post-wiring may wait before skipping that page. */
+export const POST_WIRE_PAGE_CALL_MS = 2_000;
+
 /** Wait for a clean-up call the page has to answer, such as removing a CDP
  *  binding, for at most `TEARDOWN_PAGE_CALL_MS`. A page stuck in a loop never
  *  answers, and the close that follows ends the call anyway. Detaching a page's CDP
@@ -108,4 +112,20 @@ export const TEARDOWN_PAGE_CALL_MS = 1_000;
  *  `Runtime.runIfWaitingForDebugger` and waits for the answer. Never throws. */
 export async function teardownCall(p: Promise<unknown>): Promise<void> {
   await withDeadline(p, TEARDOWN_PAGE_CALL_MS, "teardown").catch(() => undefined);
+}
+
+/** Run a best-effort per-page injection/probe with a bounded deadline so a hung
+ *  tab cannot stall session startup forever. Calls `onTimeout` if the deadline
+ *  fires, and swallows rejections. Never throws. */
+export async function boundPageCall(
+  p: Promise<unknown>,
+  label: string,
+  onTimeout?: (err: DeadlineError) => void,
+  ms: number = POST_WIRE_PAGE_CALL_MS,
+): Promise<void> {
+  try {
+    await withDeadline(p, ms, label);
+  } catch (err) {
+    if (err instanceof DeadlineError) onTimeout?.(err);
+  }
 }

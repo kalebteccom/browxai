@@ -25,7 +25,7 @@
 // `prepublishOnly` are publisher-side or build-only and remain allowed.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -93,13 +93,32 @@ const FORBIDDEN_PATTERNS = [
 const LARGE_FILE_ALLOWLIST = new Set([]);
 const MAX_UNALLOWLISTED_BYTES = 1024 * 1024; // 1 MB
 
+function resolveNpmPackSpawn() {
+  const args = ["pack", "--dry-run", "--json"];
+  if (process.platform !== "win32") {
+    return { command: "npm", args, shell: false };
+  }
+  // On Windows (Node 22+), spawning `npm` directly without a shell fails on
+  // `npm.cmd`. Prefer invoking `npm-cli.js` directly with `process.execPath`,
+  // falling back to `shell: true` if `npm-cli.js` lives elsewhere.
+  const nodeDir = dirname(process.execPath);
+  const candidates = [resolve(nodeDir, "node_modules", "npm", "bin", "npm-cli.js")];
+  const npmExecPath = process.env.npm_execpath;
+  if (npmExecPath && /npm-cli\.js$/i.test(npmExecPath)) candidates.push(npmExecPath);
+  const npmCli = candidates.find((p) => existsSync(p));
+  if (npmCli) return { command: process.execPath, args: [npmCli, ...args], shell: false };
+  return { command: "npm", args, shell: true };
+}
+
 function runNpmPack(cwd) {
-  // Use npm (ships with Node) — we do NOT want pnpm-pack semantics here; we
+  // Use npm (ships with Node) - we do NOT want pnpm-pack semantics here; we
   // want the exact list npm would publish.
-  const out = execFileSync("npm", ["pack", "--dry-run", "--json"], {
+  const { command, args, shell } = resolveNpmPackSpawn();
+  const out = execFileSync(command, args, {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    ...(shell ? { shell: true } : {}),
   });
   // npm pack --json emits an array of tarball-meta objects (one per package).
   return JSON.parse(out);

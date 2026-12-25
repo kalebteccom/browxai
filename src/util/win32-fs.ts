@@ -6,7 +6,7 @@
 // containment checks with zero behavior change on macOS and Linux.
 
 import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { sep, win32 } from "node:path";
+import { win32 } from "node:path";
 
 /** Errno codes Windows returns transiently when Defender, Search Indexer, or a
  *  sync client holds a brief handle on a target file or directory. */
@@ -180,7 +180,7 @@ export function isSameOrWithinPath(
   platform: NodeJS.Platform = process.platform,
   pathSep?: string,
 ): boolean {
-  const effectiveSep = pathSep ?? (platform === "win32" ? "\\" : sep);
+  const effectiveSep = pathSep ?? (platform === "win32" ? "\\" : "/");
   const normalize = (p: string): string => {
     if (platform !== "win32") return p;
     const unified = pathSep === undefined ? p.replace(/\//g, "\\") : p;
@@ -191,6 +191,80 @@ export function isSameOrWithinPath(
   if (normCandidate === normRoot) return true;
   const prefix = normRoot.endsWith(effectiveSep) ? normRoot : normRoot + effectiveSep;
   return normCandidate.startsWith(prefix);
+}
+
+/** Windows reserved DOS device names (case-insensitive, bare or followed by
+ *  optional spaces and a dot/colon, e.g. `CON`, `CONIN$`, `CONOUT$`,
+ *  `NUL.txt`, `COM1 `, `AUX::$DATA`). */
+const WIN32_RESERVED_DEVICE_RE =
+  /^(?:CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\s*[.:]|$)/i;
+
+/** True when `name` is a Windows reserved DOS device name (`CON`, `PRN`, `AUX`,
+ *  `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, bare or with an extension) or ends in a
+ *  trailing dot or space (which Windows silently strips and aliases). */
+export function isWindowsReservedOrTrailingDotSpace(name: string): boolean {
+  return /[. ]$/.test(name) || WIN32_RESERVED_DEVICE_RE.test(name);
+}
+
+/**
+ * On `win32`, check every path segment of `candidate` inside `workspaceRoot`
+ * for Windows NTFS naming hazards that alias protected workspace files or open
+ * DOS devices:
+ * - NTFS alternate data streams (`:` after any drive prefix)
+ * - trailing dots or spaces (`item.json.` / `item.json ` open `item.json`)
+ * - Windows reserved device names (`CON`, `CONIN$`, `CONOUT$`, `PRN`, `AUX`,
+ *   `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, with or without extensions)
+ * - 8.3 short-name tilde segments (`~`, e.g. `SAMPLE~1.TXT`)
+ *
+ * On POSIX (`darwin`, `linux`), these NTFS/DOS rules do not apply and existing
+ * legacy names such as `con` / `aux` / `nul` remain valid. Inspects only the
+ * workspace-relative tail so an ancestor directory of `workspaceRoot` itself
+ * (e.g. `C:\Users\RUNNER~1\AppData\Local\Temp`) is never falsely rejected.
+ * Returns the first violation description, or null.
+ */
+export function unsafeWorkspaceSegmentReason(
+  workspaceRoot: string,
+  candidate: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  if (platform !== "win32") return null;
+  const normRoot = workspaceRoot.replace(/[\\/]+$/, "");
+  const effectiveSep = "\\";
+  const toCmp = (p: string): string => foldAsciiCase(p.replace(/\//g, "\\"));
+  const cmpRoot = toCmp(normRoot);
+  const cmpCand = toCmp(candidate);
+  if (cmpCand === cmpRoot) return null;
+  const rootPrefix = cmpRoot.endsWith(effectiveSep) ? cmpRoot : cmpRoot + effectiveSep;
+  const rel = cmpCand.startsWith(rootPrefix)
+    ? candidate.slice(rootPrefix.length)
+    : /^[A-Za-z]:/.test(candidate)
+      ? candidate.slice(2)
+      : candidate;
+  for (const seg of rel.split(/[\\/]/)) {
+    if (!seg || seg === "." || seg === "..") continue;
+    if (seg.includes(":")) return "an NTFS alternate data stream (':')";
+    if (/[. ]$/.test(seg)) return "a trailing dot or space";
+    if (WIN32_RESERVED_DEVICE_RE.test(seg)) return "a Windows reserved device name";
+    if (seg.includes("~")) return "an 8.3 short-name tilde ('~')";
+  }
+  return null;
+}
+
+/** Throw when any workspace-relative segment of `candidate` triggers
+ *  `unsafeWorkspaceSegmentReason`. */
+export function assertSafeWorkspaceSegments(
+  workspaceRoot: string,
+  candidate: string,
+  tool: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  const reason = unsafeWorkspaceSegmentReason(workspaceRoot, candidate, platform);
+  if (reason) {
+    throw new Error(
+      `${tool}: refusing unsafe workspace path "${candidate}": contains ${reason}. ` +
+        "Pick a plain workspace path without ':', trailing dots/spaces, or reserved device names.",
+    );
+  }
 }
 
 /** True when `value` contains an ASCII control character (0x00..0x1f or 0x7f). */

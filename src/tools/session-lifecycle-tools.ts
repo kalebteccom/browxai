@@ -1,13 +1,3 @@
-import type { SessionEntry } from "../session/registry.js";
-import { chromiumSandboxField } from "./chromium-sandbox-field.js";
-import type { TargetSubstrate } from "../page/target-substrate.js";
-import {
-  validateEngine,
-  DesktopError,
-  IMPLEMENTED_ENGINES,
-  requirePage,
-  type EngineKind,
-} from "../engine/index.js";
 import { askHumanProfileRefusal } from "./ask-human-gate.js";
 import { byobAttachRefusal } from "./byob-attach-gate.js";
 import { resolveOpenSessionPolicies } from "./open-session-policies.js";
@@ -20,122 +10,20 @@ import type {
   SessionHost,
   ServerServicesHost,
   TargetHost,
-  ToolResponse,
 } from "./host.js";
 import { jsonResult } from "./json-result.js";
 import type { FulfilScope } from "../page/fulfil-policy.js";
 import { closeMatchingWithHarWarnings, closeOneWithHarWarnings } from "./close-har-warnings.js";
-import { LaunchChannelRefusal } from "../session/chromium-launch-posture.js";
-import { NativeVideoRefusalError } from "../page/video-types.js";
-import { buildOpenSessionVideoField } from "./video-tool-helpers.js";
-
-/** Wrap a JSON-serialisable body as a tool text response — the shared shape the
- *  session-lifecycle handlers return. */
-function lifecycleJson(body: object): ToolResponse {
-  return jsonResult(body);
-}
-
-/** The standard `ok:false` lifecycle envelope for an unknown throw — the message
- *  lifted from an Error or stringified. A launch refused over its browser channel
- *  also carries its `code`. */
-function lifecycleError(err: unknown): ToolResponse {
-  if (err instanceof NativeVideoRefusalError) {
-    return lifecycleJson({
-      ok: false,
-      code: err.code,
-      error: err.message,
-      ...(err.hint ? { hint: err.hint } : {}),
-    });
-  }
-  // A desktop refusal whose text names no identity (the built-in block list)
-  // carries its code and the identity in `detail`.
-  if (err instanceof DesktopError && err.detail) {
-    return lifecycleJson({ ok: false, code: err.code, error: err.message, detail: err.detail });
-  }
-  const code = err instanceof LaunchChannelRefusal ? { code: err.code } : {};
-  return lifecycleJson({
-    ok: false,
-    ...code,
-    error: err instanceof Error ? err.message : String(err),
-  });
-}
-
-/** Which state-seeding arguments an `open_session` call carries. */
-function seedsOf(
-  storageState: unknown,
-  authState: string | undefined,
-  hars: string[] | undefined,
-): { storageState: boolean; authState: boolean; hars: boolean } {
-  return {
-    storageState: storageState !== undefined,
-    authState: authState !== undefined,
-    hars: (hars?.length ?? 0) > 0,
-  };
-}
-
-/** Build the optional `har` / `harsReplay` / `video` fields of the open_session
- *  result envelope from the opened entry. Pure; byte-identical to the prior inline
- *  ternaries. */
-function buildOpenSessionResultFields(
-  e: SessionEntry,
-  hars: string[] | undefined,
-  harsFulfils: FulfilScope,
-): Record<string, unknown> {
-  const harField = e.har.path
-    ? {
-        har: {
-          path: e.har.path,
-          mode: e.har.mode,
-          content: e.har.content,
-          nativeRecord: !!e.har.nativeRecord,
-          finalizesOn: "stop_har" as const,
-        },
-      }
-    : {};
-  const replayField = hars && hars.length ? { harsReplay: hars.length, fulfils: harsFulfils } : {};
-  const openWarnings = e.session.desktop?.()?.openWarnings;
-  const warningsField =
-    openWarnings && openWarnings.length > 0 ? { warnings: [...openWarnings] } : {};
-  return {
-    ...harField,
-    ...replayField,
-    ...buildOpenSessionVideoField(e.video),
-    ...warningsField,
-    ...chromiumSandboxField(e),
-  };
-}
-
-/** The URL a freshly-opened session landed on. Read through the target port, so
- *  the engine that has no Playwright Page answers from its own client without a
- *  branch here. Best-effort: a session that cannot answer reports "", which is
- *  what the WebDriver leg returned before the port existed. */
-function openedUrlFor(target: TargetSubstrate): Promise<string> {
-  return target.url().catch(() => "");
-}
-
-/** Validate the optional per-session `engine`. Returns the validated EngineKind
- *  (or undefined when omitted), or a structured `unknown-engine` error response.
- *  Lives in the handler path (not only in Zod) because direct / in-process (SDK)
- *  callers bypass the MCP schema parse — the boundary check must be here. */
-function resolveOpenSessionEngine(
-  engine: string | undefined,
-): { ok: true; engine: EngineKind | undefined } | { ok: false; response: ToolResponse } {
-  if (engine === undefined) return { ok: true, engine: undefined };
-  try {
-    return { ok: true, engine: validateEngine(engine) };
-  } catch (err) {
-    return {
-      ok: false,
-      response: lifecycleJson({
-        ok: false,
-        code: "unknown-engine",
-        engine,
-        implementedEngines: IMPLEMENTED_ENGINES,
-        error: err instanceof Error ? err.message : String(err),
-      }),
-    };
-  }
-}
+import {
+  buildOpenSessionResultFields,
+  formatListSessionRow,
+  lifecycleError,
+  lifecycleJson,
+  openedUrlFor,
+  resolveOpenSessionEngine,
+  seedsOf,
+  validateCloseSessionsArgs,
+} from "./session-lifecycle-format.js";
 
 /**
  * Session lifecycle tools: open_session / close_session / close_sessions /
@@ -337,63 +225,53 @@ export function registerSessionLifecycleTools(
           ),
       },
     },
-    async ({
-      session,
-      mode,
-      engine,
-      profile,
-      channel,
-      backgroundThrottling,
-      device,
-      viewport,
-      dialogPolicy,
-      permissionPolicy,
-      notificationPolicy,
-      fsPickerPolicy,
-      storageState,
-      authState,
-      har,
-      hars,
-      recordVideo,
-    }) => {
-      const early = openSessionPrecheck(registry.has(session), session, profile);
+    async (args) => {
+      const { session, profile, engine, storageState, authState, har, hars, recordVideo } = args;
+      const existing = typeof registry.peek === "function" ? registry.peek(session) : undefined;
+      const early = openSessionPrecheck(
+        existing ? !existing.dead : registry.has(session),
+        session,
+        profile,
+      );
       if (early) return lifecycleJson(early);
       const engineResult = resolveOpenSessionEngine(engine);
       if (!engineResult.ok) return engineResult.response;
+      // Replace a dead entry instead of refusing, tearing it down first so
+      // profile claims and ask-human memory settle before the reopen.
+      if (existing?.dead) await registry.close(session).catch(() => undefined);
       const resolved = resolveOpenSessionPolicies(
         gateCheck,
         session,
         registry.heldAskHuman(session),
         {
-          dialogPolicy,
-          permissionPolicy,
-          notificationPolicy,
-          fsPickerPolicy,
+          dialogPolicy: args.dialogPolicy,
+          permissionPolicy: args.permissionPolicy,
+          notificationPolicy: args.notificationPolicy,
+          fsPickerPolicy: args.fsPickerPolicy,
           harContent: har?.content,
           seeds: seedsOf(storageState, authState, hars),
           records: { har: har !== undefined, video: recordVideo !== undefined },
         },
       );
       if (!resolved.ok) return resolved.response;
-      const policies = resolved.policies;
       // A replayed HAR serves pages and scripts only with `eval`, as `route` does.
       const harsFulfils: FulfilScope = gateCheck("open_session", ["eval"]) ? "data" : "all";
       try {
         const e = await registry.get(session, {
-          mode,
+          mode: args.mode,
           engine: engineResult.engine,
           profile,
-          channel,
-          backgroundThrottling,
-          device,
-          viewport,
-          ...policies,
+          channel: args.channel,
+          backgroundThrottling: args.backgroundThrottling,
+          device: args.device,
+          viewport: args.viewport,
+          ...resolved.policies,
           storageState,
           authState,
-          har: har,
+          har,
           hars,
           harsFulfils,
-          recordVideo: recordVideo,
+          recordVideo,
         });
         return lifecycleJson({
           ok: true,
@@ -432,7 +310,11 @@ export function registerSessionLifecycleTools(
       description:
         "Close many sessions at once, for multi-agent cleanup; use `close_session` for one id. Select by `prefix` (ids starting with it, such as `agentA-`), `all`, and/or `idleMs` (no use in the last N ms). Selectors combine with AND and at least one is required (`all:true` closes everything). Returns the closed ids. Use it to reclaim sessions a sub-agent stranded when it wedged or died.",
       inputSchema: {
-        prefix: z.string().optional().describe("Close sessions whose id starts with this."),
+        prefix: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Close sessions whose id starts with this (must be non-empty)."),
         all: z
           .boolean()
           .optional()
@@ -446,13 +328,8 @@ export function registerSessionLifecycleTools(
       },
     },
     async ({ prefix, all, idleMs }) => {
-      if (prefix === undefined && idleMs === undefined && all !== true) {
-        return jsonResult({
-          ok: false,
-          error:
-            "close_sessions: pass `prefix`, `idleMs` and/or `all:true` to say which sessions to close.",
-        });
-      }
+      const invalid = validateCloseSessionsArgs(prefix, all, idleMs);
+      if (invalid) return invalid;
       const sel = { prefix, all, idleMs };
       // Diagnostics JSONL is kept, as on close_session.
       return jsonResult({ ok: true, ...(await closeMatchingWithHarWarnings(registry, sel)) });
@@ -469,28 +346,7 @@ export function registerSessionLifecycleTools(
     },
     async () => {
       const rows = await Promise.all(
-        registry.list().map(async (e) => ({
-          id: e.id,
-          mode: e.mode,
-          engine: e.session.engine,
-          // Read through the target port: an engine with no Playwright Page
-          // reports its real URL instead of the `null` the old `page()` throw
-          // produced. Still best-effort — a target mid-teardown reports null.
-          url: await targetFor(e)
-            .url()
-            .catch(() => null),
-          // Multi-tab has no non-Playwright analogue; RFC 0009 leaves the
-          // target pool behind the Playwright handle, so this one stays.
-          pages: (() => {
-            try {
-              return requirePage(e.session).context().pages().length;
-            } catch {
-              return null;
-            }
-          })(),
-          openedAt: new Date(e.openedAt).toISOString(),
-          ...chromiumSandboxField(e),
-        })),
+        registry.list().map((e) => formatListSessionRow(e, targetFor)),
       );
       return jsonResult({ sessions: rows });
     },

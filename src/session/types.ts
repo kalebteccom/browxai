@@ -207,5 +207,8 @@ export interface BrowserSession {
    *  attached browser and on every other engine. Reported by `open_session` and
    *  `list_sessions` (src/session/chromium-sandbox-launch.ts). */
   readonly chromiumSandbox?: SandboxOutcome;
+  /** Subscribe to unexpected browser death (disconnect, context close, or page
+   *  crash). Returns an unsubscribe function. Absent on non-browser engines. */
+  onDead?(listener: (reason: string) => void): () => void;
   close(): Promise<void>;
 }

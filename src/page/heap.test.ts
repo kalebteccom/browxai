@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  captureHeapSnapshot,
   takeHeapSnapshot,
   resolveHeapSnapshotPath,
   defaultHeapSnapshotPath,
@@ -174,6 +175,73 @@ describe("heap snapshot size limit", () => {
     expect(shared.current()).toBe(0);
   });
 
+  it("holds the global budget (including join overhead) through writeHeapSnapshotFile and releases in finally", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "browx-heap-budget-"));
+    try {
+      const { cdp } = fakeCdp();
+      const shared = new CaptureBytesInFlight(2000);
+      const body = makeFixtureSnapshot();
+      const totalBytes = Buffer.byteLength(body, "utf8");
+      const mid = Math.floor(body.length / 2);
+      cdp.send = vi.fn(async () => {
+        await cdp._emit("HeapProfiler.addHeapSnapshotChunk", { chunk: body.slice(0, mid) });
+        await cdp._emit("HeapProfiler.addHeapSnapshotChunk", { chunk: body.slice(mid) });
+        return {};
+      });
+
+      let heldDuringWrite = 0;
+      const written = await captureHeapSnapshot(
+        cdp as never,
+        (snapshotJson) => {
+          heldDuringWrite = shared.current();
+          return writeHeapSnapshotFile(
+            dir,
+            "heap-snapshots/snap.heapsnapshot",
+            snapshotJson,
+            "heap_snapshot",
+          );
+        },
+        10_000,
+        shared,
+      );
+      expect(written.bytes).toBe(totalBytes);
+      expect(heldDuringWrite).toBe(totalBytes * 2);
+      expect(shared.current()).toBe(0);
+
+      // Even when the consumer throws, the full reservation is released.
+      await expect(
+        captureHeapSnapshot(
+          cdp as never,
+          () => {
+            expect(shared.current()).toBe(totalBytes * 2);
+            throw new Error("disk write failed");
+          },
+          10_000,
+          shared,
+        ),
+      ).rejects.toThrow("disk write failed");
+      expect(shared.current()).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects before joining when the extra join reservation exceeds the global budget", async () => {
+    const { cdp } = fakeCdp();
+    const shared = new CaptureBytesInFlight(500);
+    expect(shared.reserve(100)).toBe(true);
+    cdp.send = vi.fn(async () => {
+      await cdp._emit("HeapProfiler.addHeapSnapshotChunk", { chunk: "x".repeat(250) });
+      return {};
+    });
+    const consume = vi.fn();
+    await expect(captureHeapSnapshot(cdp as never, consume, 10_000, shared)).rejects.toThrow(
+      /together passed .* nothing was written/,
+    );
+    expect(consume).not.toHaveBeenCalled();
+    expect(shared.current()).toBe(100);
+  });
+
   it("keeps a snapshot of exactly maxBytes", async () => {
     const { cdp } = fakeCdp();
     cdp.send = vi.fn(async () => {
@@ -205,7 +273,9 @@ describe("workspace path enforcement", () => {
 
   it("defaultHeapSnapshotPath: sessionId is sanitised + ISO timestamp", () => {
     const p = defaultHeapSnapshotPath("/tmp/ws", "agent/A?");
-    expect(p).toMatch(/^\/tmp\/ws\/heap-snapshots\/agent_A_-\d{4}-\d{2}-\d{2}T/);
+    expect(p.replaceAll("\\", "/")).toMatch(
+      /^\/tmp\/ws\/heap-snapshots\/agent_A_-\d{4}-\d{2}-\d{2}T/,
+    );
     expect(p.endsWith(".heapsnapshot")).toBe(true);
   });
 });

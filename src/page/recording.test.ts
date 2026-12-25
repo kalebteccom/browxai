@@ -115,4 +115,47 @@ describe("Recorder", () => {
     expect(yaml).toMatch(/stability: medium — review/);
     expect(yaml).toMatch(/stability: low — review/);
   });
+
+  it("quotes YAML scalars containing newlines, U+2028/U+2029, or YAML metacharacters", () => {
+    const r = new Recorder();
+    r.start("evil\ninjected: true\u2028x");
+    r.record({ type: "click", ref: "e1" }, "https://a.example.com", {
+      selectorHint: '[data-testid="x"]',
+    });
+    r.annotate({
+      copy: "line1\nline2\u2029end",
+      arrow: "top\nfoo: bar",
+      target: "e1: injected",
+    });
+    const { yaml } = r.end();
+    expect(yaml).not.toContain("\u2028");
+    expect(yaml).not.toContain("\u2029");
+    expect(yaml).toContain('name: "evil\\ninjected: true\\u2028x"');
+    expect(yaml).toContain('copy: "line1\\nline2\\u2029end"');
+    expect(yaml).toContain('arrow: "top\\nfoo: bar"');
+    expect(yaml).toContain('target: "e1: injected"');
+  });
+
+  it("escapes U+2028/U+2029 in recorded extract schemas", () => {
+    const r = new Recorder();
+    r.start("extract-linesep");
+    r.recordRead(
+      {
+        type: "extract",
+        schema: {
+          type: "object",
+          properties: {
+            "field\u2028key": { type: "string", description: "val\u2029end" },
+          },
+        },
+        scope: "e1\u2028x",
+      },
+      "https://a.example.com",
+    );
+    const { yaml } = r.end();
+    expect(yaml).not.toContain("\u2028");
+    expect(yaml).not.toContain("\u2029");
+    expect(yaml).toContain("\\u2028");
+    expect(yaml).toContain("\\u2029");
+  });
 });

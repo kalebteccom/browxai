@@ -5,6 +5,7 @@
 // TypeScript tests on Linux/macOS and Rust/Win32 code on Windows enforce the
 // exact same SID-hash + 128-bit nonce format and protected `D:P` DACL rules.
 
+import type { ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 
 /** Local Windows named-pipe prefix required on every hardened pipe path. */
@@ -306,4 +307,35 @@ export function scrubWindowsHelperChildEnv(
     out[key] = val;
   }
   return out;
+}
+
+/** Terminate a spawned helper child and clean up its staged temp directory.
+ *  When a real OS child is still running on Windows, waits for `exit`/`close`
+ *  before removing the staged `.exe` image so Windows does not reject deletion
+ *  with EBUSY/EPERM. */
+export function killChildAndCleanup(child: ChildProcess, cleanup?: () => void): void {
+  let cleaned = false;
+  const runCleanup = (): void => {
+    if (cleaned) return;
+    cleaned = true;
+    try {
+      cleanup?.();
+    } catch {
+      /* best-effort temp staging cleanup */
+    }
+  };
+  const alreadyExited = child.exitCode !== null || child.signalCode !== null;
+  const isLiveOsChild = !alreadyExited && typeof child.pid === "number";
+  if (!alreadyExited) {
+    child.once("exit", runCleanup);
+    child.once("close", runCleanup);
+  }
+  try {
+    if (!child.killed && child.exitCode === null) child.kill();
+  } catch {
+    /* process already exited */
+  }
+  if (!isLiveOsChild || process.platform !== "win32") {
+    runCleanup();
+  }
 }

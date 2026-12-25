@@ -111,7 +111,7 @@ export function lowerTraceToSpec(
       body.push(
         "    // TODO: fragile selector — review before relying on this in CI " +
           "(recorded stability: " +
-          (step.stability ?? "unknown") +
+          commentSafe(String(step.stability ?? "unknown")) +
           ").",
       );
     }
@@ -214,8 +214,8 @@ export function lowerStep(step: RecordedStep, varName?: string): LoweredStep {
       // and bump the `unhandled` counter so the caller sees the gap.
       return {
         lines: [
-          `// TODO: unhandled action type "${a.type}" — no Playwright lowering wired. ` +
-            `Original descriptor: ${JSON.stringify(a)}.`,
+          `// TODO: unhandled action type "${commentSafe(a.type)}", no Playwright lowering wired. ` +
+            `Original descriptor: ${commentSafe(jsJson(a))}.`,
         ],
         fragile: false,
         handled: false,
@@ -290,7 +290,7 @@ function lowerFind(step: RecordedReadStep, query: string, varName: string): Lowe
   if (!step.selectorHint) {
     return {
       lines: [
-        `// TODO: find(${jsString(query)}) resolved no candidate at record time — ` +
+        `// TODO: find(${commentSafe(jsString(query))}) resolved no candidate at record time, ` +
           `no locator to lower; write one by hand.`,
       ],
       fragile: true,
@@ -298,7 +298,10 @@ function lowerFind(step: RecordedReadStep, query: string, varName: string): Lowe
     };
   }
   return {
-    lines: [`// find(${jsString(query)})`, `const ${varName} = ${locatorExprFor(step)};`],
+    lines: [
+      `// find(${commentSafe(jsString(query))})`,
+      `const ${varName} = ${locatorExprFor(step)};`,
+    ],
     fragile: isFragile(step),
     handled: true,
     locatorVar: varName,
@@ -309,9 +312,9 @@ function lowerFind(step: RecordedReadStep, query: string, varName: string): Lowe
  *  orienting itself, and there is nothing to run. It lowers to a comment and
  *  is counted unhandled so the stats stay honest about that. */
 function lowerSnapshotRead(scope?: string): LoweredStep {
-  // The scope is agent-supplied; a newline in it would split the comment and
-  // leave the rest of the line as invalid TypeScript.
-  const where = scope ? ` (scope: ${scope.replace(/[\r\n]/g, " ")})` : "";
+  // The scope is agent-supplied; any JS LineTerminator in it would split the
+  // comment and turn the remainder into live TypeScript.
+  const where = scope ? ` (scope: ${commentSafe(scope)})` : "";
   return {
     lines: [`// snapshot${where} — agent orientation read; no runtime equivalent in a spec.`],
     fragile: false,
@@ -343,7 +346,7 @@ function lowerExtract(step: RecordedReadStep, read: ExtractRead, varName: string
     return {
       lines: [
         `// TODO: extract schema is not a top-level object — only object schemas with ` +
-          `scalar leaves lower today. Recorded schema: ${JSON.stringify(read.schema)}.`,
+          `scalar leaves lower today. Recorded schema: ${commentSafe(jsJson(read.schema))}.`,
       ],
       fragile: false,
       handled: false,
@@ -356,9 +359,9 @@ function lowerExtract(step: RecordedReadStep, read: ExtractRead, varName: string
     `// extract → \`${varName}\`. Leaf values come back as page text; browxai's`,
     `// per-type coercion ("$1,234.50" → 1234.5) is not reproduced here.`,
   ];
-  if (refScope) {
+  if (refScope && read.scope !== undefined) {
     lines.push(
-      `// TODO: the recorded scope was ref "${read.scope}" — refs are session-local, so ` +
+      `// TODO: the recorded scope was ref "${commentSafe(read.scope)}"; refs are session-local, so ` +
         `the fields below read page-wide. Narrow the root locator.`,
     );
   }
@@ -430,7 +433,7 @@ function targeted(step: RecordedActionStep, build: (locatorExpr: string) => stri
     // resolve (extremely unusual — guard anyway).
     return {
       lines: [
-        `// TODO: target action "${step.action.type}" has no recorded selectorHint — ` +
+        `// TODO: target action "${commentSafe(step.action.type)}" has no recorded selectorHint; ` +
           `cannot lower to a Playwright locator; replace this line manually.`,
       ],
       fragile: true,
@@ -492,12 +495,25 @@ export function locatorExprFromHint(hint: string): string {
   return `page.locator(${jsString(s)})`;
 }
 
-/** TypeScript double-quoted string literal. Escapes the JSON-unsafe subset
- *  plus `$` and backticks (not needed for double quotes, but cheap to be
- *  conservative — the output round-trips through `JSON.stringify` which
- *  already handles `"` and `\`). */
+/** Escape JS/TS LineTerminators (`U+2028`, `U+2029`) that `JSON.stringify`
+ *  leaves unescaped, since both terminate `//` comments and older JS strings. */
+function jsJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+/** TypeScript double-quoted string literal safe against `U+2028`/`U+2029`
+ *  comment and line-terminator breakouts. */
 function jsString(value: string): string {
-  return JSON.stringify(value);
+  return jsJson(value);
+}
+
+/** Strip every JS/TS LineTerminator (`CR`, `LF`, `U+2028`, `U+2029`) from text
+ *  placed inside a single-line `//` comment so untrusted input cannot break
+ *  out of the comment into executable code. */
+function commentSafe(value: string): string {
+  return value.replace(/[\r\n\u2028\u2029]/g, " ");
 }
 
 /** Header notes that depend on what the trace contains. `eval_js` sits behind
@@ -519,7 +535,7 @@ function specNotes(steps: ReadonlyArray<RecordedStep>): string[] {
 /** Render the final `.spec.ts` source. Body lines are inserted verbatim
  *  (already indented by the caller). */
 function renderSpec(flowName: string, bodyLines: string[], notes: string[]): string {
-  const safeName = flowName.replace(/[\r\n]/g, " ").replace(/`/g, "\\`");
+  const safeName = commentSafe(flowName).replace(/`/g, "\\`");
   const lines: string[] = [
     `import { test, expect } from "@playwright/test";`,
     ``,

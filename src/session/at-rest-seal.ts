@@ -11,8 +11,9 @@
 // contents. A directory an interrupted run left is cleared first and reported
 // (seal-leftovers.ts). Files encrypted with an old key are counted and left as they are.
 
-import { lstatSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { renameSyncWithRetry, rmSyncWithRetry } from "../util/win32-fs.js";
 import {
   AT_REST_KEY_FILE_ENV,
   AtRestError,
@@ -70,9 +71,9 @@ function sealSlot(dir: string, name: string, key: AtRestKey): "sealed" | "alread
       mode: PRIVATE_FILE_MODE,
       flag: "wx",
     });
-    renameSync(tmp, path);
+    renameSyncWithRetry(tmp, path);
   } catch (e) {
-    rmSync(tmp, { force: true });
+    rmSyncWithRetry(tmp, { recursive: false, force: true });
     throw e;
   }
   return "sealed";
@@ -96,11 +97,27 @@ function listNames(dir: string, keep: (name: string) => boolean): string[] {
   }
 }
 
+/** Classify an on-disk slot or snapshot name for `sealWorkspace`:
+ *  - `"valid"`: safe on `platform` and eligible to seal
+ *  - `"win32-reserved"`: plain POSIX name that is a Windows reserved device name
+ *    or ends with a dot/space, refused on `win32` and reported as a failure
+ *    rather than silently skipped
+ *  - `"ignore"`: unrelated entry (not a browxai slot or snapshot name) */
+export function classifySealEntryName(
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+): "valid" | "win32-reserved" | "ignore" {
+  if (isSafeName(name, platform)) return "valid";
+  if (platform === "win32" && isSafeName(name, "linux")) return "win32-reserved";
+  return "ignore";
+}
+
 /** Seal every plaintext slot and snapshot under `workspaceRoot` with the
  *  current key. Throws `AtRestError` when no current key is configured. */
 export function sealWorkspace(
   workspaceRoot: string,
   keyring: AtRestKeyring | null = loadAtRestKeyring(),
+  platform: NodeJS.Platform = process.platform,
 ): SealReport {
   const key = keyring?.current;
   if (!key)
@@ -110,9 +127,19 @@ export function sealWorkspace(
     );
   const report: SealReport = { slots: zero(), snapshots: zero(), recovered: [], failures: [] };
   const slotDir = join(workspaceRoot, ".auth-states");
-  const slots = listNames(slotDir, (n) => n.endsWith(".json") && isSafeName(n.slice(0, -5)));
+  const slots = listNames(
+    slotDir,
+    (n) => n.endsWith(".json") && classifySealEntryName(n.slice(0, -5), platform) !== "ignore",
+  );
   for (const entry of slots) {
     const name = entry.slice(0, -".json".length);
+    if (classifySealEntryName(name, platform) === "win32-reserved") {
+      report.slots.failed += 1;
+      report.failures.push(
+        `slot "${name}": name is a Windows reserved device name or ends with a dot or space, so it was left as it is`,
+      );
+      continue;
+    }
     try {
       tally(report.slots, sealSlot(slotDir, name, key));
     } catch (e) {
@@ -126,10 +153,17 @@ export function sealWorkspace(
   report.snapshots.failed += leftovers.failures.length;
   const snapDir = join(workspaceRoot, "profile-snapshots");
   const isSnapshot = (n: string): boolean =>
-    isSafeName(n) &&
+    classifySealEntryName(n, platform) !== "ignore" &&
     parseSealLeftover(n) === null &&
     (isLink(join(snapDir, n)) || lstatSync(join(snapDir, n)).isDirectory());
   for (const name of listNames(snapDir, isSnapshot)) {
+    if (classifySealEntryName(name, platform) === "win32-reserved") {
+      report.snapshots.failed += 1;
+      report.failures.push(
+        `snapshot "${name}": name is a Windows reserved device name or ends with a dot or space, so it was left as it is`,
+      );
+      continue;
+    }
     try {
       // The files behind a link would stay in clear, so it cannot go unsaid.
       if (isLink(join(snapDir, name)))

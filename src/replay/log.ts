@@ -10,7 +10,9 @@ import { PRIVATE_FILE_MODE, tightenMode } from "../util/private-write.js";
 import type { ReplayEvent, ReplayEventType, ReplayManifest } from "./schema.js";
 
 export const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
+export const MAX_SIZE_CAP_BYTES = 256 * 1024 * 1024;
 export const DEFAULT_MAX_EVENTS = 500_000;
+export const MAX_EVENT_CAP = 500_000;
 export const DEFAULT_FLUSH_BYTES = 64 * 1024;
 export const DEFAULT_MAX_PENDING_BYTES = 8 * 1024 * 1024;
 
@@ -88,6 +90,22 @@ export class ReplayLog {
   }
 
   static async open(opts: ReplayLogOptions): Promise<ReplayLog> {
+    if (
+      opts.maxBytes !== undefined &&
+      (!Number.isFinite(opts.maxBytes) || opts.maxBytes <= 0 || opts.maxBytes > MAX_SIZE_CAP_BYTES)
+    ) {
+      throw new Error(
+        `replay_log: sizeCap (${opts.maxBytes}) must be in (0, ${MAX_SIZE_CAP_BYTES}] bytes`,
+      );
+    }
+    if (
+      opts.maxEvents !== undefined &&
+      (!Number.isFinite(opts.maxEvents) || opts.maxEvents <= 0 || opts.maxEvents > MAX_EVENT_CAP)
+    ) {
+      throw new Error(
+        `replay_log: eventCap (${opts.maxEvents}) must be in (0, ${MAX_EVENT_CAP}] events`,
+      );
+    }
     const abs = resolveWorkspaceWritePath(opts.workspaceRoot, opts.path, TOOL);
     // `abs` is inside $BROWX_WORKSPACE by construction — resolveWorkspacePath
     // throws on anything that escapes the root.

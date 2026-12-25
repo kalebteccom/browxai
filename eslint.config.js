@@ -138,6 +138,10 @@ const ENGINE_KINDS = [
 // the exemption with it. An entry comes off this list in the phase that removes
 // its last literal; putting one back is an RFC amendment with a written reason,
 // never an inline disable (the §7 meta-rule).
+function normalizeFilename(context) {
+  return (context.filename ?? context.getFilename()).replaceAll("\\", "/");
+}
+
 const ENGINE_SELECT_ALLOWLIST = [
   /src\/engine\/(registry|select|capabilities)\.ts$/,
   /src\/engine\/adapters\//,
@@ -167,7 +171,7 @@ const noEngineLiteralBranches = {
     },
   },
   create(context) {
-    const filename = context.filename ?? context.getFilename();
+    const filename = normalizeFilename(context);
     if (ENGINE_SELECT_ALLOWLIST.some((re) => re.test(filename))) return {};
 
     const flagIfEngineLiteral = (node, literalNode) => {
@@ -237,7 +241,7 @@ const noInlinedCapabilityChecks = {
     },
   },
   create(context) {
-    const filename = context.filename ?? context.getFilename();
+    const filename = normalizeFilename(context);
     if (GATE_OWNER_ALLOWLIST.some((re) => re.test(filename))) return {};
 
     const CAP_OBJECTS = new Set(["caps", "capabilities"]);

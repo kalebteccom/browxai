@@ -6,6 +6,7 @@
 import "./crash.mjs";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { BUDGETS, emit, layout, secs, size } from "./block.mjs";
 import { docFacts, downloadedBytes } from "./doc-facts.mjs";
 import { checkDoctor, checkInit } from "./install-checks.mjs";
@@ -18,7 +19,7 @@ if (!ROOT || !WORK || !OUT) {
   process.exit(2);
 }
 const BUDGET = BUDGETS.install;
-const HERE = new URL(".", import.meta.url).pathname;
+const HERE = fileURLToPath(new URL(".", import.meta.url));
 const proj = join(WORK, "project");
 // Playwright's default browser directory on Linux, under the throwaway HOME.
 const BROWSERS = join(WORK, "home/.cache/ms-playwright");

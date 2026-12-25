@@ -20,10 +20,12 @@ import {
   closeSync,
 } from "node:fs";
 import { dirname, basename } from "node:path";
+import { boundPageCall } from "../util/deadline.js";
 import { capRecordText, textCutFor } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { bindingGuard, peekPayloadToken, type BindingGuard } from "./binding-guard.js";
+import { contextBindingBudget } from "./context-binding-budget.js";
 import {
   resolveWorkspaceFsPath,
   SUPPORTED_FS_PICKER_APIS,
@@ -151,7 +153,8 @@ export async function attachFsPickerPolicy(
 
   try {
     // Over budget a call answers deny, or never settles; it never hands out a handle.
-    await context.exposeBinding(
+    await contextBindingBudget.installBinding(
+      context,
       "__browx_fs_picker_check",
       guard.wrap(
         "fs_picker_check",
@@ -237,7 +240,8 @@ export async function attachFsPickerPolicy(
     // A write over budget never settles (its normal reply means "written", so
     // there is no safe answer to send). The handle is closed so that a later
     // chunk cannot land after the gap and leave a file with a hole in it.
-    await context.exposeBinding(
+    await contextBindingBudget.installBinding(
+      context,
       "__browx_fs_picker_write",
       guard.wrap(
         "fs_picker_write",
@@ -379,9 +383,15 @@ export async function attachFsPickerPolicy(
   }
 
   try {
-    await context.addInitScript({ content: FS_PICKER_PAGE_SCRIPT });
+    await contextBindingBudget.installInitScript(
+      context,
+      "fs-picker:page-script",
+      FS_PICKER_PAGE_SCRIPT,
+    );
     for (const page of context.pages()) {
-      await page.evaluate(FS_PICKER_PAGE_SCRIPT).catch(() => undefined);
+      await boundPageCall(page.evaluate(FS_PICKER_PAGE_SCRIPT), "fs-picker-page-inject", () => {
+        log.warn("session.fs-picker: timed out injecting init script into existing page; skipping");
+      });
     }
   } catch (err) {
     log.warn("session.fs-picker: addInitScript failed", {

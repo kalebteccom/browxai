@@ -161,38 +161,7 @@ export const SUBTREE_DISCOVERY_FN = (el: Element): SubtreeDiscovery => {
   };
 };
 
-/** Build the page-side fetch script — identical posture to
- *  `archive.ts::buildFetchScript`. We import it here rather than the
- *  archive's version so future tweaks (e.g. CSP heuristic) can diverge
- *  per consumer. */
-export function buildFetchScript(url: string): string {
-  const literal = JSON.stringify(url);
-  return `(async () => {
-  try {
-    var r = await fetch(${literal}, { credentials: 'include', cache: 'no-store' });
-    if (!r.ok) return { ok: false, status: r.status, contentType: r.headers.get('content-type') || '' };
-    var ct = r.headers.get('content-type') || '';
-    var buf = await r.arrayBuffer();
-    var bytes = new Uint8Array(buf);
-    var CHUNK = 0x8000, parts = [];
-    for (var i = 0; i < bytes.length; i += CHUNK) {
-      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK)));
-    }
-    return { ok: true, base64: btoa(parts.join('')), contentType: ct, bytes: bytes.length };
-  } catch (e) {
-    return { ok: false, error: (e && e.message) ? String(e.message) : String(e) };
-  }
-})()`;
-}
-
-export interface FetchedResource {
-  ok: boolean;
-  base64?: string;
-  contentType?: string;
-  bytes?: number;
-  status?: number;
-  error?: string;
-}
+export { buildFetchScript, type FetchedResource } from "./archive-assets.js";
 
 export function assetFilename(
   url: string,

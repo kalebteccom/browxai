@@ -42,8 +42,9 @@ export const TOOLS_USAGE =
   "\n" +
   "  Exit codes: 0 ok, 2 usage, 3 daemon unreachable.\n" +
   "\n" +
-  "  Example:\n" +
-  "    browxai tools --socket /tmp/b.sock\n" +
+  "  Examples:\n" +
+  "    browxai tools --socket /tmp/b.sock              # macOS, Linux\n" +
+  "    browxai tools --socket \\\\.\\pipe\\browxai         # Windows named pipe\n" +
   "    browxai tools click\n";
 
 /** The rows for every tool this install registers, by name. */

@@ -62,8 +62,9 @@ export const CALL_USAGE =
   "  Exit codes: 0 ok, 1 the tool failed, 2 usage, 3 daemon unreachable or\n" +
   "  silent, 4 refused by a capability gate.\n" +
   "\n" +
-  "  Example:\n" +
-  '    browxai call navigate \'{"url":"https://example.com"}\' --socket /tmp/b.sock\n';
+  "  Examples:\n" +
+  '    browxai call navigate \'{"url":"https://example.com"}\' --socket /tmp/b.sock\n' +
+  "      (macOS, Linux; on Windows use --socket \\\\.\\pipe\\browxai or stdin `-`)\n";
 
 /** The error codes for a dropped connection and a timeout, which are no answer from the daemon. */
 const TIMED_OUT: number = ErrorCode.RequestTimeout;

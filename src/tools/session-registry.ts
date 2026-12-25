@@ -6,6 +6,7 @@ import {
   byobAttachNeedsEndpoint,
   engineIsAttachOnly,
   engineRequiresCapability,
+  engineStartTimeoutMs,
   engineUsesBrowserProfile,
   engineVideoUnsupported,
   type SubstrateDeps,
@@ -587,7 +588,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
           clock: new ClockRegistry(),
           seededRandom: new SeededRandomRegistry(),
           perf: new PerfTracingState(),
-          coverage: new CoverageTrackerState(),
+          coverage: new CoverageTrackerState(secretsReg),
           wedge: new WedgeTracker(),
           metrics: new SessionMetrics(),
           dialog: dialogState,
@@ -696,6 +697,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       // never create the dir, so this is a no-op for them.
       bestEffort(() => e.artifacts.clear());
     },
+    { startTimeoutMs: (spec) => engineStartTimeoutMs(spec?.engine ?? serverEngine) },
   );
   return registry;
 }

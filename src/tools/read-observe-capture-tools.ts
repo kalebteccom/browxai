@@ -77,6 +77,33 @@ function buildScreenshotOnSource(page: CapturePage, cdp: CaptureCdp) {
   };
 }
 
+/** Link parent abort signals (session close, request cancel) to a per-call
+ *  controller so aborting any parent stops the child immediately. */
+function linkAbortSignals(signals: ReadonlyArray<AbortSignal | undefined>): {
+  controller: AbortController;
+  unlink: () => void;
+} {
+  const controller = new AbortController();
+  const offs: Array<() => void> = [];
+  for (const s of signals) {
+    if (!s) continue;
+    if (s.aborted) {
+      controller.abort();
+      break;
+    }
+    const onAbort = () => controller.abort();
+    s.addEventListener("abort", onAbort, { once: true });
+    offs.push(() => s.removeEventListener("abort", onAbort));
+  }
+  return {
+    controller,
+    unlink: () => {
+      controller.abort();
+      for (const off of offs) off();
+    },
+  };
+}
+
 /** Wrap a JSON payload + its token estimate as a tool text response. */
 function jsonContentWithTokens(body: Record<string, unknown>): ToolResponse {
   const json = JSON.stringify(body);
@@ -281,9 +308,10 @@ export function registerReadObserveCaptureTools(
           .number()
           .int()
           .positive()
+          .max(3_600_000)
           .optional()
           .describe(
-            "Stop after this many ms of wall-clock time. Mutually exclusive with `count`. Must be at least `everyMs`.",
+            "Stop after this many ms of wall-clock time (max 3600000). Mutually exclusive with `count`. Must be at least `everyMs`.",
           ),
         intoDir: z
           .string()
@@ -298,44 +326,53 @@ export function registerReadObserveCaptureTools(
         ...SESSION_ARG,
       },
     },
-    async (args) => {
+    async (args, ctx) => {
       const g = gateCheck("screenshot_schedule");
       if (g) return g;
       try {
         const e = await entryFor(args.session);
         const page = requirePage(e.session);
         const fmt: "png" | "jpeg" = args.format ?? "png";
-        const { defaultScheduleDir, runSchedule } = await import("../page/screenshot-schedule.js");
+        const { MAX_DURATION_MS, defaultScheduleDir, runSchedule } =
+          await import("../page/screenshot-schedule.js");
         const intoDir = args.intoDir ?? defaultScheduleDir(e.id);
         const snap = (): Promise<Buffer> =>
           withHumanControlHidden(page, (p) =>
             p.screenshot({ type: fmt, ...(fmt === "jpeg" ? { quality: 80 } : {}) }),
           );
-        // Outer anti-wedge: cap at max(action-timeout, expected-window + slack).
-        // A 30s duration with a 5s action-timeout would otherwise abort the
-        // schedule mid-window; the controller is already bounded internally
-        // by count/durationMs (refuses unbounded calls), so a generous outer
-        // ceiling is safe.
-        const expected = args.durationMs ?? args.count! * args.everyMs;
-        const outerMs = Math.max(cfgActionTimeout(), expected + 5_000);
-        const result = await withDeadline(
-          runSchedule(
-            snap,
-            {
-              everyMs: args.everyMs,
-              count: args.count,
-              durationMs: args.durationMs,
-              intoDir,
-              format: fmt,
-            },
-            workspace.root,
-          ),
-          outerMs,
-          "screenshot_schedule",
+        const expected = Math.min(
+          MAX_DURATION_MS,
+          args.durationMs ?? (args.count ?? 1) * args.everyMs,
         );
-        const body: Record<string, unknown> = { ok: true, ...result };
-        const json = JSON.stringify(body);
-        return jsonResult({ ...body, tokensEstimate: estimateTokens(json) });
+        const outerMs = Math.min(
+          MAX_DURATION_MS + 5_000,
+          Math.max(cfgActionTimeout(), expected + 5_000),
+        );
+        const linked = linkAbortSignals([e.closeSignal, ctx?.signal]);
+        try {
+          const result = await withDeadline(
+            runSchedule(
+              snap,
+              {
+                everyMs: args.everyMs,
+                count: args.count,
+                durationMs: args.durationMs,
+                intoDir,
+                format: fmt,
+              },
+              workspace.root,
+              undefined,
+              linked.controller.signal,
+            ),
+            outerMs,
+            "screenshot_schedule",
+          );
+          const body: Record<string, unknown> = { ok: true, ...result };
+          const json = JSON.stringify(body);
+          return jsonResult({ ...body, tokensEstimate: estimateTokens(json) });
+        } finally {
+          linked.unlink();
+        }
       } catch (err) {
         return errorResultWithEstimate(err);
       }

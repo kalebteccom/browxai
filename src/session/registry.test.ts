@@ -1,5 +1,17 @@
 import { describe, it, expect, vi } from "vitest";
-import { SessionRegistry, DEFAULT_SESSION_ID, type SessionEntry } from "./registry.js";
+import { EventEmitter } from "node:events";
+import type { Browser, BrowserContext, Page } from "playwright-core";
+import { DeadlineError } from "../util/deadline.js";
+import "../engine/register-engines.js";
+import { engineStartTimeoutMs } from "../engine/registry.js";
+import { finalizeIncognitoSession, finalizeManagedSession } from "./launch-options.js";
+import {
+  SESSION_START_TIMEOUT_MS,
+  SessionRegistry,
+  SessionDeadError,
+  DEFAULT_SESSION_ID,
+  type SessionEntry,
+} from "./registry.js";
 import { WedgeTracker } from "./wedge.js";
 import { SessionMetrics } from "./metrics.js";
 import { DialogPolicyState } from "./dialog.js";
@@ -380,6 +392,348 @@ describe("SessionRegistry", () => {
       e.permission.set({ mode: "allow" });
       await reg.close("s");
       expect(reg.heldAskHuman("s")).toBeUndefined();
+    });
+  });
+
+  describe("dead session detection and recovery", () => {
+    it("marks an entry dead when session.onDead fires and throws SessionDeadError on get()", async () => {
+      let fireDead!: (reason: string) => void;
+      const reg = new SessionRegistry(
+        async (id) => {
+          const e = fakeEntry(id);
+          e.session = {
+            close: vi.fn(async () => undefined),
+            onDead: (fn: (reason: string) => void) => {
+              fireDead = fn;
+              return () => undefined;
+            },
+          } as any;
+          return e;
+        },
+        async () => undefined,
+      );
+      const e = await reg.get("zombie");
+      fireDead("browser disconnected");
+      expect(e.dead?.reason).toBe("browser disconnected");
+      await expect(reg.get("zombie")).rejects.toThrow(SessionDeadError);
+      const err = await reg.get("zombie").catch((x: unknown) => x);
+      expect(err).toBeInstanceOf(SessionDeadError);
+      expect((err as SessionDeadError).code).toBe("session-dead");
+      expect((err as SessionDeadError).hint).toContain("close_session");
+      expect((err as SessionDeadError).hint).toContain("open_session");
+
+      // Closing the dead entry allows a fresh open.
+      expect(await reg.close("zombie")).toBe(true);
+      const fresh = await reg.get("zombie");
+      expect(fresh).not.toBe(e);
+      expect(fresh.dead).toBeUndefined();
+    });
+
+    it("excludes dead entries from live open session counts used for daemon drain", async () => {
+      let fireDead!: (reason: string) => void;
+      const reg = new SessionRegistry(
+        async (id) => {
+          const e = fakeEntry(id);
+          e.session = {
+            close: vi.fn(async () => undefined),
+            onDead: (fn: (reason: string) => void) => {
+              fireDead = fn;
+              return () => undefined;
+            },
+          } as any;
+          return e;
+        },
+        async () => undefined,
+      );
+      await reg.get("s1");
+      expect(reg.list().filter((e) => !e.dead).length).toBe(1);
+      fireDead("browser disconnected");
+      expect(reg.list().filter((e) => !e.dead).length).toBe(0);
+    });
+
+    it.each([
+      {
+        mode: "managed" as const,
+        signal: "context-close" as const,
+        expectedReason: "browser context closed",
+      },
+      {
+        mode: "incognito" as const,
+        signal: "browser-disconnect" as const,
+        expectedReason: "browser disconnected",
+      },
+    ])(
+      "marks $mode session dead when closing last tab triggers $signal and rejects get() with SessionDeadError",
+      async ({ mode, signal, expectedReason }) => {
+        let closeLastTab!: () => Promise<void>;
+        const reg = new SessionRegistry(
+          async (id) => {
+            const browser = Object.assign(new EventEmitter(), {
+              close: vi.fn(async () => undefined),
+            });
+            const tabs: EventEmitter[] = [];
+            const context = Object.assign(new EventEmitter(), {
+              close: vi.fn(async () => undefined),
+              browser: () => browser,
+              pages: () => [...tabs],
+            });
+            const page = new EventEmitter();
+            tabs.push(page);
+            closeLastTab = async () => {
+              tabs.length = 0;
+              page.emit("close");
+              if (signal === "context-close") context.emit("close");
+              else browser.emit("disconnected");
+            };
+            const e = fakeEntry(id);
+            e.session =
+              mode === "managed"
+                ? await finalizeManagedSession("chromium", {}, "/tmp/profile", {
+                    context: context as unknown as BrowserContext,
+                    page: page as unknown as Page,
+                  })
+                : finalizeIncognitoSession("chromium", {
+                    browser: browser as unknown as Browser,
+                    context: context as unknown as BrowserContext,
+                    page: page as unknown as Page,
+                  });
+            return e;
+          },
+          async (e) => {
+            await e.session.close();
+          },
+        );
+
+        const first = await reg.get("last-tab");
+        expect(first.dead).toBeUndefined();
+
+        await closeLastTab();
+        expect(first.dead?.reason).toBe(expectedReason);
+        await expect(reg.get("last-tab")).rejects.toThrow(SessionDeadError);
+        expect(reg.list().filter((e) => !e.dead)).toHaveLength(0);
+
+        // Replacing the dead session cleanly opens a fresh live entry.
+        expect(await reg.close("last-tab")).toBe(true);
+        const replacement = await reg.get("last-tab");
+        expect(replacement).not.toBe(first);
+        expect(replacement.dead).toBeUndefined();
+      },
+    );
+  });
+
+  describe("bounded session start and close deadlines", () => {
+    it("fails a hung factory within startTimeoutMs and tears down any late result", async () => {
+      let resolveLate!: (e: SessionEntry) => void;
+      const teardown = vi.fn(async () => undefined);
+      const reg = new SessionRegistry(
+        () =>
+          new Promise<SessionEntry>((r) => {
+            resolveLate = r;
+          }),
+        teardown,
+        { startTimeoutMs: 30, closeInflightMs: 30 },
+      );
+      await expect(reg.get("hung")).rejects.toThrow(DeadlineError);
+      expect(reg.has("hung")).toBe(false);
+
+      const lateEntry = fakeEntry("hung");
+      resolveLate(lateEntry);
+      await vi.waitFor(() => expect(teardown).toHaveBeenCalledWith(lateEntry));
+    });
+
+    it("close() returns in bounded time on a hung start and tears down any late entry", async () => {
+      let resolveLate!: (e: SessionEntry) => void;
+      const teardown = vi.fn(async () => undefined);
+      const reg = new SessionRegistry(
+        () =>
+          new Promise<SessionEntry>((r) => {
+            resolveLate = r;
+          }),
+        teardown,
+        { startTimeoutMs: 5_000, closeInflightMs: 30 },
+      );
+      const pendingOpen = reg.get("wedged-start").catch(() => "aborted");
+      await new Promise((r) => setTimeout(r, 5));
+      expect(await reg.close("wedged-start")).toBe(true);
+
+      const lateEntry = fakeEntry("wedged-start");
+      resolveLate(lateEntry);
+      await pendingOpen;
+      await vi.waitFor(() => expect(teardown).toHaveBeenCalledWith(lateEntry));
+    });
+
+    it("closeAll() returns in bounded time even when a start is hung", async () => {
+      const reg = new SessionRegistry(
+        () => new Promise<SessionEntry>(() => undefined),
+        async () => undefined,
+        { startTimeoutMs: 5_000, closeInflightMs: 30 },
+      );
+      const pendingOpen = reg.get("hung-all").catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 5));
+      await reg.closeAll();
+      void pendingOpen;
+      expect(reg.list()).toEqual([]);
+    });
+
+    it("keeps profile claim held across abandoned close() and start timeout until late teardown finishes", async () => {
+      let resolveLate!: (e: SessionEntry) => void;
+      let releaseTeardown!: () => void;
+      const teardownGate = new Promise<void>((r) => {
+        releaseTeardown = r;
+      });
+      const events: string[] = [];
+      let attempt = 0;
+      const reg = new SessionRegistry(
+        (id) => {
+          attempt += 1;
+          events.push(`start-${attempt}`);
+          if (attempt === 1) {
+            reg.profiles.claim("/ws/profile", id);
+            return new Promise<SessionEntry>((r) => {
+              resolveLate = r;
+            });
+          }
+          reg.profiles.claim("/ws/profile", id);
+          return Promise.resolve(fakeEntry(id));
+        },
+        async () => {
+          events.push("teardown-start");
+          await teardownGate;
+          events.push("teardown-end");
+        },
+        { startTimeoutMs: 5_000, closeInflightMs: 25 },
+      );
+
+      const pendingOpen = reg.get("s1").catch(() => "aborted");
+      await new Promise((r) => setTimeout(r, 5));
+      expect(await reg.close("s1")).toBe(true);
+      // Profile claim must still be held while the abandoned launch is in flight.
+      expect(reg.profiles.list()).toEqual([{ id: "s1", session: { profileDir: "/ws/profile" } }]);
+
+      // A concurrent reopen of the same id waits for the abandoned launch's teardown.
+      const reopen = reg.get("s1");
+      await new Promise((r) => setTimeout(r, 15));
+      expect(events).toEqual(["start-1"]);
+
+      // Late launch resolves and begins teardown; profile stays held until teardown settles.
+      resolveLate(fakeEntry("s1"));
+      await vi.waitFor(() => expect(events).toEqual(["start-1", "teardown-start"]));
+      expect(reg.profiles.list()).toEqual([{ id: "s1", session: { profileDir: "/ws/profile" } }]);
+
+      releaseTeardown();
+      await pendingOpen;
+      const fresh = await reopen;
+      expect(fresh.id).toBe("s1");
+      expect(events).toEqual(["start-1", "teardown-start", "teardown-end", "start-2"]);
+    });
+
+    it("releases profile claim immediately when an abandoned or timed-out start rejects with no browser", async () => {
+      let rejectLate!: (err: Error) => void;
+      const reg = new SessionRegistry(
+        (id) => {
+          reg.profiles.claim("/ws/profile", id);
+          return new Promise<SessionEntry>((_r, rej) => {
+            rejectLate = rej;
+          });
+        },
+        async () => undefined,
+        { startTimeoutMs: 25, closeInflightMs: 25 },
+      );
+
+      await expect(reg.get("timed-out")).rejects.toThrow(DeadlineError);
+      expect(reg.profiles.list()).toEqual([
+        { id: "timed-out", session: { profileDir: "/ws/profile" } },
+      ]);
+
+      rejectLate(new Error("launch failed late"));
+      await vi.waitFor(() => expect(reg.profiles.list()).toEqual([]));
+    });
+
+    it("supports per-spec startTimeoutMs and configures longer start budgets for mobile engines", async () => {
+      const reg = new SessionRegistry(
+        async (id) => {
+          await new Promise((r) => setTimeout(r, 40));
+          return fakeEntry(id);
+        },
+        async () => undefined,
+        {
+          startTimeoutMs: (spec) => (spec?.engine === "ios-app" ? 200 : 15),
+        },
+      );
+      await expect(reg.get("fast-fail", { engine: "chromium" })).rejects.toThrow(DeadlineError);
+      const ios = await reg.get("ios-ok", { engine: "ios-app" });
+      expect(ios.id).toBe("ios-ok");
+
+      expect(SESSION_START_TIMEOUT_MS).toBe(45_000);
+      expect(engineStartTimeoutMs("ios-app")).toBe(150_000);
+      expect(engineStartTimeoutMs("android-app")).toBe(330_000);
+      expect(engineStartTimeoutMs("chromium")).toBeUndefined();
+    });
+  });
+
+  describe("closeMatching safety, in-flight protection, and parallel teardown", () => {
+    it("rejects an empty prefix instead of closing every session", async () => {
+      const reg = new SessionRegistry(
+        async (id) => fakeEntry(id),
+        async () => undefined,
+      );
+      await reg.get("keep-me");
+      await expect(reg.closeMatching({ prefix: "" })).rejects.toThrow(/non-empty/i);
+      expect(reg.has("keep-me")).toBe(true);
+    });
+
+    it("skips sessions with active in-flight calls during idleMs reaping and touches activity on completion", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date("2026-05-19T10:00:00Z"));
+        const reg = new SessionRegistry(
+          async (id) => fakeEntry(id),
+          async () => undefined,
+        );
+        await reg.get("busy");
+        await reg.get("idle");
+        const finishCall = reg.trackCall("busy");
+
+        // Advance well past idleMs while the call on "busy" is still running.
+        vi.setSystemTime(new Date("2026-05-19T10:30:00Z"));
+        expect(await reg.closeMatching({ idleMs: 60_000 })).toEqual(["idle"]);
+        expect(reg.has("busy")).toBe(true);
+        expect(reg.inflightCount("busy")).toBe(1);
+
+        // Finishing the call touches lastActivityAt to 10:30:00.
+        finishCall();
+        expect(reg.inflightCount("busy")).toBe(0);
+        vi.setSystemTime(new Date("2026-05-19T10:30:30Z"));
+        expect(await reg.closeMatching({ idleMs: 60_000 })).toEqual([]);
+        expect(reg.has("busy")).toBe(true);
+
+        // Once genuinely idle past idleMs after completion, it is reaped.
+        vi.setSystemTime(new Date("2026-05-19T10:32:00Z"));
+        expect(await reg.closeMatching({ idleMs: 60_000 })).toEqual(["busy"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("tears down matching sessions in parallel so a wedged session does not block others", async () => {
+      let releaseWedged!: () => void;
+      const wedged = new Promise<void>((r) => (releaseWedged = r));
+      const started: string[] = [];
+      const reg = new SessionRegistry(
+        async (id) => fakeEntry(id),
+        async (e) => {
+          started.push(e.id);
+          if (e.id === "wedged") await wedged;
+          if (e.id === "failing") throw new Error("boom");
+        },
+      );
+      for (const id of ["wedged", "failing", "fast"]) await reg.get(id);
+      const closing = reg.closeMatching({ all: true });
+      await new Promise((r) => setImmediate(r));
+      expect(started).toEqual(["wedged", "failing", "fast"]);
+      releaseWedged();
+      expect(await closing).toEqual(["wedged", "failing", "fast"]);
+      expect(reg.list()).toEqual([]);
     });
   });
 });

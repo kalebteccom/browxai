@@ -128,6 +128,7 @@ function recordingPage(opts: { video?: Pick<Video, "saveAs" | "delete"> | null }
     url: () => "about:blank",
     pdf: async (args: Record<string, unknown>) => {
       pdfCalls.push(args);
+      return Buffer.from("%PDF-1.4\n");
     },
     video: () => {
       state.videoLookups += 1;
@@ -169,10 +170,12 @@ describe("PlaywrightCaptureSubstrate.pdf", () => {
     expect(r.result.scale).toBe(1.5);
     expect(r.result.printBackground).toBe(true);
     expect(r.result.path).toContain("report.pdf");
-    // The adapter passes the RESOLVED absolute path to Playwright, which is what
-    // keeps the write workspace-rooted by construction.
+    // The adapter resolves the target path under WS, captures the PDF buffer
+    // without passing `path` to Playwright, and writes atomically under WS.
     expect(rec.pdfCalls).toHaveLength(1);
-    expect(String(rec.pdfCalls[0]!.path)).toContain(WS);
+    expect(rec.pdfCalls[0]!.path).toBeUndefined();
+    expect(r.result.path).toContain(WS);
+    expect(r.result.bytes).toBe(Buffer.byteLength("%PDF-1.4\n"));
   });
 
   it("still THROWS on a workspace escape, so the handler's catch renders it", async () => {

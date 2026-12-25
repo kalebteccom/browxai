@@ -158,67 +158,107 @@ async function waitUntilLoaded(
  *  Playwright rejects that `goto` as interrupted as soon as the first
  *  navigation commits, without cancelling the resent load. Create it just before
  *  the resend, when neither navigation has committed. */
-function watchResend(page: ResendablePage) {
-  let request: Request | undefined;
-  let answered = false;
-  let commits = 0;
-  let committedSinceAnswer = false;
-  let settled = false;
-  let notify: (() => void) | undefined;
-  const settle = (): void => {
-    settled = true;
-    notify?.();
+class ResendWatcher {
+  private request: Request | undefined;
+  private answered = false;
+  private commits = 0;
+  private committedSinceAnswer = false;
+  private committedSinceParse = false;
+  private parses = 0;
+  private settledParses = 0;
+  private failedOrEmpty = false;
+  private requiredParses: number | undefined;
+  private notify: (() => void) | undefined;
+
+  constructor(private readonly page: ResendablePage) {
+    page.on("request", this.onRequest);
+    page.on("requestfailed", this.onRequestFailed);
+    page.on("response", this.onResponse);
+    page.on("framenavigated", this.onFrameNavigated);
+    page.on("domcontentloaded", this.onParsed);
+  }
+
+  private isSettled(minParses: number): boolean {
+    return this.failedOrEmpty || this.settledParses >= minParses;
+  }
+
+  private maybeNotify(): void {
+    if (this.requiredParses !== undefined && this.isSettled(this.requiredParses)) {
+      this.notify?.();
+    }
+  }
+
+  private readonly onRequest = (req: Request): void => {
+    if (!req.isNavigationRequest() || req.frame() !== this.page.mainFrame()) return;
+    if (!this.request || req.redirectedFrom() === this.request) this.request = req;
   };
-  const onRequest = (req: Request): void => {
-    if (!req.isNavigationRequest() || req.frame() !== page.mainFrame()) return;
-    if (!request || req.redirectedFrom() === request) request = req;
+
+  private readonly onRequestFailed = (req: Request): void => {
+    if (req !== this.request) return;
+    this.failedOrEmpty = true;
+    this.maybeNotify();
   };
-  const onRequestFailed = (req: Request): void => {
-    if (req === request) settle();
-  };
-  const onResponse = (res: Response): void => {
-    if (res.request() !== request) return;
+
+  private readonly onResponse = (res: Response): void => {
+    if (res.request() !== this.request) return;
     const status = res.status();
-    if (status === 204 || status === 205) settle();
-    else if (commitsDocument(res)) answered = true;
+    if (status === 204 || status === 205) {
+      this.failedOrEmpty = true;
+      this.maybeNotify();
+    } else if (commitsDocument(res)) {
+      this.answered = true;
+    }
   };
-  const onFrameNavigated = (frame: Frame): void => {
-    if (frame !== page.mainFrame()) return;
-    commits += 1;
-    if (answered) committedSinceAnswer = true;
+
+  private readonly onFrameNavigated = (frame: Frame): void => {
+    if (frame !== this.page.mainFrame()) return;
+    this.commits += 1;
+    if (this.answered) {
+      this.committedSinceAnswer = true;
+      this.committedSinceParse = true;
+    }
   };
-  // Two commits are the first navigation's and then the resend's. A
-  // `history.replaceState` in the first document raises `framenavigated` too, so
-  // one of them also has to follow the resend's response.
-  const onParsed = (): void => {
-    if (commits >= 2 && committedSinceAnswer) settle();
+
+  // A `history.replaceState` in the first document raises `framenavigated` even
+  // between the resent response and the resent commit, but it never raises
+  // `domcontentloaded`. Count parses alongside commits and require a fresh
+  // commit since the prior parse so the first document's own parse cannot
+  // settle the resend when `first` won.
+  private readonly onParsed = (): void => {
+    this.parses += 1;
+    if (this.commits >= 2 && this.committedSinceAnswer && this.committedSinceParse) {
+      this.settledParses = this.parses;
+    }
+    this.committedSinceParse = false;
+    this.maybeNotify();
   };
-  page.on("request", onRequest);
-  page.on("requestfailed", onRequestFailed);
-  page.on("response", onResponse);
-  page.on("framenavigated", onFrameNavigated);
-  page.on("domcontentloaded", onParsed);
-  return {
-    /** True once the resent navigation has failed or parsed its document,
-     *  false when neither happened within `boundMs`. */
-    async settledWithin(boundMs: number): Promise<boolean> {
-      if (settled) return true;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await new Promise<void>((resolve) => {
-        notify = resolve;
-        timer = setTimeout(resolve, boundMs);
-      });
-      clearTimeout(timer);
-      return settled;
-    },
-    dispose(): void {
-      page.off("request", onRequest);
-      page.off("requestfailed", onRequestFailed);
-      page.off("response", onResponse);
-      page.off("framenavigated", onFrameNavigated);
-      page.off("domcontentloaded", onParsed);
-    },
-  };
+
+  /** True once the resent navigation has failed or parsed its document,
+   *  false when neither happened within `boundMs`. */
+  async settledWithin(boundMs: number, winner: "first" | "unknown"): Promise<boolean> {
+    const minParses = winner === "first" ? 2 : 1;
+    if (this.isSettled(minParses)) return true;
+    this.requiredParses = minParses;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await new Promise<void>((resolve) => {
+      this.notify = resolve;
+      timer = setTimeout(resolve, boundMs);
+    });
+    clearTimeout(timer);
+    return this.isSettled(minParses);
+  }
+
+  dispose(): void {
+    this.page.off("request", this.onRequest);
+    this.page.off("requestfailed", this.onRequestFailed);
+    this.page.off("response", this.onResponse);
+    this.page.off("framenavigated", this.onFrameNavigated);
+    this.page.off("domcontentloaded", this.onParsed);
+  }
+}
+
+function watchResend(page: ResendablePage): ResendWatcher {
+  return new ResendWatcher(page);
 }
 
 interface ResentGotoContext {
@@ -340,7 +380,7 @@ export async function gotoWithCommitResend(
       });
       if (winner !== "second") {
         const boundMs = Math.max(0, Math.min(stallMs, started + budgetMs - Date.now()));
-        const resendSettled = await resend.settledWithin(boundMs);
+        const resendSettled = await resend.settledWithin(boundMs, winner);
         log.info("navigate: a document loaded while the resend could still replace it", {
           winner,
           resendSettled,

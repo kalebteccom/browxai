@@ -1,4 +1,5 @@
 import { estimateTokens } from "../util/tokens.js";
+import { failureResult, type FailureBody } from "../util/failure.js";
 
 /** A response with one text item, which is what every JSON-returning tool sends. */
 export interface TextResponse {
@@ -24,9 +25,9 @@ export function jsonResultWithEstimate(body: object): TextResponse {
   return jsonResult({ ...body, tokensEstimate: estimateTokens(JSON.stringify(body)) });
 }
 
-/** The `{ok: false, error}` body a handler renders from its own `catch`. */
-export function errorBody(err: unknown): { ok: false; error: string } {
-  return { ok: false, error: err instanceof Error ? err.message : String(err) };
+/** The `{ok: false, error, failure}` body a handler renders from its own `catch`. */
+export function errorBody(err: unknown): FailureBody {
+  return failureResult(err);
 }
 
 /** A caught error in the BARE envelope. */

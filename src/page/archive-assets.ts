@@ -3,8 +3,8 @@
 // Split out of archive.ts so the orchestrator stays under the size budget;
 // behavior-identical.
 
-import { extname, sep } from "node:path";
-import { statSync, readdirSync } from "node:fs";
+import { extname, join, sep } from "node:path";
+import { mkdirSync, statSync, readdirSync, writeFileSync } from "node:fs";
 import { toDiskName } from "../util/filename-chars.js";
 
 import { rewriteHtmlWithin } from "../util/rewrite-refs.js";
@@ -21,20 +21,84 @@ export interface DiscoveredResource {
   rawRef: string;
 }
 
-/** Fetch one URL from inside the page, returning base64 + a content-type
- *  guess. Used in single-file mode (data: URIs) and as the byte source for
- *  directory mode. Failures are caught — the caller drops + counts. */
-export function buildFetchScript(url: string): string {
+/** Per-resource hard ceiling in MB and bytes. Enforced inside the page BEFORE
+ *  buffering or base64-encoding so a huge resource never crosses CDP. */
+export const PER_RESOURCE_HARD_MB = 50;
+export const PER_RESOURCE_HARD_BYTES = PER_RESOURCE_HARD_MB * 1024 * 1024;
+
+/** Hard ceiling for single-file archives (MB). V8's string limit is ~512 MiB;
+ *  inlining past 400 MB risks OOM before the HTML string can be built. */
+export const SINGLE_FILE_HARD_MAX_MB = 400;
+
+/** Bounded in-flight resource fetches per batch. */
+export const ARCHIVE_FETCH_CONCURRENCY = 4;
+
+/** Compute the raw-byte fetch ceiling for one resource given the remaining
+ *  cumulative archive budget. Single-file mode accounts for ~4/3 base64 growth. */
+export function fetchLimitForRemaining(remainingBytes: number, singleFile: boolean): number {
+  const budgetCap = singleFile ? Math.floor((remainingBytes * 3) / 4) : remainingBytes;
+  return Math.min(PER_RESOURCE_HARD_BYTES, Math.max(1, budgetCap));
+}
+
+/** Fetch one URL from inside the page, enforcing `maxBytes` BEFORE buffering
+ *  the full body or calling `btoa` (Content-Length pre-check + streaming
+ *  ReadableStream chunk accumulator that cancels and aborts immediately once
+ *  the cap is exceeded). Failures are caught; the caller drops and counts them. */
+export function buildFetchScript(url: string, maxBytes: number = PER_RESOURCE_HARD_BYTES): string {
   // page.evaluate(string) treats the string as an expression — `await` only
-  // works inside an async IIFE. Encode the URL once at compose time.
+  // works inside an async IIFE. Encode the URL and byte cap once at compose time.
   const literal = JSON.stringify(url);
+  const cap = Number.isFinite(maxBytes) ? Math.floor(maxBytes) : 0;
+  const capLiteral = JSON.stringify(Math.max(0, cap));
   return `(async () => {
   try {
-    var r = await fetch(${literal}, { credentials: 'include', cache: 'no-store' });
+    var maxBytes = ${capLiteral};
+    if (!(maxBytes > 0)) {
+      return { ok: false, tooLarge: true, bytes: 0, contentType: '', error: 'resource exceeded size cap' };
+    }
+    var ac = typeof AbortController === 'function' ? new AbortController() : null;
+    var r = await fetch(${literal}, { credentials: 'include', cache: 'no-store', signal: ac ? ac.signal : undefined });
     if (!r.ok) return { ok: false, status: r.status, contentType: r.headers.get('content-type') || '' };
     var ct = r.headers.get('content-type') || '';
-    var buf = await r.arrayBuffer();
-    var bytes = new Uint8Array(buf);
+    var cl = r.headers.get('content-length');
+    if (cl !== null && maxBytes > 0) {
+      var clNum = Number(cl);
+      if (Number.isFinite(clNum) && clNum > maxBytes) {
+        try { if (r.body && typeof r.body.cancel === 'function') await r.body.cancel(); } catch (_) {}
+        try { if (ac) ac.abort(); } catch (_) {}
+        return { ok: false, tooLarge: true, bytes: clNum, contentType: ct, error: 'resource exceeded size cap' };
+      }
+    }
+    var bytes;
+    if (r.body && typeof r.body.getReader === 'function' && maxBytes > 0) {
+      var reader = r.body.getReader();
+      var chunks = [];
+      var total = 0;
+      for (;;) {
+        var step = await reader.read();
+        if (step.done) break;
+        var val = step.value;
+        total += val.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch (_) {}
+          try { if (ac) ac.abort(); } catch (_) {}
+          return { ok: false, tooLarge: true, bytes: total, contentType: ct, error: 'resource exceeded size cap' };
+        }
+        chunks.push(val);
+      }
+      bytes = new Uint8Array(total);
+      var off = 0;
+      for (var c = 0; c < chunks.length; c++) {
+        bytes.set(chunks[c], off);
+        off += chunks[c].byteLength;
+      }
+    } else {
+      var buf = await r.arrayBuffer();
+      if (maxBytes > 0 && buf.byteLength > maxBytes) {
+        return { ok: false, tooLarge: true, bytes: buf.byteLength, contentType: ct, error: 'resource exceeded size cap' };
+      }
+      bytes = new Uint8Array(buf);
+    }
     // chunked base64 — TextDecoder + btoa for portability inside the page
     var CHUNK = 0x8000, parts = [];
     for (var i = 0; i < bytes.length; i += CHUNK) {
@@ -53,7 +117,25 @@ export interface FetchedResource {
   contentType?: string;
   bytes?: number;
   status?: number;
+  tooLarge?: boolean;
   error?: string;
+}
+
+/** Write one accepted resource directly into `<assetsRoot>/<subdir>/<file>` so
+ *  directory-mode exports never buffer all fetched base64 strings in daemon
+ *  memory until the end. Returns the HTML replacement entry, or null if empty. */
+export function writeStreamedAsset(
+  assetsRoot: string,
+  res: DiscoveredResource,
+  r: FetchedResource,
+): { rawRef: string; replacement: string } | null {
+  if (!r.ok || !r.base64) return null;
+  const subdir = subdirForKind(res.kind);
+  const dir = join(assetsRoot, subdir);
+  mkdirSync(dir, { recursive: true });
+  const filename = assetFilename(res.url, res.kind, r.contentType ?? "");
+  writeFileSync(join(dir, filename), Buffer.from(r.base64, "base64"));
+  return { rawRef: res.rawRef, replacement: `assets/${subdir}/${filename}` };
 }
 
 /** The bytes a successful in-page fetch will write, measured from the base64

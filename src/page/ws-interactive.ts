@@ -44,7 +44,26 @@
 // `BROWX_PAGE_STUB`) and exposes a registry the MCP handlers can call.
 
 import type { Page } from "playwright-core";
+import { contextBindingBudget, type BindingHost } from "../session/context-binding-budget.js";
+import { boundPageCall } from "../util/deadline.js";
 import { WS_MAX_URL_CHARS } from "../util/endpoint-urls.js";
+import { log } from "../util/logging.js";
+import {
+  WS_PAGE_SCRIPT,
+  buildWsBootScript,
+  type WsBootInterceptor,
+} from "./ws-interactive-script.js";
+
+export { WS_PAGE_SCRIPT, buildWsBootScript };
+
+const WS_INIT_SCRIPT_KEY = "ws-interactive:wrapper";
+const WS_BOOT_SCRIPT_KEY = "ws-interactive:boot";
+
+export interface WsInstallOptions {
+  /** When set (attached sessions), install only on this page instead of the
+   *  shared BrowserContext and sibling tabs. */
+  scopePage?: Page;
+}
 
 // ---------------------------------------------------------------------------
 // Pattern matching — shared with the route family's semantic intent (glob,
@@ -130,50 +149,64 @@ export interface WsInterceptSpec {
   response: "drop" | "echo" | { data: string };
 }
 
-interface ActiveInterceptor {
-  pattern: string;
-  mode: WsInterceptMode;
-  /** Set iff `mode === "replace"`. */
-  replacement?: string;
-}
+type ActiveInterceptor = WsBootInterceptor;
 
 /** Per-session interactive-WS registry. Tracks the active interceptors so
- *  `unintercept` / `list` can answer locally; the page-side wrapper is the
- *  authoritative runtime, but each server-side call mirrors the change
- *  into this table before evaluating so a re-`add` of the same pattern
- *  cleanly replaces the prior entry on both sides. */
+ *  `unintercept` / `list` can answer locally and seeds them across navigations
+ *  via a keyed `ContextBindingBudget` init script. Installed at session
+ *  creation when `action` is on, and again by `send` / `addInterceptor`, which
+ *  is a no-op once it is in place. */
 export class WsInteractiveRegistry {
   private interceptors = new Map<string, ActiveInterceptor>();
-  /** Contexts that hold the init script. Playwright keeps every one it is given and runs
-   *  them all in each new document. */
-  private scripted = new WeakSet<object>();
+  /** Targets where the wrapper has been installed by this registry. */
+  private installedTargets = new WeakSet<object>();
 
-  /** Idempotent — installs the init script + (best-effort) re-injects into
-   *  the current document so the wrapper is live BEFORE `ws_send`
-   *  / `ws_intercept` is called. Safe to call multiple times: the in-page
-   *  guard `if (window.__browxWs) return;` short-circuits a re-run, and the
-   *  init script is added once per context.
-   *
-   *  Called lazily by `send`/`intercept` so a session that never uses the
-   *  interactive primitives pays zero overhead. */
-  async install(page: Page): Promise<void> {
-    const context = page.context();
-    if (!this.scripted.has(context)) {
-      await context.addInitScript({ content: WS_PAGE_SCRIPT });
-      this.scripted.add(context);
+  private targetOf(page: Page, opts?: WsInstallOptions): BindingHost {
+    return opts?.scopePage ?? page.context();
+  }
+
+  private pagesOf(page: Page, opts?: WsInstallOptions): Page[] {
+    return opts?.scopePage ? [opts.scopePage] : page.context().pages();
+  }
+
+  private async syncBootInitScript(target: BindingHost): Promise<void> {
+    await contextBindingBudget.installInitScript(
+      target,
+      WS_BOOT_SCRIPT_KEY,
+      buildWsBootScript([...this.interceptors.values()]),
+    );
+  }
+
+  /** Idempotent: installs the wrapper init script via `ContextBindingBudget`
+   *  and best-effort re-injects into live document(s). Safe to call multiple
+   *  times: the in-page guard `if (window.__browxWs) return;` short-circuits
+   *  a re-run, and `ContextBindingBudget` deduplicates identical scripts per
+   *  target. Called by the post-wire at session creation and by `send` /
+   *  `addInterceptor`. */
+  async install(page: Page, opts?: WsInstallOptions): Promise<void> {
+    const target = this.targetOf(page, opts);
+    await contextBindingBudget.installInitScript(target, WS_INIT_SCRIPT_KEY, WS_PAGE_SCRIPT);
+    this.installedTargets.add(target);
+    if (this.interceptors.size > 0) {
+      await this.syncBootInitScript(target);
     }
-    // re-inject for the current document — addInitScript only fires on
-    // future navigations. Tolerant of detached pages.
-    for (const p of page.context().pages()) {
-      await p.evaluate(WS_PAGE_SCRIPT).catch(() => undefined);
+    // Re-inject for the current document(s); addInitScript only fires on future navigations.
+    for (const p of this.pagesOf(page, opts)) {
+      await boundPageCall(p.evaluate(WS_PAGE_SCRIPT), "ws-interactive-page-inject", () => {
+        log.warn("ws-interactive: timed out injecting init script into existing page; skipping");
+      });
     }
   }
 
   /** Send `message` on the page-side WS identified by `wsId`. Returns
    *  `{ ok:true, wsId, url, bytes }` on success; `{ ok:false, error }`
    *  if the wrapper didn't find the id or the socket isn't OPEN. */
-  async send(page: Page, args: { wsId: string; message: string }): Promise<WsSendResult> {
-    await this.install(page);
+  async send(
+    page: Page,
+    args: { wsId: string; message: string },
+    opts?: WsInstallOptions,
+  ): Promise<WsSendResult> {
+    await this.install(page, opts);
     const { wsId, message } = args;
     const r: unknown = await page.evaluate(
       ({ id, msg }) => {
@@ -189,8 +222,9 @@ export class WsInteractiveRegistry {
   async addInterceptor(
     page: Page,
     spec: WsInterceptSpec,
+    opts?: WsInstallOptions,
   ): Promise<{ key: string; active: string[] }> {
-    await this.install(page);
+    await this.install(page, opts);
     const mode: WsInterceptMode =
       spec.response === "drop" ? "drop" : spec.response === "echo" ? "echo" : "replace";
     const replacement = typeof spec.response === "object" ? spec.response.data : undefined;
@@ -200,22 +234,33 @@ export class WsInteractiveRegistry {
       mode,
       ...(replacement !== undefined ? { replacement } : {}),
     });
-    await page.evaluate(
-      ({ pattern, mode, replacement }) => {
+    const target = this.targetOf(page, opts);
+    await this.syncBootInitScript(target);
+    const payload = { pattern: key, mode, replacement: replacement ?? null };
+    const applyToPage = (p: Page) =>
+      p.evaluate(({ pattern, mode: m, replacement: rep }) => {
         const w = globalThis.__browxWs;
         if (!w) return;
-        w.intercept(pattern, mode, replacement);
-      },
-      { pattern: key, mode, replacement: replacement ?? null },
-    );
+        w.intercept(pattern, m, rep);
+      }, payload);
+    await applyToPage(page);
+    for (const p of this.pagesOf(page, opts)) {
+      if (p === page) continue;
+      await boundPageCall(applyToPage(p), "ws-interactive-sync-intercept", () => undefined);
+    }
     return { key, active: this.list() };
   }
 
   async removeInterceptor(
     page: Page,
     sel: { pattern?: string },
+    opts?: WsInstallOptions,
   ): Promise<{ removed: string[]; active: string[] }> {
-    await this.install(page);
+    const target = this.targetOf(page, opts);
+    if (!this.installedTargets.has(target) && this.interceptors.size === 0) {
+      return { removed: [], active: [] };
+    }
+    await this.install(page, opts);
     let removed: string[];
     if (sel.pattern === undefined) {
       removed = [...this.interceptors.keys()];
@@ -226,15 +271,20 @@ export class WsInteractiveRegistry {
     } else {
       removed = [];
     }
-    await page.evaluate(
-      ({ pattern }) => {
+    await this.syncBootInitScript(target);
+    const payload = { pattern: sel.pattern ?? null };
+    const clearOnPage = (p: Page) =>
+      p.evaluate(({ pattern }) => {
         const w = globalThis.__browxWs;
         if (!w) return;
         if (pattern === null) w.unintercept(undefined);
         else w.unintercept(pattern);
-      },
-      { pattern: sel.pattern ?? null },
-    );
+      }, payload);
+    await clearOnPage(page);
+    for (const p of this.pagesOf(page, opts)) {
+      if (p === page) continue;
+      await boundPageCall(clearOnPage(p), "ws-interactive-sync-unintercept", () => undefined);
+    }
     return { removed, active: this.list() };
   }
 
@@ -273,6 +323,7 @@ interface BrowxWsApi {
   send(id: string, msg: string): { ok: boolean; url?: string; bytes?: number; error?: string };
   intercept(pattern: string, mode: WsInterceptMode, replacement?: string | null): void;
   unintercept(pattern?: string): void;
+  sync(list: Array<{ pattern: string; mode: WsInterceptMode; replacement?: string | null }>): void;
   list(): Array<{ wsId: string; url: string; readyState: number }>;
 }
 
@@ -283,148 +334,3 @@ interface BrowxWsApi {
 declare global {
   var __browxWs: BrowxWsApi | undefined;
 }
-
-// ---------------------------------------------------------------------------
-// Page-side wrapper script. Wraps `window.WebSocket` exactly once. Keep this
-// in lockstep with `globToRegex` above (the matcher is reimplemented inline
-// — the script must be self-contained — and the test asserts both produce
-// identical regexes). browser-only JS, no TS-only syntax.
-
-export const WS_PAGE_SCRIPT = `(() => {
-  if (window.__browxWs) return;
-  var NativeWebSocket = window.WebSocket;
-  if (!NativeWebSocket) return;
-  var nativeSend = NativeWebSocket.prototype.send;
-  var sockets = new Map(); // wsId -> WebSocket
-  var nextId = 1;
-  var interceptors = []; // { pattern, regex, mode, replacement }
-
-  function globToRegex(pat) {
-    var out = "^";
-    for (var i = 0; i < pat.length; i++) {
-      var c = pat[i];
-      if (c === "*") {
-        if (pat[i + 1] === "*") { out += ".*"; i++; }
-        else { out += "[^/]*"; }
-      } else if ("\\\\^$.+?()[]{}|".indexOf(c) >= 0) {
-        out += "\\\\" + c;
-      } else { out += c; }
-    }
-    out += "$";
-    return new RegExp(out);
-  }
-
-  function matchOne(url) {
-    for (var i = 0; i < interceptors.length; i++) {
-      if (interceptors[i].regex.test(url)) return interceptors[i];
-    }
-    return null;
-  }
-
-  function Wrapped(url, protocols) {
-    var sock = arguments.length > 1 ? new NativeWebSocket(url, protocols) : new NativeWebSocket(url);
-    var id = "ws-" + (nextId++);
-    sockets.set(id, sock);
-    sock.__browxId = id;
-    // Wrap message dispatch. We replace addEventListener("message", …) AND
-    // onmessage so both registration paths route through the interceptor.
-    var liveListeners = [];
-    var origAdd = sock.addEventListener.bind(sock);
-    var origRemove = sock.removeEventListener.bind(sock);
-    sock.addEventListener = function (type, listener, opts) {
-      if (type === "message" && typeof listener === "function") {
-        liveListeners.push(listener);
-        return; // we'll dispatch ourselves
-      }
-      return origAdd(type, listener, opts);
-    };
-    sock.removeEventListener = function (type, listener, opts) {
-      if (type === "message" && typeof listener === "function") {
-        var i = liveListeners.indexOf(listener);
-        if (i >= 0) liveListeners.splice(i, 1);
-        return;
-      }
-      return origRemove(type, listener, opts);
-    };
-    var onmessageFn = null;
-    Object.defineProperty(sock, "onmessage", {
-      configurable: true,
-      get: function () { return onmessageFn; },
-      set: function (v) { onmessageFn = typeof v === "function" ? v : null; },
-    });
-    function dispatch(payload) {
-      var ev = new MessageEvent("message", { data: payload });
-      for (var i = 0; i < liveListeners.length; i++) {
-        try { liveListeners[i].call(sock, ev); } catch (_) {}
-      }
-      if (onmessageFn) {
-        try { onmessageFn.call(sock, ev); } catch (_) {}
-      }
-    }
-    origAdd("message", function (ev) {
-      var hit = matchOne(sock.url || "");
-      if (!hit) { dispatch(ev.data); return; }
-      if (hit.mode === "drop") return;
-      if (hit.mode === "echo") {
-        try { nativeSend.call(sock, ev.data); } catch (_) {}
-        dispatch(ev.data);
-        return;
-      }
-      // replace
-      dispatch(hit.replacement == null ? "" : hit.replacement);
-    });
-    // Expose the id post-construction; the agent reads it via __browxWs.list().
-    return sock;
-  }
-  // Preserve constants + name so feature-detection (\`'OPEN' in WebSocket\`) keeps working.
-  Wrapped.CONNECTING = NativeWebSocket.CONNECTING;
-  Wrapped.OPEN = NativeWebSocket.OPEN;
-  Wrapped.CLOSING = NativeWebSocket.CLOSING;
-  Wrapped.CLOSED = NativeWebSocket.CLOSED;
-  Wrapped.prototype = NativeWebSocket.prototype;
-  try { Object.defineProperty(Wrapped, "name", { value: "WebSocket" }); } catch (_) {}
-  window.WebSocket = Wrapped;
-
-  window.__browxWs = {
-    send: function (id, msg) {
-      var sock = sockets.get(id);
-      if (!sock) return { ok: false, error: "no socket with id " + id };
-      if (sock.readyState !== 1) return { ok: false, error: "socket " + id + " is not OPEN (readyState=" + sock.readyState + ")" };
-      try {
-        nativeSend.call(sock, msg);
-        return { ok: true, url: sock.url || "", bytes: typeof msg === "string" ? msg.length : 0 };
-      } catch (e) {
-        return { ok: false, error: e && e.message ? e.message : String(e) };
-      }
-    },
-    intercept: function (pattern, mode, replacement) {
-      // Replace any prior interceptor on the same pattern (server-side
-      // mirror does the same).
-      for (var i = interceptors.length - 1; i >= 0; i--) {
-        if (interceptors[i].pattern === pattern) interceptors.splice(i, 1);
-      }
-      interceptors.push({
-        pattern: pattern,
-        regex: globToRegex(pattern),
-        mode: mode,
-        replacement: replacement == null ? null : replacement,
-      });
-    },
-    unintercept: function (pattern) {
-      if (pattern === undefined || pattern === null) {
-        interceptors.length = 0;
-        return;
-      }
-      for (var i = interceptors.length - 1; i >= 0; i--) {
-        if (interceptors[i].pattern === pattern) interceptors.splice(i, 1);
-      }
-    },
-    list: function () {
-      var out = [];
-      sockets.forEach(function (sock, id) {
-        out.push({ wsId: id, url: sock.url || "", readyState: sock.readyState });
-      });
-      return out;
-    },
-  };
-})();`;

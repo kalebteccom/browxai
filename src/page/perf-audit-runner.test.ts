@@ -1,13 +1,15 @@
 import { EventEmitter } from "node:events";
 import type { CDPSession } from "playwright-core";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CaptureBytesInFlight } from "../util/capture-limits.js";
 import {
+  AUDIT_MAX_RESPONSE_FIELD_BYTES,
   AUDIT_MAX_RESPONSES,
   AUDIT_MAX_URL_CHARS,
+  capUtf8Bytes,
   collectAuditData,
   runPerfAudit,
 } from "./perf-audit-runner.js";
@@ -64,6 +66,58 @@ describe("collectAuditData", () => {
     expect(data.omittedResponses).toBe(sent - kept);
   });
 
+  it("caps oversized mimeType and cacheControl strings by UTF-8 bytes without splitting surrogates", async () => {
+    const oversizedMime = "image/" + "😀".repeat(AUDIT_MAX_RESPONSE_FIELD_BYTES);
+    const oversizedCache = "public, " + "é".repeat(AUDIT_MAX_RESPONSE_FIELD_BYTES);
+    const { cdp } = fakeCdp((c) => {
+      c.emit("Network.responseReceived", {
+        requestId: "r1",
+        response: {
+          url: "https://x.test/a.png",
+          status: 200,
+          mimeType: oversizedMime,
+          headers: { "Cache-Control": oversizedCache },
+        },
+      });
+    });
+    const data = await collectAuditData(cdp, 1);
+    const meta = data.responses[0]!;
+    expect(meta.mimeType).toBeDefined();
+    expect(meta.cacheControl).toBeDefined();
+    expect(Buffer.byteLength(meta.mimeType!, "utf8")).toBeLessThanOrEqual(
+      AUDIT_MAX_RESPONSE_FIELD_BYTES,
+    );
+    expect(Buffer.byteLength(meta.cacheControl!, "utf8")).toBeLessThanOrEqual(
+      AUDIT_MAX_RESPONSE_FIELD_BYTES,
+    );
+    expect(meta.mimeType!.startsWith("image/😀")).toBe(true);
+    expect(meta.cacheControl!.startsWith("public, é")).toBe(true);
+    // Round-tripping through UTF-8 replaces any lone surrogate with U+FFFD.
+    expect(Buffer.from(meta.mimeType!, "utf8").toString("utf8")).toBe(meta.mimeType);
+    expect(Buffer.from(meta.cacheControl!, "utf8").toString("utf8")).toBe(meta.cacheControl);
+  });
+
+  it("masks a registered value in a header before the byte cap cuts it", async () => {
+    const SECRET = "SEKRETvalue1";
+    const secrets = {
+      size: () => 1,
+      maskSlack: () => SECRET.length - 1,
+      applyMaskInText: (t: string) => t.split(SECRET).join("<S>"),
+    };
+    const head = "private, ";
+    const cache = `${head}${"a".repeat(AUDIT_MAX_RESPONSE_FIELD_BYTES - head.length - 4)}${SECRET}`;
+    const { cdp } = fakeCdp((c) => {
+      c.emit("Network.responseReceived", {
+        requestId: "r1",
+        response: { url: "https://x.test/a", status: 200, headers: { "cache-control": cache } },
+      });
+    });
+    const data = await collectAuditData(cdp, 1, undefined, secrets);
+    const kept = data.responses[0]!.cacheControl!;
+    expect(Buffer.byteLength(kept, "utf8")).toBeLessThanOrEqual(AUDIT_MAX_RESPONSE_FIELD_BYTES);
+    expect(kept).not.toContain(SECRET.slice(0, 4));
+  });
+
   it("fails past the byte limit, and leaves no listener, coverage or held bytes", async () => {
     const budget = new CaptureBytesInFlight(100);
     const { cdp, sent } = fakeCdp((c) => {
@@ -94,6 +148,17 @@ describe("collectAuditData", () => {
   });
 });
 
+describe("capUtf8Bytes", () => {
+  it("returns short values unchanged and truncates multi-byte characters cleanly", () => {
+    expect(capUtf8Bytes("text/html", 16)).toBe("text/html");
+    expect(capUtf8Bytes("a😀b", 4)).toBe("a");
+    expect(capUtf8Bytes("a😀b", 5)).toBe("a😀");
+    expect(capUtf8Bytes("€€", 5)).toBe("€");
+    expect(capUtf8Bytes("éé", 3)).toBe("é");
+    expect(capUtf8Bytes("abc", 0)).toBe("");
+  });
+});
+
 describe("runPerfAudit", () => {
   it.each([
     ["unused-code", 1],
@@ -114,6 +179,38 @@ describe("runPerfAudit", () => {
       expect(report.warnings.filter((w) => w.includes("did not report coverage"))).toHaveLength(
         times,
       );
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it("holds the global capture budget until after audit trace evidence is written to disk", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "browx-audit-budget-"));
+    try {
+      const budget = new CaptureBytesInFlight(1_000_000);
+      let filesAtRelease = -1;
+      let releasedBytes = 0;
+      const origRelease = budget.release.bind(budget);
+      budget.release = (n: number) => {
+        if (n > 0) {
+          releasedBytes = n;
+          const perfDir = join(workspace, "perf");
+          filesAtRelease = existsSync(perfDir) ? readdirSync(perfDir).length : 0;
+        }
+        origRelease(n);
+      };
+
+      const { cdp } = fakeCdp((c) => {
+        c.emit("Tracing.dataCollected", { value: [{ name: "RunTask", dur: 60_000 }] });
+      });
+      await runPerfAudit(cdp, workspace, "s1", {
+        categories: ["long-tasks"],
+        durationMs: 1,
+        inFlight: budget,
+      });
+      expect(releasedBytes).toBeGreaterThan(0);
+      expect(filesAtRelease).toBeGreaterThanOrEqual(1);
+      expect(budget.current()).toBe(0);
     } finally {
       rmSync(workspace, { recursive: true, force: true });
     }

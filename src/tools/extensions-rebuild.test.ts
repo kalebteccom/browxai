@@ -3,6 +3,7 @@
 // up without the extension, and a refusal after teardown would leave the session
 // with no browser.
 
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +12,7 @@ import { describe, it, expect, vi } from "vitest";
 
 const managed = vi.hoisted(() => ({
   calls: [] as unknown[],
-  relaunched: null as null | { close: () => Promise<void> },
+  relaunched: null as null | Record<string, unknown>,
 }));
 vi.mock("../session/managed.js", () => ({
   openManagedSession: (opts: unknown) => {
@@ -21,15 +22,28 @@ vi.mock("../session/managed.js", () => ({
   },
 }));
 const guard = vi.hoisted(() => ({ fail: false }));
-vi.mock("../session/playwright-post-wire.js", () => ({
-  installSessionEgressGuard: () =>
-    guard.fail ? Promise.reject(new Error("egress-guard: could not watch")) : Promise.resolve(),
-}));
+vi.mock("../session/playwright-post-wire.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../session/playwright-post-wire.js")>();
+  return {
+    ...actual,
+    installSessionEgressGuard: () =>
+      guard.fail ? Promise.reject(new Error("egress-guard: could not watch")) : Promise.resolve(),
+  };
+});
 
 import { rebuildPersistentForExtensions, type ExtensionRebuildDeps } from "./extensions-rebuild.js";
 import { LaunchChannelRefusal } from "../session/chromium-launch-posture.js";
 import type { SessionEntry } from "../session/registry.js";
 import { drainHarWarnings, newHarRecorderState, startHar, takeHarNotices } from "../page/har.js";
+import { DialogPolicyState } from "../session/dialog.js";
+import { PermissionPolicyState } from "../session/permission.js";
+import { NotificationPolicyState } from "../session/notification.js";
+import { FsPickerPolicyState } from "../session/fs-picker.js";
+import { newEmulationState } from "../session/emulation.js";
+import { DeviceEmulationState } from "../session/device-emu.js";
+import { SecretRegistry } from "../util/secrets.js";
+import { DownloadsRegistry } from "../page/downloads.js";
+import "../engine/register-engines.js";
 
 function entry(launchChannel?: string) {
   const close = vi.fn().mockResolvedValue(undefined);
@@ -134,7 +148,7 @@ describe("rebuildPersistentForExtensions, a relaunched browser nobody would clos
       page: () => {
         throw new Error("Target closed");
       },
-    } as never;
+    };
     return close;
   }
 
@@ -173,5 +187,102 @@ describe("rebuildPersistentForExtensions, a relaunched browser nobody would clos
     expect(await Promise.all([first, second])).toEqual(["first ended", "second ended"]);
     expect(close).toHaveBeenCalledTimes(2);
     expect(managed.calls).toHaveLength(2);
+  });
+
+  it("marks the entry dead when relaunch fails after closing the previous browser", async () => {
+    managed.calls = [];
+    const { e } = entry("chromium");
+    await expect(rebuildPersistentForExtensions(e, deps)).rejects.toThrow(/stop after/);
+    expect(e.dead).toBeDefined();
+    expect(e.dead?.reason).toContain("stop after");
+    expect(typeof e.dead?.at).toBe("number");
+  });
+
+  it("re-wires download capture on the relaunched context", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "browx-ext-dl-"));
+    try {
+      const ctx = Object.assign(new EventEmitter(), {
+        pages: () => [page],
+        addInitScript: vi.fn(async () => undefined),
+        exposeBinding: vi.fn(async () => undefined),
+        clearPermissions: vi.fn(async () => undefined),
+        grantPermissions: vi.fn(async () => undefined),
+        newCDPSession: vi.fn(async () => cdp),
+      });
+      const page = Object.assign(new EventEmitter(), {
+        context: () => ctx,
+        evaluate: vi.fn(async () => undefined),
+        url: () => "about:blank",
+      });
+      const cdp = Object.assign(new EventEmitter(), {
+        send: vi.fn(async () => undefined),
+        detach: vi.fn(async () => undefined),
+      });
+      const deadListeners: Array<(reason: string) => void> = [];
+      managed.relaunched = {
+        mode: "managed",
+        ownsBrowser: true,
+        engine: "chromium",
+        profileDir: "/ws/profile",
+        page: () => page,
+        cdp: () => cdp,
+        onDead: (fn: (reason: string) => void) => {
+          deadListeners.push(fn);
+          return () => undefined;
+        },
+        close: vi.fn(async () => undefined),
+      };
+
+      const { e } = entry("chromium");
+      const downloads = new DownloadsRegistry(join(ws, "downloads"), ws);
+      const secrets = new SecretRegistry();
+      const successorBridge = {
+        attach: vi.fn(async () => undefined),
+        detach: vi.fn(async () => undefined),
+        newTicket: () => "t1",
+        answerHint: () => "hint",
+        humanHint: () => "hint",
+        awaitSignal: vi.fn(),
+        successor: () => successorBridge,
+      };
+      Object.assign(e, {
+        id: "s1",
+        mode: "persistent",
+        bridge: { detach: vi.fn(async () => undefined), successor: () => successorBridge },
+        secrets,
+        dialog: new DialogPolicyState(),
+        permission: new PermissionPolicyState(),
+        notification: new NotificationPolicyState(),
+        fsPicker: new FsPickerPolicyState(),
+        deviceEmulation: newEmulationState(),
+        webDeviceEmulation: new DeviceEmulationState(false),
+        downloads,
+        workers: { dispose: vi.fn(), installPageWrapper: vi.fn(async () => undefined) },
+      });
+
+      const fullDeps = {
+        caps: { enabled: new Set<string>(["read", "action"]) },
+        configStore: {
+          resolve: () => ({ hideOverlaySelectors: [] }),
+          chromiumSandboxSource: () => "default",
+        },
+        workspace: { root: ws },
+        opts: { headless: false },
+        resolvedConfig: {},
+        isOpen: () => true,
+      } as unknown as ExtensionRebuildDeps;
+
+      await rebuildPersistentForExtensions(e, fullDeps);
+
+      // Verify download listener is wired onto the relaunched context via wireContext.
+      expect(ctx.listenerCount("download")).toBe(1);
+      // Verify death watch is wired onto the relaunched session.
+      expect(deadListeners).toHaveLength(1);
+      deadListeners[0]!("browser disconnected");
+      expect(e.dead?.reason).toBe("browser disconnected");
+    } finally {
+      managed.relaunched = null;
+      rmSync(ws, { recursive: true, force: true });
+    }
   });
 });

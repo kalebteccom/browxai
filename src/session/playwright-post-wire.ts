@@ -6,13 +6,9 @@
 // — the engine that needs the Playwright bookkeeping owns it, the engine that
 // does not (safari, and the synthetic in-memory engine) simply omits it.
 //
-// Every attach below is byte-identical to its pre-relocation form and runs in the
-// EXACT same source order (console → bridge → dialog → permission → notification →
-// fs-picker → downloads → overlay → stealth → device-emulation → ws-interactive →
-// workers). The post-creation attaches are side-effects on the Playwright context;
-// running them once the SessionEntry is assembled (rather than inline during
-// construction) is observably identical because no navigation — and thus no
-// console/network/dialog event — fires during session creation.
+// Every attach below runs in source order (console -> bridge -> dialog ->
+// permission -> notification -> fs-picker -> downloads -> overlay -> stealth ->
+// device-emulation -> ws-interactive -> workers).
 //
 // Host deps (caps / configStore / workspace) are threaded in per server: the
 // composition root (`buildSessionRegistry`) owns them and passes its OWN set as the
@@ -43,10 +39,25 @@ import { startUntilWatch } from "../page/until-watch.js";
 import { applyOverlayHide } from "../helper/overlay-hide.js";
 import { applyStealth } from "../helper/stealth.js";
 import { notificationPrompt, permissionPrompt } from "../helper/operator-prompts.js";
-import { requirePage } from "../engine/index.js";
+import { requireCdp, requirePage } from "../engine/index.js";
+import type { BrowxBridge } from "../helper/bridge.js";
+import type { ConsoleBuffer } from "../page/console.js";
+import type { WsInteractiveRegistry } from "../page/ws-interactive.js";
+import type { WorkersRegistry } from "../page/workers.js";
 import { EgressLog } from "../policy/egress-log.js";
 import { BASE_EGRESS_POLICY, type EgressPolicy } from "../policy/egress-policy.js";
 import { installEgressGuard } from "./egress-guard.js";
+
+/** Extra overrides when wiring a freshly relaunched context (extension rebuild)
+ *  before splicing its rebuilt handles onto the existing SessionEntry. */
+export interface WireContextOverrides {
+  bridge?: BrowxBridge;
+  consoleBuf?: ConsoleBuffer;
+  wsInteractive?: WsInteractiveRegistry;
+  workers?: WorkersRegistry;
+  /** Re-apply cached device-emulation overrides to the relaunched initial page. */
+  reapplyCurrentPage?: boolean;
+}
 
 /** Install the egress guard on the session's current browser. The one place
  *  that does it: the post-wire below and the extensions rebuild, which
@@ -84,7 +95,10 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
     for (const off of offs.splice(0)) off();
   };
   try {
-    await wire(entry, deps, offs);
+    // egress guard, first, so no page this session opens reaches a refused
+    // address before it is on.
+    await installSessionEgressGuard(entry, deps.egressPolicy);
+    await wireContext(entry, entry.session, deps, offs);
   } catch (err) {
     // The session does not open. An attached browser goes on without it, so what was
     // wired comes off here. A launched one is closed by the caller, and its guard stays
@@ -99,33 +113,48 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
   }
 }
 
-async function wire(
+/** Shared context wiring used by both initial `playwrightPostWire` and
+ *  extension-relaunch `wireRelaunched`. Installing every listener (console,
+ *  bridge, policies, downloads, overlay-hide, stealth, device emulation,
+ *  ws-interactive, workers) through one function guarantees relaunched sessions
+ *  keep identical capabilities (such as download capture). */
+export async function wireContext(
   entry: SessionEntry,
+  sess: BrowserSession,
   deps: PostWireDeps,
   offs: Array<() => void>,
+  overrides: WireContextOverrides = {},
 ): Promise<void> {
   const { caps, configStore, workspace } = deps;
-  const sess = entry.session;
-  const ctx = requirePage(sess).context();
-  const br = entry.bridge;
-
-  // egress guard, first, so no page this session opens reaches a refused
-  // address before it is on.
-  await installSessionEgressGuard(entry, deps.egressPolicy);
+  const page = requirePage(sess);
+  const ctx = page.context();
+  const br = overrides.bridge ?? entry.bridge;
+  const consoleBuf = overrides.consoleBuf ?? entry.console;
+  const wsInteractive = overrides.wsInteractive ?? entry.wsInteractive;
+  const workers = overrides.workers ?? entry.workers;
 
   // console — attach to the current + future pages. (Safari's console arrives
   // over BiDi in its own post-wire; every Playwright engine attaches here.)
-  offs.push(entry.console.attach(requirePage(sess)));
+  offs.push(consoleBuf.attach(page));
 
   // human channel — `__browx` in a CDP isolated world the page cannot reach.
   // An attached session shares its browser context with other sessions, so it
   // wires only its own leased tab.
-  await br.attach(ctx, entry.mode === "attached" ? { root: requirePage(sess) } : {});
+  await br.attach(ctx, entry.mode === "attached" ? { root: page } : {});
   // `await_human` detection (`until`) runs on the session's current page.
   entry.humanWatch = (until) => startUntilWatch(requirePage(entry.session), until);
 
-  // dialog policy — install per-page on current + future pages.
-  offs.push(attachDialogPolicy(ctx, entry.dialog, entry.secrets));
+  // dialog policy - install per-page on current + future pages. An attached
+  // session shares its browser context with other tabs, so scope it to its
+  // leased tab and popups opened from it.
+  offs.push(
+    attachDialogPolicy(
+      ctx,
+      entry.dialog,
+      entry.secrets,
+      entry.mode === "attached" ? { root: page } : undefined,
+    ),
+  );
 
   // permission policy — install per-context binding + init-script wrappers, plus
   // the CDP baseline (Browser.setPermission per supported name). The ask-human
@@ -231,6 +260,15 @@ async function wire(
     });
   }
 
+  // On relaunch, re-apply cached device-emulation overrides to the fresh page.
+  if (overrides.reapplyCurrentPage) {
+    try {
+      await reapplyEmulation(ctx, page, requireCdp(sess), entry.deviceEmulation);
+    } catch {
+      /* best-effort */
+    }
+  }
+
   // Per-session device-emulation: attach the synthetic Web Bluetooth/USB/HID
   // catalogs + the per-page reapply of locale/timezone/UA overrides.
   await attachDeviceEmulation(ctx, entry.webDeviceEmulation, entry.secrets).catch(() => undefined);
@@ -240,8 +278,8 @@ async function wire(
     // navigation.
     (async () => {
       try {
-        const newCdp = await requirePage(sess).context().newCDPSession(newPage);
-        await reapplyEmulation(requirePage(sess).context(), newPage, newCdp, entry.deviceEmulation);
+        const newCdp = await ctx.newCDPSession(newPage);
+        await reapplyEmulation(ctx, newPage, newCdp, entry.deviceEmulation);
       } catch {
         /* best-effort */
       }
@@ -251,15 +289,17 @@ async function wire(
   offs.push(() => void ctx.off("page", onPage));
 
   // ws-interactive — install the page-side WS wrapper EAGERLY (capability-gated
-  // on `action`) so a page that constructs `new WebSocket(...)` during initial
-  // document parse hits the wrapped constructor.
+  // on `action`) so a socket the page opens during its first parse gets a wsId
+  // that `ws_send` can name. An attached session wraps only its own tab.
   if (caps.enabled.has("action")) {
-    await entry.wsInteractive.install(requirePage(sess)).catch(() => undefined);
+    await wsInteractive
+      .install(page, entry.mode === "attached" ? { scopePage: page } : undefined)
+      .catch(() => undefined);
   }
 
   // workers — same eager-install posture (capability-gated on `read`): the
   // page-side Worker-constructor wrapper must be live before any document parse.
   if (caps.enabled.has("read")) {
-    await entry.workers.installPageWrapper(requirePage(sess)).catch(() => undefined);
+    await workers.installPageWrapper(page).catch(() => undefined);
   }
 }

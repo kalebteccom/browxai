@@ -3,7 +3,13 @@ import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { BACKPRESSURE_DROP_KEY, ReplayLog, readEventLog } from "./log.js";
+import {
+  BACKPRESSURE_DROP_KEY,
+  MAX_EVENT_CAP,
+  MAX_SIZE_CAP_BYTES,
+  ReplayLog,
+  readEventLog,
+} from "./log.js";
 import type { ReplayEvent } from "./schema.js";
 
 let root: string;
@@ -146,6 +152,15 @@ describe("ReplayLog — caps", () => {
     expect(stats.bytes).toBeLessThanOrEqual(200);
     expect(() => lines(stats.path)).not.toThrow();
     expect(stats.truncated?.droppedEvents).toBe(100 - stats.events);
+  });
+
+  it("rejects sizeCap and eventCap above hard upper ceilings", async () => {
+    await expect(
+      ReplayLog.open({ workspaceRoot: root, path: "e.jsonl", maxBytes: MAX_SIZE_CAP_BYTES + 1 }),
+    ).rejects.toThrow(/sizeCap/);
+    await expect(
+      ReplayLog.open({ workspaceRoot: root, path: "e.jsonl", maxEvents: MAX_EVENT_CAP + 1 }),
+    ).rejects.toThrow(/eventCap/);
   });
 });
 

@@ -4,6 +4,8 @@
 // session's `.downloads/<id>` and `.artifacts/<id>` directories). A valid name is
 // one plain path segment, so it always lands directly under its parent directory.
 
+import { isWindowsReservedOrTrailingDotSpace } from "./win32-fs.js";
+
 /** Longest accepted name. Well under the 255-byte filename limit, leaving room
  *  for the files a browser writes inside a profile. */
 export const MAX_PROFILE_NAME_LENGTH = 128;
@@ -11,9 +13,18 @@ export const MAX_PROFILE_NAME_LENGTH = 128;
 const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /** True when `name` is one plain directory name: letters, digits, `.`, `_`, `-`,
- *  starting with a letter or digit, no `..`, at most 128 characters. */
-export function isValidProfileName(name: string): boolean {
-  return name.length <= MAX_PROFILE_NAME_LENGTH && PLAIN_NAME.test(name) && !name.includes("..");
+ *  starting with a letter or digit, no `..`, at most 128 characters. On `win32`,
+ *  also rejects Windows reserved device names and trailing dots or spaces. */
+export function isValidProfileName(
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return (
+    name.length <= MAX_PROFILE_NAME_LENGTH &&
+    PLAIN_NAME.test(name) &&
+    !name.includes("..") &&
+    (platform !== "win32" || !isWindowsReservedOrTrailingDotSpace(name))
+  );
 }
 
 /** How to write a valid name, for refusal messages and schema errors. */
@@ -30,6 +41,10 @@ export function invalidNameRefusal(kind: string, name: string): string {
 }
 
 /** Throws the `invalid-name` refusal unless `name` is a valid profile name. */
-export function assertValidProfileName(kind: string, name: string): void {
-  if (!isValidProfileName(name)) throw new Error(invalidNameRefusal(kind, name));
+export function assertValidProfileName(
+  kind: string,
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  if (!isValidProfileName(name, platform)) throw new Error(invalidNameRefusal(kind, name));
 }

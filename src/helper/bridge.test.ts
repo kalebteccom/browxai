@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
+import type { BrowserContext, Page } from "playwright-core";
 import { BrowxBridge } from "./bridge.js";
+import { CDP_OPEN_MS } from "../util/cdp-open.js";
 import { TEARDOWN_PAGE_CALL_MS } from "../util/deadline.js";
 import type { OperatorAsk, OperatorChannel } from "./operator-channel.js";
 
@@ -201,5 +203,83 @@ describe("BrowxBridge — operator channel", () => {
     const b = withOperator(async () => ({ decision: "approve" }));
     expect(b.successor().usesOperatorChannel()).toBe(true);
     expect(new BrowxBridge().usesOperatorChannel()).toBe(false);
+  });
+});
+
+describe("BrowxBridge — wirePage CDP send limit", () => {
+  function fakeContextWithCdp(
+    send: (method: string) => Promise<unknown>,
+    detach = vi.fn(async () => undefined),
+  ) {
+    const cdp = { on: vi.fn(), send, detach };
+    const context = {
+      addInitScript: async () => undefined,
+      pages: () => [page],
+      on: vi.fn(),
+      off: vi.fn(),
+      newCDPSession: async () => cdp,
+    } as unknown as BrowserContext;
+    const page = {
+      evaluate: async () => undefined,
+      on: vi.fn(),
+      context: () => context,
+    } as unknown as Page;
+    return { context, detach };
+  }
+
+  it("stops wiring and detaches CDP when a wirePage send never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const { context, detach } = fakeContextWithCdp((method) => {
+        sent.push(method);
+        if (method === "Runtime.enable") return new Promise(() => undefined);
+        return Promise.resolve({});
+      });
+      const b = new BrowxBridge();
+      const attaching = b.attach(context);
+      await vi.advanceTimersByTimeAsync(CDP_OPEN_MS);
+      await attaching;
+
+      expect(sent).toContain("Runtime.enable");
+      expect(sent).not.toContain("Page.enable");
+      expect(detach).toHaveBeenCalledOnce();
+      expect(b.humanChannelAvailable()).toBe(false);
+      await b.detach();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shares one CDP_OPEN_MS budget across all wirePage CDP sends", async () => {
+    vi.useFakeTimers();
+    try {
+      const { context, detach } = fakeContextWithCdp((method) => {
+        if (method === "Runtime.enable") {
+          return new Promise((resolve) => setTimeout(() => resolve({}), CDP_OPEN_MS / 2));
+        }
+        if (method === "Page.getFrameTree") {
+          return Promise.resolve({ frameTree: { frame: { id: "f1" } } });
+        }
+        if (method === "Page.createIsolatedWorld")
+          return Promise.resolve({ executionContextId: 1 });
+        if (method === "Runtime.evaluate") return new Promise(() => undefined);
+        return Promise.resolve({});
+      });
+      const b = new BrowxBridge();
+      let done = false;
+      const attaching = b.attach(context).then(() => {
+        done = true;
+      });
+      await vi.advanceTimersByTimeAsync(CDP_OPEN_MS);
+      await attaching;
+
+      expect(done).toBe(true);
+      expect(detach).toHaveBeenCalledOnce();
+      expect(b.humanChannelAvailable()).toBe(false);
+      await b.detach();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

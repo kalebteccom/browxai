@@ -103,6 +103,8 @@ export async function createServer(opts: StartOptions = {}): Promise<{
   shutdown: () => Promise<void>;
   /** How many sessions are open now. */
   openSessions: () => number;
+  /** Reap sessions idle for at least `idleMs` ms (skipping any with in-flight calls). */
+  reapIdleSessions: (idleMs: number) => Promise<string[]>;
   /** Whether `tools/list` reports this tool under the `toolList` and `toolProfile`
    *  settings. A tool is left out when `toolList` is `enabled` (the default) and its
    *  capability is off, or when `toolProfile` narrows the listing. */
@@ -118,14 +120,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
    *  keyed by tool name, each returning the same `{ content: [...] }` shape an
    *  MCP call would. Used by the headless-CI keystone (and any embedder that
    *  wants to drive the surface without the stdio transport). */
-  handlers: Record<
-    string,
-    (args: unknown) => Promise<{
-      content: Array<
-        { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
-      >;
-    }>
-  >;
+  handlers: Record<string, (args: unknown) => Promise<ToolResponse>>;
   /** The handlers as served on the wire: a thrown error becomes a masked error result. */
   wireHandlers: Record<string, WireHandler>;
 }> {
@@ -382,7 +377,8 @@ export async function createServer(opts: StartOptions = {}): Promise<{
       await server.close().catch(() => undefined);
       removeLogMask();
     },
-    openSessions: () => registry.list().length,
+    openSessions: () => registry.list().filter((e) => !e.dead).length,
+    reapIdleSessions: (idleMs: number) => registry.closeMatching({ idleMs }),
     isToolListed: listing.isListed,
     toolLoads: listing,
     toolProfile,

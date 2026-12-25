@@ -1,13 +1,19 @@
 /// <reference lib="dom" />
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { domExport, defaultDomExportPath, type DomExportPage } from "./dom-export.js";
+import {
+  DOM_EXPORT_MAX_BYTES,
+  domExport,
+  defaultDomExportPath,
+  type DomExportPage,
+} from "./dom-export.js";
 
 interface PageWalkResult {
   html?: string;
   nodes?: Array<Record<string, unknown>>;
+  oversizeBytes?: number;
   nodeCount: number;
   shadowRootCount: number;
   hasCustomElements: boolean;
@@ -126,5 +132,68 @@ describe("domExport — workspace escape rejection", () => {
     await expect(domExport(page, WS, "s1", { path: "../escape.html" })).rejects.toThrow(
       /\$BROWX_WORKSPACE/,
     );
+  });
+});
+
+describe("domExport - host-side size caps", () => {
+  it("exports a generous 16 MiB default cap", () => {
+    expect(DOM_EXPORT_MAX_BYTES).toBe(16 * 1024 * 1024);
+  });
+
+  it("rejects html output over the cap without writing a file", async () => {
+    const page = fakePage({
+      html: "x".repeat(129),
+      nodeCount: 1,
+      shadowRootCount: 0,
+      hasCustomElements: false,
+    });
+    const outPath = join(WS, "too-big.html");
+    await expect(
+      domExport(page, WS, "s1", { path: "too-big.html", format: "html" }, 128),
+    ).rejects.toThrow(/exceeds the 128-byte host limit.*element_export/);
+    expect(existsSync(outPath)).toBe(false);
+  });
+
+  it("rejects jsonl output over the cap without writing a file", async () => {
+    const page = fakePage({
+      nodes: [
+        { tag: "div", attrs: { data: "a".repeat(80) }, depth: 0 },
+        { tag: "div", attrs: { data: "b".repeat(80) }, depth: 0 },
+      ],
+      nodeCount: 2,
+      shadowRootCount: 0,
+      hasCustomElements: false,
+    });
+    const outPath = join(WS, "too-big.jsonl");
+    await expect(
+      domExport(page, WS, "s1", { path: "too-big.jsonl", format: "jsonl" }, 128),
+    ).rejects.toThrow(/exceeds the 128-byte host limit/);
+    expect(existsSync(outPath)).toBe(false);
+  });
+
+  it("rejects when the page walker aborts early with oversizeBytes", async () => {
+    const page = fakePage({
+      oversizeBytes: DOM_EXPORT_MAX_BYTES + 10,
+      nodeCount: 50_000,
+      shadowRootCount: 0,
+      hasCustomElements: false,
+    });
+    const outPath = join(WS, "page-aborted.html");
+    await expect(
+      domExport(page, WS, "s1", { path: "page-aborted.html", format: "html" }),
+    ).rejects.toThrow(/exceeds the \d+-byte host limit/);
+    expect(existsSync(outPath)).toBe(false);
+  });
+
+  it("accepts html output right at the byte limit", async () => {
+    const page = fakePage({
+      html: "x".repeat(128),
+      nodeCount: 1,
+      shadowRootCount: 0,
+      hasCustomElements: false,
+    });
+    const r = await domExport(page, WS, "s1", { path: "exact.html", format: "html" }, 128);
+    expect(r.ok).toBe(true);
+    expect(r.sizeBytes).toBe(128);
   });
 });

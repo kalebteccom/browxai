@@ -12,6 +12,7 @@ import {
 } from "../engine/index.js";
 import {
   DEFAULT_SESSION_ID,
+  SessionDeadError,
   type SessionEntry,
   type SessionRegistry,
 } from "../session/registry.js";
@@ -65,12 +66,18 @@ import { activeSecretRegistries, maskedToolError, maskToolResponse } from "./hos
 import { askHumanProfileRefusal } from "./ask-human-gate.js";
 import { byobAttachRefusal } from "./byob-attach-gate.js";
 import { holdAttached, shouldHold, type ByobHoldDeps } from "./byob-hold.js";
-import { humanHeld } from "./human-hold.js";
+import { humanHeld, sessionOf } from "./human-hold.js";
 import { enterHeldCall, heldCallsFor, type HeldCallDeps } from "./human-hold-inflight.js";
 import { nativeSecretsServerFor } from "./native-secret-hold.js";
 import { isRunningInMacosApp } from "../util/app-context.js";
 import { capabilityDisabledHint } from "./capability-hint.js";
 import { takeHarNotices } from "../page/har.js";
+import { failureResult } from "../util/failure.js";
+import {
+  maybeAttachImplicitWarning,
+  noteImplicitSession,
+  pendingImplicitSessionId,
+} from "./implicit-session-warning.js";
 
 /** The createServer locals the host's closures close over. Each field is the
  *  exact local `createServer` built before the host literal; the closures move
@@ -167,7 +174,9 @@ export function buildHost(deps: HostDeps): ToolHost {
   // calls never goes idle, and one that stopped stops renewing immediately.
   const entryFor = async (sessionId?: string): Promise<SessionEntry> => {
     const id = sessionId ?? DEFAULT_SESSION_ID;
+    const existed = typeof registry.has === "function" ? registry.has(id) : true;
     const entry = await registry.get(id);
+    noteImplicitSession(id, existed);
     const targetId = entry.session.targetId?.();
     if (targetId !== undefined) touchAttachLease(id, targetId);
     return entry;
@@ -509,6 +518,10 @@ export function buildHost(deps: HostDeps): ToolHost {
     const held = shouldHold(def.capability, def);
     const heldForHuman = humanHeld(def.capability, def);
     const tracked = isWedgeTracked(def.capability ?? "");
+    const tracksInflight =
+      Boolean(def.inputSchema && "session" in def.inputSchema) &&
+      name !== "close_session" &&
+      name !== "open_session";
     const wrapped = async (rawArgs: unknown, ctx: ToolCallContext = {}): Promise<ToolResponse> => {
       // Every caller reaches the handler through here: the MCP wire, `batch`, the
       // composing tools and the SDK transports. Only the wire parses before
@@ -540,17 +553,29 @@ export function buildHost(deps: HostDeps): ToolHost {
             ? enterHeldCall(name, args, def.capability, heldCalls)
             : { leave: () => undefined };
           if ("refused" in admitted) return admitted.refused;
+          const implicitId = pendingImplicitSessionId(tracksInflight, args, registry);
+          const leaveCall =
+            tracksInflight && typeof registry.trackCall === "function"
+              ? registry.trackCall(sessionOf(args))
+              : () => undefined;
           try {
             const precheck = def.byobPrecheck;
             const refused = held
               ? await holdAttached(name, args, hold, precheck && ((e) => precheck(args, e)))
               : null;
             if (refused) return refused;
-            return await handler(args, ctx);
+            const out = await handler(args, ctx);
+            return maybeAttachImplicitWarning(out, implicitId, registry);
           } finally {
+            leaveCall();
             admitted.leave();
           }
         } catch (err) {
+          if (err instanceof SessionDeadError) {
+            return jsonResult(
+              failureResult(err, { code: err.code, session: err.sessionId, hint: err.hint }),
+            );
+          }
           const refusal =
             askHumanProfileRefusal(gateCheck, err) ??
             byobAttachRefusal(gateCheck, err) ??
@@ -606,7 +631,7 @@ export function buildHost(deps: HostDeps): ToolHost {
 
   /** Same shape for an `ok:false` rejection so callers see a uniform envelope. */
   const errText = (tool: string, err: unknown): TextResponse =>
-    okText({ ok: false, tool, error: err instanceof Error ? err.message : String(err) });
+    jsonResultWithEstimate(failureResult(err, { tool }));
 
   // The composition seam: bundle the shared state + helper closures into one
   // host and hand it to each per-family tool module. createServer stays the

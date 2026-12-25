@@ -8,13 +8,24 @@ import {
 
 describe("isValidProfileName", () => {
   it("accepts plain names", () => {
-    for (const ok of ["work", "job-search_2.0", "A", "9lives", "a.b", "x".repeat(128)]) {
+    for (const ok of [
+      "work",
+      "job-search_2.0",
+      "A",
+      "9lives",
+      "a.b",
+      "console",
+      "nullify",
+      "com10",
+      "lpt0",
+      "x".repeat(128),
+    ]) {
       expect(isValidProfileName(ok)).toBe(true);
     }
   });
 
   it("rejects names that are not one plain directory name", () => {
-    const bad = [
+    const badAlways = [
       "",
       ".",
       "..",
@@ -33,10 +44,34 @@ describe("isValidProfileName", () => {
       "a\0b",
       "a\nb",
       "a b",
+      "report ",
       "x".repeat(MAX_PROFILE_NAME_LENGTH + 1),
       "x".repeat(10_000),
     ];
-    for (const name of bad) expect(isValidProfileName(name), JSON.stringify(name)).toBe(false);
+    for (const name of badAlways) {
+      expect(isValidProfileName(name, "linux"), JSON.stringify(name)).toBe(false);
+      expect(isValidProfileName(name, "win32"), JSON.stringify(name)).toBe(false);
+    }
+
+    const badWin32 = [
+      "con",
+      "CON",
+      "prn",
+      "aux",
+      "nul",
+      "NUL.txt",
+      "com1",
+      "COM9.log",
+      "lpt1",
+      "lpt9.json",
+      "report.",
+      "a.",
+    ];
+    for (const name of badWin32) {
+      expect(isValidProfileName(name, "win32"), `win32:${name}`).toBe(false);
+      expect(isValidProfileName(name, "linux"), `linux:${name}`).toBe(true);
+      expect(isValidProfileName(name, "darwin"), `darwin:${name}`).toBe(true);
+    }
   });
 });
 

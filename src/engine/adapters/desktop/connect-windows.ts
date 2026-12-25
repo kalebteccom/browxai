@@ -24,6 +24,7 @@ import {
 } from "../../../util/windows-pipe.js";
 import {
   connectVerifiedWindowsPipe,
+  killChildAndCleanup,
   stageVerifiedHelperBinarySync,
   type WindowsPipeHelperPin,
 } from "../../../util/windows-pipe-client.js";
@@ -409,12 +410,7 @@ async function spawnAndConnectWindowsHelper(
   const child = spawnFn(staged.path, ["--socket", pipePath], childEnv);
 
   const cleanup = (): void => {
-    try {
-      if (!child.killed && child.exitCode === null) child.kill();
-    } catch {
-      /* child already exited */
-    }
-    staged.cleanup();
+    killChildAndCleanup(child, staged.cleanup);
   };
 
   try {

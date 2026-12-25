@@ -245,18 +245,34 @@ function stripMacOSVolumeAlias(lower: readonly string[]): readonly string[] {
 }
 
 function isAppSupportRelative(rel: readonly string[]): boolean {
-  if (rel.length === 0 || rel[0] !== "library") return false;
-  if (rel.length === 1) return true;
-  if (rel.length === 2 && rel[1] === "application support") return true;
-  return rel.length >= 3 && rel[1] === "application support" && rel[2] === "browxai";
+  if (rel.length === 0) return false;
+  if (rel[0] === "library") {
+    if (rel.length === 1) return true;
+    if (rel.length === 2 && rel[1] === "application support") return true;
+    return rel.length >= 3 && rel[1] === "application support" && rel[2] === "browxai";
+  }
+  // Windows equivalents: AppData/Local/Browxai and AppData/Roaming/browxai
+  if (rel[0] === "appdata") {
+    if (rel.length === 1) return true;
+    if (rel.length === 2) return rel[1] === "local" || rel[1] === "roaming";
+    return (rel[1] === "local" || rel[1] === "roaming") && rel[2] === "browxai";
+  }
+  return false;
+}
+
+function isWindowsDriveAbsolute(v: string): boolean {
+  return v.length >= 3 && /^[A-Za-z]:[\\/]/.test(v);
 }
 
 function runtimeHomeSegmentLists(): string[][] {
   const out: string[][] = [];
   const add = (rawPath: string): void => {
-    if (!rawPath.startsWith("/")) return;
+    let tail: string;
+    if (rawPath.startsWith("/")) tail = rawPath.slice(1);
+    else if (isWindowsDriveAbsolute(rawPath)) tail = rawPath.slice(3);
+    else return;
     const segs = stripMacOSVolumeAlias(
-      normalizePosixSegments(rawPath.slice(1).split("/")).map((s) => s.toLowerCase()),
+      normalizePosixSegments(tail.split(/[\\/]/)).map((s) => s.toLowerCase()),
     );
     if (segs.length === 0) return;
     const key = segs.join("/");
@@ -365,7 +381,9 @@ function resolveOnDiskDirPath(absPath: string): DiskPathResolution {
         }
         const parent = dirname(probe);
         if (parent === probe) return { kind: "not-found" };
-        const base = probe.slice(parent.endsWith("/") ? parent.length : parent.length + 1);
+        const base = probe.slice(
+          parent.endsWith("/") || parent.endsWith("\\") ? parent.length : parent.length + 1,
+        );
         if (base) tail.push(base);
         probe = parent;
       }
@@ -377,7 +395,10 @@ function resolveOnDiskDirPath(absPath: string): DiskPathResolution {
 
 /** Normalize a validated workspace/profile directory path lexically (resolving `.`
  *  and `..` so the returned path never carries `..`), or return null when invalid. */
-export function normalizeSettingDirPath(v: string): string | null {
+export function normalizeSettingDirPath(
+  v: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
   if (!isTrimmedNonEmpty(v)) return null;
   if (v === "~") return null;
   if (v.startsWith("~/")) {
@@ -400,24 +421,66 @@ export function normalizeSettingDirPath(v: string): string | null {
     if (segs.length === 0) return null;
     return `/${segs.join("/")}`;
   }
+  if (platform === "win32" && isWindowsDriveAbsolute(v)) {
+    const drive = v.slice(0, 2);
+    const segs = normalizePosixSegments(v.slice(3).split(/[\\/]/));
+    if (segs.length === 0) return null;
+    return `${drive}\\${segs.join("\\")}`;
+  }
   return null;
 }
 
-function checkPath(v: unknown, mode: "absolute" | "dir"): ValueCheckResult {
+function checkPath(
+  v: unknown,
+  mode: "absolute" | "dir",
+  platform: NodeJS.Platform = process.platform,
+): ValueCheckResult {
   if (typeof v !== "string") return fail("invalid-path");
   if (v.length > MAX_SETTING_STRING_LENGTH) return fail("string-too-long");
   if (!isTrimmedNonEmpty(v)) return fail("invalid-path");
   if (mode === "absolute") {
-    if (!v.startsWith("/")) return fail("path-not-absolute");
-    const segs = normalizePosixSegments(v.slice(1).split("/"));
-    if (segs.length === 0) return fail("path-too-broad");
-    if (`/${segs.join("/")}` !== v) return fail("path-not-normalized");
-    return OK;
+    if (v.startsWith("/")) {
+      const segs = normalizePosixSegments(v.slice(1).split("/"));
+      if (segs.length === 0) return fail("path-too-broad");
+      if (`/${segs.join("/")}` !== v) return fail("path-not-normalized");
+      return OK;
+    }
+    if (platform === "win32" && isWindowsDriveAbsolute(v)) {
+      const drive = v.slice(0, 2);
+      const segs = normalizePosixSegments(v.slice(3).split(/[\\/]/));
+      if (segs.length === 0) return fail("path-too-broad");
+      if (`${drive}\\${segs.join("\\")}` !== v) return fail("path-not-normalized");
+      return OK;
+    }
+    return fail("path-not-absolute");
   }
 
   // RFC 0023 section 4 refusals for workspace-path and profile-dir-path:
-  // normalize `.`, `..`, repeated `/`, and macOS Firmlink/volume aliases, then
-  // re-check the realpath-resolved target on disk to block symlinks into App Support.
+  // normalize `.`, `..`, repeated separators, and macOS Firmlink/volume aliases,
+  // then re-check the realpath-resolved target on disk to block symlinks into
+  // App Support. Mirrors SettingsValidators.cs for Windows drive-absolute paths
+  // when running on win32.
+  if (platform === "win32" && isWindowsDriveAbsolute(v)) {
+    const drive = v.slice(0, 2);
+    const segs = normalizePosixSegments(v.slice(3).split(/[\\/]/));
+    const lexicalErr = checkNormalizedDirSegments(segs.map((s) => s.toLowerCase()));
+    if (lexicalErr !== null) return fail(lexicalErr);
+    if (process.platform === "win32") {
+      const expandedWin = `${drive}\\${segs.join("\\")}`;
+      const resolution = resolveOnDiskDirPath(expandedWin);
+      if (resolution.kind === "symlink-loop") return fail("path-not-normalized");
+      if (resolution.kind === "resolved") {
+        const resolvedTail = isWindowsDriveAbsolute(resolution.path)
+          ? resolution.path.slice(3)
+          : resolution.path.replace(/^\/+/, "");
+        const resolvedSegs = normalizePosixSegments(resolvedTail.split(/[\\/]/));
+        const resolvedErr = checkNormalizedDirSegments(resolvedSegs.map((s) => s.toLowerCase()));
+        if (resolvedErr !== null) return fail(resolvedErr);
+      }
+    }
+    return OK;
+  }
+
   let rawSegs: string[];
   let escapesTilde = false;
   let expandedAbs: string;
@@ -440,9 +503,17 @@ function checkPath(v: unknown, mode: "absolute" | "dir"): ValueCheckResult {
         depth += 1;
       }
     }
-    const homeSegs = homedir().replace(/^\/+/, "").split("/");
-    const normExpanded = normalizePosixSegments([...homeSegs, ...relSegs]);
-    expandedAbs = `/${normExpanded.join("/")}`;
+    const home = homedir();
+    if (isWindowsDriveAbsolute(home)) {
+      const drive = home.slice(0, 2);
+      const homeSegs = home.slice(3).split(/[\\/]/);
+      const normExpanded = normalizePosixSegments([...homeSegs, ...relSegs]);
+      expandedAbs = `${drive}\\${normExpanded.join("\\")}`;
+    } else {
+      const homeSegs = home.replace(/^\/+/, "").split("/");
+      const normExpanded = normalizePosixSegments([...homeSegs, ...relSegs]);
+      expandedAbs = `/${normExpanded.join("/")}`;
+    }
   } else if (v.startsWith("/")) {
     rawSegs = v.slice(1).split("/");
     const normSegs = normalizePosixSegments(rawSegs);
@@ -459,7 +530,10 @@ function checkPath(v: unknown, mode: "absolute" | "dir"): ValueCheckResult {
   const resolution = resolveOnDiskDirPath(expandedAbs);
   if (resolution.kind === "symlink-loop") return fail("path-not-normalized");
   if (resolution.kind === "resolved") {
-    const resolvedSegs = normalizePosixSegments(resolution.path.replace(/^\/+/, "").split("/"));
+    const resolvedTail = isWindowsDriveAbsolute(resolution.path)
+      ? resolution.path.slice(3)
+      : resolution.path.replace(/^\/+/, "");
+    const resolvedSegs = normalizePosixSegments(resolvedTail.split(/[\\/]/));
     const resolvedErr = checkNormalizedDirSegments(resolvedSegs.map((s) => s.toLowerCase()));
     if (resolvedErr !== null) return fail(resolvedErr);
   }
@@ -548,11 +622,17 @@ function checkEnum(v: unknown, allowed: ReadonlySet<string>, code: string): Valu
   return allowed.has(v) ? OK : fail(code);
 }
 
+export interface ValidateSettingOptions {
+  readonly platform?: NodeJS.Platform;
+}
+
 /** Validate one typed JSON setting value against a named registry validator. */
 export function validateSettingValue(
   validator: SettingValidatorName,
   value: unknown,
+  opts?: ValidateSettingOptions,
 ): ValueCheckResult {
+  const platform = opts?.platform ?? process.platform;
   switch (validator) {
     case "capability-list":
       return checkStringArray(
@@ -613,10 +693,10 @@ export function validateSettingValue(
         isValidNpmPackageName(s) ? null : "invalid-npm-package-name",
       );
     case "absolute-path":
-      return checkPath(value, "absolute");
+      return checkPath(value, "absolute", platform);
     case "workspace-path":
     case "profile-dir-path":
-      return checkPath(value, "dir");
+      return checkPath(value, "dir", platform);
     case "loopback-url":
       return checkUrl(value, "loopback");
     case "non-loopback-http-url":

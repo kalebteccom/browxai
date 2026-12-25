@@ -22,8 +22,9 @@
 // layer refuses cleanly with a structured error before we ever call into
 // Playwright (see `assertPdfSupported`).
 
-import { resolve as resolvePath } from "node:path";
-import { statSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import type { Page } from "playwright-core";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
 import { withHumanControlHidden } from "../helper/human-control.js";
@@ -84,6 +85,9 @@ export function defaultPdfPath(sessionId: string): string {
   return `pdfs/${safe}-${ts}.pdf`;
 }
 
+/** Maximum PDF byte size kept by `pdf_save` on the host: 64 MiB. */
+export const PDF_SAVE_MAX_BYTES = 64 * 1024 * 1024;
+
 /** Write `page.pdf()` to a workspace-rooted path. The caller has already
  *  verified the session mode supports PDF (`assertPdfSupported`); this layer
  *  resolves the path, validates inputs, and dispatches to Playwright.
@@ -91,12 +95,16 @@ export function defaultPdfPath(sessionId: string): string {
  *  Throws on:
  *  - `path` escaping `$BROWX_WORKSPACE` (via `resolveWorkspacePath`).
  *  - `scale` outside `[0.1, 2.0]`.
+ *  - Generated PDF exceeding `maxBytes` (default `PDF_SAVE_MAX_BYTES`; checked
+ *    in memory before touching the target path so pre-existing files are never
+ *    clobbered or deleted).
  *  - Underlying `page.pdf()` failure (re-thrown with original message). */
 export async function pdfSave(
   page: Page,
   workspaceRoot: string,
   sessionId: string,
   args: PdfSaveArgs = {},
+  maxBytes: number = PDF_SAVE_MAX_BYTES,
 ): Promise<PdfSaveResult> {
   const format: PdfFormat = args.format ?? "A4";
   const scale = args.scale ?? 1;
@@ -104,7 +112,7 @@ export async function pdfSave(
 
   if (scale < 0.1 || scale > 2.0) {
     throw new Error(
-      `pdf_save: scale must be in [0.1, 2.0] — got ${scale}. ` +
+      `pdf_save: scale must be in [0.1, 2.0] - got ${scale}. ` +
         `Playwright's page.pdf() clamps the value at the underlying CDP layer; ` +
         `we reject up-front for a clearer error.`,
     );
@@ -112,27 +120,51 @@ export async function pdfSave(
 
   const relPath = args.path ?? defaultPdfPath(sessionId);
   const resolved = resolveWorkspaceWritePath(workspaceRoot, relPath, "pdf_save");
-  const fsMod = await import("node:fs");
-  const pathMod = await import("node:path");
-  // Ensure parent dir exists — `resolved` is rooted in BROWX_WORKSPACE by
-  // construction (resolveWorkspacePath rejects escapes); Playwright's
-  // `page.pdf({path})` writes synchronously and fails if the dir is missing.
-  fsMod.mkdirSync(pathMod.dirname(resolved), { recursive: true });
 
-  await withHumanControlHidden(page, (p) =>
+  const raw: unknown = await withHumanControlHidden(page, (p) =>
     p.pdf({
-      path: resolved,
       format,
       scale,
       printBackground,
     }),
   );
 
-  let bytes = 0;
+  let buf: Buffer;
+  if (Buffer.isBuffer(raw)) {
+    buf = raw;
+  } else if (raw instanceof Uint8Array) {
+    buf = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  } else {
+    throw new Error("pdf_save: page.pdf() did not return a PDF buffer.");
+  }
+
+  const bytes = buf.byteLength;
+  if (bytes > maxBytes) {
+    throw new Error(
+      `pdf_save: generated PDF (${bytes} bytes) exceeds the ${maxBytes}-byte host limit. ` +
+        `Reduce page content or scale and retry.`,
+    );
+  }
+
+  // Ensure parent dir exists and write via sibling temp file + atomic rename
+  // only after the size check passes, so an oversized or failed write never
+  // clobbers or deletes a pre-existing file at `resolved`.
+  const dir = dirname(resolved);
+  mkdirSync(dir, { recursive: true });
+  const tmpPath = join(
+    dir,
+    `.${basename(resolved)}.${process.pid}-${randomBytes(6).toString("hex")}.tmp`,
+  );
   try {
-    bytes = statSync(resolved).size;
-  } catch {
-    /* best-effort */
+    writeFileSync(tmpPath, buf);
+    renameSync(tmpPath, resolved);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      /* best-effort cleanup */
+    }
+    throw err;
   }
   // Belt-and-braces: re-run resolve to surface the absolute path in the
   // result (the input may have been relative).

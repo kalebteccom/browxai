@@ -89,6 +89,13 @@ export async function runRuntime(args: readonly string[], deps: RuntimeDeps = {}
       return 2;
     }
   }
+  if (ctx.platform === "win32" && (parsed.verb === "install" || parsed.verb === "update")) {
+    return refuse(
+      io,
+      "the managed runtime launcher and background updates are not supported on Windows. " +
+        "Install with npm and see guides/windows.md for Windows setup.",
+    );
+  }
   const dir = resolveRuntimeDir(ctx, parsed.verb === "install" ? parsed.dir : undefined);
   if ("error" in dir) return refuse(io, dir.error);
   const checked = inspectRuntime(dir.dir, ctx, parsed.verb !== "status");

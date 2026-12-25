@@ -14,9 +14,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   assertReadableWorkspacePath,
+  assertSafeName,
   assertWritableWorkspacePath,
   assertWriteStaysInside,
   currentWin32UserSid,
+  isSafeName,
   parseWhoamiUserSid,
   protectedFileCopy,
   resolveDefaultProfileDir,
@@ -401,6 +403,69 @@ describe("BROWX_DEFAULT_PROFILE", () => {
     expect(() =>
       resolveWorkspacePath("/tmp/ws-root", "/tmp/WS-ROOT/sub/file.txt", "t", "darwin"),
     ).toThrow(/must resolve inside \$BROWX_WORKSPACE/);
+  });
+
+  it("rejects NTFS ADS, trailing dots/spaces, reserved device names, and win32 8.3 short names across all segments", () => {
+    const root = join(tmp, "ws-ntfs");
+    mkdirSync(root);
+    const unsafePaths = [
+      "item.json::$DATA",
+      "notes.txt::$DATA",
+      "data.bin::$DATA",
+      "sub/item.json::$DATA",
+      "dir:stream/file.txt",
+      "item.json.",
+      "item.json..",
+      "item.json ",
+      "item.json .",
+      "folder./file.txt",
+      "folder /file.txt",
+      "CON",
+      "con.txt",
+      "CONIN$",
+      "conin$.txt",
+      "CONOUT$",
+      "sub/conout$.log",
+      "PRN",
+      "AUX.json",
+      "NUL",
+      "COM1",
+      "LPT9.log",
+      "sub/NUL.txt",
+    ];
+    for (const p of unsafePaths) {
+      expect(() => resolveWorkspacePath(root, p, "t", "win32"), `resolve ${p}`).toThrow(
+        /refusing unsafe workspace path/,
+      );
+      expect(() => resolveWorkspaceWritePath(root, p, "t", "win32"), `write ${p}`).toThrow(
+        /refusing unsafe workspace path/,
+      );
+      expect(() => resolveWorkspaceReadPath(root, p, "t", "win32"), `read ${p}`).toThrow(
+        /refusing unsafe workspace path/,
+      );
+      expect(
+        () => assertWritableWorkspacePath(root, join(root, p), "t", {}, "win32"),
+        `assertW ${p}`,
+      ).toThrow(/refusing unsafe workspace path/);
+      expect(
+        () => assertReadableWorkspacePath(root, join(root, p), "t", {}, "win32"),
+        `assertR ${p}`,
+      ).toThrow(/refusing unsafe workspace path/);
+    }
+    // POSIX preserves legacy names such as con / aux / nul.
+    for (const legacy of ["con", "aux", "nul"]) {
+      expect(resolveWorkspacePath(root, legacy, "t", "linux")).toBe(join(root, legacy));
+      expect(resolveWorkspacePath(root, legacy, "t", "darwin")).toBe(join(root, legacy));
+    }
+    // 8.3 short names rejected on win32, without rejecting 8.3 names in the workspaceRoot ancestor.
+    expect(() => resolveWorkspacePath(root, "SAMPLE~1.TXT", "t", "win32")).toThrow(
+      /8\.3 short-name/,
+    );
+    const shortRoot = join(tmp, "RUNNER~1", "ws");
+    mkdirSync(shortRoot, { recursive: true });
+    expect(resolveWorkspacePath(shortRoot, "ok/file.txt", "t", "win32")).toBe(
+      join(shortRoot, "ok", "file.txt"),
+    );
   });
 });
 
@@ -813,5 +878,42 @@ describe("profile_restore staging directories", () => {
     }
     for (const p of [".profilex.old-1/a", "uploads/.profile.old-1", "profile.old-1"])
       expect(() => assertReadableWorkspacePath(root, join(root, p), "t", {}), p).not.toThrow();
+  });
+});
+
+describe("isSafeName / assertSafeName Windows reserved names and trailing dot/space", () => {
+  it("rejects Windows reserved device names and trailing dots or spaces on win32", () => {
+    for (const bad of [
+      "con",
+      "CON",
+      "prn",
+      "aux",
+      "nul",
+      "NUL.txt",
+      "com1",
+      "COM9.json",
+      "lpt1",
+      "lpt9.dat",
+      "report.",
+      "report ",
+    ]) {
+      expect(isSafeName(bad, "win32"), JSON.stringify(bad)).toBe(false);
+      expect(() => assertSafeName("artifact", bad, "win32"), JSON.stringify(bad)).toThrow(
+        /invalid name/,
+      );
+    }
+    for (const ok of ["console", "nullify", "com10", "lpt0", "report.v1", "snap_1"]) {
+      expect(isSafeName(ok, "win32"), JSON.stringify(ok)).toBe(true);
+      expect(() => assertSafeName("artifact", ok, "win32"), JSON.stringify(ok)).not.toThrow();
+    }
+  });
+
+  it("allows legacy POSIX slot and snapshot names such as con, aux, and nul on non-win32", () => {
+    for (const posix of ["darwin", "linux"] as const) {
+      for (const legacy of ["con", "aux", "nul", "report."]) {
+        expect(isSafeName(legacy, posix), `${posix}:${legacy}`).toBe(true);
+        expect(() => assertSafeName("slot", legacy, posix), `${posix}:${legacy}`).not.toThrow();
+      }
+    }
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SecretRegistry } from "../util/secrets.js";
 import { Redactor } from "./redact.js";
-import { remaskEventLog } from "./remask.js";
+import { remaskEventLog, remaskEventLogStream } from "./remask.js";
 
 const SECRET = "registered-late-hunter2";
 
@@ -134,5 +134,38 @@ describe("the end-of-recording mask pass", () => {
 
   it("returns an empty log as an empty buffer", () => {
     expect(remaskEventLog(Buffer.alloc(0), redactorWith("TOKEN")).byteLength).toBe(0);
+  });
+});
+
+async function* chunked(buf: Buffer, chunkSize: number): AsyncGenerator<Buffer> {
+  for (let i = 0; i < buf.byteLength; i += chunkSize) {
+    yield buf.subarray(i, Math.min(buf.byteLength, i + chunkSize));
+  }
+}
+
+async function collect(stream: AsyncIterable<Buffer>): Promise<Buffer> {
+  const parts: Buffer[] = [];
+  for await (const p of stream) parts.push(p);
+  return Buffer.concat(parts);
+}
+
+describe("remaskEventLogStream", () => {
+  it("passes chunks through unchanged when no secrets are registered", async () => {
+    const log = capturedLog();
+    const out = await collect(remaskEventLogStream(chunked(log, 17), redactorWith()));
+    expect(out.equals(log)).toBe(true);
+  });
+
+  it("matches remaskEventLog byte-for-byte when lines and UTF-8 characters split across chunks", async () => {
+    const log = Buffer.concat([
+      capturedLog(),
+      jsonl({ t: 12, type: "console/message", v: 1, payload: { text: `café 😀 ${SECRET}` } }),
+    ]);
+    const expected = remaskEventLog(log, redactorWith("TOKEN"));
+    // Prime chunk size of 11 forces splits inside JSON keys, base64 bodies, and multi-byte UTF-8.
+    const actual = await collect(remaskEventLogStream(chunked(log, 11), redactorWith("TOKEN")));
+    expect(actual.toString("utf8")).toBe(expected.toString("utf8"));
+    expect(actual.toString("utf8")).not.toContain(SECRET);
+    expect(actual.toString("utf8")).toContain("café 😀 <TOKEN>");
   });
 });

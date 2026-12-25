@@ -144,6 +144,43 @@ describe("writeArtifact / readArtifact", () => {
     expect(art.screenshots).toEqual([]);
     expect(art.assets.size).toBe(0);
   });
+
+  it("streams async event chunks through async gzip and keeps the event loop responsive", async () => {
+    const pad = "abcdefghij0123456789".repeat(250);
+    const totalLines = 400;
+    const rawChunks: string[] = [];
+    for (let i = 0; i < totalLines; i++) {
+      rawChunks.push(`${JSON.stringify({ t: i, type: "dom/rrweb", v: 1, payload: { i, pad } })}\n`);
+    }
+    const expectedDigest = sha256(Buffer.from(rawChunks.join(""), "utf8"));
+
+    async function* eventStream(): AsyncGenerator<Buffer> {
+      for (let i = 0; i < rawChunks.length; i += 20) {
+        yield Buffer.from(rawChunks.slice(i, i + 20).join(""), "utf8");
+      }
+    }
+
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+    }, 1);
+    try {
+      const written = await writeArtifact({
+        workspaceRoot: root,
+        path: "replays/streamed.browx",
+        manifest: manifest({ counts: { "dom/rrweb": totalLines } }),
+        events: eventStream(),
+      });
+      expect(written.eventsDigest).toBe(expectedDigest);
+      expect(ticks).toBeGreaterThan(0);
+    } finally {
+      clearInterval(timer);
+    }
+
+    const art = await readArtifact(root, "replays/streamed.browx");
+    expect(art.events).toHaveLength(totalLines);
+    expect(art.manifest.eventsDigest).toBe(expectedDigest);
+  });
 });
 
 describe("dedup across the container", () => {

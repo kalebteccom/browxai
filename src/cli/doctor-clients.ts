@@ -18,12 +18,11 @@ import {
   openSync,
   readFileSync,
   realpathSync,
-  renameSync,
-  rmSync,
   statSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { renameSyncWithRetry, rmSyncWithRetry } from "../util/win32-fs.js";
 import {
   CLIENT_LABELS,
   codexToml,
@@ -475,7 +474,7 @@ function replaceVia(
     writeNew(tmp, data, mode, io.sync);
     io.rename(tmp, path);
   } catch (e) {
-    rmSync(tmp, { force: true });
+    rmSyncWithRetry(tmp, { recursive: false, force: true });
     throw e;
   }
 }
@@ -487,7 +486,7 @@ export function applyClientEntryUpdate(
   io: UserConfigIo = {},
 ): void {
   const steps: Required<Pick<UserConfigIo, "rename" | "sync">> = {
-    rename: io.rename ?? renameSync,
+    rename: io.rename ?? ((from, to) => renameSyncWithRetry(String(from), String(to))),
     sync: io.sync ?? fsyncSync,
   };
   mkdirSync(dirname(plan.path), { recursive: true });

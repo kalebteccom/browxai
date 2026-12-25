@@ -24,6 +24,7 @@ import {
   type AuditContext,
 } from "./perf-audit.js";
 import { captureBytesInFlight, type CaptureBytesInFlight } from "../util/capture-limits.js";
+import { copyText, PLAIN_CUT, textCutFor, type TextCut } from "../util/frame-cap.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
 
 const DEFAULT_DURATION_MS = 5_000;
@@ -45,7 +46,13 @@ export interface RunPerfAuditOptions {
   categories?: string[];
   durationMs?: number;
   format?: "summary" | "full";
+  inFlight?: CaptureBytesInFlight;
+  /** The session's registry. Header values are masked with it before they are cut. */
+  secrets?: AuditSecrets;
 }
+
+/** The registry the audit masks page-supplied values with. */
+type AuditSecrets = Parameters<typeof textCutFor>[0];
 
 export interface RunPerfAuditResult {
   report: AuditReport;
@@ -88,11 +95,42 @@ function defaultCoveragePath(workspaceRoot: string, sessionId: string): string {
   return join(workspaceRoot, "perf", `${safe}-coverage-${ts}.json`);
 }
 
-/** The most responses one audit keeps, and the most characters of URL they hold
- *  together. The page decides how many requests it makes and how long a `data:`
- *  URL is. */
+/** The most responses one audit keeps, the most characters of URL they hold
+ *  together, and the UTF-8 byte cap on each response's `mimeType` and
+ *  `cacheControl` strings. The page and its servers decide all of them. */
 export const AUDIT_MAX_RESPONSES = 5_000;
 export const AUDIT_MAX_URL_CHARS = 16 * 1024 * 1024;
+export const AUDIT_MAX_RESPONSE_FIELD_BYTES = 1_024;
+
+/** Cap `value` to at most `maxBytes` UTF-8 bytes without splitting a surrogate
+ *  pair or retaining the oversized backing string. */
+export function capUtf8Bytes(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  // Every UTF-16 code unit encodes to at least 1 UTF-8 byte, so any string
+  // longer than `maxBytes` code units is already over the byte cap.
+  if (value.length <= maxBytes && Buffer.byteLength(value, "utf8") <= maxBytes) {
+    return value;
+  }
+  let bytes = 0;
+  let end = 0;
+  for (let i = 0; i < value.length;) {
+    const cp = value.codePointAt(i);
+    if (cp === undefined) break;
+    const step = cp > 0xffff ? 2 : 1;
+    const cpBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + cpBytes > maxBytes) break;
+    bytes += cpBytes;
+    i += step;
+    end = i;
+  }
+  return copyText(value.slice(0, end));
+}
+
+/** A response header value, masked whole and then cut to its byte cap. */
+function capOptionalField(raw: unknown, cut: TextCut): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  return capUtf8Bytes(cut.mask ? cut.mask(raw) : raw, AUDIT_MAX_RESPONSE_FIELD_BYTES);
+}
 
 interface NetworkResponseMeta {
   url: string;
@@ -118,7 +156,10 @@ interface CollectedAuditData {
 /** The CDP network-response listeners. `loadingFinished` carries the whole
  *  transfer size, where `responseReceived` has only the bytes so far (the headers,
  *  usually), so it replaces the size of the response with the same request id. */
-function makeNetworkListeners(data: CollectedAuditData): {
+function makeNetworkListeners(
+  data: CollectedAuditData,
+  cut: TextCut = PLAIN_CUT,
+): {
   onResponseReceived: (e: unknown) => void;
   onLoadingFinished: (e: unknown) => void;
 } {
@@ -150,9 +191,9 @@ function makeNetworkListeners(data: CollectedAuditData): {
       const meta: NetworkResponseMeta = {
         url: r.url,
         status: r.status ?? 0,
-        mimeType: r.mimeType,
+        mimeType: capOptionalField(r.mimeType, cut),
         encodedDataLength: r.encodedDataLength,
-        cacheControl: headers["cache-control"] ?? headers["Cache-Control"],
+        cacheControl: capOptionalField(headers["cache-control"] ?? headers["Cache-Control"], cut),
       };
       loading.set(e.requestId, meta);
       data.responses.push(meta);
@@ -168,19 +209,19 @@ function makeNetworkListeners(data: CollectedAuditData): {
   };
 }
 
-/** Run the trace + coverage + network collection window. Leaves no listener, trace
- *  or coverage behind, however it ends. Exported for tests. */
-export async function collectAuditData(
+async function collectAuditDataWithLease(
   cdp: CDPSession,
   durationMs: number,
-  inFlight: CaptureBytesInFlight = captureBytesInFlight,
-): Promise<CollectedAuditData> {
+  inFlight: CaptureBytesInFlight,
+  secrets: AuditSecrets = null,
+): Promise<{ data: CollectedAuditData; release: () => void }> {
   const trace = new PerfTracingState(inFlight, "perf_audit");
-  const coverage = new CoverageTrackerState();
+  const coverage = new CoverageTrackerState(secrets);
   const data: CollectedAuditData = { traceEvents: [], responses: [], omittedResponses: 0 };
-  const net = makeNetworkListeners(data);
+  const net = makeNetworkListeners(data, textCutFor(secrets));
   cdp.on("Network.responseReceived", net.onResponseReceived);
   cdp.on("Network.loadingFinished", net.onLoadingFinished);
+  let succeeded = false;
   try {
     await pageAnswer(cdp.send("Network.enable")).catch(() => undefined);
     await trace.start(cdp, { categories: AUDIT_TRACE_CATEGORIES });
@@ -192,14 +233,28 @@ export async function collectAuditData(
       data.jsCoverage = covResult.jsCoverage;
       data.cssCoverage = covResult.cssCoverage;
     }
+    succeeded = true;
+    return { data, release: () => trace.releaseHeld() };
   } finally {
     cdp.off("Network.responseReceived", net.onResponseReceived);
     cdp.off("Network.loadingFinished", net.onLoadingFinished);
     // Both do nothing after a stop that worked.
     await trace.closeIfRunning(cdp);
-    trace.releaseHeld();
+    if (!succeeded) trace.releaseHeld();
     await coverage.closeIfRunning(cdp);
   }
+}
+
+/** Run the trace + coverage + network collection window. Leaves no listener, trace
+ *  or coverage behind, however it ends. Exported for tests. */
+export async function collectAuditData(
+  cdp: CDPSession,
+  durationMs: number,
+  inFlight: CaptureBytesInFlight = captureBytesInFlight,
+  secrets: AuditSecrets = null,
+): Promise<CollectedAuditData> {
+  const { data, release } = await collectAuditDataWithLease(cdp, durationMs, inFlight, secrets);
+  release();
   return data;
 }
 
@@ -264,8 +319,18 @@ export async function runPerfAudit(
   const format = opts.format === "full" ? "full" : "summary";
   const categoriesRun = resolveCategories(opts.categories);
 
-  const data = await collectAuditData(cdp, durationMs);
-  const evidencePaths = writeAuditEvidence(workspaceRoot, sessionId, durationMs, data);
+  const { data, release } = await collectAuditDataWithLease(
+    cdp,
+    durationMs,
+    opts.inFlight ?? captureBytesInFlight,
+    opts.secrets,
+  );
+  let evidencePaths: { tracePath: string; coveragePath?: string };
+  try {
+    evidencePaths = writeAuditEvidence(workspaceRoot, sessionId, durationMs, data);
+  } finally {
+    release();
+  }
 
   const ctx: AuditContext = {
     trace: data.traceEvents,

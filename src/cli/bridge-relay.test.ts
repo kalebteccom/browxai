@@ -7,6 +7,7 @@ import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import {
   BridgeRelay,
   RelayFatalError,
+  jitteredDelayMs,
   type DaemonLink,
   type RelayOptions,
 } from "./bridge-relay.js";
@@ -317,6 +318,9 @@ describe("bridge relay: a lost daemon connection", () => {
       expect(error.code).toBe(-32000);
       expect(error.message).toContain("connection to the daemon was lost");
       expect(error.message).toContain("may or may not have run");
+      expect(error.message).toContain(
+        "Sessions of a restarted daemon are gone; call open_session again.",
+      );
     }
     expect(r.relay.openRequests).toBe(0);
   });
@@ -346,6 +350,9 @@ describe("bridge relay: a lost daemon connection", () => {
     expect(r.toClient[0]!.id).toBe(9);
     expect(error.code).toBe(-32000);
     expect(error.message).toContain("was not sent");
+    expect(error.message).toContain(
+      "Sessions of a restarted daemon are gone; call open_session again.",
+    );
     expect(r.daemons).toHaveLength(1);
     expect(r.relay.openRequests).toBe(0);
   });
@@ -385,6 +392,9 @@ describe("bridge relay: a lost daemon connection", () => {
     expect(error.code).toBe(-32000);
     expect(error.message).toContain("connection to the daemon was lost");
     expect(error.message).toContain("The call was not sent.");
+    expect(error.message).toContain(
+      "Sessions of a restarted daemon are gone; call open_session again.",
+    );
     expect(error.message).not.toContain("may or may not have run");
     expect(r.relay.openRequests).toBe(0);
   });
@@ -447,7 +457,7 @@ describe("bridge relay: a lost daemon connection", () => {
   });
 
   it("waits longer after each failed attempt, up to the longest wait", async () => {
-    const r = await initialized({ retryFirstMs: 250, retryMaxMs: 1_000 });
+    const r = await initialized({ retryFirstMs: 250, retryMaxMs: 1_000, random: () => 0.5 });
     r.failOpens(new Error("ECONNREFUSED"));
     await r.daemons[0]!.drop();
     const waits: number[] = [];
@@ -463,6 +473,31 @@ describe("bridge relay: a lost daemon connection", () => {
     r.failOpens(undefined);
     await r.wake();
     expect(r.daemons).toHaveLength(2);
+  });
+
+  it("applies +/-25% jitter to reconnect backoff delays without distorting exponential growth", async () => {
+    expect(jitteredDelayMs(0, () => 0.5)).toBe(0);
+    expect(jitteredDelayMs(1_000, () => 0)).toBe(750);
+    expect(jitteredDelayMs(1_000, () => 0.5)).toBe(1_000);
+    expect(jitteredDelayMs(1_000, () => 1)).toBe(1_250);
+
+    const samples = [0, 1, 0, 1];
+    let idx = 0;
+    const r = await initialized({
+      retryFirstMs: 200,
+      retryMaxMs: 1_000,
+      random: () => samples[idx++ % samples.length]!,
+    });
+    r.failOpens(new Error("ECONNREFUSED"));
+    await r.daemons[0]!.drop();
+    const waits: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      await until(() => r.sleeps.length > 0, "a jittered reconnect wait");
+      waits.push(r.sleeps[0]!.ms);
+      await r.wake();
+    }
+    // Bases: 200 (*0.75=150), 400 (*1.25=500), 800 (*0.75=600), 1000 (*1.25=1250)
+    expect(waits).toEqual([150, 500, 600, 1_250]);
   });
 
   it("ends with exit 3 when opening the daemon fails for good", async () => {

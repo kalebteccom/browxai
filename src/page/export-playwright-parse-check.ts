@@ -12,20 +12,27 @@
 
 type Depth = { paren: number; brace: number; bracket: number };
 
+/** Advance past a `//` comment ending at any JS/TS LineTerminator. */
+function skipLineComment(source: string, i: number): number {
+  for (let j = i + 2; j < source.length; j += 1) {
+    const ch = source[j];
+    if (ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029") return j + 1;
+  }
+  return source.length;
+}
+
 /** Skip a comment or string token starting at `i`; returns the index just past
  *  it, or `i` unchanged when `i` doesn't start a comment/string. */
 function skipCommentOrString(source: string, i: number): number {
   const c = source[i];
-  if (c === "/" && source[i + 1] === "/") {
-    const nl = source.indexOf("\n", i);
-    return nl === -1 ? source.length : nl + 1;
-  }
+  if (c === "/" && source[i + 1] === "/") return skipLineComment(source, i);
   if (c === "/" && source[i + 1] === "*") {
     const end = source.indexOf("*/", i + 2);
     return end === -1 ? source.length : end + 2;
   }
   if (c === '"' || c === "'" || c === "`") {
     let j = i + 1;
+    // cap: advances strictly up to source.length.
     while (j < source.length && source[j] !== c) j += source[j] === "\\" ? 2 : 1;
     return j + 1;
   }

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 
 import {
   lowerTraceToSpec,
@@ -12,6 +13,10 @@ import {
 import { Recorder } from "./recording.js";
 import type { RecordedReadStep } from "./recording.js";
 import { resolveWorkspacePath } from "../session/storage.js";
+import { registerCaptureReportDiagnosticsTools } from "../tools/capture-report-diagnostics-tools.js";
+import { SecretRegistry } from "../util/secrets.js";
+import { EgressSanitiser } from "../util/egress-sanitiser.js";
+import type { ToolHost } from "../tools/host.js";
 
 describe("export_playwright_script — lowering", () => {
   it("emits a complete spec shell for an empty recording", () => {
@@ -378,5 +383,130 @@ describe("export_playwright_script — parse-check", () => {
     const bad = `import { test, expect } from "@playwright/test";\n\ntest("x", async ({ page }) => {\n  await page.goto("https://a.example.com";\n});\n`;
     const r = parseCheck(bad);
     expect(r.ok).toBe(false);
+  });
+
+  it("treats U+2028 and U+2029 as comment terminators so comment breakouts are caught", () => {
+    const withLs = `import { test, expect } from "@playwright/test";\n\ntest("x", async ({ page }) => {\n  // innocent\u2028});\n});\n`;
+    expect(parseCheck(withLs).ok).toBe(false);
+    const withPs = `import { test, expect } from "@playwright/test";\n\ntest("x", async ({ page }) => {\n  // innocent\u2029});\n});\n`;
+    expect(parseCheck(withPs).ok).toBe(false);
+  });
+});
+
+describe("export_playwright_script: U+2028/U+2029 comment and string breakout defense", () => {
+  it("escapes U+2028 and U+2029 in jsString and strips LineTerminators from all comments", () => {
+    const payload = `x\u2028/* breakout */ globalThis.__marker = 1;//\u2029\r\nconst __after = 2;`;
+    const r = lowerTraceToSpec(`flow\u2028name`, [
+      {
+        id: "find-1",
+        kind: "read",
+        read: { type: "find", query: payload },
+        url: "https://example.test/",
+        selectorHint: '[data-testid="btn"]',
+        stability: "high",
+        ts: 0,
+      },
+      {
+        id: "find-2",
+        kind: "read",
+        read: { type: "find", query: payload },
+        url: "https://example.test/",
+        ts: 0,
+      },
+      {
+        id: "snap-1",
+        kind: "read",
+        read: { type: "snapshot", scope: payload },
+        url: "https://example.test/",
+        ts: 0,
+      },
+      {
+        id: "mystery-1",
+        kind: "action",
+        action: { type: `custom\u2028type`, value: payload },
+        url: "https://example.test/",
+        ts: 0,
+      },
+      {
+        id: "fill-1",
+        kind: "action",
+        action: { type: "fill", ref: "e1", value: payload },
+        url: "https://example.test/",
+        selectorHint: '[data-testid="in"]',
+        stability: "high",
+        ts: 0,
+      },
+    ]);
+
+    expect(r.source).not.toContain("\u2028");
+    expect(r.source).not.toContain("\u2029");
+    expect(r.source).toContain("\\u2028");
+    expect(r.source).toContain("\\u2029");
+    for (const line of r.source.split("\n")) {
+      if (line.trimStart().startsWith("//")) {
+        expect(line).not.toMatch(/[\r\n\u2028\u2029]/);
+      }
+    }
+    expect(parseCheck(r.source).ok).toBe(true);
+  });
+});
+
+describe("export_playwright_script: secret redaction before disk write", () => {
+  let workspace: string;
+
+  beforeEach(() => {
+    workspace = mkdtempSync(join(tmpdir(), "browxai-export-secret-"));
+  });
+  afterEach(() => {
+    rmSync(workspace, { recursive: true, force: true });
+  });
+
+  it("redacts registered secrets before writing the exported .spec.ts to disk", async () => {
+    const SECRET = "sk_live_abc123_supersecret";
+    const QUOTED_SECRET = 'pw"with\\quotes_xyz987';
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "API_KEY", value: SECRET });
+    secrets.register({ name: "QUOTED_PW", value: QUOTED_SECRET });
+
+    const rec = new Recorder();
+    rec.start(`flow-${SECRET}`);
+    rec.record(
+      { type: "navigate", url: `https://api.example.test/?key=${SECRET}` },
+      `https://api.example.test/?key=${SECRET}`,
+    );
+    rec.record({ type: "fill", ref: "e1", value: QUOTED_SECRET }, "https://api.example.test/", {
+      selectorHint: '[data-testid="pw"]',
+      stability: "high",
+    });
+
+    const handlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
+    const host = {
+      z,
+      register: (
+        name: string,
+        _def: unknown,
+        fn: (args: Record<string, unknown>) => Promise<unknown>,
+      ) => {
+        handlers.set(name, fn);
+      },
+      gateCheck: () => null,
+      entryFor: async () => ({ id: "s1", recorder: rec, secrets }),
+      workspace: { root: workspace, sub: (n: string) => join(workspace, n) },
+      registry: { list: () => [], peek: () => undefined },
+      diagnostics: { write: () => undefined, readAll: () => [] },
+      targetFor: () => ({ url: async () => "https://api.example.test/" }),
+      egressFor: () => new EgressSanitiser(secrets),
+    } as unknown as ToolHost;
+
+    registerCaptureReportDiagnosticsTools(host);
+    const exportTool = handlers.get("export_playwright_script")!;
+    await exportTool({ path: "specs/secret.spec.ts" });
+
+    const onDisk = readFileSync(join(workspace, "specs", "secret.spec.ts"), "utf8");
+    expect(onDisk).not.toContain(SECRET);
+    expect(onDisk).not.toContain(QUOTED_SECRET);
+    expect(onDisk).toContain("<API_KEY>");
+    expect(onDisk).toContain("<QUOTED_PW>");
+    expect(parseCheck(onDisk).ok).toBe(true);
   });
 });

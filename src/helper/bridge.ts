@@ -36,8 +36,8 @@ import type {
   OperatorPrompt,
   OperatorRemember,
 } from "./operator-channel.js";
-import { openPageCdp } from "../util/cdp-open.js";
-import { teardownCall } from "../util/deadline.js";
+import { CDP_OPEN_MS, openPageCdp } from "../util/cdp-open.js";
+import { boundPageCall, teardownCall, withDeadline } from "../util/deadline.js";
 import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 import {
@@ -227,9 +227,10 @@ export class BrowxBridge {
    */
   async attach(context: BrowserContext, opts: { root?: Page } = {}): Promise<void> {
     const { root } = opts;
+    const warnStub = (): void => log.warn("browx-bridge: timed out injecting stub; skipping");
     await context.addInitScript({ content: BROWX_PAGE_STUB });
     for (const page of root ? [root] : context.pages()) {
-      await page.evaluate(BROWX_PAGE_STUB).catch(() => undefined);
+      await boundPageCall(page.evaluate(BROWX_PAGE_STUB), "browx-bridge-page-stub", warnStub);
       await this.wirePage(page);
     }
     const onPage = (page: Page): void => {
@@ -238,7 +239,7 @@ export class BrowxBridge {
           const opener = await page.opener().catch(() => null);
           if (!opener || !this.channels.has(opener)) return;
         }
-        page.evaluate(BROWX_PAGE_STUB).catch(() => undefined);
+        await boundPageCall(page.evaluate(BROWX_PAGE_STUB), "browx-bridge-page-stub", warnStub);
         await this.wirePage(page);
       })();
     };
@@ -286,24 +287,32 @@ export class BrowxBridge {
       this.onPayload(ev.payload, page);
     });
     const script = browxHumanScript(this.binding);
+    const until = Date.now() + CDP_OPEN_MS;
+    const step = <T>(p: Promise<T>): Promise<T> =>
+      withDeadline(p, Math.max(1, until - Date.now()), "browx-bridge-wire");
     try {
-      await cdp.send("Runtime.enable");
-      await cdp.send("Page.enable");
-      await cdp.send("Runtime.addBinding", {
-        name: this.binding,
-        executionContextName: this.world,
-      });
-      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
-        source: script,
-        worldName: this.world,
-        runImmediately: true,
-      });
-      const { frameTree } = await cdp.send("Page.getFrameTree");
-      const { executionContextId } = await cdp.send("Page.createIsolatedWorld", {
-        frameId: frameTree.frame.id,
-        worldName: this.world,
-      });
-      await cdp.send("Runtime.evaluate", { expression: script, contextId: executionContextId });
+      await step(cdp.send("Runtime.enable"));
+      await step(cdp.send("Page.enable"));
+      await step(
+        cdp.send("Runtime.addBinding", { name: this.binding, executionContextName: this.world }),
+      );
+      await step(
+        cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+          source: script,
+          worldName: this.world,
+          runImmediately: true,
+        }),
+      );
+      const { frameTree } = await step(cdp.send("Page.getFrameTree"));
+      const { executionContextId } = await step(
+        cdp.send("Page.createIsolatedWorld", {
+          frameId: frameTree.frame.id,
+          worldName: this.world,
+        }),
+      );
+      await step(
+        cdp.send("Runtime.evaluate", { expression: script, contextId: executionContextId }),
+      );
     } catch (e) {
       log.warn("browx-bridge: failed to install the human channel on a page", {
         error: e instanceof Error ? e.message : String(e),
