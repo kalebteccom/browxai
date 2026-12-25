@@ -150,6 +150,7 @@ export async function pdfSave(
   // only after the size check passes, so an oversized or failed write never
   // clobbers or deletes a pre-existing file at `resolved`.
   const dir = dirname(resolved);
+  // workspace-rooted: under $BROWX_WORKSPACE (resolveWorkspaceWritePath).
   mkdirSync(dir, { recursive: true });
   const tmpPath = join(
     dir,

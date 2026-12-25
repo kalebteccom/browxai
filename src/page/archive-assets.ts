@@ -132,6 +132,7 @@ export function writeStreamedAsset(
   if (!r.ok || !r.base64) return null;
   const subdir = subdirForKind(res.kind);
   const dir = join(assetsRoot, subdir);
+  // workspace-rooted: under $BROWX_WORKSPACE (resolveWorkspaceWritePath).
   mkdirSync(dir, { recursive: true });
   const filename = assetFilename(res.url, res.kind, r.contentType ?? "");
   writeFileSync(join(dir, filename), Buffer.from(r.base64, "base64"));

@@ -302,6 +302,7 @@ function emitDirectory(
   warnings: string[],
 ): EmitResult {
   // workspace-rooted (resolveWorkspacePath rejects any escape from BROWX_WORKSPACE).
+  // workspace-rooted: under $BROWX_WORKSPACE (resolveWorkspaceWritePath).
   mkdirSync(resolved, { recursive: true });
   const standalone = wrapStandalone(
     rewriteHtml(discovered.html, phase.replacements, warnings),
@@ -414,6 +415,7 @@ export async function elementExport(
   const { kept, overCount } = capResources(discovered.resources, warnings);
   let assetsRoot: string | undefined;
   if (format === "directory") {
+    // workspace-rooted: under $BROWX_WORKSPACE (resolveWorkspaceWritePath).
     mkdirSync(resolved, { recursive: true });
     assetsRoot = join(resolved, "assets");
     mkdirSync(assetsRoot, { recursive: true });

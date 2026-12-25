@@ -283,6 +283,7 @@ export async function pageArchive(
   const { kept, overCount } = capResources(discovered.resources, warnings);
   let assetsRoot: string | undefined;
   if (format === "directory") {
+    // workspace-rooted: under $BROWX_WORKSPACE (resolveWorkspaceWritePath).
     mkdirSync(resolved, { recursive: true });
     assetsRoot = join(resolved, "assets");
     mkdirSync(assetsRoot, { recursive: true });
