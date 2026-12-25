@@ -126,7 +126,8 @@ describe("release workflow SBOM", () => {
   const yaml = readFileSync(RELEASE_WORKFLOW, "utf8");
 
   it("runs cdxgen with read access and creates the Release from a job that installs nothing", () => {
-    const sbom = jobText(yaml, "sbom");
+    // Without comment lines: the next job's header comment falls inside this block.
+    const sbom = jobText(yaml, "sbom").replace(/^\s*#.*$/gm, "");
     expect(sbom).toMatch(/permissions:\n {6}contents: read\n/);
     expect(sbom).not.toContain("contents: write");
     const release = jobText(yaml, "create-release");
