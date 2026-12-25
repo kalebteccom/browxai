@@ -16,7 +16,9 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { log } from "../util/logging.js";
+import { teardownCall } from "../util/deadline.js";
 import { bindingGuard } from "../session/binding-guard.js";
+import { contextBindingBudget } from "../session/context-binding-budget.js";
 import { dropControlFromRrweb } from "../helper/human-control-filter.js";
 import type { ReplayEvent } from "./schema.js";
 
@@ -26,6 +28,8 @@ const EMIT_BINDING = "__browx_rrweb_emit";
 
 const INSTALL_FLAG = "__browx_rrweb_installed";
 const STOP_FN = "__browx_rrweb_stop";
+const CONFIG_KEY = "__browx_rrweb_cfg";
+const START_FN = "__browx_rrweb_start";
 
 /** A page that has not navigated yet. `page.url()` is synchronous and reads the
  *  last committed URL, so this never races the emit path. */
@@ -72,11 +76,16 @@ export interface DomCaptureOptions {
   onEvent: (event: ReplayEvent<unknown>) => void;
   /** Extra CSS selectors masked on top of `input[type=password]`. */
   maskSelectors?: string[];
+  /** When set (attached / BYOB sessions), scope capture strictly to this page
+   *  and popups it opens, never installing bindings or init scripts on the
+   *  shared `BrowserContext`, and drop events from any other tab. */
+  scopePage?: Page;
   /** RFC 0005 target identity for a page. Defaults to a stable synthetic id;
    *  the session layer passes the pool's real CDP target id. */
   targetIdFor?: (page: Page) => string | undefined;
   /** How many targets the session currently holds. `targetId` is written only
-   *  when this is > 1. Defaults to the context's page count. */
+   *  when this is > 1. Defaults to the context's page count (or the scoped
+   *  page set's size when `scopePage` is set). */
   targetCount?: () => number;
   now?: () => number;
 }
@@ -89,13 +98,15 @@ export interface DomCaptureHandle {
 
 interface Attachment {
   sink: (json: string, page: Page | undefined) => void;
+  active: boolean;
+  maskExtra: string;
 }
 
-/** One binding per context. A second `attachDomCapture` on the same context
- *  re-points the sink instead of re-registering, because Playwright rejects a
- *  duplicate `exposeBinding` name and the page-side guard would refuse the
- *  second recorder anyway. */
-const attachments = new WeakMap<BrowserContext, Attachment>();
+/** One binding per owned context (or per page in page-scoped attached mode).
+ *  Re-attaching re-points the sink and updates the live + init-script mask
+ *  configuration without re-registering the binding. */
+const contextAttachments = new WeakMap<BrowserContext, Attachment>();
+const pageAttachments = new WeakMap<Page, Attachment>();
 
 let bundleCache: string | undefined;
 
@@ -117,6 +128,12 @@ function wrapBundle(bundle: string): string {
   return `(function () {\nvar define = void 0, exports = void 0, module = void 0;\n${bundle}\n}).call(globalThis);`;
 }
 
+const STOP_ACTIVE_SNIPPET = [
+  "if (cfg) { cfg.gen = (cfg.gen || 0) + 1; cfg.runningExtra = null; }",
+  `try { if (typeof w[${JSON.stringify(STOP_FN)}] === "function") w[${JSON.stringify(STOP_FN)}](); } catch (e) {}`,
+  `w[${JSON.stringify(STOP_FN)}] = null; w[${JSON.stringify(INSTALL_FLAG)}] = false;`,
+].join("\n  ");
+
 function starterScript(maskSelectors: string[]): string {
   const config = JSON.stringify({
     binding: EMIT_BINDING,
@@ -125,51 +142,93 @@ function starterScript(maskSelectors: string[]): string {
     always: ALWAYS_MASKED_SELECTOR,
     extra: maskSelectors.join(","),
     inputTypes: MASKABLE_INPUT_TYPES,
+    active: true,
+    runningExtra: null,
+    gen: 0,
   });
   return `(function () {
   var C = ${config};
   var w = globalThis;
-  if (w[C.flag]) return;
-  var rr = w.rrweb;
-  if (!rr || typeof rr.record !== "function") return;
-  w[C.flag] = true;
+  w[${JSON.stringify(CONFIG_KEY)}] = C;
+  w[${JSON.stringify(START_FN)}] = function (cfg) {
+    if (!cfg || !cfg.active || w[cfg.flag]) return;
+    var rr = w.rrweb;
+    if (!rr || typeof rr.record !== "function") return;
+    w[cfg.flag] = true;
+    cfg.runningExtra = cfg.extra;
+    var gen = (cfg.gen = (cfg.gen || 0) + 1), pending = [], waiting = false;
+    function flush() {
+      if (cfg.gen !== gen || !cfg.active) { pending.length = 0; waiting = false; return; }
+      var fn = w[cfg.binding];
+      if (typeof fn !== "function") { setTimeout(flush, 20); return; }
+      waiting = false;
+      while (pending.length) {
+        if (cfg.gen !== gen || !cfg.active) { pending.length = 0; return; }
+        try { fn(pending.shift()); } catch (e) { return; }
+      }
+    }
+    function send(line) {
+      if (cfg.gen !== gen || !cfg.active) return;
+      var fn = w[cfg.binding];
+      if (typeof fn === "function" && !pending.length) { try { fn(line); } catch (e) {} return; }
+      if (pending.length > 5000) pending.shift();
+      pending.push(line);
+      if (!waiting) { waiting = true; flush(); }
+    }
+    var maskSel = cfg.always + (cfg.extra ? "," + cfg.extra : "");
+    function masked(el) {
+      try { return !!(el && el.matches && (el.matches(maskSel) || (el.closest && el.closest(maskSel)))); }
+      catch (e) { return true; }
+    }
+    var inputOptions = {};
+    for (var i = 0; i < cfg.inputTypes.length; i++) inputOptions[cfg.inputTypes[i]] = true;
+    w[cfg.stop] = rr.record({
+      emit: function (e) { try { send(JSON.stringify(e)); } catch (err) {} },
+      maskInputOptions: inputOptions,
+      maskInputFn: function (text, el) {
+        try { return masked(el) ? "*".repeat(String(text).length) : text; }
+        catch (e) { return "*".repeat(String(text || "").length); }
+      },
+      maskTextSelector: cfg.extra || null,
+      inlineStylesheet: true,
+      recordCrossOriginIframes: true,
+      collectFonts: false,
+    });
+  };
+  w[${JSON.stringify(START_FN)}](C);
+})();`;
+}
 
-  var pending = [];
-  var waiting = false;
-  function flush() {
-    var fn = w[C.binding];
-    if (typeof fn !== "function") { setTimeout(flush, 20); return; }
-    waiting = false;
-    while (pending.length) { try { fn(pending.shift()); } catch (e) { return; } }
-  }
-  function send(line) {
-    var fn = w[C.binding];
-    if (typeof fn === "function" && !pending.length) { try { fn(line); } catch (e) {} return; }
-    if (pending.length > 5000) pending.shift();
-    pending.push(line);
-    if (!waiting) { waiting = true; flush(); }
-  }
+/** Tiny init-script patch registered on re-attach or detach so future
+ *  documents pick up the latest active flag and mask selectors. Runs
+ *  synchronously before page scripts: immediately stops any recorder started
+ *  by an earlier init script on detach, or stops and restarts with fresh
+ *  maskSelectors on re-attach. */
+function configUpdateScript(active: boolean, maskSelectors: string[]): string {
+  const extraLiteral = JSON.stringify(maskSelectors.join(","));
+  return `(function () {
+  var w = globalThis, cfg = w[${JSON.stringify(CONFIG_KEY)}];
+  if (!cfg) return;
+  var wasRunning = !!w[${JSON.stringify(INSTALL_FLAG)}], changed = cfg.runningExtra !== ${extraLiteral};
+  cfg.active = ${JSON.stringify(active)}; cfg.extra = ${extraLiteral};
+  if (!cfg.active) { ${STOP_ACTIVE_SNIPPET} return; }
+  if (wasRunning) { if (!changed) return; ${STOP_ACTIVE_SNIPPET} }
+  var fn = w[${JSON.stringify(START_FN)}];
+  if (typeof fn === "function") fn(cfg);
+})();`;
+}
 
-  var maskSel = C.always + (C.extra ? "," + C.extra : "");
-  function masked(el) {
-    try { return !!(el && el.matches && (el.matches(maskSel) || (el.closest && el.closest(maskSel)))); }
-    catch (e) { return true; }
-  }
-  var inputOptions = {};
-  for (var i = 0; i < C.inputTypes.length; i++) inputOptions[C.inputTypes[i]] = true;
-
-  w[C.stop] = rr.record({
-    emit: function (e) { try { send(JSON.stringify(e)); } catch (err) {} },
-    maskInputOptions: inputOptions,
-    maskInputFn: function (text, el) {
-      try { return masked(el) ? "*".repeat(String(text).length) : text; }
-      catch (e) { return "*".repeat(String(text || "").length); }
-    },
-    maskTextSelector: C.extra || null,
-    inlineStylesheet: true,
-    recordCrossOriginIframes: true,
-    collectFonts: false,
-  });
+/** Evaluated on an already-open page when re-attaching with new mask selectors
+ *  or after a prior stop. Returns true when restarted in place, false if the
+ *  page does not hold the bundle yet. */
+function restartScript(maskSelectors: string[]): string {
+  return `(function () {
+  var w = globalThis, cfg = w[${JSON.stringify(CONFIG_KEY)}];
+  ${STOP_ACTIVE_SNIPPET}
+  var fn = w[${JSON.stringify(START_FN)}];
+  if (!cfg || typeof fn !== "function") return false;
+  cfg.active = true; cfg.extra = ${JSON.stringify(maskSelectors.join(","))};
+  fn(cfg); return true;
 })();`;
 }
 
@@ -236,16 +295,21 @@ export async function attachDomCapture(
   options: DomCaptureOptions,
 ): Promise<DomCaptureHandle> {
   const maskSelectors = (options.maskSelectors ?? []).filter((s) => s.trim().length > 0);
+  const maskExtra = maskSelectors.join(",");
   const now = options.now ?? (() => Date.now());
   const fallbackTargetId = syntheticTargetIds();
   const targetIdFor = options.targetIdFor ?? fallbackTargetId;
-  const targetCount = options.targetCount ?? (() => context.pages().length);
+  const scopePage = options.scopePage;
+  const ownedPages = scopePage ? new Set<Page>([scopePage]) : undefined;
+  const targetCount =
+    options.targetCount ?? (ownedPages ? () => ownedPages.size : () => context.pages().length);
 
   let count = 0;
   let detached = false;
 
   const sink = (json: string, page: Page | undefined): void => {
     if (detached) return;
+    if (ownedPages && (page === undefined || !ownedPages.has(page))) return;
     // Capture attaches to the CONTEXT, so a page sitting on `about:blank`
     // records a meta + full snapshot before the session navigates anywhere.
     // rrweb replays from the last snapshot at or before the playhead, so those
@@ -280,12 +344,69 @@ export async function attachDomCapture(
     );
   };
 
-  const existing = attachments.get(context);
+  if (scopePage && ownedPages) {
+    const popupListening = new Set<Page>();
+    const onPopup = (popup: Page): void => {
+      if (detached || ownedPages.has(popup)) return;
+      ownedPages.add(popup);
+      listenPopups(popup);
+      if (typeof popup.once === "function") {
+        popup.once("close", () => {
+          ownedPages.delete(popup);
+          if (typeof popup.off === "function") popup.off("popup", onPopup);
+          popupListening.delete(popup);
+        });
+      }
+      void wireScopedPage(popup, sink, maskSelectors, maskExtra);
+    };
+    const listenPopups = (page: Page): void => {
+      if (popupListening.has(page) || typeof page.on !== "function") return;
+      popupListening.add(page);
+      page.on("popup", onPopup);
+    };
+    await wireScopedPage(scopePage, sink, maskSelectors, maskExtra);
+    listenPopups(scopePage);
+    return {
+      get eventCount() {
+        return count;
+      },
+      async detach() {
+        detached = true;
+        for (const p of popupListening) {
+          if (typeof p.off === "function") p.off("popup", onPopup);
+        }
+        popupListening.clear();
+        const pages = [...ownedPages];
+        await Promise.all(
+          pages.map(async (p) => {
+            const att = pageAttachments.get(p);
+            if (att && att.sink === sink) {
+              att.active = false;
+              await contextBindingBudget
+                .installInitScript(p, "replay:config", configUpdateScript(false, []))
+                .catch(() => undefined);
+            }
+          }),
+        );
+        await stopRecordersOnPages(pages, sink);
+      },
+    };
+  }
+
+  const existing = contextAttachments.get(context);
   if (existing) {
     existing.sink = sink;
+    if (!existing.active || existing.maskExtra !== maskExtra) {
+      existing.active = true;
+      existing.maskExtra = maskExtra;
+      await contextBindingBudget
+        .installInitScript(context, "replay:config", configUpdateScript(true, maskSelectors))
+        .catch(() => undefined);
+      await restartOnPages(safeContextPages(context), maskSelectors);
+    }
   } else {
-    const attachment: Attachment = { sink };
-    attachments.set(context, attachment);
+    const attachment: Attachment = { sink, active: true, maskExtra };
+    contextAttachments.set(context, attachment);
     await installBinding(context, attachment);
     await installInitScript(context, maskSelectors);
   }
@@ -296,9 +417,82 @@ export async function attachDomCapture(
     },
     async detach() {
       detached = true;
-      await stopRecorders(context);
+      const att = contextAttachments.get(context);
+      if (att && att.sink === sink) {
+        att.active = false;
+        await contextBindingBudget
+          .installInitScript(context, "replay:config", configUpdateScript(false, []))
+          .catch(() => undefined);
+      }
+      await stopRecorders(context, sink);
     },
   };
+}
+
+async function wireScopedPage(
+  page: Page,
+  sink: (json: string, page: Page | undefined) => void,
+  maskSelectors: string[],
+  maskExtra: string,
+): Promise<void> {
+  const existing = pageAttachments.get(page);
+  if (existing) {
+    existing.sink = sink;
+    if (!existing.active || existing.maskExtra !== maskExtra) {
+      existing.active = true;
+      existing.maskExtra = maskExtra;
+      await contextBindingBudget
+        .installInitScript(page, "replay:config", configUpdateScript(true, maskSelectors))
+        .catch(() => undefined);
+      await restartOnPage(page, maskSelectors);
+    }
+    return;
+  }
+  const attachment: Attachment = { sink, active: true, maskExtra };
+  pageAttachments.set(page, attachment);
+  try {
+    await contextBindingBudget.installBinding(
+      page,
+      EMIT_BINDING,
+      bindingGuard.wrap("replay_emit", "replay", (source, payload: string) => {
+        attachment.sink(payload, (source.page as Page | undefined) ?? page);
+      }),
+    );
+  } catch (err) {
+    log.warn("replay.dom-capture: page exposeBinding failed; DOM stream will be empty", {
+      binding: EMIT_BINDING,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+  const content = initScript(maskSelectors);
+  try {
+    await contextBindingBudget.installInitScript(page, "replay:init", content);
+  } catch (err) {
+    log.warn("replay.dom-capture: page addInitScript failed", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return;
+  }
+  await page.evaluate(content).catch(() => undefined);
+}
+
+async function restartOnPage(page: Page, maskSelectors: string[]): Promise<void> {
+  const restarted = await page.evaluate(restartScript(maskSelectors)).catch(() => undefined);
+  if (restarted === false) {
+    await page.evaluate(initScript(maskSelectors)).catch(() => undefined);
+  }
+}
+
+async function restartOnPages(pages: Page[], maskSelectors: string[]): Promise<void> {
+  await Promise.all(pages.map((p) => restartOnPage(p, maskSelectors)));
+}
+
+function safeContextPages(context: BrowserContext): Page[] {
+  try {
+    return context.pages();
+  } catch {
+    return [];
+  }
 }
 
 async function installBinding(context: BrowserContext, attachment: Attachment): Promise<void> {
@@ -306,7 +500,8 @@ async function installBinding(context: BrowserContext, attachment: Attachment): 
     // A page can call this binding as fast as it likes. Over the per-page
     // budget an event is dropped without a reply and nothing else is touched:
     // the stream loses fidelity and no state is closed or failed.
-    await context.exposeBinding(
+    await contextBindingBudget.installBinding(
+      context,
       EMIT_BINDING,
       bindingGuard.wrap("replay_emit", "replay", (source, payload: string) => {
         attachment.sink(payload, source.page as Page | undefined);
@@ -326,7 +521,7 @@ async function installBinding(context: BrowserContext, attachment: Attachment): 
 async function installInitScript(context: BrowserContext, maskSelectors: string[]): Promise<void> {
   const content = initScript(maskSelectors);
   try {
-    await context.addInitScript({ content });
+    await contextBindingBudget.installInitScript(context, "replay:init", content);
   } catch (err) {
     log.warn("replay.dom-capture: addInitScript failed", {
       error: err instanceof Error ? err.message : String(err),
@@ -337,22 +532,35 @@ async function installInitScript(context: BrowserContext, maskSelectors: string[
   // is already open needs the bundle evaluated directly. Its full snapshot is
   // of the current DOM, not the pristine one — the init-script path is the only
   // one that gets the pristine snapshot.
-  for (const page of context.pages()) {
+  for (const page of safeContextPages(context)) {
     await page.evaluate(content).catch(() => undefined);
   }
 }
 
-async function stopRecorders(context: BrowserContext): Promise<void> {
+async function stopRecorders(context: BrowserContext, sink: Attachment["sink"]): Promise<void> {
+  const ctxAtt = contextAttachments.get(context);
+  if (ctxAtt && ctxAtt.sink !== sink) return;
+  await stopRecordersOnPages(safeContextPages(context), sink);
+}
+
+async function stopRecordersOnPages(pages: Page[], sink: Attachment["sink"]): Promise<void> {
+  const targets = pages.filter((page) => {
+    const att = pageAttachments.get(page);
+    return !att || att.sink === sink;
+  });
+  if (targets.length === 0) return;
   const stopper = `(function () {
-    var w = globalThis;
-    try { if (typeof w["${STOP_FN}"] === "function") w["${STOP_FN}"](); } catch (e) {}
-    w["${INSTALL_FLAG}"] = false;
-  })();`;
-  try {
-    for (const page of context.pages()) {
-      await page.evaluate(stopper).catch(() => undefined);
-    }
-  } catch {
-    /* context already torn down */
-  }
+  var w = globalThis, cfg = w[${JSON.stringify(CONFIG_KEY)}];
+  if (cfg) cfg.active = false;
+  ${STOP_ACTIVE_SNIPPET}
+})();`;
+  await Promise.all(
+    targets.map((page) =>
+      teardownCall(
+        Promise.resolve()
+          .then(() => page.evaluate(stopper))
+          .catch(() => undefined),
+      ),
+    ),
+  );
 }

@@ -335,6 +335,26 @@ describe("gotoWithCommitResend", () => {
     await expect(settleTime(page, "http://x/")).resolves.toBe(291);
   });
 
+  it("waits for the real commit when history.replaceState fires after the resent response", async () => {
+    const page = lateFirst("http://x/", (p, resent) => {
+      // Resent response arrives at 232ms, then the first document calls
+      // history.replaceState at 233ms before its own domcontentloaded at 236ms.
+      setTimeout(() => p.emit("response", answerTo(resent)), 21);
+      setTimeout(() => p.emit("framenavigated", MAIN), 22);
+      setTimeout(() => p.emit("framenavigated", MAIN), 60);
+      setTimeout(() => p.emit("domcontentloaded"), 80);
+    });
+    await expect(settleTime(page, "http://x/")).resolves.toBe(291);
+  });
+
+  it("waits out the stall bound when replaceState fires after the resent response and the resend never commits", async () => {
+    const page = lateFirst("http://x/", (p, resent) => {
+      setTimeout(() => p.emit("response", answerTo(resent)), 21);
+      setTimeout(() => p.emit("framenavigated", MAIN), 22);
+    });
+    await expect(settleTime(page, "http://x/")).resolves.toBe(436);
+  });
+
   it("waits for the resent document when both gotos were interrupted", async () => {
     const url = "http://x/";
     const interrupted = `page.goto: Navigation to "${url}" is interrupted by another navigation to "${url}"`;

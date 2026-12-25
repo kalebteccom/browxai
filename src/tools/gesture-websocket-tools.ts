@@ -42,8 +42,10 @@ export function registerGestureWebsocketTools(
       const g = gateCheck("ws_send");
       if (g) return g;
       const e = await entryFor(session);
+      const page = requirePage(e.session);
+      const wsOpts = e.mode === "attached" ? { scopePage: page } : undefined;
       try {
-        const r = await e.wsInteractive.send(requirePage(e.session), { wsId, message });
+        const r = await e.wsInteractive.send(page, { wsId, message }, wsOpts);
         const body = { ...r, tokensEstimate: 0 };
         body.tokensEstimate = estimateTokens(JSON.stringify(body));
         return jsonResult(body);
@@ -89,11 +91,17 @@ export function registerGestureWebsocketTools(
       const g = gateCheck("ws_intercept");
       if (g) return g;
       const e = await entryFor(session);
+      const page = requirePage(e.session);
+      const wsOpts = e.mode === "attached" ? { scopePage: page } : undefined;
       try {
-        const r = await e.wsInteractive.addInterceptor(requirePage(e.session), {
-          pattern,
-          response,
-        });
+        const r = await e.wsInteractive.addInterceptor(
+          page,
+          {
+            pattern,
+            response,
+          },
+          wsOpts,
+        );
         const body = { ok: true, ...r, tokensEstimate: 0 };
         body.tokensEstimate = estimateTokens(JSON.stringify(body));
         return jsonResult(body);
@@ -129,10 +137,13 @@ export function registerGestureWebsocketTools(
       const g = gateCheck("ws_unintercept");
       if (g) return g;
       const e = await entryFor(session);
+      const page = requirePage(e.session);
+      const wsOpts = e.mode === "attached" ? { scopePage: page } : undefined;
       try {
         const r = await e.wsInteractive.removeInterceptor(
-          requirePage(e.session),
+          page,
           pattern !== undefined ? { pattern } : {},
+          wsOpts,
         );
         const body = { ok: true, ...r, tokensEstimate: 0 };
         body.tokensEstimate = estimateTokens(JSON.stringify(body));

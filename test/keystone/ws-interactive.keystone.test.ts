@@ -107,7 +107,7 @@ describe("ws_send / ws_intercept keystone", () => {
       );
       expect(state.value).toBe("open");
 
-      // Initial `hello` from the page → echo → on the page as `echo:hello`.
+      // Initial `hello` from the page -> echo -> on the page as `echo:hello`.
       const log0 = await pollUntil(
         () =>
           callJson<{ ok: boolean; value: string }>("eval_js", {
@@ -118,15 +118,7 @@ describe("ws_send / ws_intercept keystone", () => {
       );
       expect(log0.value).toContain("echo:hello");
 
-      // Discover the wsId via __browxWs.list(). The wrapper was lazy-installed
-      // by the first ws_send / ws_intercept; we drive that by calling
-      // ws_send with a bogus id first to force install, then list. Cleaner:
-      // call ws_intercept (a no-op pattern) once, then list.
-      await callJson("ws_intercept", {
-        session,
-        pattern: "wss://never-matches/**",
-        response: "drop",
-      });
+      // Discover the wsId via __browxWs.list().
       const list = await callJson<{
         ok: boolean;
         value: Array<{ wsId: string; url: string; readyState: number }>;

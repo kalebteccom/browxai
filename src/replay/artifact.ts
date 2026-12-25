@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { deflateRawSync, gunzipSync, gzipSync, inflateRawSync } from "node:zlib";
+import { createGzip, deflateRawSync, gunzipSync, inflateRawSync, type Gzip } from "node:zlib";
 
 import { resolveWorkspaceReadPath, resolveWorkspaceWritePath } from "../util/workspace.js";
 import { PRIVATE_FILE_MODE, tightenMode } from "../util/private-write.js";
@@ -82,14 +82,16 @@ export class AssetStore {
   }
 }
 
+export type ReplayEventsInput = Uint8Array | string | AsyncIterable<Uint8Array | string>;
+
 export interface WriteArtifactInput {
   workspaceRoot: string;
   /** Workspace-relative path. `.browx` is appended when missing. */
   path: string;
   /** `eventsDigest` is computed from `events`, so it is not an input. */
   manifest: Omit<ReplayManifest, "eventsDigest">;
-  /** Raw `events.jsonl` bytes, before compression. */
-  events: Uint8Array | string;
+  /** Raw `events.jsonl` bytes or async byte stream, before compression. */
+  events: ReplayEventsInput;
   assets?: AssetStore;
   screenshots?: readonly Uint8Array[];
   video?: Uint8Array;
@@ -115,17 +117,80 @@ export interface ReplayArtifact {
 export interface ZipEntry {
   name: string;
   data: Uint8Array;
+  /** When true, store uncompressed without running deflate (e.g. already-gzipped entries). */
+  store?: boolean;
+}
+
+function isAsyncIterable(v: ReplayEventsInput): v is AsyncIterable<Uint8Array | string> {
+  return typeof v === "object" && v !== null && Symbol.asyncIterator in v;
+}
+
+function toEventBuffer(chunk: Uint8Array | string): Buffer {
+  if (typeof chunk === "string") return Buffer.from(chunk, "utf8");
+  return Buffer.isBuffer(chunk)
+    ? chunk
+    : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+}
+
+async function writeGzipChunk(gz: Gzip, chunk: Buffer): Promise<void> {
+  if (gz.write(chunk)) return;
+  await new Promise<void>((resolve, reject) => {
+    const onDrain = () => {
+      gz.off("error", onErr);
+      resolve();
+    };
+    const onErr = (err: Error) => {
+      gz.off("drain", onDrain);
+      reject(err);
+    };
+    gz.once("drain", onDrain);
+    gz.once("error", onErr);
+  });
+}
+
+async function compressAndHashEvents(
+  input: ReplayEventsInput,
+): Promise<{ compressed: Buffer; eventsDigest: string }> {
+  const hash = createHash("sha256");
+  const gz = createGzip({ level: 9 });
+  const chunks: Buffer[] = [];
+  const done = new Promise<Buffer>((resolve, reject) => {
+    gz.on("data", (c: Buffer) => chunks.push(c));
+    gz.once("end", () => resolve(Buffer.concat(chunks)));
+    gz.once("error", reject);
+  });
+  try {
+    if (isAsyncIterable(input)) {
+      for await (const raw of input) {
+        const buf = toEventBuffer(raw);
+        if (buf.byteLength === 0) continue;
+        hash.update(buf);
+        await writeGzipChunk(gz, buf);
+      }
+    } else {
+      const buf = toEventBuffer(input);
+      if (buf.byteLength > 0) {
+        hash.update(buf);
+        await writeGzipChunk(gz, buf);
+      }
+    }
+    gz.end();
+  } catch (err) {
+    gz.destroy(err instanceof Error ? err : new Error(String(err)));
+    await done.catch(() => undefined);
+    throw err;
+  }
+  const compressed = await done;
+  return { compressed, eventsDigest: hash.digest("hex") };
 }
 
 export async function writeArtifact(input: WriteArtifactInput): Promise<WriteArtifactResult> {
-  const events =
-    typeof input.events === "string" ? Buffer.from(input.events, "utf8") : input.events;
-  const eventsDigest = sha256(events);
+  const { compressed: compressedEvents, eventsDigest } = await compressAndHashEvents(input.events);
   const manifest: ReplayManifest = { ...input.manifest, eventsDigest };
 
   const entries: ZipEntry[] = [
     { name: MANIFEST_ENTRY, data: Buffer.from(JSON.stringify(manifest, null, 2), "utf8") },
-    { name: EVENTS_ENTRY, data: gzipSync(events, { level: 9 }) },
+    { name: EVENTS_ENTRY, data: compressedEvents, store: true },
   ];
   for (const [digest, blob] of sortedAssets(input.assets)) {
     entries.push({ name: ASSET_PREFIX + digest, data: blob });
@@ -268,9 +333,13 @@ export function zipBuild(entries: readonly ZipEntry[]): Buffer {
   for (const entry of entries) {
     const name = Buffer.from(entry.name, "utf8");
     const raw = Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength);
-    const deflated = deflateRawSync(raw);
-    const stored = deflated.byteLength >= raw.byteLength;
-    const body = stored ? raw : deflated;
+    let stored = entry.store === true;
+    let body = raw;
+    if (!stored) {
+      const deflated = deflateRawSync(raw);
+      stored = deflated.byteLength >= raw.byteLength;
+      if (!stored) body = deflated;
+    }
     const crc = crc32(raw);
     if (offset + 30 + name.length + body.byteLength > ZIP_MAX_OFFSET) {
       throw new Error("replay artifact: exceeds the 4GB zip limit — lower the capture size cap");

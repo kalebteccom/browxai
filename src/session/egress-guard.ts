@@ -32,9 +32,25 @@ import { teardownCall } from "../util/deadline.js";
 import type { BrowserContext, CDPSession, Disposable, Page } from "playwright-core";
 import type { EgressLog } from "../policy/egress-log.js";
 import { connectionVerdict, type EgressVerdict } from "../policy/egress-policy.js";
-import { childNode, rootNode, type CdpNode } from "./egress-cdp-node.js";
+import {
+  childNode,
+  EgressArmLimiter,
+  rootNode,
+  type ArmSend,
+  type CdpNode,
+  type EgressArmLimits,
+} from "./egress-cdp-node.js";
 import { checkResponse, checkSocket, pageOfResponse, resetPage } from "./egress-guard-posthoc.js";
 import { SERVICE_WORKER_BLOCK_SCRIPT, SHARED_WORKER_SCRIPT } from "./egress-guard-page-script.js";
+
+export {
+  EGRESS_ARM_COMMAND_MS,
+  EGRESS_MAX_COMMANDS_PER_ARM,
+  EGRESS_MAX_CONCURRENT_ARMS,
+  EGRESS_MAX_PENDING_ARMS,
+  EGRESS_MAX_PENDING_CDP_COMMANDS,
+  type EgressArmLimits,
+} from "./egress-cdp-node.js";
 
 export interface EgressGuardTarget {
   context: BrowserContext;
@@ -43,6 +59,8 @@ export interface EgressGuardTarget {
   root?: Page;
   /** True on an engine with CDP (the Chromium family): layer 1 is installed. */
   cdp: boolean;
+  /** Optional CDP arming limits (defaults are generous; tests override for speed). */
+  limits?: EgressArmLimits;
 }
 
 /** What `installEgressGuard` returns: undo everything it installed. */
@@ -68,16 +86,11 @@ const FETCHING = new Set(["page", "background_page", "iframe", "service_worker",
 const DISCOVERED = new Set(["page", "background_page", "service_worker", "shared_worker"]);
 const WORKERS = new Set(["worker", "service_worker", "shared_worker"]);
 /** Target types that start children the guard must hold before they run. */
-const PARENTS = new Set([
-  "page",
-  "background_page",
-  "iframe",
-  "worker",
-  "service_worker",
-  "shared_worker",
-]);
+const PARENTS = new Set([...FETCHING, "worker"]);
 /** Longest a paused request waits for a worker attach in flight. */
 const WORKER_GATE_MS = 3000;
+/** The decision on a paused request is never refused by the in-flight limit. */
+const UNCAPPED = { uncapped: true } as const;
 const GATE_REFUSED = "egress-guard: refused a request while a worker could not be watched";
 
 /** Test seam: runs before the guard arms a target, so a keystone can widen
@@ -102,6 +115,7 @@ class Guard {
   private readonly pending = new Set<Promise<unknown>>();
   private readonly attaching = new Map<string, Promise<void>>();
   private readonly sessions: CDPSession[] = [];
+  readonly armLimiter: EgressArmLimiter;
   browserRoot: CdpNode | null = null;
   contextId: string | undefined;
   disposed = false;
@@ -109,7 +123,14 @@ class Guard {
   constructor(
     readonly egress: EgressLog,
     readonly target: EgressGuardTarget,
-  ) {}
+  ) {
+    this.armLimiter = new EgressArmLimiter(target.limits);
+  }
+
+  nodeOpts(): { maxPending?: number } {
+    const maxPending = this.target.limits?.maxPendingCommands;
+    return maxPending !== undefined ? { maxPending } : {};
+  }
 
   /** Learn a Playwright page's CDP target id, so refusals name their page. */
   async learn(page: Page): Promise<string | undefined> {
@@ -181,7 +202,7 @@ class Guard {
     const requestId = ev.requestId as string;
     const failRequest = () =>
       node
-        .send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" })
+        .send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }, UNCAPPED)
         .catch(() => undefined);
     let verdict: EgressVerdict | null;
     try {
@@ -196,7 +217,7 @@ class Guard {
       return;
     }
     if (!verdict) {
-      await node.send("Fetch.continueRequest", { requestId }).catch(() => undefined);
+      await node.send("Fetch.continueRequest", { requestId }, UNCAPPED).catch(() => undefined);
       return;
     }
     const navigation = type === "page" && ev.resourceType === "Document" && ev.frameId === targetId;
@@ -251,9 +272,27 @@ class Guard {
    *  target run. Arms a target once. Throws when the request pause could not
    *  be installed; a target that was waiting then stays paused. */
   async arm(node: CdpNode, info: TargetInfo, waiting: boolean, owner?: Owner): Promise<void> {
+    if (this.armed.has(info.targetId)) {
+      if (waiting) {
+        await this.armLimiter
+          .sendBounded(node, "Runtime.runIfWaitingForDebugger")
+          .catch(() => undefined);
+      }
+      return;
+    }
+    await this.armLimiter.run((armSend) => this.armWithSender(node, info, waiting, armSend, owner));
+  }
+
+  private async armWithSender(
+    node: CdpNode,
+    info: TargetInfo,
+    waiting: boolean,
+    armSend: ArmSend,
+    owner?: Owner,
+  ): Promise<void> {
     const { type, targetId } = info;
     if (this.armed.has(targetId)) {
-      if (waiting) await node.send("Runtime.runIfWaitingForDebugger").catch(() => undefined);
+      if (waiting) await armSend(node, "Runtime.runIfWaitingForDebugger").catch(() => undefined);
       return;
     }
     await egressGuardTestHooks.beforeArm?.(type);
@@ -262,7 +301,7 @@ class Guard {
       if (method === "Target.attachedToTarget") void this.adopt(node, p, owner);
       if (method === "Target.detachedFromTarget") this.dropChild(String(p.sessionId));
     });
-    if (FETCHING.has(type)) await node.send("Fetch.enable", FETCH_ALL);
+    if (FETCHING.has(type)) await armSend(node, "Fetch.enable", FETCH_ALL);
     const autoAttach = {
       autoAttach: true,
       waitForDebuggerOnStart: true,
@@ -276,12 +315,12 @@ class Guard {
       void node.send("Network.enable").catch(() => undefined);
       void node.send("Target.setAutoAttach", autoAttach).catch(() => undefined);
     } else if (PARENTS.has(type)) {
-      await node.send("Target.setAutoAttach", autoAttach);
+      await armSend(node, "Target.setAutoAttach", autoAttach);
     }
     if (type === "service_worker") this.serviceWorkers.set(targetId, node);
     this.armed.add(targetId);
     if (type === "page" || type === "iframe") this.owned.add(targetId);
-    if (waiting) await node.send("Runtime.runIfWaitingForDebugger").catch(() => undefined);
+    if (waiting) await armSend(node, "Runtime.runIfWaitingForDebugger").catch(() => undefined);
   }
 
   /** Forget a child session whose target went away. */
@@ -298,19 +337,21 @@ class Guard {
     const info = p.targetInfo as TargetInfo;
     const sessionId = String(p.sessionId);
     this.children.set(sessionId, { targetId: info.targetId, parent });
-    const child = childNode(parent, sessionId);
+    const child = childNode(parent, sessionId, this.nodeOpts());
     try {
       await this.arm(child, info, p.waitingForDebugger === true, owner);
     } catch (err) {
-      // Fail closed: a waiting child stays paused and never runs; one already
-      // running is closed.
+      // Fail closed: close the target. Once it is closed, the child node's
+      // pending commands and listeners are cleaned up. A target that could not
+      // be closed stays attached: a waiting child stays paused, and a running
+      // one keeps any request pause it has. Detaching it, or dropping its
+      // request listener, would let it run unwatched.
       this.egress.note(
         `egress-guard: could not watch a ${info.type} (${(err as Error).message}), so it was held or closed`,
       );
-      if (p.waitingForDebugger !== true) {
-        await this.browserRoot
-          ?.send("Target.closeTarget", { targetId: info.targetId })
-          .catch(() => undefined);
+      if (await this.closeUnwatched(info.targetId)) {
+        child.dispose?.();
+        this.dropChild(sessionId);
       }
     }
   }
@@ -323,15 +364,21 @@ class Guard {
     const inFlight = this.attaching.get(info.targetId);
     if (inFlight) return inFlight;
     const root = this.browserRoot;
-    const work = (async () => {
-      const r = await root.send("Target.attachToTarget", {
+    const work = this.armLimiter.run(async (armSend) => {
+      const r = await armSend(root, "Target.attachToTarget", {
         targetId: info.targetId,
         flatten: false,
       });
       const sessionId = String(r.sessionId);
       this.children.set(sessionId, { targetId: info.targetId, parent: root });
-      await this.arm(childNode(root, sessionId), info, false, () => this.pageOf.get(info.targetId));
-    })();
+      const child = childNode(root, sessionId, this.nodeOpts());
+      try {
+        await this.armWithSender(child, info, false, armSend, () => this.pageOf.get(info.targetId));
+      } catch (err) {
+        child.dispose?.();
+        throw err;
+      }
+    });
     this.attaching.set(info.targetId, work);
     void work.catch(() => undefined).finally(() => this.attaching.delete(info.targetId));
     if (WORKERS.has(info.type)) {
@@ -341,24 +388,33 @@ class Guard {
     await work;
   }
 
+  /** Close a target the guard could not arm: through its page when the
+   *  session has one, else through the browser session. True once closed. */
+  private async closeUnwatched(targetId: string): Promise<boolean> {
+    const page = this.pageOf.get(targetId);
+    const closing = page
+      ? page.close()
+      : this.browserRoot?.send("Target.closeTarget", { targetId });
+    if (!closing) return false;
+    return closing.then(
+      () => true,
+      () => false,
+    );
+  }
+
   /** A target the guard could not attach to: a page this session owns is
    *  closed, a worker is closed. Never a page that is not the session's. */
   async refuseUnwatched(info: TargetInfo, err: unknown): Promise<void> {
     this.egress.note(
       `egress-guard: could not watch a new ${info.type} (${(err as Error).message}), so it was closed`,
     );
-    const page = this.pageOf.get(info.targetId);
-    if (page) await page.close().catch(() => undefined);
-    else {
-      await this.browserRoot
-        ?.send("Target.closeTarget", { targetId: info.targetId })
-        .catch(() => undefined);
-    }
+    await this.closeUnwatched(info.targetId);
   }
 
   /** Undo every session and listener. */
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.armLimiter.dispose();
     for (const [sessionId, { parent }] of this.children) {
       await parent.send("Target.detachFromTarget", { sessionId }).catch(() => undefined);
     }
@@ -384,7 +440,10 @@ async function preflightFromBrowser(guard: Guard, first: Page): Promise<boolean>
   if (!browser) return false;
   const firstId = await guard.learn(first);
   if (!firstId) return false;
-  guard.browserRoot = rootNode(guard.keep(await openCdp(() => browser.newBrowserCDPSession())));
+  guard.browserRoot = rootNode(
+    guard.keep(await openCdp(() => browser.newBrowserCDPSession())),
+    guard.nodeOpts(),
+  );
   const root = guard.browserRoot;
   root.on((method, p) => {
     // A page or worker that closed. Kept, each would add a session and a target id for
@@ -395,7 +454,7 @@ async function preflightFromBrowser(guard: Guard, first: Page): Promise<boolean>
     if (!DISCOVERED.has(info.type) || !guard.isOwned(info)) return;
     void guard.attach(info).catch((err) => guard.refuseUnwatched(info, err));
   });
-  await root.send("Target.setDiscoverTargets", { discover: true });
+  await guard.armLimiter.sendBounded(root, "Target.setDiscoverTargets", { discover: true });
   try {
     await guard.attach({ targetId: firstId, type: "page" });
   } catch (err) {
@@ -404,7 +463,9 @@ async function preflightFromBrowser(guard: Guard, first: Page): Promise<boolean>
     );
   }
   if (!guard.target.root) {
-    const { targetInfos } = (await root.send("Target.getTargets")) as { targetInfos: TargetInfo[] };
+    const { targetInfos } = (await guard.armLimiter.sendBounded(root, "Target.getTargets")) as {
+      targetInfos: TargetInfo[];
+    };
     for (const info of targetInfos) {
       if (DISCOVERED.has(info.type) && guard.isOwned(info)) {
         await guard.attach(info).catch((err) => guard.refuseUnwatched(info, err));
@@ -417,7 +478,10 @@ async function preflightFromBrowser(guard: Guard, first: Page): Promise<boolean>
 /** Layer 1 without a browser-level session: one session per page. */
 async function preflightOnPage(guard: Guard, page: Page): Promise<void> {
   const targetId = await guard.learn(page);
-  const node = rootNode(guard.keep(await openCdp(() => guard.target.context.newCDPSession(page))));
+  const node = rootNode(
+    guard.keep(await openCdp(() => guard.target.context.newCDPSession(page))),
+    guard.nodeOpts(),
+  );
   await guard.arm(node, { targetId: targetId ?? "", type: "page" }, false, () => page);
 }
 

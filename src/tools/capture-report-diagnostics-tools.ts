@@ -38,13 +38,37 @@ function matchesDiagnosticFilter(
   return true;
 }
 
+/** Write a lowered Playwright spec inside `$BROWX_WORKSPACE`, creating any
+ *  missing parent directories. */
+function writeExportedSpec(
+  workspaceRoot: string,
+  path: string,
+  source: string,
+): { path: string; bytes: number } {
+  const resolved = writePath(workspaceRoot, path, "export_playwright_script");
+  const parent = resolved.substring(0, Math.max(resolved.lastIndexOf(pathSep), 0));
+  if (parent && !existsSync(parent)) mkdirSync(parent, { recursive: true });
+  writeFileSync(resolved, source, "utf8");
+  return { path: resolved, bytes: Buffer.byteLength(source, "utf8") };
+}
+
 /**
  * Capture + report — session report & the diagnostics store. The session report
  * + metrics rollups, the diagnostics note/search/report agent-feedback store,
  * and Playwright-script export. Registered through the shared `ToolHost` seam.
  */
 export function registerCaptureReportDiagnosticsTools(host: ToolHost): void {
-  const { z, register, gateCheck, entryFor, workspace, registry, diagnostics, targetFor } = host;
+  const {
+    z,
+    register,
+    gateCheck,
+    entryFor,
+    workspace,
+    registry,
+    diagnostics,
+    targetFor,
+    egressFor,
+  } = host;
 
   register(
     "export_session_report",
@@ -389,52 +413,40 @@ export function registerCaptureReportDiagnosticsTools(host: ToolHost): void {
           failure: { source: "browxai", hint: "start_recording before exporting" },
         });
       }
-      const lowered = lowerTraceToSpec(snap.name, snap.steps);
-      const check = parsePlaywrightSpec(lowered.source);
+      const egress = egressFor(e);
+      const maskedSnap = egress.maskDeep(snap);
+      const lowered = lowerTraceToSpec(maskedSnap.name, maskedSnap.steps);
+      const source = egress.maskDeep(lowered.source);
+      const check = parsePlaywrightSpec(source);
       if (!check.ok) {
         return jsonResultWithEstimate({
           ok: false,
           tool: "export_playwright_script",
           error: `generated spec failed the structural parse-check: ${check.reason}`,
-          source: lowered.source,
+          source,
           stats: lowered.stats,
         });
       }
-      let writtenPath: string | undefined;
-      let writtenBytes: number | undefined;
+      let written: { path: string; bytes: number } | undefined;
       if (path !== undefined) {
         try {
-          const resolved = writePath(workspace.root, path, "export_playwright_script");
-          // Ensure parent dir exists — same pattern dumpStorageState uses.
-          const parent = resolved.substring(0, Math.max(resolved.lastIndexOf(pathSep), 0));
-          if (parent && !existsSync(parent)) mkdirSync(parent, { recursive: true });
-          writeFileSync(resolved, lowered.source, "utf8");
-          writtenPath = resolved;
-          writtenBytes = Buffer.byteLength(lowered.source, "utf8");
+          written = writeExportedSpec(workspace.root, path, source);
         } catch (err) {
           return jsonResultWithEstimate({
             ok: false,
             tool: "export_playwright_script",
             error: err instanceof Error ? err.message : String(err),
-            source: lowered.source,
+            source,
             stats: lowered.stats,
           });
         }
       }
-      const body: {
-        ok: true;
-        name: string;
-        source: string;
-        stats: typeof lowered.stats;
-        path?: string;
-        bytes?: number;
-        tokensEstimate: number;
-      } = {
-        ok: true,
-        name: snap.name,
-        source: lowered.source,
+      const body = {
+        ok: true as const,
+        name: maskedSnap.name,
+        source,
         stats: lowered.stats,
-        ...(writtenPath ? { path: writtenPath, bytes: writtenBytes } : {}),
+        ...(written ? { path: written.path, bytes: written.bytes } : {}),
         tokensEstimate: 0,
       };
       body.tokensEstimate = estimateTokens(JSON.stringify(body));

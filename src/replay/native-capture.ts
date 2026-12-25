@@ -16,6 +16,7 @@
 //   - `native/secret-typed`: a blind secret fill, as its alias and app only.
 //   - `app/lifecycle`: session start/end and app lifecycle transitions.
 
+import { readFile } from "node:fs/promises";
 import { requireDesktop } from "../engine/session-desktop.js";
 import { requireNative } from "../engine/session-native.js";
 import type { DesktopSessionHandle, NativeSessionHandle } from "../engine/index.js";
@@ -489,4 +490,19 @@ export function mergeNativeIntoClosedLog(
     thinnedKeyframes += merged.extraThinned;
   }
   return { buffer, stats: { ...stats, events: totalEvents, counts }, thinnedKeyframes };
+}
+
+/** Merge retained native keyframes from an on-disk closed JSONL log only when
+ *  keyframes exist; otherwise returns without reading the file so browser
+ *  recordings stream straight from disk. */
+export async function mergeNativeFileIntoClosedLog(
+  jsonlPath: string,
+  stats: ReplayLogStats,
+  nativeSummary: NativeReplayFinalizeResult | undefined,
+  caps: { sizeCap?: number; eventCap?: number },
+): Promise<{ buffer?: Buffer; stats: ReplayLogStats; thinnedKeyframes: number }> {
+  if (!nativeSummary || nativeSummary.keyframes.length === 0) {
+    return { stats, thinnedKeyframes: nativeSummary?.thinnedKeyframes ?? 0 };
+  }
+  return mergeNativeIntoClosedLog(await readFile(jsonlPath), stats, nativeSummary, caps);
 }

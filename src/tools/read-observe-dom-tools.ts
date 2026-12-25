@@ -4,6 +4,7 @@ import { find } from "../page/find.js";
 import { listFrames, resolveFrameById, MAIN_FRAME_ID } from "../page/frames.js";
 import { textSearch } from "../page/text_search.js";
 import { withDeadline } from "../util/deadline.js";
+import { classifyFailure, failureResult, type FailureBody } from "../util/failure.js";
 import { estimateTokens } from "../util/tokens.js";
 import { SESSION_ARG } from "./schemas.js";
 import type { ToolHost, ToolResponse } from "./host.js";
@@ -15,8 +16,13 @@ type SessionEntry = Awaited<ReturnType<ToolHost["entryFor"]>>;
 type Session = SessionEntry["session"];
 type FrameTarget = ReturnType<typeof resolveFrameById>;
 
-/** Wrap a JSON-serialisable error object as a tool text-content response. */
-function jsonErrorContent(payload: Record<string, unknown>): ToolResponse {
+/** Wrap a JSON-serialisable error object as a tool text-content response,
+ *  attaching structured `failure: { source, hint }` when absent. */
+function jsonErrorContent(payload: FailureBody | Record<string, unknown>): ToolResponse {
+  const obj = payload as Record<string, unknown>;
+  if (obj.ok === false && typeof obj.error === "string" && obj.failure === undefined) {
+    return jsonResult({ ...obj, failure: classifyFailure(obj.error) });
+  }
   return jsonResult(payload);
 }
 
@@ -170,10 +176,7 @@ export function registerReadObserveDomTools(host: ToolHost): void {
           "snapshot",
         );
       } catch (err) {
-        return jsonErrorContent({
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        return jsonErrorContent(failureResult(err));
       }
       const { tree, stats, warnings } = composed;
       const { url, title } = await readSnapshotHeader(targetFor(e), isMainFrame, targetFrame);
@@ -306,11 +309,7 @@ export function registerReadObserveDomTools(host: ToolHost): void {
           "find",
         );
       } catch (err) {
-        return jsonErrorContent({
-          query,
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        return jsonErrorContent({ query, ...failureResult(err) });
       }
       // The recorder keeps the query and the locator the top candidate
       // resolved to — that pair is what a named locator lowers from on export.
@@ -431,11 +430,7 @@ export function registerReadObserveDomTools(host: ToolHost): void {
           "text_search",
         );
       } catch (err) {
-        return jsonResult({
-          query: text,
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        return jsonErrorContent({ query: text, ...failureResult(err) });
       }
       // egress masking — same posture as `find` (matches carry visible
       // text). The action-class catch-all so an `<input value=hunter2>`

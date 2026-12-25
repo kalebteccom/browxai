@@ -12,7 +12,12 @@
 import { randomUUID } from "node:crypto";
 import type { CDPSession, Page } from "playwright-core";
 import { openPageCdp } from "../util/cdp-open.js";
-import { teardownCall } from "../util/deadline.js";
+import {
+  DeadlineError,
+  POST_WIRE_PAGE_CALL_MS,
+  teardownCall,
+  withDeadline,
+} from "../util/deadline.js";
 import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 import {
@@ -69,15 +74,28 @@ function assertLoopback(endpoint: string): URL {
 // is non-fatal (bbox falls back to the un-clipped client rect).
 async function ensureViewport(cdp: CDPSession): Promise<void> {
   try {
-    const layout = (await cdp.send("Page.getLayoutMetrics").catch(() => null)) as {
+    const layout = (await withDeadline(
+      cdp.send("Page.getLayoutMetrics"),
+      POST_WIRE_PAGE_CALL_MS,
+      "byob-viewport-metrics",
+    ).catch((err) => {
+      if (err instanceof DeadlineError) {
+        log.warn("session.byob: timed out probing layout metrics; skipping viewport check");
+      }
+      return null;
+    })) as {
       layoutViewport?: { clientWidth: number; clientHeight: number };
     } | null;
     const lw = layout?.layoutViewport?.clientWidth ?? 0;
     const lh = layout?.layoutViewport?.clientHeight ?? 0;
-    const { result } = (await cdp.send("Runtime.evaluate", {
-      expression: "({ w: window.innerWidth || 0, h: window.innerHeight || 0 })",
-      returnByValue: true,
-    })) as { result: { value?: { w: number; h: number } } };
+    const { result } = (await withDeadline(
+      cdp.send("Runtime.evaluate", {
+        expression: "({ w: window.innerWidth || 0, h: window.innerHeight || 0 })",
+        returnByValue: true,
+      }),
+      POST_WIRE_PAGE_CALL_MS,
+      "byob-viewport-eval",
+    )) as { result: { value?: { w: number; h: number } } };
     const v = result.value ?? { w: 0, h: 0 };
     const goodLayout = lw > 0 && lh > 0;
     const goodWindow = v.w > 0 && v.h > 0;
@@ -86,18 +104,23 @@ async function ensureViewport(cdp: CDPSession): Promise<void> {
         layout: { lw, lh },
         window: v,
       });
-      await cdp
-        .send("Emulation.setDeviceMetricsOverride", {
+      await withDeadline(
+        cdp.send("Emulation.setDeviceMetricsOverride", {
           width: 1280,
           height: 800,
           deviceScaleFactor: 0,
           mobile: false,
-        })
-        .catch(() => undefined);
+        }),
+        POST_WIRE_PAGE_CALL_MS,
+        "byob-viewport-override",
+      ).catch(() => undefined);
     } else {
       log.info("session.byob: attached page viewport ok", { layout: { lw, lh }, window: v });
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof DeadlineError) {
+      log.warn("session.byob: timed out checking attached page viewport; skipping");
+    }
     /* not fatal — the bbox path falls back to un-clipped client rect when both probes fail */
   }
 }

@@ -135,3 +135,74 @@ describe("redactUrlForLog: a URL as a log line prints it", () => {
     expect(out).not.toMatch(/hunter2|tok-12345|frag-67890/);
   });
 });
+
+describe("sanitizeUrl / redactUrlForLog with preserveAssetFilename", () => {
+  const opts = { preserveAssetFilename: true };
+
+  it.each<[string, string, string]>([
+    [
+      "preserves hashed .js bundle filename",
+      "https://cdn.example.com/assets/chunk-a1b2c3d4e5f6.js",
+      "https://cdn.example.com/assets/chunk-a1b2c3d4e5f6.js",
+    ],
+    [
+      "preserves hashed .mjs bundle filename",
+      "https://cdn.example.com/assets/vendor-a1b2c3d4e5f67890.mjs",
+      "https://cdn.example.com/assets/vendor-a1b2c3d4e5f67890.mjs",
+    ],
+    [
+      "preserves hashed .cjs bundle filename",
+      "https://cdn.example.com/assets/runtime.a1b2c3d4e5f67890.cjs",
+      "https://cdn.example.com/assets/runtime.a1b2c3d4e5f67890.cjs",
+    ],
+    [
+      "preserves hashed .css bundle filename",
+      "https://cdn.example.com/assets/main.9f8e7d6c12345678.css",
+      "https://cdn.example.com/assets/main.9f8e7d6c12345678.css",
+    ],
+    [
+      "preserves hashed .wasm bundle filename",
+      "https://cdn.example.com/assets/engine.1234567890abcdef.wasm",
+      "https://cdn.example.com/assets/engine.1234567890abcdef.wasm",
+    ],
+    [
+      "preserves hashed .map sourcemap filename",
+      "https://cdn.example.com/assets/chunk-a1b2c3d4e5f6.js.map",
+      "https://cdn.example.com/assets/chunk-a1b2c3d4e5f6.js.map",
+    ],
+    [
+      "preserves pure content-hash filename with .js extension",
+      "https://cdn.example.com/assets/0123456789abcdef1234567890abcdef.js",
+      "https://cdn.example.com/assets/0123456789abcdef1234567890abcdef.js",
+    ],
+    [
+      "still redacts earlier path IDs, userinfo, query strings and fragments",
+      "https://user:secret@cdn.example.com/tenants/0a1b2c3d-1111-2222-3333-444455556666/users/12345/aB3xK9zQ1mN7pR2tV5wL/chunk-a1b2c3d4e5f6.js?token=xyz#frag", // trufflehog:ignore
+      "https://cdn.example.com/tenants/:id/users/:id/:id/chunk-a1b2c3d4e5f6.js?…#…",
+    ],
+    [
+      "still redacts non-final segments that happen to end with .js",
+      "https://cdn.example.com/chunk-a1b2c3d4e5f67890.js/profile",
+      "https://cdn.example.com/:id/profile",
+    ],
+    [
+      "still redacts non-asset opaque trailing filenames",
+      "https://cdn.example.com/exports/aB3xK9zQ1mN7pR2tV5wL.json",
+      "https://cdn.example.com/exports/:id",
+    ],
+    [
+      "still collapses blob: and data: URLs",
+      "blob:https://cdn.example.com/chunk-a1b2c3d4e5f6.js",
+      "blob:…",
+    ],
+  ])("%s", (_label, input, expected) => {
+    expect(sanitizeUrl(input, opts)).toBe(expected);
+    expect(redactUrlForLog(input, opts)).toBe(expected);
+  });
+
+  it("keeps default behavior unchanged when preserveAssetFilename is omitted", () => {
+    expect(sanitizeUrl("https://cdn.example.com/assets/chunk-a1b2c3d4e5f6.js")).toBe(
+      "https://cdn.example.com/assets/:id",
+    );
+  });
+});

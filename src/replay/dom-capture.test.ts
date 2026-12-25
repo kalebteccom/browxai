@@ -1,5 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import { runInNewContext } from "node:vm";
 import type { BrowserContext, Page } from "playwright-core";
+import { TEARDOWN_PAGE_CALL_MS } from "../util/deadline.js";
 import {
   DOM_EVENT_TYPE,
   DOM_PAYLOAD_VERSION,
@@ -11,6 +14,14 @@ import {
 
 type Binding = (source: { page?: Page }, payload: string) => unknown;
 
+interface FakePageHandle {
+  page: Page;
+  bindings: Map<string, Binding>;
+  initScripts: string[];
+  evaluated: string[];
+  emitPopup(popup: Page): void;
+}
+
 interface FakeContext {
   context: BrowserContext;
   bindings: Map<string, Binding>;
@@ -19,11 +30,40 @@ interface FakeContext {
 }
 
 function fakePage(url = "https://fixture.test/"): Page {
-  return {
-    evaluate: async () => undefined,
+  return fakePageHandle(url).page;
+}
+
+function fakePageHandle(url = "https://fixture.test/"): FakePageHandle {
+  const emitter = new EventEmitter();
+  const bindings = new Map<string, Binding>();
+  const initScripts: string[] = [];
+  const evaluated: string[] = [];
+  const page = {
+    evaluate: async (script: string) => {
+      evaluated.push(script);
+      return true;
+    },
+    exposeBinding: async (name: string, fn: Binding) => {
+      bindings.set(name, fn);
+    },
+    addInitScript: async (script: { content: string }) => {
+      initScripts.push(script.content);
+    },
+    on: (ev: string, fn: (...a: unknown[]) => void) => emitter.on(ev, fn),
+    off: (ev: string, fn: (...a: unknown[]) => void) => emitter.off(ev, fn),
+    once: (ev: string, fn: (...a: unknown[]) => void) => emitter.once(ev, fn),
     isClosed: () => false,
     url: () => url,
   } as unknown as Page;
+  return {
+    page,
+    bindings,
+    initScripts,
+    evaluated,
+    emitPopup(popup: Page) {
+      emitter.emit("popup", popup);
+    },
+  };
 }
 
 function fakeContext(pages: Page[] = [], exposeThrows = false): FakeContext {
@@ -200,6 +240,58 @@ describe("attachDomCapture — the emitted stream", () => {
     f.bindings.get("__browx_rrweb_emit")!({}, JSON.stringify({ type: 3, timestamp: 0 }));
     expect(out).toHaveLength(0);
   });
+
+  it("bounds stopRecorders on a stuck page while still stopping healthy siblings", async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectLate!: (err: Error) => void;
+      let stuckCalls = 0;
+      const stuckEval = vi.fn(() => {
+        stuckCalls += 1;
+        // First call is installInitScript; second call is stopRecorders hanging.
+        if (stuckCalls === 1) return Promise.resolve(undefined);
+        return new Promise<void>((_res, rej) => (rejectLate = rej));
+      });
+      const healthyEval = vi.fn(async () => undefined);
+      const stuckPage = {
+        evaluate: stuckEval,
+        isClosed: () => false,
+        url: () => "https://a.test/",
+      } as unknown as Page;
+      const healthyPage = {
+        evaluate: healthyEval,
+        isClosed: () => false,
+        url: () => "https://b.test/",
+      } as unknown as Page;
+      const f = fakeContext([stuckPage, healthyPage]);
+      const handle = await attachDomCapture(f.context, {
+        clockOrigin: 0,
+        onEvent: () => undefined,
+      });
+      healthyEval.mockClear();
+
+      let finished = false;
+      const detaching = handle.detach().then(() => {
+        finished = true;
+      });
+      await vi.advanceTimersByTimeAsync(TEARDOWN_PAGE_CALL_MS - 1);
+      expect(finished).toBe(false);
+      // Healthy sibling stopped concurrently without waiting behind the stuck page.
+      expect(healthyEval).toHaveBeenCalledOnce();
+      expect(stuckCalls).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await detaching;
+      expect(finished).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // A late rejection after the deadline must stay handled.
+      rejectLate(new Error("page crashed later"));
+      await Promise.resolve();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("attachDomCapture — targetId against a live context", () => {
@@ -264,5 +356,253 @@ describe("about:blank suppression", () => {
     emit({ page: fakePage("") }, snapshot);
 
     expect(out).toHaveLength(0);
+  });
+});
+
+describe("attachDomCapture: attached-mode page isolation", () => {
+  it("scopes binding, init scripts and evaluation strictly to scopePage and never touches sibling tabs or context", async () => {
+    const tabA = fakePageHandle("https://app.test/");
+    const tabB = fakePageHandle("https://sibling.example/");
+    const f = fakeContext([tabA.page, tabB.page]);
+    const out: Array<{ payload: unknown }> = [];
+
+    const handle = await attachDomCapture(f.context, {
+      clockOrigin: 0,
+      scopePage: tabA.page,
+      onEvent: (e) => out.push(e),
+    });
+
+    // Context-level hooks must NEVER run in attached mode.
+    expect(f.exposeCalls).toBe(0);
+    expect(f.initScripts).toHaveLength(0);
+    // Sibling tab B must be completely untouched.
+    expect(tabB.bindings.size).toBe(0);
+    expect(tabB.initScripts).toHaveLength(0);
+    expect(tabB.evaluated).toHaveLength(0);
+    // Owned tab A is wired.
+    expect(tabA.bindings.has("__browx_rrweb_emit")).toBe(true);
+    expect(tabA.initScripts).toHaveLength(1);
+    expect(tabA.evaluated).toHaveLength(1);
+
+    // Events from tab A land; events claiming tab B are dropped.
+    const emitA = tabA.bindings.get("__browx_rrweb_emit")!;
+    emitA(
+      { page: tabB.page },
+      JSON.stringify({ type: 3, data: { marker: "SIBLING" }, timestamp: 1 }),
+    );
+    emitA({ page: tabA.page }, JSON.stringify({ type: 3, data: { marker: "APP" }, timestamp: 2 }));
+
+    expect(out).toHaveLength(1);
+    expect(out[0]!.payload).toEqual({ type: 3, data: { marker: "APP" }, timestamp: 2 });
+
+    await handle.detach();
+    // Detach only stops tab A, never tab B.
+    expect(tabB.evaluated).toHaveLength(0);
+    expect(tabA.evaluated).toHaveLength(2);
+  });
+
+  it("keeps two attached sessions recording in the same context isolated from each other", async () => {
+    const tabA = fakePageHandle("https://a.test/");
+    const tabB = fakePageHandle("https://b.test/");
+    const f = fakeContext([tabA.page, tabB.page]);
+    const outA: unknown[] = [];
+    const outB: unknown[] = [];
+
+    const handleA = await attachDomCapture(f.context, {
+      clockOrigin: 0,
+      scopePage: tabA.page,
+      onEvent: (e) => outA.push(e.payload),
+    });
+    const handleB = await attachDomCapture(f.context, {
+      clockOrigin: 0,
+      scopePage: tabB.page,
+      onEvent: (e) => outB.push(e.payload),
+    });
+
+    tabA.bindings.get("__browx_rrweb_emit")!({ page: tabA.page }, JSON.stringify({ id: "A1" }));
+    tabB.bindings.get("__browx_rrweb_emit")!({ page: tabB.page }, JSON.stringify({ id: "B1" }));
+    expect(outA).toEqual([{ id: "A1" }]);
+    expect(outB).toEqual([{ id: "B1" }]);
+
+    // Detaching B must not stop A.
+    await handleB.detach();
+    tabA.bindings.get("__browx_rrweb_emit")!({ page: tabA.page }, JSON.stringify({ id: "A2" }));
+    tabB.bindings.get("__browx_rrweb_emit")!({ page: tabB.page }, JSON.stringify({ id: "B2" }));
+    expect(outA).toEqual([{ id: "A1" }, { id: "A2" }]);
+    expect(outB).toEqual([{ id: "B1" }]);
+    await handleA.detach();
+  });
+
+  it("captures popups and nested popups opened by scopePage without touching unrelated tabs", async () => {
+    const tabA = fakePageHandle("https://app.test/");
+    const popup = fakePageHandle("https://app.test/popup");
+    const nestedPopup = fakePageHandle("https://app.test/popup-child");
+    const tabB = fakePageHandle("https://mail.test/");
+    const f = fakeContext([tabA.page, tabB.page]);
+    const out: unknown[] = [];
+
+    const handle = await attachDomCapture(f.context, {
+      clockOrigin: 0,
+      scopePage: tabA.page,
+      onEvent: (e) => out.push(e.payload),
+    });
+    tabA.emitPopup(popup.page);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    popup.emitPopup(nestedPopup.page);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(popup.bindings.has("__browx_rrweb_emit")).toBe(true);
+    expect(nestedPopup.bindings.has("__browx_rrweb_emit")).toBe(true);
+    expect(tabB.bindings.size).toBe(0);
+    popup.bindings.get("__browx_rrweb_emit")!({ page: popup.page }, JSON.stringify({ id: "P1" }));
+    nestedPopup.bindings.get("__browx_rrweb_emit")!(
+      { page: nestedPopup.page },
+      JSON.stringify({ id: "P2" }),
+    );
+    expect(out).toEqual([{ id: "P1" }, { id: "P2" }]);
+    await handle.detach();
+    expect(nestedPopup.evaluated).toHaveLength(2);
+  });
+
+  it("does not stop a newer sink's recorder when an older handle on the same page detaches", async () => {
+    const tabA = fakePageHandle("https://app.test/");
+    const f = fakeContext([tabA.page]);
+    const out1: unknown[] = [];
+    const out2: unknown[] = [];
+
+    const h1 = await attachDomCapture(f.context, {
+      clockOrigin: 0,
+      scopePage: tabA.page,
+      onEvent: (e) => out1.push(e.payload),
+    });
+    const h2 = await attachDomCapture(f.context, {
+      clockOrigin: 0,
+      scopePage: tabA.page,
+      onEvent: (e) => out2.push(e.payload),
+    });
+    const evalsBeforeOldDetach = tabA.evaluated.length;
+    const initScriptsBeforeOldDetach = tabA.initScripts.length;
+
+    await h1.detach();
+
+    // h1 no longer owns tabA's attachment, so detaching h1 must not append a
+    // stop init script or evaluate a stopper against h2's live recorder.
+    expect(tabA.evaluated).toHaveLength(evalsBeforeOldDetach);
+    expect(tabA.initScripts).toHaveLength(initScriptsBeforeOldDetach);
+    tabA.bindings.get("__browx_rrweb_emit")!({ page: tabA.page }, JSON.stringify({ id: "H2" }));
+    expect(out1).toEqual([]);
+    expect(out2).toEqual([{ id: "H2" }]);
+
+    await h2.detach();
+    expect(tabA.evaluated).toHaveLength(evalsBeforeOldDetach + 1);
+  });
+});
+
+describe("attachDomCapture: re-recording maskSelectors and post-detach stop", () => {
+  it("starts synchronously at document_start and synchronously stops/restarts via configUpdateScript", async () => {
+    const pageA = fakePageHandle("https://app.test/");
+    const f = fakeContext([pageA.page]);
+
+    const h1 = await attachDomCapture(f.context, {
+      clockOrigin: 0,
+      onEvent: () => undefined,
+      maskSelectors: [".old"],
+    });
+    await h1.detach();
+
+    // Detach appends an active=false patch so future navigations do not keep rrweb running.
+    expect(f.initScripts.at(-1)).toContain("cfg.active = false");
+
+    const h2 = await attachDomCapture(f.context, {
+      clockOrigin: 0,
+      onEvent: () => undefined,
+      maskSelectors: [".secret"],
+    });
+
+    // Re-attach pushes a config update init script AND restarts rrweb on the open page.
+    expect(f.initScripts.at(-1)).toContain("cfg.active = true");
+    expect(f.initScripts.at(-1)).toContain('cfg.extra = ".secret"');
+    expect(pageA.evaluated.at(-1)).toContain('cfg.extra = ".secret"');
+
+    // Strip the real rrweb UMD bundle prefix so we test our starter/patch scripts against a fake rrweb.
+    const stripBundle = (s: string) => {
+      const idx = s.indexOf('var C = {"binding"');
+      return idx >= 0 ? `(function () {\n  ${s.slice(idx)}` : s;
+    };
+
+    interface RecorderInstance {
+      maskTextSelector: string | null;
+      stopped: boolean;
+      emit: (e: unknown) => void;
+    }
+
+    // Evaluate EACH init script synchronously in its own VM invocation,
+    // matching Chromium's Page.addScriptToEvaluateOnNewDocument at document_start.
+    const simulateNavigation = (scripts: string[], readyState: string) => {
+      const instances: RecorderInstance[] = [];
+      const emitted: string[] = [];
+      const fakeGlobal: Record<string, unknown> = {
+        __browx_rrweb_emit: (line: string) => emitted.push(line),
+        rrweb: {
+          record: (opts: { maskTextSelector: string | null; emit: (e: unknown) => void }) => {
+            const inst: RecorderInstance = {
+              maskTextSelector: opts.maskTextSelector,
+              stopped: false,
+              emit: opts.emit,
+            };
+            instances.push(inst);
+            return () => {
+              inst.stopped = true;
+            };
+          },
+        },
+      };
+      for (const script of scripts) {
+        runInNewContext(stripBundle(script), {
+          globalThis: fakeGlobal,
+          document: { readyState },
+          JSON,
+          setTimeout,
+        });
+      }
+      return { instances, emitted, fakeGlobal };
+    };
+
+    // 1. Fresh single starterScript at document_start (readyState === "loading")
+    //    must start synchronously BEFORE the page's first inline script runs.
+    const freshStart = simulateNavigation([f.initScripts[0]!], "loading");
+    expect(freshStart.fakeGlobal.__browx_rrweb_installed).toBe(true);
+    expect(freshStart.instances.map((i) => i.maskTextSelector)).toEqual([".old"]);
+    expect(freshStart.instances[0]!.stopped).toBe(false);
+
+    // 2. Full init script chain while h2 is active at document_start:
+    //    configUpdateScript synchronously stops ".old", invalidates its emit
+    //    via cfg.gen, and restarts with ".secret" before any page script runs.
+    for (const readyState of ["loading", "complete"]) {
+      const activeNav = simulateNavigation(f.initScripts, readyState);
+      expect(activeNav.fakeGlobal.__browx_rrweb_installed).toBe(true);
+      const activeInstances = activeNav.instances.filter((i) => !i.stopped);
+      expect(activeInstances.map((i) => i.maskTextSelector)).toEqual([".secret"]);
+      const stoppedOld = activeNav.instances.find((i) => i.maskTextSelector === ".old");
+      expect(stoppedOld?.stopped).toBe(true);
+      stoppedOld?.emit({ stale: true });
+      expect(activeNav.emitted).toEqual([]);
+      activeInstances[0]!.emit({ fresh: true });
+      expect(activeNav.emitted).toEqual([JSON.stringify({ fresh: true })]);
+    }
+
+    // 3. After detaching h2, configUpdateScript(false) synchronously stops every
+    //    started recorder, clears __browx_rrweb_installed, and drops any post-stop emit.
+    await h2.detach();
+    for (const readyState of ["loading", "complete"]) {
+      const detachedNav = simulateNavigation(f.initScripts, readyState);
+      expect(detachedNav.fakeGlobal.__browx_rrweb_installed).toBe(false);
+      expect(detachedNav.instances.filter((i) => !i.stopped)).toEqual([]);
+      for (const inst of detachedNav.instances) inst.emit({ leaked: true });
+      expect(detachedNav.emitted).toEqual([]);
+    }
   });
 });

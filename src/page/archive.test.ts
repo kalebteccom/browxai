@@ -2,8 +2,15 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { runInNewContext } from "node:vm";
 import { pageArchive, defaultArchivePath, type ArchivePage } from "./archive.js";
-import { assetFilename, MAX_EXPORT_RESOURCES } from "./archive-assets.js";
+import {
+  ARCHIVE_FETCH_CONCURRENCY,
+  MAX_EXPORT_RESOURCES,
+  SINGLE_FILE_HARD_MAX_MB,
+  assetFilename,
+  buildFetchScript,
+} from "./archive-assets.js";
 
 /** In-memory page stand-in. The discovery script returns whatever HTML +
  *  resources are programmed; per-URL fetch results are mapped by URL. The
@@ -428,5 +435,228 @@ describe("pageArchive with a reference over the rewrite cap", () => {
     expect([r.resourceCount, r.droppedCount]).toEqual([0, 1]);
     expect(r.warnings.some((w) => w.includes("left as remote references"))).toBe(false);
     expect(r.warnings).toContainEqual(expect.stringContaining("fetched but not inlined"));
+  });
+});
+
+describe("buildFetchScript: pre-buffer size caps (OOM defense)", () => {
+  const runFetchScript = async (
+    script: string,
+    fetchMock: (url: string, init?: { signal?: AbortSignal }) => Promise<unknown>,
+    btoaFn: (s: string) => string = (s) => Buffer.from(s, "binary").toString("base64"),
+  ): Promise<Record<string, unknown>> => {
+    const result = runInNewContext(script, {
+      fetch: fetchMock,
+      AbortController,
+      btoa: btoaFn,
+      Uint8Array,
+    }) as Promise<Record<string, unknown>>;
+    return await result;
+  };
+
+  it("aborts immediately on Content-Length exceeding maxBytes without reading body or calling btoa", async () => {
+    let cancelled = false;
+    let aborted = false;
+    let readCalled = false;
+    let btoaCalled = false;
+    const script = buildFetchScript("https://cdn.test/huge.bin", 1024);
+    const res = await runFetchScript(
+      script,
+      async (_u: string, init?: { signal?: AbortSignal }) => {
+        init?.signal?.addEventListener("abort", () => {
+          aborted = true;
+        });
+        return {
+          ok: true,
+          headers: {
+            get: (k: string) =>
+              k.toLowerCase() === "content-length"
+                ? String(120 * 1024 * 1024)
+                : "application/octet-stream",
+          },
+          body: {
+            cancel: async () => {
+              cancelled = true;
+            },
+            getReader: () => ({
+              read: async () => {
+                readCalled = true;
+                return { done: true, value: undefined };
+              },
+            }),
+          },
+        };
+      },
+      () => {
+        btoaCalled = true;
+        return "";
+      },
+    );
+
+    expect(res.ok).toBe(false);
+    expect(res.tooLarge).toBe(true);
+    expect(res.bytes).toBe(120 * 1024 * 1024);
+    expect(cancelled).toBe(true);
+    expect(aborted).toBe(true);
+    expect(readCalled).toBe(false);
+    expect(btoaCalled).toBe(false);
+  });
+
+  it("aborts streaming chunk accumulation as soon as total exceeds maxBytes when Content-Length is absent", async () => {
+    let chunksServed = 0;
+    let readerCancelled = false;
+    let aborted = false;
+    const script = buildFetchScript("https://cdn.test/stream.bin", 100);
+    const res = await runFetchScript(script, async (_u, init) => {
+      init?.signal?.addEventListener("abort", () => {
+        aborted = true;
+      });
+      return {
+        ok: true,
+        headers: { get: (k: string) => (k.toLowerCase() === "content-type" ? "image/png" : null) },
+        body: {
+          getReader: () => ({
+            read: async () => {
+              chunksServed += 1;
+              if (chunksServed <= 10) return { done: false, value: new Uint8Array(60).fill(65) };
+              return { done: true, value: undefined };
+            },
+            cancel: async () => {
+              readerCancelled = true;
+            },
+          }),
+        },
+      };
+    });
+
+    expect(res.ok).toBe(false);
+    expect(res.tooLarge).toBe(true);
+    expect(chunksServed).toBe(2); // 60 + 60 = 120 > 100; stopped before chunks 3..10
+    expect(readerCancelled).toBe(true);
+    expect(aborted).toBe(true);
+  });
+
+  it("succeeds and returns base64 when streamed bytes stay within maxBytes", async () => {
+    let sent = false;
+    const script = buildFetchScript("https://cdn.test/ok.txt", 100);
+    const res = await runFetchScript(script, async () => ({
+      ok: true,
+      headers: { get: (k: string) => (k.toLowerCase() === "content-type" ? "text/plain" : null) },
+      body: {
+        getReader: () => ({
+          read: async () => {
+            if (!sent) {
+              sent = true;
+              return { done: false, value: new Uint8Array(Buffer.from("hello")) };
+            }
+            return { done: true, value: undefined };
+          },
+          cancel: async () => undefined,
+        }),
+      },
+    }));
+
+    expect(res.ok).toBe(true);
+    expect(res.bytes).toBe(5);
+    expect(res.base64).toBe(Buffer.from("hello").toString("base64"));
+  });
+
+  it("fails closed without invoking fetch when maxBytes <= 0 or non-finite", async () => {
+    for (const badCap of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      let fetchCalled = false;
+      const script = buildFetchScript("https://cdn.test/blocked.bin", badCap);
+      const res = await runFetchScript(script, async () => {
+        fetchCalled = true;
+        return {
+          ok: true,
+          headers: { get: () => null },
+          arrayBuffer: async () => new ArrayBuffer(8),
+        };
+      });
+      expect(res.ok).toBe(false);
+      expect(res.tooLarge).toBe(true);
+      expect(fetchCalled).toBe(false);
+    }
+  });
+});
+
+describe("pageArchive: OOM bounds, streaming writes & single-file ceiling", () => {
+  it("counts page-side tooLarge oversize rejections in droppedCount and warnings", async () => {
+    const url = "https://cdn.test/120mb.bin";
+    const scripts: string[] = [];
+    const page: ArchivePage = {
+      async evaluate(expr: string): Promise<unknown> {
+        if (expr.includes("document.documentElement")) {
+          return {
+            html: `<img src="${url}">`,
+            baseUri: "https://cdn.test/",
+            resources: [{ url, kind: "image", rawRef: url }],
+          };
+        }
+        scripts.push(expr);
+        return {
+          ok: false,
+          tooLarge: true,
+          bytes: 120 * 1024 * 1024,
+          error: "resource exceeded size cap",
+        };
+      },
+    };
+    const r = await pageArchive(page, WS, "s1", { path: "oversize", format: "directory" });
+    expect(r.resourceCount).toBe(0);
+    expect(r.droppedCount).toBe(1);
+    expect(r.warnings.some((w) => w.includes("per-resource 50 MB cap"))).toBe(true);
+    expect(scripts[0]).toContain("var maxBytes = ");
+  });
+
+  it("enforces bounded concurrency and streams directory assets to disk per batch", async () => {
+    const count = ARCHIVE_FETCH_CONCURRENCY + 2;
+    const resources = Array.from({ length: count }, (_, i) => ({
+      url: `https://a.test/${i}.png`,
+      kind: "image" as const,
+      rawRef: `https://a.test/${i}.png`,
+    }));
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let sawFirstBatchOnDisk = false;
+    let evalIndex = 0;
+    const outDir = join(WS, "streamed");
+    const page: ArchivePage = {
+      async evaluate(expr: string): Promise<unknown> {
+        if (expr.includes("document.documentElement")) {
+          return {
+            html: resources.map((r) => `<img src="${r.url}">`).join(""),
+            baseUri: "https://a.test/",
+            resources,
+          };
+        }
+        const idx = evalIndex++;
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        if (idx >= ARCHIVE_FETCH_CONCURRENCY) {
+          const imagesDir = join(outDir, "assets", "images");
+          if (existsSync(imagesDir) && readdirSync(imagesDir).length >= ARCHIVE_FETCH_CONCURRENCY) {
+            sawFirstBatchOnDisk = true;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 5));
+        inFlight -= 1;
+        return { ok: true, base64: TINY_PNG_B64, contentType: "image/png" };
+      },
+    };
+    const r = await pageArchive(page, WS, "s1", { path: "streamed", format: "directory" });
+    expect(r.resourceCount).toBe(count);
+    expect(peakInFlight).toBeLessThanOrEqual(ARCHIVE_FETCH_CONCURRENCY);
+    expect(sawFirstBatchOnDisk).toBe(true);
+  });
+
+  it("rejects single-file maxSizeMb above the hard ceiling", async () => {
+    const page = fakePage({ html: "", resources: [], responses: {} });
+    await expect(
+      pageArchive(page, WS, "s1", {
+        path: "huge.html",
+        format: "single-file",
+        maxSizeMb: SINGLE_FILE_HARD_MAX_MB + 1,
+      }),
+    ).rejects.toThrow(/single-file/);
   });
 });

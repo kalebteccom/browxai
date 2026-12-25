@@ -16,7 +16,7 @@ import type { CDPSession } from "playwright-core";
 import { writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { PerfTracingState, type TraceEvent } from "./perf.js";
-import { captureBytesInFlight } from "../util/capture-limits.js";
+import { captureBytesInFlight, type CaptureBytesInFlight } from "../util/capture-limits.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
 
 /** Default categories for the focused trace — same set DevTools uses when
@@ -49,6 +49,7 @@ export interface LayoutThrashResult {
 
 export interface LayoutThrashOptions {
   durationMs?: number;
+  inFlight?: CaptureBytesInFlight;
 }
 
 const DEFAULT_DURATION_MS = 5_000;
@@ -74,18 +75,9 @@ export function defaultLayoutThrashPath(workspaceRoot: string, sessionId: string
   return join(workspaceRoot, "perf", `${safe}-layout-thrash-${ts}.json`);
 }
 
-/** Run a focused layout-thrash trace. Records for `durationMs`, parses the
- *  result, writes the raw events to `<workspace>/perf/...`, returns the
- *  aggregated finding. */
-/** Record a layout-thrash trace for `durationMs` and return its events. The page
- *  decides how many it emits, so they count against the trace byte limits. */
-async function collectTraceEvents(cdp: CDPSession, durationMs: number): Promise<TraceEvent[]> {
-  const trace = new PerfTracingState(captureBytesInFlight, "layout_thrash_trace");
-  await trace.start(cdp, { categories: LAYOUT_THRASH_CATEGORIES });
-  await new Promise<void>((res) => setTimeout(res, durationMs));
-  return (await trace.stop(cdp)).events;
-}
-
+/** Run a focused layout-thrash trace. Records for `durationMs`, holds the
+ *  global capture budget through JSON serialization and disk write, and
+ *  returns the aggregated finding. */
 export async function runLayoutThrashTrace(
   cdp: CDPSession,
   workspaceRoot: string,
@@ -93,41 +85,49 @@ export async function runLayoutThrashTrace(
   opts: LayoutThrashOptions = {},
 ): Promise<LayoutThrashResult> {
   const durationMs = clampDuration(opts.durationMs);
-  const events = await collectTraceEvents(cdp, durationMs);
+  const trace = new PerfTracingState(opts.inFlight ?? captureBytesInFlight, "layout_thrash_trace");
+  try {
+    await trace.start(cdp, { categories: LAYOUT_THRASH_CATEGORIES });
+    await new Promise<void>((res) => setTimeout(res, durationMs));
+    const events = (await trace.stop(cdp, true)).events;
 
-  // Write the raw trace events file (workspace-rooted) so the agent can
-  // re-open it in the DevTools Performance panel if desired.
-  const tracePath = defaultLayoutThrashPath(workspaceRoot, sessionId);
-  const resolved = resolveLayoutThrashPath(workspaceRoot, tracePath, "layout_thrash_trace");
-  const parent = dirname(resolved);
-  // ws.sub-style: ensure parent exists under workspace.root.
-  if (parent && !existsSync(parent)) mkdirSync(parent, { recursive: true });
-  // ws.root-rooted path — see resolveLayoutThrashPath above for the guard.
-  writeFileSync(
-    resolved,
-    JSON.stringify({
-      traceEvents: events,
-      metadata: {
-        source: "browxai",
-        sessionId,
-        categories: LAYOUT_THRASH_CATEGORIES,
-        durationMs,
-        eventCount: events.length,
-        capturedAt: new Date().toISOString(),
-        kind: "layout-thrash",
-      },
-    }),
-    "utf8",
-  );
+    // Write the raw trace events file (workspace-rooted) so the agent can
+    // re-open it in the DevTools Performance panel if desired.
+    const tracePath = defaultLayoutThrashPath(workspaceRoot, sessionId);
+    const resolved = resolveLayoutThrashPath(workspaceRoot, tracePath, "layout_thrash_trace");
+    const parent = dirname(resolved);
+    // ws.sub-style: ensure parent exists under workspace.root.
+    if (parent && !existsSync(parent)) mkdirSync(parent, { recursive: true });
+    // ws.root-rooted path: see resolveLayoutThrashPath above for the guard.
+    writeFileSync(
+      resolved,
+      JSON.stringify({
+        traceEvents: events,
+        metadata: {
+          source: "browxai",
+          sessionId,
+          categories: LAYOUT_THRASH_CATEGORIES,
+          durationMs,
+          eventCount: events.length,
+          capturedAt: new Date().toISOString(),
+          kind: "layout-thrash",
+        },
+      }),
+      "utf8",
+    );
 
-  const agg = aggregateLayoutThrash(events);
-  return {
-    forcedLayoutsCount: agg.forcedLayoutsCount,
-    layoutShiftsCount: agg.layoutShiftsCount,
-    eventsByOrigin: agg.eventsByOrigin,
-    tracePath: resolved,
-    durationMs,
-  };
+    const agg = aggregateLayoutThrash(events);
+    return {
+      forcedLayoutsCount: agg.forcedLayoutsCount,
+      layoutShiftsCount: agg.layoutShiftsCount,
+      eventsByOrigin: agg.eventsByOrigin,
+      tracePath: resolved,
+      durationMs,
+    };
+  } finally {
+    await trace.closeIfRunning(cdp).catch(() => undefined);
+    trace.releaseHeld();
+  }
 }
 
 function clampDuration(d?: number): number {

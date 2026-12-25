@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import type { Page } from "playwright-core";
+import { DeadlineError } from "../util/deadline.js";
 import {
   AttachLeaseTable,
   acquireTarget,
@@ -325,5 +326,74 @@ describe("acquireTarget on a source that cannot create targets", () => {
     await expect(
       acquireTarget(leases, creationlessSource(only), { sessionId: "two", endpoint: ep }),
     ).rejects.toThrow(/attach-target-creation-unavailable/);
+  });
+});
+
+describe("acquireTarget bounded list/create deadlines", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("times out a hung create(), unblocks the next attach, and closes any late page", async () => {
+    const leases = new AttachLeaseTable();
+    const ep = "http://127.0.0.1:9610";
+    let resolveLate!: (t: PoolTarget) => void;
+    const goodPage = fakePage();
+    let calls = 0;
+    const src: TargetSource = {
+      list: async () => [],
+      create: () => {
+        calls++;
+        if (calls === 1) {
+          return new Promise<PoolTarget>((r) => {
+            resolveLate = r;
+          });
+        }
+        return Promise.resolve(target("T-good", goodPage));
+      },
+    };
+
+    await expect(
+      acquireTarget(leases, src, { sessionId: "first", endpoint: ep, timeoutMs: 30 }),
+    ).rejects.toThrow(DeadlineError);
+
+    // Queue advanced cleanly: a subsequent attach succeeds immediately.
+    const second = await acquireTarget(leases, src, {
+      sessionId: "second",
+      endpoint: ep,
+      timeoutMs: 200,
+    });
+    expect(second.targetId).toBe("T-good");
+
+    // Late page from the timed-out create is closed automatically.
+    const latePage = fakePage();
+    resolveLate(target("T-late", latePage));
+    await vi.waitFor(() => expect(latePage.close).toHaveBeenCalledTimes(1));
+  });
+
+  it("times out a hung list() and lets a later attach proceed", async () => {
+    vi.stubEnv("BROWX_ATTACH_CLAIM_EXISTING", "1");
+    const leases = new AttachLeaseTable();
+    const ep = "http://127.0.0.1:9611";
+    let calls = 0;
+    const goodPage = fakePage();
+    const src: TargetSource = {
+      list: () => {
+        calls++;
+        if (calls === 1) return new Promise<PoolTarget[]>(() => undefined);
+        return Promise.resolve([target("T-ok", goodPage)]);
+      },
+    };
+
+    await expect(
+      acquireTarget(leases, src, { sessionId: "hung-list", endpoint: ep, timeoutMs: 30 }),
+    ).rejects.toThrow(DeadlineError);
+
+    const recovered = await acquireTarget(leases, src, {
+      sessionId: "ok-list",
+      endpoint: ep,
+      timeoutMs: 200,
+    });
+    expect(recovered.targetId).toBe("T-ok");
   });
 });

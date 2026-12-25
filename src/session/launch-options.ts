@@ -118,6 +118,69 @@ export function buildManagedLaunch(
   return { profileDir, options, chromiumArgs };
 }
 
+type DeathEmitter = {
+  on?: (event: string, listener: () => void) => unknown;
+  off?: (event: string, listener: () => void) => unknown;
+};
+
+/** Watch a Playwright browser and context for unexpected death
+ *  (`disconnected`, `close`) while `isClosed()` is false. Single-tab
+ *  `page.on("crash")` is intentionally NOT treated as whole-session death so
+ *  an app renderer crash does not mark the whole session dead. */
+function attachBrowserDeathWatch(
+  handles: { browser?: Browser; context: BrowserContext },
+  isClosed: () => boolean,
+): { onDead: (listener: (reason: string) => void) => () => void; dispose: () => void } {
+  const listeners = new Set<(reason: string) => void>();
+  let deadReason: string | undefined;
+  const trigger = (reason: string): void => {
+    if (isClosed() || deadReason !== undefined) return;
+    deadReason = reason;
+    for (const fn of [...listeners]) {
+      try {
+        fn(reason);
+      } catch {
+        /* listener errors must not break event dispatch */
+      }
+    }
+  };
+  const onDisconnected = (): void => trigger("browser disconnected");
+  const onContextClose = (): void => trigger("browser context closed");
+
+  const rawBrowser =
+    handles.browser ??
+    (typeof handles.context.browser === "function" ? handles.context.browser() : null);
+  const browser = rawBrowser as (Browser & DeathEmitter) | null;
+  const context = handles.context as BrowserContext & DeathEmitter;
+
+  const offs: Array<() => void> = [];
+  if (typeof browser?.on === "function") {
+    browser.on("disconnected", onDisconnected);
+    offs.push(() => void browser.off?.("disconnected", onDisconnected));
+  }
+  if (typeof context?.on === "function") {
+    context.on("close", onContextClose);
+    offs.push(() => void context.off?.("close", onContextClose));
+  }
+
+  return {
+    onDead: (listener) => {
+      if (deadReason !== undefined) {
+        listener(deadReason);
+        return () => undefined;
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    dispose: () => {
+      listeners.clear();
+      for (const off of offs.splice(0)) off();
+    },
+  };
+}
+
 /** Apply a managed session's post-launch storageState seeding (the persistent-mode
  *  clear-then-seed path) and build the `BrowserSession` object — verbatim from the
  *  managed factory's tail. */
@@ -145,6 +208,7 @@ export async function finalizeManagedSession(
     await orClose(context, () => context.setStorageState(storageState));
   }
   let closed = false;
+  const deathWatch = attachBrowserDeathWatch({ context }, () => closed);
   return {
     mode: "managed",
     ownsBrowser: true,
@@ -154,9 +218,11 @@ export async function finalizeManagedSession(
     // chromium mints a CDP session; firefox has none (`cdp` stays optional and
     // absent — consumers route through `requireCdp`, which refuses cleanly).
     ...(cdpHandle ? { cdp: () => cdpHandle } : {}),
+    onDead: deathWatch.onDead,
     close: async () => {
       if (closed) return;
       closed = true;
+      deathWatch.dispose();
       log.info("session.managed: closing");
       if (cdpHandle) await teardownCall(cdpHandle.detach());
       await context.close().catch(() => undefined);
@@ -239,6 +305,7 @@ export function finalizeIncognitoSession(
   const { browser, context, page } = handles;
   const cdpHandle = handles.cdp;
   let closed = false;
+  const deathWatch = attachBrowserDeathWatch({ browser, context }, () => closed);
   return {
     mode: "managed", // BrowserSession.mode is the coarse owned/not-owned axis;
     // the fine-grained "incognito" label lives on SessionEntry.mode. We own it.
@@ -247,9 +314,11 @@ export function finalizeIncognitoSession(
     page: () => page,
     // chromium mints a CDP session; firefox has none (`cdp` stays absent).
     ...(cdpHandle ? { cdp: () => cdpHandle } : {}),
+    onDead: deathWatch.onDead,
     close: async () => {
       if (closed) return;
       closed = true;
+      deathWatch.dispose();
       log.info("session.incognito: closing (ephemeral context + browser discarded)");
       if (cdpHandle) await teardownCall(cdpHandle.detach());
       await context.close().catch(() => undefined);

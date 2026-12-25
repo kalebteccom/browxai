@@ -163,44 +163,48 @@ export function registerDeepPerfTools(host: ToolHost): void {
       const fg = fileWriteGate(gateCheck, "perf_stop", "the trace file");
       if (fg) return fg;
       return jsonToolResult(async () => {
-        const r = await e.perf.stop(requireCdp(e.session));
-        if (r.notRunning) {
-          const body = {
+        const r = await e.perf.stop(requireCdp(e.session), true);
+        try {
+          if (r.notRunning) {
+            const body = {
+              ok: true,
+              notRunning: true,
+              hint: "No trace was running on this session, so there was nothing to stop. Call perf_start first to record one.",
+            };
+            return body;
+          }
+          const targetPath = path ?? defaultTracePath(workspace.root, e.id);
+          // `targetPath` is rooted at workspace.root by construction (defaultTracePath
+          // uses workspace.root; explicit `path` is enforced by resolvePerfTracePath
+          // inside writeTraceFile).
+          const written = writeTraceFile(
+            workspace.root,
+            targetPath,
+            r.events,
+            { categories: r.categories, sessionId: e.id, durationMs: r.durationMs },
+            "perf_stop",
+          );
+          // Tiny inline summary: agent can decide whether to spend tokens on
+          // perf_insights or move on. Doesn't reparse: we count event names only.
+          const summary = inlineCounts(r.events);
+          const body: Record<string, unknown> = {
             ok: true,
-            notRunning: true,
-            hint: "No trace was running on this session, so there was nothing to stop. Call perf_start first to record one.",
+            path: written.resolved,
+            bytes: written.bytes,
+            eventCount: r.events.length,
+            categories: r.categories,
+            durationMs: r.durationMs,
+            summary,
+            hint: "Call perf_insights({tracePath}) for structured long-tasks / layout-shifts / render-blocking / LCP / navigation-timing data.",
           };
+          if (e.mode === "attached") {
+            body.warning =
+              "BYOB / attached Chrome: the trace buffer on the human's Chrome has been released. The JSON file remains under $BROWX_WORKSPACE.";
+          }
           return body;
+        } finally {
+          e.perf.releaseHeld();
         }
-        const targetPath = path ?? defaultTracePath(workspace.root, e.id);
-        // `targetPath` is rooted at workspace.root by construction (defaultTracePath
-        // uses workspace.root; explicit `path` is enforced by resolvePerfTracePath
-        // inside writeTraceFile).
-        const written = writeTraceFile(
-          workspace.root,
-          targetPath,
-          r.events,
-          { categories: r.categories, sessionId: e.id, durationMs: r.durationMs },
-          "perf_stop",
-        );
-        // Tiny inline summary — agent can decide whether to spend tokens on
-        // perf_insights or move on. Doesn't reparse: we count event names only.
-        const summary = inlineCounts(r.events);
-        const body: Record<string, unknown> = {
-          ok: true,
-          path: written.resolved,
-          bytes: written.bytes,
-          eventCount: r.events.length,
-          categories: r.categories,
-          durationMs: r.durationMs,
-          summary,
-          hint: "Call perf_insights({tracePath}) for structured long-tasks / layout-shifts / render-blocking / LCP / navigation-timing data.",
-        };
-        if (e.mode === "attached") {
-          body.warning =
-            "BYOB / attached Chrome: the trace buffer on the human's Chrome has been released. The JSON file remains under $BROWX_WORKSPACE.";
-        }
-        return body;
       });
     },
   );
@@ -313,6 +317,7 @@ export function registerDeepPerfTools(host: ToolHost): void {
           categories: categories,
           durationMs,
           format,
+          secrets: e.secrets,
         });
         const body: Record<string, unknown> = {
           ok: true,

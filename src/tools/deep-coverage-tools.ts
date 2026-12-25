@@ -2,7 +2,7 @@ import { requireCdp } from "../engine/index.js";
 import { runLayoutThrashTrace } from "../page/layout-thrash.js";
 import { diffHeapSnapshots } from "../page/memory-diff.js";
 import {
-  takeHeapSnapshot,
+  captureHeapSnapshot,
   defaultHeapSnapshotPath,
   writeHeapSnapshotFile,
   readHeapSnapshotFile,
@@ -93,6 +93,8 @@ export function registerDeepCoverageTools(host: ToolHost): void {
           jsCoverage: r.jsCoverage,
           cssCoverage: r.cssCoverage,
           durationMs: r.durationMs,
+          ...(r.jsTruncated ? { jsTruncated: r.jsTruncated } : {}),
+          ...(r.cssTruncated ? { cssTruncated: r.cssTruncated } : {}),
         };
         return body;
       });
@@ -217,13 +219,9 @@ export function registerDeepCoverageTools(host: ToolHost): void {
       const fg = fileWriteGate(gateCheck, "heap_snapshot", "a heap snapshot file");
       if (fg) return fg;
       return jsonToolResult(async () => {
-        const snapshotJson = await takeHeapSnapshot(requireCdp(e.session));
         const targetPath = path ?? defaultHeapSnapshotPath(workspace.root, e.id);
-        const written = writeHeapSnapshotFile(
-          workspace.root,
-          targetPath,
-          snapshotJson,
-          "heap_snapshot",
+        const written = await captureHeapSnapshot(requireCdp(e.session), (snapshotJson) =>
+          writeHeapSnapshotFile(workspace.root, targetPath, snapshotJson, "heap_snapshot"),
         );
         const body: Record<string, unknown> = {
           ok: true,

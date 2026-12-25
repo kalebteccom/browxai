@@ -13,7 +13,7 @@ describe("chromeCandidates / findInstalledChrome", () => {
     expect(findInstalledChrome(() => false, "linux")).toBeUndefined();
   });
 
-  it("resolves ProgramFiles and LocalAppData case-insensitively on win32", () => {
+  it("resolves ProgramFiles and LocalAppData case-insensitively on win32 with msedge fallback", () => {
     const candidates = chromeCandidates("win32", {
       LocalAppData: "C:\\Users\\demo\\AppData\\Local",
       ProgramFiles: "C:\\Program Files",
@@ -23,7 +23,24 @@ describe("chromeCandidates / findInstalledChrome", () => {
       "C:\\Users\\demo\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
       "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
       "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+      "C:\\Users\\demo\\AppData\\Local\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
     ]);
+  });
+
+  it("prefers BROWX_CHROME_PATH over defaults and falls back to msedge.exe on win32", () => {
+    const env = {
+      browx_chrome_path: "D:\\Custom\\chrome.exe",
+      ProgramFiles: "C:\\Program Files",
+    };
+    expect(findInstalledChrome((p) => p === "D:\\Custom\\chrome.exe", "win32", env)).toBe(
+      "D:\\Custom\\chrome.exe",
+    );
+    const edgePath = "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe";
+    expect(
+      findInstalledChrome((p) => p === edgePath, "win32", { ProgramFiles: "C:\\Program Files" }),
+    ).toBe(edgePath);
   });
 });
 

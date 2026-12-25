@@ -60,20 +60,32 @@ export type {
   HeapRetainersQuery,
 } from "./heap-parse.js";
 
-/** Take a V8 heap snapshot on `cdp`. Returns the full snapshot JSON as a
- *  string (the format chrome://inspect's Memory tool consumes). Buffers
- *  `HeapProfiler.addHeapSnapshotChunk` events fired during
- *  `HeapProfiler.takeHeapSnapshot`. Detaches its listeners on return —
- *  no leak across calls.
- *
- *  The page decides its heap size, so the chunks are counted as they arrive.
- *  Past `maxBytes` the chunks are dropped, the rest of the stream is ignored,
- *  and the call throws once Chromium finishes: nothing is joined or written. */
-export async function takeHeapSnapshot(
+function heapOverLimitError(
+  over: "session" | "global",
+  maxBytes: number,
+  globalMaxBytes: number,
+): Error {
+  if (over === "global") {
+    return new Error(
+      `heap_snapshot: heap snapshots and traces running in this server together passed ${mib(globalMaxBytes)}, so the snapshot was discarded and nothing was written. Try again when the other captures finish.`,
+    );
+  }
+  return new Error(
+    `heap_snapshot: the snapshot passed the ${mib(maxBytes)} limit and was discarded, nothing was written. ` +
+      raiseHint(HEAP_SNAPSHOT_MAX_MB_ENV, MAX_CAPTURE_LIMITS_MB.heapSnapshot),
+  );
+}
+
+/** Take a V8 heap snapshot on `cdp` and hand the joined JSON string to
+ *  `consume` while holding the global capture budget through both the chunk
+ *  join (counted as an extra 1x reservation) and the consumer (disk write).
+ *  Always detaches its CDP listener and releases its reservation in `finally`. */
+export async function captureHeapSnapshot<T>(
   cdp: CDPSession,
+  consume: (snapshotJson: string) => T | Promise<T>,
   maxBytes: number = captureLimitsFrom().heapSnapshotBytes,
   inFlight: CaptureBytesInFlight = captureBytesInFlight,
-): Promise<string> {
+): Promise<T> {
   let chunks: string[] = [];
   let bytes = 0;
   let over: "session" | "global" | null = null;
@@ -91,25 +103,54 @@ export async function takeHeapSnapshot(
     chunks.push(e.chunk);
   };
   cdp.on("HeapProfiler.addHeapSnapshotChunk", onChunk);
+  let sendFailed = false;
   try {
-    // `reportProgress:false` — we don't need the progress events, just the
+    // `reportProgress:false`: we do not need progress events, just the
     // chunks. `captureNumericValue` is omitted; the default snapshot covers
-    // what a retainer query needs (we don't read primitive values).
+    // what a retainer query needs (we do not read primitive values).
     await cdp.send("HeapProfiler.takeHeapSnapshot", { reportProgress: false });
+  } catch (err) {
+    sendFailed = true;
+    throw err;
   } finally {
     cdp.off("HeapProfiler.addHeapSnapshotChunk", onChunk);
-    if (!over) inFlight.release(bytes);
+    if (sendFailed && !over) inFlight.release(bytes);
   }
-  if (over === "global") {
-    throw new Error(
-      `heap_snapshot: heap snapshots and traces running in this server together passed ${mib(inFlight.max)}, so the snapshot was discarded and nothing was written. Try again when the other captures finish.`,
-    );
+  if (over) throw heapOverLimitError(over, maxBytes, inFlight.max);
+
+  // Joining `chunks` into one string (and UTF-8 encoding it on write) holds a
+  // second copy in RAM, so count the join as an extra 1x while held.
+  let held = bytes;
+  if (bytes > 0) {
+    if (!inFlight.reserve(bytes)) {
+      chunks = [];
+      inFlight.release(held);
+      throw heapOverLimitError("global", maxBytes, inFlight.max);
+    }
+    held += bytes;
   }
-  if (over) {
-    throw new Error(
-      `heap_snapshot: the snapshot passed the ${mib(maxBytes)} limit and was discarded, nothing was written. ` +
-        raiseHint(HEAP_SNAPSHOT_MAX_MB_ENV, MAX_CAPTURE_LIMITS_MB.heapSnapshot),
-    );
+  try {
+    const joined = chunks.join("");
+    chunks = [];
+    return await consume(joined);
+  } finally {
+    inFlight.release(held);
   }
-  return chunks.join("");
+}
+
+/** Take a V8 heap snapshot on `cdp`. Returns the full snapshot JSON as a
+ *  string (the format chrome://inspect's Memory tool consumes). Buffers
+ *  `HeapProfiler.addHeapSnapshotChunk` events fired during
+ *  `HeapProfiler.takeHeapSnapshot`. Detaches its listeners on return with
+ *  no leak across calls.
+ *
+ *  The page decides its heap size, so the chunks are counted as they arrive.
+ *  Past `maxBytes` the chunks are dropped, the rest of the stream is ignored,
+ *  and the call throws once Chromium finishes: nothing is joined or written. */
+export async function takeHeapSnapshot(
+  cdp: CDPSession,
+  maxBytes: number = captureLimitsFrom().heapSnapshotBytes,
+  inFlight: CaptureBytesInFlight = captureBytesInFlight,
+): Promise<string> {
+  return captureHeapSnapshot(cdp, (snapshotJson) => snapshotJson, maxBytes, inFlight);
 }

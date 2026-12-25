@@ -32,6 +32,8 @@
 
 import type { CDPSession } from "playwright-core";
 import { DeadlineError, teardownCall, withDeadline } from "../util/deadline.js";
+import { redactUrlForLog } from "../util/url-sanitizer.js";
+import { capMasked, clipMasked, PLAIN_CUT, textCutFor, type TextCut } from "../util/frame-cap.js";
 
 /** Per-script JS coverage entry — one per Script URL the profiler observed. */
 export interface JsCoverageEntry {
@@ -67,6 +69,10 @@ export interface CoverageStopResult {
   jsCoverage: JsCoverageEntry[];
   cssCoverage: CssCoverageEntry[];
   durationMs: number;
+  /** Number of JS coverage entries omitted past `MAX_COVERAGE_ENTRIES`. */
+  jsTruncated?: number;
+  /** Number of CSS coverage entries omitted past `MAX_COVERAGE_ENTRIES`. */
+  cssTruncated?: number;
 }
 
 /** CDP Profiler.takePreciseCoverage response shape (only the fields we touch). */
@@ -94,6 +100,28 @@ interface CdpStyleSheetHeader {
 
 const MAX_DEAD_RANGES_PER_SCRIPT = 50;
 
+/** Max live `CSS.styleSheetAdded` headers kept in memory per session. */
+export const MAX_CSS_HEADERS = 10_000;
+
+/** Max JS or CSS entries returned by `coverage_stop`. */
+export const MAX_COVERAGE_ENTRIES = 2_000;
+
+/** Max characters kept for a single coverage script/stylesheet URL. */
+export const MAX_COVERAGE_URL_CHARS = 8 * 1024;
+
+/** The registry a coverage tracker masks URLs with. */
+type CoverageSecrets = Parameters<typeof textCutFor>[0];
+
+/** Mask, cap and redact a page-controlled script/stylesheet URL before storing
+ *  or returning it, while preserving hashed static bundle filenames. The
+ *  registered-value mask runs before each cut, so a value that crosses the cap
+ *  never leaves its head in the URL. */
+function sanitizeCoverageUrl(raw: string, cut: TextCut = PLAIN_CUT): string {
+  const capped = capMasked(raw, MAX_COVERAGE_URL_CHARS, cut.mask, cut.slack).payload;
+  const redacted = redactUrlForLog(capped, { preserveAssetFilename: true });
+  return clipMasked(redacted, MAX_COVERAGE_URL_CHARS, cut.mask);
+}
+
 /** How long the page may take to answer one coverage command. A page stuck in a loop
  *  never answers. */
 export const COVERAGE_ANSWER_MS = 10_000;
@@ -106,6 +134,10 @@ export function pageAnswer<T>(answer: Promise<T>): Promise<T> {
 /** Per-session coverage tracker. One instance per SessionEntry; the
  *  underlying CDP coverage is per-target. */
 export class CoverageTrackerState {
+  /** `secrets` is the session's registry. It is read on each use, so a value
+   *  registered after the tracker was built is masked too. */
+  constructor(private readonly secrets: CoverageSecrets = null) {}
+
   private running = false;
   private startedAt = 0;
   /** Snapshot of `getAllStyleSheets()` taken at `start` so `stop` can map
@@ -113,9 +145,16 @@ export class CoverageTrackerState {
   private cssHeaders: Map<string, CdpStyleSheetHeader> = new Map();
   /** CSS.styleSheetAdded event handler — kept for cleanup. */
   private onStyleSheetAdded: ((e: { header: CdpStyleSheetHeader }) => void) | null = null;
+  /** CSS.styleSheetRemoved event handler; keeps the header map bounded on dynamic pages. */
+  private onStyleSheetRemoved: ((e: { styleSheetId?: string }) => void) | null = null;
 
   isRunning(): boolean {
     return this.running;
+  }
+
+  /** Number of tracked stylesheet headers (exposed for bounded-resource tests). */
+  trackedStyleSheetCount(): number {
+    return this.cssHeaders.size;
   }
 
   /** Start both Profiler + CSS coverage on `cdp`. Returns `{restarted}` —
@@ -162,10 +201,27 @@ export class CoverageTrackerState {
     await enable("DOM");
     await enable("CSS");
     const onAdded = (e: { header: CdpStyleSheetHeader }) => {
-      if (e?.header?.styleSheetId) this.cssHeaders.set(e.header.styleSheetId, e.header);
+      const id = e?.header?.styleSheetId;
+      if (!id) return;
+      if (this.cssHeaders.size >= MAX_CSS_HEADERS && !this.cssHeaders.has(id)) return;
+      const sourceURL =
+        typeof e.header.sourceURL === "string"
+          ? sanitizeCoverageUrl(e.header.sourceURL, textCutFor(this.secrets))
+          : undefined;
+      const length = typeof e.header.length === "number" ? e.header.length : undefined;
+      this.cssHeaders.set(id, {
+        styleSheetId: id,
+        ...(sourceURL !== undefined ? { sourceURL } : {}),
+        ...(length !== undefined ? { length } : {}),
+      });
+    };
+    const onRemoved = (e: { styleSheetId?: string }) => {
+      if (e?.styleSheetId) this.cssHeaders.delete(e.styleSheetId);
     };
     cdp.on("CSS.styleSheetAdded", onAdded);
+    cdp.on("CSS.styleSheetRemoved", onRemoved);
     this.onStyleSheetAdded = onAdded;
+    this.onStyleSheetRemoved = onRemoved;
     await pageAnswer(cdp.send("CSS.startRuleUsageTracking"));
   }
 
@@ -190,10 +246,15 @@ export class CoverageTrackerState {
     } finally {
       await this.stopInternal(cdp);
     }
+    const cut = textCutFor(this.secrets);
+    const jsParsed = parseJsCoverageCapped(jsRaw.result ?? [], cut);
+    const cssParsed = parseCssCoverageCapped(cssRaw.ruleUsage ?? [], headers, cut);
     return {
-      jsCoverage: parseJsCoverage(jsRaw.result ?? []),
-      cssCoverage: parseCssCoverage(cssRaw.ruleUsage ?? [], headers),
+      jsCoverage: jsParsed.entries,
+      cssCoverage: cssParsed.entries,
       durationMs,
+      ...(jsParsed.truncated > 0 ? { jsTruncated: jsParsed.truncated } : {}),
+      ...(cssParsed.truncated > 0 ? { cssTruncated: cssParsed.truncated } : {}),
     };
   }
 
@@ -216,6 +277,14 @@ export class CoverageTrackerState {
         /* best-effort */
       }
       this.onStyleSheetAdded = null;
+    }
+    if (this.onStyleSheetRemoved) {
+      try {
+        cdp.off("CSS.styleSheetRemoved", this.onStyleSheetRemoved);
+      } catch {
+        /* best-effort */
+      }
+      this.onStyleSheetRemoved = null;
     }
     // One entry per stylesheet the page added, of no use once the run ends.
     this.cssHeaders = new Map();
@@ -291,9 +360,10 @@ function mergeRanges(ranges: Array<[number, number]>): Array<[number, number]> {
   return merged;
 }
 
-function parseScriptCoverage(s: CdpScriptCoverage): JsCoverageEntry | null {
-  const url = typeof s.url === "string" ? s.url : "";
-  if (!url) return null;
+function parseScriptCoverage(s: CdpScriptCoverage, cut: TextCut): JsCoverageEntry | null {
+  const rawUrl = typeof s.url === "string" ? s.url : "";
+  if (!rawUrl) return null;
+  const url = sanitizeCoverageUrl(rawUrl, cut);
   const total = scriptTotalSpan(s);
   const mergedDead = mergeRanges(collectDeadRanges(s));
   const deadBytes = mergedDead.reduce((sum, [s3, e3]) => sum + (e3 - s3), 0);
@@ -307,31 +377,55 @@ function parseScriptCoverage(s: CdpScriptCoverage): JsCoverageEntry | null {
   return entry;
 }
 
-export function parseJsCoverage(scripts: CdpScriptCoverage[]): JsCoverageEntry[] {
-  const out: JsCoverageEntry[] = [];
+function parseJsCoverageCapped(
+  scripts: CdpScriptCoverage[],
+  cut: TextCut,
+): {
+  entries: JsCoverageEntry[];
+  truncated: number;
+} {
+  const entries: JsCoverageEntry[] = [];
+  let truncated = 0;
   for (const s of scripts) {
-    const entry = parseScriptCoverage(s);
-    if (entry) out.push(entry);
+    if (typeof s.url !== "string" || !s.url) continue;
+    if (entries.length >= MAX_COVERAGE_ENTRIES) {
+      truncated += 1;
+      continue;
+    }
+    const entry = parseScriptCoverage(s, cut);
+    if (entry) entries.push(entry);
   }
-  return out;
+  return { entries, truncated };
 }
 
-/** Parse `CSS.stopRuleUsageTracking` output into per-stylesheet entries.
- *  Exported for unit tests against synthetic CDP payloads. */
-export function parseCssCoverage(
-  ruleUsage: CdpRuleUsage[],
-  headers: Map<string, CdpStyleSheetHeader>,
-): CssCoverageEntry[] {
-  // Group by styleSheetId. Each entry: url + total span + used+dead ranges.
-  const byId = new Map<
-    string,
-    { used: Array<[number, number]>; dead: Array<[number, number]>; maxEnd: number }
-  >();
+export function parseJsCoverage(
+  scripts: CdpScriptCoverage[],
+  cut: TextCut = PLAIN_CUT,
+): JsCoverageEntry[] {
+  return parseJsCoverageCapped(scripts, cut).entries;
+}
+
+type CssUsageGroup = {
+  used: Array<[number, number]>;
+  dead: Array<[number, number]>;
+  maxEnd: number;
+};
+
+function groupCssRuleUsage(ruleUsage: CdpRuleUsage[]): {
+  byId: Map<string, CssUsageGroup>;
+  truncated: number;
+} {
+  const byId = new Map<string, CssUsageGroup>();
+  const droppedIds = new Set<string>();
   for (const r of ruleUsage) {
     const id = r.styleSheetId;
     if (!id) continue;
     let g = byId.get(id);
     if (!g) {
+      if (byId.size >= MAX_COVERAGE_ENTRIES) {
+        droppedIds.add(id);
+        continue;
+      }
       g = { used: [], dead: [], maxEnd: 0 };
       byId.set(id, g);
     }
@@ -339,30 +433,55 @@ export function parseCssCoverage(
     if (r.used) g.used.push([r.startOffset, r.endOffset]);
     else g.dead.push([r.startOffset, r.endOffset]);
   }
-  const out: CssCoverageEntry[] = [];
-  for (const [id, g] of byId) {
-    const hdr = headers.get(id);
-    // Prefer the explicit header length when available; CDP sometimes
-    // reports 0 for inline stylesheets without sourceURL — fall back to
-    // the maxEnd observation from the rule-usage stream.
-    const total = hdr?.length && hdr.length > 0 ? hdr.length : g.maxEnd;
-    let usedBytes = 0;
-    for (const [s, e] of g.used) usedBytes += Math.max(0, e - s);
-    const usagePercent = total === 0 ? 100 : Math.round((usedBytes / total) * 10000) / 100;
-    const entry: CssCoverageEntry = {
-      url: hdr?.sourceURL || `inline:${id}`,
-      totalBytes: total,
-      usedBytes,
-      usedRules: g.used.length,
-      totalRules: g.used.length + g.dead.length,
-      usagePercent,
-    };
-    if (g.dead.length > 0) {
-      entry.deadRules = g.dead
-        .slice(0, MAX_DEAD_RANGES_PER_SCRIPT)
-        .map(([s, e]) => ({ start: s, end: e }));
-    }
-    out.push(entry);
+  return { byId, truncated: droppedIds.size };
+}
+
+function buildCssEntry(
+  id: string,
+  g: CssUsageGroup,
+  hdr: CdpStyleSheetHeader | undefined,
+  cut: TextCut,
+): CssCoverageEntry {
+  // Prefer the explicit header length when available; CDP sometimes reports 0
+  // for inline stylesheets without sourceURL, so fall back to maxEnd.
+  const total = hdr?.length && hdr.length > 0 ? hdr.length : g.maxEnd;
+  let usedBytes = 0;
+  for (const [s, e] of g.used) usedBytes += Math.max(0, e - s);
+  const usagePercent = total === 0 ? 100 : Math.round((usedBytes / total) * 10000) / 100;
+  const entry: CssCoverageEntry = {
+    url: sanitizeCoverageUrl(hdr?.sourceURL || `inline:${id}`, cut),
+    totalBytes: total,
+    usedBytes,
+    usedRules: g.used.length,
+    totalRules: g.used.length + g.dead.length,
+    usagePercent,
+  };
+  if (g.dead.length > 0) {
+    entry.deadRules = g.dead
+      .slice(0, MAX_DEAD_RANGES_PER_SCRIPT)
+      .map(([s, e]) => ({ start: s, end: e }));
   }
-  return out;
+  return entry;
+}
+
+/** Parse `CSS.stopRuleUsageTracking` output into per-stylesheet entries. */
+function parseCssCoverageCapped(
+  ruleUsage: CdpRuleUsage[],
+  headers: Map<string, CdpStyleSheetHeader>,
+  cut: TextCut,
+): { entries: CssCoverageEntry[]; truncated: number } {
+  const { byId, truncated } = groupCssRuleUsage(ruleUsage);
+  const entries: CssCoverageEntry[] = [];
+  for (const [id, g] of byId) {
+    entries.push(buildCssEntry(id, g, headers.get(id), cut));
+  }
+  return { entries, truncated };
+}
+
+export function parseCssCoverage(
+  ruleUsage: CdpRuleUsage[],
+  headers: Map<string, CdpStyleSheetHeader>,
+  cut: TextCut = PLAIN_CUT,
+): CssCoverageEntry[] {
+  return parseCssCoverageCapped(ruleUsage, headers, cut).entries;
 }

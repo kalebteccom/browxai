@@ -230,3 +230,293 @@ describe("a page that replaced __browxWs", () => {
     ]);
   });
 });
+
+interface FakeSocketInstance {
+  url: string;
+  readyState: number;
+  sent: unknown[];
+  addEventListener: (type: string, fn: unknown, opts?: unknown) => void;
+  removeEventListener: (type: string, fn: unknown, opts?: unknown) => void;
+  onmessage: ((ev: MessageEvent) => void) | null;
+  _emitNativeMessage: (ev: MessageEvent) => void;
+}
+
+function createWsSandbox(scripts: string[]) {
+  const createdSockets: FakeSocketInstance[] = [];
+  const microtasks: Array<() => void> = [];
+
+  class FakeNativeWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSING = 2;
+    static CLOSED = 3;
+    readonly url: string;
+    readyState = 1;
+    sent: unknown[] = [];
+    private nativeListeners = new Map<string, Array<(ev: unknown) => void>>();
+
+    constructor(url: string) {
+      this.url = url;
+      createdSockets.push(this as unknown as FakeSocketInstance);
+    }
+
+    send(data: unknown): void {
+      this.sent.push(data);
+    }
+
+    addEventListener(type: string, fn: (ev: unknown) => void): void {
+      const list = this.nativeListeners.get(type) ?? [];
+      list.push(fn);
+      this.nativeListeners.set(type, list);
+    }
+
+    removeEventListener(type: string, fn: (ev: unknown) => void): void {
+      const list = this.nativeListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+
+    _emitNativeMessage(ev: MessageEvent): void {
+      for (const fn of [...(this.nativeListeners.get("message") ?? [])]) {
+        fn(ev);
+      }
+    }
+  }
+
+  const win: Record<string, unknown> = {
+    WebSocket: FakeNativeWebSocket,
+    MessageEvent,
+    Map,
+    RegExp,
+    Array,
+    Object,
+    Promise,
+    queueMicrotask: (fn: () => void) => {
+      microtasks.push(fn);
+    },
+  };
+  win.window = win;
+  win.globalThis = win;
+
+  for (const script of scripts) {
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const run = new Function("sandbox", `with (sandbox) { ${script} }`);
+    run(win);
+  }
+
+  return {
+    window: win,
+    createdSockets,
+    microtasks,
+    newSocket: (url: string): FakeSocketInstance => {
+      const Ctor = win.WebSocket as new (u: string) => FakeSocketInstance;
+      return new Ctor(url);
+    },
+  };
+}
+
+describe("WS_PAGE_SCRIPT EventTarget semantics", () => {
+  it("constructs like the native WebSocket: a subclass keeps its prototype, a call without new throws", () => {
+    const { window, createdSockets } = createWsSandbox([WS_PAGE_SCRIPT]);
+    const Ctor = window.WebSocket as new (u: string) => object;
+    class Sub extends Ctor {
+      tag(): string {
+        return "sub";
+      }
+    }
+    const sub = new Sub("wss://a.test/");
+    expect(sub).toBeInstanceOf(Sub);
+    expect(sub.tag()).toBe("sub");
+    expect(createdSockets).toHaveLength(1);
+    expect(() => (window.WebSocket as (u: string) => unknown)("wss://a.test/")).toThrow(TypeError);
+  });
+
+  it("honors { once: true }, { signal }, deduplication, and preserves origin and lastEventId", () => {
+    const sb = createWsSandbox([WS_PAGE_SCRIPT]);
+    const sock = sb.newSocket("wss://chat.example/room");
+
+    const onceSeen: MessageEvent[] = [];
+    const onceFn = (ev: MessageEvent) => onceSeen.push(ev);
+    sock.addEventListener("message", onceFn, { once: true });
+    // Duplicate registration of same (listener, capture) must be ignored.
+    sock.addEventListener("message", onceFn, { once: true });
+
+    const abortCtrl = new AbortController();
+    const signalSeen: string[] = [];
+    sock.addEventListener("message", (ev: MessageEvent) => signalSeen.push(String(ev.data)), {
+      signal: abortCtrl.signal,
+    });
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const neverCalled = vi.fn();
+    sock.addEventListener("message", neverCalled, { signal: preAborted.signal });
+
+    const dupSeen: string[] = [];
+    const dupFn = (ev: MessageEvent) => dupSeen.push(String(ev.data));
+    sock.addEventListener("message", dupFn);
+    sock.addEventListener("message", dupFn);
+
+    const ev1 = new MessageEvent("message", {
+      data: "first",
+      origin: "wss://chat.example",
+      lastEventId: "evt-1",
+    });
+    Object.defineProperty(ev1, "target", { value: sock });
+    sock._emitNativeMessage(ev1);
+
+    abortCtrl.abort();
+    const ev2 = new MessageEvent("message", {
+      data: "second",
+      origin: "wss://chat.example",
+      lastEventId: "evt-2",
+    });
+    Object.defineProperty(ev2, "target", { value: sock });
+    sock._emitNativeMessage(ev2);
+
+    expect(onceSeen).toHaveLength(1);
+    expect(onceSeen[0]!.data).toBe("first");
+    expect(onceSeen[0]!.origin).toBe("wss://chat.example");
+    expect(onceSeen[0]!.lastEventId).toBe("evt-1");
+    expect(onceSeen[0]!.target).toBe(sock);
+    expect(signalSeen).toEqual(["first"]);
+    expect(neverCalled).not.toHaveBeenCalled();
+    expect(dupSeen).toEqual(["first", "second"]);
+  });
+
+  it("preserves origin, lastEventId, and target on replace interceptors", () => {
+    const sb = createWsSandbox([WS_PAGE_SCRIPT]);
+    const api = sb.window.__browxWs as {
+      intercept: (p: string, m: string, r: string | null) => void;
+    };
+    api.intercept("wss://chat.example/**", "replace", "rewritten");
+    const sock = sb.newSocket("wss://chat.example/room");
+
+    const received: MessageEvent[] = [];
+    sock.addEventListener("message", (ev: MessageEvent) => received.push(ev));
+
+    const orig = new MessageEvent("message", {
+      data: "original",
+      origin: "wss://chat.example",
+      lastEventId: "evt-42",
+    });
+    sock._emitNativeMessage(orig);
+
+    expect(received).toHaveLength(1);
+    expect(received[0]!.data).toBe("rewritten");
+    expect(received[0]!.origin).toBe("wss://chat.example");
+    expect(received[0]!.lastEventId).toBe("evt-42");
+    expect(received[0]!.target).toBe(sock);
+    expect(received[0]!.currentTarget).toBe(sock);
+  });
+
+  it("rethrows listener exceptions asynchronously via queueMicrotask without blocking sibling listeners", () => {
+    const sb = createWsSandbox([WS_PAGE_SCRIPT]);
+    const sock = sb.newSocket("wss://chat.example/room");
+
+    const afterThrow = vi.fn();
+    const boom = new Error("listener boom");
+    sock.addEventListener("message", () => {
+      throw boom;
+    });
+    sock.addEventListener("message", afterThrow);
+
+    const ev = new MessageEvent("message", { data: "hello" });
+    expect(() => sock._emitNativeMessage(ev)).not.toThrow();
+    expect(afterThrow).toHaveBeenCalledTimes(1);
+    expect(sb.microtasks).toHaveLength(1);
+    expect(() => sb.microtasks[0]!()).toThrow(boom);
+  });
+});
+
+describe("WsInteractiveRegistry navigation persistence and scoping", () => {
+  function disposablePage() {
+    const activeScripts: Array<{ id: number; content: string; disposed: boolean }> = [];
+    let nextId = 1;
+    const ctx = {
+      addInitScript: vi.fn(async ({ content }: { content: string }) => {
+        const rec = { id: nextId++, content, disposed: false };
+        activeScripts.push(rec);
+        return {
+          dispose: async () => {
+            rec.disposed = true;
+          },
+        };
+      }),
+      pages: () => [page],
+    };
+    const page = {
+      context: () => ctx,
+      evaluate: vi.fn(async () => undefined),
+      addInitScript: vi.fn(async ({ content }: { content: string }) => {
+        const rec = { id: nextId++, content, disposed: false };
+        activeScripts.push(rec);
+        return {
+          dispose: async () => {
+            rec.disposed = true;
+          },
+        };
+      }),
+    };
+    return {
+      page: page as unknown as Parameters<WsInteractiveRegistry["send"]>[0],
+      ctx,
+      liveScripts: () => activeScripts.filter((s) => !s.disposed).map((s) => s.content),
+    };
+  }
+
+  it("seeds active interceptors across reloads via keyed init script and clears them on removeInterceptor", async () => {
+    const reg = new WsInteractiveRegistry();
+    const f = disposablePage();
+
+    await reg.addInterceptor(f.page, { pattern: "wss://app.example/**", response: "drop" });
+    // Simulate a full reload into a fresh document executing only live init scripts.
+    const reloaded = createWsSandbox(f.liveScripts());
+    const sock1 = reloaded.newSocket("wss://app.example/feed");
+    const received1: unknown[] = [];
+    sock1.addEventListener("message", (ev: MessageEvent) => received1.push(ev.data));
+    sock1._emitNativeMessage(new MessageEvent("message", { data: "should-drop" }));
+    expect(received1).toEqual([]);
+
+    // Remove the interceptor and reload again: messages now flow through.
+    await reg.removeInterceptor(f.page, { pattern: "wss://app.example/**" });
+    const reloaded2 = createWsSandbox(f.liveScripts());
+    const sock2 = reloaded2.newSocket("wss://app.example/feed");
+    const received2: unknown[] = [];
+    sock2.addEventListener("message", (ev: MessageEvent) => received2.push(ev.data));
+    sock2._emitNativeMessage(new MessageEvent("message", { data: "flows-through" }));
+    expect(received2).toEqual(["flows-through"]);
+  });
+
+  it("scopes attached-mode installs strictly to scopePage and does not touch sibling tabs", async () => {
+    const reg = new WsInteractiveRegistry();
+    const siblingEval = vi.fn(async () => undefined);
+    const ctxAddInit = vi.fn(async () => undefined);
+    const pageAddInit = vi.fn(async () => undefined);
+    const pageEval = vi.fn(async () => undefined);
+    const sibling = { evaluate: siblingEval };
+    const ctx = { addInitScript: ctxAddInit, pages: () => [page, sibling] };
+    const page = { context: () => ctx, addInitScript: pageAddInit, evaluate: pageEval };
+
+    await reg.addInterceptor(
+      page as never,
+      { pattern: "wss://scoped.example/**", response: "drop" },
+      { scopePage: page as never },
+    );
+
+    expect(ctxAddInit).not.toHaveBeenCalled();
+    expect(siblingEval).not.toHaveBeenCalled();
+    expect(pageAddInit).toHaveBeenCalled();
+    expect(pageEval).toHaveBeenCalled();
+  });
+
+  it("removeInterceptor is a no-op without installing when no interceptors were added", async () => {
+    const reg = new WsInteractiveRegistry();
+    const f = fakePage();
+    const r = await reg.removeInterceptor(f.page, {});
+    expect(r).toEqual({ removed: [], active: [] });
+    expect(f.initScripts).toHaveLength(0);
+    expect(f.evaluates).toHaveLength(0);
+  });
+});

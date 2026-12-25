@@ -8,26 +8,37 @@ import { join, win32 } from "node:path";
 import { backgroundThrottlingArgs } from "../session/launch-options.js";
 import { getEnvValue } from "../util/win32-fs.js";
 
-/** Where Google Chrome installs by default, in lookup order, for `platform`. */
+/** Where Google Chrome (or Edge fallback on Windows) installs by default, in
+ *  lookup order, for `platform`. Honors `BROWX_CHROME_PATH` first when set. */
 export function chromeCandidates(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): string[] {
+  const override = getEnvValue(env, "BROWX_CHROME_PATH", platform)?.trim();
+  const prefix = override ? [override] : [];
   if (platform === "darwin") {
     const app = "Google Chrome.app/Contents/MacOS/Google Chrome";
-    return [join("/Applications", app), join(home, "Applications", app)];
+    return [...prefix, join("/Applications", app), join(home, "Applications", app)];
   }
   if (platform === "win32") {
-    return [
+    const roots = [
       getEnvValue(env, "LOCALAPPDATA", "win32"),
       getEnvValue(env, "PROGRAMFILES", "win32"),
       getEnvValue(env, "PROGRAMFILES(X86)", "win32"),
-    ]
-      .filter((root): root is string => Boolean(root))
-      .map((root) => win32.join(root, "Google", "Chrome", "Application", "chrome.exe"));
+    ].filter((root): root is string => Boolean(root));
+    return [
+      ...prefix,
+      ...roots.map((root) => win32.join(root, "Google", "Chrome", "Application", "chrome.exe")),
+      ...roots.map((root) => win32.join(root, "Microsoft", "Edge", "Application", "msedge.exe")),
+    ];
   }
-  return ["/opt/google/chrome/chrome", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"];
+  return [
+    ...prefix,
+    "/opt/google/chrome/chrome",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+  ];
 }
 
 /** The installed Google Chrome executable, or undefined when there is none. */

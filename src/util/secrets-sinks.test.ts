@@ -4,10 +4,15 @@
 // URL-sanitiser boundary.
 
 import { afterEach, describe, it, expect, vi } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
 import { SecretRegistry } from "./secrets.js";
 import { EgressSanitiser } from "./egress-sanitiser.js";
 import { ConsoleBuffer } from "../page/console.js";
 import { NetworkBuffer, NetworkTap, WsBuffer, fetchResponseBody } from "../page/network.js";
+import { Recorder } from "../page/recording.js";
 import {
   capRegions,
   RESULT_MAX_TEXT_CHARS,
@@ -19,8 +24,9 @@ import { WS_MAX_EVENT_NAME_CHARS } from "./endpoint-urls.js";
 import { verifyPredicate } from "../page/verify.js";
 import { maskToolResponse } from "../tools/host-egress-mask.js";
 import { cacheEntryForCaps } from "../tools/storage-caches-tools.js";
+import { registerCaptureReportDiagnosticsTools } from "../tools/capture-report-diagnostics-tools.js";
 import { buildHost, type HostDeps } from "../tools/host-build.js";
-import type { ToolResponse } from "../tools/host.js";
+import type { ToolHost, ToolResponse } from "../tools/host.js";
 import { BrowxBridge } from "../helper/bridge.js";
 import { controlSpec } from "../tools/await-human-control.js";
 
@@ -955,5 +961,53 @@ describe("sink: await_human in-page control, prompt and choices masking", () => 
     expect(spec.prompt).toBe("paste <TOKEN> into the box");
     expect(spec.choices).toEqual(["use <TOKEN>", "skip"]);
     expect(JSON.stringify(spec)).not.toContain("tok-xyz");
+  });
+});
+
+describe("sink: export_playwright_script disk write redaction", () => {
+  it("redacts registered secrets before writing the exported spec to disk", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "browx-secrets-export-"));
+    try {
+      const secrets = new SecretRegistry();
+      secrets.register({ name: "TOKEN", value: "tok-export-secret-999" });
+
+      const rec = new Recorder();
+      rec.start("flow-tok-export-secret-999");
+      rec.record(
+        { type: "fill", ref: "e1", value: "tok-export-secret-999" },
+        "https://app.example/tok-export-secret-999",
+        { selectorHint: '[data-testid="tok"]', stability: "high" },
+      );
+
+      const handlers = new Map<string, (args: Record<string, unknown>) => Promise<ToolResponse>>();
+      const host = {
+        z,
+        register: (
+          name: string,
+          _def: unknown,
+          fn: (args: Record<string, unknown>) => Promise<ToolResponse>,
+        ) => {
+          handlers.set(name, fn);
+        },
+        gateCheck: () => null,
+        entryFor: async () => ({ id: "s1", recorder: rec, secrets }),
+        workspace: { root: workspace, sub: (n: string) => join(workspace, n) },
+        registry: { list: () => [], peek: () => undefined },
+        diagnostics: { write: () => undefined, readAll: () => [] },
+        targetFor: () => ({ url: async () => "https://app.example/" }),
+        egressFor: () => new EgressSanitiser(secrets),
+      } as unknown as ToolHost;
+
+      registerCaptureReportDiagnosticsTools(host);
+      const res = await handlers.get("export_playwright_script")!({ path: "specs/masked.spec.ts" });
+      const text = (res.content[0] as { text: string }).text;
+      expect(text).not.toContain("tok-export-secret-999");
+
+      const onDisk = readFileSync(join(workspace, "specs", "masked.spec.ts"), "utf8");
+      expect(onDisk).not.toContain("tok-export-secret-999");
+      expect(onDisk).toContain("<TOKEN>");
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
   });
 });

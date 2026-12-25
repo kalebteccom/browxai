@@ -7,9 +7,11 @@ import {
   validateScheduleArgs,
   defaultScheduleDir,
   MAX_CAPTURES_PER_CALL,
+  MAX_DURATION_MS,
   type ScheduleClock,
   type SnapFn,
 } from "./screenshot-schedule.js";
+import { SessionRegistry, type SessionEntry } from "../session/registry.js";
 
 let WS: string;
 beforeEach(() => {
@@ -70,8 +72,27 @@ describe("validateScheduleArgs", () => {
       args: { everyMs: 500, durationMs: 100 },
       error: /durationMs/,
     },
+    {
+      name: "durationMs above MAX_DURATION_MS",
+      args: { everyMs: 500, durationMs: MAX_DURATION_MS + 1 },
+      error: /durationMs/,
+    },
+    {
+      name: "count * everyMs exceeding MAX_DURATION_MS (1000 * 60_000ms)",
+      args: { everyMs: 60_000, count: 1000 },
+      error: /MAX_DURATION_MS/,
+    },
+    {
+      name: "count * everyMs just above MAX_DURATION_MS (61 * 60_000ms)",
+      args: { everyMs: 60_000, count: 61 },
+      error: /MAX_DURATION_MS/,
+    },
   ])("rejects $name", ({ args, error }) => {
     expect(() => validateScheduleArgs({ ...args, intoDir: "x" })).toThrow(error);
+  });
+
+  it("accepts count * everyMs right at MAX_DURATION_MS (60 * 60_000ms)", () => {
+    expect(() => validateScheduleArgs({ everyMs: 60_000, count: 60, intoDir: "x" })).not.toThrow();
   });
 });
 
@@ -182,6 +203,64 @@ describe("runSchedule — error & safety paths", () => {
   });
 });
 
+describe("runSchedule: abort on session close / deadline", () => {
+  it("stops immediately mid-run when AbortSignal fires and makes no further snap calls", async () => {
+    const ac = new AbortController();
+    let calls = 0;
+    const snap: SnapFn = () => {
+      calls += 1;
+      if (calls === 2) ac.abort();
+      return Promise.resolve(fakePng(calls));
+    };
+    const r = await runSchedule(
+      snap,
+      { everyMs: 200, count: 10, intoDir: "shots/abort-mid" },
+      WS,
+      virtualClock(),
+      ac.signal,
+    );
+    expect(calls).toBe(2);
+    // Capture #2 aborted before disk write, so only capture #1 landed.
+    expect(r.count).toBe(1);
+    expect(r.warnings.some((w) => /aborted/.test(w))).toBe(true);
+  });
+
+  it("wakes from sleep and stops when SessionRegistry closes the session", async () => {
+    let calls = 0;
+    const snap: SnapFn = () => {
+      calls += 1;
+      return Promise.resolve(fakePng(calls));
+    };
+    const registry = new SessionRegistry(
+      async (id) =>
+        ({
+          id,
+          permission: { current: () => ({ mode: "raise" }) },
+          notification: { current: () => ({ mode: "allow" }) },
+          fsPicker: { current: () => ({ mode: "raise" }) },
+          video: { active: false },
+          session: {},
+        }) as unknown as SessionEntry,
+      async () => undefined,
+    );
+    const entry = await registry.get("s-sched");
+    const running = runSchedule(
+      snap,
+      { everyMs: 60_000, count: 50, intoDir: "shots/close-stop" },
+      WS,
+      undefined,
+      entry.closeSignal,
+    );
+    // Wait for first capture to land and enter the 60s sleep, then close the session.
+    await new Promise((r) => setTimeout(r, 20));
+    await registry.close("s-sched");
+    const result = await running;
+    expect(calls).toBe(1);
+    expect(result.count).toBe(1);
+    expect(result.warnings.some((w) => /aborted/.test(w))).toBe(true);
+  });
+});
+
 describe("defaultScheduleDir", () => {
   it("uses a filesystem-friendly ISO timestamp", () => {
     const d = defaultScheduleDir("sess-A", new Date("2026-06-08T12:34:56.789Z"));
@@ -189,5 +268,15 @@ describe("defaultScheduleDir", () => {
     // no `:` or `.` survives — windows/macOS-safe
     expect(d.includes(":")).toBe(false);
     expect(d.includes(".")).toBe(false);
+  });
+
+  it("sanitizes hostile sessionIds against path separators, traversal, and Windows chars", () => {
+    for (const bad of ["a:b/c", "../escape", "..\\evil", "CON", "x<>|?*y"]) {
+      const d = defaultScheduleDir(bad, new Date("2026-06-08T12:34:56.789Z"));
+      expect(d.startsWith("screenshots/")).toBe(true);
+      const leaf = d.slice("screenshots/".length);
+      expect(leaf).not.toMatch(/[:/\\<>|?*]/);
+      expect(leaf).not.toContain("..");
+    }
   });
 });

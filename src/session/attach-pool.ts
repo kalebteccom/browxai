@@ -2,11 +2,15 @@
 // target on one endpoint, so N sessions attached to one Chrome never share a Page.
 
 import type { Page } from "playwright-core";
+import { DeadlineError, withDeadline } from "../util/deadline.js";
 import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 
 export const DEFAULT_ATTACH_LEASE_TTL_MS = 300_000;
 export const DEFAULT_ATTACH_POOL_MAX = 8;
+/** Maximum time `source.list()` or `source.create()` may block an endpoint's
+ *  attach queue before failing with a deadline error. */
+export const ATTACH_TARGET_CALL_TIMEOUT_MS = 15_000;
 
 function positiveIntEnv(name: string, fallback: number): number {
   const raw = process.env[name]?.trim();
@@ -229,16 +233,31 @@ async function createTarget(
   source: TargetSource,
   endpoint: string,
   held: readonly AttachLease[],
+  timeoutMs: number,
 ): Promise<PoolTarget> {
   if (source.create === undefined) throw attachTargetCreationUnavailable(endpoint, held);
-  return source.create();
+  const pending = source.create();
+  let timedOut = false;
+  pending.then(
+    (late) => {
+      if (timedOut) void late.page.close().catch(() => undefined);
+    },
+    () => undefined,
+  );
+  try {
+    return await withDeadline(pending, timeoutMs, "attach-target-create");
+  } catch (err) {
+    if (err instanceof DeadlineError) timedOut = true;
+    throw err;
+  }
 }
 
 export function acquireTarget(
   leases: AttachLeaseTable,
   source: TargetSource,
-  spec: { sessionId: string; endpoint: string },
+  spec: { sessionId: string; endpoint: string; timeoutMs?: number },
 ): Promise<AcquiredTarget> {
+  const timeoutMs = spec.timeoutMs ?? ATTACH_TARGET_CALL_TIMEOUT_MS;
   return serializePerEndpoint(spec.endpoint, async () => {
     const reclaimed = leases.reclaimExpired(spec.endpoint);
     if (reclaimed.length > 0) {
@@ -255,10 +274,11 @@ export function acquireTarget(
     // its pre-existing windows to offer, so it claims them whatever the opt-in.
     const claimExisting = attachClaimExisting() || source.create === undefined;
     const taken = new Set(held.map((l) => l.targetId));
-    const free = claimExisting
-      ? (await source.list()).find((t) => !taken.has(t.targetId) && !t.page.isClosed())
-      : undefined;
-    const target = free ?? (await createTarget(source, spec.endpoint, held));
+    const listed = claimExisting
+      ? await withDeadline(source.list(), timeoutMs, "attach-target-list")
+      : [];
+    const free = listed.find((t) => !taken.has(t.targetId) && !t.page.isClosed());
+    const target = free ?? (await createTarget(source, spec.endpoint, held, timeoutMs));
     if (target.page.isClosed()) throw attachTargetGone(spec.sessionId, target.targetId);
     const created = free === undefined;
     leases.claim({ ...spec, targetId: target.targetId, owned: created });

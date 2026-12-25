@@ -1,29 +1,19 @@
 // RFC 0004 P3 / D3 (SRP) — the persistent-session extension context rebuild,
-// extracted verbatim out of `extensions-batch-tools.ts` so each tool module stays
-// under the size budget. Chromium cannot add/remove extensions on a live context,
-// so install/reload/uninstall close the BrowserSession, relaunch with the updated
+// extracted out of `extensions-batch-tools.ts` so each tool module stays under
+// the size budget. Chromium cannot add/remove extensions on a live context, so
+// install/reload/uninstall close the BrowserSession, relaunch with the updated
 // `--load-extension` flags, and splice the new inner pieces onto the existing
-// SessionEntry. The per-server boundary deps (caps / configStore / workspace /
-// launch options) are threaded in EXPLICITLY — never a module-global — preserving
-// the composition root's per-server isolation. Behaviour is byte-identical to the
-// prior in-closure helper; only the dependency wiring is made explicit.
+// SessionEntry. Context wiring delegates to the shared `wireContext` in
+// `playwright-post-wire.ts` so relaunched contexts register the exact same
+// listeners (including download capture) as initial launches.
 
-import type { SessionEntry } from "../session/registry.js";
+import { watchSessionDeath, type SessionEntry } from "../session/registry.js";
 import { openManagedSession } from "../session/managed.js";
-import { installSessionEgressGuard } from "../session/playwright-post-wire.js";
+import { installSessionEgressGuard, wireContext } from "../session/playwright-post-wire.js";
 import type { EgressPolicy } from "../policy/egress-policy.js";
 import { resolveProfileDir } from "../session/profile-guard.js";
 import { planChromiumChannel } from "../session/chromium-launch-posture.js";
 import { resolveDevice } from "../session/device.js";
-import { reapplyAll as reapplyEmulation } from "../session/emulation.js";
-import { attachDialogPolicy } from "../session/dialog.js";
-import {
-  attachPermissionPolicy,
-  applyCdpBaseline as applyPermissionCdpBaseline,
-} from "../session/permission.js";
-import { attachNotificationPolicy } from "../session/notification.js";
-import { attachFsPickerPolicy, type FsPickerFile } from "../session/fs-picker.js";
-import { attachDeviceEmulation } from "../session/device-emu.js";
 import { RefRegistry } from "../page/refs.js";
 import { closeForRelaunch } from "../page/har.js";
 import { engineEntry } from "../engine/registry.js";
@@ -31,12 +21,8 @@ import { hostFreeSubstrateDeps } from "../session/substrate-deps.js";
 import { WsInteractiveRegistry } from "../page/ws-interactive.js";
 import { WorkersRegistry } from "../page/workers.js";
 import { ConsoleBuffer } from "../page/console.js";
-import { notificationPrompt, permissionPrompt } from "../helper/operator-prompts.js";
-import { applyOverlayHide } from "../helper/overlay-hide.js";
-import { applyStealth } from "../helper/stealth.js";
-import { requireCdp, requirePage } from "../engine/index.js";
-import { log } from "../util/logging.js";
 import { orClose } from "../util/or-close.js";
+import { requirePage } from "../engine/index.js";
 import type { BrowserSession } from "../session/types.js";
 import type { CapabilityConfig } from "../util/capabilities.js";
 import type { ConfigStore, ResolvedConfig } from "../util/config-store.js";
@@ -108,34 +94,48 @@ async function rebuild(e: SessionEntry, deps: ExtensionRebuildDeps): Promise<voi
   const rebuildEngine = e.session.engine;
   // Tear down the current session BEFORE relaunching — Chromium will not
   // open a second persistent context on the same profile dir.
+  e.unwatchDead?.();
+  e.unwatchDead = undefined;
+  e.unwire?.();
   await e.bridge.detach().catch(() => undefined);
   // A running HAR recording is stopped and scrubbed before its context closes:
   // Playwright would otherwise write the raw file, cookies included.
   await closeForRelaunch(e.har, () => e.session.close());
-  // Resolve device fresh from the current resolved config (no spec stored
-  // post-creation; the device-emulation state on `e.deviceEmulation` is
-  // re-applied below).
-  const device = resolveDevice({
-    device: resolvedConfig.defaultDevice,
-    viewport: resolvedConfig.defaultViewport,
-  });
-  const sess = await openManagedSession({
-    headless,
-    profileDir,
-    device,
-    disableWebSecurity,
-    chromiumSandbox: launchConfig.chromiumSandbox,
-    chromiumSandboxSource: configStore.chromiumSandboxSource(),
-    browserType: rebuildEngine,
-    ...(channel ? { channel } : {}),
-    ...(extensionPaths.length ? { extensionPaths } : {}),
-  });
-  // When a step fails, or the session was closed meanwhile, the new browser closes too:
-  // the session is left with no browser, and none runs that nothing would close.
-  await orClose(sess, async () => {
-    await wireRelaunched(e, sess, deps);
-    assertStillOpen(e, deps);
-  });
+  try {
+    // Resolve device fresh from the current resolved config (no spec stored
+    // post-creation; the device-emulation state on `e.deviceEmulation` is
+    // re-applied below).
+    const device = resolveDevice({
+      device: resolvedConfig.defaultDevice,
+      viewport: resolvedConfig.defaultViewport,
+    });
+    const sess = await openManagedSession({
+      headless,
+      profileDir,
+      device,
+      disableWebSecurity,
+      chromiumSandbox: launchConfig.chromiumSandbox,
+      chromiumSandboxSource: configStore.chromiumSandboxSource(),
+      browserType: rebuildEngine,
+      ...(channel ? { channel } : {}),
+      ...(extensionPaths.length ? { extensionPaths } : {}),
+    });
+    // When a step fails, or the session was closed meanwhile, the new browser closes too:
+    // the session is left with no browser, and none runs that nothing would close.
+    await orClose(sess, async () => {
+      await wireRelaunched(e, sess, deps);
+      assertStillOpen(e, deps);
+    });
+  } catch (err) {
+    // The previous browser was already closed above; mark the entry dead so
+    // subsequent calls fail with a structured `session-dead` error and
+    // `open_session` can replace it.
+    if (!e.dead) {
+      const detail = err instanceof Error ? err.message : String(err);
+      e.dead = { reason: `extension relaunch failed: ${detail}`, at: Date.now() };
+    }
+    throw err;
+  }
 }
 
 /** Wire the relaunched browser and make it the entry's session. */
@@ -148,19 +148,14 @@ async function wireRelaunched(
   // The relaunched browser has none of the egress guard's sessions. Guard it first,
   // before anything else is wired and before it becomes the entry's session.
   await installSessionEgressGuard(e, egressPolicy, sess);
+  // Validate the page handle before constructing substrates so a closed target
+  // surfaces its real error immediately.
+  requirePage(sess);
   // Rebuild the per-session inner pieces. The secrets / dialog policy /
   // device-emulation state survive on the entry (intentional — they are
   // operator-supplied across rebuilds); buffers and refs are replaced
   // since they referenced the now-closed CDP session.
   const consoleBuf = new ConsoleBuffer();
-  consoleBuf.attach(requirePage(sess));
-  // Re-select the substrates on the rebuilt context through the ENGINE's own
-  // bundle, the same factory the session registry uses at first wiring. Reaching
-  // past it into the two standalone selectors worked, because extensions are
-  // chromium-only and chromium's bundle delegates to exactly those — but it made
-  // this module a second place that knows how an engine picks its adapters, and
-  // an engine whose bundle did anything else would silently get the wrong
-  // substrate after a rebuild. Selection is the engine's, once (RFC 0009).
   const substrates = engineEntry(sess.engine).makeSubstrates(
     hostFreeSubstrateDeps("extensions-rebuild"),
   );
@@ -172,137 +167,22 @@ async function wireRelaunched(
   consoleBuf.setSecrets(e.secrets);
   networkSub.setSecrets(e.secrets);
   const br = e.bridge.successor();
-  await br.attach(requirePage(sess).context());
-  attachDialogPolicy(requirePage(sess).context(), e.dialog, e.secrets);
-  // Re-attach permission policy on the rebuilt context. The state's
-  // wired-contexts WeakSet ensures the new context is treated as fresh
-  // (the old one was torn down), so the binding + init-script install
-  // afresh and the CDP baseline is re-applied.
-  await attachPermissionPolicy(
-    requirePage(sess).context(),
-    e.permission,
-    async (permission, origin) => {
-      const ticket = br.newTicket();
-      log.info(
-        `permission ask-human: ${permission}${origin ? ` (${JSON.stringify(origin)})` : ""} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
-      );
-      try {
-        const sig = await br.awaitSignal(
-          "respond",
-          300_000,
-          ticket,
-          permissionPrompt(permission, origin),
-        );
-        const data = sig.data as { kind?: string; value?: unknown } | null;
-        if (data && data.kind === "confirm" && data.value === true) return "allow";
-        return "deny";
-      } catch {
-        return "deny";
-      }
-    },
-    e.secrets,
-  );
-  await applyPermissionCdpBaseline(requirePage(sess).context(), e.permission).catch(
-    () => undefined,
-  );
-  // Re-attach notification-constructor policy on the rebuilt context. The
-  // state's wired-contexts WeakSet ensures the new context is treated as
-  // fresh (the old one was torn down), so the binding + init-script install
-  // afresh and the sync-decision hint is re-seeded.
-  await attachNotificationPolicy(
-    requirePage(sess).context(),
-    e.notification,
-    async (n) => {
-      const ticket = br.newTicket();
-      log.info(
-        `notification ask-human: ${JSON.stringify({ title: n.title, origin: n.origin })} → ${br.answerHint(`__browx.confirm(true|false, "${ticket}")`)}`,
-      );
-      try {
-        const sig = await br.awaitSignal("respond", 300_000, ticket, notificationPrompt(n));
-        const data = sig.data as { kind?: string; value?: unknown } | null;
-        if (data && data.kind === "confirm" && data.value === true) return "allow";
-        return "deny";
-      } catch {
-        return "deny";
-      }
-    },
-    e.secrets,
-  );
-  // Re-attach fs-picker policy on the rebuilt context. WeakSet inside the
-  // state treats the new context as fresh — binding + init script are
-  // re-installed, write-target handles for the previous context are
-  // garbage-collected with it.
-  await attachFsPickerPolicy(
-    requirePage(sess).context(),
-    e.fsPicker,
-    workspace.root,
-    async (api, suggestedName) => {
-      const ticket = br.newTicket();
-      log.info(
-        `fs-picker ask-human: ${api}${suggestedName ? ` (${JSON.stringify(suggestedName)})` : ""} → ${br.humanHint()}, call __browx.respond({kind:"fs_picker_respond", value:{files:[…]}}, "${ticket}")`,
-      );
-      try {
-        const sig = await br.awaitSignal("respond", 300_000, ticket);
-        const data = sig.data as { kind?: string; value?: unknown } | null;
-        if (
-          data &&
-          data.kind === "fs_picker_respond" &&
-          Array.isArray((data.value as { files?: unknown })?.files)
-        ) {
-          return (data.value as { files: FsPickerFile[] }).files;
-        }
-        return null;
-      } catch {
-        return null;
-      }
-    },
-    undefined,
-    e.secrets,
-  ).catch(() => undefined);
-  await applyOverlayHide(requirePage(sess).context(), configStore.resolve().hideOverlaySelectors);
-  // Re-apply per-context stealth init-script (capability `stealth`) on the
-  // rebuilt context. Stealth must engage on every navigation post-rebuild,
-  // not just on the original launch.
-  if (caps.enabled.has("stealth")) {
-    await applyStealth(requirePage(sess).context()).catch((err) => {
-      log.warn(
-        `stealth: rebuild failed to apply init script: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    });
-  }
-  // Re-apply per-primitive device emulation state to the fresh context's
-  // pages (locale/timezone/UA via CDP, geolocation/colour-scheme/reduced-
-  // motion/permissions via Playwright). Best-effort — failures don't
-  // abort the rebuild.
+  const wsInteractive = new WsInteractiveRegistry();
+  const workers = new WorkersRegistry();
+  const offs: Array<() => void> = [];
   try {
-    await reapplyEmulation(
-      requirePage(sess).context(),
-      requirePage(sess),
-      requireCdp(sess),
-      e.deviceEmulation,
-    );
-  } catch {
-    /* best-effort */
-  }
-  // Re-attach Web Bluetooth / WebUSB / WebHID device-emulation wrappers on
-  // the rebuilt context. The state's wired-contexts WeakSet treats the new
-  // context as fresh — binding + init script reinstall, current catalog is
-  // re-served verbatim on the next page-side requestDevice.
-  await attachDeviceEmulation(requirePage(sess).context(), e.webDeviceEmulation, e.secrets).catch(
-    () => undefined,
-  );
-  requirePage(sess)
-    .context()
-    .on("page", (newPage) => {
-      (async () => {
-        try {
-          const newCdp = await requirePage(sess).context().newCDPSession(newPage);
-          await reapplyEmulation(requirePage(sess).context(), newPage, newCdp, e.deviceEmulation);
-        } catch {
-          /* best-effort */
-        }
-      })().catch(() => undefined);
+    await wireContext(e, sess, { caps, configStore, workspace, egressPolicy }, offs, {
+      bridge: br,
+      consoleBuf,
+      wsInteractive,
+      workers,
+      reapplyCurrentPage: true,
     });
+  } catch (err) {
+    for (const off of offs.splice(0)) off();
+    await br.detach().catch(() => undefined);
+    throw err;
+  }
   // Splice the new pieces onto the existing entry — sessionId still maps
   // here so every caller holding `entry` keeps working.
   e.session = sess;
@@ -312,24 +192,13 @@ async function wireRelaunched(
   e.ws = wsBuf;
   e.bridge = br;
   e.refs = new RefRegistry(e.secrets);
-  // The rebuild minted a fresh CDP session on the new context; re-derive the
-  // snapshot substrate through the same engine-owned bundle so it captures the
-  // live handle.
   e.snapshotSubstrate = substrates.snapshot(substrateSeed);
-  // Interactive-WS state is page-side; the rebuild destroyed the wrapper
-  // and any active interceptors with it. Discard the server-side mirror
-  // so it doesn't claim live interceptors that no longer exist, then
-  // re-install the wrapper before any nav so the new context's first
-  // page sees the wrapped WebSocket constructor.
-  e.wsInteractive = new WsInteractiveRegistry();
-  if (caps.enabled.has("action")) {
-    await e.wsInteractive.install(requirePage(sess)).catch(() => undefined);
-  }
-  // workers visibility. Rebuild destroyed the page-side wrapper
-  // and any SW attachments; discard the server-side mirror and re-install.
+  e.wsInteractive = wsInteractive;
   e.workers.dispose();
-  e.workers = new WorkersRegistry();
-  if (caps.enabled.has("read")) {
-    await e.workers.installPageWrapper(requirePage(sess)).catch(() => undefined);
-  }
+  e.workers = workers;
+  e.unwire = () => {
+    for (const off of offs.splice(0)) off();
+  };
+  e.dead = undefined;
+  watchSessionDeath(e);
 }

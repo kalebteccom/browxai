@@ -5,11 +5,18 @@ import { watchWindow } from "../page/watch.js";
 import { pointProbe } from "../page/point_probe.js";
 import { sampleMetric, ELEMENT_METRICS } from "../page/sample.js";
 import { withDeadline } from "../util/deadline.js";
+import {
+  checkEvalResultSize,
+  EVAL_JS_MAX_RESULT_BYTES,
+  evalResultTooLargeError,
+} from "../page/eval-result-cap.js";
 import { REF_OR_SELECTOR, SESSION_ARG, TIMEOUT_ARG } from "./schemas.js";
 import type { ToolHost } from "./host.js";
 import { requirePage } from "../engine/index.js";
 import type { TargetSubstrate } from "../page/target-substrate.js";
 import { jsonResult, jsonResultWithEstimate } from "./json-result.js";
+
+export { EVAL_JS_MAX_RESULT_BYTES };
 
 type SessionEntry = Awaited<ReturnType<ToolHost["entryFor"]>>;
 
@@ -376,20 +383,32 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
         : undefined;
       const warn =
         td.warning && clickWarn ? `${td.warning} ${clickWarn}` : (td.warning ?? clickWarn);
+      const warnFields = warn ? { warning: warn } : {};
       try {
         if (returnType === "void") {
           await withDeadline(scriptFor(e).evaluate(expr), td.ms, "eval_js").catch(() => undefined);
           await recordEval(e, targetFor(e), expr);
-          return jsonResult({ ok: true, returnType: "void", ...(warn ? { warning: warn } : {}) });
+          return jsonResult({ ok: true, returnType: "void", ...warnFields });
         }
         const value = await withDeadline(scriptFor(e).evaluate(expr), td.ms, "eval_js");
         await recordEval(e, targetFor(e), expr);
-        return jsonResult({ ok: true, value, ...(warn ? { warning: warn } : {}) });
+        const size = checkEvalResultSize(value, EVAL_JS_MAX_RESULT_BYTES);
+        if (!size.ok) {
+          return jsonResult({
+            ok: false,
+            error:
+              size.reason === "not-serializable"
+                ? `eval_js: result is not JSON-serializable (${size.error}). Return a plain JSON-serializable value or use returnType: "void".`
+                : evalResultTooLargeError(size.bytes, EVAL_JS_MAX_RESULT_BYTES, size.exact),
+            ...warnFields,
+          });
+        }
+        return jsonResult({ ok: true, value, ...warnFields });
       } catch (err) {
         return jsonResult({
           ok: false,
           error: err instanceof Error ? err.message : String(err),
-          ...(warn ? { warning: warn } : {}),
+          ...warnFields,
         });
       }
     },

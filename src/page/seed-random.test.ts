@@ -2,13 +2,23 @@ import { describe, it, expect, vi } from "vitest";
 import { SeededRandomRegistry, _internal } from "./seed-random.js";
 
 function fakeContext() {
-  const initScripts: string[] = [];
+  const activeScripts: Array<{ content: string; disposed: boolean }> = [];
   const ctx = {
     addInitScript: vi.fn(async (arg: { content: string }) => {
-      initScripts.push(arg.content);
+      const rec = { content: arg.content, disposed: false };
+      activeScripts.push(rec);
+      return {
+        dispose: async () => {
+          rec.disposed = true;
+        },
+      };
     }),
   };
-  return { ctx, initScripts };
+  return {
+    ctx,
+    activeScripts,
+    liveScripts: () => activeScripts.filter((s) => !s.disposed).map((s) => s.content),
+  };
 }
 
 function fakePage() {
@@ -31,15 +41,9 @@ function fakePage() {
   return { page, evaluates };
 }
 
-function frame(isMain = true) {
-  return { parentFrame: () => (isMain ? null : {}) };
-}
-
-/** Evaluate the init-script source in an isolated Math-like sandbox. The
- *  script references `Math` / `Object` / `globalThis` — we run it as a
- *  Function body with a custom globalThis to keep the host's Math.random
- *  untouched. */
-function runInitScript(script: string): {
+/** Evaluate init-script source(s) in an isolated Math-like sandbox. Keeps the
+ *  host's Math.random untouched. */
+function runInitScripts(scripts: string[]): {
   math: { random: () => number };
   globalThis: Record<string, unknown>;
 } {
@@ -48,26 +52,27 @@ function runInitScript(script: string): {
     imul: Math.imul,
   };
   const sandbox: Record<string, unknown> = { Math: fakeMath };
-  // Re-implement Object.defineProperty / Object.prototype.hasOwnProperty
-  // pass-through via the real Object; we expose it as `Object`.
   sandbox.Object = Object;
   sandbox.globalThis = sandbox;
-  // Run the script: `(() => { ... })()` — invoke with `with(sandbox)` so all
-  // top-level names resolve out of the sandbox.
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  const fn = new Function("sandbox", `with (sandbox) { ${script} }`);
-  fn(sandbox);
+  for (const script of scripts) {
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const fn = new Function("sandbox", `with (sandbox) { ${script} }`);
+    fn(sandbox);
+  }
   return { math: fakeMath, globalThis: sandbox };
 }
 
-describe("SeededRandomRegistry — init script", () => {
+function runInitScript(script: string) {
+  return runInitScripts([script]);
+}
+
+describe("SeededRandomRegistry: init script", () => {
   it("produces a deterministic stream for a given seed", () => {
     const { math: m1 } = runInitScript(_internal.buildInitScript(42));
     const { math: m2 } = runInitScript(_internal.buildInitScript(42));
     const a = [m1.random(), m1.random(), m1.random(), m1.random(), m1.random()];
     const b = [m2.random(), m2.random(), m2.random(), m2.random(), m2.random()];
     expect(a).toEqual(b);
-    // sanity: not all zero, not all equal — i.e. the PRNG actually mixes
     expect(new Set(a).size).toBeGreaterThan(1);
     a.forEach((n) => {
       expect(n).toBeGreaterThanOrEqual(0);
@@ -75,37 +80,102 @@ describe("SeededRandomRegistry — init script", () => {
     });
   });
 
-  it("idempotent re-run on the same realm only updates state (no double-install)", () => {
+  it("re-running with a different seed resets state without stacking overrides", () => {
     const { math, globalThis: g } = runInitScript(_internal.buildInitScript(7));
     const first = math.random();
-    // Re-run with a new seed in the same realm
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
     const fn = new Function("sandbox", `with (sandbox) { ${_internal.buildInitScript(99)} }`);
     fn(g);
-    // After re-seed, the next value should be the FIRST value of seed=99's stream
     const { math: fresh } = runInitScript(_internal.buildInitScript(99));
     expect(math.random()).toBe(fresh.random());
-    // and not the second value of seed=7's stream
-    expect(first).not.toBe(math.random);
+    expect(first).not.toBe(math.random());
+  });
+
+  it("re-running with the same unchanged seed is a no-op and does not rewind mid-document", () => {
+    const { math: reference } = runInitScript(_internal.buildInitScript(42));
+    const expected = Array.from({ length: 6 }, () => reference.random());
+
+    const { math, globalThis: g } = runInitScript(_internal.buildInitScript(42));
+    const before = [math.random(), math.random(), math.random()];
+    // Re-evaluating the same seed mid-document must leave the PRNG cursor intact.
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const rerun = new Function("sandbox", `with (sandbox) { ${_internal.buildInitScript(42)} }`);
+    rerun(g);
+    const after = [math.random(), math.random(), math.random()];
+
+    const combined = [...before, ...after];
+    expect(combined).toEqual(expected);
+    expect(new Set(combined).size).toBe(6);
   });
 });
 
-describe("SeededRandomRegistry — apply", () => {
-  it("subsequent applies re-install neither the context init script nor the reattach hook", async () => {
+describe("SeededRandomRegistry: explicit re-seed", () => {
+  it("restarts the stream on an explicit call with the same seed", async () => {
     const { ctx } = fakeContext();
+    const { page, evaluates } = fakePage();
+    const reg = new SeededRandomRegistry();
+    await reg.apply(ctx as never, page as never, { seed: 1337 });
+    await reg.apply(ctx as never, page as never, { seed: 1337 });
+    expect(evaluates).toHaveLength(2);
+
+    const { math, globalThis: g } = runInitScript(evaluates[0]!);
+    const first = [math.random(), math.random(), math.random()];
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const rerun = new Function("sandbox", `with (sandbox) { ${evaluates[1]!} }`);
+    rerun(g);
+    expect([math.random(), math.random(), math.random()]).toEqual(first);
+  });
+});
+
+describe("SeededRandomRegistry: apply and navigation stability", () => {
+  it("updates keyed init scripts on re-seed, disposes prior scripts, and skips no-op re-applies", async () => {
+    const { ctx, activeScripts, liveScripts } = fakeContext();
     const { page } = fakePage();
     const reg = new SeededRandomRegistry();
+
     await reg.apply(ctx as never, page as never, { seed: 1 });
-    await reg.apply(ctx as never, page as never, { seed: 2 });
-    await reg.apply(ctx as never, page as never, { seed: 3 });
     expect(ctx.addInitScript).toHaveBeenCalledTimes(1);
-    // but the current-page push happens every apply
-    expect(page.evaluate).toHaveBeenCalledTimes(3);
-    expect(reg.current()).toEqual({ seed: 3 });
-    // and the framenavigated reattach hook is installed once per page
+    expect(liveScripts()).toHaveLength(1);
+
+    // Same seed again: keyed init script is unchanged (no extra addInitScript).
+    await reg.apply(ctx as never, page as never, { seed: 1 });
+    expect(ctx.addInitScript).toHaveBeenCalledTimes(1);
+
+    // New seed: disposes seed 1's init script and installs seed 2 so new documents start on seed 2.
+    await reg.apply(ctx as never, page as never, { seed: 2 });
+    expect(ctx.addInitScript).toHaveBeenCalledTimes(2);
+    expect(activeScripts[0]!.disposed).toBe(true);
+    expect(liveScripts()).toHaveLength(1);
+    expect(reg.current()).toEqual({ seed: 2 });
+
+    // A brand-new document booting with liveScripts() starts on seed 2's exact stream.
+    const { math: docMath } = runInitScripts(liveScripts());
+    const { math: seed2Ref } = runInitScript(_internal.buildInitScript(2));
+    expect([docMath.random(), docMath.random(), docMath.random()]).toEqual([
+      seed2Ref.random(),
+      seed2Ref.random(),
+      seed2Ref.random(),
+    ]);
+
+    // No framenavigated listener is attached (prevents mid-document rewind on load).
     expect(
       (page.on as ReturnType<typeof vi.fn>).mock.calls.filter((c) => c[0] === "framenavigated"),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
+  });
+
+  it("produces identical full-document streams across reloads without mid-document rewind", async () => {
+    const { ctx, liveScripts } = fakeContext();
+    const { page } = fakePage();
+    const reg = new SeededRandomRegistry();
+    await reg.apply(ctx as never, page as never, { seed: 42 });
+
+    const load1 = runInitScripts(liveScripts()).math;
+    const seq1 = Array.from({ length: 6 }, () => load1.random());
+    const load2 = runInitScripts(liveScripts()).math;
+    const seq2 = Array.from({ length: 6 }, () => load2.random());
+
+    expect(new Set(seq1).size).toBe(6);
+    expect(seq1).toEqual(seq2);
   });
 
   it("rejects invalid seeds", async () => {
@@ -124,30 +194,5 @@ describe("SeededRandomRegistry — apply", () => {
     const reg = new SeededRandomRegistry();
     const { state } = await reg.apply(ctx as never, page as never, { seed: 0 });
     expect(state.seed).toBe(0);
-  });
-});
-
-describe("SeededRandomRegistry — re-apply on navigation", () => {
-  it("re-pushes the cached seed on main-frame framenavigated", async () => {
-    const { ctx } = fakeContext();
-    const { page, evaluates } = fakePage();
-    const reg = new SeededRandomRegistry();
-    await reg.apply(ctx as never, page as never, { seed: 9 });
-    const initialPushes = evaluates.length;
-
-    // Sub-frame nav: ignored
-    await (page as unknown as { _emit: (e: string, a: unknown) => Promise<void> })._emit(
-      "framenavigated",
-      frame(false),
-    );
-    expect(evaluates.length).toBe(initialPushes);
-
-    // Main-frame nav: cached seed re-pushed onto the page realm
-    await (page as unknown as { _emit: (e: string, a: unknown) => Promise<void> })._emit(
-      "framenavigated",
-      frame(true),
-    );
-    expect(evaluates.length).toBe(initialPushes + 1);
-    expect(evaluates[evaluates.length - 1]).toContain("9");
   });
 });

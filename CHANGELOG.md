@@ -28,6 +28,16 @@ surface" covers.
 - The Windows tray and Settings labels are in sentence case: `Start service`, `Stop service`, `Stop desktop helper`, `Open startup settings`, `Desktop apps` and `Open desktop apps`. The Windows tray, Settings and setup wizard, and the macOS setup wizard, say "service" where they said "background service", in English and Spanish.
 - `extract` treats text with more than one number (`"4.5 out of 5"`, `"12,50"`) as a miss for a `number` field. Before, it joined the digits, so those gave `4.55` and `1250`. A plain space, a tab or a line break ends a number, so `"1 299"` is a miss unless the space is a no-break one. A dash with a space after it, or one that follows a letter, is no longer a minus sign: `"Items - 5"` is `5`.
 - An `extract` `collection` query that is the role of a node in the scope takes the nodes with that role only, and never the scope itself. Before, `row` also returned `rowgroup` and `rowheader` nodes and any node with "row" in its name.
+- `BROWX_SESSION_IDLE_REAP_MS` turns on idle session reaping under `browxai serve --socket`. It is off by default (`0`); a positive value closes sessions idle that long, skipping any with a tool call in flight.
+- A tool call against a session whose browser died returns `session-dead` with a hint to close and reopen it, and `open_session` on that name replaces it. A crashed tab no longer marks the session dead.
+- Opening a session has a start deadline: 45 seconds for a browser, 150 for the iOS Simulator, 330 for an Android emulator, and 135 for a desktop app, which covers its 90-second operator prompt. A start that ends later is torn down.
+- A tool call that creates a session by naming one that does not exist adds a warning saying it was created fresh. Error results carry a `failure` with its source and a hint.
+- In an attached session, the dialog policy handles dialogs only on the session's tab and the popups it opens.
+- `browxai bridge` waits a randomized 75 to 125 percent of its backoff between reconnects, and a lost-connection error says the sessions of a restarted daemon are gone.
+- `browxai chrome start`, `chrome login` and `doctor` honor `BROWX_CHROME_PATH`, and on Windows fall back to Microsoft Edge when Chrome is not installed.
+- On Windows, `browxai runtime install` and `update` refuse and point to the npm install, and profile and session names that Windows reserves (`CON`, `NUL`, a trailing dot) are refused.
+- Coverage results keep a hashed bundle filename such as `chunk-a1b2c3.js` readable. Earlier path segments, queries and fragments are still redacted.
+- `seed_random` with the seed already in use restarts the stream, and the seed carries to a new document through an init script instead of a reload hook.
 
 ### Fixed
 
@@ -59,6 +69,10 @@ surface" covers.
 - `navigate` waits for a navigation it sent again in two cases where it could return on the earlier document: a history change in that document, and both navigations reported as interrupted.
 - `perf_audit` no longer warns about missing coverage when `unused-code` was not asked for.
 - Setting up the human channel on a page whose debugging session does not detach waits at most 1 second for the detach.
+- `close_sessions` refuses an empty `prefix`. Pass `all: true` to close every session.
+- Reopening a session name after its start timed out waits for the abandoned start to finish, so the profile is not claimed twice.
+- The WebSocket wrapper behind `ws_send` constructs like the native `WebSocket`: a subclass keeps its prototype, and a call without `new` throws.
+- A browser that `extensions_install`, `extensions_uninstall` or `extensions_reload` relaunches keeps download capture and every listener the session had.
 
 ### Security
 
@@ -76,6 +90,14 @@ surface" covers.
 - The release workflow no longer installs the newest npm CLI in the jobs that hold the OIDC token. They use the npm of an exactly pinned Node release.
 - Every release job that ships `dist` checks it against the digest the reproducibility job recorded, and an unexpected file in the artifact fails the release. The SBOM job runs with read access, and a separate job creates the GitHub Release after the reproducibility check.
 - `browxai runtime update` gives up on a provenance document over 1 MiB.
+- `eval_js` refuses a result over 4 MiB, `dom_export` an output over 16 MiB, and `pdf_save` a PDF over 64 MiB. `pdf_save` writes through a temporary file.
+- Each browser context takes at most 16 bindings and 32 init scripts.
+- The egress guard bounds how many targets it arms at once, the commands each arm sends and how long each takes. A target it cannot arm is closed, and one it cannot close stays held. The continue or fail of a paused request is never refused by the in-flight limit.
+- Coverage URLs and `perf_audit` header values are masked with the session's registered values.
+- The session replay writer masks the event log one line at a time and writes it asynchronously. A heap snapshot holds twice its size against the 1 GiB capture budget until it is written.
+- Workspace and profile directory settings accept Windows drive paths on Windows and refuse `AppData\Local\browxai` and `AppData\Roaming\browxai`. A directory browxai creates outside the user profile is restricted to the current user.
+- `browxai at-rest seal` reports a slot or snapshot whose name Windows reserves as a failure.
+- browxai.com serves a Content-Security-Policy and Strict-Transport-Security.
 
 ## [0.35.0] - 2026-12-23
 

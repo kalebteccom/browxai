@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+  defaultOnDir,
   runScreenshotOn,
   validateOnArgs,
   MAX_TRIGGERS_PER_WINDOW,
@@ -242,5 +243,17 @@ describe("runScreenshotOn — bounded & safe", () => {
     const r = await p;
     expect(r.warnings.some((w) => /snap fail/.test(w))).toBe(true);
     expect(r.paths.length).toBe(1); // 1 success
+  });
+});
+
+describe("defaultOnDir", () => {
+  it("sanitizes hostile sessionIds against path separators, traversal, and Windows chars", () => {
+    for (const bad of ["a:b/c", "../escape", "..\\evil", "NUL", "a<>|?*b"]) {
+      const d = defaultOnDir(bad, new Date("2026-06-08T12:34:56.789Z"));
+      expect(d.startsWith("screenshots/")).toBe(true);
+      const leaf = d.slice("screenshots/".length);
+      expect(leaf).not.toMatch(/[:/\\<>|?*]/);
+      expect(leaf).not.toContain("..");
+    }
   });
 });

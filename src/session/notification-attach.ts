@@ -9,10 +9,12 @@
 // import cycle.
 
 import type { BrowserContext } from "playwright-core";
+import { boundPageCall } from "../util/deadline.js";
 import { capRecordText, textCutFor } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { bindingGuard } from "./binding-guard.js";
+import { contextBindingBudget } from "./context-binding-budget.js";
 import {
   type NotificationAskHandler,
   type NotificationPolicyMode,
@@ -51,7 +53,8 @@ export async function attachNotificationPolicy(
 
   try {
     // Over budget a call answers "deny", or never settles; it is never an approval.
-    await context.exposeBinding(
+    await contextBindingBudget.installBinding(
+      context,
       "__browx_notification_check",
       bindingGuard.wrap(
         "notification_check",
@@ -134,13 +137,33 @@ export async function attachNotificationPolicy(
   // Init-script — Playwright re-runs it on every new document. Idempotent
   // via the `__browx_notification_installed` guard inside the script.
   try {
-    await context.addInitScript({ content: NOTIFICATION_PAGE_SCRIPT });
+    await contextBindingBudget.installInitScript(
+      context,
+      "notification:page-script",
+      NOTIFICATION_PAGE_SCRIPT,
+    );
     // Seed the sync decision before any page script runs, plus apply to
     // already-attached pages so the wrapper installs on the current document.
-    await context.addInitScript({ content: syncDecisionSeed(state.current().mode) });
+    await contextBindingBudget.installInitScript(
+      context,
+      "notification:sync-decision",
+      syncDecisionSeed(state.current().mode),
+    );
     for (const page of context.pages()) {
-      await page.evaluate(syncDecisionSeed(state.current().mode)).catch(() => undefined);
-      await page.evaluate(NOTIFICATION_PAGE_SCRIPT).catch(() => undefined);
+      await boundPageCall(
+        page.evaluate(syncDecisionSeed(state.current().mode)),
+        "notification-sync-seed",
+        () => {
+          log.warn("session.notification: timed out seeding sync decision on page; skipping");
+        },
+      );
+      await boundPageCall(
+        page.evaluate(NOTIFICATION_PAGE_SCRIPT),
+        "notification-page-inject",
+        () => {
+          log.warn("session.notification: timed out injecting init script into page; skipping");
+        },
+      );
     }
   } catch (err) {
     log.warn("session.notification: addInitScript failed", {
@@ -177,11 +200,13 @@ export async function propagateSyncDecision(
 ): Promise<void> {
   const seed = syncDecisionSeed(state.current().mode);
   try {
-    await context.addInitScript({ content: seed });
+    await contextBindingBudget.installInitScript(context, "notification:sync-decision", seed);
   } catch {
     /* best-effort */
   }
   for (const page of context.pages()) {
-    await page.evaluate(seed).catch(() => undefined);
+    await boundPageCall(page.evaluate(seed), "notification-sync-propagate", () => {
+      log.warn("session.notification: timed out propagating sync decision to page; skipping");
+    });
   }
 }

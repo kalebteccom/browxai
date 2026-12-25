@@ -142,7 +142,7 @@ export class Recorder {
   end(): { name: string; yaml: string; stepCount: number } {
     if (!this.name) throw new Error("end_recording: no active recording");
     const name = this.name;
-    const yaml = this.toYaml();
+    const yaml = this.toYaml(name);
     const stepCount = this.steps.length;
     this.name = null;
     this.steps = [];
@@ -152,9 +152,9 @@ export class Recorder {
   /** Render the recording as YAML. Minimal site-docs-flavoured shape; consumers
    *  can post-process. We don't pull in a YAML library to keep deps lean — the
    *  output is small + predictable. */
-  private toYaml(): string {
+  private toYaml(flowName: string): string {
     const lines: string[] = [];
-    lines.push(`name: ${this.name}`);
+    lines.push(`name: ${safeYamlScalar(flowName)}`);
     lines.push(
       `# Drafted via browxai recording — review locator stability + add prerequisites/assertions before committing.`,
     );
@@ -224,7 +224,7 @@ function readStepYaml(step: RecordedReadStep): string[] {
   switch (read.type) {
     case "extract":
       // JSON is a subset of YAML, so the schema round-trips as a flow mapping.
-      lines.push(`    schema: ${JSON.stringify(read.schema)}`);
+      lines.push(`    schema: ${jsonInline(read.schema)}`);
       if (read.scope) lines.push(`    scope: ${quote(read.scope)}`);
       break;
     case "find":
@@ -242,8 +242,8 @@ function readStepYaml(step: RecordedReadStep): string[] {
 
 function annotationYaml(annotation: NonNullable<RecordedStep["annotation"]>): string[] {
   const lines = [`    annotation:`, `      copy: ${quote(annotation.copy)}`];
-  if (annotation.arrow) lines.push(`      arrow: ${annotation.arrow}`);
-  if (annotation.target) lines.push(`      target: ${annotation.target}`);
+  if (annotation.arrow) lines.push(`      arrow: ${safeYamlScalar(annotation.arrow)}`);
+  if (annotation.target) lines.push(`      target: ${safeYamlScalar(annotation.target)}`);
   return lines;
 }
 
@@ -271,8 +271,18 @@ function slugify(s: string): string {
   );
 }
 
+function safeYamlScalar(s: string): string {
+  return /^[A-Za-z0-9._-]+$/.test(s) ? s : quote(s);
+}
+
+function jsonInline(value: unknown): string {
+  // JSON values are valid YAML 1.2 flow syntax; also escape U+2028/U+2029
+  // so no line separator can break a YAML line.
+  return JSON.stringify(value)
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
 function quote(s: string): string {
-  // Minimal YAML scalar quoting — wrap in double quotes if contains spaces /
-  // special chars; otherwise leave bare. Always quote for predictability.
-  return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  return jsonInline(s);
 }

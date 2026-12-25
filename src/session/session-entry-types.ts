@@ -50,6 +50,12 @@ import type { EgressLog } from "../policy/egress-log.js";
 
 export type SessionMode = "persistent" | "incognito" | "attached";
 
+/** Recorded when the underlying browser process or context dies unexpectedly. */
+export interface DeadSessionInfo {
+  readonly reason: string;
+  readonly at: number;
+}
+
 /**
  * RFC 0004 P3 / D3 (ISP). The per-session state is segregated into the role
  * bundles its consumers actually use — engine-core, observation, network, the
@@ -69,9 +75,12 @@ export interface SessionCore {
   mode: SessionMode;
   session: BrowserSession;
   openedAt: number;
-  /** epoch ms of the last `get()` for this id — drives idle-age
-   *  reaping (`close_sessions({ idleMs })`) at multi-agent scale. */
+  /** epoch ms of the last `get()` or completed tool call for this id - drives
+   *  idle-age reaping (`close_sessions({ idleMs })`) at multi-agent scale. */
   lastActivityAt: number;
+  /** Number of tool calls currently executing against this session. Idle
+   *  reaping skips entries with `inflightCalls > 0`. */
+  inflightCalls?: number;
   /** Explicit profile name used at launch (persistent mode only). Recorded
    *  so the rebuild path used by `extensions_*` can recompute the same
    *  profileDir without re-deriving the spec. Undefined for incognito /
@@ -82,6 +91,16 @@ export interface SessionCore {
    *  else config `channel` / `BROWX_CHANNEL`), so the `extensions_*` rebuild
    *  relaunches on the same browser. Undefined when no channel was set. */
   launchChannel?: string;
+  /** Aborted when the session begins tearing down (`close_session` /
+   *  `close_sessions` / server shutdown) so long-running loops such as
+   *  `screenshot_schedule` stop immediately. */
+  closeSignal?: AbortSignal;
+  /** Set when the underlying browser disconnects, closes, or fails to relaunch.
+   *  Dead entries throw `SessionDeadError` on tool access, are replaced by
+   *  `open_session`, and are excluded from daemon drain counts. */
+  dead?: DeadSessionInfo;
+  /** Unsubscribe hook for the current `session.onDead` listener. */
+  unwatchDead?: () => void;
 }
 
 /** Observation role — the snapshot/find/frames/console reads. */

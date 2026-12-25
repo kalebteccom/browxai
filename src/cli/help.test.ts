@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { helpTarget, wantsHelp } from "./help.js";
 import "./register-commands.js";
@@ -140,5 +143,17 @@ describe("subcommand usage registry", () => {
       }
     }
     expect(usageFor("call")).toMatch(/process listings/);
+    for (const name of ["tools", "call", "bridge"]) {
+      expect(usageFor(name), name).toContain("\\\\.\\pipe\\browxai");
+    }
+  });
+
+  it("documents init --verbose in top-level cli.ts USAGE", () => {
+    const cliSource = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "..", "cli.ts"),
+      "utf8",
+    );
+    const initBlock = /browxai init <workspace>[\s\S]*?browxai serve/.exec(cliSource)?.[0] ?? "";
+    expect(initBlock).toContain("--verbose");
   });
 });

@@ -38,6 +38,9 @@ import { dropControlEntries, stripControlHosts } from "../helper/human-control-f
 
 export type DomExportFormat = "html" | "jsonl";
 
+/** Maximum UTF-8 byte size written by `dom_export` on the host: 16 MiB. */
+export const DOM_EXPORT_MAX_BYTES = 16 * 1024 * 1024;
+
 export interface DomExportArgs {
   /** Output format. Default `"html"`. */
   format?: DomExportFormat;
@@ -86,9 +89,14 @@ export function defaultDomExportPath(sessionId: string, format: DomExportFormat)
  *  Playwright's `Page.evaluate(fn, arg)` path serializes the source and
  *  invokes in-page with the arg — a stringified `(args) => {...}` would
  *  evaluate to the function value uncalled, which CDP can't serialize. */
-const PAGE_WALK_FN = (args: { mode: DomExportFormat; includeShadow: boolean }): PageWalkResult => {
+const PAGE_WALK_FN = (args: {
+  mode: DomExportFormat;
+  includeShadow: boolean;
+  maxBytes?: number;
+}): PageWalkResult => {
   const mode = args.mode;
   const includeShadow = args.includeShadow;
+  const maxBytes = args.maxBytes ?? 16 * 1024 * 1024;
   let hasCustomElements = false;
   try {
     const all = document.querySelectorAll("*");
@@ -110,10 +118,20 @@ const PAGE_WALK_FN = (args: { mode: DomExportFormat; includeShadow: boolean }): 
     } catch {
       // best-effort: leave count=0 if querySelectorAll throws
     }
+    if (html.length > maxBytes) {
+      return {
+        oversizeBytes: html.length,
+        nodeCount: count,
+        shadowRootCount: 0,
+        hasCustomElements,
+      };
+    }
     return { html, nodeCount: count, shadowRootCount: 0, hasCustomElements };
   }
   const nodes: Array<Record<string, unknown>> = [];
   let shadowRoots = 0;
+  let approxBytes = 0;
+  let oversizeBytes: number | undefined;
   function attrsOf(el: Element): Record<string, string> {
     const a: Record<string, string> = {};
     const atts = el.attributes;
@@ -132,7 +150,7 @@ const PAGE_WALK_FN = (args: { mode: DomExportFormat; includeShadow: boolean }): 
     return t.replace(/\s+/g, " ").trim();
   }
   function visit(node: Element, depth: number): void {
-    if (!node || node.nodeType !== 1) return;
+    if (oversizeBytes !== undefined || !node || node.nodeType !== 1) return;
     const entry: Record<string, unknown> = {
       tag: (node.tagName || "").toLowerCase(),
       attrs: attrsOf(node),
@@ -144,6 +162,11 @@ const PAGE_WALK_FN = (args: { mode: DomExportFormat; includeShadow: boolean }): 
     if (txt) entry.text = txt;
     const refAttr = node.getAttribute("data-browx-ref") || "";
     if (refAttr) entry.ref = refAttr;
+    approxBytes += JSON.stringify(entry).length + 1;
+    if (approxBytes > maxBytes) {
+      oversizeBytes = approxBytes;
+      return;
+    }
     nodes.push(entry);
 
     if (includeShadow && node.shadowRoot) {
@@ -155,6 +178,14 @@ const PAGE_WALK_FN = (args: { mode: DomExportFormat; includeShadow: boolean }): 
     for (let k = 0; k < kids.length; k++) visit(kids[k]!, depth + 1);
   }
   if (document.documentElement) visit(document.documentElement, 0);
+  if (oversizeBytes !== undefined) {
+    return {
+      oversizeBytes,
+      nodeCount: nodes.length,
+      shadowRootCount: shadowRoots,
+      hasCustomElements,
+    };
+  }
   return {
     nodes,
     nodeCount: nodes.length,
@@ -166,15 +197,41 @@ const PAGE_WALK_FN = (args: { mode: DomExportFormat; includeShadow: boolean }): 
 interface PageWalkResult {
   html?: string;
   nodes?: Array<Record<string, unknown>>;
+  oversizeBytes?: number;
   nodeCount: number;
   shadowRootCount: number;
   hasCustomElements: boolean;
 }
 
-/** Thin adapter — `Page.evaluate(fn, args)`. Keeps the unit tests
+function domExportOversizeError(bytes: number, maxBytes: number, format: DomExportFormat): Error {
+  return new Error(
+    `dom_export: ${format} output (${bytes} bytes) exceeds the ${maxBytes}-byte host limit. ` +
+      `Use element_export on a smaller subtree, or use snapshot/extract to read specific sections.`,
+  );
+}
+
+function serializeJsonlCapped(
+  nodes: Array<Record<string, unknown>>,
+  maxBytes: number,
+): { body: string; nodeCount: number } {
+  const lines: string[] = [];
+  let totalBytes = 0;
+  for (const n of nodes) {
+    const line = JSON.stringify(n);
+    totalBytes += Buffer.byteLength(line, "utf8") + 1;
+    if (totalBytes > maxBytes) {
+      throw domExportOversizeError(totalBytes, maxBytes, "jsonl");
+    }
+    lines.push(line);
+  }
+  const body = lines.join("\n") + (lines.length > 0 ? "\n" : "");
+  return { body, nodeCount: lines.length };
+}
+
+/** Thin adapter - `Page.evaluate(fn, args)`. Keeps the unit tests
  *  trivial: a stub that returns whatever `PageWalkResult` it was
  *  programmed with. `evaluate` takes a real function (Playwright
- *  serializes it + invokes in-page with arg) — passing a stringified
+ *  serializes it + invokes in-page with arg) - passing a stringified
  *  arrow expression returns the function value uncalled. */
 export interface DomExportPage {
   evaluate<T, Arg>(fn: (arg: Arg) => T | Promise<T>, args?: Arg): Promise<T>;
@@ -185,6 +242,7 @@ export async function domExport(
   workspaceRoot: string,
   sessionId: string,
   args: DomExportArgs = {},
+  maxBytes: number = DOM_EXPORT_MAX_BYTES,
 ): Promise<DomExportResult> {
   const format: DomExportFormat = args.format ?? "html";
   const includeShadow = args.includeShadow ?? true;
@@ -194,53 +252,54 @@ export async function domExport(
   const walked = await page.evaluate(PAGE_WALK_FN, {
     mode: format,
     includeShadow,
+    maxBytes,
   });
+  if (walked.oversizeBytes !== undefined) {
+    throw domExportOversizeError(walked.oversizeBytes, maxBytes, format);
+  }
   // The await_human control's empty host element is browxai's, not the page's.
   if (walked.html) walked.html = stripControlHosts(walked.html);
   if (walked.nodes) walked.nodes = dropControlEntries(walked.nodes);
 
   const warnings: string[] = [
-    "dom_export output is UNMASKED — secrets-masking would corrupt the dump (literal-substring substitution breaks inline JSON / CSS / binary bytes). Treat the dump as sensitive material, same posture as page_archive / dump_storage_state.",
+    "dom_export output is UNMASKED - secrets-masking would corrupt the dump (literal-substring substitution breaks inline JSON / CSS / binary bytes). Treat the dump as sensitive material, same posture as page_archive / dump_storage_state.",
   ];
 
-  // Workspace-rooted by construction — `resolved` ⊆ BROWX_WORKSPACE.
-  mkdirSync(dirname(resolved), { recursive: true });
-
-  let sizeBytes = 0;
+  let payload: string;
   let nodeCount = walked.nodeCount;
   const shadowRootCount = walked.shadowRootCount;
 
   if (format === "html") {
     const html = walked.html ?? "";
-    // workspace-rooted: resolved ⊆ BROWX_WORKSPACE (resolveWorkspacePath above).
-    writeFileSync(resolved, html, "utf8");
-    sizeBytes = statSync(resolved).size;
+    const htmlBytes = Buffer.byteLength(html, "utf8");
+    if (htmlBytes > maxBytes) {
+      throw domExportOversizeError(htmlBytes, maxBytes, "html");
+    }
+    payload = html;
     // `outerHTML` does not serialise shadow-DOM content (open OR closed),
     // even though open shadow roots are programmatically reachable. The
     // gap is intrinsic to the platform serializer; surface it so the
     // adopter doesn't wonder where the Web Component's interior went.
     if (walked.hasCustomElements || includeShadow) {
       warnings.push(
-        "html mode: `documentElement.outerHTML` does NOT include shadow-DOM content (open OR closed) — " +
+        "html mode: `documentElement.outerHTML` does NOT include shadow-DOM content (open OR closed) - " +
           'the platform serializer omits shadow trees. For shadow content, use `format:"jsonl"` with `includeShadow:true` (default).',
       );
     }
   } else {
-    // jsonl — one JSON object per line.
-    const lines: string[] = [];
-    for (const n of walked.nodes ?? []) {
-      lines.push(JSON.stringify(n));
-    }
-    const body = lines.join("\n") + (lines.length > 0 ? "\n" : "");
-    // workspace-rooted: resolved ⊆ BROWX_WORKSPACE (resolveWorkspacePath above).
-    writeFileSync(resolved, body, "utf8");
-    sizeBytes = statSync(resolved).size;
-    nodeCount = lines.length;
+    const serialized = serializeJsonlCapped(walked.nodes ?? [], maxBytes);
+    payload = serialized.body;
+    nodeCount = serialized.nodeCount;
   }
+
+  // Workspace-rooted by construction - `resolved` is inside BROWX_WORKSPACE.
+  mkdirSync(dirname(resolved), { recursive: true });
+  writeFileSync(resolved, payload, "utf8");
+  const sizeBytes = statSync(resolved).size;
 
   if (walked.hasCustomElements) {
     warnings.push(
-      "Document uses custom elements. Closed shadow roots are inaccessible by web-platform design — " +
+      "Document uses custom elements. Closed shadow roots are inaccessible by web-platform design - " +
         "any tree behind a closed root is genuinely unreachable from this dump.",
     );
   }

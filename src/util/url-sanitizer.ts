@@ -31,9 +31,33 @@ export function patterniseSegment(seg: string): string {
   return seg;
 }
 
+export interface SanitizeUrlOptions {
+  /** Preserve a trailing static asset filename (.js, .mjs, .cjs, .css, .wasm, .map)
+   *  even when it contains a content hash that looks like an opaque token.
+   *  Earlier path segments, userinfo, query strings and fragments are still redacted. */
+  preserveAssetFilename?: boolean;
+}
+
+const STATIC_ASSET_FILENAME_RE = /^[A-Za-z0-9._~-]+\.(?:[mc]?js|css|wasm|map)$/i;
+
+/** True when a final path segment is a static asset filename whose hashed name
+ *  should stay readable (e.g. in coverage reports). Rejects dot-prefixed bare
+ *  extensions like ".js". */
+function isStaticAssetFilename(seg: string): boolean {
+  return !seg.startsWith(".") && STATIC_ASSET_FILENAME_RE.test(seg);
+}
+
 /** Patternise every segment of a pathname. */
-export function patternisePath(pathname: string): string {
-  return pathname.split("/").map(patterniseSegment).join("/");
+export function patternisePath(pathname: string, opts?: SanitizeUrlOptions): string {
+  const parts = pathname.split("/");
+  const lastIdx = parts.length - 1;
+  return parts
+    .map((seg, idx) =>
+      opts?.preserveAssetFilename && idx === lastIdx && isStaticAssetFilename(seg)
+        ? seg
+        : patterniseSegment(seg),
+    )
+    .join("/");
 }
 
 /**
@@ -41,10 +65,10 @@ export function patternisePath(pathname: string): string {
  * string, fragment, and any `user:pass@` userinfo. A present-but-stripped
  * query/fragment is signalled with `?…` / `#…` so the agent still knows it
  * existed without seeing its contents. Opaque schemes (`blob:`, `data:`)
- * collapse to just the scheme — their body can itself embed a full URL.
+ * collapse to just the scheme - their body can itself embed a full URL.
  * Non-URL input is returned unchanged.
  */
-export function sanitizeUrl(raw: string): string {
+export function sanitizeUrl(raw: string, opts?: SanitizeUrlOptions): string {
   let u: URL;
   try {
     u = new URL(raw);
@@ -52,7 +76,7 @@ export function sanitizeUrl(raw: string): string {
     return raw;
   }
   if (u.protocol === "blob:" || u.protocol === "data:") return `${u.protocol}…`;
-  const path = patternisePath(u.pathname);
+  const path = patternisePath(u.pathname, opts);
   const q = u.search ? "?…" : "";
   const frag = u.hash ? "#…" : "";
   // u.origin excludes userinfo; for ws/wss/http/https it is `scheme://host`.
@@ -68,7 +92,7 @@ export function sanitizeUrl(raw: string): string {
  * structure to parse, so it is cut at its first `?` or `#` and whatever sits
  * before an `@` in front of the path is dropped.
  */
-export function redactUrlForLog(raw: string): string {
+export function redactUrlForLog(raw: string, opts?: SanitizeUrlOptions): string {
   let u: URL | null = null;
   try {
     u = new URL(raw);
@@ -76,7 +100,7 @@ export function redactUrlForLog(raw: string): string {
     u = null;
   }
   if (u && (u.host || u.protocol === "file:" || u.protocol === "blob:" || u.protocol === "data:")) {
-    return sanitizeUrl(raw);
+    return sanitizeUrl(raw, opts);
   }
   const cut = raw.search(/[?#]/);
   const head = cut === -1 ? raw : raw.slice(0, cut);

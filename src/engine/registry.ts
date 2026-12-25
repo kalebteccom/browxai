@@ -156,6 +156,10 @@ export interface EngineEntry {
    *  Playwright, so Chromium's OS sandbox setting applies to them. The server's
    *  start-time sandbox warning reads it, so no engine literal reaches server.ts. */
   readonly launchesChromium?: true;
+  /** Per-engine session start deadline in ms. Absent uses `SESSION_START_TIMEOUT_MS`
+   *  (45s for desktop browsers); mobile/native engines whose simulator or emulator
+   *  boot exceeds 45s declare a larger budget here. */
+  readonly startTimeoutMs?: number;
   /** Launch + return the lifecycle session for one of the session modes. Subsumes
    *  the per-engine launch/attach branching the three session factories carried;
    *  the factories keep only their MODE concern (the launch mode is threaded
@@ -303,4 +307,10 @@ export function engineLaunchesChromium(kind: EngineKind): boolean {
  *  undefined when the engine supports video (or decides dynamically per session). */
 export function engineVideoUnsupported(kind: EngineKind): EngineVideoUnsupported | undefined {
   return REGISTRY.get(kind)?.videoUnsupported;
+}
+
+/** Per-engine session start deadline in ms declared at registration, or
+ *  undefined when the engine uses the default `SESSION_START_TIMEOUT_MS`. */
+export function engineStartTimeoutMs(kind: EngineKind): number | undefined {
+  return REGISTRY.get(kind)?.startTimeoutMs;
 }

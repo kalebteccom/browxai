@@ -13,10 +13,9 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  renameSync,
-  rmSync,
 } from "node:fs";
 import { join } from "node:path";
+import { renameSyncWithRetry, rmSyncWithRetry } from "../../../util/win32-fs.js";
 import { DesktopError, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
 import {
   helperPaths,
@@ -192,7 +191,7 @@ export async function installDesktopHelper(
 
     ensureDir0700(paths.bin, ctx.platform);
     if (ctx.platform !== "win32") chmodSync(stagedFile, 0o755);
-    renameSync(stagedFile, paths.binary);
+    renameSyncWithRetry(stagedFile, paths.binary);
     return {
       target,
       version: pin.version,
@@ -202,11 +201,11 @@ export async function installDesktopHelper(
     };
   } catch (err) {
     if (!rootExistsBefore) {
-      rmSync(stageDir, { recursive: true, force: true });
+      rmSyncWithRetry(stageDir, { recursive: true, force: true });
     }
     throw err;
   } finally {
-    rmSync(stageDir, { recursive: true, force: true });
+    rmSyncWithRetry(stageDir, { recursive: true, force: true });
   }
 }
 

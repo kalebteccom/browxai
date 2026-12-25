@@ -23,6 +23,8 @@ import { createTranslator } from "../i18n/translate.js";
 export interface LinkContext {
   home: string;
   env: NodeJS.ProcessEnv;
+  /** Target platform (defaults to `process.platform`). */
+  platform?: NodeJS.Platform;
   /** `install --verbose`: name the launcher and any other file by full path. */
   verbose?: boolean;
   /** The language of the step lines. English when absent. */
@@ -74,6 +76,13 @@ function isOurs(target: string, paths: RuntimePaths): boolean {
 /** Link `~/.local/bin/browxai` to the launcher. Returns false when it left an
  *  existing file alone. */
 export function linkLauncher(paths: RuntimePaths, ctx: LinkContext, io: LinkIo): boolean {
+  if ((ctx.platform ?? process.platform) === "win32") {
+    io.err(
+      "browxai runtime: linking the POSIX launcher is not supported on Windows. " +
+        "See guides/windows.md for Windows setup.\n",
+    );
+    return false;
+  }
   const dir = linkDir(ctx.home);
   const link = linkPath(ctx.home);
   // Paths under home read `~`. The launcher's own path is internal, so it shows

@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sealWorkspace } from "./at-rest-seal.js";
+import { classifySealEntryName, sealWorkspace } from "./at-rest-seal.js";
 import { authLoad } from "./storage.js";
 import { isAtRestEncrypted, loadAtRestKeyring } from "../util/at-rest.js";
 
@@ -144,4 +144,46 @@ describe("sealWorkspace", () => {
     expect(r.slots.sealed).toBe(1);
     expect(readFileSync(join(ws, ".auth-states", "notes.txt"), "utf8")).toBe("x");
   });
+
+  it("classifies legacy POSIX reserved names as valid on POSIX and win32-reserved on win32", () => {
+    for (const name of ["con", "aux", "nul", "report."]) {
+      expect(classifySealEntryName(name, "linux"), `linux:${name}`).toBe("valid");
+      expect(classifySealEntryName(name, "darwin"), `darwin:${name}`).toBe("valid");
+      expect(classifySealEntryName(name, "win32"), `win32:${name}`).toBe("win32-reserved");
+    }
+    expect(classifySealEntryName(".seal-abc", "win32")).toBe("valid");
+    expect(classifySealEntryName("../evil", "win32")).toBe("ignore");
+    expect(classifySealEntryName("bad name", "win32")).toBe("ignore");
+  });
+
+  if (process.platform !== "win32") {
+    it("seals legacy POSIX con/aux/nul slots on POSIX and reports them as failures instead of skipping under win32", () => {
+      const pCon = slot("con", STATE);
+      const pAux = slot("aux", STATE);
+      mkdirSync(join(ws, "profile-snapshots", "nul"), { recursive: true });
+      const keyFile = makeKey("k");
+      vi.stubEnv("BROWX_AT_REST_KEY_FILE", keyFile);
+
+      // Under win32 semantics, refused names are reported as failures rather than silently skipped.
+      const winReport = sealWorkspace(ws, loadAtRestKeyring(), "win32");
+      expect(winReport.slots).toEqual({ sealed: 0, already: 0, otherKey: 0, failed: 2 });
+      expect(winReport.snapshots).toEqual({ sealed: 0, already: 0, otherKey: 0, failed: 1 });
+      expect(winReport.failures).toHaveLength(3);
+      expect(winReport.failures[0]).toContain('slot "aux": name is a Windows reserved device name');
+      expect(winReport.failures[1]).toContain('slot "con": name is a Windows reserved device name');
+      expect(winReport.failures[2]).toContain(
+        'snapshot "nul": name is a Windows reserved device name',
+      );
+      rmSync(join(ws, "profile-snapshots", "nul"), { recursive: true, force: true });
+
+      // On POSIX, existing legacy slots seal cleanly and remain readable via authLoad.
+      const posixReport = sealWorkspace(ws, loadAtRestKeyring(), "linux");
+      expect(posixReport.failures).toEqual([]);
+      expect(posixReport.slots).toEqual({ sealed: 2, already: 0, otherKey: 0, failed: 0 });
+      expect(isAtRestEncrypted(readFileSync(pCon))).toBe(true);
+      expect(isAtRestEncrypted(readFileSync(pAux))).toBe(true);
+      expect(authLoad(ws, "con").cookies[0]?.value).toBe(COOKIE);
+      expect(authLoad(ws, "aux").cookies[0]?.value).toBe(COOKIE);
+    });
+  }
 });

@@ -11,10 +11,12 @@
 //   - `readPermissionStates` reads it back via the native Permissions API.
 
 import type { BrowserContext, Page } from "playwright-core";
+import { boundPageCall } from "../util/deadline.js";
 import { capRecordText, textCutFor } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { bindingGuard, peekPayloadToken } from "./binding-guard.js";
+import { contextBindingBudget } from "./context-binding-budget.js";
 import {
   SUPPORTED_PERMISSIONS,
   type PermissionAskHandler,
@@ -92,7 +94,8 @@ export async function attachPermissionPolicy(
       }
     };
     // Over budget a call answers "deny", or never settles; it is never an approval.
-    await context.exposeBinding(
+    await contextBindingBudget.installBinding(
+      context,
       "__browx_permission_check",
       bindingGuard.wrap("permission_check", "decision", checkHandler, {
         denyResult: () => "deny",
@@ -111,10 +114,11 @@ export async function attachPermissionPolicy(
         },
       }),
     );
-    await context.exposeBinding(
+    await contextBindingBudget.installBinding(
+      context,
       "__browx_permission_observe",
       bindingGuard.wrap("permission_observe", "observe", (_source, _payload: string) => {
-        // Read-side breadcrumb only — no decision, no record (the page calling
+        // Read-side breadcrumb only - no decision, no record (the page calling
         // permissions.query() is too noisy to record per-call).
         return undefined;
       }),
@@ -125,13 +129,21 @@ export async function attachPermissionPolicy(
     });
   }
 
-  // Init-script — Playwright re-runs it on every new document, including the
+  // Init-script - Playwright re-runs it on every new document, including the
   // post-`framenavigated` reload of the same page. Idempotent via the
   // `__browx_permission_installed` guard inside the script.
   try {
-    await context.addInitScript({ content: PERMISSION_PAGE_SCRIPT });
+    await contextBindingBudget.installInitScript(
+      context,
+      "permission:page-script",
+      PERMISSION_PAGE_SCRIPT,
+    );
     for (const page of context.pages()) {
-      await page.evaluate(PERMISSION_PAGE_SCRIPT).catch(() => undefined);
+      await boundPageCall(page.evaluate(PERMISSION_PAGE_SCRIPT), "permission-page-inject", () => {
+        log.warn(
+          "session.permission: timed out injecting init script into existing page; skipping",
+        );
+      });
     }
   } catch (err) {
     log.warn("session.permission: addInitScript failed", {

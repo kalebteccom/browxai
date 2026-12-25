@@ -33,7 +33,9 @@
 // page, so there is nothing to dispose here.
 
 import type { Page } from "playwright-core";
+import { boundPageCall } from "../util/deadline.js";
 import { clipPageText, pageReadLength, type TextCut } from "../util/frame-cap.js";
+import { log } from "../util/logging.js";
 import type { WorkerListing, WorkerMessage } from "./workers-types.js";
 
 // ---------------------------------------------------------------------------
@@ -237,7 +239,9 @@ export class WorkersPageChannel {
     // re-inject for the current document — addInitScript only fires on
     // future navigations.
     for (const p of page.context().pages()) {
-      await p.evaluate(WORKERS_PAGE_SCRIPT).catch(() => undefined);
+      await boundPageCall(p.evaluate(WORKERS_PAGE_SCRIPT), "workers-page-inject", () => {
+        log.warn("workers: timed out injecting init script into existing page; skipping");
+      });
     }
   }
 

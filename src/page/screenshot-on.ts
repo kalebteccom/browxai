@@ -24,6 +24,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
+import { safePathId } from "../util/filename-chars.js";
 
 export const TRIGGERS = ["navigation", "console-error", "network-mutation", "dialog"] as const;
 export type Trigger = (typeof TRIGGERS)[number];
@@ -241,6 +242,7 @@ export async function runScreenshotOn(
  *  `screenshot_schedule` uses; the MCP handler joins it against
  *  `$BROWX_WORKSPACE` via `resolveWorkspacePath`. */
 export function defaultOnDir(sessionId: string, now: Date = new Date()): string {
+  const safe = safePathId(sessionId);
   const ts = now.toISOString().replace(/[:.]/g, "-");
-  return `screenshots/${sessionId}-${ts}`;
+  return `screenshots/${safe}-${ts}`;
 }

@@ -10,8 +10,9 @@
 // the digest check and before the swap, so a file that fails its tag leaves
 // the profile untouched.
 
-import { lstatSync, mkdirSync, readdirSync, readlinkSync, renameSync, symlinkSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readlinkSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { renameSyncWithRetry } from "../util/win32-fs.js";
 import {
   decryptFileTo,
   encryptFileTo,
@@ -104,7 +105,7 @@ export function decryptTreeInPlace(
           label: `profile snapshot "${snapshot}" file "${r}"`,
           mode: st.mode & 0o777,
         });
-        renameSync(tmp, p);
+        renameSyncWithRetry(tmp, p);
       }
     }
   };

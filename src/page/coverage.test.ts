@@ -5,6 +5,9 @@ import { DeadlineError } from "../util/deadline.js";
 import {
   COVERAGE_ANSWER_MS,
   CoverageTrackerState,
+  MAX_COVERAGE_ENTRIES,
+  MAX_COVERAGE_URL_CHARS,
+  MAX_CSS_HEADERS,
   parseJsCoverage,
   parseCssCoverage,
 } from "./coverage.js";
@@ -147,5 +150,150 @@ describe("CoverageTrackerState over a page that stops answering", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("CoverageTrackerState: bounded map & report caps", () => {
+  it("caps cssHeaders at MAX_CSS_HEADERS and removes entries on CSS.styleSheetRemoved", async () => {
+    const cdp = Object.assign(new EventEmitter(), {
+      send: async () => ({}),
+    }) as unknown as CDPSession & EventEmitter;
+    const state = new CoverageTrackerState();
+    await state.start(cdp);
+
+    for (let i = 0; i < MAX_CSS_HEADERS + 15_000; i++) {
+      cdp.emit("CSS.styleSheetAdded", {
+        header: { styleSheetId: `ss-${i}`, sourceURL: `https://a.test/${i}.css`, length: 10 },
+      });
+    }
+    expect(state.trackedStyleSheetCount()).toBe(MAX_CSS_HEADERS);
+
+    cdp.emit("CSS.styleSheetRemoved", { styleSheetId: "ss-0" });
+    expect(state.trackedStyleSheetCount()).toBe(MAX_CSS_HEADERS - 1);
+
+    cdp.emit("CSS.styleSheetAdded", {
+      header: { styleSheetId: "ss-replacement", sourceURL: "https://a.test/rep.css", length: 10 },
+    });
+    expect(state.trackedStyleSheetCount()).toBe(MAX_CSS_HEADERS);
+
+    await state.stop(cdp);
+    expect(cdp.listenerCount("CSS.styleSheetAdded")).toBe(0);
+    expect(cdp.listenerCount("CSS.styleSheetRemoved")).toBe(0);
+  });
+
+  it("caps JS and CSS report entries at MAX_COVERAGE_ENTRIES, reports truncated counts, and sanitizes/cuts URLs", async () => {
+    const jsPayload = Array.from({ length: MAX_COVERAGE_ENTRIES + 50 }, (_, i) => ({
+      url:
+        i === 0
+          ? `https://user:pass@a.test/${"x".repeat(MAX_COVERAGE_URL_CHARS + 500)}?token=secret` // trufflehog:ignore
+          : `https://a.test/script-${i}.js?secret=1`,
+      functions: [{ ranges: [{ startOffset: 0, endOffset: 100, count: 1 }] }],
+    }));
+    const cssPayload = Array.from({ length: MAX_COVERAGE_ENTRIES + 25 }, (_, i) => ({
+      styleSheetId: `s-${i}`,
+      startOffset: 0,
+      endOffset: 50,
+      used: true,
+    }));
+    const cdp = Object.assign(new EventEmitter(), {
+      send: async (method: string) => {
+        if (method === "Profiler.takePreciseCoverage") return { result: jsPayload };
+        if (method === "CSS.stopRuleUsageTracking") return { ruleUsage: cssPayload };
+        return {};
+      },
+    }) as unknown as CDPSession & EventEmitter;
+    const state = new CoverageTrackerState();
+    await state.start(cdp);
+    const res = await state.stop(cdp);
+
+    expect(res.jsCoverage).toHaveLength(MAX_COVERAGE_ENTRIES);
+    expect(res.jsTruncated).toBe(50);
+    expect(res.cssCoverage).toHaveLength(MAX_COVERAGE_ENTRIES);
+    expect(res.cssTruncated).toBe(25);
+    expect(res.jsCoverage[0]!.url.length).toBeLessThanOrEqual(MAX_COVERAGE_URL_CHARS);
+    expect(res.jsCoverage[0]!.url).not.toContain("pass");
+    expect(res.jsCoverage[0]!.url).not.toContain("token=secret");
+    expect(res.jsCoverage[1]!.url).not.toContain("secret=1");
+  });
+
+  it("preserves hashed static asset bundle filenames while redacting path IDs, credentials, queries, and fragments", async () => {
+    const jsScripts = [
+      "https://user:pass@cdn.example.com/orgs/12345/chunk-a1b2c3d4e5f6.js?token=secret#line1", // trufflehog:ignore
+      "https://cdn.example.com/assets/aB3xK9zQ1mN7pR2tV5wL/vendor-9f8e7d6c12345678.mjs?sig=abc",
+      "https://cdn.example.com/assets/runtime.a1b2c3d4e5f67890.cjs",
+      "https://cdn.example.com/assets/engine.1234567890abcdef.wasm",
+      "https://cdn.example.com/assets/chunk-a1b2c3d4e5f6.js.map?key=secret",
+      "https://cdn.example.com/api/aB3xK9zQ1mN7pR2tV5wL",
+    ].map((url) => ({
+      url,
+      functions: [{ ranges: [{ startOffset: 0, endOffset: 100, count: 1 }] }],
+    }));
+
+    const jsParsed = parseJsCoverage(jsScripts);
+    expect(jsParsed.map((e) => e.url)).toEqual([
+      "https://cdn.example.com/orgs/:id/chunk-a1b2c3d4e5f6.js?…#…",
+      "https://cdn.example.com/assets/:id/vendor-9f8e7d6c12345678.mjs?…",
+      "https://cdn.example.com/assets/runtime.a1b2c3d4e5f67890.cjs",
+      "https://cdn.example.com/assets/engine.1234567890abcdef.wasm",
+      "https://cdn.example.com/assets/chunk-a1b2c3d4e5f6.js.map?…",
+      "https://cdn.example.com/api/:id",
+    ]);
+
+    const cdp = Object.assign(new EventEmitter(), {
+      send: async (method: string) => {
+        if (method === "Profiler.takePreciseCoverage") return { result: [] };
+        if (method === "CSS.stopRuleUsageTracking") {
+          return {
+            ruleUsage: [{ styleSheetId: "ss-1", startOffset: 0, endOffset: 50, used: true }],
+          };
+        }
+        return {};
+      },
+    }) as unknown as CDPSession & EventEmitter;
+    const state = new CoverageTrackerState();
+    await state.start(cdp);
+    cdp.emit("CSS.styleSheetAdded", {
+      header: {
+        styleSheetId: "ss-1",
+        sourceURL:
+          "https://user:pass@cdn.example.com/tenants/0a1b2c3d-1111-2222-3333-444455556666/main.9f8e7d6c12345678.css?token=secret#frag", // trufflehog:ignore
+        length: 50,
+      },
+    });
+    const res = await state.stop(cdp);
+    expect(res.cssCoverage).toHaveLength(1);
+    expect(res.cssCoverage[0]!.url).toBe(
+      "https://cdn.example.com/tenants/:id/main.9f8e7d6c12345678.css?…#…",
+    );
+  });
+
+  it("masks a registered value that crosses the URL cap before it cuts", async () => {
+    const SECRET = "SEKRETvalue1";
+    const secrets = {
+      size: () => 1,
+      maskSlack: () => SECRET.length - 1,
+      applyMaskInText: (t: string) => t.split(SECRET).join("<S>"),
+    };
+    const head = "https://a.test/";
+    const url = `${head}${"x".repeat(MAX_COVERAGE_URL_CHARS - head.length - 4)}${SECRET}.js`;
+    const cdp = Object.assign(new EventEmitter(), {
+      send: async (method: string) => {
+        if (method === "Profiler.takePreciseCoverage")
+          return {
+            result: [
+              { url, functions: [{ ranges: [{ startOffset: 0, endOffset: 1, count: 1 }] }] },
+            ],
+          };
+        if (method === "CSS.stopRuleUsageTracking") return { ruleUsage: [] };
+        return {};
+      },
+    }) as unknown as CDPSession & EventEmitter;
+    const state = new CoverageTrackerState(secrets);
+    await state.start(cdp);
+    const res = await state.stop(cdp);
+
+    const out = res.jsCoverage[0]!.url;
+    expect(out.length).toBeLessThanOrEqual(MAX_COVERAGE_URL_CHARS);
+    expect(out).not.toContain(SECRET.slice(0, 4));
   });
 });

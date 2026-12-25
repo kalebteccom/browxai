@@ -15,11 +15,38 @@ export interface FailureClass {
   hint: string;
 }
 
+export interface FailureBody {
+  ok: false;
+  error: string;
+  failure: FailureClass;
+}
+
+/** Build a structured `{ ok: false, error, failure: { source, hint } }` payload
+ *  for non-ActionResult tool errors so every failing tool carries an origin
+ *  classification and recovery hint. */
+export function failureResult(err: unknown): FailureBody;
+export function failureResult<T extends Record<string, unknown>>(
+  err: unknown,
+  extra: T,
+): FailureBody & T;
+export function failureResult(
+  err: unknown,
+  extra?: Record<string, unknown>,
+): FailureBody & Record<string, unknown> {
+  const error = err instanceof Error ? err.message : String(err);
+  return {
+    ...(extra ?? {}),
+    ok: false,
+    error,
+    failure: classifyFailure(error),
+  };
+}
+
 const BROWXAI_PATTERNS =
-  /(target (page|context|browser).*(closed|crashed)|context (was|has been) (closed|destroyed)|execution context was destroyed|browser has been closed|session closed|page has been closed|protocol error.*(target closed|session closed)|anti-wedge|deadline exceeded|deadlineerror|invariant violated|invarianterror)/i;
+  /(session-dead|target (page|context|browser).*closed|context (was|has been) (closed|destroyed)|execution context was destroyed|browser has been closed|session closed|page has been closed|protocol error.*(target closed|session closed)|anti-wedge|deadline exceeded|deadlineerror|invariant violated|invarianterror)/i;
 
 const APP_PATTERNS =
-  /(page crashed|renderer (crash|process gone)|net::err_|err_(connection|name_not_resolved|aborted|timed_out)|navigation (failed|to .* was interrupted)|frame was detached due to navigation)/i;
+  /(target crashed|target (page|context|browser).*crashed|page crashed|renderer (crash|process gone)|net::err_|err_(connection|name_not_resolved|aborted|timed_out)|navigation (failed|to .* was interrupted)|frame was detached due to navigation)/i;
 
 /** Pure; exported for unit tests. */
 export function classifyFailure(message: string): FailureClass {
@@ -29,10 +56,11 @@ export function classifyFailure(message: string): FailureClass {
   // app-crash defect is the expensive mistake we're preventing.
   if (BROWXAI_PATTERNS.test(m)) {
     // Three browxai-origin shapes match here, each with a different recovery: a
-    // context teardown is fixed by reopening; an anti-wedge deadline must NOT be
-    // blindly retried (that is the wedged-session loop); an invariant violation
-    // (L8) is a browxai-internal contract failure — a defect to report, not a
-    // usage error, and the session itself is usually unaffected.
+    // context teardown is fixed by closing and reopening; an anti-wedge
+    // deadline must NOT be blindly retried (that is the wedged-session loop);
+    // an invariant violation (L8) is a browxai-internal contract failure - a
+    // defect to report, not a usage error, and the session itself is usually
+    // unaffected.
     const isDeadline = /anti-wedge|deadline exceeded|deadlineerror/i.test(m);
     const isInvariant = /invariant violated|invarianterror/i.test(m);
     let hint: string;
@@ -44,7 +72,7 @@ export function classifyFailure(message: string): FailureClass {
         "anti-wedge deadline fired: browxai returned instead of waiting on a stuck page operation. This is not an application crash, so do not file an app-crash defect. Retry the call once. If timeouts keep recurring on this session it is wedged: call `close_session`, then `open_session` for a fresh one. A larger `timeoutMs` does not recover a wedged session.";
     } else {
       hint =
-        "The browser context was closed or detached on the browxai side (another agent closed the session, or an incognito context was discarded). This is not an application crash, so do not file an app-crash defect. Open the session again and retry.";
+        "The browser context was closed or detached on the browxai side (another agent closed the session, an incognito context was discarded, or the browser process disconnected). This is not an application crash, so do not file an app-crash defect. Call `close_session`, then `open_session` to start a fresh session and retry.";
     }
     return { source: "browxai", hint };
   }

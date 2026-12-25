@@ -405,7 +405,7 @@ describe("trace file IO", () => {
   it("defaultTracePath roots under <workspace>/perf-traces/ and sanitises session id", () => {
     const root = "/tmp/ws";
     const p = defaultTracePath(root, "weird/id with spaces");
-    expect(p.startsWith(`${root}/perf-traces/`)).toBe(true);
+    expect(p.replaceAll("\\", "/").startsWith(`${root}/perf-traces/`)).toBe(true);
     expect(p).not.toContain(" ");
     expect(p).not.toContain("/weird/");
   });

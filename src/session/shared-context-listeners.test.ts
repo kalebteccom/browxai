@@ -42,7 +42,7 @@ describe("detaching a session from a shared context leaves no listener", () => {
     const s = sharedContext();
     const off = attachDialogPolicy(s.context, new DialogPolicyState());
     s.openLater();
-    expect(s.listeners()).toEqual(["page:1", "dialog:1", "dialog:1"]);
+    expect(s.listeners()).toEqual(["page:1", "dialog:1", "close:1", "dialog:1", "close:1"]);
     off();
     expect(s.listeners()).toEqual([]);
   });

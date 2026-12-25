@@ -39,10 +39,10 @@ describe("settings registry loader and validator", () => {
     expect(validateSettingsRegistry(JSON.parse(TEXT))).toEqual([]);
     const loaded = loadSettingsRegistry();
     expect(loaded.version).toBe(1);
-    expect(loaded.entries.length).toBe(123);
+    expect(loaded.entries.length).toBe(125);
     expect(loaded.entries.filter((e) => e.status === "settable")).toHaveLength(81);
     expect(loaded.entries.filter((e) => e.status === "hard-line")).toHaveLength(12);
-    expect(loaded.entries.filter((e) => e.status === "not-app")).toHaveLength(16);
+    expect(loaded.entries.filter((e) => e.status === "not-app")).toHaveLength(18);
     expect(loaded.entries.filter((e) => e.status === "not-a-setting")).toHaveLength(14);
   });
 
@@ -513,5 +513,89 @@ describe("settings registry loader and validator", () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it("accepts valid Windows drive-absolute paths only on win32 and refuses broad, unnormalized, or AppData browxai paths", () => {
+    const win = { platform: "win32" as const };
+    expect(
+      validateSettingValue("absolute-path", "C:\\Program Files\\browxai\\tool.exe", win),
+    ).toEqual({ ok: true });
+    expect(validateSettingValue("absolute-path", "C:\\", win)).toEqual({
+      ok: false,
+      code: "path-too-broad",
+    });
+    expect(validateSettingValue("absolute-path", "C:\\a\\..\\b", win)).toEqual({
+      ok: false,
+      code: "path-not-normalized",
+    });
+    expect(validateSettingValue("workspace-path", "C:\\Users\\alice\\browxai-work", win)).toEqual({
+      ok: true,
+    });
+    expect(validateSettingValue("profile-dir-path", "D:\\profiles\\qa", win)).toEqual({
+      ok: true,
+    });
+    expect(validateSettingValue("workspace-path", "C:\\Users\\alice", win)).toEqual({
+      ok: false,
+      code: "path-too-broad",
+    });
+    expect(validateSettingValue("workspace-path", "C:\\", win)).toEqual({
+      ok: false,
+      code: "path-too-broad",
+    });
+    expect(normalizeSettingDirPath("C:\\Users\\alice\\sub\\..\\work", "win32")).toBe(
+      "C:\\Users\\alice\\work",
+    );
+
+    // POSIX platforms must never accept Windows drive-absolute paths.
+    for (const posix of ["darwin", "linux"] as const) {
+      expect(
+        validateSettingValue("absolute-path", "C:\\Program Files\\browxai\\tool.exe", {
+          platform: posix,
+        }),
+        posix,
+      ).toEqual({ ok: false, code: "path-not-absolute" });
+      expect(
+        validateSettingValue("workspace-path", "C:\\Users\\alice\\browxai-work", {
+          platform: posix,
+        }),
+        posix,
+      ).toEqual({ ok: false, code: "path-not-absolute" });
+      expect(
+        validateSettingValue("profile-dir-path", "D:\\profiles\\qa", { platform: posix }),
+        posix,
+      ).toEqual({ ok: false, code: "path-not-absolute" });
+      expect(normalizeSettingDirPath("C:\\Users\\alice\\work", posix), posix).toBeNull();
+    }
+
+    // AppData/Local/browxai and AppData/Roaming/browxai (case-insensitive, / or \) must be refused.
+    for (const appDataPath of [
+      "C:\\Users\\alice\\AppData",
+      "C:\\Users\\alice\\AppData\\Local",
+      "C:\\Users\\alice\\AppData\\Roaming",
+      "C:\\Users\\alice\\AppData\\Local\\Browxai",
+      "C:\\Users\\alice\\AppData\\Local\\browxai\\run",
+      "C:\\Users\\alice\\AppData\\Roaming\\browxai",
+      "C:\\Users\\alice\\APPDATA\\ROAMING\\BROWXAI\\profiles",
+      "C:/Users/alice/AppData/Local/browxai",
+      "C:/Users/alice/AppData/Roaming/Browxai/data",
+    ]) {
+      expect(validateSettingValue("workspace-path", appDataPath, win), appDataPath).toEqual({
+        ok: false,
+        code: "path-app-support",
+      });
+      expect(validateSettingValue("profile-dir-path", appDataPath, win), appDataPath).toEqual({
+        ok: false,
+        code: "path-app-support",
+      });
+    }
+    expect(
+      validateSettingValue("workspace-path", "~/AppData/Local/Browxai", { platform: "linux" }),
+    ).toEqual({ ok: false, code: "path-app-support" });
+    expect(
+      validateSettingValue("workspace-path", "~/AppData/Roaming/browxai", { platform: "darwin" }),
+    ).toEqual({ ok: false, code: "path-app-support" });
+    expect(
+      validateSettingValue("workspace-path", "C:\\Users\\alice\\AppData\\Local\\OtherWork", win),
+    ).toEqual({ ok: true });
   });
 });

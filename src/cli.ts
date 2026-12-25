@@ -78,6 +78,8 @@ Usage: browxai [subcommand]
                                   limits the write to that one
                                 --no-smoke             skip the snapshot check
                                 --no-write             print only, write nothing
+                                --verbose              print install, launcher
+                                                       and node paths
   browxai serve --socket <p>    long-running server on a Unix socket, for SDK
                                 clients
                                 (\`createBrowxai({ endpoint: "unix:///..." })\`).

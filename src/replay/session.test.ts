@@ -2,14 +2,17 @@
 // browser (truncation, secret masking, artifact linking). The end-to-end
 // "record a real Chromium session" gate lives in test/keystone/replay-record.
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { BrowserContext, Page } from "playwright-core";
 
 import { gunzipSync } from "node:zlib";
 
-import { ReplaySession } from "./session.js";
+import { ReplaySession, defaultPath } from "./session.js";
+import { MAX_SIZE_CAP_BYTES } from "./log.js";
 import { readArtifact, zipRead } from "./artifact.js";
 import { SecretRegistry } from "../util/secrets.js";
 import type { Workspace } from "../util/workspace.js";
@@ -263,6 +266,139 @@ describe("ReplaySession", () => {
   it("refuses a second start on the same session while a recording is active", async () => {
     const s = new ReplaySession(stubEntry());
     await s.start({ tier: "actions" }, ws.workspace);
-    await expect(s.start({ tier: "actions" }, ws.workspace)).rejects.toThrow(/already active/);
+    try {
+      await expect(s.start({ tier: "actions" }, ws.workspace)).rejects.toThrow(/already active/);
+    } finally {
+      await s.abort();
+    }
+  });
+
+  it("scopes attached-mode replay strictly to its own page and ignores sibling tabs in the shared context", async () => {
+    const ctxEmitter = new EventEmitter();
+    const pageEmitter = new EventEmitter();
+    const ctxAddInit = vi.fn(async () => undefined);
+    const ctxExpose = vi.fn(async () => undefined);
+    const pageAddInit = vi.fn(async () => undefined);
+    const pageExpose = vi.fn(async () => undefined);
+    const pageEval = vi.fn(async () => true);
+    const siblingEval = vi.fn(async () => true);
+
+    const siblingPage = {
+      url: () => "https://other.example/",
+      evaluate: siblingEval,
+    } as unknown as Page;
+
+    const fakeContext = {
+      on: (ev: string, fn: (...a: unknown[]) => void) => ctxEmitter.on(ev, fn),
+      off: (ev: string, fn: (...a: unknown[]) => void) => ctxEmitter.off(ev, fn),
+      addInitScript: ctxAddInit,
+      exposeBinding: ctxExpose,
+      pages: () => [ownedPage, siblingPage],
+    } as unknown as BrowserContext;
+
+    const ownedPage = {
+      context: () => fakeContext,
+      viewportSize: () => ({ width: 1280, height: 720 }),
+      on: (ev: string, fn: (...a: unknown[]) => void) => pageEmitter.on(ev, fn),
+      off: (ev: string, fn: (...a: unknown[]) => void) => pageEmitter.off(ev, fn),
+      once: (ev: string, fn: (...a: unknown[]) => void) => pageEmitter.once(ev, fn),
+      addInitScript: pageAddInit,
+      exposeBinding: pageExpose,
+      evaluate: pageEval,
+      url: () => "https://work.example.test/",
+      isClosed: () => false,
+    } as unknown as Page;
+
+    const entry = stubEntry({
+      mode: "attached",
+      session: {
+        engine: "chromium" as const,
+        page: () => ownedPage,
+        close: async () => undefined,
+        mode: "attached" as const,
+        ownsBrowser: false,
+      } as unknown as SessionEntry["session"],
+    });
+
+    const s = new ReplaySession(entry);
+    await s.start({ tier: "replay" }, ws.workspace);
+
+    expect(ctxAddInit).not.toHaveBeenCalled();
+    expect(ctxExpose).not.toHaveBeenCalled();
+    expect(siblingEval).not.toHaveBeenCalled();
+    expect(pageAddInit).toHaveBeenCalledOnce();
+    expect(pageExpose).toHaveBeenCalledOnce();
+
+    // Unrelated tab opening in the shared Chrome context must not be logged.
+    ctxEmitter.emit("page", siblingPage);
+    // A popup opened by the session's own tab, plus a nested popup it opens, ARE logged.
+    const popupEmitter = new EventEmitter();
+    const popupPage = {
+      url: () => "https://work.example.test/popup",
+      exposeBinding: vi.fn(async () => undefined),
+      addInitScript: vi.fn(async () => undefined),
+      evaluate: vi.fn(async () => true),
+      on: (ev: string, fn: (...a: unknown[]) => void) => popupEmitter.on(ev, fn),
+      off: (ev: string, fn: (...a: unknown[]) => void) => popupEmitter.off(ev, fn),
+      once: (ev: string, fn: (...a: unknown[]) => void) => popupEmitter.once(ev, fn),
+    } as unknown as Page;
+    const nestedPopupEmitter = new EventEmitter();
+    const nestedPopupPage = {
+      url: () => "https://work.example.test/popup-nested",
+      exposeBinding: vi.fn(async () => undefined),
+      addInitScript: vi.fn(async () => undefined),
+      evaluate: vi.fn(async () => true),
+      on: (ev: string, fn: (...a: unknown[]) => void) => nestedPopupEmitter.on(ev, fn),
+      off: (ev: string, fn: (...a: unknown[]) => void) => nestedPopupEmitter.off(ev, fn),
+      once: (ev: string, fn: (...a: unknown[]) => void) => nestedPopupEmitter.once(ev, fn),
+    } as unknown as Page;
+    pageEmitter.emit("popup", popupPage);
+    popupEmitter.emit("popup", nestedPopupPage);
+
+    const end = await s.end(ws.workspace);
+    const art = await readArtifact(ws.workspace.root, end.path);
+    const serialized = JSON.stringify(art.events);
+    expect(serialized).not.toContain("other.example");
+    expect(serialized).toContain("work.example.test/popup");
+    expect(serialized).toContain("work.example.test/popup-nested");
+  });
+
+  it("rejects oversized sizeCap values above the hard ceiling", async () => {
+    const s = new ReplaySession(stubEntry());
+    await expect(
+      s.start({ tier: "actions", sizeCap: MAX_SIZE_CAP_BYTES + 1 }, ws.workspace),
+    ).rejects.toThrow(/sizeCap/);
+  });
+
+  it("streams remasking and async gzip cleanly on a multi-megabyte log with a late-registered secret", async () => {
+    const secrets = new SecretRegistry();
+    const SECRET = "late-streaming-token-987654321";
+    const s = new ReplaySession(stubEntry({ secrets }));
+    await s.start({ tier: "actions" }, ws.workspace);
+
+    const pad = "x".repeat(16 * 1024);
+    for (let i = 0; i < 150; i++) {
+      s.noteCall("eval_js", { expr: `// ${i} ${i % 25 === 0 ? SECRET : pad}` });
+    }
+    secrets.register({ name: "API_TOKEN", value: SECRET });
+
+    const end = await s.end(ws.workspace);
+    expect(end.events).toBe(150);
+    expectNowhereInArchive(end.absolutePath, SECRET);
+
+    const art = await readArtifact(ws.workspace.root, end.path);
+    expect(art.events).toHaveLength(150);
+    expect(JSON.stringify(art.events)).toContain("<API_TOKEN>");
+    expect(JSON.stringify(art.events)).not.toContain(SECRET);
+  });
+
+  it("sanitizes sessionId in defaultPath against separators, traversal, and Windows chars", () => {
+    for (const bad of ["a:b/c", "../escape", "..\\..\\evil", "CON", "a<>|?*b"]) {
+      const p = defaultPath(bad, "replays");
+      expect(p.startsWith("replays/")).toBe(true);
+      const leaf = p.slice("replays/".length);
+      expect(leaf).not.toMatch(/[:/\\<>|?*]/);
+      expect(leaf).not.toContain("..");
+    }
   });
 });

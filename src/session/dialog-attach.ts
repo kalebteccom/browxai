@@ -37,27 +37,80 @@ export function installDialogHandler(
   return () => void page.off("dialog", onDialog);
 }
 
-/** Wire the dialog handler into every page in a context, plus a `context.on(
- *  'page')` listener that wires future pages. Call once per session-creation;
- *  the `context.on('page')` install is idempotent because `installDialogHandler`
- *  short-circuits already-wired pages. The page picks the dialog's message and
- *  default value, so the record keeps each cut to `RECORD_TEXT_MAX_CHARS`,
- *  masked with `secrets` before the cut. Returns the call that takes every handler off
- *  the context and its open pages. */
+export interface AttachDialogOptions {
+  /** When set (an attached session sharing a browser context), wire dialog
+   *  handlers only on `root` and popups opened from a page this session owns,
+   *  leaving unrelated user tabs and other sessions' tabs untouched. */
+  root?: Page;
+}
+
+async function isOwnedPopup(page: Page, owned: WeakSet<Page>): Promise<boolean> {
+  if (typeof page.opener !== "function") return false;
+  let cur: Page | null = await page.opener().catch(() => null);
+  for (let depth = 0; cur && depth < 16; depth++) {
+    if (owned.has(cur)) return true;
+    cur = typeof cur.opener === "function" ? await cur.opener().catch(() => null) : null;
+  }
+  return false;
+}
+
+/** Wire the dialog handler into every page in a context (or, when `opts.root`
+ *  is given for an attached session, only `root` and popups opened from it),
+ *  plus a `context.on('page')` listener that wires future owned pages. Call
+ *  once per session creation; `installDialogHandler` short-circuits already-
+ *  wired pages. The page picks the dialog's message and default value, so the
+ *  record keeps each cut to `RECORD_TEXT_MAX_CHARS`, masked with `secrets`
+ *  before the cut. Returns the call that takes every installed handler off the
+ *  context and its open pages. */
 export function attachDialogPolicy(
   context: BrowserContext,
   state: DialogPolicyState,
   secrets?: SecretRegistry | null,
+  opts: AttachDialogOptions = {},
 ): () => void {
-  const wired = new WeakMap<Page, () => void>();
-  const onPage = (page: Page): void => {
-    wired.set(page, installDialogHandler(page, state, secrets));
+  const { root } = opts;
+  const wired = new Map<Page, () => void>();
+  const owned = new WeakSet<Page>();
+  let disposed = false;
+
+  const wire = (page: Page): void => {
+    if (disposed || wired.has(page)) return;
+    if (typeof page.isClosed === "function" && page.isClosed()) return;
+    owned.add(page);
+    const offDialog = installDialogHandler(page, state, secrets);
+    let offClose: (() => void) | undefined;
+    if (typeof page.once === "function") {
+      const onClose = (): void => {
+        wired.delete(page);
+      };
+      page.once("close", onClose);
+      offClose = () => {
+        if (typeof page.off === "function") page.off("close", onClose);
+      };
+    }
+    wired.set(page, () => {
+      offDialog();
+      offClose?.();
+    });
   };
-  for (const page of context.pages()) onPage(page);
+
+  const onPage = (page: Page): void => {
+    if (!root) {
+      wire(page);
+      return;
+    }
+    void isOwnedPopup(page, owned).then((yes) => {
+      if (!disposed && yes) wire(page);
+    });
+  };
+
+  for (const page of root ? [root] : context.pages()) wire(page);
   context.on("page", onPage);
   return () => {
+    disposed = true;
     context.off("page", onPage);
-    for (const page of context.pages()) wired.get(page)?.();
+    for (const off of wired.values()) off();
+    wired.clear();
   };
 }
 

@@ -25,6 +25,7 @@
 // still can (we're spoofing detection, not lying to legitimate code).
 
 import type { BrowserContext } from "playwright-core";
+import { boundPageCall } from "../util/deadline.js";
 import { log } from "../util/logging.js";
 
 const SCRIPT_TAG = "__browx_stealth";
@@ -87,7 +88,9 @@ export async function applyStealth(context: BrowserContext): Promise<void> {
   const script = buildStealthScript();
   await context.addInitScript({ content: script });
   for (const page of context.pages()) {
-    await page.evaluate(script).catch(() => undefined);
+    await boundPageCall(page.evaluate(script), "stealth-page-inject", () => {
+      log.warn("stealth: timed out injecting init script into existing page; skipping");
+    });
   }
   log.info("stealth: active (navigator.webdriver / plugins / languages / chrome patches engaged)");
 }

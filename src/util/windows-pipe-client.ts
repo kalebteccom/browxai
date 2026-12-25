@@ -21,13 +21,19 @@ import {
   type ChildProcess,
 } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { pinFor } from "./helper-pins-data.js";
-import { scrubWindowsHelperChildEnv, validateWindowsPipePathStrict } from "./windows-pipe.js";
+import { rmSyncWithRetry } from "./win32-fs.js";
+import {
+  killChildAndCleanup,
+  scrubWindowsHelperChildEnv,
+  validateWindowsPipePathStrict,
+} from "./windows-pipe.js";
+export { killChildAndCleanup };
 import {
   defaultWindowsPipeEndpointPath,
   isValidProcessStartTime,
@@ -158,19 +164,12 @@ class VerifiedHelperPipeStream extends Duplex {
   }
 
   override _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
-    try {
-      if (!this.#child.killed && this.#child.exitCode === null) this.#child.kill();
-    } catch {
-      /* process already exited */
-    }
-    if (!this.#cleaned) {
+    const onceCleanup = (): void => {
+      if (this.#cleaned) return;
       this.#cleaned = true;
-      try {
-        this.#cleanup?.();
-      } catch {
-        /* best-effort temp staging cleanup */
-      }
-    }
+      this.#cleanup?.();
+    };
+    killChildAndCleanup(this.#child, onceCleanup);
     callback(error);
   }
 }
@@ -271,7 +270,7 @@ export function stageVerifiedHelperBinarySync(
     const stagedPath = join(stageDir, HELPER_EXE_NAME);
     writeFileSync(stagedPath, bytes, { mode: 0o700 });
     if (!verifyHelperPinSync(stagedPath, pin)) {
-      rmSync(stageDir, { recursive: true, force: true });
+      rmSyncWithRetry(stageDir, { recursive: true, force: true });
       return undefined;
     }
     const dirToClean = stageDir;
@@ -279,7 +278,7 @@ export function stageVerifiedHelperBinarySync(
       path: stagedPath,
       cleanup: () => {
         try {
-          rmSync(dirToClean, { recursive: true, force: true });
+          rmSyncWithRetry(dirToClean, { recursive: true, force: true });
         } catch {
           /* best-effort cleanup */
         }
@@ -288,7 +287,7 @@ export function stageVerifiedHelperBinarySync(
   } catch {
     if (stageDir) {
       try {
-        rmSync(stageDir, { recursive: true, force: true });
+        rmSyncWithRetry(stageDir, { recursive: true, force: true });
       } catch {
         /* best-effort cleanup */
       }
@@ -515,12 +514,7 @@ function waitForVerifiedHelper(
     let stderrBuf = "";
 
     const cleanupChild = (): void => {
-      try {
-        if (!child.killed && child.exitCode === null) child.kill();
-      } catch {
-        /* already exited */
-      }
-      cleanup();
+      killChildAndCleanup(child, cleanup);
     };
 
     const fail = (err: Error): void => {

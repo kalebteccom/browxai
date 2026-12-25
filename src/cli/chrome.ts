@@ -223,7 +223,7 @@ function loginChrome(opts: string[]): Promise<number> {
     return Promise.resolve(1);
   }
   process.stdout.write(
-    `browxai chrome login: Chrome opened on the profile with no debug port and nothing attached.\n  pid:     ${child.pid}\n  profile: ${profileDir}\n\nClear the challenge and sign in by hand. Then QUIT this Chrome completely (Cmd+Q / close every window) so the cookies are written and the profile is released. After that, browxai sessions on this profile reuse them.\n`,
+    `browxai chrome login: Chrome opened on the profile with no debug port and nothing attached.\n  pid:     ${child.pid}\n  profile: ${profileDir}\n\nClear the challenge and sign in by hand. Then QUIT this Chrome completely (Cmd+Q / Ctrl+Q / close every window) so the cookies are written and the profile is released. After that, browxai sessions on this profile reuse them.\n`,
   );
   return Promise.resolve(0);
 }

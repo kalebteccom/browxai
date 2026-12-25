@@ -7,7 +7,9 @@
 // (SDK) callers bypass the MCP schema parse, so the boundary check must live in
 // the handler.
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import type { BrowserContext, Page } from "playwright-core";
 import { z } from "zod";
 import { registerSessionLifecycleTools } from "./session-lifecycle-tools.js";
 import { ENGINE_KINDS, IMPLEMENTED_ENGINES, requirePage } from "../engine/index.js";
@@ -15,6 +17,11 @@ import type { PageCapable } from "../engine/index.js";
 import { PlaywrightTargetSubstrate } from "../page/target-substrate.js";
 import type { ToolResponse } from "./host.js";
 import { chromeNotInstalled } from "../session/chromium-launch-posture.js";
+import { SessionDeadError, SessionRegistry, type SessionEntry } from "../session/registry.js";
+import { finalizeManagedSession } from "../session/launch-options.js";
+import { PermissionPolicyState } from "../session/permission.js";
+import { NotificationPolicyState } from "../session/notification.js";
+import { FsPickerPolicyState } from "../session/fs-picker.js";
 
 interface CapturedDef {
   description: string;
@@ -306,5 +313,176 @@ describe("open_session — HAR replay scope", () => {
     const { handler, specs } = captureSpec(["read", "navigation", "action", "human", "eval"]);
     await handler({ session: "s", mode: "incognito", hars: ["a.har"] });
     expect(specs[0]?.harsFulfils).toBe("all");
+  });
+});
+
+describe("dead session visibility and replacement", () => {
+  it("list_sessions reports alive and deadReason for live vs dead entries", async () => {
+    const deadEntry = {
+      ...entryWithPage("crashed-1", fakePage("https://dead.test/")),
+      dead: { reason: "browser disconnected", at: 123 },
+    };
+    const handler = captureListSessions([
+      entryWithPage("live-1", fakePage("https://live.test/", 1)),
+      deadEntry,
+    ]);
+    const rows = bodyOf(await handler({})).sessions as Array<Record<string, unknown>>;
+    expect(rows[0]).toMatchObject({ id: "live-1", alive: true, url: "https://live.test/" });
+    expect(rows[0]).not.toHaveProperty("deadReason");
+    expect(rows[1]).toMatchObject({
+      id: "crashed-1",
+      alive: false,
+      deadReason: "browser disconnected",
+      url: null,
+      pages: null,
+    });
+  });
+
+  it("open_session replaces a dead entry instead of refusing it as already open", async () => {
+    let handler: CapturedHandler | undefined;
+    const closed: string[] = [];
+    const freshEntry = {
+      id: "s1",
+      mode: "persistent",
+      openedAt: 0,
+      har: {},
+      video: {},
+      session: { engine: "chromium" },
+    };
+    const deadEntry = { id: "s1", dead: { reason: "browser disconnected", at: 1 } };
+    const host = {
+      z,
+      register: (name: string, _def: CapturedDef, h: CapturedHandler) => {
+        if (name === "open_session") handler = h;
+      },
+      gateCheck: () => null,
+      targetFor: () => ({ url: async () => "about:blank" }),
+      registry: {
+        has: () => true,
+        peek: () => deadEntry,
+        close: async (id: string) => {
+          closed.push(id);
+          return true;
+        },
+        heldAskHuman: () => undefined,
+        get: async () => freshEntry,
+      },
+    } as unknown as Parameters<typeof registerSessionLifecycleTools>[0];
+    registerSessionLifecycleTools(host);
+    const body = bodyOf(await handler!({ session: "s1" }));
+    expect(closed).toEqual(["s1"]);
+    expect(body.ok).toBe(true);
+    expect(body.session).toBe("s1");
+  });
+
+  it("closing the last tab triggers context close -> SessionDeadError -> open_session cleanly replaces it", async () => {
+    let closeLastTab!: () => void;
+    let launches = 0;
+    const tornDown: SessionEntry[] = [];
+    const registry = new SessionRegistry(
+      async (id) => {
+        launches += 1;
+        const browser = Object.assign(new EventEmitter(), {
+          close: vi.fn(async () => undefined),
+        });
+        const tabs: EventEmitter[] = [];
+        const context = Object.assign(new EventEmitter(), {
+          close: vi.fn(async () => undefined),
+          browser: () => browser,
+          pages: () => [...tabs],
+        });
+        const page = Object.assign(new EventEmitter(), {
+          url: () => `https://tab-${launches}.test/`,
+        });
+        tabs.push(page);
+        closeLastTab = () => {
+          tabs.length = 0;
+          page.emit("close");
+          context.emit("close");
+        };
+        const session = await finalizeManagedSession("chromium", {}, `/tmp/p-${launches}`, {
+          context: context as unknown as BrowserContext,
+          page: page as unknown as Page,
+        });
+        return {
+          id,
+          mode: "persistent",
+          openedAt: Date.now(),
+          lastActivityAt: Date.now(),
+          inflightCalls: 0,
+          har: {},
+          video: { active: false },
+          permission: new PermissionPolicyState({ mode: "deny" }),
+          notification: new NotificationPolicyState({ mode: "deny" }),
+          fsPicker: new FsPickerPolicyState({ mode: "deny" }),
+          session,
+        } as unknown as SessionEntry;
+      },
+      async (entry) => {
+        tornDown.push(entry);
+        await entry.session.close();
+      },
+    );
+
+    let openHandler: CapturedHandler | undefined;
+    const host = {
+      z,
+      register: (name: string, _def: CapturedDef, h: CapturedHandler) => {
+        if (name === "open_session") openHandler = h;
+      },
+      gateCheck: () => null,
+      targetFor: (e: { session: PageCapable }) =>
+        new PlaywrightTargetSubstrate(() => requirePage(e.session), e.session.engine),
+      registry,
+    } as unknown as Parameters<typeof registerSessionLifecycleTools>[0];
+    registerSessionLifecycleTools(host);
+
+    const firstOpen = bodyOf(await openHandler!({ session: "tab-s" }));
+    expect(firstOpen.ok).toBe(true);
+    expect(firstOpen.url).toBe("https://tab-1.test/");
+    const firstEntry = registry.peek("tab-s");
+    expect(firstEntry?.dead).toBeUndefined();
+
+    // Closing the last tab emits context.close -> entry becomes dead and get() throws SessionDeadError.
+    closeLastTab();
+    expect(firstEntry?.dead?.reason).toBe("browser context closed");
+    await expect(registry.get("tab-s")).rejects.toThrow(SessionDeadError);
+
+    // Calling open_session again tears down the dead entry and opens a clean replacement.
+    const secondOpen = bodyOf(await openHandler!({ session: "tab-s" }));
+    expect(secondOpen.ok).toBe(true);
+    expect(secondOpen.url).toBe("https://tab-2.test/");
+    expect(tornDown).toEqual([firstEntry]);
+
+    const liveEntry = await registry.get("tab-s");
+    expect(liveEntry).not.toBe(firstEntry);
+    expect(liveEntry.dead).toBeUndefined();
+    expect(launches).toBe(2);
+  });
+});
+
+describe("close_sessions - empty prefix refusal", () => {
+  it("rejects empty prefix in both the Zod schema and direct handler calls", async () => {
+    const defs: Record<string, CapturedDef> = {};
+    const handlers: Record<string, CapturedHandler> = {};
+    const closeMatching = async () => {
+      throw new Error("closeMatching must not be called for empty prefix");
+    };
+    const host = {
+      z,
+      register: (name: string, def: CapturedDef, handler: CapturedHandler) => {
+        defs[name] = def;
+        handlers[name] = handler;
+      },
+      gateCheck: () => null,
+      registry: { list: () => [], closeMatching },
+    } as unknown as Parameters<typeof registerSessionLifecycleTools>[0];
+    registerSessionLifecycleTools(host);
+    const schema = z.object(defs.close_sessions?.inputSchema ?? {});
+    expect(schema.safeParse({ prefix: "" }).success).toBe(false);
+    expect(schema.safeParse({ prefix: "agent-" }).success).toBe(true);
+    const body = bodyOf(await handlers.close_sessions!({ prefix: "" }));
+    expect(body.ok).toBe(false);
+    expect(String(body.error)).toMatch(/non-empty/i);
   });
 });

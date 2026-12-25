@@ -306,3 +306,45 @@ describe("elementExport with a reference over the rewrite cap", () => {
     expect(readFileSync(file, "utf8")).toContain(ref);
   });
 });
+
+describe("elementExport: pre-buffer size caps & single-file ceiling", () => {
+  it("counts page-side tooLarge oversize rejections without buffering body bytes", async () => {
+    const url = "https://cdn.test/120mb.bin";
+    const locator = fakeLocator({
+      html: `<img src="${url}">`,
+      css: "",
+      resources: [{ url, kind: "image", rawRef: url }],
+    });
+    const page: ElementExportPage = {
+      async evaluate(): Promise<unknown> {
+        return {
+          ok: false,
+          tooLarge: true,
+          bytes: 120 * 1024 * 1024,
+          error: "resource exceeded size cap",
+        };
+      },
+    };
+    const r = await elementExport(page, locator, WS, "s1", {
+      ref: "e1",
+      intoDir: "oversize",
+      format: "directory",
+    });
+    expect(r.resourceCount).toBe(0);
+    expect(r.droppedCount).toBe(1);
+    expect(r.warnings.some((w) => w.includes("per-resource 50 MB cap"))).toBe(true);
+  });
+
+  it("rejects single-file maxSizeMb above 400 MB", async () => {
+    const locator = fakeLocator({ html: "<div/>", css: "", resources: [] });
+    const page = fakePage({});
+    await expect(
+      elementExport(page, locator, WS, "s1", {
+        ref: "e1",
+        intoDir: "huge.html",
+        format: "single-file",
+        maxSizeMb: 401,
+      }),
+    ).rejects.toThrow(/single-file/);
+  });
+});

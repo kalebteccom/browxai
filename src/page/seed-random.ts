@@ -1,38 +1,31 @@
-// Deterministic Math.random — capability `action`.
+// Deterministic Math.random (capability `action`).
 //
-// Wraps Playwright `context.addInitScript` to inject a Mulberry32 PRNG that
-// replaces `Math.random` at every realm bootstrap. The seed is captured by
-// closure inside the init script so each navigation (and every iframe /
-// worker that uses an init-script-installed Math.random) gets a fresh
-// deterministic stream starting from the same state. Per-session.
+// Wraps Playwright `context.addInitScript` via `ContextBindingBudget` to inject
+// a Mulberry32 PRNG that replaces `Math.random` at every realm bootstrap. Each
+// navigation gets a fresh deterministic stream starting from the active seed,
+// without any `framenavigated` re-push that could rewind mid-document draws.
 //
 // Reset semantics:
-//   - `seed_random({ seed })` with a finite, non-negative integer seed →
-//     installs the override (or replaces the cached seed if already set).
-//   - The init script is added ONCE per BrowserContext on first apply; the
-//     cached seed lives on a `window.__browxSeed` writeable closure-set by
-//     the init script. To re-seed we mutate that closure on the current page
-//     AND swap the context's init-script seed for any future page bootstrap.
+//   - `seed_random({ seed })` with a finite, non-negative integer seed installs
+//     a keyed init script (`seed-random:init`) on the `BrowserContext` and
+//     updates the current page realm immediately.
+//   - Re-seeding with a different seed disposes the previous init script (when
+//     Playwright returns a `Disposable`) and registers the new seed so future
+//     documents boot directly on the updated seed.
+//   - Re-applying the same unchanged seed is a no-op both for the context init
+//     script and for the current document, so `Math.random` never rewinds
+//     mid-document.
 //
-// Re-apply on navigation:
-//   - Playwright `addInitScript` is a context-level primitive — it runs in
-//     every new document. To stay future-proof against renderer-swap edge
-//     cases (mirroring src/page/emulation.ts + src/page/clock.ts), we also
-//     install a `framenavigated` hook that pushes the cached seed back into
-//     the main-frame realm.
-//
-// MVP scope (not touched):
-//   - `crypto.randomUUID` / `crypto.getRandomValues` — web-crypto is a much
-//     bigger surface to deterministically stub; revisit later.
-//   - Workers — `addInitScript` runs in every document realm but not inside
-//     Web Workers / Service Workers. Out of scope for v1.
-//
-// BYOB note: the init script is installed on the attached Chrome's context
-// for as long as the context lives. After our session detaches, any tab
-// the human spawns from this context still hits the override on first load
-// — surfaced as a `warning` on the result.
+// Scope notes:
+//   - `crypto.randomUUID` / `crypto.getRandomValues` are untouched.
+//   - Workers do not run document init scripts.
+//   - On attached sessions the init script stays on the attached context while
+//     it lives (surfaced as a `warning` on the tool result).
 
 import type { BrowserContext, Page } from "playwright-core";
+import { contextBindingBudget } from "../session/context-binding-budget.js";
+
+const SEED_RANDOM_INIT_SCRIPT_KEY = "seed-random:init";
 
 export interface SeedRandomInput {
   /** Non-negative finite integer seed. 0 is valid. */
@@ -47,21 +40,35 @@ const MAX_SEED = 0xffffffff; // 2^32 - 1, Mulberry32's state domain
 
 /**
  * The page-side init script. Defined as a string so Playwright can serialise
- * it intact to every new document. Re-reads `window.__browxSeed` on every
- * call (set by the install-script closure) so a re-seed via the main-frame
- * hook below is picked up by the next `Math.random()` without re-injection.
+ * it intact to every new document. Tracks the configured initial seed
+ * (`__browxSeedInit`) separately from the advancing PRNG state (`__browxSeed`)
+ * so the init script re-run with the same seed is a no-op and never rewinds
+ * mid-document, while a new seed resets the stream immediately. `reset` is set
+ * for an explicit `seed_random` call, which restarts the stream even when the
+ * seed is unchanged, so a rerun in the same document reproduces it.
  *
- * Mulberry32 — small, fast, statistically reasonable for testing flake-repros;
- * not cryptographic and explicitly NOT a `crypto` replacement.
+ * Mulberry32 is small, fast, and deterministic for reproducing test flakes;
+ * it is not cryptographic and does not replace `crypto`.
  */
-function buildInitScript(seed: number): string {
+function buildInitScript(seed: number, reset = false): string {
   return `(() => {
-  // Idempotent: a refresh that re-runs the init script must not stack overrides.
+  const nextSeed = ${seed} >>> 0;
+  // Idempotent: a repeat run with the same seed is a no-op unless it resets;
+  // a different seed resets state.
   if (Object.prototype.hasOwnProperty.call(globalThis, "__browxSeed")) {
-    globalThis.__browxSeed = ${seed} >>> 0;
+    if (!${reset} && globalThis.__browxSeedInit === nextSeed) return;
+    globalThis.__browxSeedInit = nextSeed;
+    globalThis.__browxSeed = nextSeed;
     return;
   }
-  let state = ${seed} >>> 0;
+  let state = nextSeed;
+  let initSeed = nextSeed;
+  Object.defineProperty(globalThis, "__browxSeedInit", {
+    configurable: true,
+    enumerable: false,
+    get() { return initSeed; },
+    set(v) { initSeed = (v | 0) >>> 0; },
+  });
   Object.defineProperty(globalThis, "__browxSeed", {
     configurable: true,
     enumerable: false,
@@ -108,12 +115,6 @@ function normalize(input: SeedRandomInput): SeedRandomState {
 /** Per-session seeded-random controller. One per SessionEntry. */
 export class SeededRandomRegistry {
   private state: SeedRandomState | undefined;
-  /** Tracks whether we've installed a context-level init script yet. The
-   *  reference is the BrowserContext so a session-shared context only gets
-   *  one. */
-  private contextInstalled = new WeakSet<object>();
-  /** Tracks pages we've wired the re-apply hook on. */
-  private reattachInstalled = new WeakSet<object>();
 
   /** Apply a seed override and remember it. */
   async apply(
@@ -122,45 +123,23 @@ export class SeededRandomRegistry {
     input: SeedRandomInput,
   ): Promise<{ state: SeedRandomState }> {
     const state = normalize(input);
+    const script = buildInitScript(state.seed);
 
-    if (!this.contextInstalled.has(context)) {
-      // First time: register the init script on the context so every new
-      // document (including the current one's NEXT navigation) sees it.
-      await context.addInitScript({ content: buildInitScript(state.seed) });
-      this.contextInstalled.add(context);
-    }
-    // Re-seed the CURRENT page's main realm immediately so a caller doesn't
-    // have to navigate to see the override take effect. This is best-effort —
-    // a closed page or detached frame raises, swallowed.
-    await page.evaluate(buildInitScript(state.seed)).catch(() => undefined);
+    // Keyed init script via ContextBindingBudget: disposes the prior seed's
+    // script when Playwright returns a Disposable and is a no-op when unchanged.
+    await contextBindingBudget.installInitScript(context, SEED_RANDOM_INIT_SCRIPT_KEY, script);
+
+    // Apply to the current page immediately so callers do not need to navigate
+    // first. An explicit call restarts the stream, also for an unchanged seed.
+    await page.evaluate(buildInitScript(state.seed, true)).catch(() => undefined);
 
     this.state = state;
-    this.installReattach(page);
     return { state };
   }
 
   /** Test introspection. */
   current(): SeedRandomState | undefined {
     return this.state;
-  }
-
-  /** Defensive re-apply: `addInitScript` is per-document, but a renderer swap
-   *  or main-frame nav still benefits from a re-push for symmetry with
-   *  src/page/emulation.ts + src/page/clock.ts. We push the cached seed back
-   *  into the main frame on every main-frame `framenavigated`. */
-  private installReattach(page: Page): void {
-    if (this.reattachInstalled.has(page)) return;
-    this.reattachInstalled.add(page);
-    const onNav = async (frame: { parentFrame: () => unknown }): Promise<void> => {
-      if (frame.parentFrame()) return; // main frame only
-      if (!this.state) return;
-      try {
-        await page.evaluate(buildInitScript(this.state.seed)).catch(() => undefined);
-      } catch {
-        // page may have closed mid-navigation; swallow
-      }
-    };
-    page.on("framenavigated", onNav as (f: unknown) => void);
   }
 }
 

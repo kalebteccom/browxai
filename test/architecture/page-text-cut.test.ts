@@ -62,6 +62,11 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
   { file: "src/page/refs.ts", line: 'digest("hex").slice(0, 16)', why: "a hash" },
   { file: "src/page/network-types.ts", line: ".slice(0, 12);", why: "a hash of the masked URL" },
   {
+    file: "src/page/perf-audit-runner.ts",
+    line: "copyText(value.slice(0, end))",
+    why: "`capUtf8Bytes`, the byte cap of a response header value its caller masked whole first",
+  },
+  {
     file: "src/page/archive-assets.ts",
     line: "contentType.slice(0, MAX_CONTENT_TYPE_CHARS)",
     why: "read only to match a MIME token; anything else is replaced by a constant",

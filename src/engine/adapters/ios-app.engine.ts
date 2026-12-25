@@ -220,6 +220,9 @@ registerEngine({
   requiresCapability: "native-device",
   // A simulator or a phone, never a browser profile directory.
   usesBrowserProfile: false,
+  // `simctl` boot/bootstatus allows 120s; give 150s overall so cold simulator
+  // boot + WDA attach does not trip the 45s desktop browser start deadline.
+  startTimeoutMs: 150_000,
   makeAdapter: makeIosAdapter,
   makeSubstrates: (deps) => iosSubstrateBundle(deps),
   // Nothing to wire. Every Playwright post-creation step (console bridge, dialog

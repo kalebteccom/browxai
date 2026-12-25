@@ -10,10 +10,11 @@
 // unaware of Playwright.
 
 import { teardownCall } from "../util/deadline.js";
-import { readFile, unlink } from "node:fs/promises";
+import { unlink } from "node:fs/promises";
 import type { BrowserContext, CDPSession, ConsoleMessage, Page } from "playwright-core";
 
 import { log } from "../util/logging.js";
+import { safePathId } from "../util/filename-chars.js";
 import type { SessionEntry } from "../session/registry.js";
 import type { Workspace } from "../util/workspace.js";
 import { ReplayLog, type ReplayLogStats } from "./log.js";
@@ -25,7 +26,7 @@ import {
   type ReplayManifest,
 } from "./schema.js";
 import { Redactor, redactEvent } from "./redact.js";
-import { remaskEventLog } from "./remask.js";
+import { remaskEventLogFile, remaskEventLogStream } from "./remask.js";
 import {
   actionCallEvent,
   annotateSpanEvent,
@@ -43,7 +44,7 @@ import { attachDomCapture, type DomCaptureHandle } from "./dom-capture.js";
 import {
   activeNativeReplayFor,
   attachNativeReplay,
-  mergeNativeIntoClosedLog,
+  mergeNativeFileIntoClosedLog,
   type NativeReplayFinalizeResult,
   type NativeReplayRecorder,
 } from "./native-capture.js";
@@ -103,9 +104,10 @@ function browxaiVersion(): string {
   return process.env.BROWX_VERSION ?? "0.0.0-dev";
 }
 
-function defaultPath(sessionId: string, dir: string): string {
+export function defaultPath(sessionId: string, dir: string): string {
+  const safe = safePathId(sessionId);
   const iso = new Date().toISOString().replace(/[:.]/g, "-");
-  return `${dir.replace(/\/$/, "")}/${sessionId}-${iso}${REPLAY_ARTIFACT_EXT}`;
+  return `${dir.replace(/\/$/, "")}/${safe}-${iso}${REPLAY_ARTIFACT_EXT}`;
 }
 
 interface Subscription {
@@ -307,15 +309,13 @@ export class ReplaySession {
     // failed `end()` returns the session to an idle-ready state and the next
     // `start()` succeeds. On success it also unlinks the intermediate JSONL.
     try {
-      // The log was masked with the registry as it stood when each event was
-      // captured. Mask it again with the registry as it stands now, so a value
-      // registered after an event that holds it is masked in the archive too.
-      const rawCaptured = await readFile(jsonlPath);
-      const merged = mergeNativeIntoClosedLog(rawCaptured, stats, nativeSummary, {
+      const merged = await mergeNativeFileIntoClosedLog(jsonlPath, stats, nativeSummary, {
         sizeCap: this.sizeCap,
         eventCap: this.eventCap,
       });
-      const events = this.redactor ? remaskEventLog(merged.buffer, this.redactor) : merged.buffer;
+      const events = merged.buffer
+        ? remaskEventLogStream([merged.buffer], this.redactor)
+        : remaskEventLogFile(jsonlPath, this.redactor);
       const written = await writeArtifact({
         workspaceRoot: workspace.root,
         path: artifactPath,
@@ -428,10 +428,12 @@ export class ReplaySession {
     } catch {
       /* pre-navigation pages have no viewport */
     }
+    const isAttached = this.entry.mode === "attached";
     this.subscribePage(page);
-    this.subscribeContext(this.context);
+    if (isAttached) this.subscribePopups(page);
+    else this.subscribeContext(this.context);
     if (tier !== "actions") {
-      await this.attachDom(this.context, maskSelectors);
+      await this.attachDom(this.context, maskSelectors, isAttached ? page : undefined);
       const cdp = this.entry.session.cdp?.();
       if (cdp) await this.attachNetwork(cdp);
     }
@@ -480,7 +482,42 @@ export class ReplaySession {
     });
   }
 
-  private async attachDom(ctx: BrowserContext, maskSelectors: readonly string[]): Promise<void> {
+  private subscribePopups(page: Page): void {
+    const src = this.ctx;
+    const rlog = this.replayLog;
+    if (!src || !rlog) return;
+    const listening = new Set<Page>();
+    const onPopup = (p: Page): void => {
+      rlog.append(pageLifecycleEvent(src, { name: "page-opened", url: p.url() }));
+      listen(p);
+      if (typeof p.once === "function") {
+        p.once("close", () => {
+          if (typeof p.off === "function") p.off("popup", onPopup);
+          listening.delete(p);
+        });
+      }
+    };
+    const listen = (target: Page): void => {
+      if (listening.has(target) || typeof target.on !== "function") return;
+      listening.add(target);
+      target.on("popup", onPopup);
+    };
+    listen(page);
+    this.subscriptions.push({
+      detach: (): void => {
+        for (const p of listening) {
+          if (typeof p.off === "function") p.off("popup", onPopup);
+        }
+        listening.clear();
+      },
+    });
+  }
+
+  private async attachDom(
+    ctx: BrowserContext,
+    maskSelectors: readonly string[],
+    scopePage?: Page,
+  ): Promise<void> {
     const rlog = this.replayLog;
     const src = this.ctx;
     const redactor = this.redactor;
@@ -489,6 +526,7 @@ export class ReplaySession {
       this.domHandle = await attachDomCapture(ctx, {
         clockOrigin: src.clock.origin,
         maskSelectors: [...maskSelectors],
+        ...(scopePage ? { scopePage } : {}),
         onEvent: (ev) => {
           // The DOM stream is a deep tree — rrweb serialises the page as
           // `{childNodes:[{childNodes:[...]}]}`, so masking has to reach the

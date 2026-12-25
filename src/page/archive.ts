@@ -46,21 +46,28 @@
 //   the archive as sensitive material. Documented in tool-reference + flagged
 //   on every result through `warnings[]`.
 
-import { resolve as resolvePath } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
+import { mkdirSync } from "node:fs";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
 import { stripControlHosts } from "../helper/human-control-filter.js";
 import {
+  ARCHIVE_FETCH_CONCURRENCY,
+  PER_RESOURCE_HARD_BYTES,
+  PER_RESOURCE_HARD_MB,
+  SINGLE_FILE_HARD_MAX_MB,
   buildFetchScript,
   capResources,
   exportedBytes,
+  fetchLimitForRemaining,
   mimeFromKind,
+  writeStreamedAsset,
   type DiscoveredResource,
   type FetchedResource,
   type Fetched,
 } from "./archive-assets.js";
 import {
-  emitArchiveDirectory,
   emitArchiveSingleFile,
+  emitStreamedArchiveIndex,
   SINGLE_FILE_SOFT_WARN_MB,
 } from "./archive-emit.js";
 
@@ -81,11 +88,6 @@ export type ArchiveFormat = "directory" | "single-file";
  *  a runaway page (infinite-scroll, video stream) doesn't fill the
  *  workspace. Override with `maxSizeMb`. */
 const DEFAULT_MAX_SIZE_MB = 200;
-
-/** Resource hard ceiling per fetch — refuse to inline a single 500 MB video
- *  even if `maxSizeMb` would permit it. The point of an archive is fidelity,
- *  not turning the agent into a CDN. Surfaces a warning. */
-const PER_RESOURCE_HARD_MB = 50;
 
 export interface ArchiveArgs {
   /** Workspace-rooted output path. For `directory` it's a directory; for
@@ -250,6 +252,11 @@ export async function pageArchive(
   if (!(maxSizeMb > 0) || maxSizeMb > 10_000) {
     throw new Error(`page_archive: maxSizeMb must be in (0, 10000] — got ${maxSizeMb}.`);
   }
+  if (format === "single-file" && maxSizeMb > SINGLE_FILE_HARD_MAX_MB) {
+    throw new Error(
+      `page_archive: maxSizeMb for single-file format must be <= ${SINGLE_FILE_HARD_MAX_MB}, got ${maxSizeMb} (use format:"directory" for larger archives).`,
+    );
+  }
   const maxBytes = Math.floor(maxSizeMb * 1024 * 1024);
 
   const relPath = args.path ?? defaultArchivePath(sessionId, format);
@@ -271,13 +278,25 @@ export async function pageArchive(
     // sees it on every call.
     "page_archive output is UNMASKED — secrets-masking would corrupt the archive (literal-substring substitution breaks inline JSON / CSS / binary bytes). Treat the archive as sensitive material, same posture as dump_storage_state.",
   ];
-  // 2. Fetch each resource (bounded concurrency + size budgets), then 3. emit.
+  // 2. Fetch each resource (bounded concurrency + streaming size budgets),
+  //    writing directory-mode assets to disk as they arrive, then 3. emit.
   const { kept, overCount } = capResources(discovered.resources, warnings);
-  const phase = await fetchArchiveResources(page, kept, maxBytes, format === "single-file");
+  let assetsRoot: string | undefined;
+  if (format === "directory") {
+    // workspace-rooted: under $BROWX_WORKSPACE (resolveWorkspaceWritePath).
+    mkdirSync(resolved, { recursive: true });
+    assetsRoot = join(resolved, "assets");
+    mkdirSync(assetsRoot, { recursive: true });
+  }
+  const phase = await fetchArchiveResources(page, kept, {
+    maxBytes,
+    singleFile: format === "single-file",
+    assetsRoot,
+  });
   appendArchiveWarnings(phase, maxSizeMb, warnings);
   const emit =
     format === "directory"
-      ? emitArchiveDirectory(resolved, discovered.html, phase.fetched, phase.runningBytes, warnings)
+      ? emitStreamedArchiveIndex(resolved, discovered.html, phase.replacements, phase, warnings)
       : emitArchiveSingleFile(resolved, discovered.html, phase.fetched, warnings, maxBytes);
 
   return {
@@ -293,6 +312,9 @@ export async function pageArchive(
 
 interface ArchiveFetchPhase {
   fetched: Fetched[];
+  replacements: Array<{ rawRef: string; replacement: string }>;
+  resourceCount: number;
+  droppedCount: number;
   cspBlocked: number;
   perResourceOversize: number;
   runningBytes: number;
@@ -310,6 +332,14 @@ function classifyArchiveFetched(
   singleFile: boolean,
 ): Fetched {
   if (!f.r.ok) {
+    if (f.r.tooLarge) {
+      if ((f.r.bytes ?? PER_RESOURCE_HARD_BYTES + 1) > PER_RESOURCE_HARD_BYTES) {
+        phase.perResourceOversize++;
+      } else {
+        phase.budgetExhausted = true;
+      }
+      return f;
+    }
     const err = (f.r.error ?? "").toLowerCase();
     if (ARCHIVE_CSP_HINTS.some((h) => err.includes(h))) phase.cspBlocked++;
     return f;
@@ -318,7 +348,7 @@ function classifyArchiveFetched(
   // single-file archive counts the `data:` URL it will write.
   const bytes = exportedBytes(f.r, singleFile, mimeFromKind(f.res.kind));
   if (bytes === null) return { res: f.res, r: { ok: false, error: "malformed fetch result" } };
-  if (bytes > PER_RESOURCE_HARD_MB * 1024 * 1024) {
+  if (bytes > PER_RESOURCE_HARD_BYTES) {
     phase.perResourceOversize++;
     return {
       res: f.res,
@@ -333,41 +363,75 @@ function classifyArchiveFetched(
   return f;
 }
 
+/** Record one classified resource: in directory mode, flush bytes immediately
+ *  to disk and release the base64 buffer; in single-file mode, keep it for inline. */
+function recordArchiveEntry(
+  classified: Fetched,
+  phase: ArchiveFetchPhase,
+  assetsRoot: string | undefined,
+): void {
+  if (!assetsRoot) {
+    phase.fetched.push(classified);
+    return;
+  }
+  const rep = writeStreamedAsset(assetsRoot, classified.res, classified.r);
+  if (rep) {
+    phase.replacements.push(rep);
+    phase.resourceCount++;
+  } else {
+    phase.droppedCount++;
+  }
+}
+
 /** Fetch the discovered resources in bounded concurrency batches, applying the
- *  per-resource + total size budgets. Stops early once the budget is exhausted. */
+ *  per-resource + total size budgets inside the page before buffering. Stops
+ *  early once the budget is exhausted. */
 async function fetchArchiveResources(
   page: ArchivePage,
   resources: readonly DiscoveredResource[],
-  maxBytes: number,
-  singleFile: boolean,
+  opts: { maxBytes: number; singleFile: boolean; assetsRoot?: string },
 ): Promise<ArchiveFetchPhase> {
-  const CONCURRENCY = 6;
+  const { maxBytes, singleFile, assetsRoot } = opts;
   const phase: ArchiveFetchPhase = {
     fetched: [],
+    replacements: [],
+    resourceCount: 0,
+    droppedCount: 0,
     cspBlocked: 0,
     perResourceOversize: 0,
     runningBytes: 0,
     budgetExhausted: false,
   };
-  for (let i = 0; i < resources.length; i += CONCURRENCY) {
+  for (let i = 0; i < resources.length; i += ARCHIVE_FETCH_CONCURRENCY) {
+    const fetchLimit = fetchLimitForRemaining(maxBytes - phase.runningBytes, singleFile);
     const settled = await Promise.all(
-      resources.slice(i, i + CONCURRENCY).map(async (res): Promise<Fetched> => {
+      resources.slice(i, i + ARCHIVE_FETCH_CONCURRENCY).map(async (res): Promise<Fetched> => {
         try {
-          return { res, r: (await page.evaluate(buildFetchScript(res.url))) as FetchedResource };
+          return {
+            res,
+            r: (await page.evaluate(buildFetchScript(res.url, fetchLimit))) as FetchedResource,
+          };
         } catch (e) {
           return { res, r: { ok: false, error: e instanceof Error ? e.message : String(e) } };
         }
       }),
     );
     for (const f of settled) {
-      phase.fetched.push(classifyArchiveFetched(f, maxBytes, phase, singleFile));
+      recordArchiveEntry(classifyArchiveFetched(f, maxBytes, phase, singleFile), phase, assetsRoot);
     }
     if (phase.budgetExhausted) {
-      for (let j = i + CONCURRENCY; j < resources.length; j++) {
-        phase.fetched.push({
-          res: resources[j]!,
-          r: { ok: false, error: "size budget exhausted" },
-        });
+      const remaining = resources.length - (i + ARCHIVE_FETCH_CONCURRENCY);
+      if (remaining > 0) {
+        if (assetsRoot) {
+          phase.droppedCount += remaining;
+        } else {
+          for (let j = i + ARCHIVE_FETCH_CONCURRENCY; j < resources.length; j++) {
+            phase.fetched.push({
+              res: resources[j]!,
+              r: { ok: false, error: "size budget exhausted" },
+            });
+          }
+        }
       }
       break;
     }

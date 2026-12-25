@@ -21,12 +21,22 @@ import { atRestKeyFileList } from "./at-rest-keys.js";
 import { isInRootRestoreStaging } from "./restore-staging.js";
 import { setupDirectory } from "./setup-dir.js";
 import {
+  assertSafeWorkspaceSegments,
   expandTilde,
   foldAsciiCase,
-  getEnvValue,
   isSameOrWithinPath,
-  windowsSystemToolPath,
+  isWindowsReservedOrTrailingDotSpace,
 } from "./win32-fs.js";
+import {
+  currentWin32UserSid,
+  isUnderPrivateWin32Root,
+  parseWhoamiUserSid,
+  restrictWin32PrivateDir,
+  warnExistingWin32Dir,
+  type ExecIcaclsFn,
+} from "./win32-acl.js";
+
+export { currentWin32UserSid, parseWhoamiUserSid };
 
 const DEFAULT_WORKSPACE = join(homedir(), ".browxai");
 
@@ -53,109 +63,6 @@ export interface Workspace {
   /** The default session's persistent profile directory: `BROWX_DEFAULT_PROFILE`
    *  when set (validated, created 0700), else `<root>/profile`. */
   defaultProfile(): string;
-}
-
-const ICACLS_TIMEOUT_MS = 5_000;
-
-/** True when `dir` sits inside `%USERPROFILE%` (falling back to `home`) or
- *  `%LOCALAPPDATA%` on Windows, where NTFS inherits a user-private ACL. */
-function isUnderPrivateWin32Root(
-  dir: string,
-  home: string,
-  env: Readonly<Record<string, string | undefined>>,
-): boolean {
-  const userProfile = getEnvValue(env, "USERPROFILE", "win32")?.trim() || home;
-  const localAppData = getEnvValue(env, "LOCALAPPDATA", "win32")?.trim();
-  const roots = [userProfile, localAppData].filter((r): r is string => Boolean(r));
-  return roots.some((root) => isSameOrWithinPath(dir, resolve(root), "win32"));
-}
-
-type ExecIcaclsFn = (
-  file: string,
-  args: readonly string[],
-  opts: { stdio: "ignore"; timeout: number; windowsHide: true },
-) => unknown;
-
-type ExecWhoamiFn = (
-  file: string,
-  args: readonly string[],
-  opts: { encoding: "utf8"; timeout: number; windowsHide: true },
-) => string;
-
-/** A Windows security identifier as `whoami /user` prints it. */
-const WIN32_SID_RE = /^S-1-\d+(?:-\d+)+$/;
-
-/** The SID in `whoami.exe /user /fo csv /nh` output
- *  (`"DOMAIN\user","S-1-5-21-..."`), or undefined when there is none. */
-export function parseWhoamiUserSid(out: string): string | undefined {
-  const line = out.split(/\r?\n/).find((l) => l.trim().length > 0);
-  const fields = line?.match(/"([^"]*)"/g)?.map((f) => f.slice(1, -1).trim());
-  const sid = fields?.[fields.length - 1];
-  return sid !== undefined && WIN32_SID_RE.test(sid) ? sid : undefined;
-}
-
-/** The current user's SID, read from System32 `whoami.exe`. The SID comes from
- *  the process token, so an edited `USERNAME` or `USERDOMAIN` cannot redirect
- *  the grant. Undefined when `whoami.exe` fails or prints no SID. */
-export function currentWin32UserSid(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-  exec: ExecWhoamiFn = (file, args, opts) => execFileSync(file, [...args], opts),
-): string | undefined {
-  try {
-    const out = exec(windowsSystemToolPath("whoami.exe", env), ["/user", "/fo", "csv", "/nh"], {
-      encoding: "utf8",
-      timeout: ICACLS_TIMEOUT_MS,
-      windowsHide: true,
-    });
-    return parseWhoamiUserSid(out);
-  } catch {
-    return undefined;
-  }
-}
-
-/** Restrict a newly created Windows directory outside `%USERPROFILE%` and
- *  `%LOCALAPPDATA%` to the current user's SID with System32 `icacls.exe`. Best
- *  effort: when the SID cannot be read, `icacls` does not run at all (removing
- *  inheritance without a grant would lock the user out), and when either step
- *  fails the start continues with a warning that gives the command to run. */
-function restrictWin32PrivateDir(
-  label: string,
-  dir: string,
-  env: Readonly<Record<string, string | undefined>>,
-  warn: (message: string) => void,
-  execIcacls: ExecIcaclsFn,
-  userSid: () => string | undefined,
-): void {
-  const sid = userSid();
-  if (sid !== undefined) {
-    const icaclsPath = windowsSystemToolPath("icacls.exe", env);
-    try {
-      execIcacls(icaclsPath, [dir, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`], {
-        stdio: "ignore",
-        timeout: ICACLS_TIMEOUT_MS,
-        windowsHide: true,
-      });
-      return;
-    } catch {
-      /* fall through to the warning */
-    }
-  }
-  warn(
-    `${label} ${dir} is outside %USERPROFILE% and %LOCALAPPDATA% and browxai could not ` +
-      `restrict its Windows ACL to your user. Browser profiles hold cookies and saved logins. ` +
-      `Run icacls "${dir}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"`,
-  );
-}
-
-/** Warn that an existing Windows directory outside the user's profile folders
- *  keeps whatever ACL it has. browxai does not change the ACL of a directory it
- *  did not create. */
-function warnExistingWin32Dir(label: string, dir: string, warn: (message: string) => void): void {
-  warn(
-    `${label} ${dir} is outside %USERPROFILE% and %LOCALAPPDATA% on Windows and browxai ` +
-      `left its ACL as it is. Browser profiles hold cookies and saved logins, so check that ` +
-      `only your user can read it, for example with icacls "${dir}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"`,
-  );
 }
 
 /** Workspace directories already warned about in this process. */
@@ -332,14 +239,20 @@ function isDanglingLink(p: string): boolean {
 const SAFE_NAME = /^[A-Za-z0-9._-]+$/;
 
 /** True when `name` is a safe single path segment (no separators, no `..`,
- *  no leading-dot specials). The non-throwing sibling of `assertSafeName`,
- *  for filtering directory listings. */
-export function isSafeName(name: string): boolean {
-  return Boolean(name) && SAFE_NAME.test(name) && name !== "." && name !== "..";
+ *  no leading-dot specials; on `win32`, also rejects Windows reserved device
+ *  names and trailing dots/spaces). The non-throwing sibling of
+ *  `assertSafeName`, for filtering directory listings. */
+export function isSafeName(name: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (!name || name === "." || name === ".." || !SAFE_NAME.test(name)) return false;
+  return platform !== "win32" || !isWindowsReservedOrTrailingDotSpace(name);
 }
 
-export function assertSafeName(kind: string, name: string): void {
-  if (!isSafeName(name)) {
+export function assertSafeName(
+  kind: string,
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  if (!isSafeName(name, platform)) {
     throw new Error(
       `${kind} "${name}" is an invalid name. Use only letters, digits, '.', '_' and '-', ` +
         `with no path separators and no ".."`,
@@ -348,8 +261,8 @@ export function assertSafeName(kind: string, name: string): void {
 }
 
 /** Resolve a workspace-rooted path. Rejects any path that escapes the root
- *  (`..` segments, absolute paths pointing outside, etc.). Mirrors the
- *  `upload_file` contract. */
+ *  (`..` segments, absolute paths pointing outside, etc.) or uses NTFS ADS,
+ *  trailing dots/spaces, reserved device names, or win32 8.3 short names. */
 export function resolveWorkspacePath(
   workspaceRoot: string,
   p: string,
@@ -358,12 +271,13 @@ export function resolveWorkspacePath(
 ): string {
   const normalizedRoot = resolve(workspaceRoot);
   const resolved = resolve(normalizedRoot, p);
-  if (!isSameOrWithinPath(resolved, normalizedRoot, platform)) {
+  if (!isSameOrWithinPath(resolved, normalizedRoot, platform, sep)) {
     throw new Error(
       `${tool}: \`path\` must resolve inside $BROWX_WORKSPACE, got "${p}". ` +
         `Use a path relative to the workspace root.`,
     );
   }
+  assertSafeWorkspaceSegments(normalizedRoot, resolved, tool, platform);
   return resolved;
 }
 
@@ -463,7 +377,11 @@ function realish(p: string, hops = 0): string {
     head = parent;
   }
   try {
-    return join(realpathSync(head), ...tail);
+    const canonical = (realpathSync.native ?? realpathSync)(head).replace(
+      /^\\\\\?\\([A-Za-z]:\\)/,
+      "$1",
+    );
+    return join(canonical, ...tail);
   } catch {
     return p;
   }
@@ -567,7 +485,9 @@ export function assertWritableWorkspacePath(
   abs: string,
   tool: string,
   env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): void {
+  assertSafeWorkspaceSegments(resolve(workspaceRoot), resolve(abs), tool, platform);
   assertWriteStaysInside(workspaceRoot, abs, tool);
   const hit = protectedHit(workspaceRoot, abs, PROTECTED_DIRS, env);
   if (hit)
@@ -588,7 +508,9 @@ export function assertReadableWorkspacePath(
   abs: string,
   tool: string,
   env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): void {
+  assertSafeWorkspaceSegments(resolve(workspaceRoot), resolve(abs), tool, platform);
   if (!staysInsideRealRoot(workspaceRoot, abs))
     throw new Error(
       `${tool}: refusing to read "${abs}": it resolves through a link to a path outside ` +
@@ -603,15 +525,25 @@ export function assertReadableWorkspacePath(
 }
 
 /** `resolveWorkspacePath` for a path the caller is about to READ. */
-export function resolveWorkspaceReadPath(workspaceRoot: string, p: string, tool: string): string {
-  const resolved = resolveWorkspacePath(workspaceRoot, p, tool);
-  assertReadableWorkspacePath(workspaceRoot, resolved, tool);
+export function resolveWorkspaceReadPath(
+  workspaceRoot: string,
+  p: string,
+  tool: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const resolved = resolveWorkspacePath(workspaceRoot, p, tool, platform);
+  assertReadableWorkspacePath(workspaceRoot, resolved, tool, process.env, platform);
   return resolved;
 }
 
 /** `resolveWorkspacePath` for a path the caller is about to WRITE. */
-export function resolveWorkspaceWritePath(workspaceRoot: string, p: string, tool: string): string {
-  const resolved = resolveWorkspacePath(workspaceRoot, p, tool);
-  assertWritableWorkspacePath(workspaceRoot, resolved, tool);
+export function resolveWorkspaceWritePath(
+  workspaceRoot: string,
+  p: string,
+  tool: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const resolved = resolveWorkspacePath(workspaceRoot, p, tool, platform);
+  assertWritableWorkspacePath(workspaceRoot, resolved, tool, process.env, platform);
   return resolved;
 }

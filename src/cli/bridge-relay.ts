@@ -61,6 +61,8 @@ export interface RelayOptions {
   /** Where the relay reports what happened. It is never given a frame. */
   readonly log?: (message: string, fields?: Record<string, unknown>) => void;
   readonly sleep?: (ms: number) => Promise<void>;
+  /** Random source in [0, 1) for reconnect backoff jitter. Defaults to `Math.random`. */
+  readonly random?: () => number;
   /** The first wait before a reconnect attempt. Each failed attempt doubles it. */
   readonly retryFirstMs?: number;
   /** The longest wait between reconnect attempts. */
@@ -88,6 +90,16 @@ const DEFAULTS = {
 type State = "up" | "handshake" | "down" | "closed";
 
 const LOST = "browxai bridge: the connection to the daemon was lost";
+const SESSIONS_GONE = "Sessions of a restarted daemon are gone; call open_session again.";
+
+/** Apply +/-25% jitter to a reconnect backoff delay so a fleet of bridges does
+ *  not reconnect in lockstep after a daemon restart. */
+export function jitteredDelayMs(baseMs: number, random: () => number = Math.random): number {
+  if (baseMs <= 0) return 0;
+  const clamped = Math.min(1, Math.max(0, random()));
+  const factor = 0.75 + clamped * 0.5;
+  return Math.max(1, Math.round(baseMs * factor));
+}
 
 const TOOL_LIST_CHANGED: JSONRPCMessage = {
   jsonrpc: "2.0",
@@ -200,7 +212,10 @@ export class BridgeRelay {
       const id = requestIdOf(message);
       if (kind === "request" && id !== undefined) {
         this._toClient.push(
-          lostResponse(id, `${LOST}, and it is not back yet. The call was not sent.`),
+          lostResponse(
+            id,
+            `${LOST}, and it is not back yet. The call was not sent. ${SESSIONS_GONE}`,
+          ),
         );
       }
       return;
@@ -306,7 +321,9 @@ export class BridgeRelay {
       return;
     }
     if (!sameTerms(this._initResult, result)) {
-      this._failOpen(`${LOST}, and the bridge is stopping. The call was not sent.`);
+      this._failOpen(
+        `${LOST}, and the bridge is stopping. The call was not sent. ${SESSIONS_GONE}`,
+      );
       void this._end(
         {
           code: 3,
@@ -347,8 +364,8 @@ export class BridgeRelay {
     this._log("daemon connection lost", { openRequests: this._open.size });
     // A request held for the handshake never reached this connection.
     this._failOpen(
-      `${LOST}${why}. The call may or may not have run.`,
-      `${LOST}${why}. The call was not sent.`,
+      `${LOST}${why}. The call may or may not have run. ${SESSIONS_GONE}`,
+      `${LOST}${why}. The call was not sent. ${SESSIONS_GONE}`,
     );
     // A client that never got an `initialize` result has nothing to repeat: it sends
     // its own again.
@@ -371,10 +388,11 @@ export class BridgeRelay {
 
   private async _reconnect(): Promise<void> {
     // cap: ends when a connection opens or the relay closes; every pass waits first,
-    // and the wait grows to `retryMaxMs`.
+    // and the wait grows to `retryMaxMs` with +/-25% jitter.
     while (this._state === "down") {
-      const wait = this._retryMs;
-      this._retryMs = Math.min(wait * 2, this._opts.retryMaxMs);
+      const base = this._retryMs;
+      this._retryMs = Math.min(base * 2, this._opts.retryMaxMs);
+      const wait = jitteredDelayMs(base, this._opts.random);
       await this._sleep(wait);
       if (this._state !== "down") return;
       let link: DaemonLink;

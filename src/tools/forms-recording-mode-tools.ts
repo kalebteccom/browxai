@@ -7,6 +7,7 @@ import type {
   SessionHost,
 } from "./host.js";
 import type { CaptureTier } from "../replay/schema.js";
+import { MAX_EVENT_CAP, MAX_SIZE_CAP_BYTES } from "../replay/log.js";
 import type { ReplayStartOptions } from "../replay/session.js";
 import { errorResult, jsonResult } from "./json-result.js";
 
@@ -42,14 +43,18 @@ export function registerFormsRecordingModeTools(
         .number()
         .int()
         .positive()
+        .max(MAX_SIZE_CAP_BYTES)
         .optional()
-        .describe("Byte ceiling for the pre-compression event log. Truncation → `size-cap`."),
+        .describe(
+          `Byte ceiling for the pre-compression event log (max ${MAX_SIZE_CAP_BYTES}). Truncation → \`size-cap\`.`,
+        ),
       eventCap: z
         .number()
         .int()
         .positive()
+        .max(MAX_EVENT_CAP)
         .optional()
-        .describe("Event ceiling. Truncation → `event-cap`."),
+        .describe(`Event ceiling (max ${MAX_EVENT_CAP}). Truncation → \`event-cap\`.`),
       redaction: z
         .object({
           headers: z.array(z.string()).optional(),

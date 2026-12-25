@@ -9,10 +9,12 @@
 // file imports directly — never via the `device-emu.ts` barrel — so no cycle.
 
 import type { BrowserContext, Page } from "playwright-core";
+import { boundPageCall } from "../util/deadline.js";
 import { capMasked, PLAIN_CUT, textCutFor, type TextCut } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { bindingGuard } from "./binding-guard.js";
+import { contextBindingBudget } from "./context-binding-budget.js";
 import {
   SUPPORTED_DEVICE_APIS,
   type DeviceApi,
@@ -69,7 +71,8 @@ export async function attachDeviceEmulation(
 
   try {
     // Over budget a call answers "refused", or never settles; it never hands out a device.
-    await context.exposeBinding(
+    await contextBindingBudget.installBinding(
+      context,
       "__browx_device_check",
       bindingGuard.wrap(
         "device_check",
@@ -136,9 +139,17 @@ export async function attachDeviceEmulation(
   }
 
   try {
-    await context.addInitScript({ content: DEVICE_EMU_PAGE_SCRIPT });
+    await contextBindingBudget.installInitScript(
+      context,
+      "device-emu:page-script",
+      DEVICE_EMU_PAGE_SCRIPT,
+    );
     for (const page of context.pages()) {
-      await page.evaluate(DEVICE_EMU_PAGE_SCRIPT).catch(() => undefined);
+      await boundPageCall(page.evaluate(DEVICE_EMU_PAGE_SCRIPT), "device-emu-page-inject", () => {
+        log.warn(
+          "session.device-emu: timed out injecting init script into existing page; skipping",
+        );
+      });
     }
   } catch (err) {
     log.warn("session.device-emu: addInitScript failed", {

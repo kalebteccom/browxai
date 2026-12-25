@@ -206,6 +206,15 @@ public static class SettingsRegistry
             Title: "Chromium channel", Keywords: ["channel", "chrome", "msedge", "chromium"],
             Exportable: true, Status: SettingStatus.Settable, HardLine: null),
         new SettingSpec(
+            Id: "browser.chromePath", Env: "BROWX_CHROME_PATH", ConfigKey: null, FileKey: null,
+            Kind: [SettingKind.Path], Type: SettingType.Path, Validator: null,
+            DefaultValue: SettingDefault.None, Widens: SettingWidens.None, WidensExceptions: [], EmptyWidens: false,
+            Gate: SettingGate.None, OwnerValues: [],
+            OnInvalid: SettingOnInvalid.Ignore, Restart: null,
+            Pane: null, Control: null,
+            Title: "Chrome executable path override", Keywords: ["chrome", "browser", "path", "executable"],
+            Exportable: false, Status: SettingStatus.NotApp, HardLine: null),
+        new SettingSpec(
             Id: "browser.firefoxChannel", Env: "BROWX_FIREFOX_CHANNEL", ConfigKey: null, FileKey: null,
             Kind: [SettingKind.Operational], Type: SettingType.Enum, Validator: "firefox-channel",
             DefaultValue: SettingDefault.None, Widens: SettingWidens.None, WidensExceptions: [], EmptyWidens: false,
@@ -1041,6 +1050,15 @@ public static class SettingsRegistry
             OnInvalid: null, Restart: null,
             Pane: null, Control: null,
             Title: "npm runtime service restart on update", Keywords: [],
+            Exportable: false, Status: SettingStatus.NotApp, HardLine: null),
+        new SettingSpec(
+            Id: "serve.sessionIdleReapMs", Env: "BROWX_SESSION_IDLE_REAP_MS", ConfigKey: null, FileKey: null,
+            Kind: [SettingKind.Operational], Type: SettingType.Int, Validator: null,
+            DefaultValue: SettingDefault.FromInt(0), Widens: SettingWidens.None, WidensExceptions: [], EmptyWidens: false,
+            Gate: SettingGate.None, OwnerValues: [],
+            OnInvalid: SettingOnInvalid.Ignore, Restart: SettingRestart.Daemon,
+            Pane: null, Control: null,
+            Title: "Daemon idle session reap timeout (ms)", Keywords: ["serve", "daemon", "session", "idle", "reap"],
             Exportable: false, Status: SettingStatus.NotApp, HardLine: null),
         new SettingSpec(
             Id: "runtime.dir", Env: "BROWX_RUNTIME_DIR", ConfigKey: null, FileKey: null,
