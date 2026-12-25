@@ -177,7 +177,7 @@ describe("sanitizeUrl / redactUrlForLog with preserveAssetFilename", () => {
     ],
     [
       "still redacts earlier path IDs, userinfo, query strings and fragments",
-      "https://user:secret@cdn.example.com/tenants/0a1b2c3d-1111-2222-3333-444455556666/users/12345/aB3xK9zQ1mN7pR2tV5wL/chunk-a1b2c3d4e5f6.js?token=xyz#frag",
+      "https://user:secret@cdn.example.com/tenants/0a1b2c3d-1111-2222-3333-444455556666/users/12345/aB3xK9zQ1mN7pR2tV5wL/chunk-a1b2c3d4e5f6.js?token=xyz#frag", // trufflehog:ignore
       "https://cdn.example.com/tenants/:id/users/:id/:id/chunk-a1b2c3d4e5f6.js?…#…",
     ],
     [
