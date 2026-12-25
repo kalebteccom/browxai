@@ -13,6 +13,7 @@
 
 import { randomBytes } from "node:crypto";
 import type { CDPSession, Page, Request, Response } from "playwright-core";
+import { openPageCdp } from "../util/cdp-open.js";
 import { withDeadline, teardownCall } from "../util/deadline.js";
 import { AUTH_SURFACE_FN, type AuthSurfaceCounts } from "./auth-surface.js";
 import { AuthAutoRules, type PageSurface, type SurfaceSnapshot } from "./auth-surface-rules.js";
@@ -78,7 +79,7 @@ class PageProber {
 
   static async open(page: Page, world: string): Promise<PageProber | null> {
     try {
-      return new PageProber(page, await page.context().newCDPSession(page), world);
+      return new PageProber(page, await openPageCdp(page), world);
     } catch {
       return null;
     }

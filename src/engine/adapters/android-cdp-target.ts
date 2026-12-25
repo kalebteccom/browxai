@@ -19,6 +19,8 @@
 //     and leaves the WebView open on detach (`owned: false`).
 
 import type { Browser, BrowserContext, Page } from "playwright-core";
+import { browserAnswer, openCdp, targetInfoOf } from "../../util/cdp-open.js";
+import { DeadlineError, teardownCall } from "../../util/deadline.js";
 import { log } from "../../util/logging.js";
 import {
   attachPoolExhausted,
@@ -144,20 +146,22 @@ function matchesSelector(
 }
 
 async function pageTargetInfo(page: Page): Promise<AndroidCdpTargetInfo | undefined> {
-  const cdp = await page.context().newCDPSession(page);
-  try {
-    const { targetInfo } = (await cdp.send("Target.getTargetInfo")) as {
-      targetInfo: { targetId: string; type?: string; url?: string; browserContextId?: string };
-    };
-    return {
-      targetId: targetInfo.targetId,
-      type: targetInfo.type ?? "page",
-      url: targetInfo.url ?? page.url(),
-      ...(targetInfo.browserContextId ? { browserContextId: targetInfo.browserContextId } : {}),
-    };
-  } finally {
-    await cdp.detach().catch(() => undefined);
-  }
+  const info = await targetInfoOf(page.context(), page);
+  return {
+    targetId: info.targetId,
+    type: info.type ?? "page",
+    url: info.url ?? page.url(),
+    ...(info.browserContextId ? { browserContextId: info.browserContextId } : {}),
+  };
+}
+
+/** The browser's answer, or null when it refuses the command. One that never answers
+ *  fails the attach. */
+async function answerOrNull(answer: Promise<unknown>): Promise<unknown> {
+  return browserAnswer(answer).catch((err: unknown) => {
+    if (err instanceof DeadlineError) throw err;
+    return null;
+  });
 }
 
 /** Inspect targets and incognito contexts on an attached Chromium/Android browser. */
@@ -169,9 +173,9 @@ export async function inspectAndroidBrowserTargets(
   let browserContextsKnown = false;
   let defaultBrowserContextId: string | undefined;
 
-  const browserCdp = await browser.newBrowserCDPSession();
+  const browserCdp = await openCdp(() => browser.newBrowserCDPSession());
   try {
-    const ctxResp = (await browserCdp.send("Target.getBrowserContexts").catch(() => null)) as {
+    const ctxResp = (await answerOrNull(browserCdp.send("Target.getBrowserContexts"))) as {
       browserContextIds?: string[];
       defaultBrowserContextId?: string;
     } | null;
@@ -185,7 +189,7 @@ export async function inspectAndroidBrowserTargets(
       }
     }
 
-    const targetsResp = (await browserCdp.send("Target.getTargets").catch(() => null)) as {
+    const targetsResp = (await answerOrNull(browserCdp.send("Target.getTargets"))) as {
       targetInfos?: Array<{
         targetId: string;
         type?: string;
@@ -203,7 +207,7 @@ export async function inspectAndroidBrowserTargets(
       });
     }
   } finally {
-    await browserCdp.detach().catch(() => undefined);
+    await teardownCall(browserCdp.detach());
   }
 
   const incognitoOpts: IncognitoCheckOptions = {

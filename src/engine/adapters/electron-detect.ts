@@ -28,6 +28,8 @@
 // browser to learn something.
 
 import type { Browser } from "playwright-core";
+import { browserAnswer, openCdp } from "../../util/cdp-open.js";
+import { DeadlineError, teardownCall } from "../../util/deadline.js";
 import { docsUrl } from "../../util/docs-links.js";
 
 /** `Electron/39.8.8`. Anchored on the token boundary so a page title or a path
@@ -114,7 +116,9 @@ const CHROMIUM_PROFILE: AttachedBrowserProfile = {
 /** Read the far end's identity off the protocol. Best-effort by construction:
  *  any failure to reach `Browser.getVersion` yields the chromium profile, which
  *  is byte-identical to the pre-detection attach path — a probe that cannot
- *  answer must not change what an ordinary Chromium attach does. */
+ *  answer must not change what an ordinary Chromium attach does. The exception is an
+ *  endpoint that says nothing within the limit: it may be an Electron app, whose
+ *  `navigate` refusal rests on this answer, so the attach fails. */
 export async function profileAttachedBrowser(browser: Browser): Promise<AttachedBrowserProfile> {
   const ua = await browserUserAgent(browser);
   if (ua === undefined) return CHROMIUM_PROFILE;
@@ -132,14 +136,17 @@ export async function profileAttachedBrowser(browser: Browser): Promise<Attached
 
 async function browserUserAgent(browser: Browser): Promise<string | undefined> {
   try {
-    const cdp = await browser.newBrowserCDPSession();
+    const cdp = await openCdp(() => browser.newBrowserCDPSession());
     try {
-      const { userAgent } = (await cdp.send("Browser.getVersion")) as { userAgent?: string };
+      const { userAgent } = (await browserAnswer(cdp.send("Browser.getVersion"))) as {
+        userAgent?: string;
+      };
       return userAgent;
     } finally {
-      await cdp.detach().catch(() => undefined);
+      await teardownCall(cdp.detach());
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof DeadlineError) throw err;
     // No browser-level CDP session, or the endpoint answered nothing usable.
     // Undefined means "the protocol did not say", which the caller reads as
     // chromium — never as electron.

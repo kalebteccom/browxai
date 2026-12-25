@@ -23,6 +23,7 @@ import { resolveBrowserType } from "../select.js";
 import { capabilitiesFor } from "../capabilities.js";
 import { withNoDisplayHint } from "../../util/missing-browser-hint.js";
 import type { EngineCapabilities, EngineKind } from "../types.js";
+import { openCdp } from "../../util/cdp-open.js";
 import { orClose } from "../../util/or-close.js";
 import { freshPersistentPage, settlePage } from "./fresh-page.js";
 
@@ -74,7 +75,7 @@ export class PlaywrightChromiumAdapter {
     return orClose(context, async () => {
       const page = await freshPersistentPage(context, this.engine);
       await settlePage(page);
-      const cdp = await context.newCDPSession(page);
+      const cdp = await openCdp(() => context.newCDPSession(page));
       return { context, page, cdp };
     });
   }
@@ -90,7 +91,7 @@ export class PlaywrightChromiumAdapter {
       const context = await browser.newContext(spec.contextOptions);
       const page = await context.newPage();
       await settlePage(page);
-      const cdp = await context.newCDPSession(page);
+      const cdp = await openCdp(() => context.newCDPSession(page));
       return { browser, context, page, cdp };
     });
   }

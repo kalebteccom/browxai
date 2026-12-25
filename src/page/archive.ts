@@ -51,6 +51,7 @@ import { resolveWorkspaceWritePath } from "../session/storage.js";
 import { stripControlHosts } from "../helper/human-control-filter.js";
 import {
   buildFetchScript,
+  capResources,
   exportedBytes,
   mimeFromKind,
   type DiscoveredResource,
@@ -271,12 +272,8 @@ export async function pageArchive(
     "page_archive output is UNMASKED — secrets-masking would corrupt the archive (literal-substring substitution breaks inline JSON / CSS / binary bytes). Treat the archive as sensitive material, same posture as dump_storage_state.",
   ];
   // 2. Fetch each resource (bounded concurrency + size budgets), then 3. emit.
-  const phase = await fetchArchiveResources(
-    page,
-    discovered.resources,
-    maxBytes,
-    format === "single-file",
-  );
+  const { kept, overCount } = capResources(discovered.resources, warnings);
+  const phase = await fetchArchiveResources(page, kept, maxBytes, format === "single-file");
   appendArchiveWarnings(phase, maxSizeMb, warnings);
   const emit =
     format === "directory"
@@ -289,7 +286,7 @@ export async function pageArchive(
     path: resolvePath(resolved),
     sizeBytes: emit.sizeBytes,
     resourceCount: emit.resourceCount,
-    droppedCount: emit.droppedCount,
+    droppedCount: emit.droppedCount + overCount,
     warnings,
   };
 }
@@ -340,7 +337,7 @@ function classifyArchiveFetched(
  *  per-resource + total size budgets. Stops early once the budget is exhausted. */
 async function fetchArchiveResources(
   page: ArchivePage,
-  resources: DiscoveredResource[],
+  resources: readonly DiscoveredResource[],
   maxBytes: number,
   singleFile: boolean,
 ): Promise<ArchiveFetchPhase> {

@@ -795,6 +795,15 @@ describe("sink: page-data readers through the register wrapper", () => {
     expect(body.headers).toEqual({ "x-echo": "<PASSWORD>" });
     expect(body.status).toBe(200);
   });
+
+  it("caches_get: an entry read without its body still names the capability", () => {
+    const entry = { found: true, kind: "text", byteLength: 22, bodyOmitted: true, status: 200 };
+    expect(cacheEntryForCaps(entry, false)).toMatchObject({
+      byteLength: 22,
+      bodyOmitted: true,
+      requiredCapability: "network-body",
+    });
+  });
 });
 
 describe("literal-protection: <SECRET_NAME> as plain text", () => {

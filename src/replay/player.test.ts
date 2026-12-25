@@ -552,6 +552,44 @@ describe("rrweb envelope adapter", () => {
     stage?.destroy();
   });
 
+  it("gives the focus back when the recorded page takes it, until the stage is destroyed", async () => {
+    const listeners = new Map<string, (e: unknown) => void>();
+    const target = {
+      addEventListener: (type: string, fn: (e: unknown) => void) => listeners.set(type, fn),
+      removeEventListener: (type: string) => listeners.delete(type),
+    };
+    const frame = { blur: () => calls.push("frame blur") };
+    const button = { isConnected: true, focus: () => calls.push("button focus") };
+    const calls: string[] = [];
+    const doc = { ...target, defaultView: target, activeElement: frame as unknown };
+    const stage = ReplayStage.create(sampleEvents(), {
+      root: { ownerDocument: doc, contains: (n: unknown) => n === frame } as never,
+      clockOrigin: CLOCK_ORIGIN,
+      rrweb: stubRrweb({ startTime: CLOCK_ORIGIN, endTime: CLOCK_ORIGIN, totalTime: 0 }),
+    });
+
+    // The player's button had the focus when the frame took it.
+    listeners.get("focusout")?.({ target: button });
+    listeners.get("blur")?.({});
+    await Promise.resolve();
+    expect(calls).toEqual(["button focus"]);
+
+    // Nothing had it, or it left the button in an earlier turn.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    listeners.get("blur")?.({});
+    await Promise.resolve();
+    expect(calls).toEqual(["button focus", "frame blur"]);
+
+    // The window lost the focus to another one: the frame does not have it.
+    doc.activeElement = button;
+    listeners.get("blur")?.({});
+    await Promise.resolve();
+    expect(calls).toHaveLength(2);
+
+    stage?.destroy();
+    expect(listeners.size).toBe(0);
+  });
+
   it("translates browxai timeline ms into rrweb's offset from its first event", () => {
     const meta: RrwebMeta = {
       startTime: CLOCK_ORIGIN + 100,

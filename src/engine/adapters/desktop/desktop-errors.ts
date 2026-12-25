@@ -29,6 +29,7 @@ export const DESKTOP_CODES = {
   windowsElevatedTarget: "windows-app-elevated-target",
   linuxNoAccessibility: "linux-app-no-accessibility",
   linuxNoX11: "linux-app-no-x11",
+  linuxX11IdleUnavailable: "linux-app-x11-idle-unavailable",
   linuxWaylandUnsupported: "linux-app-wayland-unsupported",
   linuxWaylandForegroundUnavailable: "linux-app-wayland-foreground-unavailable",
   linuxWaylandIdleUnavailable: "linux-app-wayland-idle-unavailable",

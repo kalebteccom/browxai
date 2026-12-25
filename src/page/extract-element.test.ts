@@ -235,6 +235,40 @@ describe("a `selector` inside an item of a query-matched collection", () => {
   });
 });
 
+describe("items of a query-matched collection that are the value", () => {
+  const schema: ExtractSchema = {
+    type: "array",
+    "x-browx-source": { collection: "listitem" },
+    items: { type: "string" },
+  };
+  const treeOf = (refs: RefRegistry, cssPaths: string[]): A11yNode => ({
+    ref: "e0",
+    role: "list",
+    children: cssPaths.map((cssPath, i) => ({
+      ref: refs.forKey(`item-${i}`, { role: "listitem", cssPath }),
+      role: "listitem",
+      text: `snapshot ${i}`,
+      children: [],
+    })),
+  });
+  const page = pageOver({ tag: "li-one", text: "One" }, { tag: "li-two", text: "Two" });
+
+  it("reads the text of each item's element", async () => {
+    const refs = new RefRegistry();
+    const scopeTree = treeOf(refs, ["li-one", "li-two"]);
+    const out = await resolveAgainstTree({ schema, page, scopeTree, refs });
+    expect(out.data).toEqual(["One", "Two"]);
+    expect(out.evidence.partialMisses).toEqual([]);
+  });
+
+  it("reads the snapshot's text when an element cannot be told apart", async () => {
+    const refs = new RefRegistry();
+    const scopeTree = treeOf(refs, ["gone", "gone"]);
+    const out = await resolveAgainstTree({ schema, page, scopeTree, refs });
+    expect(out.data).toEqual(["snapshot 0", "snapshot 1"]);
+  });
+});
+
 describe("extract with `ref`", () => {
   const refs = new RefRegistry();
   const second = refs.forKey("second", { role: "listitem", cssPath: "li-two" });

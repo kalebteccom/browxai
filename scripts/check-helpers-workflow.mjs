@@ -17,8 +17,8 @@
 //     with a version comment.
 //   - Every `actions/checkout` sets `persist-credentials: false`, and
 //     `actions/setup-node` never enables `cache:`.
-//   - `id-token: write` and `attestations: write` appear ONLY on `attest`.
-//   - `contents: write` appears ONLY on `publish-release` behind `environment: release`.
+//   - `id-token: write` and `attestations: write` appear ONLY on `attest`, and
+//     `contents: write` ONLY on `publish-release`, both behind `environment: release`.
 //   - No `npm publish` / `pnpm publish`, no `secrets` or `vars` references, no
 //     signing certificates/tools/thumbprints, no truthy `BROWX_REQUIRE_LIVE_TPM`
 //     (in YAML `env:` maps or shell/PowerShell/.NET scripts), and no `${{ ... }}`
@@ -543,6 +543,9 @@ export function validateHelpersWorkflow(text) {
   if (!isPlainObject(attestJob)) {
     issues.push('missing required job "attest"');
   } else {
+    if (getEnvironmentName(attestJob.environment) !== "release") {
+      issues.push('job "attest" must target `environment: release`');
+    }
     const attestNeeds = normalizeNeeds(attestJob.needs);
     if (!attestNeeds.includes("build-windows-x64")) {
       issues.push('job "attest" must depend on "build-windows-x64"');

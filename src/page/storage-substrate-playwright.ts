@@ -165,7 +165,7 @@ export class PlaywrightStorageSubstrate implements StorageSubstrate {
   }
 
   async cachesGet(
-    args: { cacheName: string; url: string },
+    args: { cacheName: string; url: string; omitBody?: boolean },
     tool: string,
   ): Promise<CachesGetResult> {
     return cachesGet(this.page(), args, tool);

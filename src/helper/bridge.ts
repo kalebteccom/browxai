@@ -36,6 +36,7 @@ import type {
   OperatorPrompt,
   OperatorRemember,
 } from "./operator-channel.js";
+import { openPageCdp } from "../util/cdp-open.js";
 import { teardownCall } from "../util/deadline.js";
 import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
@@ -251,9 +252,9 @@ export class BrowxBridge {
     if (this.detached || this.channels.has(page)) return;
     let cdp: CDPSession;
     try {
-      cdp = await page.context().newCDPSession(page);
+      cdp = await openPageCdp(page);
     } catch (e) {
-      log.info("browx-bridge: no CDP on this engine; the human channel is unavailable", {
+      log.info("browx-bridge: no CDP session for this page; the human channel is unavailable", {
         error: e instanceof Error ? e.message : String(e),
       });
       return;
@@ -307,12 +308,12 @@ export class BrowxBridge {
       log.warn("browx-bridge: failed to install the human channel on a page", {
         error: e instanceof Error ? e.message : String(e),
       });
-      await cdp.detach().catch(() => undefined);
+      await teardownCall(cdp.detach());
       return;
     }
     if (this.detached) {
       // The session closed while this page was being wired, so `detach` did not see it.
-      await cdp.detach().catch(() => undefined);
+      await teardownCall(cdp.detach());
       return;
     }
     this.channels.set(page, channel);

@@ -415,12 +415,28 @@ public sealed partial class SettingsWindow : Window
         _advancedPane.BindState(_snapshot, _session, WindowHandle);
     }
 
+    private bool CanMutateSettings => _session is { CanMutate: true } && _snapshot is { IsFallbackRead: false };
+
+    private TextBox? FocusedTextBox() =>
+        RootGrid.XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as TextBox : null;
+
+    /// <summary>
+    /// True with a staged change, or with text typed in the focused box that is not staged yet:
+    /// the title bar's close button does not move focus.
+    /// </summary>
+    private bool HasUnsavedEdits()
+    {
+        var focused = FocusedTextBox();
+        return SettingsDraftModel.HasUnsaved(
+            CanMutateSettings, _session is { HasPendingChanges: true }, focused?.Text, focused?.Tag as string);
+    }
+
     private void UpdatePendingBar()
     {
-        var canMutate = _session is { CanMutate: true } && _snapshot is { IsFallbackRead: false };
+        var canMutate = CanMutateSettings;
         var diffs = _session?.BuildDiffSummary(_strings, DoctorFindingPlatform.Windows, _bridge.SelfIdentity) ?? [];
         var hasPending = _session is { HasPendingChanges: true };
-        var focused = RootGrid.XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as TextBox : null;
+        var focused = FocusedTextBox();
         var canApply = SettingsDraftModel.CanApply(canMutate, hasPending, focused?.Text, focused?.Tag as string);
         ApplyButton.IsEnabled = canApply;
         DiscardButton.IsEnabled = canApply;
@@ -459,7 +475,7 @@ public sealed partial class SettingsWindow : Window
 
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        if (_allowCloseNow || _session is not { HasPendingChanges: true }) return;
+        if (_allowCloseNow || !HasUnsavedEdits()) return;
         args.Cancel = true;
         ObserveUiTask(ConfirmAndCloseWindowAsync());
     }
@@ -482,7 +498,7 @@ public sealed partial class SettingsWindow : Window
 
     private async Task<bool> ConfirmDiscardUnsavedChangesAsync()
     {
-        if (_session is not { HasPendingChanges: true } || RootGrid.XamlRoot is null) return true;
+        if (!HasUnsavedEdits() || RootGrid.XamlRoot is null) return true;
         if (_dialogOpen) return false;
         _dialogOpen = true;
         try
@@ -592,6 +608,7 @@ public sealed partial class SettingsWindow : Window
     {
         if (_dialogOpen || _snapshot is null || _snapshot.TpmResetObserved is null || RootGrid.XamlRoot is null) return;
         _dialogOpen = true;
+        OnPaneBusyChanged(true);
         try
         {
             var dialog = new TpmResetDialog(
@@ -607,7 +624,11 @@ public sealed partial class SettingsWindow : Window
             }
             else if (dialog.ResetResult is not null) await ReloadSnapshotAsync();
         }
-        finally { _dialogOpen = false; }
+        finally
+        {
+            _dialogOpen = false;
+            OnPaneBusyChanged(false);
+        }
     }
 
     private static void ObserveUiTask(Task task) =>

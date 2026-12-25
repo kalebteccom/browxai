@@ -9,8 +9,13 @@
 import type { CDPSession } from "playwright-core";
 import { writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join, dirname, resolve, sep } from "node:path";
-import type { TraceEvent } from "./perf.js";
-import { CoverageTrackerState, type JsCoverageEntry, type CssCoverageEntry } from "./coverage.js";
+import { PerfTracingState, type TraceEvent } from "./perf.js";
+import {
+  CoverageTrackerState,
+  pageAnswer,
+  type JsCoverageEntry,
+  type CssCoverageEntry,
+} from "./coverage.js";
 import {
   composeReport,
   resolveCategories,
@@ -18,7 +23,7 @@ import {
   type AuditReport,
   type AuditContext,
 } from "./perf-audit.js";
-import { traceFlushed } from "../util/deadline.js";
+import { captureBytesInFlight, type CaptureBytesInFlight } from "../util/capture-limits.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
 
 const DEFAULT_DURATION_MS = 5_000;
@@ -83,6 +88,12 @@ function defaultCoveragePath(workspaceRoot: string, sessionId: string): string {
   return join(workspaceRoot, "perf", `${safe}-coverage-${ts}.json`);
 }
 
+/** The most responses one audit keeps, and the most characters of URL they hold
+ *  together. The page decides how many requests it makes and how long a `data:`
+ *  URL is. */
+export const AUDIT_MAX_RESPONSES = 5_000;
+export const AUDIT_MAX_URL_CHARS = 16 * 1024 * 1024;
+
 interface NetworkResponseMeta {
   url: string;
   status: number;
@@ -98,18 +109,21 @@ interface NetworkResponseMeta {
 interface CollectedAuditData {
   traceEvents: TraceEvent[];
   responses: NetworkResponseMeta[];
+  /** Responses past the limits, which the analysers never see. */
+  omittedResponses: number;
   jsCoverage?: JsCoverageEntry[];
   cssCoverage?: CssCoverageEntry[];
 }
 
-/** Build the CDP network-response listeners, accumulating `responses[]` from
- *  `responseReceived` (+ a best-effort `loadingFinished` size patch). Returns the
- *  listeners + the shared accumulator. */
-function makeNetworkListeners(responses: NetworkResponseMeta[]): {
+/** The CDP network-response listeners. `loadingFinished` carries the whole
+ *  transfer size, where `responseReceived` has only the bytes so far (the headers,
+ *  usually), so it replaces the size of the response with the same request id. */
+function makeNetworkListeners(data: CollectedAuditData): {
   onResponseReceived: (e: unknown) => void;
   onLoadingFinished: (e: unknown) => void;
 } {
-  const responseHeaders = new Map<string, Record<string, string>>();
+  const loading = new Map<string, NetworkResponseMeta>();
+  let urlChars = 0;
   return {
     onResponseReceived: (raw) => {
       const e = raw as {
@@ -124,80 +138,67 @@ function makeNetworkListeners(responses: NetworkResponseMeta[]): {
       };
       const r = e?.response;
       if (!r || typeof r.url !== "string") return;
+      if (
+        data.responses.length >= AUDIT_MAX_RESPONSES ||
+        urlChars + r.url.length > AUDIT_MAX_URL_CHARS
+      ) {
+        data.omittedResponses++;
+        return;
+      }
+      urlChars += r.url.length;
       const headers = r.headers ?? {};
-      responseHeaders.set(e.requestId, headers);
-      responses.push({
+      const meta: NetworkResponseMeta = {
         url: r.url,
         status: r.status ?? 0,
         mimeType: r.mimeType,
         encodedDataLength: r.encodedDataLength,
         cacheControl: headers["cache-control"] ?? headers["Cache-Control"],
-      });
+      };
+      loading.set(e.requestId, meta);
+      data.responses.push(meta);
     },
     onLoadingFinished: (raw) => {
       const e = raw as { requestId: string; encodedDataLength?: number };
-      if (typeof e.encodedDataLength !== "number" || !responseHeaders.has(e.requestId)) return;
-      for (let i = responses.length - 1; i >= 0; i--) {
-        if (responses[i]!.encodedDataLength == null || responses[i]!.encodedDataLength === 0) {
-          responses[i]!.encodedDataLength = e.encodedDataLength;
-          break;
-        }
+      const meta = loading.get(e.requestId);
+      loading.delete(e.requestId);
+      if (meta && typeof e.encodedDataLength === "number") {
+        meta.encodedDataLength = e.encodedDataLength;
       }
     },
   };
 }
 
-/** Run the trace + coverage + network collection window, detaching all listeners
- *  in `finally`. */
-async function collectAuditData(cdp: CDPSession, durationMs: number): Promise<CollectedAuditData> {
-  const traceEvents: TraceEvent[] = [];
-  let traceComplete: (() => void) | null = null;
-  const onData = (e: { value: TraceEvent[] }) => {
-    if (Array.isArray(e?.value)) for (const ev of e.value) traceEvents.push(ev);
-  };
-  const onTraceComplete = () => {
-    if (traceComplete) traceComplete();
-  };
-  const responses: NetworkResponseMeta[] = [];
-  const net = makeNetworkListeners(responses);
+/** Run the trace + coverage + network collection window. Leaves no listener, trace
+ *  or coverage behind, however it ends. Exported for tests. */
+export async function collectAuditData(
+  cdp: CDPSession,
+  durationMs: number,
+  inFlight: CaptureBytesInFlight = captureBytesInFlight,
+): Promise<CollectedAuditData> {
+  const trace = new PerfTracingState(inFlight, "perf_audit");
   const coverage = new CoverageTrackerState();
-  cdp.on("Tracing.dataCollected", onData);
-  cdp.on("Tracing.tracingComplete", onTraceComplete);
+  const data: CollectedAuditData = { traceEvents: [], responses: [], omittedResponses: 0 };
+  const net = makeNetworkListeners(data);
   cdp.on("Network.responseReceived", net.onResponseReceived);
   cdp.on("Network.loadingFinished", net.onLoadingFinished);
-
-  const data: CollectedAuditData = { traceEvents, responses };
   try {
-    await cdp.send("Network.enable").catch(() => undefined);
-    await cdp.send("Tracing.start", {
-      transferMode: "ReportEvents",
-      traceConfig: { recordMode: "recordContinuously", includedCategories: AUDIT_TRACE_CATEGORIES },
-    });
+    await pageAnswer(cdp.send("Network.enable")).catch(() => undefined);
+    await trace.start(cdp, { categories: AUDIT_TRACE_CATEGORIES });
     await coverage.start(cdp).catch(() => undefined);
     await new Promise<void>((res) => setTimeout(res, durationMs));
-    const traceCompletePromise = new Promise<void>((res) => {
-      traceComplete = res;
-    });
-    await cdp.send("Tracing.end").catch(() => undefined);
-    await traceFlushed(traceCompletePromise);
+    data.traceEvents = (await trace.stop(cdp, true)).events;
     const covResult = await coverage.stop(cdp).catch(() => undefined);
     if (covResult && !covResult.notRunning) {
       data.jsCoverage = covResult.jsCoverage;
       data.cssCoverage = covResult.cssCoverage;
     }
   } finally {
-    for (const [event, h] of [
-      ["Tracing.dataCollected", onData],
-      ["Tracing.tracingComplete", onTraceComplete],
-      ["Network.responseReceived", net.onResponseReceived],
-      ["Network.loadingFinished", net.onLoadingFinished],
-    ] as const) {
-      try {
-        (cdp as unknown as { off: (e: string, fn: unknown) => void }).off(event, h);
-      } catch {
-        /* best-effort */
-      }
-    }
+    cdp.off("Network.responseReceived", net.onResponseReceived);
+    cdp.off("Network.loadingFinished", net.onLoadingFinished);
+    // Both do nothing after a stop that worked.
+    await trace.closeIfRunning(cdp);
+    trace.releaseHeld();
+    await coverage.closeIfRunning(cdp);
   }
   return data;
 }
@@ -273,6 +274,15 @@ export async function runPerfAudit(
     responses: data.responses,
   };
   const report = composeReport(ctx, categoriesRun, format);
+  // Only `unused-code` reads the coverage.
+  if (!data.jsCoverage && categoriesRun.includes("unused-code")) {
+    report.warnings.push("The page did not report coverage, so unused code was not checked.");
+  }
+  if (data.omittedResponses > 0) {
+    report.warnings.push(
+      `${data.omittedResponses} network response(s) past the audit's limits were not checked.`,
+    );
+  }
 
   return {
     report,

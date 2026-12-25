@@ -47,6 +47,11 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
     line: "report.warnings.slice(0, 1)",
     why: "an array of warnings",
   },
+  {
+    file: "src/page/archive-assets.ts",
+    line: "resources.slice(0, MAX_EXPORT_RESOURCES)",
+    why: "an array of linked resources",
+  },
   { file: "src/page/perf-audit.ts", line: "sorted.slice(0, 10)", why: "an array of rows" },
   { file: "src/page/native-hierarchy.ts", line: 'digest("hex").slice(0, 16)', why: "a hash" },
   {

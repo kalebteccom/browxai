@@ -18,6 +18,7 @@ use browxai_desktop_protocol::{
     DesktopCaptureResult, DesktopForeground, DesktopHit, DesktopKeyChord, DesktopMouseButton,
     DesktopPointerEvent, DesktopPointerKind, DesktopWindow, NativePoint, NativeRect,
     DESKTOP_APP_HIGH_REACH, DESKTOP_WINDOW_NOT_FOUND, LINUX_APP_CAPTURE_FAILED, LINUX_APP_NO_X11,
+    LINUX_APP_X11_IDLE_UNAVAILABLE,
 };
 
 use crate::capture::encode_x11_zpixmap_png;
@@ -156,11 +157,17 @@ impl X11Client {
     }
 
     /// Milliseconds since the X server last observed user input (MIT-SCREEN-SAVER).
+    /// A display that cannot say refuses: an unknown idle time may mean the person
+    /// is typing (G8).
     pub fn human_idle_ms(&self) -> HelperResult<u64> {
-        match await_reply(screensaver::query_info(&self.conn, self.root)) {
-            Ok(reply) => Ok(u64::from(reply.ms_since_user_input)),
-            Err(_) => Ok(u64::MAX),
-        }
+        await_reply(screensaver::query_info(&self.conn, self.root))
+            .map(|reply| u64::from(reply.ms_since_user_input))
+            .map_err(|err| {
+                HelperError::refused(
+                    LINUX_APP_X11_IDLE_UNAVAILABLE,
+                    format!("the X server reports no idle time (MIT-SCREEN-SAVER: {err}); refusing input to preserve the human-first fence (G8). BROWX_DESKTOP_HUMAN_IDLE_MS=0 turns the pause off."),
+                )
+            })
     }
 
     pub fn capture_window(&self, window_id: &str) -> HelperResult<DesktopCaptureResult> {

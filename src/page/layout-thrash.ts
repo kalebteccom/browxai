@@ -15,8 +15,8 @@
 import type { CDPSession } from "playwright-core";
 import { writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import type { TraceEvent } from "./perf.js";
-import { traceFlushed } from "../util/deadline.js";
+import { PerfTracingState, type TraceEvent } from "./perf.js";
+import { captureBytesInFlight } from "../util/capture-limits.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
 
 /** Default categories for the focused trace — same set DevTools uses when
@@ -77,49 +77,13 @@ export function defaultLayoutThrashPath(workspaceRoot: string, sessionId: string
 /** Run a focused layout-thrash trace. Records for `durationMs`, parses the
  *  result, writes the raw events to `<workspace>/perf/...`, returns the
  *  aggregated finding. */
-/** Start a layout-thrash CDP trace, record for `durationMs`, then stop and drain
- *  the buffered events (bounded by a 30s completion race). Detaches both
- *  listeners in `finally` regardless of outcome. */
+/** Record a layout-thrash trace for `durationMs` and return its events. The page
+ *  decides how many it emits, so they count against the trace byte limits. */
 async function collectTraceEvents(cdp: CDPSession, durationMs: number): Promise<TraceEvent[]> {
-  const events: TraceEvent[] = [];
-  let complete: (() => void) | null = null;
-  const onData = (e: { value: TraceEvent[] }) => {
-    if (Array.isArray(e?.value)) {
-      for (const ev of e.value) events.push(ev);
-    }
-  };
-  const onComplete = () => {
-    if (complete) complete();
-  };
-  cdp.on("Tracing.dataCollected", onData);
-  cdp.on("Tracing.tracingComplete", onComplete);
-  try {
-    await cdp.send("Tracing.start", {
-      transferMode: "ReportEvents",
-      traceConfig: {
-        recordMode: "recordContinuously",
-        includedCategories: LAYOUT_THRASH_CATEGORIES,
-      },
-    });
-    await new Promise<void>((res) => setTimeout(res, durationMs));
-    const completionPromise = new Promise<void>((res) => {
-      complete = res;
-    });
-    await cdp.send("Tracing.end").catch(() => undefined);
-    await traceFlushed(completionPromise);
-  } finally {
-    try {
-      cdp.off("Tracing.dataCollected", onData);
-    } catch {
-      /* best-effort */
-    }
-    try {
-      cdp.off("Tracing.tracingComplete", onComplete);
-    } catch {
-      /* best-effort */
-    }
-  }
-  return events;
+  const trace = new PerfTracingState(captureBytesInFlight, "layout_thrash_trace");
+  await trace.start(cdp, { categories: LAYOUT_THRASH_CATEGORIES });
+  await new Promise<void>((res) => setTimeout(res, durationMs));
+  return (await trace.stop(cdp)).events;
 }
 
 export async function runLayoutThrashTrace(

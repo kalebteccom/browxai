@@ -50,7 +50,8 @@ Cross-references used throughout, worth keeping open on a second screen next to 
 - [ ] Settings → General → Danger Zone → **Change visibility → Public**
       _(this is the flip)_
 - [ ] Settings → Environments → create `release`:
-  - [ ] Required reviewers: owner _(free on public repos now)_
+  - [ ] Required reviewers: owner _(free on public repos now; not set as of
+        2026-12-22, see [`branch-protection.md`](./branch-protection.md))_
   - [ ] Deployment branches and tags → restrict to tag pattern `v*.*.*`
   - [ ] No environment secrets _(OIDC removes the need)_
 - [ ] Settings → Rules → Rulesets → branch ruleset for `main` per
@@ -96,7 +97,8 @@ Cross-references used throughout, worth keeping open on a second screen next to 
 - [ ] Tag `v<version>` on the commit (matches the `v*.*.*` workflow trigger)
 - [ ] Push the tag → `release.yml` triggers
 - [ ] Watch the workflow in GitHub Actions
-- [ ] Approve the `release` environment deployment when prompted
+- [ ] If a required reviewer is set on `release`, approve the deployment when
+      prompted. With none, the packages go out without a prompt
 - [ ] Verify each of the 5 packages published successfully via
       `npm view <name>` (look for the bumped version under `dist-tags.latest`)
 

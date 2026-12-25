@@ -15,9 +15,13 @@ name: release
 #     Linux release files built by `build-linux-artifact` and
 #     `stage-linux-installer`. `publish-linux-release` attaches them to the
 #     GitHub Release with `contents: write` and no OIDC token.
-#   - `environment: release` gates the publish behind manual approval
-#     (configured in the GitHub Environment settings — see
-#     docs/ai-context/release-process/branch-protection.md).
+#   - `contents: write` lives in two jobs, `create-release` and
+#     `publish-linux-release`, also behind `environment: release`. Neither
+#     installs a dependency.
+#   - `environment: release` limits those jobs to runs from a `v*.*.*` tag. It
+#     has no required reviewer today, so nobody approves a release after the
+#     tag push. The live settings, and the ones still open, are in
+#     docs/ai-context/release-process/branch-protection.md.
 #   - No NPM_TOKEN. Trusted publishing on the npm side binds this exact
 #     repo + workflow filename + environment name (configured per package
 #     on npmjs.com).
@@ -38,7 +42,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Stops a mistaken tag before anything is built: a commit that is not on
+  # `main`, or a tag that differs from package.json#version. It is no defence
+  # against an attacker who can push a tag, because the workflow that runs is the
+  # file at the tagged commit, and that commit can drop this job.
+  check-tag:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the ancestry check needs the history of main
+      - name: Check the tagged commit is on main
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "${GITHUB_REF_NAME} points at $(git rev-parse HEAD), which is not on main" >&2
+            exit 1
+          fi
+      - name: Check package.json matches the tag
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version package.json)"
+          if [ "${version}" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "package.json is ${version} but the tag is ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+
   build:
+    needs: check-tag
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -120,11 +154,18 @@ jobs:
   # tree. Any non-determinism in the build fails the release before publish.
   # Today this is best-effort; if the matrix surfaces real flakes at v1.0,
   # promote the gap to a SECURITY.md aspiration entry rather than loosen it.
+  #
+  # The artifact must hold exactly the files this job built, path for path, so an
+  # extra file fails too. The digest of that listing goes to the jobs that
+  # release `dist` through a job output, which the artifact store cannot alter.
+  # Each of them recomputes it from its own download.
   reproducibility:
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      dist-manifest-sha256: ${{ steps.manifest.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -140,23 +181,27 @@ jobs:
         with:
           name: dist
           path: artifact-dist/
-      - name: Diff freshly-built dist against build job artifact
+      - name: Compare the freshly built files with the build job's artifact
+        id: manifest
         run: |
           set -euo pipefail
-          diff -r dist/ artifact-dist/dist/ || (echo "Reproducibility gate failed: dist/ differs from build job's artifact" && exit 1)
-          for plugin_dir in packages/plugins/*/dist; do
-            rel_path="${plugin_dir#packages/plugins/}"
-            artifact_path="artifact-dist/packages/plugins/${rel_path}"
-            if [ -d "$artifact_path" ]; then
-              diff -r "$plugin_dir" "$artifact_path" || (echo "Reproducibility gate failed: ${plugin_dir} differs" && exit 1)
-            fi
-          done
+          find ./dist ./packages/plugins/*/dist ! -type d -print0 |
+            LC_ALL=C sort -z | xargs -0 sha256sum > "${RUNNER_TEMP}/fresh.txt"
+          (cd artifact-dist && find . ! -type d -print0 |
+            LC_ALL=C sort -z | xargs -0 sha256sum) > "${RUNNER_TEMP}/artifact.txt"
+          if ! diff -u "${RUNNER_TEMP}/fresh.txt" "${RUNNER_TEMP}/artifact.txt"; then
+            echo "Reproducibility gate failed: the artifact differs from this build (- this build, + artifact)" >&2
+            exit 1
+          fi
+          echo "sha256=$(sha256sum < "${RUNNER_TEMP}/fresh.txt" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
 
+  # Generates the SBOM. It runs cdxgen, which is third-party code, so it holds
+  # `contents: read` and hands the file to `create-release`.
   sbom:
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: write # action-gh-release attaches sbom.cdx.json to the Release
+      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -168,6 +213,35 @@ jobs:
           node-version: 26
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm sbom
+      - name: Hand the SBOM to the release job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom
+          path: sbom.cdx.json
+          retention-days: 1
+          if-no-files-found: error
+
+  # Creates the GitHub Release with the SBOM attached. `contents: write` and
+  # nothing else: no OIDC token, no dependency install. It waits on
+  # `reproducibility`, so a build that fails that check creates no Release.
+  create-release:
+    needs: [reproducibility, sbom]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write # action-gh-release creates the Release and attaches sbom.cdx.json
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            CHANGELOG.md
+            scripts/changelog-section.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sbom
+          path: release-sbom/
       # The Release body is the tag's CHANGELOG.md section. The script exits 1
       # when the section is missing or empty.
       - run: node scripts/changelog-section.mjs "$GITHUB_REF_NAME" > release-notes.md
@@ -178,7 +252,7 @@ jobs:
       - name: Attach SBOM to GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
-          files: sbom.cdx.json
+          files: release-sbom/sbom.cdx.json
           body_path: release-notes.md
           fail_on_unmatched_files: true
           prerelease: ${{ contains(github.ref_name, '-') }}
@@ -209,14 +283,36 @@ jobs:
       # against the OIDC-publishing path.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0 # zizmor: ignore[cache-poisoning]
         with:
-          node-version: 26
+          # Exact, because this job runs the npm that ships in it with the OIDC
+          # token in reach. Keep it equal to packaging/node-pins.json.
+          node-version: "26.13.1"
           registry-url: https://registry.npmjs.org
-      - name: Upgrade npm (need >= 11.5.1 for trusted publishing)
-        run: npm install -g npm@latest
+      - name: Check the npm in this Node release does trusted publishing (>= 11.5.1)
+        run: |
+          set -euo pipefail
+          have="$(npm --version)"
+          if ! printf '%s\n' 11.5.1 "${have}" | sort -V -C; then
+            echo "npm ${have} is older than 11.5.1" >&2
+            exit 1
+          fi
+      # Into a directory of its own, so a file the artifact should not hold never
+      # lands on top of the checkout.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dist
-          path: ./
+          path: ${{ runner.temp }}/release-dist
+      - name: Check dist is the one the reproducibility job compared
+        env:
+          EXPECTED_MANIFEST: ${{ needs.reproducibility.outputs.dist-manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/release-dist"
+          actual="$(find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+          if [ -z "${EXPECTED_MANIFEST}" ] || [ "${actual}" != "${EXPECTED_MANIFEST}" ]; then
+            echo "the dist artifact differs from the one the reproducibility job recorded" >&2
+            exit 1
+          fi
+          cp -R . "${GITHUB_WORKSPACE}/"
       # upload/download-artifact zips entries without preserving the unix
       # mode bits, so the +x that `pnpm build` sets on the bin is lost in
       # the round-trip. Restore it before packing the tarball.
@@ -234,7 +330,7 @@ jobs:
 
   # Plugins publish with `npm publish` (NOT `pnpm publish`): npm OIDC
   # trusted publishing needs npm >= 11.5.1, and pnpm 9's registry client
-  # never sees the upgraded npm CLI — `pnpm -r publish` would fall back to
+  # never uses the npm CLI, so `pnpm -r publish` would fall back to
   # token auth and fail (no NPM_TOKEN exists, by design). The loop also
   # skips versions that already exist on the registry, so a vX.Y.Z tag of
   # the host package doesn't fail on plugin versions published by an
@@ -253,18 +349,40 @@ jobs:
           persist-credentials: false
       # No pnpm setup / install: the plugin packages have no publish
       # lifecycle scripts and no production dependencies, so the OIDC job
-      # only needs node + the upgraded npm CLI. No `cache` opt-in — see
+      # only needs node and the npm that ships in it. No `cache` opt-in — see
       # cache-poisoning note on the publish job above.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0 # zizmor: ignore[cache-poisoning]
         with:
-          node-version: 26
+          # Exact, because this job runs the npm that ships in it with the OIDC
+          # token in reach. Keep it equal to packaging/node-pins.json.
+          node-version: "26.13.1"
           registry-url: https://registry.npmjs.org
-      - name: Upgrade npm (need >= 11.5.1 for trusted publishing)
-        run: npm install -g npm@latest
+      - name: Check the npm in this Node release does trusted publishing (>= 11.5.1)
+        run: |
+          set -euo pipefail
+          have="$(npm --version)"
+          if ! printf '%s\n' 11.5.1 "${have}" | sort -V -C; then
+            echo "npm ${have} is older than 11.5.1" >&2
+            exit 1
+          fi
+      # Into a directory of its own, so a file the artifact should not hold never
+      # lands on top of the checkout.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dist
-          path: ./
+          path: ${{ runner.temp }}/release-dist
+      - name: Check dist is the one the reproducibility job compared
+        env:
+          EXPECTED_MANIFEST: ${{ needs.reproducibility.outputs.dist-manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/release-dist"
+          actual="$(find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+          if [ -z "${EXPECTED_MANIFEST}" ] || [ "${actual}" != "${EXPECTED_MANIFEST}" ]; then
+            echo "the dist artifact differs from the one the reproducibility job recorded" >&2
+            exit 1
+          fi
+          cp -R . "${GITHUB_WORKSPACE}/"
       - name: Publish @browxai/plugin-* with provenance (skip if published)
         run: |
           set -euo pipefail
@@ -317,10 +435,24 @@ jobs:
         with:
           node-version: 26
       - run: pnpm install --frozen-lockfile --ignore-scripts
+      # Into a directory of its own, so a file the artifact should not hold never
+      # lands on top of the checkout.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dist
-          path: ./
+          path: ${{ runner.temp }}/release-dist
+      - name: Check dist is the one the reproducibility job compared
+        env:
+          EXPECTED_MANIFEST: ${{ needs.reproducibility.outputs.dist-manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/release-dist"
+          actual="$(find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+          if [ -z "${EXPECTED_MANIFEST}" ] || [ "${actual}" != "${EXPECTED_MANIFEST}" ]; then
+            echo "the dist artifact differs from the one the reproducibility job recorded" >&2
+            exit 1
+          fi
+          cp -R . "${GITHUB_WORKSPACE}/"
       - name: Check package.json matches the tag
         run: |
           set -euo pipefail
@@ -377,14 +509,14 @@ jobs:
   # access to the Release together: this one signs (`id-token` and
   # `attestations`, `contents: read`) and `publish-linux-release` uploads
   # (`contents: write`, no OIDC). It runs after `publish` so a version that failed
-  # to reach the registry gets no orphan tarballs, and after `sbom` so the GitHub
+  # to reach the registry gets no orphan tarballs, and after `create-release` so the GitHub
   # Release exists. No checkout and no repository script: it checks digests and
   # attests. The attestation names this workflow and the tag, which is what
   # `gh attestation verify` in scripts/install.sh pins. The files it attested go
   # to the next job as an artifact, and the digest of their listing goes through a
   # job output, which the artifact store cannot alter.
   attest-linux-release:
-    needs: [publish, sbom, build-linux-artifact, stage-linux-installer]
+    needs: [publish, create-release, build-linux-artifact, stage-linux-installer]
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-24.04
     environment: release

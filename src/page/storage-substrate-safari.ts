@@ -238,7 +238,7 @@ export class SafariStorageSubstrate implements StorageSubstrate {
   }
 
   async cachesGet(
-    _args: { cacheName: string; url: string },
+    _args: { cacheName: string; url: string; omitBody?: boolean },
     tool: string,
   ): Promise<CachesGetResult> {
     return Promise.reject(this.cachesRefuse(tool));

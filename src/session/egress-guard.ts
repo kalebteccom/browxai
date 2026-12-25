@@ -27,6 +27,7 @@
 //
 // What still gets through is in docs/threat-model.md, "Egress guard".
 
+import { openCdp, targetInfoOf } from "../util/cdp-open.js";
 import { teardownCall } from "../util/deadline.js";
 import type { BrowserContext, CDPSession, Disposable, Page } from "playwright-core";
 import type { EgressLog } from "../policy/egress-log.js";
@@ -114,18 +115,13 @@ class Guard {
   async learn(page: Page): Promise<string | undefined> {
     const known = this.targetOf.get(page);
     if (known) return known;
-    const s = await this.target.context.newCDPSession(page);
-    try {
-      const r = (await s.send("Target.getTargetInfo")) as { targetInfo: TargetInfo };
-      const id = r.targetInfo.targetId;
-      this.targetOf.set(page, id);
-      this.pageOf.set(id, page);
-      this.contextId ??= r.targetInfo.browserContextId;
-      page.once("close", () => this.forget(id));
-      return id;
-    } finally {
-      await teardownCall(s.detach());
-    }
+    const info = await targetInfoOf(this.target.context, page);
+    const id = info.targetId;
+    this.targetOf.set(page, id);
+    this.pageOf.set(id, page);
+    this.contextId ??= info.browserContextId;
+    page.once("close", () => this.forget(id));
+    return id;
   }
 
   private forget(targetId: string): void {
@@ -388,7 +384,7 @@ async function preflightFromBrowser(guard: Guard, first: Page): Promise<boolean>
   if (!browser) return false;
   const firstId = await guard.learn(first);
   if (!firstId) return false;
-  guard.browserRoot = rootNode(guard.keep(await browser.newBrowserCDPSession()));
+  guard.browserRoot = rootNode(guard.keep(await openCdp(() => browser.newBrowserCDPSession())));
   const root = guard.browserRoot;
   root.on((method, p) => {
     // A page or worker that closed. Kept, each would add a session and a target id for
@@ -421,7 +417,7 @@ async function preflightFromBrowser(guard: Guard, first: Page): Promise<boolean>
 /** Layer 1 without a browser-level session: one session per page. */
 async function preflightOnPage(guard: Guard, page: Page): Promise<void> {
   const targetId = await guard.learn(page);
-  const node = rootNode(guard.keep(await guard.target.context.newCDPSession(page)));
+  const node = rootNode(guard.keep(await openCdp(() => guard.target.context.newCDPSession(page))));
   await guard.arm(node, { targetId: targetId ?? "", type: "page" }, false, () => page);
 }
 

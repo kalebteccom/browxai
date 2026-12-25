@@ -73,10 +73,14 @@ export class PerfTracingState {
    *  capture budget): its events are gone. */
   private overflow: { bytes: number; limit: number; global: boolean } | null = null;
 
-  constructor(private readonly inFlight: CaptureBytesInFlight = captureBytesInFlight) {}
+  constructor(
+    private readonly inFlight: CaptureBytesInFlight = captureBytesInFlight,
+    /** The tool a limit is reported by. */
+    private readonly tool = "perf_stop",
+  ) {}
 
   /** Give the held events' bytes back to the daemon-wide budget. */
-  private releaseHeld(): void {
+  releaseHeld(): void {
     this.inFlight.release(this.bytes);
     this.bytes = 0;
   }
@@ -166,8 +170,12 @@ export class PerfTracingState {
   }
 
   /** Stop tracing and return the buffered events. Safe to call when no trace
-   *  is running — returns `notRunning:true` with an empty event list. */
-  async stop(cdp: CDPSession): Promise<{
+   *  is running — returns `notRunning:true` with an empty event list. With
+   *  `keepHeld` the events stay counted until the caller calls `releaseHeld`. */
+  async stop(
+    cdp: CDPSession,
+    keepHeld = false,
+  ): Promise<{
     notRunning?: true;
     events: TraceEvent[];
     categories: string[];
@@ -185,7 +193,7 @@ export class PerfTracingState {
     const evts = this.events;
     this.events = [];
     // The caller writes them out and drops them.
-    this.releaseHeld();
+    if (!keepHeld) this.releaseHeld();
     return { events: evts, categories: [...this.categories], durationMs };
   }
 
@@ -215,9 +223,9 @@ export class PerfTracingState {
     this.dropOverflowed();
     throw new Error(
       global
-        ? `perf_stop: heap snapshots and traces running in this server together passed ${mib(limit)} after about ${seconds}s, so the trace was discarded and nothing was written. Try again when the other captures finish.`
-        : `perf_stop: the trace passed the ${mib(limit)} limit after about ${seconds}s and was discarded, nothing was written. ` +
-            `Trace a shorter window or fewer categories. ${raiseHint(PERF_TRACE_MAX_MB_ENV, MAX_CAPTURE_LIMITS_MB.perfTrace)}`,
+        ? `${this.tool}: heap snapshots and traces running in this server together passed ${mib(limit)} after about ${seconds}s, so the trace was discarded and nothing was written. Try again when the other captures finish.`
+        : `${this.tool}: the trace passed the ${mib(limit)} limit after about ${seconds}s and was discarded, nothing was written. ` +
+            `Trace a shorter window${this.tool === "perf_stop" ? " or fewer categories" : ""}. ${raiseHint(PERF_TRACE_MAX_MB_ENV, MAX_CAPTURE_LIMITS_MB.perfTrace)}`,
     );
   }
 

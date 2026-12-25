@@ -478,8 +478,9 @@ export const HUMAN_CONTROL_FN = function (
     const steady = !!guard && guard.rearmedAt() === at.rearmed && at.seq === st.hiddenSeq;
     if (!steady || !st.visible || moved(st) || st.gaveUp || !st.host || !st.host.isConnected) {
       st.sent = false;
-      refuse(st, "hidden", true);
-      return resumeHeld(st);
+      // The countdown first: starting one clears the note the refusal adds to it.
+      resumeHeld(st);
+      return refuse(st, "hidden", true);
     }
     emit(st.spec, act);
     if (act.act === "notyet") {

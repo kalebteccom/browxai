@@ -646,7 +646,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     /// Save setup progress off the main thread. A write that fails is said on the open wizard, or
     /// in the result line when the wizard is closed.
-    private func writeWizardRecord(_ update: SetupRecordUpdate) {
+    /// `whenDone` runs on the main queue once the write has ended, saved or refused.
+    private func writeWizardRecord(_ update: SetupRecordUpdate, whenDone: @escaping () -> Void = {}) {
         let fs = setupRecordFS
         let path = currentSetupRecordPath()
         probeQueue.async { [weak self] in
@@ -665,18 +666,29 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                         self.lastFeedback = ActionFeedback(message: line)
                     }
                 }
+                whenDone()
                 self.renderCurrentState()
             }
         }
     }
 
-    private func applyWizardTransition(_ transition: AppWizardTransition) {
-        if transition.state.currentStep != wizardState.currentStep && pendingAction == nil { lastFeedback = nil }
+    /// `endsAction` is for a transition that ends the pending action. The action stays pending
+    /// until the setup record is written, so a Quit that waits for it does not lose the record.
+    private func applyWizardTransition(_ transition: AppWizardTransition, endsAction: Bool = false) {
+        if transition.state.currentStep != wizardState.currentStep && (pendingAction == nil || endsAction) {
+            lastFeedback = nil
+        }
         wizardState = transition.state
         if let finishLater = transition.effect.setFinishLaterFlag {
             UserDefaults.standard.set(finishLater, forKey: appWizardFinishLaterDefaultsKey)
         }
-        if let update = transition.effect.recordUpdate { writeWizardRecord(update) }
+        if let update = transition.effect.recordUpdate {
+            writeWizardRecord(update) { [weak self] in
+                if endsAction { self?.pendingAction = nil }
+            }
+        } else if endsAction {
+            pendingAction = nil
+        }
         if transition.effect.shouldClose {
             wizardClosedExplicitly = true
             onboarding.window?.close()
@@ -900,7 +912,10 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             let files = readCapabilityPaneFiles(environment: env, live: live)
             DispatchQueue.main.async {
                 guard let self = self else { return }
+                // Ending the action lets a waiting Quit go on, so no confirmation opens after it.
+                let quitting = self.quitWaitsForAction
                 self.pendingAction = nil
+                if quitting { return }
                 self.capabilityFiles = files
                 self.wizardCapabilitiesEffective = wizardEffectiveCapabilities(from: files)
                 switch files.settings {
@@ -1044,7 +1059,6 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             let freshCaps = wizardEffectiveCapabilities(from: freshFiles)
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                self.pendingAction = nil
                 self.lastSnapshot = freshSnapshot
                 self.lastDaemonSocketPath = freshSnapshot.daemonSocketPath
                 self.capabilityFiles = freshFiles
@@ -1071,7 +1085,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                     at: setupStamp(Date()),
                     strings: strings
                 )
-                self.applyWizardTransition(t)
+                self.applyWizardTransition(t, endsAction: true)
             }
         }
     }

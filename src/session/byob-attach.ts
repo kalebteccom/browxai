@@ -11,6 +11,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { CDPSession, Page } from "playwright-core";
+import { openPageCdp } from "../util/cdp-open.js";
 import { teardownCall } from "../util/deadline.js";
 import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
@@ -195,7 +196,7 @@ export async function bindAndroidSessionHandles(
       mode: handles.mode,
       selector: spec.selector,
     });
-    cdp = await target.page.context().newCDPSession(target.page);
+    cdp = await openPageCdp(target.page);
   } catch (err) {
     if (target) {
       await releaseTarget(leases, spec.sessionId, target).catch(() => undefined);
@@ -303,7 +304,7 @@ export async function attachByobDesktop(
       sessionId,
       endpoint: connection.endpoint,
     });
-    cdp = await target.page.context().newCDPSession(target.page);
+    cdp = await openPageCdp(target.page);
   } catch (err) {
     // The lease goes back, and a tab opened for this session closes with it.
     if (target) await releaseTarget(attachLeases, sessionId, target);

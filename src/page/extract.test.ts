@@ -132,6 +132,33 @@ describe("coerceLeaf", () => {
     { name: "returns null for text with no digit", value: "N/A", type: "number", out: null },
     { name: "returns null for an empty string", value: "", type: "number", out: null },
     { name: "keeps a real zero", value: "$0.00", type: "number", out: 0 },
+    { name: "reads past a word with an e in it", value: "Price: 5", type: "number", out: 5 },
+    { name: "drops a unit after the number", value: "1,299 EUR each", type: "number", out: 1299 },
+    { name: "keeps a sign before the currency", value: "-$5", type: "number", out: -5 },
+    { name: "reads an exponent", value: "1.5e3", type: "number", out: 1500 },
+    { name: "does not join two numbers", value: "4.5 out of 5", type: "number", out: null },
+    { name: "does not guess at a decimal comma", value: "12,50", type: "number", out: null },
+    { name: "ends a number at a space", value: "4 123", type: "number", out: null },
+    { name: "ends a number at a tab", value: "4\t123", type: "number", out: null },
+    { name: "ends a number at a line break", value: "4\n123", type: "number", out: null },
+    {
+      name: "reads a no-break space as a group",
+      value: "1\u00a0299 kr",
+      type: "number",
+      out: 1299,
+    },
+    {
+      name: "reads a narrow one too",
+      value: "12\u202f345\u202f678",
+      type: "number",
+      out: 12345678,
+    },
+    { name: "groups by three digits there", value: "1\u00a029", type: "number", out: null },
+    { name: "takes a spaced dash as punctuation", value: "Items - 5", type: "number", out: 5 },
+    { name: "takes a joining dash as punctuation", value: "SKU-5", type: "number", out: 5 },
+    { name: "keeps a sign after a word and a space", value: "Change -5", type: "number", out: -5 },
+    { name: "keeps a sign after the currency", value: "$-5", type: "number", out: -5 },
+    { name: "ignores case in a boolean", value: " No ", type: "boolean", out: false },
     { name: "coerces a true boolean-ish string", value: "true", type: "boolean", out: true },
     { name: "coerces a false boolean-ish string", value: "0", type: "boolean", out: false },
     { name: "stringifies non-strings", value: 42, type: "string", out: "42" },
@@ -270,6 +297,48 @@ describe("resolveAgainstTree — list extraction", () => {
     const data = out.data as { rows: Array<{ title: string }> };
     expect(data.rows.length).toBeGreaterThanOrEqual(2);
     expect(data.rows[0]?.title).toBe("title");
+  });
+});
+
+describe("resolveAgainstTree: which nodes a query collection takes", () => {
+  const rowsOf = async (scopeTree: ReturnType<typeof n>, collection: string) => {
+    const out = await resolveAgainstTree({
+      schema: {
+        type: "array",
+        "x-browx-source": { collection },
+        items: { type: "object", properties: { cell: { type: "string" } } },
+      },
+      page: noPage,
+      scopeTree,
+    });
+    return out.data;
+  };
+  const row = (value: string) =>
+    n("row", undefined, [n("rowheader", "row label"), n("cell", value, [], { testId: "cell" })]);
+
+  it("takes only the nodes of a role when the query names one", async () => {
+    seq = 0;
+    const tree = n("WebArea", undefined, [
+      n("button", "Add row"),
+      n("table", undefined, [n("rowgroup", undefined, [row("one"), row("two")])]),
+    ]);
+    expect(await rowsOf(tree, "row")).toEqual([{ cell: "one" }, { cell: "two" }]);
+  });
+
+  it("does not take the scope itself as one of its items", async () => {
+    seq = 0;
+    const outer = n("listitem", "outer", [
+      n("listitem", undefined, [n("text", "inner", [], { testId: "cell" })]),
+    ]);
+    expect(await rowsOf(outer, "listitem")).toEqual([{ cell: "inner" }]);
+  });
+
+  it("still matches part of a test id when no role fits", async () => {
+    seq = 0;
+    const card = (id: string, value: string) =>
+      n("group", undefined, [n("text", value, [], { testId: "cell" })], { testId: id });
+    const tree = n("WebArea", undefined, [card("plan-basic", "a"), card("plan-pro", "b")]);
+    expect(await rowsOf(tree, "plan-")).toEqual([{ cell: "a" }, { cell: "b" }]);
   });
 });
 

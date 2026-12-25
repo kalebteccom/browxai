@@ -86,7 +86,7 @@ With D1, official releases always populate `node/bin/node`, so fresh Linux serve
 
 ### 2.4 Shared Node version and SHA-256 pin file
 
-`scripts/macos/build-app.sh` currently reads the Node version from `macos/node-version.txt` (`26.13.1`), downloads `SHASUMS256.txt` from `https://nodejs.org/dist/v<NODE_VERSION>/`, and checks the downloaded darwin tarball against `SHASUMS256.txt` (with optional `gpgv` verification when `BROWXAI_NODE_KEYRING` is set).
+When this RFC was written, `scripts/macos/build-app.sh` read the Node version from `macos/node-version.txt` (`26.13.1`), downloaded `SHASUMS256.txt` from `https://nodejs.org/dist/v<NODE_VERSION>/`, and checked the downloaded darwin tarball against `SHASUMS256.txt` (with optional `gpgv` verification when `BROWXAI_NODE_KEYRING` is set). It now checks the tarball against `packaging/node-pins.json`.
 
 For CI builds of Linux release artifacts, relying solely on a live `SHASUMS256.txt` download leaves the build exposed if `nodejs.org` or its CDN is compromised during a release run. Slice N2 introduces a checked-in pin file, `packaging/node-pins.json`, reviewed through normal PR protection:
 
@@ -300,7 +300,7 @@ No single job holds the OIDC token and write access to the Release. Signing and 
 
 **`attest-linux-release`**
 
-- **Dependencies:** `needs: [publish, sbom, build-linux-artifact, stage-linux-installer]`. Waiting on `publish` means a version that failed to reach the registry gets no orphan tarballs. Waiting on `sbom` means the GitHub Release for `v<VERSION>` already exists.
+- **Dependencies:** `needs: [publish, create-release, build-linux-artifact, stage-linux-installer]`. Waiting on `publish` means a version that failed to reach the registry gets no orphan tarballs. Waiting on `create-release` means the GitHub Release for `v<VERSION>` already exists.
 - **Permissions:** `contents: read`, `id-token: write`, `attestations: write`.
 - **Work:** no checkout and no repository script. It downloads the staged files, checks that exactly the eight expected files are present, verifies every `.sha256`, checks that the stamped `install.sh` embeds both tarball digests, runs `actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8` (v4.2.2, also pinned in `helpers.yml`) over the tarballs, `install.sh` and the SBOMs, then uploads the files as the artifact `linux-attested` and exports the SHA-256 of their `sha256sum` listing as the job output `manifest-sha256`.
 

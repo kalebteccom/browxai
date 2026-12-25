@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync } from "node
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pageArchive, defaultArchivePath, type ArchivePage } from "./archive.js";
-import { assetFilename } from "./archive-assets.js";
+import { assetFilename, MAX_EXPORT_RESOURCES } from "./archive-assets.js";
 
 /** In-memory page stand-in. The discovery script returns whatever HTML +
  *  resources are programmed; per-URL fetch results are mapped by URL. The
@@ -63,6 +63,31 @@ describe("defaultArchivePath", () => {
     const p = defaultArchivePath("../bad/id", "directory");
     expect(p.startsWith("archives/")).toBe(true);
     expect(p.slice("archives/".length)).not.toMatch(/[/\\]/);
+  });
+});
+
+describe("pageArchive — resource count", () => {
+  it("fetches up to the cap, and counts and names the rest", async () => {
+    const page = fakePage({
+      html: "<html></html>",
+      resources: Array.from({ length: MAX_EXPORT_RESOURCES + 3 }, (_, i) => ({
+        url: `https://x.test/${i}`,
+        kind: "image",
+        rawRef: `/${i}`,
+      })),
+      responses: {},
+    });
+    let fetches = 0;
+    const counted: ArchivePage = {
+      evaluate(expr) {
+        if (!expr.includes("document.documentElement")) fetches++;
+        return page.evaluate(expr);
+      },
+    };
+    const r = await pageArchive(counted, WS, "s1", { path: "archives/many" });
+    expect(fetches).toBe(MAX_EXPORT_RESOURCES);
+    expect(r.droppedCount).toBe(MAX_EXPORT_RESOURCES + 3);
+    expect(r.warnings.some((w) => w.includes("the other 3 keep their original URLs"))).toBe(true);
   });
 });
 

@@ -86,6 +86,26 @@ export function inlineDataUrl(r: FetchedResource, fallbackMime: string): string 
   return `data:${inlineMime(r.contentType, fallbackMime)};base64,${r.base64}`;
 }
 
+/** The most linked resources one export fetches. The page decides how many it
+ *  links, and each is a round-trip into the page even when the fetch fails, so
+ *  `maxSizeMb` does not bound a list of links that answer nothing. */
+export const MAX_EXPORT_RESOURCES = 10_000;
+
+/** The first `MAX_EXPORT_RESOURCES` of `resources`, with a warning when there are
+ *  more. The caller adds `overCount` to its `droppedCount`. */
+export function capResources<T>(
+  resources: readonly T[],
+  warnings: string[],
+): { kept: readonly T[]; overCount: number } {
+  const overCount = Math.max(0, resources.length - MAX_EXPORT_RESOURCES);
+  if (overCount === 0) return { kept: resources, overCount };
+  warnings.push(
+    `The page links ${resources.length} resources. Only the first ${MAX_EXPORT_RESOURCES} were fetched; ` +
+      `the other ${overCount} keep their original URLs and count in droppedCount.`,
+  );
+  return { kept: resources.slice(0, MAX_EXPORT_RESOURCES), overCount };
+}
+
 /** The bytes one fetched resource adds to an export, for the size budgets.
  *  A directory export writes the decoded bytes; a single-file export writes the
  *  whole `data:` URL, counted without building it. `null` when the result is

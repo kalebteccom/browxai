@@ -57,7 +57,12 @@ import {
   type ElementExportLocator,
   type ElementExportPage,
 } from "./element-export-discovery.js";
-import { exportedBytes, inlineResources, overBudgetWarning } from "./archive-assets.js";
+import {
+  capResources,
+  exportedBytes,
+  inlineResources,
+  overBudgetWarning,
+} from "./archive-assets.js";
 
 // The subtree-discovery + asset-emission helpers (and their types) live in
 // `element-export-discovery.ts`; re-export the public interfaces so callers
@@ -178,7 +183,7 @@ function classifyFetched(
  *  (the remaining resources are recorded as dropped). */
 async function fetchElementResources(
   page: ElementExportPage,
-  resources: DiscoveredResource[],
+  resources: readonly DiscoveredResource[],
   maxBytes: number,
   singleFile: boolean,
 ): Promise<FetchPhase> {
@@ -369,12 +374,8 @@ export async function elementExport(
   }
 
   // 2. Fetch resources in bounded batches.
-  const phase = await fetchElementResources(
-    page,
-    discovered.resources,
-    maxBytes,
-    format === "single-file",
-  );
+  const { kept, overCount } = capResources(discovered.resources, warnings);
+  const phase = await fetchElementResources(page, kept, maxBytes, format === "single-file");
   appendFetchWarnings(phase, maxSizeMb, warnings);
 
   // 3. Emit the export.
@@ -390,7 +391,7 @@ export async function elementExport(
     path: resolvePath(resolved),
     sizeBytes: emit.sizeBytes,
     resourceCount: emit.resourceCount,
-    droppedCount: emit.droppedCount,
+    droppedCount: emit.droppedCount + overCount,
     warnings,
   };
 }

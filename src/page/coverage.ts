@@ -31,7 +31,7 @@
 // below that is "obviously dead, fix first").
 
 import type { CDPSession } from "playwright-core";
-import { teardownCall } from "../util/deadline.js";
+import { DeadlineError, teardownCall, withDeadline } from "../util/deadline.js";
 
 /** Per-script JS coverage entry — one per Script URL the profiler observed. */
 export interface JsCoverageEntry {
@@ -94,6 +94,15 @@ interface CdpStyleSheetHeader {
 
 const MAX_DEAD_RANGES_PER_SCRIPT = 50;
 
+/** How long the page may take to answer one coverage command. A page stuck in a loop
+ *  never answers. */
+export const COVERAGE_ANSWER_MS = 10_000;
+
+/** The page's answer, or a `DeadlineError` after `COVERAGE_ANSWER_MS`. */
+export function pageAnswer<T>(answer: Promise<T>): Promise<T> {
+  return withDeadline(answer, COVERAGE_ANSWER_MS, "coverage");
+}
+
 /** Per-session coverage tracker. One instance per SessionEntry; the
  *  underlying CDP coverage is per-target. */
 export class CoverageTrackerState {
@@ -119,28 +128,8 @@ export class CoverageTrackerState {
       await this.stopInternal(cdp).catch(() => undefined);
     }
     this.cssHeaders = new Map();
-    // Enable + start profiler precise coverage. `detailed:true` gives us
-    // per-function block ranges (we use them to compute used bytes); other
-    // params keep CPU profiling off — we just want coverage.
-    await cdp.send("Profiler.enable").catch(() => undefined);
-    await cdp.send("Profiler.startPreciseCoverage", {
-      callCount: false,
-      detailed: true,
-      allowTriggeredUpdates: false,
-    });
-    // Enable + start CSS rule usage tracking. Capture pre-existing
-    // stylesheets via styleSheetAdded events while tracking is on (the CDP
-    // event stream is the way to get the URL + length mapping for
-    // styleSheetId; calling `CSS.getStyleSheetText` per id would be slow).
-    await cdp.send("DOM.enable").catch(() => undefined);
-    await cdp.send("CSS.enable").catch(() => undefined);
-    const onAdded = (e: { header: CdpStyleSheetHeader }) => {
-      if (e?.header?.styleSheetId) this.cssHeaders.set(e.header.styleSheetId, e.header);
-    };
-    cdp.on("CSS.styleSheetAdded", onAdded);
-    this.onStyleSheetAdded = onAdded;
     try {
-      await cdp.send("CSS.startRuleUsageTracking");
+      await this.arm(cdp);
     } catch (err) {
       // Not running, so no stop would end the JS coverage or take the listener off.
       await this.stopInternal(cdp);
@@ -151,8 +140,38 @@ export class CoverageTrackerState {
     return { startedAt: this.startedAt, restarted };
   }
 
+  /** Turn both trackers on. A command the page refuses or leaves unanswered throws,
+   *  except the enables: those fail when the domain is already on. */
+  private async arm(cdp: CDPSession): Promise<void> {
+    const enable = (domain: "Profiler" | "DOM" | "CSS"): Promise<unknown> =>
+      pageAnswer(cdp.send(`${domain}.enable`)).catch((err: unknown) => {
+        if (err instanceof DeadlineError) throw err;
+      });
+    // `detailed:true` gives us per-function block ranges (we use them to compute
+    // used bytes); other params keep CPU profiling off — we just want coverage.
+    await enable("Profiler");
+    await pageAnswer(
+      cdp.send("Profiler.startPreciseCoverage", {
+        callCount: false,
+        detailed: true,
+        allowTriggeredUpdates: false,
+      }),
+    );
+    // CSS rule usage. The styleSheetAdded events carry the URL + length mapping
+    // for styleSheetId; calling `CSS.getStyleSheetText` per id would be slow.
+    await enable("DOM");
+    await enable("CSS");
+    const onAdded = (e: { header: CdpStyleSheetHeader }) => {
+      if (e?.header?.styleSheetId) this.cssHeaders.set(e.header.styleSheetId, e.header);
+    };
+    cdp.on("CSS.styleSheetAdded", onAdded);
+    this.onStyleSheetAdded = onAdded;
+    await pageAnswer(cdp.send("CSS.startRuleUsageTracking"));
+  }
+
   /** Stop both trackers, fetch + parse the results. Safe to call when no
-   *  coverage is running — returns an empty report with `notRunning:true`. */
+   *  coverage is running — returns an empty report with `notRunning:true`. Throws
+   *  when the page does not answer in time; the run is over then too. */
   async stop(cdp: CDPSession): Promise<CoverageStopResult & { notRunning?: true }> {
     if (!this.running) {
       return { jsCoverage: [], cssCoverage: [], durationMs: 0, notRunning: true };
@@ -160,20 +179,20 @@ export class CoverageTrackerState {
     const durationMs = Date.now() - this.startedAt;
     let jsRaw: { result?: CdpScriptCoverage[] } = {};
     let cssRaw: { ruleUsage?: CdpRuleUsage[] } = {};
+    const headers = this.cssHeaders;
+    const emptyOnRefusal = (err: unknown): Record<string, never> => {
+      if (err instanceof DeadlineError) throw err;
+      return {};
+    };
     try {
-      jsRaw = await cdp.send("Profiler.takePreciseCoverage");
-    } catch {
-      jsRaw = { result: [] };
+      jsRaw = await pageAnswer(cdp.send("Profiler.takePreciseCoverage")).catch(emptyOnRefusal);
+      cssRaw = await pageAnswer(cdp.send("CSS.stopRuleUsageTracking")).catch(emptyOnRefusal);
+    } finally {
+      await this.stopInternal(cdp);
     }
-    try {
-      cssRaw = await cdp.send("CSS.stopRuleUsageTracking");
-    } catch {
-      cssRaw = { ruleUsage: [] };
-    }
-    await this.stopInternal(cdp);
     return {
       jsCoverage: parseJsCoverage(jsRaw.result ?? []),
-      cssCoverage: parseCssCoverage(cssRaw.ruleUsage ?? [], this.cssHeaders),
+      cssCoverage: parseCssCoverage(cssRaw.ruleUsage ?? [], headers),
       durationMs,
     };
   }
@@ -198,6 +217,8 @@ export class CoverageTrackerState {
       }
       this.onStyleSheetAdded = null;
     }
+    // One entry per stylesheet the page added, of no use once the run ends.
+    this.cssHeaders = new Map();
     this.running = false;
   }
 }

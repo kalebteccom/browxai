@@ -26,6 +26,8 @@ surface" covers.
 - In the macOS app, each pane's name shows once, in the title bar, and an orange dot marks only a row that needs attention. Permissions and MCP Clients each use one card. `Make default` for a desktop app is now in the list of apps that open without asking, and the separate desktop app editor is gone.
 - The Windows app shows pane introductions and secondary explanations as tooltips. Approval risks and consent text stay on screen. The tray flyout shows a service row only when the service has a problem, Overview no longer lists pending changes, and the notes about updates are gone from General and the setup wizard.
 - The Windows tray and Settings labels are in sentence case: `Start service`, `Stop service`, `Stop desktop helper`, `Open startup settings`, `Desktop apps` and `Open desktop apps`. The Windows tray, Settings and setup wizard, and the macOS setup wizard, say "service" where they said "background service", in English and Spanish.
+- `extract` treats text with more than one number (`"4.5 out of 5"`, `"12,50"`) as a miss for a `number` field. Before, it joined the digits, so those gave `4.55` and `1250`. A plain space, a tab or a line break ends a number, so `"1 299"` is a miss unless the space is a no-break one. A dash with a space after it, or one that follows a letter, is no longer a minus sign: `"Items - 5"` is `5`.
+- An `extract` `collection` query that is the role of a node in the scope takes the nodes with that role only, and never the scope itself. Before, `row` also returned `rowgroup` and `rowheader` nodes and any node with "row" in its name.
 
 ### Fixed
 
@@ -44,6 +46,36 @@ surface" covers.
 - In Windows Settings, `Apply` and `Discard` are enabled while you type in a text setting. A switch the settings refuse goes back. Health `Refresh` no longer stays on `Loading`. Import and Adopt show their values in every pane, and a command line or MCP client change survives a reload of the panes. The apply and TPM reset dialogs can't be closed while they write. The setup wizard's controls are enabled again after a step that ran while they were drawn, and a second click on a running action does nothing.
 - The Windows app's Health pane shows a blocking finding's severity in the red status colour, and MCP Clients shows its error text in a defined colour. Both asked for a colour the app did not define. Rows inside a settings card no longer draw a second border.
 - Opening a second artifact in the replay player removes the first one's stage and listeners. A click on a network or console row during playback now lands, because a panel redraws only when its rows change.
+- `extract` reads a number next to a word that contains an "e" (`"Price: 5"`, `"3 items"`). Before, it was a miss. A `boolean` field reads `"No"` and `"False"` as false.
+- `extract` returns the text of each item for a query-matched `collection` with `items: {type:"string"}`. Before, every item was a miss.
+- `perf_audit` gives each response the size its own request finished with. Before, the size went to the newest response without one, so the oversize-image check could miss an image or name the wrong URL.
+- Opening a session, attaching to a browser and sign-in detection wait at most 10 seconds for each debugging session the browser opens or target it looks up. Before, a browser that stopped answering held them with no limit. An attach whose browser does not say in time whether it is an Electron app fails.
+- `coverage_start`, `coverage_stop` and `perf_audit` wait at most 10 seconds for each coverage answer. The coverage tools then fail, and `perf_audit` reports without coverage and adds a warning. Before, a page stuck in a loop held them with no limit.
+- `screenshot_on` with the `network-mutation` trigger no longer remembers reads and failed requests while it waits, and coverage releases its stylesheet list when a run ends.
+- Quitting the macOS app while the setup wizard saves the desktop apps choice no longer keeps the setting and loses the setup record. `Quit Browxai` waits for both. A Quit asked for while the wizard reads the current settings no longer opens a confirmation first.
+- Closing or reloading Windows Settings with text typed in a field that still has the focus asks before it discards the text. The language can't be switched while the TPM reset dialog is open.
+- In the replay player, a recorded dialog no longer takes the keyboard from the player when it opens.
+- In the `await_human` panel, a click refused while a sign-in countdown was waiting keeps its message next to the countdown.
+- `navigate` waits for a navigation it sent again in two cases where it could return on the earlier document: a history change in that document, and both navigations reported as interrupted.
+- `perf_audit` no longer warns about missing coverage when `unused-code` was not asked for.
+- Setting up the human channel on a page whose debugging session does not detach waits at most 1 second for the detach.
+
+### Security
+
+- `page_archive` and `element_export` fetch at most 10,000 linked resources, and `perf_audit` keeps at most 5,000 responses and 16 MiB of URL text. The rest is counted in a warning. Before, the page decided how many.
+- `caches_get` without `network-body` leaves the body in the page. Before, the server read the whole body and then dropped it. For a text entry, `byteLength` is then the stored size.
+- `perf_audit` and `layout_thrash_trace` stop holding trace events past the `perf_start` limits (256 MiB, `BROWX_PERF_TRACE_MAX_MB`, and 1 GiB across the server). The call then fails and writes nothing. Before, they kept every event the page emitted.
+- `browxai at-rest seal` reports an `auth_save` slot or a profile snapshot that is a symbolic link as a failure and leaves it alone. Before, it replaced a slot's link, counted the slot as sealed and left the file behind it in plaintext, and it skipped a linked snapshot without a word.
+- Raised `hono` to 4.13.27 for a published advisory in its AWS Lambda adapters, which browxai does not use.
+- On an X11 display that cannot report idle time, the Linux desktop helper refuses input with `linux-app-x11-idle-unavailable`. It treated the person as away and typed over them. `BROWX_DESKTOP_HUMAN_IDLE_MS=0` turns the pause off, on Wayland too.
+- A macOS desktop screenshot of a window that is gone returns `desktop-window-not-found`. It could return another window of the same app.
+- A release tag that is not on `main`, or that differs from the package version, fails before anything is built. `scripts/release.sh` pushes only the tag it made.
+- The release documentation no longer says that a person approves each release. The `release` environment has no required reviewer.
+- The macOS desktop helper's peer check is stricter. Update the app.
+- The macOS app build checks the bundled Node against the SHA-256 committed in `packaging/node-pins.json`. It compared the download with a checksum file from the same server.
+- The release workflow no longer installs the newest npm CLI in the jobs that hold the OIDC token. They use the npm of an exactly pinned Node release.
+- Every release job that ships `dist` checks it against the digest the reproducibility job recorded, and an unexpected file in the artifact fails the release. The SBOM job runs with read access, and a separate job creates the GitHub Release after the reproducibility check.
+- `browxai runtime update` gives up on a provenance document over 1 MiB.
 
 ## [0.35.0] - 2026-12-23
 

@@ -160,7 +160,9 @@ async function waitUntilLoaded(
  *  the resend, when neither navigation has committed. */
 function watchResend(page: ResendablePage) {
   let request: Request | undefined;
+  let answered = false;
   let commits = 0;
+  let committedSinceAnswer = false;
   let settled = false;
   let notify: (() => void) | undefined;
   const settle = (): void => {
@@ -175,15 +177,21 @@ function watchResend(page: ResendablePage) {
     if (req === request) settle();
   };
   const onResponse = (res: Response): void => {
+    if (res.request() !== request) return;
     const status = res.status();
-    if (res.request() === request && (status === 204 || status === 205)) settle();
+    if (status === 204 || status === 205) settle();
+    else if (commitsDocument(res)) answered = true;
   };
   const onFrameNavigated = (frame: Frame): void => {
-    if (frame === page.mainFrame()) commits += 1;
+    if (frame !== page.mainFrame()) return;
+    commits += 1;
+    if (answered) committedSinceAnswer = true;
   };
-  // Two commits are the first navigation's and then the resend's.
+  // Two commits are the first navigation's and then the resend's. A
+  // `history.replaceState` in the first document raises `framenavigated` too, so
+  // one of them also has to follow the resend's response.
   const onParsed = (): void => {
-    if (commits >= 2) settle();
+    if (commits >= 2 && committedSinceAnswer) settle();
   };
   page.on("request", onRequest);
   page.on("requestfailed", onRequestFailed);
@@ -227,8 +235,10 @@ type ResentOutcome =
 
 /** Race the still-live first `goto` and the resend `goto`: either resolving
  *  succeeds, and the result names which one did. A same-URL interruption on the
- *  resend waits for the first `goto` and, if both rejected mutually, confirms the page actually loaded `url`. */
-async function awaitResentGoto(ctx: ResentGotoContext): Promise<"first" | "second"> {
+ *  resend waits for the first `goto` and, if both rejected mutually, confirms the
+ *  page actually loaded `url`. The result is then "unknown": either navigation can
+ *  have loaded that document. */
+async function awaitResentGoto(ctx: ResentGotoContext): Promise<"first" | "second" | "unknown"> {
   const { url, first, second, deadlineAt, newDocument } = ctx;
   const outcome = await new Promise<ResentOutcome>((resolve) => {
     let done = false;
@@ -275,7 +285,7 @@ async function awaitResentGoto(ctx: ResentGotoContext): Promise<"first" | "secon
       log.info("navigate: resend interrupted by same-URL navigation that loaded the document", {
         remainingMs: remaining,
       });
-      return "second";
+      return "unknown";
     }
   }
   throw outcome.err;
@@ -328,10 +338,11 @@ export async function gotoWithCommitResend(
         deadlineAt: started + budgetMs,
         newDocument: () => !alreadyThere || committed,
       });
-      if (winner === "first") {
+      if (winner !== "second") {
         const boundMs = Math.max(0, Math.min(stallMs, started + budgetMs - Date.now()));
         const resendSettled = await resend.settledWithin(boundMs);
-        log.info("navigate: the first navigation loaded after the resend left", {
+        log.info("navigate: a document loaded while the resend could still replace it", {
+          winner,
           resendSettled,
         });
       }
