@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+## [0.36.0] - 2026-12-25
+
+**Upgrading from 0.35.0.** On macOS, update the app along with the package, because the desktop helper's peer check is stricter. Opening a session now has a start deadline. Idle session reaping is new and off by default.
+
 ### Added
 
 - The replay player keeps the open tab, the playhead, the status filter and the level filter in the URL fragment, so a reload or a copied link opens the same view. Text typed into a filter survives a reload and stays out of the URL.
@@ -15,6 +19,9 @@ surface" covers.
 
 ### Changed
 
+- On Windows, `adb`, `emulator` and `aapt2` are found on absolute `PATH` entries and started by absolute path, like the credential CLIs and package managers. `emulator` and `aapt2` still fall back to `ANDROID_HOME`.
+- The capability testbed listens on `127.0.0.1`.
+- `get_totp` with the `oathtool` provider passes the seed on standard input and needs `oathtool` 2.6.5 or later. An older version gets an error that names the installed version and the minimum.
 - A `choose` `await_human` with more than 32 choices returns `omittedChoices`, and the panel on the page says how many options it left out. The panel dropped them without saying so.
 - With more than three choices, the `await_human` panel opens on `Choose one` and `Send answer` stays off until the person picks. It preselected the first choice.
 - The replay player also keeps the speed and `Skip idle` in the URL fragment.
@@ -76,6 +83,7 @@ surface" covers.
 
 ### Security
 
+- The bundled Node in the macOS app, the Windows app and the Linux archive is 26.15.1, which carries the Node 26.15.0 security release.
 - `page_archive` and `element_export` fetch at most 10,000 linked resources, and `perf_audit` keeps at most 5,000 responses and 16 MiB of URL text. The rest is counted in a warning. Before, the page decided how many.
 - `caches_get` without `network-body` leaves the body in the page. Before, the server read the whole body and then dropped it. For a text entry, `byteLength` is then the stored size.
 - `perf_audit` and `layout_thrash_trace` stop holding trace events past the `perf_start` limits (256 MiB, `BROWX_PERF_TRACE_MAX_MB`, and 1 GiB across the server). The call then fails and writes nothing. Before, they kept every event the page emitted.

@@ -5,6 +5,7 @@
 
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
+import { hostToolCommand } from "../util/host-tool.js";
 
 /** The bundle identifier of the Browxai app. Part of every macOS permission grant, so it never changes. */
 export const MACOS_APP_BUNDLE_ID = "com.kalebtec.browxai";
@@ -25,7 +26,7 @@ export interface CommandResult {
 export type CommandRunner = (file: string, args: readonly string[]) => CommandResult;
 
 export const runCommand: CommandRunner = (file, args) => {
-  const r = spawnSync(file, [...args], {
+  const r = spawnSync(hostToolCommand(file), [...args], {
     encoding: "utf8",
     timeout: RUN_TIMEOUT_MS,
     killSignal: "SIGKILL",

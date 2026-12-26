@@ -2,6 +2,7 @@
 // browxai). Always an argument list, never a shell. Tests pass a fake runner.
 
 import { spawn } from "node:child_process";
+import { hostToolCommand } from "../util/host-tool.js";
 
 export interface RunResult {
   /** The exit status, or null when the program didn't start or was stopped. */
@@ -29,7 +30,7 @@ const MAX_OUTPUT = 4 * 1024 * 1024;
 
 export const runProgram: Runner = (file, args, opts = {}) =>
   new Promise((resolveRun) => {
-    const child = spawn(file, [...args], {
+    const child = spawn(hostToolCommand(file), [...args], {
       cwd: opts.cwd,
       env: opts.env ?? process.env,
       stdio: ["ignore", "pipe", "pipe"],

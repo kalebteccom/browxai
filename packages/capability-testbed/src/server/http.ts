@@ -111,7 +111,8 @@ export function startServer(port = Number(process.env.TESTBED_PORT ?? 5187)): Pr
 
   return new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(port, () => {
+    // Loopback only: the harness and its browsers run on this machine.
+    server.listen(port, "127.0.0.1", () => {
       const url = `http://localhost:${port}`;
       resolve({
         url,

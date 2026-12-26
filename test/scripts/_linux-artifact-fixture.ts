@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 export const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 export const BUILD_SCRIPT = join(REPO, "scripts/linux/build-tarball.sh");
 export const VERSION = "1.2.3";
-export const NODE_VERSION = "26.13.1";
+export const NODE_VERSION = "26.15.1";
 export const EPOCH = "1700000000";
 
 export type Arch = "x64" | "arm64";

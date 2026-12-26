@@ -53,7 +53,7 @@ build:
 
 ```bash
 mkdir browxai-lock && cd browxai-lock
-npm install --package-lock-only --ignore-scripts --save-exact browxai@0.35.0
+npm install --package-lock-only --ignore-scripts --save-exact browxai@0.36.0
 cp package.json package-lock.json ../deploy/
 ```
 
@@ -325,7 +325,7 @@ The `security_opt` list should hold both `no-new-privileges:true` and the seccom
 entry, and the environment should show `BROWX_CHROMIUM_SANDBOX: "on"`.
 
 ```bash
-export BROWXAI_VERSION=0.35.0
+export BROWXAI_VERSION=0.36.0
 docker compose -f deploy/compose.yaml -f deploy/compose.sandbox.yaml up -d --build
 docker exec browxai-reference browxai call open_session '{"session":"check","mode":"incognito"}'
 ```
@@ -379,7 +379,7 @@ ip6tables -n -L DOCKER-USER >/dev/null 2>&1 || v6chain=FORWARD
 ip6tables -I "$v6chain" -i br-browxai -j REJECT
 ip6tables -I INPUT -i br-browxai -j REJECT
 
-BROWXAI_VERSION=0.35.0 docker compose -f deploy/compose.yaml -f deploy/compose.egress.yaml up -d --build
+BROWXAI_VERSION=0.36.0 docker compose -f deploy/compose.yaml -f deploy/compose.egress.yaml up -d --build
 ```
 
 The script stops at the first error, and first checks that Docker manages a

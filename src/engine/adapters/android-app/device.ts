@@ -17,6 +17,7 @@
 // names the fix instead of surfacing adb's stderr.
 
 import { execFile } from "node:child_process";
+import { hostToolCommand } from "../../../util/host-tool.js";
 import type {
   NativeLogStream,
   NativeSecretTypeReport,
@@ -129,7 +130,7 @@ export function defaultDeviceIO(adbPath = "adb"): AndroidDeviceIO {
   const run = (args: readonly string[], timeoutMs: number, encoding: "utf8" | "buffer") =>
     new Promise<string | Buffer>((resolve, reject) => {
       execFile(
-        adbPath,
+        hostToolCommand(adbPath),
         [...args],
         { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, encoding },
         (err, stdout, stderr) => {

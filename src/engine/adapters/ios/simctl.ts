@@ -15,6 +15,7 @@
 // the Android SDK (RFC 0008 §Honest limits).
 
 import { execFile } from "node:child_process";
+import { hostToolCommand } from "../../../util/host-tool.js";
 import type { NativeAppInfo, NativeDeviceInfo, NativeLogEntry } from "../../native-types.js";
 
 /** Runs an `xcrun simctl …` command and resolves its stdout. Injected so the
@@ -350,7 +351,7 @@ export function parseLaunchPid(stdout: string): number | undefined {
 export const defaultSimctlRunner: SimctlRunner = (args) =>
   new Promise<string>((resolve, reject) => {
     execFile(
-      "xcrun",
+      hostToolCommand("xcrun"),
       [...args],
       { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 },
       (err, out, errText) => {

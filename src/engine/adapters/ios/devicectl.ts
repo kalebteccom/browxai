@@ -21,6 +21,7 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hostToolCommand } from "../../../util/host-tool.js";
 
 /** Runs an `xcrun devicectl …` command and resolves the JSON it wrote. Injected
  *  so argv construction and parsing test without Xcode or a phone. */
@@ -198,12 +199,17 @@ export function timeoutFor(args: readonly string[]): number {
 function execXcrun(args: readonly string[]): Promise<void> {
   const timeout = timeoutFor(args);
   return new Promise<void>((resolve, reject) => {
-    execFile("xcrun", [...args], { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, _o, e) => {
-      if (!err) return resolve();
-      if ((err as NodeJS.ErrnoException).code === "ENOENT")
-        return reject(new DevicectlNotFoundError());
-      reject(new Error(`xcrun ${args.slice(0, 3).join(" ")} failed: ${e || err.message}`));
-    });
+    execFile(
+      hostToolCommand("xcrun"),
+      [...args],
+      { timeout, maxBuffer: 4 * 1024 * 1024 },
+      (err, _o, e) => {
+        if (!err) return resolve();
+        if ((err as NodeJS.ErrnoException).code === "ENOENT")
+          return reject(new DevicectlNotFoundError());
+        reject(new Error(`xcrun ${args.slice(0, 3).join(" ")} failed: ${e || err.message}`));
+      },
+    );
   });
 }
 

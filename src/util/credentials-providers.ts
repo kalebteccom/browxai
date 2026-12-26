@@ -8,8 +8,9 @@
 //   - `oathtool`   default backend; shells out to the system `oathtool`
 //                  binary against seeds supplied by the operator (env or
 //                  config file). No paid dependency. If the binary is
-//                  missing, every call returns a structured failure with an
-//                  install hint (Homebrew / apt) — never auto-installed.
+//                  missing or older than 2.6.5, every call returns a
+//                  structured failure with an install hint (Homebrew /
+//                  apt), never auto-installed. The seed goes in on stdin.
 //   - `1password`  shells out to the `op` CLI. The operator must run
 //                  `op signin` out-of-band; this module never prompts.
 //   - `bitwarden`  shells out to the `bw` CLI. Same out-of-band auth model;
@@ -19,7 +20,8 @@
 //                  refusal. Useful when the capability is on for testing the
 //                  surface without wiring a real vault.
 //
-// The five provider classes stay unexported — only `resolveCredentialsProvider`
+// `OathtoolProvider` lives in `credentials-oathtool.ts`. The provider classes stay
+// internal to these two files: only `resolveCredentialsProvider`
 // (and the test seam `makeFakeProvider`) hand them to callers as the
 // `CredentialProvider` interface.
 
@@ -30,11 +32,11 @@ import {
   runArgv,
   type CredentialProvider,
   type CredentialResult,
-  type OathtoolConfig,
   type ProviderCredentialInternal,
   type ProviderName,
   type TotpResult,
 } from "./credentials-contract.js";
+import { OathtoolProvider } from "./credentials-oathtool.js";
 import { parseScope } from "./secret-scope.js";
 
 /** The process runner the vault adapters call. A parameter so tests can see
@@ -61,65 +63,6 @@ class NoneProvider implements CredentialProvider {
       provider: "none",
       error: "credentials provider is `none`, so no vault backend is configured",
       hint: "set BROWX_CREDENTIALS_PROVIDER to one of: oathtool, 1password, bitwarden, lastpass",
-    });
-  }
-}
-
-// ---------------------------------------------------------------------------
-// `oathtool` provider — self-managed TOTP seeds
-// ---------------------------------------------------------------------------
-
-class OathtoolProvider implements CredentialProvider {
-  readonly name = "oathtool" as const;
-  constructor(private readonly cfg: OathtoolConfig) {}
-  async getTotp(account: string): Promise<TotpResult> {
-    const seed = this.cfg.seeds[account];
-    if (!seed) {
-      return {
-        ok: false,
-        provider: "oathtool",
-        error: `oathtool: no seed registered for account "${account}"`,
-        hint:
-          'register the seed via BROWX_OATHTOOL_SEEDS="<account>=<BASE32SECRET>,…" or ' +
-          "BROWX_OATHTOOL_SEEDS_FILE=<path-to-json>, then restart the server",
-      };
-    }
-    const binary = this.cfg.binary ?? "oathtool";
-    // oathtool -b --totp <seed> — base32 input, default 6-digit, default 30s step
-    const r = await runArgv([binary, "-b", "--totp", seed], { timeoutMs: 3000 });
-    if (r.spawnError && /ENOENT/.test(r.spawnError)) {
-      return {
-        ok: false,
-        provider: "oathtool",
-        error: `oathtool binary "${binary}" not found on PATH`,
-        hint: "install oathtool (macOS: `brew install oath-toolkit`; Debian/Ubuntu: `apt install oathtool`)",
-      };
-    }
-    if (!r.ok) {
-      return {
-        ok: false,
-        provider: "oathtool",
-        error: `oathtool failed (exit ${r.code ?? "?"})`,
-        hint: r.stderr.trim() || r.spawnError || "check the seed value is valid BASE32",
-      };
-    }
-    const code = r.stdout.trim();
-    if (!/^\d{6,8}$/.test(code)) {
-      return {
-        ok: false,
-        provider: "oathtool",
-        error: `oathtool returned unexpected output (not a 6-8 digit code)`,
-        hint: "verify the seed is BASE32 and oathtool's default options haven't been overridden",
-      };
-    }
-    return { ok: true, code, provider: "oathtool" };
-  }
-  getCredential(_account: string): Promise<CredentialResult> {
-    return Promise.resolve({
-      ok: false,
-      provider: "oathtool",
-      error: "oathtool is a TOTP-only backend; it does not store username/password",
-      hint: "pair with another provider for credential lookup (1password, bitwarden, lastpass)",
     });
   }
 }
@@ -463,10 +406,10 @@ export function resolveCredentialsProvider(
   switch (name) {
     case "oathtool": {
       const seeds = parseSeedsEnv(env.BROWX_OATHTOOL_SEEDS);
-      provider = new OathtoolProvider({
-        binary: env.BROWX_OATHTOOL_BIN?.trim() || undefined,
-        seeds,
-      });
+      provider = new OathtoolProvider(
+        { binary: env.BROWX_OATHTOOL_BIN?.trim() || undefined, seeds },
+        run,
+      );
       break;
     }
     case "1password":
