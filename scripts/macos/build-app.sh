@@ -12,7 +12,7 @@
 #
 # Source. By default the checkout this script lives in, which has to be built
 # already (`pnpm install --frozen-lockfile && pnpm build`, so dist/cli.js exists).
-# Production dependencies come from `pnpm deploy --prod` into a temporary directory,
+# Production dependencies come from `pnpm deploy --legacy --prod` into a temporary directory,
 # which reads the lockfile and leaves the working tree untouched. Set
 # BROWXAI_SOURCE_DIR to use another directory:
 #   - a checkout (it holds pnpm-lock.yaml): handled as above.
@@ -477,9 +477,11 @@ chmod 755 "$DESKTOP_HELPER_CONTENTS/MacOS/$DESKTOP_HELPER_EXECUTABLE"
 step "Copying dist and the production dependencies"
 if [ "$SRC_KIND" = "checkout" ]; then
   DEPLOY="$WORK/deploy"
-  # pnpm deploy reads the lockfile and writes only to $DEPLOY. Lifecycle scripts
-  # stay off, as everywhere else in this repository.
-  (cd "$SRC" && npm_config_ignore_scripts=true pnpm --filter "$PKG_NAME" deploy --prod "$DEPLOY") || die "pnpm deploy failed"
+  # pnpm deploy reads the lockfile and writes the tree to $DEPLOY. pnpm 10 also
+  # writes a workspace state file to the checkout's node_modules. Lifecycle scripts
+  # stay off, as everywhere else in this repository. --legacy: pnpm 10 otherwise
+  # refuses a workspace that does not set inject-workspace-packages.
+  (cd "$SRC" && npm_config_ignore_scripts=true pnpm --filter "$PKG_NAME" deploy --legacy --prod "$DEPLOY") || die "pnpm deploy failed"
   NM_SRC="$DEPLOY/node_modules"
 else
   NM_SRC="$SRC/node_modules"

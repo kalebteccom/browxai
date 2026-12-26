@@ -7,7 +7,7 @@
 # website package.
 #
 # Netlify auto-detects pnpm from pnpm-lock.yaml + the root package.json
-# `packageManager` field (pnpm@9 via corepack) and runs the install itself.
+# `packageManager` field (pnpm 10 via corepack) and runs the install itself.
 
 [build]
   command = "pnpm --filter @browxai/website rebuild esbuild sharp && pnpm --filter @browxai/website build"
@@ -16,10 +16,11 @@
 [build.environment]
   NODE_VERSION = "26"
   # The repo's .npmrc sets ignore-scripts=true as a supply-chain guard, so the
-  # Astro toolchain's native binaries are not compiled on install. The
-  # `pnpm rebuild esbuild sharp` step in the build command compiles the two the
-  # build actually needs. (If Netlify ever resolves the wrong pnpm, pin it with
-  # PNPM_VERSION = "9".)
+  # install script of esbuild does not run on install. The `pnpm rebuild` step in
+  # the build command runs it. pnpm 10 rebuilds only packages that `allowBuilds`
+  # in pnpm-workspace.yaml lists, which is esbuild. sharp has no install script,
+  # so naming it in the command does nothing. (If Netlify ever resolves the wrong
+  # pnpm, pin it with PNPM_VERSION = "10".)
 
 # Content-hashed assets never change - cache them for a year.
 [[headers]]

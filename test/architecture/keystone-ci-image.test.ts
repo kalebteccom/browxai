@@ -2,7 +2,8 @@
 // deploy/ci/keystone.Dockerfile on the CI box. This file fails when the three places that
 // name the Playwright version disagree: the playwright-core pin in package.json, the default of
 // the Dockerfile's PLAYWRIGHT_VERSION build argument, and the image tag in browser.yml. A bump of
-// the pin then cannot reach CI without a rebuilt image and a new tag in the same commit. It also
+// the pin then cannot reach CI without a rebuilt image and a new tag in the same commit. The
+// Dockerfile's PNPM_VERSION default must equal packageManager in package.json. It also
 // keeps the per-shard install-deps out of the shard anchor.
 //
 // Image docs: docs/ai-context/testing/keystone-ci-image.md
@@ -34,6 +35,12 @@ describe("keystone CI image", () => {
     expect(pin).toMatch(/^\d+\.\d+\.\d+$/);
     const arg = /^ARG PLAYWRIGHT_VERSION=(\S+)$/m.exec(dockerfile)?.[1];
     expect(arg).toBe(pin);
+  });
+
+  it("prepares the pnpm that package.json pins", () => {
+    const { packageManager } = JSON.parse(read("package.json")) as { packageManager: string };
+    const arg = /^ARG PNPM_VERSION=(\S+)$/m.exec(dockerfile)?.[1];
+    expect(packageManager).toBe(`pnpm@${arg}`);
   });
 
   it("uses that image tag, and only that tag, for the shard steps", () => {

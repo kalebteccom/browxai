@@ -9,7 +9,7 @@ browxai is an MCP-native, model-agnostic, agentic-first browser-control server o
 ## Operating rules
 
 - **Commits.** Conventional-commit subjects (`type(scope): subject` or `type: subject`), **≤72 characters**. A body is optional and trailers are optional. The `.githooks/commit-msg` hook and the `.claude/hooks/block-long-commits.sh` hook enforce the subject rules. Merge commits are exempt. Allowed types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, `test`.
-- **Package manager.** Use `pnpm` (≥9). Never `npm` or `yarn`. The repo declares `packageManager: "pnpm@9.0.0"` via Corepack.
+- **Package manager.** Use `pnpm` 10. Never `npm` or `yarn`. The repo declares `packageManager: "pnpm@10.34.10"` via Corepack. When pnpm resolves versions, `minimumReleaseAge` in `pnpm-workspace.yaml` makes it skip those published less than 2 days ago. `--frozen-lockfile` does not check ages.
 - **Filenames.** kebab-case for all new files and directories.
 - **Punctuation.** Use commas or full stops instead of em dashes or en dashes in all prose, docs, commit messages, and UI copy.
 - **Preserve user work.** Never run `git reset`, `git checkout <path>`, `git clean`, or `git revert` without explicit user request. If a working tree looks broken, surface it. Do not sweep it.
