@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+### Security
+
+- The repository builds with pnpm 10.34.10, up from 9.0.0. pnpm no longer adds a dependency version published less than two days ago to the lockfile (`minimumReleaseAge`). The published package and its dependencies are unchanged.
+
 ## [0.36.0] - 2026-12-25
 
 **Upgrading from 0.35.0.** On macOS, update the app along with the package, because the desktop helper's peer check is stricter. Opening a session now has a start deadline. Idle session reaping is new and off by default.

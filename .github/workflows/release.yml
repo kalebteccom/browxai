@@ -329,9 +329,9 @@ jobs:
           fi
 
   # Plugins publish with `npm publish` (NOT `pnpm publish`): npm OIDC
-  # trusted publishing needs npm >= 11.5.1, and pnpm 9's registry client
-  # never uses the npm CLI, so `pnpm -r publish` would fall back to
-  # token auth and fail (no NPM_TOKEN exists, by design). The loop also
+  # trusted publishing needs npm >= 11.5.1, and pnpm 10 hands a publish to
+  # whichever npm is on PATH. This job runs the npm it checked, and installs
+  # no pnpm next to the OIDC token (no NPM_TOKEN exists, by design). The loop also
   # skips versions that already exist on the registry, so a vX.Y.Z tag of
   # the host package doesn't fail on plugin versions published by an
   # earlier tag (plugins are hand-versioned independently — see

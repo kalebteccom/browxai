@@ -26,7 +26,7 @@
   "engines": {
     "node": ">=22"
   },
-  "packageManager": "pnpm@9.0.0",
+  "packageManager": "pnpm@10.34.10",
   "bin": {
     "browxai": "dist/cli.js"
   },

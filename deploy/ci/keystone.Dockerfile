@@ -16,7 +16,7 @@
 FROM node:26-bookworm
 
 ARG PLAYWRIGHT_VERSION=1.65.1
-ARG PNPM_VERSION=9.0.0
+ARG PNPM_VERSION=10.34.10
 
 # install-deps only needs the playwright-core CLI, not the browsers: no browser is downloaded here.
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
@@ -25,8 +25,8 @@ RUN npm install --global --prefix /tmp/pw "playwright-core@${PLAYWRIGHT_VERSION}
  && rm -rf /tmp/pw /root/.npm /var/lib/apt/lists/*
 
 # node:26 no longer ships corepack, so it is installed here (browser.yml used to do that on every shard). The steps run
-# `corepack enable` and then pnpm; preparing the version from package.json's
-# packageManager field here saves the download. A different version still works, it is fetched.
+# `corepack enable` and then pnpm. The version prepared here is package.json's packageManager. The shards
+# do not read it: browser.yml points COREPACK_HOME at the host cache, which the `install` step fills.
 RUN (command -v corepack >/dev/null || npm install --global corepack) \
  && corepack enable \
  && corepack prepare "pnpm@${PNPM_VERSION}" --activate \

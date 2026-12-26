@@ -163,13 +163,16 @@ HDR="$(od -An -v -tx1 -N20 "$NODE_BIN" | tr -d ' \n')"
 
 # --- production node_modules ----------------------------------------------------
 
-# pnpm 9 ignores node-linker=hoisted in `pnpm deploy` and leaves a .pnpm store
-# full of symlinks. So deploy is used only for the lockfile it writes, cut down to
-# this package's production dependencies. A standalone hoisted install from that
-# lockfile gives the flat, symlink-free node_modules the installer accepts.
+# `pnpm deploy` leaves a .pnpm store full of symlinks. So deploy is used only for
+# the lockfile it writes, cut down to this package's production dependencies
+# (prune-deploy-lockfile.mjs drops the other workspace importers). A standalone
+# hoisted install from that lockfile gives the flat, symlink-free node_modules the
+# installer accepts.
+# --legacy: without it pnpm 10 refuses to deploy unless the whole workspace sets
+# inject-workspace-packages, which would change every install.
 if [ -z "$DEPLOY_DIR" ]; then
   export npm_config_ignore_scripts=true
-  (cd "$SOURCE" && pnpm --filter browxai deploy --prod "$WORK/deploy") || die "pnpm deploy failed"
+  (cd "$SOURCE" && pnpm --filter browxai deploy --legacy --prod "$WORK/deploy") || die "pnpm deploy failed"
   [ -f "$WORK/deploy/node_modules/.pnpm/lock.yaml" ] || die "pnpm deploy wrote no lockfile"
   DEPLOY_DIR="$WORK/prod"
   mkdir -p "$DEPLOY_DIR"
@@ -178,7 +181,8 @@ if [ -z "$DEPLOY_DIR" ]; then
     const out = { name: p.name, version: p.version, private: true, dependencies: p.dependencies, pnpm: p.pnpm };
     require("fs").writeFileSync(process.argv[2], JSON.stringify(out, null, 2) + "\n");
   ' "$SOURCE/package.json" "$DEPLOY_DIR/package.json"
-  cp "$WORK/deploy/node_modules/.pnpm/lock.yaml" "$DEPLOY_DIR/pnpm-lock.yaml"
+  node "$SCRIPT_DIR/../prune-deploy-lockfile.mjs" "$WORK/deploy/node_modules/.pnpm/lock.yaml" \
+    "$DEPLOY_DIR/pnpm-lock.yaml" || die "could not prune the deploy lockfile"
   printf 'node-linker=hoisted\nignore-scripts=true\n' >"$DEPLOY_DIR/.npmrc"
   (cd "$DEPLOY_DIR" && pnpm install --frozen-lockfile --prod --ignore-scripts) || die "hoisted pnpm install failed"
 fi

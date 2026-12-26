@@ -122,7 +122,7 @@ For CI builds of Linux release artifacts, relying solely on a live `SHASUMS256.t
 
 Default `pnpm deploy --prod` creates a `.pnpm` store with internal relative symlinks containing `../../` targets. Packing that tree directly causes `install.sh` to refuse the archive with `installer.archive-unsafe`.
 
-`scripts/linux/build-tarball.sh` eliminates symlinks at build time:
+`scripts/linux/build-tarball.sh` eliminates symlinks at build time. Steps 1 and 2 below are the original design. As built, the script takes only the lockfile from `pnpm deploy --legacy --prod`, runs a hoisted install from it, and copies `node_modules` from that install into `<stage>/app/`. pnpm 10 refuses `deploy` in this workspace without `--legacy`. It also writes the other workspace importers into that lockfile, so `scripts/prune-deploy-lockfile.mjs` keeps only the `.` importer before the install:
 
 1. Run `npm_config_ignore_scripts=true pnpm --config.node-linker=hoisted --filter browxai deploy --prod "$DEPLOY"` from the checked-out lockfile.
 2. Copy the verified `dist/` (from the `build` job artifact, never rebuilt ad hoc), root `package.json`, and `$DEPLOY/node_modules` into `<stage>/app/`.

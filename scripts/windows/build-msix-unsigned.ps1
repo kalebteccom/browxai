@@ -352,7 +352,8 @@ try {
     Push-Location $RepoRoot
     try {
       $env:npm_config_ignore_scripts = "true"
-      pnpm --filter browxai deploy --prod $pnpmDeploy
+      # --legacy: pnpm 10 otherwise refuses a workspace that does not set inject-workspace-packages.
+      pnpm --filter browxai deploy --legacy --prod $pnpmDeploy
     } finally {
       Pop-Location
     }
@@ -370,7 +371,11 @@ try {
       pnpm = $pkg.pnpm
     }
     ($prodPkg | ConvertTo-Json -Depth 10) | Set-Content -LiteralPath (Join-Path $DeployDir "package.json") -Encoding UTF8
-    Copy-Item -LiteralPath $deployLock -Destination (Join-Path $DeployDir "pnpm-lock.yaml")
+    # Keeps only the `.` importer: a frozen install refuses the other workspace importers.
+    & $nodeExeSrc (Join-Path $RepoRoot "scripts\prune-deploy-lockfile.mjs") $deployLock (Join-Path $DeployDir "pnpm-lock.yaml")
+    if ($LASTEXITCODE -ne 0) {
+      Fail "Could not prune the deploy lockfile."
+    }
     "node-linker=hoisted`nignore-scripts=true`n" | Set-Content -LiteralPath (Join-Path $DeployDir ".npmrc") -Encoding ASCII
     Push-Location $DeployDir
     try {
@@ -421,6 +426,8 @@ try {
     $metaPath = Join-Path $stagedNm $meta
     if (Test-Path -LiteralPath $metaPath) { Remove-Item -LiteralPath $metaPath -Force }
   }
+  Get-ChildItem -LiteralPath $stagedNm -File -Force -Filter ".pnpm-workspace-state*.json" |
+    Remove-Item -Force
 
   # Compose THIRD_PARTY_NOTICES.md with bundled Node.js notice
   $noticesOut = Join-Path $StageDir "Resources\THIRD_PARTY_NOTICES.md"

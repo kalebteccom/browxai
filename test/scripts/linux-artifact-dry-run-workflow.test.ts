@@ -34,6 +34,12 @@ describe("linux-artifact-dry-run.yml", () => {
     expect(on).not.toMatch(/schedule|workflow_run|release:/);
   });
 
+  it("runs when a file that decides what pnpm installs changes", () => {
+    for (const file of ["pnpm-lock.yaml", "package.json", "pnpm-workspace.yaml", ".npmrc"]) {
+      expect(code).toContain(`      - "${file}"\n`);
+    }
+  });
+
   it("keeps the workflow-level permissions empty and gives the one job read-only contents", () => {
     expect(code).toMatch(/^permissions: \{\}$/m);
     const jobs = code.slice(code.indexOf("\njobs:"));
@@ -91,6 +97,7 @@ describe("linux-artifact-dry-run.yml", () => {
       expect.arrayContaining([
         "scripts/install.sh",
         "scripts/linux/**",
+        "scripts/prune-deploy-lockfile.mjs",
         "packaging/node-pins.json",
         "test/scripts/linux-installer-container.sh",
         "test/scripts/linux-installer-container/**",

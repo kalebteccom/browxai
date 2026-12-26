@@ -2,3 +2,17 @@ packages:
   - "packages/*"
   - "packages/plugins/*"
   - "website"
+
+# pnpm resolves no version that was published less than 2 days (2880 minutes) ago, transitive
+# dependencies included. A malicious release is usually pulled from the registry before that.
+# It applies when pnpm resolves (`pnpm add`, `pnpm update`, a changed range). `--frozen-lockfile`
+# installs what the lockfile lists and does not check ages. A security fix younger than 2 days
+# needs its exact version (`name@1.2.3`) in `minimumReleaseAgeExclude`. Remove the entry once the
+# version is 2 days old.
+minimumReleaseAge: 2880
+
+# pnpm 10 runs dependency install scripts for the listed packages only. `pnpm install` still runs
+# none, because .npmrc sets ignore-scripts. The entry is for the explicit `pnpm rebuild esbuild sharp`
+# in netlify.toml, which skips a package that is not listed. sharp has no install script.
+allowBuilds:
+  esbuild: true
