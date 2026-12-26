@@ -325,7 +325,7 @@ describe("check-doctor.mjs", () => {
     detail: "not running from a browxai runtime.",
     enable: "browxai runtime install",
   };
-  const NODE = { name: "node", ok: true, detail: "v26.13.1" };
+  const NODE = { name: "node", ok: true, detail: "v26.15.1" };
   // Rows the reference image prints: a sandbox row that fails with no capabilities and
   // a chrome row that warns because the image has only Chromium.
   const OTHERS = [

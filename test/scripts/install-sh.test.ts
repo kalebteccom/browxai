@@ -231,7 +231,7 @@ function makeNodeFixtureTarball(version: string, nodeScript: string): Buffer {
   ]);
 }
 
-const NODE_OK = "#!/bin/sh\nprintf 'v26.13.1\\n'\n";
+const NODE_OK = "#!/bin/sh\nprintf 'v26.15.1\\n'\n";
 const nodeFails = (stderr: string, code = 127): string =>
   `#!/bin/sh\nprintf '%s\\n' '${stderr}' >&2\nexit ${code}\n`;
 const LIBATOMIC_ERROR =

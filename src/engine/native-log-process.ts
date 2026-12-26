@@ -8,6 +8,7 @@
 // unref'd grace period so no orphaned child outlives session close.
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { hostToolCommand } from "../util/host-tool.js";
 import type { NativeLogStream } from "./native-types.js";
 
 /** Maximum characters buffered for a single unterminated line before flushing. */
@@ -24,7 +25,7 @@ export function spawnNativeLogProcess(
   args: readonly string[],
   scopeKey: string,
 ): NativeLogStream {
-  const child: ChildProcess = spawn(command, [...args], {
+  const child: ChildProcess = spawn(hostToolCommand(command), [...args], {
     stdio: ["ignore", "pipe", "pipe"],
     ...(process.platform === "win32" ? { windowsHide: true } : {}),
   });

@@ -121,6 +121,52 @@ describe("oathtool provider — env config (no real binary spawn)", () => {
     expect(r.hint).toBeDefined();
   });
 
+  describe("seed input and version", () => {
+    const SEED = "ABCDEFGHIJKLMNOP";
+    const setup = (version: string) => {
+      const calls: Array<{ argv: readonly string[]; stdin: string | undefined }> = [];
+      const run = vi.fn((argv: readonly string[], opts: { stdin?: string } = {}) => {
+        calls.push({ argv, stdin: opts.stdin });
+        const stdout = argv.includes("--version") ? version : "123456\n";
+        return Promise.resolve<RunResult>({ ok: true, stdout, stderr: "", code: 0 });
+      });
+      const { provider } = resolveCredentialsProvider(
+        { BROWX_CREDENTIALS_PROVIDER: "oathtool", BROWX_OATHTOOL_SEEDS: `acme=${SEED}` },
+        run,
+      );
+      return { calls, provider };
+    };
+
+    it("passes the seed on stdin and never in argv", async () => {
+      const { calls, provider } = setup("oathtool (OATH Toolkit) 2.6.7\nCopyright (C) 2021\n");
+      expect(await provider.getTotp("acme")).toEqual({
+        ok: true,
+        code: "123456",
+        provider: "oathtool",
+      });
+      await provider.getTotp("acme");
+      const totp = { argv: ["oathtool", "-b", "--totp", "-"], stdin: `${SEED}\n` };
+      expect(calls).toEqual([{ argv: ["oathtool", "--version"], stdin: undefined }, totp, totp]);
+      expect(calls.flatMap((c) => c.argv).join(" ")).not.toContain(SEED);
+    });
+
+    it.each(["2.6.4", "2.6", "2.5.9", "1.12.6"])("refuses oathtool %s", async (version) => {
+      const { calls, provider } = setup(`oathtool (OATH Toolkit) ${version}\nCopyright (C)\n`);
+      const r = await provider.getTotp("acme");
+      expect(r.ok).toBe(false);
+      expect(r.error).toBe(
+        `oathtool ${version} is too old: get_totp needs oathtool 2.6.5 or later`,
+      );
+      expect(r.hint).toContain("BROWX_OATHTOOL_BIN");
+      expect(calls).toHaveLength(1);
+    });
+
+    it.each(["2.6.5", "2.6.14", "2.7.0", "3.0.0", "unknown"])("accepts %s", async (version) => {
+      const { provider } = setup(`oathtool (OATH Toolkit) ${version}\n`);
+      expect((await provider.getTotp("acme")).ok).toBe(true);
+    });
+  });
+
   it("returns a TOTP-not-supported message on getCredential", async () => {
     const { provider } = resolveCredentialsProvider({ BROWX_CREDENTIALS_PROVIDER: "oathtool" });
     const r = await provider.getCredential("acme");

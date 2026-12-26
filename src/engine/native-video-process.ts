@@ -7,6 +7,7 @@
 // outlives `stop_video` or `close_session`.
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { hostToolCommand } from "../util/host-tool.js";
 import type { NativeVideoExit, NativeVideoProcess } from "./native-types.js";
 
 /** Maximum stderr bytes retained for failure diagnostics. */
@@ -83,13 +84,14 @@ export function spawnNativeVideoProcess(
   const sigtermGraceMs = opts.sigtermGraceMs ?? DEFAULT_SIGTERM_GRACE_MS;
   const platform = opts.platform ?? process.platform;
   const spawnFn = opts.spawn ?? spawn;
+  const executable = hostToolCommand(command, { platform });
 
   const wrappedArgs =
     platform === "win32" ? wrapAndroidScreenrecordLaunchArgs(command, args) : undefined;
   const captureRemotePid = wrappedArgs !== undefined;
   const spawnArgs = wrappedArgs ?? [...args];
 
-  const child: ChildProcess = spawnFn(command, spawnArgs, {
+  const child: ChildProcess = spawnFn(executable, spawnArgs, {
     stdio: ["ignore", captureRemotePid ? "pipe" : "ignore", "pipe"],
     ...(platform === "win32" ? { windowsHide: true } : {}),
   });
@@ -125,7 +127,7 @@ export function spawnNativeVideoProcess(
     // TerminateProcess without delivering SIGINT to on-device screenrecord.
     // Signal ONLY this recording's captured PID so other sessions stay untouched.
     try {
-      const killer = spawnFn(command, remoteStop, {
+      const killer = spawnFn(executable, remoteStop, {
         stdio: "ignore",
         windowsHide: true,
       });

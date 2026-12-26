@@ -285,7 +285,7 @@ jobs:
         with:
           # Exact, because this job runs the npm that ships in it with the OIDC
           # token in reach. Keep it equal to packaging/node-pins.json.
-          node-version: "26.13.1"
+          node-version: "26.15.1"
           registry-url: https://registry.npmjs.org
       - name: Check the npm in this Node release does trusted publishing (>= 11.5.1)
         run: |
@@ -355,7 +355,7 @@ jobs:
         with:
           # Exact, because this job runs the npm that ships in it with the OIDC
           # token in reach. Keep it equal to packaging/node-pins.json.
-          node-version: "26.13.1"
+          node-version: "26.15.1"
           registry-url: https://registry.npmjs.org
       - name: Check the npm in this Node release does trusted publishing (>= 11.5.1)
         run: |

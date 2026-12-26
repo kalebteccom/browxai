@@ -22,8 +22,8 @@ function run(app: string, out: string, overrides: Record<string, string> = {}) {
   const args: Record<string, string> = {
     "--app": app,
     "--arch": "arm64",
-    "--node-version": "26.13.1",
-    "--node-file": "node-v26.13.1-linux-arm64.tar.xz",
+    "--node-version": "26.15.1",
+    "--node-file": "node-v26.15.1-linux-arm64.tar.xz",
     "--node-sha256": NODE_SHA,
     "--node-tarball-sha256": TARBALL_SHA,
     "--source-date-epoch": "1700000000",
@@ -80,7 +80,7 @@ describe("gen-artifact-sbom.mjs", { timeout: SPAWN_TEST_TIMEOUT }, () => {
     const purls = sbom.components.map((c: { purl: string }) => c.purl);
     expect(purls).toEqual([...purls].sort());
     expect(purls).toEqual([
-      "pkg:generic/nodejs@26.13.1?os=linux&arch=arm64",
+      "pkg:generic/nodejs@26.15.1?os=linux&arch=arm64",
       "pkg:npm/%40scope/pkg@2.0.0",
       "pkg:npm/dual@1.0.0",
       "pkg:npm/nolicense@0.0.1",
@@ -97,11 +97,11 @@ describe("gen-artifact-sbom.mjs", { timeout: SPAWN_TEST_TIMEOUT }, () => {
     const sbom = JSON.parse(readFileSync(out, "utf8"));
     const node = sbom.components.find((c: { name: string }) => c.name === "node");
     expect(node.type).toBe("application");
-    expect(node.version).toBe("26.13.1");
+    expect(node.version).toBe("26.15.1");
     expect(node.hashes).toEqual([{ alg: "SHA-256", content: NODE_SHA }]);
     expect(node.licenses).toEqual([{ license: { id: "MIT" } }]);
     expect(node.externalReferences[0].url).toBe(
-      "https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-arm64.tar.xz",
+      "https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-arm64.tar.xz",
     );
     expect(node.externalReferences[0].hashes).toEqual([{ alg: "SHA-256", content: TARBALL_SHA }]);
   });

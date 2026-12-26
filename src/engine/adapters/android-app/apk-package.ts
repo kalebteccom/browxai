@@ -9,6 +9,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { hostToolCommand } from "../../../util/host-tool.js";
 import { NativeDeviceError } from "./device.js";
 import { ANDROID_DEVICE_APPS_ENV } from "./device-config.js";
 
@@ -63,7 +64,7 @@ export function defaultAapt2Runner(env: NodeJS.ProcessEnv = process.env): Aapt2R
     for (const bin of aapt2Candidates(env)) {
       const result = await new Promise<{ missing: true } | { missing: false; stdout: string }>(
         (resolve, reject) => {
-          execFile(bin, [...args], { timeout: 15_000 }, (err, stdout, stderr) => {
+          execFile(hostToolCommand(bin), [...args], { timeout: 15_000 }, (err, stdout, stderr) => {
             if (err) {
               if ((err as NodeJS.ErrnoException).code === "ENOENT") {
                 resolve({ missing: true });

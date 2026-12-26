@@ -234,7 +234,7 @@ describe("check-doctor.py", () => {
     info: true,
     detail: "Linux release tarball (1.2.3). Upgrade by re-running install.sh.",
   };
-  const NODE = { name: "node", ok: true, detail: "v26.13.1" };
+  const NODE = { name: "node", ok: true, detail: "v26.15.1" };
   // The rows an installed tarball prints: no `build` row, and a sandbox row that fails
   // in a bare container.
   const OTHERS = [

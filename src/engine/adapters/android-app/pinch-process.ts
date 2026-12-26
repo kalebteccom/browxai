@@ -7,6 +7,7 @@
 // with a 500 ms unref'd escalation to `SIGKILL` (RFC 0018 D10).
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { hostToolCommand } from "../../../util/host-tool.js";
 import { killRemotePinchArgs } from "./adb-pinch-commands.js";
 
 const MAX_STDOUT_CHARS = 16_384;
@@ -42,7 +43,7 @@ export function spawnAndroidPinchProcess(
 ): AndroidPinchProcess {
   const sigtermGraceMs = opts.sigtermGraceMs ?? DEFAULT_SIGTERM_GRACE_MS;
   const stdinPayload = opts.stdin;
-  const child: ChildProcess = spawn(command, [...args], {
+  const child: ChildProcess = spawn(hostToolCommand(command), [...args], {
     stdio: [stdinPayload ? "pipe" : "ignore", "pipe", "pipe"],
   });
   if (stdinPayload) {

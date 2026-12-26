@@ -18,6 +18,7 @@
 import { spawn } from "node:child_process";
 import { win32 } from "node:path";
 import { getEnvValue } from "../../../util/win32-fs.js";
+import { hostToolCommand } from "../../../util/host-tool.js";
 // `devicesArgs` / `parseDevices` are the shipped Android engine's, reused
 // verbatim: `adb devices` is one command with one output format whichever engine
 // asks, and a second parser for it would be a second thing to keep right.
@@ -238,7 +239,7 @@ const defaultRunEmulator = async (args: readonly string[]): Promise<string> => {
   for (const bin of emulatorCandidates(process.env)) {
     const out = await new Promise<string | null>((resolve) => {
       execFile(
-        bin,
+        hostToolCommand(bin),
         [...args],
         {
           timeout: 30_000,
@@ -263,7 +264,7 @@ const defaultRunEmulator = async (args: readonly string[]): Promise<string> => {
 const defaultStartEmulator = (args: readonly string[]): void => {
   for (const bin of emulatorCandidates(process.env)) {
     try {
-      const child = spawn(bin, [...args], {
+      const child = spawn(hostToolCommand(bin), [...args], {
         detached: true,
         stdio: "ignore",
         ...(process.platform === "win32" ? { windowsHide: true } : {}),

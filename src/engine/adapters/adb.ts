@@ -21,6 +21,7 @@
 
 import { execFile } from "node:child_process";
 import { createServer } from "node:net";
+import { hostToolCommand } from "../../util/host-tool.js";
 
 /** The abstract-namespace socket Chrome-on-Android publishes its DevTools
  *  endpoint on. WebView publishes per-process `webview_devtools_remote_<pid>`
@@ -297,7 +298,7 @@ export function extractWsUrl(versionBody: unknown, localPort?: number): string {
  *  message carrying adb's own stderr. No shell → no injection. */
 export const defaultAdbRunner: AdbRunner = (args) =>
   new Promise<string>((resolve, reject) => {
-    execFile("adb", [...args], { timeout: 10_000 }, (err, stdout, stderr) => {
+    execFile(hostToolCommand("adb"), [...args], { timeout: 10_000 }, (err, stdout, stderr) => {
       if (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === "ENOENT") {

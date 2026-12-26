@@ -1,0 +1,39 @@
+# ci-optimised: v1
+# Daily advisory check: the published npm dependencies and the Rust desktop helper against the current advisory databases, so a new advisory shows up without a push. It runs only for the Woodpecker cron named `advisory-check`, on the default branch. The cron itself is made in the Woodpecker repository settings.
+# Same rules as gate.yml: heavy commands through scripts/gate-slot.sh, images by exact tag and digest, no brace-style variable references. No secret is used.
+# Every other workflow names its events (push or manual), so none of them runs on a cron: test/scripts/woodpecker-cron.test.ts.
+when:
+  - event: cron
+    cron: advisory-check
+steps:
+  # Fails on a high or critical advisory. It reads pnpm-lock.yaml, so nothing is installed. A registry error fails the step too.
+  - name: npm-audit
+    image: node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63
+    depends_on: []
+    volumes:
+      - /home/gitops/cache/browxai/corepack:/corepack
+      - /srv/trackxai-gate-locks:/srv/trackxai-gate-locks
+    environment:
+      COREPACK_HOME: /corepack
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+    commands:
+      - corepack enable
+      - bash scripts/gate-slot.sh pnpm audit --prod --audit-level=high
+
+  # Fails on any vulnerability: cargo audit has no severity threshold, and many RustSec advisories carry no score. Accepted advisories are in helpers/desktop/.cargo/audit.toml. Same pinned cargo-audit and cache as helper-audit in desktop.yml.
+  - name: cargo-audit
+    image: rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
+    depends_on: []
+    volumes:
+      - /home/gitops/cache/browxai/cargo:/cargo-cache
+      - /srv/trackxai-gate-locks:/srv/trackxai-gate-locks
+    environment:
+      CARGO_HOME: /cargo-cache
+    commands:
+      - >-
+        bash scripts/gate-slot.sh bash -c
+        'set -e; export PATH="/cargo-cache/bin:$PATH";
+        if ! cargo audit --version 2>/dev/null | grep -q "0\.23\.0"; then
+          cargo install --locked --force --version 0.23.0 --target-dir /tmp/cargo-install-audit cargo-audit;
+        fi;
+        cd helpers/desktop && cargo audit'

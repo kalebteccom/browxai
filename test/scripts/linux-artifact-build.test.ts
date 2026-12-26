@@ -129,7 +129,7 @@ describe.skipIf(!TAR)("build-tarball.sh", { timeout: SPAWN_TEST_TIMEOUT }, () =>
     expect(read("node-LICENSE").toString()).toBe("Node.js fixture license\n");
     const notices = read("THIRD_PARTY_NOTICES.md").toString();
     expect(notices).toContain("zod, MIT");
-    expect(notices).toContain("## Bundled runtime: Node.js 26.13.1");
+    expect(notices).toContain("## Bundled runtime: Node.js 26.15.1");
     expect(notices).toContain(`SHA-256 ${fx.nodeArchiveSha("x64")}`);
   });
 
@@ -141,7 +141,7 @@ describe.skipIf(!TAR)("build-tarball.sh", { timeout: SPAWN_TEST_TIMEOUT }, () =>
     expect(beside.equals(inside)).toBe(true);
     const sbom = JSON.parse(beside.toString());
     const node = sbom.components.find((c: { name: string }) => c.name === "node");
-    expect(node.purl).toBe("pkg:generic/nodejs@26.13.1?os=linux&arch=x64");
+    expect(node.purl).toBe("pkg:generic/nodejs@26.15.1?os=linux&arch=x64");
     expect(sbom.metadata.timestamp).toBe(new Date(Number(EPOCH) * 1000).toISOString());
   });
 
@@ -195,14 +195,14 @@ describe.skipIf(!TAR)("build-tarball.sh refusals", { timeout: SPAWN_TEST_TIMEOUT
   it("refuses a Node archive that SHASUMS256.txt does not list", () => {
     const out = freshOut();
     const sums = join(fx.root, "SHASUMS256.txt");
-    writeFileSync(sums, `${"0".repeat(64)}  node-v26.13.1-linux-x64.tar.gz\n`);
+    writeFileSync(sums, `${"0".repeat(64)}  node-v26.15.1-linux-x64.tar.gz\n`);
     refuses(runBuild(fx, "x64", out, ["--node-shasums", sums]), out, /SHASUMS256\.txt/);
   });
 
   it("accepts a SHASUMS256.txt that lists the pinned digest", () => {
     const out = freshOut();
     const sums = join(fx.root, "SHASUMS-good.txt");
-    writeFileSync(sums, `${fx.nodeArchiveSha("x64")}  node-v26.13.1-linux-x64.tar.gz\n`);
+    writeFileSync(sums, `${fx.nodeArchiveSha("x64")}  node-v26.15.1-linux-x64.tar.gz\n`);
     expect(runBuild(fx, "x64", out, ["--node-shasums", sums]).status).toBe(0);
   });
 
@@ -210,7 +210,7 @@ describe.skipIf(!TAR)("build-tarball.sh refusals", { timeout: SPAWN_TEST_TIMEOUT
     const out = freshOut();
     // An x64-named archive whose binary has an aarch64 ELF header. The pin
     // matches its digest, so only the header check can stop it.
-    const stem = "node-v26.13.1-linux-x64";
+    const stem = "node-v26.15.1-linux-x64";
     const stage = join(fx.root, "wrong-elf");
     mkdirSync(join(stage, stem, "bin"), { recursive: true });
     writeFileSync(join(stage, stem, "bin/node"), elfHeader("arm64"));
