@@ -23,7 +23,7 @@ on:
     paths:
       - "scripts/install.sh"
       - "scripts/linux/**"
-      - "scripts/prune-deploy-lockfile.mjs"
+      - "scripts/trim-deploy-lockfile.mjs"
       - "packaging/node-pins.json"
       - "pnpm-lock.yaml"
       - "package.json"

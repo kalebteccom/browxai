@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Copy the lockfile `pnpm deploy` wrote, keeping only the `.` importer.
 //
-//   node scripts/prune-deploy-lockfile.mjs <deploy lock.yaml> <output pnpm-lock.yaml>
+//   node scripts/trim-deploy-lockfile.mjs <deploy lock.yaml> <output pnpm-lock.yaml>
 //
 // The packaging scripts run a frozen install from that lockfile in a directory that
 // holds one package.json. pnpm 10 also writes the other workspace importers into it,
@@ -11,7 +11,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 function fail(message) {
-  console.error(`prune-deploy-lockfile: ${message}`);
+  console.error(`trim-deploy-lockfile: ${message}`);
   process.exit(1);
 }
 

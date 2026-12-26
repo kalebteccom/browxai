@@ -372,7 +372,7 @@ try {
     }
     ($prodPkg | ConvertTo-Json -Depth 10) | Set-Content -LiteralPath (Join-Path $DeployDir "package.json") -Encoding UTF8
     # Keeps only the `.` importer: a frozen install refuses the other workspace importers.
-    & $nodeExeSrc (Join-Path $RepoRoot "scripts\prune-deploy-lockfile.mjs") $deployLock (Join-Path $DeployDir "pnpm-lock.yaml")
+    & $nodeExeSrc (Join-Path $RepoRoot "scripts\trim-deploy-lockfile.mjs") $deployLock (Join-Path $DeployDir "pnpm-lock.yaml")
     if ($LASTEXITCODE -ne 0) {
       Fail "Could not prune the deploy lockfile."
     }

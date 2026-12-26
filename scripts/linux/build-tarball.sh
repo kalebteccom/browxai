@@ -165,7 +165,7 @@ HDR="$(od -An -v -tx1 -N20 "$NODE_BIN" | tr -d ' \n')"
 
 # `pnpm deploy` leaves a .pnpm store full of symlinks. So deploy is used only for
 # the lockfile it writes, cut down to this package's production dependencies
-# (prune-deploy-lockfile.mjs drops the other workspace importers). A standalone
+# (trim-deploy-lockfile.mjs drops the other workspace importers). A standalone
 # hoisted install from that lockfile gives the flat, symlink-free node_modules the
 # installer accepts.
 # --legacy: without it pnpm 10 refuses to deploy unless the whole workspace sets
@@ -181,7 +181,7 @@ if [ -z "$DEPLOY_DIR" ]; then
     const out = { name: p.name, version: p.version, private: true, dependencies: p.dependencies, pnpm: p.pnpm };
     require("fs").writeFileSync(process.argv[2], JSON.stringify(out, null, 2) + "\n");
   ' "$SOURCE/package.json" "$DEPLOY_DIR/package.json"
-  node "$SCRIPT_DIR/../prune-deploy-lockfile.mjs" "$WORK/deploy/node_modules/.pnpm/lock.yaml" \
+  node "$SCRIPT_DIR/../trim-deploy-lockfile.mjs" "$WORK/deploy/node_modules/.pnpm/lock.yaml" \
     "$DEPLOY_DIR/pnpm-lock.yaml" || die "could not prune the deploy lockfile"
   printf 'node-linker=hoisted\nignore-scripts=true\n' >"$DEPLOY_DIR/.npmrc"
   (cd "$DEPLOY_DIR" && pnpm install --frozen-lockfile --prod --ignore-scripts) || die "hoisted pnpm install failed"

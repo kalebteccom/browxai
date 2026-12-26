@@ -97,7 +97,7 @@ describe("linux-artifact-dry-run.yml", () => {
       expect.arrayContaining([
         "scripts/install.sh",
         "scripts/linux/**",
-        "scripts/prune-deploy-lockfile.mjs",
+        "scripts/trim-deploy-lockfile.mjs",
         "packaging/node-pins.json",
         "test/scripts/linux-installer-container.sh",
         "test/scripts/linux-installer-container/**",

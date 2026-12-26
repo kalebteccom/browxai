@@ -9,7 +9,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { SPAWN_TEST_TIMEOUT } from "./_guard-tree.js";
 import { REPO } from "./_linux-artifact-fixture.js";
 
-const SCRIPT = "scripts/prune-deploy-lockfile.mjs";
+const SCRIPT = "scripts/trim-deploy-lockfile.mjs";
 
 const HEAD = `lockfileVersion: '9.0'
 
@@ -65,7 +65,7 @@ function prune(lockfile: string) {
   };
 }
 
-describe("prune-deploy-lockfile.mjs", { timeout: SPAWN_TEST_TIMEOUT }, () => {
+describe("trim-deploy-lockfile.mjs", { timeout: SPAWN_TEST_TIMEOUT }, () => {
   it("keeps only the `.` importer and leaves every other line as it was", () => {
     const r = prune(HEAD + ROOT + OTHERS + TAIL);
     expect(r.status, r.stderr).toBe(0);
@@ -99,7 +99,7 @@ describe("the packaging scripts that install from the deploy lockfile", () => {
       const code = readFileSync(join(REPO, script), "utf8")
         .split("\n")
         .filter((line) => !/^\s*#/.test(line));
-      expect(code.filter((line) => line.includes("prune-deploy-lockfile.mjs"))).toHaveLength(1);
+      expect(code.filter((line) => line.includes("trim-deploy-lockfile.mjs"))).toHaveLength(1);
       expect(
         code.filter((line) => /^\s*(cp|Copy-Item)\b.*(lock\.yaml|\$deployLock)/.test(line)),
       ).toEqual([]);
