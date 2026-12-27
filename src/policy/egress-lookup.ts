@@ -64,7 +64,10 @@ export function parseHostsFile(text: string): Map<string, string[]> {
   return out;
 }
 
-const codeOf = (err: unknown): string => String((err as { code?: string }).code);
+const codeOf = (err: unknown): string =>
+  err !== null && typeof err === "object" && "code" in err && typeof err.code === "string"
+    ? err.code
+    : "";
 const isNoSuchName = (err: unknown): boolean => NO_SUCH_NAME.has(codeOf(err));
 
 /** Every address `host` has in DNS through c-ares. A family with no record,
@@ -88,11 +91,16 @@ export class Limiter {
   private running = 0;
   private readonly queue: Array<{ go: () => void }> = [];
 
-  constructor(
-    private readonly limit: number,
-    private readonly queueMax = LOOKUP_QUEUE_MAX,
-    private readonly waitMs = LOOKUP_QUEUE_WAIT_MS,
-  ) {}
+  private readonly limit: number;
+  private readonly queueMax: number;
+  private readonly waitMs: number;
+
+  constructor(limit: number, queueMax = LOOKUP_QUEUE_MAX, waitMs = LOOKUP_QUEUE_WAIT_MS) {
+    this.limit = Number.isFinite(limit) && limit >= 1 ? Math.floor(limit) : 1;
+    this.queueMax =
+      Number.isFinite(queueMax) && queueMax >= 0 ? Math.floor(queueMax) : LOOKUP_QUEUE_MAX;
+    this.waitMs = Number.isFinite(waitMs) && waitMs >= 0 ? waitMs : LOOKUP_QUEUE_WAIT_MS;
+  }
 
   /** Run `work` with a slot. `work` gets the slot only if the wait ended in
    *  time; the deadline inside `work` starts when it starts. */
@@ -222,12 +230,12 @@ export function egressLookup(deps: LookupDeps = {}): HostLookup {
     const key = trimTrailingDots(host.toLowerCase());
     const mapped = fromHosts(key);
     if (mapped) return mapped;
-    const hit = cache.get(host);
+    const hit = cache.get(key);
     if (hit && now() - hit.at < LOOKUP_TTL_MS) return hit.answer;
     let answer = await askCares(key, host);
     if (answer.length === 0) answer = await stage(secondary, key, fallback, host);
     if (cache.size > 512) cache.clear();
-    cache.set(host, { at: now(), answer });
+    cache.set(key, { at: now(), answer });
     return answer;
   };
 }

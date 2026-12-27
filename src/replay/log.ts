@@ -7,6 +7,7 @@ import { dirname } from "node:path";
 
 import { resolveWorkspaceReadPath, resolveWorkspaceWritePath } from "../util/workspace.js";
 import { PRIVATE_FILE_MODE, tightenMode } from "../util/private-write.js";
+import { ARTIFACT_LIMITS } from "./limits.js";
 import type { ReplayEvent, ReplayEventType, ReplayManifest } from "./schema.js";
 
 export const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
@@ -83,7 +84,8 @@ export class ReplayLog {
     this.now = opts.now ?? (() => performance.now());
     this.monoOrigin = this.now();
     this.clockOrigin = opts.clockOrigin ?? Date.now();
-    this.maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
+    // A log longer than one archive entry is cut when the archive is written.
+    this.maxBytes = Math.min(opts.maxBytes ?? DEFAULT_MAX_BYTES, ARTIFACT_LIMITS.entryBytes);
     this.maxEvents = opts.maxEvents ?? DEFAULT_MAX_EVENTS;
     this.flushBytes = opts.flushBytes ?? DEFAULT_FLUSH_BYTES;
     this.maxPendingBytes = opts.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES;
@@ -232,7 +234,13 @@ export class ReplayLog {
   }
 
   private bump(key: string): void {
-    this.countsMap[key] = (this.countsMap[key] ?? 0) + 1;
+    const prev = Object.hasOwn(this.countsMap, key) ? (this.countsMap[key] ?? 0) : 0;
+    Object.defineProperty(this.countsMap, key, {
+      value: prev + 1,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
 
   private trip(t: number, reason: ReplayTruncation["reason"]): false {

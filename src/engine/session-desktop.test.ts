@@ -18,13 +18,14 @@ describe("requireDesktop", () => {
 });
 
 describe("buildDesktopSession", () => {
-  it("carries desktop() and no page, cdp or native handle", () => {
+  it("carries desktop() and no playwright, page, cdp or native handle", () => {
     const s = buildDesktopSession({ engine: "macos-app" } as DesktopSessionHandle);
     expect(s.engine).toBe("macos-app");
     expect(s.mode).toBe("managed");
     expect(s.ownsBrowser).toBe(false);
     expect(typeof s.desktop).toBe("function");
-    expect(s.page).toBeUndefined();
+    expect("page" in s).toBe(false);
+    expect(s.playwright).toBeUndefined();
     expect(s.cdp).toBeUndefined();
     expect(s.native).toBeUndefined();
   });

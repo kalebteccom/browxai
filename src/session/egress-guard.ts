@@ -27,21 +27,32 @@
 //
 // What still gets through is in docs/threat-model.md, "Egress guard".
 
-import { openCdp, targetInfoOf } from "../util/cdp-open.js";
+import { targetInfoOf } from "../util/cdp-open.js";
 import { teardownCall } from "../util/deadline.js";
-import type { BrowserContext, CDPSession, Disposable, Page } from "playwright-core";
+import type { CDPSession, Page } from "playwright-core";
 import type { EgressLog } from "../policy/egress-log.js";
-import { connectionVerdict, type EgressVerdict } from "../policy/egress-policy.js";
+import { childNode, EgressArmLimiter, type ArmSend, type CdpNode } from "./egress-cdp-node.js";
+import { checkResponse, checkSocket, pageOfResponse } from "./egress-guard-posthoc.js";
 import {
-  childNode,
-  EgressArmLimiter,
-  rootNode,
-  type ArmSend,
-  type CdpNode,
-  type EgressArmLimits,
-} from "./egress-cdp-node.js";
-import { checkResponse, checkSocket, pageOfResponse, resetPage } from "./egress-guard-posthoc.js";
-import { SERVICE_WORKER_BLOCK_SCRIPT, SHARED_WORKER_SCRIPT } from "./egress-guard-page-script.js";
+  addEgressInitScripts,
+  closeUnwatchedPage,
+  closeUnwatchedTarget,
+  decidePausedRequest,
+  FETCH_ALL,
+  FETCHING,
+  isOwnedTarget,
+  makePageScriptInstaller,
+  ownsContextPage,
+  PARENTS,
+  preflightFromBrowser,
+  preflightOnPage,
+  stopWorkerTarget,
+  watchWorkerNode,
+  WORKERS,
+  type EgressGuardTarget,
+  type Owner,
+  type TargetInfo,
+} from "./egress-guard-helpers.js";
 
 export {
   EGRESS_ARM_COMMAND_MS,
@@ -51,55 +62,16 @@ export {
   EGRESS_MAX_PENDING_CDP_COMMANDS,
   type EgressArmLimits,
 } from "./egress-cdp-node.js";
-
-export interface EgressGuardTarget {
-  context: BrowserContext;
-  /** The one page an attached session owns. Absent: every page in the
-   *  context is the session's. */
-  root?: Page;
-  /** True on an engine with CDP (the Chromium family): layer 1 is installed. */
-  cdp: boolean;
-  /** Optional CDP arming limits (defaults are generous; tests override for speed). */
-  limits?: EgressArmLimits;
-}
+export type { EgressGuardTarget } from "./egress-guard-helpers.js";
 
 /** What `installEgressGuard` returns: undo everything it installed. */
 export interface EgressGuardHandle {
   dispose(): Promise<void>;
 }
 
-interface TargetInfo {
-  targetId: string;
-  type: string;
-  url?: string;
-  openerId?: string;
-  openerFrameId?: string;
-  browserContextId?: string;
-}
-
-const STOP_NOTE = "; the worker was closed and its page reset";
-const FETCH_ALL = { patterns: [{ urlPattern: "*", requestStage: "Request" }] };
-/** Target types the guard pauses requests on. A dedicated worker has no
- *  `Fetch` domain; its requests pause on the page or frame that started it. */
-const FETCHING = new Set(["page", "background_page", "iframe", "service_worker", "shared_worker"]);
-/** Target types the browser-level session attaches to as they appear. */
-const DISCOVERED = new Set(["page", "background_page", "service_worker", "shared_worker"]);
-const WORKERS = new Set(["worker", "service_worker", "shared_worker"]);
-/** Target types that start children the guard must hold before they run. */
-const PARENTS = new Set([...FETCHING, "worker"]);
-/** Longest a paused request waits for a worker attach in flight. */
-const WORKER_GATE_MS = 3000;
-/** The decision on a paused request is never refused by the in-flight limit. */
-const UNCAPPED = { uncapped: true } as const;
-const GATE_REFUSED = "egress-guard: refused a request while a worker could not be watched";
-
 /** Test seam: runs before the guard arms a target, so a keystone can widen
  *  the window between a target starting and the guard holding it. */
 export const egressGuardTestHooks: { beforeArm?: (type: string) => Promise<void> } = {};
-
-/** The page a target belongs to, looked up when needed: a popup's page may be
- *  learned only after its target is armed. */
-type Owner = () => Page | undefined;
 
 /** The guard's state for one session's browser. */
 class Guard {
@@ -154,26 +126,12 @@ class Guard {
 
   /** Whether a target the browser reported is this session's. */
   isOwned(info: TargetInfo): boolean {
-    if (this.target.root) {
-      // An attached session: its leased tab and the popups its pages or frames
-      // opened. A worker of the user's browser cannot be told apart, so not.
-      if (info.type !== "page") return false;
-      return [info.openerId, info.openerFrameId].some((id) => !!id && this.owned.has(id));
-    }
-    return !this.contextId || info.browserContextId === this.contextId;
+    return isOwnedTarget(this.target, this.owned, this.contextId, info);
   }
 
   /** Whether a Playwright page is this session's. */
-  async ownsPage(page: Page): Promise<boolean> {
-    const root = this.target.root;
-    if (!root || page === root) return true;
-    const id = this.targetOf.get(page) ?? (await this.learn(page).catch(() => undefined));
-    if (id && this.owned.has(id)) return true;
-    for (let p: Page | null = page, depth = 0; p && depth < 16; depth++) {
-      if (p === root) return true;
-      p = await p.opener().catch(() => null);
-    }
-    return false;
+  ownsPage(page: Page): Promise<boolean> {
+    return ownsContextPage(this.target, this.targetOf, this.owned, (p) => this.learn(p), page);
   }
 
   /** The session's pages. */
@@ -183,62 +141,33 @@ class Guard {
       : this.target.context.pages();
   }
 
-  /** Wait for worker attaches in flight. False when one did not finish in time. */
-  private async gate(): Promise<boolean> {
-    if (this.pending.size === 0) return true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const bound = new Promise<false>((done) => {
-      timer = setTimeout(() => done(false), WORKER_GATE_MS);
-      timer.unref?.();
-    });
-    const settled = Promise.allSettled([...this.pending]).then(() => true as const);
-    const ok = await Promise.race([settled, bound]);
-    clearTimeout(timer);
-    return ok;
-  }
-
   /** Decide one paused request. Fails it on a refusal or on any error. */
-  private async decide(node: CdpNode, ev: Record<string, unknown>, type: string, targetId: string) {
-    const requestId = ev.requestId as string;
-    const failRequest = () =>
-      node
-        .send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }, UNCAPPED)
-        .catch(() => undefined);
-    let verdict: EgressVerdict | null;
-    try {
-      if (!(await this.gate())) {
-        this.egress.note(GATE_REFUSED);
-        await failRequest();
-        return;
-      }
-      verdict = await this.egress.verdict((ev.request as { url: string }).url);
-    } catch {
-      await failRequest();
-      return;
-    }
-    if (!verdict) {
-      await node.send("Fetch.continueRequest", { requestId }, UNCAPPED).catch(() => undefined);
-      return;
-    }
-    const navigation = type === "page" && ev.resourceType === "Document" && ev.frameId === targetId;
-    this.egress.record(verdict, navigation, "", this.pageOf.get(targetId));
-    await failRequest();
+  private decide(
+    node: CdpNode,
+    ev: Record<string, unknown>,
+    type: string,
+    targetId: string,
+  ): Promise<void> {
+    return decidePausedRequest(
+      { egress: this.egress, pending: this.pending, pageOf: this.pageOf },
+      node,
+      ev,
+      type,
+      targetId,
+    );
   }
 
   /** Close a worker that reached, or tried to reach, a refused address, and
    *  reset the page that started it. A service worker is unregistered too,
    *  and every page of the session reset, since it serves them all. */
-  async stopWorker(node: CdpNode, type: string, targetId: string, owner?: Owner): Promise<void> {
-    if (type === "service_worker") {
-      await node
-        .send("Runtime.evaluate", { expression: "self.registration.unregister()" })
-        .catch(() => undefined);
-    }
-    await node.send("Runtime.evaluate", { expression: "self.close()" }).catch(() => undefined);
-    await this.browserRoot?.send("Target.closeTarget", { targetId }).catch(() => undefined);
-    const page = owner?.();
-    const pages = type === "service_worker" ? this.pages() : page ? [page] : [];
-    for (const p of pages) resetPage(this.egress, p);
+  stopWorker(node: CdpNode, type: string, targetId: string, owner?: Owner): Promise<void> {
+    return stopWorkerTarget(
+      { egress: this.egress, browserRoot: this.browserRoot, pages: () => this.pages() },
+      node,
+      type,
+      targetId,
+      owner,
+    );
   }
 
   /** Close every service worker of the session this guard holds a session on. */
@@ -250,22 +179,14 @@ class Guard {
 
   /** Layers 2 and 3 for a worker, from its own CDP session. */
   private watchWorker(node: CdpNode, type: string, targetId: string, owner?: Owner): void {
-    node.on((method, p) => {
-      if (method === "Network.responseReceived") {
-        const r = p.response as { url: string; remoteIPAddress?: string };
-        const v = connectionVerdict(r.url, r.remoteIPAddress ?? "", this.egress.policy);
-        if (!v) return;
-        this.egress.catchHost(r.url, v);
-        this.egress.record(v, false, STOP_NOTE, owner?.());
-        void this.stopWorker(node, type, targetId, owner);
-      } else if (method === "Network.webSocketCreated") {
-        void this.egress.verdict(String(p.url)).then((v) => {
-          if (!v) return;
-          this.egress.record(v, false, STOP_NOTE, owner?.());
-          return this.stopWorker(node, type, targetId, owner);
-        });
-      }
-    });
+    watchWorkerNode(
+      this.egress,
+      (n, t, id, o) => this.stopWorker(n, t, id, o),
+      node,
+      type,
+      targetId,
+      owner,
+    );
   }
 
   /** Put every layer the guard runs in a target on `node`, then let the
@@ -390,16 +311,8 @@ class Guard {
 
   /** Close a target the guard could not arm: through its page when the
    *  session has one, else through the browser session. True once closed. */
-  private async closeUnwatched(targetId: string): Promise<boolean> {
-    const page = this.pageOf.get(targetId);
-    const closing = page
-      ? page.close()
-      : this.browserRoot?.send("Target.closeTarget", { targetId });
-    if (!closing) return false;
-    return closing.then(
-      () => true,
-      () => false,
-    );
+  private closeUnwatched(targetId: string): Promise<boolean> {
+    return closeUnwatchedTarget(this.pageOf, this.browserRoot, targetId);
   }
 
   /** A target the guard could not attach to: a page this session owns is
@@ -433,69 +346,6 @@ class Guard {
   }
 }
 
-/** Layer 1 with a browser-level session. Throws when the session's first page
- *  could not be armed. False when the engine has no browser-level session. */
-async function preflightFromBrowser(guard: Guard, first: Page): Promise<boolean> {
-  const browser = guard.target.context.browser();
-  if (!browser) return false;
-  const firstId = await guard.learn(first);
-  if (!firstId) return false;
-  guard.browserRoot = rootNode(
-    guard.keep(await openCdp(() => browser.newBrowserCDPSession())),
-    guard.nodeOpts(),
-  );
-  const root = guard.browserRoot;
-  root.on((method, p) => {
-    // A page or worker that closed. Kept, each would add a session and a target id for
-    // the life of the session.
-    if (method === "Target.detachedFromTarget") return guard.dropChild(String(p.sessionId));
-    if (method !== "Target.targetCreated") return;
-    const info = p.targetInfo as TargetInfo;
-    if (!DISCOVERED.has(info.type) || !guard.isOwned(info)) return;
-    void guard.attach(info).catch((err) => guard.refuseUnwatched(info, err));
-  });
-  await guard.armLimiter.sendBounded(root, "Target.setDiscoverTargets", { discover: true });
-  try {
-    await guard.attach({ targetId: firstId, type: "page" });
-  } catch (err) {
-    throw new Error(
-      `egress-guard: could not watch the session's page (${(err as Error).message}); the session was not opened`,
-    );
-  }
-  if (!guard.target.root) {
-    const { targetInfos } = (await guard.armLimiter.sendBounded(root, "Target.getTargets")) as {
-      targetInfos: TargetInfo[];
-    };
-    for (const info of targetInfos) {
-      if (DISCOVERED.has(info.type) && guard.isOwned(info)) {
-        await guard.attach(info).catch((err) => guard.refuseUnwatched(info, err));
-      }
-    }
-  }
-  return true;
-}
-
-/** Layer 1 without a browser-level session: one session per page. */
-async function preflightOnPage(guard: Guard, page: Page): Promise<void> {
-  const targetId = await guard.learn(page);
-  const node = rootNode(
-    guard.keep(await openCdp(() => guard.target.context.newCDPSession(page))),
-    guard.nodeOpts(),
-  );
-  await guard.arm(node, { targetId: targetId ?? "", type: "page" }, false, () => page);
-}
-
-/** The init scripts, on the context or on an attached session's tab. */
-async function addScripts(target: EgressGuardTarget, denyPrivate: boolean): Promise<Disposable[]> {
-  const add = (content: string) =>
-    target.root
-      ? target.root.addInitScript({ content })
-      : target.context.addInitScript({ content });
-  const out = [await add(SHARED_WORKER_SCRIPT)];
-  if (denyPrivate) out.push(await add(SERVICE_WORKER_BLOCK_SCRIPT));
-  return out;
-}
-
 /**
  * Install the guard on a session's browser. Resolves once every page open now
  * is guarded; later pages are guarded as they appear. Throws when layer 1
@@ -510,7 +360,14 @@ export async function installEgressGuard(
   const guard = new Guard(egress, target);
   const { context, root } = target;
   const first = root ?? context.pages()[0];
-  const scripts = await addScripts(target, egress.policy.denyPrivate);
+  const scripts = await addEgressInitScripts(target, egress.policy.denyPrivate);
+  const installPageScripts = makePageScriptInstaller(
+    root,
+    egress.policy.denyPrivate,
+    scripts,
+    () => guard.disposed,
+    (s) => teardownCall(s.dispose()),
+  );
   const sockets = new WeakSet<Page>();
   const watchSockets = (p: Page): void => {
     if (sockets.has(p)) return;
@@ -532,19 +389,14 @@ export async function installEgressGuard(
     void checkResponse(posthoc, r, pageOfResponse(r, context)).catch(() => undefined);
   };
   let fromBrowser = false;
-  const closeUnwatched = async (p: Page, err: unknown): Promise<void> => {
-    egress.note(
-      `egress-guard: could not watch a new page (${(err as Error).message}), so it was closed`,
-    );
-    await p.close().catch(() => undefined);
-  };
   const onPage = (p: Page): void => {
     void (async () => {
       if (guard.disposed || !(await guard.ownsPage(p))) return;
+      if (root) await installPageScripts(p);
       watchSockets(p);
       if (!target.cdp) return;
       if (fromBrowser) await guard.learn(p).catch(() => undefined);
-      else await preflightOnPage(guard, p).catch((err) => closeUnwatched(p, err));
+      else await preflightOnPage(guard, p).catch((err) => closeUnwatchedPage(egress, p, err));
     })().catch(() => undefined);
   };
   context.on("response", onResponse);
@@ -553,7 +405,7 @@ export async function installEgressGuard(
     context.off("response", onResponse);
     context.off("page", onPage);
     await guard.dispose();
-    await Promise.all(scripts.map((s) => teardownCall(s.dispose())));
+    await Promise.all(scripts.splice(0).map((s) => teardownCall(s.dispose())));
   };
   try {
     if (target.cdp && first) fromBrowser = await preflightFromBrowser(guard, first);
@@ -561,7 +413,7 @@ export async function installEgressGuard(
     for (const p of root ? [root] : context.pages()) {
       watchSockets(p);
       if (target.cdp && !fromBrowser && p !== first) {
-        await preflightOnPage(guard, p).catch((err) => closeUnwatched(p, err));
+        await preflightOnPage(guard, p).catch((err) => closeUnwatchedPage(egress, p, err));
       }
     }
   } catch (err) {

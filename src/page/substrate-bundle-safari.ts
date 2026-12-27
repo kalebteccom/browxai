@@ -18,6 +18,7 @@ import { SafariClassicSnapshotSubstrate } from "./snapshot-substrate-safari.js";
 import { SafariNoopNetworkSubstrate, type NetworkSubstrate } from "./network-substrate.js";
 import { SafariTargetSubstrate, type TargetSubstrate } from "./target-substrate.js";
 import { SafariElementSubstrate, type ElementSubstrate } from "./element-substrate.js";
+import { SafariEventSubstrate, type EventSubstrate } from "./event-substrate.js";
 
 /** The Safari `SubstrateBundle` — the safari engine registers this. `safari!()` is
  *  the Safari-native WebDriver-Classic + BiDi handle, present on every safari
@@ -58,5 +59,6 @@ export function safariSubstrateBundle(_deps: SubstrateDeps): SubstrateBundle {
     // "0 requests" for a question safari cannot answer, and that plausible empty
     // is indistinguishable from a true negative in a QA-evidence report.
     element: (): ElementSubstrate => new SafariElementSubstrate(),
+    events: (e: SessionEntry): EventSubstrate => new SafariEventSubstrate(e.session.safari!()),
   };
 }

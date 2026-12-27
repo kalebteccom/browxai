@@ -3,13 +3,11 @@
 // with direction, and the close, all resolved against the playhead the same way
 // the network panel resolves a request.
 //
-// One correlation wrinkle the capture shape forces: `ws/open` and `ws/close`
-// carry the CDP `requestId`, but a frame carries only its `url` (the session's
-// WS/SSE ring is keyed that way). So frames attach to the most recent
+// A frame names its CDP `requestId`, and that is its connection. A frame
+// without one is matched on its `url`: it attaches to the most recent
 // connection on the same URL that was already open when the frame arrived. A
-// frame whose URL was never opened — every SSE stream, which has no `ws/open` at
-// all — gets an inferred connection rather than being dropped. Dropping it would
-// hide real traffic behind a correlation detail.
+// frame with no `ws/open` behind it (every SSE stream) gets an inferred
+// connection, so its traffic is still listed.
 
 import type { ReplayEvent } from "../../schema.js";
 import {
@@ -200,20 +198,28 @@ function foldClose(
   }
 }
 
+/** A frame that names its request belongs to that connection. One without a
+ *  request id is matched on its URL. */
 function foldFrames(
   index: EventSource,
   conns: WsConnection[],
   byUrl: Map<string, WsConnection[]>,
+  byId: Map<string, WsConnection>,
 ): void {
   for (const event of index.events("ws/frame")) {
     const frame = frameRow(event);
     const url = rawPayload(event).url;
     const key = typeof url === "string" ? url : "";
-    let conn = connectionFor(byUrl, key, frame.t);
+    const id = strField(event, "requestId");
+    let conn = id === "" ? connectionFor(byUrl, key, frame.t) : byId.get(id);
     if (!conn) {
       conn = connection(url, frame.t, frame.kind);
       conn.inferred = true;
       track(conns, byUrl, conn);
+      if (id !== "") {
+        conn.requestId = id;
+        byId.set(id, conn);
+      }
     }
     conn.frames.push(frame);
   }
@@ -227,7 +233,7 @@ export function buildWsConnections(index: EventSource): WsConnection[] {
   const byId = new Map<string, WsConnection>();
   foldOpen(index, conns, byUrl, byId);
   foldClose(index, conns, byUrl, byId);
-  foldFrames(index, conns, byUrl);
+  foldFrames(index, conns, byUrl, byId);
   for (const conn of conns) {
     const prefix: number[] = [0];
     for (const frame of conn.frames) {

@@ -9,7 +9,7 @@ import type {
   ElementHost,
   ServerServicesHost,
 } from "./host.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywrightPage } from "../engine/index.js";
 import { errorResult, jsonResult } from "./json-result.js";
 
 /**
@@ -91,7 +91,7 @@ export function registerActionGestureTools(
         const r = await withDeadline(
           actions?.drag
             ? actions.drag(buildDragArgs())
-            : drag(requirePage(e.session), host.elementFor(e), buildDragArgs()),
+            : drag(requirePlaywrightPage(e.session), host.elementFor(e), buildDragArgs()),
           host.cfgActionTimeout(),
           "drag",
         );
@@ -124,7 +124,11 @@ export function registerActionGestureTools(
         const r = await withDeadline(
           actions?.doubleClick
             ? actions.doubleClick(toActionTarget(target))
-            : doubleClick(requirePage(e.session), host.elementFor(e), toActionTarget(target)),
+            : doubleClick(
+                requirePlaywrightPage(e.session),
+                host.elementFor(e),
+                toActionTarget(target),
+              ),
           host.cfgActionTimeout(),
           "double_click",
         );

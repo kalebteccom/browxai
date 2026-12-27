@@ -425,8 +425,8 @@ extension StatusModelCheck {
         d.request(unknown)
         let refused = d.frame()
         check(refused?["id"] as? String == "req_unknown" && refused?["decision"] as? String == "deny", "server: an unknown kind is refused at once")
-        for i in 0..<4 { d.request(opRequestFields(.approval, id: "req_page_\(i)", session: "busy")) }
-        d.request(opRequestFields(.approval, id: "req_page_4", session: "busy"))
+        for i in 0..<4 { d.request(opRequestFields(.approval, id: "req_page_\(i)", session: "busy", scope: "permission")) }
+        d.request(opRequestFields(.approval, id: "req_page_4", session: "busy", scope: "permission"))
         let overflow = d.frame()
         check(overflow?["id"] as? String == "req_page_4" && overflow?["decision"] as? String == "deny", "server: queue overflow is refused at once")
         check(log.wait { $0 == .event(.refused(id: "req_page_4", code: "queue-full")) }, "server: the overflow is reported")

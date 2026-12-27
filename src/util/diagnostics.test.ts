@@ -14,6 +14,7 @@ import {
   existsSync,
   readFileSync,
   readdirSync,
+  symlinkSync,
   utimesSync,
   mkdirSync,
   writeFileSync,
@@ -442,4 +443,51 @@ describe("buildReportSummary", () => {
     expect(summary.perTool.snapshot).toBeUndefined();
     expect(summary.perTool.find?.count).toBe(1);
   });
+});
+
+describe("DiagnosticsRecorder symlink and prototype safety", () => {
+  it.skipIf(process.platform === "win32")(
+    "skips symlinked session dirs and symlinked files in readAll and sweepRetention",
+    () => {
+      const outside = mkdtempSync(join(tmpdir(), "browx-diag-out-"));
+      try {
+        writeFileSync(
+          join(outside, "leaked.jsonl"),
+          JSON.stringify({
+            kind: "note",
+            ts: "2026-06-01T00:00:00.000Z",
+            sessionId: "evil",
+            insight: "outside-secret",
+            category: "workaround",
+            severity: "info",
+          }) + "\n",
+          "utf8",
+        );
+        const diagDir = join(workspace, "diagnostics");
+        mkdirSync(join(diagDir, "ok"), { recursive: true });
+        symlinkSync(outside, join(diagDir, "linked-dir"));
+        symlinkSync(join(outside, "leaked.jsonl"), join(diagDir, "ok", "linked.jsonl"));
+        const realFile = join(diagDir, "ok", "real.jsonl");
+        writeFileSync(
+          realFile,
+          '{"kind":"note","ts":"2026-06-01T00:00:00.000Z","sessionId":"ok","insight":"clean","category":"workaround","severity":"info","__proto__":{"polluted":1}}\n',
+          "utf8",
+        );
+        const old = new Date("2026-06-01T00:00:00.000Z");
+        utimesSync(realFile, old, old);
+
+        const rec = new DiagnosticsRecorder({ enabled: true, workspaceRoot: workspace });
+        const all = rec.readAll();
+        expect(all).toHaveLength(1);
+        expect(all[0] && Object.prototype.hasOwnProperty.call(all[0], "__proto__")).toBe(false);
+
+        const swept = sweepRetention(workspace, 1, Date.parse("2026-06-10T00:00:00.000Z"));
+        expect(swept.removed).toContain("ok");
+        expect(swept.removed).not.toContain("linked-dir");
+        expect(existsSync(join(outside, "leaked.jsonl"))).toBe(true);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
 });

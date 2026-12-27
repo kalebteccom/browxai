@@ -13,7 +13,8 @@
 // parent) cannot escape $BROWX_WORKSPACE.
 
 import { dirname, join } from "node:path";
-import { mkdirSync, writeFileSync, statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
+import { ensurePrivateDir, writePrivateFile, ensurePrivateParent } from "../util/private-write.js";
 import {
   assetFilename,
   subdirForKind,
@@ -42,9 +43,9 @@ export function emitArchiveDirectory(
   runningBytes: number,
   warnings: string[],
 ): ArchiveEmitResult {
-  mkdirSync(resolved, { recursive: true });
+  ensurePrivateDir(resolved);
   const assetsRoot = join(resolved, "assets");
-  mkdirSync(assetsRoot, { recursive: true });
+  ensurePrivateDir(assetsRoot);
   let resourceCount = 0;
   let droppedCount = 0;
   const replacements: Array<{ rawRef: string; replacement: string }> = [];
@@ -55,15 +56,16 @@ export function emitArchiveDirectory(
     }
     const subdir = subdirForKind(f.res.kind);
     const dir = join(assetsRoot, subdir);
-    mkdirSync(dir, { recursive: true });
+    // workspace-rooted: under $BROWX_WORKSPACE (resolveWorkspacePath gated it).
+    ensurePrivateDir(dir);
     const filename = assetFilename(f.res.url, f.res.kind, f.r.contentType ?? "");
-    writeFileSync(join(dir, filename), Buffer.from(f.r.base64, "base64"));
+    writePrivateFile(join(dir, filename), Buffer.from(f.r.base64, "base64"));
     replacements.push({ rawRef: f.res.rawRef, replacement: `assets/${subdir}/${filename}` });
     resourceCount++;
   }
   const rewritten = rewriteHtml(html, replacements, warnings);
   // workspace-rooted: `resolved` ⊆ $BROWX_WORKSPACE (resolveWorkspacePath gated it).
-  writeFileSync(join(resolved, "index.html"), rewritten, "utf8");
+  writePrivateFile(join(resolved, "index.html"), rewritten);
   let sizeBytes: number;
   try {
     sizeBytes = directorySize(resolved);
@@ -82,9 +84,10 @@ export function emitStreamedArchiveIndex(
   counts: { resourceCount: number; droppedCount: number; runningBytes: number },
   warnings: string[],
 ): ArchiveEmitResult {
-  mkdirSync(resolved, { recursive: true });
+  // workspace-rooted: `resolved` ⊆ $BROWX_WORKSPACE (resolveWorkspacePath gated it).
+  ensurePrivateDir(resolved);
   const rewritten = rewriteHtml(html, replacements, warnings);
-  writeFileSync(join(resolved, "index.html"), rewritten, "utf8");
+  writePrivateFile(join(resolved, "index.html"), rewritten);
   let sizeBytes: number;
   try {
     sizeBytes = directorySize(resolved);
@@ -107,14 +110,23 @@ export function emitArchiveSingleFile(
   warnings: string[],
   maxBytes: number,
 ): ArchiveEmitResult {
+  try {
+    if (lstatSync(resolved).isDirectory()) {
+      throw new Error(
+        `page_archive: refusing to overwrite directory "${resolved}" with a single-file archive.`,
+      );
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw err;
+  }
   // workspace-rooted: dirname(resolved) is the parent of a $BROWX_WORKSPACE path.
-  mkdirSync(dirname(resolved), { recursive: true });
+  ensurePrivateParent(dirname(resolved));
   const inlined = inlineResources(html, fetched, mimeFromKind, { maxBytes }, warnings);
   const { resourceCount, droppedCount } = inlined;
   if (inlined.overBudget > 0) warnings.push(overBudgetWarning(inlined.overBudget, maxBytes));
   const rewritten = inlined.html;
   // workspace-rooted: `resolved` ⊆ $BROWX_WORKSPACE (resolveWorkspacePath gated it).
-  writeFileSync(resolved, rewritten, "utf8");
+  writePrivateFile(resolved, rewritten);
   const sizeBytes = statSync(resolved).size;
   if (sizeBytes > SINGLE_FILE_SOFT_WARN_MB * 1024 * 1024) {
     warnings.push(

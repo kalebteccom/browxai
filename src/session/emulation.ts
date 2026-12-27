@@ -41,6 +41,12 @@ import type {
   EmulationState,
 } from "./emulation-types.js";
 
+export interface ReapplyEmulationOptions {
+  /** When true (attached session sharing a browser context), apply
+   *  geolocation per page via CDP and skip context-wide `grantPermissions`. */
+  attached?: boolean;
+}
+
 /** Re-apply every set knob to a freshly attached page/context. Used on
  *  `BrowserContext.on("page")` and on session re-attach. Best-effort: each
  *  applier swallows its own error and the next still runs.
@@ -53,21 +59,27 @@ export async function reapplyAll(
   page: Page,
   cdp: CDPSession,
   state: EmulationState,
+  opts: ReapplyEmulationOptions = {},
 ): Promise<void> {
   if (state.locale !== undefined) await applyLocaleCdp(cdp, state.locale).catch(() => undefined);
   if (state.timezoneId !== undefined)
     await applyTimezoneCdp(cdp, state.timezoneId).catch(() => undefined);
   if (state.userAgent !== undefined)
     await applyUserAgentCdp(cdp, state.userAgent).catch(() => undefined);
-  if (state.geolocation !== undefined)
-    await applyGeolocation(context, state.geolocation).catch(() => undefined);
+  if (state.geolocation !== undefined) {
+    const geo = opts.attached
+      ? applyGeolocationCdp(cdp, state.geolocation)
+      : applyGeolocation(context, state.geolocation);
+    await geo.catch(() => undefined);
+  }
   if (state.colorScheme !== undefined)
     await applyColorScheme(page, state.colorScheme).catch(() => undefined);
   if (state.reducedMotion !== undefined)
     await applyReducedMotion(page, state.reducedMotion).catch(() => undefined);
+  if (opts.attached) return;
   for (const [origin, perms] of state.permissions) {
-    const opts = origin ? { origin } : undefined;
-    await context.grantPermissions(perms, opts).catch(() => undefined);
+    const permOpts = origin ? { origin } : undefined;
+    await context.grantPermissions(perms, permOpts).catch(() => undefined);
   }
 }
 
@@ -163,6 +175,23 @@ export async function applyGeolocation(
 
 export async function clearGeolocation(context: BrowserContext): Promise<void> {
   await context.setGeolocation(null);
+}
+
+/** Per-page CDP geolocation override for attached sessions so unrelated tabs
+ *  in the shared browser context keep their own geolocation. */
+export async function applyGeolocationCdp(
+  cdp: CDPSession,
+  coords: GeolocationCoords,
+): Promise<void> {
+  await cdp.send("Emulation.setGeolocationOverride", {
+    latitude: coords.latitude,
+    longitude: coords.longitude,
+    accuracy: coords.accuracy ?? 0,
+  });
+}
+
+export async function clearGeolocationCdp(cdp: CDPSession): Promise<void> {
+  await cdp.send("Emulation.clearGeolocationOverride");
 }
 
 // ---------------- colour scheme (Playwright page mutator) ----------------

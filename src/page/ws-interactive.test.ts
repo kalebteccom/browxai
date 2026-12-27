@@ -38,6 +38,14 @@ describe("globToRegex", () => {
     for (const m of matches) expect(r.test(m), m).toBe(true);
     for (const m of misses) expect(r.test(m), m).toBe(false);
   });
+
+  it("collapses consecutive wildcards and rejects pathological patterns", () => {
+    const r = globToRegex("wss://x/******");
+    expect(r.source).toBe("^wss:\\/\\/x\\/.*$");
+    expect(r.test("wss://x/a/b/c")).toBe(true);
+    expect(() => globToRegex("a*".repeat(20))).toThrow(RangeError);
+    expect(() => globToRegex("a".repeat(2049))).toThrow(RangeError);
+  });
 });
 
 // Minimal Page stub: records every `evaluate` call (arg + body) and a

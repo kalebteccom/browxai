@@ -88,7 +88,7 @@ function recordingInput(): NativeInputIO & { calls: string[] } {
     swipe: async (f, t, ms) => void calls.push(`swipe ${f.x},${f.y} -> ${t.x},${t.y} ${ms}`),
     motionEvent: async (p, x, y) => void calls.push(`motion ${p} ${x} ${y}`),
     typeText: async (v) => void calls.push(`text ${v}`),
-    keyEvent: async (k) => void calls.push(`key ${k}`),
+    keyEvent: async (k) => void calls.push(`key ${[k].flat().join(" ")}`),
     openDeepLink: async (u) => void calls.push(`deeplink ${u}`),
     screenSize: async () => ({ width: 1080, height: 2220 }),
   };

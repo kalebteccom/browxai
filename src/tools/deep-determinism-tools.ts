@@ -1,4 +1,4 @@
-import { requireCdp, requirePage } from "../engine/index.js";
+import { requireCdp, requirePlaywright, requirePlaywrightPage } from "../engine/index.js";
 import { withDeadline } from "../util/deadline.js";
 import { estimateTokens } from "../util/tokens.js";
 import { matchesResponse } from "../page/await_network.js";
@@ -78,7 +78,7 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
           state,
           mode: appliedMode,
           appliedAtIso,
-        } = await e.clock.apply(requireCdp(e.session), requirePage(e.session), {
+        } = await e.clock.apply(requireCdp(e.session), requirePlaywrightPage(e.session), {
           mode,
           atIso,
           byMs,
@@ -130,8 +130,8 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
       const e = await entryFor(session);
       try {
         const { state } = await e.seededRandom.apply(
-          requirePage(e.session).context(),
-          requirePage(e.session),
+          requirePlaywright(e.session).context,
+          requirePlaywrightPage(e.session),
           {
             seed,
           },
@@ -221,7 +221,7 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
         }
       };
       // arm the waiter BEFORE dispatching the action so a fast response can't slip past.
-      const waitP = requirePage(e.session)
+      const waitP = requirePlaywrightPage(e.session)
         .waitForResponse(
           (r) =>
             matchesResponse(
@@ -287,7 +287,7 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
       while (Date.now() - start < budget) {
         polls++;
         try {
-          value = await withDeadline(requirePage(s).evaluate(expr), perPoll, "poll_eval");
+          value = await withDeadline(requirePlaywrightPage(s).evaluate(expr), perPoll, "poll_eval");
         } catch (err) {
           return determinismJson({
             ok: false,

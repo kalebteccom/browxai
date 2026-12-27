@@ -20,10 +20,11 @@
 //     `upload_file`.
 
 import { trimFilenameEdges } from "../util/filename-edges.js";
-import { mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { readFileSync, statSync, unlinkSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { BrowserContext, Download } from "playwright-core";
 import { log } from "../util/logging.js";
+import { ensurePrivateDir, PRIVATE_FILE_MODE, tightenMode } from "../util/private-write.js";
 import { assertWriteStaysInside } from "../util/workspace.js";
 import type { Mask } from "../util/frame-cap.js";
 import type { SecretRegistry } from "../util/secrets.js";
@@ -376,7 +377,7 @@ async function persistDownload(
   if (registry.workspaceRoot) {
     assertWriteStaysInside(registry.workspaceRoot, registry.storageDir, "downloads_capture");
   }
-  mkdirSync(registry.storageDir, { recursive: true });
+  ensurePrivateDir(registry.storageDir);
   // Compose final on-disk path. We can't know the id yet (registry assigns
   // it on `record`); use a millisecond+random prefix to disambiguate
   // simultaneous downloads, then we'll record once persisted.
@@ -405,6 +406,7 @@ async function persistDownload(
       assertWriteStaysInside(registry.workspaceRoot, resolved, "downloads_capture");
     }
     await download.saveAs(resolved);
+    tightenMode(resolved, PRIVATE_FILE_MODE);
   } catch (err) {
     log.warn("downloads: saveAs failed", {
       error: err instanceof Error ? err.message : String(err),

@@ -8,7 +8,7 @@ import {
   validateEngine,
   DesktopError,
   IMPLEMENTED_ENGINES,
-  requirePage,
+  requirePlaywright,
   type EngineKind,
 } from "../engine/index.js";
 import type { FulfilScope } from "../page/fulfil-policy.js";
@@ -50,9 +50,15 @@ export function seedsOf(
   storageState: unknown,
   authState: string | undefined,
   hars: string[] | undefined,
-): { storageState: boolean; authState: boolean; hars: boolean } {
+): {
+  storageState: boolean;
+  storageStatePath: boolean;
+  authState: boolean;
+  hars: boolean;
+} {
   return {
     storageState: storageState !== undefined,
+    storageStatePath: typeof storageState === "string",
     authState: authState !== undefined,
     hars: (hars?.length ?? 0) > 0,
   };
@@ -130,7 +136,7 @@ export async function formatListSessionRow(
   let pages: number | null = null;
   if (alive) {
     try {
-      pages = requirePage(e.session).context().pages().length;
+      pages = requirePlaywright(e.session).context.pages().length;
     } catch {
       pages = null;
     }

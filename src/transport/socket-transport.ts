@@ -53,8 +53,14 @@ export class SocketTransport implements Transport {
   public onmessage?: (message: JSONRPCMessage) => void;
 
   constructor(socket: Duplex, opts: { maxMessageBytes?: number } = {}) {
+    const maxMessageBytes = opts.maxMessageBytes ?? MAX_SOCKET_MESSAGE_BYTES;
+    if (!Number.isSafeInteger(maxMessageBytes) || maxMessageBytes <= 0) {
+      throw new RangeError(
+        `SocketTransport: maxMessageBytes must be a positive integer (got ${String(maxMessageBytes)})`,
+      );
+    }
     this._socket = socket;
-    this._maxMessageBytes = opts.maxMessageBytes ?? MAX_SOCKET_MESSAGE_BYTES;
+    this._maxMessageBytes = maxMessageBytes;
     this._readBuffer = new ReadBuffer({
       maxBufferSize: this._maxMessageBytes + READ_BUFFER_SLACK_BYTES,
     });
@@ -89,15 +95,27 @@ export class SocketTransport implements Transport {
     this._socket.removeListener("error", this._onError);
     this._socket.removeListener("close", this._onClose);
     this._readBuffer.clear();
+    this._pendingBytes = 0;
     await new Promise<void>((resolve) => {
       if (this._socket.destroyed) return resolve();
-      this._socket.end(() => resolve());
+      let settled = false;
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        this._socket.removeListener("close", done);
+        this._socket.removeListener("error", done);
+        resolve();
+      };
+      this._socket.once("close", done);
+      this._socket.once("error", done);
+      this._socket.end(done);
     });
     this.onclose?.();
   }
 
-  private _onData = (chunk: Buffer): void => {
-    if (this._overLimit(chunk)) {
+  private _onData = (chunk: Buffer | string): void => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (this._overLimit(buf)) {
       this._closeWithError(
         `SocketTransport: an incoming message is over the ${this._maxMessageBytes}-byte limit; closing the connection`,
       );
@@ -106,7 +124,7 @@ export class SocketTransport implements Transport {
     // This runs inside the socket's `data` event, where a throw would be an uncaught
     // exception for the whole process. Anything that goes wrong closes this connection.
     try {
-      this._appendByLine(chunk);
+      this._appendByLine(buf);
     } catch (err) {
       const why = err instanceof Error ? err.message : String(err);
       this._closeWithError(`SocketTransport: could not read an incoming message (${why})`);
@@ -152,6 +170,8 @@ export class SocketTransport implements Transport {
     if (this._closed) return;
     this._closed = true;
     this._socket.removeListener("data", this._onData);
+    this._socket.on("error", () => undefined);
+    this._socket.removeListener("error", this._onError);
     this._socket.removeListener("close", this._onClose);
     this._readBuffer.clear();
     this._pendingBytes = 0;
@@ -161,7 +181,11 @@ export class SocketTransport implements Transport {
     } catch {
       // A listener that throws must not turn a closed connection into an uncaught exception.
     }
-    this.onclose?.();
+    try {
+      this.onclose?.();
+    } catch {
+      // Same: a throwing close listener must not escape the data event.
+    }
   }
 
   private _onError = (err: Error): void => {
@@ -171,7 +195,11 @@ export class SocketTransport implements Transport {
   private _onClose = (): void => {
     if (this._closed) return;
     this._closed = true;
+    this._socket.removeListener("data", this._onData);
+    this._socket.removeListener("error", this._onError);
+    this._socket.removeListener("close", this._onClose);
     this._readBuffer.clear();
+    this._pendingBytes = 0;
     this.onclose?.();
   };
 

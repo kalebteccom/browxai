@@ -10,7 +10,7 @@
 // world-writable.
 
 import { createHash, timingSafeEqual } from "node:crypto";
-import { createReadStream, lstatSync, statSync } from "node:fs";
+import { createReadStream, lstatSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import {
   HELPER_PINS,
@@ -18,17 +18,78 @@ import {
   pinFor,
   type DesktopHelperTarget,
   type HelperPin,
+  type HelperPinSigner,
 } from "../../../util/helper-pins-data.js";
 import { DesktopError, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
+import {
+  isValidWindowsAclPath,
+  verifyWindowsPathAndParentAcl,
+  type WindowsAclDeps,
+} from "./helper-windows-acl.js";
 
-export { HELPER_PINS, helperTargetFor, pinFor, type DesktopHelperTarget, type HelperPin };
+export {
+  HELPER_PINS,
+  helperTargetFor,
+  pinFor,
+  type DesktopHelperTarget,
+  type HelperPin,
+  type HelperPinSigner,
+};
 
 /** Environment-only helper binary override for development and CI (Linux only). */
 export const HELPER_PATH_ENV = "BROWX_DESKTOP_HELPER_PATH";
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const STRICT_SHA256_THUMBPRINT_RE = /^[0-9a-fA-F]{64}$/;
 
-/** Validate a pin's URL (HTTPS only), SHA-256 hex format and positive byte size. */
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function assertValidPinSigner(signer: HelperPinSigner): void {
+  if (typeof signer !== "object" || signer === null) {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.helperInvalidPin,
+      "helper pin signer must be an object when present.",
+    );
+  }
+  if (
+    typeof signer.subject !== "string" ||
+    signer.subject.trim().length === 0 ||
+    hasControlChar(signer.subject)
+  ) {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.helperInvalidPin,
+      "helper pin signer subject must be a non-empty string without control characters.",
+    );
+  }
+  if (!Array.isArray(signer.thumbprints) || signer.thumbprints.length === 0) {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.helperInvalidPin,
+      "helper pin signer thumbprints must be a non-empty array of SHA-256 hex strings.",
+    );
+  }
+  for (const thumbprint of signer.thumbprints) {
+    if (typeof thumbprint !== "string" || !STRICT_SHA256_THUMBPRINT_RE.test(thumbprint)) {
+      throw new DesktopError(
+        DESKTOP_EXTRA_CODES.helperInvalidPin,
+        "helper pin signer thumbprint must be 64 hexadecimal characters (SHA-256).",
+      );
+    }
+  }
+  if (signer.requireTimestamp !== undefined && typeof signer.requireTimestamp !== "boolean") {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.helperInvalidPin,
+      "helper pin signer requireTimestamp must be a boolean when present.",
+    );
+  }
+}
+
+/** Validate a pin's URL (HTTPS only), SHA-256 hex format, positive byte size, and optional signer. */
 export function assertValidPin(pin: HelperPin): void {
   let parsed: URL;
   try {
@@ -56,6 +117,9 @@ export function assertValidPin(pin: HelperPin): void {
       DESKTOP_EXTRA_CODES.helperInvalidPin,
       `helper pin bytes must be a positive integer, got ${String(pin.bytes)}.`,
     );
+  }
+  if (pin.signer !== undefined) {
+    assertValidPinSigner(pin.signer);
   }
 }
 
@@ -115,12 +179,15 @@ export async function verifyHelperDigest(filePath: string, pin: HelperPin): Prom
 export interface OverrideCheckContext {
   platform: NodeJS.Platform;
   uid: number | undefined;
+  env?: Readonly<Record<string, string | undefined>>;
+  windowsAcl?: WindowsAclDeps;
 }
 
 /**
  * Validate `BROWX_DESKTOP_HELPER_PATH` for development and CI: must be an
- * absolute path to an existing regular file, and on POSIX neither the file nor
- * its parent directory may be group- or world-writable.
+ * absolute path to an existing regular file, and neither the file nor its
+ * parent directory may be writable by other users (POSIX mode/owner checks on
+ * Linux/macOS, NTFS ACL checks on Windows).
  */
 export function assertSafeHelperOverride(filePath: string, ctx: OverrideCheckContext): string {
   const trimmed = filePath.trim();
@@ -130,19 +197,42 @@ export function assertSafeHelperOverride(filePath: string, ctx: OverrideCheckCon
       `${HELPER_PATH_ENV} must be an absolute path, got "${trimmed}".`,
     );
   }
+  if (ctx.platform === "win32" && !isValidWindowsAclPath(trimmed)) {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.helperUnsafePath,
+      `${HELPER_PATH_ENV} must be a valid absolute Windows file path (windows-acl-invalid-path).`,
+      { aclCode: "windows-acl-invalid-path" },
+    );
+  }
   let st;
   try {
-    st = statSync(trimmed);
+    st = lstatSync(trimmed);
   } catch {
     throw new DesktopError(
       DESKTOP_EXTRA_CODES.helperUnsafePath,
       `${HELPER_PATH_ENV} does not exist: ${trimmed}.`,
     );
   }
-  if (!st.isFile()) {
+  if (st.isSymbolicLink() || !st.isFile()) {
     throw new DesktopError(
       DESKTOP_EXTRA_CODES.helperUnsafePath,
-      `${HELPER_PATH_ENV} must point to a regular file: ${trimmed}.`,
+      `${HELPER_PATH_ENV} must point to a regular file, not a symlink: ${trimmed}.`,
+    );
+  }
+  const parent = dirname(trimmed);
+  let pst;
+  try {
+    pst = lstatSync(parent);
+  } catch {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.helperUnsafePath,
+      `parent directory of ${HELPER_PATH_ENV} does not exist: ${parent}.`,
+    );
+  }
+  if (pst.isSymbolicLink() || !pst.isDirectory()) {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.helperUnsafePath,
+      `parent directory of ${HELPER_PATH_ENV} must be a real directory, not a symlink: ${parent}.`,
     );
   }
   if (ctx.platform !== "win32") {
@@ -158,13 +248,21 @@ export function assertSafeHelperOverride(filePath: string, ctx: OverrideCheckCon
         `${HELPER_PATH_ENV} (${trimmed}) is writable by group or others. Run: chmod go-w ${trimmed}`,
       );
     }
-    const parent = dirname(trimmed);
-    const pst = statSync(parent);
     if ((pst.mode & 0o022) !== 0) {
       throw new DesktopError(
         DESKTOP_EXTRA_CODES.helperUnsafePath,
         `parent directory of ${HELPER_PATH_ENV} (${parent}) is writable by group or others.`,
       );
+    }
+  } else {
+    const acl = verifyWindowsPathAndParentAcl(trimmed, "helper binary", "parent directory", {
+      env: ctx.env,
+      ...ctx.windowsAcl,
+    });
+    if (!acl.ok) {
+      throw new DesktopError(DESKTOP_EXTRA_CODES.helperUnsafePath, acl.reason, {
+        aclCode: acl.code,
+      });
     }
   }
   return trimmed;

@@ -27,10 +27,10 @@
 //   - **Capability split.** `artifact_save` → `action` (writes a file).
 //     `artifact_get` / `artifact_list` → `read`.
 
-import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { ensurePrivateDir, writePrivateFile } from "../util/private-write.js";
-import { assertWriteStaysInside } from "../util/workspace.js";
+import { assertWriteStaysInside, staysInsideRealRoot } from "../util/workspace.js";
 import { assertSafeName } from "./storage.js";
 
 /** Max number of artifacts kept per session. Oldest-write evicted past this. */
@@ -51,13 +51,16 @@ export interface ArtifactInfo {
 
 /** Per-session artifact registry. One instance per SessionEntry. */
 export class ArtifactsRegistry {
-  constructor(
-    /** Per-session storage dir: `$BROWX_WORKSPACE/.artifacts/<sessionId>/`. */
-    readonly storageDir: string,
-    /** The workspace root, when known. A save then checks the real path of the
-     *  file stays inside it. */
-    readonly workspaceRoot?: string,
-  ) {}
+  /** Per-session storage dir: `$BROWX_WORKSPACE/.artifacts/<sessionId>/`. */
+  readonly storageDir: string;
+  /** The workspace root, when known. A save then checks the real path of the
+   *  file stays inside it. */
+  readonly workspaceRoot?: string;
+
+  constructor(storageDir: string, workspaceRoot?: string) {
+    this.storageDir = storageDir;
+    this.workspaceRoot = workspaceRoot;
+  }
 
   /** Resolve + workspace-escape-check the on-disk path for a name. The name
    *  is asserted via `assertSafeName` first (no separators / no `..` — the
@@ -90,11 +93,22 @@ export class ArtifactsRegistry {
     // `dest` is the asserted-safe-name joined to that storageDir, with the
     // workspace-escape re-check in `pathFor`.
     if (this.workspaceRoot) assertWriteStaysInside(this.workspaceRoot, dest, "artifact_save");
+    const byteLength = Buffer.byteLength(content, encoding);
+    if (byteLength > ARTIFACT_MAX_BYTES) {
+      throw new Error(
+        `artifact_save: artifact "${name}" is ${byteLength} bytes, exceeding the per-session byte limit of ${ARTIFACT_MAX_BYTES} (ARTIFACT_MAX_BYTES)`,
+      );
+    }
+    const buf =
+      encoding === "base64" ? Buffer.from(content, "base64") : Buffer.from(content, "utf8");
+    if (buf.length > ARTIFACT_MAX_BYTES) {
+      throw new Error(
+        `artifact_save: artifact "${name}" is ${buf.length} bytes, exceeding the per-session byte limit of ${ARTIFACT_MAX_BYTES} (ARTIFACT_MAX_BYTES)`,
+      );
+    }
     // An artifact can hold anything the session saw, so the directory is 0700
     // and the file 0600.
     ensurePrivateDir(this.storageDir);
-    const buf =
-      encoding === "base64" ? Buffer.from(content, "base64") : Buffer.from(content, "utf8");
     // workspace.sub-rooted by construction (see comment above).
     writePrivateFile(dest, buf);
     this.enforceCaps();
@@ -109,13 +123,28 @@ export class ArtifactsRegistry {
     encoding: ArtifactEncoding = "utf8",
   ): { content: string; size: number; mtime: string; encoding: ArtifactEncoding } {
     const dest = this.pathFor(name);
-    if (!existsSync(dest)) {
+    if (this.workspaceRoot && !staysInsideRealRoot(this.workspaceRoot, dest)) {
+      throw new Error(
+        `artifact_get: refusing to read "${dest}": it resolves through a link to a path outside $BROWX_WORKSPACE.`,
+      );
+    }
+    let st;
+    try {
+      st = lstatSync(dest);
+    } catch {
       throw new Error(
         `artifact_get: no artifact "${name}" in this session. Call artifact_save({ name, content }) first.`,
       );
     }
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`artifact_get: refusing to read "${dest}": it is not a regular file.`);
+    }
+    if (st.size > ARTIFACT_MAX_BYTES) {
+      throw new Error(
+        `artifact_get: artifact "${name}" (${st.size} bytes) exceeds the ${ARTIFACT_MAX_BYTES}-byte limit.`,
+      );
+    }
     const buf = readFileSync(dest);
-    const st = statSync(dest);
     return {
       content: encoding === "base64" ? buf.toString("base64") : buf.toString("utf8"),
       size: st.size,
@@ -125,14 +154,15 @@ export class ArtifactsRegistry {
   }
 
   /** Enumerate every artifact in this session (sorted by name asc).
-   *  Read-only; never throws on a single bad entry — skip unreadable. */
+   *  Read-only; never throws on a single bad entry - skip unreadable. */
   list(): ArtifactInfo[] {
     if (!existsSync(this.storageDir)) return [];
+    if (this.workspaceRoot && !staysInsideRealRoot(this.workspaceRoot, this.storageDir)) return [];
     const out: ArtifactInfo[] = [];
     for (const entry of readdirSync(this.storageDir)) {
       const p = join(this.storageDir, entry);
       try {
-        const st = statSync(p);
+        const st = lstatSync(p);
         if (!st.isFile()) continue;
         out.push({ name: entry, size: st.size, mtime: new Date(st.mtimeMs).toISOString() });
       } catch {
@@ -143,10 +173,11 @@ export class ArtifactsRegistry {
   }
 
   /** Best-effort wipe of the entire storage dir. Called on session
-   *  teardown — every artifact written during the session is removed.
+   *  teardown - every artifact written during the session is removed.
    *  Idempotent; ignores missing-dir. */
   clear(): void {
     try {
+      if (this.workspaceRoot && !staysInsideRealRoot(this.workspaceRoot, this.storageDir)) return;
       if (existsSync(this.storageDir)) rmSync(this.storageDir, { recursive: true, force: true });
     } catch {
       /* best-effort cleanup */
@@ -182,7 +213,7 @@ export class ArtifactsRegistry {
     for (const name of readdirSync(this.storageDir)) {
       const p = join(this.storageDir, name);
       try {
-        const st = statSync(p);
+        const st = lstatSync(p);
         if (!st.isFile()) continue;
         out.push({ path: p, size: st.size, mtimeMs: st.mtimeMs });
       } catch {

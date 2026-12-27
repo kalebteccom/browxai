@@ -95,6 +95,14 @@ export class IosDeviceDriver implements NativeDriver {
     });
   }
 
+  assertInputCapacity(count: number): void {
+    this.fence.limits.check("input", count);
+  }
+
+  clearValue(elementId: string): Promise<void> {
+    return this.input(() => this.inner.clearValue(elementId));
+  }
+
   setValue(elementId: string, text: string): Promise<void> {
     return this.input(() => this.inner.setValue(elementId, text));
   }

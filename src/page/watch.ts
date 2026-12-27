@@ -49,89 +49,141 @@ export interface WatchResult {
 const MAX_DURATION_MS = 60_000;
 const DEFAULT_SAMPLE_MS = 250;
 
+interface SeenRegion {
+  role: string;
+  name?: string;
+  firstMs: number;
+  lastMs: number;
+}
+
+function clampWatchOptions(opts: { durationMs: number; sampleMs?: number }): {
+  durationMs: number;
+  sampleMs: number;
+} {
+  const rawDuration = Number.isFinite(opts.durationMs) ? opts.durationMs : 1;
+  const durationMs = Math.min(Math.max(rawDuration, 1), MAX_DURATION_MS);
+  const rawSample =
+    opts.sampleMs !== undefined && Number.isFinite(opts.sampleMs)
+      ? opts.sampleMs
+      : DEFAULT_SAMPLE_MS;
+  return { durationMs, sampleMs: Math.max(rawSample, 50) };
+}
+
+async function sampleOnce(
+  ctx: ActionContext,
+  seen: Map<string, SeenRegion>,
+  tStart: number,
+): Promise<boolean> {
+  const tree = await ctx.refs
+    .sample(() => ctx.snapshot.a11yTree(ctx.refs, ctx.testAttributes, textCutFor(ctx.secrets)))
+    .catch(() => null);
+  if (!tree) return false;
+  const nowMs = Date.now() - tStart;
+  for (const { node } of walk(tree)) {
+    if (!WATCHED_ROLES.has(node.role)) continue;
+    const rec = seen.get(node.ref);
+    if (rec) {
+      rec.lastMs = nowMs;
+    } else {
+      seen.set(node.ref, { role: node.role, name: node.name, firstMs: nowMs, lastMs: nowMs });
+    }
+  }
+  return true;
+}
+
+async function runWatchLoop(
+  ctx: ActionContext,
+  durationMs: number,
+  sampleMs: number,
+  tStart: number,
+): Promise<{ seen: Map<string, SeenRegion>; samples: number; endMs: number }> {
+  const seen = new Map<string, SeenRegion>();
+  let samples = 0;
+  if (await sampleOnce(ctx, seen, tStart)) samples++;
+  // bound: loop terminates once elapsed time reaches durationMs (capped at MAX_DURATION_MS).
+  for (;;) {
+    const remaining = durationMs - (Date.now() - tStart);
+    if (remaining <= 0) break;
+    await new Promise((r) => setTimeout(r, Math.min(sampleMs, remaining)));
+    if (await sampleOnce(ctx, seen, tStart)) samples++;
+  }
+  return { seen, samples, endMs: Date.now() - tStart };
+}
+
+function buildWatchedRegions(
+  seen: Map<string, SeenRegion>,
+  endMs: number,
+  sampleMs: number,
+): WatchedRegion[] {
+  // A region "disappeared" if its last sighting was more than ~1.5 sample
+  // intervals before the final sample (i.e. it wasn't in the last sample).
+  const staleCut = endMs - sampleMs * 1.5;
+  const regions: WatchedRegion[] = [];
+  for (const [ref, r] of seen.entries()) {
+    regions.push({
+      role: r.role,
+      name: r.name,
+      ref,
+      appearedAtMs: r.firstMs,
+      disappearedAtMs: r.lastMs < staleCut ? r.lastMs : null,
+    });
+  }
+  return regions;
+}
+
 export async function watchWindow(
   ctx: ActionContext,
   opts: { durationMs: number; sampleMs?: number },
 ): Promise<WatchResult> {
-  const durationMs = Math.min(Math.max(opts.durationMs, 1), MAX_DURATION_MS);
-  const sampleMs = Math.max(opts.sampleMs ?? DEFAULT_SAMPLE_MS, 50);
+  const { durationMs, sampleMs } = clampWatchOptions(opts);
   const tStart = Date.now();
 
   // Thread the session's secrets registry (when capability `secrets` is
   // active and the registry exists on the action context) so the network
   // tap's literal-value sanitisation runs over URLs / mutation
-  // responseShape keys during the watch window — same chokepoint the
-  // action-window tap uses.
+  // responseShape keys during the watch window.
   // The per-action network tap comes from the engine's substrate:
-  // chromium → the CDP NetworkTap; firefox/webkit → the Playwright context-event
+  // chromium uses the CDP NetworkTap; firefox/webkit use the Playwright context-event
   // tap. Same close shape on every engine, so the watch result is engine-blind.
   const net = ctx.network ? ctx.network.openActionTap() : null;
-  if (net) await net.open();
-
-  // ref → tracking record across samples.
-  const seen = new Map<string, { role: string; name?: string; firstMs: number; lastMs: number }>();
-  let samples = 0;
-
-  const sampleOnce = async (): Promise<void> => {
-    const tree = await ctx.refs
-      .sample(() => ctx.snapshot.a11yTree(ctx.refs, ctx.testAttributes, textCutFor(ctx.secrets)))
-      .catch(() => null);
-    if (!tree) return;
-    const nowMs = Date.now() - tStart;
-    samples++;
-    for (const { node } of walk(tree)) {
-      if (!WATCHED_ROLES.has(node.role)) continue;
-      const rec = seen.get(node.ref);
-      if (rec) {
-        rec.lastMs = nowMs;
-      } else {
-        seen.set(node.ref, { role: node.role, name: node.name, firstMs: nowMs, lastMs: nowMs });
-      }
-    }
+  let tapOpen = false;
+  let network: Omit<WindowNetwork, "mutations"> = {
+    summary: { total: 0, byType: {}, failed: 0 },
+    requests: [],
   };
-
-  await sampleOnce();
-  while (Date.now() - tStart < durationMs) {
-    await new Promise((r) => setTimeout(r, sampleMs));
-    await sampleOnce();
-  }
-  const endMs = Date.now() - tStart;
-
-  const network: Omit<WindowNetwork, "mutations"> = net
-    ? await net.close()
-    : { summary: { total: 0, byType: {}, failed: 0 }, requests: [] };
-  const errors = ctx.console.errorsSince(tStart);
-  const pageErrors = ctx.console.pageErrorsSince(tStart);
-  const warnings = ctx.console.warningCountSince(tStart);
-  const wsFrames = ctx.ws ? ctx.ws.since(tStart, 100) : [];
-
-  // A region "disappeared" if its last sighting was more than ~1.5 sample
-  // intervals before the final sample (i.e. it wasn't in the last sample).
-  const staleCut = endMs - sampleMs * 1.5;
-  const regions: WatchedRegion[] = [...seen.values()].map((r) => ({
-    role: r.role,
-    name: r.name,
-    ref: "",
-    appearedAtMs: r.firstMs,
-    disappearedAtMs: r.lastMs < staleCut ? r.lastMs : null,
-  }));
-  // attach refs back (Map key is the ref)
-  let i = 0;
-  for (const ref of seen.keys()) {
-    regions[i]!.ref = ref;
-    i++;
+  let seen = new Map<string, SeenRegion>();
+  let samples = 0;
+  let endMs = 0;
+  try {
+    if (net) {
+      await net.open();
+      tapOpen = true;
+    }
+    ({ seen, samples, endMs } = await runWatchLoop(ctx, durationMs, sampleMs, tStart));
+    if (net && tapOpen) {
+      tapOpen = false;
+      network = await net.close();
+    }
+  } finally {
+    if (net && tapOpen) {
+      await net.close().catch(() => undefined);
+    }
   }
 
   return {
     durationMs,
     samples,
-    regions,
-    console: { errors, warnings, pageErrors },
+    regions: buildWatchedRegions(seen, endMs, sampleMs),
+    console: {
+      errors: ctx.console.errorsSince(tStart),
+      warnings: ctx.console.warningCountSince(tStart),
+      pageErrors: ctx.console.pageErrorsSince(tStart),
+    },
     network: {
       summary: network.summary,
       requests: network.requests,
       ...(network.dropped ? { dropped: network.dropped } : {}),
     },
-    wsFrames,
+    wsFrames: ctx.ws ? ctx.ws.since(tStart, 100) : [],
   };
 }

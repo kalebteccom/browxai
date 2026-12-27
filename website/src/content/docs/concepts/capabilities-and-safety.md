@@ -99,10 +99,14 @@ Off by default, each opted in deliberately:
   which install and launch apps on an emulator or simulator and drive OS-level
   input. `open_session` checks it before anything boots.
 - `native-desktop` gates the three desktop-app engines, `macos-app`,
-  `windows-app` and `linux-app`, and the five `desktop_*` tools. A session also
-  needs the app on `BROWX_DESKTOP_APPS`. The macOS helper ships inside
-  `Browxai.app` and needs macOS 14 or later. No Windows or Linux helper is
-  published yet, so sessions on those two engines refuse.
+  `windows-app` and `linux-app`, and the five `desktop_*` tools. The macOS
+  helper ships inside `Browxai.app` and needs macOS 14 or later. With
+  `Browxai.app` running, every non-blocked desktop app asks you first (with
+  Touch ID or your Mac password) unless you add it to **Apps that open without
+  asking**; on headless or CLI servers without the app channel, list allowed
+  apps in `BROWX_DESKTOP_APPS` and blocked apps in `BROWX_DESKTOP_PERMABAN`. No
+  Windows or Linux helper binary is published yet, so sessions on those two
+  engines refuse until signed helpers ship.
 - `native-secrets` lets a `fill` on `ios-app` or `android-app` take a
   registered `<NAME>` alias for a verified password field, so the agent never
   sees the password. It needs `secrets` and `native-device`, a name listed in
@@ -150,20 +154,53 @@ The origin policy is defense in depth and carries no hard guarantee. The
 [threat model](/security/threat-model/) is explicit about where the real
 boundaries are.
 
+## Desktop app permissions in `Browxai.app`
+
+When you turn on `native-desktop` in `Browxai.app` on a Mac, agents can ask to
+use any installed app that is not blocked:
+
+- **Ask first by default.** Whenever an app is not on **Apps that open without
+  asking**, Browxai shows a native prompt naming the app and who signed it
+  (Apple, a named developer, or unsigned). Deny is the default button, and Allow
+  always requires Touch ID, Apple Watch, or your Mac login password.
+- **Apps that open without asking.** Checking **Don't ask again for `<app>`** on
+  a prompt, or adding a signed app in Browxai's Capabilities pane, saves it to
+  **Apps that open without asking** (sealed in `daemon-settings.json` with a
+  login Keychain key). Agents then open that app without asking and without
+  Touch ID until you remove it. That holds for browsers, terminals, and password
+  managers too: saved entries do not expire, and Browxai notes every use of a
+  saved broad-access app in the menu bar, in a passive macOS notification, and
+  in the daemon log. Unsigned apps never get the checkbox.
+- **Blocked apps and built-in safety blocks.** Apps you add to **Blocked apps**
+  (or `BROWX_DESKTOP_PERMABAN`) never open for an agent and never prompt, even
+  if they are also listed in the environment. Browxai's own windows, System
+  Settings, and macOS security and authentication screens are always blocked and
+  cannot be removed.
+- **Headless and CLI servers.** Without `Browxai.app` hosting the approval
+  channel, unlisted desktop apps refuse (`desktop-app-needs-person` or
+  `desktop-app-high-reach`). Configure `BROWX_DESKTOP_APPS`, `BROWX_DESKTOP_APP`,
+  and `BROWX_DESKTOP_PERMABAN` in the server's environment.
+
 ## Confirmation hooks
 
 Sensitive actions can route through a human confirmation before they dispatch.
-The `confirmRequired` set selects which policy hooks ask first. Three hooks
-fire, all on by default: `navigate_off_allowlist`, `byob_action`, and
-`native_device_app`, which acts only when an `ios-app` session drives a real
-iPhone and asks before each launch or install of an app off the phone's app
-list. The names `file_download` and `file_upload` are accepted but reserved: no tool
-consults them yet. A hook that fires routes through
+The `confirmRequired` set selects which policy hooks ask first. Four hooks
+fire, all on by default: `navigate_off_allowlist`, `byob_action`,
+`native_device_app` (which acts when an `ios-app` session drives a real iPhone
+or an `android-app` session drives a physical Android device and asks before
+each launch or install of an app off the phone's app list), and
+`native_desktop_app` (which acts on desktop-app sessions for any app not on
+**Apps that open without asking** or any high-reach app listed only in
+`BROWX_DESKTOP_APPS`). The names `file_download` and `file_upload` are accepted
+but reserved: no tool consults them yet. When `Browxai.app` hosts the operator
+channel, these prompts appear as native macOS alerts (and desktop app prompts
+require Touch ID or your login password). Otherwise, browser hooks route through
 the `await_human` mechanism, which is human-paced and hard-capped so it can
 never wait forever. The human answers from DevTools in the console context the
 prompt names, a per-session isolated world the page's own scripts cannot reach,
-so a page cannot approve an action for the human. On engines without CDP there is no such
-world, and the hooks fail closed.
+so a page cannot approve an action for the human. On engines without CDP (and on
+desktop engines without an operator channel) there is no such world, and the
+hooks fail closed.
 
 ## The anti-wedge deadline
 

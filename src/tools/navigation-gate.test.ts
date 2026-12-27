@@ -223,7 +223,10 @@ function stubHost(opts: StubOpts = {}): Stub {
   const entry = {
     id: "s1",
     refs: {},
-    session: { engine: "stub", ...(page ? { page: () => page } : {}) },
+    session: {
+      engine: "stub",
+      ...(page ? { playwright: () => ({ page, context: {} }) } : {}),
+    },
     ...(opts.egress ? { egress: opts.egress } : {}),
   };
   const host = {

@@ -14,9 +14,13 @@
 // module, the gate stays green, and the test activates and goes green in P1 the
 // moment registry.ts lands.
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import type { EngineCapabilities, EngineKind } from "../../src/engine/index.js";
 import type { BrowserSession } from "../../src/session/types.js";
+import { readArtifact } from "../../src/replay/artifact.js";
 import { createServer } from "../../src/server.js";
 
 // A 6th engine that exists ONLY in this test file. If adding it required editing
@@ -54,10 +58,10 @@ class InMemoryBrowserSession implements BrowserSession {
     subInterfaces: new Set(["lifecycle", "navigation", "snapshot", "input", "element"]),
     deep: false, // no CDP — proves the gate refuses deep tools without a per-engine edit
   };
-  // No `page`, no `cdp`, no `safari`. Every read the contract drives goes through
-  // the engine's in-memory substrates (see _synthetic-engine.ts); requireCdp()
-  // and requirePage() both structured-refuse, and the declaration above is the
-  // single oracle for both.
+  // No `page`, no `playwright`, no `cdp`, no `safari`. Every read the contract
+  // drives goes through the engine's in-memory substrates (see
+  // _synthetic-engine.ts); requireCdp() and requirePlaywright() both
+  // structured-refuse, and the declaration above is the single oracle for both.
   async close(): Promise<void> {}
 }
 
@@ -68,7 +72,8 @@ describe("L1 — a new engine adapter plugs in with zero core edits", () => {
   it("registers via registerEngine and drives navigate/snapshot/find/click", async () => {
     // Dynamic import: resolves only when this test runs (P1), never at P0 collection.
     const { registerEngine } = await import("../../src/engine/registry.js"); // lands D1/P1
-    const { inMemorySubstrateBundle, SYNTHETIC_TITLE } = await import("./_synthetic-engine.js"); // lands with P1
+    const { inMemorySubstrateBundle, SYNTHETIC_TITLE, SYNTHETIC_CONSOLE_LINE, emitSyntheticEvent } =
+      await import("./_synthetic-engine.js"); // lands with P1
 
     // The ONE line that adds an engine. No edit to managed.ts / incognito.ts /
     // byob.ts / session-registry.ts / host-build.ts. This is the documented
@@ -137,28 +142,12 @@ describe("L1 — a new engine adapter plugs in with zero core edits", () => {
         .text as string,
     );
     expect(texted.ok, "verify_text reads the element's text through the port").toBe(true);
-    // `verify_count` is the one of RFC 0009's three P2 tools that does NOT run
-    // here yet, and the reason is not the element port. Its handler passes
-    // `requireCdp(e.session)` as an eager argument, so a `deep:false` engine
-    // fails before the selector count is reached — even though the selector path
-    // goes straight to `ElementSubstrate.count` and the CDP handle is used only by
-    // the `text:` branch, which walks the a11y tree.
-    //
-    // Making that argument lazy would turn a `source:"browxai"` failure into a
-    // real count on firefox and webkit, which is a live behaviour change on a
-    // shipped Playwright engine, so it is not this refactor's to make. Pinned so
-    // the gap is a documented fact and whoever makes the handle lazy is told to
-    // flip this assertion in the same commit.
+    // `verify_count` by selector goes straight to `ElementSubstrate.count`, so it
+    // runs here too. Only its `text:` branch needs CDP, to walk the a11y tree.
     const counted = JSON.parse(
       (await server.handlers.verify_count({ selector: "button", n: 1 })).content[0]!.text as string,
-    ) as { ok: boolean; failure?: { source: string; actual: string } };
-    expect(counted.ok).toBe(false);
-    expect(counted.failure?.source).toBe("browxai");
-    expect(
-      counted.failure?.actual,
-      "verify_count now fails for a reason OTHER than the eager requireCdp — if the " +
-        "handle was made lazy, this tool runs Page-free and this case should assert ok:true",
-    ).toMatch(/CDP/i);
+    ) as { ok: boolean };
+    expect(counted.ok, "verify_count by selector must run Page-free").toBe(true);
 
     // RFC 0009 P3's row of the enforcement table: the Page-free engine drives
     // `scroll` and `gesture_swipe`. Scroll already ran here — it is an
@@ -184,11 +173,122 @@ describe("L1 — a new engine adapter plugs in with zero core edits", () => {
     expect(swiped.ok).toBe(true);
     expect(swiped.steps, "the swipe reports the substrate's own evidence body").toBe(2);
 
-    // deep:false ⇒ a CDP-hard tool structured-refuses, no per-engine gate edit.
+    // RFC 0009 P4's row of the enforcement table: the Page-free engine drives
+    // `console_read` through `EventSubstrate` with `postWire: () => {}`.
+    emitSyntheticEvent({ kind: "console", level: "info", text: SYNTHETIC_CONSOLE_LINE });
+    const consoleRows = JSON.parse(
+      (await server.handlers.console_read({})).content[0]!.text as string,
+    ) as Array<{ type: string; text: string }>;
+    expect(
+      consoleRows.some((r) => r.type === "info" && r.text === SYNTHETIC_CONSOLE_LINE),
+      "console_read must receive events through EventSubstrate on a Page-free engine",
+    ).toBe(true);
+
+    // RFC 0009 P5's row of the enforcement table: `page()` is gone from
+    // BrowserSession, the synthetic engine declares no `"page"` sub-interface
+    // and carries no `playwright()` handle, and drives the remaining Page-free
+    // core navigation/action/gesture verbs cleanly while Playwright-only tools
+    // refuse structurally.
+    const syntheticSess = new InMemoryBrowserSession();
+    expect("page" in syntheticSess).toBe(false);
+    expect("playwright" in syntheticSess).toBe(false);
+    for (const [tool, args] of [
+      ["go_back", {}],
+      ["go_forward", {}],
+      ["hover", { ref }],
+      ["fill", { ref, value: "hello" }],
+      ["press", { key: "Enter" }],
+      ["set_viewport", { width: 1024, height: 768 }],
+      ["wait_for", { text: "Submit" }],
+      ["gesture_pinch", { coords: { x: 50, y: 50 }, scale: 1.5, steps: 2 }],
+    ] as const) {
+      const res = JSON.parse((await server.handlers[tool](args)).content[0]!.text as string) as {
+        ok: boolean;
+        error?: string;
+      };
+      expect(res.ok, `${tool} must run Page-free on a synthetic engine`).toBe(true);
+    }
+    for (const [tool, args] of [
+      ["frames_list", {}],
+      ["fill_form", { fields: [{ ref, value: "hello" }] }],
+    ] as const) {
+      const refBody = JSON.parse(
+        (await server.handlers[tool](args)).content[0]!.text as string,
+      ) as { ok: boolean; engine?: string; hint?: string };
+      expect(
+        { ok: refBody.ok, engine: refBody.engine, hasHint: typeof refBody.hint === "string" },
+        `${tool} must structurally refuse on a Page-free engine instead of throwing`,
+      ).toEqual({ ok: false, engine: SYNTH, hasHint: true });
+    }
+
+    // deep:false => a CDP-hard tool structured-refuses, no per-engine gate edit.
     const refusal = JSON.parse(
       (await server.handlers.perf_start({}).then((r) => r.content[0] as { text: string })).text,
     );
     expect(refusal.ok).toBe(false);
     expect(refusal.error).toMatch(/not supported on the "synthetic" engine/);
+    await server.handlers.close_session({ session: "synth-a" });
+  });
+
+  it("records a .browx replay archive with a console stream through EventSubstrate (RFC 0009 P4)", async () => {
+    const { SYNTHETIC_CONSOLE_LINE, emitSyntheticEvent } = await import("./_synthetic-engine.js");
+    const wsRoot = mkdtempSync(join(tmpdir(), "browx-ocp-replay-"));
+    const prevWs = process.env.BROWX_WORKSPACE;
+    const prevCaps = process.env.BROWX_CAPABILITIES;
+    process.env.BROWX_WORKSPACE = wsRoot;
+    process.env.BROWX_CAPABILITIES = "read,navigation,action,human,replay";
+    try {
+      const server = await createServer({ headless: true, browserType: SYNTH });
+      await server.handlers.open_session({ session: "synth-replay" });
+      const started = JSON.parse(
+        (
+          await server.handlers.start_recording({
+            flowName: "synth-p4-replay",
+            session: "synth-replay",
+            replay: { tier: "replay" },
+          })
+        ).content[0]!.text as string,
+      ) as { replay?: { ok: boolean; path: string } };
+      expect(started.replay?.ok).toBe(true);
+
+      emitSyntheticEvent({ kind: "console", level: "warn", text: SYNTHETIC_CONSOLE_LINE });
+      emitSyntheticEvent({
+        kind: "navigated",
+        url: "https://synthetic.test/after",
+        frameId: "main",
+      });
+
+      const ended = JSON.parse(
+        (await server.handlers.end_recording({ session: "synth-replay" })).content[0]!
+          .text as string,
+      ) as { replay?: { ok: boolean; path: string } };
+      expect(ended.replay?.ok).toBe(true);
+      expect(ended.replay?.path).toBeTruthy();
+
+      const art = await readArtifact(wsRoot, ended.replay!.path);
+      const consoleEv = art.events.find(
+        (e) =>
+          e.type === "console/message" &&
+          (e.payload as { text?: string }).text === SYNTHETIC_CONSOLE_LINE,
+      );
+      expect(
+        consoleEv,
+        "a Page-free engine's replay archive must carry console/message events from EventSubstrate",
+      ).toBeDefined();
+      const navEv = art.events.find(
+        (e) =>
+          e.type === "page/lifecycle" &&
+          (e.payload as { name?: string; url?: string }).name === "framenavigated" &&
+          (e.payload as { url?: string }).url === "https://synthetic.test/after",
+      );
+      expect(navEv).toBeDefined();
+      await server.handlers.close_session({ session: "synth-replay" });
+    } finally {
+      if (prevWs === undefined) delete process.env.BROWX_WORKSPACE;
+      else process.env.BROWX_WORKSPACE = prevWs;
+      if (prevCaps === undefined) delete process.env.BROWX_CAPABILITIES;
+      else process.env.BROWX_CAPABILITIES = prevCaps;
+      rmSync(wsRoot, { recursive: true, force: true });
+    }
   });
 });

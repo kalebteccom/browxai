@@ -7,9 +7,16 @@ import {
   WINDOWS_CAPTURE_MIN_BUILD,
   windowsDesktopHelperRows,
 } from "./doctor-desktop-windows.js";
+import type { WindowsAclDeps } from "../engine/adapters/desktop/helper-windows-acl.js";
 
 const DEFAULT_PS_EXE = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 const DEFAULT_WHOAMI_EXE = "C:\\Windows\\System32\\whoami.exe";
+const TEST_WIN_SID = "S-1-5-21-1111111111-2222222222-3333333333-1001";
+const safeWindowsAcl: WindowsAclDeps = {
+  currentUserSid: TEST_WIN_SID,
+  execTool: (_file, args) =>
+    `${args[0]!} NT AUTHORITY\\SYSTEM:(OI)(CI)(F)\r\n    BUILTIN\\Administrators:(OI)(CI)(F)\r\n    ${TEST_WIN_SID}:(F)\r\n\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n`,
+};
 
 const dirs: string[] = [];
 
@@ -40,6 +47,7 @@ describe("windowsDesktopHelperRows", () => {
         home: dir,
         platform: "win32",
         uid: undefined,
+        windowsAcl: safeWindowsAcl,
       },
       arch: "x64",
       osRelease: `10.0.${WINDOWS_CAPTURE_MIN_BUILD}`,
@@ -83,6 +91,7 @@ describe("windowsDesktopHelperRows", () => {
         home: dir,
         platform: "win32",
         uid: undefined,
+        windowsAcl: safeWindowsAcl,
       },
       arch: "x64",
       osRelease: "10.0.17763",
@@ -117,6 +126,7 @@ describe("windowsDesktopHelperRows", () => {
         home: dir,
         platform: "win32",
         uid: undefined,
+        windowsAcl: safeWindowsAcl,
       },
       arch: "x64",
       osRelease: `10.0.${WINDOWS_CAPTURE_MIN_BUILD}`,
@@ -141,6 +151,7 @@ describe("windowsDesktopHelperRows", () => {
         home: dir,
         platform: "win32",
         uid: undefined,
+        windowsAcl: safeWindowsAcl,
       },
       arch: "x64",
       osRelease: `10.0.${WINDOWS_CAPTURE_MIN_BUILD}`,

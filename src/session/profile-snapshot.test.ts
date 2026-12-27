@@ -242,8 +242,42 @@ describe("restore replaces the profile with exactly the snapshot", () => {
     try {
       rmSync(join(ws, "profile"), { recursive: true });
       symlinkSync(elsewhere, join(ws, "profile"));
-      expect(() => restoreProfile(ws, undefined, "s1")).toThrow(/is a symlink/);
+      expect(() => restoreProfile(ws, undefined, "s1")).toThrow(
+        /is a symlink|outside \$BROWX_WORKSPACE/,
+      );
+      expect(() => snapshotProfile(ws, undefined, "s2")).toThrow(
+        /is a symlink|outside \$BROWX_WORKSPACE/,
+      );
       expect(readdirSync(elsewhere)).toEqual([]);
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses snapshot and restore when profiles/ parent is a symlink outside workspace", () => {
+    seedProfile("default", "data", "D");
+    snapshotProfile(ws, undefined, "s1");
+    const elsewhere = mkdtempSync(join(tmpdir(), "browx-profs-link-"));
+    try {
+      mkdirSync(join(elsewhere, "victim"));
+      writeFileSync(join(elsewhere, "victim", "keep.txt"), "SAFE");
+      symlinkSync(elsewhere, join(ws, "profiles"));
+      expect(() => snapshotProfile(ws, "victim", "s2")).toThrow(/outside \$BROWX_WORKSPACE/);
+      expect(() => restoreProfile(ws, "victim", "s1")).toThrow(/outside \$BROWX_WORKSPACE/);
+      expect(readFileSync(join(elsewhere, "victim", "keep.txt"), "utf8")).toBe("SAFE");
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses when .browx-snapshot-key is a symlink", () => {
+    seedProfile("default", "data", "D");
+    const elsewhere = mkdtempSync(join(tmpdir(), "browx-key-link-"));
+    try {
+      const extKey = join(elsewhere, "key");
+      writeFileSync(extKey, Buffer.alloc(32, 9));
+      symlinkSync(extKey, join(ws, ".browx-snapshot-key"));
+      expect(() => snapshotProfile(ws, undefined, "s-key")).toThrow(/not a regular file/);
     } finally {
       rmSync(elsewhere, { recursive: true, force: true });
     }

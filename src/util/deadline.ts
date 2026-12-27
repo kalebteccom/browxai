@@ -12,10 +12,9 @@ export const MIN_ACTION_TIMEOUT_MS = 1;
 export const MAX_ACTION_TIMEOUT_MS = 3_600_000; // 1h hard ceiling
 
 export class DeadlineError extends Error {
-  constructor(
-    public readonly label: string,
-    public readonly ms: number,
-  ) {
+  public readonly label: string;
+  public readonly ms: number;
+  constructor(label: string, ms: number) {
     super(
       `anti-wedge timeout: "${label}" did not complete within ${ms}ms. ` +
         `Retry the call once. If snapshot, navigate or screenshot keep timing out on ` +
@@ -24,6 +23,8 @@ export class DeadlineError extends Error {
         `A larger value does not recover a wedged session.`,
     );
     this.name = "DeadlineError";
+    this.label = label;
+    this.ms = ms;
   }
 }
 
@@ -39,7 +40,8 @@ export function clampTimeout(
   ms: number;
   warning?: string;
 } {
-  const raw = requested ?? fallback;
+  const safeFallback = Number.isFinite(fallback) ? fallback : DEFAULT_ACTION_TIMEOUT_MS;
+  const raw = requested !== undefined && !Number.isNaN(requested) ? requested : safeFallback;
   if (raw > MAX_ACTION_TIMEOUT_MS) {
     return {
       ms: MAX_ACTION_TIMEOUT_MS,
@@ -80,9 +82,14 @@ export function resolveNavigateTimeout(
  * always cleared (no leaked handles) whichever side wins.
  */
 export function withDeadline<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  const safeMs = Number.isFinite(ms)
+    ? Math.max(0, ms)
+    : ms === Number.POSITIVE_INFINITY
+      ? MAX_ACTION_TIMEOUT_MS
+      : DEFAULT_ACTION_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new DeadlineError(label, ms)), ms);
+    timer = setTimeout(() => reject(new DeadlineError(label, safeMs)), safeMs);
   });
   return Promise.race([p, timeout]).finally(() => {
     if (timer) clearTimeout(timer);

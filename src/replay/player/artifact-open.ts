@@ -9,12 +9,19 @@
 // decoded and parsed in chunks with a yield between them, so the main thread
 // keeps painting instead of freezing on one synchronous parse.
 
+import { ARTIFACT_LIMITS } from "../limits.js";
 import type { ReplayEvent, ReplayManifest } from "../schema.js";
+import {
+  parseJsonObject,
+  parseZipCentralDirectory,
+  SCREENSHOT_FILE_RE,
+  stripProtoReviver,
+  ZIP_METHOD_DEFLATE,
+} from "../zip-parse.js";
 
-const EOCD_SIGNATURE = 0x06054b50;
-const CENTRAL_SIGNATURE = 0x02014b50;
-const MAX_EOCD_SCAN = 65557;
-const DEFLATE = 8;
+const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
+const MAX_ENTRY_INFLATE_BYTES = ARTIFACT_LIMITS.entryBytes;
+const MAX_LOG_INFLATE_BYTES = ARTIFACT_LIMITS.archiveBytes;
 
 /** Above this the log is streamed but not hashed: `crypto.subtle.digest` has no
  *  incremental form, so verifying would mean holding a second full copy of the
@@ -25,6 +32,11 @@ export const DIGEST_VERIFY_LIMIT = 96 * 1024 * 1024;
 /** Work budget between yields. Long enough that the per-yield overhead is
  *  noise, short enough that a frame still lands. */
 const SLICE_MS = 12;
+
+/** Bounds for eager UTF-8 decoding of `assets/<sha256>` response bodies. */
+export const MAX_DECODED_ASSETS = 512;
+export const MAX_DECODED_ASSET_BYTES = 256 * 1024;
+export const MAX_DECODED_ASSETS_TOTAL_BYTES = 8 * 1024 * 1024;
 
 export class ArtifactOpenError extends Error {
   constructor(message: string) {
@@ -54,6 +66,10 @@ export interface OpenArtifactOptions {
   onProgress?: (p: OpenProgress) => void;
   /** Overridable so a test can force the unhashed path without a 256MB fixture. */
   digestLimit?: number;
+  /** Overridable bounds for decoding `assets/<sha256>` UTF-8 text entries. */
+  maxAssetCount?: number;
+  maxAssetBytes?: number;
+  maxAssetsTotalBytes?: number;
 }
 
 export interface OpenedArtifact {
@@ -66,54 +82,27 @@ export interface OpenedArtifact {
    *  context). A player that cannot verify says so instead of implying it did. */
   digestVerified: boolean | undefined;
   screenshotCount: number;
+  /** Bounded UTF-8 text map for `assets/<digest>` entries (for network bodyAsset fallback). */
+  assets: ReadonlyMap<string, string>;
   asset(digest: string): Promise<Uint8Array | undefined>;
   screenshot(index: number): Promise<Uint8Array | undefined>;
   video(): Promise<Uint8Array | undefined>;
-}
-
-function view(bytes: Uint8Array): DataView {
-  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-}
-
-function findEocd(bytes: Uint8Array): number {
-  const dv = view(bytes);
-  const floor = Math.max(0, bytes.byteLength - MAX_EOCD_SCAN);
-  for (let i = bytes.byteLength - 22; i >= floor; i--) {
-    if (dv.getUint32(i, true) === EOCD_SIGNATURE) return i;
-  }
-  throw new ArtifactOpenError("not a .browx archive — no zip end-of-central-directory record");
 }
 
 /** The central directory only. Entry bodies stay untouched on disk until
  *  something asks for them, so opening a 200MB artifact costs one directory
  *  walk, not 200MB of inflate. */
 export function readCentralDirectory(bytes: Uint8Array): Map<string, ZipEntryView> {
-  const dv = view(bytes);
-  const eocd = findEocd(bytes);
-  const count = dv.getUint16(eocd + 10, true);
+  const parsed = parseZipCentralDirectory(bytes, (msg) => new ArtifactOpenError(msg));
   const entries = new Map<string, ZipEntryView>();
-  const decoder = new TextDecoder();
-  let p = dv.getUint32(eocd + 16, true);
-
-  for (let i = 0; i < count; i++) {
-    if (dv.getUint32(p, true) !== CENTRAL_SIGNATURE) {
-      throw new ArtifactOpenError("corrupt zip central directory");
-    }
-    const method = dv.getUint16(p + 10, true);
-    const compressedSize = dv.getUint32(p + 20, true);
-    const size = dv.getUint32(p + 24, true);
-    const nameLen = dv.getUint16(p + 28, true);
-    const extraLen = dv.getUint16(p + 30, true);
-    const commentLen = dv.getUint16(p + 32, true);
-    const localOffset = dv.getUint32(p + 42, true);
-    const name = decoder.decode(bytes.subarray(p + 46, p + 46 + nameLen));
-    const bodyOffset =
-      localOffset +
-      30 +
-      dv.getUint16(localOffset + 26, true) +
-      dv.getUint16(localOffset + 28, true);
-    entries.set(name, { name, method, compressedSize, size, bodyOffset });
-    p += 46 + nameLen + extraLen + commentLen;
+  for (const [name, entry] of parsed) {
+    entries.set(name, {
+      name: entry.name,
+      method: entry.method,
+      compressedSize: entry.compressedSize,
+      size: entry.size,
+      bodyOffset: entry.bodyOffset,
+    });
   }
   return entries;
 }
@@ -145,18 +134,25 @@ function chunkStream(chunk: Uint8Array): ReadableStream<Uint8Array> {
 export function entryStream(bytes: Uint8Array, entry: ZipEntryView): ReadableStream<Uint8Array> {
   const body = bytes.subarray(entry.bodyOffset, entry.bodyOffset + entry.compressedSize);
   const raw = chunkStream(body);
-  return entry.method === DEFLATE ? decompress(raw, "deflate-raw") : raw;
+  return entry.method === ZIP_METHOD_DEFLATE ? decompress(raw, "deflate-raw") : raw;
 }
 
-async function drain(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+async function drain(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes = MAX_ENTRY_INFLATE_BYTES,
+): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   let total = 0;
   const reader = stream.getReader();
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    parts.push(value);
     total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new ArtifactOpenError("archive entry exceeds maximum decompressed size");
+    }
+    parts.push(value);
   }
   const out = new Uint8Array(total);
   let at = 0;
@@ -171,9 +167,18 @@ export async function readEntry(
   bytes: Uint8Array,
   entries: Map<string, ZipEntryView>,
   name: string,
+  maxBytes = MAX_ENTRY_INFLATE_BYTES,
 ): Promise<Uint8Array | undefined> {
   const entry = entries.get(name);
-  return entry ? await drain(entryStream(bytes, entry)) : undefined;
+  if (!entry) return undefined;
+  if (entry.size > maxBytes) {
+    throw new ArtifactOpenError("archive entry exceeds maximum decompressed size");
+  }
+  const data = await drain(entryStream(bytes, entry), maxBytes);
+  if (data.byteLength !== entry.size) {
+    throw new ArtifactOpenError(`corrupt zip entry size mismatch for "${name}"`);
+  }
+  return data;
 }
 
 function yieldToUi(): Promise<void> {
@@ -188,7 +193,7 @@ function yieldToUi(): Promise<void> {
 export function parseEventLine(line: string): ReplayEvent | undefined {
   let raw: unknown;
   try {
-    raw = JSON.parse(line);
+    raw = JSON.parse(line, stripProtoReviver);
   } catch {
     return undefined;
   }
@@ -269,6 +274,10 @@ async function parseLog(
     const { done, value } = await reader.read();
     if (done) break;
     bytes += value.byteLength;
+    if (bytes > MAX_LOG_INFLATE_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new ArtifactOpenError("events log exceeds maximum decompressed size");
+    }
     if (rawParts && bytes > digestLimit) rawParts = undefined;
     rawParts?.push(value);
     await takeLines(decoder.decode(value, { stream: true }), false);
@@ -285,15 +294,14 @@ async function parseLog(
 }
 
 function eventsEntry(entries: Map<string, ZipEntryView>): ZipEntryView {
-  for (const [name, entry] of entries) {
-    if (name.startsWith("events.jsonl")) {
-      if (name.endsWith(".zst")) {
-        throw new ArtifactOpenError(
-          `${name} is zstd-compressed, which this player cannot read. browxai writes events.jsonl.gz.`,
-        );
-      }
-      return entry;
-    }
+  const gz = entries.get("events.jsonl.gz");
+  if (gz) return gz;
+  const plain = entries.get("events.jsonl");
+  if (plain) return plain;
+  if (entries.has("events.jsonl.zst")) {
+    throw new ArtifactOpenError(
+      "events.jsonl.zst is zstd-compressed, which this player cannot read. browxai writes events.jsonl.gz.",
+    );
   }
   throw new ArtifactOpenError("the archive carries no events.jsonl");
 }
@@ -302,10 +310,80 @@ function countScreenshots(entries: Map<string, ZipEntryView>): number {
   let highest = -1;
   for (const name of entries.keys()) {
     if (!name.startsWith("screenshots/")) continue;
-    const n = Number.parseInt(name.slice("screenshots/".length), 10);
-    if (Number.isFinite(n)) highest = Math.max(highest, n);
+    const match = SCREENSHOT_FILE_RE.exec(name.slice("screenshots/".length));
+    if (match?.[1] === undefined) continue;
+    const n = Number.parseInt(match[1], 10);
+    if (Number.isSafeInteger(n) && n < entries.size) highest = Math.max(highest, n);
   }
   return highest + 1;
+}
+
+async function drainBounded(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  let truncated = false;
+  const reader = stream.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = maxBytes - total;
+      if (value.byteLength > remaining) {
+        if (remaining > 0) {
+          parts.push(value.subarray(0, remaining));
+          total += remaining;
+        }
+        truncated = true;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      parts.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.byteLength;
+  }
+  return { bytes: out, truncated };
+}
+
+async function decodeTextAssets(
+  bytes: Uint8Array,
+  entries: Map<string, ZipEntryView>,
+  opts: OpenArtifactOptions,
+): Promise<Map<string, string>> {
+  const maxCount = opts.maxAssetCount ?? MAX_DECODED_ASSETS;
+  const maxPerAsset = opts.maxAssetBytes ?? MAX_DECODED_ASSET_BYTES;
+  const maxTotal = opts.maxAssetsTotalBytes ?? MAX_DECODED_ASSETS_TOTAL_BYTES;
+  const decoded = new Map<string, string>();
+  let totalBytes = 0;
+
+  for (const [name, entry] of entries) {
+    if (!name.startsWith("assets/")) continue;
+    const digest = name.slice("assets/".length);
+    if (!digest) continue;
+    if (decoded.size >= maxCount || totalBytes >= maxTotal) break;
+    const budget = Math.min(maxPerAsset, maxTotal - totalBytes);
+    if (budget <= 0) break;
+    try {
+      const { bytes: raw, truncated } = await drainBounded(entryStream(bytes, entry), budget);
+      if (raw.includes(0)) continue;
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(raw, { stream: truncated });
+      totalBytes += raw.byteLength;
+      decoded.set(digest, text);
+    } catch {
+      /* Skip binary, non-UTF-8, or corrupt assets without consuming text decode budget. */
+    }
+  }
+  return decoded;
 }
 
 export async function openArtifact(
@@ -317,13 +395,19 @@ export async function openArtifact(
   const entries = readCentralDirectory(bytes);
 
   onProgress({ phase: "manifest", bytes: 0, events: 0 });
-  const manifestRaw = await readEntry(bytes, entries, "manifest.json");
+  const manifestRaw = await readEntry(bytes, entries, "manifest.json", MAX_MANIFEST_BYTES);
   if (!manifestRaw) throw new ArtifactOpenError("the archive carries no manifest.json");
-  const manifest = JSON.parse(new TextDecoder().decode(manifestRaw)) as ReplayManifest;
+  const manifest = parseJsonObject(
+    new TextDecoder().decode(manifestRaw),
+    (msg) => new ArtifactOpenError(msg),
+    "manifest.json",
+  ) as unknown as ReplayManifest;
 
   const logEntry = eventsEntry(entries);
-  const gunzipped = decompress(entryStream(bytes, logEntry), "gzip");
-  const parsed = await parseLog(gunzipped, opts.digestLimit ?? DIGEST_VERIFY_LIMIT, onProgress);
+  const rawLog = entryStream(bytes, logEntry);
+  const logStream = logEntry.name.endsWith(".gz") ? decompress(rawLog, "gzip") : rawLog;
+  const parsed = await parseLog(logStream, opts.digestLimit ?? DIGEST_VERIFY_LIMIT, onProgress);
+  const assets = await decodeTextAssets(bytes, entries, opts);
 
   onProgress({ phase: "verify", bytes: parsed.bytes, events: parsed.events.length });
   const digestVerified = parsed.digest ? hex(parsed.digest) === manifest.eventsDigest : undefined;
@@ -335,6 +419,7 @@ export async function openArtifact(
     malformed: parsed.malformed,
     digestVerified,
     screenshotCount: countScreenshots(entries),
+    assets,
     asset: (digest) => readEntry(bytes, entries, `assets/${digest}`),
     screenshot: (index) => readEntry(bytes, entries, `screenshots/${index}.webp`),
     video: () => readEntry(bytes, entries, "video.webm"),

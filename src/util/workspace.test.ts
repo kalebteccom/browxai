@@ -63,6 +63,10 @@ describe("resolveWorkspace (no-trace contract)", () => {
     expect(existsSync(profile)).toBe(true);
     expect(existsSync(logs)).toBe(true);
     expect(profile).toBe(join(resolve(root), "profile"));
+    if (process.platform !== "win32") {
+      expect(statSync(ws.root).mode & 0o777).toBe(0o700);
+      expect(statSync(profile).mode & 0o777).toBe(0o700);
+    }
     // cwd untouched — the no-trace contract holds for the resolver.
     expect(listIgnoringBuildOutput(process.cwd())).toEqual(cwdBefore);
   });
@@ -775,6 +779,30 @@ describe("write paths stay inside the real workspace", () => {
       /outside \$BROWX_WORKSPACE/,
     );
     expect(() => assertWritableWorkspacePath(root, join(root, "later.txt"), "pdf_save")).toThrow(
+      /outside \$BROWX_WORKSPACE/,
+    );
+  });
+
+  it("fails closed on dangling symlink chains exceeding 8 hops and symlink loops", () => {
+    // 10-hop dangling chain inside the workspace whose final link points outside.
+    symlinkSync(join(outside, "escaped.txt"), join(root, "hop10"));
+    for (let i = 9; i >= 1; i--) {
+      symlinkSync(join(root, `hop${i + 1}`), join(root, `hop${i}`));
+    }
+    expect(() => assertWritableWorkspacePath(root, join(root, "hop1"), "pdf_save")).toThrow(
+      /outside \$BROWX_WORKSPACE/,
+    );
+    expect(() => assertReadableWorkspacePath(root, join(root, "hop1"), "upload_file")).toThrow(
+      /outside \$BROWX_WORKSPACE/,
+    );
+
+    // Self-referential dangling symlink loop.
+    symlinkSync(join(root, "loop-b"), join(root, "loop-a"));
+    symlinkSync(join(root, "loop-a"), join(root, "loop-b"));
+    expect(() => assertWritableWorkspacePath(root, join(root, "loop-a"), "pdf_save")).toThrow(
+      /outside \$BROWX_WORKSPACE/,
+    );
+    expect(() => assertReadableWorkspacePath(root, join(root, "loop-a"), "upload_file")).toThrow(
       /outside \$BROWX_WORKSPACE/,
     );
   });

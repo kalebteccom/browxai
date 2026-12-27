@@ -9,9 +9,21 @@ import {
 import { ALL_AUDIT_CATEGORIES } from "../page/perf-audit.js";
 import { runPerfAudit } from "../page/perf-audit-runner.js";
 import { SESSION_ARG } from "./schemas.js";
-import { jsonToolResult } from "./json-result.js";
-import { fileWriteGate } from "./file-write-gate.js";
+import { fileReadGate, fileWriteGate } from "./file-write-gate.js";
+import { jsonResult, jsonToolResult } from "./json-result.js";
 import type { ToolHost } from "./host.js";
+
+/** Refuse CDP tracing tools on attached sessions: Chromium tracing captures
+ *  events across every tab in the shared browser process. */
+const tracingAttachedRefusal = (tool: string, e: { id: string; mode: string }) =>
+  e.mode === "attached"
+    ? jsonResult({
+        ok: false,
+        code: "byob-tracing-unsupported",
+        session: e.id,
+        error: `\`${tool}\` is not supported on attached sessions. CDP tracing captures events across every tab in the shared browser process. Open a managed session (open_session({mode:"persistent"}) or {mode:"incognito"}) to run \`${tool}\`.`,
+      })
+    : null;
 
 /** Cheap one-pass counter for perf_stop's inline summary — gives the agent a
  *  one-glance "is this trace worth running insights on?" without parsing
@@ -90,6 +102,9 @@ export function registerDeepPerfTools(host: ToolHost): void {
       capability: "action",
       // Not held in an attached session: Starts a trace, which observes the page.
       byobConfirm: false,
+      byobPrecheck: (_args, e) =>
+        tracingAttachedRefusal("perf_start", e) ??
+        fileWriteGate(gateCheck, "perf_start", "a trace file, through perf_stop,"),
       batchable: true,
       deep: true,
       description:
@@ -110,6 +125,8 @@ export function registerDeepPerfTools(host: ToolHost): void {
       const e = await entryFor(session);
       const eg = engineGate("perf_start", e);
       if (eg) return eg;
+      const attached = tracingAttachedRefusal("perf_start", e);
+      if (attached) return attached;
       // A trace leaves only through the file `perf_stop` writes, so starting one
       // needs `file-io` too. Refusing here keeps a trace from running on a server
       // that could never stop it. After the engine gate, as in `perf_stop`.
@@ -215,10 +232,11 @@ export function registerDeepPerfTools(host: ToolHost): void {
       capability: "action",
       // Not held in an attached session: Reads a trace already recorded.
       byobConfirm: false,
+      byobPrecheck: () => fileReadGate(gateCheck, "perf_insights", "a trace file"),
       batchable: true,
       deep: true,
       description:
-        "Extract structured insights from a trace file written by `perf_stop` (or any Chromium-format trace). Returns `{ longTasks, layoutShifts, renderBlocking, lcpCandidates, navigation?, totals }`: the top 50 long tasks (50 ms or more of blocking work, longest first), layout shifts with per-shift score and sum, render-blocking CSS and JS with duration, LCP candidates (the last is the effective LCP), and navigation milestones (FP, FCP, DCL, load) relative to `navigationStart`. `tracePath` must resolve inside `$BROWX_WORKSPACE`.",
+        "Extract structured insights from a trace file written by `perf_stop` (or any Chromium-format trace). Returns `{ longTasks, layoutShifts, renderBlocking, lcpCandidates, navigation?, totals }`: the top 50 long tasks (50 ms or more of blocking work, longest first), layout shifts with per-shift score and sum, render-blocking CSS and JS with duration, LCP candidates (the last is the effective LCP), and navigation milestones (FP, FCP, DCL, load) relative to `navigationStart`. `tracePath` must resolve inside `$BROWX_WORKSPACE`. Requires the `file-io` capability (off by default).",
       inputSchema: {
         tracePath: z
           .string()
@@ -231,6 +249,8 @@ export function registerDeepPerfTools(host: ToolHost): void {
     async ({ tracePath, session: _session }) => {
       const g = gateCheck("perf_insights");
       if (g) return g;
+      const fg = fileReadGate(gateCheck, "perf_insights", "a trace file");
+      if (fg) return fg;
       // No session-touching needed — pure file read + parse. But we still
       // resolve the entry to honour the SESSION_ARG contract for consistency.
       return jsonToolResult(() => {

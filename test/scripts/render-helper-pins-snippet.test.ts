@@ -1,7 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -13,109 +11,24 @@ import {
   runCli,
 } from "../../scripts/render-helper-pins-snippet.mjs";
 import { assertValidPin, HELPER_PINS } from "../../src/engine/adapters/desktop/helper-pins.js";
+import {
+  cleanupTempDirs,
+  makeFakeElf,
+  makeFakePe,
+  makeFakeZip,
+  makeSignedWinFixture,
+  makeTempDir,
+  sha256Of,
+} from "./_helper-pins-fixtures.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = join(ROOT, "scripts", "render-helper-pins-snippet.mjs");
 const BASE_URL = "https://github.com/kalebteccom/browxai/releases/download/helpers-v0.1.0";
+const SIGNER_SUBJECT = "CN=Kalebtec Inc., O=Kalebtec Inc., L=San Francisco, S=California, C=US";
+const THUMB_PRIMARY = "a".repeat(64);
+const THUMB_RENEWAL = "0123456789abcdef".repeat(4);
 
-const tempDirs: string[] = [];
-
-function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "browx-helper-pins-snippet-"));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function makeFakeElf(label: string): Buffer {
-  return Buffer.concat([
-    Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]),
-    Buffer.from(label, "utf8"),
-  ]);
-}
-
-interface FakePeOptions {
-  machine?: number;
-  optMagic?: number;
-  numRvaAndSizes?: number;
-  label?: string;
-  signed?: boolean;
-  certOffsetOverride?: number;
-  certSizeOverride?: number;
-}
-
-/**
- * Build a minimal valid PE32+ image fixture with optional Authenticode
- * Certificate Table (`DataDirectory[4]` at `peOffset + 24 + 144`).
- */
-function makeFakePe(opts: FakePeOptions = {}): Buffer {
-  const {
-    machine = 0x8664,
-    optMagic = 0x020b,
-    numRvaAndSizes = 16,
-    label = "win32-helper",
-    signed = false,
-    certOffsetOverride,
-    certSizeOverride,
-  } = opts;
-
-  const peOffset = 0x60;
-  const sizeOfOptionalHeader = 240; // Standard PE32+ optional header with 16 data directories
-  const optOffset = peOffset + 24;
-  const payloadOffset = optOffset + sizeOfOptionalHeader;
-  const labelBytes = Buffer.from(label, "utf8");
-  const certBytes = signed
-    ? Buffer.from("FAKE-PKCS7-AUTHENTICODE-SIGNATURE-BLOCK", "utf8")
-    : Buffer.alloc(0);
-
-  const totalSize = payloadOffset + labelBytes.length + certBytes.length;
-  const buf = Buffer.alloc(totalSize, 0);
-
-  // DOS header
-  buf[0] = 0x4d; // 'M'
-  buf[1] = 0x5a; // 'Z'
-  buf.writeUInt32LE(peOffset, 0x3c); // e_lfanew
-
-  // PE\0\0 signature + COFF header
-  buf[peOffset] = 0x50;
-  buf[peOffset + 1] = 0x45;
-  buf[peOffset + 2] = 0x00;
-  buf[peOffset + 3] = 0x00;
-  buf.writeUInt16LE(machine, peOffset + 4);
-  buf.writeUInt16LE(sizeOfOptionalHeader, peOffset + 20);
-
-  // PE32+ Optional Header
-  buf.writeUInt16LE(optMagic, optOffset);
-  buf.writeUInt32LE(numRvaAndSizes, optOffset + 108);
-
-  // Payload
-  labelBytes.copy(buf, payloadOffset);
-
-  // DataDirectory[4] (IMAGE_DIRECTORY_ENTRY_SECURITY / Certificate Table)
-  const certOffset = certOffsetOverride ?? (signed ? payloadOffset + labelBytes.length : 0);
-  const certSize = certSizeOverride ?? (signed ? certBytes.length : 0);
-  buf.writeUInt32LE(certOffset, optOffset + 144);
-  buf.writeUInt32LE(certSize, optOffset + 148);
-
-  if (signed) {
-    certBytes.copy(buf, payloadOffset + labelBytes.length);
-  }
-
-  return buf;
-}
-
-function makeFakeZip(label = "unsigned-archive"): Buffer {
-  return Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from(label, "utf8")]);
-}
-
-function sha256Of(buf: Buffer): string {
-  return createHash("sha256").update(buf).digest("hex");
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
-  }
-});
+afterEach(cleanupTempDirs);
 
 describe("render-helper-pins-snippet", () => {
   it("keeps win32-x64 null in src/util/helper-pins-data.ts until an actual signed release is published", () => {
@@ -138,22 +51,15 @@ describe("render-helper-pins-snippet", () => {
     writeFileSync(winExePath, winExeBuf);
     writeFileSync(winZipPath, winZipBuf);
 
-    const modelA = buildHelperPinModel({
+    const common = {
       version: "0.1.0",
-      baseUrl: `${BASE_URL}/`,
       linuxX64: x64Path,
       linuxArm64: arm64Path,
       win32X64Unsigned: winExePath,
       win32X64UnsignedArchive: winZipPath,
-    });
-    const modelB = buildHelperPinModel({
-      version: "0.1.0",
-      baseUrl: BASE_URL,
-      linuxX64: x64Path,
-      linuxArm64: arm64Path,
-      win32X64Unsigned: winExePath,
-      win32X64UnsignedArchive: winZipPath,
-    });
+    };
+    const modelA = buildHelperPinModel({ ...common, baseUrl: `${BASE_URL}/` });
+    const modelB = buildHelperPinModel({ ...common, baseUrl: BASE_URL });
 
     expect(modelA).toEqual(modelB);
     expect(modelA.pins["linux-x64"]).toEqual({
@@ -193,6 +99,8 @@ describe("render-helper-pins-snippet", () => {
     expect(section).toContain(sha256Of(winZipBuf));
     expect(section).toContain("--win32-x64-signed path/to/browxai-desktop-helper-win32-x64.exe");
     expect(section).toContain(`--win32-x64-unsigned-sha256 "${sha256Of(winExeBuf)}"`);
+    expect(section).toContain("--win-signer-subject");
+    expect(section).toContain("--win-signer-thumbprint");
     expect(section).toContain('sha256: "<signed-exe-sha256>"');
     expect(section).not.toContain(
       `"win32-x64": {\n    version: "0.1.0",\n    url: "${BASE_URL}/${HELPER_ASSET_NAMES.win32X64Signed}",\n    sha256: "${sha256Of(winExeBuf)}"`,
@@ -217,51 +125,40 @@ describe("render-helper-pins-snippet", () => {
     writeFileSync(unsignedWinPath, unsignedWinBuf);
     writeFileSync(signedWinPath, signedWinBuf);
 
-    // (a) Unsigned PE is rejected by --win32-x64-signed
-    expect(() =>
-      buildHelperPinModel({
-        version: "0.2.0",
-        baseUrl: "https://github.com/kalebteccom/browxai/releases/download/helpers-v0.2.0",
-        win32X64Signed: unsignedWinPath,
-        win32X64UnsignedSha256: "a".repeat(64),
-      }),
-    ).toThrow(/no Authenticode certificate table/);
-
-    // Invalid PE32+ headers / truncated cert table are also rejected
-    const pe32Path = join(dir, "pe32.exe");
-    writeFileSync(pe32Path, makeFakePe({ optMagic: 0x010b, signed: true }));
-    expect(() =>
+    const v02Url = "https://github.com/kalebteccom/browxai/releases/download/helpers-v0.2.0";
+    const buildSigned = (
+      win32X64Signed: string,
+      extra: Partial<Parameters<typeof buildHelperPinModel>[0]> = {},
+    ) =>
       buildHelperPinModel({
         version: "0.2.0",
         baseUrl: BASE_URL,
-        win32X64Signed: pe32Path,
-        win32X64UnsignedSha256: unsignedSha,
-      }),
-    ).toThrow(/PE32\+ optional header magic/);
+        win32X64Signed,
+        ...extra,
+      });
+
+    expect(() =>
+      buildSigned(unsignedWinPath, { baseUrl: v02Url, win32X64UnsignedSha256: "a".repeat(64) }),
+    ).toThrow(/no Authenticode certificate table/);
+
+    const pe32Path = join(dir, "pe32.exe");
+    writeFileSync(pe32Path, makeFakePe({ optMagic: 0x010b, signed: true }));
+    expect(() => buildSigned(pe32Path, { win32X64UnsignedSha256: unsignedSha })).toThrow(
+      /PE32\+ optional header magic/,
+    );
 
     const fewDirsPath = join(dir, "few-dirs.exe");
     writeFileSync(fewDirsPath, makeFakePe({ numRvaAndSizes: 4, signed: true }));
-    expect(() =>
-      buildHelperPinModel({
-        version: "0.2.0",
-        baseUrl: BASE_URL,
-        win32X64Signed: fewDirsPath,
-        win32X64UnsignedSha256: unsignedSha,
-      }),
-    ).toThrow(/NumberOfRvaAndSizes/);
+    expect(() => buildSigned(fewDirsPath, { win32X64UnsignedSha256: unsignedSha })).toThrow(
+      /NumberOfRvaAndSizes/,
+    );
 
     const oobCertPath = join(dir, "oob-cert.exe");
     writeFileSync(oobCertPath, makeFakePe({ signed: true, certSizeOverride: 999_999 }));
-    expect(() =>
-      buildHelperPinModel({
-        version: "0.2.0",
-        baseUrl: BASE_URL,
-        win32X64Signed: oobCertPath,
-        win32X64UnsignedSha256: unsignedSha,
-      }),
-    ).toThrow(/exceeds file length/);
+    expect(() => buildSigned(oobCertPath, { win32X64UnsignedSha256: unsignedSha })).toThrow(
+      /exceeds file length/,
+    );
 
-    // (b) Signed PE with valid non-zero certificate table + differing unsigned digest is accepted
     const out = execFileSync(
       process.execPath,
       [
@@ -269,7 +166,7 @@ describe("render-helper-pins-snippet", () => {
         "--version",
         "0.2.0",
         "--base-url",
-        "https://github.com/kalebteccom/browxai/releases/download/helpers-v0.2.0",
+        v02Url,
         "--linux-x64",
         x64Path,
         "--linux-arm64",
@@ -288,18 +185,17 @@ describe("render-helper-pins-snippet", () => {
     expect(parsed.unsignedWin32X64).toBeNull();
     expect(parsed.pins["win32-x64"]).toEqual({
       version: "0.2.0",
-      url: "https://github.com/kalebteccom/browxai/releases/download/helpers-v0.2.0/browxai-desktop-helper-win32-x64.exe",
+      url: `${v02Url}/browxai-desktop-helper-win32-x64.exe`,
       sha256: signedSha,
       bytes: signedWinBuf.length,
     });
     assertValidPin(parsed.pins["win32-x64"]!);
 
-    // Also accepted when passing --win32-x64-unsigned file alongside --win32-x64-signed
     const tsOut = runCli([
       "--version",
       "0.2.0",
       "--base-url",
-      "https://github.com/kalebteccom/browxai/releases/download/helpers-v0.2.0",
+      v02Url,
       "--win32-x64-signed",
       signedWinPath,
       "--win32-x64-unsigned",
@@ -310,33 +206,191 @@ describe("render-helper-pins-snippet", () => {
     expect(tsOut).toContain(`sha256: "${signedSha}",`);
     expect(tsOut).toContain(`bytes: ${signedWinBuf.length},`);
 
-    // (c) Signed PE whose SHA-256 equals the unsigned digest is rejected (via sha256 flag and via file)
-    expect(() =>
-      buildHelperPinModel({
-        version: "0.2.0",
-        baseUrl: BASE_URL,
-        win32X64Signed: signedWinPath,
-        win32X64UnsignedSha256: signedSha,
-      }),
-    ).toThrow(/matches the unsigned CI build digest/);
+    expect(() => buildSigned(signedWinPath, { win32X64UnsignedSha256: signedSha })).toThrow(
+      /matches the unsigned CI build digest/,
+    );
+    expect(() => buildSigned(signedWinPath, { win32X64Unsigned: signedWinPath })).toThrow(
+      /matches the unsigned CI build digest/,
+    );
+    expect(() => buildSigned(signedWinPath)).toThrow(
+      /requires --win32-x64-unsigned-sha256 or --win32-x64-unsigned/,
+    );
+  });
+
+  it("renders RFC 0027 HS2 signer blocks with repeatable thumbprints, default requireTimestamp=true, and safe escaping", () => {
+    const { baseArgs } = makeSignedWinFixture("win32-x64-hs2", BASE_URL);
+    const jsonOut = execFileSync(
+      process.execPath,
+      [
+        SCRIPT,
+        ...baseArgs,
+        "--win-signer-subject",
+        SIGNER_SUBJECT,
+        "--win-signer-thumbprint",
+        THUMB_PRIMARY.toUpperCase(),
+        "--win-signer-thumbprint",
+        THUMB_RENEWAL,
+        "--format",
+        "json",
+      ],
+      { encoding: "utf8" },
+    );
+    const parsed = JSON.parse(jsonOut) as ReturnType<typeof buildHelperPinModel>;
+    expect(parsed.pins["win32-x64"]?.signer).toEqual({
+      subject: SIGNER_SUBJECT,
+      thumbprints: [THUMB_PRIMARY, THUMB_RENEWAL],
+      requireTimestamp: true,
+    });
+    assertValidPin(parsed.pins["win32-x64"]!);
+
+    const tsOut = renderHelperPinsSnippet(parsed);
+    expect(tsOut).toContain(
+      [
+        "    signer: {",
+        `      subject: ${JSON.stringify(SIGNER_SUBJECT)},`,
+        "      thumbprints: [",
+        `        "${THUMB_PRIMARY}",`,
+        `        "${THUMB_RENEWAL}",`,
+        "      ],",
+        "      requireTimestamp: true,",
+        "    },",
+      ].join("\n"),
+    );
+
+    const quotedSubject = 'CN="Kalebtec \\"Lab\\"", O=Kalebtec, C=US';
+    const tsFalse = runCli([
+      ...baseArgs,
+      "--win-signer-subject",
+      quotedSubject,
+      "--win-signer-thumbprint",
+      THUMB_PRIMARY,
+      "--win-require-timestamp",
+      "false",
+    ]);
+    expect(tsFalse).toContain(`subject: ${JSON.stringify(quotedSubject)},`);
+    expect(tsFalse).toContain("requireTimestamp: false,");
+  });
+
+  it("fails closed on invalid, partial, duplicate, or malformed --win-signer-* inputs", () => {
+    const { signedWinPath, unsignedSha, baseArgs } = makeSignedWinFixture(
+      "win32-x64-refuse",
+      BASE_URL,
+    );
+    const withSigner = (...extra: string[]) =>
+      runCli([
+        ...baseArgs,
+        "--win-signer-subject",
+        SIGNER_SUBJECT,
+        "--win-signer-thumbprint",
+        THUMB_PRIMARY,
+        ...extra,
+      ]);
 
     expect(() =>
-      buildHelperPinModel({
-        version: "0.2.0",
-        baseUrl: BASE_URL,
-        win32X64Signed: signedWinPath,
-        win32X64Unsigned: signedWinPath,
-      }),
-    ).toThrow(/matches the unsigned CI build digest/);
+      runCli([
+        "--version",
+        "0.2.0",
+        "--base-url",
+        BASE_URL,
+        "--win-signer-subject",
+        SIGNER_SUBJECT,
+        "--win-signer-thumbprint",
+        THUMB_PRIMARY,
+      ]),
+    ).toThrow(/require --win32-x64-signed/);
+    expect(() => runCli([...baseArgs, "--win-signer-thumbprint", THUMB_PRIMARY])).toThrow(
+      /--win-signer-thumbprint requires --win-signer-subject/,
+    );
+    expect(() => runCli([...baseArgs, "--win-signer-subject", SIGNER_SUBJECT])).toThrow(
+      /--win-signer-subject requires at least one --win-signer-thumbprint/,
+    );
+    expect(() => runCli([...baseArgs, "--win-require-timestamp", "true"])).toThrow(
+      /--win-require-timestamp requires --win-signer-subject/,
+    );
 
-    // Signed PE without unsigned digest/file comparison is rejected
+    const badSubjects = [
+      "",
+      "   ",
+      "CN=Bad\nName",
+      "CN=Bad\rName",
+      "CN=Bad\tName",
+      "CN=Bad\x00",
+      "CN=Bad\x7f",
+    ];
+    for (const badSubject of badSubjects) {
+      expect(() =>
+        runCli([
+          ...baseArgs,
+          "--win-signer-subject",
+          badSubject,
+          "--win-signer-thumbprint",
+          THUMB_PRIMARY,
+        ]),
+      ).toThrow(/invalid --win-signer-subject/);
+    }
+
+    const badThumbprints = [
+      "",
+      "a".repeat(40),
+      "a".repeat(63),
+      "a".repeat(65),
+      "z".repeat(64),
+      `0x${"a".repeat(62)}`,
+      ` ${THUMB_PRIMARY}`,
+      `${"aa:".repeat(31)}aa`,
+    ];
+    for (const badTp of badThumbprints) {
+      expect(() =>
+        runCli([
+          ...baseArgs,
+          "--win-signer-subject",
+          SIGNER_SUBJECT,
+          "--win-signer-thumbprint",
+          badTp,
+        ]),
+      ).toThrow(/invalid --win-signer-thumbprint/);
+    }
+
+    expect(() => withSigner("--win-signer-thumbprint", THUMB_PRIMARY)).toThrow(
+      /duplicate --win-signer-thumbprint/,
+    );
+    expect(() => withSigner("--win-signer-thumbprint", THUMB_PRIMARY.toUpperCase())).toThrow(
+      /duplicate --win-signer-thumbprint/,
+    );
+
+    for (const badBool of ["1", "0", "yes", "no", "TRUE", "False", ""]) {
+      expect(() => withSigner("--win-require-timestamp", badBool)).toThrow(
+        /invalid --win-require-timestamp/,
+      );
+    }
+    expect(() => withSigner("--win-signer-subject", SIGNER_SUBJECT)).toThrow(
+      /may only be specified once/,
+    );
+
+    const model = buildHelperPinModel({
+      version: "0.2.0",
+      baseUrl: BASE_URL,
+      win32X64Signed: signedWinPath,
+      win32X64UnsignedSha256: unsignedSha,
+      winSignerSubject: SIGNER_SUBJECT,
+      winSignerThumbprints: [THUMB_PRIMARY],
+    });
     expect(() =>
-      buildHelperPinModel({
-        version: "0.2.0",
-        baseUrl: BASE_URL,
-        win32X64Signed: signedWinPath,
+      renderHelperPinsSnippet({
+        ...model,
+        pins: {
+          ...model.pins,
+          "win32-x64": {
+            ...model.pins["win32-x64"]!,
+            signer: {
+              subject: SIGNER_SUBJECT,
+              thumbprints: [THUMB_PRIMARY.toUpperCase()],
+              requireTimestamp: true,
+            },
+          },
+        },
       }),
-    ).toThrow(/requires --win32-x64-unsigned-sha256 or --win32-x64-unsigned/);
+    ).toThrow(/64 lowercase hex chars/);
   });
 
   it("pins --base-url strictly to https://github.com/kalebteccom/browxai/releases/download/ and fails closed on bad inputs", () => {
@@ -355,11 +409,11 @@ describe("render-helper-pins-snippet", () => {
     writeFileSync(badPath, Buffer.from("not-a-valid-binary", "utf8"));
     writeFileSync(emptyPath, Buffer.alloc(0));
 
-    expect(() =>
-      buildHelperPinModel({ version: "v0.1.0", baseUrl: BASE_URL, linuxX64: elfPath }),
-    ).toThrow(/invalid --version/);
+    const buildV01 = (overrides: Partial<Parameters<typeof buildHelperPinModel>[0]>) =>
+      buildHelperPinModel({ version: "0.1.0", baseUrl: BASE_URL, ...overrides });
 
-    // Reject non-HTTPS, other hosts, other org/repo, missing trailing slash/tag, traversal, query/hash
+    expect(() => buildV01({ version: "v0.1.0", linuxX64: elfPath })).toThrow(/invalid --version/);
+
     for (const badUrl of [
       "http://github.com/kalebteccom/browxai/releases/download/helpers-v0.1.0",
       "https://evil.example/kalebteccom/browxai/releases/download/helpers-v0.1.0",
@@ -375,59 +429,52 @@ describe("render-helper-pins-snippet", () => {
       "https://user@github.com/kalebteccom/browxai/releases/download/helpers-v0.1.0",
       `${BASE_URL}\n//injected`,
     ]) {
-      expect(
-        () => buildHelperPinModel({ version: "0.1.0", baseUrl: badUrl, linuxX64: elfPath }),
-        badUrl,
-      ).toThrow(/--base-url/);
+      expect(() => buildV01({ baseUrl: badUrl, linuxX64: elfPath }), badUrl).toThrow(/--base-url/);
     }
 
-    expect(() =>
-      buildHelperPinModel({
-        version: "0.1.0",
-        baseUrl: BASE_URL,
-        win32X64UnsignedSha256: "a".repeat(64),
-      }),
-    ).toThrow(/requires --win32-x64-signed/);
-
-    expect(() =>
-      buildHelperPinModel({
-        version: "0.1.0",
-        baseUrl: BASE_URL,
-        win32X64UnsignedArchive: zipPath,
-      }),
-    ).toThrow(/requires --win32-x64-unsigned/);
-
-    expect(() =>
-      buildHelperPinModel({ version: "0.1.0", baseUrl: BASE_URL, linuxX64: badPath }),
-    ).toThrow(/ELF magic/);
-
-    expect(() =>
-      buildHelperPinModel({ version: "0.1.0", baseUrl: BASE_URL, win32X64Unsigned: badPath }),
-    ).toThrow(/PE MZ signature/);
-
-    expect(() =>
-      buildHelperPinModel({ version: "0.1.0", baseUrl: BASE_URL, win32X64Unsigned: x86PePath }),
-    ).toThrow(/AMD64 PE machine type/);
-
-    expect(() =>
-      buildHelperPinModel({
-        version: "0.1.0",
-        baseUrl: BASE_URL,
-        win32X64Unsigned: pePath,
-        win32X64UnsignedArchive: badPath,
-      }),
-    ).toThrow(/ZIP local-header magic/);
-
-    expect(() =>
-      buildHelperPinModel({ version: "0.1.0", baseUrl: BASE_URL, linuxX64: emptyPath }),
-    ).toThrow(/empty/);
+    expect(() => buildV01({ win32X64UnsignedSha256: "a".repeat(64) })).toThrow(
+      /requires --win32-x64-signed/,
+    );
+    expect(() => buildV01({ win32X64UnsignedArchive: zipPath })).toThrow(
+      /requires --win32-x64-unsigned/,
+    );
+    expect(() => buildV01({ linuxX64: badPath })).toThrow(/ELF magic/);
+    expect(() => buildV01({ win32X64Unsigned: badPath })).toThrow(/PE MZ signature/);
+    expect(() => buildV01({ win32X64Unsigned: x86PePath })).toThrow(/AMD64 PE machine type/);
+    expect(() => buildV01({ win32X64Unsigned: pePath, win32X64UnsignedArchive: badPath })).toThrow(
+      /ZIP local-header magic/,
+    );
+    expect(() => buildV01({ linuxX64: emptyPath })).toThrow(/empty/);
 
     if (process.platform !== "win32") {
       const linkPath = join(dir, "link-helper");
       symlinkSync(elfPath, linkPath);
+      expect(() => buildV01({ linuxX64: linkPath })).toThrow(/regular non-symlink file/);
+    }
+
+    const validUnsignedModel = buildV01({
+      win32X64Unsigned: pePath,
+      win32X64UnsignedArchive: zipPath,
+    });
+    expect(() => renderReleasePinSection({ ...validUnsignedModel, version: "v0.1.0" })).toThrow(
+      /invalid --version/,
+    );
+    expect(() =>
+      renderReleasePinSection({ ...validUnsignedModel, baseUrl: "https://evil.example/a" }),
+    ).toThrow(/--base-url/);
+    const u = validUnsignedModel.unsignedWin32X64!;
+    for (const badUnsigned of [
+      { ...u, filename: "bad;rm -rf /" },
+      { ...u, filename: "../evil.exe" },
+      { ...u, sha256: "A".repeat(64) },
+      { ...u, bytes: 0 },
+      { ...u, archive: { ...u.archive!, filename: "bad\nname.zip" } },
+      { ...u, archive: { ...u.archive!, sha256: "not-hex" } },
+      { ...u, archive: { ...u.archive!, bytes: -1 } },
+    ]) {
       expect(() =>
-        buildHelperPinModel({ version: "0.1.0", baseUrl: BASE_URL, linuxX64: linkPath }),
-      ).toThrow(/regular non-symlink file/);
+        renderReleasePinSection({ ...validUnsignedModel, unsignedWin32X64: badUnsigned }),
+      ).toThrow(/invalid unsignedWin32X64/);
     }
   });
 });

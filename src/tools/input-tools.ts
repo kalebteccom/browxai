@@ -11,7 +11,7 @@ import { SESSION_ARG } from "./schemas.js";
 import { gestureErrorResponse, gestureResponse } from "./gesture-envelope.js";
 import type { GateHost, ToolHost, ToolResponse } from "./host.js";
 import type { TouchPhase } from "../page/action-substrate.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywrightPage } from "../engine/index.js";
 import { errorResult, jsonResult } from "./json-result.js";
 import { fileWriteGate } from "./file-write-gate.js";
 
@@ -72,7 +72,7 @@ export function registerInputTools(host: ToolHost): void {
           const r = await withDeadline(
             actions?.mouse
               ? actions.mouse(phase, coords)
-              : mouseAction(requirePage(e.session), phase, coords),
+              : mouseAction(requirePlaywrightPage(e.session), phase, coords),
             cfgActionTimeout(),
             act,
           );

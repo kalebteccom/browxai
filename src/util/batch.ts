@@ -11,6 +11,7 @@
 // `verify_predicate`. One source of truth: if the predicate vocabulary's
 // `contains` semantics ever change, both surfaces move together.
 
+import { stripProtoReviver } from "./bounded-file-read.js";
 import { evaluatePredicate, type Predicate, type PredicateResult } from "./predicates.js";
 
 export interface BatchCall {
@@ -78,14 +79,16 @@ export async function runBatch(calls: BatchCall[], opts: BatchOptions): Promise<
         ok: false,
         error: `tool "${call.tool}" not allowed inside batch. Allowed tools: ${[...opts.allowed].sort().join(", ")}`,
       });
-      failedAt = i;
+      if (failedAt === null) failedAt = i;
       if (stop) break;
       continue;
     }
-    const handler = opts.handlers[call.tool];
+    const handler = Object.prototype.hasOwnProperty.call(opts.handlers, call.tool)
+      ? opts.handlers[call.tool]
+      : undefined;
     if (!handler) {
       results.push({ tool: call.tool, ok: false, error: `unknown tool "${call.tool}"` });
-      failedAt = i;
+      if (failedAt === null) failedAt = i;
       if (stop) break;
       continue;
     }
@@ -106,7 +109,7 @@ export async function runBatch(calls: BatchCall[], opts: BatchOptions): Promise<
       if (error !== undefined) entry.error = error;
       results.push(entry);
       if (!ok) {
-        failedAt = i;
+        if (failedAt === null) failedAt = i;
         if (stop) break;
       }
     } catch (e) {
@@ -117,7 +120,7 @@ export async function runBatch(calls: BatchCall[], opts: BatchOptions): Promise<
       };
       if (call.label !== undefined) entry.label = call.label;
       results.push(entry);
-      failedAt = i;
+      if (failedAt === null) failedAt = i;
       if (stop) break;
     }
   }
@@ -240,8 +243,13 @@ function parseInner(resp: ToolResponse): { ok: boolean; body: unknown } {
   if (first.type !== "text") return { ok: true, body: first };
   const text = (first as { text: string }).text;
   try {
-    const parsed = JSON.parse(text) as { ok?: boolean };
-    const ok = parsed.ok === undefined ? true : parsed.ok === true;
+    const parsed: unknown = JSON.parse(text, stripProtoReviver);
+    const ok =
+      parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as { ok?: unknown }).ok === undefined
+          ? true
+          : (parsed as { ok?: unknown }).ok === true
+        : true;
     return { ok, body: parsed };
   } catch {
     return { ok: true, body: text };

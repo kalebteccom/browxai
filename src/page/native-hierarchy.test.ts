@@ -11,6 +11,8 @@ import {
   composeNativeTree,
   decodeEntities,
   hierarchyDigest,
+  MAX_NATIVE_HIERARCHY_DEPTH,
+  MAX_NATIVE_HIERARCHY_NODES,
   NativeHierarchyParseError,
   nameFor,
   parseBounds,
@@ -387,5 +389,61 @@ describe("dialog role heuristics", () => {
     });
     expect(root.role).toBe("group");
     expect(root.children[0]!.role).toBe("group");
+  });
+});
+
+describe("linear XML scanner and bounds", () => {
+  it("handles large unclosed tag runs quickly in linear time", () => {
+    const input = "<hierarchy>" + "<a ".repeat(50_000);
+    const start = performance.now();
+    expect(parseHierarchy(input)).toEqual([]);
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
+  it("ignores > inside quoted attribute values and skips prototype keys", () => {
+    const xml = dump(
+      node({
+        class: "android.widget.Button",
+        text: "A > B",
+        constructor: "ignored",
+        "__proto__": "ignored",
+      }),
+    );
+    const roots = parseHierarchy(xml);
+    expect(roots).toHaveLength(1);
+    expect(roots[0]!.text).toBe("A > B");
+  });
+
+  it("rejects dumps exceeding node count or nesting depth limits", () => {
+    const many = dump("<node/>".repeat(MAX_NATIVE_HIERARCHY_NODES + 1));
+    expect(() => parseHierarchy(many)).toThrow(/node count exceeds maximum/);
+
+    const deep = dump(
+      "<node>".repeat(MAX_NATIVE_HIERARCHY_DEPTH + 1) +
+        "</node>".repeat(MAX_NATIVE_HIERARCHY_DEPTH + 1),
+    );
+    expect(() => parseHierarchy(deep)).toThrow(/nesting depth exceeds maximum/);
+  });
+
+  it("ignores surrogate and out-of-range numeric XML entities", () => {
+    expect(decodeEntities("&#xD800;")).toBe("&#xD800;");
+    expect(decodeEntities("&#x110000;")).toBe("&#x110000;");
+    expect(decodeEntities("&#65;")).toBe("A");
+    expect(decodeEntities("&constructor;")).toBe("&constructor;");
+  });
+
+  it("indexes large flat sibling lists in linear time", () => {
+    const children = Array.from({ length: 5_000 }, (_, i) =>
+      node({ class: "android.widget.Button", text: `b${i}` }),
+    ).join("");
+    const xml = dump(node({ class: "android.widget.LinearLayout" }, children));
+    const start = performance.now();
+    const { root, recipes } = composeNativeTree(parseHierarchy(xml), new RefRegistry());
+    expect(root.children).toHaveLength(5_000);
+    const first = recipes.get(root.children[0]!.ref)!;
+    const last = recipes.get(root.children[4_999]!.ref)!;
+    expect(first.path.endsWith("/button[1]")).toBe(true);
+    expect(last.path.endsWith("/button[5000]")).toBe(true);
+    expect(performance.now() - start).toBeLessThan(2_000);
   });
 });

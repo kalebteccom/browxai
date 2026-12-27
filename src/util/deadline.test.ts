@@ -55,6 +55,21 @@ describe("clampTimeout — ceiling", () => {
   it("floors a sub-minimum request", () => {
     expect(clampTimeout(0, DEFAULT_ACTION_TIMEOUT_MS).ms).toBe(MIN_ACTION_TIMEOUT_MS);
   });
+
+  it("falls back safely on NaN requested or non-finite fallback", () => {
+    expect(clampTimeout(Number.NaN, DEFAULT_ACTION_TIMEOUT_MS)).toEqual({
+      ms: DEFAULT_ACTION_TIMEOUT_MS,
+    });
+    expect(clampTimeout(undefined, Number.NaN)).toEqual({
+      ms: DEFAULT_ACTION_TIMEOUT_MS,
+    });
+    expect(clampTimeout(Number.POSITIVE_INFINITY, DEFAULT_ACTION_TIMEOUT_MS).ms).toBe(
+      MAX_ACTION_TIMEOUT_MS,
+    );
+    expect(clampTimeout(Number.NEGATIVE_INFINITY, DEFAULT_ACTION_TIMEOUT_MS).ms).toBe(
+      MIN_ACTION_TIMEOUT_MS,
+    );
+  });
 });
 
 describe("resolveNavigateTimeout", () => {

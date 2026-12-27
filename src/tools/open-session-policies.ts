@@ -11,7 +11,7 @@ import type { HeldAskHuman } from "../session/registry.js";
 import { askHumanReopenGate } from "./ask-human-gate.js";
 import type { GateHost, ToolResponse } from "./host.js";
 import { harWritesBodies } from "../page/har.js";
-import { fileWriteGate } from "./file-write-gate.js";
+import { fileReadGate, fileWriteGate } from "./file-write-gate.js";
 import { errorResult } from "./json-result.js";
 
 /** The parsed policy bundle `open_session` threads into `registry.get`. */
@@ -34,8 +34,14 @@ export interface OpenSessionPolicyArgs {
   /** Set when the call seeds the new session's state (`storageState`, or a
    *  saved `authState` slot) or answers its requests from recorded HARs
    *  (`hars`). Each changes what the page sees, as `inject_storage_state`,
-   *  `auth_load` and `route` do, so each needs `action`. */
-  seeds?: { storageState: boolean; authState?: boolean; hars: boolean };
+   *  `auth_load` and `route` do, so each needs `action`. Workspace path reads
+   *  (`storageStatePath`, `hars`) also need `file-io`. */
+  seeds?: {
+    storageState: boolean;
+    storageStatePath?: boolean;
+    authState?: boolean;
+    hars: boolean;
+  };
   /** Set when the new session records to a workspace file for its lifetime: a
    *  HAR (`har`) or a video (`recordVideo`). Both need `file-io`. */
   records?: { har: boolean; video: boolean };
@@ -58,7 +64,15 @@ function seedingRefusal(
   }
   if (seeds?.hars) {
     const reason = "`hars` answers the new session's requests from recorded responses";
-    return gateCheck("open_session", ["action"], reason);
+    const refused = gateCheck("open_session", ["action"], reason);
+    if (refused) return refused;
+  }
+  if (seeds?.storageStatePath) {
+    const refused = fileReadGate(gateCheck, "open_session", "a `storageState` file");
+    if (refused) return refused;
+  }
+  if (seeds?.hars) {
+    return fileReadGate(gateCheck, "open_session", "recorded `hars` files");
   }
   return null;
 }

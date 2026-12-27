@@ -325,6 +325,31 @@ No defects. The loop terminates. Per the method (§ _The method_), a cycle retur
 
 ---
 
+## Post-implementation closure verification (2026-12-25)
+
+**Scope and method.** Static source verification against HEAD (`625d5dc7`) confirming (1) the Cycle 10 design-review closure above is reflected in the parent RFC and RFC index, and (2) every RFC 0004 decision (D1 to D12) and law (L1 to L10) remains wired in the live codebase after P0 to P5 (PR 26, merge `b93e1320`) and subsequent RFCs (including RFC 0008, RFC 0009, and RFC 0016). No local test suite, linter, or type-checker was executed during this verification pass; CI (`.woodpecker/gate.yml`) runs `pnpm test`, `pnpm lint`, `pnpm typecheck`, `pnpm depcruise`, and `pnpm jscpd:check`.
+
+### Verified implementation state (D1 to D12 / L1 to L10)
+
+| Decision / Law | Enforcer and implementation in HEAD | Verification notes |
+| --- | --- | --- |
+| **D1 / L1** (Closed core, `EngineRegistry`) | `src/engine/registry.ts` (`EngineEntry`, `registerEngine`, `engineEntry`); `src/session/{managed,incognito,byob}.ts` (24/26/27 lines, pure mode delegation); `eslint.config.js:158,653,754` (`no-engine-literal-branches` at `error`); `test/architecture/ocp-engine-contract.test.ts` | Verified. Only `src/engine/{registry,select,capabilities}.ts`, `src/engine/adapters/`, `src/session/launch-options.ts`, and diagnostic `src/cli/doctor.ts` (`eslint.config.js:864-868`) remain allowlisted. |
+| **D2 / L2 / L9** (Metadata-at-registration, derived maps) | `src/tools/host.ts` (`ToolMeta`, `RegisterHost`); `src/tools/tool-metadata.ts`; `package.json` `sideEffects` array; `test/architecture/{tool-capability-completeness,batch-allow-completeness,deep-tools-engine-matrix,gate-bootstrap,stable-surface}.test.ts` | Verified. `TOOL_CAPABILITY`, `BATCH_ALLOWED_TOOLS`, and `DEEP_TOOLS` derive from `host.register` metadata; the 7 former gate-gap tools are pinned in `tool-capability-completeness.test.ts:41-59`. |
+| **D3 / L3 / L4** (Module splits, `ToolHost` ISP) | `src/tools/host.ts` (14 role sub-ports; `ToolHost` is their pure intersection with 0 own members); `test/architecture/interface-member-budget.test.ts` (sub-port ceiling 12); `eslint.config.js:780-842` (`max-lines: 450` across production `src/**/*.ts`, `max-lines: 280` code lines on `src/server.ts`, registration-aware function length 70 / complexity 15 / `max-params: 5`) | Verified. Composition-root budget was tightened further from 400 to 280 code lines (`eslint.config.js:812`). |
+| **D4** (Copy-paste extraction, duplication ratchet) | `src/session/policy-buffer.ts` (`PolicyRecordBuffer` at `:24`); `src/util/egress-sanitiser.ts` (`EgressSanitiser` at `:26`); `src/tools/json-result.ts`; `.jscpd.json` (`threshold: 1.09`); `.woodpecker/gate.yml:74` (`pnpm jscpd:check`) | Verified. Duplication threshold ratcheted from 3.5% down to 1.09%. |
+| **D5 / L5** (Substitutable adapters, LSP closure) | `EngineSubInterface` `"page"` (`src/engine/types.ts:130`); `BrowserSession.page()` deleted in RFC 0009 P5 (`src/session/types.ts`); `test/architecture/{port-conformance,sub-interface-conformance,substrate-adapter-async,page-bypass-budget,port-module-naming}.test.ts` | Verified. `port-module-naming.test.ts` tightened to assert `>= 10` vendor-free `*Substrate` ports (`src/page/*-substrate-types.ts`). |
+| **D6** (Extensibility switches to registries) | `src/cli/command-registry.ts`; `src/plugin/{command-registry,package-manager}.ts`; `src/sdk/transport-registry.ts`; `src/page/perf-audit-analysers.ts`; `src/util/config-store.ts`; `test/architecture/no-extensibility-switch.test.ts` | Verified. Every guarded file exists and maps dispatch through registry lookups. |
+| **D7** (SDK tool types) | `src/sdk/tool-types.ts:23-28` (curated split barrel); `scripts/gen-sdk-tool-types.ts` (dev-only inspection script); `test/architecture/sdk-engine-kind-mirror.test.ts` | Documented deviation: `src/sdk/tool-types.ts:23-28` records that the curated split barrel is authoritative over generated output to preserve deliberate input narrowing, while `sdk-engine-kind-mirror.test.ts` guards `EngineKind` parity. |
+| **D8 / D9 / D10 / D11 / D12 / L6 / L7 / L8 / L10** (Standard, fitness suite, depcruise, bounds, invariants, docs/harness) | `.dependency-cruiser.cjs` (14 forbidden rules, all `severity: "error"`, wired in `.woodpecker/gate.yml:73`); `test/architecture/` (65 test files); `src/util/invariant.ts:63` + `test/architecture/assertion-density.test.ts` (L8); `test/architecture/bounded-resource.test.ts` + advisory `bounded-resource` lint rule at `eslint.config.js:550,769` (L7); `docs/ai-context/architecture/{architecture-principles,fitness-functions,hexagonal-and-ddd,module-and-file-size,repo-map}.md`; `docs/ai-context/agent-process/code-quality.md`; `.agents/skills/architecture-fitness-auditor.md` (mirrored in `.claude/agents/` and `.codex/agents/`) | Verified. Stale doc citations in `docs/ai-context/architecture/` and `code-quality.md` (e.g. `server.ts` 400 vs 280 budget, `no-tools-or-replay-to-playwright-core` warn vs error with 3 exceptions, 7 vs 10 ports, 1.09% `jscpd` threshold) were brought into alignment with live config in this closure pass. |
+
+### Documented residual allowlists (known and bounded)
+
+- `eslint.config.js:879-923`: 12 files remain on the `no-inlined-capability-checks` allowlist for creation-time wiring, egress-masking reads, or fallback-strategy reads (non-handler-gate uses documented inline in `eslint.config.js`).
+- `eslint.config.js:864-868`: `src/cli/doctor.ts` remains allowlisted for `no-engine-literal-branches` (diagnostic reporting, not dispatch).
+- `.dependency-cruiser.cjs:155-163`: 3 `src/replay/*` modules (`session.ts`, `dom-capture.ts`, `session-network.ts`) remain on the `no-tools-or-replay-to-playwright-core` allowlist, pinned at `<= 3` by `test/architecture/page-bypass-budget.test.ts:466-491`.
+
+---
+
 ## Related
 
 - [`0004-architecture-hardening.md`](../0004-architecture-hardening.md) is the parent RFC whose suite this log reviews.

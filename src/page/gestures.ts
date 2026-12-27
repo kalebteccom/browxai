@@ -7,6 +7,13 @@ import type { CDPSession, Page } from "playwright-core";
 import type { ActionTarget } from "./locator.js";
 import { elementQueryFor } from "./element-query.js";
 import type { ElementSubstrate } from "./element-substrate-types.js";
+import {
+  MOUSE_RELEASED_EARLY,
+  MOUSE_STILL_HELD,
+  releaseAndRethrow,
+  stillHeldError,
+  TOUCH_STILL_HELD,
+} from "./held-release.js";
 import { pointProbe, type PointProbeResult } from "./point_probe.js";
 import type { PinchReport, Point, SwipeReport, TouchPhase, TouchReport } from "./gesture-types.js";
 
@@ -65,6 +72,13 @@ export interface DragPreflight {
 
 const RESIZE_CURSOR = /resize/i;
 
+/** Release the button at `at`. The move back may fail with the page, and the
+ *  release is still sent. */
+async function releaseMouseAt(page: Page, at: Point): Promise<void> {
+  await page.mouse.move(at.x, at.y).catch(() => undefined);
+  await page.mouse.up();
+}
+
 /** Press at `from`, move to `to` over `steps` intermediate points, release.
  *  With `preflight: true`, instead probe the `from` point and report what's
  *  under it (top hit element + resize-handle risk) WITHOUT dragging — so the
@@ -85,8 +99,29 @@ export async function drag(
   const to = await targetPoint(elements, args.to);
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
-  await page.mouse.move(to.x, to.y, { steps });
-  await page.mouse.up();
+  // Stepped here: `move(to, { steps })` records `to` as the pointer position
+  // before the first step, so a release after a failed step would land on `to`.
+  let reached = from;
+  try {
+    for (let i = 1; i <= steps; i += 1) {
+      const next = {
+        x: from.x + (to.x - from.x) * (i / steps),
+        y: from.y + (to.y - from.y) * (i / steps),
+      };
+      await page.mouse.move(next.x, next.y);
+      reached = next;
+    }
+  } catch (err) {
+    await releaseAndRethrow(
+      err,
+      () => releaseMouseAt(page, reached),
+      MOUSE_STILL_HELD,
+      MOUSE_RELEASED_EARLY,
+    );
+  }
+  await page.mouse.up().catch((err: unknown) => {
+    throw stillHeldError(err, MOUSE_STILL_HELD);
+  });
   return { ok: true, from, to, steps };
 }
 
@@ -205,6 +240,27 @@ export async function touchAction(
   };
 }
 
+/** Run the moves of a gesture whose touch points are already down, then lift
+ *  them. A failed move cancels the touches: `touchEnd` would complete the
+ *  gesture at whatever point it reached. */
+async function moveAndLift(cdp: CDPSession, moves: () => Promise<void>): Promise<void> {
+  try {
+    await moves();
+  } catch (err) {
+    await releaseAndRethrow(
+      err,
+      () => cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] }),
+      TOUCH_STILL_HELD,
+    );
+  }
+  // touchEnd lifts all fingers (empty touchPoints[])
+  await cdp
+    .send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+    .catch((err: unknown) => {
+      throw stillHeldError(err, TOUCH_STILL_HELD);
+    });
+}
+
 /** The pinch evidence body, declared once in the port's vocabulary. */
 export type GesturePinchResult = PinchReport;
 
@@ -243,22 +299,18 @@ export async function gesturePinch(
     ],
   });
 
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    const offset = startOffset + (endOffset - startOffset) * t;
-    await cdp.send("Input.dispatchTouchEvent", {
-      type: "touchMove",
-      touchPoints: [
-        { x: cx - offset, y: cy, id: id1 },
-        { x: cx + offset, y: cy, id: id2 },
-      ],
-    });
-  }
-
-  // touchEnd lifts all fingers (empty touchPoints[])
-  await cdp.send("Input.dispatchTouchEvent", {
-    type: "touchEnd",
-    touchPoints: [],
+  await moveAndLift(cdp, async () => {
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const offset = startOffset + (endOffset - startOffset) * t;
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [
+          { x: cx - offset, y: cy, id: id1 },
+          { x: cx + offset, y: cy, id: id2 },
+        ],
+      });
+    }
   });
 
   return { ok: true, coords: args.coords, scale, steps, startOffset, endOffset };
@@ -290,24 +342,21 @@ export async function gestureSwipe(
   const dx = args.to.x - args.from.x;
   const dy = args.to.y - args.from.y;
   const perStepDelay = durationMs / steps;
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    // ease-out: 1 - (1 - t)^2 — fast start, gentle settle
-    const eased = 1 - (1 - t) * (1 - t);
-    const x = args.from.x + dx * eased;
-    const y = args.from.y + dy * eased;
-    await cdp.send("Input.dispatchTouchEvent", {
-      type: "touchMove",
-      touchPoints: [{ x, y, id: identifier }],
-    });
-    if (perStepDelay > 0) {
-      await new Promise((resolve) => setTimeout(resolve, perStepDelay));
+  await moveAndLift(cdp, async () => {
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      // ease-out: 1 - (1 - t)^2 — fast start, gentle settle
+      const eased = 1 - (1 - t) * (1 - t);
+      const x = args.from.x + dx * eased;
+      const y = args.from.y + dy * eased;
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x, y, id: identifier }],
+      });
+      if (perStepDelay > 0) {
+        await new Promise((resolve) => setTimeout(resolve, perStepDelay));
+      }
     }
-  }
-
-  await cdp.send("Input.dispatchTouchEvent", {
-    type: "touchEnd",
-    touchPoints: [],
   });
 
   return { ok: true, from: args.from, to: args.to, steps, durationMs };

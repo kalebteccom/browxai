@@ -5,11 +5,18 @@ export interface HelperArtifactInfo {
   readonly bytes: number;
 }
 
+export interface RenderedHelperPinSigner {
+  readonly subject: string;
+  readonly thumbprints: readonly string[];
+  readonly requireTimestamp: boolean;
+}
+
 export interface RenderedHelperPin {
   readonly version: string;
   readonly url: string;
   readonly sha256: string;
   readonly bytes: number;
+  readonly signer?: RenderedHelperPinSigner;
 }
 
 export interface UnsignedWin32ArchiveInfo {
@@ -45,6 +52,9 @@ export interface BuildHelperPinModelOptions {
   readonly win32X64UnsignedArchive?: string;
   readonly win32X64UnsignedSha256?: string;
   readonly win32X64Signed?: string;
+  readonly winSignerSubject?: string;
+  readonly winSignerThumbprints?: readonly string[];
+  readonly winRequireTimestamp?: boolean;
 }
 
 export const REQUIRED_BASE_URL_PREFIX: string;

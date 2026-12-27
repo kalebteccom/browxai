@@ -21,18 +21,13 @@
 //
 // Exits 0 on pass, 1 on fail with a list of file:line problems.
 
-import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runProbes } from "./check-examples-probes.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_CLI = join(ROOT, "dist", "cli.js");
-// Generous per-probe bound: runProbes launches every CLI probe concurrently, so
-// on a loaded CI runner cold Node startups can exceed an 8 s cap even when
-// dist/cli.js is healthy.
-const PROBE_TIMEOUT_MS = 45_000;
 
 // The files checked first. The first two must each hold an MCP config block.
 const SPEC_FILES = [
@@ -48,70 +43,6 @@ const JSON_CONFIGS = ["harness/adapters/claude-code/mcp.json", "harness/adapters
 
 // Flags that src/cli.ts handles inline, outside the subcommand registry.
 const GLOBAL_FLAGS = ["--version", "-v", "--help", "-h", "--engine"];
-
-// One offline probe per registered subcommand. `exit` lists the accepted exit codes.
-const PROBES = {
-  doctor: {
-    args: ["doctor"],
-    exit: [0, 1],
-    stream: "stdout",
-    match: /browxai doctor \(v/,
-  },
-  chrome: {
-    args: ["chrome"],
-    exit: [2],
-    stream: "stderr",
-    match: /usage: browxai chrome/,
-  },
-  init: {
-    args: ["init"],
-    exit: [2],
-    stream: "stderr",
-    match: /usage: browxai init/,
-  },
-  serve: {
-    args: ["serve"],
-    exit: [2],
-    stream: "stderr",
-    match: /usage: browxai serve/,
-  },
-  tools: {
-    args: ["tools", "--bogus"],
-    exit: [2],
-    stream: "stderr",
-    match: /usage: browxai tools/,
-  },
-  call: {
-    args: ["call"],
-    exit: [2],
-    stream: "stderr",
-    match: /usage: browxai call/,
-  },
-  bridge: {
-    args: ["bridge", "--bogus"],
-    exit: [2],
-    stream: "stderr",
-    match: /usage: browxai bridge/,
-  },
-  runtime: {
-    args: ["runtime"],
-    exit: [2],
-    stream: "stderr",
-    match: /usage: browxai runtime/,
-  },
-  "at-rest": {
-    args: ["at-rest"],
-    exit: [2],
-    stream: "stderr",
-    match: /usage: browxai at-rest/,
-  },
-  plugin: {
-    args: ["plugin", "--help"],
-    exit: [0],
-    stream: "stdout",
-    match: /Usage: browxai plugin/,
-  },
-};
 
 const CAPS_RE = /BROWX_CAPABILITIES["']?\s*[=:]\s*["']?([a-z][a-z,-]*)/g;
 
@@ -372,64 +303,6 @@ function checkFile(rel, facts, needsMcp, used) {
   if (needsMcp && mcpBlocks === 0) fail(rel, 1, "no MCP config block found");
 }
 
-// --- CLI probes -------------------------------------------------------------
-
-function probe(args, env) {
-  return new Promise((done) => {
-    const options = { cwd: ROOT, env, timeout: PROBE_TIMEOUT_MS, encoding: "utf8" };
-    execFile(process.execPath, [DIST_CLI, ...args], options, (err, stdout, stderr) => {
-      let code = 0;
-      if (err !== null) code = err.killed ? "timeout" : err.code;
-      done({ code, stdout, stderr });
-    });
-  });
-}
-
-function checkVersion(r, version) {
-  if (r.code !== 0) return `exit ${r.code}`;
-  const out = r.stdout.trim();
-  return out === version ? null : `printed "${out}", package.json says ${version}`;
-}
-
-function checkHelp(r, facts) {
-  if (r.code !== 0) return `exit ${r.code}`;
-  const absent = [...facts.commands].filter((c) => !r.stdout.includes(`browxai ${c}`));
-  return absent.length === 0 ? null : `usage text does not mention: ${absent.join(", ")}`;
-}
-
-function checkProbe(r, spec) {
-  if (!spec.exit.includes(r.code)) return `exit ${r.code}, want ${spec.exit.join(" or ")}`;
-  return spec.match.test(r[spec.stream]) ? null : `${spec.stream} does not match ${spec.match}`;
-}
-
-async function runProbes(facts, used) {
-  const workspace = mkdtempSync(join(tmpdir(), "browxai-examples-"));
-  // A clean environment: no BROWX_* from the caller, an empty workspace and home.
-  const env = { PATH: process.env.PATH ?? "", HOME: workspace, BROWX_WORKSPACE: workspace };
-  const version = JSON.parse(read("package.json")).version;
-  const jobs = [];
-  const add = (label, args, judge) => jobs.push({ label, run: probe(args, env), judge });
-  add("--version", ["--version"], (r) => checkVersion(r, version));
-  add("--help", ["--help"], (r) => checkHelp(r, facts));
-  for (const name of [...used].sort()) {
-    const spec = PROBES[name];
-    if (spec === undefined) {
-      notes.push(`no offline probe for "browxai ${name}", add one to PROBES`);
-    } else {
-      add(`browxai ${name}`, spec.args, (r) => checkProbe(r, spec));
-    }
-  }
-  try {
-    for (const job of jobs) {
-      const problem = job.judge(await job.run);
-      if (problem !== null) fail("dist/cli.js", 1, `${job.label}: ${problem}`);
-    }
-  } finally {
-    rmSync(workspace, { recursive: true, force: true });
-  }
-  return jobs.length;
-}
-
 // --- Main -------------------------------------------------------------------
 
 async function main() {
@@ -446,7 +319,8 @@ async function main() {
   for (const file of JSON_CONFIGS) checkMcpConfig(file, 1, read(file), facts);
   let probes = 0;
   if (existsSync(DIST_CLI)) {
-    probes = await runProbes(facts, used);
+    const version = JSON.parse(read("package.json")).version;
+    probes = await runProbes({ root: ROOT, distCli: DIST_CLI, version, facts, used, notes, fail });
   } else {
     notes.push("dist/cli.js not found: CLI probes skipped, static checks only (run pnpm build)");
   }

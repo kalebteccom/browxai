@@ -3,7 +3,8 @@
 // addmedia` and `get_app_container`), and explicit physical-device refusals.
 
 import { randomBytes } from "node:crypto";
-import { dirname } from "node:path";
+import { lstatSync, renameSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type {
   NativeFilePullResult,
   NativeFilePushResult,
@@ -13,8 +14,10 @@ import type {
 } from "../engine/native-types.js";
 import { parseRemoteStat } from "../engine/adapters/android-app/adb-file-perm-commands.js";
 import { NativeDeviceError } from "../engine/adapters/android-app/device.js";
+import { assertWritableWorkspacePath } from "../util/workspace.js";
 import {
   NATIVE_FILE_MAX_BYTES,
+  assertNoSymlinkSegmentsUnderRoot,
   copyFromSimulatorContainer,
   copyIntoSimulatorContainer,
   isSupportedIosMediaExtension,
@@ -75,6 +78,37 @@ function requireAppId(handle: Pick<NativeSessionHandle, "app">): string {
     );
   }
   return appId;
+}
+
+async function pullToWorkspaceAtomically(
+  device: AndroidFileDevice,
+  remotePath: string,
+  req: { workspaceRoot: string; maxBytes: number },
+  dest: { absPath: string },
+): Promise<number> {
+  const tmpPath = join(dirname(dest.absPath), `.browx-pull-${randomBytes(8).toString("hex")}.tmp`);
+  try {
+    await device.manageScratch({ kind: "pull", remotePath, localPath: tmpPath });
+    const bytes = verifyPulledLocalFile(req.workspaceRoot, tmpPath, req.maxBytes);
+    assertNoSymlinkSegmentsUnderRoot(req.workspaceRoot, dest.absPath);
+    assertWritableWorkspacePath(req.workspaceRoot, dest.absPath, "app_file_pull");
+    try {
+      if (lstatSync(dest.absPath).isDirectory()) {
+        throw new Error("app_file_pull: destination is an existing directory.");
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw err;
+    }
+    renameSync(tmpPath, dest.absPath);
+    return bytes;
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      /* best-effort cleanup */
+    }
+    throw err;
+  }
 }
 
 /** Build the workspace file push/pull seam for `android-app`. Physical Android
@@ -188,8 +222,7 @@ export function buildAndroidFileTransferSource(
           safeRel,
           req.destPath,
         );
-        await device.manageScratch({ kind: "pull", remotePath, localPath: dest.absPath });
-        const bytes = verifyPulledLocalFile(req.workspaceRoot, dest.absPath, req.maxBytes);
+        const bytes = await pullToWorkspaceAtomically(device, remotePath, req, dest);
         return {
           scope: "scratch",
           remotePath,
@@ -211,19 +244,15 @@ export function buildAndroidFileTransferSource(
         req.destPath,
       );
       const stagedPath = `${state.androidScratchDir}/pull-${randomBytes(6).toString("hex")}`;
+      let bytes: number;
       try {
         await device.runAsAppData({ kind: "copyOut", appId, relPath: safeRel, stagedPath });
-        await device.manageScratch({
-          kind: "pull",
-          remotePath: stagedPath,
-          localPath: dest.absPath,
-        });
+        bytes = await pullToWorkspaceAtomically(device, stagedPath, req, dest);
       } finally {
         await device
           .manageScratch({ kind: "removeFile", remotePath: stagedPath })
           .catch(() => undefined);
       }
-      const bytes = verifyPulledLocalFile(req.workspaceRoot, dest.absPath, req.maxBytes);
       return {
         scope: "app-data",
         remotePath: `app-data:${appId}/files/${safeRel}`,

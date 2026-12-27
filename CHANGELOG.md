@@ -8,17 +8,35 @@ surface" covers.
 
 ## Unreleased
 
+### Added
+
+- Tool results that a person or an operator policy refused carry a `refusalCode` (`confirm-denied`, `navigation-scheme`, `egress`, `human-prompt-pending`). `browxai run` stops on them (`policy-refused`) under every `onError` mode, and never re-sends an action or `eval_js` step whose daemon call was lost or timed out.
+- Added `browxai validate <flow.yaml>` for offline RFC 0006 flow validation (schema, capability derivation, secret alias checks, and single-pass template checks without starting a daemon; output carries no terminal control characters) and added flow connector threat-model rows `F1` to `F6` in `docs/threat-model.md`.
+- Added `browxai run <flow.yaml>`, which executes an RFC 0006 YAML flow against a running browxai daemon, with typed inputs from `--param` and `--params-json`, a `--dry-run` plan and `--strict-stability`. It counts the matches of each locator through `verify_count`, needs the `read` capability for a flow with a locator target, and refuses a locator that matches several elements, while a `waitFor` target may match nothing yet. In flow asserts, `controlChanged` and `containerTextIncludes` read the owning control and the row of the target around the preceding action. Its output carries no terminal control characters.
+- Added `browxai compile <flow.yaml> --target <ts|mcp>`, which turns a flow into a TypeScript runner or a standalone MCP server that exposes the flow as a tool. A generated server's `navigate` steps open `http` and `https` URLs and refuse cloud-metadata and link-local addresses. Compiled runners count locator matches and read `controlChanged` and `containerTextIncludes` as `browxai run` does, and wait for a plain `waitFor` value with no target as visible text.
+- Added `browxai replay flake <archive-a> <archive-b> [...]`, which classifies flakiness across 2 to 20 `.browx` archives offline (`--json`, `--fail-on-flake`). Its text output carries no terminal control characters.
+- Added the RFC 0007 Phase 5 Tier (b) vendor-free re-execution core (`src/replay/reexecute-plan.ts`, `src/replay/reexecute-diff.ts`, `src/replay/reexecute.ts`), offline archive inspection (`browxai replay <archive.browx>`), and offline archive comparison (`browxai replay diff <baseline.browx> <candidate.browx>` with `--json` and `--fail-on-divergence`). Their text output carries no terminal control characters.
+- Added capture-side `bodyAsset` storage for recorded replay response bodies (deferring asset commit until event log append succeeds and skipping body fetches past the log cap) together with replay player `bodyAsset` fallback decoding.
+- Added the pure TypeScript contract and shared golden fixture for RFC 0023 Slices S13 and S14 settings export, fail-closed import, and launch-environment adoption (`src/settings/settings-portability.ts`, `test/fixtures/app-settings/settings-portability.json`; macOS Swift UI wiring remains open). Planning an import over a current file that does not validate returns that file's error, which keeps local entries such as blocked apps.
+
 ### Changed
 
+- Saving a file to a chosen path leaves the mode of an existing parent directory as it is. Directories browxai creates for it are owner-only.
+- Completed RFC 0025 Slice P9 documentation for desktop app permissions: added threat-model rows `P1` to `P13` and updated operator-channel, `daemon-settings.json` HMAC `browxai-desktop-lists-seal-v4`, and `native-desktop` sections in `docs/threat-model.md`; documented `BROWX_DESKTOP_PERMABAN`, `desktop-app-prompt-busy`, `desktop-app-prompt-cooldown`, R4/R5 signer re-verification, and `desktop_app_launch`/`desktop_app_quit` permission rules in `docs/tool-reference.md`; added desktop app permissions guidance using the "Apps that open without asking" and "Blocked apps" wording in `docs/security-best-practices-for-adopters.md` and the site guides; and added the remaining RFC 0025 manual verification steps (allow-once, denial cooldown, read-only save failure, seal tampering, and login Keychain ACL probes) to `docs/ai-context/testing/macos-manual-checks.md`. No live Mac run of P2 to P8 is recorded yet.
+- Completed RFC 0024 Slice S18 documentation and manual checklists for the first-run experience: added threat-model rows `SR1` to `SR4` for the shared setup record (`setup-record.json`) and `DF1` to `DF5` for `browxai doctor --fix` in `docs/threat-model.md`; added the 14 clean-account macOS first-run checks to `docs/ai-context/testing/macos-manual-checks.md` (item 31); and added the clean Linux VM first-run CLI checklist in `docs/ai-context/testing/linux-first-run-manual-checks.md`. No live clean-account macOS or clean Linux VM run of those checklists is recorded yet.
+- Synced RFC 0023 Slice S15 documentation: added threat-model rows `SP1` to `SP4` (v2 settings portability, launch-environment adoption, and `daemon-effective.json` redaction) and RFC 0027 HS2/HS4 rows `WH1` to `WH2` in `docs/threat-model.md`, added unrun manual checklist item 32 in `docs/ai-context/testing/macos-manual-checks.md`, and updated RFC 0023 status. macOS Swift UI wiring for S8, S10, and S12 to S14 and live Mac/Windows host verification remain open.
 - `open_session` ignores `hars` on attached sessions, with a warning. The result's `warnings` also names an ignored `storageState`, `authState` or `har`.
 - `cookies_delete` with `url` deletes every cookie of that name the browser would send to the URL, including domain-wide and parent-path ones. `domain` and `path` narrow that set.
 - `cookies_get`, `cookies_delete` and `cookies_clear` work on Safari sessions.
 - `screenshot_on` ends its window when the session closes or the request is cancelled. Only the `network-mutation` trigger needs CDP, so the other triggers work on firefox and webkit.
 - `route`, `route_queue` and `unroute` calls on the same pattern and method run one after another.
 - The `bridge`, `call` and `tools` help and the Windows guide describe the current Windows state.
+- The website overview, FAQ and `llms.txt` count eleven engines, and say that physical Android and real iPhone are opt-ins not yet verified on hardware.
 
 ### Fixed
 
+- `.browx` archives are written within the limits their readers accept (128 MiB per entry, 256 MiB in all). A longer log is cut at a line, assets that do not fit are left out, and both are recorded in the manifest (`truncated`, `dropped`).
+- `verify_count` with `selector` works on firefox and webkit.
 - `profile_snapshot` and `profile_restore` refuse with `profile-in-use` while a starting or closing session, or a Chrome outside the server, holds the target profile.
 - `click` returns `ok:false`, naming the cause, when the element is disabled, or when another element covers an element that holds still. The `force: true` retry still applies to enabled elements that never settle, where cover cannot be detected.
 - `choose_option` waits for a visible `option` or `menuitem` before it falls back to matching page text, so a listbox that renders late is picked correctly.
@@ -26,9 +44,24 @@ surface" covers.
 - SDK calls over the socket and stdio-child transports wait for the tool's own deadline, up to just over an hour, so `await_human` and long `wait_for` calls are not cut off after 60 seconds.
 - `browxai plugin` commands that read `plugins.json` exit 1 and leave the file as it is when it cannot be read or parsed. Only a missing file counts as empty.
 - `browxai chrome start` exits 1 without launching when the debugging port is already in use.
+- `android-app`: `fill` replaces the field's value. It added the new text to what the field held. When no focused text field is reported, it types as before and warns that the old value may remain. Not verified on an emulator or a phone.
+- `ios-app`: `fill` clears an element with an accessibility identifier before setting it. Without an identifier, or when another element answers to the same one, it types into the target, which adds to the field, and now warns when the field held text. Not verified on a simulator or a phone.
+- `ios-app`: `press` refuses a key name it cannot press, such as `Escape` or `Tab`, and lists what works. It typed the name as text. Not verified on a simulator or a phone.
+- `android-app`: typing text that contains `%s` now types those two characters. It typed a space. Not verified on an emulator or a phone.
+- `drag`, `gesture_swipe`, `gesture_pinch` and `gesture_chain` release the mouse button or the touch points when a step fails part way through. If the release fails too, the error says input may still be held.
+- A session replay records the start and end points of a `drag` between `coords` targets on native and desktop sessions.
+- On desktop sessions, `fill` replaces the existing text when it has to type the value: it selects all first when focus on an editable field is confirmed, and otherwise warns that the old text may remain. An empty value fails there.
+- `browxai plugin install` records the installed package name for git, tarball, URL and `npm:` alias specs, and exits 1 without writing `plugins.json` or the lock when it cannot tell which package was installed. A bare path such as `./my-plugin` installs like a `file:` spec.
 
 ### Security
 
+- URLs that hold brackets or an IPv6 host are masked in console, log and error text like any other URL.
+- On the operator channel, each native approval (`native_secret_type`, `native_device_app`, `native_desktop_app`) is its own request and counts against the confirm hook limit. Only permission and notification prompts are collapsed when identical.
+- The `.browx` DOM stream masks a password field's value also after the page changes the field's type, as a show-password toggle does. A field with `autocomplete="current-password"` or `"new-password"` is masked whatever its type is.
+- A `.browx` archive holds request bodies at the `reexecutable` tier only. Below that tier the player says `Not captured at this tier` for a request that had a body.
+- A `.browx` archive records the URLs of `page/lifecycle`, `ws/open` and `ws/frame` events without query string, fragment or userinfo, as its network events do. The page address in the DOM stream and URLs inside console and page-error text are recorded the same way. `ws/frame` events name their connection, so the player's WebSocket panel tells two connections on one URL apart.
+- Added RFC 0027 Slice HS2 Windows desktop helper Authenticode signing verification (`signer` block in `src/util/helper-pins-data.ts`, `assertValidPin` validation, and `src/engine/adapters/desktop/helper-windows-authenticode.ts` checking `Valid` embedded `Authenticode` signatures, normalized Subject DN, leaf SHA-256 thumbprint list, required RFC 3161 timestamp, and SHA-256+ signer, PE PKCS#7 `/fd` file digest, and RFC 3161 `/td` timestamp digest OIDs via UTF-8 stdin at install and spawn time). `HELPER_PINS["win32-x64"]` remains `null` pending the HS1 certificate decision and live Windows host verification.
+- Added RFC 0027 Slice HS4 Windows NTFS ACL verification (`src/engine/adapters/desktop/helper-windows-acl.ts`, wired into `helper-layout.ts` and `assertSafeHelperOverride` on `win32`) rejecting symlinks, untrusted closest existing ancestor or parent directory paths, and non-owner, non-Administrator, non-SYSTEM, or non-CREATOR-OWNER write or ACL-modification rights fail-closed. Full NTFS Object Owner verification and live Windows host verification remain open.
 - The repository builds with pnpm 10.34.10, up from 9.0.0. pnpm no longer adds a dependency version published less than two days ago to the lockfile (`minimumReleaseAge`). The published package and its dependencies are unchanged.
 
 ## [0.36.0] - 2026-12-25

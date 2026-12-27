@@ -10,7 +10,7 @@ from that.
 
 ## At a glance
 
-An agent gets a compact, readable view of the page and tools to find, click, fill and read it. browxai drives eight engines in three families: five browsers (Chromium, Firefox, WebKit, real Safari and real Chrome on an Android phone), two native-app engines on an Android emulator and the iOS Simulator, and a desktop Electron app. By default it launches the installed Google Chrome on one default profile per workspace. Every capability past the default four (read, navigation, action and human) starts off until you switch it on. It works with any MCP client over stdio, and ships a typed TypeScript SDK.
+An agent gets a compact, readable view of the page and tools to find, click, fill and read it. browxai drives eleven engines in three families: five browsers (Chromium, Firefox, WebKit, real Safari and real Chrome on Android), two native-app engines on an Android emulator and the iOS Simulator, and four desktop-app engines (Electron, macOS, Windows and Linux). By default it launches the installed Google Chrome on one default profile per workspace. Every capability past the default four (read, navigation, action and human) starts off until you switch it on. It works with any MCP client over stdio, and ships a typed TypeScript SDK.
 
 ## Built for an agent
 
@@ -29,9 +29,10 @@ accordingly:
 
 ## What browxai owns
 
-browxai has its own multi-engine transport across eight engines in three families: Chromium,
+browxai has its own multi-engine transport across eleven engines in three families: Chromium,
 Firefox, WebKit, real Safari and real Chrome-on-Android; native apps on an
-Android emulator and the iOS Simulator; and an attached desktop Electron app.
+Android emulator and the iOS Simulator; and desktop apps, either an attached
+Electron app or a macOS, Windows or Linux app.
 Each speaks the automation protocol that fits it, behind one capability-port
 seam. Because browxai owns the transport, it also provides managed profiles,
 incognito contexts, attach-to-an-existing-Chrome (BYOB), authenticated and
@@ -65,7 +66,9 @@ Android emulator or the iOS Simulator. The tree comes off the app's view
 hierarchy, with the same refs a page gets. Android is verified against a live
 emulator; the iOS lane is newer and needs a WebDriverAgent you run. The iOS
 engine has only run against a stand-in WebDriverAgent server, not yet a real
-one. Native apps run on an emulator or simulator only, with no real-device lane.
+one. A physical Android phone and a real iPhone are opt-ins
+(`BROWX_ANDROID_DEVICE_ALLOWLIST`, `BROWX_IOS_TARGET=device`) that are not yet
+verified on hardware.
 
 ### The Electron app you have open
 

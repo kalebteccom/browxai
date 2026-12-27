@@ -115,23 +115,25 @@ describe("substrate selection keys on the declared `page` sub-interface", () => 
   });
 
   it("routes an unknown engine that DOES declare `page` to the Playwright substrates", () => {
+    const context = { on: () => undefined } as unknown as ReturnType<Page["context"]>;
     const page = {
-      context: () => ({ on: () => undefined }),
+      context: () => context,
       on: () => undefined,
     } as unknown as Page;
-    const session = { engine: WITH_PAGE, page: () => page };
+    const session = { engine: WITH_PAGE, playwright: () => ({ page, context }) };
     expect(engineDeclares(WITH_PAGE, "page")).toBe(true);
     expect(snapshotSubstrateFor(session)).toBeInstanceOf(PlaywrightSnapshotSubstrate);
     expect(networkSubstrateFor(session)).toBeInstanceOf(PlaywrightNetworkSubstrate);
   });
 
   it("prefers the CDP substrates when the engine exposes the raw handle", () => {
+    const context = { on: () => undefined } as unknown as ReturnType<Page["context"]>;
     const page = {
-      context: () => ({ on: () => undefined }),
+      context: () => context,
       on: () => undefined,
     } as unknown as Page;
     const cdp = { on: () => undefined, send: () => Promise.resolve({}) } as unknown as CDPSession;
-    const session = { engine: WITH_PAGE, page: () => page, cdp: () => cdp };
+    const session = { engine: WITH_PAGE, playwright: () => ({ page, context }), cdp: () => cdp };
     expect(snapshotSubstrateFor(session)).toBeInstanceOf(CdpSnapshotSubstrate);
     expect(networkSubstrateFor(session)).toBeInstanceOf(CdpNetworkSubstrate);
   });

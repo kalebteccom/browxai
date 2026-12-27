@@ -11,10 +11,20 @@
 //     `dump_storage_state` / `auth_save` / `auth_load` / `auth_delete`.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import {
+  mkdtempSync,
+  rmSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  symlinkSync,
+  truncateSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  MAX_STORAGE_STATE_BYTES,
   dumpStorageState,
   injectStorageState,
   readStorageStateFile,
@@ -577,5 +587,53 @@ describe("auth_* (named slots)", () => {
     await expect(authSave(ctx as any, ws, "../escape")).rejects.toThrow();
 
     await expect(authSave(ctx as any, ws, "with/slash")).rejects.toThrow();
+  });
+
+  it("auth_load, auth_delete, and auth_list enforce workspace symlink containment", () => {
+    const outside = mkdtempSync(join(tmpdir(), "browx-store-outside-"));
+    try {
+      const outsideFile = join(outside, "victim.json");
+      writeFileSync(outsideFile, JSON.stringify(seededState()));
+
+      // Case 1: .auth-states directory itself is a symlink outside workspace
+      symlinkSync(outside, join(ws, ".auth-states"));
+      expect(() => authLoad(ws, "victim")).toThrow(/outside \$BROWX_WORKSPACE/);
+      expect(() => authDelete(ws, "victim")).toThrow(/outside \$BROWX_WORKSPACE/);
+      expect(existsSync(outsideFile)).toBe(true);
+      expect(authList(ws)).toEqual([]);
+
+      // Case 2: real .auth-states containing a symlinked slot file
+      rmSync(join(ws, ".auth-states"));
+      mkdirSync(join(ws, ".auth-states"), { recursive: true });
+      symlinkSync(outsideFile, join(ws, ".auth-states", "linked.json"));
+      expect(() => authLoad(ws, "linked")).toThrow(/outside \$BROWX_WORKSPACE|symbolic link/);
+      expect(authList(ws)).toEqual([]);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("readStorageStateFile strips __proto__, validates nested entries, and enforces size cap", () => {
+    writeFileSync(
+      join(ws, "proto.json"),
+      '{"cookies":[],"origins":[],"__proto__":{"polluted":true}}',
+    );
+    const clean = readStorageStateFile(ws, "proto.json", "test");
+    expect(Object.prototype.hasOwnProperty.call(clean, "__proto__")).toBe(false);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    writeFileSync(join(ws, "bad-origin.json"), JSON.stringify({ cookies: [], origins: [null] }));
+    expect(() => readStorageStateFile(ws, "bad-origin.json", "test")).toThrow(/origins/);
+
+    writeFileSync(
+      join(ws, "bad-ls.json"),
+      JSON.stringify({ cookies: [], origins: [{ origin: "https://a.test", localStorage: [123] }] }),
+    );
+    expect(() => readStorageStateFile(ws, "bad-ls.json", "test")).toThrow(/localStorage/);
+
+    const sparse = join(ws, "huge.json");
+    writeFileSync(sparse, "");
+    truncateSync(sparse, MAX_STORAGE_STATE_BYTES + 1);
+    expect(() => readStorageStateFile(ws, "huge.json", "test")).toThrow(/byte limit/);
   });
 });

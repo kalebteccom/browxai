@@ -15,7 +15,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { log } from "./logging.js";
-import { ensurePrivateDir, tightenMode, writePrivateFile } from "./private-write.js";
+import {
+  ensurePrivateDir,
+  ensurePrivateParent,
+  tightenMode,
+  writePrivateFile,
+} from "./private-write.js";
 
 /** A path whose chmod fails as it does for an entry another user owns. */
 const foreign = vi.hoisted(() => ({ path: "" }));
@@ -77,6 +82,16 @@ describe.skipIf(process.platform === "win32")("owner-only writes (POSIX)", () =>
     expect(mode(parent)).toBe(0o755);
   });
 
+  it("creates a missing parent 0700 and leaves an existing one alone", () => {
+    const chosen = join(tmp, "chosen");
+    mkdirSync(chosen);
+    chmodSync(chosen, 0o755);
+    ensurePrivateParent(chosen);
+    expect(mode(chosen)).toBe(0o755);
+    ensurePrivateParent(join(chosen, "made"));
+    expect(mode(join(chosen, "made"))).toBe(0o700);
+  });
+
   it("does not chmod through a link", () => {
     const target = join(tmp, "target");
     writeFileSync(target, "x");
@@ -84,6 +99,15 @@ describe.skipIf(process.platform === "win32")("owner-only writes (POSIX)", () =>
     symlinkSync(target, join(tmp, "link"));
     tightenMode(join(tmp, "link"), 0o600);
     expect(mode(target)).toBe(0o644);
+  });
+
+  it("refuses to write through a symlink (O_NOFOLLOW)", () => {
+    const target = join(tmp, "target");
+    writeFileSync(target, "keep");
+    const link = join(tmp, "link");
+    symlinkSync(target, link);
+    expect(() => writePrivateFile(link, "clobber")).toThrow();
+    expect(readFileSync(target, "utf8")).toBe("keep");
   });
 
   it("still writes a file and uses a directory it may not chmod, and warns once for each", () => {

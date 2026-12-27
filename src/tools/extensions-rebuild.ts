@@ -22,7 +22,7 @@ import { WsInteractiveRegistry } from "../page/ws-interactive.js";
 import { WorkersRegistry } from "../page/workers.js";
 import { ConsoleBuffer } from "../page/console.js";
 import { orClose } from "../util/or-close.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywright } from "../engine/index.js";
 import type { BrowserSession } from "../session/types.js";
 import type { CapabilityConfig } from "../util/capabilities.js";
 import type { ConfigStore, ResolvedConfig } from "../util/config-store.js";
@@ -148,9 +148,9 @@ async function wireRelaunched(
   // The relaunched browser has none of the egress guard's sessions. Guard it first,
   // before anything else is wired and before it becomes the entry's session.
   await installSessionEgressGuard(e, egressPolicy, sess);
-  // Validate the page handle before constructing substrates so a closed target
-  // surfaces its real error immediately.
-  requirePage(sess);
+  // Validate the Playwright handle before constructing substrates so a closed
+  // target surfaces its real error immediately.
+  requirePlaywright(sess);
   // Rebuild the per-session inner pieces. The secrets / dialog policy /
   // device-emulation state survive on the entry (intentional — they are
   // operator-supplied across rebuilds); buffers and refs are replaced
@@ -159,11 +159,12 @@ async function wireRelaunched(
   const substrates = engineEntry(sess.engine).makeSubstrates(
     hostFreeSubstrateDeps("extensions-rebuild"),
   );
-  const substrateSeed = { session: sess } as SessionEntry;
+  const substrateSeed = { session: sess, mode: e.mode } as SessionEntry;
   const networkSub = substrates.network(substrateSeed);
   await networkSub.attach();
   const networkBuf = networkSub.http;
   const wsBuf = networkSub.ws;
+  const eventSub = substrates.events(substrateSeed);
   consoleBuf.setSecrets(e.secrets);
   networkSub.setSecrets(e.secrets);
   const br = e.bridge.successor();
@@ -174,6 +175,7 @@ async function wireRelaunched(
     await wireContext(e, sess, { caps, configStore, workspace, egressPolicy }, offs, {
       bridge: br,
       consoleBuf,
+      eventSub,
       wsInteractive,
       workers,
       reapplyCurrentPage: true,
@@ -188,6 +190,7 @@ async function wireRelaunched(
   e.session = sess;
   e.console = consoleBuf;
   e.networkSubstrate = networkSub;
+  e.eventSubstrate = eventSub;
   e.network = networkBuf;
   e.ws = wsBuf;
   e.bridge = br;

@@ -12,7 +12,7 @@ import {
 } from "../page/eval-result-cap.js";
 import { REF_OR_SELECTOR, SESSION_ARG, TIMEOUT_ARG } from "./schemas.js";
 import type { ToolHost } from "./host.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywrightPage } from "../engine/index.js";
 import type { TargetSubstrate } from "../page/target-substrate.js";
 import { jsonResult, jsonResultWithEstimate } from "./json-result.js";
 
@@ -159,7 +159,7 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
         });
       }
       try {
-        const result = await sampleMetric(requirePage(e.session), e.refs, {
+        const result = await sampleMetric(requirePlaywrightPage(e.session), e.refs, {
           target,
           metric: args.metric,
           durationMs: args.durationMs,
@@ -249,7 +249,7 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
         });
       }
       const { locatorFor } = await import("../page/locator.js");
-      const loc = locatorFor(requirePage(e.session), e.refs, target);
+      const loc = locatorFor(requirePlaywrightPage(e.session), e.refs, target);
       let result;
       try {
         result = await withDeadline(
@@ -320,7 +320,10 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
       const e = await entryFor(session);
       try {
         const result = await withDeadline(
-          pointProbe(requirePage(e.session), coords, { crop, cut: egressFor(e).textCut() }),
+          pointProbe(requirePlaywrightPage(e.session), coords, {
+            crop,
+            cut: egressFor(e).textCut(),
+          }),
           cfgActionTimeout(),
           "point_probe",
         );

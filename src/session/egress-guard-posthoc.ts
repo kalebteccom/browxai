@@ -73,16 +73,17 @@ export async function checkResponse(
   if (!addr) return;
   const verdict = connectionVerdict(response.url(), addr.ipAddress, egress.policy);
   if (!verdict) return;
-  egress.catchHost(response.url(), verdict);
   const navigation = isNavigation(response, page);
   if (page) {
+    egress.catchHost(response.url(), verdict);
     egress.record(verdict, navigation, RESET_NOTE, page);
     resetPage(egress, page);
     return;
   }
-  if (response.request().serviceWorker()) {
+  if (!deps.attached && response.request().serviceWorker()) {
     // A service worker can hand what it read to any page it controls, so the
     // workers stop and the session's pages reset.
+    egress.catchHost(response.url(), verdict);
     egress.record(verdict, false, "; the service workers were stopped and the pages reset");
     await deps.stopServiceWorkers();
     for (const p of deps.pages()) resetPage(egress, p);
@@ -90,9 +91,11 @@ export async function checkResponse(
   }
   const found = navigation ? await popupAt(deps.context, response.url()) : null;
   if (found && (await deps.owns(found))) {
+    egress.catchHost(response.url(), verdict);
     egress.record(verdict, true, RESET_NOTE, found);
     resetPage(egress, found);
   } else if (!deps.attached) {
+    egress.catchHost(response.url(), verdict);
     egress.record(verdict, false);
   }
 }

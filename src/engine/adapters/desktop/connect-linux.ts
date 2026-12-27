@@ -82,7 +82,12 @@ export async function resolveVerifiedLinuxHelper(
   const ctx = deps.ctx ?? realHelperContext();
   const override = ctx.env[HELPER_PATH_ENV]?.trim();
   if (override) {
-    return assertSafeHelperOverride(override, { platform: ctx.platform, uid: ctx.uid });
+    return assertSafeHelperOverride(override, {
+      platform: ctx.platform,
+      uid: ctx.uid,
+      env: ctx.env,
+      windowsAcl: ctx.windowsAcl,
+    });
   }
 
   const arch = deps.arch ?? process.arch;

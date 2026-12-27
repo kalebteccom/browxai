@@ -48,6 +48,13 @@ import { assertWritableWorkspacePath } from "../util/workspace.js";
 
 export type FsPickerMode = "allow" | "deny" | "raise" | "ask-human";
 
+/** Maximum per-file and cumulative byte size for fs-picker payloads (50 MiB). */
+export const MAX_FS_PICKER_FILE_BYTES = 50 * 1024 * 1024;
+/** Maximum number of files accepted in a single `fs_picker_respond` call. */
+export const MAX_FS_PICKER_FILES = 64;
+/** Maximum number of pending queued responses per picker API. */
+export const MAX_FS_PICKER_QUEUE_DEPTH = 64;
+
 /** The three File System Access API entry points browxai governs. v1 set.
  *  Re-exported in `fs_picker_policy` tool docs + tool-reference.md. */
 export const SUPPORTED_FS_PICKER_APIS = [
@@ -183,6 +190,11 @@ export class FsPickerPolicyState {
    *  Pushed by `fs_picker_respond`; consumed by the binding on the next
    *  matching call. */
   pushResponse(api: FsPickerApi, files: FsPickerFile[]): void {
+    if (this.responses[api].length >= MAX_FS_PICKER_QUEUE_DEPTH) {
+      throw new Error(
+        `fs_picker_respond: queue for ${api} is full (max ${MAX_FS_PICKER_QUEUE_DEPTH} pending responses)`,
+      );
+    }
     this.responses[api].push(files);
   }
 

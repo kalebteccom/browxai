@@ -8,6 +8,7 @@
 
 import type { SecretRegistry } from "../util/secrets.js";
 import { capMasked, PLAIN_CUT, textCutFor, type TextCut } from "../util/frame-cap.js";
+import { redactKnownSecrets } from "../util/secret-patterns.js";
 import type { Region, RegionDiff } from "./actionresult-shape.js";
 import { type MutationEntry, type NetworkEntry, ringUrl, type WsFrame } from "./network-types.js";
 import { cleanPageText, clipText } from "./snapshot-text.js";
@@ -30,7 +31,8 @@ export function resultText(raw: string, cut: TextCut, max = RESULT_MAX_TEXT_CHAR
   // Cleaning only ever shortens, so a bounded head is enough to fill `max`.
   const head = capMasked(raw, max * 4, cut.mask, cut.slack);
   // Masked again after cleaning: a zero-width character can split a value.
-  const clean = mask(cleanPageText(mask(head.payload)));
+  // Built-in token patterns run last so registered `<NAME>` aliases win.
+  const clean = redactKnownSecrets(mask(cleanPageText(mask(head.payload))));
   if (clean.length > max) return clipText(clean, max);
   return head.truncated ? `${clean}…` : clean;
 }

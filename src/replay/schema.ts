@@ -215,6 +215,8 @@ export interface ReplayManifest {
     reason: "size-cap" | "event-cap" | "backpressure";
     droppedEvents: number;
   };
+  /** Entries left out so the archive stays within the reader's size limits. */
+  dropped?: { assets: number; screenshots: number; video: number };
   counts: Record<string, number>;
   /** sha256 of events.jsonl before compression. */
   eventsDigest: string;

@@ -39,8 +39,9 @@
 // find every node that has an edge pointing TO it; aggregate by retainer,
 // sort by retainer self_size desc, cap at MAX_RETAINER_RESULTS.
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from "node:fs";
+import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, dirname, resolve, sep } from "node:path";
+import { writePrivateFile, ensurePrivateParent } from "../util/private-write.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
 import {
   HEAP_SNAPSHOT_MAX_MB_ENV,
@@ -86,9 +87,9 @@ export function writeHeapSnapshotFile(
   const resolved = resolveHeapSnapshotPath(workspaceRoot, filePath, tool);
   const parent = dirname(resolved);
   // ws.sub-style: ensure parent exists under workspace.root.
-  if (parent && !existsSync(parent)) mkdirSync(parent, { recursive: true });
+  if (parent) ensurePrivateParent(parent);
   // ws.root-rooted path — see resolveHeapSnapshotPath above for the guard.
-  writeFileSync(resolved, snapshotJson, "utf8");
+  writePrivateFile(resolved, snapshotJson);
   return { resolved, bytes: Buffer.byteLength(snapshotJson, "utf8") };
 }
 
@@ -346,9 +347,17 @@ function walkRetainers(
   nodeCount: number,
 ): Map<number, RetainerAgg> {
   const retainerMap = new Map<number, RetainerAgg>();
+  const totalEdges = Math.floor(p.edges.length / p.edgeFieldCount);
   let edgeCursor = 0;
   for (let nodeIdx = 0; nodeIdx < nodeCount; nodeIdx++) {
-    const edgesOnThisNode = p.nodes[nodeIdx * p.nodeFieldCount + p.fieldIdx.nodeEdgeCount] ?? 0;
+    const raw = p.nodes[nodeIdx * p.nodeFieldCount + p.fieldIdx.nodeEdgeCount] ?? 0;
+    if (!Number.isInteger(raw) || raw < 0 || edgeCursor + raw > totalEdges) {
+      throw new Error(
+        `heap snapshot: invalid edge_count (${String(raw)}) on node ${nodeIdx} ` +
+          `(cursor ${edgeCursor} exceeds total edges ${totalEdges})`,
+      );
+    }
+    const edgesOnThisNode = raw;
     for (let e = 0; e < edgesOnThisNode; e++) {
       const edgeBase = (edgeCursor + e) * p.edgeFieldCount;
       const toNodeIdx = ((p.edges[edgeBase + p.fieldIdx.edgeToNode] ?? 0) / p.nodeFieldCount) | 0;

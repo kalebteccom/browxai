@@ -177,8 +177,8 @@ function syntheticSession(kind: EngineKind, hasPage: boolean): BrowserSession {
   return hasPage
     ? {
         ...base,
-        page: () =>
-          ({
+        playwright: () => ({
+          page: {
             url: () => "about:blank",
             title: () => Promise.resolve("synthetic"),
             locator: () => ({
@@ -187,7 +187,9 @@ function syntheticSession(kind: EngineKind, hasPage: boolean): BrowserSession {
                 return this;
               },
             }),
-          }) as never,
+          } as never,
+          context: {} as never,
+        }),
       }
     : base;
 }

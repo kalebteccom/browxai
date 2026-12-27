@@ -140,4 +140,17 @@ describe("startWhenIdle", () => {
     expect(r).toHaveProperty("cancelled");
     expect(started).toBe(false);
   });
+
+  it("treats non-finite waitMs safely instead of spinning forever", async () => {
+    const calls = new HeldCalls();
+    const leave = calls.enter("a");
+    const cancel = new AbortController();
+    setTimeout(() => cancel.abort(), 20);
+    const r = await startWhenIdle(calls, "a", () => "never", {
+      waitMs: Number.NaN,
+      signal: cancel.signal,
+    });
+    expect(r).toHaveProperty("cancelled");
+    leave();
+  });
 });

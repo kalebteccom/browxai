@@ -15,9 +15,12 @@ import type {
   DispatchedAction,
   ActionResult,
   ElementProbe,
+  HitPoint,
+  SnapshotMode,
 } from "./actionresult.js";
 import type { ElementHandle, Frame, Locator, Page } from "playwright-core";
 import { refOrSelector, type ActionTarget } from "./locator.js";
+import { redactKnownSecrets } from "../util/secret-patterns.js";
 
 /** Which frame receives a value. A thunk yields the target locator (the value
  *  lands in the frame that owns its element); `"focused"` is a targetless
@@ -215,30 +218,116 @@ function secretsFailure(action: DispatchedAction, message: string): ActionResult
   };
 }
 
-/** Post-probe defence-in-depth: mask any registered real-value that leaked
- *  into the probe's `value` / `displayText` / `ownerControl` / `container`
- *  string fields. The fill / press path is the canonical source of these
- *  leaks — the field's DOM value reflects what we just typed.
- *  Exported for composing primitives (e.g. multi-field fill). */
-export function maskProbe(probed: ElementProbe | void, ctx: ActionContext): ElementProbe | void {
-  if (!probed || !ctx.secrets) return probed;
+/** Mask a single probe string with session secrets first (so `<NAME>` aliases
+ *  win), then built-in high-confidence token patterns (Cloudflare `cfut_`/`cfat_`,
+ *  etc.). */
+function maskProbeText(text: string, ctx: ActionContext): string {
+  const afterSession = ctx.secrets ? ctx.secrets.applyMaskInText(text) : text;
+  return redactKnownSecrets(afterSession);
+}
+
+function maskHitPoint(point: HitPoint, ctx: ActionContext): HitPoint {
+  const out: HitPoint = { ...point };
+  if (out.text !== undefined) out.text = maskProbeText(out.text, ctx);
+  if (out.ancestorText !== undefined) out.ancestorText = maskProbeText(out.ancestorText, ctx);
+  return out;
+}
+
+function stripHitPointText(point: HitPoint): HitPoint {
+  const out: HitPoint = { ...point };
+  delete out.text;
+  delete out.ancestorText;
+  return out;
+}
+
+function suppressProbeFields(probed: ElementProbe, dropValue: boolean): ElementProbe {
   const out: ElementProbe = { ...probed };
-  if (typeof out.value === "string") out.value = ctx.secrets.applyMaskInText(out.value);
-  if (typeof out.displayText === "string")
-    out.displayText = ctx.secrets.applyMaskInText(out.displayText);
+  delete out.displayText;
+  if (dropValue) delete out.value;
   if (out.ownerControl) {
     const oc = { ...out.ownerControl };
-    if (oc.displayTextBefore)
-      oc.displayTextBefore = ctx.secrets.applyMaskInText(oc.displayTextBefore);
-    if (oc.displayTextAfter) oc.displayTextAfter = ctx.secrets.applyMaskInText(oc.displayTextAfter);
-    if (oc.label) oc.label = ctx.secrets.applyMaskInText(oc.label);
+    delete oc.displayTextBefore;
+    delete oc.displayTextAfter;
+    delete oc.label;
     out.ownerControl = oc;
   }
   if (out.container) {
     const c = { ...out.container };
-    if (c.rowKey) c.rowKey = ctx.secrets.applyMaskInText(c.rowKey);
-    if (c.rowText) c.rowText = ctx.secrets.applyMaskInText(c.rowText);
+    delete c.rowText;
+    delete c.rowKey;
     out.container = c;
   }
+  if (out.hit) {
+    const hit = { ...out.hit };
+    if (hit.before) hit.before = stripHitPointText(hit.before);
+    if (hit.after) hit.after = stripHitPointText(hit.after);
+    out.hit = hit;
+  }
   return out;
+}
+
+function maskOwnerControl(
+  oc: NonNullable<ElementProbe["ownerControl"]>,
+  ctx: ActionContext,
+): NonNullable<ElementProbe["ownerControl"]> {
+  const out = { ...oc };
+  if (out.displayTextBefore) out.displayTextBefore = maskProbeText(out.displayTextBefore, ctx);
+  if (out.displayTextAfter) out.displayTextAfter = maskProbeText(out.displayTextAfter, ctx);
+  if (out.label) out.label = maskProbeText(out.label, ctx);
+  return out;
+}
+
+function maskContainer(
+  c: NonNullable<ElementProbe["container"]>,
+  ctx: ActionContext,
+): NonNullable<ElementProbe["container"]> {
+  const out = { ...c };
+  if (out.rowKey) out.rowKey = maskProbeText(out.rowKey, ctx);
+  if (out.rowText) out.rowText = maskProbeText(out.rowText, ctx);
+  return out;
+}
+
+/** Post-probe masking: replace any registered real value AND any built-in
+ *  high-confidence token pattern (Cloudflare `cfut_`/`cfat_`, etc.) across
+ *  the probe's `value` / `valueRequested` / `displayText` / `ownerControl` /
+ *  `container` / `hit` string fields. Exported for composing primitives (e.g.
+ *  multi-field fill). */
+export function maskProbe(probed: ElementProbe | void, ctx: ActionContext): ElementProbe | void {
+  if (!probed) return probed;
+  const out: ElementProbe = { ...probed };
+  if (typeof out.value === "string") out.value = maskProbeText(out.value, ctx);
+  if (typeof out.valueRequested === "string") {
+    out.valueRequested = maskProbeText(out.valueRequested, ctx);
+  }
+  if (typeof out.displayText === "string") out.displayText = maskProbeText(out.displayText, ctx);
+  if (out.ownerControl) out.ownerControl = maskOwnerControl(out.ownerControl, ctx);
+  if (out.container) out.container = maskContainer(out.container, ctx);
+  if (out.hit) {
+    const hit = { ...out.hit };
+    if (hit.before) hit.before = maskHitPoint(hit.before, ctx);
+    if (hit.after) hit.after = maskHitPoint(hit.after, ctx);
+    out.hit = hit;
+  }
+  return out;
+}
+
+/** Final normalization for an `ElementProbe` leaving an action window.
+ *  - When a dialog / permission / notification / fs-picker policy fired in
+ *    `raise` mode, omit sibling/wrapper text AND `value` from the error result.
+ *  - When `mode === "none"`, omit sibling/wrapper text (`displayText`,
+ *    `ownerControl.{displayTextBefore,displayTextAfter,label}`,
+ *    `container.{rowText,rowKey}`, `hit.*.{text,ancestorText}`).
+ *  - Always pass remaining probe text through `maskProbe` (session secrets
+ *    first, then built-in token patterns including `cfut_`/`cfat_`). */
+export function sanitizeElementProbe(
+  probed: ElementProbe | undefined,
+  ctx: ActionContext,
+  opts: { mode?: SnapshotMode; policyRaised?: boolean } = {},
+): ElementProbe | undefined {
+  if (!probed) return probed;
+  const shaped =
+    opts.policyRaised || opts.mode === "none"
+      ? suppressProbeFields(probed, !!opts.policyRaised)
+      : probed;
+  return maskProbe(shaped, ctx) ?? undefined;
 }

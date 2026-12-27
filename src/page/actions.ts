@@ -8,6 +8,7 @@ import {
   type ActionContext,
   type DispatchedAction,
   type ActionResult,
+  type ElementProbe,
 } from "./actionresult.js";
 import { locatorFor, resolveTargetChecked, refOrSelector, targetDescriptor } from "./locator.js";
 import { preProbe, probe, captureHit, captureFocusedRef } from "./actions-probe.js";
@@ -65,6 +66,28 @@ const DEFAULT_TIMEOUT_MS = 5_000;
 const ACTIONABILITY_TIMEOUT =
   /Timeout|exceeded|element is not stable|element is not visible|element is outside of the viewport|element is not enabled|intercepts pointer events|did not receive/i;
 
+async function clickCoords(
+  ctx: ActionContext,
+  coords: { x: number; y: number },
+  args: ClickArgs,
+  cut: ReturnType<typeof textCutFor>,
+): Promise<ElementProbe> {
+  const omitText = args.mode === "none";
+  const hitBefore = omitText ? null : await captureHit(ctx.page, coords.x, coords.y, cut);
+  const focusBefore = await captureFocusedRef(ctx.page);
+  await ctx.page.mouse.click(coords.x, coords.y, args.button ? { button: args.button } : undefined);
+  const hitAfter = omitText ? null : await captureHit(ctx.page, coords.x, coords.y, cut);
+  const focusAfter = await captureFocusedRef(ctx.page);
+  return {
+    stillAttached: true,
+    hit: {
+      before: hitBefore,
+      after: hitAfter,
+      focusChanged: focusBefore !== focusAfter,
+    },
+  };
+}
+
 export async function click(ctx: ActionContext, args: ClickArgs): Promise<ActionResult> {
   const descriptor: DispatchedAction = { type: "click", ...targetDescriptor(args.target) };
   const { resolved, warning } = await resolveTargetChecked(ctx.page, ctx.refs, args.target);
@@ -72,26 +95,9 @@ export async function click(ctx: ActionContext, args: ClickArgs): Promise<Action
     ? { ...args, extraWarnings: [...(args.extraWarnings ?? []), warning] }
     : args;
   const cut = textCutFor(ctx.secrets);
+  const omitText = args.mode === "none";
   return runInActionWindow(ctx, descriptor, opts, async () => {
-    if (resolved.kind === "coords") {
-      const hitBefore = await captureHit(ctx.page, resolved.x, resolved.y, cut);
-      const focusBefore = await captureFocusedRef(ctx.page);
-      await ctx.page.mouse.click(
-        resolved.x,
-        resolved.y,
-        args.button ? { button: args.button } : undefined,
-      );
-      const hitAfter = await captureHit(ctx.page, resolved.x, resolved.y, cut);
-      const focusAfter = await captureFocusedRef(ctx.page);
-      return {
-        stillAttached: true,
-        hit: {
-          before: hitBefore,
-          after: hitAfter,
-          focusChanged: focusBefore !== focusAfter,
-        },
-      };
-    }
+    if (resolved.kind === "coords") return clickCoords(ctx, resolved, args, cut);
     if (args.dispatch === "direct") {
       const cdp = ctx.cdp?.();
       invariant(
@@ -105,10 +111,11 @@ export async function click(ctx: ActionContext, args: ClickArgs): Promise<Action
         target: args.target,
         refs: ctx.refs,
         button: args.button,
-        cut: cut,
+        cut,
+        omitText,
       });
     }
-    const pre = await preProbe(resolved.loc, cut);
+    const pre = omitText ? undefined : await preProbe(resolved.loc, cut);
     // Click strategy: try the standard actionability path first with a
     // SHORTER budget than the outer action deadline, so the auto-recovery
     // pass with `force: true` has headroom. The recovery surfaces a

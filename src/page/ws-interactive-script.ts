@@ -42,12 +42,23 @@ export const WS_PAGE_SCRIPT = `(() => {
   var interceptors = []; // { pattern, regex, mode, replacement }
 
   function globToRegex(pat) {
+    if (typeof pat !== "string" || pat.length > 2048) {
+      throw new RangeError("ws_intercept: pattern exceeds 2048 characters");
+    }
     var out = "^";
+    var wildcards = 0;
     for (var i = 0; i < pat.length; i++) {
       var c = pat[i];
       if (c === "*") {
-        if (pat[i + 1] === "*") { out += ".*"; i++; }
-        else { out += "[^/]*"; }
+        var runEnd = i + 1;
+        while (runEnd < pat.length && pat[runEnd] === "*") runEnd++;
+        var isDouble = runEnd - i >= 2;
+        i = runEnd - 1;
+        wildcards++;
+        if (wildcards > 16) {
+          throw new RangeError("ws_intercept: pattern exceeds 16 wildcard segments");
+        }
+        out += isDouble ? ".*" : "[^/]*";
       } else if ("\\\\^$.+?()[]{}|".indexOf(c) >= 0) {
         out += "\\\\" + c;
       } else { out += c; }
@@ -62,12 +73,14 @@ export const WS_PAGE_SCRIPT = `(() => {
     for (var i = 0; i < list.length; i++) {
       var item = list[i];
       if (!item || typeof item.pattern !== "string") continue;
-      interceptors.push({
-        pattern: item.pattern,
-        regex: globToRegex(item.pattern),
-        mode: item.mode,
-        replacement: item.replacement == null ? null : item.replacement,
-      });
+      try {
+        interceptors.push({
+          pattern: item.pattern,
+          regex: globToRegex(item.pattern),
+          mode: item.mode,
+          replacement: item.replacement == null ? null : item.replacement,
+        });
+      } catch (_) {}
     }
   }
 

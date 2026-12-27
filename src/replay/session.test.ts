@@ -12,6 +12,8 @@ import type { BrowserContext, Page } from "playwright-core";
 import { gunzipSync } from "node:zlib";
 
 import { ReplaySession, defaultPath } from "./session.js";
+import { PlaywrightEventSubstrate, SafariEventSubstrate } from "../page/event-substrate.js";
+import type { SafariSessionHandle } from "../engine/index.js";
 import { MAX_SIZE_CAP_BYTES } from "./log.js";
 import { readArtifact, zipRead } from "./artifact.js";
 import { SecretRegistry } from "../util/secrets.js";
@@ -25,9 +27,9 @@ import type { SessionEntry } from "../session/registry.js";
 function stubEntry(overrides: Partial<SessionEntry> = {}): SessionEntry {
   const session = {
     engine: "chromium" as const,
-    // page() throws → the DOM/network attach path early-exits, matching the
-    // Safari-engine short-circuit in ReplaySession.attachSources.
-    page: () => {
+    // playwright() throws -> the DOM/network attach path early-exits, matching
+    // the Safari-engine short-circuit in ReplaySession.attachSources.
+    playwright: () => {
       throw new Error("no page in unit test");
     },
     close: async () => undefined,
@@ -311,9 +313,10 @@ describe("ReplaySession", () => {
 
     const entry = stubEntry({
       mode: "attached",
+      eventSubstrate: new PlaywrightEventSubstrate(ownedPage, "chromium", "page"),
       session: {
         engine: "chromium" as const,
-        page: () => ownedPage,
+        playwright: () => ({ page: ownedPage, context: fakeContext }),
         close: async () => undefined,
         mode: "attached" as const,
         ownsBrowser: false,
@@ -390,6 +393,58 @@ describe("ReplaySession", () => {
     expect(art.events).toHaveLength(150);
     expect(JSON.stringify(art.events)).toContain("<API_TOKEN>");
     expect(JSON.stringify(art.events)).not.toContain(SECRET);
+  });
+
+  it("captures BiDi console and navigation events into a Safari archive without a Playwright Page", async () => {
+    const bidiEmitter = new EventEmitter();
+    const bidi = {
+      on: (method: string, fn: (p: Record<string, unknown>) => void) => bidiEmitter.on(method, fn),
+      off: (method: string, fn: (p: Record<string, unknown>) => void) =>
+        bidiEmitter.off(method, fn),
+    };
+    const safariHandle = { bidi } as unknown as SafariSessionHandle;
+    const entry = stubEntry({
+      eventSubstrate: new SafariEventSubstrate(safariHandle),
+      session: {
+        engine: "safari" as const,
+        safari: () => safariHandle,
+        close: async () => undefined,
+        mode: "incognito" as const,
+        ownsBrowser: true,
+      } as unknown as SessionEntry["session"],
+    });
+
+    const s = new ReplaySession(entry);
+    await s.start({ tier: "replay" }, ws.workspace);
+    bidiEmitter.emit("log.entryAdded", { level: "warn", text: "safari bidi log line" });
+    bidiEmitter.emit("browsingContext.load", {
+      url: "https://safari.example/page",
+      context: "ctx1",
+    });
+    const end = await s.end(ws.workspace);
+
+    // After end(), listeners are detached cleanly.
+    expect(bidiEmitter.listenerCount("log.entryAdded")).toBe(0);
+    expect(bidiEmitter.listenerCount("browsingContext.load")).toBe(0);
+
+    const art = await readArtifact(ws.workspace.root, end.path);
+    expect(art.manifest.engine).toBe("safari");
+    expect(
+      art.events.some(
+        (e) =>
+          e.type === "console/message" &&
+          (e.payload as { type?: string; text?: string }).type === "warning" &&
+          (e.payload as { text?: string }).text === "safari bidi log line",
+      ),
+    ).toBe(true);
+    expect(
+      art.events.some(
+        (e) =>
+          e.type === "page/lifecycle" &&
+          (e.payload as { name?: string; url?: string }).name === "framenavigated" &&
+          (e.payload as { url?: string }).url === "https://safari.example/page",
+      ),
+    ).toBe(true);
   });
 
   it("sanitizes sessionId in defaultPath against separators, traversal, and Windows chars", () => {

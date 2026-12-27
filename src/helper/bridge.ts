@@ -25,19 +25,12 @@
 // channel decides who answers, so it also lifts the CDP requirement.
 
 import { randomBytes } from "node:crypto";
-import type { BrowserContext, CDPSession, Page } from "playwright-core";
-import { BROWX_PAGE_STUB, HUMAN_WORLD, browxHumanScript } from "./browx-page.js";
+import type { BrowserContext, Page } from "playwright-core";
+import { BROWX_PAGE_STUB, HUMAN_WORLD } from "./browx-page.js";
 import { abortReason } from "./abort-reason.js";
 import { HumanControl } from "./human-control.js";
-import type {
-  OperatorAnswer,
-  OperatorChannel,
-  OperatorGrant,
-  OperatorPrompt,
-  OperatorRemember,
-} from "./operator-channel.js";
-import { CDP_OPEN_MS, openPageCdp } from "../util/cdp-open.js";
-import { boundPageCall, teardownCall, withDeadline } from "../util/deadline.js";
+import type { OperatorChannel, OperatorPrompt } from "./operator-channel.js";
+import { boundPageCall, teardownCall } from "../util/deadline.js";
 import { log } from "../util/logging.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 import {
@@ -46,6 +39,23 @@ import {
   type DetectionOutcome,
   type HumanDetection,
 } from "./human-detection.js";
+import {
+  HUMAN_ABORTED,
+  HUMAN_CANCELLED,
+  NO_HUMAN_CHANNEL,
+  cancelledError,
+  detachBridgeChannels,
+  operatorSignal,
+  parseBridgePayload,
+  promptKind,
+  wireBridgePage,
+  type AwaitSignalOptions,
+  type BrowxBridgeOptions,
+  type BrowxSignal,
+  type HumanVia,
+  type PageChannel,
+  type Waiter,
+} from "./bridge-helpers.js";
 
 export { HUMAN_WORLD } from "./browx-page.js";
 export type {
@@ -54,106 +64,15 @@ export type {
   HumanDetection,
   PendingDetection,
 } from "./human-detection.js";
-
-/** Error message prefix `awaitSignal` rejects with when the session has no
- *  human channel. Callers key refusals on it. */
-export const NO_HUMAN_CHANNEL = "no-human-channel";
-
-/** Error message prefix when the person cancels a prompt from the isolated
- *  world (`__browx.abort`). Same shape as `operator-aborted`. */
-export const HUMAN_ABORTED = "human-aborted";
-
-/** Error message prefix when the caller's own signal ends the wait (the MCP
- *  request was cancelled, or the agent was interrupted). */
-export const HUMAN_CANCELLED = "human-cancelled";
-
-/** Where a person's answer came from. Every path is a person. `control` is a
- *  click in the in-page control, set only when the answer carries the token
- *  minted for that prompt's control, and it is the one value the bridge acts
- *  on: a Not yet counts only with it. */
-export type HumanVia = "devtools" | "operator" | "control";
-
-/** Per-wait options for `awaitSignal`. */
-export interface AwaitSignalOptions {
-  /** Ends the wait with `HUMAN_CANCELLED`, and withdraws an operator request. */
-  signal?: AbortSignal | undefined;
-  /** Let an `abort` signal with this wait's ticket end it with `HUMAN_ABORTED`.
-   *  Off for the confirm hooks and policies, which keep their own answer set. */
-  abortable?: boolean;
-}
-
-function cancelledError(): Error {
-  return new Error(`${HUMAN_CANCELLED}: the call was cancelled before a person answered`);
-}
-
-export interface BrowxSignal {
-  name: string;
-  data: unknown;
-  /** The prompt ticket the human passed, if any. */
-  ticket?: string | null;
-  ts: number;
-  /** URL of the page that emitted it (best-effort). */
-  url?: string;
-  /** A grant the operator attached to an approval. Operator channel only. */
-  grant?: OperatorGrant;
-  /** Result of the app's "Always allow" write on a rememberable desktop prompt. */
-  remember?: OperatorRemember;
-  /** Which path the answer came in on. */
-  via?: HumanVia;
-  /** Set when detection ended the wait, not a person. Acknowledge only. */
-  detected?: HumanDetection;
-}
-
-/** The kind detection checks: the human prompt's kind, or the operator prompt
- *  kind (`approval`) for the hooks and policies, or `unknown`. */
-function promptKind(prompt: OperatorPrompt | undefined): string {
-  if (!prompt) return "unknown";
-  return prompt.kind === "human" ? prompt.humanKind : prompt.kind;
-}
-
-interface Waiter {
-  name?: string;
-  /** When set, only a signal carrying this ticket answers the waiter. */
-  ticket?: string;
-  /** An `abort` signal with the waiter's ticket rejects it. */
-  abortable?: boolean;
-  resolve: (sig: BrowxSignal) => void;
-  reject: (err: Error) => void;
-  timeout?: NodeJS.Timeout;
-}
-
-interface PageChannel {
-  cdp: CDPSession;
-  /** Execution-context ids of `HUMAN_WORLD` on this page. A binding call from
-   *  any other context is dropped. */
-  worlds: Set<number>;
-  /** One warning per page for calls from a foreign context, not one per call. */
-  warnedForeign?: boolean;
-}
-
-interface BindingCalledEvent {
-  name: string;
-  payload: string;
-  executionContextId: number;
-}
-
-interface ContextCreatedEvent {
-  context: { id: number; name: string; origin?: string; auxData?: { type?: string } };
-}
-
-/** Origins that belong to browser extensions, never to a world browxai made. */
-const EXTENSION_ORIGIN = /^(chrome|moz|safari-web)-extension:\/\//i;
-
-export interface BrowxBridgeOptions {
-  /** Fixed world name. Tests only: production worlds are random per bridge. */
-  worldName?: string;
-  /** The operator channel, when the capability is on and the channel is wired. */
-  operator?: OperatorChannel | null;
-  /** The session this bridge belongs to. Named in operator requests. */
-  sessionId?: string;
-  /** The session's secret masker, applied to every string sent to the operator. */
-  mask?: <T>(value: T) => T;
-}
+export {
+  HUMAN_ABORTED,
+  HUMAN_CANCELLED,
+  NO_HUMAN_CHANNEL,
+  type AwaitSignalOptions,
+  type BrowxBridgeOptions,
+  type BrowxSignal,
+  type HumanVia,
+};
 
 export class BrowxBridge {
   private waiters: Waiter[] = [];
@@ -251,80 +170,14 @@ export class BrowxBridge {
    *  channel when the engine has no CDP. */
   private async wirePage(page: Page): Promise<void> {
     if (this.detached || this.channels.has(page)) return;
-    let cdp: CDPSession;
-    try {
-      cdp = await openPageCdp(page);
-    } catch (e) {
-      log.info("browx-bridge: no CDP session for this page; the human channel is unavailable", {
-        error: e instanceof Error ? e.message : String(e),
-      });
-      return;
-    }
-    const channel: PageChannel = { cdp, worlds: new Set() };
-    this.control.watch(page, cdp);
-    cdp.on("Runtime.executionContextCreated", (ev: ContextCreatedEvent) => {
-      const c = ev.context;
-      if (c.name !== this.world || c.auxData?.type !== "isolated") return;
-      if (EXTENSION_ORIGIN.test(c.origin ?? "")) {
-        log.warn("browx-bridge: refused an extension context that carries the human-world name");
-        return;
-      }
-      channel.worlds.add(c.id);
+    const channel = await wireBridgePage(page, {
+      world: this.world,
+      binding: this.binding,
+      isDetached: () => this.detached,
+      watchControl: (p, cdp) => this.control.watch(p, cdp),
+      onPayload: (payload, p) => this.onPayload(payload, p),
     });
-    cdp.on("Runtime.executionContextDestroyed", (ev: { executionContextId: number }) => {
-      channel.worlds.delete(ev.executionContextId);
-    });
-    cdp.on("Runtime.executionContextsCleared", () => channel.worlds.clear());
-    cdp.on("Runtime.bindingCalled", (ev: BindingCalledEvent) => {
-      if (this.detached || ev.name !== this.binding) return;
-      if (!channel.worlds.has(ev.executionContextId)) {
-        if (!channel.warnedForeign) {
-          channel.warnedForeign = true;
-          log.warn("browx-bridge: dropped a human-channel call from outside the isolated world");
-        }
-        return;
-      }
-      this.onPayload(ev.payload, page);
-    });
-    const script = browxHumanScript(this.binding);
-    const until = Date.now() + CDP_OPEN_MS;
-    const step = <T>(p: Promise<T>): Promise<T> =>
-      withDeadline(p, Math.max(1, until - Date.now()), "browx-bridge-wire");
-    try {
-      await step(cdp.send("Runtime.enable"));
-      await step(cdp.send("Page.enable"));
-      await step(
-        cdp.send("Runtime.addBinding", { name: this.binding, executionContextName: this.world }),
-      );
-      await step(
-        cdp.send("Page.addScriptToEvaluateOnNewDocument", {
-          source: script,
-          worldName: this.world,
-          runImmediately: true,
-        }),
-      );
-      const { frameTree } = await step(cdp.send("Page.getFrameTree"));
-      const { executionContextId } = await step(
-        cdp.send("Page.createIsolatedWorld", {
-          frameId: frameTree.frame.id,
-          worldName: this.world,
-        }),
-      );
-      await step(
-        cdp.send("Runtime.evaluate", { expression: script, contextId: executionContextId }),
-      );
-    } catch (e) {
-      log.warn("browx-bridge: failed to install the human channel on a page", {
-        error: e instanceof Error ? e.message : String(e),
-      });
-      await teardownCall(cdp.detach());
-      return;
-    }
-    if (this.detached) {
-      // The session closed while this page was being wired, so `detach` did not see it.
-      await teardownCall(cdp.detach());
-      return;
-    }
+    if (!channel) return;
     this.channels.set(page, channel);
     page.on("close", () => {
       this.channels.delete(page);
@@ -332,29 +185,12 @@ export class BrowxBridge {
   }
 
   private onPayload(payload: string, page: Page): void {
-    try {
-      const o = JSON.parse(payload) as {
-        kind: string;
-        name: string;
-        data: unknown;
-        ticket?: string | null;
-        control?: unknown;
-      };
-      const ticket = typeof o.ticket === "string" ? o.ticket : null;
-      if (o.kind === "signal" && typeof o.name === "string")
-        this.onSignal({
-          name: o.name,
-          data: o.data,
-          ticket,
-          ts: Date.now(),
-          url: page.url(),
-          via: this.control.vouches(o.control, ticket) ? "control" : "devtools",
-        });
-    } catch (e) {
-      log.warn("browx-bridge: bad payload", {
-        error: e instanceof Error ? e.message : String(e),
-      });
-    }
+    const sig = parseBridgePayload(
+      payload,
+      () => page.url(),
+      (control, ticket) => this.control.vouches(control, ticket),
+    );
+    if (sig) this.onSignal(sig);
   }
 
   /** True when a human can be asked: the operator channel is wired, or at least
@@ -373,18 +209,10 @@ export class BrowxBridge {
       if (w.timeout) clearTimeout(w.timeout);
       w.reject(new Error("bridge detached"));
     }
-    const sessions = [...this.channels.values()].map((c) => c.cdp);
-    this.channels.clear();
-    await Promise.all(
-      sessions.flatMap((cdp) => [
-        // Sent in this order, so the binding is gone before the session is.
-        teardownCall(cdp.send("Runtime.removeBinding", { name: this.binding })),
-        teardownCall(cdp.detach()),
-      ]),
-    );
+    await detachBridgeChannels(this.channels, this.binding);
   }
 
-  /** test introspection — true once detach() has fired. */
+  /** Test introspection: true once detach() has fired. */
   isDetached(): boolean {
     return this.detached;
   }
@@ -572,7 +400,7 @@ export class BrowxBridge {
       if (sig.via === "control" && sig.ticket) this.control.veto(sig.ticket);
       return;
     }
-    // The first pending waiter this answers (FIFO). No match → dropped.
+    // The first pending waiter this answers (FIFO). No match -> dropped.
     for (let i = 0; i < this.waiters.length; i++) {
       const w = this.waiters[i]!;
       if (w.name && w.name !== sig.name) continue;
@@ -598,21 +426,4 @@ export class BrowxBridge {
     w.reject(new Error(`${HUMAN_ABORTED}: ${abortReason(sig.data)}`));
     return true;
   }
-}
-
-/** The daemon's answer, shaped like the DevTools signal the callers parse. */
-function operatorSignal(prompt: OperatorPrompt, answer: OperatorAnswer, ts: number): BrowxSignal {
-  const via: HumanVia = "operator";
-  if (prompt.kind === "approval") {
-    return {
-      name: "respond",
-      data: { kind: "confirm", value: answer.decision === "approve" },
-      ts,
-      via,
-      ...(answer.grant ? { grant: answer.grant } : {}),
-      ...(answer.remember !== undefined ? { remember: answer.remember } : {}),
-    };
-  }
-  if (prompt.humanKind === "acknowledge") return { name: "proceed", data: null, ts, via };
-  return { name: "respond", data: { kind: prompt.humanKind, value: answer.value }, ts, via };
 }

@@ -10,7 +10,7 @@
 // browser or reset its storage — that's the consumer's Chrome, not ours.
 
 import { randomUUID } from "node:crypto";
-import type { CDPSession, Page } from "playwright-core";
+import type { CDPSession } from "playwright-core";
 import { openPageCdp } from "../util/cdp-open.js";
 import {
   DeadlineError,
@@ -42,6 +42,7 @@ import {
   type AttachLeaseTable,
 } from "./attach-pool.js";
 import type { BrowserSession, SessionOptions } from "./types.js";
+import type { PlaywrightSessionHandle } from "./playwright-handle.js";
 import { docsUrl } from "../util/docs-links.js";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -142,23 +143,27 @@ function leaseSessionId(opts: SessionOptions): string {
   return opts.sessionId ?? `attached-${randomUUID()}`;
 }
 
-function boundPage(sessionId: string, target: AcquiredTarget): () => Page {
+function boundPlaywrightHandle(
+  sessionId: string,
+  target: AcquiredTarget,
+): () => PlaywrightSessionHandle {
   return () => {
     if (target.page.isClosed()) throw attachTargetGone(sessionId, target.targetId);
-    return target.page;
+    return { page: target.page, context: target.page.context() };
   };
 }
 
 /** Build the not-owned (BYOB) `BrowserSession` both attach lanes return. The
- *  android lane and the chromium lane leased their target differently — adb
- *  forward versus a loopback CDP endpoint — but the session object they hand back
+ *  android lane and the chromium lane leased their target differently (adb
+ *  forward versus a loopback CDP endpoint), but the session object they hand back
  *  is the same shape, so it is built once here rather than twice with a
- *  copy-pasted `page:` / `cdp:` / `close:` triple.
+ *  copy-pasted `playwright:` / `cdp:` / `close:` triple.
  *
- *  `page` is PRESENT on both: chromium and android both back a real Playwright
- *  `Page`, which is what `capabilitiesFor(engine).subInterfaces.has("page")`
- *  declares for each of them. The test that holds the two in agreement builds a
- *  session through this function (test/architecture/port-conformance.test.ts). */
+ *  `playwright` is PRESENT on both: chromium, android and electron all back a
+ *  real Playwright `Page`, which is what
+ *  `capabilitiesFor(engine).subInterfaces.has("page")` declares for each of
+ *  them. The test that holds the two in agreement builds a session through this
+ *  function (test/architecture/port-conformance.test.ts). */
 export function finalizeAttachedSession(
   engine: "chromium" | "android" | "electron",
   sessionId: string,
@@ -171,7 +176,7 @@ export function finalizeAttachedSession(
     mode: "byob",
     ownsBrowser: false,
     engine,
-    page: boundPage(sessionId, target),
+    playwright: boundPlaywrightHandle(sessionId, target),
     targetId: () => target.targetId,
     // chromium and Chrome-on-Android both speak full CDP; the eager session is
     // always present.

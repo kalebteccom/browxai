@@ -10,6 +10,8 @@
 
 import { createHash } from "node:crypto";
 import { capMasked, type Mask } from "./frame-cap.js";
+import { redactKnownSecrets } from "./secret-patterns.js";
+import { sanitizeUrlsInText } from "./url-sanitizer.js";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -108,6 +110,11 @@ const ARG_MAX_CHARS = 256;
  *  `mask` is the session's secrets mask. Each string is masked whole before
  *  it is hashed or cut, so a registered value that crosses the cut is
  *  replaced by its alias and no head of it is kept. */
+function sanitizeArgString(raw: string, mask: Mask | null): string {
+  const sanitized = sanitizeUrlsInText(raw);
+  return redactKnownSecrets(mask ? mask(sanitized) : sanitized);
+}
+
 export function redactArgs(args: unknown, mask: Mask | null = null, depth = 0): RedactedArgs {
   if (depth > 6) return { __truncated: true };
   if (args == null) return {};
@@ -116,7 +123,7 @@ export function redactArgs(args: unknown, mask: Mask | null = null, depth = 0): 
   }
   const out: RedactedArgs = {};
   for (const [k, raw] of Object.entries(args as Record<string, unknown>)) {
-    const v = typeof raw === "string" && mask ? mask(raw) : raw;
+    const v = typeof raw === "string" ? sanitizeArgString(raw, mask) : raw;
     if (BIG_BLOB_FIELDS.has(k) && typeof v === "string") {
       const byteLen = Buffer.byteLength(v, "utf8");
       // Only redact when the payload is genuinely large — small strings

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { mkdtempSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -429,6 +429,22 @@ describe("trace file IO", () => {
       writeFileSync(path, JSON.stringify(events));
       const back = readTraceFile(root, target, "perf_insights");
       expect(back.events.map((e) => e.name)).toEqual(["X"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("readTraceFile strips __proto__ keys and refuses symlinks", () => {
+    const root = mkdtempSync(join(tmpdir(), "browx-perf-"));
+    try {
+      const file = join(root, "proto.json");
+      writeFileSync(file, '{"traceEvents":[{"name":"A"}],"__proto__":{"polluted":1}}', "utf8");
+      const back = readTraceFile(root, "proto.json", "perf_insights");
+      expect(back.events.map((e) => e.name)).toEqual(["A"]);
+      if (process.platform !== "win32") {
+        symlinkSync(file, join(root, "link.json"));
+        expect(() => readTraceFile(root, "link.json", "perf_insights")).toThrow(/symbolic link/);
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

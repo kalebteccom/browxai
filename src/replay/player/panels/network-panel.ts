@@ -80,10 +80,14 @@ export interface NetRow {
    *  so a value that was masked at capture is still masked here. */
   requestHeaders?: Record<string, unknown>;
   postData?: unknown;
+  /** The browser reported a request body, whether or not the log holds it. */
+  hasPostData?: boolean;
   responseHeaders?: Record<string, unknown>;
   mimeType?: string;
   /** Present only at the tier that records bodies. */
   body?: unknown;
+  /** Content-addressed response body digest (`assets/<sha256>`), when not inlined. */
+  bodyAsset?: string;
 }
 
 export interface NetRowView extends NetRow {
@@ -129,6 +133,7 @@ function requestRow(event: ReplayEvent): NetRow {
   const headers = asObject(request.headers);
   if (Object.keys(headers).length > 0) built.requestHeaders = headers;
   if (request.postData !== undefined) built.postData = request.postData;
+  if (request.hasPostData === true) built.hasPostData = true;
   return built;
 }
 
@@ -169,8 +174,12 @@ export function buildNetworkRows(index: EventSource): NetRow[] {
     const headers = asObject(response.headers);
     if (Object.keys(headers).length > 0) target.responseHeaders = headers;
     if (typeof response.mimeType === "string") target.mimeType = response.mimeType;
-    const body = rawPayload(event).body;
+    const payload = rawPayload(event);
+    const body = payload.body;
     if (body !== undefined) target.body = body;
+    if (typeof payload.bodyAsset === "string" && payload.bodyAsset !== "") {
+      target.bodyAsset = payload.bodyAsset;
+    }
   }
   for (const event of index.events("net/failed")) {
     const id = strField(event, "requestId");
@@ -274,7 +283,16 @@ function outcomeText(net: NetRow): string {
   return net.endT === undefined ? "no response recorded" : EM_DASH;
 }
 
-/** What the body section says when the log holds no body. Below the tier that
+/** What the request body section says when the log holds no body. Every tier
+ *  records whether the request had one. */
+export function requestBodyGap(net: NetRow, tier: CaptureTier | undefined): string {
+  if (!net.hasPostData) return "No request body.";
+  return tier === "reexecutable"
+    ? "No body was recorded for this request."
+    : "Not captured at this tier. Request bodies are recorded at the reexecutable tier.";
+}
+
+/** What the response body section says when the log holds no body. Below the tier that
  *  records bodies that is a fact about the tier, so the pane says so; at that
  *  tier it is a fact about this one response. */
 export function bodyGap(tier: CaptureTier | undefined): string {
@@ -289,7 +307,11 @@ export function bodyGap(tier: CaptureTier | undefined): string {
  * reviewer who selects a request is asking about that request. The timing
  * fields say when it started and finished on the artifact clock.
  */
-export function networkDetail(net: NetRow, tier?: CaptureTier): DetailSection[] {
+export function networkDetail(
+  net: NetRow,
+  tier?: CaptureTier,
+  assets?: ReadonlyMap<string, string>,
+): DetailSection[] {
   const finished = net.endT === undefined ? "not recorded" : `${net.endT} ms`;
   const duration =
     net.endT === undefined ? EM_DASH : `${Math.max(0, net.endT - net.startT).toLocaleString()} ms`;
@@ -305,6 +327,17 @@ export function networkDetail(net: NetRow, tier?: CaptureTier): DetailSection[] 
     { label: "Duration", value: net.endT, text: duration },
   ];
   const responseGap = net.endT === undefined ? "No response recorded." : undefined;
+  const resolvedBody =
+    net.body !== undefined
+      ? net.body
+      : net.bodyAsset !== undefined
+        ? assets?.get(net.bodyAsset)
+        : undefined;
+  const bodyEmpty =
+    responseGap ??
+    (net.bodyAsset !== undefined && resolvedBody === undefined
+      ? "Response body asset was not found in this archive."
+      : bodyGap(tier));
   return [
     { id: "general", title: "General", fields: general },
     {
@@ -317,7 +350,7 @@ export function networkDetail(net: NetRow, tier?: CaptureTier): DetailSection[] 
       id: "request-body",
       title: "Request body",
       text: net.postData,
-      empty: "No request body.",
+      empty: requestBodyGap(net, tier),
     },
     {
       id: "response-headers",
@@ -328,8 +361,8 @@ export function networkDetail(net: NetRow, tier?: CaptureTier): DetailSection[] 
     {
       id: "response-body",
       title: "Response body",
-      text: net.body,
-      empty: responseGap ?? bodyGap(tier),
+      text: resolvedBody,
+      empty: bodyEmpty,
     },
   ];
 }
@@ -385,7 +418,7 @@ const STATUS_OPTIONS: readonly [NetStatusFilter, string][] = [
   ["failed", "Failed to load"],
 ];
 
-export function networkPanel(view?: ViewState): PanelDef {
+export function networkPanel(view?: ViewState, assets?: ReadonlyMap<string, string>): PanelDef {
   let release: (() => void) | undefined;
   return {
     id: "network",
@@ -414,7 +447,7 @@ export function networkPanel(view?: ViewState): PanelDef {
           return (
             net && {
               heading: `${net.method} ${displayText(net.url, 120)}`,
-              sections: networkDetail(net, api.tier),
+              sections: networkDetail(net, api.tier, assets),
             }
           );
         },

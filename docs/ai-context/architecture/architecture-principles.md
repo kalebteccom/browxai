@@ -30,11 +30,13 @@ out toward the framework.
 
 browxai illustrates this through its seams:
 
-- **Handlers depend on abstractions, not concrete backends.** Server handlers
-  take abstract `Page` / `BrowserContext`, not a concrete CDP implementation;
-  swapping the backend doesn't change handler code. The SDK depends on a
-  `Transport` abstraction, not WebSocket / stdio specifics. The three transports
-  (in-process, stdio-child, socket-attached) all conform to one port.
+- **Handlers depend on abstractions, not concrete backends.** Tool handlers
+  depend on vendor-free capability substrate ports (`ActionSubstrate`,
+  `SnapshotSubstrate`, `TargetSubstrate`, `ElementSubstrate`, etc.) selected
+  through `EngineRegistry`, never on a concrete Playwright or CDP backend;
+  swapping the engine does not change handler code. The SDK depends on an
+  `SdkTransport` abstraction, not WebSocket / stdio specifics. The three
+  transports (in-process, stdio-child, socket-attached) all conform to one port.
 - **The plugin runtime is a dependency-inverted port.** Plugins call
   `api.callTool(...)` / `api.registerTool(...)` through the `PluginApi`
   interface; they never reach into browxai internals. An external package adds
@@ -189,18 +191,18 @@ the executable specs in
 [`../../rfcs/references/0004-05-fitness-functions-and-guardrails.md`](../../rfcs/references/0004-05-fitness-functions-and-guardrails.md);
 the single index of every check in [`fitness-functions.md`](fitness-functions.md).
 
-| Law                                  | Statement                                                                                                                                 | Enforcer (the machine that fails)                                                                                                               |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| **L1 - Closed core**                 | No module above the engine seam names an engine, a transport, or a concrete adapter. Extension is add-only.                               | `no-engine-literal-branches` lint rule + the `ocp-engine-contract` keystone (a synthetic 6th engine that must work with zero core edits).       |
-| **L2 - Single source of truth**      | No fact is written twice. Capability, batchability, deep-ness, tool-types are **declared once** at the unit and **derived**.              | Completeness fitness tests (every registered tool ∈ derived capability map; the batch/deep sets derive from registration) + tool-types codegen. |
-| **L3 - One reason to change**        | One module, one responsibility. Hard budgets: a tool module ≤ ~450 LOC, `server.ts` ≤ 400, a function ≤ ~70 LOC / complexity ≤ ~15.       | `eslint` `max-lines` / `complexity` / `max-lines-per-function` budgets + the composition-root guard.                                            |
-| **L4 - Segregated contracts**        | No god-object. Consumers depend on the narrow port they use, not a 35-member bag.                                                         | Interface-member budget (`interface-member-budget`) + the dependency-cruiser "host split" rules.                                                |
-| **L5 - Substitutable adapters**      | Every adapter honors its port's full contract or **declares the gap as a capability**; no adapter throws where the port promises a value. | The `port-conformance` contract test, run against every adapter including a synthetic one.                                                      |
-| **L6 - Validate at the edge**        | Untyped data is narrowed at the boundary (MCP wire, config, CDP/Playwright edge) and fully typed thereafter.                              | The five `no-unsafe-*` rules + `no-explicit-any` + `no-page-eval-stringified-arrow`.                                                            |
-| **L7 - Bounded everything**          | Every loop, buffer, ring, recursion, and wait has an explicit, tested bound.                                                              | The `bounded-resource` budget test (`error`) + the `bounded-resource` lint rule (**advisory `warn`**, since it cannot prove termination).       |
-| **L8 - Assert the invariants**       | Internal invariants are asserted, not assumed; a violated invariant surfaces as a structured refusal, never a crash.                      | The `invariant()` helper (`src/util/invariant.ts`) + the `assertion-density` check on the load-bearing modules.                                 |
-| **L9 - Traceable**                   | Every world-touching tool ⇒ a capability declaration ⇒ a keystone denial test. Every engine ⇒ a capability row ⇒ a keystone lane.         | Traceability fitness tests (tool↔capability↔keystone; engine↔caps↔lane: `tool-capability-completeness`, `deep-tools-engine-matrix`).            |
-| **L10 - Deterministic & observable** | The surface is deterministic where it pays (replay, diffing) and self-diagnosing; determinism is keystone-verified.                       | The keystone determinism gates + the dependency-cruiser layering rules (no nondeterministic cross-layer leak), extended to the new seams.       |
+| Law                                  | Statement                                                                                                                                                   | Enforcer (the machine that fails)                                                                                                               |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| **L1 - Closed core**                 | No module above the engine seam names an engine, a transport, or a concrete adapter. Extension is add-only.                                                 | `no-engine-literal-branches` lint rule + the `ocp-engine-contract` keystone (a synthetic 6th engine that must work with zero core edits).       |
+| **L2 - Single source of truth**      | No fact is written twice. Capability, batchability, deep-ness, tool-types are **declared once** at the unit and **derived**.                                | Completeness fitness tests (every registered tool ∈ derived capability map; the batch/deep sets derive from registration) + tool-types codegen. |
+| **L3 - One reason to change**        | One module, one responsibility. Hard budgets: production modules <= 450 code lines, `server.ts` <= 280 code lines, a function <= 70 LOC / complexity <= 15. | `eslint` `max-lines` / `complexity` / `max-lines-per-function` budgets + the composition-root guard.                                            |
+| **L4 - Segregated contracts**        | No god-object. Consumers depend on the narrow port they use, not a 35-member bag.                                                                           | Interface-member budget (`interface-member-budget`) + the dependency-cruiser "host split" rules.                                                |
+| **L5 - Substitutable adapters**      | Every adapter honors its port's full contract or **declares the gap as a capability**; no adapter throws where the port promises a value.                   | The `port-conformance` contract test, run against every adapter including a synthetic one.                                                      |
+| **L6 - Validate at the edge**        | Untyped data is narrowed at the boundary (MCP wire, config, CDP/Playwright edge) and fully typed thereafter.                                                | The five `no-unsafe-*` rules + `no-explicit-any` + `no-page-eval-stringified-arrow`.                                                            |
+| **L7 - Bounded everything**          | Every loop, buffer, ring, recursion, and wait has an explicit, tested bound.                                                                                | The `bounded-resource` budget test (`error`) + the `bounded-resource` lint rule (**advisory `warn`**, since it cannot prove termination).       |
+| **L8 - Assert the invariants**       | Internal invariants are asserted, not assumed; a violated invariant surfaces as a structured refusal, never a crash.                                        | The `invariant()` helper (`src/util/invariant.ts`) + the `assertion-density` check on the load-bearing modules.                                 |
+| **L9 - Traceable**                   | Every world-touching tool ⇒ a capability declaration ⇒ a keystone denial test. Every engine ⇒ a capability row ⇒ a keystone lane.                           | Traceability fitness tests (tool↔capability↔keystone; engine↔caps↔lane: `tool-capability-completeness`, `deep-tools-engine-matrix`).            |
+| **L10 - Deterministic & observable** | The surface is deterministic where it pays (replay, diffing) and self-diagnosing; determinism is keystone-verified.                                         | The keystone determinism gates + the dependency-cruiser layering rules (no nondeterministic cross-layer leak), extended to the new seams.       |
 
 The ten laws are the seams of §1-§4 with their enforcers named: §1's dependency
 direction, §2's proven-seam test, §3's bounded-buffer rule, and §4's seams, each
@@ -253,9 +255,9 @@ Every change that touches a boundary, a surface, or a hot path is reviewed
 against this:
 
 - [ ] **Dependency direction respected?** Core depends inward; no vendor / IO /
-      provider import leaked past its adapter. (For browxai: handlers on abstract
-      `Page` / `Transport`, no vision/model SDK bundled, plugins through
-      `PluginApi`.)
+      provider import leaked past its adapter. (For browxai: handlers on
+      capability substrates, SDK on `SdkTransport`, no vision/model SDK bundled,
+      plugins through `PluginApi`.)
 - [ ] **Is the seam proven?** A new abstraction has a second real implementation
       or a committed near-term need. No speculative ports.
 - [ ] **Simplest design that honors the constraints?** No premature abstraction,

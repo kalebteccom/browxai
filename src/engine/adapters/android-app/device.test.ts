@@ -90,6 +90,33 @@ describe("input", () => {
   });
 });
 
+describe("input text encoding", () => {
+  const typed = async (value: string): Promise<string[]> => {
+    const io = fakeIO();
+    await new AndroidDevice(SERIAL, io).typeText(value);
+    return io.calls.map((c) => c.slice(3).join(" "));
+  };
+
+  it.each([
+    ["50%sale", ["input text '50%'", "input text 'sale'"]],
+    ["%s%s", ["input text '%'", "input text 's%'", "input text 's'"]],
+    ["100%", ["input text '100%'"]],
+    ["% off", ["input text '%%soff'"]],
+    [
+      "a%s\n\nb c",
+      [
+        "input text 'a%'",
+        "input text 's'",
+        "input keyevent 'KEYCODE_ENTER'",
+        "input keyevent 'KEYCODE_ENTER'",
+        "input text 'b%sc'",
+      ],
+    ],
+  ])("types %j without `input` reading a literal %%s as a space", async (value, calls) => {
+    await expect(typed(value)).resolves.toEqual(calls);
+  });
+});
+
 describe("app lifecycle", () => {
   it("resolves the launcher activity before starting it", async () => {
     // A missing package must be reported as a missing package. `monkey -p <pkg>`

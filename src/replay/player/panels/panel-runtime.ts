@@ -394,7 +394,10 @@ export function panelRuntime(config: PanelRuntimeConfig): void {
       tier: data.tier,
       playhead: (): number => playhead,
       events: (type: string, range?: { from?: number; to?: number }): unknown[] => {
-        const bucket = data.events[type] ?? [];
+        const raw = Object.prototype.hasOwnProperty.call(data.events, type)
+          ? data.events[type]
+          : undefined;
+        const bucket = Array.isArray(raw) ? raw : [];
         if (!range) return bucket.slice();
         const from = range.from ?? Number.NEGATIVE_INFINITY;
         const to = range.to ?? Number.POSITIVE_INFINITY;

@@ -369,6 +369,19 @@ describe("queryRetainers", () => {
     expect(r.summary.edgeCount).toBe(3);
     expect(r.summary.totalSelfSize).toBe(170); // 100 + 50 + 20
   });
+
+  it.each([
+    { label: "unbounded huge edge_count", value: 1e9 },
+    { label: "negative edge_count", value: -1 },
+    { label: "non-integer edge_count", value: 1.5 },
+    { label: "cumulative edge_count exceeding edges length", value: 4 },
+  ])("rejects malformed snapshot with $label without hanging", ({ value }) => {
+    const raw = JSON.parse(makeFixtureSnapshot()) as { nodes: number[] };
+    // node 0's edge_count is at index 4 in node_fields
+    raw.nodes[4] = value;
+    const p = parseHeapSnapshot(JSON.stringify(raw));
+    expect(() => queryRetainers(p, { name: "LeakyItem" })).toThrow(/invalid edge_count/);
+  });
 });
 
 describe("readHeapSnapshotFile", () => {

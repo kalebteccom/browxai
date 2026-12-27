@@ -52,7 +52,7 @@ import type { VerifyResult } from "./verify-types.js";
  *  search). One of `selector` or `text` is required. `source:"app"` on miss. */
 export async function verifyCount(
   elements: ElementSubstrate,
-  cdp: CDPSession,
+  cdp: CDPSession | null,
   refs: RefRegistry,
   opts: { selector?: string; text?: string; n: number; testAttributes: string[] },
 ): Promise<VerifyResult> {
@@ -94,6 +94,7 @@ export async function verifyCount(
     } else {
       // Visible-text path: walk the composed a11y tree, count nodes whose
       // trimmed name matches `text` case-insensitively (text_search-style).
+      if (!cdp) throw new Error("counting by text needs a CDP connection");
       const { tree } = await composeSnapshot(cdp, refs, opts.testAttributes);
       if (!tree) actualCount = 0;
       else actualCount = searchTreeForText(tree, opts.text!, false, 1000).length;

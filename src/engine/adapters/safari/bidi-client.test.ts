@@ -82,6 +82,23 @@ describe("SafariBidiClient — events", () => {
     ws.emitMessage({ type: "event", method: "log.entryAdded", params: { text: "hello" } });
     expect(seen).toEqual([{ text: "hello" }]);
   });
+
+  it("removes only the specified handler on off() and ignores repeated calls", () => {
+    const { client, ws } = connected();
+    const a: unknown[] = [];
+    const b: unknown[] = [];
+    const onA = (p: Record<string, unknown>) => a.push(p);
+    const onB = (p: Record<string, unknown>) => b.push(p);
+    client.on("log.entryAdded", onA);
+    client.on("log.entryAdded", onB);
+    client.off("log.entryAdded", onA);
+    client.off("log.entryAdded", onA);
+    client.off("nonexistent.event", onA);
+
+    ws.emitMessage({ type: "event", method: "log.entryAdded", params: { text: "only-b" } });
+    expect(a).toEqual([]);
+    expect(b).toEqual([{ text: "only-b" }]);
+  });
 });
 
 describe("SafariBidiClient — lifecycle", () => {

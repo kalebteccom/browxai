@@ -13,7 +13,7 @@ import {
 import { estimateTokens } from "../util/tokens.js";
 import type { ToolHost } from "./host.js";
 import { SESSION_ARG } from "./schemas.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywrightPage } from "../engine/index.js";
 import {
   errorResult,
   jsonResult,
@@ -21,7 +21,7 @@ import {
   type TextResponse,
 } from "./json-result.js";
 
-type CaptchaPage = ReturnType<typeof requirePage>;
+type CaptchaPage = ReturnType<typeof requirePlaywrightPage>;
 
 /** Read the widget site-key from a selector — `data-sitekey` (the
  *  reCAPTCHA/hCaptcha/Turnstile convention) first, then common alternatives.
@@ -95,11 +95,11 @@ type SiteKeyPage = { page: CaptchaPage } | { refusal: TextResponse };
  *  `submitToProvider` — a refusal after the POST would have already spent a
  *  provider credit on a solve the caller cannot complete. */
 function pageForSiteKeyRead(
-  session: Parameters<typeof requirePage>[0],
+  session: Parameters<typeof requirePlaywrightPage>[0],
   provider: string,
 ): SiteKeyPage {
   try {
-    return { page: requirePage(session) };
+    return { page: requirePlaywrightPage(session) };
   } catch (err) {
     return {
       refusal: jsonResultWithEstimate({

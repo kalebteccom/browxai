@@ -125,6 +125,14 @@ export class SafariBidiClient {
     set.add(handler);
   }
 
+  /** Remove a previously registered BiDi event handler. Safe to call repeatedly. */
+  off(method: string, handler: BidiEventHandler): void {
+    const set = this.handlers.get(method);
+    if (!set) return;
+    set.delete(handler);
+    if (set.size === 0) this.handlers.delete(method);
+  }
+
   close(): void {
     for (const { reject, timer } of this.pending.values()) {
       clearTimeout(timer);

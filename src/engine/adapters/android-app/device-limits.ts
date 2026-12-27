@@ -110,16 +110,19 @@ export class AndroidDeviceRateLimiter {
     private readonly clock: () => number = () => Date.now(),
   ) {}
 
-  /** Check whether `kind` is within limits without mutating any counter. */
-  check(kind: AndroidLimitKind): void {
-    if (this.totals[kind] >= this.caps[kind]) {
+  /** Check whether `count` units of `kind` fit, without mutating any counter.
+   *  A count above the per-second limit needs an empty window: its calls have to
+   *  spread over more than a second. */
+  check(kind: AndroidLimitKind, count = 1): void {
+    if (this.totals[kind] + count > this.caps[kind]) {
       throw this.limitExceeded(kind);
     }
     if (kind === "input") {
       const now = this.clock();
       const cutoff = now - ROLLING_WINDOW_MS;
       const active = this.inputTimestamps.filter((ts) => ts > cutoff);
-      if (active.length >= this.caps.inputsPerSecond) {
+      const burst = Math.max(1, Math.min(count, this.caps.inputsPerSecond));
+      if (active.length + burst > this.caps.inputsPerSecond) {
         throw this.limitExceeded("inputsPerSecond");
       }
     }

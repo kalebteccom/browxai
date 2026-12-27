@@ -76,17 +76,32 @@ export interface WsInstallOptions {
 // Exported for unit tests + reuse by the page-side script (stringified into
 // the init script so the wrapper has the same matcher as the registry).
 
+/** Maximum pattern length and distinct wildcard runs accepted by `globToRegex`
+ *  to prevent catastrophic regex backtracking on untrusted patterns. */
+export const MAX_WS_GLOB_LENGTH = 2048;
+export const MAX_WS_GLOB_WILDCARDS = 16;
+
 export function globToRegex(pat: string): RegExp {
+  if (pat.length > MAX_WS_GLOB_LENGTH) {
+    throw new RangeError(`ws_intercept: pattern exceeds ${MAX_WS_GLOB_LENGTH} characters`);
+  }
   let out = "^";
+  let wildcards = 0;
   for (let i = 0; i < pat.length; i++) {
     const c = pat[i]!;
     if (c === "*") {
-      if (pat[i + 1] === "*") {
-        out += ".*";
-        i++;
-      } else {
-        out += "[^/]*";
+      let runEnd = i + 1;
+      // bound: runEnd advances at most pat.length (<= MAX_WS_GLOB_LENGTH).
+      while (runEnd < pat.length && pat[runEnd] === "*") runEnd++;
+      const isDouble = runEnd - i >= 2;
+      i = runEnd - 1;
+      wildcards++;
+      if (wildcards > MAX_WS_GLOB_WILDCARDS) {
+        throw new RangeError(
+          `ws_intercept: pattern exceeds ${MAX_WS_GLOB_WILDCARDS} wildcard segments`,
+        );
       }
+      out += isDouble ? ".*" : "[^/]*";
     } else if ("\\^$.+?()[]{}|".includes(c)) {
       out += "\\" + c;
     } else {
@@ -224,6 +239,9 @@ export class WsInteractiveRegistry {
     spec: WsInterceptSpec,
     opts?: WsInstallOptions,
   ): Promise<{ key: string; active: string[] }> {
+    // Validate the pattern up front so over-long or pathological globs fail closed
+    // before mutating server state or injecting into the page.
+    globToRegex(spec.pattern);
     await this.install(page, opts);
     const mode: WsInterceptMode =
       spec.response === "drop" ? "drop" : spec.response === "echo" ? "echo" : "replace";

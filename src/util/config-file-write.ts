@@ -103,7 +103,7 @@ export function readCheckedFile(path: string, maxBytes: number): CheckedFile | n
   if (!st.isFile()) throw new ConfigWriteError(path, "it is not a regular file", "not-regular");
   let fd: number;
   try {
-    fd = openSync(path, fsConstants.O_RDONLY | NOFOLLOW);
+    fd = openSync(path, fsConstants.O_RDONLY | NOFOLLOW | (fsConstants.O_NONBLOCK ?? 0));
   } catch (e) {
     const why = `it could not be opened (${errnoCode(e) ?? String(e)})`;
     throw new ConfigWriteError(path, why, errnoCode(e) === "ELOOP" ? "symlink" : "unreadable");

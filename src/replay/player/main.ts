@@ -324,7 +324,7 @@ async function load(shell: Shell, bytes: Uint8Array, request: number): Promise<v
     tabs: shell.panelTabs,
     body: shell.panelBody,
     index: indexEvents(artifact.events),
-    panels: [networkPanel(view), wsPanel(), consolePanel(view), coveragePanel()],
+    panels: [networkPanel(view, artifact.assets), wsPanel(), consolePanel(view), coveragePanel()],
     seekTo: (t) => seek(shell, session, t),
     open: view?.get("tab"),
     onOpen: (id) => view?.set("tab", id),

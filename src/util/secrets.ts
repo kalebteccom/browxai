@@ -65,8 +65,11 @@ export class SecretRegistry {
    *  first mask after a registration, so the scan never re-encodes values. */
   private formsCache: MaskForm[] | null = null;
   private warnedOnce = false;
+  private cap: number;
 
-  constructor(private cap = 32) {}
+  constructor(cap = 32) {
+    this.cap = cap;
+  }
 
   /** Register or replace a secret by name. Names must match `^[A-Z][A-Z0-9_]*$`
    *  — uppercase identifier, no whitespace, no angle brackets — so the
@@ -378,7 +381,18 @@ export class SecretRegistry {
       }
       const rec = dst as Record<string, unknown>;
       for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
-        rec[this.applyMaskInText(k)] = childOf(v);
+        const maskedKey = this.applyMaskInText(k);
+        const maskedVal = childOf(v);
+        if (maskedKey === "__proto__") {
+          Object.defineProperty(rec, maskedKey, {
+            value: maskedVal,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        } else {
+          rec[maskedKey] = maskedVal;
+        }
       }
     }
     return out;

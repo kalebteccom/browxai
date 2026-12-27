@@ -8,7 +8,7 @@ import type {
   ActionHost,
   ServerServicesHost,
 } from "./host.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywrightPage } from "../engine/index.js";
 import { jsonResult } from "./json-result.js";
 
 /**
@@ -76,7 +76,7 @@ export function registerGestureEmulationTools(
       try {
         const { state, reset } = await e.emulation.applyNetwork(
           requireCdp(e.session),
-          requirePage(e.session),
+          requirePlaywrightPage(e.session),
           {
             offline,
             latencyMs,
@@ -127,7 +127,7 @@ export function registerGestureEmulationTools(
       try {
         const { state, reset } = await e.emulation.applyCpu(
           requireCdp(e.session),
-          requirePage(e.session),
+          requirePlaywrightPage(e.session),
           {
             throttleRate,
           },

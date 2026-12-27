@@ -45,6 +45,8 @@ import {
 import type { WindowNetwork } from "./network-window.js";
 import { capRegions } from "./actionresult-caps.js";
 import { ringUrl } from "./network-types.js";
+import { sanitizeElementProbe } from "./actions-secrets.js";
+import { redactKnownSecrets } from "../util/secret-patterns.js";
 import { CHALLENGE_READ_MS, WindowDeadline } from "./window-deadline.js";
 import {
   closeTap,
@@ -160,9 +162,6 @@ export async function runInActionWindow(
     policy,
     challenge,
   });
-  const { navigation, structure, consoleSlice, pageErrors, snapshotDelta, networkBlock, blocks } =
-    shaped;
-
   // append to recording when the action succeeded, recording is active, and the
   // action is replayable as a flow-file step (see maybeRecord for the coord-mode
   // escape-hatch handling).
@@ -173,18 +172,51 @@ export async function runInActionWindow(
     warnings,
   );
 
+  return finalizeActionResult({ ctx, descriptor, opts, shaped, policy, elementProbe, warnings });
+}
+
+function finalizeWarnings(
+  warnings: string[],
+  ctx: ActionContext,
+  policyRaised: boolean,
+): string[] {
+  const secrets = ctx.secrets;
+  const out: string[] = [];
+  for (const w of warnings) {
+    if (policyRaised && w.includes("elementFromPoint")) continue;
+    const afterSession = secrets ? secrets.applyMaskInText(w) : w;
+    out.push(redactKnownSecrets(afterSession));
+  }
+  return out;
+}
+
+function finalizeActionResult(a: {
+  ctx: ActionContext;
+  descriptor: DispatchedAction;
+  opts: ActionWindowOptions;
+  shaped: ShapedResult;
+  policy: ReturnType<typeof capturePolicy>;
+  elementProbe: ElementProbe | undefined;
+  warnings: string[];
+}): ActionResult {
+  const { ok, error, failure } = a.policy.outcome;
+  const element = sanitizeElementProbe(a.elementProbe, a.ctx, {
+    mode: a.opts.mode,
+    policyRaised: a.policy.raised,
+  });
+  const warnings = finalizeWarnings(a.warnings, a.ctx, a.policy.raised);
   return {
     ok,
-    action: descriptor,
-    navigation,
-    structure,
-    console: consoleSlice,
-    pageErrors,
-    element: elementProbe,
-    snapshotDelta,
-    network: networkBlock,
-    ...blocks,
-    tokensEstimate: shaped.tokensEstimate,
+    action: a.descriptor,
+    navigation: a.shaped.navigation,
+    structure: a.shaped.structure,
+    console: a.shaped.consoleSlice,
+    pageErrors: a.shaped.pageErrors,
+    element,
+    snapshotDelta: a.shaped.snapshotDelta,
+    network: a.shaped.networkBlock,
+    ...a.shaped.blocks,
+    tokensEstimate: a.shaped.tokensEstimate,
     warnings,
     error,
     ...(failure ? { failure } : {}),
@@ -251,8 +283,9 @@ async function shapeActionResult(p: ShapeInput): Promise<ShapedResult> {
   const consoleSlice = buildConsoleSlice(ctx, tBefore, warnings);
   const pageErrors = capPageErrors(ctx.console.pageErrorsSince(tBefore), warnings);
 
+  const secrets = ctx.secrets;
   const snapshotDelta = computeSnapshotDelta({
-    mode: p.opts.mode ?? "scoped_snapshot",
+    mode: p.policy.raised ? "none" : (p.opts.mode ?? "scoped_snapshot"),
     descriptor: p.descriptor,
     structure,
     pre: p.pre,
@@ -261,7 +294,7 @@ async function shapeActionResult(p: ShapeInput): Promise<ShapedResult> {
     urlAfter: p.urlAfter,
     maxTokens: p.opts.maxResultTokens ?? 600,
     warnings,
-    maskText: ctx.secrets ? (t) => ctx.secrets!.applyMaskInText(t) : undefined,
+    maskText: (t) => redactKnownSecrets(secrets ? secrets.applyMaskInText(t) : t),
   });
   const networkBlock = buildActionNetworkBlock(
     ctx,
@@ -374,6 +407,7 @@ function capturePolicy(
   start: ActionOutcome,
 ): {
   outcome: ActionOutcome;
+  raised: boolean;
   dialogSlice: DialogRecord[];
   permissionSlice: PermissionRecord[];
   notificationSlice: NotificationRecord[];
@@ -383,27 +417,16 @@ function capturePolicy(
   const permissionSlice = ctx.permission ? ctx.permission.since(tBefore) : [];
   const notificationSlice = ctx.notification ? ctx.notification.since(tBefore) : [];
   const fsPickerSlice = ctx.fsPicker ? ctx.fsPicker.since(tBefore) : [];
-  let outcome = applyPolicyRaise(
-    start,
-    ctx.dialog?.raisedSince(tBefore) ?? false,
-    UNHANDLED_DIALOG_HINT,
-  );
-  outcome = applyPolicyRaise(
-    outcome,
-    ctx.permission?.raisedSince(tBefore) ?? false,
-    UNHANDLED_PERMISSION_HINT,
-  );
-  outcome = applyPolicyRaise(
-    outcome,
-    ctx.notification?.raisedSince(tBefore) ?? false,
-    UNHANDLED_NOTIFICATION_HINT,
-  );
-  outcome = applyPolicyRaise(
-    outcome,
-    ctx.fsPicker?.raisedSince(tBefore) ?? false,
-    UNHANDLED_FS_PICKER_HINT,
-  );
-  return { outcome, dialogSlice, permissionSlice, notificationSlice, fsPickerSlice };
+  const dialogRaised = ctx.dialog?.raisedSince(tBefore) ?? false;
+  const permissionRaised = ctx.permission?.raisedSince(tBefore) ?? false;
+  const notificationRaised = ctx.notification?.raisedSince(tBefore) ?? false;
+  const fsPickerRaised = ctx.fsPicker?.raisedSince(tBefore) ?? false;
+  let outcome = applyPolicyRaise(start, dialogRaised, UNHANDLED_DIALOG_HINT);
+  outcome = applyPolicyRaise(outcome, permissionRaised, UNHANDLED_PERMISSION_HINT);
+  outcome = applyPolicyRaise(outcome, notificationRaised, UNHANDLED_NOTIFICATION_HINT);
+  outcome = applyPolicyRaise(outcome, fsPickerRaised, UNHANDLED_FS_PICKER_HINT);
+  const raised = [dialogRaised, permissionRaised, notificationRaised, fsPickerRaised].some(Boolean);
+  return { outcome, raised, dialogSlice, permissionSlice, notificationSlice, fsPickerSlice };
 }
 
 /** Summarise long console errors inline. A single React stack-trace is routinely

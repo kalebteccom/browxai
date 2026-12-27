@@ -145,7 +145,7 @@ describe("rebuildPersistentForExtensions, a relaunched browser nobody would clos
     const close = vi.fn().mockResolvedValue(undefined);
     managed.relaunched = {
       close,
-      page: () => {
+      playwright: () => {
         throw new Error("Target closed");
       },
     };
@@ -224,7 +224,7 @@ describe("rebuildPersistentForExtensions, a relaunched browser nobody would clos
         ownsBrowser: true,
         engine: "chromium",
         profileDir: "/ws/profile",
-        page: () => page,
+        playwright: () => ({ page, context: ctx }),
         cdp: () => cdp,
         onDead: (fn: (reason: string) => void) => {
           deadListeners.push(fn);

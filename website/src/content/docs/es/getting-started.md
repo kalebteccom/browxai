@@ -44,6 +44,16 @@ Al abrirlo por primera vez, Browxai aparece en la barra de menús y te guía par
 iniciar el servicio en segundo plano, conceder los permisos de escritorio que
 actives y conectar Claude Code, Codex, Cursor o Claude Desktop.
 
+Cuando activas el control de apps de escritorio, los agentes pueden pedir usar
+cualquier app de tu Mac que no hayas bloqueado. Cada app que aún no está en la
+lista te pregunta con Touch ID o tu contraseña; si marcas **No preguntar por
+`<app>`** (o añades una app en **Apps que se abren sin preguntar**), los
+agentes la abren sin preguntar hasta que la quites, con un aviso y una línea de
+registro en cada uso para navegadores, terminales y gestores de contraseñas. Las
+apps en **Apps bloqueadas**, las ventanas de Browxai, Ajustes del Sistema y las
+pantallas de seguridad de macOS nunca se abren para un agente. Consulta
+[Desktop app permissions in Browxai.app](/concepts/capabilities-and-safety/#desktop-app-permissions-in-browxaiapp).
+
 Para actualizar una instalación de Homebrew, ejecuta
 `brew upgrade --cask browxai`. Si instalaste desde el zip, descarga la versión
 más reciente y reemplaza la copia en `Aplicaciones`. Consulta
@@ -110,10 +120,13 @@ definido en el entorno del servidor (o la sesión pase `channel: "chromium"`).
 `browxai doctor` indica qué navegador abrirá cada sesión.
 
 La instalación global coloca `browxai` en tu `PATH` para que un cliente MCP lo
-ejecute por nombre (`command: "browxai"`). El binario es el servidor MCP sobre
-stdio. Si lo ejecutas a mano en una terminal, espera a que se conecte un
-cliente; usa `browxai doctor` para revisar Node, el navegador, el espacio de
-trabajo y tus ajustes.
+ejecute por nombre (`command: "browxai"`). Cuando un cliente MCP lanza `browxai`
+sobre stdio (o con `--stdio`), arranca el servidor MCP directamente. Si lo
+ejecutas a mano en una terminal interactiva sin argumentos, `browxai` muestra un
+menú corto encabezado por `browxai setup` (el asistente guiado de CLI). También
+puedes ejecutar `browxai setup` directamente para completar la configuración, o
+`browxai doctor` para revisar Node, el navegador, el espacio de trabajo y tus
+ajustes.
 
 ### Instalar en Linux y servidores
 
@@ -137,7 +150,8 @@ script: léelo y deja que el instalador compruebe la atestación de la versión
 El instalador:
 
 - se ejecuta como tu usuario y se niega a ejecutarse como root, en CI o en un
-  Mac (en un Mac, usa la app de arriba);
+  Mac (en un Mac, usa la app de arriba; en CI o para agentes automatizados,
+  instala el paquete de npm);
 - instala en `~/.local/share/browxai` (o `$XDG_DATA_HOME/browxai`) y enlaza
   `browxai` en un directorio seguro de tu `PATH`, normalmente `~/.local/bin`. Si
   no hay ninguno, imprime la línea `export` que debes añadir y no toca tu perfil

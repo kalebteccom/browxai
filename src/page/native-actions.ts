@@ -25,6 +25,7 @@ import type {
   Rect,
 } from "./element-substrate-types.js";
 import { emptyStructure } from "./native-structure.js";
+import { redactKnownSecrets } from "../util/secret-patterns.js";
 
 const EMPTY_NETWORK = { summary: { total: 0, byType: {}, failed: 0 } };
 
@@ -165,17 +166,25 @@ export async function pointFor(
 export async function probeAfter(
   elements: ElementSubstrate,
   target: ActionTarget,
+  opts?: { omitDisplayText?: boolean },
 ): Promise<ElementProbe | undefined> {
   const query = queryFor(target);
   if (!query) return undefined;
   const resolved = await elements.resolve(query);
   if (resolved.kind === "refusal") return undefined;
-  const reading = await elements.probe(resolved.el, { visible: true, text: true, value: true });
+  const omitText = opts?.omitDisplayText === true;
+  const reading = await elements.probe(resolved.el, {
+    visible: true,
+    text: !omitText,
+    value: true,
+  });
   if (reading.kind === "refusal") return undefined;
   return {
     ref: target.ref ?? "",
     stillAttached: true,
-    ...(reading.value !== undefined && reading.value !== null ? { value: reading.value } : {}),
-    ...(reading.text ? { displayText: reading.text } : {}),
+    ...(reading.value !== undefined && reading.value !== null
+      ? { value: redactKnownSecrets(reading.value) }
+      : {}),
+    ...(!omitText && reading.text ? { displayText: redactKnownSecrets(reading.text) } : {}),
   };
 }

@@ -28,6 +28,7 @@ import type { SnapshotSubstrate } from "../page/snapshot-substrate.js";
 import type { NetworkSubstrate } from "../page/network-substrate.js";
 import type { TargetSubstrate } from "../page/target-substrate.js";
 import type { ElementSubstrate } from "../page/element-substrate.js";
+import type { EventSubstrate } from "../page/event-substrate.js";
 import type { ActionContext } from "../page/actionresult.js";
 import type { NativeSecretServer } from "../page/native-secret-policy.js";
 import type { RefRegistry } from "../page/refs.js";
@@ -57,6 +58,7 @@ export interface SubstrateBundle {
   network: (e: SessionEntry) => NetworkSubstrate;
   target: (e: SessionEntry) => TargetSubstrate;
   element: (e: SessionEntry) => ElementSubstrate;
+  events: (e: SessionEntry) => EventSubstrate;
 }
 
 /** The per-server host config the `makeSubstrates` factory needs — the exact

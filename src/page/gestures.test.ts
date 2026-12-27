@@ -13,17 +13,32 @@ import {
 import { PlaywrightElementSubstrate } from "./element-substrate.js";
 import type { ElementSubstrate } from "./element-substrate-types.js";
 
-function fakeMouse() {
+/** Models Playwright's mouse: `move` records the destination as the pointer
+ *  position before it sends the first step, and `up` lands on that position. */
+function fakeMouse(failMove: (x: number, y: number) => boolean = () => false) {
   const log: string[] = [];
+  let pos = { x: 0, y: 0 };
+  const releasedAt: Array<{ x: number; y: number }> = [];
   return {
     log,
+    releasedAt,
     mouse: {
-      move: vi.fn(
-        async (x: number, y: number, o?: { steps?: number }) =>
-          void log.push(`move(${x},${y}${o?.steps ? `,s${o.steps}` : ""})`),
-      ),
+      move: vi.fn(async (x: number, y: number, o?: { steps?: number }) => {
+        const start = pos;
+        pos = { x, y };
+        const steps = o?.steps ?? 1;
+        for (let i = 1; i <= steps; i += 1) {
+          const mx = start.x + (x - start.x) * (i / steps);
+          const my = start.y + (y - start.y) * (i / steps);
+          if (failMove(mx, my)) throw new Error("move failed");
+          log.push(`move(${mx},${my})`);
+        }
+      }),
       down: vi.fn(async () => void log.push("down")),
-      up: vi.fn(async () => void log.push("up")),
+      up: vi.fn(async () => {
+        releasedAt.push(pos);
+        log.push("up");
+      }),
       dblclick: vi.fn(async (x: number, y: number) => void log.push(`dbl(${x},${y})`)),
     },
   };
@@ -75,7 +90,16 @@ describe("drag", () => {
       steps: 5,
     });
     expect(r).toEqual({ ok: true, from: { x: 10, y: 10 }, to: { x: 200, y: 80 }, steps: 5 });
-    expect(m.log).toEqual(["move(10,10)", "down", "move(200,80,s5)", "up"]);
+    expect(m.log).toEqual([
+      "move(10,10)",
+      "down",
+      "move(48,24)",
+      "move(86,38)",
+      "move(124,52)",
+      "move(162,66)",
+      "move(200,80)",
+      "up",
+    ]);
   });
   it("clamps steps into [1,100]", async () => {
     const m = fakeMouse();
@@ -344,5 +368,32 @@ describe("gestureSwipe", () => {
       const tps = c.params.touchPoints as Array<{ id?: number }>;
       if (tps.length) expect(tps[0]!.id).toBe(9);
     }
+  });
+});
+
+describe("a gesture that fails part way releases what it holds", () => {
+  const points = { from: { coords: { x: 0, y: 0 } }, to: { coords: { x: 10, y: 0 } } };
+
+  it("drag releases at the last point reached, not at the destination", async () => {
+    const m = fakeMouse((x) => x === 5);
+    await expect(drag({ mouse: m.mouse } as never, refs, { ...points, steps: 4 })).rejects.toThrow(
+      /^move failed .*may have clicked or dropped/,
+    );
+    expect(m.releasedAt).toEqual([{ x: 2.5, y: 0 }]);
+    expect(m.log.filter((e) => e === "up")).toHaveLength(1);
+  });
+
+  it("gestureSwipe cancels its touch after a failed move", async () => {
+    const sent: string[] = [];
+    const cdp = {
+      send: vi.fn(async (_method: string, p: { type: string }) => {
+        sent.push(p.type);
+        if (p.type === "touchMove") throw new Error("move failed");
+      }),
+    } as never;
+    await expect(
+      gestureSwipe(cdp, { from: { x: 0, y: 0 }, to: { x: 10, y: 0 }, durationMs: 0 }),
+    ).rejects.toThrow(/^move failed$/);
+    expect(sent).toEqual(["touchStart", "touchMove", "touchCancel"]);
   });
 });

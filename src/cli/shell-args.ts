@@ -50,6 +50,10 @@ function splitArgs(args: readonly string[], spec: FlagSpec): Parsed<RawArgs> {
   // cap: one pass over argv, `i` moves forward on every iteration.
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
+    if (arg === "--") {
+      positionals.push(...args.slice(i + 1));
+      break;
+    }
     if (arg === "-" || !arg.startsWith("-")) {
       positionals.push(arg);
       continue;

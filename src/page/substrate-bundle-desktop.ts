@@ -30,6 +30,8 @@ import { DesktopSnapshotSubstrate } from "./snapshot-substrate-desktop.js";
 import type { StorageSubstrate } from "./storage-substrate-types.js";
 import type { TargetSubstrate } from "./target-substrate-types.js";
 import { DesktopTargetSubstrate } from "./target-substrate-desktop.js";
+import type { EventSubstrate } from "./event-substrate-types.js";
+import { NoopEventSubstrate } from "./event-substrate-none.js";
 
 /** The greppable reason for omitted sub-interface proxies. */
 export const DESKTOP_PORT_NOT_BUILT = "desktop-port-not-built";
@@ -92,6 +94,7 @@ export function desktopSubstrateBundle(
       new DesktopSnapshotSubstrate(screenOf(e), engine, handleOf(e).openWarnings ?? []),
     element: elementsOf,
     target: (e: SessionEntry): TargetSubstrate => new DesktopTargetSubstrate(handleOf(e)),
+    events: (): EventSubstrate => new NoopEventSubstrate(engine),
     network: (): NetworkSubstrate => new NoProtocolNetworkSubstrate(engine, NO_NETWORK),
     storage: (): StorageSubstrate => notBuilt<StorageSubstrate>(engine, "storage"),
     script: (): ScriptSubstrate => notBuilt<ScriptSubstrate>(engine, "script"),

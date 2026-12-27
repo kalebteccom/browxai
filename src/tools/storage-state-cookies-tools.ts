@@ -6,7 +6,13 @@ import {
   type StorageStateBlob,
 } from "../session/storage.js";
 import { SESSION_ARG } from "./schemas.js";
-import { fileWriteGate } from "./file-write-gate.js";
+import { fileReadGate, fileWriteGate } from "./file-write-gate.js";
+import {
+  attachedCookieListScopeRefusal,
+  attachedCookieScopeRefusal,
+  attachedInjectRefusal,
+  attachedStorageRefusal,
+} from "./byob-storage-guard.js";
 import type {
   RegisterHost,
   GateHost,
@@ -17,7 +23,7 @@ import type {
   ActionHost,
   ServerServicesHost,
 } from "./host.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywright, requirePlaywrightPage } from "../engine/index.js";
 
 /**
  * Storage-state + cookies tools: dump_storage_state / inject_storage_state and the
@@ -83,7 +89,7 @@ export function registerStorageStateCookiesTools(
       try {
         const e = await entryFor(session);
         const r = await withDeadline(
-          dumpStorageState(requirePage(e.session).context(), workspace.root, { path }),
+          dumpStorageState(requirePlaywright(e.session).context, workspace.root, { path }),
           cfgActionTimeout(),
           "dump_storage_state",
         );
@@ -100,12 +106,20 @@ export function registerStorageStateCookiesTools(
     },
   );
 
+  /** A string `state` reads a workspace file, which needs `file-io`. */
+  const injectStateRefusal = (state: unknown) =>
+    typeof state === "string"
+      ? fileReadGate(gateCheck, "inject_storage_state", "a storage state file")
+      : null;
+
   register(
     "inject_storage_state",
     {
       capability: "action",
+      byobPrecheck: ({ state, mode }, e) =>
+        injectStateRefusal(state) ?? attachedInjectRefusal(mode, e, state),
       description:
-        'Apply a bulk storage state to the session\'s context. `state` is an inline blob (from `dump_storage_state`) or a workspace-rooted JSON path. `mode:"replace"` (default) uses `setStorageState`, which first clears the context\'s cookies, localStorage and IndexedDB. `mode:"merge"` adds cookies without clearing and merges localStorage for the currently loaded origin only; other origins in the blob come back in `originsSkipped`. To seed a session at creation, prefer `open_session({storageState})` or `open_session({authState})`. Use `auth_load` to apply a named slot.',
+        'Apply a bulk storage state to the session\'s context. `state` is an inline blob (from `dump_storage_state`) or a workspace-rooted JSON path (requires `file-io`). `mode:"replace"` (default) uses `setStorageState`, which first clears the context\'s cookies, localStorage and IndexedDB. `mode:"merge"` adds cookies without clearing and merges localStorage for the currently loaded origin only; other origins in the blob come back in `originsSkipped`. To seed a session at creation, prefer `open_session({storageState})` or `open_session({authState})`. Use `auth_load` to apply a named slot.',
       inputSchema: {
         state: z
           .union([
@@ -130,16 +144,30 @@ export function registerStorageStateCookiesTools(
     async ({ state, mode, session }) => {
       const g = gateCheck("inject_storage_state");
       if (g) return g;
+      const fg = injectStateRefusal(state);
+      if (fg) return fg;
       try {
         const e = await entryFor(session);
+        const repRef = attachedInjectRefusal(mode, e);
+        if (repRef) return repRef;
         const blob: StorageStateBlob =
           typeof state === "string"
             ? readStorageStateFile(workspace.root, state, "inject_storage_state")
             : state;
+        const cookieRef =
+          mode === "merge"
+            ? attachedCookieListScopeRefusal("inject_storage_state", e, blob.cookies)
+            : null;
+        if (cookieRef) return cookieRef;
         const r = await withDeadline(
-          injectStorageState(requirePage(e.session).context(), requirePage(e.session), blob, {
-            mode,
-          }),
+          injectStorageState(
+            requirePlaywright(e.session).context,
+            requirePlaywrightPage(e.session),
+            blob,
+            {
+              mode,
+            },
+          ),
           cfgActionTimeout(),
           "inject_storage_state",
         );
@@ -228,6 +256,8 @@ export function registerStorageStateCookiesTools(
     "cookies_set",
     {
       capability: "action",
+      byobPrecheck: ({ url, domain }, e) =>
+        attachedCookieScopeRefusal("cookies_set", e, { url, domain }),
       description:
         "Set one cookie. Pass `url` (recommended; it derives domain, path and secure) or both `domain` and `path`; any other combination is rejected. `expires` is Unix seconds (omit for a session cookie). Use `inject_storage_state` to seed many cookies and localStorage at once, and `auth_save` to keep a whole login under a name. Setting the same name, domain and path again overwrites it.",
       inputSchema: {
@@ -261,6 +291,8 @@ export function registerStorageStateCookiesTools(
       if (g) return g;
       try {
         const e = await entryFor(session);
+        const scopeRef = attachedCookieScopeRefusal("cookies_set", e, { url, domain });
+        if (scopeRef) return scopeRef;
         const sg = subInterfaceGate("cookies_set", "storage", e);
         if (sg) return sg;
         const r = await withDeadline(
@@ -289,6 +321,8 @@ export function registerStorageStateCookiesTools(
     "cookies_delete",
     {
       capability: "action",
+      byobPrecheck: ({ url, domain }, e) =>
+        attachedCookieScopeRefusal("cookies_delete", e, { url, domain }),
       description:
         "Delete cookies by name, optionally narrowed by `url` (every cookie of that name the browser would send to it, including domain-wide and parent-path ones) and by an explicit `domain` and `path`. On Safari a narrowing that would spare another cookie of the same name is refused. Returns `{ok:true}` even when nothing matched; call `cookies_get` first to check presence. `cookies_clear` removes every cookie.",
       inputSchema: {
@@ -307,6 +341,8 @@ export function registerStorageStateCookiesTools(
       if (g) return g;
       try {
         const e = await entryFor(session);
+        const scopeRef = attachedCookieScopeRefusal("cookies_delete", e, { url, domain });
+        if (scopeRef) return scopeRef;
         const sg = subInterfaceGate("cookies_delete", "storage", e);
         if (sg) return sg;
         const r = await withDeadline(
@@ -321,10 +357,18 @@ export function registerStorageStateCookiesTools(
     },
   );
 
+  const cookiesClearRefusal = (e: { id: string; mode: string }) =>
+    attachedStorageRefusal(
+      "cookies_clear",
+      e,
+      "It removes every cookie across all domains in the shared browser context.",
+    );
+
   register(
     "cookies_clear",
     {
       capability: "action",
+      byobPrecheck: (_args, e) => cookiesClearRefusal(e),
       description:
         'Remove all cookies in the session\'s jar, across every domain in this context (on Safari, the cookies of the current document). localStorage and sessionStorage stay: use the `*_clear` tools for those, or `inject_storage_state({state, mode:"replace"})` to reset everything. Use `cookies_delete` for one cookie.',
       inputSchema: { ...SESSION_ARG },
@@ -334,6 +378,8 @@ export function registerStorageStateCookiesTools(
       if (g) return g;
       try {
         const e = await entryFor(session);
+        const ref = cookiesClearRefusal(e);
+        if (ref) return ref;
         const sg = subInterfaceGate("cookies_clear", "storage", e);
         if (sg) return sg;
         const r = await withDeadline(

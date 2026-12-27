@@ -1,4 +1,4 @@
-import { requireCdp, requirePage } from "../engine/index.js";
+import { requireCdp, requirePlaywrightPage } from "../engine/index.js";
 import { withDeadline } from "../util/deadline.js";
 import { assetExport } from "../page/asset-export.js";
 import { assertPdfSupported } from "../page/pdf.js";
@@ -100,7 +100,7 @@ export function registerCaptureReportExportTools(host: ToolHost): void {
           assetExport(
             {
               cdp: requireCdp(e.session),
-              page: requirePage(e.session),
+              page: requirePlaywrightPage(e.session),
               buffer: e.network,
               workspaceRoot: workspace.root,
               sessionId: e.id,
@@ -253,7 +253,7 @@ export function registerCaptureReportExportTools(host: ToolHost): void {
       const e = await entryFor(args.session);
       return jsonToolResult(() =>
         withDeadline(
-          pageArchive(requirePage(e.session), workspace.root, e.id, {
+          pageArchive(requirePlaywrightPage(e.session), workspace.root, e.id, {
             path: args.path,
             format: args.format,
             maxSizeMb: args.maxSizeMb,

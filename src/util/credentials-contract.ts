@@ -311,7 +311,14 @@ export function parseSeedsEnv(raw: string | undefined): Record<string, string> {
     if (eq <= 0) continue;
     const k = trimmed.slice(0, eq).trim();
     const v = trimmed.slice(eq + 1).trim();
-    if (k && v) out[k] = v;
+    if (k && v && k !== "__proto__" && k !== "constructor" && k !== "prototype") {
+      Object.defineProperty(out, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
   }
   return out;
 }

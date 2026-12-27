@@ -9,9 +9,21 @@ import {
   queryRetainers,
 } from "../page/heap.js";
 import { SESSION_ARG } from "./schemas.js";
-import { jsonToolResult } from "./json-result.js";
-import { fileWriteGate } from "./file-write-gate.js";
+import { jsonResult, jsonToolResult } from "./json-result.js";
+import { fileReadGate, fileWriteGate } from "./file-write-gate.js";
 import type { ToolHost } from "./host.js";
+
+/** Refuse CDP tracing tools on attached sessions: Chromium tracing captures
+ *  events across every tab in the shared browser process. */
+const tracingAttachedRefusal = (tool: string, e: { id: string; mode: string }) =>
+  e.mode === "attached"
+    ? jsonResult({
+        ok: false,
+        code: "byob-tracing-unsupported",
+        session: e.id,
+        error: `\`${tool}\` is not supported on attached sessions. CDP tracing captures events across every tab in the shared browser process. Open a managed session (open_session({mode:"persistent"}) or {mode:"incognito"}) to run \`${tool}\`.`,
+      })
+    : null;
 
 /**
  * Deep tools — coverage, layout-thrash, and V8 heap. `coverage_start` /
@@ -105,6 +117,9 @@ export function registerDeepCoverageTools(host: ToolHost): void {
     "layout_thrash_trace",
     {
       capability: "read",
+      byobPrecheck: (_args, e) =>
+        tracingAttachedRefusal("layout_thrash_trace", e) ??
+        fileWriteGate(gateCheck, "layout_thrash_trace", "the trace file"),
       batchable: true,
       deep: true,
       description:
@@ -126,6 +141,8 @@ export function registerDeepCoverageTools(host: ToolHost): void {
       const e = await entryFor(session);
       const eg = engineGate("layout_thrash_trace", e);
       if (eg) return eg;
+      const attached = tracingAttachedRefusal("layout_thrash_trace", e);
+      if (attached) return attached;
       // After the engine gate: on an engine with no tracing, `file-io` would not help.
       const fg = fileWriteGate(gateCheck, "layout_thrash_trace", "the trace file");
       if (fg) return fg;
@@ -154,10 +171,11 @@ export function registerDeepCoverageTools(host: ToolHost): void {
     "memory_diff",
     {
       capability: "read",
+      byobPrecheck: () => fileReadGate(gateCheck, "memory_diff", "heap snapshot files"),
       batchable: true,
       deep: true,
       description:
-        "Diff two V8 heap snapshots (`.heapsnapshot` paths from `heap_snapshot`) and report retainer growth per node-type group. Pure file work: it does not touch the browser. `beforePath` and `afterPath` must resolve inside `$BROWX_WORKSPACE`. Returns `{ok, retainerGrowth:[{node, type, sizeBefore, sizeAfter, deltaBytes, deltaPercent}], summary:{totalGrowth, top3Growers}}`, sorted by `deltaBytes` descending, max 100 rows, groups under 1024 bytes of change dropped. `node` is the V8 `${type}:${name}` label, as in `heap_retainers`. Typical leak check: `heap_snapshot`, run the suspect interaction, `heap_snapshot`, then `memory_diff`. The `leak-suspects` analyser of `perf_audit` consumes this shape.",
+        "Diff two V8 heap snapshots (`.heapsnapshot` paths from `heap_snapshot`) and report retainer growth per node-type group. Pure file work: it does not touch the browser. `beforePath` and `afterPath` must resolve inside `$BROWX_WORKSPACE`. Returns `{ok, retainerGrowth:[{node, type, sizeBefore, sizeAfter, deltaBytes, deltaPercent}], summary:{totalGrowth, top3Growers}}`, sorted by `deltaBytes` descending, max 100 rows, groups under 1024 bytes of change dropped. `node` is the V8 `${type}:${name}` label, as in `heap_retainers`. Typical leak check: `heap_snapshot`, run the suspect interaction, `heap_snapshot`, then `memory_diff`. The `leak-suspects` analyser of `perf_audit` consumes this shape. Requires the `file-io` capability (off by default).",
       inputSchema: {
         beforePath: z
           .string()
@@ -171,6 +189,8 @@ export function registerDeepCoverageTools(host: ToolHost): void {
     async ({ beforePath, afterPath, session: _session }) => {
       const g = gateCheck("memory_diff");
       if (g) return g;
+      const fg = fileReadGate(gateCheck, "memory_diff", "heap snapshot files");
+      if (fg) return fg;
       // Pure file read + parse — no session touch required. SESSION_ARG
       // honoured for surface consistency with the sibling `perf_insights`.
       return jsonToolResult(() => {
@@ -244,10 +264,11 @@ export function registerDeepCoverageTools(host: ToolHost): void {
       capability: "action",
       // Not held in an attached session: Queries a heap snapshot. The page is unchanged.
       byobConfirm: false,
+      byobPrecheck: () => fileReadGate(gateCheck, "heap_retainers", "a heap snapshot file"),
       batchable: true,
       deep: true,
       description:
-        'Run a retainer query against a `.heapsnapshot` file and return the top 50 retainers (by retainer self-size, descending) of the nodes whose name or V8 type matches. Answers "who is holding these objects alive?". File read only; no browser is touched. `query.name` is an exact match against the node\'s string-table name by default (`nameMatch:"substring"` for containment); `query.type` filters by V8 node type (`"closure"`, `"object"`, `"hidden"`, and so on). At least one of `name` and `type` is required. `snapshotPath` must resolve inside `$BROWX_WORKSPACE`. Any `.heapsnapshot` works, including one saved from DevTools or CI.',
+        'Run a retainer query against a `.heapsnapshot` file and return the top 50 retainers (by retainer self-size, descending) of the nodes whose name or V8 type matches. Answers "who is holding these objects alive?". File read only; no browser is touched. `query.name` is an exact match against the node\'s string-table name by default (`nameMatch:"substring"` for containment); `query.type` filters by V8 node type (`"closure"`, `"object"`, `"hidden"`, and so on). At least one of `name` and `type` is required. `snapshotPath` must resolve inside `$BROWX_WORKSPACE`. Any `.heapsnapshot` works, including one saved from DevTools or CI. Requires the `file-io` capability (off by default).',
       inputSchema: {
         snapshotPath: z
           .string()
@@ -280,6 +301,8 @@ export function registerDeepCoverageTools(host: ToolHost): void {
     async ({ snapshotPath, query, session: _session }) => {
       const g = gateCheck("heap_retainers");
       if (g) return g;
+      const fg = fileReadGate(gateCheck, "heap_retainers", "a heap snapshot file");
+      if (fg) return fg;
       // Pure file read + parse — no session touch needed. We still honour
       // SESSION_ARG for consistency with the sibling `perf_insights`.
       return jsonToolResult(() => {

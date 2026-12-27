@@ -36,6 +36,10 @@ import {
   type DesktopHelperTarget,
   type HelperPin,
 } from "./helper-pins.js";
+import {
+  verifyWindowsHelperAuthenticode,
+  type WindowsAuthenticodeDeps,
+} from "./helper-windows-authenticode.js";
 
 export type HelperFetcher = (url: string) => Promise<Response>;
 
@@ -44,6 +48,7 @@ export interface InstallHelperDeps {
   arch?: string;
   pins?: Readonly<Record<DesktopHelperTarget, HelperPin | null>>;
   fetcher?: HelperFetcher;
+  windowsAuthenticode?: WindowsAuthenticodeDeps;
 }
 
 export interface InstallHelperResult {
@@ -163,7 +168,7 @@ export async function installDesktopHelper(
   ensureDir0700(paths.staging, ctx.platform);
   const stageDir = mkdtempSync(join(paths.staging, "stage-"));
   if (ctx.platform !== "win32") chmodSync(stageDir, 0o700);
-  const stagedFile = join(stageDir, "helper.bin");
+  const stagedFile = join(stageDir, ctx.platform === "win32" ? "helper.exe" : "helper.bin");
 
   try {
     const fetcher = deps.fetcher ?? fetch;
@@ -187,6 +192,20 @@ export async function installDesktopHelper(
         DESKTOP_EXTRA_CODES.helperDigestMismatch,
         `downloaded helper failed verification (expected ${pin.sha256} / ${pin.bytes} bytes, got ${sha256} / ${bytes} bytes). Nothing was installed.`,
       );
+    }
+
+    if (ctx.platform === "win32" && pin.signer) {
+      const sig = verifyWindowsHelperAuthenticode(
+        stagedFile,
+        pin.signer,
+        { env: ctx.env, ...deps.windowsAuthenticode },
+        "staged helper binary",
+      );
+      if (!sig.ok) {
+        throw new DesktopError(DESKTOP_EXTRA_CODES.helperSignatureInvalid, sig.reason, {
+          authenticodeCode: sig.code,
+        });
+      }
     }
 
     ensureDir0700(paths.bin, ctx.platform);
@@ -224,6 +243,8 @@ export async function desktopHelperStatus(
       const checkedPath = assertSafeHelperOverride(override, {
         platform: ctx.platform,
         uid: ctx.uid,
+        env: ctx.env,
+        windowsAcl: ctx.windowsAcl,
       });
       return {
         target,

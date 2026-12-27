@@ -82,17 +82,25 @@ export class DeviceRateLimiter {
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** Count one call of `kind`, or refuse it. */
-  take(kind: LimitKind): void {
-    if (this.used[kind] >= this.limits[kind]) throw this.refusal(kind);
+  /** Refuse unless `count` calls of `kind` fit, without counting them. A count
+   *  above the per-second limit needs an empty window: its calls have to spread
+   *  over more than a second. */
+  check(kind: LimitKind, count = 1): void {
+    if (this.used[kind] + count > this.limits[kind]) throw this.refusal(kind);
     if (kind === "input") {
       const t = this.now();
       this.recentInputs = this.recentInputs.filter((at) => t - at < SECOND_MS);
-      if (this.recentInputs.length >= this.limits.inputsPerSecond) {
+      const burst = Math.max(1, Math.min(count, this.limits.inputsPerSecond));
+      if (this.recentInputs.length + burst > this.limits.inputsPerSecond) {
         throw this.refusal("inputsPerSecond");
       }
-      this.recentInputs.push(t);
     }
+  }
+
+  /** Count one call of `kind`, or refuse it. */
+  take(kind: LimitKind): void {
+    this.check(kind);
+    if (kind === "input") this.recentInputs.push(this.now());
     this.used[kind] += 1;
   }
 

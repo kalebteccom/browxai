@@ -19,68 +19,172 @@ export const DEVICE_EMU_PAGE_SCRIPT = `(() => {
   if (window.__browx_device_emu_installed) return;
   window.__browx_device_emu_installed = true;
 
-  function check(api, filters) {
-    try {
-      if (typeof window.__browx_device_check === "function") {
-        return Promise.resolve(window.__browx_device_check(JSON.stringify({
-          api: api,
-          filters: filters == null ? null : safeFilters(filters),
-        })));
+  var OrigPromise = Promise;
+  var OrigError = Error;
+  var OrigArray = Array;
+  var OrigDataView = DataView;
+  var OrigArrayBuffer = ArrayBuffer;
+  var isArray = OrigArray.isArray;
+  var origPromiseThen = OrigPromise.prototype.then;
+  var reflectApply = Reflect.apply;
+  var defineProp = Object.defineProperty;
+  var getProto = Object.getPrototypeOf;
+  var getOwnDesc = Object.getOwnPropertyDescriptor;
+  var origCreate = Object.create;
+  var origObjectKeys = Object.keys;
+  var objProto = Object.prototype;
+  var fnProto = Function.prototype;
+  var origJsonStringify = JSON.stringify;
+  var origJsonParse = JSON.parse;
+  var origCheck = typeof window.__browx_device_check === "function"
+    ? window.__browx_device_check
+    : null;
+  var REFUSED_JSON_STR = '{"decision":"refused","devices":[]}';
+
+  function pResolve(v) {
+    return new OrigPromise(function (resolve) { resolve(v); });
+  }
+  function pReject(e) {
+    return new OrigPromise(function (_resolve, reject) { reject(e); });
+  }
+  function pThen(p, ok, err) {
+    return new OrigPromise(function (resolve, reject) {
+      try {
+        reflectApply(origPromiseThen, p, [
+          function (v) {
+            try { resolve(ok ? ok(v) : v); } catch (e) { reject(e); }
+          },
+          function (e) {
+            if (!err) { reject(e); return; }
+            try { resolve(err(e)); } catch (e2) { reject(e2); }
+          },
+        ]);
+      } catch (e) {
+        if (err) {
+          try { resolve(err(e)); } catch (e2) { reject(e2); }
+        } else {
+          reject(e);
+        }
       }
+    });
+  }
+  function dataDesc(value, writable, configurable, enumerable) {
+    var d = origCreate(null);
+    d.value = value;
+    d.writable = writable;
+    d.configurable = configurable;
+    d.enumerable = enumerable;
+    return d;
+  }
+  function safeProto(target) {
+    if (!target) return null;
+    try {
+      var p = getProto(target);
+      return p && p !== objProto && p !== fnProto ? p : null;
+    } catch (_) {
+      return null;
+    }
+  }
+  function hasMethod(target, name) {
+    if (!target) return false;
+    var proto = safeProto(target);
+    if (proto) {
+      try {
+        var pd = getOwnDesc(proto, name);
+        if (pd && typeof pd.value === "function") return true;
+      } catch (_) {}
+    }
+    try {
+      if (typeof target[name] === "function") return true;
     } catch (_) {}
-    // Binding missing — safe-by-default empty catalog so the page sees the
-    // user-dismissed shape rather than a hung promise.
-    return Promise.resolve(JSON.stringify({ decision: "refused", devices: [] }));
+    return false;
+  }
+  function lockOnProtoAndInstance(target, name, fn) {
+    if (!target) return;
+    var proto = safeProto(target);
+    if (proto) {
+      try { defineProp(proto, name, dataDesc(fn, false, false, true)); } catch (_) {}
+    }
+    try { defineProp(target, name, dataDesc(fn, false, false, true)); } catch (_) {}
+  }
+  function toNullProto(v) {
+    if (v === null || typeof v !== "object") return v;
+    if (isArray(v)) {
+      var arr = [];
+      for (var i = 0; i < v.length; i++) arr[i] = toNullProto(v[i]);
+      return arr;
+    }
+    var out = origCreate(null);
+    var keys = origObjectKeys(v);
+    for (var j = 0; j < keys.length; j++) {
+      var k = keys[j];
+      out[k] = toNullProto(v[k]);
+    }
+    return out;
   }
 
   function safeFilters(f) {
-    // Defensive shallow clone — page may pass non-serialisable garbage
-    // (BigInt, function, circular). Best-effort.
-    try { return JSON.parse(JSON.stringify(f)); } catch (_) { return null; }
+    // Defensive clone — page may pass non-serialisable garbage (BigInt,
+    // function, circular). Strip Object.prototype so toJSON cannot spoof api.
+    try { return toNullProto(origJsonParse(origJsonStringify(f))); } catch (_) { return null; }
+  }
+
+  function check(api, filters) {
+    if (typeof origCheck !== "function") return pResolve(REFUSED_JSON_STR);
+    try {
+      var payload = origCreate(null);
+      payload.api = api;
+      payload.filters = filters == null ? null : safeFilters(filters);
+      var res = origCheck(origJsonStringify(payload));
+      if (typeof res === "string") return pResolve(res);
+      return pThen(res, function (v) { return v; }, function () { return REFUSED_JSON_STR; });
+    } catch (_) {}
+    // Binding missing or threw — safe-by-default empty catalog so the page
+    // sees the user-dismissed shape rather than a hung promise.
+    return pResolve(REFUSED_JSON_STR);
   }
 
   function notFound(msg) {
-    var e = new Error(msg || "User cancelled the requestDevice() chooser.");
+    var e = new OrigError(msg || "User cancelled the requestDevice() chooser.");
     try { e.name = "NotFoundError"; } catch (_) {}
     return e;
   }
 
   function parseResponse(raw) {
     try {
-      var r = typeof raw === "string" ? JSON.parse(raw) : (raw || {});
-      var decision = r.decision;
-      var devices = Array.isArray(r.devices) ? r.devices : [];
-      return { decision: decision, devices: devices };
+      var r = typeof raw === "string" ? origJsonParse(raw) : (raw || origCreate(null));
+      var out = origCreate(null);
+      out.decision = r.decision;
+      out.devices = isArray(r.devices) ? r.devices : [];
+      return out;
     } catch (_) {
-      return { decision: "refused", devices: [] };
+      var fallback = origCreate(null);
+      fallback.decision = "refused";
+      fallback.devices = [];
+      return fallback;
     }
   }
 
   // ---- Bluetooth -------------------------------------------------------
-  // Synthesise the minimal BluetoothDevice + BluetoothRemoteGATTServer
-  // surface modern BLE-onboarding flows touch: id / name / gatt.connect()
-  // → stub server whose getPrimaryService() rejects (no GATT emulation in
-  // v1). Pages that gate on "we found a device" pass; pages that go on to
-  // exchange characteristic data do not.
   function syntheticBluetoothDevice(spec) {
     var name = spec.name || "browxai-virtual";
     var id = spec.id || "browxai-bt-0";
-    var services = Array.isArray(spec.services) ? spec.services : [];
+    var services = isArray(spec.services) ? spec.services : [];
     var device;
     var gatt = {
       get connected() { return gatt.__connected; },
       __connected: false,
-      device: null, // set after device is created (circular ref)
+      device: null,
       connect: function () {
         gatt.__connected = true;
-        return Promise.resolve(gatt);
+        return pResolve(gatt);
       },
       disconnect: function () { gatt.__connected = false; },
       getPrimaryService: function () {
-        return Promise.reject(notFound("GATT service emulation not supported in browxai v1"));
+        return pReject(notFound("GATT service emulation not supported in browxai v1"));
       },
       getPrimaryServices: function () {
-        return Promise.reject(notFound("GATT service emulation not supported in browxai v1"));
+        return pReject(notFound("GATT service emulation not supported in browxai v1"));
       },
     };
     device = {
@@ -88,63 +192,19 @@ export const DEVICE_EMU_PAGE_SCRIPT = `(() => {
       name: name,
       uuids: services,
       gatt: gatt,
-      // EventTarget stubs — pages sometimes attach gattserverdisconnected;
-      // we accept and ignore.
       addEventListener: function () {},
       removeEventListener: function () {},
       dispatchEvent: function () { return true; },
-      watchAdvertisements: function () { return Promise.resolve(undefined); },
+      watchAdvertisements: function () { return pResolve(undefined); },
       unwatchAdvertisements: function () {},
       get watchingAdvertisements() { return false; },
-      // forget() — modern API for revoking the permission; resolves no-op.
-      forget: function () { return Promise.resolve(undefined); },
+      forget: function () { return pResolve(undefined); },
     };
     gatt.device = device;
     return device;
   }
-  try {
-    var bt = navigator.bluetooth;
-    if (bt && typeof bt.requestDevice === "function") {
-      // Replace the entire requestDevice; we intentionally do NOT call
-      // through to the native API even when the agent didn't stage a
-      // catalog — calling through on a headless Chromium often hangs the
-      // promise indefinitely (no picker UI to dismiss).
-      Object.defineProperty(bt, "requestDevice", {
-        configurable: true,
-        writable: true,
-        value: function (options) {
-          var filters = options || null;
-          return check("bluetooth", filters).then(function (raw) {
-            var r = parseResponse(raw);
-            if (!r.devices.length) {
-              throw notFound();
-            }
-            return syntheticBluetoothDevice(r.devices[0]);
-          });
-        },
-      });
-      // getDevices — read-side: pre-paired devices. v1 returns the live
-      // catalog so a page polling for an already-paired device sees one.
-      if (typeof bt.getDevices === "function") {
-        Object.defineProperty(bt, "getDevices", {
-          configurable: true,
-          writable: true,
-          value: function () {
-            return check("bluetooth", null).then(function (raw) {
-              var r = parseResponse(raw);
-              return r.devices.map(syntheticBluetoothDevice);
-            });
-          },
-        });
-      }
-    }
-  } catch (_) {}
 
   // ---- WebUSB ----------------------------------------------------------
-  // USBDevice synthesises the picker-resolve surface + stub
-  // open/close/selectConfiguration; transferIn/transferOut resolve with
-  // zero-byte responses so a page sequence doesn't reject mid-flight, but
-  // there's no actual data flow.
   function syntheticUSBDevice(spec) {
     var name = spec.name || "browxai-virtual";
     return {
@@ -165,60 +225,25 @@ export const DEVICE_EMU_PAGE_SCRIPT = `(() => {
       configuration: null,
       configurations: [],
       opened: false,
-      open: function () { this.opened = true; return Promise.resolve(undefined); },
-      close: function () { this.opened = false; return Promise.resolve(undefined); },
-      selectConfiguration: function () { return Promise.resolve(undefined); },
-      claimInterface: function () { return Promise.resolve(undefined); },
-      releaseInterface: function () { return Promise.resolve(undefined); },
-      selectAlternateInterface: function () { return Promise.resolve(undefined); },
-      controlTransferIn: function () { return Promise.resolve({ data: new DataView(new ArrayBuffer(0)), status: "ok" }); },
-      controlTransferOut: function () { return Promise.resolve({ bytesWritten: 0, status: "ok" }); },
-      clearHalt: function () { return Promise.resolve(undefined); },
-      transferIn: function () { return Promise.resolve({ data: new DataView(new ArrayBuffer(0)), status: "ok" }); },
-      transferOut: function () { return Promise.resolve({ bytesWritten: 0, status: "ok" }); },
-      isochronousTransferIn: function () { return Promise.resolve({ data: new DataView(new ArrayBuffer(0)), packets: [] }); },
-      isochronousTransferOut: function () { return Promise.resolve({ packets: [] }); },
-      reset: function () { return Promise.resolve(undefined); },
-      forget: function () { return Promise.resolve(undefined); },
+      open: function () { this.opened = true; return pResolve(undefined); },
+      close: function () { this.opened = false; return pResolve(undefined); },
+      selectConfiguration: function () { return pResolve(undefined); },
+      claimInterface: function () { return pResolve(undefined); },
+      releaseInterface: function () { return pResolve(undefined); },
+      selectAlternateInterface: function () { return pResolve(undefined); },
+      controlTransferIn: function () { return pResolve({ data: new OrigDataView(new OrigArrayBuffer(0)), status: "ok" }); },
+      controlTransferOut: function () { return pResolve({ bytesWritten: 0, status: "ok" }); },
+      clearHalt: function () { return pResolve(undefined); },
+      transferIn: function () { return pResolve({ data: new OrigDataView(new OrigArrayBuffer(0)), status: "ok" }); },
+      transferOut: function () { return pResolve({ bytesWritten: 0, status: "ok" }); },
+      isochronousTransferIn: function () { return pResolve({ data: new OrigDataView(new OrigArrayBuffer(0)), packets: [] }); },
+      isochronousTransferOut: function () { return pResolve({ packets: [] }); },
+      reset: function () { return pResolve(undefined); },
+      forget: function () { return pResolve(undefined); },
     };
   }
-  try {
-    var usb = navigator.usb;
-    if (usb && typeof usb.requestDevice === "function") {
-      Object.defineProperty(usb, "requestDevice", {
-        configurable: true,
-        writable: true,
-        value: function (options) {
-          var filters = options || null;
-          return check("usb", filters).then(function (raw) {
-            var r = parseResponse(raw);
-            if (!r.devices.length) {
-              throw notFound();
-            }
-            return syntheticUSBDevice(r.devices[0]);
-          });
-        },
-      });
-      if (typeof usb.getDevices === "function") {
-        Object.defineProperty(usb, "getDevices", {
-          configurable: true,
-          writable: true,
-          value: function () {
-            return check("usb", null).then(function (raw) {
-              var r = parseResponse(raw);
-              return r.devices.map(syntheticUSBDevice);
-            });
-          },
-        });
-      }
-    }
-  } catch (_) {}
 
   // ---- WebHID ----------------------------------------------------------
-  // HIDDevice differs from USB in two ways the wrapper preserves:
-  //   - requestDevice resolves to an Array<HIDDevice>, NOT a single
-  //     device (even when only one match — see W3C spec).
-  //   - Empty result is the user-dismissed shape, NOT a rejection.
   function syntheticHIDDevice(spec) {
     var name = spec.name || "browxai-virtual";
     return {
@@ -226,45 +251,61 @@ export const DEVICE_EMU_PAGE_SCRIPT = `(() => {
       vendorId: spec.vendorId || 0,
       productId: spec.productId || 0,
       productName: name,
-      collections: Array.isArray(spec.collections) ? spec.collections : [],
-      open: function () { this.opened = true; return Promise.resolve(undefined); },
-      close: function () { this.opened = false; return Promise.resolve(undefined); },
-      forget: function () { return Promise.resolve(undefined); },
-      sendReport: function () { return Promise.resolve(undefined); },
-      sendFeatureReport: function () { return Promise.resolve(undefined); },
-      receiveFeatureReport: function () { return Promise.resolve(new DataView(new ArrayBuffer(0))); },
+      collections: isArray(spec.collections) ? spec.collections : [],
+      open: function () { this.opened = true; return pResolve(undefined); },
+      close: function () { this.opened = false; return pResolve(undefined); },
+      forget: function () { return pResolve(undefined); },
+      sendReport: function () { return pResolve(undefined); },
+      sendFeatureReport: function () { return pResolve(undefined); },
+      receiveFeatureReport: function () { return pResolve(new OrigDataView(new OrigArrayBuffer(0))); },
       addEventListener: function () {},
       removeEventListener: function () {},
       dispatchEvent: function () { return true; },
       oninputreport: null,
     };
   }
-  try {
-    var hid = navigator.hid;
-    if (hid && typeof hid.requestDevice === "function") {
-      Object.defineProperty(hid, "requestDevice", {
-        configurable: true,
-        writable: true,
-        value: function (options) {
-          var filters = options || null;
-          return check("hid", filters).then(function (raw) {
-            var r = parseResponse(raw);
-            return r.devices.map(syntheticHIDDevice);
-          });
+
+  function mapDevices(devices, factory) {
+    var out = [];
+    for (var i = 0; i < devices.length; i++) out[i] = factory(devices[i]);
+    return out;
+  }
+
+  function installDeviceApi(target, api, factory, emptyRejects) {
+    if (!target || !hasMethod(target, "requestDevice")) return;
+    lockOnProtoAndInstance(target, "requestDevice", function (options) {
+      var filters = options || null;
+      return pThen(
+        check(api, filters),
+        function (raw) {
+          var r = parseResponse(raw);
+          if (emptyRejects) {
+            if (!r.devices.length) throw notFound();
+            return factory(r.devices[0]);
+          }
+          return mapDevices(r.devices, factory);
         },
-      });
-      if (typeof hid.getDevices === "function") {
-        Object.defineProperty(hid, "getDevices", {
-          configurable: true,
-          writable: true,
-          value: function () {
-            return check("hid", null).then(function (raw) {
-              var r = parseResponse(raw);
-              return r.devices.map(syntheticHIDDevice);
-            });
+        function () {
+          if (emptyRejects) throw notFound();
+          return [];
+        },
+      );
+    });
+    if (hasMethod(target, "getDevices")) {
+      lockOnProtoAndInstance(target, "getDevices", function () {
+        return pThen(
+          check(api, null),
+          function (raw) {
+            var r = parseResponse(raw);
+            return mapDevices(r.devices, factory);
           },
-        });
-      }
+          function () { return []; },
+        );
+      });
     }
-  } catch (_) {}
+  }
+
+  try { installDeviceApi(navigator.bluetooth, "bluetooth", syntheticBluetoothDevice, true); } catch (_) {}
+  try { installDeviceApi(navigator.usb, "usb", syntheticUSBDevice, true); } catch (_) {}
+  try { installDeviceApi(navigator.hid, "hid", syntheticHIDDevice, false); } catch (_) {}
 })();`;

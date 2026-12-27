@@ -30,6 +30,9 @@ export type {
   FsPickerAskHandler,
 } from "./fs-picker-policy.js";
 export {
+  MAX_FS_PICKER_FILE_BYTES,
+  MAX_FS_PICKER_FILES,
+  MAX_FS_PICKER_QUEUE_DEPTH,
   SUPPORTED_FS_PICKER_APIS,
   UNHANDLED_FS_PICKER_HINT,
   FsPickerPolicyState,

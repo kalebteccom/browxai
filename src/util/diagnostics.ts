@@ -39,17 +39,11 @@
 // Retention: env `BROWX_DIAGNOSTICS_RETENTION_DAYS` (default 30). Expired
 // session directories are removed at server start AND on session close.
 
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  appendFileSync,
-} from "node:fs";
-import { join, sep as pathSep } from "node:path";
-import { assertWriteStaysInside, resolveWorkspacePath } from "./workspace.js";
+import { existsSync, lstatSync, readdirSync, rmSync, appendFileSync } from "node:fs";
+import { dirname, join, sep as pathSep } from "node:path";
+import { readBoundedRegularFile, stripProtoReviver } from "./bounded-file-read.js";
+import { ensurePrivateDir, PRIVATE_FILE_MODE, tightenMode } from "./private-write.js";
+import { assertWriteStaysInside, resolveWorkspacePath, staysInsideRealRoot } from "./workspace.js";
 import type { SecretRegistry } from "./secrets.js";
 import type { DiagnosticsRecord } from "./diagnostics-redact.js";
 
@@ -87,6 +81,9 @@ export { buildReportSummary } from "./diagnostics-report.js";
  *  diagnostics is a development-time aid, not a long-term log archive. */
 export const DEFAULT_RETENTION_DAYS = 30;
 
+/** Maximum size of a single diagnostics JSONL file read into memory (16 MiB). */
+export const MAX_DIAGNOSTICS_FILE_BYTES = 16 * 1024 * 1024;
+
 /** Workspace subdir for diagnostics JSONL. */
 const DIAG_DIR = "diagnostics";
 
@@ -108,6 +105,9 @@ export function resolveDiagnosticsPath(
   sessionId: string,
   serverStartIso: string,
 ): string {
+  if (!sessionId || sessionId.includes("\0") || serverStartIso.includes("\0")) {
+    throw new Error(`diagnostics: invalid sessionId or timestamp`);
+  }
   // `resolveWorkspacePath` rejects anything escaping the workspace root;
   // we want stricter — the path must escape NEITHER the workspace nor the
   // diagnostics subdir. Compose by resolving the full relative path and
@@ -130,7 +130,7 @@ export function resolveDiagnosticsPath(
 export function ensureDiagnosticsRoot(workspaceRoot: string): string {
   // workspace.root-rooted by construction (see comment above).
   const root = join(workspaceRoot, DIAG_DIR);
-  if (!existsSync(root)) mkdirSync(root, { recursive: true });
+  ensurePrivateDir(root);
   return root;
 }
 
@@ -174,6 +174,18 @@ export function sweepRetention(
 } {
   const root = join(workspaceRoot, DIAG_DIR);
   if (!existsSync(root) || retentionDays <= 0) return { removed: [], kept: [] };
+  try {
+    const rootSt = lstatSync(root);
+    if (
+      !rootSt.isDirectory() ||
+      rootSt.isSymbolicLink() ||
+      !staysInsideRealRoot(workspaceRoot, root)
+    ) {
+      return { removed: [], kept: [] };
+    }
+  } catch {
+    return { removed: [], kept: [] };
+  }
   const cutoff = now - retentionDays * 24 * 60 * 60 * 1000;
   const removed: string[] = [];
   const kept: string[] = [];
@@ -187,18 +199,20 @@ export function sweepRetention(
     const sessionDir = join(root, id);
     let st;
     try {
-      st = statSync(sessionDir);
+      st = lstatSync(sessionDir);
     } catch {
       continue;
     }
-    if (!st.isDirectory()) continue;
+    if (st.isSymbolicLink() || !st.isDirectory() || !staysInsideRealRoot(root, sessionDir))
+      continue;
     // Newest mtime across the session's JSONL files. If none, treat as
-    // ancient — the directory predates any retained run.
+    // ancient, so the directory predates any retained run.
     let newest = 0;
     try {
       for (const file of readdirSync(sessionDir)) {
         const full = join(sessionDir, file);
-        const fst = statSync(full);
+        const fst = lstatSync(full);
+        if (fst.isSymbolicLink() || !fst.isFile()) continue;
         if (fst.mtimeMs > newest) newest = fst.mtimeMs;
       }
     } catch {
@@ -269,12 +283,17 @@ export class DiagnosticsRecorder {
     // (above) rejects any path that escapes `workspace.root`, so a successful
     // resolve guarantees `<workspace>/diagnostics/<sessionId>/` lives under
     // BROWX_WORKSPACE.
-    const dir = join(this.workspaceRoot, DIAG_DIR, record.sessionId);
+    const dir = dirname(path);
     try {
       // ws.sub-equivalent: parent dir creation rooted at workspace.root.
-      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+      ensurePrivateDir(dir);
       // workspace.root-rooted by construction (see comment above).
-      appendFileSync(path, JSON.stringify(record) + "\n", "utf8");
+      tightenMode(path, PRIVATE_FILE_MODE);
+      appendFileSync(path, JSON.stringify(record) + "\n", {
+        encoding: "utf8",
+        mode: PRIVATE_FILE_MODE,
+      });
+      tightenMode(path, PRIVATE_FILE_MODE);
     } catch {
       // Best-effort — a disk-full / permission error on the diagnostics
       // path must NEVER take down a tool call.
@@ -297,6 +316,18 @@ export class DiagnosticsRecorder {
     const out: DiagnosticsRecord[] = [];
     const root = join(this.workspaceRoot, DIAG_DIR);
     if (!existsSync(root)) return out;
+    try {
+      const rootSt = lstatSync(root);
+      if (
+        rootSt.isSymbolicLink() ||
+        !rootSt.isDirectory() ||
+        !staysInsideRealRoot(this.workspaceRoot, root)
+      ) {
+        return out;
+      }
+    } catch {
+      return out;
+    }
     let sessionDirs: string[] = [];
     try {
       sessionDirs = readdirSync(root).sort();
@@ -307,22 +338,24 @@ export class DiagnosticsRecorder {
       const sd = join(root, id);
       let st;
       try {
-        st = statSync(sd);
+        st = lstatSync(sd);
       } catch {
         continue;
       }
-      if (!st.isDirectory()) continue;
+      if (st.isSymbolicLink() || !st.isDirectory() || !staysInsideRealRoot(root, sd)) continue;
       let files: string[] = [];
       try {
         files = readdirSync(sd);
       } catch {
         continue;
       }
-      // Order files by mtime, oldest first.
+      // Order regular files by mtime, oldest first; skip symlinks and non-files.
       const withMtime: Array<{ file: string; mtime: number }> = [];
       for (const f of files) {
         try {
-          withMtime.push({ file: f, mtime: statSync(join(sd, f)).mtimeMs });
+          const fst = lstatSync(join(sd, f));
+          if (fst.isSymbolicLink() || !fst.isFile()) continue;
+          withMtime.push({ file: f, mtime: fst.mtimeMs });
         } catch {
           /* skip */
         }
@@ -332,15 +365,21 @@ export class DiagnosticsRecorder {
         const full = join(sd, file);
         let raw = "";
         try {
-          raw = readFileSync(full, "utf8");
+          raw = readBoundedRegularFile(full, {
+            maxBytes: MAX_DIAGNOSTICS_FILE_BYTES,
+            tool: "diagnostics",
+            noFollow: true,
+          }).toString("utf8");
         } catch {
           continue;
         }
         for (const line of raw.split("\n")) {
           if (!line) continue;
           try {
-            const obj = JSON.parse(line) as DiagnosticsRecord;
-            out.push(obj);
+            const obj: unknown = JSON.parse(line, stripProtoReviver);
+            if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+              out.push(obj as DiagnosticsRecord);
+            }
           } catch {
             /* skip malformed */
           }

@@ -11,11 +11,19 @@
 /** Supported downloadable helper targets (macOS ships inside Browxai.app). */
 export type DesktopHelperTarget = "linux-x64" | "linux-arm64" | "win32-x64";
 
+/** Authenticode signer pin for Windows desktop helper releases (RFC 0027 Slice HS2). */
+export interface HelperPinSigner {
+  readonly subject: string;
+  readonly thumbprints: readonly string[];
+  readonly requireTimestamp?: boolean;
+}
+
 export interface HelperPin {
   readonly version: string;
   readonly url: string;
   readonly sha256: string;
   readonly bytes: number;
+  readonly signer?: HelperPinSigner;
 }
 
 /**

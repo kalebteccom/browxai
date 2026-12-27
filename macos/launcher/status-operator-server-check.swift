@@ -323,13 +323,13 @@ extension StatusModelCheck {
     static func checkOperatorMachineLimits() {
         // Per session: 4 page prompts.
         var m = opReadyMachine()
-        for i in 0..<4 { _ = m.received(opLine(opRequestFields(.approval, id: "p\(i)", session: "s")), now: 0) }
-        let fifth = m.received(opLine(opRequestFields(.approval, id: "p4", session: "s")), now: 0)
+        for i in 0..<4 { _ = m.received(opLine(opRequestFields(.approval, id: "p\(i)", session: "s", scope: "permission")), now: 0) }
+        let fifth = m.received(opLine(opRequestFields(.approval, id: "p4", session: "s", scope: "permission")), now: 0)
         check(opAnswers(fifth) == ["p4=deny"] && fifth.contains(.event(.refused(id: "p4", code: "queue-full"))), "limits: a fifth page prompt in one session")
-        check(opAnswers(m.received(opLine(opRequestFields(.approval, id: "p5", session: "t")), now: 0)).isEmpty, "limits: another session has room")
+        check(opAnswers(m.received(opLine(opRequestFields(.approval, id: "p5", session: "t", scope: "permission")), now: 0)).isEmpty, "limits: another session has room")
         // Per class: 8 page prompts.
-        for i in 0..<3 { _ = m.received(opLine(opRequestFields(.approval, id: "x\(i)", session: "u\(i)")), now: 0) }
-        check(opAnswers(m.received(opLine(opRequestFields(.approval, id: "x9", session: "w")), now: 0)) == ["x9=deny"], "limits: the ninth page prompt")
+        for i in 0..<3 { _ = m.received(opLine(opRequestFields(.approval, id: "x\(i)", session: "u\(i)", scope: "permission")), now: 0) }
+        check(opAnswers(m.received(opLine(opRequestFields(.approval, id: "x9", session: "w", scope: "permission")), now: 0)) == ["x9=deny"], "limits: the ninth page prompt")
         check(opAnswers(m.received(opLine(opRequestFields(.approval, id: "hk", session: "w", grant: true)), now: 0)).isEmpty, "limits: a hook still has room")
         // Overall: 32.
         var all = opReadyMachine()
@@ -337,7 +337,7 @@ extension StatusModelCheck {
         for (cls, kind, grant) in [("h", OperatorPromptKind.approval, true), ("a", .acknowledge, false), ("p", .approval, false)] {
             let limit = cls == "p" ? 8 : 12
             for i in 0..<limit {
-                _ = all.received(opLine(opRequestFields(kind, id: "\(cls)\(i)", session: "s\(i % 2)\(i)", grant: grant)), now: 0)
+                _ = all.received(opLine(opRequestFields(kind, id: "\(cls)\(i)", session: "s\(i % 2)\(i)", scope: cls == "p" ? "permission" : "navigate_off_allowlist", grant: grant)), now: 0)
                 sent += 1
             }
         }

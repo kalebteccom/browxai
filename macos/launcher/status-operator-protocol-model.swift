@@ -38,9 +38,12 @@ let operatorMaxDesktopListEntries = 256
 /// Maximum UTF-16 length of one app identity on the wire (`MAX_DESKTOP_ID_CHARS`).
 let operatorMaxDesktopIdChars = 1_024
 
+/// The approval scopes a page raises (`PAGE_SCOPES` in operator-frames.ts).
+let operatorPageScopes: Set<String> = ["permission", "notification"]
+
 /// Who a request is for, the way `classOf` in operator-frames.ts sorts it: an
-/// approval that may carry a grant is a confirm hook, any other approval is a
-/// page prompt, and an `await_human` is human.
+/// approval a page raises is a page prompt, any other approval is a confirm
+/// hook, and an `await_human` is human.
 enum OperatorPromptClass: String, CaseIterable, Equatable {
     case hook, human, page
 }
@@ -289,7 +292,7 @@ struct OperatorRequest: Equatable {
     var secret: Bool = false
 
     var promptClass: OperatorPromptClass {
-        kind == .approval ? (grantScopes.isEmpty ? .page : .hook) : .human
+        kind == .approval ? (operatorPageScopes.contains(scope) ? .page : .hook) : .human
     }
 
     /// A grant rides only when the frame offers one and the scope is not one a

@@ -6,6 +6,12 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import {
+  resolveCurrentWindowsIdentity,
+  verifyWindowsPathAcl,
+  type WindowsAclDeps,
+  type WindowsAclIdentity,
+} from "./helper-windows-acl.js";
 
 /** Optional environment override for the user-level helper install directory. */
 export const HELPER_DIR_ENV = "BROWX_DESKTOP_HELPER_DIR";
@@ -18,6 +24,8 @@ export interface HelperLayoutContext {
   home: string;
   platform: NodeJS.Platform;
   uid: number | undefined;
+  /** Optional Windows NTFS ACL verification hooks (tests and DI). */
+  windowsAcl?: WindowsAclDeps;
 }
 
 export function realHelperContext(): HelperLayoutContext {
@@ -90,11 +98,31 @@ function overlapReason(dir: string, ctx: HelperLayoutContext): string | undefine
   return undefined;
 }
 
+const MAX_ANCESTOR_WALK = 128;
+
+function findClosestExistingAncestor(startPath: string): string | undefined {
+  let cur = resolve(startPath);
+  for (let i = 0; i < MAX_ANCESTOR_WALK; i += 1) {
+    try {
+      lstatSync(cur);
+      return cur;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+    const next = dirname(cur);
+    if (next === cur) return undefined;
+    cur = next;
+  }
+  return undefined;
+}
+
 function checkDirectoryNode(
   path: string,
   label: string,
   ctx: HelperLayoutContext,
   checkOwner: boolean,
+  winIdentity: WindowsAclIdentity | undefined,
+  winSidCache: Map<string, string | undefined>,
 ): string {
   let st;
   try {
@@ -110,10 +138,47 @@ function checkDirectoryNode(
   if (checkOwner && ctx.uid !== undefined && st.uid !== ctx.uid) {
     return `${label} ${path} is owned by another user.`;
   }
-  if (ctx.platform !== "win32" && (st.mode & 0o022) !== 0) {
-    return `${label} ${path} is writable by group or others. Run: chmod go-w ${path}`;
+  if (ctx.platform !== "win32") {
+    if ((st.mode & 0o022) !== 0) {
+      return `${label} ${path} is writable by group or others. Run: chmod go-w ${path}`;
+    }
+  } else {
+    const acl = verifyWindowsPathAcl(
+      path,
+      label,
+      { env: ctx.env, ...ctx.windowsAcl },
+      winIdentity,
+      winSidCache,
+    );
+    if (!acl.ok) return acl.reason;
   }
   return "ok";
+}
+
+function checkBinaryNodeWin32(
+  path: string,
+  ctx: HelperLayoutContext,
+  winIdentity: WindowsAclIdentity | undefined,
+  winSidCache: Map<string, string | undefined>,
+): string {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+    throw e;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return "helper binary must be a regular file, not a symlink.";
+  }
+  const acl = verifyWindowsPathAcl(
+    path,
+    "helper binary",
+    { env: ctx.env, ...ctx.windowsAcl },
+    winIdentity,
+    winSidCache,
+  );
+  return acl.ok ? "ok" : acl.reason;
 }
 
 /**
@@ -130,16 +195,48 @@ export function inspectHelperDir(
   const overlap = overlapReason(dir, ctx);
   if (overlap) return { ok: false, reason: overlap };
 
-  // Check the closest existing parent directory for symlinks and group/world
-  // writability (skipping sticky world-writable temp roots only if outside home;
-  // parents inside home must never be group- or world-writable).
-  const parent = dirname(resolve(dir));
-  const parentCheck = checkDirectoryNode(parent, "parent directory", ctx, false);
+  let winIdentity: WindowsAclIdentity | undefined;
+  const winSidCache = new Map<string, string | undefined>();
+  if (ctx.platform === "win32") {
+    winIdentity = resolveCurrentWindowsIdentity({ env: ctx.env, ...ctx.windowsAcl });
+    if (!winIdentity) {
+      return {
+        ok: false,
+        reason:
+          "could not determine current Windows user SID to verify NTFS ACL on helper directory (windows-acl-user-sid-unavailable).",
+      };
+    }
+  }
+
+  // Walk up to the closest existing ancestor directory so a nested non-existent
+  // helper path cannot bypass parent-directory safety or NTFS ACL checks.
+  const ancestor = findClosestExistingAncestor(dirname(resolve(dir)));
+  if (!ancestor) {
+    return {
+      ok: false,
+      reason: "could not locate an existing parent directory for helper directory.",
+    };
+  }
+  const parentCheck = checkDirectoryNode(
+    ancestor,
+    "parent directory",
+    ctx,
+    false,
+    winIdentity,
+    winSidCache,
+  );
   if (parentCheck !== "ok" && parentCheck !== "absent") {
     return { ok: false, reason: parentCheck };
   }
 
-  const rootCheck = checkDirectoryNode(dir, "helper directory", ctx, true);
+  const rootCheck = checkDirectoryNode(
+    dir,
+    "helper directory",
+    ctx,
+    true,
+    winIdentity,
+    winSidCache,
+  );
   if (rootCheck !== "ok" && rootCheck !== "absent") {
     return { ok: false, reason: rootCheck };
   }
@@ -149,8 +246,13 @@ export function inspectHelperDir(
     [paths.bin, "bin/"],
     [paths.staging, "staging/"],
   ] as const) {
-    const res = checkDirectoryNode(sub, label, ctx, true);
+    const res = checkDirectoryNode(sub, label, ctx, true, winIdentity, winSidCache);
     if (res !== "ok" && res !== "absent") return { ok: false, reason: res };
+  }
+
+  if (ctx.platform === "win32") {
+    const binCheck = checkBinaryNodeWin32(paths.binary, ctx, winIdentity, winSidCache);
+    if (binCheck !== "ok" && binCheck !== "absent") return { ok: false, reason: binCheck };
   }
 
   return { ok: true };

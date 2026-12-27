@@ -41,6 +41,8 @@ import type { ScriptSubstrate } from "./script-substrate-types.js";
 import type { SnapshotSubstrate } from "./snapshot-substrate-types.js";
 import type { StorageSubstrate } from "./storage-substrate-types.js";
 import type { TargetSubstrate } from "./target-substrate-types.js";
+import type { EventSubstrate } from "./event-substrate-types.js";
+import { NoopEventSubstrate } from "./event-substrate-none.js";
 import {
   NativeActionSubstrate,
   type AndroidStructureSource,
@@ -128,6 +130,7 @@ export function androidAppSubstrateBundle(deps: SubstrateDeps): SubstrateBundle 
     target: (e: SessionEntry): TargetSubstrate =>
       new NativeTargetSubstrate(handleOf(e).device, ANDROID_APP_ENGINE),
     element: (e: SessionEntry): ElementSubstrate => elementsOf(e),
+    events: (): EventSubstrate => new NoopEventSubstrate(ANDROID_APP_ENGINE),
     // `network` is the one omitted port with a REAL adapter, because the session
     // factory calls `attach()` on it for every engine at wiring time — the
     // keystone against a real device found that in one run. Its wiring members

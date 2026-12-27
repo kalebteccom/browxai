@@ -70,6 +70,7 @@ const PAGE = `<!doctype html>
   <input id="pw" name="pw" type="password" autocomplete="off" />
   <label for="plain">Plain</label>
   <input id="plain" name="plain" type="text" />
+  <input id="shown" type="text" aria-label="Shown" autocomplete="current-password webauthn" />
 
   <button id="add" type="button" onclick="
     var d = document.createElement('div');
@@ -250,6 +251,43 @@ describeDom("replay DOM capture keystone — rrweb against real Chromium", () =>
         expect(captured).not.toContain(PASSWORD.slice(0, 12));
         expect(captured).toContain(PLAIN_TEXT);
         expect(captured).toContain("*".repeat(PASSWORD.length));
+      } finally {
+        await cap.close();
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "keeps a password field masked after the page switches it to a text field",
+    async () => {
+      const cap = await startCapture();
+      try {
+        const page = await cap.context.newPage();
+        await page.goto(`${fixture.url}/`, { waitUntil: "load" });
+        await settle(cap, (e) => e.some((x) => x.payload.type === RRWEB_FULL_SNAPSHOT));
+
+        await page.click("#pw");
+        await page.evaluate(() => {
+          (document.getElementById("pw") as HTMLInputElement).type = "text";
+        });
+        await page.type("#pw", PASSWORD, { delay: 1 });
+        await page.type("#shown", PASSWORD, { delay: 1 });
+        await page.click("#plain");
+        await page.type("#plain", PLAIN_TEXT, { delay: 1 });
+        await page.evaluate(() =>
+          (
+            globalThis as unknown as { rrweb: { record: { takeFullSnapshot(): void } } }
+          ).rrweb.record.takeFullSnapshot(),
+        );
+
+        await settle(cap, () => stream(cap).includes(PLAIN_TEXT));
+        expect(await page.inputValue("#pw")).toBe(PASSWORD);
+
+        const captured = stream(cap);
+        expect(captured).not.toContain(PASSWORD.slice(0, 12));
+        expect(captured).toContain("*".repeat(PASSWORD.length));
+        expect(captured).toContain(PLAIN_TEXT);
       } finally {
         await cap.close();
       }

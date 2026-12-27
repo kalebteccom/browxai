@@ -455,7 +455,12 @@ function recordPanelSources(log: ReplayLog, ctx: SourceContext, origin: string):
   log.append(
     netRequestEvent(ctx, {
       requestId: "r2",
-      request: { url: `${origin}/api/slow`, method: "POST", postData: '{"q":1}' },
+      request: {
+        url: `${origin}/api/slow`,
+        method: "POST",
+        hasPostData: true,
+        postData: '{"q":1}',
+      },
       type: "Fetch",
     }),
   );
@@ -1792,7 +1797,7 @@ describePlayer("replay player keystone — capture with browxai, review with bro
           await read(`document.querySelector('.panel-network .panel-detail').dataset.state`),
         ).toBe("empty");
 
-        // The POST: its body was dropped by a redaction rule, and it never got a response.
+        // The POST: this tier records no request body, and it never got a response.
         const t2 = await read(`(() => {
           const row = document.querySelector('.panel-network .prow-net[data-request-id="r2"]');
           const at = row.dataset.t;
@@ -1800,7 +1805,7 @@ describePlayer("replay player keystone — capture with browxai, review with bro
           return { at, clock: document.getElementById('clock').dataset.t };
         })()`);
         expect((t2 as { at: string; clock: string }).clock).toBe((t2 as { at: string }).at);
-        expect(await read(section("request-body"))).toContain("[redacted: body-rule]");
+        expect(await read(section("request-body"))).toContain("Not captured at this tier");
         expect(await read(section("response-headers"))).toContain("No response recorded.");
         expect(
           await read(

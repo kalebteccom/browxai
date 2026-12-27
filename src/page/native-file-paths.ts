@@ -2,26 +2,25 @@
 // per-session scratch state for native emulator/simulator file push and pull.
 
 import { randomBytes } from "node:crypto";
-import {
-  copyFileSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  realpathSync,
-  rmSync,
-  unlinkSync,
-} from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import type { NativeSessionHandle } from "../engine/native-types.js";
+import { ensurePrivateDir } from "../util/private-write.js";
 import {
   assertWritableWorkspacePath,
   resolveWorkspaceReadPath,
-  resolveWorkspaceWritePath,
+  resolveWorkspaceWriteFilePath,
 } from "../util/workspace.js";
 import { sanitiseFilename } from "./downloads.js";
+import {
+  assertNotExistingDir,
+  assertNoSymlinkSegmentsUnderRoot,
+  isDanglingSymlink,
+  NATIVE_FILE_MAX_BYTES,
+  verifyPulledLocalFile,
+} from "./native-file-verify.js";
 
-/** Hard file-size ceiling (50 MiB) enforced on both push and pull. */
-export const NATIVE_FILE_MAX_BYTES = 50 * 1024 * 1024;
+export { assertNoSymlinkSegmentsUnderRoot, NATIVE_FILE_MAX_BYTES, verifyPulledLocalFile };
 
 export const ANDROID_SCRATCH_BASE = "/sdcard/Download";
 
@@ -101,34 +100,6 @@ export function sanitizeNativePushName(raw: string): string {
   return fallback;
 }
 
-/** Verify no existing path component strictly under `root` is a symbolic link.
- *  Resolves `root` with `realpathSync` first so OS-level temp symlinks (such as
- *  macOS `/var -> /private/var`) above the workspace root do not false-positive. */
-export function assertNoSymlinkSegmentsUnderRoot(root: string, absPath: string): void {
-  const resolvedRoot = resolve(root);
-  const resolvedTarget = resolve(absPath);
-  const rel = relative(resolvedRoot, resolvedTarget);
-  if (!rel || rel === "." || rel.startsWith("..") || rel.includes(`..${sep}`)) return;
-  let realRoot: string;
-  try {
-    realRoot = realpathSync(resolvedRoot);
-  } catch {
-    return;
-  }
-  const segments = rel.split(sep).filter(Boolean);
-  for (let i = 0; i < segments.length; i++) {
-    const current = join(realRoot, ...segments.slice(0, i + 1));
-    if (
-      (existsSync(current) || isDanglingSymlink(current)) &&
-      lstatSync(current).isSymbolicLink()
-    ) {
-      throw new Error(
-        `native-file-symlink-refused: refusing symbolic link "${segments[i]}" inside $BROWX_WORKSPACE.`,
-      );
-    }
-  }
-}
-
 /** Resolve and validate a workspace file about to be pushed to an emulator or
  *  simulator. Rejects workspace escapes, protected profile dirs, symlinks (leaf
  *  or parent components inside the workspace), non-regular files, and files
@@ -188,59 +159,23 @@ export function resolveNativePullDestPath(
     ? destPath.trim()
     : join(".downloads", sessionId, suggestedFilename);
 
-  const absPath = resolveWorkspaceWritePath(workspaceRoot, candidate, "app_file_pull");
+  const absPath = resolveWorkspaceWriteFilePath(workspaceRoot, candidate, "app_file_pull");
+  if (absPath === resolve(workspaceRoot)) {
+    throw new Error("app_file_pull: destination must name a file, not the workspace root.");
+  }
+  assertNotExistingDir(
+    absPath,
+    `app_file_pull: destination "${candidate}" is an existing directory.`,
+  );
   assertNoSymlinkSegmentsUnderRoot(workspaceRoot, absPath);
   const parent = dirname(absPath);
-  // BROWX_WORKSPACE-derived via resolveWorkspaceWritePath above.
-  mkdirSync(parent, { recursive: true });
+  ensurePrivateDir(parent);
   // Re-check after mkdir so a racing symlink cannot escape the workspace.
   assertNoSymlinkSegmentsUnderRoot(workspaceRoot, absPath);
   assertWritableWorkspacePath(workspaceRoot, absPath, "app_file_pull");
 
   const rel = relative(workspaceRoot, absPath).split(sep).join("/");
   return { absPath, relativePath: rel, suggestedFilename };
-}
-
-/** Verify a file just pulled into `$BROWX_WORKSPACE`: must not be a symlink,
- *  must be a regular file, must stay under `maxBytes`, and must still sit inside
- *  the writable workspace. Deletes offending files before throwing. */
-export function verifyPulledLocalFile(
-  workspaceRoot: string,
-  absPath: string,
-  maxBytes = NATIVE_FILE_MAX_BYTES,
-): number {
-  let st;
-  try {
-    st = lstatSync(absPath);
-  } catch {
-    throw new Error("app_file_pull: pulled file is missing from the workspace destination.");
-  }
-  if (st.isSymbolicLink()) {
-    // BROWX_WORKSPACE-derived path verified by resolveWorkspaceWritePath.
-    try {
-      unlinkSync(absPath);
-    } catch {
-      /* best-effort */
-    }
-    throw new Error("native-file-symlink-refused: refused symlink pulled from device.");
-  }
-  if (!st.isFile()) {
-    throw new Error("native-file-not-regular: pulled target is not a regular file.");
-  }
-  if (st.size > maxBytes) {
-    // BROWX_WORKSPACE-derived path verified by resolveWorkspaceWritePath.
-    try {
-      unlinkSync(absPath);
-    } catch {
-      /* best-effort */
-    }
-    throw new Error(
-      `native-file-too-large: pulled file is ${st.size} bytes, exceeding the ${maxBytes}-byte limit.`,
-    );
-  }
-  assertNoSymlinkSegmentsUnderRoot(workspaceRoot, absPath);
-  assertWritableWorkspacePath(workspaceRoot, absPath, "app_file_pull");
-  return st.size;
 }
 
 function inspectExistingContainerSegment(
@@ -325,14 +260,6 @@ export function resolveSimulatorContainerFile(
     }
   }
   return { absPath: current, safeRelPath, containerRealRoot: root };
-}
-
-function isDanglingSymlink(p: string): boolean {
-  try {
-    return lstatSync(p).isSymbolicLink();
-  } catch {
-    return false;
-  }
 }
 
 /** Copy a validated workspace file into a validated simulator container path. */

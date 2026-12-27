@@ -3,6 +3,7 @@
 
 import { describe, it, expect } from "vitest";
 import {
+  clearAppArgs,
   deepLinkArgs,
   dumpHierarchyArgs,
   forceStopArgs,
@@ -19,11 +20,14 @@ import {
   parseResolvedActivity,
   parseScreenSize,
   parseStrictCurrentFocus,
+  pidOfArgs,
+  resolveActivityArgs,
   screencapArgs,
   shellQuote,
   stripDumpTrailer,
   swipeArgs,
   tapArgs,
+  uninstallArgs,
 } from "./adb-commands.js";
 
 describe("shellQuote — the device-shell chokepoint", () => {
@@ -129,6 +133,18 @@ describe("argv construction", () => {
     },
   ])("argv: $label", ({ actual, expected }) => {
     expect(actual).toEqual(expected);
+  });
+
+  it("rejects empty or flag-like packageName arguments across package commands", () => {
+    for (const bad of ["", "   ", "-k", "--user", " --flag"]) {
+      expect(() => pidOfArgs(bad), `pidof ${bad}`).toThrow(/android-invalid-package/);
+      expect(() => uninstallArgs(bad), `uninstall ${bad}`).toThrow(/android-invalid-package/);
+      expect(() => resolveActivityArgs(bad), `resolve-activity ${bad}`).toThrow(
+        /android-invalid-package/,
+      );
+      expect(() => forceStopArgs(bad), `force-stop ${bad}`).toThrow(/android-invalid-package/);
+      expect(() => clearAppArgs(bad), `clear ${bad}`).toThrow(/android-invalid-package/);
+    }
   });
 });
 

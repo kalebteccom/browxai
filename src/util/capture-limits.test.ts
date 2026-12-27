@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CAPTURE_GLOBAL_MAX_BYTES,
   CaptureBytesInFlight,
   MAX_CAPTURE_LIMITS_MB,
   captureLimitsFrom,
@@ -46,5 +47,29 @@ describe("capture limits", () => {
     expect(b.current()).toBe(60);
     b.release(60);
     expect(b.reserve(100)).toBe(true);
+  });
+
+  it("rejects non-finite and negative reservations without poisoning held bytes", () => {
+    const b = new CaptureBytesInFlight(100);
+    expect(b.reserve(40)).toBe(true);
+    expect(b.reserve(Number.NaN)).toBe(false);
+    expect(b.reserve(-10)).toBe(false);
+    expect(b.reserve(Number.POSITIVE_INFINITY)).toBe(false);
+    b.release(Number.NaN);
+    b.release(-5);
+    expect(b.current()).toBe(40);
+    expect(b.reserve(70)).toBe(false);
+    expect(b.reserve(60)).toBe(true);
+  });
+
+  it("falls back to CAPTURE_GLOBAL_MAX_BYTES when constructed with invalid max", () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
+      const b = new CaptureBytesInFlight(bad);
+      expect(b.max).toBe(CAPTURE_GLOBAL_MAX_BYTES);
+    }
+    const zero = new CaptureBytesInFlight(0);
+    expect(zero.max).toBe(0);
+    expect(zero.reserve(1)).toBe(false);
+    expect(zero.reserve(0)).toBe(true);
   });
 });

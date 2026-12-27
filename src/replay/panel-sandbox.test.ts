@@ -506,6 +506,23 @@ describe("the runtime in the frame", () => {
     const frame = runFrame(mountingManifest("registerPanel({ mount() {} });"));
     expect(frame.posted.every((p) => p.target === "*")).toBe(true);
   });
+
+  it("returns empty arrays for prototype keys passed to api.events()", () => {
+    const frame = runFrame(
+      mountingManifest(`registerPanel({ mount(root, api) {
+        root.protoCheck = {
+          toString: api.events('toString'),
+          constructor: api.events('constructor'),
+          proto: api.events('__proto__'),
+        };
+      } });`),
+    );
+    frame.send(msg({ kind: "init", events: {}, duration: 10 }));
+    const root = (
+      frame.context.document as { getElementById(id: string): { protoCheck?: unknown } }
+    ).getElementById("root");
+    expect(root.protoCheck).toEqual({ toString: [], constructor: [], proto: [] });
+  });
 });
 
 describe("runtime hardening", () => {

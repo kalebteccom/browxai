@@ -102,6 +102,12 @@ example plugin plus all three canvas adapters:
 - A shorthand array form (`"plugins": ["@browxai/plugin-example", …]`)
   is also accepted; every entry is treated as enabled.
 
+The recorded name is the installed package's: for a git, tarball or URL spec
+it is the dependency the package manager added, and for an `npm:` alias it is
+the alias. When that cannot be told, the install exits 1 and leaves
+`plugins.json` and the lock unchanged. A bare path (`./my-plugin`) installs
+like a `file:` spec.
+
 `browxai plugin install` maintains this file for you; hand-editing is
 supported for the `enabled`/`trust` toggles. After any change, restart
 the server.

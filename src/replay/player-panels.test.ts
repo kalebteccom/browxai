@@ -268,9 +268,9 @@ describe("websocket panel", () => {
     expect(conns[1]?.frames.map((f) => f.payload)).toEqual(["second"]);
   });
 
-  it("gives frames on two live sockets to the newer one, because a frame has no id", () => {
-    // The honest limit of correlating on url: `ws/frame` carries no requestId,
-    // so two sockets open on one url cannot be told apart. The newer one wins,
+  it("gives frames on two live sockets to the newer one when a frame has no id", () => {
+    // The limit of correlating on url: for a `ws/frame` without a requestId,
+    // two sockets open on one url cannot be told apart. The newer one wins,
     // and the older reads as open with no traffic — which is at least true of
     // what the log can prove.
     const conns = buildWsConnections(
@@ -283,6 +283,26 @@ describe("websocket panel", () => {
     expect(conns).toHaveLength(2);
     expect(conns[0]?.frames).toHaveLength(0);
     expect(conns[1]?.frames).toHaveLength(1);
+  });
+
+  it("tells two sockets on one url apart by the frame's request id", () => {
+    const url = "wss://a.test/s?…";
+    const conns = buildWsConnections(
+      indexEvents([
+        ev(0, "ws/open", { requestId: "w1", url }),
+        ev(5, "ws/open", { requestId: "w2", url }),
+        ev(10, "ws/frame", { requestId: "w1", url, dir: "sent", kind: "ws", payload: "one" }),
+        ev(12, "ws/frame", { requestId: "w2", url, dir: "recv", kind: "ws", payload: "two" }),
+        ev(14, "ws/frame", { requestId: "s1", url, dir: "recv", kind: "sse", payload: "three" }),
+        ev(16, "ws/frame", { requestId: "s1", url, dir: "recv", kind: "sse", payload: "four" }),
+      ]),
+    );
+    expect(conns.map((c) => c.requestId)).toEqual(["w1", "w2", "s1"]);
+    expect(conns.map((c) => c.frames.map((f) => f.payload))).toEqual([
+      ["one"],
+      ["two"],
+      ["three", "four"],
+    ]);
   });
 
   it("keeps a close whose open never arrived, with its code and reason", () => {
@@ -997,6 +1017,27 @@ describe("network details", () => {
     );
   });
 
+  it("tells a request body the tier never records from a request without one", () => {
+    const rowFor = (request: Record<string, unknown>) =>
+      buildNetworkRows(
+        indexEvents([ev(10, "net/request", { requestId: "1", request, type: "Fetch" })]),
+      )[0]!;
+    const body = (request: Record<string, unknown>, tier?: "replay" | "reexecutable") =>
+      section("request-body", networkDetail(rowFor(request), tier));
+    const post = { url: "https://a.test/api", method: "POST", hasPostData: true };
+    const get = { url: "https://a.test/api", method: "GET" };
+
+    for (const tier of ["replay", undefined] as const) {
+      expect(body(post, tier).text).toBeUndefined();
+      expect(body(post, tier).empty).toContain("Not captured at this tier");
+      expect(body(get, tier).empty).toBe("No request body.");
+    }
+    expect(body(get, "reexecutable").empty).toBe("No request body.");
+    expect(body(post, "reexecutable").empty).toBe("No body was recorded for this request.");
+    const dropped = body({ ...post, postData: redactedMarker("body-rule") }, "reexecutable");
+    expect(displayText(dropped.text)).toBe("[redacted: body-rule]");
+  });
+
   it("shows a body the log carries, and a redacted one as its marker", () => {
     const withBody = (body: unknown) =>
       buildNetworkRows(
@@ -1108,7 +1149,11 @@ describe("registered secrets in the panels", () => {
   function maskedLog(): ReplayEvent[] {
     const registry = new SecretRegistry();
     registry.register({ name: "TOKEN", value: SECRET });
-    const ctx = { clock: createClock(0), redact: new Redactor({ secrets: registry }) };
+    const ctx = {
+      clock: createClock(0),
+      redact: new Redactor({ secrets: registry }),
+      tier: "reexecutable" as const,
+    };
     return [
       netRequestEvent(
         ctx,

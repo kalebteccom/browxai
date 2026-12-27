@@ -9,7 +9,16 @@
 // that node, so the launcher and npm find the same node under mise, nvm or
 // Homebrew.
 
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fchmodSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  rmSync,
+} from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import type { Runner } from "./runtime-exec.js";
 import type { RuntimePaths } from "./runtime-layout.js";
@@ -73,7 +82,19 @@ export function agentPath(node: string): string {
   return [dirname(node), "/usr/bin", "/bin"].join(":");
 }
 
+function hasXmlControl(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 0x0a || c === 0x0d || (c <= 0x1f && c !== 0x09)) return true;
+  }
+  return false;
+}
+
 function xml(text: string): string {
+  // Reject newlines and XML 1.0 illegal control characters in plist path/env values.
+  if (hasXmlControl(text)) {
+    throw new Error("launchd plist value must not contain newline, NUL, or control characters");
+  }
   return text
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -121,8 +142,12 @@ ${args.map((a) => `    <string>${xml(a)}</string>`).join("\n")}
 }
 
 /** One systemd word in double quotes. `%` and `$` are doubled so systemd takes
- *  them literally, and `\` and `"` are escaped. */
+ *  them literally, `\` and `"` are escaped, and control characters (`\r`, `\n`, `\0`)
+ *  are rejected so untrusted paths can never inject systemd unit directives. */
 function unitWord(text: string): string {
+  if (/[\r\n\0]/.test(text)) {
+    throw new Error("systemd unit value must not contain newline or NUL characters");
+  }
   const escaped = text
     .replaceAll("\\", "\\\\")
     .replaceAll('"', '\\"')
@@ -180,8 +205,17 @@ async function step(host: AgentHost, file: string, args: string[]): Promise<Agen
 
 /** The job's log, created 0600 before launchd opens it, so it never gets the umask's mode. */
 function touchPrivate(path: string): void {
-  closeSync(openSync(path, "a", 0o600));
-  chmodSync(path, 0o600);
+  const flags =
+    constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0);
+  const fd = openSync(path, flags, 0o600);
+  try {
+    if (!fstatSync(fd).isFile()) {
+      throw new Error(`refusing to use non-regular file for agent log: ${path}`);
+    }
+    fchmodSync(fd, 0o600);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 async function installLaunchd(

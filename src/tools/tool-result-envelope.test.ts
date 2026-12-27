@@ -455,12 +455,13 @@ describe("perf tools", () => {
 describe("dialog, permission and picker policy tools", () => {
   const pageWithContext = {
     engine: "stub",
-    page: () => ({
-      context: () => ({
+    playwright: () => ({
+      page: {},
+      context: {
         clearPermissions: async () => undefined,
         grantPermissions: async () => undefined,
         newCDPSession: async () => ({ send: async () => undefined, detach: async () => {} }),
-      }),
+      },
     }),
   };
   const throwing = {

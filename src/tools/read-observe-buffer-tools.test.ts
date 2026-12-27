@@ -19,7 +19,11 @@ import {
 } from "./read-observe-buffer-tools.js";
 import { checkEvalResultSize, evalResultTooLargeError } from "../page/eval-result-cap.js";
 import { PlaywrightTargetSubstrate, SafariTargetSubstrate } from "../page/target-substrate.js";
-import { requirePage, type PageCapable, type SafariSessionHandle } from "../engine/index.js";
+import {
+  requirePlaywrightPage,
+  type PlaywrightCapable,
+  type SafariSessionHandle,
+} from "../engine/index.js";
 import type { ToolHost, ToolResponse } from "./host.js";
 
 type CapturedHandler = (args: Record<string, unknown>) => Promise<ToolResponse>;
@@ -55,9 +59,9 @@ function bodyOf(res: ToolResponse): Record<string, unknown> {
 
 describe("point_probe — structured envelope on a gone target", () => {
   it("returns {ok:false, point, url, error} when the attached tab is closed", async () => {
-    const session: PageCapable = {
+    const session: PlaywrightCapable = {
       engine: "chromium",
-      page: () => {
+      playwright: () => {
         throw new Error(GONE);
       },
     };
@@ -65,7 +69,7 @@ describe("point_probe — structured envelope on a gone target", () => {
       session,
       () =>
         // The Playwright adapter over the session's own (throwing) accessor.
-        new PlaywrightTargetSubstrate(() => requirePage(session), session.engine),
+        new PlaywrightTargetSubstrate(() => requirePlaywrightPage(session), session.engine),
     );
     const body = bodyOf(await handler({ coords: { x: 12, y: 34 } }));
     expect(body.ok).toBe(false);

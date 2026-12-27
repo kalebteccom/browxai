@@ -1,0 +1,83 @@
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { describe, expect, it } from "vitest";
+import { denyConfirmContent } from "../tools/host-build-helpers.js";
+import {
+  countExpression,
+  createDaemonFlowExecutor,
+  DaemonPolicyRefusedError,
+} from "./run-daemon.js";
+
+describe("createDaemonFlowExecutor refusals", () => {
+  it("reads a denied confirm hook as a policy refusal", async () => {
+    const client = {
+      callTool: async () => denyConfirmContent("navigate", { reason: "human-declined" }),
+    } as unknown as Client;
+    const executor = createDaemonFlowExecutor(client, { timeoutMs: 1000 });
+    const err = await executor.navigate({ url: "https://example.com" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DaemonPolicyRefusedError);
+    expect((err as DaemonPolicyRefusedError).refusalCode).toBe("confirm-denied");
+  });
+});
+
+describe("createDaemonFlowExecutor countLocator", () => {
+  const target = { name: "btn", selector: 'role=button[name="Save"]' } as never;
+  const answering = (body: Record<string, unknown>, calls: unknown[] = []) =>
+    ({
+      callTool: async (req: unknown) => {
+        calls.push(req);
+        return { content: [{ type: "text", text: JSON.stringify(body) }] };
+      },
+    }) as unknown as Client;
+
+  it("returns the daemon's real match count", async () => {
+    const calls: unknown[] = [];
+    const client = answering({ ok: false, failure: { kind: "count", actual: 3 } }, calls);
+    const executor = createDaemonFlowExecutor(client, { timeoutMs: 1000 });
+    expect(await executor.countLocator!({ target })).toBe(3);
+    expect(calls[0]).toMatchObject({
+      name: "verify_count",
+      arguments: { selector: 'role=button[name*="Save" i]', n: 1 },
+    });
+  });
+
+  it("fails the step when the matches cannot be counted", async () => {
+    const client = answering({ ok: false, failure: { kind: "count", actual: "bad selector" } });
+    const executor = createDaemonFlowExecutor(client, { timeoutMs: 1000 });
+    await expect(executor.countLocator!({ target })).rejects.toThrow("bad selector");
+  });
+
+  it("leaves CSS selectors as written", () => {
+    expect(countExpression('[data-testid="go"]')).toBe('[data-testid="go"]');
+  });
+});
+
+describe("createDaemonFlowExecutor element bag", () => {
+  const target = { name: "row", selector: "#save" } as never;
+  const client = {
+    callTool: async (req: { name: string }) => {
+      const body =
+        req.name === "click"
+          ? {
+              ok: true,
+              element: { ownerControl: { changed: true }, container: { rowText: "Ada Active" } },
+            }
+          : { ok: true, data: { displayText: "Save", value: null } };
+      return { content: [{ type: "text", text: JSON.stringify(body) }] };
+    },
+  } as unknown as Client;
+
+  it("takes changed and row text from the preceding action on the target", async () => {
+    const executor = createDaemonFlowExecutor(client, { timeoutMs: 1000 });
+    await executor.click({ target });
+    const bag = await executor.readElementBag({ target });
+    expect(bag.element?.ownerControl?.changed).toBe(true);
+    expect(bag.element?.container?.rowText).toBe("Ada Active");
+  });
+
+  it("reports neither without such an action", async () => {
+    const executor = createDaemonFlowExecutor(client, { timeoutMs: 1000 });
+    const bag = await executor.readElementBag({ target });
+    expect(bag.element?.ownerControl?.changed).toBeUndefined();
+    expect(bag.element?.container?.rowText).toBeUndefined();
+  });
+});

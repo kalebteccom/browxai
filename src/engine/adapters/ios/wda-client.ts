@@ -226,6 +226,11 @@ export class WdaClient {
     }
   }
 
+  /** WebDriver's element clear. */
+  async clear(elementId: string): Promise<void> {
+    await this.post(`${this.scoped()}/element/${elementId}/clear`, {});
+  }
+
   /** Element-scoped set-value. The value never reaches a shell (RFC 0008 §6). */
   async setValue(elementId: string, text: string): Promise<void> {
     await this.post(`${this.scoped()}/element/${elementId}/value`, { value: [...text] });

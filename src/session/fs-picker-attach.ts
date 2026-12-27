@@ -10,23 +10,22 @@
 // `createWritable()`-driven writes to the workspace.
 
 import type { BrowserContext } from "playwright-core";
-import {
-  writeFileSync,
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  ftruncateSync,
-  closeSync,
-} from "node:fs";
+import { appendFileSync, existsSync, openSync, ftruncateSync, closeSync } from "node:fs";
 import { dirname, basename } from "node:path";
 import { boundPageCall } from "../util/deadline.js";
 import { capRecordText, textCutFor } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
+import {
+  PRIVATE_FILE_MODE,
+  tightenMode,
+  writePrivateFile,
+  ensurePrivateParent,
+} from "../util/private-write.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { bindingGuard, peekPayloadToken, type BindingGuard } from "./binding-guard.js";
 import { contextBindingBudget } from "./context-binding-budget.js";
 import {
+  MAX_FS_PICKER_FILE_BYTES,
   resolveWorkspaceFsPath,
   SUPPORTED_FS_PICKER_APIS,
   type FsPickerApi,
@@ -36,6 +35,8 @@ import {
   type FsPickerRecord,
 } from "./fs-picker-policy.js";
 import { FS_PICKER_PAGE_SCRIPT } from "./fs-picker-page-script.js";
+
+export { MAX_FS_PICKER_FILE_BYTES };
 
 /** Server-side handle-id → writable-target map. Lives per
  *  `attachFsPickerPolicy` install so multiple sessions don't collide.
@@ -59,12 +60,6 @@ export interface WritableTarget {
    *  reporting success. */
   shed?: boolean;
 }
-
-/** The largest file a page may write through a save-picker handle, and the most
- *  bytes it may send through `write` on one handle in total. A page controls
- *  both the truncate size and the chunks, so without a cap it could exhaust the
- *  daemon's memory or fill the disk. */
-export const MAX_FS_PICKER_FILE_BYTES = 50 * 1024 * 1024;
 
 /** The most picker handles one context remembers. Every allowed picker call
  *  mints a handle, a page can call the picker as often as the binding budget
@@ -294,12 +289,14 @@ export async function attachFsPickerPolicy(
                 // workspace-rooted write — `path` came from workspace.root.
                 if (!target.truncated) {
                   const dir = dirname(path);
-                  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-                  writeFileSync(path, bytes);
+                  ensurePrivateParent(dir);
+                  writePrivateFile(path, bytes);
                   target.truncated = true;
                 } else {
                   // workspace-rooted append — `path` came from workspace.root.
-                  appendFileSync(path, bytes);
+                  tightenMode(path, PRIVATE_FILE_MODE);
+                  appendFileSync(path, bytes, { mode: PRIVATE_FILE_MODE });
+                  tightenMode(path, PRIVATE_FILE_MODE);
                 }
                 target.bytesWritten += bytes.length;
                 target.fileBytes = (target.truncated ? target.fileBytes : 0) + bytes.length;
@@ -312,13 +309,18 @@ export async function attachFsPickerPolicy(
                 // becomes a zero-filled buffer in the daemon. The first op on a
                 // handle starts the file empty, as a first `write` does.
                 const dir = dirname(path);
-                if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-                const fd = openSync(path, target.truncated && existsSync(path) ? "r+" : "w");
+                ensurePrivateParent(dir);
+                const fd = openSync(
+                  path,
+                  target.truncated && existsSync(path) ? "r+" : "w",
+                  PRIVATE_FILE_MODE,
+                );
                 try {
                   ftruncateSync(fd, size);
                 } finally {
                   closeSync(fd);
                 }
+                tightenMode(path, PRIVATE_FILE_MODE);
                 target.truncated = true;
                 target.fileBytes = size;
                 return undefined;
@@ -336,8 +338,8 @@ export async function attachFsPickerPolicy(
                 // workspace-rooted write — `path` came from workspace.root.
                 if (!target.truncated) {
                   const dir = dirname(path);
-                  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-                  writeFileSync(path, Buffer.alloc(0));
+                  ensurePrivateParent(dir);
+                  writePrivateFile(path, Buffer.alloc(0));
                   target.truncated = true;
                 }
                 // The file is finalised with what arrived, and the page is told

@@ -213,4 +213,20 @@ describe("parseBridgeArgs", () => {
     expect(parsed.ok).toBe(false);
     expect(JSON.stringify(parsed)).not.toContain("hunter2");
   });
+
+  it("supports -- end-of-options separator in call, tools, and bridge", () => {
+    const callParsed = okCall(["--socket", "/tmp/b.sock", "--", "click", '{"ref":"e1"}']);
+    expect(callParsed.tool).toBe("click");
+    expect(callParsed.argsText).toBe('{"ref":"e1"}');
+    expect(callParsed.socket).toBe("/tmp/b.sock");
+
+    const toolsParsed = parseToolsArgs(["--json", "--", "click"], {});
+    expect(toolsParsed).toEqual({
+      ok: true,
+      value: { name: "click", socket: undefined, json: true, verbose: false },
+    });
+
+    const bridgeAfterSep = parseBridgeArgs(["--", "--verbose"], {});
+    expect(bridgeAfterSep.ok).toBe(false);
+  });
 });

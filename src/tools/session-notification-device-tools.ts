@@ -18,7 +18,7 @@ import type {
   ServerServicesHost,
   TargetHost,
 } from "./host.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywright, requirePlaywrightPage } from "../engine/index.js";
 import { errorResult, jsonResult } from "./json-result.js";
 
 /**
@@ -64,8 +64,8 @@ export function registerSessionNotificationDeviceTools(
           (SUPPORTED_PERMISSIONS as readonly string[]).includes(p),
         );
         const states = await readPermissionStates(
-          requirePage(e.session).context(),
-          requirePage(e.session),
+          requirePlaywright(e.session).context,
+          requirePlaywrightPage(e.session),
           supported,
           origin,
         );
@@ -127,7 +127,7 @@ export function registerSessionNotificationDeviceTools(
         // Push the new sync-decision hint to every live page so the
         // constructor's throw timing tracks the policy without a reload.
         await propagateNotificationSyncDecision(
-          requirePage(e.session).context(),
+          requirePlaywright(e.session).context,
           e.notification,
         ).catch(() => undefined);
         const tokensEstimate = estimateTokens(JSON.stringify(resolved));

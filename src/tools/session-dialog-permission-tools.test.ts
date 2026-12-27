@@ -3,18 +3,33 @@
 // state classes are real, the session and gate are stubs. The real-Chromium
 // proof lives in test/keystone/ask-human-gate.keystone.test.ts.
 
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import { z } from "zod";
-import { registerSessionDialogPermissionTools } from "./session-dialog-permission-tools.js";
+import {
+  prepareFsPickerRespondFiles,
+  registerSessionDialogPermissionTools,
+} from "./session-dialog-permission-tools.js";
 import { PermissionPolicyState } from "../session/permission-policy.js";
-import { FsPickerPolicyState } from "../session/fs-picker-policy.js";
+import {
+  FsPickerPolicyState,
+  MAX_FS_PICKER_FILES,
+  MAX_FS_PICKER_QUEUE_DEPTH,
+} from "../session/fs-picker-policy.js";
 import type { Capability } from "../util/capabilities.js";
 import type { SessionEntry } from "../session/registry.js";
 import type { ToolResponse } from "./host.js";
 
 type Handler = (args: Record<string, unknown>) => Promise<ToolResponse>;
 
-function setup(opts: { override: boolean; permission?: object; fsPicker?: object }) {
+function setup(opts: {
+  override: boolean;
+  permission?: object;
+  fsPicker?: object;
+  workspaceRoot?: string;
+}) {
   const handlers: Record<string, Handler> = {};
   const permission = new PermissionPolicyState(opts.permission as never);
   const fsPicker = new FsPickerPolicyState(opts.fsPicker as never);
@@ -24,12 +39,14 @@ function setup(opts: { override: boolean; permission?: object; fsPicker?: object
     permission,
     fsPicker,
     session: {
-      page: () => ({
-        context: () => ({
+      engine: "chromium",
+      playwright: () => ({
+        page: {},
+        context: {
           clearPermissions: async () => undefined,
           grantPermissions: async () => undefined,
           newCDPSession: async () => ({ send: async () => undefined, detach: async () => {} }),
-        }),
+        },
       }),
     },
   } as unknown as SessionEntry;
@@ -60,7 +77,7 @@ function setup(opts: { override: boolean; permission?: object; fsPicker?: object
       return null;
     },
     entryFor: async () => entry,
-    workspace: { root: "/nonexistent" },
+    workspace: { root: opts.workspaceRoot ?? "/nonexistent" },
   } as unknown as Parameters<typeof registerSessionDialogPermissionTools>[0];
   registerSessionDialogPermissionTools(host);
   return { handlers, permission, fsPicker };
@@ -141,5 +158,136 @@ describe("set_fs_picker_policy — ask-human gate", () => {
     const { handlers, fsPicker } = setup({ override: true, fsPicker: { mode: "ask-human" } });
     expect(body(await handlers.set_fs_picker_policy!({ mode: "allow" })).ok).toBe(true);
     expect(fsPicker.current().mode).toBe("allow");
+  });
+});
+
+describe("fs_picker_respond bounded reads and directory handling", () => {
+  it("stages showDirectoryPicker with a workspace directory without calling readFileSync on it", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "browx-fsp-"));
+    try {
+      mkdirSync(join(ws, "docs"));
+      const { handlers, fsPicker } = setup({ override: false, workspaceRoot: ws });
+      const res = body(
+        await handlers.fs_picker_respond!({
+          api: "showDirectoryPicker",
+          files: [{ path: "docs" }],
+        }),
+      );
+      expect(res.ok).toBe(true);
+      const queued = fsPicker.dequeueResponse("showDirectoryPicker");
+      expect(queued?.[0]?.name).toBe("docs");
+      expect(queued?.[0]?.contents).toBeUndefined();
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("skips readFileSync for showDirectoryPicker and showSaveFilePicker (helper level)", () => {
+    const ws = mkdtempSync(join(tmpdir(), "browx-fsp-dir-"));
+    try {
+      mkdirSync(join(ws, "picked-dir"));
+      const dirPrepared = prepareFsPickerRespondFiles(ws, "showDirectoryPicker", [
+        { path: "picked-dir" },
+      ]);
+      expect(dirPrepared).toEqual([{ path: "picked-dir" }]);
+
+      const savePrepared = prepareFsPickerRespondFiles(ws, "showSaveFilePicker", [
+        { path: "not-created-yet.txt" },
+      ]);
+      expect(savePrepared).toEqual([{ path: "not-created-yet.txt" }]);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a symlink target on showOpenFilePicker",
+    async () => {
+      const ws = mkdtempSync(join(tmpdir(), "browx-fsp-"));
+      try {
+        const real = join(ws, "real.txt");
+        writeFileSync(real, "hello", "utf8");
+        symlinkSync(real, join(ws, "link.txt"));
+        const { handlers } = setup({ override: false, workspaceRoot: ws });
+        const res = body(
+          await handlers.fs_picker_respond!({
+            api: "showOpenFilePicker",
+            files: [{ path: "link.txt" }],
+          }),
+        );
+        expect(res.ok).toBe(false);
+        expect(String(res.error)).toMatch(/symbolic link/);
+      } finally {
+        rmSync(ws, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("rejects directories, oversize files, and >64 files for showOpenFilePicker", () => {
+    const ws = mkdtempSync(join(tmpdir(), "browx-fsp-open-"));
+    try {
+      mkdirSync(join(ws, "adir"));
+      writeFileSync(join(ws, "six.bin"), "123456");
+
+      expect(() =>
+        prepareFsPickerRespondFiles(ws, "showOpenFilePicker", [{ path: "adir" }]),
+      ).toThrow(/must be a regular file/);
+
+      expect(() =>
+        prepareFsPickerRespondFiles(ws, "showOpenFilePicker", [{ path: "six.bin" }], 5),
+      ).toThrow(/per-file limit/);
+
+      expect(() =>
+        prepareFsPickerRespondFiles(
+          ws,
+          "showOpenFilePicker",
+          [{ path: "six.bin" }, { path: "six.bin" }],
+          10,
+        ),
+      ).toThrow(/total files size exceeds/);
+
+      expect(() =>
+        prepareFsPickerRespondFiles(
+          ws,
+          "showOpenFilePicker",
+          [{ contents: Buffer.from("123456").toString("base64"), name: "a.bin" }],
+          5,
+        ),
+      ).toThrow(/per-file limit/);
+
+      expect(() =>
+        prepareFsPickerRespondFiles(
+          ws,
+          "showOpenFilePicker",
+          [
+            { contents: Buffer.from("123456").toString("base64"), name: "a.bin" },
+            { contents: Buffer.from("123456").toString("base64"), name: "b.bin" },
+          ],
+          10,
+        ),
+      ).toThrow(/total files size exceeds/);
+
+      const tooMany = Array.from({ length: MAX_FS_PICKER_FILES + 1 }, () => ({
+        contents: "AA==",
+        name: "x.bin",
+      }));
+      expect(() => prepareFsPickerRespondFiles(ws, "showOpenFilePicker", tooMany)).toThrow(
+        /cannot contain more than 64 entries/,
+      );
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("caps FsPickerPolicyState.pushResponse queue depth per API", () => {
+    const state = new FsPickerPolicyState({ mode: "allow" });
+    for (let i = 0; i < MAX_FS_PICKER_QUEUE_DEPTH; i++) {
+      state.pushResponse("showOpenFilePicker", [{ contents: "AA==", name: `f${i}` }]);
+    }
+    expect(() =>
+      state.pushResponse("showOpenFilePicker", [{ contents: "AA==", name: "overflow" }]),
+    ).toThrow(/queue for showOpenFilePicker is full/);
+    // Independent API queue still accepts entries.
+    expect(() => state.pushResponse("showSaveFilePicker", [{ path: "out.txt" }])).not.toThrow();
   });
 });

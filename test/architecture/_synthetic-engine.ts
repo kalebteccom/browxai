@@ -52,6 +52,12 @@ import type {
   ElementSubstrate,
   ElementToken,
 } from "../../src/page/element-substrate.js";
+import type {
+  EventSubscribeOptions,
+  EventSubstrate,
+  TargetEvent,
+  TargetEventKind,
+} from "../../src/page/event-substrate.js";
 import type { ActionResult, DispatchedAction } from "../../src/page/actionresult.js";
 
 /** A present-but-throwing substrate for the four ports the core contract never
@@ -293,6 +299,40 @@ class InMemoryNetworkSubstrate implements NetworkSubstrate {
  *  it has exactly two homes: here, and the assertion. */
 export const SYNTHETIC_TITLE = "in-memory-target-title-b7f2";
 
+/** Sentinel console message for the RFC 0009 P4 enforcement assertions: proves
+ *  both `console_read` and `.browx` replay archives receive events through
+ *  `EventSubstrate` with zero Playwright Page. */
+export const SYNTHETIC_CONSOLE_LINE = "in-memory-console-event-p4-9c1d";
+
+const syntheticEventListeners = new Set<{
+  handler: (e: TargetEvent) => void;
+  kinds: ReadonlySet<TargetEventKind> | null;
+}>();
+
+/** Emit an event into every active `InMemoryEventSubstrate` subscriber. */
+export function emitSyntheticEvent(ev: TargetEvent): void {
+  for (const sub of syntheticEventListeners) {
+    if (sub.kinds === null || sub.kinds.has(ev.kind)) sub.handler(ev);
+  }
+}
+
+class InMemoryEventSubstrate implements EventSubstrate {
+  readonly engine = "synthetic";
+
+  subscribe(handler: (e: TargetEvent) => void, opts?: EventSubscribeOptions): () => void {
+    const kinds = opts?.kinds
+      ? opts.kinds instanceof Set
+        ? opts.kinds
+        : new Set(opts.kinds)
+      : null;
+    const entry = { handler, kinds };
+    syntheticEventListeners.add(entry);
+    return () => {
+      syntheticEventListeners.delete(entry);
+    };
+  }
+}
+
 /** The synthetic engine's in-memory TargetSubstrate. The core contract drives it
  *  through `list_sessions` (the `url` column) and the snapshot header, which is
  *  what lets the synthetic session answer both WITHOUT a Playwright Page: before
@@ -488,6 +528,7 @@ export function inMemorySubstrateBundle(
     // storage/script/emulation/capture it is not one of the ports the contract
     // proves it never reaches.
     element: (e: SessionEntry): ElementSubstrate => new InMemoryElementSubstrate(e.refs),
+    events: (_e: SessionEntry): EventSubstrate => new InMemoryEventSubstrate(),
     capture: (_e: SessionEntry): CaptureSubstrate =>
       answering ? new InMemoryCaptureSubstrate() : unsupported<CaptureSubstrate>("capture"),
     storage: (_e: SessionEntry): StorageSubstrate =>

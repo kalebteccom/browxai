@@ -1,4 +1,4 @@
-import { requireCdp, requirePage } from "../engine/index.js";
+import { requireCdp, requirePlaywrightPage } from "../engine/index.js";
 import { findByRef } from "../page/snapshot.js";
 import { fetchPiercedDocument, collectShadowTrees, runOpenShadowWalk } from "../page/shadow.js";
 import { extract } from "../page/extract.js";
@@ -271,7 +271,7 @@ export function registerReadObserveExtractTools(host: ToolHost): void {
       const s = e.session;
       try {
         const result = await withDeadline(
-          extract(requirePage(s), e.snapshotSubstrate, e.refs, {
+          extract(requirePlaywrightPage(s), e.snapshotSubstrate, e.refs, {
             schema: args.schema,
             ref: args.ref,
             scope: args.scope,

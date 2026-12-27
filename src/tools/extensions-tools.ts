@@ -19,7 +19,7 @@ import type {
   ConfigHost,
   ServerServicesHost,
 } from "./host.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywright, requirePlaywrightPage } from "../engine/index.js";
 import { jsonResult, jsonResultWithEstimate, type TextResponse } from "./json-result.js";
 
 /**
@@ -296,7 +296,7 @@ export function registerExtensionsTools(
         // Resolve the Chrome-runtime id by inspecting the context's
         // service-worker / background-page URLs. Best-effort — surfaces the
         // discovered ids so the caller can decide.
-        const runtimeIds = discoverExtensionRuntimeIds(requirePage(e.session).context());
+        const runtimeIds = discoverExtensionRuntimeIds(requirePlaywright(e.session).context);
         // We can't reliably map our path-hash id to the runtime id without
         // parsing the manifest's `key` field — when there's exactly one loaded
         // extension AND one runtime id we assume the mapping.
@@ -329,7 +329,7 @@ export function registerExtensionsTools(
         // page. The extension serves `chrome-extension://<id>/` from its
         // manifest's `action.default_popup` / `browser_action.default_popup`.
         const url = `chrome-extension://${runtimeId}/`;
-        await requirePage(e.session)
+        await requirePlaywrightPage(e.session)
           .goto(url, { waitUntil: "domcontentloaded" })
           .catch(() => undefined);
         return extensionEnvelope(e, {

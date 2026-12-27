@@ -59,18 +59,52 @@ describe("runBatch — sequential dispatch", () => {
   it("continues past failures when stopOnError=false; failedAt records first failure", async () => {
     const calls = [
       { tool: "click", args: {} },
-      { tool: "fill", args: {} }, // fails
-      { tool: "wait_for", args: {} }, // still runs
+      { tool: "fill", args: {} }, // first failure
+      { tool: "wait_for", args: {} }, // second failure
+      { tool: "snapshot", args: {} }, // still runs
     ];
     const handlers = {
       click: jsonHandler({ ok: true }),
       fill: jsonHandler({ ok: false }),
-      wait_for: jsonHandler({ ok: true }),
+      wait_for: jsonHandler({ ok: false }),
+      snapshot: jsonHandler({ ok: true }),
     };
     const report = await runBatch(calls, { allowed: ALLOWED, handlers, stopOnError: false });
-    expect(report.completed).toBe(3);
+    expect(report.completed).toBe(4);
     expect(report.failedAt).toBe(1);
-    expect(report.results.map((r) => r.ok)).toEqual([true, false, true]);
+    expect(report.results.map((r) => r.ok)).toEqual([true, false, false, true]);
+  });
+
+  it("ignores prototype handler names and handles JSON null / __proto__ safely", async () => {
+    const allowedWithProto = new Set(["toString", "click"]);
+    const nullAndProtoHandler: ToolHandler = async () => ({
+      content: [{ type: "text", text: '{"ok":true,"__proto__":{"polluted":1}}' }],
+    });
+    const nullBodyHandler: ToolHandler = async () => ({
+      content: [{ type: "text", text: "null" }],
+    });
+    const rProto = await runBatch([{ tool: "toString" }], {
+      allowed: allowedWithProto,
+      handlers: {},
+    });
+    expect(rProto.failedAt).toBe(0);
+    expect(rProto.results[0]?.error).toContain('unknown tool "toString"');
+
+    const rBody = await runBatch([{ tool: "click" }], {
+      allowed: ALLOWED,
+      handlers: { click: nullAndProtoHandler },
+    });
+    expect(rBody.results[0]?.ok).toBe(true);
+    expect(
+      Object.prototype.hasOwnProperty.call(rBody.results[0]?.result as object, "__proto__"),
+    ).toBe(false);
+
+    const rNull = await runBatch([{ tool: "click" }], {
+      allowed: ALLOWED,
+      handlers: { click: nullBodyHandler },
+    });
+    expect(rNull.results[0]?.ok).toBe(true);
+    expect(rNull.results[0]?.result).toBeNull();
   });
 
   it.each([

@@ -120,6 +120,30 @@ Usage: browxai [subcommand]
                                 slots and profile snapshots with the key in
                                 BROWX_AT_REST_KEY_FILE. Run once after setting
                                 it. --json
+  browxai compile <flow.yaml>   compile an RFC 0006 flow YAML file to typed
+                                TypeScript (--target ts) or a standalone MCP
+                                server (--target mcp). --out <path>, --force,
+                                --strict-stability, --json
+  browxai run <flow.yaml>       execute an RFC 0006 flow YAML file directly
+                                against a running browxai daemon, or print the
+                                plan with --dry-run. --param key=value,
+                                --params-json <json>, --session <id>,
+                                --socket <p>, --timeout <ms>,
+                                --strict-stability, --dry-run, --json
+  browxai validate <flow.yaml>  validate an RFC 0006 flow YAML file offline
+                                without a browser or daemon (schema, locators,
+                                capabilities, secrets posture, staleness).
+                                --strict, --json, --max-age-days <N>,
+                                --now <YYYY-MM-DD>
+  browxai replay <archive.browx>
+                                inspect a .browx replay archive offline and
+                                check Tier (b) re-execution readiness.
+                                --json, --require-reexecutable
+  browxai replay diff <a> <b>   compare two .browx replay archives offline.
+                                --json, --fail-on-divergence
+  browxai replay flake <a> <b> [...]
+                                classify flakiness across 2+ .browx archives
+                                offline. --json, --fail-on-flake
   browxai plugin <sub>          install, remove, list, info, upgrade or sync
                                 plugins. Everything stays in the workspace.
                                 \`browxai plugin help\` lists them.

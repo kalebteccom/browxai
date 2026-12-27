@@ -68,6 +68,19 @@ describe("ReplayLog — writing", () => {
     expect(stats.counts).toEqual({ "action/call": 2, "assert/result": 1 });
   });
 
+  it("counts prototype-named custom event types as numbers without prototype mutation", async () => {
+    const log = await ReplayLog.open({ workspaceRoot: root, path: "proto.jsonl" });
+    log.record("toString", {});
+    log.record("toString", {});
+    log.record("__proto__", {});
+    const stats = await log.close();
+
+    expect(stats.counts.toString).toBe(2);
+    expect(Object.prototype.hasOwnProperty.call(stats.counts, "__proto__")).toBe(true);
+    expect(stats.counts["__proto__"]).toBe(1);
+    expect(Object.getPrototypeOf(stats.counts)).toBe(Object.prototype);
+  });
+
   it("carries targetId only when the caller supplies one, and defaults the payload version to 1", async () => {
     const log = await ReplayLog.open({ workspaceRoot: root, path: "e.jsonl" });
     log.record("page/lifecycle", { name: "load" });

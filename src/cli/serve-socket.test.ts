@@ -38,6 +38,10 @@ describe("serve socket path", () => {
     expect(isAbsolute(resolved)).toBe(true);
     expect(resolved.endsWith("relative.sock")).toBe(true);
   });
+
+  it("rejects socket paths containing NUL bytes", () => {
+    expect(() => resolveSocketPath("/tmp/bad\0.sock")).toThrow(SocketPathError);
+  });
 });
 
 describe.skipIf(process.platform === "win32")("socket files in a temp directory", () => {
@@ -190,6 +194,19 @@ describe.skipIf(process.platform === "win32")("socket files in a temp directory"
 
     const failing = createServer();
     await expect(listenPrivate(failing, join(dir, "missing-dir", "x.sock"))).rejects.toThrow();
+    expect(process.umask()).toBe(before);
+
+    // Synchronous throw from server.listen must also restore process.umask
+    const syncThrow = {
+      once: () => undefined,
+      off: () => undefined,
+      listen: () => {
+        throw new TypeError("sync listen failure");
+      },
+    } as unknown as Server;
+    await expect(listenPrivate(syncThrow, join(dir, "sync.sock"))).rejects.toThrow(
+      /sync listen failure/,
+    );
     expect(process.umask()).toBe(before);
   });
 });

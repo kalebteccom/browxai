@@ -426,6 +426,130 @@ describe("DesktopActionSubstrate: hover, scroll, select, waitFor, doubleClick, d
   });
 });
 
+describe("DesktopActionSubstrate: fill where the value cannot be set", () => {
+  const FIELD = { selector: '[identifier="input-notes"]' };
+
+  function prefilled(focused: boolean): DesktopNode {
+    return fixtureTree([
+      node({
+        role: "AXTextField",
+        label: "Notes",
+        identifier: "input-notes",
+        value: "old text",
+        focused,
+        rect: { x: 220, y: 320, width: 200, height: 28 },
+      }),
+    ]);
+  }
+
+  const SELECT_ALL = ["meta+ArrowUp", "meta+shift+ArrowDown"];
+
+  function typing(focused = true) {
+    const harness = makeHarness({ tree: prefilled(focused) });
+    harness.helper.refuse("setValue", "desktop-action-unsupported", "not settable");
+    const input = () =>
+      harness.helper.calls
+        .filter((c) => c.method === "keys" || c.method === "text")
+        .map((c) => {
+          const p = c.params as { chord?: { key: string; modifiers: string[] }; text?: string };
+          return p.chord ? [...p.chord.modifiers, p.chord.key].join("+") : `text:${p.text}`;
+        });
+    return { ...harness, input };
+  }
+
+  it("selects all before typing over a prefilled field", async () => {
+    const { actions, input } = typing();
+    const res = await actions.fill({ target: FIELD, value: "new" });
+    expect(res.ok).toBe(true);
+    expect(input()).toEqual([...SELECT_ALL, "text:new"]);
+  });
+
+  it("does the same for a coords target", async () => {
+    const { actions, input } = typing();
+    const res = await actions.fill({ target: { coords: { x: 40, y: 230 } }, value: "new" });
+    expect(res.ok).toBe(true);
+    expect(input()).toEqual([...SELECT_ALL, "text:new"]);
+  });
+
+  it("selects all and deletes for an empty value", async () => {
+    const { actions, input } = typing();
+    await actions.fill({ target: FIELD, value: "" });
+    expect(input()).toEqual([...SELECT_ALL, "Backspace"]);
+  });
+
+  it("never sends a letter with a modifier on macOS", async () => {
+    const { actions, helper } = typing();
+    await actions.fill({ target: FIELD, value: "new" });
+    await actions.fill({ target: { coords: { x: 40, y: 230 } }, value: "" });
+    const chords = helper.calls
+      .filter((c) => c.method === "keys")
+      .map((c) => (c.params as { chord: { key: string; modifiers: string[] } }).chord);
+    expect(chords.length).toBeGreaterThan(0);
+    expect(chords.filter((c) => c.modifiers.length > 0 && c.key.length === 1)).toEqual([]);
+  });
+
+  it("only types, and warns, when focus on the field is not confirmed", async () => {
+    const { actions, input } = typing(false);
+    const res = await actions.fill({ target: FIELD, value: "new" });
+    expect(res.ok).toBe(true);
+    expect(input()).toEqual(["text:new"]);
+    expect(res.warnings.join(" ")).toMatch(/may remain/);
+  });
+
+  it("reports an empty value it could not clear as a failure", async () => {
+    const { actions, input } = typing(false);
+    const res = await actions.fill({ target: FIELD, value: "" });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/was not cleared/);
+    expect(input()).toEqual([]);
+  });
+
+  it("does not press the chord in a terminal", async () => {
+    const { actions, handle, input } = typing();
+    handle.target.identity = "com.apple.Terminal";
+    await actions.fill({ target: { coords: { x: 40, y: 230 } }, value: "ls" });
+    expect(input()).toEqual(["text:ls"]);
+  });
+});
+
+describe("DesktopActionSubstrate: a drag that fails part way", () => {
+  const args = { from: { coords: { x: 20, y: 20 } }, to: { coords: { x: 120, y: 20 } }, steps: 4 };
+
+  /** Record every pointer event, and throw for the ones `fail` names. */
+  function failingPointer(
+    handle: DesktopSessionHandle,
+    fail: (kind: string, moves: number) => boolean,
+  ) {
+    const sent: Array<{ kind: string; at: { x: number; y: number } }> = [];
+    let moves = 0;
+    handle.driver.pointer = async (_target, event) => {
+      sent.push({ kind: event.kind, at: event.at });
+      if (event.kind === "move") moves += 1;
+      if (fail(event.kind, moves)) throw new Error(`${event.kind} failed`);
+    };
+    return sent;
+  }
+
+  it("releases the button at the last point reached and reports the move error", async () => {
+    const { actions, handle } = makeHarness();
+    const sent = failingPointer(handle, (kind, moves) => kind === "move" && moves === 2);
+    await expect(actions.drag(args)).rejects.toThrow(
+      /^move failed .*released.*may have clicked or dropped/,
+    );
+    expect(sent.map((e) => e.kind)).toEqual(["down", "move", "move", "up"]);
+    expect(sent.at(-1)?.at).toEqual({ x: 245, y: 120 });
+  });
+
+  it("says the button may still be held when the release fails too", async () => {
+    const { actions, handle } = makeHarness();
+    const sent = failingPointer(handle, (kind) => kind !== "down");
+    await expect(actions.drag(args)).rejects.toThrow(
+      /^move failed .*may still be held down.*`mouse_up`.*up failed/,
+    );
+    expect(sent.filter((e) => e.kind === "up")).toHaveLength(1);
+  });
+});
+
 describe("DesktopActionSubstrate: ActionResult.structure and guard-rail propagation", () => {
   it("populates ActionResult.structure.appeared when an action opens a dialog", async () => {
     const { actions, desktop, handle } = makeHarness();

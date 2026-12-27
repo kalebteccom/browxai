@@ -4,8 +4,20 @@
 
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import type { NativeVideoProcess, NativeVideoSource } from "../engine/native-types.js";
-import { resolveWorkspaceWritePath } from "../session/storage.js";
+import type { NativeVideoSource } from "../engine/native-types.js";
+import {
+  armNativeVideoWatchers,
+  buildNativeVideoSummary,
+  checkForegroundForSegmentStart,
+  cleanupOrphanVideoProcess,
+  clearNativeVideoTimers,
+  createNativeVideoTimers,
+  formatRecorderCrashTruncation,
+  formatSegmentStartError,
+  markLastSegmentTruncated,
+  pullOrDiscardNativeSegment,
+  type ActiveVideoSegment,
+} from "./native-video-helpers.js";
 import {
   NATIVE_VIDEO_FG_POLL_MS,
   NATIVE_VIDEO_MAX_DURATION_MS,
@@ -14,32 +26,15 @@ import {
   NATIVE_VIDEO_SIZE_POLL_MS,
   buildVideoSegmentInfo,
   checkVideoCaps,
-  fileSizeOrZero,
-  formatByteCap,
-  formatDurationCap,
   makeRemoteAndroidVideoPath,
   notifySegmentListeners,
   segmentPathFor,
   syncVideoRecorderState,
-  unlinkLocalQuiet,
   unsupportedVideoError,
   type NativeVideoControllerOptions,
   type NativeVideoSummary,
 } from "./native-video-paths.js";
-import {
-  NativeVideoRefusalError,
-  type VideoRecorderState,
-  type VideoSegmentInfo,
-} from "./video-types.js";
-
-interface ActiveSegment {
-  index: number;
-  localPath: string;
-  remotePath?: string;
-  startedAt: number;
-  proc: NativeVideoProcess;
-  seq: number;
-}
+import type { VideoRecorderState, VideoSegmentInfo } from "./video-types.js";
 
 export class NativeVideoController {
   private readonly segmentTimeLimitSec: number | undefined;
@@ -57,7 +52,7 @@ export class NativeVideoController {
   private finalized = false;
   private startSeq = 0;
   private sessionStartedAt = 0;
-  private activeSegment: ActiveSegment | null = null;
+  private activeSegment: ActiveVideoSegment | null = null;
   private pendingStart: Promise<void> | null = null;
   private pendingStop: Promise<NativeVideoSummary> | null = null;
   private rotating: Promise<void> | null = null;
@@ -69,10 +64,7 @@ export class NativeVideoController {
   private truncatedCode?: string;
   private truncatedReason?: string;
 
-  private durationTimer: ReturnType<typeof setTimeout> | null = null;
-  private fgPollTimer: ReturnType<typeof setInterval> | null = null;
-  private sizePollTimer: ReturnType<typeof setInterval> | null = null;
-  private fgCheckInFlight = false;
+  private readonly timers = createNativeVideoTimers();
   private readonly segmentListeners = new Set<(seg: VideoSegmentInfo) => void>();
 
   constructor(
@@ -138,7 +130,7 @@ export class NativeVideoController {
     this.stopping = true;
     this.disposed = true;
     this.startSeq += 1;
-    this.clearTimers();
+    clearNativeVideoTimers(this.timers);
 
     const p = (async (): Promise<NativeVideoSummary> => {
       if (this.pendingStart) await this.pendingStart.catch(() => undefined);
@@ -162,39 +154,26 @@ export class NativeVideoController {
   }
 
   summary(): NativeVideoSummary {
-    let totalGapMs = 0;
-    for (const s of this.segments) totalGapMs += s.gapMs;
-    return {
-      segments: this.segments.map((s) => ({ ...s })),
+    return buildNativeVideoSummary({
+      segments: this.segments,
       totalBytes: this.totalBytes,
-      totalGapMs,
       truncated: this.truncated,
       ...(this.truncatedCode ? { truncatedCode: this.truncatedCode } : {}),
       ...(this.truncatedReason ? { truncatedReason: this.truncatedReason } : {}),
-    };
+    });
   }
 
   private async verifyForegroundForSegment(index: number): Promise<boolean> {
-    if (!this.source.checkForeground) return true;
-    const fg = await this.source.checkForeground();
-    if (this.disposed || this.stopping) return false;
-    if (fg.allowed) return true;
-    if (index === 0) {
-      throw new NativeVideoRefusalError(
-        fg.code,
-        `${fg.code}: ${fg.reason}`,
-        "Bring an allowlisted app to the foreground and retry.",
-      );
+    const verdict = await checkForegroundForSegmentStart(
+      this.source,
+      index,
+      () => this.disposed || this.stopping,
+    );
+    if (verdict.kind === "allow") return true;
+    if (verdict.kind === "stop-boundary") {
+      this.stopAfterNaturalBoundary(verdict.code, verdict.reason);
     }
-    this.stopAfterNaturalBoundary(fg.code, fg.reason);
     return false;
-  }
-
-  private async cleanupOrphan(proc: NativeVideoProcess, remotePath?: string): Promise<void> {
-    await proc.stop().catch(() => undefined);
-    if (remotePath && this.source.removeRemoteSegment) {
-      await this.source.removeRemoteSegment(remotePath).catch(() => undefined);
-    }
   }
 
   private async startSegment(index: number): Promise<boolean> {
@@ -218,17 +197,17 @@ export class NativeVideoController {
     });
 
     if (this.disposed || this.stopping || mySeq !== this.startSeq) {
-      await this.cleanupOrphan(proc, remotePath);
+      await cleanupOrphanVideoProcess(this.source, proc, remotePath);
       return false;
     }
 
     if (this.activeSegment) {
       const prev = this.activeSegment;
       this.activeSegment = null;
-      await this.cleanupOrphan(prev.proc, prev.remotePath);
+      await cleanupOrphanVideoProcess(this.source, prev.proc, prev.remotePath);
     }
 
-    const seg: ActiveSegment = {
+    const seg: ActiveVideoSegment = {
       index,
       localPath,
       ...(remotePath ? { remotePath } : {}),
@@ -256,7 +235,7 @@ export class NativeVideoController {
     });
   }
 
-  private onNaturalSegmentExit(seg: ActiveSegment, code: number | null, stderr: string): void {
+  private onNaturalSegmentExit(seg: ActiveVideoSegment, code: number | null, stderr: string): void {
     const p = this.handleSegmentBoundary(seg, code, stderr).finally(() => {
       if (this.rotating === p) this.rotating = null;
     });
@@ -264,7 +243,7 @@ export class NativeVideoController {
   }
 
   private async handleSegmentBoundary(
-    seg: ActiveSegment,
+    seg: ActiveVideoSegment,
     code: number | null,
     stderr: string,
   ): Promise<void> {
@@ -274,11 +253,8 @@ export class NativeVideoController {
     const crashed = code !== null && code !== 0;
 
     if (crashed) {
-      const detail = stderr ? `: ${stderr}` : ` (exit ${code})`;
-      this.recordTruncation(
-        "native-video-recorder-exited",
-        `native video recorder exited unexpectedly${detail}.`,
-      );
+      const crash = formatRecorderCrashTruncation(code, stderr);
+      this.recordTruncation(crash.code, crash.reason);
     }
 
     await this.finalizeSegment(seg, endedAt, crashed);
@@ -302,10 +278,8 @@ export class NativeVideoController {
       try {
         await this.startSegment(seg.index + 1);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const errCode =
-          err instanceof NativeVideoRefusalError ? err.code : "native-video-segment-start-failed";
-        this.stopAfterNaturalBoundary(errCode, msg);
+        const failure = formatSegmentStartError(err);
+        this.stopAfterNaturalBoundary(failure.code, failure.reason);
       }
       return;
     }
@@ -313,64 +287,22 @@ export class NativeVideoController {
     this.disposed = true;
     this.stopping = true;
     this.finalized = true;
-    this.clearTimers();
+    clearNativeVideoTimers(this.timers);
     this.syncState();
   }
 
-  /** Re-verify the physical Android G5 foreground fence before pulling a stopped
-   *  segment. Returns true when the segment is tainted and must be discarded
-   *  instead of pulled into `$BROWX_WORKSPACE`. */
-  private async isForegroundBreachedBeforePull(): Promise<boolean> {
-    if (this.truncatedCode === "android-device-foreground-not-allowed") return true;
-    if (!this.source.checkForeground) return false;
-    try {
-      const fg = await this.source.checkForeground();
-      if (!fg.allowed) {
-        this.recordTruncation(fg.code, fg.reason);
-        return true;
-      }
-      return false;
-    } catch {
-      this.recordTruncation(
-        "android-device-foreground-not-allowed",
-        "could not verify foreground app on the physical device; segment discarded.",
-      );
-      return true;
-    }
-  }
-
-  private async pullOrDiscardRemoteSegment(seg: ActiveSegment): Promise<boolean> {
-    if (this.source.kind !== "segmented-pull" || !seg.remotePath) return true;
-    try {
-      if (await this.isForegroundBreachedBeforePull()) {
-        unlinkLocalQuiet(seg.localPath);
-        return false;
-      }
-      const safeLocal = resolveWorkspaceWritePath(
-        this.cfg.workspaceRoot,
-        seg.localPath,
-        "stop_video",
-      );
-      if (this.source.pullSegment) await this.source.pullSegment(seg.remotePath, safeLocal);
-      return true;
-    } catch (err) {
-      unlinkLocalQuiet(seg.localPath);
-      const msg = err instanceof Error ? err.message : String(err);
-      this.recordTruncation("native-video-pull-failed", `failed to pull segment: ${msg}`);
-      return false;
-    } finally {
-      if (this.source.removeRemoteSegment) {
-        await this.source.removeRemoteSegment(seg.remotePath).catch(() => undefined);
-      }
-    }
-  }
-
   private async finalizeSegment(
-    seg: ActiveSegment,
+    seg: ActiveVideoSegment,
     endedAt: number,
     markTruncated: boolean,
   ): Promise<void> {
-    const kept = await this.pullOrDiscardRemoteSegment(seg);
+    const kept = await pullOrDiscardNativeSegment({
+      source: this.source,
+      workspaceRoot: this.cfg.workspaceRoot,
+      seg,
+      currentTruncatedCode: this.truncatedCode,
+      onTruncate: (code, reason) => this.recordTruncation(code, reason),
+    });
     if (!kept || !existsSync(seg.localPath)) {
       if (kept && !existsSync(seg.localPath)) {
         this.recordTruncation(
@@ -407,13 +339,8 @@ export class NativeVideoController {
     this.disposed = true;
     this.stopping = true;
     this.finalized = true;
-    this.clearTimers();
-    const last = this.segments.at(-1);
-    if (last && !last.truncated) {
-      last.truncated = true;
-      last.truncatedCode = this.truncatedCode;
-      last.truncatedReason = this.truncatedReason;
-    }
+    clearNativeVideoTimers(this.timers);
+    markLastSegmentTruncated(this.segments, this.truncatedCode, this.truncatedReason);
     this.syncState();
   }
 
@@ -425,66 +352,19 @@ export class NativeVideoController {
   }
 
   private armWatchers(): void {
-    this.clearTimers();
-    this.durationTimer = setTimeout(() => {
-      this.durationTimer = null;
-      if (this.disposed || this.stopping) return;
-      void this.stop({
-        code: "native-video-time-cap",
-        reason: `recording reached the ${formatDurationCap(this.maxDurationMs)} duration cap.`,
-      });
-    }, this.maxDurationMs);
-    this.durationTimer.unref();
-
-    if (this.source.checkForeground) this.armForegroundPoll(this.source.checkForeground);
-    if (this.source.kind === "direct-file") this.armDirectSizePoll();
-  }
-
-  private armForegroundPoll(checkFg: NonNullable<NativeVideoSource["checkForeground"]>): void {
-    this.fgPollTimer = setInterval(() => {
-      if (this.disposed || this.stopping || this.fgCheckInFlight) return;
-      this.fgCheckInFlight = true;
-      void checkFg()
-        .then((res) => {
-          if (!res.allowed && !this.disposed && !this.stopping) {
-            void this.stop({ code: res.code, reason: res.reason });
-          }
-        })
-        .catch(() => {
-          if (!this.disposed && !this.stopping) {
-            void this.stop({
-              code: "android-device-foreground-not-allowed",
-              reason: "could not verify foreground app on the physical device; recording stopped.",
-            });
-          }
-        })
-        .finally(() => {
-          this.fgCheckInFlight = false;
-        });
-    }, this.foregroundPollMs);
-    this.fgPollTimer.unref();
-  }
-
-  private armDirectSizePoll(): void {
-    this.sizePollTimer = setInterval(() => {
-      if (this.disposed || this.stopping || !this.activeSegment) return;
-      if (fileSizeOrZero(this.activeSegment.localPath) >= this.maxTotalBytes) {
-        void this.stop({
-          code: "native-video-size-cap",
-          reason: `recording reached the ${formatByteCap(this.maxTotalBytes)} total size cap.`,
-        });
-      }
-    }, this.sizePollMs);
-    this.sizePollTimer.unref();
-  }
-
-  private clearTimers(): void {
-    if (this.durationTimer) clearTimeout(this.durationTimer);
-    if (this.fgPollTimer) clearInterval(this.fgPollTimer);
-    if (this.sizePollTimer) clearInterval(this.sizePollTimer);
-    this.durationTimer = null;
-    this.fgPollTimer = null;
-    this.sizePollTimer = null;
+    armNativeVideoWatchers({
+      timers: this.timers,
+      source: this.source,
+      maxDurationMs: this.maxDurationMs,
+      maxTotalBytes: this.maxTotalBytes,
+      foregroundPollMs: this.foregroundPollMs,
+      sizePollMs: this.sizePollMs,
+      isStopped: () => this.disposed || this.stopping,
+      getActiveLocalPath: () => this.activeSegment?.localPath ?? null,
+      onStop: (truncate) => {
+        void this.stop(truncate);
+      },
+    });
   }
 
   private syncState(): void {

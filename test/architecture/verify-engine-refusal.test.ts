@@ -84,13 +84,13 @@ function session(kind: EngineKind, withElement: boolean): BrowserSession {
     mode: "managed" as const,
     ownsBrowser: true,
     engine: kind,
-    page: () => {
+    playwright: () => {
       // The safari shape: present-but-throwing, exactly what RFC 0004 named an
       // L5 violation and what the handlers used to catch into a `failure`. It
       // stays present-and-throwing here precisely so the gate has something to
       // leak if it ever stops firing first.
       if (!page) throw new Error(`${kind}-no-playwright-page`);
-      return page;
+      return { page, context: {} as never };
     },
     close: async () => {},
   };

@@ -6,10 +6,15 @@
 // up a real Chromium.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { writeFileSync, mkdirSync, rmSync, existsSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { dropFiles, dropFilesPageScript, type DropPayload } from "./drop-files.js";
+import {
+  DROP_FILES_MAX_FILES,
+  dropFiles,
+  dropFilesPageScript,
+  type DropPayload,
+} from "./drop-files.js";
 
 const WS = join(tmpdir(), "browx-drop-files-test");
 
@@ -113,6 +118,109 @@ describe("drop_files — Node-side argument handling", () => {
         files: [{ path: "../../etc/passwd" }],
       }),
     ).rejects.toThrow(/inside \$BROWX_WORKSPACE/);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects a symlink file path inside the workspace",
+    async () => {
+      const { page, refs } = fakePage();
+      writeFileSync(join(WS, "real.txt"), "abc", "utf8");
+      symlinkSync(join(WS, "real.txt"), join(WS, "link.txt"));
+      await expect(
+        dropFiles(page as never, refs as never, WS, {
+          target: { selector: "#zone" },
+          files: [{ path: "link.txt" }],
+        }),
+      ).rejects.toThrow(/symbolic link/);
+    },
+  );
+
+  it("rejects more than DROP_FILES_MAX_FILES entries", async () => {
+    const { page, refs } = fakePage();
+    const tooMany = Array.from({ length: DROP_FILES_MAX_FILES + 1 }, (_, i) => ({
+      contents: "AA==",
+      name: `f${i}.bin`,
+    }));
+    await expect(
+      dropFiles(page as never, refs as never, WS, {
+        target: { selector: "#zone" },
+        files: tooMany,
+      }),
+    ).rejects.toThrow(/cannot contain more than 64 entries/);
+  });
+
+  it("rejects non-regular files (directories) before reading", async () => {
+    const dir = join(WS, "subdir");
+    mkdirSync(dir, { recursive: true });
+    const { page, refs } = fakePage();
+    await expect(
+      dropFiles(page as never, refs as never, WS, {
+        target: { selector: "#zone" },
+        files: [{ path: "subdir" }],
+      }),
+    ).rejects.toThrow(/must be a regular file/);
+  });
+
+  it("enforces per-file and cumulative byte limits on both path and contents entries", async () => {
+    writeFileSync(join(WS, "six.bin"), "123456");
+    writeFileSync(join(WS, "seven.bin"), "1234567");
+    const { page, refs } = fakePage();
+
+    // Per-file path cap
+    await expect(
+      dropFiles(
+        page as never,
+        refs as never,
+        WS,
+        { target: { selector: "#zone" }, files: [{ path: "seven.bin" }] },
+        6,
+      ),
+    ).rejects.toThrow(/per-file limit/);
+
+    // Cumulative cap across two path files (6 + 6 > 10)
+    await expect(
+      dropFiles(
+        page as never,
+        refs as never,
+        WS,
+        {
+          target: { selector: "#zone" },
+          files: [{ path: "six.bin" }, { path: "six.bin" }],
+        },
+        10,
+      ),
+    ).rejects.toThrow(/cumulative limit/);
+
+    // Per-file inline contents cap
+    await expect(
+      dropFiles(
+        page as never,
+        refs as never,
+        WS,
+        {
+          target: { selector: "#zone" },
+          files: [{ contents: Buffer.from("1234567").toString("base64"), name: "big.bin" }],
+        },
+        6,
+      ),
+    ).rejects.toThrow(/per-file limit/);
+
+    // Cumulative inline contents cap
+    await expect(
+      dropFiles(
+        page as never,
+        refs as never,
+        WS,
+        {
+          target: { selector: "#zone" },
+          files: [
+            { contents: Buffer.from("123456").toString("base64"), name: "a.bin" },
+            { contents: Buffer.from("123456").toString("base64"), name: "b.bin" },
+          ],
+        },
+        10,
+      ),
+    ).rejects.toThrow(/cumulative limit/);
   });
 });
 

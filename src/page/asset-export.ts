@@ -20,12 +20,18 @@
 //   - **No new capability.** Reuses `file-io` (same as `upload_file` /
 //     `downloads_capture` / `download_get`).
 
-import { mkdirSync, writeFileSync, statSync } from "node:fs";
+import { writeFileSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { CDPSession, Page } from "playwright-core";
 import type { SessionNetworkRing, NetworkEntry } from "./network.js";
 import { testBounded } from "../util/bounded-regex.js";
 import { log } from "../util/logging.js";
+import {
+  ensurePrivateDir,
+  PRIVATE_FILE_MODE,
+  tightenMode,
+  writePrivateFile,
+} from "../util/private-write.js";
 import { filenameFromUrl, resolveCollision, timestampForDir } from "./asset-export-naming.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
 
@@ -323,7 +329,9 @@ function writeAssetFile(
       return { ok: false, warning: err instanceof Error ? err.message : String(err) };
     }
     try {
-      writeFileSync(path, bytes, { flag: "wx" });
+      // Exclusive create under $BROWX_WORKSPACE (`intoDir`) with owner-only mode.
+      writeFileSync(path, bytes, { flag: "wx", mode: PRIVATE_FILE_MODE });
+      tightenMode(path, PRIVATE_FILE_MODE);
       return { ok: true, name, path };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "EEXIST") continue;
@@ -416,7 +424,7 @@ export async function assetExport(
   // `intoDir` is workspace-rooted by construction: `resolveAssetExportDir`
   // resolves it inside `workspaceRoot` ($BROWX_WORKSPACE) and rejects any escape.
   // Every write below is under this dir, never cwd.
-  mkdirSync(intoDir, { recursive: true });
+  ensurePrivateDir(intoDir);
 
   const all = deps.buffer.iter();
   const totalCount = all.length;
@@ -459,7 +467,7 @@ export async function assetExport(
   // construction — see `resolveAssetExportDir` above.
   try {
     const manifestPath = join(intoDir, "_manifest.json");
-    writeFileSync(manifestPath, JSON.stringify({ intoDir, manifest }, null, 2));
+    writePrivateFile(manifestPath, JSON.stringify({ intoDir, manifest }, null, 2));
   } catch (err) {
     log.warn("asset_export: writing _manifest.json failed", {
       error: err instanceof Error ? err.message : String(err),
