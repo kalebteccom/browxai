@@ -3,7 +3,7 @@
 
 import { randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
-import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, relative, sep } from "node:path";
 import type { NativeSessionHandle } from "../engine/native-types.js";
 import { ensurePrivateDir } from "../util/private-write.js";
 import {
@@ -160,9 +160,6 @@ export function resolveNativePullDestPath(
     : join(".downloads", sessionId, suggestedFilename);
 
   const absPath = resolveWorkspaceWriteFilePath(workspaceRoot, candidate, "app_file_pull");
-  if (absPath === resolve(workspaceRoot)) {
-    throw new Error("app_file_pull: destination must name a file, not the workspace root.");
-  }
   assertNotExistingDir(
     absPath,
     `app_file_pull: destination "${candidate}" is an existing directory.`,

@@ -125,7 +125,7 @@ export const DEVICE_EMU_PAGE_SCRIPT = `(() => {
 
   function safeFilters(f) {
     // Defensive clone — page may pass non-serialisable garbage (BigInt,
-    // function, circular). Strip Object.prototype so toJSON cannot spoof api.
+    // function, circular). Strip Object.prototype so toJSON cannot alter api.
     try { return toNullProto(origJsonParse(origJsonStringify(f))); } catch (_) { return null; }
   }
 

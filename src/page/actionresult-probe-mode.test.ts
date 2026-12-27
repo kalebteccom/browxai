@@ -314,7 +314,7 @@ describe("ActionResult element probe capture mode (mode:none, policy raise, toke
       ],
     };
     const allowedCtx = makeCtx({});
-    allowedCtx.snapshot = { a11yTree: async () => tokenTree };
+    allowedCtx.snapshot = { a11yTree: async () => tokenTree as never };
     const allowed = await runInActionWindow(
       allowedCtx,
       { type: "click", ref: "e9" },
@@ -327,7 +327,7 @@ describe("ActionResult element probe capture mode (mode:none, policy raise, toke
     expect(JSON.stringify(allowed)).not.toContain("cfat_");
 
     const raisedCtx = makeCtx({ permissionRaised: true });
-    raisedCtx.snapshot = { a11yTree: async () => tokenTree };
+    raisedCtx.snapshot = { a11yTree: async () => tokenTree as never };
     const raised = await runInActionWindow(
       raisedCtx,
       { type: "click", ref: "e9" },

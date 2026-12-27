@@ -32,7 +32,6 @@ function makeGate(enabled: Set<string>): GateHost["gateCheck"] {
     const missing = required.filter((c) => !enabled.has(c));
     if (missing.length === 0) return null;
     return {
-      isError: true,
       content: [
         {
           type: "text",

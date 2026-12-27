@@ -175,11 +175,7 @@ export async function runInActionWindow(
   return finalizeActionResult({ ctx, descriptor, opts, shaped, policy, elementProbe, warnings });
 }
 
-function finalizeWarnings(
-  warnings: string[],
-  ctx: ActionContext,
-  policyRaised: boolean,
-): string[] {
+function finalizeWarnings(warnings: string[], ctx: ActionContext, policyRaised: boolean): string[] {
   const secrets = ctx.secrets;
   const out: string[] = [];
   for (const w of warnings) {

@@ -95,7 +95,7 @@ export const NOTIFICATION_PAGE_SCRIPT = `(() => {
   // single non-writable, non-configurable updater seals the per-state token on
   // first call from notification-attach.ts and authenticates every later call.
   // Page JS cannot flip window.__browx_notification_sync_decision = "allow"
-  // to bypass deny/raise.
+  // to skip policy handling.
   var syncDecision = "deny";
   var syncToken = null;
   var syncSealed = false;

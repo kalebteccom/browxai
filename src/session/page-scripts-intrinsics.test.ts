@@ -72,15 +72,16 @@ describe("SHARED_WORKER_SCRIPT", () => {
 
   it("coerces URL once for single toString() evaluation and fails closed on throw", () => {
     const { ctx, constructed } = runSharedWorkerScript();
-    (ctx as Record<string, unknown>).evil = {
+    const evil = {
       calls: 0,
-      toString() {
-        this.calls += 1;
-        return this.calls === 1 ? "https://ok.example/w.js" : "blob:https://evil.example/x";
+      toString(): string {
+        evil.calls += 1;
+        return evil.calls === 1 ? "https://ok.example/w.js" : "blob:https://evil.example/x";
       },
     };
+    (ctx as Record<string, unknown>).evil = evil;
     vm.runInContext("new SharedWorker(evil);", ctx);
-    expect((ctx as Record<string, unknown> & { evil: { calls: number } }).evil.calls).toBe(1);
+    expect(evil.calls).toBe(1);
     expect(constructed).toEqual([{ url: "https://ok.example/w.js", options: undefined }]);
 
     (ctx as Record<string, unknown>).throwing = {
@@ -106,9 +107,9 @@ describe("SHARED_WORKER_SCRIPT", () => {
       `,
       ctx,
     );
-    expect(() =>
-      vm.runInContext('new SharedWorker("filesystem:https://evil/x.js");', ctx),
-    ).toThrow(/egress-guard/);
+    expect(() => vm.runInContext('new SharedWorker("filesystem:https://evil/x.js");', ctx)).toThrow(
+      /egress-guard/,
+    );
     expect(constructed).toHaveLength(0);
   });
 
@@ -674,7 +675,7 @@ describe("PERMISSION_PAGE_SCRIPT", () => {
     expect((passedArgs[1] as { video: unknown; audio: unknown }).video).toEqual({ width: 640 });
     expect((passedArgs[1] as { video: unknown; audio: unknown }).audio).toBe(false);
 
-    // Clipboard still succeeds despite tampered Function.prototype.apply.
+    // Clipboard still succeeds despite overridden Function.prototype.apply.
     await expect(vm.runInContext("navigator.clipboard.readText();", ctx)).resolves.toBe("hello");
 
     // watchMap is closure-private, not attached on geo.
@@ -718,7 +719,7 @@ describe("NOTIFICATION_PAGE_SCRIPT", () => {
     const { ctx, windowObj } = runNotificationScript(async () => "allow");
     expect(() => vm.runInContext('new window.Notification("hi");', ctx)).toThrow(/denied/);
 
-    // Attempt to tamper with sync decision and Notification global.
+    // Attempt to override sync decision and Notification global.
     vm.runInContext(
       'try { window.__browx_notification_sync_decision = "allow"; } catch (_) {}',
       ctx,

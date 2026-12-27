@@ -470,7 +470,7 @@ describe("HAR replay with the default capability set", () => {
   const session = "ks-har-replay";
 
   beforeAll(async () => {
-    server = await boot();
+    server = await boot("read,navigation,action,human,file-io");
     call = callerFor(server);
   }, KEYSTONE_TIMEOUT);
 
@@ -506,7 +506,7 @@ describe("HAR replay with eval enabled", () => {
   const session = "ks-har-replay-eval";
 
   beforeAll(async () => {
-    server = await boot("read,navigation,action,human,eval");
+    server = await boot("read,navigation,action,human,eval,file-io");
     call = callerFor(server);
   }, KEYSTONE_TIMEOUT);
 

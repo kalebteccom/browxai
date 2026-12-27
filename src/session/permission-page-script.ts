@@ -153,7 +153,7 @@ export const PERMISSION_PAGE_SCRIPT = `(() => {
     try { defineProp(target, name, dataDesc(fn, false, false, true)); } catch (_) {}
   }
 
-  // Fail closed ("deny") if the binding was missing at init, deleted/tampered,
+  // Fail closed ("deny") if the binding was missing at init, deleted or overwritten,
   // throws synchronously, returns a non-Promise, or rejects asynchronously.
   function check(permission) {
     if (typeof origCheck !== "function") return pResolve("deny");

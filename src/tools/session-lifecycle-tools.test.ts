@@ -305,13 +305,20 @@ describe("open_session — HAR replay scope", () => {
   }
 
   it("passes data without eval", async () => {
-    const { handler, specs } = captureSpec(["read", "navigation", "action", "human"]);
+    const { handler, specs } = captureSpec(["read", "navigation", "action", "human", "file-io"]);
     await handler({ session: "s", mode: "incognito", hars: ["a.har"] });
     expect(specs[0]?.harsFulfils).toBe("data");
   });
 
   it("passes all with eval", async () => {
-    const { handler, specs } = captureSpec(["read", "navigation", "action", "human", "eval"]);
+    const { handler, specs } = captureSpec([
+      "read",
+      "navigation",
+      "action",
+      "human",
+      "eval",
+      "file-io",
+    ]);
     await handler({ session: "s", mode: "incognito", hars: ["a.har"] });
     expect(specs[0]?.harsFulfils).toBe("all");
   });

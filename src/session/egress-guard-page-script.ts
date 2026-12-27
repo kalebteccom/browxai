@@ -12,7 +12,7 @@
  *  and coercion failures). Such a script is never fetched through the network,
  *  so nothing holds the worker until the guard has attached to it, and its
  *  first request could beat the guard. URL is coerced once and resolved via
- *  captured intrinsics to prevent `toString()` TOCTOU and prototype tampering. */
+ *  captured built-ins so repeated reads stay consistent. */
 export const SHARED_WORKER_SCRIPT = `(() => {
   const Original = globalThis.SharedWorker;
   if (typeof Original !== "function" || Original.__browxEgress) return;

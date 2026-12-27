@@ -401,12 +401,14 @@ describe("linear XML scanner and bounds", () => {
   });
 
   it("ignores > inside quoted attribute values and skips prototype keys", () => {
+    // prettier-ignore
     const xml = dump(
       node({
         class: "android.widget.Button",
         text: "A > B",
         constructor: "ignored",
-        "__proto__": "ignored",
+        // Computed, so it is an own key and not the prototype.
+        ["__proto__"]: "ignored",
       }),
     );
     const roots = parseHierarchy(xml);

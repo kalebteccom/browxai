@@ -204,7 +204,7 @@ export function registerStorageArtifactHarVideoTools(
           code: "byob-har-unsupported",
           session: e.id,
           error:
-            "`start_har` is not supported on attached sessions: context-wide HAR capture would record unrelated browser tabs. Open a managed session (open_session({mode:\"persistent\"}) or {mode:\"incognito\"}) to record a HAR.",
+            '`start_har` is not supported on attached sessions: context-wide HAR capture would record unrelated browser tabs. Open a managed session (open_session({mode:"persistent"}) or {mode:"incognito"}) to record a HAR.',
         })
       : null;
 
