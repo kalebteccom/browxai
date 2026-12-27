@@ -1,5 +1,7 @@
 import {
   chmodSync,
+  existsSync,
+  lstatSync,
   mkdtempSync,
   mkdirSync,
   rmSync,
@@ -79,13 +81,28 @@ describe("native-file-verify helpers", () => {
     const bigFile = join(root, "big.bin");
     writeFileSync(bigFile, "0123456789");
     expect(() => verifyPulledLocalFile(root, bigFile, 5)).toThrow(/native-file-too-large/);
+    expect(existsSync(bigFile)).toBe(false);
 
     const link = join(root, "sym.bin");
     symlinkSync(okFile, link);
     expect(() => verifyPulledLocalFile(root, link, 1024)).toThrow(/native-file-symlink-refused/);
+    expect(lstatSync(link, { throwIfNoEntry: false })).toBeUndefined();
+    expect(existsSync(okFile)).toBe(true);
 
     const dir = join(root, "subdir");
     mkdirSync(dir);
     expect(() => verifyPulledLocalFile(root, dir, 1024)).toThrow(/native-file-not-regular/);
+  });
+
+  it("leaves a refused target in place when its parent path leaves the root", () => {
+    const root = makeTempDir();
+    const outside = makeTempDir();
+    const outsideFile = join(outside, "big.bin");
+    writeFileSync(outsideFile, "0123456789");
+    symlinkSync(outside, join(root, "link"));
+    for (const target of [join(root, "link", "big.bin"), outsideFile]) {
+      expect(() => verifyPulledLocalFile(root, target, 5)).toThrow(/native-file-too-large/);
+      expect(existsSync(outsideFile)).toBe(true);
+    }
   });
 });

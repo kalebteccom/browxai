@@ -12,7 +12,7 @@ import {
   realpathSync,
   unlinkSync,
 } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { PRIVATE_FILE_MODE } from "../util/private-write.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
 
@@ -41,8 +41,11 @@ export function assertNotExistingDir(absPath: string, message: string): void {
   }
 }
 
-function tryUnlink(p: string): void {
+/** Delete a refused pull target. A target whose parent path leaves `root`,
+ *  or crosses a symbolic link under it, is left in place. */
+function tryUnlinkUnderRoot(root: string, p: string): void {
   try {
+    assertNoSymlinkSegmentsUnderRoot(root, dirname(p));
     unlinkSync(p);
   } catch {
     /* best-effort */
@@ -89,10 +92,10 @@ export function assertNoSymlinkSegmentsUnderRoot(root: string, absPath: string):
 }
 
 /** Open a pulled file without following symlinks or blocking on FIFOs. */
-function openPulledFd(absPath: string): number {
+function openPulledFd(workspaceRoot: string, absPath: string): number {
   const noFollow = fsConstants.O_NOFOLLOW > 0 ? fsConstants.O_NOFOLLOW : 0;
   if (noFollow === 0 && isDanglingSymlink(absPath)) {
-    tryUnlink(absPath);
+    tryUnlinkUnderRoot(workspaceRoot, absPath);
     throw new Error("native-file-symlink-refused: refused symlink pulled from device.");
   }
   try {
@@ -103,7 +106,7 @@ function openPulledFd(absPath: string): number {
       throw new Error("app_file_pull: pulled file is missing from the workspace destination.");
     }
     if (code === "ELOOP" || (process.platform === "win32" && isDanglingSymlink(absPath))) {
-      tryUnlink(absPath);
+      tryUnlinkUnderRoot(workspaceRoot, absPath);
       throw new Error("native-file-symlink-refused: refused symlink pulled from device.");
     }
     if (code === "EISDIR") {
@@ -122,14 +125,14 @@ export function verifyPulledLocalFile(
   absPath: string,
   maxBytes = NATIVE_FILE_MAX_BYTES,
 ): number {
-  const fd = openPulledFd(absPath);
+  const fd = openPulledFd(workspaceRoot, absPath);
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) {
       throw new Error("native-file-not-regular: pulled target is not a regular file.");
     }
     if (st.size > maxBytes) {
-      tryUnlink(absPath);
+      tryUnlinkUnderRoot(workspaceRoot, absPath);
       throw new Error(
         `native-file-too-large: pulled file is ${st.size} bytes, exceeding the ${maxBytes}-byte limit.`,
       );

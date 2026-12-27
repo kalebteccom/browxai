@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { describe, it, expect } from "vitest";
+import type { A11yNode } from "./a11y-types.js";
 import type { ActionContext } from "./action-context.js";
 import type { ElementProbe, SnapshotMode } from "./actionresult.js";
 import { runInActionWindow } from "./actionresult.js";
@@ -305,16 +306,16 @@ describe("ActionResult element probe capture mode (mode:none, policy raise, toke
   });
 
   it("redacts tokens in snapshotDelta and suppresses snapshotDelta on policy raise", async () => {
-    const tokenTree = {
+    const tokenTree: A11yNode = {
       ref: "e1",
       role: "RootWebArea",
       children: [
-        { ref: "e2", role: "button", name: `Copy ${FAKE_CFUT}` },
-        { ref: "e3", role: "StaticText", name: `Account ${FAKE_CFAT}` },
+        { ref: "e2", role: "button", name: `Copy ${FAKE_CFUT}`, children: [] },
+        { ref: "e3", role: "StaticText", name: `Account ${FAKE_CFAT}`, children: [] },
       ],
     };
     const allowedCtx = makeCtx({});
-    allowedCtx.snapshot = { a11yTree: async () => tokenTree as never };
+    allowedCtx.snapshot = { ...allowedCtx.snapshot, a11yTree: async () => tokenTree };
     const allowed = await runInActionWindow(
       allowedCtx,
       { type: "click", ref: "e9" },
@@ -327,7 +328,7 @@ describe("ActionResult element probe capture mode (mode:none, policy raise, toke
     expect(JSON.stringify(allowed)).not.toContain("cfat_");
 
     const raisedCtx = makeCtx({ permissionRaised: true });
-    raisedCtx.snapshot = { a11yTree: async () => tokenTree as never };
+    raisedCtx.snapshot = { ...raisedCtx.snapshot, a11yTree: async () => tokenTree };
     const raised = await runInActionWindow(
       raisedCtx,
       { type: "click", ref: "e9" },
