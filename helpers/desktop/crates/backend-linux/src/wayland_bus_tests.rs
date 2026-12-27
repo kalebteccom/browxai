@@ -103,7 +103,9 @@ impl FakeBus {
             let header = msg.header();
             let member = header.member().unwrap().to_string();
             let body = msg.body();
-            let _ = self.calls.send(format!("{member}({})", wire_signature(&msg)));
+            let _ = self
+                .calls
+                .send(format!("{member}({})", wire_signature(&msg)));
             let options: HashMap<String, OwnedVariant> = match member.as_str() {
                 "Hello" => {
                     self.send(Message::method_return(&header).build(&CLIENT_NAME));
