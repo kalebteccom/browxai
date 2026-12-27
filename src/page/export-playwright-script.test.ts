@@ -139,7 +139,7 @@ describe("export_playwright_script — lowering", () => {
       ts: 0,
     });
     expect(waitText.lines).toEqual([
-      `await page.getByText("Done").first().waitFor({ state: "visible" });`,
+      `await page.getByText("Done").filter({ visible: true }).first().waitFor({ state: "visible" });`,
     ]);
 
     const waitTarget = lowerStep({

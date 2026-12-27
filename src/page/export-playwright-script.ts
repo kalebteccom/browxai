@@ -248,7 +248,7 @@ function lowerWaitFor(step: RecordedActionStep, value: string): LoweredStep {
   if (value.startsWith("text:")) {
     const text = value.slice("text:".length);
     return handledLines([
-      `await page.getByText(${jsString(text)}).first().waitFor({ state: "visible" });`,
+      `await page.getByText(${jsString(text)}).filter({ visible: true }).first().waitFor({ state: "visible" });`,
     ]);
   }
   return targeted(step, (loc) => [`await ${loc}.waitFor({ state: "visible" });`]);

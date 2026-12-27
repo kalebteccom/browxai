@@ -13,6 +13,7 @@ import type { BrowserSession } from "../session/types.js";
 import { resolveCapabilities } from "../util/capabilities.js";
 import { ConfigStore } from "../util/config-store.js";
 import { resolveWorkspace } from "../util/workspace.js";
+import { buildOpenSessionResultFields } from "./session-lifecycle-format.js";
 import { buildSessionRegistry } from "./session-registry.js";
 
 const ENGINE = "synthetic-har-browser" as EngineKind;
@@ -123,5 +124,66 @@ describe("open_session({har}) whose wiring fails", () => {
     const text = readFileSync(join(workspace.root, "run.har"), "utf8");
     expect(text).toContain("https://a.test/");
     expect(text).not.toContain("abc123");
+  });
+});
+
+const ATTACH_ENGINE = "synthetic-har-attach" as EngineKind;
+
+if (!hasEngine(ATTACH_ENGINE)) {
+  const context = {
+    routeFromHAR: async () => void calls.push("routeFromHAR"),
+    route: async () => void calls.push("route"),
+  };
+  registerEngine({
+    kind: ATTACH_ENGINE,
+    capabilities: {
+      engine: ATTACH_ENGINE,
+      subInterfaces: new Set(["lifecycle", "navigation", "snapshot", "input", "page"]),
+      deep: false,
+    },
+    makeAdapter: async () =>
+      ({
+        ...fakeSession(),
+        engine: ATTACH_ENGINE,
+        page: () => ({ context: () => context }),
+      }) as unknown as BrowserSession,
+    makeSubstrates: () => stubSubstrates(),
+    postWire: async () => undefined,
+  });
+}
+
+describe("open_session({hars}) on an attached session", () => {
+  async function open(mode: "attached" | "incognito") {
+    const workspace = resolveWorkspace({ BROWX_WORKSPACE: ws });
+    const configStore = new ConfigStore(workspace.root);
+    const registry = buildSessionRegistry({
+      opts: { headless: true, attachCdp: "http://127.0.0.1:9222" },
+      resolvedConfig: configStore.resolve(),
+      configStore,
+      caps: resolveCapabilities({
+        BROWX_CAPABILITIES: "read,navigation,action,human,byob-attach",
+      }),
+      workspace,
+      serverEngine: ATTACH_ENGINE,
+      serverDefaultMode: "persistent",
+    });
+    const hars = [join(workspace.root, "a.har")];
+    writeFileSync(hars[0]!, RAW);
+    const entry = await registry.get("s", { mode, hars: ["a.har"] });
+    return buildOpenSessionResultFields(entry, hars, "data");
+  }
+
+  it("installs no replay route and says so in the result", async () => {
+    const fields = await open("attached");
+    expect(calls).toEqual([]);
+    expect(fields).not.toHaveProperty("harsReplay");
+    expect(fields.warnings).toEqual([expect.stringContaining("ignoring `hars`")]);
+  });
+
+  it("still replays on a session browxai created", async () => {
+    const fields = await open("incognito");
+    expect(calls).toEqual(["routeFromHAR", "route"]);
+    expect(fields.harsReplay).toBe(1);
+    expect(fields).not.toHaveProperty("warnings");
   });
 });

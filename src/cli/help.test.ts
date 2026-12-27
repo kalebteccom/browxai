@@ -144,7 +144,8 @@ describe("subcommand usage registry", () => {
     }
     expect(usageFor("call")).toMatch(/process listings/);
     for (const name of ["tools", "call", "bridge"]) {
-      expect(usageFor(name), name).toContain("\\\\.\\pipe\\browxai");
+      expect(usageFor(name), name).toContain("Windows: not available yet");
+      expect(usageFor(name), name).not.toContain("\\\\.\\pipe");
     }
   });
 

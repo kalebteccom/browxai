@@ -17,11 +17,16 @@
 // `./doctor-plugins.js`, `./cli.test.ts`, and other callers keep importing them
 // from `./cli.js` unchanged.
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { resolveWorkspace } from "../util/workspace.js";
 import { pluginPaths, type PluginPaths } from "./resolver.js";
 import { registerPluginCommand, pluginCommandFor } from "./command-registry.js";
+import {
+  readPluginsJson,
+  UnusableDeclarationError,
+  writePluginsJson,
+} from "./declaration-store.js";
 import { parseFileSpec } from "./file-spec.js";
 import { runPluginInit } from "./init-command.js";
 import { inspectLock, type LockFile, readLock, writeLock } from "./lock-store.js";
@@ -39,40 +44,6 @@ export { NO_PACKAGE_MANAGER_ERROR, detectPackageManager, pmArgs } from "./pm-run
 
 const RESTART_NOTICE =
   "Server restart required: plugins are loaded once, when the server starts, so a change only takes effect after a fresh `browxai` start.";
-
-function readPluginsJson(paths: PluginPaths): {
-  plugins: Record<string, { enabled?: boolean; trust?: string }>;
-} {
-  if (!existsSync(paths.declarationFile)) return { plugins: {} };
-  try {
-    const raw = JSON.parse(readFileSync(paths.declarationFile, "utf8")) as unknown;
-    if (raw && typeof raw === "object" && raw !== null) {
-      const r = raw as { plugins?: unknown };
-      if (Array.isArray(r.plugins)) {
-        // Normalise array → object form.
-        const obj: Record<string, { enabled?: boolean; trust?: string }> = {};
-        for (const n of r.plugins) {
-          if (typeof n === "string") obj[n] = { enabled: true };
-        }
-        return { plugins: obj };
-      }
-      if (r.plugins && typeof r.plugins === "object") {
-        return { plugins: r.plugins as Record<string, { enabled?: boolean; trust?: string }> };
-      }
-    }
-  } catch {
-    /* fall through */
-  }
-  return { plugins: {} };
-}
-
-function writePluginsJson(
-  paths: PluginPaths,
-  data: { plugins: Record<string, { enabled?: boolean; trust?: string }> },
-): void {
-  mkdirSync(paths.root, { recursive: true });
-  writeFileSync(paths.declarationFile, JSON.stringify(data, null, 2) + "\n", "utf8");
-}
 
 /** Resolve the plugin name a registry `add` spec installs: strip a trailing
  *  `@<version>` range. (`file:` specs read the name from the directory's own
@@ -164,6 +135,8 @@ async function cmdInstall(
     return 1;
   }
   if (!lockIsUsable(paths)) return 1;
+  // Refuse an unusable plugins.json before the package manager changes anything.
+  readPluginsJson(paths);
   const spec = file ? file.spec : requested;
   process.stderr.write(`browxai plugin: installing "${spec}" into ${paths.installDir}\n`);
   const code = await runPm(paths, "add", spec);
@@ -196,6 +169,7 @@ async function cmdRemove(name: string): Promise<number> {
   const ws = resolveWorkspace();
   const paths = pluginPaths(ws.root);
   if (!lockIsUsable(paths)) return 1;
+  readPluginsJson(paths);
   process.stderr.write(`browxai plugin: removing "${name}"\n`);
   const code = await runPm(paths, "remove", name);
   if (code !== 0) {
@@ -418,7 +392,13 @@ export async function runPlugin(args: ReadonlyArray<string>, cwd?: string): Prom
   }
   const handler = pluginCommandFor(sub);
   if (handler) {
-    return handler(rest, cwd);
+    try {
+      return await handler(rest, cwd);
+    } catch (err) {
+      if (!(err instanceof UnusableDeclarationError)) throw err;
+      process.stderr.write(`browxai plugin: ${err.message}\n`);
+      return 1;
+    }
   }
   process.stderr.write(`browxai plugin: unknown subcommand "${sub}"\n`);
   help();

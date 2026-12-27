@@ -15,8 +15,7 @@ had a recorded run. Treat everything below as implemented and not yet verified
 on a real machine.
 
 The Windows entries `browxai init` writes, the six Windows findings in
-`browxai doctor` and the QA smoke runner are in the repository after 0.31.0 and
-ship with the next release.
+`browxai doctor` and the QA smoke runner shipped in 0.32.0.
 
 ## What works and what does not
 

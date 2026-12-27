@@ -75,6 +75,8 @@ export interface SessionCore {
   mode: SessionMode;
   session: BrowserSession;
   openedAt: number;
+  /** What the open left out, for the `open_session` result's `warnings`. */
+  openWarnings?: readonly string[];
   /** epoch ms of the last `get()` or completed tool call for this id - drives
    *  idle-age reaping (`close_sessions({ idleMs })`) at multi-agent scale. */
   lastActivityAt: number;

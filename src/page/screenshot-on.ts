@@ -46,6 +46,8 @@ export interface ScreenshotOnArgs {
   intoDir: string;
   /** `"png"` (default) or `"jpeg"`. */
   format?: "png" | "jpeg";
+  /** Aborting ends the window: session closed or request cancelled. */
+  signal?: AbortSignal;
 }
 
 export interface ScreenshotOnResult {
@@ -121,6 +123,8 @@ interface OnWindowState {
   snap: SnapFn;
   clock: OnClock;
   trigger: string;
+  /** Session closed, request cancelled or deadline reached. */
+  signal?: AbortSignal;
   /** End the window early (cancel timer + resolve). */
   endWindow: () => void;
 }
@@ -129,7 +133,7 @@ interface OnWindowState {
  *  (a single screenshot per state is the useful unit), ends the window on the
  *  per-window cap, else fires a fire-and-forget snap that writes the PNG. */
 function onScreenshotFire(st: OnWindowState): void {
-  if (st.capHit || st.snapping) return;
+  if (st.capHit || st.snapping || st.signal?.aborted) return;
   if (st.paths.length >= MAX_TRIGGERS_PER_WINDOW) {
     st.capHit = true;
     st.warnings.push(
@@ -142,6 +146,7 @@ function onScreenshotFire(st: OnWindowState): void {
   const t = st.clock.now();
   st.snap()
     .then((buf) => {
+      if (st.signal?.aborted) return;
       const ts = t - st.tStart;
       const name = `${String(st.i++).padStart(4, "0")}-${ts}.${st.ext}`;
       // $BROWX_WORKSPACE-rooted by construction (resolveWorkspacePath in caller).
@@ -158,6 +163,48 @@ function onScreenshotFire(st: OnWindowState): void {
     .finally(() => {
       st.snapping = false;
     });
+}
+
+/** Keep the trigger subscribed until the window ends or `st.signal` aborts.
+ *  Either way the listeners and the timer are released. */
+async function observeWindow(
+  source: TriggerSource,
+  trigger: Trigger,
+  st: OnWindowState,
+  windowDone: Promise<void>,
+  cancelTimer: () => void,
+): Promise<void> {
+  let dispose: () => void = () => undefined;
+  const onAbort = () => st.endWindow();
+  st.signal?.addEventListener("abort", onAbort, { once: true });
+  if (st.signal?.aborted) st.endWindow();
+  try {
+    if (!st.signal?.aborted) dispose = source.subscribe(trigger, () => onScreenshotFire(st));
+    await windowDone;
+  } finally {
+    st.signal?.removeEventListener("abort", onAbort);
+    dispose();
+    cancelTimer();
+  }
+}
+
+/** A snap may still be in flight when the timer fires: drain briefly so the
+ *  final capture lands. Bounded so a wedged snap can't extend the window; the
+ *  outer `withDeadline` is the ultimate ceiling. An aborted window does not wait. */
+async function drainLastSnap(st: OnWindowState): Promise<void> {
+  if (st.signal?.aborted) {
+    st.warnings.push("screenshot_on aborted: session closed or deadline reached");
+    return;
+  }
+  const drainDeadline = st.clock.now() + 250; // cap: 250ms of 10ms waits
+  while (st.snapping && st.clock.now() < drainDeadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  if (st.snapping) {
+    st.warnings.push(
+      `screenshot_on: final capture did not settle within 250ms drain window — result may omit one frame`,
+    );
+  }
 }
 
 export async function runScreenshotOn(
@@ -202,32 +249,15 @@ export async function runScreenshotOn(
     snap,
     clock,
     trigger: args.trigger,
+    signal: args.signal,
     endWindow: () => {
       cancelTimer();
       resolveWindow();
     },
   };
 
-  const dispose = source.subscribe(args.trigger, () => onScreenshotFire(st));
-  try {
-    await windowDone;
-  } finally {
-    dispose();
-    cancelTimer();
-  }
-
-  // A snap may still be in flight when the timer fires — drain briefly so the
-  // final capture lands. Bounded so a wedged snap can't extend the window; the
-  // outer `withDeadline` is the ultimate ceiling.
-  const drainDeadline = clock.now() + 250;
-  while (st.snapping && clock.now() < drainDeadline) {
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  if (st.snapping) {
-    warnings.push(
-      `screenshot_on: final capture did not settle within 250ms drain window — result may omit one frame`,
-    );
-  }
+  await observeWindow(source, args.trigger, st, windowDone, cancelTimer);
+  await drainLastSnap(st);
 
   return {
     intoDir: resolvePath(resolvedDir),

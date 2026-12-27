@@ -76,10 +76,10 @@ export function buildOpenSessionResultFields(
         },
       }
     : {};
-  const replayField = hars && hars.length ? { harsReplay: hars.length, fulfils: harsFulfils } : {};
-  const openWarnings = e.session.desktop?.()?.openWarnings;
-  const warningsField =
-    openWarnings && openWarnings.length > 0 ? { warnings: [...openWarnings] } : {};
+  const replayed = e.mode === "attached" ? 0 : (hars?.length ?? 0);
+  const replayField = replayed ? { harsReplay: replayed, fulfils: harsFulfils } : {};
+  const openWarnings = [...(e.openWarnings ?? []), ...(e.session.desktop?.()?.openWarnings ?? [])];
+  const warningsField = openWarnings.length > 0 ? { warnings: openWarnings } : {};
   return {
     ...harField,
     ...replayField,

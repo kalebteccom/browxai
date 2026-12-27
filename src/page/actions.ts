@@ -55,11 +55,15 @@ import type {
   GoBackArgs,
   GoForwardArgs,
 } from "./actions-types.js";
+import { blockedClickCause, refuseDisabled } from "./actions-click-block.js";
 
 // aligned with the anti-wedge default (5s). Inner Playwright ops use
 // the per-call `deadlineMs` when provided so a raised `timeoutMs` is honoured
 // by the inner op too (not just the outer race in runInActionWindow).
 const DEFAULT_TIMEOUT_MS = 5_000;
+
+const ACTIONABILITY_TIMEOUT =
+  /Timeout|exceeded|element is not stable|element is not visible|element is outside of the viewport|element is not enabled|intercepts pointer events|did not receive/i;
 
 export async function click(ctx: ActionContext, args: ClickArgs): Promise<ActionResult> {
   const descriptor: DispatchedAction = { type: "click", ...targetDescriptor(args.target) };
@@ -132,16 +136,15 @@ export async function click(ctx: ActionContext, args: ClickArgs): Promise<Action
       await resolved.loc.click({ timeout: actionabilityMs, button: args.button });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      const isActionabilityTimeout =
-        /Timeout|exceeded|element is not stable|element is not visible|element is outside of the viewport|element is not enabled|intercepts pointer events|did not receive/i.test(
-          msg,
-        );
-      if (!isActionabilityTimeout) throw e;
+      if (!ACTIONABILITY_TIMEOUT.test(msg)) throw e;
+      const blocked = blockedClickCause(msg);
+      if (blocked) throw new Error(blocked, { cause: e });
       // Auto-recovery: the actionability check timed out. Try once with
       // `force: true` — common on busy SPAs (perpetual rAF / WS keepalives /
       // re-renders) where the stability check thrashes forever but the
       // element IS clickable. Surface the recovery via an extra warning so
       // the caller doesn't silently get a force-click they didn't opt into.
+      await refuseDisabled(resolved.loc, recoveryMs, e);
       await resolved.loc.click({ timeout: recoveryMs, button: args.button, force: true });
       const probed = await probe(resolved.loc, args.target, undefined, pre, cut);
       // Stamp the recovery warning on the probe — `runInActionWindow`
@@ -284,9 +287,14 @@ export async function waitFor(ctx: ActionContext, args: WaitForArgs): Promise<Ac
       // — `getByText(string)` is substring by default. The earlier
       // `locator('text="…"')` form lowered to Playwright's quoted/exact-ish
       // engine, contradicting the documented "substring" contract (a short
-      // token inside a longer string timed out). Visible-only; throws on
-      // timeout (caught by the action window → ok:false).
-      await ctx.page.getByText(wanted).first().waitFor({ state: "visible", timeout });
+      // token inside a longer string timed out). Visible-only, over every
+      // match, so a hidden earlier copy does not decide it; throws on timeout
+      // (caught by the action window → ok:false).
+      await ctx.page
+        .getByText(wanted)
+        .filter({ visible: true })
+        .first()
+        .waitFor({ state: "visible", timeout });
       return { stillAttached: true };
     });
   }
@@ -329,8 +337,8 @@ export async function setViewport(
  * it, return the probe on the *trigger* so `ownerControl.displayText`
  * shows the committed selection.
  *
- * Falls back across `role=option` → `role=menuitem` → `getByText` so works
- * on any reasonable combobox shape. Does **not** simulate keyboard navigation
+ * Waits for a visible `role=option` / `role=menuitem`, then falls back to
+ * `getByText` so it works on any reasonable combobox shape. Does **not** simulate keyboard navigation
  * (type-and-press-Enter) — that's a different primitive and prone to picking
  * the wrong option in dense lists.
  */
@@ -351,6 +359,10 @@ export async function chooseOption(
     }
     const trigger = locatorFor(ctx.page, ctx.refs, args.target);
     const pre = await preProbe(trigger, textCutFor(ctx.secrets));
+    const budget = args.deadlineMs ?? DEFAULT_TIMEOUT_MS;
+    const endsAt = Date.now() + budget;
+    // Playwright reads a zero timeout as none, so never pass less than 100ms.
+    const left = (reserve = 0): number => Math.max(100, endsAt - Date.now() - reserve);
 
     // Open the control if not already expanded. `aria-expanded` is the strongest
     // signal; absence isn't proof it's closed, so we still click if false-or-missing.
@@ -361,33 +373,41 @@ export async function chooseOption(
       )
       .catch(() => false);
     if (!isExpanded) {
-      await trigger.click({ timeout: args.deadlineMs ?? DEFAULT_TIMEOUT_MS });
+      await trigger.click({ timeout: left() });
     }
 
-    const optionLoc = await resolveOption(ctx.page, args.option, args.exact ?? true);
-    await optionLoc.click({ timeout: args.deadlineMs ?? DEFAULT_TIMEOUT_MS });
+    // The reserve leaves time for the text fallback and the option click.
+    const optionWait = left(Math.max(500, Math.floor(budget * 0.3)));
+    const optionLoc = await resolveOption(ctx.page, args.option, args.exact ?? true, optionWait);
+    await optionLoc.click({ timeout: left() });
 
     return probe(trigger, args.target, undefined, pre, textCutFor(ctx.secrets));
   });
 }
 
-/** Resolve the option element by exact text across the three common shapes a
- *  custom combobox/listbox emits. Tries each in order, returning the first
- *  attempt that has a non-zero count. Last attempt is returned even if empty
- *  so the subsequent `click()` produces a clean timeout error instead of
- *  silently doing nothing. */
-async function resolveOption(page: Page, text: string, exact: boolean): Promise<Locator> {
-  const attempts: Array<() => Locator> = [
-    () => page.getByRole("option", { name: text, exact }).first(),
-    () => page.getByRole("menuitem", { name: text, exact }).first(),
-    () => page.getByText(text, { exact }).first(),
-  ];
-  for (const make of attempts) {
-    const loc = make();
-    const count = await loc.count().catch(() => 0);
-    if (count > 0) return loc;
-  }
-  return attempts[0]!();
+/** Resolve the option element by exact text. A portal listbox renders after the
+ *  trigger click, so wait up to `waitMs` for a visible `option` or `menuitem`
+ *  before falling back to visible text, which also matches unrelated page copy.
+ *  The fallback is returned even if empty so the `click()` times out cleanly. */
+async function resolveOption(
+  page: Page,
+  text: string,
+  exact: boolean,
+  waitMs: number,
+): Promise<Locator> {
+  // `getByRole` matches only what the accessibility tree exposes, so no hidden options.
+  const option = page.getByRole("option", { name: text, exact });
+  const menuitem = page.getByRole("menuitem", { name: text, exact });
+  const appeared = await option
+    .or(menuitem)
+    .first()
+    .waitFor({ state: "visible", timeout: waitMs })
+    .then(
+      () => true,
+      () => false,
+    );
+  if (appeared) return (await option.count()) > 0 ? option.first() : menuitem.first();
+  return page.getByText(text, { exact }).filter({ visible: true }).first();
 }
 
 export async function goBack(ctx: ActionContext, args: GoBackArgs = {}): Promise<ActionResult> {

@@ -33,6 +33,7 @@ import {
   findInstalledChrome,
   parseHttpUrl,
 } from "./chrome-launch.js";
+import { portInUse } from "./chrome-port.js";
 import { canForceKillChrome, processCommandLine, taskkillPid } from "./chrome-process.js";
 import {
   checkPid,
@@ -143,12 +144,12 @@ function resolveLaunchTarget(
   return { chromePath, profileDir };
 }
 
-function startChrome(opts: string[]): Promise<number> {
+async function startChrome(opts: string[]): Promise<number> {
   const port = parsePort(opts);
   if (port === undefined) {
     const raw = opts[opts.indexOf("--port") + 1] ?? "";
     process.stderr.write(`invalid --port "${raw}": expected a whole number from 1 to 65535\n`);
-    return Promise.resolve(2);
+    return 2;
   }
   const insecure = opts.includes("--insecure"); // opt-in security-lowered (BYOB recipe's `--disable-web-security`)
   const noBackgroundThrottling = opts.includes("--disable-background-throttling");
@@ -164,14 +165,20 @@ function startChrome(opts: string[]): Promise<number> {
       process.stderr.write(
         `a browxai Chrome is already running (pid ${oldPid}). Run \`browxai chrome stop\` first, or \`browxai chrome status\` to check it.\n`,
       );
-      return Promise.resolve(1);
+      return 1;
     }
     clearRecord(root);
   }
 
   const target = resolveLaunchTarget(opts);
-  if (!target) return Promise.resolve(1);
+  if (!target) return 1;
   const { chromePath, profileDir } = target;
+  if (await portInUse(port)) {
+    process.stderr.write(
+      `port ${port} is already in use, so Chrome was not started: it could not serve the debugging protocol there. Quit whatever is listening on it, or pass --port N for a free port.\n`,
+    );
+    return 1;
+  }
   const args = buildStartArgs({ port, profileDir, insecure, noBackgroundThrottling });
   if (insecure) {
     process.stdout.write(
@@ -189,7 +196,7 @@ function startChrome(opts: string[]): Promise<number> {
     process.stderr.write(
       `could not start Chrome at ${chromePath}. Check that the file is executable, or run \`browxai doctor\`.\n`,
     );
-    return Promise.resolve(1);
+    return 1;
   }
   writeFileSync(pidFile, String(child.pid), "utf8");
   writeFileSync(join(root, PROFILE_FILE), profileDir, "utf8");
@@ -197,7 +204,7 @@ function startChrome(opts: string[]): Promise<number> {
   process.stdout.write(
     `browxai chrome started\n  pid:     ${child.pid}\n  port:    ${port}\n  profile: ${profileDir}\n  attach:  BROWX_ATTACH_CDP=http://127.0.0.1:${port}\n  caps:    ${capabilitiesAssignment("byob-attach")}\n\nTo attach, put the attach and caps lines in the env of a browxai MCP entry. \`browxai init <dir>\` writes one as \`browxai-attached\`.\nStop with: browxai chrome stop\n`,
   );
-  return Promise.resolve(0);
+  return 0;
 }
 
 /** Launch Chrome on the profile with no debug port, for a person to use. */

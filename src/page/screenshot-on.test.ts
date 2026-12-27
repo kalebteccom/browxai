@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { z } from "zod";
+import { registerReadObserveCaptureTools } from "../tools/read-observe-capture-tools.js";
 import {
   defaultOnDir,
   runScreenshotOn,
@@ -243,6 +245,120 @@ describe("runScreenshotOn — bounded & safe", () => {
     const r = await p;
     expect(r.warnings.some((w) => /snap fail/.test(w))).toBe(true);
     expect(r.paths.length).toBe(1); // 1 success
+  });
+});
+
+describe("runScreenshotOn — abort", () => {
+  const args = { trigger: "navigation", durationMs: 60_000, intoDir: "evt/abort" } as const;
+
+  it("ends the window, releases the source and writes nothing further", async () => {
+    let finishSnap: (b: Buffer) => void = () => undefined;
+    const snap: SnapFn = () => new Promise((r) => (finishSnap = r));
+    const source = makeSource();
+    const abort = new AbortController();
+    let timerCancelled = false;
+    const clock: OnClock = {
+      now: () => 0,
+      setTimeout: () => () => {
+        timerCancelled = true;
+      },
+    };
+    const p = runScreenshotOn(snap, source, { ...args, signal: abort.signal }, WS, clock);
+    source.fire();
+    abort.abort();
+    const r = await p;
+    finishSnap(fakePng());
+    await new Promise((res) => setImmediate(res));
+    expect(source.disposed).toBe(true);
+    expect(timerCancelled).toBe(true);
+    expect(r.paths).toEqual([]);
+    expect(r.warnings).toEqual([expect.stringContaining("aborted")]);
+  });
+
+  it("subscribes to nothing when the signal has already aborted", async () => {
+    const source = makeSource();
+    const abort = new AbortController();
+    abort.abort();
+    const snap: SnapFn = () => Promise.resolve(fakePng());
+    await runScreenshotOn(snap, source, { ...args, signal: abort.signal }, WS, virtualClock());
+    expect(source.subscribedTo).toBeNull();
+  });
+});
+
+describe("screenshot_on subscribe failure", () => {
+  it("cancels the window timer when the source cannot subscribe", async () => {
+    let cancelled = 0;
+    const clock = { now: () => 0, setTimeout: () => () => void cancelled++ };
+    const source = {
+      subscribe: (): (() => void) => {
+        throw new Error("page is gone");
+      },
+    };
+    await expect(
+      runScreenshotOn(
+        () => Promise.resolve(fakePng()),
+        source,
+        { trigger: "dialog", durationMs: 60_000, intoDir: "shots" },
+        WS,
+        clock,
+      ),
+    ).rejects.toThrow("page is gone");
+    expect(cancelled).toBe(1);
+  });
+});
+
+describe("screenshot_on handler", () => {
+  type Handler = (
+    args: Record<string, unknown>,
+    ctx?: { signal: AbortSignal },
+  ) => Promise<{ content: Array<{ text?: string }> }>;
+
+  /** A session with a page and no CDP connection. */
+  function setup(closeSignal?: AbortSignal) {
+    const listeners = new Set<string>();
+    const page = {
+      on: (event: string) => void listeners.add(event),
+      off: (event: string) => void listeners.delete(event),
+    };
+    let handler: Handler | undefined;
+    registerReadObserveCaptureTools({
+      z,
+      register: (name: string, _def: unknown, h: Handler) => {
+        if (name === "screenshot_on") handler = h;
+      },
+      gateCheck: () => null,
+      entryFor: async () => ({
+        id: "s1",
+        closeSignal,
+        session: { engine: "stub", page: () => page },
+      }),
+      cfgActionTimeout: () => 120_000,
+      workspace: { root: WS },
+    } as never);
+    const call = async (trigger: Trigger, signal?: AbortSignal) => {
+      const res = await handler!({ trigger, durationMs: 60_000 }, signal ? { signal } : undefined);
+      return JSON.parse(res.content[0]!.text!) as Record<string, unknown>;
+    };
+    return { call, listeners };
+  }
+
+  it.each(["session close", "request cancel"])("stops on %s", async (source) => {
+    const abort = new AbortController();
+    const onClose = source === "session close";
+    const { call, listeners } = setup(onClose ? abort.signal : undefined);
+    const pending = call("dialog", onClose ? undefined : abort.signal);
+    await expect.poll(() => listeners.size).toBe(1);
+    abort.abort();
+    expect(await pending).toMatchObject({ ok: true, paths: [] });
+    expect(listeners.size).toBe(0);
+  });
+
+  it("needs CDP for network-mutation only", async () => {
+    const { call } = setup();
+    expect(await call("network-mutation")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("no CDP connection"),
+    });
   });
 });
 

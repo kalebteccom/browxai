@@ -8,6 +8,25 @@ surface" covers.
 
 ## Unreleased
 
+### Changed
+
+- `open_session` ignores `hars` on attached sessions, with a warning. The result's `warnings` also names an ignored `storageState`, `authState` or `har`.
+- `cookies_delete` with `url` deletes every cookie of that name the browser would send to the URL, including domain-wide and parent-path ones. `domain` and `path` narrow that set.
+- `cookies_get`, `cookies_delete` and `cookies_clear` work on Safari sessions.
+- `screenshot_on` ends its window when the session closes or the request is cancelled. Only the `network-mutation` trigger needs CDP, so the other triggers work on firefox and webkit.
+- `route`, `route_queue` and `unroute` calls on the same pattern and method run one after another.
+- The `bridge`, `call` and `tools` help and the Windows guide describe the current Windows state.
+
+### Fixed
+
+- `profile_snapshot` and `profile_restore` refuse with `profile-in-use` while a starting or closing session, or a Chrome outside the server, holds the target profile.
+- `click` returns `ok:false`, naming the cause, when the element is disabled, or when another element covers an element that holds still. The `force: true` retry still applies to enabled elements that never settle, where cover cannot be detected.
+- `choose_option` waits for a visible `option` or `menuitem` before it falls back to matching page text, so a listbox that renders late is picked correctly.
+- `wait_for({ text })` succeeds when any match is visible, and exported Playwright scripts wait the same way.
+- SDK calls over the socket and stdio-child transports wait for the tool's own deadline, up to just over an hour, so `await_human` and long `wait_for` calls are not cut off after 60 seconds.
+- `browxai plugin` commands that read `plugins.json` exit 1 and leave the file as it is when it cannot be read or parsed. Only a missing file counts as empty.
+- `browxai chrome start` exits 1 without launching when the debugging port is already in use.
+
 ### Security
 
 - The repository builds with pnpm 10.34.10, up from 9.0.0. pnpm no longer adds a dependency version published less than two days ago to the lockfile (`minimumReleaseAge`). The published package and its dependencies are unchanged.

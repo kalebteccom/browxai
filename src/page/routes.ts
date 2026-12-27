@@ -95,6 +95,22 @@ interface AddResult {
  *  `unroute` (mid-session clearing) and audit. */
 export class RouteRegistry {
   private routes = new Map<string, ActiveRoute>();
+  /** The last install or removal queued on each key still in flight. */
+  private pending = new Map<string, Promise<unknown>>();
+
+  /** Run `op` after everything already queued on `key`, so two installs on one
+   *  key cannot both register a handler with only one of them tracked. A failed
+   *  `op` rejects its own caller and the queue moves on. */
+  private serialized<T>(key: string, op: () => Promise<T>): Promise<T> {
+    const run = (this.pending.get(key) ?? Promise.resolve()).then(op);
+    const settled: Promise<unknown> = run
+      .catch(() => undefined)
+      .then(() => {
+        if (this.pending.get(key) === settled) this.pending.delete(key);
+      });
+    this.pending.set(key, settled);
+    return run;
+  }
 
   /** Install `respond` behind the two checks every route shares: the optional
    *  method filter, then the resource-type rule. `respond` runs only for a
@@ -105,6 +121,15 @@ export class RouteRegistry {
     respond: (route: Route) => Promise<void>,
   ): Promise<AddResult> {
     const key = keyOf(spec.urlPattern, spec.method);
+    return this.serialized(key, () => this.replace(page, key, spec, respond));
+  }
+
+  private async replace(
+    page: Page,
+    key: string,
+    spec: RouteSpec | RouteQueueSpec,
+    respond: (route: Route) => Promise<void>,
+  ): Promise<AddResult> {
     // Replace any prior route on the same key.
     const replacedSkipped = await this.removeByKey(page, key);
     const entry: ActiveRoute = {
@@ -162,15 +187,21 @@ export class RouteRegistry {
     page: Page,
     sel: { urlPattern?: string; method?: string },
   ): Promise<{ removed: string[]; skippedExecutable: number }> {
-    const keys = sel.urlPattern ? [keyOf(sel.urlPattern, sel.method)] : [...this.routes.keys()];
+    // A clear also covers keys whose install is still in flight.
+    const keys = sel.urlPattern
+      ? [keyOf(sel.urlPattern, sel.method)]
+      : [...new Set([...this.routes.keys(), ...this.pending.keys()])];
     const removed: string[] = [];
     let skippedExecutable = 0;
-    for (const k of keys) {
-      const skipped = await this.removeByKey(page, k);
-      if (skipped === undefined) continue;
-      removed.push(k);
+    // Queued on every key before the first await, so a later install runs after.
+    const skips = await Promise.all(
+      keys.map((k) => this.serialized(k, () => this.removeByKey(page, k))),
+    );
+    skips.forEach((skipped, i) => {
+      if (skipped === undefined) return;
+      removed.push(keys[i]!);
       skippedExecutable += skipped;
-    }
+    });
     return { removed, skippedExecutable };
   }
 

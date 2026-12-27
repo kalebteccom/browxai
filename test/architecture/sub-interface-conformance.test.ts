@@ -88,6 +88,9 @@ const CONSUMERS: Record<
     why: "cookies / web-storage / IndexedDB / Cache API all dispatch to the storage substrate",
     tools: [
       { name: "cookies_list", args: {} },
+      { name: "cookies_get", args: { name: "n" } },
+      { name: "cookies_delete", args: { name: "n" } },
+      { name: "cookies_clear", args: {} },
       { name: "localstorage_list", args: {} },
       { name: "idb_list_databases", args: {} },
       { name: "caches_list_storages", args: {} },
