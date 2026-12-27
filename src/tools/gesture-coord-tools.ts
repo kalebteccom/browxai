@@ -75,7 +75,7 @@ export function registerGestureCoordTools(
       inputSchema: {
         coords: z
           .object({ x: z.number(), y: z.number() })
-          .describe("Pinch centre, viewport CSS px."),
+          .describe("Pinch centre, viewport CSS px; screenshot pixels in a native app."),
         scale: z
           .number()
           .positive()
@@ -122,8 +122,12 @@ export function registerGestureCoordTools(
       description:
         "Single-finger swipe from `from` to `to` through the touch pipeline, for mobile carousels, pull-to-refresh and swipeable rows whose touch handlers ignore mouse events. Use `drag` for the mouse pipeline. `durationMs` (default 200, a fast flick; 500 or more reads as a deliberate scroll) is split across `steps` touchMove events (default 16, clamped 1-200) on an ease-out curve (`1 - (1 - t)²`) that matches the deceleration most fling detectors expect (Hammer.js, native inertia, react-spring).",
       inputSchema: {
-        from: z.object({ x: z.number(), y: z.number() }).describe("Swipe start, viewport CSS px."),
-        to: z.object({ x: z.number(), y: z.number() }).describe("Swipe end, viewport CSS px."),
+        from: z
+          .object({ x: z.number(), y: z.number() })
+          .describe("Swipe start, viewport CSS px; screenshot pixels in a native app."),
+        to: z
+          .object({ x: z.number(), y: z.number() })
+          .describe("Swipe end, viewport CSS px; screenshot pixels in a native app."),
         durationMs: z
           .number()
           .int()

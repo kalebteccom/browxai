@@ -21,6 +21,7 @@ surface" covers.
 
 ### Changed
 
+- `macos-app` and `ios-app`: an element's `bbox` and every `coords` point are now pixels of the full-resolution `screenshot`, so on 2x and 3x screens a click at a pixel read off the image lands there. They were in points. On every desktop engine `bbox` is now relative to the window, as `coords` already were. Not verified on a live app, a simulator or a phone.
 - Saving a file to a chosen path leaves the mode of an existing parent directory as it is. Directories browxai creates for it are owner-only.
 - Completed RFC 0025 Slice P9 documentation for desktop app permissions: added threat-model rows `P1` to `P13` and updated operator-channel, `daemon-settings.json` HMAC `browxai-desktop-lists-seal-v4`, and `native-desktop` sections in `docs/threat-model.md`; documented `BROWX_DESKTOP_PERMABAN`, `desktop-app-prompt-busy`, `desktop-app-prompt-cooldown`, R4/R5 signer re-verification, and `desktop_app_launch`/`desktop_app_quit` permission rules in `docs/tool-reference.md`; added desktop app permissions guidance using the "Apps that open without asking" and "Blocked apps" wording in `docs/security-best-practices-for-adopters.md` and the site guides; and added the remaining RFC 0025 manual verification steps (allow-once, denial cooldown, read-only save failure, seal tampering, and login Keychain ACL probes) to `docs/ai-context/testing/macos-manual-checks.md`. No live Mac run of P2 to P8 is recorded yet.
 - Completed RFC 0024 Slice S18 documentation and manual checklists for the first-run experience: added threat-model rows `SR1` to `SR4` for the shared setup record (`setup-record.json`) and `DF1` to `DF5` for `browxai doctor --fix` in `docs/threat-model.md`; added the 14 clean-account macOS first-run checks to `docs/ai-context/testing/macos-manual-checks.md` (item 31); and added the clean Linux VM first-run CLI checklist in `docs/ai-context/testing/linux-first-run-manual-checks.md`. No live clean-account macOS or clean Linux VM run of those checklists is recorded yet.
@@ -35,6 +36,7 @@ surface" covers.
 
 ### Fixed
 
+- `macos-app`: after an operator Stop the desktop helper releases a mouse button it was itself holding down, so a drag cut short does not leave the button pressed. Not verified live.
 - `.browx` archives are written within the limits their readers accept (128 MiB per entry, 256 MiB in all). A longer log is cut at a line, assets that do not fit are left out, and both are recorded in the manifest (`truncated`, `dropped`).
 - `verify_count` with `selector` works on firefox and webkit.
 - `profile_snapshot` and `profile_restore` refuse with `profile-in-use` while a starting or closing session, or a Chrome outside the server, holds the target profile.

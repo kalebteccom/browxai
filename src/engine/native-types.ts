@@ -23,8 +23,8 @@ import type { EngineKind } from "./types.js";
  *  Chrome-on-Android over adb + CDP. */
 export type NativePlatform = "ios" | "android";
 
-/** A point in the device's own screen coordinates (points on iOS, pixels on
- *  Android). Declared here rather than reused from `gesture-types.ts` because
+/** A point in screenshot pixels: the same pixels `NativeDriver.screenshot()`
+ *  returns. The iOS driver converts to and from XCUITest's points itself. Declared here rather than reused from `gesture-types.ts` because
  *  that module's `Point` is documented as CSS pixels in a viewport, and a native
  *  screen has neither. */
 export interface NativePoint {

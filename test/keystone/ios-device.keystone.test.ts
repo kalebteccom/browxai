@@ -167,14 +167,21 @@ describePhone("ios-app on a real iPhone", () => {
     return ref;
   }
 
-  /** The app's frame in points, from WebDriverAgent. No browxai tool reports it. */
+  /** The app's frame in screenshot pixels, the space tool coordinates are in, from
+   *  WebDriverAgent's points and scale. No browxai tool reports it. */
   async function rootRect(): Promise<Rect> {
     const res = await fetch(`${target.wdaUrl}/source?format=json`, {
       signal: AbortSignal.timeout(30_000),
     });
     const body = (await res.json()) as { value?: { rect?: Rect } };
     if (!body.value?.rect) throw new Error("WebDriverAgent /source has no root rect");
-    return body.value.rect;
+    const shown = await fetch(`${target.wdaUrl}/wda/screen`, {
+      signal: AbortSignal.timeout(30_000),
+    });
+    const scale = ((await shown.json()) as { value?: { scale?: number } }).value?.scale;
+    if (!scale) throw new Error("WebDriverAgent /wda/screen has no scale");
+    const { x, y, width, height } = body.value.rect;
+    return { x: x * scale, y: y * scale, width: width * scale, height: height * scale };
   }
 
   beforeAll(async () => {

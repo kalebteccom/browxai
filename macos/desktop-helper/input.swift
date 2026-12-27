@@ -12,7 +12,8 @@
 //   - G9 system surfaces: never act on SecurityAgent, loginwindow, or system notification UI,
 //     and never on Browxai's own app or this helper (the companion window holds its settings).
 //   - G10 secure input: never write or type into AXSecureTextField or while Secure Event Input is active.
-//   - G13 operator Stop: refuse all mutations once operatorStop is latched.
+//   - G13 operator Stop: refuse all mutations once operatorStop is latched. The one
+//     exception lifts a mouse button this helper pressed itself (held-mouse-model.swift).
 //   - D27 polite quit: NSRunningApplication.terminate() only, never forceTerminate().
 
 import AppKit
@@ -51,10 +52,47 @@ func isOperatorStopped() -> Bool {
     return operatorStoppedState
 }
 
+/// Latch the Stop, then lift any mouse button the helper still holds. Safe from
+/// the signal queue: it waits for a down/up pair being posted to finish.
 func triggerOperatorStop() {
     stopLock.lock()
     operatorStoppedState = true
     stopLock.unlock()
+    releaseHeldMouseButtons()
+}
+
+// The buttons the helper holds. A down is posted and recorded under this lock,
+// after one more Stop check, so a Stop either sees the down here or prevents it.
+private let heldMouseLock = NSLock()
+private var heldMouse = HeldMouseLedger()
+
+/// Lift the buttons the helper pressed itself, where the pointer is now, so the
+/// release moves nothing. Called only after the Stop is latched.
+private func releaseHeldMouseButtons() {
+    heldMouseLock.lock()
+    defer { heldMouseLock.unlock() }
+    let held = heldMouse.takeForStop()
+    if held.isEmpty { return }
+    let source = CGEventSource(stateID: .privateState)
+    for item in held {
+        let point = CGEvent(source: nil)?.location ?? CGPoint(x: item.x, y: item.y)
+        let (_, upType, cgButton) = mouseButtonTypes(item.button)
+        do {
+            try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 1)
+        } catch {
+            FileHandle.standardError.write(Data(
+                "browxai-desktop-helper: could not release the \(item.button) mouse button on Stop\n".utf8))
+        }
+    }
+    // The process may exit next. Give the window server a moment to take the event.
+    Thread.sleep(forTimeInterval: 0.05)
+}
+
+/// Whether the Stop lifted `button`, which the helper had pressed itself.
+private func heldButtonReleasedOnStop(_ button: String) -> Bool {
+    heldMouseLock.lock()
+    defer { heldMouseLock.unlock() }
+    return heldMouse.wasReleasedOnStop(button)
 }
 
 private func configuredHumanPauseMs() -> Int {
@@ -530,6 +568,8 @@ private func postMouse(
 }
 
 func performPointer(target: WireInputTarget, event: WirePointerEvent) throws {
+    // The Stop already lifted this button: the `up` asked for has happened.
+    if event.kind == "up", isOperatorStopped(), heldButtonReleasedOnStop(event.button) { return }
     try requireNotStopped()
     try requireTrusted()
     try requireHumanIdle()
@@ -547,6 +587,26 @@ func performPointer(target: WireInputTarget, event: WirePointerEvent) throws {
         try requireSafeToPost(target: target)
         try requirePointInTarget(target: target, at: point)
     }
+    func postDown(clickState: Int64) throws {
+        try requireNotStopped()
+        try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: clickState)
+        heldMouse.pressed(event.button, x: event.x, y: event.y)
+    }
+    func postUp(clickState: Int64) throws {
+        try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: clickState)
+        heldMouse.released(event.button)
+    }
+    func holdingLock(_ post: () throws -> Void) throws {
+        heldMouseLock.lock()
+        defer { heldMouseLock.unlock() }
+        try post()
+    }
+    func postPair(clickState: Int64) throws {
+        try holdingLock {
+            try postDown(clickState: clickState)
+            try postUp(clickState: clickState)
+        }
+    }
 
     switch event.kind {
     case "move":
@@ -554,24 +614,21 @@ func performPointer(target: WireInputTarget, event: WirePointerEvent) throws {
         try postMouse(source: source, type: .mouseMoved, at: point, button: cgButton)
     case "down":
         try check()
-        try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: 1)
+        try holdingLock { try postDown(clickState: 1) }
     case "up":
-        try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 1)
+        try holdingLock { try postUp(clickState: 1) }
     case "click":
         try check()
         try postMouse(source: source, type: .mouseMoved, at: point, button: cgButton)
         try check()
-        try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: 1)
-        try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 1)
+        try postPair(clickState: 1)
     case "doubleClick":
         try check()
         try postMouse(source: source, type: .mouseMoved, at: point, button: cgButton)
         try check()
-        try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: 1)
-        try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 1)
+        try postPair(clickState: 1)
         try check()
-        try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: 2)
-        try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: 2)
+        try postPair(clickState: 2)
     default:
         throw HelperError(
             code: "desktop-helper-protocol-error",
