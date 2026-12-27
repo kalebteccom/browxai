@@ -210,6 +210,15 @@ export class SafariWebDriverClient {
     await this.send("POST", `/session/${sessionId}/cookie`, { cookie });
   }
 
+  async deleteCookie(sessionId: string, name: string): Promise<void> {
+    await this.send("DELETE", `/session/${sessionId}/cookie/${encodeURIComponent(name)}`);
+  }
+
+  /** Deletes the cookies of the current document, the jar `getCookies` reads. */
+  async deleteAllCookies(sessionId: string): Promise<void> {
+    await this.send("DELETE", `/session/${sessionId}/cookie`);
+  }
+
   /** `POST /execute/sync` — run page-context JS and return its value. This is the
    *  seam the Safari snapshot substrate ships browxai's DOM-walk PAGE_SCRIPT
    *  through (spike-confirmed identical to Playwright frame.evaluate —

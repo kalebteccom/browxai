@@ -186,7 +186,7 @@ function withToolPrefix<T>(tool: string, fn: () => T): T {
 /** The on-disk dir for a session profile. `default`/undefined → the default
  *  session's profile (`defaultProfileDir`, i.e. BROWX_DEFAULT_PROFILE when set,
  *  else `<root>/profile`); a name → `<root>/profiles/<name>`. */
-function profileDir(
+export function snapshotProfileDir(
   workspaceRoot: string,
   profile: string | undefined,
   defaultProfileDir?: string,
@@ -228,7 +228,7 @@ export function snapshotProfile(
   defaultProfileDir?: string,
   ops: ProfileSnapshotOps = {},
 ): ProfileSnapshotResult {
-  const src = profileDir(workspaceRoot, profile, defaultProfileDir);
+  const src = snapshotProfileDir(workspaceRoot, profile, defaultProfileDir);
   const dest = snapshotDir(workspaceRoot, snapshot);
   if (!existsSync(src)) {
     throw new Error(
@@ -270,7 +270,7 @@ export function restoreProfile(
   ops: ProfileSnapshotOps = {},
 ): ProfileSnapshotResult {
   const src = snapshotDir(workspaceRoot, snapshot);
-  const dest = profileDir(workspaceRoot, profile, defaultProfileDir);
+  const dest = snapshotProfileDir(workspaceRoot, profile, defaultProfileDir);
   if (!existsSync(src)) {
     throw new Error(
       `profile_restore: no snapshot "${snapshot}". Take one with profile_snapshot first.`,

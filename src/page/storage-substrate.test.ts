@@ -20,9 +20,11 @@ function safariHandle(opts?: { url?: string; scriptResult?: unknown }): {
   handle: SafariSessionHandle;
   added: Array<Record<string, unknown>>;
   scripts: string[];
+  deleted: string[];
 } {
   const added: Array<Record<string, unknown>> = [];
   const scripts: string[] = [];
+  const deleted: string[] = [];
   const handle = {
     sessionId: "S",
     webDriver: {
@@ -34,6 +36,8 @@ function safariHandle(opts?: { url?: string; scriptResult?: unknown }): {
         expect(sessionId).toBe("S");
         added.push(cookie);
       },
+      deleteCookie: async (_sessionId: string, name: string) => void deleted.push(name),
+      deleteAllCookies: async () => void deleted.push("*"),
       currentUrl: async (sessionId: string) => {
         expect(sessionId).toBe("S");
         return opts?.url ?? "https://example.com/";
@@ -45,7 +49,7 @@ function safariHandle(opts?: { url?: string; scriptResult?: unknown }): {
       },
     },
   } as unknown as SafariSessionHandle;
-  return { handle, added, scripts };
+  return { handle, added, scripts, deleted };
 }
 
 describe("SafariStorageSubstrate", () => {
@@ -56,6 +60,36 @@ describe("SafariStorageSubstrate", () => {
     // ignores it and returns the current document's jar, as the pre-seam branch did.
     const jar = await sub.cookiesList({ urls: ["https://other.test/"] });
     expect(jar).toEqual([{ name: "sid", value: "abc", domain: "example.com" }]);
+  });
+
+  it("gets one cookie by name, honouring `url`", async () => {
+    const sub = new SafariStorageSubstrate(safariHandle().handle);
+    expect(await sub.cookiesGet({ name: "sid" })).toMatchObject({ value: "abc" });
+    expect(await sub.cookiesGet({ name: "sid", url: "https://example.com/a" })).not.toBeNull();
+    expect(await sub.cookiesGet({ name: "sid", url: "https://other.test/" })).toBeNull();
+    expect(await sub.cookiesGet({ name: "nope" })).toBeNull();
+  });
+
+  it("deletes by name and clears the jar over WebDriver", async () => {
+    const { handle, deleted } = safariHandle();
+    const sub = new SafariStorageSubstrate(handle);
+    await sub.cookiesDelete({ name: "sid", url: "https://example.com/a/b" });
+    await sub.cookiesDelete({ name: "sid", domain: "other.test" });
+    await sub.cookiesClear();
+    expect(deleted).toEqual(["sid", "*"]);
+  });
+
+  it("refuses a narrowed delete that would take another cookie of the name", async () => {
+    const { handle, deleted } = safariHandle();
+    handle.webDriver.getCookies = async () => [
+      { name: "sid", value: "1", domain: ".example.com", path: "/" },
+      { name: "sid", value: "2", domain: ".example.com", path: "/app" },
+    ];
+    const sub = new SafariStorageSubstrate(handle);
+    await expect(sub.cookiesDelete({ name: "sid", path: "/app" })).rejects.toThrow(
+      /not supported on the Safari engine/,
+    );
+    expect(deleted).toEqual([]);
   });
 
   it("derives the cookie domain from `url` on set (WebDriver scopes to a domain)", async () => {
@@ -320,6 +354,19 @@ describe("PlaywrightStorageSubstrate", () => {
     const jar = await sub.cookiesList({ urls: ["https://example.com/"] });
     expect(jar).toHaveLength(1);
     expect(listedUrls).toEqual([["https://example.com/"]]);
+  });
+
+  it("delegates get, delete and clear to the BrowserContext", async () => {
+    const cleared: unknown[] = [];
+    const context = (() => ({
+      cookies: async () => [{ name: "sid", value: "abc", domain: "example.com", path: "/" }],
+      clearCookies: async (filter?: unknown) => void cleared.push(filter),
+    })) as unknown as () => BrowserContext;
+    const sub = new PlaywrightStorageSubstrate(context, ctxStub().page, "chromium");
+    expect(await sub.cookiesGet({ name: "sid" })).toMatchObject({ value: "abc" });
+    await sub.cookiesDelete({ name: "sid" });
+    await sub.cookiesClear();
+    expect(cleared).toEqual([{ name: "sid" }, undefined]);
   });
 
   it("delegates set to addCookies and echoes back the cookie name", async () => {

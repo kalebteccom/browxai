@@ -1,5 +1,6 @@
 import { openManagedSession } from "../session/managed.js";
 import { openByobSession } from "../session/byob.js";
+import { attachedIgnoredWarnings } from "./attached-ignored-options.js";
 import { requireCdp, type EngineKind, requirePage } from "../engine/index.js";
 import {
   engineEntry,
@@ -283,6 +284,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       let creationRecordHar = creationOptions.creationRecordHar;
       let creationRecordHarResolved = creationOptions.creationRecordHarResolved;
       let sess: BrowserSession;
+      let openWarnings: string[] = [];
       if (mode === "attached") {
         // android attach is endpoint-DISCOVERED over adb — it does NOT need
         // BROWX_ATTACH_CDP; the desktop CDP-attach lane still requires it. The
@@ -295,23 +297,13 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
               `(per-session attach endpoints aren't supported yet)`,
           );
         }
-        if (creationStorageState) {
-          log.warn(
-            `session "${id}": ignoring storageState/authState for an attached session. ` +
-              "browxai does not seed a Chrome it does not own. Call inject_storage_state " +
-              "if you do mean to overwrite the attached browser's state.",
-          );
-        }
-        if (creationRecordHar) {
-          log.warn(
-            `session "${id}": ignoring \`har\` recording for an attached session. ` +
-              "browxai cannot set up recording on a Chrome it did not create. " +
-              "Call `start_har` after attaching to get a HAR on this session. " +
-              "The file is finalized when the context closes.",
-          );
-          creationRecordHar = undefined;
-          creationRecordHarResolved = undefined;
-        }
+        openWarnings = attachedIgnoredWarnings(id, {
+          seeding: !!creationStorageState,
+          har: !!creationRecordHar,
+          hars: !!creationReplayHars?.length,
+        });
+        creationRecordHar = undefined;
+        creationRecordHarResolved = undefined;
         if (creationRecordVideo) {
           // Hard refusal: video has no runtime fallback (Playwright doesn't
           // expose mid-context video start), so a silent ignore would leave
@@ -457,18 +449,18 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
         }
         // Apply HAR replay file(s) post-create. `routeFromHAR` is wired with
         // `notFound:"fallback"` so a request not in the archive falls through
-        // to live network — the safer default. Replay is honoured on every
-        // session mode (incl. attached: the consumer's Chrome receives the
-        // route handler scoped to its context; warning emitted up-stream).
+        // to live network, the safer default. Never on an attached session: the
+        // routes would cover every tab of a context browxai does not own.
         // One handle for both HAR steps below: the replay routes and, once the
         // secrets exist, the `open_session({har})` recording.
         // Fetched only when a HAR step needs it: fake and native pages in the
         // architecture fixtures have no `context()`.
+        const replayHars = mode === "attached" ? undefined : creationReplayHars;
         const needsHarContext =
-          hasPlaywrightPage && (!!creationReplayHars?.length || !!creationRecordHarResolved);
+          hasPlaywrightPage && (!!replayHars?.length || !!creationRecordHarResolved);
         const harContext = needsHarContext ? requirePage(sess).context() : null;
-        if (creationReplayHars && creationReplayHars.length && harContext) {
-          await applyHarReplay(harContext, creationReplayHars, spec?.harsFulfils);
+        if (replayHars?.length && harContext) {
+          await applyHarReplay(harContext, replayHars, spec?.harsFulfils);
         }
         // per-session console buffer. The page/BiDi attach is the engine's job —
         // it runs in `postWire` (Playwright: `console.attach(page)`; Safari: the
@@ -611,6 +603,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
             : {}),
           ...(mode === "persistent" && channel ? { launchChannel: channel } : {}),
           openedAt: Date.now(),
+          openWarnings,
           lastActivityAt: Date.now(),
           // Fresh replay orchestrator per session (capability `replay`). Inactive
           // until `start_recording({replay})` engages it; assigned after the

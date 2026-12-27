@@ -10,7 +10,7 @@
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { unwrapResult, type SdkTransport } from "./transport.js";
+import { TOOL_OWNS_DEADLINE, unwrapResult, type SdkTransport } from "./transport.js";
 import { registerTransport } from "./transport-registry.js";
 import type { BrowxaiContentItem } from "./types.js";
 import { NAME, VERSION } from "../server.js";
@@ -42,7 +42,11 @@ export async function openStdioChildTransport(opts: StdioChildOptions = {}): Pro
       throw new Error(
         `browxai-sdk: cannot call ${toolName}, the transport is closed. Create a new client.`,
       );
-    const res = await client.callTool({ name: toolName, arguments: args });
+    const res = await client.callTool(
+      { name: toolName, arguments: args },
+      undefined,
+      TOOL_OWNS_DEADLINE,
+    );
     const content = (res.content as BrowxaiContentItem[]) ?? [];
     return unwrapResult(content);
   };

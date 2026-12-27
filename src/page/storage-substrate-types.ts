@@ -32,6 +32,16 @@ export interface CookiesListRequest {
   urls?: string[];
 }
 
+export interface CookieGetRequest {
+  name: string;
+  url?: string;
+}
+
+export interface CookieDeleteRequest extends CookieGetRequest {
+  domain?: string;
+  path?: string;
+}
+
 /** A single web-storage entry — the shape `*_list` renders per key. */
 export interface WebStorageEntry {
   key: string;
@@ -135,6 +145,9 @@ export interface StorageSubstrate {
   readonly engine: string;
   cookiesList(req: CookiesListRequest): Promise<ListedCookie[]>;
   cookiesSet(req: CookieInput): Promise<{ ok: boolean; name: string }>;
+  cookiesGet(req: CookieGetRequest): Promise<ListedCookie | null>;
+  cookiesDelete(req: CookieDeleteRequest): Promise<{ ok: true }>;
+  cookiesClear(): Promise<{ ok: true }>;
   webStorageGet(
     kind: WebStorageKind,
     args: { key: string },

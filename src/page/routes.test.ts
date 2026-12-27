@@ -242,3 +242,65 @@ describe("a route that cannot be answered", () => {
     expect(abort).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("RouteRegistry concurrency", () => {
+  /** A page whose `route` and `unroute` take a turn, tracking live handlers. */
+  function slowPage() {
+    const live = new Set<unknown>();
+    let failures = 0;
+    const page = {
+      route: async (_url: string, handler: unknown) => {
+        await new Promise((r) => setImmediate(r));
+        if (failures > 0) {
+          failures--;
+          throw new Error("route failed");
+        }
+        live.add(handler);
+      },
+      unroute: async (_url: string, handler: unknown) => {
+        await new Promise((r) => setImmediate(r));
+        live.delete(handler);
+      },
+    };
+    return { page: page as never, live, failNext: () => (failures = 1) };
+  }
+  const spec = { urlPattern: "**/a" };
+
+  it("leaves one tracked handler after concurrent installs on one key", async () => {
+    const { page, live } = slowPage();
+    const reg = new RouteRegistry();
+    await Promise.all([
+      reg.add(page, spec),
+      reg.addQueue(page, { ...spec, responses: [{ status: 200 }] }),
+    ]);
+    expect(live.size).toBe(1);
+    await reg.remove(page, spec);
+    expect(live.size).toBe(0);
+  });
+
+  it.each([
+    ["unroute by pattern", spec],
+    ["clear", {}],
+  ])("applies %s after the install already in flight", async (_name, sel) => {
+    const { page, live } = slowPage();
+    const reg = new RouteRegistry();
+    const added = reg.add(page, spec);
+    const removed = await reg.remove(page, sel);
+    await added;
+    expect(removed.removed).toEqual(["* **/a"]);
+    expect(live.size).toBe(0);
+    expect(reg.list()).toEqual([]);
+  });
+
+  it("does not block the key after a failed install", async () => {
+    const { page, live, failNext } = slowPage();
+    const reg = new RouteRegistry();
+    failNext();
+    const first = reg.add(page, spec);
+    const second = reg.add(page, spec);
+    await expect(first).rejects.toThrow("route failed");
+    await second;
+    expect(live.size).toBe(1);
+    expect(reg.list()).toEqual(["* **/a"]);
+  });
+});

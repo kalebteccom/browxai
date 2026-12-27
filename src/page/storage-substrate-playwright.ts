@@ -16,6 +16,9 @@ import type { CookieInput, WebStorageKind } from "../session/storage.js";
 import {
   cookiesList,
   cookiesSet,
+  cookiesGet,
+  cookiesDelete,
+  cookiesClear,
   webStorageGet,
   webStorageSet,
   webStorageList,
@@ -42,6 +45,8 @@ import {
 import type {
   ListedCookie,
   CookiesListRequest,
+  CookieGetRequest,
+  CookieDeleteRequest,
   WebStorageEntry,
   IdbDatabasesResult,
   IdbStoresResult,
@@ -75,6 +80,18 @@ export class PlaywrightStorageSubstrate implements StorageSubstrate {
 
   async cookiesList(req: CookiesListRequest): Promise<ListedCookie[]> {
     return cookiesList(this.context(), { urls: req.urls });
+  }
+
+  async cookiesGet(req: CookieGetRequest): Promise<ListedCookie | null> {
+    return cookiesGet(this.context(), req);
+  }
+
+  async cookiesDelete(req: CookieDeleteRequest): Promise<{ ok: true }> {
+    return cookiesDelete(this.context(), req);
+  }
+
+  async cookiesClear(): Promise<{ ok: true }> {
+    return cookiesClear(this.context());
   }
 
   async cookiesSet(req: CookieInput): Promise<{ ok: boolean; name: string }> {

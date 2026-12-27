@@ -15,7 +15,7 @@ import { NAME, VERSION } from "../server.js";
 import { connectOwnSocket } from "../transport/socket-guard.js";
 import { SocketTransport } from "../transport/socket-transport.js";
 import type { WindowsPipeClientOptions } from "../util/windows-pipe-client.js";
-import { unwrapResult, type SdkTransport } from "./transport.js";
+import { TOOL_OWNS_DEADLINE, unwrapResult, type SdkTransport } from "./transport.js";
 import { registerTransport } from "./transport-registry.js";
 import type { BrowxaiContentItem } from "./types.js";
 
@@ -100,7 +100,11 @@ export async function openSocketTransport(opts: SocketTransportOptions): Promise
       throw new Error(
         `browxai-sdk: cannot call ${toolName}, the transport is closed. Create a new client.`,
       );
-    const res = await client.callTool({ name: toolName, arguments: args });
+    const res = await client.callTool(
+      { name: toolName, arguments: args },
+      undefined,
+      TOOL_OWNS_DEADLINE,
+    );
     const content = (res.content as BrowxaiContentItem[]) ?? [];
     return unwrapResult(content);
   };

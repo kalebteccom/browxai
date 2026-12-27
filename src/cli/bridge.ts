@@ -74,7 +74,8 @@ export const BRIDGE_USAGE =
   "\n" +
   "  Examples:\n" +
   "    browxai bridge --socket /tmp/b.sock             # macOS, Linux\n" +
-  "    browxai bridge --socket \\\\.\\pipe\\browxai        # Windows named pipe\n";
+  "    Windows: not available yet. serve is refused there until a signed\n" +
+  "    helper release is pinned.\n";
 
 /** How often the socket is tried while waiting for the daemon at start. */
 const CONNECT_RETRY_MS = 250;

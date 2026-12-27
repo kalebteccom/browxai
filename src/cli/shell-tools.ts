@@ -44,8 +44,9 @@ export const TOOLS_USAGE =
   "\n" +
   "  Examples:\n" +
   "    browxai tools --socket /tmp/b.sock              # macOS, Linux\n" +
-  "    browxai tools --socket \\\\.\\pipe\\browxai         # Windows named pipe\n" +
-  "    browxai tools click\n";
+  "    browxai tools click\n" +
+  "    Windows: not available yet. serve is refused there until a signed\n" +
+  "    helper release is pinned.\n";
 
 /** The rows for every tool this install registers, by name. */
 function localRows(): ToolRow[] {

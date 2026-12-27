@@ -18,9 +18,12 @@
 
 import type { SafariSessionHandle } from "../engine/index.js";
 import type { CookieInput, WebStorageKind } from "../session/storage.js";
+import { cookieSentTo } from "../util/cookie-match.js";
 import type {
   ListedCookie,
   CookiesListRequest,
+  CookieGetRequest,
+  CookieDeleteRequest,
   WebStorageEntry,
   IdbDatabasesResult,
   IdbStoresResult,
@@ -61,6 +64,15 @@ async function safariWebStorageGuard(
   }
 }
 
+function parseCookieUrl(url: string, tool: string): URL {
+  if (!URL.canParse(url)) {
+    throw new Error(
+      `${tool}: invalid url "${url}". Pass a full URL such as "https://app.example.com/".`,
+    );
+  }
+  return new URL(url);
+}
+
 /** Safari — the WebDriver-Classic storage path. Cookies ride the Classic cookie
  *  endpoints; web-storage rides `execute/sync`, which runs page-context JS just like
  *  Playwright's `page.evaluate` (the ScriptSubstrate proves the seam). safaridriver
@@ -89,6 +101,46 @@ export class SafariStorageSubstrate implements StorageSubstrate {
 
   async cookiesList(_req: CookiesListRequest): Promise<ListedCookie[]> {
     return this.handle.webDriver.getCookies(this.handle.sessionId);
+  }
+
+  /** WebDriver has no URL filter, so `url` is matched here against the current
+   *  document's jar. */
+  async cookiesGet(req: CookieGetRequest): Promise<ListedCookie | null> {
+    if (!req.name) throw new Error("cookies_get: `name` is required");
+    const url = req.url ? parseCookieUrl(req.url, "cookies_get") : undefined;
+    const jar = await this.handle.webDriver.getCookies(this.handle.sessionId);
+    return jar.find((c) => c.name === req.name && (!url || cookieSentTo(c, url))) ?? null;
+  }
+
+  /** WebDriver deletes by name only, so a narrowing that would spare another
+   *  cookie of that name is refused. */
+  async cookiesDelete(req: CookieDeleteRequest): Promise<{ ok: true }> {
+    if (!req.name) throw new Error("cookies_delete: `name` is required");
+    const url = req.url ? parseCookieUrl(req.url, "cookies_delete") : undefined;
+    const jar = await this.handle.webDriver.getCookies(this.handle.sessionId);
+    const named = jar.filter((c) => c.name === req.name);
+    const matches = named.filter(
+      (c) =>
+        (!url || cookieSentTo(c, url)) &&
+        (!req.domain || c.domain === req.domain) &&
+        (!req.path || c.path === req.path),
+    );
+    if (matches.length === 0) return { ok: true };
+    if (matches.length < named.length) {
+      throw new Error(
+        "cookies_delete: not supported on the Safari engine for this narrowing. WebDriver " +
+          `deletes by name only, and another "${req.name}" cookie does not match. Drop ` +
+          "`url`/`domain`/`path` to delete every cookie of that name, or use a chromium, " +
+          "firefox, or webkit session.",
+      );
+    }
+    await this.handle.webDriver.deleteCookie(this.handle.sessionId, req.name);
+    return { ok: true };
+  }
+
+  async cookiesClear(): Promise<{ ok: true }> {
+    await this.handle.webDriver.deleteAllCookies(this.handle.sessionId);
+    return { ok: true };
   }
 
   async cookiesSet(req: CookieInput): Promise<{ ok: boolean; name: string }> {

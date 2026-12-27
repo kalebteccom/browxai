@@ -27,7 +27,7 @@ type OnTrigger = "navigation" | "console-error" | "network-mutation" | "dialog";
  *  Each branch wires the no-arg `onFire` signal the screenshot controller wants. */
 function subscribeOnTrigger(
   page: CapturePage,
-  cdp: CaptureCdp,
+  cdp: CaptureCdp | null,
   trigger: OnTrigger,
   onFire: () => void,
   disposers: Array<() => void>,
@@ -47,7 +47,7 @@ function subscribeOnTrigger(
     page.on("pageerror", onPageError);
     disposers.push(() => page.off("console", onConsole as (m: unknown) => void));
     disposers.push(() => page.off("pageerror", onPageError));
-  } else if (trigger === "network-mutation") {
+  } else if (trigger === "network-mutation" && cdp) {
     disposers.push(watchMutations(cdp, onFire));
   } else if (trigger === "dialog") {
     const onDialog = () => onFire();
@@ -59,7 +59,7 @@ function subscribeOnTrigger(
 /** The live trigger source for `screenshot_on` — `subscribe(trigger, onFire)`
  *  binds the event surface and returns a single disposer that unwires every
  *  listener it attached. */
-function buildScreenshotOnSource(page: CapturePage, cdp: CaptureCdp) {
+function buildScreenshotOnSource(page: CapturePage, cdp: CaptureCdp | null) {
   return {
     subscribe: (trigger: OnTrigger, onFire: () => void) => {
       const disposers: Array<() => void> = [];
@@ -386,7 +386,7 @@ export function registerReadObserveCaptureTools(
       // Not held in an attached session: Captures screenshots when page events fire. The page is unchanged.
       byobConfirm: false,
       description:
-        "Capture a screenshot each time a page event fires inside a time window, into a workspace-rooted directory. Use `screenshot_schedule` to capture on a timer instead. `trigger` is one of `navigation` (main-frame navigation), `console-error` (console error or uncaught page error), `network-mutation` (a successful POST, PUT, PATCH or DELETE) or `dialog` (alert, confirm, prompt, beforeunload). Max 50 captures per window (a warning is emitted if hit); triggers that fire while a capture is in flight are dropped. `intoDir` defaults to `screenshots/<sessionId>-<isoTs>/`. Returns `{ intoDir, trigger, capturedAt:[ms…], paths:[…], warnings[] }`. Requires the `file-io` capability (off by default).",
+        "Capture a screenshot each time a page event fires inside a time window, into a workspace-rooted directory. Use `screenshot_schedule` to capture on a timer instead. `trigger` is one of `navigation` (main-frame navigation), `console-error` (console error or uncaught page error), `network-mutation` (a successful POST, PUT, PATCH or DELETE) or `dialog` (alert, confirm, prompt, beforeunload). Max 50 captures per window (a warning is emitted if hit); triggers that fire while a capture is in flight are dropped. `intoDir` defaults to `screenshots/<sessionId>-<isoTs>/`. Returns `{ intoDir, trigger, capturedAt:[ms…], paths:[…], warnings[] }`. Closing the session or cancelling the request ends the window early. `network-mutation` needs a chromium engine. Requires the `file-io` capability (off by default).",
       inputSchema: {
         trigger: z
           .enum(["navigation", "console-error", "network-mutation", "dialog"])
@@ -412,13 +412,13 @@ export function registerReadObserveCaptureTools(
         ...SESSION_ARG,
       },
     },
-    async (args) => {
+    async (args, ctx) => {
       const g = gateCheck("screenshot_on");
       if (g) return g;
       try {
         const e = await entryFor(args.session);
         const page = requirePage(e.session);
-        const cdp = requireCdp(e.session);
+        const cdp = args.trigger === "network-mutation" ? requireCdp(e.session) : null;
         const fmt: "png" | "jpeg" = args.format ?? "png";
         const { defaultOnDir, runScreenshotOn } = await import("../page/screenshot-on.js");
         const intoDir = args.intoDir ?? defaultOnDir(e.id);
@@ -429,21 +429,23 @@ export function registerReadObserveCaptureTools(
           );
         const source = buildScreenshotOnSource(page, cdp);
 
-        const result = await withDeadline(
-          runScreenshotOn(
-            snap,
-            source,
-            {
-              trigger: args.trigger,
-              durationMs: args.durationMs,
-              intoDir,
-              format: fmt,
-            },
-            workspace.root,
-          ),
-          Math.max(cfgActionTimeout(), args.durationMs + 1000),
-          "screenshot_on",
-        );
+        const linked = linkAbortSignals([e.closeSignal, ctx?.signal]);
+        let result;
+        try {
+          const { signal } = linked.controller;
+          result = await withDeadline(
+            runScreenshotOn(
+              snap,
+              source,
+              { trigger: args.trigger, durationMs: args.durationMs, intoDir, format: fmt, signal },
+              workspace.root,
+            ),
+            Math.max(cfgActionTimeout(), args.durationMs + 1000),
+            "screenshot_on",
+          );
+        } finally {
+          linked.unlink();
+        }
         const body: Record<string, unknown> = { ok: true, ...result };
         const json = JSON.stringify(body);
         return jsonResult({ ...body, tokensEstimate: estimateTokens(json) });

@@ -3,9 +3,6 @@ import {
   dumpStorageState,
   injectStorageState,
   readStorageStateFile,
-  cookiesGet,
-  cookiesDelete,
-  cookiesClear,
   type StorageStateBlob,
 } from "../session/storage.js";
 import { SESSION_ARG } from "./schemas.js";
@@ -178,8 +175,10 @@ export function registerStorageStateCookiesTools(
       if (g) return g;
       try {
         const e = await entryFor(session);
+        const sg = subInterfaceGate("cookies_get", "storage", e);
+        if (sg) return sg;
         const r = await withDeadline(
-          cookiesGet(requirePage(e.session).context(), { name, url }),
+          storageFor(e).cookiesGet({ name, url }),
           cfgActionTimeout(),
           "cookies_get",
         );
@@ -291,15 +290,15 @@ export function registerStorageStateCookiesTools(
     {
       capability: "action",
       description:
-        "Delete cookies by name, optionally narrowed by `url` (derives domain and path) or an explicit `domain` and `path`. Returns `{ok:true}` even when nothing matched; call `cookies_get` first to check presence. `cookies_clear` removes every cookie.",
+        "Delete cookies by name, optionally narrowed by `url` (every cookie of that name the browser would send to it, including domain-wide and parent-path ones) and by an explicit `domain` and `path`. On Safari a narrowing that would spare another cookie of the same name is refused. Returns `{ok:true}` even when nothing matched; call `cookies_get` first to check presence. `cookies_clear` removes every cookie.",
       inputSchema: {
         name: z.string().describe("Cookie name."),
-        url: z.string().optional().describe("Optional URL — narrows by derived domain/path."),
-        domain: z
+        url: z
           .string()
           .optional()
-          .describe("Explicit domain narrowing (overrides url-derived)."),
-        path: z.string().optional().describe("Explicit path narrowing (overrides url-derived)."),
+          .describe("Optional URL. Narrows to the cookies that would be sent to it."),
+        domain: z.string().optional().describe("Explicit cookie domain, matched exactly."),
+        path: z.string().optional().describe("Explicit cookie path, matched exactly."),
         ...SESSION_ARG,
       },
     },
@@ -308,8 +307,10 @@ export function registerStorageStateCookiesTools(
       if (g) return g;
       try {
         const e = await entryFor(session);
+        const sg = subInterfaceGate("cookies_delete", "storage", e);
+        if (sg) return sg;
         const r = await withDeadline(
-          cookiesDelete(requirePage(e.session).context(), { name, url, domain, path }),
+          storageFor(e).cookiesDelete({ name, url, domain, path }),
           cfgActionTimeout(),
           "cookies_delete",
         );
@@ -325,7 +326,7 @@ export function registerStorageStateCookiesTools(
     {
       capability: "action",
       description:
-        'Remove all cookies in the session\'s jar, across every domain in this context. localStorage and sessionStorage stay: use the `*_clear` tools for those, or `inject_storage_state({state, mode:"replace"})` to reset everything. Use `cookies_delete` for one cookie.',
+        'Remove all cookies in the session\'s jar, across every domain in this context (on Safari, the cookies of the current document). localStorage and sessionStorage stay: use the `*_clear` tools for those, or `inject_storage_state({state, mode:"replace"})` to reset everything. Use `cookies_delete` for one cookie.',
       inputSchema: { ...SESSION_ARG },
     },
     async ({ session }) => {
@@ -333,8 +334,10 @@ export function registerStorageStateCookiesTools(
       if (g) return g;
       try {
         const e = await entryFor(session);
+        const sg = subInterfaceGate("cookies_clear", "storage", e);
+        if (sg) return sg;
         const r = await withDeadline(
-          cookiesClear(requirePage(e.session).context()),
+          storageFor(e).cookiesClear(),
           cfgActionTimeout(),
           "cookies_clear",
         );

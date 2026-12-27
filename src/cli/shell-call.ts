@@ -64,7 +64,9 @@ export const CALL_USAGE =
   "\n" +
   "  Examples:\n" +
   '    browxai call navigate \'{"url":"https://example.com"}\' --socket /tmp/b.sock\n' +
-  "      (macOS, Linux; on Windows use --socket \\\\.\\pipe\\browxai or stdin `-`)\n";
+  "      (macOS, Linux)\n" +
+  "    Windows: not available yet. serve is refused there until a signed\n" +
+  "    helper release is pinned.\n";
 
 /** The error codes for a dropped connection and a timeout, which are no answer from the daemon. */
 const TIMED_OUT: number = ErrorCode.RequestTimeout;

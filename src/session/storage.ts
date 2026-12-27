@@ -51,6 +51,7 @@ import {
   resolveWorkspaceReadPath,
   resolveWorkspaceWritePath,
 } from "../util/workspace.js";
+import { cookieSentTo } from "../util/cookie-match.js";
 import { ensurePrivateDir, PRIVATE_DIR_MODE, writePrivateFile } from "../util/private-write.js";
 import {
   AtRestError,
@@ -274,39 +275,34 @@ export async function cookiesSet(
   return { ok: true };
 }
 
-/** The cookie `path` Playwright assigns when `addCookies` is given a `url`:
- *  the parent directory of the url path ("/storage" → "/", "/a/b" → "/a/").
- *  Used so `cookies_delete` filters by the same path the URL-form
- *  `cookies_set` stored under. */
-function urlCookiePath(pathname: string): string {
-  return pathname.substring(0, pathname.lastIndexOf("/") + 1) || "/";
-}
-
+/** With `url`, the targets are the cookies the browser would send there, so a
+ *  URL with a path still reaches a cookie stored higher up or for the whole
+ *  domain. Each match is then cleared by its own name, domain and path.
+ *  `domain` and `path` narrow the matches. */
 export async function cookiesDelete(
   context: BrowserContext,
   args: { name: string; url?: string; domain?: string; path?: string },
 ): Promise<{ ok: true }> {
   if (!args.name) throw new Error("cookies_delete: `name` is required");
-  // `clearCookies` accepts a filter — name + (optional) url / domain / path.
-  const filter: { name?: string; domain?: string; path?: string } = { name: args.name };
+  const filter: { name: string; domain?: string; path?: string } = { name: args.name };
   if (args.domain) filter.domain = args.domain;
   if (args.path) filter.path = args.path;
-  if (args.url) {
-    try {
-      const u = new URL(args.url);
-      filter.domain = filter.domain ?? u.hostname;
-      // Match Playwright's URL→cookie-path rule (the parent "directory" of the
-      // url path), so a delete by the SAME url that `cookies_set` used actually
-      // matches: addCookies({url}) stores e.g. "/storage" at path "/", so a
-      // delete filter of the raw pathname "/storage" would match nothing.
-      filter.path = filter.path ?? urlCookiePath(u.pathname);
-    } catch {
-      throw new Error(
-        `cookies_delete: invalid url "${args.url}". Pass a full URL such as "https://app.example.com/".`,
-      );
-    }
+  if (!args.url) {
+    await context.clearCookies(filter);
+    return { ok: true };
   }
-  await context.clearCookies(filter);
+  if (!URL.canParse(args.url)) {
+    throw new Error(
+      `cookies_delete: invalid url "${args.url}". Pass a full URL such as "https://app.example.com/".`,
+    );
+  }
+  const url = new URL(args.url);
+  for (const c of await context.cookies()) {
+    if (c.name !== args.name || !cookieSentTo(c, url, { loopbackIsSecure: true })) continue;
+    if (args.domain && c.domain !== args.domain) continue;
+    if (args.path && c.path !== args.path) continue;
+    await context.clearCookies({ name: c.name, domain: c.domain, path: c.path });
+  }
   return { ok: true };
 }
 

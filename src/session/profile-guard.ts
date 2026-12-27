@@ -164,3 +164,26 @@ export function refuseLockedProfile(profileDir: string, id: string): void {
       docsUrl.troubleshootingProfileInUse,
   );
 }
+
+/** The `profile-in-use` refusal for copying `profileDir` to or from a snapshot,
+ *  or null when nothing holds it. A claim covers a session that is still
+ *  starting or closing, and the disk lock covers a Chrome outside this server. */
+export function profileCopyRefusal(
+  tool: string,
+  claims: { list(): readonly LiveSession[] },
+  profileDir: string,
+): string | null {
+  const claim = claims.list().find((e) => e.session.profileDir === profileDir);
+  let who: string;
+  if (claim) who = `session "${claim.id}" is starting or closing on it`;
+  else {
+    const lock = profileLockHolder(profileDir);
+    if (!lock) return null;
+    who = `${lock.pid ? `a Chrome (pid ${lock.pid})` : "a Chrome"} outside this server has it open`;
+  }
+  return (
+    `profile-in-use: ${tool} cannot copy ${profileDir}: ${who}. ` +
+    "Wait for that session, or quit that Chrome (`browxai chrome stop` for one that " +
+    `\`chrome start\` launched), then run ${tool} again. See ${docsUrl.troubleshootingProfileInUse}`
+  );
+}

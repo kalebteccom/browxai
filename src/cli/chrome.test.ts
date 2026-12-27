@@ -40,6 +40,9 @@ vi.mock("./chrome-process.js", async (orig) => ({
   },
 }));
 
+const port = vi.hoisted(() => ({ inUse: false }));
+vi.mock("./chrome-port.js", () => ({ portInUse: async () => port.inUse }));
+
 import { canForceKillChrome } from "./chrome-process.js";
 import {
   chromeStopRefusal,
@@ -64,6 +67,7 @@ beforeEach(() => {
   proc.commandLine = undefined;
   proc.later = [];
   proc.calls = 0;
+  port.inUse = false;
   out = "";
   err = "";
   vi.spyOn(process.stdout, "write").mockImplementation((s) => ((out += String(s)), true));
@@ -84,6 +88,14 @@ const lockProfile = (dir: string): void => {
 };
 
 describe("browxai chrome start", () => {
+  it("exits 1 without launching when the debug port is taken, --force included", async () => {
+    port.inUse = true;
+    expect(await runChrome(["start", "--port", "9333", "--force"])).toBe(1);
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(err).toContain("port 9333 is already in use");
+    expect(existsSync(join(root, "chrome.pid"))).toBe(false);
+  });
+
   it("launches the installed Chrome on the workspace default profile with a debug port", async () => {
     expect(await runChrome(["start"])).toBe(0);
     expect(spawnMock.mock.calls[0]![0]).toBe("/fake/google-chrome");

@@ -108,9 +108,12 @@ const HANDLE_OWNERS: ReadonlyArray<{ re: RegExp; why: string }> = [
  *  matches the RFC's count for this cluster exactly, because every `page.route` /
  *  `page.unroute` above the seam was one of those three calls.
  *
+ *  94 to 91: `cookies_get`, `cookies_delete` and `cookies_clear` moved onto
+ *  `StorageSubstrate`.
+ *
  *  LOWER THIS, NEVER RAISE IT. A phase that moves N uses lands with the budget at
  *  `previous - N` in the same commit. */
-const BUDGET = 94;
+const BUDGET = 91;
 
 /** Repo-relative, forward-slashed, so the patterns read the same on any OS. */
 function rel(file: string): string {

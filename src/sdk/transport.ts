@@ -16,6 +16,8 @@
 //      Windows). The SDK does NOT own the server lifecycle; `close()` only
 //      tears down the local connection.
 
+import { MAX_ACTION_TIMEOUT_MS } from "../util/deadline.js";
+
 /** Lower-level transport contract. One method, idempotent close. */
 export interface SdkTransport {
   /** Dispatch a single tool call and return its unwrapped result. */
@@ -28,3 +30,10 @@ export interface SdkTransport {
 // transport adapters can depend on it without cycling through this barrel.
 // Re-exported here so existing `./transport.js` importers keep resolving it.
 export { parseEnvelope, unwrapResult } from "./envelope.js";
+
+/** Request options for a tool call over the wire. Each tool enforces its own
+ *  deadline, and some run far past the MCP SDK's 60 s default (`await_human`, a
+ *  long `wait_for`), so the client waits for the longest deadline the server
+ *  accepts plus a margin for the reply. A call to a peer that stays connected
+ *  and never answers rejects then. */
+export const TOOL_OWNS_DEADLINE = { timeout: MAX_ACTION_TIMEOUT_MS + 60_000 } as const;

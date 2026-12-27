@@ -379,6 +379,9 @@ class InMemoryStorageSubstrate {
   private readonly origin = "http://synthetic.invalid";
   cookiesList = () => Promise.resolve([]);
   cookiesSet = (c: { name: string }) => Promise.resolve({ ok: true, name: c.name });
+  cookiesGet = () => Promise.resolve(null);
+  cookiesDelete = () => Promise.resolve({ ok: true as const });
+  cookiesClear = () => Promise.resolve({ ok: true as const });
   webStorageGet = () => Promise.resolve({ value: null, origin: this.origin });
   webStorageList = () => Promise.resolve({ entries: [], origin: this.origin });
   webStorageSet = () => Promise.resolve({ ok: true as const, origin: this.origin });

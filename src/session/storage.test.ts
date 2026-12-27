@@ -384,14 +384,58 @@ describe("cookies CRUD", () => {
       cookiesSet(ctx as any, { name: "b", value: "2", domain: "example.com", path: "/" }),
     ).resolves.toEqual({ ok: true });
   });
-  it("delete with url derives domain+path", async () => {
-    const { ctx, calls, state } = fakeContext(seededState());
+  it("delete with url clears each cookie sent there by its own name, domain and path", async () => {
+    const jar = [
+      { name: "sid", value: "1", domain: ".example.com", path: "/" },
+      { name: "sid", value: "2", domain: "app.example.com", path: "/a/" },
+      { name: "other", value: "3", domain: "app.example.com", path: "/a/" },
+    ];
+    const cleared: unknown[] = [];
+    const ctx = {
+      cookies: async () => jar,
+      clearCookies: async (filter: unknown) => void cleared.push(filter),
+    };
+    const url = "https://app.example.com/a/b";
 
-    await cookiesDelete(ctx as any, { name: "sid", url: "https://example.com/" });
-    const c = calls.find((x) => x.method === "clearCookies")!;
-    expect(c.args).toMatchObject({ name: "sid", domain: "example.com", path: "/" });
-    expect(state.cookies).toHaveLength(0);
+    await cookiesDelete(ctx as any, { name: "sid", url });
+    expect(cleared).toEqual([
+      { name: "sid", domain: ".example.com", path: "/" },
+      { name: "sid", domain: "app.example.com", path: "/a/" },
+    ]);
+
+    cleared.length = 0;
+    await cookiesDelete(ctx as any, { name: "sid", url, domain: ".example.com" });
+    await cookiesDelete(ctx as any, { name: "sid", url, path: "/nowhere" });
+    expect(cleared).toEqual([{ name: "sid", domain: ".example.com", path: "/" }]);
   });
+  it.each([
+    { label: "a parent domain's host-only cookie", domain: "example.com", path: "/" },
+    { label: "a sibling host's cookie", domain: "web.example.com", path: "/" },
+    { label: "a path that only shares a prefix", domain: ".example.com", path: "/a" },
+    { label: "a deeper path", domain: ".example.com", path: "/ab/c" },
+    { label: "a secure cookie over http", domain: ".example.com", path: "/", secure: true },
+  ])("delete with url spares $label", async ({ label: _label, ...cookie }) => {
+    const cleared: unknown[] = [];
+    const ctx = {
+      cookies: async () => [{ name: "sid", value: "1", ...cookie }],
+      clearCookies: async (filter: unknown) => void cleared.push(filter),
+    };
+    await cookiesDelete(ctx as any, { name: "sid", url: "http://app.example.com/ab" });
+    expect(cleared).toEqual([]);
+  });
+  it.each(["http://localhost:3000/", "http://127.0.0.1:3000/", "http://[::1]:3000/"])(
+    "delete reaches a secure cookie on %s",
+    async (url) => {
+      const cleared: unknown[] = [];
+      const domain = new URL(url).hostname;
+      const ctx = {
+        cookies: async () => [{ name: "sid", value: "1", domain, path: "/", secure: true }],
+        clearCookies: async (filter: unknown) => void cleared.push(filter),
+      };
+      await cookiesDelete(ctx as any, { name: "sid", url });
+      expect(cleared).toEqual([{ name: "sid", domain, path: "/" }]);
+    },
+  );
   it.each([
     {
       label: "get requires name",
