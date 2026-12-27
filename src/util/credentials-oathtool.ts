@@ -73,8 +73,8 @@ export class OathtoolProvider implements CredentialProvider {
   }
 
   async getTotp(account: string): Promise<TotpResult> {
-    const seed = this.cfg.seeds[account];
-    if (!seed) {
+    const seed = Object.hasOwn(this.cfg.seeds, account) ? this.cfg.seeds[account] : undefined;
+    if (typeof seed !== "string" || !seed) {
       return {
         ok: false,
         provider: "oathtool",

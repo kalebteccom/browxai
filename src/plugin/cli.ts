@@ -17,7 +17,7 @@
 // `./doctor-plugins.js`, `./cli.test.ts`, and other callers keep importing them
 // from `./cli.js` unchanged.
 
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveWorkspace } from "../util/workspace.js";
 import { pluginPaths, type PluginPaths } from "./resolver.js";
@@ -29,6 +29,7 @@ import {
 } from "./declaration-store.js";
 import { parseFileSpec } from "./file-spec.js";
 import { runPluginInit } from "./init-command.js";
+import { installDirDependencies, installedPackageName, localPathSpec } from "./installed-name.js";
 import { inspectLock, type LockFile, readLock, writeLock } from "./lock-store.js";
 import { checkPmTarget, runPm } from "./pm-runner.js";
 import { ACCEPT_CHANGED_FLAG, repin } from "./repin.js";
@@ -50,53 +51,11 @@ const RESTART_NOTICE =
  *  package.json, see `parseFileSpec`.) The CLI logs the resolved name before
  *  writing it to plugins.json so an operator can see what was added. */
 function resolveInstalledName(source: string): string {
-  // Strip trailing `@version` (but tolerate scoped names that start with `@`).
-  const at = source.lastIndexOf("@");
-  if (at <= 0) return source;
+  // The `@` after the name, past a scope's own leading `@`. An `npm:` alias
+  // (`alias@npm:other@1.0.0`) installs under the alias, before the first one.
+  const at = source.indexOf("@", 1);
   // e.g. `@scope/pkg@^1.0.0` → keep `@scope/pkg`
-  return source.slice(0, at);
-}
-
-function findActualPackageName(paths: PluginPaths, hint: string): string {
-  // For file: installs the directory base may not match the package
-  // name — walk node_modules looking for a package.json whose own
-  // path matches.
-  const direct = join(paths.nodeModulesDir, hint, "package.json");
-  if (existsSync(direct)) return hint;
-  // Scoped: search one level deeper.
-  if (existsSync(paths.nodeModulesDir)) {
-    for (const entry of readdirSync(paths.nodeModulesDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      if (entry.name.startsWith("@")) {
-        const scopeDir = join(paths.nodeModulesDir, entry.name);
-        for (const sub of readdirSync(scopeDir, { withFileTypes: true })) {
-          if (sub.isDirectory()) {
-            const full = `${entry.name}/${sub.name}`;
-            const pj = join(paths.nodeModulesDir, full, "package.json");
-            if (existsSync(pj)) {
-              try {
-                const parsed = JSON.parse(readFileSync(pj, "utf8")) as { name?: string };
-                if (parsed.name === hint || sub.name === hint) return full;
-              } catch {
-                /* */
-              }
-            }
-          }
-        }
-      } else {
-        const pj = join(paths.nodeModulesDir, entry.name, "package.json");
-        if (existsSync(pj)) {
-          try {
-            const parsed = JSON.parse(readFileSync(pj, "utf8")) as { name?: string };
-            if (parsed.name === hint) return entry.name;
-          } catch {
-            /* */
-          }
-        }
-      }
-    }
-  }
-  return hint;
+  return at === -1 ? source : source.slice(0, at);
 }
 
 /** False, with the reason on stderr, when the lock file exists and cannot be used.
@@ -129,7 +88,8 @@ async function cmdInstall(
   // A `file:` spec resolves against the current directory and is made absolute
   // here: the package manager runs inside the install dir and would resolve a
   // relative path from there.
-  const file = parseFileSpec(requested, cwd);
+  const local = localPathSpec(requested, cwd);
+  const file = parseFileSpec(local, cwd);
   if (file && !file.ok) {
     process.stderr.write(`browxai plugin: cannot install "${requested}": ${file.error}\n`);
     return 1;
@@ -137,17 +97,27 @@ async function cmdInstall(
   if (!lockIsUsable(paths)) return 1;
   // Refuse an unusable plugins.json before the package manager changes anything.
   readPluginsJson(paths);
-  const spec = file ? file.spec : requested;
+  const spec = file ? file.spec : local;
   process.stderr.write(`browxai plugin: installing "${spec}" into ${paths.installDir}\n`);
+  const before = installDirDependencies(paths);
   const code = await runPm(paths, "add", spec);
   if (code !== 0) {
     process.stderr.write(`browxai plugin: install failed (exit ${code})\n`);
     return code;
   }
-  const name = file ? file.name : findActualPackageName(paths, resolveInstalledName(spec));
   // Persist into plugins-lock.json, then plugins.json. The trust tier reads
   // the pinned entry: the recorded spec and the registry integrity.
   const lock = readLock(paths);
+  const nameInSpec = resolveInstalledName(spec);
+  const name = file ? file.name : installedPackageName(paths, { spec, nameInSpec, before, lock });
+  if (name === null) {
+    process.stderr.write(
+      `browxai plugin: cannot tell which package "${spec}" installed, so plugins.json and the lock were not changed. ` +
+        `Check ${join(paths.installDir, "package.json")} and remove the dependency it added. ` +
+        `Then install the plugin by its package name, or from a directory with \`file:<dir>\`.\n`,
+    );
+    return 1;
+  }
   const { entry: pinned, held } = repin(paths, lock, name, { source: spec, acceptChanged });
   if (held) return 1;
   writeLock(paths, lock);

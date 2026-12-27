@@ -14,6 +14,7 @@ import type { EngineKind } from "../engine/types.js";
 import type { RefRegistry } from "../page/refs.js";
 import type { FulfilScope } from "../page/fulfil-policy.js";
 import type { SnapshotSubstrate } from "../page/snapshot-substrate.js";
+import type { EventSubstrate } from "../page/event-substrate.js";
 import type { FrameRegistry } from "../page/frames.js";
 import type { ConsoleBuffer } from "../page/console.js";
 import type { SessionNetworkRing, SessionWsRing } from "../page/network.js";
@@ -125,6 +126,9 @@ export interface SessionObserveRole {
    *  network slice run on any engine. Selected once at session creation
    *  (`networkSubstrateFor`) so the hot path is a captured-handle delegate. */
   networkSubstrate: NetworkSubstrate;
+  /** Engine-agnostic event subscription seam (RFC 0009 P4). Feeds
+   *  `ConsoleBuffer` and `ReplaySession` without reaching a Playwright Page. */
+  eventSubstrate?: EventSubstrate;
   /** per-session frame ID assignment. `frames_list` mints/looks up
    *  stable `fN` IDs from this registry; snapshot/find/action consult it to
    *  resolve a `frame` arg back to a Playwright `Frame` handle. */

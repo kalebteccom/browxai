@@ -72,7 +72,10 @@ import { mebibytesFrom } from "../../src/util/capture-limits.js";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const GENERATED_SWIFT = "macos/launcher/status-settings-registry.generated.swift";
 const GENERATED_CSHARP = "windows/Browxai.Core/SettingsRegistry.generated.cs";
-const GENERATOR_SCRIPT = "scripts/gen-settings-registry.mjs";
+const GENERATOR_SCRIPTS = new Set([
+  "scripts/gen-settings-registry.mjs",
+  "scripts/gen-settings-registry-emit.mjs",
+]);
 const SKIP_DIRS = new Set(["node_modules", "target", "dist", ".git", "bin", "obj"]);
 const BINARY_EXT =
   /\.(png|jpe?g|gif|webp|icns|ico|pdf|woff2?|ttf|zip|tar|gz|dex|jar|class|o|a|dylib|so|exe|bin)$/i;
@@ -104,7 +107,9 @@ const isRustIntegrationTestPath = (relPath: string): boolean =>
 // other `BROWX_*` tokens and dynamic env construction.
 const HELPER_RELEASE_TPM_GUARD_SCRIPTS = new Set([
   "scripts/check-helpers-workflow.mjs",
+  "scripts/check-helpers-workflow-rules.mjs",
   "scripts/render-helper-pins-snippet.mjs",
+  "scripts/render-helper-pins-format.mjs",
 ]);
 
 function nonTestSourceFiles(roots: readonly string[]): string[] {
@@ -125,7 +130,7 @@ function nonTestSourceFiles(roots: readonly string[]): string[] {
         p.startsWith("src/settings/") ||
         p === GENERATED_SWIFT ||
         p === GENERATED_CSHARP ||
-        p === GENERATOR_SCRIPT
+        GENERATOR_SCRIPTS.has(p)
       ) {
         continue;
       }

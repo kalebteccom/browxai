@@ -21,13 +21,13 @@ graph, so the dependency rule is enforced by dependency-cruiser
 (`.dependency-cruiser.cjs`) and the custom lint rules rather than by the compiler.
 See [`fitness-functions.md`](fitness-functions.md) for the exact checks.
 
-| Role          | Where                                                                                                                                                                                                                                                                                                                                                                                                                | Holds                                                  | Never holds                                   |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | --------------------------------------------- |
-| Domain / core | `src/page/*` (a11y tree, selector synthesis + ranking, `ActionResult` shaping, extract resolution, verify vocabulary, engine-blind network shapes), `src/session/*` (session identity, the per-session policy state classes), `src/util/*` (predicate vocabulary, deadline/invariant, egress masking, the capability vocabulary), `src/policy/*` (origin lattice, confirmation), `src/plugin/{depgraph,manifest}.ts` | entities, value objects, invariants, pure algorithms   | IO, vendor types, transports, engine literals |
-| Application   | the tool-handler orchestration: `src/page/{actionresult,actions,extract,plan,archive,asset-export,perf-audit}.ts`, `src/util/batch.ts`, flake-check, config-store, `src/plugin/runtime.ts` validation/load                                                                                                                                                                                                           | use cases that compose domain through ports            | concrete adapters, vendor names               |
-| Ports         | the engine port (`src/engine/{types,index}.ts`), the `ToolHost` + its ISP sub-ports (`src/tools/host.ts`), the capability **substrate** ports (`src/page/*-substrate-types.ts`), the `SdkTransport` port (`src/sdk/transport.ts`), the `CredentialProvider` port, the plugin `PluginApi` (`src/plugin/types.ts`)                                                                                                     | the contracts the core owns and the outside implements | implementations                               |
-| Adapters      | engine adapters (`src/engine/adapters/*`), substrate **implementations** (`src/page/*-substrate.ts`, `NetworkTap`), session attach halves (`*-attach`, `byob-attach.ts`, `launch-options.ts`), SDK transports (`src/sdk/transport-*.ts`), the `__browx` bridge (`src/helper/*`), vendor credential adapters, the plugin host adapter                                                                                 | concrete port implementations                          | business rules, cross-layer reach-in          |
-| Composition   | `src/server.ts` (composition root), `src/tools/{host-build,session-registry,tool-metadata}.ts`, the six `*-tools.ts` aggregators, `src/session/{managed,incognito,byob}.ts`, the `*.engine.ts` registrations, `src/cli/*`                                                                                                                                                                                            | wiring; engine names as **data**                       | domain rules, engine **literals** in handlers |
+| Role          | Where                                                                                                                                                                                                                                                                                                                                                                                                                        | Holds                                                  | Never holds                                   |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | --------------------------------------------- |
+| Domain / core | `src/page/*` (a11y tree, selector synthesis + ranking, `ActionResult` shaping, extract resolution, verify vocabulary, engine-blind network shapes), `src/session/*` (session identity, the per-session policy state classes), `src/util/*` (predicate vocabulary, deadline/invariant, egress masking, the capability vocabulary), `src/policy/*` (origin lattice, confirmation), `src/plugin/{depgraph,manifest}.ts`         | entities, value objects, invariants, pure algorithms   | IO, vendor types, transports, engine literals |
+| Application   | the tool-handler orchestration: `src/page/{actionresult,actions,extract,plan,archive,asset-export,perf-audit}.ts`, `src/util/batch.ts`, flake-check, config-store, `src/plugin/runtime.ts` validation/load                                                                                                                                                                                                                   | use cases that compose domain through ports            | concrete adapters, vendor names               |
+| Ports         | the engine port (`src/engine/{types,index}.ts`), the `ToolHost` + its ISP sub-ports (`src/tools/host.ts`), the capability **substrate** ports (`src/page/*-substrate-types.ts`), the `SdkTransport` port (`src/sdk/transport.ts`), the `CredentialProvider` port, the plugin `PluginApi` (`src/plugin/types.ts`)                                                                                                             | the contracts the core owns and the outside implements | implementations                               |
+| Adapters      | engine adapters (`src/engine/adapters/*`), substrate **implementations** (`src/page/*-substrate-{playwright,safari,cdp,ios,android-app,desktop,none}.ts`, `NetworkTap`), session attach and post-wire halves (`*-attach.ts`, `*-post-wire.ts`, `byob-attach.ts`, `launch-options.ts`), SDK transports (`src/sdk/transport-*.ts`), the `__browx` bridge (`src/helper/*`), vendor credential adapters, the plugin host adapter | concrete port implementations                          | business rules, cross-layer reach-in          |
+| Composition   | `src/server.ts` (composition root), `src/tools/{host-build,session-registry,tool-metadata}.ts`, the `src/tools/*-tools.ts` registration modules, `src/session/{managed,incognito,byob}.ts`, the `*.engine.ts` registrations, `src/cli/*`                                                                                                                                                                                     | wiring; engine names as **data**                       | domain rules, engine **literals** in handlers |
 
 The one non-negotiable: **an inner role never reaches outward.** A `src/page`
 handler does not import a concrete engine adapter or a transport; `src/util` does
@@ -48,17 +48,50 @@ a second implementation today or a committed one (the proven-seam test,
 [`architecture-principles.md`](architecture-principles.md) §2). browxai's proven
 ports, each with multiple implementations:
 
-- **the engine port**: `chromium / firefox / webkit / safari / android` all
-  implement it; engine identity lives only as data in `src/engine` tables, never
-  as an `engine === "…"` branch in a handler (`no-engine-literal-branches`).
-- **the capability substrate ports** (`Action` / `Capture` / `Storage` /
-  `Script` / `Emulation` / `Snapshot` / `Network`), with Playwright and Safari
-  implementations behind each.
-- **`SdkTransport`**: in-process, socket, and stdio-child transports.
-- **`ToolHost`** and its segregated sub-ports carry the interface-segregation
-  seam. A handler depends on a narrow slice of it, never the whole host.
+- **the engine port**: all 11 engines (`chromium`, `firefox`, `webkit`,
+  `android`, `safari`, `ios-app`, `android-app`, `electron`, `macos-app`,
+  `windows-app`, `linux-app`) implement it behind `EngineRegistry`
+  (`src/engine/registry.ts`); engine identity lives only as data in
+  `src/engine` tables, never as an `engine === "..."` branch in a handler
+  (`no-engine-literal-branches`).
+- **the ten capability substrate ports** (`Action`, `Capture`, `Element`,
+  `Emulation`, `Event`, `Network`, `Script`, `Snapshot`, `Storage`, `Target`),
+  each declared vendor-free in `src/page/*-substrate-types.ts` (enforced by
+  `ports-name-no-vendor-type` and `port-module-naming.test.ts`), with engine
+  implementations across Playwright, Safari, iOS, Android-app, and desktop.
+- **`SdkTransport`**: in-process, socket, and stdio-child transports registered
+  in `src/sdk/transport-registry.ts`.
+- **`ToolHost`** and its 14 segregated sub-ports (`src/tools/host.ts`) carry
+  the interface-segregation seam. A handler depends on a narrow slice of it,
+  never the whole host.
 - **`CredentialProvider`** and **`PluginApi`** are the vendor-credential and
   plugin seams.
+
+### Per-module port boundaries (`src/session/`, `src/policy/`, `src/plugin/`, `src/sdk/`)
+
+- **`src/session/`**: `managed.ts`, `incognito.ts`, and `byob.ts` are thin mode
+  factories delegating to `engineEntry(engine).makeAdapter({ ...opts, launchMode })`.
+  `BrowserSession` (`src/session/types.ts`) exposes no `page()` method and
+  imports no `Page`; Playwright-specific wiring stays isolated in
+  `playwright-handle.ts`, `playwright-post-wire.ts`, `launch-options.ts`,
+  `byob-attach.ts`, and `*-attach.ts`. Policy state classes (`*-policy.ts`,
+  `device-emu-state.ts`) share `PolicyRecordBuffer<T>` (`policy-buffer.ts`).
+  Enforced by `core-imports-inward-only`, `no-engine-literal-branches`,
+  `port-conformance.test.ts`, and `page-bypass-budget.test.ts`.
+- **`src/policy/`**: pure policy rules (origin lattice, egress policy,
+  navigation schemes, confirmation hooks, person-wait guards). Zero
+  `playwright-core`, engine, session, page, tools, sdk, or cli imports; imports
+  only `src/util/*`, `src/helper/*`, and sibling policy modules. Enforced by
+  `helper-and-policy-stay-below-the-core` (`error`).
+- **`src/plugin/`**: dependency-inverted via `PluginApi` (`src/plugin/types.ts`)
+  with add-only registries (`command-registry.ts`, `package-manager.ts`). Zero
+  `playwright-core` imports and cross-directory imports limited to `src/util/*`.
+  Enforced by `no-extensibility-switch.test.ts` and `plugin-info-gate.test.ts`.
+- **`src/sdk/`**: transport-only client over `SdkTransport` (`transport.ts`) and
+  `transport-registry.ts`. Zero `playwright-core`, page, session, or engine
+  imports; enforced by `no-sdk-to-handler-internals` (`error`, single
+  side-effect bootstrap exception `src/tools/tool-metadata.ts`) and
+  `no-extensibility-switch.test.ts`.
 
 The **composition root** is `src/server.ts`: the one place that knows both the
 concrete adapters and the use cases and wires one to the other. It resolves

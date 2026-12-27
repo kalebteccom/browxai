@@ -36,9 +36,10 @@
 // first entry.
 
 import { resolve as resolvePath, dirname, join } from "node:path";
-import { mkdirSync, writeFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import type { Locator, Page } from "playwright-core";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
+import { ensurePrivateDir, writePrivateFile, ensurePrivateParent } from "../util/private-write.js";
 import { locatorFor } from "./locator.js";
 import { stripControlHosts } from "../helper/human-control-filter.js";
 import type { RefRegistry } from "./refs.js";
@@ -301,16 +302,15 @@ function emitDirectory(
   phase: FetchPhase,
   warnings: string[],
 ): EmitResult {
-  // workspace-rooted (resolveWorkspacePath rejects any escape from BROWX_WORKSPACE).
   // workspace-rooted: under $BROWX_WORKSPACE (resolveWorkspaceWritePath).
-  mkdirSync(resolved, { recursive: true });
+  ensurePrivateDir(resolved);
   const standalone = wrapStandalone(
     rewriteHtml(discovered.html, phase.replacements, warnings),
     discovered.css,
     "",
   );
   // workspace-rooted: `resolved` ⊆ $BROWX_WORKSPACE (resolveWorkspacePath gated it).
-  writeFileSync(join(resolved, "element.html"), standalone, "utf8");
+  writePrivateFile(join(resolved, "element.html"), standalone);
   let sizeBytes: number;
   try {
     sizeBytes = directorySize(resolved);
@@ -333,7 +333,7 @@ function emitSingleFile(
   maxBytes: number,
 ): EmitResult {
   // workspace-rooted: dirname(resolved) is the parent of a BROWX_WORKSPACE-anchored path.
-  mkdirSync(dirname(resolved), { recursive: true });
+  ensurePrivateParent(dirname(resolved));
   // The wrapper and the page CSS are written around the HTML.
   const overhead = Buffer.byteLength(wrapStandalone("", discovered.css, ""), "utf8");
   const inlined = inlineResources(
@@ -346,7 +346,7 @@ function emitSingleFile(
   const { resourceCount, droppedCount } = inlined;
   if (inlined.overBudget > 0) warnings.push(overBudgetWarning(inlined.overBudget, maxBytes));
   const standalone = wrapStandalone(inlined.html, discovered.css, "");
-  writeFileSync(resolved, standalone, "utf8");
+  writePrivateFile(resolved, standalone);
   const sizeBytes = statSync(resolved).size;
   if (sizeBytes > SINGLE_FILE_SOFT_WARN_MB * 1024 * 1024) {
     warnings.push(
@@ -416,9 +416,9 @@ export async function elementExport(
   let assetsRoot: string | undefined;
   if (format === "directory") {
     // workspace-rooted: under $BROWX_WORKSPACE (resolveWorkspaceWritePath).
-    mkdirSync(resolved, { recursive: true });
+    ensurePrivateDir(resolved);
     assetsRoot = join(resolved, "assets");
-    mkdirSync(assetsRoot, { recursive: true });
+    ensurePrivateDir(assetsRoot);
   }
   const phase = await fetchElementResources(page, kept, {
     maxBytes,

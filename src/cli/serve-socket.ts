@@ -60,6 +60,9 @@ export function assertWindowsPipeListenerWired(
 /** The path the socket is created at: absolute, so the chmod and the cleanup
  *  address the same file the listener made whatever the working directory. */
 export function resolveSocketPath(path: string): string {
+  if (path.includes("\0")) {
+    throw new SocketPathError("browxai serve: socket path must not contain NUL bytes");
+  }
   return isPipePath(path) ? path : resolve(path);
 }
 
@@ -184,15 +187,21 @@ export function listenPrivate(
       rejectListen(err);
     };
     server.once("error", onListenError);
-    server.listen(path, () => {
-      restoreMask();
-      server.off("error", onListenError);
-      // A connection the system could not accept (no file descriptor left) is reported
-      // here. The listener goes on, and so do the clients already connected.
-      server.on("error", (err) => {
-        log.warn("browxai serve: could not accept a connection", { error: err.message });
+    try {
+      server.listen(path, () => {
+        restoreMask();
+        server.off("error", onListenError);
+        // A connection the system could not accept (no file descriptor left) is reported
+        // here. The listener goes on, and so do the clients already connected.
+        server.on("error", (err) => {
+          log.warn("browxai serve: could not accept a connection", { error: err.message });
+        });
+        resolveListen();
       });
-      resolveListen();
-    });
+    } catch (err) {
+      server.off("error", onListenError);
+      restoreMask();
+      rejectListen(err instanceof Error ? err : new Error(String(err)));
+    }
   });
 }

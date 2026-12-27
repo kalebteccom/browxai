@@ -20,6 +20,14 @@ import { DESKTOP_CODES, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
 import { missingHelper } from "./desktop-launch.js";
 import { defaultDesktop, fakeHelper } from "./__fixtures__/fake-helper.js";
 import { helperPaths } from "./helper-layout.js";
+import type { WindowsAclDeps } from "./helper-windows-acl.js";
+
+const TEST_WIN_SID = "S-1-5-21-1111111111-2222222222-3333333333-1001";
+const safeWindowsAcl: WindowsAclDeps = {
+  currentUserSid: TEST_WIN_SID,
+  execTool: (_file, args) =>
+    `${args[0]!} NT AUTHORITY\\SYSTEM:(OI)(CI)(F)\r\n    BUILTIN\\Administrators:(OI)(CI)(F)\r\n    ${TEST_WIN_SID}:(F)\r\n\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n`,
+};
 
 const tempDirs: string[] = [];
 
@@ -125,6 +133,7 @@ describe("connect-windows", () => {
         home: dir,
         platform: "win32",
         uid: undefined,
+        windowsAcl: safeWindowsAcl,
       },
       arch: "x64",
       pins: {
@@ -140,6 +149,7 @@ describe("connect-windows", () => {
     });
     expect(verified).toBe(paths.binary);
 
+    // 4. Unsafe NTFS ACL on the helper directory or binary refuses before spawn.
     await expect(
       resolveVerifiedWindowsHelper({
         ctx: {
@@ -147,6 +157,34 @@ describe("connect-windows", () => {
           home: dir,
           platform: "win32",
           uid: undefined,
+          windowsAcl: {
+            currentUserSid: TEST_WIN_SID,
+            execTool: (_file, args) =>
+              `${args[0]!} ${TEST_WIN_SID}:(F)\r\n    Everyone:(M)\r\n\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n`,
+          },
+        },
+        arch: "x64",
+        pins: {
+          "linux-x64": null,
+          "linux-arm64": null,
+          "win32-x64": {
+            version: "0.1.0",
+            url: "https://github.com/kalebteccom/browxai/releases/download/v0.1.0/helper.exe",
+            sha256,
+            bytes: payload.length,
+          },
+        },
+      }),
+    ).rejects.toThrow(/^desktop-helper-unsafe-path: .*windows-acl-unsafe-principal/);
+
+    await expect(
+      resolveVerifiedWindowsHelper({
+        ctx: {
+          env: { BROWX_DESKTOP_HELPER_DIR: helperDir },
+          home: dir,
+          platform: "win32",
+          uid: undefined,
+          windowsAcl: safeWindowsAcl,
         },
         arch: "x64",
         pins: {
@@ -201,6 +239,7 @@ describe("connect-windows", () => {
         home: dir,
         platform: "win32",
         uid: undefined,
+        windowsAcl: safeWindowsAcl,
       },
       arch: "x64",
       pins: {

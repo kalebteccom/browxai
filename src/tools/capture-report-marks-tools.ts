@@ -3,7 +3,7 @@ import { screenshotMarks, type MarkCandidate } from "../page/set-of-marks.js";
 import { sampleMetric, ELEMENT_METRICS } from "../page/sample.js";
 import { SESSION_ARG } from "./schemas.js";
 import type { ToolHost } from "./host.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywrightPage } from "../engine/index.js";
 import { errorResult, jsonResult } from "./json-result.js";
 
 /**
@@ -113,7 +113,7 @@ export function registerCaptureReportMarksTools(host: ToolHost): void {
       try {
         const result = await withDeadline(
           screenshotMarks(
-            requirePage(e.session),
+            requirePlaywrightPage(e.session),
             e.snapshotSubstrate,
             e.refs,
             {
@@ -245,12 +245,16 @@ export function registerCaptureReportMarksTools(host: ToolHost): void {
       const ig = gateCheck(innerTool);
       if (ig) return ig;
       const sampleEntry = await entryFor(args.sampleSession);
-      const samplePromise = sampleMetric(requirePage(sampleEntry.session), sampleEntry.refs, {
-        metric: args.metric,
-        durationMs: args.durationMs,
-        everyFrame: args.everyFrame,
-        intervalMs: args.intervalMs,
-      });
+      const samplePromise = sampleMetric(
+        requirePlaywrightPage(sampleEntry.session),
+        sampleEntry.refs,
+        {
+          metric: args.metric,
+          durationMs: args.durationMs,
+          everyFrame: args.everyFrame,
+          intervalMs: args.intervalMs,
+        },
+      );
       const innerArgs = { ...(args.action.args ?? {}), session: args.actionSession };
       const parseInner = (resp: { content: Array<{ type: string; text?: string }> }): unknown => {
         const first = resp.content[0];

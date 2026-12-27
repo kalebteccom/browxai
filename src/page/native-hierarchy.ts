@@ -21,16 +21,16 @@
 
 import { createHash } from "node:crypto";
 import type { A11yNode } from "./a11y-types.js";
+import {
+  decodeEntities,
+  parseBounds,
+  parseXmlAttrs,
+  scanXmlTags,
+  type NativeRect,
+} from "./native-hierarchy-scan.js";
 import { elementKey, type RefRegistry } from "./refs.js";
 
-/** A rectangle in device pixels, as UiAutomator reports node bounds. Declared
- *  here rather than imported so this module stays a leaf. */
-export interface NativeRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+export { decodeEntities, parseBounds, type NativeRect };
 
 /** One node of the raw UiAutomator tree, before any role mapping. Field names
  *  mirror the XML attributes so a reader can check them against a `uiautomator
@@ -40,6 +40,8 @@ export interface NativeNode {
   packageName: string;
   text: string;
   contentDesc: string;
+  /** Placeholder text, on the dumps that report one. */
+  hint?: string;
   resourceId: string;
   bounds: NativeRect | null;
   index: number;
@@ -67,55 +69,13 @@ export class NativeHierarchyParseError extends Error {
 
 // ─── XML → NativeNode ─────────────────────────────────────────────────────────
 
-const ENTITIES: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-};
-
-/** Decode the five XML entities plus numeric references. UiAutomator escapes
- *  label text, so an app whose button reads `Save & Close` arrives as
- *  `Save &amp; Close` and would otherwise be matched on the wrong string. */
-export function decodeEntities(raw: string): string {
-  return raw.replace(/&(#x?[0-9a-fA-F]+|\w+);/g, (whole, body: string) => {
-    if (body.startsWith("#")) {
-      const code = body.startsWith("#x")
-        ? Number.parseInt(body.slice(2), 16)
-        : Number.parseInt(body.slice(1), 10);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : whole;
-    }
-    return ENTITIES[body] ?? whole;
-  });
-}
-
-/** `bounds="[0,0][1080,2220]"` → a rect. Returns null for the malformed or
- *  absent form rather than a zero rect, because "no box" and "a box at the
- *  origin with no size" are different facts and only one of them is tappable. */
-export function parseBounds(raw: string): NativeRect | null {
-  const m = /^\[(-?\d+),(-?\d+)]\[(-?\d+),(-?\d+)]$/.exec(raw.trim());
-  if (!m) return null;
-  const [x1, y1, x2, y2] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
-  return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
-}
-
-const ATTR_RE = /([\w:-]+)\s*=\s*"([^"]*)"/g;
+/** Hard bounds on parsed UiAutomator XML hierarchy dumps. */
+export const MAX_NATIVE_HIERARCHY_NODES = 50_000;
+export const MAX_NATIVE_HIERARCHY_DEPTH = 128;
 
 /** The package qualifier the PLATFORM's own view ids carry. Not an engine name:
  *  `android:id/content` is the window chrome every app on the device shares. */
 const PLATFORM_ID_NAMESPACE = "android";
-
-function attrs(tagBody: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  ATTR_RE.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  // L7 bound, by the input: the pattern cannot match empty, so `lastIndex`
-  // advances on every iteration and the loop runs at most `tagBody.length`
-  // times. The dump that feeds it is capped upstream by adb's own `maxBuffer`.
-  while ((m = ATTR_RE.exec(tagBody)) !== null) out[m[1]!] = decodeEntities(m[2]!);
-  return out;
-}
 
 function nodeFrom(a: Record<string, string>): NativeNode {
   const bool = (k: string): boolean => a[k] === "true";
@@ -124,6 +84,7 @@ function nodeFrom(a: Record<string, string>): NativeNode {
     packageName: a["package"] ?? "",
     text: a["text"] ?? "",
     contentDesc: a["content-desc"] ?? "",
+    ...(a["hint"] ? { hint: a["hint"] } : {}),
     resourceId: a["resource-id"] ?? "",
     bounds: parseBounds(a["bounds"] ?? ""),
     index: Number(a["index"] ?? "0") || 0,
@@ -151,30 +112,35 @@ function nodeFrom(a: Record<string, string>): NativeNode {
 export function parseHierarchy(xml: string): NativeNode[] {
   const roots: NativeNode[] = [];
   const stack: NativeNode[] = [];
-  const tagRe = /<\/?([\w:-]+)((?:[^>"]|"[^"]*")*?)(\/?)>/g;
   let seenHierarchy = false;
-  let m: RegExpExecArray | null;
-  // L7 bound, by the input: every match consumes at least `<x>`, so the loop
-  // runs at most `xml.length / 3` times. The dump that feeds it is capped
-  // upstream by adb's own `maxBuffer`.
-  while ((m = tagRe.exec(xml)) !== null) {
-    const whole = m[0];
-    const [name, body, selfClose] = [m[1]!, m[2]!, m[3]!];
+  let nodeCount = 0;
+  scanXmlTags(xml, ({ name, body, closing, selfClose }) => {
     if (name === "hierarchy") {
       seenHierarchy = true;
-      continue;
+      return;
     }
-    if (name !== "node") continue;
-    if (whole.startsWith("</")) {
+    if (name !== "node") return;
+    if (closing) {
       stack.pop();
-      continue;
+      return;
     }
-    const node = nodeFrom(attrs(body));
+    nodeCount += 1;
+    if (nodeCount > MAX_NATIVE_HIERARCHY_NODES) {
+      throw new NativeHierarchyParseError(
+        `node count exceeds maximum (${MAX_NATIVE_HIERARCHY_NODES})`,
+      );
+    }
+    if (!selfClose && stack.length >= MAX_NATIVE_HIERARCHY_DEPTH) {
+      throw new NativeHierarchyParseError(
+        `nesting depth exceeds maximum (${MAX_NATIVE_HIERARCHY_DEPTH})`,
+      );
+    }
+    const node = nodeFrom(parseXmlAttrs(body));
     const parent = stack[stack.length - 1];
     if (parent) parent.children.push(node);
     else roots.push(node);
-    if (selfClose !== "/") stack.push(node);
-  }
+    if (!selfClose) stack.push(node);
+  });
   if (!seenHierarchy) {
     throw new NativeHierarchyParseError("no <hierarchy> element in the dump");
   }
@@ -282,14 +248,29 @@ export function testIdFor(node: NativeNode): { testId: string; testIdAttr: strin
   return { testId: id, testIdAttr: "resource-id" };
 }
 
-/** One segment of the structural path: the role plus its 1-based position among
- *  siblings that share it, which is what makes the path discriminating without
- *  being a raw index list. */
-function pathSegment(node: NativeNode, siblings: NativeNode[], roleOpts: RoleForOptions): string {
-  const role = roleFor(node, roleOpts);
-  const sameRole = siblings.filter((s) => roleFor(s, roleOpts) === role);
-  if (sameRole.length <= 1) return role;
-  return `${role}[${sameRole.indexOf(node) + 1}]`;
+interface SiblingRoleCounts {
+  totals: Map<string, number>;
+  seen: Map<string, number>;
+}
+
+function countSiblingRoles(
+  children: readonly NativeNode[],
+  roleOpts: RoleForOptions,
+): SiblingRoleCounts {
+  const totals = new Map<string, number>();
+  for (const child of children) {
+    const role = roleFor(child, roleOpts);
+    totals.set(role, (totals.get(role) ?? 0) + 1);
+  }
+  return { totals, seen: new Map<string, number>() };
+}
+
+function nextRoleSegment(role: string, counts: SiblingRoleCounts): string {
+  const total = counts.totals.get(role) ?? 1;
+  if (total <= 1) return role;
+  const idx = (counts.seen.get(role) ?? 0) + 1;
+  counts.seen.set(role, idx);
+  return `${role}[${idx}]`;
 }
 
 /** Options for one compose pass. `frameId` namespaces refs per window so two
@@ -363,6 +344,13 @@ export function nativeElementKey(recipe: NativeRefRecipe): string {
   });
 }
 
+interface BuildNodeContext {
+  role: string;
+  segment: string;
+  parentPath: string;
+  childrenAreWindowRoots: boolean;
+}
+
 /** Compose a parsed hierarchy into the `A11yNode` tree `snapshot` / `find` read,
  *  minting refs through the session's registry. */
 export function composeNativeTree(
@@ -372,17 +360,9 @@ export function composeNativeTree(
 ): NativeTree {
   const recipes = new Map<string, NativeRefRecipe>();
   const syntheticWrapper = roots.length !== 1;
-  const build = (
-    node: NativeNode,
-    siblings: NativeNode[],
-    parentPath: string,
-    isWindowRoot: boolean,
-    childrenAreWindowRoots: boolean,
-  ): A11yNode => {
-    const roleOpts: RoleForOptions = { isRoot: isWindowRoot, appPackage: opts.appPackage };
-    const segment = pathSegment(node, siblings, roleOpts);
+  const build = (node: NativeNode, bctx: BuildNodeContext): A11yNode => {
+    const { role, segment, parentPath, childrenAreWindowRoots } = bctx;
     const path = parentPath ? `${parentPath}/${segment}` : segment;
-    const role = roleFor(node, roleOpts);
     const name = nameFor(node);
     const tid = testIdFor(node);
     const recipe: NativeRefRecipe = {
@@ -405,13 +385,39 @@ export function composeNativeTree(
       frameId: opts.frameId,
     });
     recipes.set(ref, recipe);
-    const children = node.children
-      .filter((c) => !opts.prune || subtreeInteresting(c))
-      .map((c) => build(c, node.children, path, childrenAreWindowRoots, false));
+    const childRoleOpts: RoleForOptions = {
+      isRoot: childrenAreWindowRoots,
+      appPackage: opts.appPackage,
+    };
+    const childCounts = countSiblingRoles(node.children, childRoleOpts);
+    const children: A11yNode[] = [];
+    for (const c of node.children) {
+      const childRole = roleFor(c, childRoleOpts);
+      const childSeg = nextRoleSegment(childRole, childCounts);
+      if (!opts.prune || subtreeInteresting(c)) {
+        children.push(
+          build(c, {
+            role: childRole,
+            segment: childSeg,
+            parentPath: path,
+            childrenAreWindowRoots: false,
+          }),
+        );
+      }
+    }
     return decorate({ ref, role, children }, node, recipe);
   };
   const top = syntheticWrapper ? synthesiseRoot(roots) : roots[0]!;
-  return { root: build(top, [top], "", !syntheticWrapper, syntheticWrapper), recipes };
+  const topRole = roleFor(top, { isRoot: !syntheticWrapper, appPackage: opts.appPackage });
+  return {
+    root: build(top, {
+      role: topRole,
+      segment: topRole,
+      parentPath: "",
+      childrenAreWindowRoots: syntheticWrapper,
+    }),
+    recipes,
+  };
 }
 
 /** Copy the state flags and the rendered text off a native node onto the

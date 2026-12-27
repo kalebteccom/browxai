@@ -52,6 +52,14 @@ describe("parseSeedsEnv", () => {
       also: "fine",
     });
   });
+
+  it("ignores prototype-polluting keys", () => {
+    const parsed = parseSeedsEnv("__proto__=BAD,constructor=BAD,prototype=BAD,ok=GOOD");
+    expect(parsed).toEqual({ ok: "GOOD" });
+    expect(Object.hasOwn(parsed, "__proto__")).toBe(false);
+    expect(Object.hasOwn(parsed, "constructor")).toBe(false);
+    expect(Object.hasOwn(parsed, "prototype")).toBe(false);
+  });
 });
 
 describe("resolveCredentialsProvider", () => {
@@ -172,6 +180,20 @@ describe("oathtool provider — env config (no real binary spawn)", () => {
     const r = await provider.getCredential("acme");
     expect(r.ok).toBe(false);
     expect(r.error).toContain("TOTP-only");
+  });
+
+  it("treats Object.prototype property names as unregistered accounts", async () => {
+    const run = vi.fn();
+    const { provider } = resolveCredentialsProvider(
+      { BROWX_CREDENTIALS_PROVIDER: "oathtool", BROWX_OATHTOOL_SEEDS: "acme=ABCDEFGHIJKLMNOP" },
+      run,
+    );
+    for (const name of ["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"]) {
+      const r = await provider.getTotp(name);
+      expect(r.ok, name).toBe(false);
+      expect(r.error, name).toContain("no seed registered");
+    }
+    expect(run).not.toHaveBeenCalled();
   });
 });
 

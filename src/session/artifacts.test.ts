@@ -5,7 +5,15 @@
 // round-trips, and the workspace-escape rejection.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync, utimesSync } from "node:fs";
+import {
+  mkdtempSync,
+  rmSync,
+  existsSync,
+  writeFileSync,
+  mkdirSync,
+  symlinkSync,
+  utimesSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ArtifactsRegistry, ARTIFACT_MAX_ENTRIES, ARTIFACT_MAX_BYTES } from "./artifacts.js";
@@ -140,6 +148,20 @@ describe("ArtifactsRegistry — capacity caps", () => {
     expect(names).toContain("second");
     expect(names).not.toContain("first");
   });
+
+  it("rejects a single artifact over ARTIFACT_MAX_BYTES before writing or evicting", () => {
+    const r = reg();
+    const oversized = "a".repeat(ARTIFACT_MAX_BYTES + 1);
+    expect(() => r.save("too-big.txt", oversized)).toThrow(/ARTIFACT_MAX_BYTES/);
+    // Storage dir was not even created.
+    expect(existsSync(storage)).toBe(false);
+
+    // Existing artifacts stay untouched when an oversized save is rejected.
+    r.save("keep.txt", "precious");
+    expect(() => r.save("too-big.txt", oversized)).toThrow(/ARTIFACT_MAX_BYTES/);
+    expect(r.list().map((e) => e.name)).toEqual(["keep.txt"]);
+    expect(r.get("keep.txt").content).toBe("precious");
+  });
 });
 
 describe("ArtifactsRegistry — clear", () => {
@@ -150,5 +172,34 @@ describe("ArtifactsRegistry — clear", () => {
     expect(existsSync(storage)).toBe(true);
     r.clear();
     expect(existsSync(storage)).toBe(false);
+  });
+
+  it("refuses symlink escape on get, list, and clear, and rejects oversized save", () => {
+    const ws = storage.split(`${join(".artifacts", "session-A")}`)[0]!;
+    const outside = mkdtempSync(join(tmpdir(), "browx-art-outside-"));
+    try {
+      const secretDir = join(outside, "session-A");
+      mkdirSync(secretDir, { recursive: true });
+      writeFileSync(join(secretDir, "secret.txt"), "top-secret");
+
+      symlinkSync(outside, join(ws, ".artifacts"));
+      const r = new ArtifactsRegistry(storage, ws);
+      expect(() => r.get("secret.txt")).toThrow(/outside \$BROWX_WORKSPACE/);
+      expect(r.list()).toEqual([]);
+      r.clear();
+      expect(existsSync(join(secretDir, "secret.txt"))).toBe(true);
+
+      // Direct symlink entry inside a real storage directory is also rejected
+      rmSync(join(ws, ".artifacts"));
+      mkdirSync(storage, { recursive: true });
+      symlinkSync(join(secretDir, "secret.txt"), join(storage, "link.txt"));
+      expect(() => r.get("link.txt")).toThrow(/outside \$BROWX_WORKSPACE|regular file/);
+      expect(r.list()).toEqual([]);
+
+      // Oversized single artifact fails cleanly instead of writing and crashing
+      expect(() => r.save("huge.bin", "x".repeat(ARTIFACT_MAX_BYTES + 1))).toThrow(/byte limit/);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });

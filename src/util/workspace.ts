@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep, win32 } from "node:path";
 import { log } from "./logging.js";
+import { PRIVATE_DIR_MODE, tightenMode } from "./private-write.js";
 import { atRestKeyFileList } from "./at-rest-keys.js";
 import { isInRootRestoreStaging } from "./restore-staging.js";
 import { setupDirectory } from "./setup-dir.js";
@@ -87,7 +88,8 @@ export function resolveWorkspace(
   const root = raw ? resolve(expandTilde(raw, home, platform)) : DEFAULT_WORKSPACE;
   const outsideUserRoots = platform === "win32" && !isUnderPrivateWin32Root(root, home, env);
   if (!existsSync(root)) {
-    mkdirSync(root, { recursive: true });
+    mkdirSync(root, { recursive: true, mode: PRIVATE_DIR_MODE });
+    tightenMode(root, PRIVATE_DIR_MODE, platform);
     if (outsideUserRoots) {
       restrictWin32PrivateDir(
         "BROWX_WORKSPACE",
@@ -104,7 +106,10 @@ export function resolveWorkspace(
   }
   const sub = (name: string): string => {
     const p = join(root, name);
-    if (!existsSync(p)) mkdirSync(p, { recursive: true });
+    if (!existsSync(p)) {
+      mkdirSync(p, { recursive: true, mode: PRIVATE_DIR_MODE });
+      tightenMode(p, PRIVATE_DIR_MODE, platform);
+    }
     return p;
   };
   return {
@@ -358,6 +363,16 @@ const PROTECTED_DIRS = [
 /** Hops `realish` follows through dangling links before it stops. */
 const MAX_DANGLING_HOPS = 8;
 
+/** Thrown by `realish` when a dangling symlink chain exceeds `MAX_DANGLING_HOPS`
+ *  (including symlink loops). Callers fail closed rather than falling back to
+ *  the link's parent directory inside the workspace. */
+class DanglingSymlinkLimitError extends Error {
+  constructor(p: string) {
+    super(`dangling symlink chain exceeded ${MAX_DANGLING_HOPS} hops at "${p}"`);
+    this.name = "DanglingSymlinkLimitError";
+  }
+}
+
 /** `p` with its longest existing ancestor replaced by that ancestor's real
  *  path, so a symlink inside the workspace cannot route around the check. A
  *  path that does not exist yet is checked through its parent. A dangling
@@ -368,7 +383,8 @@ function realish(p: string, hops = 0): string {
   const tail: string[] = [];
   // cap: one step per path segment; `dirname` reaches the root and returns.
   while (!existsSync(head)) {
-    if (hops < MAX_DANGLING_HOPS && isDanglingLink(head)) {
+    if (isDanglingLink(head)) {
+      if (hops >= MAX_DANGLING_HOPS) throw new DanglingSymlinkLimitError(head);
       return join(realish(resolve(dirname(head), readlinkSync(head)), hops + 1), ...tail);
     }
     const parent = dirname(head);
@@ -394,9 +410,14 @@ const foldCase = (p: string): string =>
 /** True when the real path of `abs` stays inside the real path of `workspaceRoot`
  *  (or of any other directory passed as the root). */
 export function staysInsideRealRoot(workspaceRoot: string, abs: string): boolean {
-  const root = foldCase(realish(resolve(workspaceRoot)));
-  const target = foldCase(realish(resolve(abs)));
-  return target === root || target.startsWith(root.endsWith(sep) ? root : root + sep);
+  try {
+    const root = foldCase(realish(resolve(workspaceRoot)));
+    const target = foldCase(realish(resolve(abs)));
+    return target === root || target.startsWith(root.endsWith(sep) ? root : root + sep);
+  } catch (err) {
+    if (err instanceof DanglingSymlinkLimitError) return false;
+    throw err;
+  }
 }
 
 /** Directories whose contents the agent may not READ through a path-taking
@@ -422,8 +443,15 @@ export function workspaceDirContaining(
   abs: string,
   dirs: readonly string[],
 ): string | null {
-  const root = foldCase(realish(resolve(workspaceRoot)));
-  const target = foldCase(realish(resolve(abs)));
+  let root: string;
+  let target: string;
+  try {
+    root = foldCase(realish(resolve(workspaceRoot)));
+    target = foldCase(realish(resolve(abs)));
+  } catch (err) {
+    if (err instanceof DanglingSymlinkLimitError) return null;
+    throw err;
+  }
   for (const d of dirs) {
     const dir = join(root, foldCase(d));
     if (target === dir || target.startsWith(dir + sep)) return d;
@@ -545,5 +573,28 @@ export function resolveWorkspaceWritePath(
 ): string {
   const resolved = resolveWorkspacePath(workspaceRoot, p, tool, platform);
   assertWritableWorkspacePath(workspaceRoot, resolved, tool, process.env, platform);
+  return resolved;
+}
+
+/** `resolveWorkspaceWritePath` for a single-file writer: rejects when the
+ *  resolved target is the workspace root itself (e.g. `.`), so callers never
+ *  run directory setup on the parent of the workspace. */
+export function resolveWorkspaceWriteFilePath(
+  workspaceRoot: string,
+  p: string,
+  tool: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const resolved = resolveWorkspaceWritePath(workspaceRoot, p, tool, platform);
+  const rootResolved = resolve(workspaceRoot);
+  const isRoot =
+    platform === "darwin" || platform === "win32"
+      ? resolved.toLowerCase() === rootResolved.toLowerCase()
+      : resolved === rootResolved;
+  if (isRoot) {
+    throw new Error(
+      `${tool}: \`path\` must resolve to a file inside $BROWX_WORKSPACE, not the workspace root itself.`,
+    );
+  }
   return resolved;
 }

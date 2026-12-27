@@ -15,6 +15,7 @@
 // The registered-secret mask then runs over the assembled event.
 
 import { sanitizeUrl } from "../util/url-sanitizer.js";
+import { sha256, type AssetStore } from "./artifact.js";
 import type { Redactor } from "./redact.js";
 import type { CaptureTier, MaybeRedacted } from "./schema.js";
 
@@ -75,6 +76,8 @@ export interface PostDataEntry {
 export type RequestShape = Picked<(typeof REQUEST_FIELDS)[number]> & {
   url?: string;
   headers?: Record<string, MaybeRedacted<string>>;
+  /** Present only at the re-executable tier. `hasPostData` says at every tier
+   *  whether the request had a body. */
   postData?: MaybeRedacted<string>;
   /** Present only at the re-executable tier. */
   postDataEntries?: PostDataEntry[];
@@ -95,6 +98,8 @@ export type NetResponsePayload = Picked<(typeof NET_RESPONSE_FIELDS)[number]> & 
   response: ResponseShape;
   /** Present only at the re-executable tier, where bodies are captured. */
   body?: MaybeRedacted<string>;
+  /** Content-addressed SHA-256 digest of the masked UTF-8 response body in archive assets/. */
+  bodyAsset?: string;
 };
 
 function isRec(v: unknown): v is Rec {
@@ -160,9 +165,10 @@ function requestShape(request: Rec, redact: Redactor, tier: CaptureTier | undefi
   if (url !== undefined) out.url = url;
   const headers = headersOf(request.headers, redact);
   if (headers) out.headers = headers;
-  if (typeof request.postData === "string") out.postData = redact.payload(request.postData);
-  // The base64 parts repeat the request body, so they follow the body tier.
+  // Request bodies are recorded at the re-executable tier only, as text and as
+  // the base64 parts that repeat it.
   if (tier === "reexecutable") {
+    if (typeof request.postData === "string") out.postData = redact.payload(request.postData);
     const entries = maskPostDataEntries(request.postDataEntries, (text) => redact.payload(text));
     if (entries) out.postDataEntries = entries;
   }
@@ -195,15 +201,31 @@ export function netRequestPayload(
   return out;
 }
 
+export type BodyAssetTarget = AssetStore | ((bytes: Buffer, digest: string) => void);
+
 export function netResponsePayload(
   raw: Rec,
   redact: Redactor,
   body: string | undefined,
+  assets?: BodyAssetTarget,
 ): NetResponsePayload {
   const out: NetResponsePayload = {
     ...pick(raw, NET_RESPONSE_FIELDS),
     response: responseShape(isRec(raw.response) ? raw.response : {}, redact),
   };
-  if (body !== undefined) out.body = redact.payload(body);
+  if (body !== undefined) {
+    const masked = redact.payload(body);
+    out.body = masked;
+    if (assets && typeof masked === "string") {
+      const buf = Buffer.from(masked, "utf8");
+      if (typeof assets === "function") {
+        const digest = sha256(buf);
+        out.bodyAsset = digest;
+        assets(buf, digest);
+      } else {
+        out.bodyAsset = assets.add(buf);
+      }
+    }
+  }
   return out;
 }

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { gzipSync } from "node:zlib";
 
 import {
   ArtifactIntegrityError,
@@ -17,6 +18,12 @@ import {
   zipBuild,
   zipRead,
 } from "./artifact.js";
+import {
+  ArtifactOpenError,
+  openArtifact,
+  parseEventLine,
+  readCentralDirectory,
+} from "./player/artifact-open.js";
 import { REPLAY_ARTIFACT_EXT, REPLAY_SCHEMA_VERSION, type ReplayManifest } from "./schema.js";
 
 let root: string;
@@ -424,5 +431,219 @@ describe("the zip layer", () => {
     expect(zip.readUInt16LE(8)).toBe(method);
     expect(Buffer.from(zipRead(zip).get("r.bin") ?? []).equals(data)).toBe(true);
     if (method === 8) expect(zip.byteLength).toBeLessThan(1000);
+  });
+
+  it("rejects out-of-bounds zip offsets and unsupported compression methods", () => {
+    const valid = zipBuild([{ name: "a.txt", data: Buffer.from("hello") }]);
+    const badOffset = Buffer.from(valid);
+    // Corrupt local header offset in central directory past end of buffer.
+    const cdOffset = badOffset.readUInt32LE(badOffset.byteLength - 6);
+    badOffset.writeUInt32LE(0x00ff_ffff, cdOffset + 42);
+    expect(() => zipRead(badOffset)).toThrow(ArtifactIntegrityError);
+
+    const badMethod = Buffer.from(valid);
+    badMethod.writeUInt16LE(99, cdOffset + 10);
+    expect(() => zipRead(badMethod)).toThrow(/unsupported zip compression method/);
+  });
+
+  it("sets the UTF-8 filename flag (0x0800) on local and central headers", () => {
+    const zip = zipBuild([{ name: "unicode-Ünïcödé.txt", data: Buffer.from("ok") }]);
+    const cdOffset = zip.readUInt32LE(zip.byteLength - 6);
+    expect(zip.readUInt16LE(6) & 0x0800).toBe(0x0800);
+    expect(zip.readUInt16LE(cdOffset + 8) & 0x0800).toBe(0x0800);
+  });
+});
+
+describe("zip and archive security hardening", () => {
+  it("validates EOCD comment length: rejects trailing garbage and skips spoofed signatures inside a valid comment", () => {
+    const valid = zipBuild([{ name: "a.txt", data: Buffer.from("hello") }]);
+
+    // Trailing garbage after EOCD (commentLen stays 0) must fail both readers.
+    const withGarbage = Buffer.concat([valid, Buffer.from("trailing")]);
+    expect(() => zipRead(withGarbage)).toThrow(ArtifactIntegrityError);
+    expect(() => readCentralDirectory(withGarbage)).toThrow(ArtifactOpenError);
+
+    // Valid ZIP comment containing an embedded EOCD signature (PK\x05\x06) must still open cleanly.
+    const comment = Buffer.from([0x50, 0x4b, 0x05, 0x06, 0x00, 0x00, 0xaa, 0xbb]);
+    const withComment = Buffer.concat([valid, comment]);
+    withComment.writeUInt16LE(comment.byteLength, valid.byteLength - 2);
+    expect(zipRead(withComment).get("a.txt")?.toString("utf8")).toBe("hello");
+    expect(readCentralDirectory(withComment).has("a.txt")).toBe(true);
+  });
+
+  it("rejects multi-disk EOCD, out-of-bounds central directory, and CD trailing bytes", () => {
+    const valid = zipBuild([{ name: "a.txt", data: Buffer.from("hello") }]);
+    const eocdOffset = valid.byteLength - 22;
+
+    const multiDisk = Buffer.from(valid);
+    multiDisk.writeUInt16LE(1, eocdOffset + 4);
+    expect(() => zipRead(multiDisk)).toThrow(/multi-disk/);
+    expect(() => readCentralDirectory(multiDisk)).toThrow(/multi-disk/);
+
+    const badCdBounds = Buffer.from(valid);
+    badCdBounds.writeUInt32LE(badCdBounds.readUInt32LE(eocdOffset + 12) + 8, eocdOffset + 12);
+    expect(() => zipRead(badCdBounds)).toThrow(/central directory bounds/);
+    expect(() => readCentralDirectory(badCdBounds)).toThrow(/central directory bounds/);
+
+    const extraCdBytes = Buffer.concat([
+      valid.subarray(0, eocdOffset),
+      Buffer.from([0, 0, 0, 0]),
+      valid.subarray(eocdOffset),
+    ]);
+    const newEocd = extraCdBytes.byteLength - 22;
+    extraCdBytes.writeUInt32LE(extraCdBytes.readUInt32LE(newEocd + 12) + 4, newEocd + 12);
+    expect(() => zipRead(extraCdBytes)).toThrow(/corrupt zip central directory/);
+    expect(() => readCentralDirectory(extraCdBytes)).toThrow(/corrupt zip central directory/);
+  });
+
+  it("rejects duplicate entry names, path traversal, and unsafe entry names", () => {
+    const dup = zipBuild([
+      { name: "manifest.json", data: Buffer.from("{}") },
+      { name: "manifest.json", data: Buffer.from('{"shadow":true}') },
+    ]);
+    expect(() => zipRead(dup)).toThrow(/duplicate zip entry/);
+    expect(() => readCentralDirectory(dup)).toThrow(/duplicate zip entry/);
+
+    for (const badName of [
+      "../escape.txt",
+      "assets/../../etc/passwd",
+      "/abs/path.txt",
+      "win\\backslash.txt",
+      "null\0byte.txt",
+      "C:drive.txt",
+      "nested/./dot.txt",
+    ]) {
+      const zip = zipBuild([{ name: badName, data: Buffer.from("x") }]);
+      expect(() => zipRead(zip), badName).toThrow(/unsafe zip entry name/);
+      expect(() => readCentralDirectory(zip), badName).toThrow(/unsafe zip entry name/);
+    }
+  });
+
+  it("rejects encrypted entries, local/CD header mismatches, and payload overlapping CD", () => {
+    const valid = zipBuild([{ name: "a.txt", data: Buffer.from("hello") }]);
+    const cdOffset = valid.readUInt32LE(valid.byteLength - 6);
+
+    const encCd = Buffer.from(valid);
+    encCd.writeUInt16LE(encCd.readUInt16LE(cdOffset + 8) | 0x0001, cdOffset + 8);
+    expect(() => zipRead(encCd)).toThrow(/encrypted zip entries/);
+    expect(() => readCentralDirectory(encCd)).toThrow(/encrypted zip entries/);
+
+    const encLocal = Buffer.from(valid);
+    encLocal.writeUInt16LE(encLocal.readUInt16LE(6) | 0x0001, 6);
+    expect(() => zipRead(encLocal)).toThrow(/encrypted zip entries/);
+    expect(() => readCentralDirectory(encLocal)).toThrow(/encrypted zip entries/);
+
+    const methodMismatch = Buffer.from(valid);
+    methodMismatch.writeUInt16LE(8, 8);
+    expect(() => zipRead(methodMismatch)).toThrow(/corrupt local zip header/);
+    expect(() => readCentralDirectory(methodMismatch)).toThrow(/corrupt local zip header/);
+
+    const nameMismatch = Buffer.from(valid);
+    nameMismatch[30] = "b".charCodeAt(0);
+    expect(() => zipRead(nameMismatch)).toThrow(/corrupt local zip header/);
+    expect(() => readCentralDirectory(nameMismatch)).toThrow(/corrupt local zip header/);
+
+    // Point payload past cdOffset by inflating compSize in CD (and uncompSize for stored).
+    const overlapCd = Buffer.from(valid);
+    overlapCd.writeUInt32LE(100, cdOffset + 20);
+    overlapCd.writeUInt32LE(100, cdOffset + 24);
+    expect(() => zipRead(overlapCd)).toThrow(/truncated zip payload/);
+    expect(() => readCentralDirectory(overlapCd)).toThrow(/truncated zip payload/);
+
+    // Stored entry where compressedSize !== uncompressedSize.
+    const storedMismatch = Buffer.from(valid);
+    storedMismatch.writeUInt32LE(99, cdOffset + 24);
+    expect(() => zipRead(storedMismatch)).toThrow(/stored zip entry size mismatch/);
+    expect(() => readCentralDirectory(storedMismatch)).toThrow(/stored zip entry size mismatch/);
+  });
+
+  it("enforces zip-bomb decompression size caps and rejects lying uncompressed headers", () => {
+    const deflated = zipBuild([{ name: "blob.bin", data: Buffer.alloc(4096, 0x61) }]);
+    const cdOffset = deflated.readUInt32LE(deflated.byteLength - 6);
+
+    // Lying header declaring > 128MB is rejected before inflating.
+    const hugeDeclared = Buffer.from(deflated);
+    hugeDeclared.writeUInt32LE(200 * 1024 * 1024, cdOffset + 24);
+    expect(() => zipRead(hugeDeclared)).toThrow(/exceeds decompression limit/);
+
+    // Lying header declaring smaller size than actual inflated output is rejected.
+    const smallDeclared = Buffer.from(deflated);
+    smallDeclared.writeUInt32LE(16, cdOffset + 24);
+    expect(() => zipRead(smallDeclared)).toThrow(/corrupt entry size mismatch/);
+  });
+
+  it("rejects corrupt or non-object manifest.json with domain errors and strips __proto__ keys", async () => {
+    const eventsText =
+      '{"t":1,"type":"action/call","v":1,"payload":{"tool":"__proto__","__proto__":{"polluted":true}},"__proto__":{"evil":true}}\n';
+    const digest = sha256(Buffer.from(eventsText, "utf8"));
+
+    for (const badManifest of ["{not-json", "null", "[]", '"string"']) {
+      const broken = zipBuild([
+        { name: MANIFEST_ENTRY, data: Buffer.from(badManifest, "utf8") },
+        { name: EVENTS_ENTRY, data: gzipSync(Buffer.from(eventsText, "utf8")), store: true },
+      ]);
+      writeFileSync(join(root, "bad-manifest.browx"), broken);
+      await expect(readArtifact(root, "bad-manifest.browx")).rejects.toThrow(
+        ArtifactIntegrityError,
+      );
+      await expect(openArtifact(broken)).rejects.toThrow(ArtifactOpenError);
+    }
+
+    const protoManifestJson = JSON.stringify({ ...manifest(), eventsDigest: digest }).replace(
+      "{",
+      '{"__proto__":{"polluted":true},',
+    );
+    const protoZip = zipBuild([
+      { name: MANIFEST_ENTRY, data: Buffer.from(protoManifestJson, "utf8") },
+      { name: "events.jsonl", data: Buffer.from(eventsText, "utf8") },
+    ]);
+    writeFileSync(join(root, "proto.browx"), protoZip);
+
+    // Both readers open uncompressed events.jsonl and strip __proto__ keys while keeping "__proto__" values.
+    const nodeArt = await readArtifact(root, "proto.browx");
+    const webArt = await openArtifact(protoZip);
+    for (const art of [nodeArt, webArt]) {
+      expect(Object.hasOwn(art.manifest, "__proto__")).toBe(false);
+      expect(art.events).toHaveLength(1);
+      expect(Object.hasOwn(art.events[0]!, "__proto__")).toBe(false);
+      const payload = art.events[0]!.payload as Record<string, unknown>;
+      expect(Object.hasOwn(payload, "__proto__")).toBe(false);
+      expect(payload.tool).toBe("__proto__");
+    }
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    // Direct parser checks.
+    const parsedNode = parseEventLog(eventsText).events[0]!;
+    const parsedWeb = parseEventLine(eventsText.trim())!;
+    expect(Object.hasOwn(parsedNode, "__proto__")).toBe(false);
+    expect(Object.hasOwn(parsedWeb, "__proto__")).toBe(false);
+  });
+
+  it("ignores bogus events.jsonl.* suffixes and bounds adversarial screenshot indices", async () => {
+    const eventsText = '{"t":0,"type":"a","v":1,"payload":{}}\n';
+    const digest = sha256(Buffer.from(eventsText, "utf8"));
+    const manifestBuf = Buffer.from(JSON.stringify({ ...manifest(), eventsDigest: digest }));
+
+    const evilLog = zipBuild([
+      { name: MANIFEST_ENTRY, data: manifestBuf },
+      { name: "events.jsonl.evil", data: Buffer.from(eventsText) },
+    ]);
+    writeFileSync(join(root, "evil-log.browx"), evilLog);
+    await expect(readArtifact(root, "evil-log.browx")).rejects.toThrow(/missing events\.jsonl/);
+    await expect(openArtifact(evilLog)).rejects.toThrow(/no events\.jsonl/);
+
+    const hugeShot = zipBuild([
+      { name: MANIFEST_ENTRY, data: manifestBuf },
+      { name: EVENTS_ENTRY, data: gzipSync(Buffer.from(eventsText)), store: true },
+      { name: "screenshots/0.webp", data: Buffer.from("ok-0") },
+      { name: "screenshots/999999999.webp", data: Buffer.from("dos-shot") },
+      { name: "screenshots/not-a-number.webp", data: Buffer.from("bad-shot") },
+    ]);
+    writeFileSync(join(root, "huge-shot.browx"), hugeShot);
+    const opened = await openArtifact(hugeShot);
+    expect(opened.screenshotCount).toBe(1);
+    const read = await readArtifact(root, "huge-shot.browx");
+    expect(read.screenshots).toHaveLength(2);
+    expect(Buffer.from(read.screenshots[0]!).toString("utf8")).toBe("ok-0");
   });
 });

@@ -1,0 +1,624 @@
+{
+  "version": 1,
+  "exportCases": [
+    {
+      "name": "configReadOnly refuses export",
+      "currentFile": "{\"version\":2,\"settings\":{\"browser.headless\":true}}",
+      "configReadOnly": true,
+      "expectedOk": false,
+      "expectedCode": "config-readonly"
+    },
+    {
+      "name": "malformed json refuses export",
+      "currentFile": "{broken",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "invalid-json"
+    },
+    {
+      "name": "unsupported version refuses export",
+      "currentFile": "{\"version\":3,\"settings\":{\"browser.headless\":true}}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "unsupported-version"
+    },
+    {
+      "name": "unknown setting key refuses export",
+      "currentFile": "{\"version\":2,\"settings\":{\"unknown.key\":1}}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "unknown-key"
+    },
+    {
+      "name": "hard-line key in file refuses export",
+      "currentFile": "{\"version\":2,\"settings\":{\"advanced.configReadonly\":true}}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "hard-line-key",
+      "expectedRefusedKey": "advanced.configReadonly"
+    },
+    {
+      "name": "invalid setting value refuses export",
+      "currentFile": "{\"version\":2,\"settings\":{\"attach.poolMax\":0}}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "invalid-setting-value",
+      "expectedRefusedKey": "attach.poolMax"
+    },
+    {
+      "name": "exportable-only v2 file emits deterministic sorted json",
+      "currentFile": "{\"settings\":{\"sites.allowedOrigins\":[\"https://app.example.com\"],\"attach.poolMax\":6,\"browser.headless\":true},\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"],\"version\":2}",
+      "configReadOnly": false,
+      "expectedOk": true,
+      "expectedOmittedKeys": [],
+      "expectedExportedObject": {
+        "version": 2,
+        "capabilities": ["read", "navigation", "action", "human"],
+        "settings": {
+          "attach.poolMax": 6,
+          "browser.headless": true,
+          "sites.allowedOrigins": ["https://app.example.com"]
+        }
+      }
+    },
+    {
+      "name": "export strips secret-adjacent keys, desktop lists, seal metadata, and dependent desktop keys",
+      "currentFile": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"eval\"],\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.Bank\",\"added\":\"2026-12-08T10:00:00Z\"}],\"desktopListsGeneration\":4,\"desktopListsSeal\":\"local-seal-hex\",\"desktopApp\":\"com.example.Notes\",\"axTreeApps\":[\"com.example.Notes\"],\"settings\":{\"tools.toolProfile\":\"core\",\"desktop.axEnhancedApps\":[\"com.example.Notes\"],\"credentials.provider\":\"1password\",\"credentials.origins\":{\"acme\":[\"https://login.example.com\"]},\"credentials.oathtoolBin\":\"/opt/homebrew/bin/oathtool\",\"credentials.captchaApiBase\":\"https://api.2captcha.com\",\"credentials.nativeSecretNames\":[\"APP_PASS\"],\"phones.iosWdaUrl\":\"http://phone.local:8100\",\"browser.headless\":true}}",
+      "configReadOnly": false,
+      "expectedOk": true,
+      "expectedOmittedKeys": [
+        "credentials.captchaApiBase",
+        "credentials.nativeSecretNames",
+        "credentials.oathtoolBin",
+        "credentials.origins",
+        "credentials.provider",
+        "desktop.apps",
+        "desktop.axEnhancedApps",
+        "desktop.axTreeApps",
+        "desktop.defaultApp",
+        "desktop.permaban",
+        "phones.iosWdaUrl"
+      ],
+      "expectedExportedObject": {
+        "version": 2,
+        "capabilities": ["read", "navigation", "action", "human", "eval"],
+        "settings": {
+          "browser.headless": true,
+          "tools.toolProfile": "core"
+        }
+      },
+      "forbiddenSubstrings": [
+        "1password",
+        "login.example.com",
+        "/opt/homebrew/bin",
+        "2captcha",
+        "APP_PASS",
+        "phone.local",
+        "com.example.Notes",
+        "com.example.Bank",
+        "local-seal-hex"
+      ]
+    },
+    {
+      "name": "v1 file exports as v2 and omits desktopApps and desktopApp",
+      "currentFile": "{\"version\":1,\"capabilities\":[\"read\",\"navigation\"],\"desktopApps\":[\"com.example.Notes\"],\"desktopApp\":\"com.example.Notes\"}",
+      "configReadOnly": false,
+      "expectedOk": true,
+      "expectedOmittedKeys": ["desktop.apps", "desktop.defaultApp"],
+      "expectedExportedObject": {
+        "version": 2,
+        "capabilities": ["read", "navigation"]
+      }
+    },
+    {
+      "name": "retired capability in file refuses export fail-closed",
+      "currentFile": "{\"version\":2,\"capabilities\":[\"read\",\"unstable\"]}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "retired-capability",
+      "expectedRefusedKey": "capabilities.enabled"
+    },
+    {
+      "name": "not-offered capability in file refuses export fail-closed",
+      "currentFile": "{\"version\":2,\"capabilities\":[\"read\",\"operator-channel\"]}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "capability-not-offered",
+      "expectedRefusedKey": "capabilities.enabled"
+    }
+  ],
+  "importCases": [
+    {
+      "name": "configReadOnly refuses import",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"settings\":{\"browser.headless\":true}}",
+      "configReadOnly": true,
+      "expectedOk": false,
+      "expectedCode": "config-readonly"
+    },
+    {
+      "name": "malformed import json fails closed",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{bad json",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "invalid-json"
+    },
+    {
+      "name": "unsupported import version fails closed",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":9}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "unsupported-version"
+    },
+    {
+      "name": "unknown top-level key fails closed",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"mystery\":true}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "unknown-key"
+    },
+    {
+      "name": "unknown setting key fails closed",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"settings\":{\"bogus.knob\":1}}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "unknown-key"
+    },
+    {
+      "name": "hard-line secret key in import is refused",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"settings\":{\"credentials.captchaApiKey\":\"opaque-captcha-tok\"}}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "hard-line-key",
+      "expectedRefusedKey": "credentials.captchaApiKey",
+      "forbiddenSubstrings": ["opaque-captcha-tok"]
+    },
+    {
+      "name": "hard-line configReadonly in import is refused",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"settings\":{\"advanced.configReadonly\":true}}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "hard-line-key",
+      "expectedRefusedKey": "advanced.configReadonly"
+    },
+    {
+      "name": "secret-adjacent credentials.provider in import is refused",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"settings\":{\"credentials.provider\":\"1password\"}}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "secret-adjacent-import-refused",
+      "expectedRefusedKey": "credentials.provider",
+      "forbiddenSubstrings": ["1password"]
+    },
+    {
+      "name": "secret-adjacent phones.iosWdaUrl in import is refused",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"settings\":{\"phones.iosWdaUrl\":\"http://phone.local:8100\"}}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "secret-adjacent-import-refused",
+      "expectedRefusedKey": "phones.iosWdaUrl",
+      "forbiddenSubstrings": ["phone.local"]
+    },
+    {
+      "name": "non-exportable desktopAlwaysAllow in import is refused",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "secret-adjacent-import-refused",
+      "expectedRefusedKey": "desktop.apps"
+    },
+    {
+      "name": "non-exportable desktopPermaban in import is refused",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"desktopPermaban\":[{\"id\":\"com.example.Bank\",\"added\":\"2026-12-08T10:00:00Z\"}]}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "secret-adjacent-import-refused",
+      "expectedRefusedKey": "desktop.permaban"
+    },
+    {
+      "name": "non-exportable v1 desktopApps in import is refused",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":1,\"desktopApps\":[\"com.example.Notes\"]}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "secret-adjacent-import-refused",
+      "expectedRefusedKey": "desktop.apps"
+    },
+    {
+      "name": "store-only key inside settings in import is refused",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"settings\":{\"browser.actionTimeoutMs\":8000}}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "store-only-key",
+      "expectedRefusedKey": "browser.actionTimeoutMs"
+    },
+    {
+      "name": "top-level key inside settings in import is refused",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"settings\":{\"capabilities.enabled\":[\"read\"]}}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "top-level-key-in-settings",
+      "expectedRefusedKey": "capabilities.enabled"
+    },
+    {
+      "name": "invalid setting value in import is refused without echoing rejected value",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"settings\":{\"sites.allowedOrigins\":[\"https://user@app.example.com\"]}}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "invalid-setting-value",
+      "expectedRefusedKey": "sites.allowedOrigins",
+      "expectedValidationCode": "url-userinfo-not-allowed",
+      "forbiddenSubstrings": ["user@app.example.com"]
+    },
+    {
+      "name": "workspace path inside Application Support in import is refused",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"settings\":{\"storage.workspace\":\"~/Library/Application Support/Browxai\"}}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "invalid-setting-value",
+      "expectedRefusedKey": "storage.workspace",
+      "expectedValidationCode": "path-app-support",
+      "forbiddenSubstrings": ["Application Support"]
+    },
+    {
+      "name": "operational-only import requires no gate",
+      "currentFile": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"]}",
+      "importFile": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"],\"settings\":{\"browser.headless\":true,\"attach.poolMax\":10,\"diagnostics.retentionDays\":14}}",
+      "configReadOnly": false,
+      "expectedOk": true,
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedOwnerAuthReason": null,
+      "expectedImportedKeys": [
+        "attach.poolMax",
+        "browser.headless",
+        "capabilities.enabled",
+        "diagnostics.retentionDays"
+      ],
+      "expectedPreservedLocalKeys": [],
+      "expectedRemovedKeys": []
+    },
+    {
+      "name": "import turning on eval capability widens with sheet gate",
+      "currentFile": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"]}",
+      "importFile": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"eval\"],\"settings\":{\"browser.headless\":true}}",
+      "configReadOnly": false,
+      "expectedOk": true,
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["capabilities.enabled"],
+      "expectedOwnerAuthReason": null,
+      "expectedImportedKeys": ["browser.headless", "capabilities.enabled"],
+      "expectedPreservedLocalKeys": [],
+      "expectedRemovedKeys": []
+    },
+    {
+      "name": "import removing blockedOrigins widens with sheet gate",
+      "currentFile": "{\"version\":2,\"settings\":{\"sites.blockedOrigins\":[\"https://ads.example.com\"]}}",
+      "importFile": "{\"version\":2,\"settings\":{\"browser.headless\":true}}",
+      "configReadOnly": false,
+      "expectedOk": true,
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["sites.blockedOrigins"],
+      "expectedOwnerAuthReason": null,
+      "expectedImportedKeys": ["browser.headless"],
+      "expectedPreservedLocalKeys": [],
+      "expectedRemovedKeys": ["sites.blockedOrigins"]
+    },
+    {
+      "name": "import turning on self-approval widens with owner gate and capability reason",
+      "currentFile": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"]}",
+      "importFile": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\",\"self-approval\"]}",
+      "configReadOnly": false,
+      "expectedOk": true,
+      "expectedGate": "owner",
+      "expectedWideningIds": ["capabilities.enabled"],
+      "expectedOwnerAuthReason": "turn on self-approval in its settings file",
+      "expectedImportedKeys": ["capabilities.enabled"],
+      "expectedPreservedLocalKeys": [],
+      "expectedRemovedKeys": []
+    },
+    {
+      "name": "import widening approvals and browser triggers batched owner reason",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"settings\":{\"approvals.confirmRequired\":[\"navigate_off_allowlist\"],\"browser.disableWebSecurity\":true}}",
+      "configReadOnly": false,
+      "expectedOk": true,
+      "expectedGate": "owner",
+      "expectedWideningIds": ["approvals.confirmRequired", "browser.disableWebSecurity"],
+      "expectedOwnerAuthReason": "change Approvals and Browser in its settings file",
+      "expectedImportedKeys": ["approvals.confirmRequired", "browser.disableWebSecurity"],
+      "expectedPreservedLocalKeys": [],
+      "expectedRemovedKeys": []
+    },
+    {
+      "name": "import preserves local non-exportable desktop lists and credentials without spurious widening",
+      "currentFile": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"],\"desktopAlwaysAllow\":[{\"id\":\"com.example.Notes\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}],\"desktopPermaban\":[{\"id\":\"com.example.Bank\",\"added\":\"2026-12-08T10:00:00Z\"}],\"desktopApp\":\"com.example.Notes\",\"axTreeApps\":[\"com.example.Notes\"],\"settings\":{\"credentials.provider\":\"1password\",\"browser.headless\":false}}",
+      "importFile": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"],\"settings\":{\"browser.headless\":true,\"attach.poolMax\":12}}",
+      "configReadOnly": false,
+      "expectedOk": true,
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedOwnerAuthReason": null,
+      "expectedImportedKeys": ["attach.poolMax", "browser.headless", "capabilities.enabled"],
+      "expectedPreservedLocalKeys": [
+        "credentials.provider",
+        "desktop.apps",
+        "desktop.axTreeApps",
+        "desktop.defaultApp",
+        "desktop.permaban"
+      ],
+      "expectedRemovedKeys": []
+    },
+    {
+      "name": "retired capability in import is refused fail-closed",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"capabilities\":[\"read\",\"unstable\"]}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "retired-capability",
+      "expectedRefusedKey": "capabilities.enabled"
+    },
+    {
+      "name": "not-offered capability in import is refused fail-closed",
+      "currentFile": "{\"version\":2}",
+      "importFile": "{\"version\":2,\"capabilities\":[\"read\",\"credentials\"]}",
+      "configReadOnly": false,
+      "expectedOk": false,
+      "expectedCode": "capability-not-offered",
+      "expectedRefusedKey": "capabilities.enabled"
+    },
+    {
+      "name": "import over pre-migration v1 file preserves desktopApps, desktopApp, and axTreeApps as migrated v2 entries",
+      "currentFile": "{\"version\":1,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"],\"desktopApps\":[\"com.example.Notes\"],\"desktopApp\":\"com.example.Notes\",\"axTreeApps\":[\"com.example.Notes\"]}",
+      "importFile": "{\"version\":2,\"capabilities\":[\"read\",\"navigation\",\"action\",\"human\"],\"settings\":{\"browser.headless\":true}}",
+      "configReadOnly": false,
+      "expectedOk": true,
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedOwnerAuthReason": null,
+      "expectedImportedKeys": ["browser.headless", "capabilities.enabled"],
+      "expectedPreservedLocalKeys": ["desktop.apps", "desktop.axTreeApps", "desktop.defaultApp"],
+      "expectedRemovedKeys": []
+    }
+  ],
+  "adoptionCases": [
+    {
+      "name": "adopts operational inherited env vars with gate none and unset hints",
+      "currentFile": "{\"version\":2}",
+      "inheritedEnv": {
+        "BROWX_HEADLESS": "true",
+        "BROWX_ATTACH_POOL_MAX": "12",
+        "BROWX_DESKTOP_QUIT_ON_CLOSE": "1",
+        "BROWX_TOOL_PROFILE": "core"
+      },
+      "expectedOk": true,
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedOwnerAuthReason": null,
+      "expectedAdopted": [
+        { "id": "attach.poolMax", "env": "BROWX_ATTACH_POOL_MAX" },
+        { "id": "browser.headless", "env": "BROWX_HEADLESS" },
+        { "id": "desktop.quitOnClose", "env": "BROWX_DESKTOP_QUIT_ON_CLOSE" },
+        { "id": "tools.toolProfile", "env": "BROWX_TOOL_PROFILE" }
+      ],
+      "expectedSkipped": [],
+      "expectedInvalidInherited": [],
+      "expectedUnsetHints": [
+        "launchctl unsetenv BROWX_ATTACH_POOL_MAX",
+        "launchctl unsetenv BROWX_HEADLESS",
+        "launchctl unsetenv BROWX_DESKTOP_QUIT_ON_CLOSE",
+        "launchctl unsetenv BROWX_TOOL_PROFILE"
+      ]
+    },
+    {
+      "name": "adopts sheet-widening inherited env vars with sheet gate",
+      "currentFile": "{\"version\":2}",
+      "inheritedEnv": {
+        "BROWX_DESKTOP_MAX_INPUTS_PER_SECOND": "25",
+        "BROWX_ATTACH_CLAIM_EXISTING": "1"
+      },
+      "expectedOk": true,
+      "expectedGate": "sheet",
+      "expectedWideningIds": ["attach.claimExisting", "desktop.maxInputsPerSecond"],
+      "expectedOwnerAuthReason": null,
+      "expectedAdopted": [
+        { "id": "attach.claimExisting", "env": "BROWX_ATTACH_CLAIM_EXISTING" },
+        { "id": "desktop.maxInputsPerSecond", "env": "BROWX_DESKTOP_MAX_INPUTS_PER_SECOND" }
+      ],
+      "expectedSkipped": [],
+      "expectedInvalidInherited": [],
+      "expectedUnsetHints": [
+        "launchctl unsetenv BROWX_ATTACH_CLAIM_EXISTING",
+        "launchctl unsetenv BROWX_DESKTOP_MAX_INPUTS_PER_SECOND"
+      ]
+    },
+    {
+      "name": "adopting inherited BROWX_CONFIRM_REQUIRED removing hooks needs owner auth",
+      "currentFile": "{\"version\":2}",
+      "inheritedEnv": {
+        "BROWX_CONFIRM_REQUIRED": "navigate_off_allowlist"
+      },
+      "expectedOk": true,
+      "expectedGate": "owner",
+      "expectedWideningIds": ["approvals.confirmRequired"],
+      "expectedOwnerAuthReason": "change Approvals in its settings file",
+      "expectedAdopted": [{ "id": "approvals.confirmRequired", "env": "BROWX_CONFIRM_REQUIRED" }],
+      "expectedSkipped": [],
+      "expectedInvalidInherited": [],
+      "expectedUnsetHints": ["launchctl unsetenv BROWX_CONFIRM_REQUIRED"]
+    },
+    {
+      "name": "adopting inherited BROWX_CAPABILITIES with self-approval writes top-level capabilities and needs owner auth",
+      "currentFile": null,
+      "inheritedEnv": {
+        "BROWX_CAPABILITIES": "read,navigation,action,human,self-approval"
+      },
+      "expectedOk": true,
+      "expectedGate": "owner",
+      "expectedWideningIds": ["capabilities.enabled"],
+      "expectedOwnerAuthReason": "turn on self-approval in its settings file",
+      "expectedAdopted": [{ "id": "capabilities.enabled", "env": "BROWX_CAPABILITIES" }],
+      "expectedSkipped": [],
+      "expectedInvalidInherited": [],
+      "expectedUnsetHints": ["launchctl unsetenv BROWX_CAPABILITIES"]
+    },
+    {
+      "name": "mixed valid, invalid, hard-line, secret-adjacent, non-exportable, and already-set inherited env vars",
+      "currentFile": "{\"version\":2,\"settings\":{\"browser.headless\":false}}",
+      "inheritedEnv": {
+        "BROWX_DIAGNOSTICS_RETENTION_DAYS": "14",
+        "BROWX_HEADLESS": "1",
+        "BROWX_CAPTCHA_API_KEY": "opaque-secret-value",
+        "BROWX_CONFIG_READONLY": "1",
+        "BROWX_CREDENTIALS_PROVIDER": "1password",
+        "BROWX_DESKTOP_APPS": "com.example.Notes",
+        "BROWX_ATTACH_POOL_MAX": "0",
+        "BROWX_DESKTOP_QUIT_ON_CLOSE": "true",
+        "BROWX_ATTACH_CDP": "http://user@192.168.1.9:9222",
+        "BROWX_WORKSPACE": "~/Library/Application Support/Browxai",
+        "BROWX_CAPABILITIES": "read,operator-channel"
+      },
+      "expectedOk": true,
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedOwnerAuthReason": null,
+      "expectedAdopted": [
+        { "id": "diagnostics.retentionDays", "env": "BROWX_DIAGNOSTICS_RETENTION_DAYS" }
+      ],
+      "expectedSkipped": [
+        { "id": "advanced.configReadonly", "env": "BROWX_CONFIG_READONLY", "reason": "hard-line" },
+        { "id": "browser.headless", "env": "BROWX_HEADLESS", "reason": "already-set" },
+        {
+          "id": "credentials.captchaApiKey",
+          "env": "BROWX_CAPTCHA_API_KEY",
+          "reason": "hard-line"
+        },
+        {
+          "id": "credentials.provider",
+          "env": "BROWX_CREDENTIALS_PROVIDER",
+          "reason": "secret-adjacent"
+        },
+        { "id": "desktop.apps", "env": "BROWX_DESKTOP_APPS", "reason": "non-exportable" }
+      ],
+      "expectedInvalidInherited": [
+        {
+          "id": "attach.cdpEndpoint",
+          "env": "BROWX_ATTACH_CDP",
+          "code": "url-userinfo-not-allowed"
+        },
+        { "id": "attach.poolMax", "env": "BROWX_ATTACH_POOL_MAX", "code": "invalid-positive-int" },
+        {
+          "id": "capabilities.enabled",
+          "env": "BROWX_CAPABILITIES",
+          "code": "capability-not-offered"
+        },
+        {
+          "id": "desktop.quitOnClose",
+          "env": "BROWX_DESKTOP_QUIT_ON_CLOSE",
+          "code": "not-a-boolean"
+        },
+        { "id": "storage.workspace", "env": "BROWX_WORKSPACE", "code": "path-app-support" }
+      ],
+      "expectedUnsetHints": ["launchctl unsetenv BROWX_DIAGNOSTICS_RETENTION_DAYS"],
+      "forbiddenSubstrings": [
+        "opaque-secret-value",
+        "1password",
+        "192.168.1.9",
+        "Application Support"
+      ]
+    },
+    {
+      "name": "single-row Adopt filters to requested settingIds only",
+      "currentFile": "{\"version\":2}",
+      "settingIds": ["attach.poolMax"],
+      "inheritedEnv": {
+        "BROWX_ATTACH_POOL_MAX": "16",
+        "BROWX_DISABLE_WEB_SECURITY": "1"
+      },
+      "expectedOk": true,
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedOwnerAuthReason": null,
+      "expectedAdopted": [{ "id": "attach.poolMax", "env": "BROWX_ATTACH_POOL_MAX" }],
+      "expectedSkipped": [],
+      "expectedInvalidInherited": [],
+      "expectedUnsetHints": ["launchctl unsetenv BROWX_ATTACH_POOL_MAX"]
+    },
+    {
+      "name": "adopting axTreeApps and axEnhancedApps together succeeds when app is in desktopAlwaysAllow",
+      "currentFile": "{\"version\":2,\"desktopAlwaysAllow\":[{\"id\":\"company.thebrowser.Browser\",\"added\":\"2026-12-08T10:00:00Z\",\"via\":\"settings\",\"teamId\":\"ABCDE12345\"}]}",
+      "inheritedEnv": {
+        "BROWX_DESKTOP_AX_TREE_APPS": "company.thebrowser.Browser",
+        "BROWX_DESKTOP_AX_ENHANCED_APPS": "company.thebrowser.Browser"
+      },
+      "expectedOk": true,
+      "expectedGate": "owner",
+      "expectedWideningIds": ["desktop.axTreeApps", "desktop.axEnhancedApps"],
+      "expectedOwnerAuthReason": "change Desktop Apps in its settings file",
+      "expectedAdopted": [
+        { "id": "desktop.axEnhancedApps", "env": "BROWX_DESKTOP_AX_ENHANCED_APPS" },
+        { "id": "desktop.axTreeApps", "env": "BROWX_DESKTOP_AX_TREE_APPS" }
+      ],
+      "expectedSkipped": [],
+      "expectedInvalidInherited": [],
+      "expectedUnsetHints": [
+        "launchctl unsetenv BROWX_DESKTOP_AX_ENHANCED_APPS",
+        "launchctl unsetenv BROWX_DESKTOP_AX_TREE_APPS"
+      ]
+    },
+    {
+      "name": "adopting axTreeApps without matching desktopAlwaysAllow reports invalidInherited",
+      "currentFile": "{\"version\":2}",
+      "inheritedEnv": {
+        "BROWX_DESKTOP_AX_TREE_APPS": "company.thebrowser.Browser"
+      },
+      "expectedOk": true,
+      "expectedGate": "none",
+      "expectedWideningIds": [],
+      "expectedOwnerAuthReason": null,
+      "expectedAdopted": [],
+      "expectedSkipped": [],
+      "expectedInvalidInherited": [
+        {
+          "id": "desktop.axTreeApps",
+          "env": "BROWX_DESKTOP_AX_TREE_APPS",
+          "code": "ax-tree-app-not-listed"
+        }
+      ],
+      "expectedUnsetHints": []
+    },
+    {
+      "name": "unknown settingId in settingIds fails closed",
+      "currentFile": "{\"version\":2}",
+      "settingIds": ["does.notExist"],
+      "inheritedEnv": {
+        "BROWX_HEADLESS": "1"
+      },
+      "expectedOk": false,
+      "expectedCode": "unknown-key"
+    },
+    {
+      "name": "malformed currentFile refuses adoption fail-closed",
+      "currentFile": "{broken",
+      "inheritedEnv": {
+        "BROWX_HEADLESS": "1"
+      },
+      "expectedOk": false,
+      "expectedCode": "invalid-json"
+    }
+  ]
+}

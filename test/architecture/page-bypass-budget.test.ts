@@ -44,19 +44,19 @@ const SRC = join(dirname(fileURLToPath(import.meta.url)), "../../src");
  *  phase exactly as the budget does. Each entry carries why it is here. */
 const HANDLE_OWNERS: ReadonlyArray<{ re: RegExp; why: string }> = [
   { re: /^src\/engine\/adapters\//, why: "the adapters launch and own the browser" },
-  { re: /^src\/engine\/session-page\.ts$/, why: "the chokepoint itself" },
+  { re: /^src\/engine\/session-playwright\.ts$/, why: "the chokepoint itself" },
   {
     re: /^src\/session\/playwright-(handle|post-wire)\.ts$/,
-    why: "the Playwright engine's own post-creation wiring",
+    why: "the Playwright handle type and engine post-creation wiring",
   },
   {
     re: /^src\/session\/(launch-options|byob-attach)\.ts$/,
-    why: "the Playwright session finalizers — they receive the launched handles and build the session object around them",
+    why: "the Playwright session finalizers - they receive the launched handles and build the session object around them",
   },
   { re: /^src\/page\/[a-z-]+-playwright\.ts$/, why: "the Playwright substrate adapters" },
   {
     re: /^src\/page\/substrate-bundle\.ts$/,
-    why: "the Playwright engine's substrate factory — where a Page is handed to an adapter",
+    why: "the Playwright engine's substrate factory - where a Page is handed to an adapter",
   },
   {
     re: /^src\/page\/[a-z-]+-substrate-select\.ts$/,
@@ -108,12 +108,19 @@ const HANDLE_OWNERS: ReadonlyArray<{ re: RegExp; why: string }> = [
  *  matches the RFC's count for this cluster exactly, because every `page.route` /
  *  `page.unroute` above the seam was one of those three calls.
  *
- *  94 to 91: `cookies_get`, `cookies_delete` and `cookies_clear` moved onto
+ *  P4 (`EventSubstrate`) + P5 (`page()` leaves `BrowserSession` for
+ *  `playwright?(): PlaywrightSessionHandle`) tightened the ratchet from 94 to
+ *  the exact current count of 85 across 33 Playwright-only files above the seam
+ *  (zero slack). Every remaining Playwright-only site routes through
+ *  `requirePlaywright` / `requirePlaywrightPage`, while `BrowserSession.page()`
+ *  is deleted from the port and banned across `src/`.
+ *
+ *  85 to 82: `cookies_get`, `cookies_delete` and `cookies_clear` moved onto
  *  `StorageSubstrate`.
  *
  *  LOWER THIS, NEVER RAISE IT. A phase that moves N uses lands with the budget at
  *  `previous - N` in the same commit. */
-const BUDGET = 91;
+const BUDGET = 82;
 
 /** Repo-relative, forward-slashed, so the patterns read the same on any OS. */
 function rel(file: string): string {
@@ -180,21 +187,36 @@ function unwrap(node: ts.Node): ts.Node {
   return n;
 }
 
-/** How many times this file USES a Playwright `Page` obtained from the session.
- *  A `requirePage(...)` bound to a name counts once per reference to that name;
- *  an unbound call counts once. Hoisting a binding does not change the total. */
+/** How many times this file USES a Playwright handle obtained from the session.
+ *  A `requirePlaywright(...)` or `requirePlaywrightPage(...)` bound to a name or
+ *  destructured binding counts once per reference to each bound name; an unbound
+ *  call counts once. Hoisting or destructuring a binding does not change the total. */
 function pageHandleUses(sf: ts.SourceFile): number {
   let total = 0;
   const visit = (node: ts.Node): void => {
     if (
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
-      node.expression.text === "requirePage"
+      (node.expression.text === "requirePlaywright" ||
+        node.expression.text === "requirePlaywrightPage")
     ) {
       const outer = unwrap(node);
       const decl = outer.parent;
-      if (decl && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) {
-        total += Math.max(1, countReferences(enclosingScope(decl), decl.name.text, decl.name));
+      if (decl && ts.isVariableDeclaration(decl)) {
+        if (ts.isIdentifier(decl.name)) {
+          total += Math.max(1, countReferences(enclosingScope(decl), decl.name.text, decl.name));
+        } else if (ts.isObjectBindingPattern(decl.name)) {
+          const scope = enclosingScope(decl);
+          let boundUses = 0;
+          for (const elem of decl.name.elements) {
+            if (ts.isIdentifier(elem.name)) {
+              boundUses += Math.max(1, countReferences(scope, elem.name.text, elem.name));
+            }
+          }
+          total += Math.max(1, boundUses);
+        } else {
+          total += 1;
+        }
       } else {
         total += 1;
       }
@@ -205,12 +227,15 @@ function pageHandleUses(sf: ts.SourceFile): number {
   return total;
 }
 
-/** Every syntactic way of reaching the session's `page` member that is not a call
- *  to `requirePage`. Calls of a property named `page` (`x.page()`, `x.page!()`,
- *  `x["page"]()`), and object-bindings that destructure one (`const { page } =
- *  …`). Receiver spelling is irrelevant — that was the hole. */
-function sessionPageDoors(sf: ts.SourceFile): string[] {
-  const hits: string[] = [];
+/** Every syntactic way of reaching a session's `page` or `playwright` member
+ *  directly instead of going through `requirePlaywright` /
+ *  `requirePlaywrightPage`. Matches calls of a property named `page` or
+ *  `playwright` (`x.page()`, `x.playwright!()`, `x["playwright"]()`), and
+ *  object-bindings that destructure one (`const { playwright } = ...`).
+ *  Walks the AST once per file for both names. */
+function sessionHandleDoors(sf: ts.SourceFile): { page: string[]; playwright: string[] } {
+  const page: string[] = [];
+  const playwright: string[] = [];
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
       let callee: ts.Expression = node.expression;
@@ -222,18 +247,22 @@ function sessionPageDoors(sf: ts.SourceFile): string[] {
         : ts.isElementAccessExpression(callee) && ts.isStringLiteralLike(callee.argumentExpression)
           ? callee.argumentExpression.text
           : null;
-      if (property === "page") hits.push(node.getText().split("\n")[0]!.slice(0, 80));
+      if (property === "page") page.push(node.getText().split("\n")[0]!.slice(0, 80));
+      else if (property === "playwright")
+        playwright.push(node.getText().split("\n")[0]!.slice(0, 80));
     }
     if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
       const source = node.propertyName ?? node.name;
-      if (ts.isIdentifier(source) && source.text === "page") {
-        hits.push(node.parent.getText().split("\n")[0]!.slice(0, 80));
+      if (ts.isIdentifier(source)) {
+        if (source.text === "page") page.push(node.parent.getText().split("\n")[0]!.slice(0, 80));
+        else if (source.text === "playwright")
+          playwright.push(node.parent.getText().split("\n")[0]!.slice(0, 80));
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return hits;
+  return { page, playwright };
 }
 
 /** Playwright `Page` methods RFC 0009 assigned to a capability port, with the
@@ -303,57 +332,110 @@ describe("L1 — the Playwright-Page bypass is counted and only shrinks", () => 
     const worst = [...counted].sort((a, b) => b.n - a.n).slice(0, 5);
     expect(
       total,
-      `${total} Page-handle uses above the seam, budget ${BUDGET}. Heaviest: ` +
+      `${total} Playwright-handle uses above the seam, budget ${BUDGET}. Heaviest: ` +
         `${worst.map((f) => `${f.path} (${f.n})`).join(", ")}. ` +
         "A new read of the session's target belongs on a capability substrate " +
-        "(TargetSubstrate / CaptureSubstrate / …), not on requirePage. Hoisting the handle " +
-        "into one binding does not lower this — it counts uses, not calls. If you MOVED " +
-        "uses, lower BUDGET in the same commit.",
+        "(TargetSubstrate / CaptureSubstrate / ...), not on requirePlaywright / requirePlaywrightPage. " +
+        "Hoisting or destructuring the handle does not lower this - it counts uses, not calls. " +
+        "If you MOVED uses, lower BUDGET in the same commit.",
     ).toBeLessThanOrEqual(BUDGET);
   });
 
-  it("counts a hoisted handle once per use, not once per module", () => {
+  it("counts a hoisted or destructured handle once per use, not once per module", () => {
     // The property that makes the budget a measurement rather than a formatting
-    // preference. Both shapes below hold a `Page` three times; the old text count
-    // scored them 3 and 1.
+    // preference. All three shapes below use the handle three times.
     const scattered = ts.createSourceFile(
       "scattered.ts",
-      "function f(s: S) { requirePage(s).a(); requirePage(s).b(); requirePage(s).c(); }",
+      "function f(s: S) { requirePlaywrightPage(s).a(); requirePlaywrightPage(s).b(); requirePlaywright(s).context.c(); }",
       ts.ScriptTarget.ESNext,
       true,
     );
     const hoisted = ts.createSourceFile(
       "hoisted.ts",
-      "function f(s: S) { const page = requirePage(s); page.a(); page.b(); page.c(); }",
+      "function f(s: S) { const page = requirePlaywrightPage(s); page.a(); page.b(); page.c(); }",
+      ts.ScriptTarget.ESNext,
+      true,
+    );
+    const destructured = ts.createSourceFile(
+      "destructured.ts",
+      "function f(s: S) { const { page, context } = requirePlaywright(s); page.a(); page.b(); context.c(); }",
       ts.ScriptTarget.ESNext,
       true,
     );
     expect(pageHandleUses(scattered)).toBe(3);
     expect(pageHandleUses(hoisted)).toBe(3);
+    expect(pageHandleUses(destructured)).toBe(3);
   });
 
-  it("leaves `requirePage` as the only door to the optional page() member", () => {
-    // The member is optional and deprecated; the chokepoint is what turns an
-    // engine that backs no Page into a structured refusal instead of an opaque
-    // `undefined is not a function`. A direct call re-opens that hole and, worse,
-    // makes the count above meaningless.
-    const offenders = files
-      .filter((f) => !isHandleOwner(f.path))
-      .map((f) => ({ path: f.path, hits: sessionPageDoors(f.ast) }))
-      .filter((f) => f.hits.length > 0);
+  it("deletes page() from BrowserSession and drops Page from src/session/types.ts (RFC 0009 P5)", () => {
+    const typesFile = files.find((f) => f.path === "src/session/types.ts");
+    expect(typesFile, "src/session/types.ts must exist").toBeDefined();
+    let browserSessionDecl: ts.InterfaceDeclaration | undefined;
+    const playwrightImports: string[] = [];
+    for (const stmt of typesFile!.ast.statements) {
+      if (ts.isInterfaceDeclaration(stmt) && stmt.name.text === "BrowserSession") {
+        browserSessionDecl = stmt;
+      }
+      if (
+        ts.isImportDeclaration(stmt) &&
+        ts.isStringLiteral(stmt.moduleSpecifier) &&
+        stmt.moduleSpecifier.text === "playwright-core" &&
+        stmt.importClause?.namedBindings &&
+        ts.isNamedImports(stmt.importClause.namedBindings)
+      ) {
+        for (const el of stmt.importClause.namedBindings.elements) {
+          playwrightImports.push(el.name.text);
+        }
+      }
+    }
+    expect(browserSessionDecl, "BrowserSession interface must exist").toBeDefined();
+    const memberNames = browserSessionDecl!.members
+      .map((m) => (m.name && ts.isIdentifier(m.name) ? m.name.text : null))
+      .filter((n): n is string => n !== null);
+    expect(memberNames, "BrowserSession must not declare page() after RFC 0009 P5").not.toContain(
+      "page",
+    );
     expect(
-      offenders.map((f) => `${f.path}: ${f.hits.join(" | ")}`),
-      "call `requirePage(session)` (src/engine/session-page.ts) instead of reaching the " +
-        "`page` member directly — any receiver spelling, any subscript, and destructuring " +
-        "all land here",
+      memberNames,
+      "BrowserSession must expose playwright?(): PlaywrightSessionHandle",
+    ).toContain("playwright");
+    expect(
+      playwrightImports,
+      "src/session/types.ts must not import Page from playwright-core",
+    ).not.toContain("Page");
+  });
+
+  it("leaves `requirePlaywright` / `requirePlaywrightPage` as the only door to playwright?() and bans page()", () => {
+    // RFC 0009 P5 deleted BrowserSession.page() and moved the escape hatch to
+    // BrowserSession.playwright?(). Direct calls or destructuring of either
+    // member outside HANDLE_OWNERS are forbidden.
+    const pageOffenders: string[] = [];
+    const playwrightOffenders: string[] = [];
+    for (const f of files) {
+      if (isHandleOwner(f.path)) continue;
+      const doors = sessionHandleDoors(f.ast);
+      if (doors.page.length > 0) pageOffenders.push(`${f.path}: ${doors.page.join(" | ")}`);
+      if (doors.playwright.length > 0) {
+        playwrightOffenders.push(`${f.path}: ${doors.playwright.join(" | ")}`);
+      }
+    }
+    expect(
+      pageOffenders,
+      "BrowserSession.page() was deleted in RFC 0009 P5 - use capability substrates, or " +
+        "requirePlaywright / requirePlaywrightPage (src/engine/session-playwright.ts) for Playwright-only paths",
+    ).toEqual([]);
+    expect(
+      playwrightOffenders,
+      "call `requirePlaywright(session)` / `requirePlaywrightPage(session)` " +
+        "(src/engine/session-playwright.ts) instead of reaching the `playwright` member directly",
     ).toEqual([]);
   });
 
-  it("sees through receiver renaming, subscripting and destructuring", () => {
+  it("sees through receiver renaming, subscripting and destructuring for both page and playwright", () => {
     // The four shapes the old regex missed. If this ever stops finding one of
     // them the door check has quietly reopened.
-    const dodges = ts.createSourceFile(
-      "dodges.ts",
+    const pageDodges = ts.createSourceFile(
+      "page-dodges.ts",
       [
         "const s = e.session; s.page!();",
         'e.session["page"]!();',
@@ -363,7 +445,20 @@ describe("L1 — the Playwright-Page bypass is counted and only shrinks", () => 
       ts.ScriptTarget.ESNext,
       true,
     );
-    expect(sessionPageDoors(dodges)).toHaveLength(4);
+    expect(sessionHandleDoors(pageDodges).page).toHaveLength(4);
+
+    const playwrightDodges = ts.createSourceFile(
+      "playwright-dodges.ts",
+      [
+        "const s = e.session; s.playwright!();",
+        'e.session["playwright"]!();',
+        "const { playwright } = e.session;",
+        "registry.get(id).session.playwright();",
+      ].join("\n"),
+      ts.ScriptTarget.ESNext,
+      true,
+    );
+    expect(sessionHandleDoors(playwrightDodges).playwright).toHaveLength(4);
   });
 
   // The import-graph half of the same ratchet. `no-tools-or-replay-to-playwright-core`

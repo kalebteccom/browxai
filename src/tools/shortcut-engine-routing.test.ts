@@ -40,7 +40,10 @@ function setup(
   } = {},
 ) {
   const handlers: Record<string, Handler> = {};
-  const session = { engine, ...(opts.page ? { page: () => opts.page } : {}) };
+  const session = {
+    engine,
+    ...(opts.page ? { playwright: () => ({ page: opts.page, context: {} }) } : {}),
+  };
   const entry = {
     id: "s1",
     refs: {},

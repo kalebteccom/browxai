@@ -63,8 +63,9 @@ export interface OperatorAsk {
 }
 
 /** Who a request is for. A page can raise `page` prompts as fast as it likes, an
- *  agent can raise `human` ones, and a confirm hook is `hook`. Each class has its
- *  own share of the pending cap, so one cannot starve another. */
+ *  agent can raise `human` ones, and every other approval is `hook`, whether or
+ *  not it offers a grant. Each class has its own share of the pending cap, so one
+ *  cannot starve another. */
 export type PromptClass = "hook" | "human" | "page";
 
 /** Pending requests: 32 in all, split so the three classes cannot crowd each
@@ -163,8 +164,11 @@ export function requestFrame(
   };
 }
 
+/** The approval scopes a page raises, built in `operator-prompts.ts`. */
+const PAGE_SCOPES: ReadonlySet<string> = new Set(["permission", "notification"]);
+
 export const classOf = (p: OperatorPrompt): PromptClass =>
-  p.kind === "human" ? "human" : p.grantable ? "hook" : "page";
+  p.kind === "human" ? "human" : PAGE_SCOPES.has(p.scope) ? "page" : "hook";
 
 /** What a page prompt is, for collapsing repeats. Hooks and human prompts are
  *  never collapsed: each is a distinct decision. */

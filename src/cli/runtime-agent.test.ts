@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { tempRuntime, type TempRuntime } from "./__fixtures__/runtime-tree.js";
@@ -80,6 +88,24 @@ describe("the job's files, as text", () => {
     const service = systemdService(paths, LINUX_NODE);
     expect(service).toContain(
       'ExecStart="/home/a&b <c>/50%% $$HOME \\"q\\"/bin/browxai" runtime update --auto',
+    );
+  });
+
+  it("refuses newlines or NUL bytes in systemd unit values to prevent directive injection", () => {
+    expect(() =>
+      systemdService(runtimePaths("/tmp/a\nExecStartPre=/bin/evil"), LINUX_NODE),
+    ).toThrow(/newline or NUL/);
+    expect(() => systemdService(runtimePaths("/tmp/ok"), "/usr/bin/node\r\nUser=root")).toThrow(
+      /newline or NUL/,
+    );
+  });
+
+  it("refuses newlines, NUL, and control characters in launchd plist values", () => {
+    expect(() => launchdPlist(runtimePaths("/tmp/a\nb"), MAC_NODE)).toThrow(
+      /newline, NUL, or control/,
+    );
+    expect(() => launchdPlist(runtimePaths("/tmp/ok"), "/usr/bin/node\u0000")).toThrow(
+      /newline, NUL, or control/,
     );
   });
 
@@ -206,4 +232,18 @@ describe("install and remove, with a fake launchctl and systemctl", () => {
     expect(agent.kind).toBeUndefined();
     expect((await agent.install(rt.paths, "C:\\node\\node.exe")).ok).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "macOS install refuses a symlinked agent.log without following or chmodding its target",
+    async () => {
+      rt = tempRuntime();
+      const target = join(rt.home, "outside.txt");
+      writeFileSync(target, "keep");
+      chmodSync(target, 0o644);
+      symlinkSync(target, rt.paths.agentLog);
+      const agent = systemAgent(host("darwin", fakeRunner()));
+      await expect(agent.install(rt.paths, MAC_NODE)).rejects.toThrow();
+      expect(statSync(target).mode & 0o777).toBe(0o644);
+    },
+  );
 });

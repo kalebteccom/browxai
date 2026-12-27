@@ -6,9 +6,16 @@
 // relative `current` symlink naming one of them, and the launcher at `bin/browxai`.
 // This code manages a directory only when `layout.json` is in it.
 
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 /** The layout this code reads and writes. A directory with another number was
  *  written by a different browxai, and every write command refuses it. */
@@ -146,9 +153,17 @@ export function resolveRuntimeDir(
   ctx: RuntimeContext,
   dirFlag?: string,
 ): { dir: string } | { error: string } {
-  if (dirFlag !== undefined) return { dir: resolve(expandHome(dirFlag, ctx.home)) };
+  if (dirFlag !== undefined) {
+    if (/[\r\n\0]/.test(dirFlag)) {
+      return { error: "runtime directory path must not contain newline or NUL characters" };
+    }
+    return { dir: resolve(expandHome(dirFlag, ctx.home)) };
+  }
   const fromEnv = ctx.env.BROWX_RUNTIME_DIR?.trim();
   if (fromEnv) {
+    if (/[\r\n\0]/.test(fromEnv)) {
+      return { error: "BROWX_RUNTIME_DIR must not contain newline or NUL characters" };
+    }
     const expanded = expandHome(fromEnv, ctx.home);
     if (!isAbsolute(expanded)) {
       return { error: `BROWX_RUNTIME_DIR must be an absolute path, got "${fromEnv}"` };
@@ -262,18 +277,44 @@ function readSchemaVersion(path: string): number | undefined {
   }
 }
 
-/** The path with symlinks resolved as far as the path exists. */
-function realish(path: string): string {
-  const abs = resolve(path);
+const MAX_DANGLING_HOPS = 8;
+
+function isDanglingLink(p: string): boolean {
   try {
-    return realpathSync(abs);
+    return lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** The path with symlinks resolved through its deepest existing ancestor, so a
+ *  missing child under a symlinked workspace still resolves onto the workspace. */
+function realish(path: string, hops = 0): string {
+  const abs = resolve(path);
+  let head = abs;
+  const tail: string[] = [];
+  while (!existsSync(head)) {
+    if (hops < MAX_DANGLING_HOPS && isDanglingLink(head)) {
+      return join(realish(resolve(dirname(head), readlinkSync(head)), hops + 1), ...tail);
+    }
+    const parent = dirname(head);
+    if (parent === head) return abs;
+    tail.unshift(basename(head));
+    head = parent;
+  }
+  try {
+    return join(realpathSync(head), ...tail);
   } catch {
     return abs;
   }
 }
 
-function within(inner: string, outer: string): boolean {
-  return inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
+function within(inner: string, outer: string, platform: NodeJS.Platform): boolean {
+  const fold = (p: string): string =>
+    platform === "darwin" || platform === "win32" ? p.toLowerCase() : p;
+  const a = fold(inner);
+  const b = fold(outer);
+  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep);
 }
 
 /**
@@ -285,12 +326,12 @@ function overlapReason(dir: string, ctx: RuntimeContext): string | undefined {
   const rt = realish(dir);
   const wsRaw = ctx.env.BROWX_WORKSPACE?.trim();
   const ws = realish(wsRaw ? expandHome(wsRaw, ctx.home) : join(ctx.home, ".browxai"));
-  if (within(rt, ws) || within(ws, rt)) {
+  if (within(rt, ws, ctx.platform) || within(ws, rt, ctx.platform)) {
     return `the runtime directory ${dir} overlaps the workspace ${ws}. Keep them apart: set BROWX_RUNTIME_DIR or BROWX_WORKSPACE.`;
   }
   if (ctx.platform === "darwin") {
     const app = realish(join(ctx.home, "Library", "Application Support", "Browxai"));
-    if (within(rt, app)) {
+    if (within(rt, app, ctx.platform)) {
       return `the runtime directory ${dir} is inside the Browxai app's folder ${app}. Choose another directory.`;
     }
   }

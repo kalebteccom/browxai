@@ -29,6 +29,7 @@ import type { RefRegistry } from "./refs.js";
 import { refFrameOf } from "./ref-frames.js";
 import { probe, captureHit } from "./actions-probe.js";
 import { PLAIN_CUT, type TextCut } from "../util/frame-cap.js";
+import { redactKnownSecrets } from "../util/secret-patterns.js";
 
 /** How `click` reaches the element. `actionability` (the default) is Playwright's
  *  locator path with the automatic `force: true` recovery; `direct` skips the
@@ -184,14 +185,19 @@ async function dispatchPointerSequence(
   ]);
 }
 
-function describeHit(hit: HitPoint | null): string {
+function describeHit(hit: HitPoint | null, omitText?: boolean): string {
+  if (omitText) return "(hit text omitted)";
   if (!hit) return "nothing (no element at that point, or the point is outside the viewport)";
   const role = hit.role ? ` role=${hit.role}` : "";
-  const text = hit.text ? ` "${hit.text}"` : "";
+  const text = hit.text ? ` "${redactKnownSecrets(hit.text)}"` : "";
   return `<${hit.tag}${role}>${text}`;
 }
 
-function directDispatchWarning(point: { x: number; y: number }, hit: HitPoint | null): string {
+function directDispatchWarning(
+  point: { x: number; y: number },
+  hit: HitPoint | null,
+  omitText?: boolean,
+): string {
   return (
     `click: dispatch:"direct" — measured the target once, then dispatched ` +
     `pointerdown/mousedown/pointerup/mouseup/click through CDP at ` +
@@ -199,10 +205,11 @@ function directDispatchWarning(point: { x: number; y: number }, hit: HitPoint | 
     `resolution, actionability checks, scroll-into-view and mousedown hit-target interceptor. ` +
     `The events are TRUSTED (isTrusted:true). NO visibility / stability / enabled / ` +
     `receives-events guarantee was made for you: elementFromPoint at that coordinate was ` +
-    `${describeHit(hit)} — compare it against the target you meant, and read \`element.hit\` ` +
-    `for the before/after evidence. The browser still hit-tests the coordinate, so an overlay ` +
-    `on top of the target receives the click instead of it, and a \`disabled\` control still ` +
-    `fires nothing. This mode does not scroll: a target outside the viewport is not clicked.`
+    `${describeHit(hit, omitText)} — compare it against the target you meant, and read ` +
+    `\`element.hit\` for the before/after evidence. The browser still hit-tests the ` +
+    `coordinate, so an overlay on top of the target receives the click instead of it, and a ` +
+    `\`disabled\` control still fires nothing. This mode does not scroll: a target outside ` +
+    `the viewport is not clicked.`
   );
 }
 
@@ -222,6 +229,8 @@ export async function directClick(
     button?: MouseButton;
     /** Secrets mask for the probe's page text. */
     cut?: TextCut;
+    /** Omit hit-point reads and hit text (used when mode === "none"). */
+    omitText?: boolean;
   },
 ): Promise<ElementProbe> {
   const sel = directSelector(args.refs, args.target);
@@ -230,10 +239,11 @@ export async function directClick(
   if (!rect) throw noRenderedBox(sel);
   const point = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
   const cut = args.cut ?? PLAIN_CUT;
-  const hitBefore = await captureHit(page, point.x, point.y, cut);
+  const hitBefore = args.omitText ? null : await captureHit(page, point.x, point.y, cut);
   await dispatchPointerSequence(cdp, point, args.button ?? "left");
   const probed = await probe(loc, args.target, undefined, undefined, cut);
-  probed.hit = { before: hitBefore, after: await captureHit(page, point.x, point.y, cut) };
-  probed.warnings = [directDispatchWarning(point, hitBefore)];
+  const hitAfter = args.omitText ? null : await captureHit(page, point.x, point.y, cut);
+  probed.hit = { before: hitBefore, after: hitAfter };
+  probed.warnings = [directDispatchWarning(point, hitBefore, args.omitText)];
   return probed;
 }

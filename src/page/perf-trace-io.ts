@@ -10,9 +10,10 @@
 // guard / file shape can change without touching the CDP lifecycle, and the
 // insights extractor can consume `TraceEvent` without dragging in tracing state.
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from "node:fs";
-import { join, dirname, resolve, sep } from "node:path";
-import { assertWritableWorkspacePath } from "../util/workspace.js";
+import { join, dirname } from "node:path";
+import { readBoundedRegularFile, stripProtoReviver } from "../util/bounded-file-read.js";
+import { writePrivateFile, ensurePrivateParent } from "../util/private-write.js";
+import { resolveWorkspaceWriteFilePath } from "../util/workspace.js";
 import {
   MAX_CAPTURE_LIMITS_MB,
   PERF_TRACE_MAX_MB_ENV,
@@ -53,14 +54,7 @@ export interface TraceEvent {
 // but kept local so this module doesn't reach across page → session.
 
 export function resolvePerfTracePath(workspaceRoot: string, p: string, tool: string): string {
-  const resolved = resolve(workspaceRoot, p);
-  if (resolved !== workspaceRoot && !resolved.startsWith(workspaceRoot + sep)) {
-    throw new Error(
-      `${tool}: \`path\` must resolve inside $BROWX_WORKSPACE, got "${p}". Use a path relative to the workspace root.`,
-    );
-  }
-  assertWritableWorkspacePath(workspaceRoot, resolved, tool);
-  return resolved;
+  return resolveWorkspaceWriteFilePath(workspaceRoot, p, tool);
 }
 
 /** Default trace filename under `<workspace>/perf-traces/<sessionId>-<ts>.json`. */
@@ -86,7 +80,7 @@ export function writeTraceFile(
   const resolved = resolvePerfTracePath(workspaceRoot, filePath, tool);
   const parent = dirname(resolved);
   // ws.sub-style: ensure parent exists under workspace.root.
-  if (parent && !existsSync(parent)) mkdirSync(parent, { recursive: true });
+  if (parent) ensurePrivateParent(parent);
   const payload = JSON.stringify({
     traceEvents: events,
     metadata: {
@@ -99,7 +93,7 @@ export function writeTraceFile(
     },
   });
   // ws.root-rooted path — see resolvePerfTracePath above for the guard.
-  writeFileSync(resolved, payload, "utf8");
+  writePrivateFile(resolved, payload);
   return { resolved, bytes: Buffer.byteLength(payload, "utf8") };
 }
 
@@ -110,23 +104,30 @@ export function readTraceFile(
   tool: string,
 ): { events: TraceEvent[]; metadata?: Record<string, unknown> } {
   const resolved = resolvePerfTracePath(workspaceRoot, filePath, tool);
-  if (!existsSync(resolved)) {
-    throw new Error(`${tool}: trace file not found at "${resolved}" — call perf_stop first`);
-  }
-  // perf_insights reads any workspace file; refuse one past the trace limit
-  // before it is read and parsed.
+  // perf_insights reads any workspace file; enforce regular-file + O_NOFOLLOW +
+  // byte ceiling on the single descriptor being read.
   const limit = captureLimitsFrom().perfTraceBytes;
-  const size = statSync(resolved).size;
-  if (size > limit) {
-    throw new Error(
-      `${tool}: "${resolved}" is ${mib(size)}, over the ${mib(limit)} trace limit; it was not read. ` +
-        raiseHint(PERF_TRACE_MAX_MB_ENV, MAX_CAPTURE_LIMITS_MB.perfTrace),
-    );
+  let raw: string;
+  try {
+    raw = readBoundedRegularFile(resolved, {
+      maxBytes: limit,
+      tool,
+      noFollow: true,
+      onTooLarge: (size) =>
+        new Error(
+          `${tool}: "${resolved}" is ${mib(size)}, over the ${mib(limit)} trace limit; it was not read. ` +
+            raiseHint(PERF_TRACE_MAX_MB_ENV, MAX_CAPTURE_LIMITS_MB.perfTrace),
+        ),
+    }).toString("utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+      throw new Error(`${tool}: trace file not found at "${resolved}" - call perf_stop first`);
+    }
+    throw err;
   }
-  const raw = readFileSync(resolved, "utf8");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(raw, stripProtoReviver);
   } catch (err) {
     throw new Error(
       `${tool}: trace file "${resolved}" is not valid JSON (${err instanceof Error ? err.message : String(err)})`,

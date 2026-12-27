@@ -32,16 +32,17 @@ import { type SnapshotSubstrate } from "./snapshot-substrate.js";
 import { type NetworkSubstrate } from "./network-substrate.js";
 import { PlaywrightTargetSubstrate, type TargetSubstrate } from "./target-substrate.js";
 import { PlaywrightElementSubstrate, type ElementSubstrate } from "./element-substrate.js";
+import { PlaywrightEventSubstrate, type EventSubstrate } from "./event-substrate.js";
 import { snapshotSubstrateFor } from "./snapshot-substrate-select.js";
 import { networkSubstrateFor } from "./network-substrate-select.js";
-import { requirePage } from "../engine/index.js";
+import { requireCdp, requirePlaywright, requirePlaywrightPage } from "../engine/index.js";
 
 /** One element adapter for a session. Named once because two bundle entries want
  *  it — the `element` port itself and the capture adapter's caption — and minting
  *  it twice would be two objects over the same session for no reason. */
 function playwrightElements(e: SessionEntry): PlaywrightElementSubstrate {
   return new PlaywrightElementSubstrate(
-    () => requirePage(e.session),
+    () => requirePlaywrightPage(e.session),
     e.frames,
     e.refs,
     e.session.engine,
@@ -58,7 +59,7 @@ export function playwrightSubstrateBundle(deps: SubstrateDeps): SubstrateBundle 
       new PlaywrightActionSubstrate(() => deps.ctxFor(e), e.session.engine),
     capture: (e: SessionEntry): CaptureSubstrate =>
       new PlaywrightCaptureSubstrate(
-        () => requirePage(e.session),
+        () => requirePlaywrightPage(e.session),
         e.refs,
         // The caption's measurements go through the element port, so the capture
         // adapter no longer hands a live `Locator` up to a `src/tools` closure.
@@ -67,34 +68,41 @@ export function playwrightSubstrateBundle(deps: SubstrateDeps): SubstrateBundle 
       ),
     storage: (e: SessionEntry): StorageSubstrate =>
       new PlaywrightStorageSubstrate(
-        () => requirePage(e.session).context(),
-        () => requirePage(e.session),
+        () => requirePlaywright(e.session).context,
+        () => requirePlaywrightPage(e.session),
         e.session.engine,
       ),
     script: (e: SessionEntry): ScriptSubstrate =>
-      new PlaywrightScriptSubstrate(() => requirePage(e.session), e.session.engine),
+      new PlaywrightScriptSubstrate(() => requirePlaywrightPage(e.session), e.session.engine),
     emulation: (e: SessionEntry): EmulationSubstrate =>
       new PlaywrightEmulationSubstrate(
-        () => requirePage(e.session).context(),
-        () => requirePage(e.session),
+        () => requirePlaywright(e.session).context,
+        () => requirePlaywrightPage(e.session),
         e.session.engine,
+        { attached: e.mode === "attached", cdp: () => requireCdp(e.session) },
       ),
-    // Snapshot / network select by CDP presence — delegated to the existing
-    // capability-keyed selectors (chromium/android → the verbatim CDP substrate;
-    // firefox/webkit → the page-side walker / Playwright event substrate). The
-    // selectors take the session, so the bundle threads `e.session` through —
+    // Snapshot / network select by CDP presence - delegated to the existing
+    // capability-keyed selectors (chromium/android -> the verbatim CDP substrate;
+    // firefox/webkit -> the page-side walker / Playwright event substrate). The
+    // selectors take the session, so the bundle threads `e.session` through,
     // byte-identical to the standalone `snapshotSubstrateFor` / `networkSubstrateFor`
     // the session-registry used inline, now owned by the engine's bundle.
     snapshot: (e: SessionEntry): SnapshotSubstrate => snapshotSubstrateFor(e.session),
     network: (e: SessionEntry): NetworkSubstrate => networkSubstrateFor(e.session),
     target: (e: SessionEntry): TargetSubstrate =>
-      new PlaywrightTargetSubstrate(() => requirePage(e.session), e.session.engine),
+      new PlaywrightTargetSubstrate(() => requirePlaywrightPage(e.session), e.session.engine),
     // The frame registry and the ref registry are the session's own: a query
     // scoped to `frame: f3` resolves against THIS session's frame ids, and a
     // `ref` query reads THIS session's locator recipes. Both are constructor
     // dependencies rather than per-call arguments, the same way the capture
-    // substrate already takes `e.refs` — one substrate instance belongs to one
+    // substrate already takes `e.refs` - one substrate instance belongs to one
     // session, so the port's four signatures stay free of them.
     element: (e: SessionEntry): ElementSubstrate => playwrightElements(e),
+    events: (e: SessionEntry): EventSubstrate =>
+      new PlaywrightEventSubstrate(
+        requirePlaywrightPage(e.session),
+        e.session.engine,
+        e.mode === "attached" ? "page" : "context",
+      ),
   };
 }

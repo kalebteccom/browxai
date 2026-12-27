@@ -12,7 +12,18 @@ import { createGzip, deflateRawSync, gunzipSync, inflateRawSync, type Gzip } fro
 
 import { resolveWorkspaceReadPath, resolveWorkspaceWritePath } from "../util/workspace.js";
 import { PRIVATE_FILE_MODE, tightenMode } from "../util/private-write.js";
+import { capEventLines, type EventCapResult } from "./event-cap.js";
+import { ARTIFACT_LIMITS, type ArtifactLimits } from "./limits.js";
+import { limitsOf, withCut } from "./write-limits.js";
 import { REPLAY_ARTIFACT_EXT, type ReplayEvent, type ReplayManifest } from "./schema.js";
+import {
+  parseJsonObject,
+  parseZipCentralDirectory,
+  SCREENSHOT_FILE_RE,
+  stripProtoReviver,
+  ZIP_FLAG_UTF8,
+  ZIP_METHOD_DEFLATE,
+} from "./zip-parse.js";
 
 const TOOL = "replay_artifact";
 
@@ -22,7 +33,9 @@ export const ASSET_PREFIX = "assets/";
 export const SCREENSHOT_PREFIX = "screenshots/";
 export const VIDEO_ENTRY = "video.webm";
 
-const ZIP_MAX_ENTRIES = 0xffff;
+const ZIP_MAX_ENTRIES = ARTIFACT_LIMITS.entries;
+/** Room kept under the archive limit for the manifest. */
+const MANIFEST_RESERVE_BYTES = 1024 * 1024;
 const ZIP_MAX_OFFSET = 0xffffffff;
 
 export class ArtifactIntegrityError extends Error {
@@ -95,6 +108,8 @@ export interface WriteArtifactInput {
   assets?: AssetStore;
   screenshots?: readonly Uint8Array[];
   video?: Uint8Array;
+  /** Lower limits than the reader's, for tests. They cannot be raised. */
+  limits?: Partial<ArtifactLimits>;
 }
 
 export interface WriteArtifactResult {
@@ -102,6 +117,8 @@ export interface WriteArtifactResult {
   bytes: number;
   entries: number;
   eventsDigest: string;
+  truncated?: ReplayManifest["truncated"];
+  dropped?: ReplayManifest["dropped"];
 }
 
 export interface ReplayArtifact {
@@ -148,8 +165,15 @@ async function writeGzipChunk(gz: Gzip, chunk: Buffer): Promise<void> {
   });
 }
 
+async function* eventBuffers(input: ReplayEventsInput): AsyncGenerator<Buffer> {
+  if (!isAsyncIterable(input)) yield toEventBuffer(input);
+  else for await (const raw of input) yield toEventBuffer(raw);
+}
+
 async function compressAndHashEvents(
   input: ReplayEventsInput,
+  maxBytes: number,
+  cut: EventCapResult,
 ): Promise<{ compressed: Buffer; eventsDigest: string }> {
   const hash = createHash("sha256");
   const gz = createGzip({ level: 9 });
@@ -160,19 +184,9 @@ async function compressAndHashEvents(
     gz.once("error", reject);
   });
   try {
-    if (isAsyncIterable(input)) {
-      for await (const raw of input) {
-        const buf = toEventBuffer(raw);
-        if (buf.byteLength === 0) continue;
-        hash.update(buf);
-        await writeGzipChunk(gz, buf);
-      }
-    } else {
-      const buf = toEventBuffer(input);
-      if (buf.byteLength > 0) {
-        hash.update(buf);
-        await writeGzipChunk(gz, buf);
-      }
+    for await (const buf of capEventLines(eventBuffers(input), maxBytes, cut)) {
+      hash.update(buf);
+      await writeGzipChunk(gz, buf);
     }
     gz.end();
   } catch (err) {
@@ -184,21 +198,61 @@ async function compressAndHashEvents(
   return { compressed, eventsDigest: hash.digest("hex") };
 }
 
+/** The asset, screenshot and video entries that fit the limits, and a count of
+ *  each kind that did not. */
+function fittingEntries(
+  input: WriteArtifactInput,
+  limits: ArtifactLimits,
+  usedBytes: number,
+): { entries: ZipEntry[]; dropped: NonNullable<ReplayManifest["dropped"]> } {
+  const entries: ZipEntry[] = [];
+  const dropped = { assets: 0, screenshots: 0, video: 0 };
+  let total = usedBytes;
+  const add = (kind: keyof typeof dropped, name: string, data: Uint8Array): void => {
+    const fits =
+      data.byteLength <= limits.entryBytes &&
+      total + data.byteLength <= limits.archiveBytes &&
+      // The manifest and the event log take two of the entries.
+      entries.length + 2 < limits.entries;
+    if (!fits) {
+      dropped[kind]++;
+      return;
+    }
+    total += data.byteLength;
+    entries.push({ name, data });
+  };
+  for (const [digest, blob] of sortedAssets(input.assets))
+    add("assets", ASSET_PREFIX + digest, blob);
+  (input.screenshots ?? []).forEach((shot, i) =>
+    add("screenshots", `${SCREENSHOT_PREFIX}${i}.webp`, shot),
+  );
+  if (input.video) add("video", VIDEO_ENTRY, input.video);
+  return { entries, dropped };
+}
+
 export async function writeArtifact(input: WriteArtifactInput): Promise<WriteArtifactResult> {
-  const { compressed: compressedEvents, eventsDigest } = await compressAndHashEvents(input.events);
-  const manifest: ReplayManifest = { ...input.manifest, eventsDigest };
+  const limits = limitsOf(input.limits);
+  const cut: EventCapResult = { droppedEvents: 0 };
+  const { compressed: compressedEvents, eventsDigest } = await compressAndHashEvents(
+    input.events,
+    limits.entryBytes,
+    cut,
+  );
+  const reserve = Math.min(MANIFEST_RESERVE_BYTES, limits.archiveBytes / 4);
+  const rest = fittingEntries(input, limits, reserve + compressedEvents.byteLength);
+  const truncated = withCut(input.manifest.truncated, cut);
+  const manifest: ReplayManifest = {
+    ...input.manifest,
+    ...(truncated ? { truncated } : {}),
+    ...(Object.values(rest.dropped).some((n) => n > 0) ? { dropped: rest.dropped } : {}),
+    eventsDigest,
+  };
 
   const entries: ZipEntry[] = [
     { name: MANIFEST_ENTRY, data: Buffer.from(JSON.stringify(manifest, null, 2), "utf8") },
     { name: EVENTS_ENTRY, data: compressedEvents, store: true },
+    ...rest.entries,
   ];
-  for (const [digest, blob] of sortedAssets(input.assets)) {
-    entries.push({ name: ASSET_PREFIX + digest, data: blob });
-  }
-  (input.screenshots ?? []).forEach((shot, i) => {
-    entries.push({ name: `${SCREENSHOT_PREFIX}${i}.webp`, data: shot });
-  });
-  if (input.video) entries.push({ name: VIDEO_ENTRY, data: input.video });
 
   const name = input.path.endsWith(REPLAY_ARTIFACT_EXT)
     ? input.path
@@ -212,7 +266,14 @@ export async function writeArtifact(input: WriteArtifactInput): Promise<WriteArt
   tightenMode(abs, PRIVATE_FILE_MODE);
   await writeFile(abs, zip, { mode: PRIVATE_FILE_MODE });
   tightenMode(abs, PRIVATE_FILE_MODE);
-  return { path: abs, bytes: zip.byteLength, entries: entries.length, eventsDigest };
+  return {
+    path: abs,
+    bytes: zip.byteLength,
+    entries: entries.length,
+    eventsDigest,
+    ...(truncated ? { truncated } : {}),
+    ...(manifest.dropped ? { dropped: manifest.dropped } : {}),
+  };
 }
 
 export async function readArtifact(workspaceRoot: string, path: string): Promise<ReplayArtifact> {
@@ -221,9 +282,15 @@ export async function readArtifact(workspaceRoot: string, path: string): Promise
 
   const manifestRaw = files.get(MANIFEST_ENTRY);
   if (!manifestRaw) throw new ArtifactIntegrityError(`${path}: missing ${MANIFEST_ENTRY}`);
-  const manifest = JSON.parse(manifestRaw.toString("utf8")) as ReplayManifest;
+  const manifest = parseJsonObject(
+    manifestRaw.toString("utf8"),
+    (msg) => new ArtifactIntegrityError(`${path}: ${msg}`),
+    MANIFEST_ENTRY,
+  ) as unknown as ReplayManifest;
 
-  const eventsName = [...files.keys()].find((k) => k.startsWith("events.jsonl"));
+  const eventsName = [...files.keys()].find(
+    (k) => k === EVENTS_ENTRY || k === "events.jsonl" || k === "events.jsonl.zst",
+  );
   const eventsRaw = eventsName ? files.get(eventsName) : undefined;
   if (!eventsName || !eventsRaw) throw new ArtifactIntegrityError(`${path}: missing events.jsonl`);
   const events = decompressEvents(eventsName, eventsRaw);
@@ -241,7 +308,8 @@ export async function readArtifact(workspaceRoot: string, path: string): Promise
   for (const [entryName, data] of files) {
     if (entryName.startsWith(ASSET_PREFIX)) assets.set(entryName.slice(ASSET_PREFIX.length), data);
     else if (entryName.startsWith(SCREENSHOT_PREFIX)) {
-      shots.push({ index: Number.parseInt(entryName.slice(SCREENSHOT_PREFIX.length), 10), data });
+      const match = SCREENSHOT_FILE_RE.exec(entryName.slice(SCREENSHOT_PREFIX.length));
+      if (match?.[1] !== undefined) shots.push({ index: Number.parseInt(match[1], 10), data });
     }
   }
   shots.sort((a, b) => a.index - b.index);
@@ -269,7 +337,7 @@ export function parseEventLog(text: string): { events: ReplayEvent[]; malformed:
     if (line.trim() === "") continue;
     let raw: unknown;
     try {
-      raw = JSON.parse(line);
+      raw = JSON.parse(line, stripProtoReviver);
     } catch {
       malformed.push(line);
       continue;
@@ -294,8 +362,19 @@ function sortedAssets(store: AssetStore | undefined): [string, Buffer][] {
   return store ? [...store.entries()].sort((a, b) => a[0].localeCompare(b[0])) : [];
 }
 
+const MAX_ENTRY_DECOMPRESSED_BYTES = ARTIFACT_LIMITS.entryBytes;
+const MAX_ARCHIVE_DECOMPRESSED_BYTES = ARTIFACT_LIMITS.archiveBytes;
+
 function decompressEvents(name: string, data: Buffer): Buffer {
-  if (name.endsWith(".gz")) return gunzipSync(data);
+  if (name.endsWith(".gz")) {
+    try {
+      return gunzipSync(data, { maxOutputLength: MAX_ENTRY_DECOMPRESSED_BYTES });
+    } catch (err) {
+      throw new ArtifactIntegrityError(
+        `replay artifact: "${name}" exceeds decompression cap or is corrupt: ${String(err)}`,
+      );
+    }
+  }
   if (name.endsWith(".zst")) {
     throw new ArtifactIntegrityError(
       `replay artifact: ${name} is zstd-compressed, which this build cannot read. ` +
@@ -332,7 +411,13 @@ export function zipBuild(entries: readonly ZipEntry[]): Buffer {
   let offset = 0;
   for (const entry of entries) {
     const name = Buffer.from(entry.name, "utf8");
+    if (name.length === 0 || name.length > 0xffff) {
+      throw new Error(`replay artifact: invalid zip entry name length (${name.length} bytes)`);
+    }
     const raw = Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength);
+    if (raw.byteLength > ZIP_MAX_OFFSET) {
+      throw new Error("replay artifact: entry exceeds the 4GB zip limit");
+    }
     let stored = entry.store === true;
     let body = raw;
     if (!stored) {
@@ -348,6 +433,7 @@ export function zipBuild(entries: readonly ZipEntry[]): Buffer {
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(ZIP_FLAG_UTF8, 6);
     local.writeUInt16LE(stored ? 0 : 8, 8);
     local.writeUInt16LE(0x0021, 12);
     local.writeUInt32LE(crc, 14);
@@ -360,6 +446,7 @@ export function zipBuild(entries: readonly ZipEntry[]): Buffer {
     dir.writeUInt32LE(0x02014b50, 0);
     dir.writeUInt16LE(20, 4);
     dir.writeUInt16LE(20, 6);
+    dir.writeUInt16LE(ZIP_FLAG_UTF8, 8);
     dir.writeUInt16LE(stored ? 0 : 8, 10);
     dir.writeUInt16LE(0x0021, 14);
     dir.writeUInt32LE(crc, 16);
@@ -383,51 +470,41 @@ export function zipBuild(entries: readonly ZipEntry[]): Buffer {
 }
 
 export function zipRead(buf: Buffer): Map<string, Buffer> {
-  const eocd = findEocd(buf);
-  const count = buf.readUInt16LE(eocd + 10);
+  const entries = parseZipCentralDirectory(
+    buf,
+    (msg) => new ArtifactIntegrityError(`replay artifact: ${msg}`),
+  );
   const files = new Map<string, Buffer>();
-  let p = buf.readUInt32LE(eocd + 16);
-  for (let i = 0; i < count; i++) {
-    if (buf.readUInt32LE(p) !== 0x02014b50) {
-      throw new ArtifactIntegrityError("replay artifact: corrupt zip central directory");
+  let totalDecompressed = 0;
+  for (const [name, entry] of entries) {
+    const remainingBudget = MAX_ARCHIVE_DECOMPRESSED_BYTES - totalDecompressed;
+    const entryBudget = Math.min(MAX_ENTRY_DECOMPRESSED_BYTES, remainingBudget);
+    if (entry.size > entryBudget) {
+      throw new ArtifactIntegrityError(`replay artifact: "${name}" exceeds decompression limit`);
     }
-    const method = buf.readUInt16LE(p + 10);
-    const crc = buf.readUInt32LE(p + 16);
-    const compSize = buf.readUInt32LE(p + 20);
-    const nameLen = buf.readUInt16LE(p + 28);
-    const extraLen = buf.readUInt16LE(p + 30);
-    const commentLen = buf.readUInt16LE(p + 32);
-    const localOffset = buf.readUInt32LE(p + 42);
-    const name = buf.toString("utf8", p + 46, p + 46 + nameLen);
-
-    const bodyAt =
-      localOffset + 30 + buf.readUInt16LE(localOffset + 26) + buf.readUInt16LE(localOffset + 28);
-    const body = buf.subarray(bodyAt, bodyAt + compSize);
+    const body = buf.subarray(entry.bodyOffset, entry.bodyOffset + entry.compressedSize);
     let data: Buffer;
     try {
-      data = method === 8 ? inflateRawSync(body) : Buffer.from(body);
+      data =
+        entry.method === ZIP_METHOD_DEFLATE
+          ? inflateRawSync(body, { maxOutputLength: Math.max(1, entryBudget) })
+          : Buffer.from(body);
     } catch (err) {
       throw new ArtifactIntegrityError(
-        `replay artifact: "${name}" failed to decompress — ${String(err)}`,
+        `replay artifact: "${name}" failed to decompress: ${String(err)}`,
       );
     }
-    if (crc32(data) !== crc) {
+    if (data.byteLength !== entry.size) {
+      throw new ArtifactIntegrityError(`replay artifact: corrupt entry size mismatch on "${name}"`);
+    }
+    totalDecompressed += data.byteLength;
+    if (totalDecompressed > MAX_ARCHIVE_DECOMPRESSED_BYTES) {
+      throw new ArtifactIntegrityError("replay artifact: archive exceeds decompression limit");
+    }
+    if (crc32(data) !== entry.crc) {
       throw new ArtifactIntegrityError(`replay artifact: CRC mismatch on "${name}"`);
     }
     files.set(name, data);
-    p += 46 + nameLen + extraLen + commentLen;
   }
   return files;
-}
-
-function findEocd(buf: Buffer): number {
-  // The end-of-central-directory record sits in the last 22 bytes plus at most a
-  // 64KB comment, so the backward scan is bounded at 65557.
-  const floor = Math.max(0, buf.byteLength - 65557);
-  for (let i = buf.byteLength - 22; i >= floor; i--) {
-    if (buf.readUInt32LE(i) === 0x06054b50) return i;
-  }
-  throw new ArtifactIntegrityError(
-    "replay artifact: not a zip — no end-of-central-directory found",
-  );
 }

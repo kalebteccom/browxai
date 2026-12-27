@@ -75,6 +75,51 @@ describe("sanitizeUrlsInText — url substrings inside free text", () => {
       "from https://a.example.com/x?k=1 to http://b.example.com/y/12345",
       "from https://a.example.com/x?… to http://b.example.com/y/:id",
     ],
+    [
+      "drops a query that holds brackets",
+      "GET https://a.example.com/s?f[0]=1&k=SEKRET99 failed",
+      "GET https://a.example.com/s?… failed",
+    ],
+    [
+      "drops the query after brackets in the path",
+      "GET https://a.example.com/f(1)/x?k=SEKRET99 failed",
+      "GET https://a.example.com/f(1)/x?… failed",
+    ],
+    [
+      "drops the query of a URL on an IPv6 host",
+      "GET http://[::1]:8080/x?k=SEKRET99 failed",
+      "GET http://[::1]:8080/x?… failed",
+    ],
+    [
+      "drops userinfo before a bare IPv6 host",
+      `GET http://${["user", "SEKRET99"].join(":")}@[::1] failed`,
+      "GET http://[::1]/ failed",
+    ],
+    [
+      "keeps the brackets around a URL and redacts both URLs of a link",
+      "see (https://a.example.com/x?k=1) or [https://b.example.com/y](https://b.example.com/z?k=1)",
+      "see (https://a.example.com/x?…) or [https://b.example.com/y](https://b.example.com/z?…)",
+    ],
+    [
+      "patternises a path that punctuation follows",
+      "{https://a.example.com/users/12345}, (https://a.example.com/reset/AbC123def456ghi789jkl).",
+      "{https://a.example.com/users/:id}, (https://a.example.com/reset/:id).",
+    ],
+    [
+      "drops the query of a URL nested in a path",
+      "https://a.example.com/next_https://b.example.com/?k=SEKRET99",
+      "https://a.example.com/next_https://b.example.com/?…",
+    ],
+    [
+      "drops the query of a URL without a host",
+      "https://a.example.com/f(1)/https://?k=SEKRET99",
+      "https://a.example.com/f(1)/https://?…",
+    ],
+    [
+      "redacts a URL joined to one on an IPv6 host",
+      `http://[::1]/x,https://${["user", "SEKRET99"].join(":")}@b.example.com/users/12345`,
+      "http://[::1]/x,https://b.example.com/users/:id",
+    ],
   ])("sanitizeUrlsInText: %s", (_label, input, expected) => {
     expect(sanitizeUrlsInText(input)).toBe(expected);
   });

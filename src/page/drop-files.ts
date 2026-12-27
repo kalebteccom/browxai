@@ -29,12 +29,18 @@
 // it as a Uint8Array in-page anyway — `atob` once on the page side is
 // cheaper than the structured-clone explosion.
 
-import { readFileSync } from "node:fs";
+import { statSync, type Stats } from "node:fs";
 import { resolve, sep } from "node:path";
 import type { Page } from "playwright-core";
 import type { RefRegistry } from "./refs.js";
 import { resolveTarget, type ActionTarget } from "./locator.js";
+import { readBoundedRegularFile } from "../util/bounded-file-read.js";
 import { assertReadableWorkspacePath } from "../util/workspace.js";
+
+/** Maximum number of files accepted by a single `drop_files` call. */
+export const DROP_FILES_MAX_FILES = 64;
+/** Maximum per-file and cumulative byte size accepted by `drop_files` (50 MiB). */
+export const DROP_FILES_MAX_BYTES = 50 * 1024 * 1024;
 
 export interface DropFileInputPath {
   /** Workspace-rooted file path. Mutually exclusive with `contents`. */
@@ -99,8 +105,15 @@ interface PreparedFile {
   mode: "path" | "contents";
 }
 
-/** Prepare a path-mode file: workspace-escape guarded, read off disk, base64'd. */
-function preparePathFile(workspaceRoot: string, f: DropFileInputPath, i: number): PreparedFile {
+/** Prepare a path-mode file: workspace-escape guarded, stat-verified as a
+ *  regular file within byte caps before reading off disk, base64'd. */
+function preparePathFile(
+  workspaceRoot: string,
+  f: DropFileInputPath,
+  i: number,
+  remainingBytes: number,
+  maxBytes: number,
+): PreparedFile {
   const fp = f.path;
   const resolved = resolve(workspaceRoot, fp);
   if (resolved !== workspaceRoot && !resolved.startsWith(workspaceRoot + sep)) {
@@ -109,11 +122,35 @@ function preparePathFile(workspaceRoot: string, f: DropFileInputPath, i: number)
     );
   }
   assertReadableWorkspacePath(workspaceRoot, resolved, "drop_files");
-  let buf: Buffer;
+  let st: Stats;
   try {
-    buf = readFileSync(resolved);
+    st = statSync(resolved);
   } catch (err) {
     throw new Error(`drop_files: files[${i}].path: ${(err as Error).message}`);
+  }
+  if (!st.isFile()) {
+    throw new Error(`drop_files: files[${i}].path must be a regular file`);
+  }
+  if (st.size > maxBytes) {
+    throw new Error(
+      `drop_files: files[${i}].path (${st.size} bytes) exceeds the ${maxBytes}-byte per-file limit`,
+    );
+  }
+  if (st.size > remainingBytes) {
+    throw new Error(`drop_files: total size exceeds the ${maxBytes}-byte cumulative limit`);
+  }
+  let buf: Buffer;
+  try {
+    buf = readBoundedRegularFile(resolved, {
+      maxBytes: Math.min(maxBytes, remainingBytes),
+      tool: "drop_files",
+      noFollow: true,
+    });
+  } catch (err) {
+    throw new Error(`drop_files: files[${i}].path: ${(err as Error).message}`);
+  }
+  if (buf.length > maxBytes || buf.length > remainingBytes) {
+    throw new Error(`drop_files: files[${i}].path exceeds the ${maxBytes}-byte size limit`);
   }
   return {
     base64: buf.toString("base64"),
@@ -125,24 +162,50 @@ function preparePathFile(workspaceRoot: string, f: DropFileInputPath, i: number)
 }
 
 /** Prepare a contents-mode file (base64 inline; `name` required). */
-function prepareContentsFile(f: DropFileInputContents, i: number): PreparedFile {
+function prepareContentsFile(
+  f: DropFileInputContents,
+  i: number,
+  remainingBytes: number,
+  maxBytes: number,
+): PreparedFile {
   if (!f.name || f.name.length === 0) {
     throw new Error(`drop_files: files[${i}]: \`name\` is required in contents-mode`);
+  }
+  const bytes = Buffer.byteLength(f.contents, "base64");
+  if (bytes > maxBytes) {
+    throw new Error(
+      `drop_files: files[${i}].contents (${bytes} bytes) exceeds the ${maxBytes}-byte per-file limit`,
+    );
+  }
+  if (bytes > remainingBytes) {
+    throw new Error(`drop_files: total size exceeds the ${maxBytes}-byte cumulative limit`);
   }
   return {
     base64: f.contents,
     name: f.name,
     mimeType: f.mimeType ?? "application/octet-stream",
-    bytes: Buffer.from(f.contents, "base64").length,
+    bytes,
     mode: "contents",
   };
 }
 
-function prepareFiles(workspaceRoot: string, files: DropFileInput[]): PreparedFile[] {
+function prepareFiles(
+  workspaceRoot: string,
+  files: DropFileInput[],
+  maxBytes: number,
+): PreparedFile[] {
   if (!Array.isArray(files) || files.length === 0) {
     throw new Error("drop_files: `files` must be a non-empty array");
   }
-  return files.map((f, i) => {
+  if (files.length > DROP_FILES_MAX_FILES) {
+    throw new Error(
+      `drop_files: \`files\` cannot contain more than ${DROP_FILES_MAX_FILES} entries (got ${files.length})`,
+    );
+  }
+  const out: PreparedFile[] = [];
+  let totalBytes = 0;
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i]!;
     const hasPath =
       typeof (f as DropFileInputPath).path === "string" && (f as DropFileInputPath).path.length > 0;
     const hasContents = typeof (f as DropFileInputContents).contents === "string";
@@ -152,10 +215,14 @@ function prepareFiles(workspaceRoot: string, files: DropFileInput[]): PreparedFi
     if (!hasPath && !hasContents) {
       throw new Error(`drop_files: files[${i}]: requires \`path\` or \`contents\``);
     }
-    return hasPath
-      ? preparePathFile(workspaceRoot, f as DropFileInputPath, i)
-      : prepareContentsFile(f as DropFileInputContents, i);
-  });
+    const remaining = maxBytes - totalBytes;
+    const item = hasPath
+      ? preparePathFile(workspaceRoot, f as DropFileInputPath, i, remaining, maxBytes)
+      : prepareContentsFile(f as DropFileInputContents, i, remaining, maxBytes);
+    totalBytes += item.bytes;
+    out.push(item);
+  }
+  return out;
 }
 
 export interface DropPayload {
@@ -401,11 +468,12 @@ export async function dropFiles(
   refs: RefRegistry,
   workspaceRoot: string,
   args: DropFilesArgs,
+  maxBytes: number = DROP_FILES_MAX_BYTES,
 ): Promise<DropFilesResult> {
   if (!args || !args.target) {
     throw new Error("drop_files: requires `target` (ref/selector/named/coords)");
   }
-  const prepared = prepareFiles(workspaceRoot, args.files);
+  const prepared = prepareFiles(workspaceRoot, args.files, maxBytes);
 
   // Compute the viewport-relative click point on the Node side so apps reading
   // `event.clientX`/`clientY` see realistic values.

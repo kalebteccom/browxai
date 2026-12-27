@@ -100,6 +100,18 @@ describe("simctl argv construction", () => {
       expect(argv[0]).toBe("simctl");
     }
   });
+
+  it("rejects empty or flag-like bundleId and url arguments", () => {
+    for (const bad of ["", "   ", "-a", "--console", " --flag"]) {
+      expect(() => launchArgs("UDID", bad), `launch ${bad}`).toThrow(/native-launch-invalid-app/);
+      expect(() => terminateArgs("UDID", bad), `terminate ${bad}`).toThrow(
+        /native-terminate-invalid-app/,
+      );
+      expect(() => openUrlArgs("UDID", bad), `openurl ${bad}`).toThrow(
+        /native-openurl-invalid-url/,
+      );
+    }
+  });
 });
 
 describe("pure parsers and device selection", () => {

@@ -32,8 +32,9 @@
 //   The `warnings[]` array always carries the caveat as its first entry.
 
 import { resolve as resolvePath, dirname } from "node:path";
-import { mkdirSync, writeFileSync, statSync } from "node:fs";
-import { resolveWorkspaceWritePath } from "../session/storage.js";
+import { statSync } from "node:fs";
+import { resolveWorkspaceWriteFilePath } from "../util/workspace.js";
+import { writePrivateFile, ensurePrivateParent } from "../util/private-write.js";
 import { dropControlEntries, stripControlHosts } from "../helper/human-control-filter.js";
 
 export type DomExportFormat = "html" | "jsonl";
@@ -247,7 +248,7 @@ export async function domExport(
   const format: DomExportFormat = args.format ?? "html";
   const includeShadow = args.includeShadow ?? true;
   const relPath = args.path ?? defaultDomExportPath(sessionId, format);
-  const resolved = resolveWorkspaceWritePath(workspaceRoot, relPath, "dom_export");
+  const resolved = resolveWorkspaceWriteFilePath(workspaceRoot, relPath, "dom_export");
 
   const walked = await page.evaluate(PAGE_WALK_FN, {
     mode: format,
@@ -293,8 +294,8 @@ export async function domExport(
   }
 
   // Workspace-rooted by construction - `resolved` is inside BROWX_WORKSPACE.
-  mkdirSync(dirname(resolved), { recursive: true });
-  writeFileSync(resolved, payload, "utf8");
+  ensurePrivateParent(dirname(resolved));
+  writePrivateFile(resolved, payload);
   const sizeBytes = statSync(resolved).size;
 
   if (walked.hasCustomElements) {

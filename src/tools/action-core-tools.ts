@@ -5,7 +5,7 @@ import { ACTION_OPTS, REF_OR_SELECTOR, SESSION_ARG, TIMEOUT_ARG } from "./schema
 import { actionTool, type ActionToolHost } from "./action-tool.js";
 import type { ConfigHost, ServerServicesHost, TargetHost } from "./host.js";
 import type { SessionEntry } from "../session/registry.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywrightPage } from "../engine/index.js";
 import { checkLanding, requestedEgressRefusal, requestedUrlRefusal } from "./navigation-gate.js";
 import { errorResult, jsonResult } from "./json-result.js";
 import { textCutFor } from "../util/frame-cap.js";
@@ -159,7 +159,7 @@ export function registerActionCoreTools(
         value: z
           .string()
           .describe(
-            "Text to enter. Replaces the current value. On browser sessions, `<NAME>` substitutes a registered secret (native sessions refuse `<NAME>` aliases when `secrets` is on).",
+            "Text to enter. Replaces the current value. `ios-app` with no accessibility identifier, or `android-app` with an unreadable field, keeps the old text and warns. On browser sessions, `<NAME>` substitutes a registered secret (native sessions refuse `<NAME>` aliases when `secrets` is on).",
           ),
         ...ACTION_OPTS,
       },
@@ -258,7 +258,7 @@ export function registerActionCoreTools(
       try {
         const result = await withDeadline(
           runShortcut(
-            requirePage(e.session),
+            requirePlaywrightPage(e.session),
             e.refs,
             { keys, target },
             {

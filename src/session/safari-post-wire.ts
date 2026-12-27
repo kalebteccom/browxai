@@ -23,10 +23,16 @@ export async function safariPostWire(entry: SessionEntry, _deps: PostWireDeps): 
   if (handle?.bidi) {
     const bidi = handle.bidi;
     await bidi.subscribe(["log.entryAdded"]).catch(() => undefined);
-    bidi.on("log.entryAdded", (p) => {
-      const level = typeof p.level === "string" ? p.level : "info";
-      const text = typeof p.text === "string" ? p.text : "";
-      entry.console.ingest(level, text);
-    });
+    await bidi.subscribe(["browsingContext.load"]).catch(() => undefined);
+    // Real sessions already subscribe `entry.console` via `entry.eventSubstrate`
+    // in `session-registry.ts`. Keep the direct fallback only for callers that
+    // invoke `safariPostWire` directly without an `eventSubstrate`.
+    if (!entry.eventSubstrate) {
+      bidi.on("log.entryAdded", (p) => {
+        const level = typeof p.level === "string" ? p.level : "info";
+        const text = typeof p.text === "string" ? p.text : "";
+        entry.console.ingest(level, text);
+      });
+    }
   }
 }

@@ -7,7 +7,6 @@
 // stubbed without dragging the registry along.
 
 import type { CDPSession } from "playwright-core";
-import { writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join, dirname, resolve, sep } from "node:path";
 import { PerfTracingState, type TraceEvent } from "./perf.js";
 import {
@@ -25,6 +24,7 @@ import {
 } from "./perf-audit.js";
 import { captureBytesInFlight, type CaptureBytesInFlight } from "../util/capture-limits.js";
 import { copyText, PLAIN_CUT, textCutFor, type TextCut } from "../util/frame-cap.js";
+import { writePrivateFile, ensurePrivateParent } from "../util/private-write.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
 
 const DEFAULT_DURATION_MS = 5_000;
@@ -272,9 +272,10 @@ function writeAuditEvidence(
     "perf_audit",
   );
   const traceParent = dirname(resolvedTrace);
-  if (traceParent && !existsSync(traceParent)) mkdirSync(traceParent, { recursive: true });
+  // ws.sub-style: ensure parent exists under workspace.root.
+  if (traceParent) ensurePrivateParent(traceParent);
   // ws.root-rooted path — resolveAuditPath guards the escape.
-  writeFileSync(
+  writePrivateFile(
     resolvedTrace,
     JSON.stringify({
       traceEvents: data.traceEvents,
@@ -288,7 +289,6 @@ function writeAuditEvidence(
         kind: "perf-audit",
       },
     }),
-    "utf8",
   );
   if (!data.jsCoverage || !data.cssCoverage) return { tracePath: resolvedTrace };
   const resolvedCov = resolveAuditPath(
@@ -296,7 +296,8 @@ function writeAuditEvidence(
     defaultCoveragePath(workspaceRoot, sessionId),
     "perf_audit",
   );
-  writeFileSync(
+  // ws.root-rooted path — resolveAuditPath guards the escape.
+  writePrivateFile(
     resolvedCov,
     JSON.stringify({
       jsCoverage: data.jsCoverage,
@@ -304,7 +305,6 @@ function writeAuditEvidence(
       durationMs,
       capturedAt: new Date().toISOString(),
     }),
-    "utf8",
   );
   return { tracePath: resolvedTrace, coveragePath: resolvedCov };
 }

@@ -30,6 +30,7 @@ import type { ScriptSubstrate } from "./script-substrate.js";
 import type { SnapshotSubstrate } from "./snapshot-substrate.js";
 import type { StorageSubstrate } from "./storage-substrate.js";
 import type { TargetSubstrate } from "./target-substrate.js";
+import { NoopEventSubstrate, type EventSubstrate } from "./event-substrate.js";
 import { IosActionSubstrate } from "./action-substrate-ios.js";
 import { IosCaptureSubstrate } from "./capture-substrate-ios.js";
 import { IosElementSubstrate } from "./element-substrate-ios.js";
@@ -70,6 +71,7 @@ export function iosSubstrateBundle(deps: SubstrateDeps): SubstrateBundle {
     capture: (e: SessionEntry): CaptureSubstrate =>
       new IosCaptureSubstrate(handleOf(e), elementsFor(e), deps.save),
     target: (e: SessionEntry): TargetSubstrate => new IosTargetSubstrate(handleOf(e)),
+    events: (): EventSubstrate => new NoopEventSubstrate("ios-app"),
     network: (): NetworkSubstrate => new NoProtocolNetworkSubstrate("ios-app", NO_NETWORK),
     storage: (): StorageSubstrate => iosStorageSubstrate(),
     script: (): ScriptSubstrate => new IosScriptSubstrate(),

@@ -98,6 +98,7 @@ function stubSubstrates(): SubstrateBundle {
       }) as never,
     target: () => ({}) as never,
     element: () => ({}) as never,
+    events: () => ({ engine: BROWSER, subscribe: () => () => undefined }),
   };
 }
 

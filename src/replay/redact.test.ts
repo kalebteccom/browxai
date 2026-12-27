@@ -16,16 +16,23 @@ function registryWith(name: string, value: string): SecretRegistry {
 }
 
 describe("header rules", () => {
-  it("drops authorization / cookie / set-cookie by default", () => {
-    expect([...DEFAULT_DROPPED_HEADERS]).toEqual(["authorization", "cookie", "set-cookie"]);
+  it("drops authorization / proxy-authorization / cookie / set-cookie by default", () => {
+    expect([...DEFAULT_DROPPED_HEADERS]).toEqual([
+      "authorization",
+      "proxy-authorization",
+      "cookie",
+      "set-cookie",
+    ]);
     const out = new Redactor().headers({
       Authorization: "Bearer abc",
+      "Proxy-Authorization": "Basic dXNlcjpwYXNz",
       Cookie: "sid=1",
       "set-cookie": "sid=2",
       "content-type": "application/json",
     });
     expect(out).toEqual({
       Authorization: redactedMarker("header"),
+      "Proxy-Authorization": redactedMarker("header"),
       Cookie: redactedMarker("header"),
       "set-cookie": redactedMarker("header"),
       "content-type": "application/json",
@@ -112,5 +119,24 @@ describe("registered secrets", () => {
     expect(JSON.stringify(out)).not.toContain("hunter2");
     expect(JSON.stringify(out)).toContain("<PASSWORD>");
     expect(out.t).toBe(12);
+  });
+
+  it("strips __proto__ keys when redacting JSON bodies and headers", () => {
+    const r = new Redactor({ bodyPaths: ["*.secret"] });
+    const raw = '{"__proto__":{"secret":"bad"},"ok":{"secret":"val"}}';
+    const out = r.payload(raw);
+    expect(typeof out).toBe("string");
+    const parsed = JSON.parse(out as string);
+    expect(Object.prototype.hasOwnProperty.call(parsed, "__proto__")).toBe(false);
+    expect(parsed.ok.secret).toEqual(redactedMarker("body-rule"));
+    expect(({} as Record<string, unknown>).secret).toBeUndefined();
+
+    const hdrs = Object.defineProperty({ "x-ok": "1" }, "__proto__", {
+      value: "bad",
+      enumerable: true,
+    });
+    const outHdrs = r.headers(hdrs)!;
+    expect(Object.prototype.hasOwnProperty.call(outHdrs, "__proto__")).toBe(false);
+    expect(outHdrs["x-ok"]).toBe("1");
   });
 });

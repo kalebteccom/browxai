@@ -221,5 +221,26 @@ describe("inspectRuntime", () => {
       ok: false,
       reason: expect.stringContaining("inside the Browxai app's folder"),
     });
+    const lower = join(rt.home, "Library", "Application Support", "browxai", "runtime");
+    const rLower = inspectRuntime(lower, { ...rt.ctx, platform: "darwin" }, false);
+    expect(rLower).toEqual({
+      ok: false,
+      reason: expect.stringContaining("inside the Browxai app's folder"),
+    });
+  });
+
+  it.runIf(posix)("refuses a non-existent runtime directory inside a symlinked workspace", () => {
+    rt = tempRuntime({ create: false });
+    const realWs = join(rt.home, "real-ws");
+    const linkedWs = join(rt.home, "linked-ws");
+    mkdirSync(realWs, { recursive: true, mode: 0o700 });
+    symlinkSync(realWs, linkedWs);
+    // Target subdir does not exist yet, while the workspace resolves through symlink
+    const candidate = join(linkedWs, "nested", "new-runtime");
+    const r = inspectRuntime(candidate, { ...rt.ctx, env: { BROWX_WORKSPACE: realWs } }, true);
+    expect(r).toEqual({
+      ok: false,
+      reason: expect.stringContaining("overlaps the workspace"),
+    });
   });
 });

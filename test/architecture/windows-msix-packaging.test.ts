@@ -135,7 +135,7 @@ describe("zero signing secrets, certificates, or Partner Center credentials", ()
       const text = readFileSync(full, "utf8");
       for (const [label, re] of FORBIDDEN_SECRET_PATTERNS) {
         if (
-          relPath === "scripts/windows/verify-msix-payload.mjs" &&
+          relPath === "scripts/windows/verify-msix-manifest.mjs" &&
           label === "synthetic Microsoft PFN suffix"
         ) {
           continue;

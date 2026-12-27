@@ -300,6 +300,7 @@ describe("video-tool-helpers and SessionRegistry closedVideos security invariant
             }) as never,
           target: () => ({}) as never,
           element: () => ({}) as never,
+          events: () => ({ engine: FAIL_ENGINE, subscribe: () => () => undefined }),
         }),
         postWire: () => {
           throw new Error("postwire-boom");

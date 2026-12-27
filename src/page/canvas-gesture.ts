@@ -5,6 +5,8 @@
 // Bounded: caps at 200 steps, floors `move` step delays at 5 ms, bounds
 // `wait` steps at 5000 ms.
 
+import { MOUSE_RELEASED_EARLY, MOUSE_STILL_HELD, releaseAndRethrow } from "./held-release.js";
+
 export type GestureChainStepKind = "down" | "move" | "up" | "wait" | "wheel";
 
 export interface GestureChainStep {
@@ -206,9 +208,26 @@ export async function runGestureChain(
   }
   const started = Date.now();
   let executed = 0;
-  for (const s of v.steps) {
-    await runGestureStep(page, s);
-    executed++;
+  // A chain may end with the button held on purpose. One that fails must not.
+  let held = false;
+  // The last point a move got to. A failed `move` still records its target, so
+  // the release goes back here first.
+  let reached: { x: number; y: number } | undefined;
+  try {
+    for (const s of v.steps) {
+      await runGestureStep(page, s);
+      if (s.x !== undefined && s.y !== undefined) reached = { x: s.x, y: s.y };
+      if (s.kind === "down") held = true;
+      if (s.kind === "up") held = false;
+      executed++;
+    }
+  } catch (err) {
+    if (!held) throw err;
+    const release = async () => {
+      if (reached) await page.mouse.move(reached.x, reached.y).catch(() => undefined);
+      await page.mouse.up();
+    };
+    await releaseAndRethrow(err, release, MOUSE_STILL_HELD, MOUSE_RELEASED_EARLY);
   }
   return {
     ok: true,

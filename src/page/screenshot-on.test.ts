@@ -330,7 +330,7 @@ describe("screenshot_on handler", () => {
       entryFor: async () => ({
         id: "s1",
         closeSignal,
-        session: { engine: "stub", page: () => page },
+        session: { engine: "stub", playwright: () => ({ page, context: {} }) },
       }),
       cfgActionTimeout: () => 120_000,
       workspace: { root: WS },

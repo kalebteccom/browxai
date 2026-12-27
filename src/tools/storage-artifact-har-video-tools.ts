@@ -11,6 +11,7 @@ import {
 import { executeGetVideo, executeStopVideo } from "./video-tool-helpers.js";
 import { SESSION_ARG } from "./schemas.js";
 import { fileWriteGate } from "./file-write-gate.js";
+import { jsonResult } from "./json-result.js";
 import type {
   RegisterHost,
   GateHost,
@@ -21,7 +22,7 @@ import type {
   ActionHost,
   ServerServicesHost,
 } from "./host.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywright } from "../engine/index.js";
 
 /**
  * Per-session artifact KV + HAR record/replay + video recording tools:
@@ -194,13 +195,26 @@ export function registerStorageArtifactHarVideoTools(
     return fileWriteGate(gateCheck, "start_har", "a HAR file");
   };
 
+  /** Attached sessions share a browser context with other tabs, so HAR
+   *  recording via `tracing.startHar` would capture unrelated tabs. */
+  const harAttachedRefusal = (e: { id: string; mode: string }) =>
+    e.mode === "attached"
+      ? jsonResult({
+          ok: false,
+          code: "byob-har-unsupported",
+          session: e.id,
+          error:
+            '`start_har` is not supported on attached sessions: context-wide HAR capture would record unrelated browser tabs. Open a managed session (open_session({mode:"persistent"}) or {mode:"incognito"}) to record a HAR.',
+        })
+      : null;
+
   register(
     "start_har",
     {
       capability: "action",
       batchable: true,
-      // A call the capability arms refuse is refused before the hold asks a human.
-      byobPrecheck: ({ content }) => harRefusal(content),
+      // A call the capability arms or attached policy refuse is refused before the hold asks a human.
+      byobPrecheck: ({ content }, e) => harRefusal(content) ?? harAttachedRefusal(e),
       description:
         'Start recording a HAR on the current session (Playwright `tracing.startHar`). `stop_har` writes the file; a recording still running is written when the session closes (`close_session`). Calling it again while recording stops and writes the earlier file, then starts the new one. `open_session({har})` records from the start of a session instead. Bodies are omitted by default (`content:"omit"`); `embed` and `attach` write bodies to disk and need the `network-body` capability (off by default). The file is rewritten with `Cookie`, `Set-Cookie` and `Authorization` values emptied (names kept) and registered secrets masked in headers, URLs and text bodies; without `network-body` request bodies are emptied too. A file that cannot be scrubbed (too large to parse) is deleted, with a warning. The recording stops itself after 50,000 requests, about 256 MiB recorded (`BROWX_HAR_RECORD_MAX_MB`) or one decoded body over 64 MiB, with a warning on the next action result and the next `stop_har` or `close_session` result. WebSocket frames are not recorded. Paths are workspace-rooted `.har` files: a path outside the workspace or a `.zip` path is rejected. Requires the `file-io` capability (off by default).',
       inputSchema: {
@@ -236,8 +250,10 @@ export function registerStorageArtifactHarVideoTools(
       if (armed) return armed;
       try {
         const e = await entryFor(session);
+        const attached = harAttachedRefusal(e);
+        if (attached) return attached;
         const r = await withDeadline(
-          startHar(requirePage(e.session).context(), e.har, workspace.root, e.id, {
+          startHar(requirePlaywright(e.session).context, e.har, workspace.root, e.id, {
             path,
             mode,
             content,
@@ -279,7 +295,7 @@ export function registerStorageArtifactHarVideoTools(
       try {
         const e = await entryFor(session);
         // `stopHar` bounds its own wait and says when the stop is still running.
-        const r = await stopHar(requirePage(e.session).context(), e.har, cfgActionTimeout());
+        const r = await stopHar(requirePlaywright(e.session).context, e.har, cfgActionTimeout());
         // Best-effort inline: only succeeds when the file already exists AND
         // is under the cap. On the routeFromHAR(update:true) path that's
         // typically not until close_session — surface the path either way so

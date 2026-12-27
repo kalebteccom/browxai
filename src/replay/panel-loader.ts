@@ -120,11 +120,27 @@ export function serializePanels(panels: readonly PanelManifest[]): string {
   return JSON.stringify(panels).replace(/</g, "\\u003c");
 }
 
+const MAX_SLOT_TEXT_BYTES = PANEL_LOAD_LIMITS.panels * PANEL_LOAD_LIMITS.manifestTextBytes;
+
 /** Read the slot's JSON back. The slot is validated again, because a player
  *  file is an input like any other: someone can edit it. */
 export function readPanels(slotText: string): PanelSet {
   const text = slotText.trim();
   if (text === "" || text.startsWith("/*")) return { panels: [], refused: [] };
+  const bytes = utf8Bytes(text);
+  if (bytes > MAX_SLOT_TEXT_BYTES) {
+    return {
+      panels: [],
+      refused: [
+        {
+          name: "embedded panels",
+          errors: [
+            `${bytes} bytes is over the ${MAX_SLOT_TEXT_BYTES} byte limit for embedded panels`,
+          ],
+        },
+      ],
+    };
+  }
   let items: unknown;
   try {
     items = JSON.parse(text);

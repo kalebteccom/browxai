@@ -51,6 +51,19 @@ describe("the clock", () => {
   });
 });
 
+describe("URLs in console and page-error text", () => {
+  const url = "https://user:pw@app.example.com/cb?token=tok-1#frag-1"; // trufflehog:ignore
+  const clean = "https://app.example.com/cb?…#…";
+
+  it("records them without query, fragment and userinfo", () => {
+    const con = consoleMessageEvent(ctx(), { type: "log", text: `at ${url} now` });
+    expect(con.payload.text).toBe(`at ${clean} now`);
+    const err = pageErrorEvent(ctx(), { text: `failed ${url}`, stack: `at f (${url})` });
+    expect(err.payload).toMatchObject({ text: `failed ${clean}`, stack: `at f (${clean})` });
+    expect(pageErrorEvent(ctx(), { text: "x" }).payload).not.toHaveProperty("stack");
+  });
+});
+
 describe("network sources", () => {
   const request = {
     requestId: "42",
@@ -64,7 +77,7 @@ describe("network sources", () => {
   };
 
   it("carries the request close to the wire and redacts the authorization header", () => {
-    const ev = netRequestEvent(ctx(), request);
+    const ev = netRequestEvent(ctx({ tier: "reexecutable" }), request);
     expect(ev.type).toBe("net/request");
     expect(ev.v).toBe(1);
     expect(ev.payload.request.url).toBe("https://app.example.com/api/login");
@@ -100,7 +113,6 @@ describe("network sources", () => {
         url: "https://app.example.com/api/login",
         method: "POST",
         headers: { authorization: redactedMarker("header"), "content-type": "application/json" },
-        postData: '{"user":"ada"}',
       },
     });
   });
@@ -173,7 +185,7 @@ describe("network sources", () => {
     expect(res.payload.response.url).toBe("https://app.example.com/api/items?…");
   });
 
-  it("records the base64 request body parts at the re-executable tier only", () => {
+  it("records the request body at the re-executable tier only", () => {
     const withParts = {
       requestId: "8",
       request: {
@@ -183,11 +195,13 @@ describe("network sources", () => {
         postDataEntries: [{ bytes: Buffer.from('{"user":"ada"}', "utf8").toString("base64") }],
       },
     };
-    expect("postDataEntries" in netRequestEvent(ctx(), withParts).payload.request).toBe(false);
-    expect(
-      "postDataEntries" in netRequestEvent(ctx({ tier: "replay" }), withParts).payload.request,
-    ).toBe(false);
+    for (const tier of [undefined, "actions", "replay"] as const) {
+      const below = netRequestEvent(ctx(tier ? { tier } : {}), withParts).payload.request;
+      expect("postData" in below).toBe(false);
+      expect("postDataEntries" in below).toBe(false);
+    }
     const kept = netRequestEvent(ctx({ tier: "reexecutable" }), withParts);
+    expect(kept.payload.request.postData).toBe('{"user":"ada"}');
     expect(kept.payload.request.postDataEntries).toEqual(withParts.request.postDataEntries);
   });
 
@@ -402,11 +416,47 @@ describe("annotation spans", () => {
   });
 });
 
+describe("URLs outside the network events", () => {
+  const full = "https://user:pw@app.example.com/home?session=abc#top"; // trufflehog:ignore
+  const recorded = "https://app.example.com/home?…#…";
+
+  it("records a page/lifecycle URL without query string, fragment or userinfo", () => {
+    const ev = pageLifecycleEvent(ctx(), { name: "framenavigated", url: full });
+    expect(ev.payload.url).toBe(recorded);
+    expect(pageLifecycleEvent(ctx(), { name: "page-opened", url: "about:blank" }).payload.url).toBe(
+      "about:blank",
+    );
+    expect("url" in pageLifecycleEvent(ctx(), { name: "load" }).payload).toBe(false);
+  });
+
+  it("records a ws/open URL without query string, fragment or userinfo", () => {
+    const ev = wsOpenEvent(ctx(), {
+      requestId: "w",
+      url: "wss://user:pw@app.example.com/live?token=abc#top", // trufflehog:ignore
+    });
+    expect(ev.payload.url).toBe("wss://app.example.com/live?…#…");
+  });
+
+  it("records a ws/frame URL the way ws/open does, so the two still match", () => {
+    const url = "wss://app.example.com/live?token=abc";
+    const open = wsOpenEvent(ctx(), { requestId: "w", url });
+    const frame = wsFrameEvent(ctx(), {
+      requestId: "w",
+      url,
+      dir: "recv",
+      kind: "ws",
+      payload: "{}",
+    });
+    expect(frame.payload.url).toBe(open.payload.url);
+    expect(frame.payload.url).toBe("wss://app.example.com/live?…");
+  });
+});
+
 describe("a registered secret never survives into an event", () => {
   const SECRET = "hunter2-real-password";
 
   it("is masked on every source, including fields no adapter declares", () => {
-    const c = withSecret("PASSWORD", SECRET);
+    const c = { ...withSecret("PASSWORD", SECRET), tier: "reexecutable" as const };
     const events = [
       netRequestEvent(c, {
         requestId: "1",
@@ -424,7 +474,11 @@ describe("a registered secret never survives into an event", () => {
         { body: JSON.stringify({ echoed: SECRET }) },
       ),
       netFailedEvent(c, { requestId: "1", errorText: `failed for ${SECRET}` }),
-      wsOpenEvent(c, { requestId: "w", url: `wss://app.example.com/s?t=${SECRET}` }),
+      wsOpenEvent(c, {
+        requestId: "w",
+        url: `wss://app.example.com/s?t=${SECRET}`,
+        note: SECRET,
+      }),
       wsFrameEvent(c, {
         url: "wss://app.example.com/s",
         dir: "recv",
@@ -434,7 +488,7 @@ describe("a registered secret never survives into an event", () => {
       wsCloseEvent(c, { requestId: "w", reason: SECRET }),
       consoleMessageEvent(c, { type: "log", text: `typed ${SECRET}` }),
       pageErrorEvent(c, { text: `Error: ${SECRET}` }),
-      pageLifecycleEvent(c, { name: "framenavigated", url: `https://a.test/?x=${SECRET}` }),
+      pageLifecycleEvent(c, { name: `load ${SECRET}`, url: `https://a.test/?x=${SECRET}` }),
       actionCallEvent(c, { tool: "fill", args: { value: SECRET } }),
       resultEvent(c, "fill", { ok: true, element: { value: SECRET } }),
       resultEvent(c, "verify_value", {

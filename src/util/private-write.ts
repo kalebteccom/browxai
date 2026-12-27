@@ -10,7 +10,15 @@
 // filled by an earlier run as root, say) or a mount with fixed modes can still
 // be writable, so a chmod that fails is a warning and the write goes on.
 
-import { chmodSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  writeFileSync,
+} from "node:fs";
 import { log } from "./logging.js";
 
 export const PRIVATE_DIR_MODE = 0o700;
@@ -65,6 +73,13 @@ export function ensurePrivateDir(dir: string, platform: NodeJS.Platform = proces
   tightenMode(dir, PRIVATE_DIR_MODE, platform);
 }
 
+/** Create the directory that will hold a file whose path the caller chose.
+ *  Missing directories are made 0700. One that exists keeps its mode: browxai
+ *  may not have created it, and it can be the workspace root. */
+export function ensurePrivateParent(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+}
+
 /** Write `data` to `path` as an owner-only file. An existing file looser than
  *  0600 is tightened before the write, so the new contents are never readable
  *  by others even for a moment. One whose mode cannot be changed is written with
@@ -75,7 +90,20 @@ export function writePrivateFile(
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   tightenMode(path, PRIVATE_FILE_MODE, platform);
-  writeFileSync(path, data, { mode: PRIVATE_FILE_MODE });
+  if (platform === "win32") {
+    writeFileSync(path, data, { mode: PRIVATE_FILE_MODE });
+  } else {
+    const fd = openSync(
+      path,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0),
+      PRIVATE_FILE_MODE,
+    );
+    try {
+      writeFileSync(fd, data);
+    } finally {
+      closeSync(fd);
+    }
+  }
   // `mode` applies only when the file is created; this covers a file another
   // process created between the check and the write.
   return tightenMode(path, PRIVATE_FILE_MODE, platform);

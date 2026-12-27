@@ -34,13 +34,12 @@ import { sep, join } from "node:path";
 import {
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
-  readFileSync,
   readSync,
   rmSync,
-  statSync,
 } from "node:fs";
 import type { BrowserContext, Page } from "playwright-core";
 import {
@@ -50,6 +49,7 @@ import {
   resolveWorkspacePath,
   resolveWorkspaceReadPath,
   resolveWorkspaceWritePath,
+  staysInsideRealRoot,
 } from "../util/workspace.js";
 import { cookieSentTo } from "../util/cookie-match.js";
 import { ensurePrivateDir, PRIVATE_DIR_MODE, writePrivateFile } from "../util/private-write.js";
@@ -57,9 +57,16 @@ import {
   AtRestError,
   STATE_FILE_REMEDY,
   isAtRestEncrypted,
-  openFromDisk,
   sealForWrite,
 } from "../util/at-rest.js";
+import {
+  MAX_STORAGE_STATE_BYTES,
+  parseStateBytes,
+  readBoundedStateFile,
+  validateStorageStateShape,
+} from "./storage-file.js";
+
+export { MAX_STORAGE_STATE_BYTES };
 
 /** The at-rest purpose a `dump_storage_state` file is sealed under. */
 const STORAGE_STATE_PURPOSE = "storage-state";
@@ -68,23 +75,6 @@ const STORAGE_STATE_PURPOSE = "storage-state";
  *  into the tag, so a slot copied over another name is refused. */
 export function authSlotPurpose(name: string): string {
   return `${STORAGE_STATE_PURPOSE}\0slot\0${name}`;
-}
-
-/** Parse a storage-state file's bytes, decrypting an at-rest envelope first.
- *  A decrypted body that is not JSON is reported without the parser's message,
- *  which quotes the text. */
-function parseStateBytes(
-  raw: Buffer,
-  at: { purpose: string; label: string; remedy?: string },
-  onBadJson: (detail: string) => Error,
-): unknown {
-  const { bytes, encrypted } = openFromDisk(raw, at.purpose, at.label, undefined, at.remedy);
-  try {
-    return JSON.parse(bytes.toString("utf8"));
-  } catch (err) {
-    if (encrypted) throw onBadJson("decrypted contents are not JSON");
-    throw onBadJson(err instanceof Error ? err.message : String(err));
-  }
 }
 
 /** Wrap an at-rest failure in the tool's prefix; rethrow anything else. */
@@ -156,7 +146,7 @@ export function readStorageStateFile(
   let parsed: unknown;
   try {
     parsed = parseStateBytes(
-      readFileSync(resolved),
+      readBoundedStateFile(resolved, tool),
       {
         purpose: STORAGE_STATE_PURPOSE,
         label: `storage-state file "${resolved}"`,
@@ -169,22 +159,7 @@ export function readStorageStateFile(
     atRestFailure(tool, e);
   }
   validateStorageStateShape(parsed, tool);
-  return parsed as StorageStateBlob;
-}
-
-function validateStorageStateShape(value: unknown, tool: string): void {
-  if (!value || typeof value !== "object") {
-    throw new Error(
-      `${tool}: storage-state must be an object with \`cookies\` and \`origins\` arrays, the shape dump_storage_state writes`,
-    );
-  }
-  const v = value as Record<string, unknown>;
-  if (!Array.isArray(v.cookies)) {
-    throw new Error(`${tool}: storage-state.\`cookies\` must be an array`);
-  }
-  if (!Array.isArray(v.origins)) {
-    throw new Error(`${tool}: storage-state.\`origins\` must be an array`);
-  }
+  return parsed;
 }
 
 /** Inject a storage-state into an EXISTING context. Two modes:
@@ -465,6 +440,11 @@ export async function authSave(
  *  into `open_session({ storageState })` or `inject_storage_state`. */
 export function authLoad(workspaceRoot: string, name: string): StorageStateBlob {
   const path = authStatePath(workspaceRoot, name);
+  if (!staysInsideRealRoot(workspaceRoot, path)) {
+    throw new Error(
+      `auth_load: refusing to read "${path}": it resolves through a link to a path outside $BROWX_WORKSPACE.`,
+    );
+  }
   if (!existsSync(path)) {
     throw new Error(
       `auth_load: no named state "${name}". Call auth_save({ name }) first, or auth_list to see what exists.`,
@@ -473,7 +453,7 @@ export function authLoad(workspaceRoot: string, name: string): StorageStateBlob 
   let parsed: unknown;
   try {
     parsed = parseStateBytes(
-      readFileSync(path),
+      readBoundedStateFile(path, "auth_load", true),
       { purpose: authSlotPurpose(name), label: `named state "${name}"` },
       (detail) =>
         new Error(
@@ -484,7 +464,7 @@ export function authLoad(workspaceRoot: string, name: string): StorageStateBlob 
     atRestFailure("auth_load", e);
   }
   validateStorageStateShape(parsed, "auth_load");
-  return parsed as StorageStateBlob;
+  return parsed;
 }
 
 /** One `auth_list` row. `encrypted` is true when the slot is an at-rest
@@ -515,7 +495,7 @@ function startsEncrypted(path: string): boolean {
  *  `{name, path, bytes, modifiedAt}` per slot. */
 export function authList(workspaceRoot: string): AuthSlotInfo[] {
   const dir = join(workspaceRoot, AUTH_STATES_DIR);
-  if (!existsSync(dir)) return [];
+  if (!existsSync(dir) || !staysInsideRealRoot(workspaceRoot, dir)) return [];
   const out: AuthSlotInfo[] = [];
   for (const entry of readdirSync(dir)) {
     if (!entry.endsWith(".json")) continue;
@@ -523,7 +503,8 @@ export function authList(workspaceRoot: string): AuthSlotInfo[] {
     if (!isSafeName(name)) continue;
     const path = join(dir, entry);
     try {
-      const st = statSync(path);
+      const st = lstatSync(path);
+      if (!st.isFile()) continue;
       out.push({
         name,
         path,
@@ -544,6 +525,7 @@ export function authDelete(
   name: string,
 ): { ok: true; existed: boolean; path: string } {
   const path = authStatePath(workspaceRoot, name);
+  assertWriteStaysInside(workspaceRoot, path, "auth_delete");
   const existed = existsSync(path);
   if (existed) rmSync(path, { force: true });
   return { ok: true, existed, path };

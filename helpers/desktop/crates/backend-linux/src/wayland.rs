@@ -21,15 +21,14 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
+use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::Type as MessageType;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
-use zbus::MatchRule;
+use zbus::{MatchRule, OwnedObjectPath, OwnedVariant, Variant};
 
 use browxai_desktop_core::{HelperError, HelperResult};
 use browxai_desktop_protocol::{
@@ -39,6 +38,7 @@ use browxai_desktop_protocol::{
     LINUX_APP_PORTAL_UNAVAILABLE, LINUX_APP_WAYLAND_IDLE_UNAVAILABLE,
 };
 
+use crate::bus::{Connection, MessageIterator};
 use crate::capture::{validate_and_encode_png_bytes, MAX_CAPTURE_BYTES};
 use crate::keysym::{char_to_keysym, key_name_to_keysym, modifier_keysym};
 
@@ -76,6 +76,9 @@ pub const PORTAL_AXIS_HORIZONTAL: u32 = 1;
 
 const PORTAL_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 const PORTAL_CONSENT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Queue size of a portal `Response` subscription, which carries one signal.
+const PORTAL_RESPONSE_QUEUE: NonZeroUsize = NonZeroUsize::new(4).unwrap();
 
 static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -661,7 +664,7 @@ fn read_safe_portal_file_with_limit(path: &Path, max_bytes: usize) -> HelperResu
 }
 
 /// Concrete D-Bus session-bus implementation of `PortalTransport` reusing the
-/// workspace's pinned `zbus` blocking client (no additional Cargo dependencies).
+/// helper's blocking `zbus` client (`crate::bus`).
 pub struct ZbusPortalTransport {
     conn: Connection,
 }
@@ -689,25 +692,21 @@ impl ZbusPortalTransport {
         handle_token: &str,
         timeout: Duration,
         send: impl FnOnce(&Connection) -> zbus::Result<zbus::Message>,
-    ) -> HelperResult<HashMap<String, OwnedValue>> {
-        let unique = self
-            .conn
-            .unique_name()
-            .map(|u| u.as_str().to_string())
-            .ok_or_else(|| {
-                HelperError::refused(
-                    LINUX_APP_PORTAL_UNAVAILABLE,
-                    "D-Bus session connection has no unique name.",
-                )
-            })?;
+    ) -> HelperResult<HashMap<String, OwnedVariant>> {
+        let unique = self.conn.unique_name().map(str::to_string).ok_or_else(|| {
+            HelperError::refused(
+                LINUX_APP_PORTAL_UNAVAILABLE,
+                "D-Bus session connection has no unique name.",
+            )
+        })?;
         let req_path = portal_request_path(&unique, handle_token)?;
         let rule = MatchRule::builder()
             .msg_type(MessageType::Signal)
             .sender(PORTAL_BUS)
-            .and_then(|b| b.interface(IFACE_REQUEST))
-            .and_then(|b| b.member("Response"))
-            .and_then(|b| b.path(req_path.as_str()))
-            .map(|b| b.build())
+            .interface(IFACE_REQUEST)
+            .member("Response")
+            .path(req_path.as_str())
+            .build()
             .map_err(|e| {
                 HelperError::refused(
                     LINUX_APP_PORTAL_ERROR,
@@ -716,12 +715,13 @@ impl ZbusPortalTransport {
             })?;
 
         // Subscribe BEFORE calling the portal method to avoid missing fast responses.
-        let mut iter = MessageIterator::for_match_rule(rule, &self.conn, Some(4)).map_err(|e| {
-            HelperError::refused(
-                LINUX_APP_PORTAL_UNAVAILABLE,
-                format!("failed to subscribe to portal Response signal: {e}"),
-            )
-        })?;
+        let mut iter = MessageIterator::for_match_rule(rule, &self.conn, PORTAL_RESPONSE_QUEUE)
+            .map_err(|e| {
+                HelperError::refused(
+                    LINUX_APP_PORTAL_UNAVAILABLE,
+                    format!("failed to subscribe to portal Response signal: {e}"),
+                )
+            })?;
 
         let reply = send(&self.conn).map_err(|err| {
             HelperError::refused(
@@ -776,8 +776,8 @@ impl ZbusPortalTransport {
             Err(_) => {
                 // `Request.Close` cancels the portal dialog without emitting a
                 // `Response` signal, so the detached waiter thread stays parked
-                // on the match-rule iterator until the D-Bus connection drops or
-                // the helper process exits.
+                // on the match-rule iterator, which keeps the connection open, until
+                // the bus closes the socket or the helper process exits.
                 let _ = self.conn.call_method(
                     Some(PORTAL_BUS),
                     returned_path.as_str(),
@@ -795,7 +795,7 @@ impl ZbusPortalTransport {
             }
         };
 
-        let (code, results): (u32, HashMap<String, OwnedValue>) =
+        let (code, results): (u32, HashMap<String, OwnedVariant>) =
             signal_msg.body().deserialize().map_err(|e| {
                 HelperError::refused(
                     LINUX_APP_PORTAL_ERROR,
@@ -824,9 +824,12 @@ impl PortalTransport for ZbusPortalTransport {
     fn create_remote_desktop_session(&self, persist_mode: u32) -> HelperResult<PortalSession> {
         let create_token = Self::next_token("rd_create");
         let session_token = Self::next_token("rd_sess");
-        let mut create_opts: HashMap<&str, Value<'_>> = HashMap::new();
-        create_opts.insert("handle_token", Value::from(create_token.as_str()));
-        create_opts.insert("session_handle_token", Value::from(session_token.as_str()));
+        let mut create_opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        create_opts.insert("handle_token", Variant::from(create_token.as_str()));
+        create_opts.insert(
+            "session_handle_token",
+            Variant::from(session_token.as_str()),
+        );
         let create_res = self.request_call(
             IFACE_REMOTE_DESKTOP,
             "CreateSession",
@@ -859,13 +862,13 @@ impl PortalTransport for ZbusPortalTransport {
         })?;
 
         let select_token = Self::next_token("rd_dev");
-        let mut dev_opts: HashMap<&str, Value<'_>> = HashMap::new();
-        dev_opts.insert("handle_token", Value::from(select_token.as_str()));
+        let mut dev_opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        dev_opts.insert("handle_token", Variant::from(select_token.as_str()));
         dev_opts.insert(
             "types",
-            Value::from(PORTAL_DEVICE_KEYBOARD | PORTAL_DEVICE_POINTER),
+            Variant::from(PORTAL_DEVICE_KEYBOARD | PORTAL_DEVICE_POINTER),
         );
-        dev_opts.insert("persist_mode", Value::from(persist_mode));
+        dev_opts.insert("persist_mode", Variant::from(persist_mode));
         if let Err(err) = self.request_call(
             IFACE_REMOTE_DESKTOP,
             "SelectDevices",
@@ -888,11 +891,11 @@ impl PortalTransport for ZbusPortalTransport {
         // Attach a ScreenCast window/monitor source to the same session so
         // RemoteDesktop.Start provides a stream node_id for absolute pointer events.
         let src_token = Self::next_token("sc_src");
-        let mut src_opts: HashMap<&str, Value<'_>> = HashMap::new();
-        src_opts.insert("handle_token", Value::from(src_token.as_str()));
-        src_opts.insert("types", Value::from(PORTAL_SOURCE_MONITOR_OR_WINDOW));
-        src_opts.insert("multiple", Value::from(false));
-        src_opts.insert("persist_mode", Value::from(persist_mode));
+        let mut src_opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        src_opts.insert("handle_token", Variant::from(src_token.as_str()));
+        src_opts.insert("types", Variant::from(PORTAL_SOURCE_MONITOR_OR_WINDOW));
+        src_opts.insert("multiple", Variant::from(false));
+        src_opts.insert("persist_mode", Variant::from(persist_mode));
         let _ = self.request_call(
             IFACE_SCREENCAST,
             "SelectSources",
@@ -910,8 +913,8 @@ impl PortalTransport for ZbusPortalTransport {
         );
 
         let start_token = Self::next_token("rd_start");
-        let mut start_opts: HashMap<&str, Value<'_>> = HashMap::new();
-        start_opts.insert("handle_token", Value::from(start_token.as_str()));
+        let mut start_opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        start_opts.insert("handle_token", Variant::from(start_token.as_str()));
         let start_res = match self.request_call(
             IFACE_REMOTE_DESKTOP,
             "Start",
@@ -968,7 +971,7 @@ impl PortalTransport for ZbusPortalTransport {
         let session_path = OwnedObjectPath::try_from(session_handle).map_err(|e| {
             HelperError::refused(LINUX_APP_PORTAL_ERROR, format!("invalid session path: {e}"))
         })?;
-        let opts: HashMap<&str, Value<'_>> = HashMap::new();
+        let opts: HashMap<&str, Variant<'_>> = HashMap::new();
         self.conn
             .call_method(
                 Some(PORTAL_BUS),
@@ -995,7 +998,7 @@ impl PortalTransport for ZbusPortalTransport {
         let session_path = OwnedObjectPath::try_from(session_handle).map_err(|e| {
             HelperError::refused(LINUX_APP_PORTAL_ERROR, format!("invalid session path: {e}"))
         })?;
-        let opts: HashMap<&str, Value<'_>> = HashMap::new();
+        let opts: HashMap<&str, Variant<'_>> = HashMap::new();
         let state: u32 = if pressed { 1 } else { 0 };
         self.conn
             .call_method(
@@ -1023,7 +1026,7 @@ impl PortalTransport for ZbusPortalTransport {
         let session_path = OwnedObjectPath::try_from(session_handle).map_err(|e| {
             HelperError::refused(LINUX_APP_PORTAL_ERROR, format!("invalid session path: {e}"))
         })?;
-        let opts: HashMap<&str, Value<'_>> = HashMap::new();
+        let opts: HashMap<&str, Variant<'_>> = HashMap::new();
         self.conn
             .call_method(
                 Some(PORTAL_BUS),
@@ -1050,7 +1053,7 @@ impl PortalTransport for ZbusPortalTransport {
         let session_path = OwnedObjectPath::try_from(session_handle).map_err(|e| {
             HelperError::refused(LINUX_APP_PORTAL_ERROR, format!("invalid session path: {e}"))
         })?;
-        let opts: HashMap<&str, Value<'_>> = HashMap::new();
+        let opts: HashMap<&str, Variant<'_>> = HashMap::new();
         let state: u32 = if pressed { 1 } else { 0 };
         self.conn
             .call_method(
@@ -1071,9 +1074,9 @@ impl PortalTransport for ZbusPortalTransport {
 
     fn screenshot_interactive(&self) -> HelperResult<String> {
         let token = Self::next_token("shot");
-        let mut opts: HashMap<&str, Value<'_>> = HashMap::new();
-        opts.insert("handle_token", Value::from(token.as_str()));
-        opts.insert("interactive", Value::from(true));
+        let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        opts.insert("handle_token", Variant::from(token.as_str()));
+        opts.insert("interactive", Variant::from(true));
         let res = self.request_call(
             IFACE_SCREENSHOT,
             "Screenshot",
@@ -1131,9 +1134,9 @@ impl PortalTransport for ZbusPortalTransport {
     }
 }
 
-fn parse_first_stream(results: &HashMap<String, OwnedValue>) -> Option<PortalStream> {
+fn parse_first_stream(results: &HashMap<String, OwnedVariant>) -> Option<PortalStream> {
     let raw = results.get("streams")?;
-    let streams = Vec::<(u32, HashMap<String, OwnedValue>)>::try_from(raw.clone()).ok()?;
+    let streams = Vec::<(u32, HashMap<String, OwnedVariant>)>::try_from(raw.clone()).ok()?;
     let (node_id, props) = streams.into_iter().next()?;
     let size = props
         .get("size")
@@ -1145,6 +1148,10 @@ fn parse_first_stream(results: &HashMap<String, OwnedValue>) -> Option<PortalStr
         height: size.map(|(_, h)| h),
     })
 }
+
+#[cfg(test)]
+#[path = "wayland_bus_tests.rs"]
+mod bus_tests;
 
 #[cfg(test)]
 mod tests {

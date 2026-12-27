@@ -95,6 +95,8 @@ export const DESKTOP_EXTRA_CODES = {
   helperNotPublished: "desktop-helper-not-published",
   /** Installed or downloaded helper SHA-256 or byte length disagrees with its pin. */
   helperDigestMismatch: "desktop-helper-digest-mismatch",
+  /** Windows desktop helper binary failed Authenticode signature verification. */
+  helperSignatureInvalid: "desktop-helper-signature-invalid",
   /** Helper pin metadata is malformed (for example non-HTTPS URL or bad hash). */
   helperInvalidPin: "desktop-helper-invalid-pin",
   /** Helper binary or install directory failed ownership or permission checks. */

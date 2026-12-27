@@ -95,7 +95,7 @@
           "category": "terminal"
         }
       },
-      "class": "page",
+      "class": "hook",
       "frame": {
         "v": 1,
         "type": "request",
@@ -135,7 +135,7 @@
           "app": "com.example.Notes"
         }
       },
-      "class": "page",
+      "class": "hook",
       "frame": {
         "v": 1,
         "type": "request",
@@ -174,7 +174,7 @@
           "app": "com.apple.Preferences"
         }
       },
-      "class": "page",
+      "class": "hook",
       "frame": {
         "v": 1,
         "type": "request",
@@ -212,7 +212,7 @@
           "summary": "fill: type <PIN> into the password field in \"com.example.bank\""
         }
       },
-      "class": "page",
+      "class": "hook",
       "frame": {
         "v": 1,
         "type": "request",
@@ -802,7 +802,7 @@
           "summary": "desktop_app_launch \"com.apple.Terminal\" on this desktop (on the built-in high-reach list)"
         }
       },
-      "class": "page",
+      "class": "hook",
       "frame": {
         "v": 1,
         "type": "request",
@@ -841,7 +841,7 @@
           "category": "terminal"
         }
       },
-      "class": "page",
+      "class": "hook",
       "frame": {
         "v": 1,
         "type": "request",
@@ -917,7 +917,7 @@
           "rememberable": true
         }
       },
-      "class": "page",
+      "class": "hook",
       "frame": {
         "v": 1,
         "type": "request",

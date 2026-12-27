@@ -1,4 +1,4 @@
-import { requireCdp, requirePage } from "../engine/index.js";
+import { requireCdp, requirePlaywright, requirePlaywrightPage } from "../engine/index.js";
 import {
   applyLocaleCdp,
   applyLocaleNavigator,
@@ -122,7 +122,7 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       const eg = engineGate("set_locale", e);
       if (eg) return eg;
       try {
-        const localePage = requirePage(e.session);
+        const localePage = requirePlaywrightPage(e.session);
         if (locale === null || locale === undefined) {
           await clearLocaleCdp(requireCdp(e.session));
           await applyLocaleNavigator(localePage.context(), localePage, "");
@@ -381,9 +381,19 @@ export function registerLiveEmulationTools(host: ToolHost): void {
             ...(action !== undefined ? { action } : {}),
           });
         }
+        if (e.mode === "attached") {
+          return jsonResult({
+            ok: false,
+            action: { type: "grant_permissions" },
+            code: "byob-permissions-unsupported",
+            error:
+              "`grant_permissions` is not supported on attached sessions: Playwright permission grants and clears apply to every tab in the shared browser context. Use `set_permission_policy` instead.",
+            tokensEstimate: 0,
+          });
+        }
         if (action === "reset" || !permissions || permissions.length === 0) {
           const hadOrigin = origin !== undefined;
-          await clearPermissions(requirePage(e.session).context(), e.deviceEmulation, origin);
+          await clearPermissions(requirePlaywright(e.session).context, e.deviceEmulation, origin);
           const note = hadOrigin
             ? "Per-origin permission revocation isn't supported by Playwright; cleared all grants for the session context."
             : "Cleared all permission grants for the session context.";
@@ -398,7 +408,7 @@ export function registerLiveEmulationTools(host: ToolHost): void {
         );
         if (refused) return refused;
         await applyPermissions(
-          requirePage(e.session).context(),
+          requirePlaywright(e.session).context,
           e.deviceEmulation,
           permissions,
           origin,
@@ -437,8 +447,8 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       if (g) return g;
       const e = await entryFor(session);
       const result = await setTabVisibility(
-        requirePage(e.session),
-        requirePage(e.session).context(),
+        requirePlaywrightPage(e.session),
+        requirePlaywright(e.session).context,
         state,
         holdMs,
       );

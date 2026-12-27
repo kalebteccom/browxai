@@ -7,28 +7,82 @@
 // init script did not run in. Each wrapper is installed once per realm and is
 // not writable or configurable after that.
 
-/** Refuses `new SharedWorker(url)` for a `blob:` or `data:` URL. Such a script
- *  is never fetched through the network, so nothing holds the worker until
- *  the guard has attached to it, and its first request could beat the guard.
- *  A shared worker from an http(s) URL is unaffected: its script fetch is held
- *  until the guard has the worker. */
+/** Refuses `new SharedWorker(url)` for any URL whose protocol is not strictly
+ *  `http:` or `https:` (blocks `blob:`, `data:`, `filesystem:`, invalid URLs,
+ *  and coercion failures). Such a script is never fetched through the network,
+ *  so nothing holds the worker until the guard has attached to it, and its
+ *  first request could beat the guard. URL is coerced once and resolved via
+ *  captured built-ins so repeated reads stay consistent. */
 export const SHARED_WORKER_SCRIPT = `(() => {
   const Original = globalThis.SharedWorker;
   if (typeof Original !== "function" || Original.__browxEgress) return;
+  const OrigURL = globalThis.URL;
+  const OrigDOMException = globalThis.DOMException;
+  const OrigTypeError = globalThis.TypeError;
+  const OrigString = globalThis.String;
+  const getOwnDesc = Object.getOwnPropertyDescriptor;
+  const getProto = Object.getPrototypeOf;
+  const defineProp = Object.defineProperty;
+  const reflectApply = Reflect.apply;
+  const urlProtoGet = getOwnDesc(OrigURL.prototype, "protocol")?.get;
+  const urlHrefGet = getOwnDesc(OrigURL.prototype, "href")?.get;
+  const loc = globalThis.location;
+  const locProto = loc ? getProto(loc) : null;
+  const locHrefGet =
+    (loc && getOwnDesc(loc, "href")?.get) ||
+    (locProto && getOwnDesc(locProto, "href")?.get);
   const Guarded = function SharedWorker(url, options) {
-    if (!new.target) throw new TypeError("Failed to construct 'SharedWorker': Please use the 'new' operator.");
-    let protocol = "";
-    try { protocol = new URL(String(url), location.href).protocol; } catch (e) {}
-    if (protocol === "blob:" || protocol === "data:") {
-      throw new DOMException("egress-guard: a shared worker from a " + protocol + " URL is refused", "SecurityError");
+    if (!new.target) {
+      throw new OrigTypeError("Failed to construct 'SharedWorker': Please use the 'new' operator.");
     }
-    return new Original(url, options);
+    let coerced;
+    try {
+      coerced = OrigString(url);
+    } catch (e) {
+      throw new OrigDOMException(
+        "egress-guard: shared worker URL could not be coerced",
+        "SecurityError",
+      );
+    }
+    let baseHref;
+    try {
+      baseHref =
+        typeof locHrefGet === "function"
+          ? reflectApply(locHrefGet, globalThis.location, [])
+          : OrigString(globalThis.location.href);
+    } catch (e) {
+      throw new OrigDOMException("egress-guard: shared worker base URL unavailable", "SecurityError");
+    }
+    let parsed;
+    let protocol;
+    let resolvedHref;
+    try {
+      parsed = new OrigURL(coerced, baseHref);
+      protocol = typeof urlProtoGet === "function" ? reflectApply(urlProtoGet, parsed, []) : "";
+      resolvedHref = typeof urlHrefGet === "function" ? reflectApply(urlHrefGet, parsed, []) : "";
+    } catch (e) {
+      throw new OrigDOMException("egress-guard: shared worker URL is invalid", "SecurityError");
+    }
+    if (protocol !== "http:" && protocol !== "https:") {
+      throw new OrigDOMException(
+        "egress-guard: a shared worker from a " + protocol + " URL is refused",
+        "SecurityError",
+      );
+    }
+    if (typeof resolvedHref !== "string" || resolvedHref.length === 0) {
+      throw new OrigDOMException("egress-guard: shared worker URL could not be resolved", "SecurityError");
+    }
+    return new Original(resolvedHref, options);
   };
   Guarded.prototype = Original.prototype;
   // The prototype's constructor would hand the original back.
-  Object.defineProperty(Original.prototype, "constructor", { value: Guarded, writable: false, configurable: false });
-  Object.defineProperty(Guarded, "__browxEgress", { value: true });
-  Object.defineProperty(globalThis, "SharedWorker", { value: Guarded, writable: false, configurable: false });
+  defineProp(Original.prototype, "constructor", {
+    value: Guarded,
+    writable: false,
+    configurable: false,
+  });
+  defineProp(Guarded, "__browxEgress", { value: true });
+  defineProp(globalThis, "SharedWorker", { value: Guarded, writable: false, configurable: false });
 })();`;
 
 /** Refuses `navigator.serviceWorker.register` while the private network is

@@ -50,6 +50,20 @@ describe("parseArgsObject", () => {
       expect(parsed.message).not.toContain("oops");
     }
   });
+
+  it("strips __proto__ keys at every nesting depth", () => {
+    const parsed = parseArgsObject(
+      '{"ok":1,"__proto__":{"polluted":true},"nested":{"__proto__":{"bad":1},"x":2}}',
+    );
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(Object.prototype.hasOwnProperty.call(parsed.value, "__proto__")).toBe(false);
+      const nested = parsed.value.nested as Record<string, unknown>;
+      expect(Object.prototype.hasOwnProperty.call(nested, "__proto__")).toBe(false);
+      expect(nested.x).toBe(2);
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    }
+  });
 });
 
 describe("resolveArgs", () => {

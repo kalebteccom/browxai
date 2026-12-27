@@ -47,8 +47,8 @@
 //   on every result through `warnings[]`.
 
 import { join, resolve as resolvePath } from "node:path";
-import { mkdirSync } from "node:fs";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
+import { ensurePrivateDir } from "../util/private-write.js";
 import { stripControlHosts } from "../helper/human-control-filter.js";
 import {
   ARCHIVE_FETCH_CONCURRENCY,
@@ -284,9 +284,9 @@ export async function pageArchive(
   let assetsRoot: string | undefined;
   if (format === "directory") {
     // workspace-rooted: under $BROWX_WORKSPACE (resolveWorkspaceWritePath).
-    mkdirSync(resolved, { recursive: true });
+    ensurePrivateDir(resolved);
     assetsRoot = join(resolved, "assets");
-    mkdirSync(assetsRoot, { recursive: true });
+    ensurePrivateDir(assetsRoot);
   }
   const phase = await fetchArchiveResources(page, kept, {
     maxBytes,

@@ -31,9 +31,11 @@ function fakeEntry(id: string, profileDir: string | undefined, domains: string[]
   return {
     id,
     session: {
+      engine: "chromium",
       profileDir,
-      page: () => ({
-        context: () => ({ cookies: async () => domains.map((d) => ({ domain: d })) }),
+      playwright: () => ({
+        page: {},
+        context: { cookies: async () => domains.map((d) => ({ domain: d })) },
       }),
     },
   } as unknown as SessionEntry;

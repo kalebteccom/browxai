@@ -110,14 +110,23 @@ export function roleForType(type: string): string {
   return ROLE_BY_TYPE[type] ?? "generic";
 }
 
-/** The structural path segment for one node among its siblings —
- *  `Button[2]`, or bare `Button` when it is the only one of its type. Indexed by
- *  TYPE rather than by absolute position so inserting a sibling of a different
- *  type does not renumber it. */
-function segmentFor(node: NativeNode, siblings: readonly NativeNode[]): string {
-  const sameType = siblings.filter((s) => s.type === node.type);
-  if (sameType.length <= 1) return node.type;
-  return `${node.type}[${sameType.indexOf(node) + 1}]`;
+/** Compute per-child structural path segments in O(N) — `Button[2]`, or bare
+ *  `Button` when it is the only sibling of its type. Indexed by TYPE rather
+ *  than by absolute position so inserting a sibling of a different type does
+ *  not renumber it. */
+function childSegments(children: readonly NativeNode[]): string[] {
+  const totals = new Map<string, number>();
+  for (const child of children) {
+    totals.set(child.type, (totals.get(child.type) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  return children.map((child) => {
+    const total = totals.get(child.type) ?? 1;
+    if (total <= 1) return child.type;
+    const idx = (seen.get(child.type) ?? 0) + 1;
+    seen.set(child.type, idx);
+    return `${child.type}[${idx}]`;
+  });
 }
 
 /** The stable key for one native node.
@@ -164,11 +173,23 @@ export function* walkNative(
     const next = stack.pop()!;
     yield { ...next, key: nativeElementKey(next.node, next.path, frameId) };
     const children = next.node.children;
+    if (children.length === 0) continue;
+    const segs = childSegments(children);
     for (let i = children.length - 1; i >= 0; i--) {
-      const child = children[i]!;
-      stack.push({ node: child, path: `${next.path}/${segmentFor(child, children)}` });
+      stack.push({ node: children[i]!, path: `${next.path}/${segs[i]!}` });
     }
   }
+}
+
+/** Whether an accessibility-id lookup for `identifier` can find only one node.
+ *  The driver returns the first match, and matches a label where a node has no
+ *  identifier. */
+export function isSoleIosIdentifier(root: NativeNode, identifier: string): boolean {
+  let matches = 0;
+  for (const { node } of walkNative(root)) {
+    if ((node.identifier || node.label) === identifier) matches++;
+  }
+  return matches <= 1;
 }
 
 /** Build the `A11yNode` tree for one hierarchy dump, minting a ref per node
@@ -260,6 +281,20 @@ export function hasSecureIosNodeAt(root: NativeNode, point: NativePoint): boolea
     if (point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height) {
       return true;
     }
+  }
+  return false;
+}
+
+const TEXT_ENTRY_TYPES: ReadonlySet<string> = new Set(["TextField", "TextView", "SearchField"]);
+
+/** True when a text field under `point` already holds text. WebDriverAgent can
+ *  report an empty field's placeholder as its value, so that does not count. */
+export function hasFilledIosFieldAt(root: NativeNode, point: NativePoint): boolean {
+  for (const { node } of walkNative(root)) {
+    if (!TEXT_ENTRY_TYPES.has(node.type)) continue;
+    if (!node.value || node.value === node.placeholder) continue;
+    const { x, y, width, height } = node.rect;
+    if (point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height) return true;
   }
   return false;
 }

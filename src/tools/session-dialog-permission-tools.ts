@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { statSync, type Stats } from "node:fs";
 import { basename as pathBasename } from "node:path";
 
+import { readBoundedRegularFile } from "../util/bounded-file-read.js";
 import { estimateTokens } from "../util/tokens.js";
 import { type DialogPolicy } from "../session/dialog.js";
 import {
@@ -10,8 +11,11 @@ import {
   type PermissionPolicy,
 } from "../session/permission.js";
 import {
+  MAX_FS_PICKER_FILE_BYTES,
+  MAX_FS_PICKER_FILES,
   resolveWorkspaceFsPath,
   SUPPORTED_FS_PICKER_APIS,
+  type FsPickerApi,
   type FsPickerPolicy,
   type FsPickerFile,
 } from "../session/fs-picker.js";
@@ -26,7 +30,122 @@ import type {
   ConfigHost,
   ServerServicesHost,
 } from "./host.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywright } from "../engine/index.js";
+
+/** Validate a single `fs_picker_respond` entry and read its disk bytes when
+ *  `api === "showOpenFilePicker"` and `path` is supplied. Enforces regular-file
+ *  type + per-file and cumulative byte caps before reading. */
+function readOpenPickerPath(
+  workspaceRoot: string,
+  f: FsPickerFile,
+  remainingBytes: number,
+  maxBytes: number,
+): { file: FsPickerFile; bytes: number } {
+  const resolved = resolveWorkspaceFsPath(workspaceRoot, f.path!);
+  let st: Stats;
+  try {
+    st = statSync(resolved);
+  } catch (err) {
+    throw new Error(
+      `fs_picker_respond: failed to read \`path\` ${JSON.stringify(f.path)}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!st.isFile()) {
+    throw new Error(`fs_picker_respond: \`path\` ${JSON.stringify(f.path)} must be a regular file`);
+  }
+  if (st.size > maxBytes) {
+    throw new Error(
+      `fs_picker_respond: \`path\` ${JSON.stringify(f.path)} (${st.size} bytes) exceeds the ${maxBytes}-byte per-file limit`,
+    );
+  }
+  if (st.size > remainingBytes) {
+    throw new Error(`fs_picker_respond: total files size exceeds the ${maxBytes}-byte limit`);
+  }
+  let bytes: Buffer;
+  try {
+    bytes = readBoundedRegularFile(resolved, {
+      maxBytes: Math.min(maxBytes, remainingBytes),
+      tool: "fs_picker_respond",
+      noFollow: true,
+    });
+  } catch (err) {
+    throw new Error(
+      `fs_picker_respond: failed to read \`path\` ${JSON.stringify(f.path)}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (bytes.length > maxBytes || bytes.length > remainingBytes) {
+    throw new Error(
+      `fs_picker_respond: \`path\` ${JSON.stringify(f.path)} exceeds the ${maxBytes}-byte limit`,
+    );
+  }
+  return {
+    file: {
+      ...f,
+      contents: bytes.toString("base64"),
+      name: f.name ?? pathBasename(resolved),
+    },
+    bytes: bytes.length,
+  };
+}
+
+/** Validate entry count, mutually-exclusive `path`/`contents`, and workspace
+ *  confinement for every `fs_picker_respond` entry before any disk read. */
+function validateFsPickerEntries(workspaceRoot: string, files: FsPickerFile[]): void {
+  if (files.length > MAX_FS_PICKER_FILES) {
+    throw new Error(
+      `fs_picker_respond: \`files\` cannot contain more than ${MAX_FS_PICKER_FILES} entries (got ${files.length})`,
+    );
+  }
+  for (const f of files) {
+    if (f.path !== undefined && f.contents !== undefined) {
+      throw new Error("fs_picker_respond: each file must pass exactly one of `path` or `contents`");
+    }
+    if (f.path === undefined && f.contents === undefined) {
+      throw new Error("fs_picker_respond: each file must pass `path` or `contents`");
+    }
+    if (f.path !== undefined) {
+      resolveWorkspaceFsPath(workspaceRoot, f.path);
+    }
+  }
+}
+
+/** Validate and prepare `fs_picker_respond` file entries. Skips `readFileSync`
+ *  for `showSaveFilePicker` (write target) and `showDirectoryPicker` (only
+ *  basename is exposed as `.name`). Exported for unit tests. */
+export function prepareFsPickerRespondFiles(
+  workspaceRoot: string,
+  api: FsPickerApi,
+  files: FsPickerFile[],
+  maxBytes: number = MAX_FS_PICKER_FILE_BYTES,
+): FsPickerFile[] {
+  validateFsPickerEntries(workspaceRoot, files);
+  const prepared: FsPickerFile[] = [];
+  let totalBytes = 0;
+  for (const f of files) {
+    if (f.contents !== undefined) {
+      const size = Buffer.byteLength(f.contents, "base64");
+      if (size > maxBytes) {
+        throw new Error(
+          `fs_picker_respond: inline \`contents\` (${size} bytes) exceeds the ${maxBytes}-byte per-file limit`,
+        );
+      }
+      if (totalBytes + size > maxBytes) {
+        throw new Error(`fs_picker_respond: total files size exceeds the ${maxBytes}-byte limit`);
+      }
+      totalBytes += size;
+      prepared.push(f);
+      continue;
+    }
+    if (api === "showSaveFilePicker" || api === "showDirectoryPicker") {
+      prepared.push(f);
+      continue;
+    }
+    const read = readOpenPickerPath(workspaceRoot, f, maxBytes - totalBytes, maxBytes);
+    totalBytes += read.bytes;
+    prepared.push(read.file);
+  }
+  return prepared;
+}
 
 /**
  * Dialog / permission / file-system-picker policy tools: set_dialog_policy /
@@ -130,13 +249,14 @@ export function registerSessionDialogPermissionTools(
         );
         if (refused) return refused;
         const resolved = e.permission.set(next);
-        // Re-apply the CDP baseline so the new mapping is in effect for the
-        // very next page-side check (the wrapper script reads policy live; CDP
-        // baseline must also be refreshed so `navigator.permissions.query`
-        // / native code paths see the new state).
-        await applyPermissionCdpBaseline(requirePage(e.session).context(), e.permission).catch(
-          () => undefined,
-        );
+        // Re-apply the CDP baseline on owned sessions only so attached
+        // sessions keep unrelated browser tabs' existing permissions.
+        if (e.mode !== "attached") {
+          await applyPermissionCdpBaseline(
+            requirePlaywright(e.session).context,
+            e.permission,
+          ).catch(() => undefined);
+        }
         const warnings: string[] = [];
         if (e.mode === "attached") warnings.push(BYOB_PERMISSION_WARNING);
         const tokensEstimate = estimateTokens(JSON.stringify(resolved));
@@ -244,6 +364,7 @@ export function registerSessionDialogPermissionTools(
                 ),
             }),
           )
+          .max(MAX_FS_PICKER_FILES)
           .describe(
             "Files to hand back to the page. `showSaveFilePicker` consumes only the first entry; `showOpenFilePicker` consumes all (the page sees an Array<FileSystemFileHandle>); `showDirectoryPicker` consumes only the first entry and reads its basename as the directory `.name`.",
           ),
@@ -255,47 +376,14 @@ export function registerSessionDialogPermissionTools(
       if (g) return g;
       const e = await entryFor(args.session);
       try {
-        for (const f of args.files as FsPickerFile[]) {
-          if (f.path !== undefined && f.contents !== undefined) {
-            throw new Error(
-              "fs_picker_respond: each file must pass exactly one of `path` or `contents`",
-            );
-          }
-          if (f.path === undefined && f.contents === undefined) {
-            throw new Error("fs_picker_respond: each file must pass `path` or `contents`");
-          }
-          if (f.path !== undefined) {
-            // Validate workspace-rooted; throws on escape. The actual file
-            // I/O for save-picker writes happens later when the page calls
-            // `createWritable()`; for open-picker the read happens at the
-            // binding layer when the page calls `getFile()` (we inline at
-            // respond-time below).
-            resolveWorkspaceFsPath(workspace.root, f.path);
-          }
-        }
-        // For open-pickers + showDirectoryPicker: when the agent supplied
-        // `{path}` (no inline contents), read the file once now and inline
-        // its bytes so the page-side `getFile()` resolves without another
-        // server round-trip. Save-pickers keep `path` as the WRITE target
-        // (no read).
         const api = args.api;
-        const prepared: FsPickerFile[] = (args.files as FsPickerFile[]).map((f) => {
-          if (api === "showSaveFilePicker") return f;
-          if (f.path === undefined || f.contents !== undefined) return f;
-          try {
-            const resolved = resolveWorkspaceFsPath(workspace.root, f.path);
-            const bytes = readFileSync(resolved);
-            return {
-              ...f,
-              contents: bytes.toString("base64"),
-              name: f.name ?? pathBasename(resolved),
-            };
-          } catch (err) {
-            throw new Error(
-              `fs_picker_respond: failed to read \`path\` ${JSON.stringify(f.path)}: ${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
-        });
+        let prepared = prepareFsPickerRespondFiles(workspace.root, api, args.files);
+        // A directory handle carries only a name: queue the path's basename with it.
+        if (api === "showDirectoryPicker") {
+          prepared = prepared.map((f) =>
+            f.path === undefined ? f : { ...f, name: pathBasename(f.path) },
+          );
+        }
         e.fsPicker.pushResponse(api, prepared);
         const body = {
           ok: true,

@@ -82,6 +82,7 @@ export class Redactor {
     if (!h) return undefined;
     const out: Record<string, MaybeRedacted<string>> = {};
     for (const [k, v] of Object.entries(h)) {
+      if (k === "__proto__") continue;
       out[k] = this.dropHeaders.has(k.toLowerCase()) ? redactedMarker("header") : this.mask(v);
     }
     return out;
@@ -116,7 +117,9 @@ export function redactEvent<P>(ev: ReplayEvent<P>, redact: Redactor): ReplayEven
 
 function parseJson(text: string): unknown {
   try {
-    return JSON.parse(text) as unknown;
+    return JSON.parse(text, (key: string, value: unknown): unknown =>
+      key === "__proto__" ? undefined : value,
+    ) as unknown;
   } catch {
     return undefined;
   }

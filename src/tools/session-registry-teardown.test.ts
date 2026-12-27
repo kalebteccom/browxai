@@ -43,6 +43,7 @@ function stubSubstrates(): SubstrateBundle {
       }) as never,
     target: () => ({}) as never,
     element: () => ({}) as never,
+    events: () => ({ engine: ENGINE, subscribe: () => () => undefined }),
   };
 }
 

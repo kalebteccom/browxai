@@ -89,7 +89,12 @@ export {
   LINUX_APP_CAPABILITIES,
 } from "./capabilities.js";
 export { requireCdp, type CdpCapable } from "./session-cdp.js";
-export { requirePage, type PageCapable } from "./session-page.js";
+export {
+  requirePlaywright,
+  requirePlaywrightPage,
+  type PlaywrightCapable,
+} from "./session-playwright.js";
+export type { PlaywrightSessionHandle } from "../session/playwright-handle.js";
 export { engineDeclares, engineDeclaration } from "./sub-interface.js";
 export { engineRequiresCapability } from "./registry.js";
 export {
@@ -266,7 +271,10 @@ export {
   APPS_ENV as DESKTOP_APPS_ENV,
   APP_ENV as DESKTOP_APP_ENV,
 } from "./adapters/desktop/desktop-config.js";
-export { formatIdentity as formatDesktopIdentity } from "./adapters/desktop/desktop-identity.js";
+export {
+  formatIdentity as formatDesktopIdentity,
+  parseIdentity as parseDesktopIdentity,
+} from "./adapters/desktop/desktop-identity.js";
 export { highReachCategory } from "./adapters/desktop/desktop-high-reach.js";
 export { desktopLimitsFrom } from "./adapters/desktop/desktop-limits.js";
 export {

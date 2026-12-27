@@ -131,6 +131,11 @@ class FakeDriver implements NativeDriver {
   async findByIdentifier(identifier: string): Promise<string | null> {
     return this.elementIds[identifier] ?? null;
   }
+  clearFails = false;
+  async clearValue(elementId: string): Promise<void> {
+    if (this.clearFails) throw new Error("invalid element state");
+    this.dispatched.push({ kind: "clearValue", args: elementId });
+  }
   async setValue(elementId: string, text: string): Promise<void> {
     this.dispatched.push({ kind: "setValue", args: { elementId, text } });
   }
@@ -392,7 +397,62 @@ describe("IosActionSubstrate", () => {
     });
     expect(res.ok).toBe(true);
     expect(r.driver.dispatched).toEqual([
+      { kind: "clearValue", args: "E7" },
       { kind: "setValue", args: { elementId: "E7", text: "hunter2" } },
+    ]);
+  });
+
+  it("types nothing when the identified field cannot be cleared", async () => {
+    const r = rig();
+    r.driver.clearFails = true;
+    const res = await r.actions.fill({ target: { selector: "~checkout-submit" }, value: "new" });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/^ios-fill-clear-failed:/);
+    expect(r.driver.dispatched).toEqual([]);
+  });
+
+  it("sends nothing when clear plus set does not fit the input limit", async () => {
+    const r = rig();
+    const asked: number[] = [];
+    Object.assign(r.driver, {
+      assertInputCapacity: (count: number) => {
+        asked.push(count);
+        throw new Error("ios-device-rate-limit: cap");
+      },
+    });
+    await expect(
+      r.actions.fill({ target: { selector: "~checkout-submit" }, value: "new" }),
+    ).rejects.toThrow(/^ios-device-rate-limit:/);
+    expect(asked).toEqual([2]);
+    expect(r.driver.dispatched).toEqual([]);
+  });
+
+  it("only clears the identified field for an empty value", async () => {
+    const r = rig();
+    const res = await r.actions.fill({ target: { selector: "~checkout-submit" }, value: "" });
+    expect(res.ok).toBe(true);
+    expect(r.driver.dispatched).toEqual([{ kind: "clearValue", args: "E7" }]);
+  });
+
+  it("types into the target when another element answers to its identifier", async () => {
+    const row = (label: string, y: number): NativeNode =>
+      node({
+        type: "TextField",
+        identifier: "amount",
+        label,
+        rect: { x: 0, y, width: 100, height: 40 },
+      });
+    const tree = node({ type: "Application", children: [row("First", 100), row("Second", 200)] });
+    const r = rig(tree);
+    r.driver.elementIds = { amount: "E1" };
+    const res = await r.actions.fill({
+      target: { selector: 'role=textbox[name="Second"]' },
+      value: "5",
+    });
+    expect(res.ok).toBe(true);
+    expect(r.driver.dispatched).toEqual([
+      { kind: "tap", args: { x: 50, y: 220 } },
+      { kind: "typeText", args: "5" },
     ]);
   });
 
@@ -405,6 +465,9 @@ describe("IosActionSubstrate", () => {
     expect(res.ok).toBe(true);
     expect(r.driver.dispatched.map((d) => d.kind)).toEqual(["tap", "typeText"]);
     expect(res.warnings.join(" ")).toMatch(/character preview/);
+    // The card field holds "4242" and there is no element to clear.
+    expect(res.warnings.join(" ")).toMatch(/already held text/);
+    expect(res.element).not.toHaveProperty("value");
   });
 
   it("maps press to the simulator's hardware buttons, and keys to text", async () => {
@@ -415,6 +478,26 @@ describe("IosActionSubstrate", () => {
       { kind: "button", args: "home" },
       { kind: "typeText", args: "\n" },
     ]);
+  });
+
+  it.each(["Escape", "Backspace", "Tab", "ArrowDown", "Control+a", ""])(
+    "refuses press(%j) with no driver call, so the name is never typed as text",
+    async (key) => {
+      const r = rig();
+      const res = await r.actions.press({ key, target: { coords: { x: 1, y: 2 } } });
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/single character/);
+      expect(r.driver.dispatched).toEqual([]);
+      expect(r.driver.hierarchyCalls).toBe(0);
+      expect(res.action).not.toHaveProperty("value");
+    },
+  );
+
+  it("types a single character, including one outside the BMP", async () => {
+    const r = rig();
+    await r.actions.press({ key: "a" });
+    await r.actions.press({ key: "\u{1F600}" });
+    expect(r.driver.dispatched.map((d) => d.args)).toEqual(["a", "\u{1F600}"]);
   });
 
   it.each([
@@ -773,6 +856,7 @@ describe("IosActionSubstrate secret alias refusal", () => {
     });
     expect(plainFill.ok).toBe(true);
     expect(driver.dispatched).toEqual([
+      { kind: "clearValue", args: "E7" },
       { kind: "setValue", args: { elementId: "E7", text: "plain" } },
     ]);
   });
@@ -785,6 +869,7 @@ describe("IosActionSubstrate secret alias refusal", () => {
     });
     expect(res.ok).toBe(true);
     expect(r.driver.dispatched).toEqual([
+      { kind: "clearValue", args: "E7" },
       { kind: "setValue", args: { elementId: "E7", text: "<PASSWORD>" } },
     ]);
   });
@@ -954,11 +1039,11 @@ describe("IosElementSubstrate and IosActionSubstrate SecureTextField guards", ()
 
     const pressWrapper = await r.actions.press({
       target: { selector: 'role=generic[name="PIN Row"]' },
-      key: "wrap-key-3",
+      key: "w",
     });
     expect(pressWrapper.ok).toBe(false);
     expect(pressWrapper.error).toMatch(/^ios-secure-field:/);
-    expect(JSON.stringify(pressWrapper)).not.toContain("wrap-key-3");
+    expect(pressWrapper.action).not.toHaveProperty("value");
 
     expect(r.driver.dispatched).toEqual([]);
   });
@@ -995,11 +1080,11 @@ describe("IosElementSubstrate and IosActionSubstrate SecureTextField guards", ()
 
     const pressBlank = await r.actions.press({
       target: { coords: { x: 1, y: 1 } },
-      key: "blank-key-2",
+      key: "k",
     });
     expect(pressBlank.ok).toBe(false);
     expect(pressBlank.error).toMatch(/^ios-secure-field:/);
-    expect(JSON.stringify(pressBlank)).not.toContain("blank-key-2");
+    expect(pressBlank.action).not.toHaveProperty("value");
 
     const fillStatic = await r.actions.fill({
       target: { selector: 'role=text[name="Header Spacer"]' },

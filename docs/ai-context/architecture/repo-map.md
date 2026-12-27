@@ -6,7 +6,7 @@
 
 ### `src/server.ts`
 
-MCP server composition root. **Registry composition only: ~382 lines, no business logic.** It builds the shared `ToolHost` (via `src/tools/host-build.ts`) and hands it to each `registerXxxTools(host)` module under `src/tools/`. It does not touch a `src/page/*` handler directly; that path runs through the tool modules. Its 400-line ceiling is enforced (the composition-root guard, see [`fitness-functions.md`](fitness-functions.md)); a feature that needs a server-level concern adds a tool module or a `src/util/` helper, never inline logic here.
+MCP server composition root. **Registry composition only: no business logic.** It builds the shared `ToolHost` (via `src/tools/host-build.ts`) and hands it to each `registerXxxTools(host)` module under `src/tools/`. It does not touch a `src/page/*` handler directly; that path runs through the tool modules. Its 280-code-line ceiling (`max-lines` skipping blank lines and comments, tightened from 400) is enforced (the composition-root guard, see [`fitness-functions.md`](fitness-functions.md)); a feature that needs a server-level concern adds a tool module or a `src/util/` helper, never inline logic here.
 
 ### `src/tools/`
 
@@ -14,7 +14,7 @@ The per-family tool-registration layer and the composition seam between `server.
 
 ### `src/engine/`
 
-The engine seam. `types.ts` declares `EngineKind` (`"chromium" | "firefox" | "webkit" | "android" | "safari" | "ios-app" | "android-app" | "electron"`) and the `EngineSubInterface` capability dimensions; `capabilities.ts` declares the per-engine `CAPABILITIES` consts; `registry.ts` is the `EngineRegistry`, the **one place an engine name appears as data**; `tool-gate.ts` is the engine-dimension gate; `adapters/` holds the real adapters + the thin `*.engine.ts` registration modules. **The seam the doctrine grows along.** A new engine is a new adapter file + a `CAPABILITIES` row + one `registerEngine(...)` registration, with no edit to `src/session/{managed,incognito,byob}.ts` or `host-build.ts` (RFC 0004 D1). The `no-engine-literal-branches` lint rule and the `ocp-engine-contract` keystone enforce it.
+The engine seam. `types.ts` declares `EngineKind` (`"chromium" | "firefox" | "webkit" | "android" | "safari" | "ios-app" | "android-app" | "electron" | "macos-app" | "windows-app" | "linux-app"`) and the `EngineSubInterface` capability dimensions; `capabilities.ts` declares the per-engine `CAPABILITIES` consts; `registry.ts` is the `EngineRegistry`, the **one place an engine name appears as data**; `tool-gate.ts` is the engine-dimension gate; `adapters/` holds the real adapters + the thin `*.engine.ts` registration modules. **The seam the doctrine grows along.** A new engine is a new adapter file + a `CAPABILITIES` row + one `registerEngine(...)` registration, with no edit to `src/session/{managed,incognito,byob}.ts` or `host-build.ts` (RFC 0004 D1). The `no-engine-literal-branches` lint rule and the `ocp-engine-contract` keystone enforce it.
 
 ### `src/cli/` + `src/cli.ts`
 

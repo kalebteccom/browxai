@@ -17,6 +17,7 @@
 // `plugin-runtime.ts`, and their `api.callTool` lands on core wrappers.
 // `test/architecture/human-hold-completeness.test.ts` pins the classification.
 
+import type { RefusalCode } from "../util/refusal-code.js";
 import { DEFAULT_SESSION_ID } from "../session/registry.js";
 import type { PendingHumanPrompt, SessionEntry } from "../session/session-entry-types.js";
 import type { Capability } from "../util/capabilities.js";
@@ -94,6 +95,7 @@ export function holdForHuman(
     ok: false,
     tool: toolName,
     error: `${HUMAN_PROMPT_PENDING}: a person is answering an await_human prompt on session "${session}"`,
+    refusalCode: HUMAN_PROMPT_PENDING satisfies RefusalCode,
     humanKind: pending.kind,
     session,
     hint: "While await_human waits, the session's input, navigation and script tools refuse so only the person acts on the page. Read tools (snapshot, screenshot, find) still run. Wait for the await_human call to return, or cancel it.",

@@ -31,6 +31,12 @@ import {
 import { desktopElementPathOf } from "./desktop-hierarchy.js";
 import { DESKTOP_ACTION_MAX_AGE_MS, type DesktopScreen } from "./desktop-screen.js";
 import type { Point } from "./gesture-types.js";
+import {
+  MOUSE_RELEASED_EARLY,
+  MOUSE_STILL_HELD,
+  releaseAndRethrow,
+  stillHeldError,
+} from "./held-release.js";
 import { emptyStructure } from "./native-structure.js";
 import type { RefRegistry } from "./refs.js";
 
@@ -273,16 +279,28 @@ export async function runDesktopDrag(
   });
   await verifyPointerPoint(deps.handle, start.window, end.point);
   await deps.handle.driver.pointer(inputTarget, { kind: "down", at: start.point, button: "left" });
-  for (let i = 1; i <= steps; i += 1) {
-    const t = i / steps;
-    const pt: NativePoint = {
-      x: Math.round(start.point.x + (end.point.x - start.point.x) * t),
-      y: Math.round(start.point.y + (end.point.y - start.point.y) * t),
-    };
-    await deps.handle.driver.pointer(inputTarget, { kind: "move", at: pt, button: "left" });
+  let reached = start.point;
+  const release = () => {
+    // Remembered first, so a `mouse_up` without coords releases at this point.
+    setLastPointer(reached);
+    return deps.handle.driver.pointer(inputTarget, { kind: "up", at: reached, button: "left" });
+  };
+  try {
+    for (let i = 1; i <= steps; i += 1) {
+      const t = i / steps;
+      const pt: NativePoint = {
+        x: Math.round(start.point.x + (end.point.x - start.point.x) * t),
+        y: Math.round(start.point.y + (end.point.y - start.point.y) * t),
+      };
+      await deps.handle.driver.pointer(inputTarget, { kind: "move", at: pt, button: "left" });
+      reached = pt;
+    }
+  } catch (err) {
+    await releaseAndRethrow(err, release, MOUSE_STILL_HELD, MOUSE_RELEASED_EARLY);
   }
-  await deps.handle.driver.pointer(inputTarget, { kind: "up", at: end.point, button: "left" });
-  setLastPointer(end.point);
+  await release().catch((err: unknown) => {
+    throw stillHeldError(err, MOUSE_STILL_HELD);
+  });
   return { ok: true, from: start.point, to: end.point, steps };
 }
 

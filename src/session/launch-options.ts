@@ -214,7 +214,7 @@ export async function finalizeManagedSession(
     ownsBrowser: true,
     engine,
     profileDir,
-    page: () => page,
+    playwright: () => ({ page, context }),
     // chromium mints a CDP session; firefox has none (`cdp` stays optional and
     // absent — consumers route through `requireCdp`, which refuses cleanly).
     ...(cdpHandle ? { cdp: () => cdpHandle } : {}),
@@ -311,7 +311,7 @@ export function finalizeIncognitoSession(
     // the fine-grained "incognito" label lives on SessionEntry.mode. We own it.
     ownsBrowser: true,
     engine,
-    page: () => page,
+    playwright: () => ({ page, context }),
     // chromium mints a CDP session; firefox has none (`cdp` stays absent).
     ...(cdpHandle ? { cdp: () => cdpHandle } : {}),
     onDead: deathWatch.onDead,

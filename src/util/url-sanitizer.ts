@@ -112,11 +112,36 @@ export function redactUrlForLog(raw: string, opts?: SanitizeUrlOptions): string 
 }
 
 // http(s)/ws(s) URL occurrences inside free text (console messages, page-error
-// strings). Bounded charset stops at the first whitespace / quote / angle.
-const URL_IN_TEXT = /\b(?:https?|wss?):\/\/[^\s"'<>`)\]}]+/gi;
+// strings). A URL ends at whitespace, a quote, an angle bracket or a closing
+// bracket, other than those of an IPv6 host. The group is what follows a closing
+// bracket, up to the next URL: it may be the rest of this one (`?f[0]=1&k=v`).
+const URL_IN_TEXT =
+  /\b(?:https?|wss?):\/\/(?:(?:[^\s"'<>`)\]}/?#@]*@)?\[[\da-f:.]+\](?:(?!\b(?:https?|wss?):\/\/)[^\s"'<>`)\]}])*|[^\s"'<>`)\]}]+)([)\]}](?:(?!\b(?:https?|wss?):\/\/)[^\s"'<>`])*)?/gi;
+
+/** `text` cut at its first `?` or `#` that has something after it. */
+function cutQuery(text: string): string | undefined {
+  const at = text.search(/[?#]./);
+  return at === -1 ? undefined : `${text.slice(0, at + 1)}…`;
+}
+
+/** The brackets and punctuation that end `text`. */
+function closingPunctuation(text: string): string {
+  let at = text.length;
+  while (at > 0 && ")]}.,;:".includes(text[at - 1]!)) at--;
+  return text.slice(at);
+}
 
 /** Replace every URL substring in arbitrary text with its sanitized form.
  *  Leaves all non-URL text untouched. */
 export function sanitizeUrlsInText(text: string): string {
-  return text.replace(URL_IN_TEXT, (m) => sanitizeUrl(m));
+  return text.replace(URL_IN_TEXT, (match: string, rest: string | undefined = "") => {
+    const url = match.slice(0, match.length - rest.length);
+    const safe = sanitizeUrl(url);
+    // `sanitizeUrl` returns text it cannot parse as it is.
+    if (/[?#]/.test(url)) {
+      return (safe === url ? (cutQuery(url) ?? url) : safe) + closingPunctuation(rest);
+    }
+    const cut = cutQuery(rest);
+    return safe + (cut === undefined ? rest : cut + closingPunctuation(rest));
+  });
 }

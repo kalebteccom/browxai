@@ -67,9 +67,19 @@ function serialFlag(serial?: string): readonly string[] {
   return serial ? ["-s", serial] : [];
 }
 
+function assertValidPackageName(packageName: string, action: string): void {
+  const trimmed = packageName.trim();
+  if (!trimmed || trimmed.startsWith("-")) {
+    throw new Error(
+      `android-invalid-package: refused ${action} package name "${packageName}" (must be non-empty and must not start with "-").`,
+    );
+  }
+}
+
 /** `adb -s <serial> shell pidof <package>` to locate the running app PID for
  *  scoped `logcat --pid=<pid>` streaming. */
 export function pidOfArgs(packageName: string, serial?: string): readonly string[] {
+  assertValidPackageName(packageName, "pidof");
   return [...serialFlag(serial), "shell", "pidof", shellQuote(packageName)];
 }
 
@@ -256,10 +266,27 @@ export function inputTextArgs(value: string, serial?: string): readonly string[]
   return [...serialFlag(serial), "shell", "input", "text", shellQuote(encodeInputText(value))];
 }
 
-/** `adb -s <serial> shell input keyevent '<KEYCODE>'` — quoted because the key
- *  name reaches the device shell like any other word. */
-export function keyEventArgs(keycode: string, serial?: string): readonly string[] {
-  return [...serialFlag(serial), "shell", "input", "keyevent", shellQuote(keycode)];
+/** Every adb call that types `value`, in order. A newline is an ENTER keyevent.
+ *  `input text` reads `%s` as a space and has no escape for it, so a literal
+ *  `%s` is split between the two characters across two calls. */
+export function typeTextArgs(value: string, serial?: string): (readonly string[])[] {
+  return value
+    .split("\n")
+    .flatMap((line, i) => [
+      ...(i > 0 ? [keyEventArgs("KEYCODE_ENTER", serial)] : []),
+      ...(line ? line.split(/(?<=%)(?=s)/).map((part) => inputTextArgs(part, serial)) : []),
+    ]);
+}
+
+/** `adb -s <serial> shell input keyevent '<KEYCODE>'...` — quoted because the
+ *  key name reaches the device shell like any other word. A list is sent in
+ *  order by one `input` process. */
+export function keyEventArgs(
+  keycode: string | readonly string[],
+  serial?: string,
+): readonly string[] {
+  const keys = [keycode].flat().map(shellQuote);
+  return [...serialFlag(serial), "shell", "input", "keyevent", ...keys];
 }
 
 /** `adb -s <serial> shell dumpsys window` — the foreground-window query. */
@@ -289,6 +316,7 @@ export function installArgs(
 
 /** `adb -s <serial> uninstall <package>`. */
 export function uninstallArgs(packageName: string, serial?: string): readonly string[] {
+  assertValidPackageName(packageName, "uninstall");
   return [...serialFlag(serial), "uninstall", packageName];
 }
 
@@ -321,6 +349,7 @@ export function adbVersionArgs(): readonly string[] {
  *  launcher activity, so launching is a precise `am start -n` rather than a
  *  `monkey` invocation that reports success whatever happened. */
 export function resolveActivityArgs(packageName: string, serial?: string): readonly string[] {
+  assertValidPackageName(packageName, "resolve-activity");
   return [
     ...serialFlag(serial),
     "shell",
@@ -342,12 +371,14 @@ export function startActivityArgs(component: string, serial?: string): readonly 
  *  silently no-ops on the foreground app, which would make `app_close` report
  *  success for a close that did not happen. */
 export function forceStopArgs(packageName: string, serial?: string): readonly string[] {
+  assertValidPackageName(packageName, "force-stop");
   return [...serialFlag(serial), "shell", "am", "force-stop", shellQuote(packageName)];
 }
 
 /** `adb -s <serial> shell pm clear <package>` — clears app data AND granted
  *  runtime permissions, which is what "start from a known state" means. */
 export function clearAppArgs(packageName: string, serial?: string): readonly string[] {
+  assertValidPackageName(packageName, "clear");
   return [...serialFlag(serial), "shell", "pm", "clear", shellQuote(packageName)];
 }
 

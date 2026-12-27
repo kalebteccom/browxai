@@ -17,54 +17,47 @@ import type {
 } from "../../native-types.js";
 import { log } from "../../../util/logging.js";
 import {
-  deepLinkArgs,
-  firstAdbErrorLine,
   forceStopArgs,
   foregroundArgs,
-  inputTextArgs,
-  installArgs,
-  installFailure,
-  isManagedRemoteVideoPath,
-  keyEventArgs,
-  listSystemPackagesArgs,
-  parsePackages,
   parseStrictCurrentFocus,
-  schemeOf,
   type ForegroundApp,
 } from "./adb-commands.js";
-import { defaultAapt2Runner, readApkPackageName, type Aapt2Runner } from "./apk-package.js";
+import { defaultAapt2Runner, type Aapt2Runner } from "./apk-package.js";
 import {
   AndroidDevice,
-  NativeDeviceError,
+  KEYEVENT_BATCH,
   type AndroidDeviceIO,
   type AndroidRunAsOp,
   type AndroidScratchOp,
 } from "./device.js";
 import { assertPhoneKeyAllowed, foregroundRefusal, sanitizePhoneIO } from "./phone-io.js";
 export { ALLOWED_PHONE_KEYCODES, sanitizePhoneIO } from "./phone-io.js";
-import {
-  androidAppVerdict,
-  isAndroidSystemApp,
-  unapprovedAndroidAppError,
-  type AndroidAppVerb,
-} from "./device-app-policy.js";
-import {
-  ANDROID_DEVICE_APPS_ENV,
-  ANDROID_DEVICE_URL_SCHEMES_ENV,
-  onAndroidAppList,
-} from "./device-config.js";
-import { isSystemAppPrefix } from "./device-settings.js";
+import { isAndroidSystemApp, type AndroidAppVerb } from "./device-app-policy.js";
+import { onAndroidAppList } from "./device-config.js";
 import type { AndroidDeviceRateLimiter } from "./device-limits.js";
 import { runPhonePinch } from "./pinch-phone.js";
 import type { AndroidPinchReport, AndroidPinchRequest } from "./pinch-runner.js";
 import { readShowPassword, runSecretTyping, showPasswordVerdict } from "./secret-text-runner.js";
+import {
+  admitAndroidPhoneApp,
+  approvalKey,
+  assertManagedPhoneVideoPath,
+  assertPhoneLogcatPackageAllowed,
+  assertPhoneLogcatPidValid,
+  checkAndroidPhoneApp,
+  checkPhoneForegroundAllowed,
+  installPhoneApk,
+  openPhoneDeepLink,
+  phoneRefusalError,
+  readPhoneSystemPackages,
+  readWithTransportRetry,
+  realSleep,
+  runGuardedPhoneInput,
+  typePhoneTextLines,
+  type Sleep,
+} from "./phone-device-helpers.js";
 
-const READ_RETRY_MS = 1_000;
-const INSTALL_TIMEOUT_MS = 180_000;
-
-export type Sleep = (ms: number) => Promise<void>;
-
-const realSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export type { Sleep };
 
 export interface AndroidPhoneDeviceDeps {
   /** Exact allowlisted `adb devices` serial. */
@@ -87,15 +80,6 @@ export interface AndroidPhoneDeviceDeps {
   pinchPollIntervalMs?: number;
   /** Optional override for remote PID SIGTERM-to-SIGKILL grace window (default 250 ms). */
   pinchTermGraceMs?: number;
-}
-
-function isTransportError(err: unknown): boolean {
-  return err instanceof NativeDeviceError && err.code === "adb-failed";
-}
-
-/** Case-sensitive single-use approval key (`verb:packageName`). */
-function approvalKey(verb: AndroidAppVerb, packageName: string): string {
-  return `${verb}:${packageName}`;
 }
 
 export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard {
@@ -156,23 +140,30 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
   }
 
   override async typeText(value: string): Promise<void> {
-    await this.runInput(async () => {
-      const lines = value.split("\n");
-      for (const [i, line] of lines.entries()) {
-        if (i > 0) await this.phoneIo.text(keyEventArgs("KEYCODE_ENTER", this.serial));
-        if (line.length > 0) await this.phoneIo.text(inputTextArgs(line, this.serial));
-      }
-    });
+    await this.runInput(() => typePhoneTextLines(this.phoneIo, this.serial, value));
   }
+
+  /** Refuse an action needing `count` inputs before the first one is spent. */
+  readonly assertInputCapacity = (count: number): void => this.deps.limits.check("input", count);
 
   /** Validate G8 key policy before any target tap, rate-limit charge, or adb call. */
   assertKeyAllowed(keycode: string, opts?: { raw?: boolean }): void {
     assertPhoneKeyAllowed(keycode, opts);
   }
 
-  override async keyEvent(keycode: string, opts?: { raw?: boolean }): Promise<void> {
-    this.assertKeyAllowed(keycode, opts);
-    await this.runInput(() => super.keyEvent(keycode));
+  override async keyEvent(
+    keycode: string | readonly string[],
+    opts?: { raw?: boolean },
+  ): Promise<void> {
+    for (const key of new Set([keycode].flat())) this.assertKeyAllowed(key, opts);
+    const keys = [keycode].flat();
+    await this.runInput(async () => {
+      for (let at = 0; at < keys.length; at += KEYEVENT_BATCH) {
+        // A long list spans several adb calls. `runInput` checked before the first.
+        if (at > 0) await this.assertForeground();
+        await super.keyEvent(keys.slice(at, at + KEYEVENT_BATCH));
+      }
+    });
   }
 
   /** Guarded two-finger pinch on a physical Android device (RFC 0018 G1-G10). */
@@ -238,39 +229,21 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
   /** Inspect APK via `aapt2 dump packagename`, enforce G2/G3/G4/G10, then
    *  install without `-g`, `-d`, or `-t`. */
   override async install(apkPath: string, reinstall: boolean): Promise<void> {
-    const packageName = await readApkPackageName(apkPath, this.aapt2);
-    const systemPackages = await this.readSystemPackages();
-    this.admit("install", packageName, systemPackages);
-    this.deps.limits.take("install");
-    let out: string;
-    try {
-      out = await this.phoneIo.text(
-        installArgs(apkPath, reinstall, this.serial),
-        INSTALL_TIMEOUT_MS,
-      );
-    } catch (err) {
-      if (err instanceof NativeDeviceError && err.code === "adb-missing") throw err;
-      throw new NativeDeviceError(
-        "android-device-install-failed",
-        `${packageName}: ${firstAdbErrorLine(err, this.serial)}`,
-      );
-    }
-    const failure = installFailure(out);
-    if (failure) {
-      throw new NativeDeviceError("android-device-install-failed", `${packageName}: ${failure}`);
-    }
-    log.info("android-device: installed", { packageName });
+    await installPhoneApk({
+      apkPath,
+      reinstall,
+      serial: this.serial,
+      io: this.phoneIo,
+      aapt2: this.aapt2,
+      limits: this.deps.limits,
+      readSystemPackages: () => this.readSystemPackages(),
+      admit: (verb, packageName, systemPackages) => this.admit(verb, packageName, systemPackages),
+    });
   }
 
   /** G12: never uninstall on a physical device, allowlisted or not. */
   override uninstall(_packageName: string): Promise<void> {
-    return Promise.reject(
-      new NativeDeviceError(
-        "android-device-uninstall-refused",
-        "`app_uninstall` is refused on a physical Android device to protect app data. Uninstall " +
-          "apps on the phone by hand.",
-      ),
-    );
+    return Promise.reject(phoneRefusalError("uninstall"));
   }
 
   override async launchApp(packageName: string): Promise<string> {
@@ -301,48 +274,21 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
 
   /** G12: never clear app data on a physical device, allowlisted or not. */
   override clearApp(_packageName: string): Promise<void> {
-    return Promise.reject(
-      new NativeDeviceError(
-        "android-device-reset-refused",
-        "`app_reset` is refused on a physical Android device because `pm clear` deletes signed-in " +
-          "app data. Reset the app on the phone by hand, or use an emulator for clean-slate runs.",
-      ),
-    );
+    return Promise.reject(phoneRefusalError("reset"));
   }
 
   /** G7 + D9: check `BROWX_ANDROID_DEVICE_URL_SCHEMES` (empty refuses all),
    *  enforce `deepLink` rate limit, and pin `am start -p <currentAppId>`. */
   override async openDeepLink(url: string): Promise<void> {
-    const scheme = schemeOf(url);
-    if (!scheme || !this.deps.schemes.includes(scheme)) {
-      throw new NativeDeviceError(
-        "android-device-scheme-not-allowed",
-        `the "${scheme || "(none)"}" scheme is not on ${ANDROID_DEVICE_URL_SCHEMES_ENV}, so ` +
-          "`navigate` does not open it on a physical Android device. " +
-          (this.deps.schemes.length === 0
-            ? "The list is empty, so every deep link refuses. "
-            : `Allowed: ${this.deps.schemes.join(", ")}. `) +
-          "On a phone `tel:`, `sms:`, `market:` and `content:` intents leave the app under test.",
-      );
-    }
-    if (
-      !onAndroidAppList(this.deps.apps, this.currentAppId) ||
-      isSystemAppPrefix(this.currentAppId)
-    ) {
-      throw new NativeDeviceError(
-        "android-device-app-not-allowed",
-        `deep links on a physical Android device may only pin to an allowlisted non-system app on ${ANDROID_DEVICE_APPS_ENV}.`,
-      );
-    }
-    this.deps.limits.take("deepLink");
-    const out = await this.phoneIo.text(deepLinkArgs(url, this.serial, this.currentAppId));
-    if (/Error:/i.test(out)) {
-      throw new NativeDeviceError(
-        "native-deep-link-failed",
-        firstAdbErrorLine(new Error(out), this.serial),
-      );
-    }
-    log.info("android-device: opened deep link", { scheme });
+    await openPhoneDeepLink({
+      url,
+      serial: this.serial,
+      io: this.phoneIo,
+      schemes: this.deps.schemes,
+      apps: this.deps.apps,
+      currentAppId: this.currentAppId,
+      limits: this.deps.limits,
+    });
   }
 
   /** G14: force-stop the app under test on close iff it is allowlisted. Never throws. */
@@ -354,17 +300,13 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
   // ─── NativeAppGuard (G3 confirmation bridge) ────────────────────────────────
 
   async check(verb: NativeAppVerb, subject: string): Promise<NativeAppDecision> {
-    let appId: string;
-    try {
-      appId = verb === "install" ? await readApkPackageName(subject, this.aapt2) : subject;
-    } catch (err) {
-      return { kind: "refuse", error: err instanceof Error ? err.message : String(err) };
-    }
-    const systemPackages = await this.readSystemPackages();
-    const verdict = androidAppVerdict(verb, appId, this.deps.apps, systemPackages);
-    if (verdict.kind === "refuse") return { kind: "refuse", error: verdict.error.message };
-    if (verdict.kind === "confirm") return { kind: "confirm", appId, why: verdict.why };
-    return { kind: "allow" };
+    return checkAndroidPhoneApp({
+      verb,
+      subject,
+      apps: this.deps.apps,
+      aapt2: this.aapt2,
+      readSystemPackages: () => this.readSystemPackages(),
+    });
   }
 
   admitOnce(verb: NativeAppVerb, appId: string): void {
@@ -382,22 +324,18 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
     packageName: string,
     systemPackages: ReadonlySet<string>,
   ): void {
-    const verdict = androidAppVerdict(verb, packageName, this.deps.apps, systemPackages);
-    if (verdict.kind === "allow") return;
-    if (verdict.kind === "refuse") throw verdict.error;
-    if (this.approved.delete(approvalKey(verb, packageName))) return;
-    throw unapprovedAndroidAppError(verb, packageName, verdict.why);
+    admitAndroidPhoneApp({
+      verb,
+      packageName,
+      apps: this.deps.apps,
+      systemPackages,
+      approved: this.approved,
+    });
   }
 
   /** Resolve PID only for an allowlisted package, behind the G5 foreground fence. */
   override async pidOf(packageName: string): Promise<number | null> {
-    if (!onAndroidAppList(this.deps.apps, packageName)) {
-      throw new NativeDeviceError(
-        "android-device-logcat-unscoped",
-        `refused to read logs for "${packageName}", which is not on ${ANDROID_DEVICE_APPS_ENV}. ` +
-          "Physical Android devices only stream logs scoped to an allowlisted app's PID.",
-      );
-    }
+    assertPhoneLogcatPackageAllowed(this.deps.apps, packageName);
     return this.readWithRetry(async () => {
       await this.assertForeground();
       return super.pidOf(packageName);
@@ -407,13 +345,7 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
   /** Physical Android devices NEVER stream unscoped logcat (other apps' private
    *  data lives in the global ring). Requires a positive PID and G5 foreground fence. */
   override async openLogcat(pid?: number): Promise<NativeLogStream> {
-    if (pid === undefined || !Number.isInteger(pid) || pid <= 0) {
-      throw new NativeDeviceError(
-        "android-device-logcat-unscoped",
-        "unscoped logcat is refused on a physical Android device because the global device log " +
-          "contains other apps' data. Launch an allowlisted app so its PID can be resolved.",
-      );
-    }
+    assertPhoneLogcatPidValid(pid);
     await this.assertForeground();
     return super.openLogcat(pid);
   }
@@ -424,24 +356,11 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
   async checkForegroundAllowed(): Promise<
     { allowed: true } | { allowed: false; code: string; reason: string }
   > {
-    try {
-      const fg = await this.strictForeground();
-      if (!fg || !onAndroidAppList(this.deps.apps, fg.packageName)) {
-        const err = foregroundRefusal(fg);
-        return {
-          allowed: false,
-          code: err.code,
-          reason: err.message.replace(/^[^:]+:\s*/, ""),
-        };
-      }
-      return { allowed: true };
-    } catch (err) {
-      return {
-        allowed: false,
-        code: "android-device-foreground-not-allowed",
-        reason: `could not verify foreground app on the physical device (${firstAdbErrorLine(err, this.serial)}); recording stopped fail-closed.`,
-      };
-    }
+    return checkPhoneForegroundAllowed({
+      serial: this.serial,
+      apps: this.deps.apps,
+      strictForeground: () => this.strictForeground(),
+    });
   }
 
   /** Enforce G5 foreground fence and strict managed remote path confinement before
@@ -450,12 +369,7 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
     remotePath: string,
     opts?: { timeLimitSec?: number; size?: { width: number; height: number } },
   ): Promise<NativeVideoProcess> {
-    if (!isManagedRemoteVideoPath(remotePath)) {
-      throw new NativeDeviceError(
-        "android-device-video-path-refused",
-        "refused screenrecord path outside browxai's temporary recording directory.",
-      );
-    }
+    assertManagedPhoneVideoPath(remotePath, "screenrecord path");
     await this.assertForeground();
     return super.startScreenRecord(remotePath, opts);
   }
@@ -464,61 +378,33 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
    *  Allowed even after a G5 truncation stops recording so the already-captured
    *  prefix can be finalized and cleaned up off the phone. */
   override async pullVideoFile(remotePath: string, localPath: string): Promise<void> {
-    if (!isManagedRemoteVideoPath(remotePath)) {
-      throw new NativeDeviceError(
-        "android-device-video-path-refused",
-        "refused video pull outside browxai's temporary recording directory.",
-      );
-    }
+    assertManagedPhoneVideoPath(remotePath, "video pull");
     await super.pullVideoFile(remotePath, localPath);
   }
 
   /** Remove ONLY a browxai-managed temporary recording file from `/data/local/tmp/`. */
   override async removeRemoteVideoFile(remotePath: string): Promise<void> {
-    if (!isManagedRemoteVideoPath(remotePath)) {
-      throw new NativeDeviceError(
-        "android-device-video-path-refused",
-        "refused remote cleanup outside browxai's temporary recording directory.",
-      );
-    }
+    assertManagedPhoneVideoPath(remotePath, "remote cleanup");
     await super.removeRemoteVideoFile(remotePath);
   }
 
   /** Physical Android devices refuse runtime-permission mutation (owner's phone state). */
   override setRuntimePermission(_a: "grant" | "revoke", _p: string, _perm: string): Promise<void> {
-    return Promise.reject(
-      new NativeDeviceError(
-        "android-device-permissions-refused",
-        "grant_permissions is refused on physical Android devices; use an Android emulator.",
-      ),
-    );
+    return Promise.reject(phoneRefusalError("permissions"));
   }
 
   /** Physical Android devices refuse emulator scratch push/pull transfers. */
   override manageScratch(_op: AndroidScratchOp): Promise<string> {
-    return Promise.reject(
-      new NativeDeviceError(
-        "android-device-file-transfer-refused",
-        "workspace file push and pull are refused on physical Android devices; use an emulator.",
-      ),
-    );
+    return Promise.reject(phoneRefusalError("scratch"));
   }
 
   /** Physical Android devices refuse `run-as` app-data file transfers. */
   override runAsAppData(_op: AndroidRunAsOp): Promise<string> {
-    return Promise.reject(
-      new NativeDeviceError(
-        "android-device-file-transfer-refused",
-        "app-data file push and pull are refused on physical Android devices; use an emulator.",
-      ),
-    );
+    return Promise.reject(phoneRefusalError("run-as"));
   }
 
   private async readSystemPackages(): Promise<Set<string>> {
-    const out = await this.readWithRetry(() =>
-      this.phoneIo.text(listSystemPackagesArgs(this.serial)),
-    );
-    return new Set(parsePackages(out));
+    return readPhoneSystemPackages(this.phoneIo, this.serial, (fn) => this.readWithRetry(fn));
   }
 
   private async strictForeground(): Promise<ForegroundApp | null> {
@@ -533,32 +419,15 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
   }
 
   private async readWithRetry<T>(fn: () => Promise<T>): Promise<T> {
-    try {
-      return await fn();
-    } catch (err) {
-      if (!isTransportError(err)) throw err;
-      await this.sleep(READ_RETRY_MS);
-      return fn();
-    }
+    return readWithTransportRetry(this.sleep, fn);
   }
 
   private async runInput(fn: () => Promise<void>): Promise<void> {
-    // Fast-fail if already over cap without mutating counters or touching adb.
-    this.deps.limits.check("input");
-    // A foreground refusal or transport error during the fence happens before
-    // any input is dispatched, so it neither burns input quota nor reports unconfirmed.
-    await this.assertForeground();
-    this.deps.limits.take("input");
-    try {
-      await fn();
-    } catch (err) {
-      if (!isTransportError(err)) throw err;
-      throw new NativeDeviceError(
-        "android-device-input-unconfirmed",
-        "the adb transport failed during an input action on the physical device, which may have " +
-          "landed. browxai does not retry input. Read the screen before acting again. " +
-          firstAdbErrorLine(err, this.serial),
-      );
-    }
+    return runGuardedPhoneInput({
+      serial: this.serial,
+      limits: this.deps.limits,
+      assertForeground: () => this.assertForeground(),
+      fn,
+    });
   }
 }

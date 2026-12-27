@@ -10,6 +10,7 @@ import {
   eventTimestamp,
   rrwebBundleSource,
   toReplayEvent,
+  stripMetaHref,
 } from "./dom-capture.js";
 
 type Binding = (source: { page?: Page }, payload: string) => unknown;
@@ -155,7 +156,11 @@ describe("attachDomCapture — injection", () => {
     [
       "masks input[type=password] by default and appends the configured selectors",
       [".pii", "#ssn"],
-      ['"always":"input[type=password]"', '"extra":".pii,#ssn"', '"password"'],
+      [
+        '"always":"input[type=password],[data-rr-is-password],input[autocomplete*=',
+        '"extra":".pii,#ssn"',
+        '"password"',
+      ],
     ],
   ])("%s", async (_label, maskSelectors, expected) => {
     const f = fakeContext();
@@ -337,6 +342,22 @@ describe("attachDomCapture — targetId against a live context", () => {
     expect(out[0]!.targetId).toBeTruthy();
     expect(out[1]!.targetId).not.toBe(out[0]!.targetId);
     expect(out[2]!.targetId).toBe(out[0]!.targetId);
+  });
+});
+
+describe("stripMetaHref", () => {
+  it("records the page address without query, fragment and userinfo", () => {
+    const meta = { type: 4, data: { href: "https://u:p@app.test/cb?token=t#f", width: 8 } }; // trufflehog:ignore
+    expect(stripMetaHref(meta)).toEqual({
+      type: 4,
+      data: { href: "https://app.test/cb?…#…", width: 8 },
+    });
+  });
+
+  it("leaves every other event as it is", () => {
+    const other = { type: 3, data: { href: "https://app.test/?q=1" } };
+    expect(stripMetaHref(other)).toBe(other);
+    expect(stripMetaHref(null)).toBeNull();
   });
 });
 

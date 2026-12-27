@@ -41,12 +41,15 @@ run.
 
 ## Which engines does it drive?
 
-Eight, in three families. Five browsers: Chromium (`chromium`), Firefox
+Eleven, in three families. Five browsers: Chromium (`chromium`), Firefox
 (`firefox`), WebKit (`webkit`), real Safari (`safari`) and real Chrome on an
 Android device (`android`). Two native-app engines, `android-app` on an
 emulator and `ios-app` on the iOS Simulator, both behind the `native-device`
-capability. One desktop-app engine, `electron`, which attaches to a running
-Electron app. Pick the engine per session with `open_session({ engine })`, or for
+capability. Both take a physical device only as an opt-in
+(`BROWX_ANDROID_DEVICE_ALLOWLIST`, `BROWX_IOS_TARGET=device`), not yet
+verified on hardware. Four desktop-app engines: `electron`, which attaches to a
+running Electron app, and `macos-app`, `windows-app` and `linux-app`, behind the
+`native-desktop` capability. No Windows or Linux helper is published yet. Pick the engine per session with `open_session({ engine })`, or for
 the whole server with `--engine <kind>` or `BROWX_ENGINE`.
 
 ## Does it get past bot protection?

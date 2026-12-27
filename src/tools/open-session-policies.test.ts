@@ -63,10 +63,25 @@ describe("resolveOpenSessionPolicies — state seeding", () => {
     expect(body.requiredCapability).toBe("action");
   });
 
-  it("allows both with action", () => {
+  it("allows inline storageState and authState with action only, and requires file-io for hars", () => {
     const { gateCheck } = gate(["read", "action"]);
-    const seeds = { storageState: true, authState: true, hars: true };
-    expect(resolveOpenSessionPolicies(gateCheck, "s", undefined, { seeds }).ok).toBe(true);
+    expect(
+      resolveOpenSessionPolicies(gateCheck, "s", undefined, {
+        seeds: { storageState: true, authState: true, hars: false },
+      }).ok,
+    ).toBe(true);
+    const body = refusal(
+      resolveOpenSessionPolicies(gateCheck, "s", undefined, {
+        seeds: { storageState: false, hars: true },
+      }),
+    );
+    expect(body.requiredCapability).toBe("file-io");
+    const { gateCheck: withFileIo } = gate(["read", "action", "file-io"]);
+    expect(
+      resolveOpenSessionPolicies(withFileIo, "s", undefined, {
+        seeds: { storageState: true, storageStatePath: true, authState: true, hars: true },
+      }).ok,
+    ).toBe(true);
   });
 
   it("asks nothing when the call seeds nothing", () => {

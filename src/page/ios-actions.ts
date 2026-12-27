@@ -21,7 +21,13 @@ import type { ActionResult, DispatchedAction, ElementProbe } from "./actionresul
 import type * as actions from "./actions-types.js";
 import type { ElementRefusal, ElementSubstrate, Rect } from "./element-substrate-types.js";
 import { elementQueryFor } from "./element-query.js";
-import { hasFocusedSecureIosNode, hasSecureIosNodeAt, isSecureIosNode } from "./ios-hierarchy.js";
+import {
+  hasFilledIosFieldAt,
+  hasFocusedSecureIosNode,
+  hasSecureIosNodeAt,
+  isSecureIosNode,
+  isSoleIosIdentifier,
+} from "./ios-hierarchy.js";
 import {
   blindFillOutcome,
   blindSecretPress,
@@ -193,7 +199,9 @@ function secureFieldResult(
 async function secureQueryCheck(
   deps: IosActionDeps,
   target: actions.ActionTarget,
-): Promise<{ kind: "ok" } | { kind: "secure" } | { kind: "refusal"; refusal: ElementRefusal }> {
+): Promise<
+  { kind: "ok"; type?: string } | { kind: "secure" } | { kind: "refusal"; refusal: ElementRefusal }
+> {
   const query = elementQueryFor(target);
   if (!query) return { kind: "ok" };
   const resolved = await deps.elements.resolve(query);
@@ -206,7 +214,7 @@ async function secureQueryCheck(
     const tree = await deps.handle.driver.hierarchy();
     if (hasSecureIosNodeAt(tree, centreOf(measured.rect))) return { kind: "secure" };
   }
-  return { kind: "ok" };
+  return { kind: "ok", type: typeRead.attribute ?? "" };
 }
 
 /** What a `<NAME>` fill's target is: a SecureTextField (or a wrapper over one),
@@ -299,8 +307,8 @@ async function iosTypeSecret(
   return undefined;
 }
 
-/** Element-scoped set-value when the element carries an accessibility identifier,
- *  a tap-then-type otherwise. SecureTextField targets, wrappers overlapping one,
+/** Element-scoped clear and set-value when the element carries an accessibility
+ *  identifier, a tap-then-type otherwise, which appends. SecureTextField targets, wrappers overlapping one,
  *  and keyboard typing while a SecureTextField holds focus always refuse with
  *  `ios-secure-field`. The one exception is a `<NAME>` alias that passes the
  *  `native-secrets` gates, typed by `iosTypeSecret`. */
@@ -328,43 +336,84 @@ export async function iosFill(
   const sec = await secureQueryCheck(deps, target);
   if (sec.kind === "refusal") return refusedAction(descriptor, sec.refusal);
   if (sec.kind === "secure") return secureFieldResult("fill", target);
+  const identified = await fillIdentified(deps, target, descriptor, value, sec.type);
+  return identified ?? fillByTyping(deps, target, descriptor, value);
+}
+
+/** Wheels and sliders take a value that selects a position, with no text to clear. */
+const UNCLEARABLE_TYPES = /(PickerWheel|Slider)$/;
+
+/** Clear, then set, on the element behind the target's accessibility identifier.
+ *  Undefined when there is none, or when another element answers to it too, so
+ *  the caller taps the target itself and types. */
+async function fillIdentified(
+  deps: IosActionDeps,
+  target: actions.ActionTarget,
+  descriptor: DispatchedAction,
+  value: string,
+  type = "",
+): Promise<ActionResult | undefined> {
   const query = elementQueryFor(target);
-  if (query) {
-    const resolved = await deps.elements.resolve(query);
-    if (resolved.kind === "refusal") return refusedAction(descriptor, resolved);
-    const read = await deps.elements.probe(resolved.el, { attribute: "accessibilityIdentifier" });
-    if (read.kind === "refusal") return refusedAction(descriptor, read);
-    const identifier = read.attribute;
-    if (identifier) {
-      const elementId = await deps.handle.driver.findByIdentifier(identifier);
-      if (elementId) {
-        await deps.handle.driver.setValue(elementId, value);
-        return iosResult(descriptor, true, {
-          element: { ref: target.ref, stillAttached: true, value },
-          warnings: [ENVELOPE_NOTE],
-        });
-      }
+  if (!query) return undefined;
+  const resolved = await deps.elements.resolve(query);
+  if (resolved.kind === "refusal") return refusedAction(descriptor, resolved);
+  const read = await deps.elements.probe(resolved.el, { attribute: "accessibilityIdentifier" });
+  if (read.kind === "refusal") return refusedAction(descriptor, read);
+  if (!read.attribute) return undefined;
+  const tree = await deps.handle.driver.hierarchy();
+  if (!isSoleIosIdentifier(tree, read.attribute)) return undefined;
+  const elementId = await deps.handle.driver.findByIdentifier(read.attribute);
+  if (!elementId) return undefined;
+  const clears = !UNCLEARABLE_TYPES.test(type);
+  // Running out after the clear would leave the field empty.
+  deps.handle.driver.assertInputCapacity?.(clears && value ? 2 : 1);
+  if (clears) {
+    try {
+      await deps.handle.driver.clearValue(elementId);
+    } catch (err) {
+      return iosResult(descriptor, false, {
+        error:
+          "ios-fill-clear-failed: the field could not be cleared, so nothing was typed. " +
+          (err instanceof Error ? err.message : String(err)),
+      });
     }
   }
+  if (value || !clears) await deps.handle.driver.setValue(elementId, value);
+  return iosResult(descriptor, true, {
+    element: { ref: target.ref, stillAttached: true, value },
+    warnings: [ENVELOPE_NOTE],
+  });
+}
+
+const TYPED_NOTE =
+  "this element carries no accessibility identifier of its own, so the value was TYPED through the " +
+  "on-screen keyboard rather than set on the element. The iOS keyboard draws a character " +
+  "preview above each pressed key, which a screen recording captures. Add a unique `testID` " +
+  "in the app to get the element-scoped set-value path.";
+
+const APPENDED_NOTE =
+  "the field already held text and was not cleared: typing adds to it, so it does not hold " +
+  "just the requested value. Read the screen to confirm what it holds.";
+
+async function fillByTyping(
+  deps: IosActionDeps,
+  target: actions.ActionTarget,
+  descriptor: DispatchedAction,
+  value: string,
+): Promise<ActionResult> {
   const point = await pointFor(deps, target);
   if ("kind" in point) return refusedAction(descriptor, point);
-  if (hasSecureIosNodeAt(await deps.handle.driver.hierarchy(), point)) {
-    return secureFieldResult("fill", target);
-  }
+  const before = await deps.handle.driver.hierarchy();
+  if (hasSecureIosNodeAt(before, point)) return secureFieldResult("fill", target);
   await deps.handle.driver.tap(point);
   if (hasFocusedSecureIosNode(await deps.handle.driver.hierarchy())) {
     return secureFieldResult("fill", target);
   }
   await deps.handle.driver.typeText(value);
+  const held = hasFilledIosFieldAt(before, point);
   return iosResult(descriptor, true, {
-    element: { ref: target.ref, stillAttached: true, value },
-    warnings: [
-      ENVELOPE_NOTE,
-      "this element carries no accessibility identifier, so the value was TYPED through the " +
-        "on-screen keyboard rather than set on the element. The iOS keyboard draws a character " +
-        "preview above each pressed key, which a screen recording captures. Add a `testID` in " +
-        "the app to get the element-scoped set-value path.",
-    ],
+    element: { ref: target.ref, stillAttached: true, ...(held ? {} : { value }) },
+    warnings: [ENVELOPE_NOTE, TYPED_NOTE, ...(held ? [APPENDED_NOTE] : [])],
   });
 }
 
@@ -378,6 +427,24 @@ const IOS_BUTTONS: Readonly<Record<string, string>> = {
   volumeup: "volumeUp",
   volumedown: "volumeDown",
 };
+
+/** Why a key that is no button cannot be pressed, or undefined. Only Return and
+ *  single characters can be typed: a longer name would land as its letters. */
+function unsupportedKeyError(key: string): string | undefined {
+  if (/^(back|browserback)$/i.test(key)) {
+    return (
+      'iOS has no hardware back key — `press({key:"back"})` is an Android idiom. Tap the ' +
+      "navigation bar's back button (it is in the snapshot), or use `gesture_swipe` for the " +
+      "edge-swipe gesture."
+    );
+  }
+  if (/^(enter|return)$/i.test(key) || [...key].length === 1) return undefined;
+  return (
+    "that is not a key the ios-app engine can press. Use `enter` / `return`, a button " +
+    "(`home`, `lock`, `power`, `volumeup`, `volumedown`), or a single character to type it. " +
+    "Use `fill` to enter text."
+  );
+}
 
 export async function iosPress(
   deps: IosActionDeps,
@@ -395,14 +462,9 @@ export async function iosPress(
     await deps.handle.driver.pressButton(button);
     return iosResult(descriptor, true);
   }
-  if (/^(back|browserback)$/i.test(key)) {
-    return iosResult(descriptor, false, {
-      error:
-        'iOS has no hardware back key — `press({key:"back"})` is an Android idiom. Tap the ' +
-        "navigation bar's back button (it is in the snapshot), or use `gesture_swipe` for the " +
-        "edge-swipe gesture.",
-    });
-  }
+  const unsupported = unsupportedKeyError(key);
+  // The refused name stays out of the result: it may be text meant for a password field.
+  if (unsupported) return iosResult({ type: "press" }, false, { error: unsupported });
   const isReturn = /^(enter|return)$/i.test(key);
   if (target) {
     if (!isReturn) {

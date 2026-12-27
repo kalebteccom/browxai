@@ -20,6 +20,15 @@ browxai ships every capability past `read`, `navigation`, `action` and `human` o
 
 The capability gate documents what a tool is allowed to reach. It does not contain a tool that has reached it.
 
+## Desktop app permissions
+
+Enabling `native-desktop` lets an agent drive native desktop apps on the host machine. On macOS with `Browxai.app` connected, every installed app that is not blocked is allowed by default, behind a prompt answered with Touch ID, Apple Watch, or your login password (Deny is the default).
+
+- **Use "Apps that open without asking" deliberately.** Adding an app from the prompt ("Don't ask again for `<app>`") or in `Browxai.app` Capabilities skips future prompts and Touch ID for that app. That includes high-reach apps such as browsers, terminals, and password managers: saved entries have no expiry and stay until you remove them. Each use of a saved high-reach app writes an audit line (`desktop open <identity> via always-allow (<category>)`) to the daemon log and shows a passive notice in the menu bar and macOS Notification Center, and the daemon re-verifies the app's code signature on each silent open or launch. Nothing bounds what an agent does inside an allowed app, so a saved terminal stays same-user shell access until removed.
+- **Block sensitive apps explicitly.** Add banking, finance, or other apps an agent should never touch to "Blocked apps" (`desktopPermaban` in `Browxai.app`, or `BROWX_DESKTOP_PERMABAN` in the environment). Blocked apps override every allow with `desktop-app-permabanned` and no prompt. Browxai's own windows, System Settings, and macOS/Windows/Linux security and authentication dialogs sit on a built-in block list that nobody can remove.
+- **Keep the settings seal intact.** `Browxai.app` seals its desktop app lists and version 2 settings in `daemon-settings.json` with an HMAC (`browxai-desktop-lists-seal-v4`) keyed from a login Keychain item scoped to Browxai. Do not hand-edit `daemon-settings.json`: a tampered or replayed file fails closed and drops file-sourced allows while keeping bans.
+- **Headless and CLI deployments fail closed.** Without `Browxai.app`'s approval channel, default-prompt stays off: configure `BROWX_DESKTOP_APPS`, `BROWX_DESKTOP_APP`, and `BROWX_DESKTOP_PERMABAN` in the server's environment. High-reach apps listed only through `BROWX_DESKTOP_APPS` still require a human channel and refuse with `desktop-app-needs-person` when headless.
+
 ## Plugin trust
 
 Plugins are in-process JS modules with full Node access. Treat plugin adoption like a dependency review:

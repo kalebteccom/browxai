@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { createServer } from "../../src/server.js";
 import { attachByobDesktop } from "../../src/session/byob-attach.js";
+import { requirePlaywrightPage } from "../../src/engine/index.js";
 import { startFixture, waitFor, type Fixture } from "./fixture.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
 
@@ -200,16 +201,18 @@ describePool("attached-target pool — two sessions, one Chrome", () => {
       expect(a.targetId?.()).toBeTruthy();
       expect(b.targetId?.()).toBeTruthy();
       expect(a.targetId?.()).not.toBe(b.targetId?.());
-      expect(a.page()).not.toBe(b.page());
+      const pageA = requirePlaywrightPage(a);
+      const pageB = requirePlaywrightPage(b);
+      expect(pageA).not.toBe(pageB);
       // Neither session claimed the tab that was already open: each created one.
       expect((await openPageUrls()).length).toBe(before.length + 2);
 
-      await a.page().goto(`${fixture.url}/`);
-      await b.page().goto(`${fixture.url}/`);
-      await a.page().fill(TASK_INPUT, "FROM-A");
+      await pageA.goto(`${fixture.url}/`);
+      await pageB.goto(`${fixture.url}/`);
+      await pageA.fill(TASK_INPUT, "FROM-A");
 
-      expect(await a.page().inputValue(TASK_INPUT)).toBe("FROM-A");
-      expect(await b.page().inputValue(TASK_INPUT)).toBe("");
+      expect(await pageA.inputValue(TASK_INPUT)).toBe("FROM-A");
+      expect(await pageB.inputValue(TASK_INPUT)).toBe("");
 
       // Both sessions own the tabs they created and close them; the operator's
       // tab is exactly where it was.
@@ -229,8 +232,9 @@ describePool("attached-target pool — two sessions, one Chrome", () => {
         const c = await attachByobDesktop({ attachCdp: endpoint, sessionId: "pool-claim" });
         // No tab was created: the session took the one that was open.
         expect((await openPageUrls()).length).toBe(before.length);
-        await c.page().goto(`${fixture.url}/`);
-        const claimedUrl = c.page().url();
+        const pageC = requirePlaywrightPage(c);
+        await pageC.goto(`${fixture.url}/`);
+        const claimedUrl = pageC.url();
         await c.close();
         const remaining = await openPageUrls();
         expect(remaining.length).toBe(before.length);

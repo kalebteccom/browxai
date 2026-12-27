@@ -132,24 +132,46 @@ export interface StartWhenIdleOptions {
  * (an error starting `human-cancelled`) when the caller cancelled first, so a
  * cancelled call asks nobody and shows nothing.
  */
+function sleepOrAbort(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    timer.unref?.();
+    signal?.addEventListener("abort", finish, { once: true });
+  });
+}
+
 export async function startWhenIdle<T>(
   calls: HeldCalls,
   session: string,
   start: () => T,
   opts: StartWhenIdleOptions = {},
 ): Promise<{ started: T } | { busy: string } | { cancelled: string }> {
-  const until = Date.now() + (opts.waitMs ?? BUSY_WAIT_MS);
+  const waitMs =
+    opts.waitMs !== undefined && Number.isFinite(opts.waitMs) && opts.waitMs >= 0
+      ? opts.waitMs
+      : BUSY_WAIT_MS;
+  const until = Date.now() + waitMs;
   const cancelled = {
     cancelled: `${HUMAN_CANCELLED}: the call was cancelled before a person was asked`,
   };
   while (calls.running(session) > 0) {
     if (opts.signal?.aborted) return cancelled;
-    if (Date.now() >= until) {
+    const remaining = until - Date.now();
+    if (remaining <= 0) {
       return {
         busy: `${SESSION_BUSY}: ${calls.running(session)} input, navigation or script call(s) on session "${session}" are still running, so a person cannot be asked yet. Let them finish (or lower their timeoutMs), then call await_human again.`,
       };
     }
-    await new Promise((r) => setTimeout(r, BUSY_POLL_MS));
+    await sleepOrAbort(Math.min(BUSY_POLL_MS, remaining), opts.signal);
   }
   if (opts.signal?.aborted) return cancelled;
   return { started: start() };

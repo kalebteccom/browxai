@@ -29,7 +29,7 @@ import { basename, dirname, join } from "node:path";
 import { assertValidProfileName } from "../util/profile-name.js";
 import { PRIVATE_DIR_MODE, tightenMode } from "../util/private-write.js";
 import { renameSyncWithRetry, rmSyncWithRetry } from "../util/win32-fs.js";
-import { assertSafeName, assertWriteStaysInside } from "../util/workspace.js";
+import { assertSafeName, assertWriteStaysInside, staysInsideRealRoot } from "../util/workspace.js";
 import {
   AT_REST_OLD_KEY_FILES_ENV,
   AT_REST_SEAL_COMMAND,
@@ -75,12 +75,18 @@ const MAX_ENTRIES = 200_000;
 function snapshotKey(workspaceRoot: string): Buffer {
   // A fixed name in the workspace root (BROWX_WORKSPACE).
   const p = join(workspaceRoot, SNAPSHOT_KEY_FILE);
-  if (!existsSync(p)) {
+  if (!existsSync(p) && !isLink(p)) {
     try {
       writeFileSync(p, randomBytes(32), { mode: 0o600, flag: "wx" });
     } catch {
       /* created concurrently: read it below */
     }
+  }
+  const st = lstatSync(p);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(
+      `the profile snapshot key (${SNAPSHOT_KEY_FILE} in the workspace) is not a regular file.`,
+    );
   }
   const key = readFileSync(p);
   if (key.length < 32)
@@ -230,10 +236,25 @@ export function snapshotProfile(
 ): ProfileSnapshotResult {
   const src = snapshotProfileDir(workspaceRoot, profile, defaultProfileDir);
   const dest = snapshotDir(workspaceRoot, snapshot);
-  if (!existsSync(src)) {
+  const externalDefault = (!profile || profile === "default") && defaultProfileDir !== undefined;
+  if (!externalDefault && !staysInsideRealRoot(workspaceRoot, src)) {
+    throw new Error(
+      `profile_snapshot: refusing to read "${src}": it resolves through a link to a path outside $BROWX_WORKSPACE.`,
+    );
+  }
+  if (!existsSync(src) && !isLink(src)) {
     throw new Error(
       `profile_snapshot: no profile directory for profile "${profile ?? "default"}". Open a persistent session with this profile first.`,
     );
+  }
+  const srcStat = lstatSync(src);
+  if (srcStat.isSymbolicLink()) {
+    throw new Error(
+      `profile_snapshot: the profile directory "${src}" is a symlink, so nothing was snapshotted.`,
+    );
+  }
+  if (!srcStat.isDirectory()) {
+    throw new Error(`profile_snapshot: "${src}" is not a directory, so nothing was snapshotted.`);
   }
   // A misconfigured key refuses here, before anything is copied.
   const atRest = withToolPrefix("profile_snapshot", () => loadAtRestKeyring())?.current ?? null;
@@ -271,6 +292,10 @@ export function restoreProfile(
 ): ProfileSnapshotResult {
   const src = snapshotDir(workspaceRoot, snapshot);
   const dest = snapshotProfileDir(workspaceRoot, profile, defaultProfileDir);
+  const externalDefault = (!profile || profile === "default") && defaultProfileDir !== undefined;
+  if (!externalDefault) {
+    assertWriteStaysInside(workspaceRoot, dest, "profile_restore");
+  }
   if (!existsSync(src)) {
     throw new Error(
       `profile_restore: no snapshot "${snapshot}". Take one with profile_snapshot first.`,
@@ -431,7 +456,9 @@ function replaceWithSnapshot(
       throw new Error(
         `profile_restore: "${dest}" exists and is not a directory, so nothing was restored. Remove it or restore into another profile.`,
       );
-    mode = st.mode & 0o777;
+    // Clamp to owner-only bits so restoring a 0700 snapshot never re-widens
+    // group/other permissions on a profile directory holding cookies/logins.
+    mode = st.mode & 0o700 || 0o700;
   }
   const tag = stagingTag();
   const tmp = join(dirname(dest), restoreStagingName(basename(dest), "restore", tag));

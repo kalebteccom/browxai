@@ -101,6 +101,13 @@ describe("WdaClient endpoints", () => {
       body: { fromX: 10, fromY: 20, toX: 10, toY: 400, duration: 0.25 },
     },
     {
+      label: "clears an element on the WebDriver clear route",
+      answers: { "/clear": null },
+      run: (c: WdaClient) => c.clear("E9"),
+      url: "http://127.0.0.1:8100/session/S1/element/E9/clear",
+      body: {},
+    },
+    {
       label: "queries the accessibility identifier strategy, which is what a testID compiles to",
       answers: { "/element": { "element-6066-e4a": "E7" } },
       run: (c: WdaClient) => c.findByAccessibilityId("checkout-submit"),

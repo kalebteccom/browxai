@@ -9,7 +9,7 @@ import type {
   ServerServicesHost,
   EgressHost,
 } from "./host.js";
-import { engineDeclaration, requirePage } from "../engine/index.js";
+import { engineDeclaration, requirePlaywrightPage } from "../engine/index.js";
 import type { ServiceWorkerAccess } from "../page/workers.js";
 import type { SessionEntry } from "../session/registry.js";
 import type { OriginPolicy } from "../policy/origin.js";
@@ -76,7 +76,7 @@ export function registerGestureWorkerTools(
       const e = await entryFor(session);
       try {
         const list = await e.workers.list(
-          requirePage(e.session),
+          requirePlaywrightPage(e.session),
           swAccessFor(e, host.confirmCtxFor(e).policy),
           type ?? "all",
         );
@@ -118,7 +118,7 @@ export function registerGestureWorkerTools(
       const e = await entryFor(session);
       try {
         const r = await e.workers.sendMessage(
-          requirePage(e.session),
+          requirePlaywrightPage(e.session),
           swAccessFor(e, host.confirmCtxFor(e).policy),
           {
             workerId,
@@ -162,7 +162,7 @@ export function registerGestureWorkerTools(
       const e = await entryFor(session);
       try {
         const messages = await e.workers.readMessages(
-          requirePage(e.session),
+          requirePlaywrightPage(e.session),
           workerId !== undefined ? { workerId } : {},
           swAccessFor(e, host.confirmCtxFor(e).policy),
           egressFor(e).textCut(),

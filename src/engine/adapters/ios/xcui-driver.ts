@@ -159,6 +159,10 @@ export class IosXcuiDriver implements NativeDriver {
     return this.wda.findByAccessibilityId(identifier);
   }
 
+  async clearValue(elementId: string): Promise<void> {
+    await this.wda.clear(elementId);
+  }
+
   async setValue(elementId: string, text: string): Promise<void> {
     await this.wda.setValue(elementId, text);
   }

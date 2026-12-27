@@ -48,6 +48,17 @@ const deps = (stat: Stats, over: Partial<SocketGuardDeps> = {}): SocketGuardDeps
 });
 
 describe("assertOwnSocket", () => {
+  it("refuses empty or NUL-containing paths before touching the filesystem", () => {
+    const never = (): Stats => {
+      throw new Error("lstat must not be called");
+    };
+    for (const bad of ["", "/tmp/bad\0.sock"]) {
+      expect(() => assertOwnSocket(bad, deps(fakeStat({}), { lstat: never }))).toThrow(
+        SocketGuardError,
+      );
+    }
+  });
+
   it("passes a socket owned by this user at mode 600", () => {
     expect(() => assertOwnSocket("/run/b.sock", deps(fakeStat({})))).not.toThrow();
   });
@@ -147,9 +158,10 @@ describe.skipIf(process.platform === "win32")("connectOwnSocket against real fil
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("connects to a socket this user owns at mode 600", async () => {
+  it("connects to a socket this user owns at mode 600 and removes the connect error listener", async () => {
     const socket = await connectOwnSocket(path);
     expect(socket.destroyed).toBe(false);
+    expect(socket.listenerCount("error")).toBe(0);
     socket.destroy();
     await vi.waitFor(
       () => {

@@ -52,7 +52,7 @@ function fakeSession(): BrowserSession {
     mode: "managed",
     ownsBrowser: true,
     engine: ENGINE,
-    page: () => ({ context: () => context }),
+    playwright: () => ({ page: { context: () => context }, context }),
     close: async () => {
       calls.push("close");
       write();
@@ -78,6 +78,7 @@ function stubSubstrates(): SubstrateBundle {
       }) as never,
     target: stub,
     element: stub,
+    events: () => ({ engine: ENGINE, subscribe: () => () => undefined }),
   };
 }
 
@@ -145,7 +146,7 @@ if (!hasEngine(ATTACH_ENGINE)) {
       ({
         ...fakeSession(),
         engine: ATTACH_ENGINE,
-        page: () => ({ context: () => context }),
+        playwright: () => ({ page: { context: () => context }, context }),
       }) as unknown as BrowserSession,
     makeSubstrates: () => stubSubstrates(),
     postWire: async () => undefined,

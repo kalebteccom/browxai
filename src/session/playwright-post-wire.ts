@@ -39,9 +39,10 @@ import { startUntilWatch } from "../page/until-watch.js";
 import { applyOverlayHide } from "../helper/overlay-hide.js";
 import { applyStealth } from "../helper/stealth.js";
 import { notificationPrompt, permissionPrompt } from "../helper/operator-prompts.js";
-import { requireCdp, requirePage } from "../engine/index.js";
+import { requireCdp, requirePlaywright, requirePlaywrightPage } from "../engine/index.js";
 import type { BrowxBridge } from "../helper/bridge.js";
 import type { ConsoleBuffer } from "../page/console.js";
+import type { EventSubstrate } from "../page/event-substrate.js";
 import type { WsInteractiveRegistry } from "../page/ws-interactive.js";
 import type { WorkersRegistry } from "../page/workers.js";
 import { EgressLog } from "../policy/egress-log.js";
@@ -53,6 +54,7 @@ import { installEgressGuard } from "./egress-guard.js";
 export interface WireContextOverrides {
   bridge?: BrowxBridge;
   consoleBuf?: ConsoleBuffer;
+  eventSub?: EventSubstrate;
   wsInteractive?: WsInteractiveRegistry;
   workers?: WorkersRegistry;
   /** Re-apply cached device-emulation overrides to the relaunched initial page. */
@@ -77,9 +79,10 @@ export async function installSessionEgressGuard(
   // re-install never stacks two.
   await entry.egressGuard?.dispose().catch(() => undefined);
   entry.egressGuard = undefined;
+  const { page, context } = requirePlaywright(sess);
   entry.egressGuard = await installEgressGuard(entry.egress, {
-    context: requirePage(sess).context(),
-    ...(entry.mode === "attached" ? { root: requirePage(sess) } : {}),
+    context,
+    ...(entry.mode === "attached" ? { root: page } : {}),
     cdp: !!sess.cdp,
   });
 }
@@ -91,6 +94,7 @@ export async function installSessionEgressGuard(
  *  byte-identical to the pre-relocation inline awaits. */
 export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps): Promise<void> {
   const offs: Array<() => void> = [];
+  if (entry.unwire) offs.push(entry.unwire);
   entry.unwire = () => {
     for (const off of offs.splice(0)) off();
   };
@@ -126,23 +130,27 @@ export async function wireContext(
   overrides: WireContextOverrides = {},
 ): Promise<void> {
   const { caps, configStore, workspace } = deps;
-  const page = requirePage(sess);
-  const ctx = page.context();
+  const { page, context: ctx } = requirePlaywright(sess);
   const br = overrides.bridge ?? entry.bridge;
   const consoleBuf = overrides.consoleBuf ?? entry.console;
+  const eventSub = overrides.eventSub ?? entry.eventSubstrate;
   const wsInteractive = overrides.wsInteractive ?? entry.wsInteractive;
   const workers = overrides.workers ?? entry.workers;
 
-  // console — attach to the current + future pages. (Safari's console arrives
-  // over BiDi in its own post-wire; every Playwright engine attaches here.)
-  offs.push(consoleBuf.attach(page));
+  // console: session-registry already subscribes `entry.console` via
+  // `entry.eventSubstrate` at session creation. Attach here only on extension
+  // relaunch (`overrides.consoleBuf`) or when a direct unit test calls
+  // `wireContext` without an `eventSubstrate`.
+  if (overrides.consoleBuf || !entry.eventSubstrate) {
+    offs.push(eventSub ? consoleBuf.attachEvents(eventSub) : consoleBuf.attach(page));
+  }
 
   // human channel — `__browx` in a CDP isolated world the page cannot reach.
   // An attached session shares its browser context with other sessions, so it
   // wires only its own leased tab.
   await br.attach(ctx, entry.mode === "attached" ? { root: page } : {});
   // `await_human` detection (`until`) runs on the session's current page.
-  entry.humanWatch = (until) => startUntilWatch(requirePage(entry.session), until);
+  entry.humanWatch = (until) => startUntilWatch(requirePlaywrightPage(entry.session), until);
 
   // dialog policy - install per-page on current + future pages. An attached
   // session shares its browser context with other tabs, so scope it to its
@@ -263,7 +271,9 @@ export async function wireContext(
   // On relaunch, re-apply cached device-emulation overrides to the fresh page.
   if (overrides.reapplyCurrentPage) {
     try {
-      await reapplyEmulation(ctx, page, requireCdp(sess), entry.deviceEmulation);
+      await reapplyEmulation(ctx, page, requireCdp(sess), entry.deviceEmulation, {
+        attached: entry.mode === "attached",
+      });
     } catch {
       /* best-effort */
     }
@@ -279,7 +289,9 @@ export async function wireContext(
     (async () => {
       try {
         const newCdp = await ctx.newCDPSession(newPage);
-        await reapplyEmulation(ctx, newPage, newCdp, entry.deviceEmulation);
+        await reapplyEmulation(ctx, newPage, newCdp, entry.deviceEmulation, {
+          attached: entry.mode === "attached",
+        });
       } catch {
         /* best-effort */
       }

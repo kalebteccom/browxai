@@ -33,7 +33,6 @@ import {
   forceStopArgs,
   foregroundArgs,
   getPropArgs,
-  inputTextArgs,
   installArgs,
   installFailure,
   isManagedRemoteVideoPath,
@@ -57,6 +56,7 @@ import {
   stripDumpTrailer,
   swipeArgs,
   tapArgs,
+  typeTextArgs,
   uninstallArgs,
   type ForegroundApp,
 } from "./adb-commands.js";
@@ -120,6 +120,8 @@ const INSTALL_TIMEOUT_MS = 180_000;
 const PULL_VIDEO_TIMEOUT_MS = 60_000;
 /** `input motionevent` — the raw touch pipeline — arrived in API 30. */
 const MIN_SDK_FOR_MOTION_EVENT = 30;
+/** Keycodes per `input keyevent` call. */
+export const KEYEVENT_BATCH = 100;
 
 /** The default IO: `execFile("adb", argv)`. No shell on the host side; the argv
  *  array is passed through verbatim. `maxBuffer` is raised because a screenshot
@@ -285,16 +287,16 @@ export class AndroidDevice {
    *  so they are dispatched as ENTER keyevents — dropping them silently would
    *  make a multi-line fill land wrong with no signal. */
   async typeText(value: string): Promise<void> {
-    const lines = value.split("\n");
-    for (const [i, line] of lines.entries()) {
-      if (i > 0) await this.keyEvent("KEYCODE_ENTER");
-      if (line.length > 0) await this.io.text(inputTextArgs(line, this.serial));
-    }
+    for (const args of typeTextArgs(value, this.serial)) await this.io.text(args);
   }
 
-  /** Press a hardware or software key by its `KEYCODE_*` name. */
-  async keyEvent(keycode: string, _opts?: { raw?: boolean }): Promise<void> {
-    await this.io.text(keyEventArgs(keycode, this.serial));
+  /** Press hardware or software keys by `KEYCODE_*` name, in order. A long list
+   *  is split so no `input` call outlives its timeout. */
+  async keyEvent(keycode: string | readonly string[], _opts?: { raw?: boolean }): Promise<void> {
+    const keys = [keycode].flat();
+    for (let at = 0; at < keys.length; at += KEYEVENT_BATCH) {
+      await this.io.text(keyEventArgs(keys.slice(at, at + KEYEVENT_BATCH), this.serial));
+    }
   }
 
   /** Two-finger multi-touch pinch via the confined one-shot DEX helper (RFC 0018).

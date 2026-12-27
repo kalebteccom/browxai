@@ -218,4 +218,45 @@ describe("SocketTransport close", () => {
     expect(t.closed()).toBe(1);
     expect(t.errors).toHaveLength(0);
   });
+
+  it("rejects non-positive or non-finite maxMessageBytes", () => {
+    const socket = new FakeSocket();
+    for (const bad of [0, -10, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
+      expect(
+        () => new SocketTransport(socket as unknown as Socket, { maxMessageBytes: bad }),
+      ).toThrow(RangeError);
+    }
+  });
+
+  it("handles string data chunks without breaking newline framing", async () => {
+    const t = await started(1024);
+    t.socket.emit("data", JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" }) + "\n");
+    expect(t.messages).toEqual([{ jsonrpc: "2.0", id: 9, method: "ping" }]);
+    expect(t.errors).toHaveLength(0);
+  });
+
+  it("resolves close() when the socket emits close without invoking end callback", async () => {
+    const socket = new FakeSocket();
+    socket.end = () => {
+      queueMicrotask(() => socket.emit("close"));
+      return socket;
+    };
+    const transport = new SocketTransport(socket as unknown as Socket);
+    let closed = 0;
+    transport.onclose = () => closed++;
+    await transport.start();
+    await transport.close();
+    expect(closed).toBe(1);
+  });
+
+  it("does not throw when onclose throws or socket emits error after _closeWithError", async () => {
+    const socket = new FakeSocket();
+    const transport = new SocketTransport(socket as unknown as Socket, { maxMessageBytes: 10 });
+    transport.onclose = () => {
+      throw new Error("close listener failed");
+    };
+    await transport.start();
+    expect(() => socket.emit("data", Buffer.alloc(20, 0x61))).not.toThrow();
+    expect(() => socket.emit("error", new Error("late ECONNRESET"))).not.toThrow();
+  });
 });

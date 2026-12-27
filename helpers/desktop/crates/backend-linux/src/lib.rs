@@ -15,6 +15,7 @@
 //! posting input.
 
 pub mod atspi;
+mod bus;
 pub mod capture;
 pub mod keysym;
 pub mod proc;

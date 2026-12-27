@@ -4,8 +4,9 @@
 // behavior-identical.
 
 import { extname, join, sep } from "node:path";
-import { mkdirSync, statSync, readdirSync, writeFileSync } from "node:fs";
+import { statSync, readdirSync } from "node:fs";
 import { toDiskName } from "../util/filename-chars.js";
+import { ensurePrivateDir, writePrivateFile } from "../util/private-write.js";
 
 import { rewriteHtmlWithin } from "../util/rewrite-refs.js";
 
@@ -133,9 +134,9 @@ export function writeStreamedAsset(
   const subdir = subdirForKind(res.kind);
   const dir = join(assetsRoot, subdir);
   // workspace-rooted: under $BROWX_WORKSPACE (resolveWorkspaceWritePath).
-  mkdirSync(dir, { recursive: true });
+  ensurePrivateDir(dir);
   const filename = assetFilename(res.url, res.kind, r.contentType ?? "");
-  writeFileSync(join(dir, filename), Buffer.from(r.base64, "base64"));
+  writePrivateFile(join(dir, filename), Buffer.from(r.base64, "base64"));
   return { rawRef: res.rawRef, replacement: `assets/${subdir}/${filename}` };
 }
 

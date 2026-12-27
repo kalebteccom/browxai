@@ -167,6 +167,14 @@ describe("serializePanels and readPanels", () => {
     expect(readPanels("{}").refused[0]?.errors[0]).toContain("array");
     expect(readPanels("[").refused[0]?.errors[0]).toContain("not valid JSON");
   });
+
+  it("refuses an oversized embedded panel slot before parsing it", () => {
+    const cap = PANEL_LOAD_LIMITS.panels * PANEL_LOAD_LIMITS.manifestTextBytes;
+    const huge = `[${" ".repeat(cap)}]`;
+    const set = readPanels(huge);
+    expect(set.panels).toEqual([]);
+    expect(set.refused[0]?.errors[0]).toContain(`over the ${cap} byte limit`);
+  });
 });
 
 describe("embedPanels", () => {

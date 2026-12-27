@@ -8,6 +8,7 @@
 //
 // A session with no guard (a simulator, an emulator) passes through untouched.
 
+import type { RefusalCode } from "../util/refusal-code.js";
 import { confirmNativeDeviceApp } from "../policy/confirm.js";
 import type { NativeAppVerb, NativeSessionHandle } from "../engine/native-types.js";
 import { jsonResult, type TextResponse } from "./json-result.js";
@@ -53,6 +54,7 @@ export async function holdNativeApp(
         ok: false,
         action: { type: tool },
         error: `policy: ${answer.reason}`,
+        refusalCode: "confirm-denied" satisfies RefusalCode,
         hint: HINT,
       }),
     };

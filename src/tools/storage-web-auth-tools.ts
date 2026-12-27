@@ -1,4 +1,5 @@
 import { fileWriteGate } from "./file-write-gate.js";
+import { attachedStorageRefusal } from "./byob-storage-guard.js";
 import { withDeadline } from "../util/deadline.js";
 import {
   injectStorageState,
@@ -18,7 +19,7 @@ import type {
   ActionHost,
   ServerServicesHost,
 } from "./host.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywright, requirePlaywrightPage } from "../engine/index.js";
 
 /**
  * Web-storage + named-auth-state tools: the localStorage / sessionStorage CRUD
@@ -244,7 +245,7 @@ export function registerStorageWebAuthTools(
       try {
         const e = await entryFor(session);
         const r = await withDeadline(
-          authSave(requirePage(e.session).context(), workspace.root, name),
+          authSave(requirePlaywright(e.session).context, workspace.root, name),
           cfgActionTimeout(),
           "auth_save",
         );
@@ -255,10 +256,18 @@ export function registerStorageWebAuthTools(
     },
   );
 
+  const authLoadRefusal = (e: { id: string; mode: string }) =>
+    attachedStorageRefusal(
+      "auth_load",
+      e,
+      "It replaces every cookie, localStorage, and IndexedDB entry in the shared browser context.",
+    );
+
   register(
     "auth_load",
     {
       capability: "action",
+      byobPrecheck: (_args, e) => authLoadRefusal(e),
       description:
         'Load a named storage-state slot (saved with `auth_save`) and apply it to an existing session, replacing the context\'s cookies, localStorage and IndexedDB, the same as `inject_storage_state({mode:"replace"})`. To seed a new session at creation, prefer `open_session({authState:"<name>"})`, which skips the clear-then-replace step. An unknown name errors: check `auth_list`.',
       inputSchema: {
@@ -271,11 +280,18 @@ export function registerStorageWebAuthTools(
       if (g) return g;
       try {
         const e = await entryFor(session);
+        const ref = authLoadRefusal(e);
+        if (ref) return ref;
         const blob = authLoad(workspace.root, name);
         const r = await withDeadline(
-          injectStorageState(requirePage(e.session).context(), requirePage(e.session), blob, {
-            mode: "replace",
-          }),
+          injectStorageState(
+            requirePlaywright(e.session).context,
+            requirePlaywrightPage(e.session),
+            blob,
+            {
+              mode: "replace",
+            },
+          ),
           cfgActionTimeout(),
           "auth_load",
         );

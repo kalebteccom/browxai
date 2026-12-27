@@ -80,12 +80,16 @@ function errorPosition(text: string, error: unknown): string | undefined {
   return `line ${line} column ${column}`;
 }
 
+function stripProto(key: string, value: unknown): unknown {
+  return key === "__proto__" ? undefined : value;
+}
+
 /** Parse the text as one JSON object. A blank text is an empty object. */
 export function parseArgsObject(text: string): Parsed<Record<string, unknown>> {
   if (text.trim() === "") return { ok: true, value: {} };
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(text, stripProto);
   } catch (error) {
     const at = errorPosition(text, error);
     return {

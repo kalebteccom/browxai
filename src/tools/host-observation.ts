@@ -11,7 +11,7 @@ import {
 import { recordableArgs } from "../replay/call-args.js";
 import type { ToolResponse } from "./host.js";
 import { jsonResult } from "./json-result.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywrightPage } from "../engine/index.js";
 
 /** The createServer locals the post-dispatch observation closures close over.
  *  A narrow slice of `HostDeps` — only the two stores the noters read: the
@@ -131,7 +131,7 @@ export function buildObservation(deps: ObservationDeps): Observation {
     // wedged — stamp the response as before.
     let aliveByProbe = false;
     try {
-      const page = requirePage(entry.session);
+      const page = requirePlaywrightPage(entry.session);
       await withDeadline(
         page.evaluate(() => 1),
         1_000,

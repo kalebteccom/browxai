@@ -15,7 +15,9 @@ import { DeadlineError, withDeadline } from "../util/deadline.js";
 import { capEventName, EndpointUrls } from "../util/endpoint-urls.js";
 import { capFramePayload, type CappedPayload } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
+import type { AssetStore } from "./artifact.js";
 import type { ReplayLog } from "./log.js";
+import type { BodyAssetTarget } from "./net-fields.js";
 import type { CaptureTier } from "./schema.js";
 import {
   netFailedEvent,
@@ -114,6 +116,7 @@ export async function attachReplayNetwork(
   ctx: SourceContext,
   rlog: ReplayLog,
   tier: CaptureTier,
+  assets?: AssetStore,
 ): Promise<NetworkTapHandle | undefined> {
   try {
     await cdp.send("Network.enable");
@@ -130,7 +133,7 @@ export async function attachReplayNetwork(
     ctx,
     rlog,
     bodies,
-    tier === "reexecutable" ? pendingBodyFetches : null,
+    tier === "reexecutable" ? { pending: pendingBodyFetches, assets } : null,
   );
   const detachWs = attachWs(cdp, ctx, rlog);
   return {
@@ -143,13 +146,18 @@ export async function attachReplayNetwork(
   };
 }
 
+function isLogCapTripped(rlog: ReplayLog): boolean {
+  const tr = rlog.truncated;
+  return tr !== undefined && tr.reason !== "backpressure";
+}
+
 function attachHttp(
   cdp: CDPSession,
   ctx: SourceContext,
   rlog: ReplayLog,
   bodies: BodyFetches,
   /** Null when the tier records no bodies. */
-  pendingBodyFetches: Set<Promise<void>> | null,
+  bodyCapture: { pending: Set<Promise<void>>; assets?: AssetStore } | null,
 ): () => void {
   const onRequest = (payload: unknown): void => {
     rlog.append(netRequestEvent(ctx, payload as CdpRequestWillBeSent));
@@ -160,7 +168,7 @@ function attachHttp(
     // otherwise `net/response` is timestamp-skewed from its own `net/request`
     // and the player renders responses out of order relative to requests.
     const wallMs = Date.now();
-    if (!pendingBodyFetches) {
+    if (!bodyCapture || isLogCapTripped(rlog)) {
       rlog.append(netResponseEvent(ctx, e, { wallMs }));
       return;
     }
@@ -169,14 +177,23 @@ function attachHttp(
     const p: Promise<void> = bodies
       .fetch(e.requestId)
       .then((body) => {
-        const opts: { body?: string; wallMs: number } = { wallMs };
+        let stagedBytes: Buffer | undefined;
+        const opts: { body?: string; wallMs: number; assets?: BodyAssetTarget } = { wallMs };
         if (body !== undefined) opts.body = body;
-        rlog.append(netResponseEvent(ctx, e, opts));
+        if (bodyCapture.assets) {
+          opts.assets = (bytes) => {
+            stagedBytes = bytes;
+          };
+        }
+        const ev = netResponseEvent(ctx, e, opts);
+        if (rlog.append(ev) !== false && stagedBytes && bodyCapture.assets) {
+          bodyCapture.assets.add(stagedBytes);
+        }
       })
       .finally(() => {
-        pendingBodyFetches.delete(p);
+        bodyCapture.pending.delete(p);
       });
-    pendingBodyFetches.add(p);
+    bodyCapture.pending.add(p);
   };
   const onFailed = (payload: unknown): void => {
     rlog.append(netFailedEvent(ctx, payload as CdpLoadingFailed));
@@ -223,6 +240,7 @@ function attachWs(cdp: CDPSession, ctx: SourceContext, rlog: ReplayLog): () => v
       const capped = trunc(e.response.payloadData ?? "");
       rlog.append(
         wsFrameEvent(ctx, {
+          requestId: e.requestId,
           url: urls.of(e.requestId),
           dir,
           kind: "ws",
@@ -236,6 +254,7 @@ function attachWs(cdp: CDPSession, ctx: SourceContext, rlog: ReplayLog): () => v
     const capped = trunc(e.data ?? "");
     rlog.append(
       wsFrameEvent(ctx, {
+        requestId: e.requestId,
         url: urls.of(e.requestId),
         dir: "recv",
         kind: "sse",

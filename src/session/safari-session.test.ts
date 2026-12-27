@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { buildSafariSession } from "./safari-session.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywright, requirePlaywrightPage } from "../engine/index.js";
 import { openIncognitoSession } from "./incognito.js";
 import { openByobSession } from "./byob.js";
 import type { SafariSessionHandle } from "../engine/index.js";
@@ -24,16 +24,17 @@ function fakeHandle(): { handle: SafariSessionHandle; closed: () => boolean } {
 }
 
 describe("buildSafariSession", () => {
-  it("requirePage refuses with the engine-naming message, not a Safari throw", () => {
+  it("requirePlaywright and requirePlaywrightPage refuse with the engine-naming message", () => {
     const { handle } = fakeHandle();
     const sess = buildSafariSession(handle);
-    // The replacement message is strictly better than the one it replaced: it
-    // names the engine, says it has no browser page, and
-    // lists the engines that have one. `replay/session.ts` catches it to fall
-    // back to an action-only archive, the same as before.
-    expect(() => requirePage(sess)).toThrow(/engine "safari" has no browser page/);
-    expect(() => requirePage(sess)).toThrow(/has no browser page/);
-    expect(() => requirePage(sess)).toThrow(/Use a chromium, firefox, webkit or android session/);
+    expect("page" in sess).toBe(false);
+    expect("playwright" in sess).toBe(false);
+    expect(() => requirePlaywright(sess)).toThrow(/engine "safari" has no browser page/);
+    expect(() => requirePlaywrightPage(sess)).toThrow(/engine "safari" has no browser page/);
+    expect(() => requirePlaywrightPage(sess)).toThrow(/has no browser page/);
+    expect(() => requirePlaywrightPage(sess)).toThrow(
+      /Use a chromium, firefox, webkit or android session/,
+    );
   });
 
   it("close() tears the handle down once (idempotent)", async () => {

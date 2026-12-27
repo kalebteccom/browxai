@@ -22,7 +22,7 @@ function entry(mode: "attached" | "persistent") {
   const detach = vi.fn(async () => undefined);
   const e = {
     mode,
-    session: { engine: "chromium", page: () => page },
+    session: { engine: "chromium", playwright: () => ({ page, context }) },
     console: { attach: () => consoleOff },
     bridge: {
       attach: async () => {
@@ -93,7 +93,7 @@ describe("eager ws-interactive installation", () => {
     const workersInstall = vi.fn(async () => undefined);
     const e = {
       mode: "incognito",
-      session: { engine: "chromium", page: () => page },
+      session: { engine: "chromium", playwright: () => ({ page, context }) },
       console: { attach: () => () => undefined },
       bridge: { attach: async () => undefined, detach: async () => undefined },
       dialog: { current: () => ({ mode: "dismiss" }) },

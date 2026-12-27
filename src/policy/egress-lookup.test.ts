@@ -200,4 +200,23 @@ describe("Limiter", () => {
     await limiter.run("d", async () => void ran.push("d"));
     expect(ran).toEqual(["a", "d"]);
   });
+
+  it("maps null or undefined DNS rejections to LookupFailed instead of TypeError", async () => {
+    const lookup = egressLookup({
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- intentional non-Error rejection test
+      resolve: () => Promise.reject(null),
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- intentional non-Error rejection test
+      fallback: () => Promise.reject(undefined),
+      hostsFile: noHosts,
+    });
+    await expect(lookup("bad.example")).rejects.toBeInstanceOf(LookupFailed);
+  });
+
+  it("normalizes case and trailing dots for cache hits", async () => {
+    const resolve = vi.fn(async () => ["93.184.216.34"]);
+    const lookup = egressLookup({ resolve, hostsFile: noHosts });
+    await lookup("Example.COM.");
+    await lookup("example.com");
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
 });

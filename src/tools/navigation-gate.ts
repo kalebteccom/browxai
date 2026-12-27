@@ -10,9 +10,10 @@
 // the browser is asked, and `checkLanding` after, with the refusals the
 // browser-side guard recorded while the tool ran.
 
+import type { RefusalCode } from "../util/refusal-code.js";
 import { fileURLToPath } from "node:url";
 import { confirmLanding } from "../policy/confirm.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywrightPage } from "../engine/index.js";
 import { classifyNavigationUrl } from "../policy/navigation-scheme.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 import { resolveWorkspaceReadPath } from "../util/workspace.js";
@@ -75,6 +76,7 @@ function schemeRefusal(tool: string, error: string, scheme: string, where: strin
     ok: false,
     action: { type: tool },
     error: `navigation-scheme: ${error}${where}`,
+    refusalCode: "navigation-scheme" satisfies RefusalCode,
     scheme,
     hint: EXTRA_SCHEMES_HINT,
   });
@@ -148,14 +150,15 @@ export function navigationRefusal(
 /** The session's Playwright page, or null on an engine that has none. */
 function pageOf(e: SessionEntry): object | null {
   try {
-    return requirePage(e.session);
+    return requirePlaywrightPage(e.session);
   } catch {
     return null;
   }
 }
 
 function egressRefusal(tool: string, line: string): ToolResponse {
-  return jsonResult({ ok: false, action: { type: tool }, error: line });
+  const refusalCode: RefusalCode = "egress";
+  return jsonResult({ ok: false, action: { type: tool }, error: line, refusalCode });
 }
 
 /** Refusal content when the egress guard refuses the URL a navigation tool is

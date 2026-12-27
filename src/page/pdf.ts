@@ -23,10 +23,11 @@
 // Playwright (see `assertPdfSupported`).
 
 import { randomBytes } from "node:crypto";
-import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { renameSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import type { Page } from "playwright-core";
-import { resolveWorkspaceWritePath } from "../session/storage.js";
+import { resolveWorkspaceWriteFilePath } from "../util/workspace.js";
+import { writePrivateFile, ensurePrivateParent } from "../util/private-write.js";
 import { withHumanControlHidden } from "../helper/human-control.js";
 import type {
   PdfFormat,
@@ -119,7 +120,7 @@ export async function pdfSave(
   }
 
   const relPath = args.path ?? defaultPdfPath(sessionId);
-  const resolved = resolveWorkspaceWritePath(workspaceRoot, relPath, "pdf_save");
+  const resolved = resolveWorkspaceWriteFilePath(workspaceRoot, relPath, "pdf_save");
 
   const raw: unknown = await withHumanControlHidden(page, (p) =>
     p.pdf({
@@ -151,13 +152,13 @@ export async function pdfSave(
   // clobbers or deletes a pre-existing file at `resolved`.
   const dir = dirname(resolved);
   // workspace-rooted: under $BROWX_WORKSPACE (resolveWorkspaceWritePath).
-  mkdirSync(dir, { recursive: true });
+  ensurePrivateParent(dir);
   const tmpPath = join(
     dir,
     `.${basename(resolved)}.${process.pid}-${randomBytes(6).toString("hex")}.tmp`,
   );
   try {
-    writeFileSync(tmpPath, buf);
+    writePrivateFile(tmpPath, buf);
     renameSync(tmpPath, resolved);
   } catch (err) {
     try {

@@ -1,4 +1,4 @@
-import { requireCdp, requirePage } from "../engine/index.js";
+import { requireCdp, requirePlaywrightPage } from "../engine/index.js";
 import { capabilityMissing } from "../util/capabilities.js";
 import { withDeadline } from "../util/deadline.js";
 import { estimateTokens } from "../util/tokens.js";
@@ -19,7 +19,7 @@ import type { SecretRegistry } from "../util/secrets.js";
 import { errorResultWithEstimate, jsonResult } from "./json-result.js";
 import { withHumanControlHidden } from "../helper/human-control.js";
 
-type CapturePage = ReturnType<typeof requirePage>;
+type CapturePage = ReturnType<typeof requirePlaywrightPage>;
 type CaptureCdp = ReturnType<typeof requireCdp>;
 type OnTrigger = "navigation" | "console-error" | "network-mutation" | "dialog";
 
@@ -331,7 +331,7 @@ export function registerReadObserveCaptureTools(
       if (g) return g;
       try {
         const e = await entryFor(args.session);
-        const page = requirePage(e.session);
+        const page = requirePlaywrightPage(e.session);
         const fmt: "png" | "jpeg" = args.format ?? "png";
         const { MAX_DURATION_MS, defaultScheduleDir, runSchedule } =
           await import("../page/screenshot-schedule.js");
@@ -417,7 +417,7 @@ export function registerReadObserveCaptureTools(
       if (g) return g;
       try {
         const e = await entryFor(args.session);
-        const page = requirePage(e.session);
+        const page = requirePlaywrightPage(e.session);
         const cdp = args.trigger === "network-mutation" ? requireCdp(e.session) : null;
         const fmt: "png" | "jpeg" = args.format ?? "png";
         const { defaultOnDir, runScreenshotOn } = await import("../page/screenshot-on.js");

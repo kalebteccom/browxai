@@ -36,7 +36,7 @@ import { textCutFor } from "../util/frame-cap.js";
 import { SecretRegistry } from "../util/secrets.js";
 import type { Workspace } from "../util/workspace.js";
 import { readArtifact, zipRead } from "./artifact.js";
-import { activeNativeReplayFor, secretTypedAlias } from "./native-capture.js";
+import { activeNativeReplayFor, extractTouchPayload, secretTypedAlias } from "./native-capture.js";
 import {
   compactNativeTree,
   KeyframeRing,
@@ -927,5 +927,23 @@ describe("ReplaySession on native mobile and desktop sessions", () => {
     const art = await readArtifact(ws.workspace.root, ended.path);
     expect(art.manifest.videoTotalGapMs).toBe(12);
     expect(art.manifest.counts["capture/segment"]).toBe(1);
+  });
+});
+
+describe("native/touch payload", () => {
+  const from = { x: 1, y: 2 };
+  const to = { x: 30, y: 40 };
+
+  it("records both ends of a drag between coords targets", () => {
+    const args = { from: { coords: from }, to: { coords: to } };
+    expect(extractTouchPayload("drag", args)).toEqual({ kind: "drag", point: from, to });
+  });
+
+  it("records both ends of a swipe given as bare points", () => {
+    expect(extractTouchPayload("gesture_swipe", { from, to })).toEqual({
+      kind: "gesture_swipe",
+      point: from,
+      to,
+    });
   });
 });

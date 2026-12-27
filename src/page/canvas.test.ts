@@ -202,6 +202,33 @@ describe("validateGestureChain (caps, floors, refusals)", () => {
   });
 });
 
+describe("runGestureChain: a step that fails with the button down", () => {
+  it("moves back to the last point reached before the release", async () => {
+    const log: string[] = [];
+    const page: GestureChainPage = {
+      mouse: {
+        down: async () => void log.push("down"),
+        up: async () => void log.push("up"),
+        move: async (x, y) => {
+          if (x === 30) throw new Error("move failed");
+          log.push(`move:${x},${y}`);
+        },
+        wheel: async () => undefined,
+      },
+    };
+    await expect(
+      runGestureChain(page, {
+        steps: [
+          { kind: "down", x: 10, y: 20 },
+          { kind: "move", x: 30, y: 40 },
+          { kind: "up", x: 30, y: 40 },
+        ],
+      }),
+    ).rejects.toThrow(/^move failed/);
+    expect(log).toEqual(["move:10,20", "down", "move:10,20", "up"]);
+  });
+});
+
 describe("runGestureChain (executes against a stubbed mouse)", () => {
   function makeStubPage(): {
     page: GestureChainPage;

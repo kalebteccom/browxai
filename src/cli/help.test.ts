@@ -74,20 +74,25 @@ describe("subcommand usage registry", () => {
       "bridge",
       "call",
       "chrome",
+      "compile",
       "desktop",
       "doctor",
       "init",
       "plugin",
+      "replay",
+      "run",
       "runtime",
       "serve",
       "setup",
       "tools",
+      "validate",
     ]);
     expect(usageFor("plugin")).toBeUndefined();
     expect(commandFor("plugin")).toBeDefined();
     for (const name of [
       "at-rest",
       "chrome",
+      "compile",
       "desktop",
       "doctor",
       "init",
@@ -95,8 +100,11 @@ describe("subcommand usage registry", () => {
       "tools",
       "call",
       "bridge",
+      "replay",
+      "run",
       "runtime",
       "setup",
+      "validate",
     ]) {
       expect(usageFor(name), name).toMatch(new RegExp(`^usage: browxai ${name}\\b`));
     }
@@ -122,6 +130,34 @@ describe("subcommand usage registry", () => {
     expect(usageFor("serve")).toContain("--socket");
     expect(usageFor("init")).toContain("--no-write-user-config");
     for (const flag of ["--socket", "--json"]) expect(usageFor("tools"), flag).toContain(flag);
+    for (const flag of ["--target", "--out", "--force", "--strict-stability", "--json"]) {
+      expect(usageFor("compile"), flag).toContain(flag);
+    }
+    for (const flag of [
+      "--param",
+      "--params-json",
+      "--session",
+      "--socket",
+      "--timeout",
+      "--strict-stability",
+      "--dry-run",
+      "--json",
+    ]) {
+      expect(usageFor("run"), flag).toContain(flag);
+    }
+    for (const flag of ["--strict", "--json", "--max-age-days", "--now"]) {
+      expect(usageFor("validate"), flag).toContain(flag);
+    }
+    for (const flag of [
+      "--json",
+      "--require-reexecutable",
+      "--fail-on-divergence",
+      "--fail-on-flake",
+    ]) {
+      expect(usageFor("replay"), flag).toContain(flag);
+    }
+    expect(usageFor("replay")).toContain("browxai replay diff");
+    expect(usageFor("replay")).toContain("browxai replay flake");
     for (const flag of [
       "--args-file",
       "--socket",

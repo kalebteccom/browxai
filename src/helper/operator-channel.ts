@@ -27,30 +27,12 @@
 import { randomBytes } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { log } from "../util/logging.js";
-import { PACKAGE_VERSION } from "../util/version.js";
 import { bindOperatorStream, openOperatorTransport } from "./operator-dial.js";
-import {
-  capabilityMissing,
-  withStartTimeCapability,
-  type CapabilityConfig,
-} from "../util/capabilities.js";
+import { withStartTimeCapability, type CapabilityConfig } from "../util/capabilities.js";
 import { MAX_UNFLUSHED_BYTES } from "./operator-view.js";
 import { ViewHub, type LiveViewRegistry, type ViewSink } from "./operator-view-hub.js";
+import type { OperatorAsk, PromptClass } from "./operator-frames.js";
 import {
-  classOf,
-  dedupeKey,
-  requestFrame,
-  type OperatorAsk,
-  type PromptClass,
-} from "./operator-frames.js";
-import {
-  MAX_FRAME_BYTES,
-  MIN_TOKEN_LENGTH,
-  OPERATOR_PROTOCOL_VERSION,
-  checkOperatorSocket,
-  handshakeProof,
-  proofMatches,
-  takeOperatorEnv,
   OPERATOR_CLOSED,
   OPERATOR_FULL,
   operatorTimedOut,
@@ -60,8 +42,6 @@ import {
   DESKTOP_PROMPT_V2_FEATURE,
   handleOperatorAnswer,
   hasPendingRoom,
-  operatorChannelWanted,
-  operatorCombinationWarnings,
   parseReadyFeatures,
   reconcilePendingOnReady,
   type OperatorAnswer,
@@ -75,6 +55,23 @@ import {
   type OperatorDesktopListsHandler,
   type OperatorDesktopOpenNotice,
 } from "./operator-desktop-frames.js";
+import {
+  BACKOFF_MAX_MS,
+  BACKOFF_START_MS,
+  HANDSHAKE_TIMEOUT_MS,
+  buildHelloFrame,
+  buildOperatorRequest,
+  consumeOperatorChunk,
+  encodeOperatorFrame,
+  failPendingClosed,
+  isViewControlType,
+  joinOperatorAsk,
+  parseOperatorFrameLine,
+  probeSocketForDial,
+  validateOperatorChannelStartup,
+  verifyWelcomeAndBuildAuth,
+  viewDisabledReply,
+} from "./operator-channel-helpers.js";
 
 export type {
   OperatorDecision,
@@ -126,18 +123,13 @@ export interface OperatorChannel {
 
 type State = "down" | "hello" | "auth" | "ready" | "closed";
 
-const HANDSHAKE_TIMEOUT_MS = 5_000;
-const BACKOFF_START_MS = 250;
-const BACKOFF_MAX_MS = 5_000;
-
 class OperatorLink implements OperatorChannel {
   readonly #path: string;
   readonly #token: string;
   #state: State = "down";
   #sock: Duplex | null = null;
-  #buf = "";
+  #rx = { buf: "" };
   #helloNonce = "";
-  #daemonNonce = "";
   #retry: NodeJS.Timeout | null = null;
   #handshake: NodeJS.Timeout | null = null;
   #backoff = BACKOFF_START_MS;
@@ -197,15 +189,11 @@ class OperatorLink implements OperatorChannel {
     if (this.#state === "closed") {
       return Promise.reject(new Error(OPERATOR_CLOSED));
     }
-    const id = `req_${randomBytes(16).toString("hex")}`;
-    const { frame, rules } = requestFrame(id, req, Date.now());
-    if (Buffer.byteLength(JSON.stringify(frame)) > MAX_FRAME_BYTES) {
-      return Promise.reject(new Error("operator-channel: the request is too large to send"));
-    }
-    const cls = classOf(req.prompt);
-    const key = dedupeKey(cls, frame);
+    const built = buildOperatorRequest(req, Date.now());
+    if (!built.ok) return Promise.reject(built.error);
+    const { id, cls, key, frame, rules } = built;
     const same = key === null ? undefined : this.#pageAsks.get(key);
-    if (same) return this.#join(same, signal);
+    if (same) return joinOperatorAsk(same, signal);
     if (!hasPendingRoom(this.#pending, cls, String(frame.session))) {
       return Promise.reject(new Error(OPERATOR_FULL));
     }
@@ -216,25 +204,6 @@ class OperatorLink implements OperatorChannel {
       answer.then(drop, drop);
     }
     return answer;
-  }
-
-  /** A repeat of a page prompt already out waits on the same answer. */
-  #join(first: Promise<OperatorAnswer>, signal?: AbortSignal): Promise<OperatorAnswer> {
-    return new Promise<OperatorAnswer>((resolve, reject) => {
-      const onAbort = (): void => reject(new Error("bridge detached"));
-      if (signal?.aborted) return onAbort();
-      signal?.addEventListener("abort", onAbort, { once: true });
-      first.then(
-        (a) => {
-          signal?.removeEventListener("abort", onAbort);
-          resolve(a);
-        },
-        (e: Error) => {
-          signal?.removeEventListener("abort", onAbort);
-          reject(e);
-        },
-      );
-    });
   }
 
   #enqueue(
@@ -286,28 +255,16 @@ class OperatorLink implements OperatorChannel {
     this.#clearTimers();
     this.#sock?.destroy();
     this.#sock = null;
-    for (const p of [...this.#pending.values()]) {
-      p.settle({ error: new Error(OPERATOR_CLOSED) });
-    }
+    failPendingClosed(this.#pending);
   }
 
   // ---------- connection ----------
 
   #connect(): void {
     if (this.#state === "closed") return;
-    const check = checkOperatorSocket(this.#path);
-    if (check.state === "unsafe") {
-      // The directory or socket is not what the daemon is expected to make. Do
-      // not connect to it. Pending requests keep waiting and are denied at their
-      // timeouts, and a later retry connects once the daemon has made it right.
-      if (this.#lastUnsafe !== check.reason) {
-        log.error(`operator channel is not connecting: ${check.reason}`);
-        this.#lastUnsafe = check.reason;
-      }
-      return this.#scheduleRetry();
-    }
-    this.#lastUnsafe = "";
-    if (check.state === "missing") return this.#scheduleRetry();
+    const probe = probeSocketForDial(this.#path, this.#lastUnsafe);
+    this.#lastUnsafe = probe.lastUnsafe;
+    if (!probe.ready) return this.#scheduleRetry();
     openOperatorTransport(this.#path, undefined, {
       isClosed: () => this.#state === "closed",
       onConnected: (stream, alreadyConnected) => this.#attachStream(stream, alreadyConnected),
@@ -321,17 +278,11 @@ class OperatorLink implements OperatorChannel {
   #attachStream(sock: Duplex, alreadyConnected: boolean): void {
     this.#sock = sock;
     this.#state = "hello";
-    this.#buf = "";
+    this.#rx = { buf: "" };
     this.#helloNonce = randomBytes(16).toString("hex");
     this.#handshake = setTimeout(() => sock.destroy(), HANDSHAKE_TIMEOUT_MS);
     bindOperatorStream(sock, alreadyConnected, {
-      onReadyToHello: () =>
-        this.#send({
-          type: "hello",
-          nonce: this.#helloNonce,
-          browxai: PACKAGE_VERSION,
-          pid: process.pid,
-        }),
+      onReadyToHello: () => this.#send(buildHelloFrame(this.#helloNonce)),
       onData: (chunk) => this.#onData(sock, chunk),
       onError: (e) => {
         if (this.#sock === sock) log.warn("operator channel connection error", { code: e.code });
@@ -374,75 +325,50 @@ class OperatorLink implements OperatorChannel {
   #send(frame: Record<string, unknown>): void {
     const sock = this.#sock;
     if (!sock || sock.destroyed) return;
-    const line = JSON.stringify({ v: OPERATOR_PROTOCOL_VERSION, ...frame });
-    // The receiver drops a connection on an oversized line, so one that big
-    // never goes out: it would loop through redial and resend.
-    if (Buffer.byteLength(line) > MAX_FRAME_BYTES) return;
-    sock.write(line + "\n");
+    const wire = encodeOperatorFrame(frame);
+    if (wire !== null) sock.write(wire);
   }
 
   // ---------- inbound ----------
 
   #onData(sock: Duplex, chunk: string): void {
     if (this.#sock !== sock) return;
-    this.#buf += chunk;
-    let nl = this.#buf.indexOf("\n");
-    while (nl >= 0 && this.#sock === sock) {
-      const line = this.#buf.slice(0, nl);
-      this.#buf = this.#buf.slice(nl + 1);
-      if (line.length > MAX_FRAME_BYTES) return void sock.destroy();
+    const status = consumeOperatorChunk(this.#rx, chunk, (line) => {
       this.#onLine(sock, line);
-      nl = this.#buf.indexOf("\n");
-    }
-    if (this.#buf.length > MAX_FRAME_BYTES) sock.destroy();
+      return this.#sock === sock;
+    });
+    if (status === "overflow") sock.destroy();
   }
 
   #onLine(sock: Duplex, line: string): void {
-    let frame: unknown;
-    try {
-      frame = JSON.parse(line);
-    } catch {
-      return;
-    }
-    if (typeof frame !== "object" || frame === null || Array.isArray(frame)) return;
-    const f = frame as Record<string, unknown>;
-    if (f.v !== OPERATOR_PROTOCOL_VERSION) return;
+    const f = parseOperatorFrameLine(line);
+    if (!f) return;
     if (this.#state === "hello") return this.#onWelcome(sock, f);
     if (this.#state === "auth") return this.#onReady(sock, f);
     if (this.#state !== "ready") return;
     if (f.type === "answer") return this.#onAnswer(f);
     if (f.type === "desktop-lists") return this.#onDesktopLists(f);
-    if (f.type === "view.start" || f.type === "view.stop" || f.type === "frame.ack") {
-      this.#onView(f);
-    }
+    if (isViewControlType(f.type)) this.#onView(f);
   }
 
   #onView(f: Record<string, unknown>): void {
     if (this.#views) return this.#views.handle(f);
     // Capability off: say so, so the daemon is not left waiting. Nothing starts.
-    if (f.type === "view.start") {
-      const session = typeof f.session === "string" ? { session: f.session.slice(0, 128) } : {};
-      this.#send({ type: "error", code: "view-disabled", ...session });
-    }
+    const reply = viewDisabledReply(f);
+    if (reply) this.#send(reply);
   }
 
   #onWelcome(sock: Duplex, f: Record<string, unknown>): void {
-    if (f.type !== "welcome" || typeof f.nonce !== "string" || f.nonce.length > 128) {
-      return void sock.destroy();
-    }
-    const expected = handshakeProof(this.#token, "daemon", this.#helloNonce, f.nonce);
-    if (!proofMatches(expected, f.proof)) {
+    const checked = verifyWelcomeAndBuildAuth(this.#token, this.#helloNonce, f);
+    if (checked.kind === "malformed") return void sock.destroy();
+    if (checked.kind === "auth-failed") {
       // A listener that does not know the token holds the socket. Do not retry:
       // pending requests are denied now.
       log.error("operator channel closed: the daemon failed authentication");
       return this.close();
     }
-    this.#daemonNonce = f.nonce;
     this.#state = "auth";
-    this.#send({
-      type: "auth",
-      proof: handshakeProof(this.#token, "browxai", this.#helloNonce, this.#daemonNonce),
-    });
+    this.#send(checked.authFrame);
   }
 
   #onReady(sock: Duplex, f: Record<string, unknown>): void {
@@ -484,53 +410,9 @@ export function openOperatorChannel(
   env: NodeJS.ProcessEnv = process.env,
   sources?: OperatorChannelSources,
 ): OperatorChannel | null {
-  const { socketPath, token } = takeOperatorEnv(env);
-  const liveView = !capabilityMissing("live-view", caps);
-  const wanted = operatorChannelWanted(caps, !!socketPath && !!token, sources);
-  if (liveView && !wanted) {
-    // Frames go only to the daemon, and the daemon is on the operator channel.
-    throw new Error(
-      "live-view: refusing to start: the live-view capability needs operator-channel, because frames go only to the daemon on its socket",
-    );
-  }
-  if (!wanted) {
-    if (socketPath || token) {
-      log.warn(
-        "BROWX_OPERATOR_SOCKET or BROWX_OPERATOR_TOKEN is set but the operator-channel capability is off; the channel stays closed and DevTools stays the answer path. Add operator-channel to BROWX_CAPABILITIES to use it.",
-      );
-    }
-    return null;
-  }
-  if (capabilityMissing("operator-channel", caps)) {
-    log.info(
-      "operator-channel: BROWX_CAPABILITIES names it and the saved capabilities list leaves it out; the channel opens, because a saved list does not narrow a start-time safety channel",
-    );
-  }
-  if (!socketPath || !token) {
-    // The capability was asked for, so a channel that is not there would leave
-    // the operator believing prompts reach the daemon. Both variables are
-    // consumed by the first server in a process, so a second server in the same
-    // process lands here too.
-    throw new Error(
-      "operator-channel: refusing to start the channel: BROWX_OPERATOR_SOCKET and BROWX_OPERATOR_TOKEN must both be set (a server takes them from the environment once, so only the first server in a process can open the channel)",
-    );
-  }
-  if (token.length < MIN_TOKEN_LENGTH) {
-    throw new Error(
-      `operator-channel: refusing to start the channel: BROWX_OPERATOR_TOKEN is shorter than ${MIN_TOKEN_LENGTH} characters`,
-    );
-  }
-  const check = checkOperatorSocket(socketPath);
-  if (check.state === "unsafe") {
-    throw new Error(`operator-channel: refusing to start the channel: ${check.reason}`);
-  }
-  if (check.state === "missing") {
-    log.warn(
-      "the operator channel socket does not exist yet; retrying until the daemon creates it",
-    );
-  }
-  for (const w of operatorCombinationWarnings(caps)) log.warn(w);
-  const link = new OperatorLink(socketPath, token, liveView);
+  const startup = validateOperatorChannelStartup(caps, env, sources);
+  if (!startup) return null;
+  const link = new OperatorLink(startup.socketPath, startup.token, startup.liveView);
   link.start();
   return link;
 }

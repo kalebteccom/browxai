@@ -83,11 +83,22 @@ export function installArgs(udid: string, appPath: string): readonly string[] {
   return ["simctl", "install", udid, appPath];
 }
 
+function assertValidSimctlArg(value: string, label: string, code: string): void {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith("-")) {
+    throw new Error(
+      `${code}: invalid iOS Simulator ${label} "${value}" (must be non-empty and must not start with "-").`,
+    );
+  }
+}
+
 export function launchArgs(udid: string, bundleId: string): readonly string[] {
+  assertValidSimctlArg(bundleId, "bundleId", "native-launch-invalid-app");
   return ["simctl", "launch", udid, bundleId];
 }
 
 export function terminateArgs(udid: string, bundleId: string): readonly string[] {
+  assertValidSimctlArg(bundleId, "bundleId", "native-terminate-invalid-app");
   return ["simctl", "terminate", udid, bundleId];
 }
 
@@ -96,6 +107,7 @@ export function listAppsArgs(udid: string): readonly string[] {
 }
 
 export function openUrlArgs(udid: string, url: string): readonly string[] {
+  assertValidSimctlArg(url, "url", "native-openurl-invalid-url");
   return ["simctl", "openurl", udid, url];
 }
 

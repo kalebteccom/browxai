@@ -195,6 +195,52 @@ describe("AndroidPhoneDevice G8 keys", () => {
   });
 
   it.each([
+    ["session", { input: 4, inputsPerSecond: 100 }],
+    ["per-second", { input: 100, inputsPerSecond: 4 }],
+  ])("refuses a fill that does not fit the %s cap and spends nothing", async (_cap, limits) => {
+    const { phone, calls } = makePhone({ limits });
+    await phone.tap(1, 1);
+    await phone.tap(1, 1);
+    const sent = calls.length;
+    expect(() => phone.assertInputCapacity(3)).toThrow(/^android-device-rate-limit:/);
+    expect(calls).toHaveLength(sent);
+    await expect(phone.tap(1, 1)).resolves.toBeUndefined();
+  });
+
+  it("sends a field clear as one input action", async () => {
+    const { phone, calls } = makePhone({ limits: { input: 1 } });
+    await phone.keyEvent(["KEYCODE_DEL", "KEYCODE_DEL", "KEYCODE_FORWARD_DEL"]);
+    expect(calls.filter((argv) => argv.includes("keyevent"))).toHaveLength(1);
+  });
+
+  it("stops a long field clear when another app takes the foreground", async () => {
+    let sent = 0;
+    const { phone, setForeground } = makePhone({
+      limits: { input: 1 },
+      onText: (args) => {
+        if (!args.includes("keyevent")) return undefined;
+        sent += 1;
+        setForeground("com.bank.app/.Home");
+        return "";
+      },
+    });
+    await expectErrorCode(
+      phone.keyEvent(Array<string>(150).fill("KEYCODE_DEL")),
+      "android-device-foreground-not-allowed",
+    );
+    expect(sent).toBe(1);
+  });
+
+  it("refuses a key list holding a disallowed key before any adb call", async () => {
+    const { phone, calls } = makePhone();
+    await expectErrorCode(
+      phone.keyEvent(["KEYCODE_DEL", "KEYCODE_POWER"]),
+      "android-device-key-refused",
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
     "KEYCODE_POWER",
     "KEYCODE_SLEEP",
     "KEYCODE_WAKEUP",

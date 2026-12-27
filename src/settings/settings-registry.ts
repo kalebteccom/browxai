@@ -16,128 +16,75 @@ import {
   validateSettingValue,
   type SettingValidatorName,
 } from "./settings-validators.js";
+import {
+  HARD_LINE_RULES,
+  SETTING_GATES,
+  SETTING_KINDS,
+  SETTING_ON_INVALID,
+  SETTING_PANES,
+  SETTING_RESTARTS,
+  SETTING_STATUSES,
+  SETTING_TYPES,
+  TOP_LEVEL_FILE_KEYS,
+  WIDENS_SCALARS,
+  type HardLineRule,
+  type SettingDefault,
+  type SettingGate,
+  type SettingHardLine,
+  type SettingKind,
+  type SettingOnInvalid,
+  type SettingPane,
+  type SettingRestart,
+  type SettingSpec,
+  type SettingStatus,
+  type SettingType,
+  type SettingValueToken,
+  type SettingWidens,
+  type SettingsRegistry,
+  type TopLevelFileKey,
+} from "./settings-registry-types.js";
+import {
+  doesSettingChangeWiden,
+  evaluateSettingChange,
+  gateForSettingChange,
+  settingPaneDisplayName,
+  strictestGate,
+  type SettingChangeEvaluation,
+} from "./settings-registry-diff.js";
 
-export const SETTING_KINDS = [
-  "widening",
-  "narrowing",
-  "operational",
-  "path",
-  "secret-adjacent",
-  "secret",
-] as const;
-
-export const SETTING_TYPES = [
-  "bool",
-  "int",
-  "string",
-  "enum",
-  "list",
-  "path",
-  "bundleIdList",
-  "originList",
-  "schemeList",
-  "nameList",
-  "url",
-  "map",
-] as const;
-
-export const SETTING_GATES = ["none", "sheet", "owner"] as const;
-export const SETTING_ON_INVALID = ["fail-closed", "ignore", "strictest"] as const;
-export const SETTING_RESTARTS = ["daemon", "session", "helper"] as const;
-export const SETTING_STATUSES = ["settable", "hard-line", "not-app", "not-a-setting"] as const;
-export const HARD_LINE_RULES = ["H1", "H2", "H3", "H4", "H5", "H6", "H7"] as const;
-export const TOP_LEVEL_FILE_KEYS = [
-  "capabilities",
-  "desktopApps",
-  "desktopAlwaysAllow",
-  "desktopPermaban",
-  "desktopApp",
-  "axTreeApps",
-] as const;
-
-export const SETTING_PANES = [
-  "overview",
-  "permissions",
-  "capabilities",
-  "desktop-apps",
-  "approvals",
-  "sites",
-  "browser",
-  "attach",
-  "phones",
-  "credentials",
-  "storage",
-  "diagnostics",
-  "tools",
-  "mcp-clients",
-  "settings",
-  "advanced",
-] as const;
-
-export const WIDENS_SCALARS = [
-  "add",
-  "remove",
-  "up",
-  "down",
-  "true",
-  "false",
-  "set",
-  "none",
-] as const;
-
-export type SettingKind = (typeof SETTING_KINDS)[number];
-export type SettingType = (typeof SETTING_TYPES)[number];
-export type SettingGate = (typeof SETTING_GATES)[number];
-export type SettingOnInvalid = (typeof SETTING_ON_INVALID)[number];
-export type SettingRestart = (typeof SETTING_RESTARTS)[number];
-export type SettingStatus = (typeof SETTING_STATUSES)[number];
-export type HardLineRule = (typeof HARD_LINE_RULES)[number];
-export type TopLevelFileKey = (typeof TOP_LEVEL_FILE_KEYS)[number];
-export type SettingPane = (typeof SETTING_PANES)[number];
-export type SettingWidens = (typeof WIDENS_SCALARS)[number] | { order: string[] };
-export type SettingDefault = null | boolean | number | string | string[] | Record<string, never>;
-export type SettingValueToken = string | number;
-
-export interface SettingHardLine {
-  rule: HardLineRule;
-  reason: string;
-  showReadOnly: boolean;
-}
-
-export interface SettingSpec {
-  id: string;
-  env: string | null;
-  configKey: string | null;
-  fileKey: TopLevelFileKey | null;
-  kind: SettingKind[];
-  type: SettingType;
-  validator: SettingValidatorName | null;
-  default: SettingDefault;
-  widens: SettingWidens;
-  /** Item values whose widening direction is the reverse of `widens` (not items
-   *  that never widen). For example, `confirmRequired` widens on `remove`, so
-   *  its exceptions (`native_device_app`, `native_desktop_app`) widen on add. */
-  widensExceptions: string[];
-  /** When true, transitioning a non-empty list to empty widens because an empty
-   *  list removes the restriction (for example, `sites.allowedOrigins`). */
-  emptyWidens: boolean;
-  gate: SettingGate;
-  ownerValues: SettingValueToken[];
-  onInvalid: SettingOnInvalid | null;
-  restart: SettingRestart | null;
-  pane: SettingPane | null;
-  control: string | null;
-  title: string;
-  keywords: string[];
-  export: boolean;
-  status: SettingStatus;
-  hardLine: SettingHardLine | null;
-}
-
-export interface SettingsRegistry {
-  version: 1;
-  entries: SettingSpec[];
-}
+export {
+  HARD_LINE_RULES,
+  SETTING_GATES,
+  SETTING_KINDS,
+  SETTING_ON_INVALID,
+  SETTING_PANES,
+  SETTING_RESTARTS,
+  SETTING_STATUSES,
+  SETTING_TYPES,
+  TOP_LEVEL_FILE_KEYS,
+  WIDENS_SCALARS,
+  doesSettingChangeWiden,
+  evaluateSettingChange,
+  gateForSettingChange,
+  settingPaneDisplayName,
+  strictestGate,
+  type HardLineRule,
+  type SettingChangeEvaluation,
+  type SettingDefault,
+  type SettingGate,
+  type SettingHardLine,
+  type SettingKind,
+  type SettingOnInvalid,
+  type SettingPane,
+  type SettingRestart,
+  type SettingSpec,
+  type SettingStatus,
+  type SettingType,
+  type SettingValueToken,
+  type SettingWidens,
+  type SettingsRegistry,
+  type TopLevelFileKey,
+};
 
 const TOP_KEYS = ["version", "entries"] as const;
 const ENTRY_KEYS = [
@@ -449,9 +396,12 @@ export function validateSettingsRegistry(raw: unknown): string[] {
 }
 
 export class SettingsRegistryError extends Error {
-  constructor(readonly problems: readonly string[]) {
+  readonly problems: readonly string[];
+
+  constructor(problems: readonly string[]) {
     super(`invalid settings registry:\n${problems.join("\n")}`);
     this.name = "SettingsRegistryError";
+    this.problems = problems;
   }
 }
 
@@ -474,206 +424,4 @@ export function loadSettingsRegistry(
   path = join(dirname(fileURLToPath(import.meta.url)), "registry.json"),
 ): SettingsRegistry {
   return parseSettingsRegistry(readFileSync(path, "utf8"));
-}
-
-export interface SettingChangeEvaluation {
-  widens: boolean;
-  gate: SettingGate;
-  /** Specific widening values that matched `spec.ownerValues` (in `after` order). */
-  ownerItems: string[];
-}
-
-const GATE_STRENGTH: Record<SettingGate, number> = {
-  none: 0,
-  sheet: 1,
-  owner: 2,
-};
-
-/** Return the stricter of two setting gates (`owner > sheet > none`). */
-export function strictestGate(a: SettingGate, b: SettingGate): SettingGate {
-  return GATE_STRENGTH[a] >= GATE_STRENGTH[b] ? a : b;
-}
-
-const PANE_DISPLAY_NAMES: Record<SettingPane, string> = {
-  overview: "Overview",
-  permissions: "Permissions",
-  capabilities: "Capabilities",
-  "desktop-apps": "Desktop Apps",
-  approvals: "Approvals",
-  sites: "Sites",
-  browser: "Browser",
-  attach: "Attach",
-  phones: "Phones",
-  credentials: "Credentials",
-  storage: "Storage",
-  diagnostics: "Diagnostics",
-  tools: "Tools",
-  "mcp-clients": "MCP Clients",
-  settings: "Settings",
-  advanced: "Advanced",
-};
-
-/** Human-facing pane title used in batched owner authentication reasons. */
-export function settingPaneDisplayName(pane: SettingPane): string {
-  return PANE_DISPLAY_NAMES[pane];
-}
-
-function upgradeGate(base: SettingGate, hitsOwnerValue: boolean): SettingGate {
-  return hitsOwnerValue ? "owner" : base;
-}
-
-function asStringArray(v: unknown): string[] {
-  return Array.isArray(v) ? v.filter(isStr) : [];
-}
-
-function asOriginMap(v: unknown): Record<string, string[]> {
-  if (!isObj(v)) return {};
-  const out: Record<string, string[]> = {};
-  for (const [k, list] of Object.entries(v)) out[k] = asStringArray(list);
-  return out;
-}
-
-/** Classify whether changing `spec` from effective value `before` to `after`
- *  widens posture and which gate (`none`, `sheet`, `owner`) applies (RFC 0023
- *  sections 2.2 and 2.6).
- *
- *  - `widensExceptions` names items whose widening direction is the reverse of
- *    `widens` (e.g. `confirmRequired` widens on `remove`, except
- *    `native_device_app` and `native_desktop_app`, which widen on add).
- *  - `emptyWidens` marks list entries where an empty list removes the
- *    restriction (e.g. `sites.allowedOrigins`), so non-empty -> `[]` widens
- *    and `[]` -> non-empty narrows.
- *  - `bundleIdList` entries compare case-insensitively, matching macOS and the
- *    daemon's desktop identity rules. */
-export function evaluateSettingChange(
-  spec: SettingSpec,
-  before: unknown,
-  after: unknown,
-): SettingChangeEvaluation {
-  const { widens } = spec;
-  if (widens === "none" && !spec.emptyWidens && spec.widensExceptions.length === 0) {
-    return { widens: false, gate: "none", ownerItems: [] };
-  }
-
-  if (widens === "add" || widens === "remove") {
-    if (spec.type === "map") {
-      const prev = asOriginMap(before);
-      const next = asOriginMap(after);
-      let widened = false;
-      if (widens === "add") {
-        for (const [acct, origins] of Object.entries(next)) {
-          const prevSet = new Set(prev[acct] ?? []);
-          if (origins.some((o) => !prevSet.has(o))) {
-            widened = true;
-            break;
-          }
-        }
-      } else {
-        for (const [acct, origins] of Object.entries(prev)) {
-          const nextSet = new Set(next[acct] ?? []);
-          if (origins.some((o) => !nextSet.has(o))) {
-            widened = true;
-            break;
-          }
-        }
-      }
-      return { widens: widened, gate: widened ? spec.gate : "none", ownerItems: [] };
-    }
-
-    const prevList = asStringArray(before);
-    const nextList = asStringArray(after);
-    if (spec.emptyWidens) {
-      if (prevList.length === 0) return { widens: false, gate: "none", ownerItems: [] };
-      if (nextList.length === 0) return { widens: true, gate: spec.gate, ownerItems: [] };
-    }
-    const keyOf = (s: string): string => (spec.type === "bundleIdList" ? s.toLowerCase() : s);
-    const prevSet = new Set(prevList.map(keyOf));
-    const nextSet = new Set(nextList.map(keyOf));
-    const exceptions = new Set(spec.widensExceptions.map(keyOf));
-    const wideningItems: string[] = [];
-    const seenWidening = new Set<string>();
-    for (const item of nextList) {
-      const k = keyOf(item);
-      if (prevSet.has(k) || seenWidening.has(k)) continue;
-      if ((widens === "add" && !exceptions.has(k)) || (widens === "remove" && exceptions.has(k))) {
-        seenWidening.add(k);
-        wideningItems.push(item);
-      }
-    }
-    for (const item of prevList) {
-      const k = keyOf(item);
-      if (nextSet.has(k) || seenWidening.has(k)) continue;
-      if ((widens === "remove" && !exceptions.has(k)) || (widens === "add" && exceptions.has(k))) {
-        seenWidening.add(k);
-        wideningItems.push(item);
-      }
-    }
-    if (wideningItems.length === 0) return { widens: false, gate: "none", ownerItems: [] };
-    const ownerStrings = new Set(spec.ownerValues.filter(isStr).map(keyOf));
-    const ownerItems = wideningItems.filter((item) => ownerStrings.has(keyOf(item)));
-    return {
-      widens: true,
-      gate: upgradeGate(spec.gate, ownerItems.length > 0),
-      ownerItems,
-    };
-  }
-
-  if (widens === "up" || widens === "down") {
-    if (typeof before !== "number" || typeof after !== "number") {
-      return { widens: false, gate: "none", ownerItems: [] };
-    }
-    const widened = widens === "up" ? after > before : after < before;
-    if (!widened) return { widens: false, gate: "none", ownerItems: [] };
-    const hitsOwner = spec.ownerValues.includes(after);
-    return { widens: true, gate: upgradeGate(spec.gate, hitsOwner), ownerItems: [] };
-  }
-
-  if (widens === "true" || widens === "false") {
-    const target = widens === "true";
-    const widened =
-      typeof before === "boolean" &&
-      typeof after === "boolean" &&
-      before !== after &&
-      after === target;
-    return { widens: widened, gate: widened ? spec.gate : "none", ownerItems: [] };
-  }
-
-  if (widens === "set") {
-    const widened = after !== null && after !== undefined && after !== before;
-    if (!widened) return { widens: false, gate: "none", ownerItems: [] };
-    const hitsOwner =
-      (isStr(after) || typeof after === "number") && spec.ownerValues.includes(after);
-    return { widens: true, gate: upgradeGate(spec.gate, hitsOwner), ownerItems: [] };
-  }
-
-  if (typeof widens === "object") {
-    if (!isStr(before) || !isStr(after)) return { widens: false, gate: "none", ownerItems: [] };
-    const fromIdx = widens.order.indexOf(before);
-    const toIdx = widens.order.indexOf(after);
-    if (fromIdx === -1 || toIdx === -1 || toIdx <= fromIdx) {
-      return { widens: false, gate: "none", ownerItems: [] };
-    }
-    const hitsOwner = spec.ownerValues.includes(after);
-    return { widens: true, gate: upgradeGate(spec.gate, hitsOwner), ownerItems: [] };
-  }
-
-  return { widens: false, gate: "none", ownerItems: [] };
-}
-
-/** True when changing `spec` from `before` to `after` widens posture. */
-export function doesSettingChangeWiden(
-  spec: SettingSpec,
-  before: unknown,
-  after: unknown,
-): boolean {
-  return evaluateSettingChange(spec, before, after).widens;
-}
-
-/** Gate required when changing `spec` from `before` to `after`. */
-export function gateForSettingChange(
-  spec: SettingSpec,
-  before: unknown,
-  after: unknown,
-): SettingGate {
-  return evaluateSettingChange(spec, before, after).gate;
 }

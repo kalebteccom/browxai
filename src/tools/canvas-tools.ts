@@ -10,7 +10,7 @@ import {
 import { SESSION_ARG } from "./schemas.js";
 import { jsonResultWithEstimate, jsonToolResult } from "./json-result.js";
 import type { ToolHost } from "./host.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywrightPage } from "../engine/index.js";
 import { docsUrl } from "../util/docs-links.js";
 
 /**
@@ -85,7 +85,7 @@ export function registerCanvasTools(host: ToolHost): void {
       const e = await entryFor(args.session);
       return jsonToolResult(() =>
         withDeadline(
-          canvasCapture(requirePage(e.session), {
+          canvasCapture(requirePlaywrightPage(e.session), {
             ref: args.ref,
             selector: args.selector,
             format: args.format,
@@ -183,7 +183,7 @@ export function registerCanvasTools(host: ToolHost): void {
       const e = await entryFor(args.session);
       return jsonToolResult(() =>
         withDeadline(
-          runGestureChain(requirePage(e.session), { steps: args.steps }),
+          runGestureChain(requirePlaywrightPage(e.session), { steps: args.steps }),
           cfgActionTimeout(),
           "gesture_chain",
         ),
@@ -229,7 +229,7 @@ export function registerCanvasTools(host: ToolHost): void {
       const e = await entryFor(args.session);
       return jsonToolResult(() =>
         withDeadline(
-          canvasWorldToScreen(requirePage(e.session), {
+          canvasWorldToScreen(requirePlaywrightPage(e.session), {
             worldX: args.worldX,
             worldY: args.worldY,
             ...(args.ref ? { ref: args.ref } : {}),
@@ -276,7 +276,7 @@ export function registerCanvasTools(host: ToolHost): void {
       const e = await entryFor(args.session);
       return jsonToolResult(() =>
         withDeadline(
-          canvasScreenToWorld(requirePage(e.session), {
+          canvasScreenToWorld(requirePlaywrightPage(e.session), {
             screenX: args.screenX,
             screenY: args.screenY,
             ...(args.ref ? { ref: args.ref } : {}),

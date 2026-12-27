@@ -5,7 +5,7 @@ import { detectOverflow } from "../page/overflow-detect.js";
 import { SESSION_ARG } from "./schemas.js";
 import { jsonToolResult } from "./json-result.js";
 import type { ToolHost } from "./host.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywrightPage } from "../engine/index.js";
 
 /**
  * Capture + report — element-level export & layout diagnosis. `element_export`
@@ -66,7 +66,7 @@ export function registerCaptureReportElementExportTools(host: ToolHost): void {
       const e = await entryFor(args.session);
       return jsonToolResult(() =>
         withDeadline(
-          elementExportFromRef(requirePage(e.session), e.refs, workspace.root, e.id, {
+          elementExportFromRef(requirePlaywrightPage(e.session), e.refs, workspace.root, e.id, {
             ref: args.ref,
             format: args.format,
             intoDir: args.intoDir,
@@ -121,7 +121,7 @@ export function registerCaptureReportElementExportTools(host: ToolHost): void {
       const e = await entryFor(args.session);
       return jsonToolResult(() =>
         withDeadline(
-          domExport(requirePage(e.session), workspace.root, e.id, {
+          domExport(requirePlaywrightPage(e.session), workspace.root, e.id, {
             format: args.format,
             includeShadow: args.includeShadow,
             path: args.path,
@@ -177,7 +177,7 @@ export function registerCaptureReportElementExportTools(host: ToolHost): void {
       const e = await entryFor(args.session);
       return jsonToolResult(() =>
         withDeadline(
-          detectOverflow(requirePage(e.session), {
+          detectOverflow(requirePlaywrightPage(e.session), {
             scope: args.scope,
             types: args.types,
             limit: args.limit,

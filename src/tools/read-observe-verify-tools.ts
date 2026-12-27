@@ -296,7 +296,7 @@ export function registerReadObserveVerifyTools(host: ToolHost): void {
       if (sg) return sg;
       try {
         const res = await withDeadline(
-          verifyCount(elementFor(e), requireCdp(e.session), e.refs, {
+          verifyCount(elementFor(e), args.text ? requireCdp(e.session) : null, e.refs, {
             selector: args.selector,
             text: args.text,
             n: args.n,

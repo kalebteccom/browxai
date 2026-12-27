@@ -326,4 +326,17 @@ describe("SecureTextField value scrubbing and hit-testing", () => {
     });
     expect(hasFocusedSecureIosNode(focusedRoot)).toBe(true);
   });
+
+  it("indexes large flat sibling lists in linear time", () => {
+    const children = Array.from({ length: 5_000 }, (_, i) =>
+      node({ type: "Button", label: `b${i}` }),
+    );
+    const root = node({ type: "Application", children });
+    const start = performance.now();
+    const paths = [...walkNative(root)].map((e) => e.path);
+    expect(paths).toHaveLength(5_001);
+    expect(paths[1]).toBe("Application/Button[1]");
+    expect(paths[5_000]).toBe("Application/Button[5000]");
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
 });

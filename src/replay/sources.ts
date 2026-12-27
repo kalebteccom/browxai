@@ -9,6 +9,9 @@
 // rides through instead of being dropped. That is the reader-side
 // forward-compatibility rule applied at the writer.
 //
+// `ws/open`, `ws/frame` and `page/lifecycle` record their URL the way the
+// network events do: no query string, fragment or userinfo.
+//
 // Two adapters are narrower. `net/request` and `net/response` are built from
 // the field lists in `net-fields.ts`, because a raw CDP network event carries
 // header and body copies the redaction rules do not reach. `action/call` leaves
@@ -29,10 +32,12 @@ import type {
   ReplayEvent,
   ReplayEventType,
 } from "./schema.js";
+import { redactUrlForLog, sanitizeUrlsInText } from "../util/url-sanitizer.js";
 import { recordableArgs } from "./call-args.js";
 import {
   netRequestPayload,
   netResponsePayload,
+  type BodyAssetTarget,
   type NetRequestPayload,
   type NetResponsePayload,
 } from "./net-fields.js";
@@ -59,8 +64,8 @@ export interface SourceContext {
   redact: Redactor;
   /** Set only on multi-target sessions, per the envelope contract. */
   targetId?: string;
-  /** The capture tier, when the caller knows it. The request body parts
-   *  (`postDataEntries`) are recorded at `reexecutable` only. */
+  /** The capture tier, when the caller knows it. Request bodies (`postData`,
+   *  `postDataEntries`) are recorded at `reexecutable` only. */
   tier?: CaptureTier;
 }
 
@@ -119,9 +124,15 @@ export interface CdpResponseReceived extends Extras {
 export function netResponseEvent(
   ctx: SourceContext,
   raw: CdpResponseReceived,
-  opts: { body?: string; wallMs?: number } = {},
+  opts: { body?: string; wallMs?: number; assets?: BodyAssetTarget } = {},
 ): ReplayEvent<NetResponsePayload> {
-  return event(ctx, "net/response", netResponsePayload(raw, ctx.redact, opts.body), opts.wallMs);
+  const assets = ctx.tier === "reexecutable" ? opts.assets : undefined;
+  return event(
+    ctx,
+    "net/response",
+    netResponsePayload(raw, ctx.redact, opts.body, assets),
+    opts.wallMs,
+  );
 }
 
 export interface CdpLoadingFailed extends Extras {
@@ -159,11 +170,14 @@ export function wsOpenEvent(
   raw: WsOpenSource,
   wallMs?: number,
 ): ReplayEvent<WsOpenPayload> {
-  return event(ctx, "ws/open", { ...raw }, wallMs);
+  return event(ctx, "ws/open", { ...raw, url: redactUrlForLog(raw.url) }, wallMs);
 }
 
 /** Structural superset of `WsFrame`. */
 export interface WsFrameSource extends Extras {
+  /** The connection the frame arrived on. Two connections can share a
+   *  recorded URL, which has no query string. */
+  requestId?: string;
   url: string;
   dir: "sent" | "recv";
   kind: "ws" | "sse";
@@ -184,7 +198,7 @@ export function wsFrameEvent(
   return event(
     ctx,
     "ws/frame",
-    { ...frame, payload: ctx.redact.payload(frame.payload) },
+    { ...frame, url: redactUrlForLog(frame.url), payload: ctx.redact.payload(frame.payload) },
     wallMs ?? frame.ts,
   );
 }
@@ -214,7 +228,8 @@ export function consoleMessageEvent(
   msg: ConsoleSource,
   wallMs?: number,
 ): ReplayEvent<ConsoleSource> {
-  return event(ctx, "console/message", { ...msg }, wallMs ?? msg.ts);
+  const text = sanitizeUrlsInText(msg.text);
+  return event(ctx, "console/message", { ...msg, text }, wallMs ?? msg.ts);
 }
 
 export interface PageErrorSource extends Extras {
@@ -228,7 +243,9 @@ export function pageErrorEvent(
   err: PageErrorSource,
   wallMs?: number,
 ): ReplayEvent<PageErrorSource> {
-  return event(ctx, "page/error", { ...err }, wallMs ?? err.ts);
+  const text = sanitizeUrlsInText(err.text);
+  const stack = err.stack === undefined ? {} : { stack: sanitizeUrlsInText(err.stack) };
+  return event(ctx, "page/error", { ...err, text, ...stack }, wallMs ?? err.ts);
 }
 
 // ---------- the agent's own timeline (src/page/actionresult-types.ts) ----------
@@ -358,7 +375,8 @@ export function pageLifecycleEvent(
   ev: LifecycleSource,
   wallMs?: number,
 ): ReplayEvent<LifecycleSource> {
-  return event(ctx, "page/lifecycle", { ...ev }, wallMs);
+  const url = ev.url === undefined ? {} : { url: redactUrlForLog(ev.url) };
+  return event(ctx, "page/lifecycle", { ...ev, ...url }, wallMs);
 }
 
 // ---------- native mobile and desktop events (RFC 0008 section 4) ----------

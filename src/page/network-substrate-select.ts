@@ -17,10 +17,10 @@
 // hottest path, so the per-call delegate reuses the attached buffers rather than
 // reallocating; measured).
 
-import type { CDPSession, Page } from "playwright-core";
-import type { EngineKind } from "../engine/index.js";
+import type { CDPSession } from "playwright-core";
+import type { EngineKind, PlaywrightSessionHandle } from "../engine/index.js";
 import { engineDeclares } from "../engine/sub-interface.js";
-import { requirePage } from "../engine/session-page.js";
+import { requirePlaywright, requirePlaywrightPage } from "../engine/session-playwright.js";
 import {
   CdpNetworkSubstrate,
   PlaywrightNetworkSubstrate,
@@ -34,7 +34,7 @@ import {
  *  of this page-layer module. */
 export interface NetworkSubstrateCapableSession {
   readonly engine: EngineKind;
-  page?(): Page;
+  playwright?(): PlaywrightSessionHandle;
   cdp?(): CDPSession;
 }
 
@@ -55,7 +55,8 @@ export function networkSubstrateFor(session: NetworkSubstrateCapableSession): Ne
   // `page.route` on every engine, while observation stays on the CDP tap. A thunk
   // rather than the resolved handle, so a dead target rejects at the member that
   // needs it instead of at substrate construction.
-  if (session.cdp) return new CdpNetworkSubstrate(session.cdp(), () => requirePage(session));
-  const page = requirePage(session);
-  return new PlaywrightNetworkSubstrate(page.context(), page, session.engine);
+  if (session.cdp)
+    return new CdpNetworkSubstrate(session.cdp(), () => requirePlaywrightPage(session));
+  const { page, context } = requirePlaywright(session);
+  return new PlaywrightNetworkSubstrate(context, page, session.engine);
 }

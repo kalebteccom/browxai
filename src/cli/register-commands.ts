@@ -22,6 +22,10 @@ import { processBridgeIo, runBridge, BRIDGE_USAGE } from "./bridge.js";
 import { runRuntime, RUNTIME_USAGE } from "./runtime.js";
 import { runDesktop, DESKTOP_USAGE } from "./desktop.js";
 import { runAtRest, AT_REST_USAGE } from "./at-rest.js";
+import { runCompile, COMPILE_USAGE } from "./compile.js";
+import { runFlowCli, RUN_USAGE } from "./run.js";
+import { runValidateCli, VALIDATE_USAGE } from "./flow-validate.js";
+import { runReplayCli, REPLAY_USAGE } from "./replay-inspect.js";
 import { runPlugin } from "../plugin/cli.js";
 
 // Each handler consumes `rest` (`runDoctor` reads `--verbose`). `doctor`, `init` and
@@ -47,4 +51,8 @@ registerCommand(
 registerCommand("runtime", (rest) => runRuntime(rest, { lang: processCliLang() }), RUNTIME_USAGE);
 registerCommand("desktop", (rest) => runDesktop(rest), DESKTOP_USAGE);
 registerCommand("at-rest", (rest) => runAtRest(rest), AT_REST_USAGE);
+registerCommand("compile", (rest) => runCompile(rest), COMPILE_USAGE);
+registerCommand("run", (rest) => runFlowCli(rest), RUN_USAGE);
+registerCommand("validate", (rest) => runValidateCli(rest), VALIDATE_USAGE);
+registerCommand("replay", (rest) => runReplayCli(rest), REPLAY_USAGE);
 registerCommand("plugin", (rest) => runPlugin(rest, process.cwd()));

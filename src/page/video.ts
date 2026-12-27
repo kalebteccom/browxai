@@ -33,10 +33,16 @@
 // not-owned and we don't wire context-creation primitives on it. The tool
 // layer refuses cleanly with a structured error (see `assertVideoSupported`).
 
-import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Page } from "playwright-core";
-import { resolveWorkspaceWritePath } from "../session/storage.js";
+import { resolveWorkspaceWriteFilePath, resolveWorkspaceWritePath } from "../util/workspace.js";
+import {
+  ensurePrivateDir,
+  PRIVATE_FILE_MODE,
+  tightenMode,
+  ensurePrivateParent,
+} from "../util/private-write.js";
 import type { VideoRecorderState, VideoRefusal, VideoStartConfig } from "./video-types.js";
 
 // The recorder STATE and its config/refusal shapes are plain data and live above
@@ -100,15 +106,19 @@ export function resolveVideoTargetPath(
   tool: string,
 ): string {
   const resolved = userPath
-    ? resolveWorkspaceWritePath(workspaceRoot, userPath, tool)
-    : resolveWorkspaceWritePath(workspaceRoot, `videos/${defaultVideoFilename(sessionId)}`, tool);
+    ? resolveWorkspaceWriteFilePath(workspaceRoot, userPath, tool)
+    : resolveWorkspaceWriteFilePath(
+        workspaceRoot,
+        `videos/${defaultVideoFilename(sessionId)}`,
+        tool,
+      );
   // `resolved` is workspace-rooted by construction (resolveWorkspacePath
   // rejects any escape from `workspaceRoot`); `dirname(resolved)` is
   // workspace-rooted too — the mkdirSync below never touches cwd.
   // BROWX_WORKSPACE-derived.
   const parent = dirname(resolved);
-  if (parent && parent !== resolved && !existsSync(parent)) {
-    mkdirSync(parent, { recursive: true });
+  if (parent && parent !== resolved) {
+    ensurePrivateParent(parent);
   }
   return resolved;
 }
@@ -127,9 +137,9 @@ export function resolveVideoStagingDir(
   const stagingRel = `videos/.staging/${safeId}-${iso}`;
   // resolveWorkspacePath rejects any escape from `workspaceRoot` — the
   // resolved staging dir is BROWX_WORKSPACE-rooted by construction; the
-  // mkdirSync below never touches cwd.
+  // dir creation below never touches cwd.
   const resolved = resolveWorkspaceWritePath(workspaceRoot, stagingRel, "open_session");
-  if (!existsSync(resolved)) mkdirSync(resolved, { recursive: true });
+  ensurePrivateDir(resolved);
   return resolved;
 }
 
@@ -193,6 +203,7 @@ export async function finalizeVideoOnClose(page: Page, state: VideoRecorderState
   }
   try {
     await video.saveAs(state.targetPath);
+    tightenMode(state.targetPath, PRIVATE_FILE_MODE);
     state.finalized = true;
   } catch {
     // Best-effort: teardown never blocks on this. The staged recording stays, since it

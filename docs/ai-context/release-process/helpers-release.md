@@ -253,25 +253,40 @@ To verify the signed binary end to end:
    in the pin PR description.
 6. **Render and paste the exact `win32-x64` pin snippet**:
    Run the pure Node renderer against the signed binary, passing
-   `--win32-x64-unsigned-sha256` (or `--win32-x64-unsigned`). The script
-   verifies that `--base-url` starts with
-   `https://github.com/kalebteccom/browxai/releases/download/`, parses the PE32+
+   `--win32-x64-unsigned-sha256` (or `--win32-x64-unsigned`) and the HS2
+   Authenticode signer flags (`--win-signer-subject`, one or more
+   `--win-signer-thumbprint` 64-hex leaf SHA-256 thumbprints for certificate
+   renewal overlap, and optional `--win-require-timestamp true`, which defaults
+   to `true`). The script validates strict HTTPS release URLs under
+   `https://github.com/kalebteccom/browxai/releases/download/` (rejecting path
+   traversal, userinfo, query parameters, and fragments), parses the PE32+
    optional header to require a non-zero in-bounds Authenticode certificate
-   table, and refuses if the signed binary's SHA-256 matches the unsigned build
-   digest:
+   table, validates signer metadata, and refuses if the signed binary's SHA-256
+   matches the unsigned build digest:
    ```bash
    node scripts/render-helper-pins-snippet.mjs \
      --version 0.1.0 \
      --base-url https://github.com/kalebteccom/browxai/releases/download/helpers-v0.1.0 \
      --win32-x64-signed /path/to/browxai-desktop-helper-win32-x64.exe \
-     --win32-x64-unsigned-sha256 <unsigned-exe-sha256>
+     --win32-x64-unsigned-sha256 <unsigned-exe-sha256> \
+     --win-signer-subject "<authenticode-subject-dn>" \
+     --win-signer-thumbprint "<leaf-cert-sha256-thumbprint>" \
+     --win-require-timestamp true
    ```
    Include `--linux-x64` and `--linux-arm64` as well when updating all targets
-   in one PR. Paste the resulting `HELPER_PINS` block into
-   `src/util/helper-pins-data.ts` in a reviewed PR, run `pnpm typecheck` and
-   targeted Vitest suites (`helper-installer.test.ts`,
-   `connect-windows.test.ts`, `windows-pipe-client.test.ts`), and cut the next
-   `vX.Y.Z` npm release after merge.
+   in one PR. Note that `src/engine/adapters/desktop/helper-pins-table.test.ts`
+   enforces that any non-null `HELPER_PINS["win32-x64"]` entry includes a
+   complete `signer` block and never sets `requireTimestamp: false` (install-time
+   and spawn-time verification run via
+   `src/engine/adapters/desktop/helper-windows-authenticode.ts`, and helper
+   directory/override NTFS DACL checks run via
+   `src/engine/adapters/desktop/helper-windows-acl.ts`). Paste the resulting
+   `HELPER_PINS` block into `src/util/helper-pins-data.ts` in a reviewed PR, run
+   `pnpm typecheck` and targeted Vitest suites (`helper-pins-table.test.ts`,
+   `helper-windows-authenticode.test.ts`, `helper-windows-acl.test.ts`,
+   `helper-installer.test.ts`, `connect-windows.test.ts`,
+   `windows-pipe-client.test.ts`), and cut the next `vX.Y.Z` npm release after
+   merge.
 
 ## Unverified until first live run
 
@@ -295,7 +310,9 @@ To verify the signed binary end to end:
   post-publish replacement).
 - Off-CI Authenticode signing of `browxai-desktop-helper-win32-x64-unsigned.exe`
   into `browxai-desktop-helper-win32-x64.exe` and flipping
-  `HELPER_PINS["win32-x64"]` from `null` remain gated on operator signing and
-  Windows dev-host TPM/UIA verification.
+  `HELPER_PINS["win32-x64"]` from `null` remain gated on the open RFC 0027 Q1
+  signing-certificate decision, operator signing (HS1), and live Windows
+  dev-host verification of TPM, UIA, HS2 Authenticode (`helper-windows-authenticode.ts`),
+  and HS4 NTFS ACL (`helper-windows-acl.ts`).
 - Android V1 to V10 real-device runs remain required before flipping
   `ANDROID_PINCH_HELPER_PIN` from `null`.

@@ -661,6 +661,30 @@ describe("OperatorChannel — pending limits", () => {
     await expect(next).resolves.toMatchObject({ decision: "deny" });
   });
 
+  it.each(["native_secret_type", "native_device_app", "native_desktop_app"])(
+    "sends two identical %s approvals as two requests, each answered on its own",
+    async (scope) => {
+      const ch = open();
+      const ask = (): OperatorAsk =>
+        approvalAsk({
+          prompt: { kind: "approval", scope, tool: "fill", summary: "the same action" },
+        });
+      const first = ch.ask(ask());
+      const second = ch.ask(ask());
+      await until(() => daemon.frames.filter((f) => f.type === "request").length === 2);
+      const [a, b] = daemon.frames.filter((f) => f.type === "request");
+      expect(a!.id).not.toBe(b!.id);
+      expect(a).not.toHaveProperty("grantScopes");
+
+      daemon.answer(a!.id, { decision: "deny" });
+      await expect(first).resolves.toMatchObject({ decision: "deny" });
+      expect(await admission(second)).toBe("waiting");
+
+      daemon.answer(b!.id, { decision: "approve" });
+      await expect(second).resolves.toMatchObject({ decision: "approve" });
+    },
+  );
+
   it("does not collapse hook prompts, or prompts from different sessions", async () => {
     const ch = open();
     const asks = [

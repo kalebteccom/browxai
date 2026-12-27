@@ -11,7 +11,7 @@
 
 import { teardownCall } from "../util/deadline.js";
 import { unlink } from "node:fs/promises";
-import type { BrowserContext, CDPSession, ConsoleMessage, Page } from "playwright-core";
+import type { BrowserContext, CDPSession, Page } from "playwright-core";
 
 import { log } from "../util/logging.js";
 import { safePathId } from "../util/filename-chars.js";
@@ -26,7 +26,7 @@ import {
   type ReplayManifest,
 } from "./schema.js";
 import { Redactor, redactEvent } from "./redact.js";
-import { remaskEventLogFile, remaskEventLogStream } from "./remask.js";
+import { remaskAssetStore, remaskEventLogFile, remaskEventLogStream } from "./remask.js";
 import {
   actionCallEvent,
   annotateSpanEvent,
@@ -49,7 +49,7 @@ import {
   type NativeReplayRecorder,
 } from "./native-capture.js";
 import { attachReplayNetwork } from "./session-network.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywright, type PlaywrightSessionHandle } from "../engine/index.js";
 
 /** What the tool surface accepts on `start_recording({ replay })`. */
 export interface ReplayStartOptions {
@@ -95,6 +95,8 @@ export interface ReplayEndResult {
   /** Responses the `reexecutable` tier recorded without their body, because too
    *  many arrived at once or a body took too long. Absent when none were. */
   omittedBodies?: number;
+  /** Entries left out to keep the archive within its size limits. */
+  dropped?: ReplayManifest["dropped"];
   entries: number;
 }
 
@@ -313,15 +315,16 @@ export class ReplaySession {
         sizeCap: this.sizeCap,
         eventCap: this.eventCap,
       });
+      const { assets, digestRemap } = remaskAssetStore(this.assets, this.redactor);
       const events = merged.buffer
-        ? remaskEventLogStream([merged.buffer], this.redactor)
-        : remaskEventLogFile(jsonlPath, this.redactor);
+        ? remaskEventLogStream([merged.buffer], this.redactor, digestRemap)
+        : remaskEventLogFile(jsonlPath, this.redactor, digestRemap);
       const written = await writeArtifact({
         workspaceRoot: workspace.root,
         path: artifactPath,
         manifest: this.buildManifest(merged.stats, nativeSummary, merged.thinnedKeyframes),
         events,
-        assets: this.assets,
+        assets,
       });
       await unlink(jsonlPath).catch(() => undefined);
       const result: ReplayEndResult = {
@@ -333,7 +336,9 @@ export class ReplaySession {
         counts: merged.stats.counts,
         entries: written.entries,
       };
-      if (stats.truncated) result.truncated = stats.truncated;
+      const truncated = written.truncated ?? stats.truncated;
+      if (truncated) result.truncated = truncated;
+      if (written.dropped) result.dropped = written.dropped;
       if (omittedBodies > 0) result.omittedBodies = omittedBodies;
       this.lastRelativePath = artifactPath;
       this.lastAbsolutePath = written.path;
@@ -406,9 +411,13 @@ export class ReplaySession {
     maskSelectors: readonly string[],
     isCancelled: () => boolean,
   ): Promise<void> {
-    let page: Page;
+    // Subscribe via EventSubstrate before checking for a Playwright Page so
+    // no-Page engines (Safari BiDi, synthetic) capture console and navigation
+    // events in their `.browx` archive (RFC 0009 P4).
+    this.subscribeEvents();
+    let pw: PlaywrightSessionHandle;
     try {
-      page = requirePage(this.entry.session);
+      pw = requirePlaywright(this.entry.session);
     } catch {
       if (this.ctx && this.replayLog) {
         const nativeRec = await attachNativeReplay(this.entry, this.ctx, this.replayLog, {
@@ -421,96 +430,52 @@ export class ReplaySession {
       }
       return;
     }
-    this.context = page.context();
+    this.context = pw.context;
     try {
-      const size = page.viewportSize();
+      const size = pw.page.viewportSize();
       if (size) this.viewport = { width: size.width, height: size.height };
     } catch {
       /* pre-navigation pages have no viewport */
     }
-    const isAttached = this.entry.mode === "attached";
-    this.subscribePage(page);
-    if (isAttached) this.subscribePopups(page);
-    else this.subscribeContext(this.context);
     if (tier !== "actions") {
-      await this.attachDom(this.context, maskSelectors, isAttached ? page : undefined);
+      const isAttached = this.entry.mode === "attached";
+      await this.attachDom(this.context, maskSelectors, isAttached ? pw.page : undefined);
       const cdp = this.entry.session.cdp?.();
       if (cdp) await this.attachNetwork(cdp);
     }
   }
 
-  private subscribePage(page: Page): void {
+  private subscribeEvents(): void {
     const ctx = this.ctx;
     const rlog = this.replayLog;
-    if (!ctx || !rlog) return;
-    const onConsole = (m: ConsoleMessage): void => {
-      rlog.append(consoleMessageEvent(ctx, { type: m.type(), text: m.text() }));
-    };
-    const onError = (err: Error): void => {
-      rlog.append(pageErrorEvent(ctx, { text: err.message, stack: err.stack }));
-    };
-    const onFrame = (frame: import("playwright-core").Frame): void => {
-      if (frame !== page.mainFrame()) return;
-      rlog.append(
-        pageLifecycleEvent(ctx, { name: "framenavigated", url: frame.url(), isMainFrame: true }),
-      );
-    };
-    page.on("console", onConsole);
-    page.on("pageerror", onError);
-    page.on("framenavigated", onFrame);
-    this.subscriptions.push({
-      detach: () => {
-        page.off("console", onConsole);
-        page.off("pageerror", onError);
-        page.off("framenavigated", onFrame);
-      },
-    });
-  }
-
-  private subscribeContext(ctx: BrowserContext): void {
-    const src = this.ctx;
-    const rlog = this.replayLog;
-    if (!src || !rlog) return;
-    const onPage = (p: Page): void => {
-      rlog.append(pageLifecycleEvent(src, { name: "page-opened", url: p.url() }));
-    };
-    ctx.on("page", onPage);
-    this.subscriptions.push({
-      detach: (): void => {
-        ctx.off("page", onPage);
-      },
-    });
-  }
-
-  private subscribePopups(page: Page): void {
-    const src = this.ctx;
-    const rlog = this.replayLog;
-    if (!src || !rlog) return;
-    const listening = new Set<Page>();
-    const onPopup = (p: Page): void => {
-      rlog.append(pageLifecycleEvent(src, { name: "page-opened", url: p.url() }));
-      listen(p);
-      if (typeof p.once === "function") {
-        p.once("close", () => {
-          if (typeof p.off === "function") p.off("popup", onPopup);
-          listening.delete(p);
-        });
-      }
-    };
-    const listen = (target: Page): void => {
-      if (listening.has(target) || typeof target.on !== "function") return;
-      listening.add(target);
-      target.on("popup", onPopup);
-    };
-    listen(page);
-    this.subscriptions.push({
-      detach: (): void => {
-        for (const p of listening) {
-          if (typeof p.off === "function") p.off("popup", onPopup);
+    const events = this.entry.eventSubstrate;
+    if (!ctx || !rlog || !events) return;
+    const detach = events.subscribe(
+      (ev) => {
+        switch (ev.kind) {
+          case "console":
+            rlog.append(consoleMessageEvent(ctx, { type: ev.level, text: ev.text }));
+            break;
+          case "error":
+            rlog.append(pageErrorEvent(ctx, { text: ev.message, stack: ev.stack }));
+            break;
+          case "navigated":
+            rlog.append(
+              pageLifecycleEvent(ctx, {
+                name: "framenavigated",
+                url: ev.url,
+                isMainFrame: ev.frameId === "main",
+              }),
+            );
+            break;
+          case "page-opened":
+            rlog.append(pageLifecycleEvent(ctx, { name: "page-opened", url: ev.url }));
+            break;
         }
-        listening.clear();
       },
-    });
+      { kinds: ["console", "error", "navigated", "page-opened"] },
+    );
+    this.subscriptions.push({ detach });
   }
 
   private async attachDom(
@@ -556,7 +521,7 @@ export class ReplaySession {
     const src = this.ctx;
     const rlog = this.replayLog;
     if (!src || !rlog) return;
-    const tap = await attachReplayNetwork(cdp, src, rlog, this.tier);
+    const tap = await attachReplayNetwork(cdp, src, rlog, this.tier, this.assets);
     if (!tap) return;
     this.pendingBodyFetches = tap.pendingBodyFetches;
     this.omittedBodies = tap.omittedBodies;

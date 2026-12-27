@@ -82,9 +82,9 @@ describe("L1 — every capability port sits where the port rule guards it", () =
 
   it("finds the ports at all (the AST walk is not silently empty)", () => {
     // A selector bug that matched nothing would make every assertion below pass
-    // vacuously. Seven capability ports ship today (action / capture / emulation
-    // / network / script / snapshot / storage) plus TargetSubstrate from P1.
-    expect(ports.length).toBeGreaterThanOrEqual(8);
+    // vacuously. Ten capability ports ship today (action / capture / element /
+    // emulation / event / network / script / snapshot / storage / target).
+    expect(ports.length).toBeGreaterThanOrEqual(10);
   });
 
   it("declares every *Substrate port in a module the rule's from.path matches", () => {

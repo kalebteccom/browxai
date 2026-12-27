@@ -8,6 +8,7 @@
 // files — so the barrel (`./notification.js`) can re-export this without an
 // import cycle.
 
+import { randomBytes } from "node:crypto";
 import type { BrowserContext } from "playwright-core";
 import { boundPageCall } from "../util/deadline.js";
 import { capRecordText, textCutFor } from "../util/frame-cap.js";
@@ -23,6 +24,17 @@ import {
   syncDecisionFor,
 } from "./notification-policy.js";
 import { NOTIFICATION_PAGE_SCRIPT } from "./notification-page-script.js";
+
+const syncTokensByState = new WeakMap<NotificationPolicyState, string>();
+
+function getSyncToken(state: NotificationPolicyState): string {
+  let tok = syncTokensByState.get(state);
+  if (!tok) {
+    tok = randomBytes(16).toString("hex");
+    syncTokensByState.set(state, tok);
+  }
+  return tok;
+}
 
 /** Server-side wire-up. Installs:
  *   - `__browx_notification_check` exposeBinding: page-side records +
@@ -147,18 +159,13 @@ export async function attachNotificationPolicy(
     await contextBindingBudget.installInitScript(
       context,
       "notification:sync-decision",
-      syncDecisionSeed(state.current().mode),
+      syncDecisionSeed(state.current().mode, state),
     );
     for (const page of context.pages()) {
       await boundPageCall(
-        page.evaluate(syncDecisionSeed(state.current().mode)),
-        "notification-sync-seed",
-        () => {
-          log.warn("session.notification: timed out seeding sync decision on page; skipping");
-        },
-      );
-      await boundPageCall(
-        page.evaluate(NOTIFICATION_PAGE_SCRIPT),
+        page.evaluate(
+          NOTIFICATION_PAGE_SCRIPT + "\n" + syncDecisionSeed(state.current().mode, state),
+        ),
         "notification-page-inject",
         () => {
           log.warn("session.notification: timed out injecting init script into page; skipping");
@@ -179,10 +186,13 @@ function scalarText(v: unknown): unknown {
   return typeof v === "number" || typeof v === "boolean" ? String(v) : v;
 }
 
-function syncDecisionSeed(mode: NotificationPolicyMode): string {
+function syncDecisionSeed(mode: NotificationPolicyMode, state: NotificationPolicyState): string {
   const dec = syncDecisionFor(mode);
-  // Init-script: runs before any page script, sets the hint on `window`.
-  return `(() => { try { window.__browx_notification_sync_decision = ${JSON.stringify(dec)}; } catch (_) {} })();`;
+  const tok = getSyncToken(state);
+  // Runs after NOTIFICATION_PAGE_SCRIPT on fresh documents to seal the token
+  // into closure scope on first call, or updates the already-sealed closure
+  // during runtime policy flips via propagateSyncDecision.
+  return `(() => { try { var t = ${JSON.stringify(tok)}; var d = ${JSON.stringify(dec)}; if (typeof window.__browx_notif_update === "function") { window.__browx_notif_update(t, d); } } catch (_) {} })();`;
 }
 
 /** Push the current policy's sync decision to every live page in the context
@@ -190,15 +200,13 @@ function syncDecisionSeed(mode: NotificationPolicyMode): string {
  *  fresh value. Called from `set_notification_policy` so a runtime mode flip
  *  takes effect on the very next constructor call without page reload.
  *
- *  Init-scripts accumulate in Playwright (one per call); the seed is ~80
- *  bytes so even hundreds of flips are negligible. The constructor wrapper
- *  reads `window.__browx_notification_sync_decision` at each call, so the
- *  most-recently-evaluated seed wins. */
+ *  The constructor wrapper reads the closure-protected decision updated by
+ *  `__browx_notif_update` using this state's sealed token. */
 export async function propagateSyncDecision(
   context: BrowserContext,
   state: NotificationPolicyState,
 ): Promise<void> {
-  const seed = syncDecisionSeed(state.current().mode);
+  const seed = syncDecisionSeed(state.current().mode, state);
   try {
     await contextBindingBudget.installInitScript(context, "notification:sync-decision", seed);
   } catch {

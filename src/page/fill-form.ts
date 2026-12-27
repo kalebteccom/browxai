@@ -40,7 +40,7 @@ import {
 } from "./actionresult.js";
 import { locatorFor, type ActionTarget } from "./locator.js";
 import { fillChecked, materialiseValue, maskProbe, preProbe, probe } from "./actions.js";
-import type { BoundReceiver } from "./actions-secrets.js";
+import { sanitizeElementProbe, type BoundReceiver } from "./actions-secrets.js";
 import { textCutFor } from "../util/frame-cap.js";
 
 const DEFAULT_TIMEOUT_MS = 5_000;
@@ -310,6 +310,53 @@ async function materialiseFields(
   return { ok: true, materialised };
 }
 
+function resolutionFailure(
+  ctx: ActionContext,
+  descriptor: DispatchedAction,
+  resolution: { resolutions: FieldResolution[]; submitResolution?: FieldResolution },
+): FillFormResult {
+  const allResolutions = [
+    ...resolution.resolutions,
+    ...(resolution.submitResolution ? [resolution.submitResolution] : []),
+  ];
+  const missedSummaries = allResolutions
+    .filter((r) => !r.ok)
+    .map((r) => `[${r.index}] ${r.targetSummary}: ${r.error}`)
+    .join("; ");
+  return fillFormFailure(
+    ctx,
+    descriptor,
+    `fill_form: atomic pre-resolution rejected the call — no fields were typed. Misses: ${missedSummaries}`,
+    allResolutions,
+  );
+}
+
+function attachFillFormOutcomes(
+  result: ActionResult,
+  perField: ElementProbe[],
+  ctx: ActionContext,
+  mode: FillFormArgs["mode"],
+  fillFailure: { atIndex: number; skipped: number[] } | undefined,
+): FillFormResult {
+  const out: FillFormResult = result;
+  if (perField.length > 0) {
+    const policyRaised = hasRaisedPolicy(result);
+    out.elements = perField.map((p) => sanitizeElementProbe(p, ctx, { mode, policyRaised }) ?? p);
+  }
+  if (fillFailure) out.fillFailure = fillFailure;
+  return out;
+}
+
+function hasRaisedPolicy(result: ActionResult): boolean {
+  const isRaised = (r: { handledAs: string }): boolean => r.handledAs === "raised";
+  return [
+    result.dialogs?.some(isRaised) ?? false,
+    result.permissionRequests?.some(isRaised) ?? false,
+    result.notifications?.some(isRaised) ?? false,
+    result.fsPickerRequests?.some(isRaised) ?? false,
+  ].some(Boolean);
+}
+
 export async function fillForm(ctx: ActionContext, args: FillFormArgs): Promise<FillFormResult> {
   validateFillFormArgs(args);
 
@@ -318,22 +365,7 @@ export async function fillForm(ctx: ActionContext, args: FillFormArgs): Promise<
   // Atomic pre-resolution happens BEFORE we open the action window — a
   // resolution failure shouldn't pay for a network tap + a11y pre-tree.
   const resolution = await resolveFieldsAtomically(ctx.page, ctx.refs, args.fields, args.submit);
-  if (!resolution.ok) {
-    const allResolutions = [
-      ...resolution.resolutions,
-      ...(resolution.submitResolution ? [resolution.submitResolution] : []),
-    ];
-    const missedSummaries = allResolutions
-      .filter((r) => !r.ok)
-      .map((r) => `[${r.index}] ${r.targetSummary}: ${r.error}`)
-      .join("; ");
-    return fillFormFailure(
-      ctx,
-      descriptor,
-      `fill_form: atomic pre-resolution rejected the call — no fields were typed. Misses: ${missedSummaries}`,
-      allResolutions,
-    );
-  }
+  if (!resolution.ok) return resolutionFailure(ctx, descriptor, resolution);
 
   // Pre-validate secrets materialisation for every field too (same "fail
   // atomically before writing" posture).
@@ -398,9 +430,7 @@ export async function fillForm(ctx: ActionContext, args: FillFormArgs): Promise<
     return finalProbe;
   }).finally(() => disposeBound(materialised));
 
-  // Attach per-field probes + fillFailure to the result.
-  const out: FillFormResult = result;
-  if (perField.length > 0) out.elements = perField;
-  if (fillFailure) out.fillFailure = fillFailure;
-  return out;
+  // Attach per-field probes + fillFailure to the result, applying the same
+  // mode:"none" / raised-policy suppression and secret masking as `element`.
+  return attachFillFormOutcomes(result, perField, ctx, args.mode, fillFailure);
 }

@@ -46,8 +46,8 @@ function syntheticSession(kind: EngineKind): BrowserSession {
     mode: "managed" as const,
     ownsBrowser: true,
     engine: kind,
-    page: () =>
-      ({
+    playwright: () => ({
+      page: {
         url: () => "about:blank",
         title: () => Promise.resolve("synthetic"),
         locator: () => ({
@@ -56,7 +56,9 @@ function syntheticSession(kind: EngineKind): BrowserSession {
             return this;
           },
         }),
-      }) as never,
+      } as never,
+      context: {} as never,
+    }),
     close: async () => {},
   };
 }

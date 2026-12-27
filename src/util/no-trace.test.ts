@@ -125,15 +125,23 @@ describe("no-trace contract — static source guard", () => {
     // caller's working directory by design: never workspace-derived and never under the
     // browxai workspace. It refuses symlinks, `..` and a non-empty target, and removes
     // only files it created.
+    // cli/doctor-clients.ts rewrites an MCP client's own user-level config (the
+    // `userConfigPath` of that client, or the file a link there points to), the same
+    // file and trust posture as cli/init-user-config.ts. It creates that directory if
+    // missing, and its helpers put a backup and a temporary file beside the config.
+    // cli/compile.ts writes the generated source to the file `browxai compile --out FILE`
+    // names: an explicit path the caller chose, as with cli/shell-out.ts.
     // util/private-write.ts is the owner-only write primitive. It takes whatever path
     // its caller hands it, so the scan below treats `writePrivateFile` and
-    // `ensurePrivateDir` as mutation calls and checks each caller instead.
+    // `ensurePrivateDir` and `ensurePrivateParent` as mutation calls and checks each caller instead.
     const ALLOWED_FILES = new Set([
       "util/workspace.ts",
       "util/private-write.ts",
       "util/config-store.ts",
       "cli/init-user-config.ts",
       "cli/shell-out.ts",
+      "cli/doctor-clients.ts",
+      "cli/compile.ts",
       "cli/runtime-agent.ts",
       "cli/doctor-command-link.ts",
       "cli/setup-profile.ts",
@@ -152,7 +160,7 @@ describe("no-trace contract — static source guard", () => {
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i]!;
         if (
-          !/\b(writeFileSync|appendFileSync|mkdirSync|writeFile\b|appendFile\b|mkdir\b|unlinkSync\b|writePrivateFile|ensurePrivateDir)\(/.test(
+          !/\b(writeFileSync|appendFileSync|mkdirSync|writeFile\b|appendFile\b|mkdir\b|unlinkSync\b|writePrivateFile|ensurePrivateDir|ensurePrivateParent)\(/.test(
             line,
           )
         )

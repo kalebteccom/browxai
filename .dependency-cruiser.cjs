@@ -130,11 +130,12 @@ module.exports = {
       comment:
         "A tool handler and the replay orchestrator are engine-agnostic: they reach the " +
         "capability substrates, never a Playwright type. This is a FLOOR, not the whole " +
-        "guard — src/tools imports the `Page` type zero times and still holds ~96 " +
-        "`requirePage(...)` handle USES obtained by inference, which no import-graph rule " +
-        "can see. The `requirePage` chokepoint (src/engine/session-page.ts) is what makes " +
-        "those countable (test/architecture/page-bypass-budget.test.ts); this rule stops the " +
-        "type itself coming back. (RFC 0009; L1.)\n" +
+        "guard - src/tools imports the `Page` type zero times and still holds " +
+        "`requirePlaywright` / `requirePlaywrightPage` handle USES obtained by inference, " +
+        "which no import-graph rule can see. The `requirePlaywright` chokepoint " +
+        "(src/engine/session-playwright.ts) is what makes those countable " +
+        "(test/architecture/page-bypass-budget.test.ts); this rule stops the type itself " +
+        "coming back. (RFC 0009; L1.)\n" +
         "ERROR with five NAMED exceptions, not `warn`. It shipped at `warn`, which pinned " +
         "nothing: `pnpm depcruise` exits 0 on warnings and the quality workflow runs it " +
         "bare, so a sixth module could join the five in silence, and the stance at the head " +

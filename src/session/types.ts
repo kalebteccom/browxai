@@ -3,13 +3,14 @@
 // and byob.ts (we attach to an externally-launched Chrome via CDP; not-owned —
 // no close, no storage reset on shutdown).
 
-import type { CDPSession, Page } from "playwright-core";
+import type { CDPSession } from "playwright-core";
 import type {
   DesktopSessionHandle,
   EngineKind,
   NativeSessionHandle,
   SafariSessionHandle,
 } from "../engine/index.js";
+import type { PlaywrightSessionHandle } from "./playwright-handle.js";
 import type { ChromiumSandboxMode, ChromiumSandboxSource } from "../util/chromium-sandbox.js";
 import type { SandboxOutcome } from "./chromium-sandbox-launch.js";
 import type { OperatorChannel } from "../helper/operator-channel.js";
@@ -147,27 +148,17 @@ export interface BrowserSession {
    *  managed (persistent) launches only — incognito and attached sessions have
    *  no profile of their own. */
   readonly profileDir?: string;
-  /** The Playwright `Page` backing this session. OPTIONAL, and deprecated the
-   *  moment it became so.
+  /** The Playwright-engine handle (`{ page, context }`): present ONLY on engines
+   *  that declare the `"page"` sub-interface (chromium, firefox, webkit, android,
+   *  electron). Mirrors `safari?()`, `native?()` and `desktop?()` so every engine
+   *  reaches its concrete world through an optional, engine-named escape hatch
+   *  and no engine promises a handle it lacks (RFC 0009 P5).
    *
-   *  It is optional for exactly one phase, as a compile-error enumeration device
-   *  (RFC 0009 P1): the member promised a `Page` that Safari cannot supply and
-   *  implemented the promise by throwing `safari-no-playwright-page`, which was the
-   *  present-but-unconditionally-throwing port method RFC 0004 named as the L5
-   *  violation. That throw is gone: Safari's session now OMITS the member, and
-   *  `test/architecture/port-conformance.test.ts` holds every engine's declaration
-   *  and its session shape in agreement. Making it optional makes the compiler list every caller that
-   *  assumed a `Page`, which is what sizes the remaining phases.
-   *
-   *  Nothing is designed around the optional form and NO NEW CODE MAY CALL IT.
-   *  Page-availability is already declared once, as
-   *  `caps.subInterfaces.has("page")`; `if (session.page)` is a second spelling of
-   *  that fact and the two can disagree. Read the declaration. RFC 0009 P5 deletes
-   *  this member for `playwright?(): PlaywrightSessionHandle`, the engine-named
-   *  escape hatch that mirrors `safari?()`.
-   *
-   *  @deprecated Reach the session through a capability substrate. */
-  page?(): Page;
+   *  Page-availability is declared once as `caps.subInterfaces.has("page")` (read
+   *  via `engineDeclares`). Consumers that legitimately need Playwright handles
+   *  route through `requirePlaywright()` / `requirePlaywrightPage()` in
+   *  `src/engine/session-playwright.ts`. Absent on every non-Playwright engine. */
+  playwright?(): PlaywrightSessionHandle;
   /** The CDP target this session is leased to. Present on the attached (BYOB)
    *  engines, absent where there is no CDP target (Safari). */
   targetId?(): string;

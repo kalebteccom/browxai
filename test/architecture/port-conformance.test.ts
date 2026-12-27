@@ -134,19 +134,23 @@ describe("L5 — every adapter honors its declared port contract", () => {
     // `Record<EngineKind, …>`, so an engine added to the registry fails the
     // compile until it names its session builder.
     it.each(ENGINE_KINDS)(
-      "[%s] the session it builds carries the page handle iff it declares it",
+      "[%s] the session it builds carries the playwright handle iff it declares page, and never carries page()",
       async (engine) => {
         const session = await SESSION_BUILDERS[engine]();
+        expect(
+          "page" in session,
+          `engine "${engine}" still carries a \`page\` member on BrowserSession - RFC 0009 P5 deleted page() in favour of playwright?()`,
+        ).toBe(false);
         const declares = capabilitiesFor(engine)!.subInterfaces.has("page");
-        const supplies = typeof session.page === "function";
+        const supplies = typeof session.playwright === "function";
         expect(
           supplies,
           declares
             ? `engine "${engine}" declares the "page" sub-interface but its session omits ` +
-                "the handle — every requirePage() on it would refuse a tool that should work"
+                "the playwright() handle - every requirePlaywright() on it would refuse a tool that should work"
             : `engine "${engine}" declares no "page" sub-interface but its session supplies ` +
-                "the handle — a second, disagreeing oracle for page-availability. Delete the " +
-                "member; requirePage() then refuses with the message that names the engine.",
+                "the playwright() handle - a second, disagreeing oracle for page-availability. Delete the " +
+                "member; requirePlaywright() then refuses with the message that names the engine.",
         ).toBe(declares);
       },
     );

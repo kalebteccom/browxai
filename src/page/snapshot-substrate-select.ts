@@ -16,9 +16,9 @@
 // snapshot/find path is hot — architecture doctrine §3). Tools select via this
 // substrate, never via `requireCdp` + an engine branch.
 
-import type { EngineKind, SafariSessionHandle } from "../engine/index.js";
+import type { EngineKind, PlaywrightSessionHandle, SafariSessionHandle } from "../engine/index.js";
 import { engineDeclares } from "../engine/sub-interface.js";
-import { requirePage } from "../engine/session-page.js";
+import { requirePlaywrightPage } from "../engine/session-playwright.js";
 import {
   CdpSnapshotSubstrate,
   PlaywrightSnapshotSubstrate,
@@ -33,7 +33,7 @@ import { SafariClassicSnapshotSubstrate } from "./snapshot-substrate-safari.js";
  *  page-layer module. */
 export interface SubstrateCapableSession {
   readonly engine: EngineKind;
-  page?(): import("playwright-core").Page;
+  playwright?(): PlaywrightSessionHandle;
   cdp?(): import("playwright-core").CDPSession;
   safari?(): SafariSessionHandle;
 }
@@ -57,5 +57,5 @@ export function snapshotSubstrateFor(session: SubstrateCapableSession): Snapshot
     });
   }
   if (session.cdp) return new CdpSnapshotSubstrate(session.cdp());
-  return new PlaywrightSnapshotSubstrate(requirePage(session), session.engine);
+  return new PlaywrightSnapshotSubstrate(requirePlaywrightPage(session), session.engine);
 }

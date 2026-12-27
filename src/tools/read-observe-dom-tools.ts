@@ -9,7 +9,7 @@ import { estimateTokens } from "../util/tokens.js";
 import { SESSION_ARG } from "./schemas.js";
 import type { ToolHost, ToolResponse } from "./host.js";
 import type { TargetSubstrate } from "../page/target-substrate.js";
-import { engineDeclares, requirePage } from "../engine/index.js";
+import { engineDeclares, requirePlaywrightPage } from "../engine/index.js";
 import { jsonResult } from "./json-result.js";
 
 type SessionEntry = Awaited<ReturnType<ToolHost["entryFor"]>>;
@@ -29,8 +29,8 @@ function jsonErrorContent(payload: FailureBody | Record<string, unknown>): ToolR
 /** Resolve a child-frame target by stable id (minting ids first so the lookup
  *  succeeds), or null when the frame is no longer attached. */
 function resolveSnapshotFrame(s: Session, e: SessionEntry, frame: string): FrameTarget {
-  listFrames(requirePage(s), e.frames);
-  return resolveFrameById(requirePage(s), e.frames, frame);
+  listFrames(requirePlaywrightPage(s), e.frames);
+  return resolveFrameById(requirePlaywrightPage(s), e.frames, frame);
 }
 
 /** Read the header url/title. The main frame reads the session's target through
@@ -361,7 +361,7 @@ export function registerReadObserveDomTools(host: ToolHost): void {
       // other engine-can't case returns `{ok:false, error, engine, hint}`.
       const sg = subInterfaceGate("frames_list", "page", e);
       if (sg) return sg;
-      const frames = listFrames(requirePage(e.session), e.frames);
+      const frames = listFrames(requirePlaywrightPage(e.session), e.frames);
       const body = { ok: true as const, frames, tokensEstimate: 0 };
       body.tokensEstimate = estimateTokens(JSON.stringify(body));
       return jsonResult(body);

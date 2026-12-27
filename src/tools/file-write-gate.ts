@@ -24,3 +24,19 @@ export function fileWriteGate(
     `${tool} writes ${writes} to the workspace, which needs the \`file-io\` capability. Add \`file-io\` to BROWX_CAPABILITIES and restart the server.`,
   );
 }
+
+/**
+ * The `file-io` refusal for a tool that reads a workspace file, or null when
+ * `file-io` is on. `reads` completes "<tool> reads ... from the workspace".
+ */
+export function fileReadGate(
+  gateCheck: GateHost["gateCheck"],
+  tool: string,
+  reads: string,
+): ToolResponse | null {
+  return gateCheck(
+    tool,
+    ["file-io"],
+    `${tool} reads ${reads} from the workspace, which needs the \`file-io\` capability. Add \`file-io\` to BROWX_CAPABILITIES and restart the server.`,
+  );
+}

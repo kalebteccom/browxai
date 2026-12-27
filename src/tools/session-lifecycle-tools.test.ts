@@ -12,8 +12,8 @@ import { EventEmitter } from "node:events";
 import type { BrowserContext, Page } from "playwright-core";
 import { z } from "zod";
 import { registerSessionLifecycleTools } from "./session-lifecycle-tools.js";
-import { ENGINE_KINDS, IMPLEMENTED_ENGINES, requirePage } from "../engine/index.js";
-import type { PageCapable } from "../engine/index.js";
+import { ENGINE_KINDS, IMPLEMENTED_ENGINES, requirePlaywrightPage } from "../engine/index.js";
+import type { PlaywrightCapable } from "../engine/index.js";
 import { PlaywrightTargetSubstrate } from "../page/target-substrate.js";
 import type { ToolResponse } from "./host.js";
 import { chromeNotInstalled } from "../session/chromium-launch-posture.js";
@@ -160,21 +160,22 @@ describe("open_session — session id and profile names", () => {
 /** A session entry whose Page accessor either works or throws the attach-gone
  *  error, shaped for the two things `list_sessions` reads off it: the target
  *  substrate's URL and the tab count. */
-function entryWithPage(id: string, page: (() => unknown) | "gone") {
+function entryWithPage(id: string, playwright: (() => unknown) | "gone") {
   const gone = () => {
-    throw new Error(`attach-target-gone: session "${id}" — the attached tab is closed`);
+    throw new Error(`attach-target-gone: session "${id}" - the attached tab is closed`);
   };
   return {
     id,
     mode: "attached",
     openedAt: 0,
-    session: { engine: "chromium", page: page === "gone" ? gone : page },
+    session: { engine: "chromium", playwright: playwright === "gone" ? gone : playwright },
   };
 }
 
-/** A fake Playwright Page exposing exactly what the handler touches. */
+/** A fake Playwright handle exposing exactly what the handler touches. */
 function fakePage(url: string, tabs = 1) {
-  return () => ({ url: () => url, context: () => ({ pages: () => new Array(tabs).fill({}) }) });
+  const context = { pages: () => new Array(tabs).fill({}) };
+  return () => ({ page: { url: () => url, context: () => context }, context });
 }
 
 function captureListSessions(entries: unknown[]): CapturedHandler {
@@ -185,10 +186,10 @@ function captureListSessions(entries: unknown[]): CapturedHandler {
       handlers[name] = handler;
     },
     registry: { list: () => entries },
-    // The real Playwright adapter over the entry's own accessor — the point of
+    // The real Playwright adapter over the entry's own accessor - the point of
     // the test is the adapter's behaviour, so it is not stubbed.
-    targetFor: (e: { session: PageCapable }) =>
-      new PlaywrightTargetSubstrate(() => requirePage(e.session), e.session.engine),
+    targetFor: (e: { session: PlaywrightCapable }) =>
+      new PlaywrightTargetSubstrate(() => requirePlaywrightPage(e.session), e.session.engine),
   } as unknown as Parameters<typeof registerSessionLifecycleTools>[0];
   registerSessionLifecycleTools(host);
   const handler = handlers.list_sessions;
@@ -304,13 +305,20 @@ describe("open_session — HAR replay scope", () => {
   }
 
   it("passes data without eval", async () => {
-    const { handler, specs } = captureSpec(["read", "navigation", "action", "human"]);
+    const { handler, specs } = captureSpec(["read", "navigation", "action", "human", "file-io"]);
     await handler({ session: "s", mode: "incognito", hars: ["a.har"] });
     expect(specs[0]?.harsFulfils).toBe("data");
   });
 
   it("passes all with eval", async () => {
-    const { handler, specs } = captureSpec(["read", "navigation", "action", "human", "eval"]);
+    const { handler, specs } = captureSpec([
+      "read",
+      "navigation",
+      "action",
+      "human",
+      "eval",
+      "file-io",
+    ]);
     await handler({ session: "s", mode: "incognito", hars: ["a.har"] });
     expect(specs[0]?.harsFulfils).toBe("all");
   });
@@ -431,8 +439,8 @@ describe("dead session visibility and replacement", () => {
         if (name === "open_session") openHandler = h;
       },
       gateCheck: () => null,
-      targetFor: (e: { session: PageCapable }) =>
-        new PlaywrightTargetSubstrate(() => requirePage(e.session), e.session.engine),
+      targetFor: (e: { session: PlaywrightCapable }) =>
+        new PlaywrightTargetSubstrate(() => requirePlaywrightPage(e.session), e.session.engine),
       registry,
     } as unknown as Parameters<typeof registerSessionLifecycleTools>[0];
     registerSessionLifecycleTools(host);

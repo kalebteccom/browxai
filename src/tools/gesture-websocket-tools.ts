@@ -1,7 +1,7 @@
 import { estimateTokens } from "../util/tokens.js";
 import { SESSION_ARG } from "./schemas.js";
 import type { RegisterHost, GateHost, SessionHost, ServerServicesHost } from "./host.js";
-import { requirePage } from "../engine/index.js";
+import { requirePlaywrightPage } from "../engine/index.js";
 import { jsonResult } from "./json-result.js";
 
 /**
@@ -42,7 +42,7 @@ export function registerGestureWebsocketTools(
       const g = gateCheck("ws_send");
       if (g) return g;
       const e = await entryFor(session);
-      const page = requirePage(e.session);
+      const page = requirePlaywrightPage(e.session);
       const wsOpts = e.mode === "attached" ? { scopePage: page } : undefined;
       try {
         const r = await e.wsInteractive.send(page, { wsId, message }, wsOpts);
@@ -91,7 +91,7 @@ export function registerGestureWebsocketTools(
       const g = gateCheck("ws_intercept");
       if (g) return g;
       const e = await entryFor(session);
-      const page = requirePage(e.session);
+      const page = requirePlaywrightPage(e.session);
       const wsOpts = e.mode === "attached" ? { scopePage: page } : undefined;
       try {
         const r = await e.wsInteractive.addInterceptor(
@@ -137,7 +137,7 @@ export function registerGestureWebsocketTools(
       const g = gateCheck("ws_unintercept");
       if (g) return g;
       const e = await entryFor(session);
-      const page = requirePage(e.session);
+      const page = requirePlaywrightPage(e.session);
       const wsOpts = e.mode === "attached" ? { scopePage: page } : undefined;
       try {
         const r = await e.wsInteractive.removeInterceptor(

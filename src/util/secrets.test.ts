@@ -437,6 +437,20 @@ describe("SecretRegistry.applyMaskDeep — recursive object/array masking", () =
     expect(out.total).toBe(2); // non-string passes through
   });
 
+  it("masks own __proto__ keys without mutating the output prototype", () => {
+    const r = new SecretRegistry();
+    r.register({ name: "PASSWORD", value: "hunter2" });
+    const parsed = JSON.parse('{"__proto__":{"leak":"hunter2"},"ok":"hunter2"}') as Record<
+      string,
+      unknown
+    >;
+    const out = r.applyMaskDeep(parsed);
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(out, "__proto__")).toBe(true);
+    expect(out.ok).toBe("<PASSWORD>");
+    expect(JSON.stringify(out)).not.toContain("hunter2");
+  });
+
   it("masks a leaf at depth 50 — no depth cap", () => {
     const r = new SecretRegistry();
     r.register({ name: "PASSWORD", value: "hunter2" });

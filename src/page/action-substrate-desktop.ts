@@ -43,6 +43,7 @@ import {
 } from "./desktop-action-guard.js";
 import {
   descriptorFor,
+  DESKTOP_ENVELOPE_NOTE,
   desktopResult,
   messageOf,
   refusedDesktopVerb,
@@ -57,6 +58,7 @@ import {
   type DesktopActionDeps,
 } from "./desktop-action-helpers.js";
 import { DESKTOP_ACTION_MAX_AGE_MS, type DesktopScreen } from "./desktop-screen.js";
+import { typeReplacing } from "./desktop-fill.js";
 import { runDesktopShortcut } from "./desktop-shortcut.js";
 import type { GestureRequest, GestureResult, Point } from "./gesture-types.js";
 import { nativeAliasRefusal } from "./native-secrets.js";
@@ -239,8 +241,8 @@ export class DesktopActionSubstrate implements ActionSubstrate {
     const inputTarget = await preflightDesktopInput(this.handle, window, this.env, { point });
     await this.handle.driver.pointer(inputTarget, { kind: "click", at: point, button: "left" });
     this.rememberPointer(point);
-    await this.handle.driver.text(inputTarget, value);
-    return desktopResult(action, true);
+    const notes = await typeReplacing(this.deps, inputTarget, point, value);
+    return desktopResult(action, true, { warnings: [DESKTOP_ENVELOPE_NOTE, ...notes] });
   }
 
   private async fillElement(
@@ -261,8 +263,11 @@ export class DesktopActionSubstrate implements ActionSubstrate {
     await verifyPointerPoint(this.handle, resolved.window, center);
     await this.handle.driver.pointer(inputTarget, { kind: "click", at: center, button: "left" });
     this.rememberPointer(center);
-    await this.handle.driver.text(inputTarget, value);
-    return desktopResult(action, true, { element: el });
+    const notes = await typeReplacing(this.deps, inputTarget, center, value);
+    return desktopResult(action, true, {
+      element: el,
+      warnings: [DESKTOP_ENVELOPE_NOTE, ...notes],
+    });
   }
 
   async press(args: actions.PressArgs): Promise<ActionResult> {

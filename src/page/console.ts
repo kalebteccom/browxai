@@ -3,6 +3,7 @@
 // `console_read` MCP tool exposes the buffer.
 
 import type { ConsoleMessage as PageConsoleMessage, Page } from "playwright-core";
+import type { EventSubstrate } from "./event-substrate-types.js";
 import { sanitizeUrlsInText } from "../util/url-sanitizer.js";
 import { capMasked, PLAIN_CUT, textCutFor, type TextCut } from "../util/frame-cap.js";
 import type { SecretRegistry } from "../util/secrets.js";
@@ -74,6 +75,23 @@ export class ConsoleBuffer {
       page.off("console", onConsole);
       page.off("pageerror", onError);
     };
+  }
+
+  /** Record console and uncaught error events from an engine-agnostic
+   *  `EventSubstrate` (RFC 0009 P4). Filters to `["console", "error"]` so the
+   *  adapter attaches only those listeners. Returns an idempotent unsubscribe. */
+  attachEvents(events: EventSubstrate): () => void {
+    return events.subscribe(
+      (ev) => {
+        if (ev.kind === "console") {
+          this.ingest(ev.level, ev.text);
+        } else if (ev.kind === "error") {
+          this.errs.push({ ts: Date.now(), text: capConsoleText(ev.message, this.cut()) });
+          if (this.errs.length > this.cap) this.errs.shift();
+        }
+      },
+      { kinds: ["console", "error"] },
+    );
   }
 
   /** Ingest a console entry from a NON-Playwright source — the safari engine has

@@ -72,6 +72,11 @@ function refusal(path: string, stat: Stats, uid: number): string | undefined {
  * A missing POSIX socket throws the `lstat` error as is (`ENOENT`).
  */
 export function assertOwnSocket(path: string, deps: SocketGuardDeps = realDeps): void {
+  if (!path || path.includes("\0")) {
+    throw new SocketGuardError(
+      "refusing to connect: socket path must be non-empty without NUL bytes",
+    );
+  }
   if (isPipePath(path)) {
     const check = validateWindowsPipePathStrict(path);
     if (!check.ok) throw new SocketGuardError(`refusing to connect: ${check.reason}`);
@@ -142,7 +147,16 @@ export async function connectOwnSocket(
   }
 
   return new Promise<Duplex>((resolve, reject) => {
-    const socket = createConnection({ path }, () => resolve(socket));
-    socket.once("error", reject);
+    const socket = createConnection({ path });
+    const onConnect = (): void => {
+      socket.removeListener("error", onError);
+      resolve(socket);
+    };
+    const onError = (err: Error): void => {
+      socket.removeListener("connect", onConnect);
+      reject(err);
+    };
+    socket.once("connect", onConnect);
+    socket.once("error", onError);
   });
 }

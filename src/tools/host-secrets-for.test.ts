@@ -34,6 +34,7 @@ registerEngine({
       network: () => ({}) as never,
       target: () => ({}) as never,
       element: () => ({}) as never,
+      events: () => ({ engine: PROBE_ENGINE, subscribe: () => () => undefined }),
     };
   },
   postWire: () => {},

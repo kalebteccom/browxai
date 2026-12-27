@@ -109,6 +109,11 @@ export interface NativeDriver {
   /** A driver-native element id for an accessibility identifier, or null when
    *  nothing matches. Spent within the call that resolved it. */
   findByIdentifier(identifier: string): Promise<string | null>;
+  /** Refuse when `count` inputs do not fit the driver's limits, spending none.
+   *  Absent on a driver with no limits. */
+  assertInputCapacity?(count: number): void;
+  /** Empty an element before `setValue`, which adds to what the field holds. */
+  clearValue(elementId: string): Promise<void>;
   /** Element-scoped set-value. Never a shell string (RFC 0008 §6). */
   setValue(elementId: string, text: string): Promise<void>;
   /** Type into whatever currently holds keyboard focus. */

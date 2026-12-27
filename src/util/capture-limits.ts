@@ -89,15 +89,20 @@ export function raiseHint(env: string, maxMb: number): string {
 
 /** Bytes held by in-flight heap snapshots and traces across every session. */
 export class CaptureBytesInFlight {
+  readonly max: number;
   private held = 0;
-  constructor(readonly max: number = CAPTURE_GLOBAL_MAX_BYTES) {}
-  /** Take `n` bytes; false (and nothing taken) when it would pass the max. */
+  constructor(max: number = CAPTURE_GLOBAL_MAX_BYTES) {
+    this.max = Number.isFinite(max) && max >= 0 ? max : CAPTURE_GLOBAL_MAX_BYTES;
+  }
+  /** Take `n` bytes; false (and nothing taken) when it would pass the max or `n` is invalid. */
   reserve(n: number): boolean {
+    if (!Number.isFinite(n) || n < 0) return false;
     if (this.held + n > this.max) return false;
     this.held += n;
     return true;
   }
   release(n: number): void {
+    if (!Number.isFinite(n) || n <= 0) return;
     this.held = Math.max(0, this.held - n);
   }
   current(): number {

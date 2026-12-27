@@ -168,4 +168,20 @@ describe("remaskEventLogStream", () => {
     expect(actual.toString("utf8")).not.toContain(SECRET);
     expect(actual.toString("utf8")).toContain("café 😀 <TOKEN>");
   });
+
+  it("strips __proto__ keys during remask and enforces maxLineBytes on newline-less streams", async () => {
+    const log = Buffer.from(
+      `{"t":0,"type":"console/message","v":1,"__proto__":{"polluted":1},"payload":{"text":"${SECRET}"}}\n`,
+      "utf8",
+    );
+    const out = remaskEventLog(log, redactorWith("TOKEN")).toString("utf8");
+    expect(out).not.toContain("__proto__");
+    expect(out).toContain("<TOKEN>");
+
+    await expect(
+      collect(
+        remaskEventLogStream([Buffer.alloc(128, 0x61)], redactorWith("TOKEN"), undefined, 64),
+      ),
+    ).rejects.toThrow(/exceeds maximum length/);
+  });
 });

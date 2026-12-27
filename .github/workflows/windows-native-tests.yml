@@ -18,6 +18,7 @@ on:
       - "helpers/desktop/**"
       - "windows/**"
       - "scripts/gen-settings-registry.mjs"
+      - "scripts/gen-settings-registry-emit.mjs"
       - "scripts/gen-doctor-findings.mjs"
       - "test/fixtures/app-settings/**"
       - "test/fixtures/doctor/**"

@@ -841,6 +841,8 @@ describe("attach install plumbing", () => {
     label: string;
     makeAttach: () => (ctx: BrowserContext) => Promise<void>;
     script: string;
+    /** Code that must follow `script` in the same evaluate call. */
+    seed?: RegExp;
     scriptsPerAttach: number;
   }> = [
     {
@@ -859,6 +861,7 @@ describe("attach install plumbing", () => {
         return (ctx) => attachNotificationPolicy(ctx, state, async () => "deny");
       },
       script: NOTIFICATION_PAGE_SCRIPT,
+      seed: /^\n\(\(\) => \{ try \{ var t = "[0-9a-f]{32}"; var d = "allow"; .*__browx_notif_update\(t, d\);.*\}\)\(\);$/,
       scriptsPerAttach: 2,
     },
     {
@@ -896,12 +899,21 @@ describe("attach install plumbing", () => {
 
   it.each(INSTALLERS)(
     "$label: the init script is evaluated on every already-attached page",
-    async ({ makeAttach, script }) => {
+    async ({ makeAttach, script, seed }) => {
       const p1 = fakePage();
       const p2 = fakePage();
       await makeAttach()(fakeContext({ pages: [p1, p2] }));
-      expect(p1.evaluate).toHaveBeenCalledWith(script);
-      expect(p2.evaluate).toHaveBeenCalledWith(script);
+      for (const page of [p1, p2]) {
+        if (!seed) {
+          expect(page.evaluate).toHaveBeenCalledWith(script);
+          continue;
+        }
+        // One call: no page code can run between the script and its seed.
+        expect(page.evaluate).toHaveBeenCalledTimes(1);
+        const source = String(vi.mocked(page.evaluate).mock.calls[0]![0]);
+        expect(source.startsWith(script)).toBe(true);
+        expect(source.slice(script.length)).toMatch(seed);
+      }
     },
   );
 });
