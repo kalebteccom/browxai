@@ -3,8 +3,7 @@
 
 use std::collections::HashMap;
 
-use zbus::blocking::Connection;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use browxai_desktop_core::budget::{is_secure_role, should_prune, WalkBudget};
 use browxai_desktop_core::{HelperError, HelperResult};
@@ -16,6 +15,7 @@ use browxai_desktop_protocol::{
     LINUX_APP_NO_ATSPI_BUS, LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
 };
 
+use crate::bus::Connection;
 use crate::proc::{identity_for_pid, is_protected_linux_system_surface, is_protected_pid};
 
 /// Prefix used for AT-SPI2-backed window identifiers on Wayland sessions.
@@ -84,14 +84,12 @@ impl AtSpiClient {
                 "org.a11y.Bus.GetAddress returned an empty address.",
             ));
         }
-        let conn = zbus::blocking::connection::Builder::address(address.as_str())
-            .and_then(zbus::blocking::connection::Builder::build)
-            .map_err(|err| {
-                HelperError::refused(
-                    LINUX_APP_NO_ATSPI_BUS,
-                    format!("failed to connect to AT-SPI2 bus: {err}"),
-                )
-            })?;
+        let conn = Connection::address(address.as_str()).map_err(|err| {
+            HelperError::refused(
+                LINUX_APP_NO_ATSPI_BUS,
+                format!("failed to connect to AT-SPI2 bus: {err}"),
+            )
+        })?;
         Ok(Self { conn })
     }
 
@@ -845,7 +843,7 @@ impl AtSpiClient {
     }
 
     fn get_string_prop(&self, bus: &str, path: &str, iface: &str, prop: &str) -> Option<String> {
-        let val: OwnedValue = self
+        let val: OwnedVariant = self
             .conn
             .call_method(Some(bus), path, Some(IFACE_PROPS), "Get", &(iface, prop))
             .ok()?

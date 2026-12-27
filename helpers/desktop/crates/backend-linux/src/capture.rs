@@ -118,7 +118,7 @@ pub fn x11_pixels_to_rgba(
     let mut rgba = Vec::with_capacity(expected_32);
     if data.len() >= expected_32 {
         // Standard 32bpp X11 ZPixmap (depth 24 or 32, LSBFirst): B, G, R, A/pad.
-        for chunk in data[..expected_32].chunks_exact(4) {
+        for chunk in data[..expected_32].as_chunks::<4>().0 {
             let alpha = if depth == 32 { chunk[3] } else { 255 };
             rgba.push(chunk[2]);
             rgba.push(chunk[1]);
@@ -129,7 +129,7 @@ pub fn x11_pixels_to_rgba(
     }
     if data.len() >= expected_24 {
         // Packed 24bpp BGR.
-        for chunk in data[..expected_24].chunks_exact(3) {
+        for chunk in data[..expected_24].as_chunks::<3>().0 {
             rgba.push(chunk[2]);
             rgba.push(chunk[1]);
             rgba.push(chunk[0]);
