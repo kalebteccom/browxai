@@ -8,6 +8,10 @@ surface" covers.
 
 ## Unreleased
 
+## [0.37.0] - 2026-12-28
+
+**Upgrading from 0.36.0.** On macOS, update the app along with the package, because the desktop helper and operator approvals changed. On macOS and iOS, `bbox` and `coords` are now pixels of the full-resolution screenshot, and desktop `bbox` is relative to the window on every system. Building the desktop helper from source needs Rust 1.89.
+
 ### Added
 
 - Tool results that a person or an operator policy refused carry a `refusalCode` (`confirm-denied`, `navigation-scheme`, `egress`, `human-prompt-pending`). `browxai run` stops on them (`policy-refused`) under every `onError` mode, and never re-sends an action or `eval_js` step whose daemon call was lost or timed out.
