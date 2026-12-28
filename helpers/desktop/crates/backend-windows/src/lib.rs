@@ -104,6 +104,7 @@ impl DesktopBackend for WindowsBackend {
         }
         #[cfg(not(windows))]
         {
+            let _ = pid;
             Err(windows_host_required())
         }
     }
