@@ -124,7 +124,7 @@ public sealed record OperatorRequest(
 {
     public OperatorPromptClass PromptClass =>
         Kind == OperatorPromptKind.Approval
-            ? (GrantScopes.Count == 0 ? OperatorPromptClass.Page : OperatorPromptClass.Hook)
+            ? (OperatorChannelProtocol.PageScopes.Contains(Scope) ? OperatorPromptClass.Page : OperatorPromptClass.Hook)
             : OperatorPromptClass.Human;
 
     /// <summary>
@@ -417,6 +417,13 @@ public static class OperatorChannelProtocol
     public const int MaxPromptChars = 2_000;
     public const int MaxChoices = 32;
     public const int MaxChoiceChars = 100;
+
+    /// <summary>The approval scopes a page raises. Every other approval is a hook.</summary>
+    public static readonly IReadOnlySet<string> PageScopes = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "permission",
+        "notification",
+    };
 
     public static readonly IReadOnlySet<string> PersonOnlyScopes = new HashSet<string>(StringComparer.Ordinal)
     {
