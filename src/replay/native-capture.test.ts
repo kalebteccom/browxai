@@ -582,7 +582,7 @@ describe("ReplaySession on native mobile and desktop sessions", () => {
     const desktopHandle: DesktopSessionHandle = {
       engine: "macos-app",
       platform: "macos",
-      target: { identity: "com.apple.TextEdit", pid: 9001, name: "TextEdit", launched: false },
+      target: { identity: "com.apple.TextEdit", pid: 9001, name: "TextEdit" },
       driver: {} as DesktopDriver,
       guard: {} as DesktopGuard,
       windowLock: new SessionWindowLock(),
@@ -767,7 +767,7 @@ describe("ReplaySession on native mobile and desktop sessions", () => {
     const desktopHandle: DesktopSessionHandle = {
       engine: "macos-app",
       platform: "macos",
-      target: { identity: "com.apple.Notes", pid: 4001, name: "Notes", launched: false },
+      target: { identity: "com.apple.Notes", pid: 4001, name: "Notes" },
       driver: {} as DesktopDriver,
       guard: {} as DesktopGuard,
       windowLock: new SessionWindowLock(),

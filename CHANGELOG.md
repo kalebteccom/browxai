@@ -8,6 +8,41 @@ surface" covers.
 
 ## Unreleased
 
+### Changed
+
+- `macos-app`: a chord whose character the current keyboard layout can't give without an added modifier refuses with `desktop-key-invalid`. On a French layout that can include `Meta+1`.
+- The points that `double_click` and `drag` return on a desktop engine are in the unit and origin of `coords`: relative to the window, and pixels of its full-resolution screenshot on `macos-app`. They were screen positions.
+- `linux-app`: connecting to a D-Bus peer is limited to 10 s and each call to 5 s. An unanswered call ends the operation with a refusal, where the helper used to wait without limit.
+- `linux-app`: setting a field's value refuses with `desktop-secure-field` when the field's role can't be read.
+- Flow `find` steps no longer take a `target`; `browxai validate`, `run` and `compile` refuse one with `unsupported-find-target`, and recorded drafts no longer write it. Remove the line from an existing flow file.
+- `onError: retry` sends an action or `eval_js` step again only when the failure shows that it stopped before reaching the page, such as a locator refusal or an element that was not found, disabled or covered. This holds for `browxai run` and for compiled runners.
+- An `assert` that reads the element fails when its `target` matches no element, in both `run` and compiled runners.
+- `browxai compile` refuses an `assert` that reads `actionResult` from a step whose result compiled code cannot reproduce.
+
+### Fixed
+
+- `macos-app`: `press` and `shortcut` follow the current keyboard layout, so `Meta+A` is Cmd+A on AZERTY, QWERTZ and Dvorak. Not tried on a live Mac.
+- `macos-app`: a pointer move or scroll made while the helper holds a button posts the matching dragged event, which AppKit needs to track a drag. Not tried on a live Mac.
+- `BROWX_DESKTOP_QUIT_ON_CLOSE=1` works on macOS and Windows: closing a session asks the apps it started to quit. An app that was already running, has a second instance, is attached to another session or would need approval to quit stays open. A Windows Store app started by its app id stays open too.
+- Browxai.app keeps the saved desktop app allows when a settings change can't be written to disk, and the error says what changed. An app blocked by that change is also blocked in the running service while it is connected.
+- The first `console_read` of an `ios-app` or `android-app` session waits longer for a slow log process to print, so it no longer comes back empty on a loaded host.
+- `browxai run` reads asserts and targeted `extract` steps from the same element it counted for a `role=x[name="Y"]` locator.
+- Compiled runners: `chooseOption` matches the option name exactly; predicates agree with `run` on numeric needles, `actionResult`, element `value` and the `matches` time limit.
+- A refused navigation ends the flow in a generated MCP server.
+- Flow YAML: block scalars keep `#`, blank and `---` lines, and fold as YAML does; an apostrophe or quote inside a plain scalar no longer opens a quoted string.
+- `click`, `fill`, `hover`, `press` and `select` report why the element was not ready (disabled, covered, not found) instead of a generic deadline error. A `click` that Playwright logged as done before the page stalled returns `ok:true` with a warning and is not sent again.
+- A save-picker writable's `write()` sends the contents of a `Blob`, bare or in a `{ type: "write" }` command, and calls that were not awaited reach the file in the order the page made them.
+- Each `createWritable()` on a save-picker handle starts a new write, including after `close()`. `keepExistingData: true` keeps the current bytes and writes after them.
+- With `redaction.bodyPaths` set, replay frames are cut after the rules run, and a frame or HTTP body over 256000 characters is recorded as the body-rule marker.
+- Re-execution plans and `replay diff` count each redirect hop as a response of its request, and list network exchanges and route queues in the order the requests were made.
+- Calls made by `batch` and the composing tools are marked as nested in a replay recording. They stay in the player, and a re-execution plan runs them once, through the outer call.
+- `replay diff` reports `identical: false` when steps ran with different arguments or assertions have different expected or actual values, and lists each under `inputDiff`.
+- `replay flake` errors print archive paths without terminal control characters.
+
+### Security
+
+- `linux-app`: the tokens the helper gives desktop portal requests and sessions are random.
+
 ## [0.37.0] - 2026-12-28
 
 **Upgrading from 0.36.0.** On macOS, update the app along with the package, because the desktop helper and operator approvals changed. On macOS and iOS, `bbox` and `coords` are now pixels of the full-resolution screenshot, and desktop `bbox` is relative to the window on every system. Building the desktop helper from source needs Rust 1.89.

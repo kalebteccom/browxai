@@ -115,7 +115,7 @@ pub trait DesktopBackend {
 
     fn apps(&self) -> HelperResult<Vec<DesktopApp>>;
     fn launch(&self, identity: &str) -> HelperResult<DesktopApp>;
-    fn quit(&self, identity: &str) -> HelperResult<()>;
+    fn quit(&self, identity: &str, pid: Option<u32>) -> HelperResult<()>;
     fn windows(&self, pid: u32) -> HelperResult<Vec<DesktopWindow>>;
     fn focus_window(&self, window_id: &str) -> HelperResult<()>;
     fn tree(

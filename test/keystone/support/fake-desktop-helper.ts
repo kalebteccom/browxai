@@ -297,7 +297,9 @@ export async function startFakeDesktopHelper(
       }
       case "quit": {
         const identity = String(p.identity);
-        state.apps = state.apps.filter((a) => a.identity !== identity);
+        state.apps = state.apps.filter(
+          (a) => a.identity !== identity || (p.pid !== undefined && a.pid !== p.pid),
+        );
         return { jsonrpc: "2.0", id: req.id, result: null };
       }
       case "focusWindow": {

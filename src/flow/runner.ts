@@ -5,7 +5,7 @@
 // tool-layer dependencies: CLI adapters, tests, and embedded hosts supply their
 // own executor implementation.
 
-import { evaluateFlowAssert, type FlowAssertOutcome } from "./assert.js";
+import { assertReadsElement, evaluateFlowAssert, type FlowAssertOutcome } from "./assert.js";
 import { FlowCompileError, prepareFlowForCompile, type PreparedFlow } from "./compile-shared.js";
 import { resolveStepFailurePolicy } from "./failure-policy.js";
 import {
@@ -144,7 +144,7 @@ async function resolveTarget(
   executor: FlowStepExecutor,
   stepId: string,
   emitWarning: (warning: string) => void,
-  awaited = false,
+  opts: { readonly awaited?: boolean; readonly onCount?: (count: number) => void } = {},
 ): Promise<FlowLocatorTarget> {
   const name = targetRef.startsWith("$") ? targetRef.slice(1) : targetRef;
   const locator = flow.locators[name];
@@ -154,9 +154,10 @@ async function resolveTarget(
   const target: FlowLocatorTarget = { name, selector: locator.selector, locator };
   if (executor.countLocator !== undefined) {
     const count = await executor.countLocator({ target });
+    opts.onCount?.(count);
     const outcome = evaluateLocatorMatch(locator, count);
     // A `waitFor` target may not exist yet. Waiting for it is the step.
-    if (!outcome.ok && !(awaited && outcome.code === "locator-miss")) {
+    if (!outcome.ok && !(opts.awaited && outcome.code === "locator-miss")) {
       if (outcome.action === "refuse") {
         throw new FlowRunError("locator-refused", outcome.message, { stepId });
       }
@@ -225,7 +226,9 @@ async function executeActionStep(
         return executor.waitFor({ text: interp(raw.slice("text:".length)) });
       }
       if (step.target !== undefined) {
-        const target = await resolveTarget(step.target, flow, executor, step.id, emitWarning, true);
+        const target = await resolveTarget(step.target, flow, executor, step.id, emitWarning, {
+          awaited: true,
+        });
         return executor.waitFor({ target });
       }
       if (raw.length > 0) {
@@ -287,10 +290,21 @@ async function executeAssertStep(
   lastStepResult: unknown,
   emitWarning: (warning: string) => void,
 ): Promise<boolean> {
+  let matched: number | undefined;
   const optTarget =
     step.target !== undefined
-      ? await resolveTarget(step.target, flow, executor, step.id, emitWarning)
+      ? await resolveTarget(step.target, flow, executor, step.id, emitWarning, {
+          onCount: (count) => (matched = count),
+        })
       : undefined;
+  // With no element there is no text to judge, so neither polarity can pass.
+  if (matched === 0 && assertReadsElement(step.expect)) {
+    throw new FlowAssertionError(
+      step.id,
+      `target "${step.target}" matched no element`,
+      resolveStepFailurePolicy(step).mode,
+    );
+  }
   const rawBag = await executor.readElementBag(
     optTarget !== undefined ? { target: optTarget } : {},
   );

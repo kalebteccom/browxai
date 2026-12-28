@@ -8,11 +8,24 @@ use std::time::Instant;
 use zbus::connection::Builder;
 use zbus::Message;
 
+use crate::atspi::AtSpiClient;
+use crate::bus::Limits;
+use crate::LinuxBackend;
+
 use super::*;
+use browxai_desktop_core::DesktopBackend;
+use browxai_desktop_protocol::{
+    DesktopElementPath, DesktopTreeBudget, TreeScope, DESKTOP_SECURE_FIELD,
+    LINUX_APP_NO_ACCESSIBILITY,
+};
 
 const CLIENT_NAME: &str = ":1.7";
 const SHORT_TIMEOUT: Duration = Duration::from_millis(300);
 const LONG_TIMEOUT: Duration = Duration::from_secs(30);
+const SHORT_LIMITS: Limits = Limits {
+    connect: SHORT_TIMEOUT,
+    call: SHORT_TIMEOUT,
+};
 /// Upper bound for an outcome that must not wait for `LONG_TIMEOUT`.
 const PROMPT: Duration = Duration::from_secs(10);
 
@@ -198,14 +211,32 @@ fn connect(portal: Portal) -> (ZbusPortalTransport, mpsc::Receiver<String>) {
     let (calls, seen) = mpsc::channel();
     std::thread::spawn(move || FakeBus { stream, calls }.serve(portal));
     let conn = Connection::build(Builder::tcp_stream(client)).unwrap();
-    (ZbusPortalTransport { conn }, seen)
+    let transport = ZbusPortalTransport {
+        conn,
+        entropy: test_entropy,
+    };
+    (transport, seen)
+}
+
+#[cfg(unix)]
+fn test_entropy(buf: &mut [u8; 16]) -> std::io::Result<()> {
+    os_entropy(buf)
+}
+
+/// Hosts without `/dev/urandom` run the peer tests with distinct, predictable tokens.
+#[cfg(not(unix))]
+fn test_entropy(buf: &mut [u8; 16]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static NEXT: AtomicU8 = AtomicU8::new(1);
+    buf.fill(NEXT.fetch_add(1, Ordering::Relaxed));
+    Ok(())
 }
 
 fn screenshot(
     transport: &ZbusPortalTransport,
     timeout: Duration,
 ) -> HelperResult<HashMap<String, OwnedVariant>> {
-    let token = ZbusPortalTransport::next_token("test");
+    let token = transport.next_token("test")?;
     let options = HashMap::from([("handle_token", Variant::from(token.as_str()))]);
     transport.request_call(IFACE_SCREENSHOT, "Screenshot", &token, timeout, |conn| {
         conn.call_method(
@@ -335,4 +366,229 @@ fn refuses_an_unexpected_request_path_and_a_missing_idle_monitor() {
         transport.query_idle_ms().unwrap_err().code,
         LINUX_APP_WAYLAND_IDLE_UNAVAILABLE
     );
+}
+
+/// A bus whose replies come from `answer`. `None` leaves the call unanswered.
+fn scripted(
+    mut answer: impl FnMut(&str, &Message) -> Option<zbus::Result<Message>> + Send + 'static,
+) -> (Connection, mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    let (calls, seen) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bus = FakeBus { stream, calls };
+        if bus.authenticate().is_none() {
+            return;
+        }
+        while let Some(msg) = bus.read_message() {
+            let header = msg.header();
+            let member = header.member().unwrap().to_string();
+            let _ = bus.calls.send(member.clone());
+            if member == "Hello" {
+                bus.send(Message::method_return(&header).build(&CLIENT_NAME));
+            } else if let Some(reply) = answer(&member, &msg) {
+                bus.send(reply);
+            }
+        }
+    });
+    let conn = Connection::build_within(Builder::tcp_stream(client), SHORT_LIMITS).unwrap();
+    (conn, seen)
+}
+
+fn assert_timed_out_promptly(err: &zbus::Error, started: Instant) {
+    assert!(is_timeout(err), "{err}");
+    assert!(started.elapsed() >= SHORT_TIMEOUT);
+    assert!(started.elapsed() < PROMPT);
+}
+
+#[test]
+fn a_call_that_is_never_answered_times_out() {
+    let (conn, _seen) = scripted(|member, msg| {
+        (member == "Ping").then(|| Message::method_return(&msg.header()).build(&()))
+    });
+    let call = |method| conn.call_method(Some(PORTAL_BUS), PORTAL_PATH, None::<&str>, method, &());
+    let started = Instant::now();
+    assert_timed_out_promptly(&call("Silent").unwrap_err(), started);
+    call("Ping").unwrap();
+}
+
+#[test]
+fn a_connection_that_is_never_authenticated_times_out() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _silent_peer = listener.accept().unwrap();
+    let started = Instant::now();
+    let Err(err) = Connection::build_within(Builder::tcp_stream(client), SHORT_LIMITS) else {
+        panic!("connected to a silent peer");
+    };
+    assert_timed_out_promptly(&err, started);
+}
+
+#[test]
+fn a_match_rule_that_is_never_confirmed_times_out_and_refuses_the_request() {
+    let (conn, seen) = scripted(|_, _| None);
+    let transport = ZbusPortalTransport {
+        conn,
+        entropy: test_entropy,
+    };
+    let started = Instant::now();
+    let err = screenshot(&transport, LONG_TIMEOUT).unwrap_err();
+    assert_eq!(err.code, LINUX_APP_PORTAL_UNAVAILABLE);
+    assert!(err.message.contains("timed out"), "{}", err.message);
+    assert!(started.elapsed() < PROMPT);
+    let seen: Vec<String> = seen.try_iter().collect();
+    assert_eq!(seen, ["Hello", "AddMatch"]);
+}
+
+#[test]
+fn an_unanswered_idle_monitor_refuses_without_asking_another() {
+    let (conn, seen) = scripted(|_, _| None);
+    let transport = ZbusPortalTransport {
+        conn,
+        entropy: test_entropy,
+    };
+    let err = transport.query_idle_ms().unwrap_err();
+    assert_eq!(err.code, LINUX_APP_WAYLAND_IDLE_UNAVAILABLE);
+    let seen: Vec<String> = seen.try_iter().collect();
+    assert_eq!(seen, ["Hello", "GetIdletime"]);
+}
+
+#[test]
+fn portal_tokens_are_unguessable_path_elements() {
+    let (transport, _seen) = connect(Portal::Respond(0));
+    let first = transport.next_token("shot").unwrap();
+    let second = transport.next_token("shot").unwrap();
+    assert_ne!(first, second);
+    for token in [first, second] {
+        let random = token.strip_prefix("browxai_shot_").unwrap();
+        assert_eq!(random.len(), 32, "{token}");
+        assert!(random.bytes().all(|b| b.is_ascii_hexdigit()), "{token}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn os_entropy_differs_between_reads() {
+    let (mut first, mut second) = ([0u8; 16], [0u8; 16]);
+    os_entropy(&mut first).unwrap();
+    os_entropy(&mut second).unwrap();
+    assert_ne!(first, second);
+}
+
+#[test]
+fn refuses_a_portal_request_without_randomness() {
+    let (mut transport, seen) = connect(Portal::Respond(0));
+    transport.entropy = |_| Err(std::io::ErrorKind::NotFound.into());
+    for err in [
+        transport.screenshot_interactive().unwrap_err(),
+        transport
+            .create_remote_desktop_session(PORTAL_PERSIST_MODE_NONE)
+            .unwrap_err(),
+    ] {
+        assert_eq!(err.code, LINUX_APP_PORTAL_UNAVAILABLE);
+    }
+    let seen: Vec<String> = seen.try_iter().collect();
+    assert_eq!(seen, ["Hello()"]);
+}
+
+const APP_BUS: &str = ":1.9";
+const APP_PID: u32 = 4242;
+const WINDOW_ID: &str = "atspi:/win";
+
+/// One application with one window that answers for its place in the tree and leaves
+/// `silent` unanswered. Every other attribute is an error reply.
+fn stalled_app(silent: &'static str) -> (AtSpiClient, mpsc::Receiver<String>) {
+    let (conn, seen) = scripted(move |member, msg| {
+        let header = msg.header();
+        let path = header.path().unwrap().to_string();
+        let child = |path: &str| vec![(APP_BUS, OwnedObjectPath::try_from(path).unwrap())];
+        let reply = Message::method_return(&header);
+        match member {
+            _ if member == silent => None,
+            "GetChildren" if path.ends_with("/root") => Some(reply.build(&child("/app"))),
+            "GetChildren" if path == "/app" => Some(reply.build(&child("/win"))),
+            "GetChildren" => Some(reply.build(&Vec::<(&str, OwnedObjectPath)>::new())),
+            "GetConnectionUnixProcessID" => Some(reply.build(&APP_PID)),
+            _ => {
+                let name = "org.freedesktop.DBus.Error.UnknownMethod";
+                Some(Message::error(&header, name).build(&"unsupported"))
+            }
+        }
+    });
+    (AtSpiClient::over(conn), seen)
+}
+
+fn window_budget() -> DesktopTreeBudget {
+    DesktopTreeBudget {
+        max_nodes: 100,
+        max_depth: 5,
+        max_ms: 60_000,
+        include_hidden: false,
+        scope: TreeScope::Window,
+    }
+}
+
+fn calls_of(seen: &mpsc::Receiver<String>, member: &str) -> (usize, Option<String>) {
+    let seen: Vec<String> = seen.try_iter().collect();
+    let count = seen.iter().filter(|call| *call == member).count();
+    (count, seen.last().cloned())
+}
+
+#[test]
+fn an_application_that_stops_answering_ends_the_tree_walk() {
+    for silent in [
+        "GetState",
+        "GetExtents",
+        "GetRoleName",
+        "Get",
+        "GetAttributes",
+    ] {
+        let (client, seen) = stalled_app(silent);
+        let err = client
+            .tree(APP_PID, WINDOW_ID, &window_budget(), &[])
+            .unwrap_err();
+        assert_eq!(err.code, LINUX_APP_NO_ACCESSIBILITY, "{silent}");
+        assert_eq!(
+            calls_of(&seen, silent),
+            (1, Some(silent.to_string())),
+            "{silent}"
+        );
+    }
+}
+
+#[test]
+fn an_unanswered_application_is_not_reported_as_no_active_window() {
+    let (client, _seen) = stalled_app("GetState");
+    let err = client.frontmost().unwrap_err();
+    assert_eq!(err.code, LINUX_APP_NO_ACCESSIBILITY);
+
+    let backend = LinuxBackend::with_mode(
+        LinuxSessionMode::Wayland {
+            has_xwayland: false,
+        },
+        0,
+    );
+    let (client, _seen) = stalled_app("GetState");
+    *backend.atspi.lock().unwrap() = Some(client);
+    assert_eq!(backend.apps().unwrap_err().code, LINUX_APP_NO_ACCESSIBILITY);
+}
+
+#[test]
+fn refuses_to_set_the_value_of_an_element_with_an_unreadable_role() {
+    let path = DesktopElementPath {
+        pid: APP_PID,
+        window_id: WINDOW_ID.into(),
+        index_path: Vec::new(),
+        identifier: None,
+    };
+    let (client, seen) = stalled_app("Silent");
+    let err = client.set_value(&path, "text", &[]).unwrap_err();
+    assert_eq!(err.code, DESKTOP_SECURE_FIELD);
+    assert_eq!(calls_of(&seen, "SetTextContents").0, 0);
+
+    let (client, seen) = stalled_app("GetRoleName");
+    let err = client.set_value(&path, "text", &[]).unwrap_err();
+    assert_eq!(err.code, LINUX_APP_NO_ACCESSIBILITY);
+    assert_eq!(calls_of(&seen, "SetTextContents").0, 0);
 }

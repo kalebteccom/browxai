@@ -183,8 +183,8 @@ export class DesktopHelperClient implements DesktopDriver {
     return this.call("launch", { identity });
   }
 
-  async quit(identity: string): Promise<void> {
-    await this.call("quit", { identity });
+  async quit(identity: string, pid?: number): Promise<void> {
+    await this.call("quit", { identity, ...(pid === undefined ? {} : { pid }) });
   }
 
   windows(pid: number): Promise<DesktopWindow[]> {

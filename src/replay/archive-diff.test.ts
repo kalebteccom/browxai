@@ -289,3 +289,46 @@ describe("diffReplayArchives", () => {
     });
   });
 });
+
+describe("diffReplayArchives inputs", () => {
+  const flow = (args: unknown, expected = "Done", actual = "Done"): ReplayEvent[] => [
+    { t: 1, type: "action/call", v: 1, payload: { tool: "click", args } },
+    { t: 2, type: "action/result", v: 1, payload: { tool: "click", ok: true } },
+    { t: 3, type: "action/call", v: 1, payload: { tool: "verify_text", args: {} } },
+    {
+      t: 4,
+      type: "assert/result",
+      v: 1,
+      payload: { tool: "verify_text", ok: true, expected, actual },
+    },
+  ];
+  const compare = (a: ReplayEvent[], b: ReplayEvent[]) =>
+    diffReplayArchives(makeArtifact({ events: a }), makeArtifact({ events: b }));
+
+  it("is not identical when a step ran with different arguments", () => {
+    const report = compare(flow({ selector: "#save" }), flow({ selector: "#delete" }));
+    expect(report.deterministic).toBe(true);
+    expect(report.identical).toBe(false);
+    expect(report.inputDiff).toMatchObject([{ kind: "step-args", index: 0, tool: "click" }]);
+    expect(report.inputDiff[0]!.detail).toContain("selector");
+  });
+
+  it("is not identical when assertions read different values", () => {
+    const report = compare(flow({}), flow({}, "Saved", "Saved"));
+    expect(report.identical).toBe(false);
+    expect(report.inputDiff.map((i) => i.kind)).toEqual(["assert-expected", "assert-actual"]);
+  });
+
+  it("ignores the session and element refs", () => {
+    const report = compare(
+      flow({ ref: "e1", session: "one", calls: [{ tool: "fill", args: { session: "one" } }] }),
+      flow({ ref: "e9", session: "two", calls: [{ tool: "fill", args: { session: "two" } }] }),
+    );
+    expect(report.inputDiff).toEqual([]);
+    expect(report.identical).toBe(true);
+  });
+
+  it("keeps a value that only looks like a ref", () => {
+    expect(compare(flow({ value: "e1" }), flow({ value: "e2" })).identical).toBe(false);
+  });
+});

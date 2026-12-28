@@ -225,6 +225,8 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "settings.desktopApps.sealBroken.button": "Revisar",
   "settings.desktopApps.liveLater":
     "Guardado. Este cambio se aplicará la próxima vez que se inicie Browxai.",
+  "settings.desktopApps.blockNotLive":
+    "El servicio de Browxai en ejecución aún no ha recibido este bloqueo. Se aplicará cuando el servicio vuelva a conectarse o a iniciarse.",
   "settings.desktopApps.searchPlaceholder": "Buscar",
   "settings.desktopApps.searchNoMatches": "No hay apps coincidentes.",
   "settings.desktopApps.saved": "Guardado.",

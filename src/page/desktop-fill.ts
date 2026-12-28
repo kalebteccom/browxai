@@ -24,11 +24,10 @@ export const DESKTOP_FILL_UNCONFIRMED_NOTE =
   "desktop fill: an editable text field with the key focus was not confirmed, so the existing " +
   "text was not selected and may remain. Read the field back with `snapshot`.";
 
-/** The chords that select a field's whole text. macOS never gets a letter: its
- *  helper posts a letter as a physical ANSI key, so on a French layout Cmd+A
- *  arrives as Cmd+Q. Arrows are the same key on every layout. The Windows and
- *  Linux helpers map "a" through a virtual key or keysym, which follow the
- *  layout. */
+/** The chords that select a field's whole text. macOS uses arrows: they are the
+ *  same key on every layout, while its helper refuses a letter chord on a layout
+ *  without that letter. The Windows and Linux helpers map "a" through a virtual
+ *  key or keysym, which follow the layout. */
 function selectAllChords(platform: DesktopPlatform): DesktopKeyChord[] {
   if (platform !== "macos") return [{ key: "a", modifiers: ["control"] }];
   return [

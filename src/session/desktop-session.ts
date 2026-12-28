@@ -12,8 +12,8 @@ import type { BrowserSession } from "./types.js";
 /** `mode` is `"managed"` because the session owns its lease on the app process,
  *  the sense in which a managed browser session owns its profile. It does not
  *  mean browxai started the app, and `ownsBrowser` is false: closing a session
- *  leaves the app running unless the session launched it and the operator set
- *  BROWX_DESKTOP_QUIT_ON_CLOSE=1. */
+ *  leaves the app it attached to running. With BROWX_DESKTOP_QUIT_ON_CLOSE=1 it
+ *  also asks an app the session launched to quit. */
 export function buildDesktopSession(handle: DesktopSessionHandle): BrowserSession {
   return {
     mode: "managed",

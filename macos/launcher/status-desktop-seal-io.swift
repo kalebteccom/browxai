@@ -38,10 +38,13 @@
 //   persists the new generation and `oldBans U newBans` to the keychain BEFORE
 //   writing `daemon-settings.json`, writes atomically via W1-W8
 //   `replaceSettingsFile`, and re-reads + re-parses + verifies seal and
-//   generation on disk. If the disk write fails after the keychain advances to
-//   `gen+1`, the older `gen` file remains on disk and intentionally fails
-//   closed as `stale-generation` (zero allows, mirrored bans kept) until the
-//   next `writeSealedDaemonSettings` call advances to `gen+2` and recovers.
+//   generation on disk. If the file write is refused after the keychain
+//   advanced, and the file is still exactly what it was, the keychain record is
+//   returned to the earlier key and generation (the mirror keeps the refused
+//   change's bans), or removed when this call created it and it holds no new
+//   ban. A replaced record stays. Where the record stays ahead, the older file
+//   fails closed (zero allows, mirrored bans kept) and the refusal says the
+//   saved allows and settings need to be confirmed again.
 
 import Darwin
 import Foundation
@@ -63,6 +66,16 @@ protocol DesktopSealKeychainStore {
     /// Delete any untrusted pre-seeded item and recreate it with a strict
     /// self-only ACL holding `record` (which MUST carry a freshly generated key).
     func replaceUntrusted(_ record: DesktopSealKeychainRecord) -> Result<Void, DesktopSealKeychainWriteError>
+    /// Delete the item. Only for an item the caller has just created and has
+    /// just read back unchanged.
+    func delete() -> Result<Void, DesktopSealKeychainWriteError>
+}
+
+extension DesktopSealKeychainStore {
+    /// A store that cannot delete keeps its record, which is the safe side.
+    func delete() -> Result<Void, DesktopSealKeychainWriteError> {
+        .failure(.keychainWriteFailed(Int32(errSecUnimplemented)))
+    }
 }
 
 /// Generate a fresh 256-bit random HMAC key using `SecRandomCopyBytes`.
@@ -364,6 +377,29 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
         }
     }
 
+    private func deleteItem(in loginKeychain: SecKeychain) -> Result<Void, DesktopSealKeychainWriteError> {
+        let deleteQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecMatchSearchList as String: [loginKeychain] as CFArray,
+        ]
+        let delStatus = SecItemDelete(deleteQuery as CFDictionary)
+        if delStatus == errSecSuccess || delStatus == errSecItemNotFound { return .success(()) }
+        if delStatus == errSecInteractionNotAllowed || delStatus == errSecAuthFailed {
+            return .failure(.keychainLocked)
+        }
+        return .failure(.keychainWriteFailed(Int32(delStatus)))
+    }
+
+    func delete() -> Result<Void, DesktopSealKeychainWriteError> {
+        let (kcStatus, kcOpt) = openLoginKeychain()
+        guard kcStatus == errSecSuccess, let loginKeychain = kcOpt else {
+            return .failure(.keychainWriteFailed(Int32(kcStatus)))
+        }
+        return deleteItem(in: loginKeychain)
+    }
+
     func replaceUntrusted(_ record: DesktopSealKeychainRecord) -> Result<Void, DesktopSealKeychainWriteError> {
         guard let payload = encodeDesktopSealKeychainRecord(record) else {
             return .failure(.invalidRecord)
@@ -372,19 +408,7 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
         guard kcStatus == errSecSuccess, let loginKeychain = kcOpt else {
             return .failure(.keychainWriteFailed(Int32(kcStatus)))
         }
-        let deleteQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecMatchSearchList as String: [loginKeychain] as CFArray,
-        ]
-        let delStatus = SecItemDelete(deleteQuery as CFDictionary)
-        if delStatus != errSecSuccess && delStatus != errSecItemNotFound {
-            if delStatus == errSecInteractionNotAllowed || delStatus == errSecAuthFailed {
-                return .failure(.keychainLocked)
-            }
-            return .failure(.keychainWriteFailed(Int32(delStatus)))
-        }
+        if case .failure(let error) = deleteItem(in: loginKeychain) { return .failure(error) }
         return addWithStrictSelfACL(payload: payload, in: loginKeychain)
     }
 }
@@ -407,10 +431,9 @@ struct LoginKeychainDesktopSealStore: DesktopSealKeychainStore {
 /// 4. Increments `nextGeneration = max(record.generation, file.generation) + 1`,
 ///    computes `desktopListsSeal` over generation, lists, `desktopApp` and
 ///    `axTreeApps`, and persists `(nextGeneration, oldBans U newBans)` to the
-///    keychain BEFORE renaming the file onto disk. If the disk write fails
-///    after this point, the keychain remains at `nextGeneration` while the
-///    older file stays on disk (intentionally fail-closed as `stale-generation`
-///    until the next save advances to `nextGeneration + 1`).
+///    keychain BEFORE renaming the file onto disk. If the file write is
+///    refused after this point, `settleRefusedSealedWrite` returns the keychain
+///    to its earlier state where that is safe and words the refusal to match.
 /// 5. Writes `daemon-settings.json` via W1-W8 `replaceSettingsFile` (`O_NOFOLLOW`,
 ///    0600, backup, fsync, atomic rename, stale-view `expected` check).
 /// 6. Re-reads, re-parses, and verifies both seal and generation on disk before
@@ -597,7 +620,12 @@ func writeSealedDaemonSettings(
         .success(data)
     }
     guard case .written(let hadBackup) = writeResult else {
-        return writeResult
+        guard case .refused(let why) = writeResult else { return writeResult }
+        return .refused(
+            settleRefusedSealedWrite(
+                why: why, path: settingsPath, home: home, expected: expected,
+                priorRead: priorKeychainRead, written: preRecord, replaced: mustReplaceUntrusted,
+                priorFile: parsedCurrent, oldBans: oldBans, newBans: newBans, keychain: keychain))
     }
 
     // SECURITY (RFC 0025 section 3.6 step 3): re-read, re-parse and verify both
@@ -618,4 +646,89 @@ func writeSealedDaemonSettings(
             DesktopSealKeychainRecord(key: key, generation: nextGeneration, lastGoodPermaban: newBans))
     }
     return .written(hadBackup: hadBackup)
+}
+
+/// The settings file write was refused after `written` reached the keychain.
+/// Returns the keychain to `priorRead` where that is safe, and returns the
+/// refusal worded for what is left behind.
+///
+/// SECURITY: The record goes back only while the file is exactly what it was
+/// before the call and the keychain still holds `written`, so a newer record
+/// from another writer stays. A replaced record never goes back. No ban added
+/// by the refused change leaves the keychain mirror.
+private func settleRefusedSealedWrite(
+    why: String,
+    path: String,
+    home: String,
+    expected: Data?,
+    priorRead: DesktopSealKeychainRead,
+    written: DesktopSealKeychainRecord,
+    replaced: Bool,
+    priorFile: DaemonSettings?,
+    oldBans: [String],
+    newBans: [String],
+    keychain: DesktopSealKeychainStore
+) -> String {
+    let knownBans = Set(
+        unionDesktopLists(oldBans, priorFile?.permabannedDesktopIds ?? []).map { $0.lowercased() })
+    let addsBan = newBans.contains { !knownBans.contains($0.lowercased()) }
+
+    let onDisk = readCapabilityFile(path: path, home: home)
+    let fileIsAsBefore: Bool
+    switch onDisk {
+    case .absent: fileIsAsBefore = expected == nil
+    case .bytes(let data): fileIsAsBefore = data == expected
+    case .unreadable: fileIsAsBefore = false
+    }
+
+    var restored = false
+    if !replaced && fileIsAsBefore && keychain.read() == .present(written) {
+        switch priorRead {
+        case .present(let prior):
+            // The mirror keeps `written`'s bans: the earlier ones plus this change's.
+            let back = DesktopSealKeychainRecord(
+                key: prior.key, generation: prior.generation, lastGoodPermaban: written.lastGoodPermaban)
+            if case .success = keychain.write(back) { restored = true }
+        case .missing:
+            // A new ban that is not in the file lives only in this record, so the
+            // record stays even though an unsealed version 1 file then fails closed.
+            if !addsBan, case .success = keychain.delete() { restored = true }
+        case .locked, .unreadable:
+            break
+        }
+    }
+    if restored && !addsBan { return why }
+
+    var sentences = [why.replacingOccurrences(of: " Nothing was changed.", with: "")]
+    if addsBan {
+        sentences.append("The apps this change blocked are on the blocked list for now. Block them again once saving works.")
+    }
+    if !restored {
+        let allowsNeedConfirming: Bool
+        switch onDisk {
+        case .absent:
+            allowsNeedConfirming = false
+        case .unreadable:
+            allowsNeedConfirming = true
+        case .bytes(let data):
+            if case .success(let file) = parseDaemonSettings(data) {
+                let hasSealedSetting = file.settings.contains { id, value in
+                    settingSpec(id: id).map { settingRequiresVerifiedSeal(spec: $0, value: value) } ?? false
+                }
+                let hasSealedContent =
+                    !(file.desktopAlwaysAllow ?? []).isEmpty || !(file.desktopApps ?? []).isEmpty
+                    || file.desktopApp != nil || !(file.axTreeApps ?? []).isEmpty || hasSealedSetting
+                allowsNeedConfirming =
+                    hasSealedContent
+                    && !verifyDesktopListsSeal(settings: file, keychain: keychain.read()).allowsFileDesktopAllows
+            } else {
+                allowsNeedConfirming = true
+            }
+        }
+        if allowsNeedConfirming {
+            sentences.append(
+                "Your saved desktop app allows and settings need to be confirmed again. Set them again in Settings once saving works.")
+        }
+    }
+    return sentences.joined(separator: " ")
 }

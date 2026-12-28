@@ -76,6 +76,8 @@ export interface FakeDesktop {
   frontmost: DesktopForeground;
   hit: DesktopHit;
   idleMs: number;
+  /** `started` on a launch result. Unset, the field is left out. */
+  launchStarted?: boolean;
   /** Whether `focusWindow` moves the key focus, as the OS usually does. False
    *  scripts a raise the OS ignored, so the key window stays where it was. */
   focusMoves?: boolean;
@@ -207,7 +209,7 @@ export class FakeDesktopHelper {
       case "launch": {
         const app = { identity: String(p.identity), pid: 900, name: "Launched", frontmost: false };
         d.apps.push(app);
-        return app;
+        return d.launchStarted === undefined ? app : { ...app, started: d.launchStarted };
       }
       case "windows":
         return d.windows.filter((w) => w.pid === p.pid).map(({ tree: _tree, ...w }) => w);

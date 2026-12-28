@@ -12,6 +12,7 @@ import { recordableArgs } from "../replay/call-args.js";
 import type { ToolResponse } from "./host.js";
 import { jsonResult } from "./json-result.js";
 import { requirePlaywrightPage } from "../engine/index.js";
+import { enterRecordedCall } from "./replay-nesting.js";
 
 /** The createServer locals the post-dispatch observation closures close over.
  *  A narrow slice of `HostDeps` — only the two stores the noters read: the
@@ -42,11 +43,11 @@ export interface Observation {
   /** Emit action/call on tool dispatch when a replay is engaged on this
    *  session. Peek-only on the registry, and a no-op when no ReplaySession is
    *  active — the hot path on a server without `replay` is one property read. */
-  noteReplayCall: (toolName: string, args: unknown) => void;
+  noteReplayCall: (toolName: string, args: unknown) => boolean;
   /** Emit action/result (or assert/result) into the replay log for the same
    *  set of sessions. `noteReplayCall` and this run at the pre/post dispatch
    *  bookends so an action/call is always followed by its own action/result. */
-  noteReplayResult: (toolName: string, args: unknown, res: ToolResponse) => void;
+  noteReplayResult: (toolName: string, args: unknown, res: ToolResponse, nested: boolean) => void;
   /** Whether a tool with this capability routes its result through the wedge
    *  tracker. `register` calls `isWedgeTracked(def.capability ?? "")` once at
    *  registration to set the per-tool `tracked` flag. */
@@ -273,15 +274,22 @@ export function buildObservation(deps: ObservationDeps): Observation {
   // would land inside the log they just opened or closed.
   const REPLAY_LIFECYCLE_SKIP = new Set(["start_recording", "end_recording", "record_annotate"]);
 
-  const noteReplayCall = (toolName: string, args: unknown): void => {
-    if (REPLAY_LIFECYCLE_SKIP.has(toolName)) return;
+  const noteReplayCall = (toolName: string, args: unknown): boolean => {
+    if (REPLAY_LIFECYCLE_SKIP.has(toolName)) return false;
     const sessionId = (args as { session?: string } | undefined)?.session ?? DEFAULT_SESSION_ID;
     const entry = registry.peek(sessionId);
-    if (!entry?.replay?.active?.()) return;
-    entry.replay.noteCall(toolName, args);
+    if (!entry?.replay?.active?.()) return false;
+    const nested = enterRecordedCall(entry.replay);
+    entry.replay.noteCall(toolName, args, nested);
+    return nested;
   };
 
-  const noteReplayResult = (toolName: string, args: unknown, res: ToolResponse): void => {
+  const noteReplayResult = (
+    toolName: string,
+    args: unknown,
+    res: ToolResponse,
+    nested: boolean,
+  ): void => {
     if (REPLAY_LIFECYCLE_SKIP.has(toolName)) return;
     const sessionId = (args as { session?: string } | undefined)?.session ?? DEFAULT_SESSION_ID;
     const entry = registry.peek(sessionId);
@@ -302,7 +310,7 @@ export function buildObservation(deps: ObservationDeps): Observation {
           ...(typeof obj.activity === "string" ? { activity: obj.activity } : {}),
         }
       : { ok: true };
-    entry.replay.noteResult(toolName, outcome, args);
+    entry.replay.noteResult(toolName, outcome, args, nested);
   };
 
   return {

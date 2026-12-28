@@ -56,7 +56,13 @@ import type {
   GoBackArgs,
   GoForwardArgs,
 } from "./actions-types.js";
-import { blockedClickCause, refuseDisabled } from "./actions-click-block.js";
+import {
+  blockedClickCause,
+  clickLanded,
+  mayHaveClicked,
+  refuseDisabled,
+} from "./actions-click-block.js";
+import { innerBudget } from "./actions-budget.js";
 
 // aligned with the anti-wedge default (5s). Inner Playwright ops use
 // the per-call `deadlineMs` when provided so a raised `timeoutMs` is honoured
@@ -98,6 +104,8 @@ export async function click(ctx: ActionContext, args: ClickArgs): Promise<Action
   const omitText = args.mode === "none";
   return runInActionWindow(ctx, descriptor, opts, async () => {
     if (resolved.kind === "coords") return clickCoords(ctx, resolved, args, cut);
+    const fullTimeout = args.deadlineMs ?? DEFAULT_TIMEOUT_MS;
+    const left = innerBudget(fullTimeout);
     if (args.dispatch === "direct") {
       const cdp = ctx.cdp?.();
       invariant(
@@ -129,30 +137,44 @@ export async function click(ctx: ActionContext, args: ClickArgs): Promise<Action
     // the same provably-actionable static element). Visibility /
     // stability / receives-events / bbox aren't the culprit. `force: true`
     // skips the interceptor.
-    const fullTimeout = args.deadlineMs ?? DEFAULT_TIMEOUT_MS;
     if (args.force) {
-      await resolved.loc.click({ timeout: fullTimeout, button: args.button, force: true });
+      await resolved.loc.click({ timeout: left(), button: args.button, force: true });
       return probe(resolved.loc, args.target, undefined, pre, cut);
     }
     // Reserve ~30% of the deadline for the recovery click; the rest is
     // the actionability budget. Floor at 500ms each so neither path is
     // unreasonably short on tiny custom deadlines.
     const recoveryMs = Math.max(500, Math.floor(fullTimeout * 0.3));
-    const actionabilityMs = Math.max(500, fullTimeout - recoveryMs);
+    const actionabilityMs = Math.min(Math.max(500, fullTimeout - recoveryMs), left());
     try {
       await resolved.loc.click({ timeout: actionabilityMs, button: args.button });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (!ACTIONABILITY_TIMEOUT.test(msg)) throw e;
-      const blocked = blockedClickCause(msg);
+      if (clickLanded(msg)) {
+        const landed = await probe(resolved.loc, args.target, undefined, pre, cut);
+        landed.warnings = [
+          `click: the click was sent, but the page did not settle within ${actionabilityMs}ms. It was not sent again.`,
+        ];
+        return landed;
+      }
+      // A click that may have landed keeps Playwright's own error: the element can
+      // be disabled, covered or gone because of that click.
+      const sent = mayHaveClicked(msg);
+      const blocked = sent ? null : blockedClickCause(msg);
       if (blocked) throw new Error(blocked, { cause: e });
       // Auto-recovery: the actionability check timed out. Try once with
       // `force: true` — common on busy SPAs (perpetual rAF / WS keepalives /
       // re-renders) where the stability check thrashes forever but the
       // element IS clickable. Surface the recovery via an extra warning so
       // the caller doesn't silently get a force-click they didn't opt into.
-      await refuseDisabled(resolved.loc, recoveryMs, e);
-      await resolved.loc.click({ timeout: recoveryMs, button: args.button, force: true });
+      try {
+        await refuseDisabled(resolved.loc, Math.min(recoveryMs, left()), e);
+        const timeout = Math.min(recoveryMs, left());
+        await resolved.loc.click({ timeout, button: args.button, force: true });
+      } catch (recoveryError) {
+        throw sent ? e : recoveryError;
+      }
       const probed = await probe(resolved.loc, args.target, undefined, pre, cut);
       // Stamp the recovery warning on the probe — `runInActionWindow`
       // splices probe.warnings[] onto the result's top-level warnings.
@@ -186,10 +208,11 @@ export async function fill(ctx: ActionContext, args: FillArgs): Promise<ActionRe
   };
   try {
     return await runInActionWindow(ctx, descriptor, args, async () => {
+      const left = innerBudget(args.deadlineMs ?? DEFAULT_TIMEOUT_MS);
       const loc = locatorFor(ctx.page, ctx.refs, args.target);
       const pre = await preProbe(loc, textCutFor(ctx.secrets));
       // A scoped secret fills through the element its scope was checked on.
-      await fillChecked(loc, mat, args.deadlineMs ?? DEFAULT_TIMEOUT_MS);
+      await fillChecked(loc, mat, left());
       // pass the alias as `valueRequested` so `value === valueRequested`
       // comparison still works without the real secret reaching the probe.
       const probed = await probe(loc, args.target, descriptorValue, pre, textCutFor(ctx.secrets));
@@ -237,13 +260,13 @@ export async function press(ctx: ActionContext, args: PressArgs): Promise<Action
     value: descriptorValue,
     ...(args.target ? refOrSelector(args.target) : {}),
   };
-  const timeout = args.deadlineMs ?? DEFAULT_TIMEOUT_MS;
   try {
     return await runInActionWindow(ctx, descriptor, args, async () => {
-      if (!args.target) return pressChecked(ctx.page, undefined, mat, timeout);
+      const left = innerBudget(args.deadlineMs ?? DEFAULT_TIMEOUT_MS);
+      if (!args.target) return pressChecked(ctx.page, undefined, mat, left());
       const loc = locatorFor(ctx.page, ctx.refs, args.target);
       const pre = await preProbe(loc, textCutFor(ctx.secrets));
-      await pressChecked(ctx.page, loc, mat, timeout);
+      await pressChecked(ctx.page, loc, mat, left());
       return maskProbe(await probe(loc, args.target, undefined, pre, textCutFor(ctx.secrets)), ctx);
     });
   } finally {
@@ -258,6 +281,7 @@ export async function hover(ctx: ActionContext, args: HoverArgs): Promise<Action
     ? { ...args, extraWarnings: [...(args.extraWarnings ?? []), warning] }
     : args;
   return runInActionWindow(ctx, descriptor, opts, async () => {
+    const left = innerBudget(args.deadlineMs ?? DEFAULT_TIMEOUT_MS);
     if (resolved.kind === "coords") {
       const hitBefore = await captureHit(ctx.page, resolved.x, resolved.y, textCutFor(ctx.secrets));
       await ctx.page.mouse.move(resolved.x, resolved.y);
@@ -265,7 +289,7 @@ export async function hover(ctx: ActionContext, args: HoverArgs): Promise<Action
       return { stillAttached: true, hit: { before: hitBefore, after: hitAfter } };
     }
     const pre = await preProbe(resolved.loc, textCutFor(ctx.secrets));
-    await resolved.loc.hover({ timeout: args.deadlineMs ?? DEFAULT_TIMEOUT_MS });
+    await resolved.loc.hover({ timeout: left() });
     return probe(resolved.loc, args.target, undefined, pre, textCutFor(ctx.secrets));
   });
 }
@@ -277,9 +301,10 @@ export async function select(ctx: ActionContext, args: SelectArgs): Promise<Acti
     ...refOrSelector(args.target),
   };
   return runInActionWindow(ctx, descriptor, args, async () => {
+    const left = innerBudget(args.deadlineMs ?? DEFAULT_TIMEOUT_MS);
     const loc = locatorFor(ctx.page, ctx.refs, args.target);
     const pre = await preProbe(loc, textCutFor(ctx.secrets));
-    await loc.selectOption(args.values, { timeout: args.deadlineMs ?? DEFAULT_TIMEOUT_MS });
+    await loc.selectOption(args.values, { timeout: left() });
     return probe(loc, args.target, undefined, pre, textCutFor(ctx.secrets));
   });
 }

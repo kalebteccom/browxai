@@ -109,6 +109,9 @@ export interface DesktopApp {
   pid: number;
   name: string;
   frontmost: boolean;
+  /** On a `launch` result only: whether this call started the process. Absent
+   *  means it did not, or the helper cannot tell. */
+  started?: boolean;
 }
 
 /** Permission state reported by the desktop helper. macOS reports booleans for
@@ -287,8 +290,10 @@ export interface DesktopDriver {
   requestPermissions(): Promise<DesktopPermissions>;
   apps(): Promise<DesktopApp[]>;
   launch(identity: string): Promise<DesktopApp>;
-  /** Polite quit: the app may ask to save. Never a forced kill (D27). */
-  quit(identity: string): Promise<void>;
+  /** Polite quit: the app may ask to save. Never a forced kill (D27). With `pid`
+   *  only that process is asked. A helper that reports `started` on a launch
+   *  honours it; an older one asks every instance. */
+  quit(identity: string, pid?: number): Promise<void>;
   windows(pid: number): Promise<DesktopWindow[]>;
   focusWindow(windowId: string): Promise<void>;
   tree(pid: number, windowId: string, budget: DesktopTreeBudget): Promise<DesktopTree>;
@@ -410,9 +415,16 @@ export interface DesktopTarget {
   identity: string;
   pid: number;
   name: string;
-  /** Whether this session started the app. Only then may close quit it, and
-   *  only with BROWX_DESKTOP_QUIT_ON_CLOSE=1. */
-  launched: boolean;
+}
+
+/** The apps a session launched, which close may quit with
+ *  BROWX_DESKTOP_QUIT_ON_CLOSE=1. */
+export interface DesktopLaunchRecords {
+  /** A launch is about to reach the helper. Call the result once, with the
+   *  launched app, or with nothing when it failed. Throws once close began. */
+  begin(): (launched?: { identity: string; app: DesktopApp }) => void;
+  /** `desktop_app_quit` on `identity` succeeded. */
+  forget(identity: string): void;
 }
 
 /** The one window of the target app a session may send input to (RFC 0016 G5).
@@ -436,5 +448,6 @@ export interface DesktopSessionHandle {
   /** Warnings from the open that every snapshot repeats, such as a web
    *  accessibility tree the app could not turn on. */
   readonly openWarnings?: readonly string[];
+  readonly launches?: DesktopLaunchRecords;
   close(): Promise<void>;
 }

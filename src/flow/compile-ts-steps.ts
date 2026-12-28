@@ -4,11 +4,12 @@
 // with explicit stability warnings, runtime locator miss/ambiguity checks, and
 // single-pass template expressions. Pure TypeScript with zero playwright-core imports.
 
-import type { FlowActionStep, FlowReadStep, NormalizedFlowDocument } from "./schema.js";
+import type { FlowActionStep, FlowReadStep, FlowStep, NormalizedFlowDocument } from "./schema.js";
 import type { NormalizedFlowLocator } from "./stability.js";
 import {
   commentSafe,
   jsJson,
+  FlowCompileError,
   jsString,
   locatorExprFromSelector,
   lowerTemplateExpr,
@@ -19,6 +20,7 @@ import {
   type LocatorResolveFn,
   type TemplateLowerFn,
 } from "./compile-ts-assert.js";
+import { assertReadsActionResult } from "./assert.js";
 import { flowReadsActionState } from "./compile-ts-ancestors.js";
 import { wrapStepLinesWithFailurePolicy } from "./compile-ts-runtime.js";
 import { resolveStepFailurePolicy } from "./failure-policy.js";
@@ -35,6 +37,8 @@ export interface LoweredStepsResult {
   usesContinueHelper: boolean;
   usesRetryHelper: boolean;
   usesRequireOutputHelper: boolean;
+  usesResendGuard: boolean;
+  usesRegexHelper: boolean;
 }
 
 function referencedOutputSteps(flow: NormalizedFlowDocument): Set<string> {
@@ -67,7 +71,10 @@ export function lowerFlowSteps(
     usesContinueHelper: false,
     usesRetryHelper: false,
     usesRequireOutputHelper: false,
+    usesResendGuard: false,
+    usesRegexHelper: false,
   };
+  const results = planStepResults(flow, usedVars);
 
   const trackTemplate = (tpl: string): string => {
     const expr = lowerTemplateExpr(tpl, flow.inputs, "resolvedInputs");
@@ -121,15 +128,23 @@ export function lowerFlowSteps(
     lines.push(`// step: ${commentSafe(step.id)}${policyTag}`);
     if (policy.mode === "continue") state.usesContinueHelper = true;
     if (policy.mode === "retry") state.usesRetryHelper = true;
+    // Holds this step's result for the assert after it.
+    const result = results.produced.get(step.id);
+    if (result !== undefined) {
+      lines.push(`let ${result.name}: unknown = ${result.initial};`);
+    }
+    const keep = (inner: string[], from: string): string[] =>
+      result === undefined ? inner : [...inner, `${result.name} = ${result.value(from)};`];
+    const guardResend = policy.mode === "retry" && mayActOnPage(step);
+    if (guardResend) state.usesResendGuard = true;
 
     if ("read" in step) {
       const boundToOutput = outputStepIds.has(step.id);
       const vName = stepVarName(step.id, usedVars);
       stepVars.set(step.id, vName);
       if (policy.mode === "abort") {
-        lines.push(
-          ...lowerReadStep(step, vName, boundToOutput, trackTemplate, resolveLocatorLines),
-        );
+        const inner = lowerReadStep(step, vName, boundToOutput, trackTemplate, resolveLocatorLines);
+        lines.push(...keep(inner, vName));
       } else {
         if (policy.mode === "continue" && boundToOutput) {
           state.usesRequireOutputHelper = true;
@@ -147,8 +162,9 @@ export function lowerFlowSteps(
           ...wrapStepLinesWithFailurePolicy({
             stepId: step.id,
             policy,
-            innerLines,
+            innerLines: keep(innerLines, attemptVar),
             kind: "read",
+            guardResend,
             ...(boundToOutput ? { outputVar: vName, attemptVar } : {}),
           }),
         );
@@ -162,10 +178,20 @@ export function lowerFlowSteps(
       state.usesElementBagHelper = true;
       const prior = state.usesActionState ? { selector: selectorOf(step.target) } : undefined;
       if (step.expect.predicate !== undefined) state.usesPredicateHelper = true;
+      if (JSON.stringify(step.expect.predicate ?? null).includes('"matches"')) {
+        state.usesRegexHelper = true;
+      }
+      const context = { prior, actionResult: results.consumed.get(step.id) };
       if (policy.mode === "abort") {
-        lines.push(
-          ...lowerAssertStep(step, vName, usedVars, trackTemplate, resolveLocatorLines, prior),
+        const inner = lowerAssertStep(
+          step,
+          vName,
+          usedVars,
+          trackTemplate,
+          resolveLocatorLines,
+          context,
         );
+        lines.push(...keep(inner, "true"));
       } else {
         const attemptVar =
           policy.mode === "retry" && vName !== undefined
@@ -177,13 +203,13 @@ export function lowerFlowSteps(
           usedVars,
           trackTemplate,
           resolveLocatorLines,
-          prior,
+          context,
         );
         lines.push(
           ...wrapStepLinesWithFailurePolicy({
             stepId: step.id,
             policy,
-            innerLines,
+            innerLines: keep(innerLines, "true"),
             kind: "assert",
             ...(vName !== undefined ? { outputVar: vName } : {}),
             ...(attemptVar !== undefined ? { attemptVar } : {}),
@@ -208,11 +234,85 @@ export function lowerFlowSteps(
             policy,
             innerLines: actionLines,
             kind: "action",
+            guardResend,
           })),
     );
   }
 
   return { lines, stepVars, nullableOutputStepIds, ...state };
+}
+
+/** A `waitFor` changes nothing, and no other read than `eval_js` does. */
+function mayActOnPage(step: FlowStep): boolean {
+  if ("read" in step) return step.read === "eval_js";
+  return step.action !== "assert" && step.action !== "waitFor";
+}
+
+interface StepResult {
+  readonly name: string;
+  readonly initial: "false" | "undefined";
+  readonly value: (from: string) => string;
+}
+
+/** `run` hands an assert the result of the step before it. Name a variable for
+ *  each result an assert reads, and refuse the flow when compiled code cannot
+ *  produce the same shape. */
+function planStepResults(
+  flow: NormalizedFlowDocument,
+  usedVars: Set<string>,
+): { produced: Map<string, StepResult>; consumed: Map<string, string> } {
+  const produced = new Map<string, StepResult>();
+  const consumed = new Map<string, string>();
+  flow.steps.forEach((step, i) => {
+    const before = flow.steps[i - 1];
+    if (before === undefined || !("expect" in step) || step.expect === undefined) return;
+    if (!assertReadsActionResult(step.expect)) return;
+    const result = produced.get(before.id) ?? resultOf(before, usedVars);
+    if (result === undefined) {
+      throw new FlowCompileError(
+        "unsupported-target",
+        `assert step "${step.id}" reads actionResult from step "${before.id}", whose result ` +
+          "compiled code cannot reproduce. Only an assert, eval_js, or an extract of text " +
+          "fields with a selector can be read. Run this flow with `browxai run`.",
+      );
+    }
+    produced.set(before.id, result);
+    consumed.set(step.id, result.name);
+  });
+  return { produced, consumed };
+}
+
+function resultOf(step: FlowStep, usedVars: Set<string>): StepResult | undefined {
+  const name = (): string => stepVarName(`${step.id}_result`, usedVars);
+  if (!("read" in step)) {
+    if (step.action !== "assert") return undefined;
+    return { name: name(), initial: "false", value: () => "true" };
+  }
+  if (step.read === "eval_js") {
+    // The daemon's answer crosses JSON.
+    const value = (v: string) =>
+      `${v} === undefined ? undefined : JSON.parse(JSON.stringify(${v}))`;
+    return { name: name(), initial: "undefined", value };
+  }
+  if (step.read !== "extract" || !isTextOnlySchema(step.schema)) return undefined;
+  // `run` leaves out a field whose element has no text.
+  const value = (v: string) =>
+    `Object.fromEntries(Object.entries(${v}).filter(([, field]) => field !== ""))`;
+  return { name: name(), initial: "undefined", value };
+}
+
+function isTextOnlySchema(schema: Record<string, unknown> | undefined): boolean {
+  const props = asRecord(schema?.["properties"]);
+  if (schema?.["type"] !== "object" || props === null) return false;
+  return Object.values(props).every((sub) => {
+    const prop = asRecord(sub);
+    const hint = asRecord(prop?.["x-browx-source"]);
+    if (prop?.["type"] !== "string" || "default" in prop || hint === null) return false;
+    return (
+      typeof hint["selector"] === "string" &&
+      Object.keys(hint).every((key) => key === "selector" || key === "text")
+    );
+  });
 }
 
 /** Read the owner text before the action and record the action once it ran. A
@@ -311,7 +411,9 @@ function lowerActionStep(
     case "chooseOption":
       return withResolvedTarget(step, usedVars, resolveLoc, (locVar) => [
         `await ${locVar}.click();`,
-        `await page.getByRole("option", { name: ${lowerTpl(step.value ?? "")} }).first().click();`,
+        // The control is open by now, so a failure here is never retried.
+        `await page.getByRole("option", { name: ${lowerTpl(step.value ?? "")}, exact: true }).first().click()` +
+          `.catch((err: unknown) => { throw new Error("chooseOption: no option was picked: " + String(err)); });`,
       ]);
   }
 }
@@ -339,7 +441,7 @@ function lowerReadStep(
     case "extract":
       return lowerExtractStep(step, varName, boundToOutput, lowerTpl, resolveLoc);
     case "find":
-      return lowerFindStep(step, varName, boundToOutput, lowerTpl, resolveLoc);
+      return lowerFindStep(step, varName, boundToOutput, lowerTpl);
     case "eval_js": {
       const lines = [
         `// WARNING: eval_js step ${commentSafe(step.id)} runs ungated in Playwright (requires "eval" capability in browxai).`,
@@ -366,20 +468,12 @@ function lowerFindStep(
   varName: string,
   boundToOutput: boolean,
   lowerTpl: TemplateLowerFn,
-  resolveLoc: LocatorResolveFn,
 ): string[] {
-  const lines: string[] = [];
   const locVar = `${varName}_loc`;
-  if (step.target !== undefined) {
-    const resolved = resolveLoc(step.target, locVar);
-    lines.push(...resolved.lines);
-  } else {
-    const queryExpr = lowerTpl(step.query ?? "");
-    lines.push(
-      `// WARNING: find step ${commentSafe(step.id)} has no named locator; falling back to getByText.`,
-    );
-    lines.push(`const ${locVar} = page.getByText(${queryExpr}).first();`);
-  }
+  const lines = [
+    `// WARNING: find step ${commentSafe(step.id)} has no locator; falling back to getByText.`,
+    `const ${locVar} = page.getByText(${lowerTpl(step.query ?? "")}).first();`,
+  ];
   if (boundToOutput) {
     lines.push(
       `const ${varName} = { count: await ${locVar}.count(), text: (await ${locVar}.innerText()).trim() };`,

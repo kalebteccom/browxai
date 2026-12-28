@@ -81,7 +81,7 @@ function rig(platform: DesktopPlatform = "macos") {
   const handle: DesktopSessionHandle = {
     engine: DESKTOP_ENGINE_FOR[platform],
     platform,
-    target: { identity: "com.example.fixture", pid: 100, name: "Fixture", launched: false },
+    target: { identity: "com.example.fixture", pid: 100, name: "Fixture" },
     driver,
     guard: {
       canonical: (s) => s,
@@ -108,7 +108,11 @@ function rig(platform: DesktopPlatform = "macos") {
     const sent = helper.calls.find((c) => c.method === "pointer");
     return { res, at: (sent?.params as { event: { at: unknown } } | undefined)?.event.at };
   };
-  return { screen, display, boxOf, clickAt };
+  const sentAt = () =>
+    helper.calls
+      .filter((c) => c.method === "pointer")
+      .map((c) => (c.params as { event: { at: unknown } }).event.at);
+  return { screen, display, boxOf, clickAt, actions, helper, sentAt };
 }
 
 describe("desktop coordinates are screenshot pixels", () => {
@@ -136,6 +140,44 @@ describe("desktop coordinates are screenshot pixels", () => {
     expect((await clickAt(160, 112)).at).toEqual({ x: 280, y: 156 });
     await screen.captureWindow();
     expect((await clickAt(80, 56)).at).toEqual({ x: 280, y: 156 });
+  });
+
+  it("returns a double_click point as coords, and posts screen points", async () => {
+    const { actions, helper, sentAt, clickAt } = rig();
+    helper.calls.length = 0;
+    const res = await actions.doubleClick({ selector: SAVE });
+    expect(res.point).toEqual({ x: 160, y: 112 });
+    expect(sentAt()).toEqual([{ x: 280, y: 156 }]);
+    expect((await clickAt(res.point.x, res.point.y)).at).toEqual({ x: 280, y: 156 });
+    // An odd pixel is half a screen point, and comes back as the same pixel.
+    expect((await actions.doubleClick({ coords: { x: 161, y: 599 } })).point).toEqual({
+      x: 161,
+      y: 599,
+    });
+  });
+
+  it("returns drag and preflight points as coords, and posts screen points", async () => {
+    const { actions, helper, sentAt } = rig();
+    const args = { from: { selector: SAVE }, to: { coords: { x: 600, y: 400 } }, steps: 1 };
+    const pre = await actions.drag({ ...args, preflight: true });
+    expect(pre.preflight?.point).toEqual({ x: 160, y: 112 });
+    helper.calls.length = 0;
+    const res = await actions.drag(args);
+    expect(res).toMatchObject({ from: { x: 160, y: 112 }, to: { x: 600, y: 400 } });
+    const posted = [
+      { x: 280, y: 156 },
+      { x: 500, y: 300 },
+      { x: 500, y: 300 },
+    ];
+    expect(sentAt()).toEqual(posted);
+    helper.calls.length = 0;
+    await actions.drag({ from: { coords: res.from! }, to: { coords: res.to! }, steps: 1 });
+    expect(sentAt()).toEqual(posted);
+  });
+
+  it("returns points relative to the window where there is no pixel scale", async () => {
+    const { actions } = rig("linux");
+    expect((await actions.doubleClick({ selector: SAVE })).point).toEqual({ x: 80, y: 56 });
   });
 
   it("stays 1:1 while no capture succeeds", async () => {

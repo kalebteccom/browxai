@@ -210,18 +210,18 @@ export class ReplaySession {
 
   /** Called by the dispatch wrapper for every tool call once a replay is
    *  active. Emits action/call. Cheap when inactive — the ctx check gates. */
-  noteCall(tool: string, args: unknown): void {
+  noteCall(tool: string, args: unknown, nested = false): void {
     if (!this.ctx || !this.replayLog || this.closed) return;
-    const ev = actionCallEvent(this.ctx, { tool, args });
+    const ev = actionCallEvent(this.ctx, { tool, args, ...(nested ? { nested } : {}) });
     this.replayLog.append(ev);
   }
 
   /** Emits action/result or assert/result. `outcome` is the parsed handler
    *  return; `undefined` when the result was not JSON. */
-  noteResult(tool: string, outcome: ToolOutcome | undefined, args?: unknown): void {
+  noteResult(tool: string, outcome: ToolOutcome | undefined, args?: unknown, nested = false): void {
     if (!this.ctx || !this.replayLog || this.closed) return;
     const resolved = outcome ?? { ok: true };
-    const ev = resultEvent(this.ctx, tool, resolved);
+    const ev = resultEvent(this.ctx, tool, nested ? { ...resolved, nested } : resolved);
     this.replayLog.append(ev);
     this.nativeCapture?.onToolResult(tool, args, resolved);
   }

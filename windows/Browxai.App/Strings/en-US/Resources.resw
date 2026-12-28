@@ -4002,6 +4002,9 @@
   <data name="settings.desktopApps.liveLater" xml:space="preserve">
     <value>Saved. This change takes effect the next time Browxai starts.</value>
   </data>
+  <data name="settings.desktopApps.blockNotLive" xml:space="preserve">
+    <value>The running Browxai service has not received this block yet. It applies when the service next connects or starts.</value>
+  </data>
   <data name="settings.desktopApps.searchPlaceholder" xml:space="preserve">
     <value>Search</value>
   </data>

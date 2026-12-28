@@ -10,7 +10,7 @@
 //   BROWX_DESKTOP_APPS_EXPIRES    launcher handoff: `id=unix-seconds` expiry pairs
 //   BROWX_DESKTOP_PERMABAN        blocked apps (additive over built-in bans)
 //   BROWX_DESKTOP_APP             the default target, which must be on the list
-//   BROWX_DESKTOP_QUIT_ON_CLOSE   `1`: closing a session quits an app it launched
+//   BROWX_DESKTOP_QUIT_ON_CLOSE   `1`: closing a session quits an app it started
 //   BROWX_DESKTOP_HUMAN_IDLE_MS   the human-first pause, default 1500
 //   BROWX_DESKTOP_MAX_*           the rate limits (desktop-limits.ts) and the
 //                                 snapshot ceiling (desktop-budget.ts)

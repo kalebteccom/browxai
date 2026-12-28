@@ -46,27 +46,50 @@ describe("urlGlobMatches", () => {
     expect(urlGlobMatches(compileUrlGlob(glob), url)).toBe(matches);
   });
 
+  // Work is counted, not timed, so host load cannot change the result. The
+  // matcher reads the input and the compiled glob by index; both are wrapped to
+  // count those reads and to stop a run that passes its budget.
+  function counted<T extends object>(target: T, budget: number) {
+    const count = { reads: 0 };
+    const proxy = new Proxy(target, {
+      get(t, p) {
+        if (typeof p === "string" && /^\d+$/.test(p) && ++count.reads > budget)
+          throw new Error(`over the budget of ${budget} reads`);
+        return Reflect.get(t, p) as unknown;
+      },
+    });
+    return { proxy, count };
+  }
+
+  const asInput = (s: object): string => s as unknown as string;
+
   it("stays bounded on a hostile long path with several double stars", () => {
     const globs = [
       "**a**a**a**b",
       "https://app.test/**/**/**/**/done",
       "**/*/*/*/*/*/*/x",
-      `${"*/".repeat(1_000)}z`,
-      `${"**?".repeat(600)}z`,
+      `${"*/".repeat(100)}z`,
+      `${"**?".repeat(60)}z`,
     ];
-    // Just under the cap: matched, and must stay fast.
-    const near = `https://app.test/${"a/".repeat(4_080)}`.slice(0, URL_GLOB_MAX_INPUT);
-    const started = performance.now();
-    for (const g of globs) expect(urlGlobMatches(compileUrlGlob(g), near)).toBe(false);
-    expect(performance.now() - started).toBeLessThan(1_000);
+    const path = `https://app.test/${"a/".repeat(256)}`;
+    for (const g of globs) {
+      const tokens = compileUrlGlob(g);
+      // One pass over the input, at most three token reads per position per
+      // character. A matcher that backtracks passes these by orders of magnitude.
+      const input = counted(new String(path), path.length);
+      const pattern = counted(tokens, 3 * tokens.length * (path.length + 1));
+      expect(urlGlobMatches(pattern.proxy, asInput(input.proxy)), g).toBe(false);
+      expect(input.count.reads, g).toBeGreaterThan(0);
+      expect(pattern.count.reads, g).toBeGreaterThan(0);
+    }
   });
 
   it("does not match anything over the input cap, without scanning it", () => {
-    const huge = `https://app.test/${"a".repeat(2_000_000)}`;
-    const started = performance.now();
-    expect(urlGlobMatches(compileUrlGlob("**"), huge)).toBe(false);
-    expect(urlGlobMatches(compileUrlGlob("**a**a**a**b"), huge)).toBe(false);
-    expect(performance.now() - started).toBeLessThan(50);
+    const huge = `https://app.test/${"a".repeat(URL_GLOB_MAX_INPUT)}`;
+    for (const g of ["**", "**a**a**a**b"]) {
+      const input = counted(new String(huge), 0);
+      expect(urlGlobMatches(compileUrlGlob(g), asInput(input.proxy)), g).toBe(false);
+    }
     expect(urlGlobMatches(compileUrlGlob("**"), "x".repeat(URL_GLOB_MAX_INPUT))).toBe(true);
   });
 });

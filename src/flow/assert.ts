@@ -44,6 +44,26 @@ export interface AssertValidationIssue {
 
 export type FlowAssertOutcome = { ok: true } | { ok: false; reason: string };
 
+function predicateReads(predicate: Predicate, root: string): boolean {
+  if (isCompositePredicate(predicate)) {
+    return predicate.predicates.some((child) => predicateReads(child, root));
+  }
+  return predicate.key.split(".")[0] === root;
+}
+
+/** True when the expectation reads the element: a shorthand, or a predicate key
+ *  under `element`. */
+export function assertReadsElement(expect: FlowAssertExpect): boolean {
+  const { predicate, ...shorthands } = expect;
+  if (Object.values(shorthands).some((v) => v !== undefined)) return true;
+  return predicate !== undefined && predicateReads(predicate, "element");
+}
+
+/** True when a predicate key reads the preceding step's result. */
+export function assertReadsActionResult(expect: FlowAssertExpect): boolean {
+  return expect.predicate !== undefined && predicateReads(expect.predicate, "actionResult");
+}
+
 /** Validate a flow `assert` step's `expect` block at load time: at least one
  *  condition present, all `{{...}}` template refs declared, and every predicate
  *  accessor key on the `predicates.ts` allow-list. */

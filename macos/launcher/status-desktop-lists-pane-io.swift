@@ -121,7 +121,21 @@ func performDesktopListsWrite(
         generateKey: generateKey)
     switch result {
     case .refused(let message):
-        return .refused(message)
+        // A refused write can still leave a new block in the keychain mirror, so
+        // the running service gets it now.
+        var fileBans: [String] = []
+        if let bytes = prepared.expected, case .success(let file) = parseDaemonSettings(bytes) {
+            fileBans = file.permabannedDesktopIds
+        }
+        let mirrored = keychain.read().mirroredPermaban
+        let keptNewBan = prepared.nextSettings.permabannedDesktopIds.contains { id in
+            !fileBans.contains { sameBundleId($0, id) } && mirrored.contains { sameBundleId($0, id) }
+        }
+        guard keptNewBan else { return .refused(message) }
+        if let liveLists = readVerifiedLiveDesktopLists(home: home, keychain: keychain), sendLiveLists(liveLists) {
+            return .refused(message)
+        }
+        return .refused(message + " " + strings.text("settings.desktopApps.blockNotLive"))
     case .unchanged:
         return .saved(liveSynced: true)
     case .written:

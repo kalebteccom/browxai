@@ -435,3 +435,140 @@ describe("RFC 0025 P8: R5 high-reach launch audit line, passive notice, and sign
     }
   });
 });
+
+describe("quit on close (BROWX_DESKTOP_QUIT_ON_CLOSE)", () => {
+  const APP = "exe:/usr/bin/editor";
+  const NOTES = "exe:/usr/bin/notes";
+
+  async function session(started: boolean | undefined, quitOnClose = "1") {
+    const desktop = defaultDesktop();
+    if (started !== undefined) desktop.launchStarted = started;
+    const made = fakeHelper(desktop);
+    const leases = new DesktopLeaseTable();
+    const opened = await launchDesktopSession(
+      "linux-app",
+      { sessionId: "q" },
+      {
+        env: {
+          BROWX_DESKTOP_APPS: `exe:/usr/bin/fixture-app,${APP}`,
+          BROWX_DESKTOP_APP: "exe:/usr/bin/fixture-app",
+          BROWX_DESKTOP_QUIT_ON_CLOSE: quitOnClose,
+        },
+        hostPlatform: "linux",
+        leases,
+        connect: async () => new DesktopHelperClient(made.transport),
+      },
+    );
+    return { handle: opened, helper: made.helper, desktop, leases };
+  }
+
+  const quits = (h: FakeDesktopHelper) =>
+    h.calls.filter((c) => c.method === "quit").map((c) => c.params);
+
+  it("quits the app this session started, then releases the pid", async () => {
+    const s = await session(true);
+    await launchDesktopApp(s.handle, APP, approve);
+    await s.handle.close();
+    expect(quits(s.helper)).toEqual([{ identity: APP, pid: 900 }]);
+    expect(s.helper.methods().slice(-3)).toEqual(["apps", "quit", "close"]);
+    expect(s.leases.holder(900)).toBeUndefined();
+  });
+
+  it.each([
+    ["the helper says it did not start it", false],
+    ["the helper reports nothing", undefined],
+  ])("leaves the app running when %s", async (_why, started) => {
+    const s = await session(started);
+    await launchDesktopApp(s.handle, APP, approve);
+    await s.handle.close();
+    expect(quits(s.helper)).toEqual([]);
+  });
+
+  it("does nothing with the setting off", async () => {
+    const s = await session(true, "0");
+    await launchDesktopApp(s.handle, APP, approve);
+    await s.handle.close();
+    expect(quits(s.helper)).toEqual([]);
+    expect(s.helper.methods().at(-2)).toBe("launch");
+  });
+
+  it("leaves the app running when another instance is up", async () => {
+    const s = await session(true);
+    await launchDesktopApp(s.handle, APP, approve);
+    s.desktop.apps.push({ identity: APP, pid: 901, name: "Second", frontmost: false });
+    await s.handle.close();
+    expect(quits(s.helper)).toEqual([]);
+  });
+
+  it("leaves a new instance alone when the one it started is gone", async () => {
+    const s = await session(true);
+    await launchDesktopApp(s.handle, APP, approve);
+    s.desktop.apps.find((a) => a.pid === 900)!.pid = 901;
+    await s.handle.close();
+    expect(quits(s.helper)).toEqual([]);
+  });
+
+  it("leaves an app another session is attached to", async () => {
+    const s = await session(true);
+    await launchDesktopApp(s.handle, APP, approve);
+    s.leases.claim(900, "other", APP);
+    await s.handle.close();
+    expect(quits(s.helper)).toEqual([]);
+    expect(s.leases.holder(900)).toBe("other");
+  });
+
+  it("leaves an app whose quit would need a person", async () => {
+    const s = await session(true);
+    await launchDesktopApp(s.handle, NOTES, approve);
+    approve.mockClear();
+    await s.handle.close();
+    expect(quits(s.helper)).toEqual([]);
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it("forgets an app desktop_app_quit already asked to quit", async () => {
+    const s = await session(true);
+    await launchDesktopApp(s.handle, APP, approve);
+    await quitDesktopApp(s.handle, APP);
+    await s.handle.close();
+    expect(quits(s.helper)).toHaveLength(1);
+  });
+
+  it("logs a refused quit and still closes", async () => {
+    const warn = vi.spyOn(log, "warn");
+    const s = await session(true);
+    await launchDesktopApp(s.handle, APP, approve);
+    s.helper.refuse("quit", "desktop-stopped", "stopped");
+    await expect(s.handle.close()).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      "desktop: quit on close skipped",
+      expect.objectContaining({ app: APP, pid: 900 }),
+    );
+    expect(s.helper.methods().at(-1)).toBe("close");
+    expect(s.leases.holder(900)).toBeUndefined();
+    warn.mockRestore();
+  });
+
+  it("waits for a launch still in flight, and refuses a later one", async () => {
+    const s = await session(true);
+    const launching = launchDesktopApp(s.handle, APP, approve);
+    const closing = s.handle.close();
+    await Promise.all([launching, closing]);
+    expect(quits(s.helper)).toEqual([{ identity: APP, pid: 900 }]);
+    await expect(launchDesktopApp(s.handle, APP, approve)).rejects.toThrow(/session is closing/);
+  });
+
+  it("gives up on a helper that never answers the quit", async () => {
+    vi.useFakeTimers();
+    try {
+      const s = await session(true);
+      await launchDesktopApp(s.handle, APP, approve);
+      s.helper.never("quit");
+      const closing = s.handle.close();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(closing).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

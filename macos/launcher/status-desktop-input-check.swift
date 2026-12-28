@@ -7,6 +7,7 @@
 // (ax-toggle-model.swift), with the tree result's JSON from the helper's own
 // encoder (protocol.swift).
 
+import CoreGraphics
 import Foundation
 
 /// A fake accessibility tree: each node has a role, a label and listed children.
@@ -33,6 +34,8 @@ extension StatusModelCheck {
         checkHeldMouseLedger()
         checkElementPathResolution()
         checkToggleState()
+        checkMouseMoveEvent()
+        checkLayoutKeyResolution()
     }
 
     // MARK: - Buttons lifted on Stop
@@ -42,17 +45,116 @@ extension StatusModelCheck {
         check(ledger.takeForStop().isEmpty, "held mouse: a Stop with nothing pressed lifts nothing")
         check(!ledger.wasReleasedOnStop("left"), "held mouse: a button never pressed was not lifted")
 
-        ledger.pressed("left", x: 10, y: 20)
+        ledger.pressed("left", x: 10, y: 20, connection: 1)
         ledger.released("left")
         check(ledger.takeForStop().isEmpty, "held mouse: a finished click leaves nothing to lift")
 
-        ledger.pressed("left", x: 10, y: 20)
-        ledger.pressed("right", x: 30, y: 40)
-        check(ledger.takeForStop() == [HeldMouseButton(button: "left", x: 10, y: 20), HeldMouseButton(button: "right", x: 30, y: 40)],
+        ledger.pressed("left", x: 10, y: 20, connection: 1)
+        ledger.pressed("right", x: 30, y: 40, connection: 2)
+        check(ledger.takeForStop() == [
+            HeldMouseButton(button: "left", x: 10, y: 20, connection: 1),
+            HeldMouseButton(button: "right", x: 30, y: 40, connection: 2),
+        ],
               "held mouse: a Stop lifts each held button")
         check(ledger.takeForStop().isEmpty, "held mouse: a second Stop lifts nothing more")
         check(ledger.wasReleasedOnStop("left") && ledger.wasReleasedOnStop("right") && !ledger.wasReleasedOnStop("middle"),
               "held mouse: only the lifted buttons accept a late up")
+    }
+
+    // MARK: - Moves with a button held
+
+    static func checkMouseMoveEvent() {
+        check(mouseMoveEvent(held: nil).type == .mouseMoved, "mouse drag: no button held is a plain move")
+        for (button, type) in [("left", CGEventType.leftMouseDragged), ("right", .rightMouseDragged), ("middle", .otherMouseDragged)] {
+            let held = HeldMouseButton(button: button, x: 0, y: 0, connection: 1)
+            check(mouseMoveEvent(held: held).type == type, "mouse drag: \(button) held posts its dragged type")
+        }
+
+        var ledger = HeldMouseLedger()
+        ledger.pressed("left", x: 1, y: 2, connection: 1)
+        ledger.pressed("right", x: 3, y: 4, connection: 2)
+        check(ledger.dragging { _ in false }?.button == "right",
+              "mouse drag: the latest press drags, and the system state is ignored mid-drag")
+        ledger.released("right")
+        check(ledger.dragging { _ in true }?.button == "left", "mouse drag: an earlier held button drags again")
+
+        ledger.upRefused("left")
+        check(ledger.dragging { _ in true }?.button == "left", "mouse drag: a refused up still drags while down")
+        check(ledger.dragging { _ in false } == nil, "mouse drag: a refused up stops dragging once released")
+        check(ledger.takeForStop().map { $0.button } == ["left"], "mouse drag: a Stop still lifts it")
+
+        var ended = HeldMouseLedger()
+        ended.pressed("left", x: 1, y: 2, connection: 1)
+        ended.disconnected(2)
+        check(ended.dragging { _ in true }?.button == "left", "mouse drag: another connection's end keeps the drag")
+        ended.disconnected(1)
+        check(ended.dragging { _ in true } == nil, "mouse drag: the pressing connection's end stops the drag")
+        check(ended.takeForStop().map { $0.button } == ["left"], "mouse drag: a Stop lifts a disconnected press")
+    }
+
+    // MARK: - Chord characters on the current layout
+
+    /// A layout as `code: (unshifted, shifted)`, with other keys under Command
+    /// when `command` is given.
+    static func fakeLayout(
+        _ plain: [UInt16: (String, String)], command: [UInt16: (String, String)]? = nil
+    ) -> KeyTranslate {
+        return { code, state in
+            let table = state.command ? (command ?? plain) : plain
+            return table[code].map { state.shift ? $0.1 : $0.0 }
+        }
+    }
+
+    static func checkLayoutKeyResolution() {
+        func resolve(_ character: String, _ modifiers: [String], _ layout: KeyTranslate) -> LayoutKeyResolution {
+            return resolveLayoutKey(character: character, modifiers: modifiers, translate: layout)
+        }
+        let us = fakeLayout([0: ("a", "A"), 6: ("z", "Z"), 18: ("1", "!"), 44: ("/", "?"), 83: ("1", "1")])
+        check(resolve("a", ["meta"], us) == .keyCode(0), "key layout: US Cmd+A")
+        check(resolve("A", ["meta"], us) == .keyCode(0), "key layout: Meta+A names the A key")
+        check(resolve("A", [], us) == .unicodeString, "key layout: a bare capital gets no added Shift")
+        check(resolve("A", ["shift"], us) == .keyCode(0), "key layout: Shift+A")
+        check(resolve("z", ["meta", "shift"], us) == .keyCode(6), "key layout: Cmd+Shift+z")
+        check(resolve("?", ["meta", "shift"], us) == .keyCode(44), "key layout: the shifted character")
+        check(resolve("/", ["shift"], us) == .keyCode(44), "key layout: the unshifted key under Shift")
+        check(resolve("?", ["meta"], us) == .refused, "key layout: a chord gets no added Shift")
+        check(resolve("?", [], us) == .unicodeString, "key layout: a plain shifted symbol is typed")
+        check(resolve("1", ["meta"], us) == .keyCode(18), "key layout: the main key before the keypad")
+
+        // French: A and Q swapped, digits under Shift, the keypad unshifted.
+        let french = fakeLayout([12: ("a", "A"), 0: ("q", "Q"), 18: ("&", "1"), 30: ("^", "\u{a8}"), 83: ("1", "1")])
+        check(resolve("a", ["meta"], french) == .keyCode(12), "key layout: AZERTY Cmd+A is not Cmd+Q")
+        check(resolve("q", ["control"], french) == .keyCode(0), "key layout: AZERTY Ctrl+Q")
+        check(resolve("a", ["alt"], french) == .keyCode(12), "key layout: AZERTY Option+A")
+        check(resolve("1", ["meta"], french) == .refused, "key layout: AZERTY Cmd+1 without a digit under Command")
+        check(resolve("1", ["meta", "shift"], french) == .keyCode(18), "key layout: AZERTY Cmd+Shift+1")
+        check(resolve("1", [], french) == .unicodeString, "key layout: AZERTY plain digit is typed")
+        let frenchDigits = fakeLayout([18: ("&", "1")], command: [18: ("1", "1")])
+        check(resolve("1", ["meta"], frenchDigits) == .keyCode(18), "key layout: a digit the Command table gives")
+
+        let german = fakeLayout([6: ("y", "Y"), 16: ("z", "Z")])
+        check(resolve("z", ["meta"], german) == .keyCode(16), "key layout: QWERTZ Cmd+Z")
+        check(resolve("y", ["meta"], german) == .keyCode(6), "key layout: QWERTZ Cmd+Y")
+
+        let dvorakQwertyCommand = fakeLayout([34: ("c", "C"), 8: ("j", "J")], command: [8: ("c", "C"), 34: ("i", "I")])
+        check(resolve("c", ["meta"], dvorakQwertyCommand) == .keyCode(8), "key layout: Dvorak-QWERTY Command under Command")
+        check(resolve("c", [], dvorakQwertyCommand) == .keyCode(34), "key layout: Dvorak-QWERTY Command without it")
+        check(resolve("c", ["control"], dvorakQwertyCommand) == .keyCode(34), "key layout: Control keeps the Dvorak table")
+
+        let russian = fakeLayout([0: ("\u{444}", "\u{424}")], command: [0: ("a", "A")])
+        check(resolve("a", ["meta"], russian) == .keyCode(0), "key layout: Cyrillic Cmd+A")
+        check(resolve("a", ["control"], russian) == .keyCode(0), "key layout: Cyrillic Ctrl+A is the key Cmd+A uses")
+        check(resolve("a", ["alt", "shift"], russian) == .keyCode(0), "key layout: Cyrillic Option+Shift+A")
+        check(resolve("a", [], russian) == .unicodeString, "key layout: Cyrillic plain a is typed")
+        check(resolve("\u{444}", [], russian) == .keyCode(0), "key layout: Cyrillic plain letter")
+
+        let keypadOnly = fakeLayout([69: ("+", "+")])
+        check(resolve("+", ["meta"], keypadOnly) == .keyCode(69), "key layout: the keypad when no main key has it")
+
+        let none = fakeLayout([:])
+        check(resolve("a", ["meta"], none) == .refused && resolve("a", ["control"], none) == .refused
+            && resolve("a", ["alt"], none) == .refused, "key layout: a missing character refuses a chord")
+        check(resolve("a", ["shift"], none) == .unicodeString, "key layout: a missing character is typed with Shift")
     }
 
     // MARK: - Human first

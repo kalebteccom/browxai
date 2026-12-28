@@ -172,7 +172,8 @@ export class Recorder {
     for (const step of this.steps) {
       lines.push(`  - id: ${step.id}`);
       lines.push(...(step.kind === "read" ? readStepYaml(step) : actionStepYaml(step)));
-      if (step.selectorHint && hasNamedTarget(step)) {
+      const takesTarget = step.kind !== "read" || step.read.type !== "find";
+      if (step.selectorHint && hasNamedTarget(step) && takesTarget) {
         lines.push(`    target: $${locatorNameFor(step)}`);
       }
       if (step.annotation) lines.push(...annotationYaml(step.annotation));

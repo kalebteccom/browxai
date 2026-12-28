@@ -23,6 +23,8 @@
 //      (RFC 0021 section 4 and Q5). Close restores both in reverse order before
 //      the lease is released, and an open that fails after either call restores
 //      too.
+// Close also quits what the session launched, when
+// BROWX_DESKTOP_QUIT_ON_CLOSE=1 (desktop-quit-on-close.ts).
 //
 // This build ships no helper, so step 7 refuses with `<kind>-helper-missing` on
 // every OS. Tests inject a connector that reaches the fake helper and drive
@@ -68,6 +70,7 @@ import {
 } from "./desktop-config.js";
 import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES, refusalFrom } from "./desktop-errors.js";
 import { SessionDesktopGuard } from "./desktop-guard.js";
+import { DesktopLaunchLedger } from "./desktop-quit-on-close.js";
 import {
   formatIdentity,
   parseIdentity,
@@ -437,11 +440,8 @@ export async function launchDesktopSession(
         );
       }
     }
-    const release = (deps.leases ?? DESKTOP_LEASES).claim(
-      app.pid,
-      opts.sessionId ?? "default",
-      identity,
-    );
+    const leases = deps.leases ?? DESKTOP_LEASES;
+    const release = leases.claim(app.pid, opts.sessionId ?? "default", identity);
     let tree: AxTreeOpen = AX_TREE_UNTOUCHED;
     let enhanced: AxTreeOpen = AX_TREE_UNTOUCHED;
     try {
@@ -466,7 +466,8 @@ export async function launchDesktopSession(
       ...(axTree ? { axTree: true } : {}),
       ...(axEnhanced ? { axEnhanced: true, prompted: verdict.kind === "confirm" } : {}),
     });
-    const target = { identity, pid: app.pid, name: app.name, launched: false };
+    const target = { identity, pid: app.pid, name: app.name };
+    const launches = new DesktopLaunchLedger(platform);
     return {
       engine: kind,
       platform,
@@ -475,13 +476,14 @@ export async function launchDesktopSession(
       guard,
       windowLock: new SessionWindowLock(),
       openWarnings,
+      launches,
       close: async () => {
         await enhanced.restore();
         await tree.restore();
         release();
-        if (target.launched && quitOnClose) {
-          await driver.quit(identity).catch(() => undefined);
-          log.info("session.desktop: quit on close", { engine: kind, app: identity });
+        if (quitOnClose) {
+          const sessionId = opts.sessionId ?? "default";
+          await launches.quitStarted({ driver, guard, leases, sessionId });
         }
         await driver.close();
       },

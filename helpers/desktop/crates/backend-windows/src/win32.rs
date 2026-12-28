@@ -276,6 +276,17 @@ pub(crate) fn collect_top_level_hwnds() -> Vec<HWND> {
     hwnds
 }
 
+/// Identities that own any top-level window, hidden ones included.
+pub(crate) fn window_owner_identities() -> Vec<String> {
+    let mut seen = HashSet::new();
+    collect_top_level_hwnds()
+        .into_iter()
+        .map(window_pid)
+        .filter(|pid| *pid != 0 && seen.insert(*pid))
+        .filter_map(|pid| app_identity_for_pid(pid).map(|(identity, _)| identity))
+        .collect()
+}
+
 pub fn enumerate_apps() -> HelperResult<Vec<DesktopApp>> {
     let fg_hwnd = unsafe { GetForegroundWindow() };
     let fg_pid = if fg_hwnd.0.is_null() {
@@ -299,6 +310,7 @@ pub fn enumerate_apps() -> HelperResult<Vec<DesktopApp>> {
                 pid,
                 name,
                 frontmost: pid == fg_pid,
+                started: None,
             });
         }
     }

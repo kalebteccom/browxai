@@ -92,9 +92,9 @@ describe("Recorder", () => {
     expect(yaml).toContain('scope: "e12"');
     expect(yaml).toContain("read: eval_js");
     expect(yaml).toMatch(/expr: "document\.title" +# requires the `eval` capability/);
-    // The locator a `find` resolved is a named locator like any action target.
+    // The locator a `find` resolved joins the block. The step takes no `target`.
     expect(yaml).toContain('button_reply: "role=button[name=\\"Reply\\"]"');
-    expect(yaml).toContain("target: $button_reply");
+    expect(yaml).not.toContain("target:");
   });
 
   it("ignores reads when no recording is active", () => {

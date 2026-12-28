@@ -91,6 +91,9 @@ pub struct DesktopApp {
     pub pid: u32,
     pub name: String,
     pub frontmost: bool,
+    /// On a `launch` result only: whether this call started the process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

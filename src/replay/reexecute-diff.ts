@@ -7,6 +7,8 @@ export interface RecordedActionOutcome {
   tool: string;
   ok: boolean;
   error?: string;
+  /** Made by another recorded call, so a re-execution does not repeat it. */
+  nested?: boolean;
 }
 
 export interface RecordedAssertionOutcome {
@@ -16,6 +18,7 @@ export interface RecordedAssertionOutcome {
   error?: string;
   expected?: unknown;
   actual?: unknown;
+  nested?: boolean;
 }
 
 export interface NetworkOutcomeRecord {

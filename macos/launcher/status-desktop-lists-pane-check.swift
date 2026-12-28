@@ -627,6 +627,35 @@ extension StatusModelCheck {
         check(outcome2 == .saved(liveSynced: false), "lists IO: reports liveSynced=false when channel down")
         check(kc.read().mirroredPermaban == ["com.example.Bank"], "lists IO: ban mirrored in keychain")
 
+        // Step 2b: a refused ban write still sends the ban to the running service, and says
+        // so when it cannot.
+        let inputMail = readDesktopListsPaneInput(
+            environment: [:], keychain: kc, facts: fakeFacts, liveChannelConnected: true, home: basePath)
+        let mail = InstalledAppCandidate(
+            bundleId: "com.example.Mail", displayName: "Mail", bundlePath: "/Applications/Mail.app",
+            signer: .unsigned)
+        if case .success(let prepMail) = prepareDesktopListsChange(.addBan(mail), input: inputMail, strings: .englishFallback, now: now) {
+            let supportDir = (daemonSettingsPath(home: basePath) as NSString).deletingLastPathComponent
+            let notLive = AppStrings.englishFallback.text("settings.desktopApps.blockNotLive")
+            for live in [true, false] {
+                var sent: [OperatorDesktopLists] = []
+                chmod(supportDir, 0o500)
+                let refused = performDesktopListsWrite(
+                    prepMail, authProof: nil, facts: fakeFacts, strings: .englishFallback,
+                    keychain: kc, home: basePath, now: now, generateKey: { fixedKey },
+                    sendLiveLists: { lists in sent.append(lists); return live })
+                chmod(supportDir, 0o700)
+                check(sent.last?.permaban.contains("com.example.Mail") == true, "lists IO: refused ban write sends the ban")
+                if case .refused(let why) = refused {
+                    check(why.contains(notLive) == !live, "lists IO: refused ban message matches the live send, live \(live)")
+                } else {
+                    check(false, "lists IO: ban write into a read-only folder is refused")
+                }
+            }
+        } else {
+            check(false, "lists IO: prepare second addBan")
+        }
+
         // Step 3: Remove Bank from Permaban (widening -> requires OwnerAuthProof!).
         let input2 = readDesktopListsPaneInput(
             environment: [:], keychain: kc, facts: fakeFacts, liveChannelConnected: true, home: basePath)

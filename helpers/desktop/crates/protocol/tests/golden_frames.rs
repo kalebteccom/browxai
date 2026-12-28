@@ -45,6 +45,24 @@ fn decodes_apps_golden() {
 }
 
 #[test]
+fn decodes_launch_golden_with_started() {
+    let resp: RpcResponse = serde_json::from_str(&golden("launch-response.json")).unwrap();
+    let RpcResponse::Ok { result, .. } = resp else {
+        panic!("expected ok response");
+    };
+    let app: DesktopApp = serde_json::from_value(result).unwrap();
+    assert_eq!(app.started, Some(true));
+}
+
+#[test]
+fn app_without_started_decodes_and_encodes_without_it() {
+    let json = r#"{"identity":"exe:/usr/bin/a","pid":1,"name":"a","frontmost":false}"#;
+    let app: DesktopApp = serde_json::from_str(json).unwrap();
+    assert_eq!(app.started, None);
+    assert!(!serde_json::to_string(&app).unwrap().contains("started"));
+}
+
+#[test]
 fn decodes_tree_golden() {
     let resp: RpcResponse = serde_json::from_str(&golden("tree-response.json")).unwrap();
     let RpcResponse::Ok { result, .. } = resp else {

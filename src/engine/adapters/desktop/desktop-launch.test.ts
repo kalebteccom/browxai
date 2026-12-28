@@ -379,7 +379,6 @@ describe("steps 8 and 9: the instance and the lease", () => {
       identity: "exe:/usr/bin/fixture-app",
       pid: 100,
       name: "Fixture",
-      launched: false,
     });
     expect(helper.methods()).toEqual(["hello", "apps"]);
     await handle.close();

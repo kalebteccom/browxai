@@ -11,7 +11,7 @@ import { WS_MAX_EVENT_NAME_CHARS, WS_MAX_URL_CHARS } from "../util/endpoint-urls
 import { SecretRegistry } from "../util/secrets.js";
 import { AssetStore, sha256 } from "./artifact.js";
 import { ReplayLog } from "./log.js";
-import { Redactor } from "./redact.js";
+import { MAX_BODY_BYTES_TO_PARSE, Redactor } from "./redact.js";
 import { buildReexecutionPlan } from "./reexecute-plan.js";
 import { remaskAssetStore, remaskEventLog, remaskEventLogStream } from "./remask.js";
 import { REPLAY_SCHEMA_VERSION, type CaptureTier, type ReplayEvent } from "./schema.js";
@@ -19,6 +19,7 @@ import {
   attachReplayNetwork,
   REPLAY_MAX_BODY_FETCHES,
   REPLAY_MAX_WAITING_BODIES,
+  WS_MAX_PAYLOAD,
 } from "./session-network.js";
 import { createClock } from "./sources.js";
 
@@ -27,7 +28,7 @@ interface Logged {
   payload: Record<string, unknown> & { response?: Record<string, unknown> };
 }
 
-async function attach(tier: CaptureTier) {
+async function attach(tier: CaptureTier, redact: Redactor = new Redactor()) {
   const bus = new EventEmitter();
   /** One resolver per body read that has started. */
   const reads: Array<(failure?: Error) => void> = [];
@@ -41,7 +42,7 @@ async function attach(tier: CaptureTier) {
   }) as unknown as CDPSession;
   const events: Logged[] = [];
   const rlog = { append: (e: unknown) => events.push(e as Logged) } as unknown as ReplayLog;
-  const ctx = { clock: createClock(), redact: new Redactor(), tier };
+  const ctx = { clock: createClock(), redact, tier };
   const tap = (await attachReplayNetwork(cdp, ctx, rlog, tier))!;
   return { bus, reads, events, tap };
 }
@@ -95,6 +96,58 @@ describe("bodies left out of a replay", () => {
       expect(tap.omittedBodies()).toBe(1);
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("replay frame payloads under body path rules", () => {
+  const rules = () => new Redactor({ bodyPaths: ["token"] });
+  const emit = (bus: EventEmitter, data: string): void => {
+    bus.emit("Network.webSocketFrameReceived", {
+      requestId: "w",
+      response: { opcode: 1, payloadData: data },
+    });
+    bus.emit("Network.eventSourceMessageReceived", { requestId: "s", data });
+  };
+
+  it("applies them to a payload longer than the frame cap, then cuts it", async () => {
+    const { bus, events } = await attach("replay", rules());
+    emit(bus, JSON.stringify({ token: "hidden-value", pad: "p".repeat(5_000) }));
+    expect(events).toHaveLength(2);
+    for (const { payload } of events) {
+      expect(String(payload.payload)).not.toContain("hidden-value");
+      expect(String(payload.payload)).toContain("body-rule");
+      expect(String(payload.payload)).toHaveLength(WS_MAX_PAYLOAD);
+      expect(payload.truncated).toBe(true);
+    }
+  });
+
+  it("stores the marker for a payload too large to parse", async () => {
+    const { bus, events } = await attach("replay", rules());
+    emit(bus, JSON.stringify({ token: "hidden-value", pad: "p".repeat(MAX_BODY_BYTES_TO_PARSE) }));
+    for (const { payload } of events) {
+      expect(payload.payload).toEqual({ redacted: true, reason: "body-rule" });
+    }
+  });
+
+  it("cuts a payload that is not JSON as before", async () => {
+    const { bus, events } = await attach("replay", rules());
+    emit(bus, "n".repeat(5_000));
+    for (const { payload } of events) {
+      expect(payload.payload).toBe("n".repeat(WS_MAX_PAYLOAD));
+      expect(payload.truncated).toBe(true);
+    }
+  });
+
+  it("masks a registered value that crosses the cut", async () => {
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "KEY", value: "registered-value-123" });
+    const { bus, events } = await attach("replay", new Redactor({ bodyPaths: ["token"], secrets }));
+    const head = '{"pad":"';
+    const pad = "p".repeat(WS_MAX_PAYLOAD - head.length - 5);
+    emit(bus, `${head}${pad}registered-value-123"}`);
+    for (const { payload } of events) {
+      expect(String(payload.payload)).not.toContain("regis");
     }
   });
 });

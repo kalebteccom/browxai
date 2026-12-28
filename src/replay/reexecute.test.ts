@@ -615,3 +615,95 @@ describe("reexecuteArchive", () => {
     expect(second.calls).toEqual(["configure:0", "routes:0:2", "tool:0:navigate"]);
   });
 });
+
+describe("re-execution network order", () => {
+  const request = (t: number, id: string, url: string, hop?: number): ReplayEvent => ({
+    t,
+    type: "net/request",
+    v: 1,
+    payload: {
+      requestId: id,
+      request: { method: "GET", url },
+      ...(hop === undefined
+        ? {}
+        : { redirectResponse: { status: hop, headers: { location: "/next" } } }),
+    },
+  });
+  const response = (t: number, id: string): ReplayEvent => ({
+    t,
+    type: "net/response",
+    v: 1,
+    payload: { requestId: id, response: { status: 200 }, body: id },
+  });
+  const planOf = (events: ReplayEvent[]) => buildReexecutionPlan(makeArtifact({ events }));
+
+  it("records a redirect hop as a response of the request it answered", () => {
+    const plan = planOf([
+      request(1, "r", "https://app.test/old"),
+      request(2, "r", "https://app.test/new", 302),
+      response(3, "r"),
+    ]);
+    expect(plan.network).toEqual([
+      { method: "GET", url: "https://app.test/old", outcome: "response", status: 302 },
+      { method: "GET", url: "https://app.test/new", outcome: "response", status: 200 },
+    ]);
+    expect(plan.networkSummary).toMatchObject({ totalRequests: 2, responses: 2, missingBodies: 0 });
+    expect(plan.routeQueues[0]!.entries[0]!.headers).toEqual({ location: "/next" });
+
+    const direct = planOf([request(1, "r", "https://app.test/new"), response(3, "r")]);
+    expect(compareReexecution(plan.baseline, direct.baseline).deterministic).toBe(false);
+  });
+
+  it("lists exchanges and queue entries in request order", () => {
+    const plan = planOf([
+      request(1, "a", "https://app.test/a"),
+      request(2, "b", "https://app.test/b"),
+      request(3, "c", "https://app.test/a"),
+      response(4, "c"),
+      response(5, "b"),
+      response(6, "a"),
+    ]);
+    expect(plan.network.map((n) => n.url)).toEqual([
+      "https://app.test/a",
+      "https://app.test/b",
+      "https://app.test/a",
+    ]);
+    expect(plan.routeQueues[0]!.entries.map((e) => e.bodyText)).toEqual(["a", "c"]);
+  });
+});
+
+describe("re-execution of nested calls", () => {
+  const call = (t: number, tool: string, nested?: boolean): ReplayEvent => ({
+    t,
+    type: "action/call",
+    v: 1,
+    payload: { tool, args: {}, ...(nested ? { nested } : {}) },
+  });
+  const result = (t: number, tool: string, nested?: boolean): ReplayEvent => ({
+    t,
+    type: "action/result",
+    v: 1,
+    payload: { tool, ok: true, ...(nested ? { nested } : {}) },
+  });
+
+  it("plans the outer call only, and a run of it matches the recording", async () => {
+    const artifact = makeArtifact({
+      events: [
+        call(1, "batch"),
+        call(2, "click", true),
+        result(3, "click", true),
+        result(4, "batch"),
+      ],
+    });
+    expect(buildReexecutionPlan(artifact).steps.map((s) => s.tool)).toEqual(["batch"]);
+    const driver: ReexecutionDriver = {
+      configureSession: async () => undefined,
+      installRoutes: async () => undefined,
+      callTool: async () => ({ ok: true }),
+      collectSignals: async () => ({ network: [], consoleErrorCount: 0, pageErrorCount: 0 }),
+    };
+    const report = await reexecuteArchive(artifact, driver);
+    expect(report.deterministic).toBe(true);
+    expect(report.plan.readiness.warnings).toEqual([]);
+  });
+});

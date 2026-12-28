@@ -117,7 +117,7 @@ function makeHarness(
   const handle: DesktopSessionHandle = {
     engine: DESKTOP_ENGINE_FOR[platform],
     platform,
-    target: { identity: "com.example.fixture", pid: 100, name: "Fixture", launched: false },
+    target: { identity: "com.example.fixture", pid: 100, name: "Fixture" },
     driver,
     guard: {
       canonical: (s) => s,
@@ -384,7 +384,7 @@ describe("DesktopActionSubstrate: hover, scroll, select, waitFor, doubleClick, d
   it("doubleClick, drag (preflight and linear move), and mouse dispatch fenced pointer events", async () => {
     const { actions, helper } = makeHarness();
     const dbl = await actions.doubleClick({ coords: { x: 50, y: 60 } });
-    expect(dbl).toEqual({ ok: true, point: { x: 250, y: 160 } });
+    expect(dbl).toEqual({ ok: true, point: { x: 50, y: 60 } });
     expect(helper.calls.find((c) => c.method === "pointer")?.params).toMatchObject({
       event: { kind: "doubleClick", at: { x: 250, y: 160 } },
     });
@@ -396,7 +396,7 @@ describe("DesktopActionSubstrate: hover, scroll, select, waitFor, doubleClick, d
       preflight: true,
     });
     expect(pre.ok).toBe(true);
-    expect(pre.preflight?.point).toEqual({ x: 220, y: 120 });
+    expect(pre.preflight?.point).toEqual({ x: 20, y: 20 });
     expect(helper.calls.some((c) => c.method === "pointer")).toBe(false);
 
     helper.calls.length = 0;
@@ -407,8 +407,8 @@ describe("DesktopActionSubstrate: hover, scroll, select, waitFor, doubleClick, d
     });
     expect(dragged).toMatchObject({
       ok: true,
-      from: { x: 220, y: 120 },
-      to: { x: 320, y: 120 },
+      from: { x: 20, y: 20 },
+      to: { x: 120, y: 20 },
       steps: 3,
     });
     const ptrKinds = helper.calls

@@ -24,7 +24,8 @@
 //     `createWritable()` returns a stub `FileSystemWritableFileStream`
 //     that routes every `write(chunk)` / `truncate()` / `close()` /
 //     `abort()` through a server-side binding (`__browx_fs_picker_write`),
-//     which append-writes to the workspace path. Workspace-escape on the
+//     which append-writes to the workspace path. Each `createWritable()` sends
+//     an `open` first and starts the file over (`keepExistingData` keeps it). Workspace-escape on the
 //     path is rejected at `fs_picker_respond` time (the agent never
 //     supplies a path to the page-side stub directly).
 //   - In `allow` mode for `showOpenFilePicker`, the agent supplies either
@@ -111,21 +112,36 @@ export const FS_PICKER_PAGE_SCRIPT = `(() => {
     }
   }
 
-  function syntheticWritable(handleId) {
+  // One per file handle. queue.sent puts every operation of the handle's writables
+  // in one queue, and writer tells the server which createWritable() an
+  // operation belongs to.
+  function syntheticWritable(handleId, queue, writer) {
     // Route every operation through the server-side binding. Each call is
     // ack'd by the binding so we surface back-pressure to a determined page
     // (await stream.write(buf) resolves only after the write hit disk).
-    function call(op, data) {
+    function send(op, data) {
       try {
         if (typeof window.__browx_fs_picker_write === "function") {
           return Promise.resolve(window.__browx_fs_picker_write(JSON.stringify({
-            handleId: handleId, op: op, data: data == null ? null : data,
+            handleId: handleId, writer: writer, op: op, data: data == null ? null : data,
           })));
         }
       } catch (_) {}
       return Promise.resolve(undefined);
     }
+    // A Blob is read asynchronously. Each call waits for the data of the calls
+    // before it, so operations reach the server in the order the page made them,
+    // awaited or not.
+    function call(op, data) {
+      if (data && typeof data.then === "function") data.catch(function () {});
+      return new Promise(function (resolve, reject) {
+        queue.sent = queue.sent
+          .then(function () { return data; })
+          .then(function (ready) { send(op, ready).then(resolve, reject); }, reject);
+      });
+    }
     return {
+      open: function (keep) { return call("open", keep ? "keep" : null); },
       write: function (data) {
         // Accept BufferSource | Blob | string | { type:"write"|"seek"|"truncate", … }
         if (data == null) return Promise.resolve(undefined);
@@ -148,7 +164,9 @@ export const FS_PICKER_PAGE_SCRIPT = `(() => {
     // server side can distinguish from a literal text write.
     function bytesToB64(bytes) {
       var s = "";
-      for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+      for (var i = 0; i < bytes.length; i += 32768) {
+        s += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+      }
       try { return "b64:" + btoa(s); } catch (_) { return "b64:"; }
     }
     if (typeof data === "string") return data;
@@ -157,7 +175,7 @@ export const FS_PICKER_PAGE_SCRIPT = `(() => {
       return bytesToB64(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
     }
     if (data instanceof Blob) {
-      // Synchronous-from-page Promise; the binding awaits.
+      // A promise of the encoded bytes; call() resolves it before sending.
       return data.arrayBuffer().then(function (ab) { return bytesToB64(new Uint8Array(ab)); });
     }
     return String(data);
@@ -166,11 +184,18 @@ export const FS_PICKER_PAGE_SCRIPT = `(() => {
   function syntheticFileHandle(spec) {
     var handleId = spec.handleId;
     var name = spec.name || "browxai-virtual";
+    var queue = { sent: Promise.resolve() };
+    var writers = 0;
     return {
       kind: "file",
       name: name,
       getFile: function () { return Promise.resolve(syntheticFile(spec)); },
-      createWritable: function () { return Promise.resolve(syntheticWritable(handleId)); },
+      createWritable: function (options) {
+        var writable = syntheticWritable(handleId, queue, ++writers);
+        var opened = writable.open(options && options.keepExistingData);
+        delete writable.open;
+        return opened.then(function () { return writable; });
+      },
       // Minimal queryPermission / requestPermission — the page often probes
       // before reading. Always "granted" for our virtual handles.
       queryPermission: function () { return Promise.resolve("granted"); },

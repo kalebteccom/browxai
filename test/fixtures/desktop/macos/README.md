@@ -35,6 +35,8 @@ The keystone test locates the running app by bundle identifier `com.kalebtec.fix
      macos/desktop-helper/held-mouse-model.swift \
      macos/desktop-helper/ax-path-model.swift \
      macos/desktop-helper/ax-toggle-model.swift \
+     macos/desktop-helper/mouse-drag-model.swift \
+     macos/desktop-helper/key-layout-model.swift \
      macos/desktop-helper/main.swift \
      -o "$HOME/.browxai-dev/browxai-desktop-helper"
    BROWX_DESKTOP_HELPER_ALLOW_UNSIGNED_PEER=1 \

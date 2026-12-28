@@ -3,7 +3,7 @@
 // allocated or written, and one handle cannot send more than the cap in total.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, statSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserContext } from "playwright-core";
@@ -109,6 +109,106 @@ describe("fs-picker cumulative write cap", () => {
     await write("write", "x");
     await expect(write("write", "x")).rejects.toThrow(/capped at/);
     expect(statSync(file()).size).toBe(MAX_FS_PICKER_FILE_BYTES);
+  });
+});
+
+describe("fs-picker createWritable", () => {
+  let writer: (n: number, op: string, data?: string | null) => Promise<unknown>;
+
+  beforeEach(async () => {
+    const bindings = new Map<string, Binding>();
+    const state = new FsPickerPolicyState({ mode: "allow" });
+    state.pushResponse("showSaveFilePicker", [{ path: "out/save.bin" }]);
+    await attachFsPickerPolicy(fakeContext(bindings), state, root, async () => null);
+    const page = {};
+    const check = (await bindings.get("__browx_fs_picker_check")!(
+      { page },
+      JSON.stringify({ api: "showSaveFilePicker" }),
+    )) as string;
+    const handleId = (JSON.parse(check) as { files: Array<{ handleId: string }> }).files[0]!
+      .handleId;
+    const binding = bindings.get("__browx_fs_picker_write")!;
+    writer = async (n, op, data = null) =>
+      binding({ page }, JSON.stringify({ handleId, writer: n, op, data }));
+  });
+
+  const text = () => readFileSync(file(), "utf8");
+
+  async function writeFirst(): Promise<void> {
+    await writer(1, "open");
+    await writer(1, "write", "first");
+  }
+
+  it("starts over after close()", async () => {
+    await writeFirst();
+    await writer(1, "close");
+    await writer(2, "open");
+    await writer(2, "write", "second");
+    await writer(2, "close");
+    expect(text()).toBe("second");
+  });
+
+  it("starts over without close()", async () => {
+    await writeFirst();
+    await writer(2, "open");
+    await writer(2, "write", "second");
+    expect(text()).toBe("second");
+  });
+
+  it("keeps the existing data when asked, and writes after it", async () => {
+    await writeFirst();
+    await writer(2, "open", "keep");
+    await writer(2, "write", "+more");
+    expect(text()).toBe("first+more");
+  });
+
+  it("ignores close() and abort() of an older writable, and rejects its writes", async () => {
+    await writeFirst();
+    await writer(2, "open");
+    await writer(1, "close");
+    await writer(1, "abort");
+    await expect(writer(1, "write", "stale")).rejects.toThrow(/replaced/);
+    await expect(writer(1, "truncate", "0")).rejects.toThrow(/replaced/);
+    await writer(2, "write", "second");
+    expect(text()).toBe("second");
+  });
+
+  it("rejects a new writable on a handle that had a chunk shed", async () => {
+    const tight = new BindingGuard({
+      budgets: {
+        ...DEFAULT_BUDGETS,
+        write: { ...DEFAULT_BUDGETS.write, burst: 2, refillPerSec: 0 },
+      },
+    });
+    const bindings = new Map<string, Binding>();
+    const state = new FsPickerPolicyState({ mode: "allow" });
+    state.pushResponse("showSaveFilePicker", [{ path: "out/shed.bin" }]);
+    await attachFsPickerPolicy(fakeContext(bindings), state, root, async () => null, tight);
+    const page = {};
+    const check = (await bindings.get("__browx_fs_picker_check")!(
+      { page },
+      JSON.stringify({ api: "showSaveFilePicker" }),
+    )) as string;
+    const handleId = (JSON.parse(check) as { files: Array<{ handleId: string }> }).files[0]!
+      .handleId;
+    const binding = bindings.get("__browx_fs_picker_write")!;
+    const send = (op: string, n: number, from: object = page) =>
+      binding({ page: from }, JSON.stringify({ handleId, writer: n, op, data: "x" }));
+    await send("open", 1);
+    await send("write", 1);
+    void send("write", 1); // over budget: shed, never settles
+    // Another page has its own budget, so this call reaches the handler.
+    await expect((async () => send("open", 2, {}))()).rejects.toThrow(/dropped/);
+  });
+
+  it("holds the byte total across writables", async () => {
+    const chunk = "b64:" + Buffer.alloc(10 * 1024 * 1024).toString("base64");
+    for (let n = 1; n <= 5; n++) {
+      await writer(n, "open");
+      await writer(n, "write", chunk);
+    }
+    await writer(6, "open");
+    await expect(writer(6, "write", "x")).rejects.toThrow(/capped at/);
   });
 });
 

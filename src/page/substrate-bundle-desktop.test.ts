@@ -13,7 +13,7 @@ function desktopEntry(): SessionEntry {
   const handle: DesktopSessionHandle = {
     engine: "macos-app",
     platform: "macos",
-    target: { identity: "com.example.fixture", pid: 100, name: "Fixture", launched: false },
+    target: { identity: "com.example.fixture", pid: 100, name: "Fixture" },
     driver,
     guard: {
       canonical: (s) => s,

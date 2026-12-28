@@ -170,6 +170,11 @@ function computeTrustworthinessReasons(
   return reasons;
 }
 
+/** The recorded outcomes a run produces again: nested calls have no step. */
+function repeatable<T extends { index: number; nested?: boolean }>(recorded: readonly T[]): T[] {
+  return recorded.filter((o) => !o.nested).map((o, index) => ({ ...o, index }));
+}
+
 function buildCrossRunDivergences(runs: readonly ReexecutionRunReport[]): CrossRunDivergence[] {
   const first = runs[0];
   if (!first || runs.length <= 1) return [];
@@ -263,7 +268,13 @@ async function executeSingleRun(
       pageErrorCount: collected.pageErrorCount,
     },
   };
-  const diff = compareReexecution(plan.baseline, result);
+  const { actions: ran, assertions: asserted } = plan.baseline;
+  const baseline = {
+    ...plan.baseline,
+    actions: repeatable(ran),
+    assertions: repeatable(asserted),
+  };
+  const diff = compareReexecution(baseline, result);
   return { runIndex, result, diff };
 }
 

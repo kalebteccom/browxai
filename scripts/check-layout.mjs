@@ -108,6 +108,34 @@ export function parseArgs(argv) {
   return o;
 }
 
+// ---- States ----------------------------------------------------------------
+
+// Upper bound on each state wait. Only a state that never arrives spends it.
+const STATE_WAIT = { timeout: 30_000 };
+
+async function openNav(page) {
+  await page.click("nav.sidebar > button", STATE_WAIT);
+  const pane = await page.waitForSelector("#starlight__sidebar:popover-open", STATE_WAIT);
+  await pane.evaluate((el) =>
+    Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)),
+  );
+}
+
+async function openSearch(page) {
+  // Starlight renders the button disabled and enables it once its click handler is on.
+  await page.click("site-search button[data-open-modal]:enabled", STATE_WAIT);
+  // Pagefind loads its input after the page is idle, and each result on its own.
+  await page.fill("dialog[open] input", "agent", STATE_WAIT);
+  // Locator waits retry from the driver, so a loaded host that delays the page's own
+  // timers cannot hide a list that has already arrived.
+  const results = page.locator("dialog[open] .pagefind-ui__results");
+  await results.locator(".pagefind-ui__result-link").first().waitFor(STATE_WAIT);
+  await results
+    .locator(".pagefind-ui__loading")
+    .first()
+    .waitFor({ ...STATE_WAIT, state: "detached" });
+}
+
 // ---- Runner ----------------------------------------------------------------
 
 async function runJob(browser, base, path, kind) {
@@ -144,6 +172,28 @@ async function runJob(browser, base, path, kind) {
       let lv = h.lv ?? "should";
       if (variant === "stress") lv = h.check === "doc-scroll" ? "should" : "nit";
       hits.push({ ...h, lv, page: path, vp: key(v), orient: v.o, theme, variant, scenario });
+    }
+  };
+
+  // A state the page never reaches is a finding of its own, and nothing is measured for it.
+  const reach = async (v, scenario, open) => {
+    try {
+      await open();
+      return true;
+    } catch (e) {
+      hits.push({
+        check: "state",
+        sel: scenario,
+        detail: e.message.split("\n")[0],
+        lv: "blocker",
+        page: path,
+        vp: key(v),
+        orient: v.o,
+        theme: "-",
+        variant: "base",
+        scenario,
+      });
+      return false;
     }
   };
 
@@ -239,19 +289,13 @@ async function runJob(browser, base, path, kind) {
       await page.setViewportSize({ width: v.w, height: v.h });
       await load();
       if (!(await page.$("nav.sidebar > button"))) continue;
-      await page.click("nav.sidebar > button", { timeout: 3000 }).catch(() => {});
-      await page.waitForTimeout(150);
+      if (!(await reach(v, "nav", () => openNav(page)))) continue;
       for (const t of THEMES) await measure(v, t, "base", "nav");
     }
     for (const v of vps) {
       await page.setViewportSize({ width: v.w, height: v.h });
       await load();
-      await page.click("site-search button[data-open-modal]", { timeout: 3000 }).catch(() => {});
-      await page
-        .waitForSelector("dialog[open] input", { state: "visible", timeout: 3000 })
-        .catch(() => {});
-      await page.fill("dialog[open] input", "agent").catch(() => {});
-      await page.waitForTimeout(500);
+      if (!(await reach(v, "search", () => openSearch(page)))) continue;
       for (const t of THEMES) await measure(v, t, "base", "search");
     }
   }

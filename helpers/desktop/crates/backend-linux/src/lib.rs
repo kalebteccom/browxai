@@ -36,6 +36,7 @@ use browxai_desktop_protocol::{
     DesktopPermissions, DesktopPlatform, DesktopPointerEvent, DesktopQuery, DesktopTree,
     DesktopTreeBudget, DesktopWindow, NativePoint, TextResult, DESKTOP_APP_HIGH_REACH,
     DESKTOP_PROTOCOL_VERSION, DESKTOP_STOPPED_BY_OPERATOR, LINUX_APP_UNSUPPORTED_METHOD,
+    LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
 };
 
 use crate::atspi::AtSpiClient;
@@ -227,7 +228,16 @@ impl DesktopBackend for LinuxBackend {
     }
 
     fn apps(&self) -> HelperResult<Vec<DesktopApp>> {
-        let frontmost_pid = self.frontmost().map(|fg| fg.pid).unwrap_or(0);
+        let frontmost_pid = match self.frontmost() {
+            Ok(fg) => fg.pid,
+            // Any other Wayland refusal, an unanswered application included, ends the list.
+            Err(err)
+                if self.is_wayland() && err.code != LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE =>
+            {
+                return Err(err)
+            }
+            Err(_) => 0,
+        };
         self.with_atspi(|a| a.apps(frontmost_pid))
     }
 
@@ -238,7 +248,7 @@ impl DesktopBackend for LinuxBackend {
         ))
     }
 
-    fn quit(&self, _identity: &str) -> HelperResult<()> {
+    fn quit(&self, _identity: &str, _pid: Option<u32>) -> HelperResult<()> {
         Err(HelperError::refused(
             LINUX_APP_UNSUPPORTED_METHOD,
             "quit is not supported by the Linux helper in this build.",
@@ -272,8 +282,7 @@ impl DesktopBackend for LinuxBackend {
 
     fn find(&self, query: &DesktopQuery) -> HelperResult<Vec<DesktopMatch>> {
         let wins = if self.is_wayland() {
-            self.with_atspi(|a| a.windows_for_pid(query.pid))
-                .unwrap_or_default()
+            self.with_atspi(|a| a.windows_for_pid(query.pid))?
         } else {
             self.with_x11(|x| x.windows_for_pid(query.pid))
                 .unwrap_or_default()

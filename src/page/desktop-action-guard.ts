@@ -142,6 +142,22 @@ export function windowCoordsToScreen(
   return point;
 }
 
+/** A screen point as `coords`: the inverse of `windowCoordsToScreen`, for a
+ *  point a result reports. Thousandths, so a scale that is not exact in binary
+ *  leaves no tail. */
+export function screenToWindowCoords(
+  point: NativePoint,
+  window: DesktopWindow,
+  scale: PixelScale = UNSCALED,
+): NativePoint {
+  const unproject = (at: number, origin: number, per: number): number =>
+    Math.round((at - origin) * per * 1000) / 1000;
+  return {
+    x: unproject(point.x, window.frame.x, scale.x),
+    y: unproject(point.y, window.frame.y, scale.y),
+  };
+}
+
 /** Compute the rounded centre of an element's bounding rect in screen coordinates. */
 export function rectCenter(node: DesktopNode): NativePoint {
   return {

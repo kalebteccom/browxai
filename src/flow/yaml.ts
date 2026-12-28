@@ -31,6 +31,8 @@ interface SourceLine {
   indent: number;
   content: string;
   raw: string;
+  /** The lines of the block scalar this line heads, untouched. */
+  block?: string[];
 }
 
 interface ParserState {
@@ -82,21 +84,50 @@ export function parseFlowDocument(
 
 function preprocessLines(text: string): SourceLine[] {
   const rawLines = text.split("\n");
+  if (rawLines.at(-1) === "") rawLines.pop();
   const out: SourceLine[] = [];
   for (let i = 0; i < rawLines.length; i += 1) {
     const raw = rawLines[i] ?? "";
     const lineNo = i + 1;
-    let indent = 0;
-    while (indent < raw.length && raw[indent] === " ") indent += 1;
+    const indent = indentOf(raw);
     if (indent < raw.length && raw[indent] === "\t") {
       throw new YamlParseError("tabs are not allowed for YAML indentation", lineNo);
     }
     const rest = raw.slice(indent);
     if (rest.length === 0 || rest.startsWith("#")) continue;
     if (indent === 0 && (rest === "---" || rest === "...")) continue;
-    out.push({ lineNo, indent, content: rest, raw });
+    const line: SourceLine = { lineNo, indent, content: rest, raw };
+    out.push(line);
+    const parent = blockScalarParent(line);
+    if (parent === undefined) continue;
+    // Inside a block scalar `#`, blank lines and `---` are content.
+    line.block = [];
+    while (i + 1 < rawLines.length) {
+      const next = rawLines[i + 1] ?? "";
+      if (next.trim().length > 0 && indentOf(next) <= parent) break;
+      line.block.push(next);
+      i += 1;
+    }
   }
   return out;
+}
+
+function indentOf(raw: string): number {
+  let indent = 0;
+  while (indent < raw.length && raw[indent] === " ") indent += 1;
+  return indent;
+}
+
+/** The column a block scalar's content must be indented past, when `line` heads
+ *  one. Reads the header the way the block parser below does. */
+function blockScalarParent(line: SourceLine): number | undefined {
+  if (!/[|>][+-]?(?:\s+#.*)?\s*$/.test(line.content)) return undefined;
+  const content = stripInlineComment(line.content, line.lineNo);
+  const rest = content.startsWith("- ") ? content.slice(1).trimStart() : content;
+  if (rest !== content && isBlockScalarHeader(rest)) return line.indent;
+  const colon = findMappingColon(rest);
+  if (colon === -1 || !isBlockScalarHeader(rest.slice(colon + 1).trim())) return undefined;
+  return line.indent + content.length - rest.length;
 }
 
 function isSequenceLine(content: string): boolean {
@@ -162,7 +193,7 @@ function parseBlockSequence(state: ParserState, seqIndent: number, depth: number
     }
     if (isBlockScalarHeader(rest)) {
       state.pos += 1;
-      arr.push(parseBlockScalar(state, rest, seqIndent, line.lineNo));
+      arr.push(parseBlockScalar(state, rest));
       continue;
     }
     if (findMappingColon(rest) !== -1) {
@@ -247,7 +278,7 @@ function parseMappingEntry(
   }
 
   if (isBlockScalarHeader(rawVal)) {
-    obj[key] = parseBlockScalar(state, rawVal, mapIndent, lineNo);
+    obj[key] = parseBlockScalar(state, rawVal);
     return;
   }
   if (rawVal.startsWith("{") || rawVal.startsWith("[")) {
@@ -272,38 +303,51 @@ function parseFlowAcrossLines(
     const next = state.lines[state.pos];
     if (next === undefined) break;
     state.pos += 1;
-    buf += " " + stripInlineComment(next.content, next.lineNo);
+    buf += " " + stripInlineComment(next.content, next.lineNo, true);
   }
   return parseFlowCollection(buf, startLine, depth, state);
 }
 
-function parseBlockScalar(
-  state: ParserState,
-  header: string,
-  parentIndent: number,
-  lineNo: number,
-): string {
-  const folded = header.startsWith(">");
-  const chomp = header.slice(1);
-  const collected: string[] = [];
-  let blockIndent: number | null = null;
-  let prevLineNo = lineNo;
-
-  // cap: bounded by remaining lines in state.lines.
-  while (state.pos < state.lines.length) {
-    const line = state.lines[state.pos];
-    if (line === undefined || line.indent <= parentIndent) break;
-    if (blockIndent === null) blockIndent = line.indent;
-    const blankGap = line.lineNo - prevLineNo - 1;
-    for (let g = 0; g < blankGap && collected.length > 0; g += 1) collected.push("");
-    collected.push(line.raw.slice(Math.min(blockIndent, line.indent)));
-    prevLineNo = line.lineNo;
-    state.pos += 1;
+function parseBlockScalar(state: ParserState, header: string): string {
+  const source = state.lines[state.pos - 1]?.block ?? [];
+  const first = source.find((raw) => raw.trim().length > 0);
+  const blockIndent = first === undefined ? 0 : indentOf(first);
+  const lines: string[] = [];
+  for (const raw of source) {
+    const indent = indentOf(raw);
+    // A comment to the left of the content ends the scalar.
+    if (indent < blockIndent && raw.slice(indent).startsWith("#")) break;
+    lines.push(raw.slice(Math.min(blockIndent, indent)));
   }
+  let trailing = 0;
+  while (lines.at(-1) === "") {
+    lines.pop();
+    trailing += 1;
+  }
+  const body = header.startsWith(">") ? foldLines(lines) : lines.join("\n");
+  const chomp = header.slice(1);
+  if (chomp === "-") return body;
+  if (chomp === "+") return body + "\n".repeat(body.length > 0 ? trailing + 1 : trailing);
+  return body.length > 0 ? body + "\n" : "";
+}
 
-  let result = folded ? collected.join(" ") : collected.join("\n");
-  if (chomp === "-") return result;
-  if (chomp === "+") return result + "\n";
-  if (result.length > 0) result += "\n";
-  return result;
+/** `>` folding: a line break between two lines becomes a space. Blank lines, and
+ *  the breaks around a more indented line, are kept. */
+function foldLines(lines: readonly string[]): string {
+  let out = "";
+  let blanks = 0;
+  let previousIndented: boolean | undefined;
+  for (const line of lines) {
+    if (line === "") {
+      blanks += 1;
+      continue;
+    }
+    const indented = line.startsWith(" ") || line.startsWith("\t");
+    if (previousIndented === undefined) out = "\n".repeat(blanks) + line;
+    else if (indented || previousIndented) out += "\n".repeat(blanks + 1) + line;
+    else out += (blanks > 0 ? "\n".repeat(blanks) : " ") + line;
+    previousIndented = indented;
+    blanks = 0;
+  }
+  return out;
 }

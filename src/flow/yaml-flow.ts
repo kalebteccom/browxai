@@ -313,96 +313,78 @@ export function parseYamlScalar(raw: string, lineNo: number): unknown {
   return raw;
 }
 
-export function stripInlineComment(line: string, lineNo: number): string {
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (inDouble) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inDouble = false;
+/** Whether a quote or bracket at `i` starts a token. Anywhere else it is part of
+ *  a plain scalar, as the apostrophe in `the user's thread` is. */
+function startsToken(text: string, i: number, inFlow: boolean): boolean {
+  let end = i;
+  while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) end -= 1;
+  if (end === 0) return true;
+  const last = text[end - 1] ?? "";
+  if (inFlow) return "{[,:".includes(last);
+  // In block context only `: ` and the `- ` of a sequence precede a token.
+  if (end === i) return false;
+  return last === ":" || /^(?:-\s+)*-$/.test(text.slice(0, end));
+}
+
+interface FlowScan {
+  /** Open `{` and `[` at the end of the text. */
+  depth: number;
+  /** A quoted string is still open at the end of the text. */
+  open: boolean;
+}
+
+/** Walk `text` outside its quoted strings. `visit` sees each such character with
+ *  the flow depth before it, and stops the walk by returning true. */
+function scanYaml(
+  text: string,
+  inFlow: boolean,
+  visit: (ch: string, i: number, depth: number) => boolean,
+): FlowScan {
+  let quote: '"' | "'" | undefined;
+  let depth = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] ?? "";
+    if (quote !== undefined) {
+      if (quote === '"' && ch === "\\") i += 1;
+      else if (quote === "'" && ch === "'" && text[i + 1] === "'") i += 1;
+      else if (ch === quote) quote = undefined;
       continue;
     }
-    if (inSingle) {
-      if (ch === "'") {
-        if (line[i + 1] === "'") i += 1;
-        else inSingle = false;
-      }
-      continue;
-    }
-    if (ch === '"') inDouble = true;
-    else if (ch === "'") inSingle = true;
-    else if (ch === "#" && (i === 0 || line[i - 1] === " " || line[i - 1] === "\t")) {
-      return line.slice(0, i).trimEnd();
-    }
+    if (visit(ch, i, depth)) break;
+    const nested = inFlow || depth > 0;
+    if ((ch === '"' || ch === "'") && startsToken(text, i, nested)) quote = ch;
+    else if ((ch === "{" || ch === "[") && (nested || startsToken(text, i, false))) depth += 1;
+    else if ((ch === "}" || ch === "]") && depth > 0) depth -= 1;
   }
-  if (inDouble || inSingle) {
-    throw new YamlParseError("unclosed quoted string", lineNo);
-  }
+  return { depth, open: quote !== undefined };
+}
+
+export function stripInlineComment(line: string, lineNo: number, inFlow = false): string {
+  let comment = -1;
+  const scan = scanYaml(line, inFlow, (ch, i) => {
+    if (ch !== "#" || (i > 0 && line[i - 1] !== " " && line[i - 1] !== "\t")) return false;
+    comment = i;
+    return true;
+  });
+  if (comment !== -1) return line.slice(0, comment).trimEnd();
+  if (scan.open) throw new YamlParseError("unclosed quoted string", lineNo);
   return line.trimEnd();
 }
 
 export function findMappingColon(line: string): number {
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  let braceDepth = 0;
-  let bracketDepth = 0;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (inDouble) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inDouble = false;
-      continue;
+  let colon = -1;
+  scanYaml(line, false, (ch, i, depth) => {
+    const next = line[i + 1];
+    if (ch !== ":" || depth > 0 || (next !== undefined && next !== " " && next !== "\t")) {
+      return false;
     }
-    if (inSingle) {
-      if (ch === "'") {
-        if (line[i + 1] === "'") i += 1;
-        else inSingle = false;
-      }
-      continue;
-    }
-    if (ch === '"') inDouble = true;
-    else if (ch === "'") inSingle = true;
-    else if (ch === "{") braceDepth += 1;
-    else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
-    else if (ch === "[") bracketDepth += 1;
-    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
-    else if (ch === ":" && braceDepth === 0 && bracketDepth === 0) {
-      const next = line[i + 1];
-      if (next === undefined || next === " " || next === "\t") return i;
-    }
-  }
-  return -1;
+    colon = i;
+    return true;
+  });
+  return colon;
 }
 
 export function isFlowBalanced(text: string): boolean {
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  let depth = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inDouble) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inDouble = false;
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") {
-        if (text[i + 1] === "'") i += 1;
-        else inSingle = false;
-      }
-      continue;
-    }
-    if (ch === '"') inDouble = true;
-    else if (ch === "'") inSingle = true;
-    else if (ch === "{" || ch === "[") depth += 1;
-    else if (ch === "}" || ch === "]") depth -= 1;
-  }
-  return !inSingle && !inDouble && depth <= 0;
+  const scan = scanYaml(text, false, () => false);
+  return !scan.open && scan.depth <= 0;
 }

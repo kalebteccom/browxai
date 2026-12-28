@@ -87,6 +87,9 @@ struct WireApp: Encodable {
     let pid: Int32
     let name: String
     let frontmost: Bool
+    /// On a `launch` result only, left out when nil: whether this call started
+    /// the process.
+    var started: Bool? = nil
 }
 
 struct WireWindow: Encodable {

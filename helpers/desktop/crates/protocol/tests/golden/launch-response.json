@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "identity": "exe:/usr/bin/python3",
+    "pid": 4202,
+    "name": "fixture_app",
+    "frontmost": false,
+    "started": true
+  }
+}

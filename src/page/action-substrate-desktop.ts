@@ -37,6 +37,7 @@ import {
   preflightDesktopInput,
   rectCenter,
   resolveDesktopElement,
+  screenToWindowCoords,
   verifyPointerPoint,
   windowCoordsToScreen,
   type ResolvedDesktopElement,
@@ -416,6 +417,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
 
   async doubleClick(target: actions.ActionTarget): Promise<SubstrateDoubleClickResult> {
     const { point, window } = await resolvePointTarget(this.deps, target);
+    const scale = await this.screen.pixelScale(window);
     const inputTarget = await preflightDesktopInput(this.handle, window, this.env, { point });
     await this.handle.driver.pointer(inputTarget, {
       kind: "doubleClick",
@@ -423,7 +425,7 @@ export class DesktopActionSubstrate implements ActionSubstrate {
       button: "left",
     });
     this.rememberPointer(point);
-    return { ok: true, point };
+    return { ok: true, point: screenToWindowCoords(point, window, scale) };
   }
 
   drag(args: SubstrateDragArgs): Promise<SubstrateDragResult> {

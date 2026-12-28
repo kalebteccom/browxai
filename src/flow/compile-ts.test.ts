@@ -161,7 +161,7 @@ describe("compileFlowToTs - happy path and typed surfaces", () => {
         { id: "choose_1", action: "chooseOption", target: "$combo", value: "{{ opt }}" },
         { id: "back_1", action: "goBack" },
         { id: "fwd_1", action: "goForward" },
-        { id: "find_1", read: "find", target: "$btn", query: "submit button" },
+        { id: "find_1", read: "find", query: "submit button" },
         { id: "snap_1", read: "snapshot", scope: "main" },
         { id: "eval_1", read: "eval_js", expr: "document.title" },
         {
@@ -195,7 +195,7 @@ describe("compileFlowToTs - happy path and typed surfaces", () => {
     );
     expect(res.code).toContain('.waitFor({ state: "visible" });');
     expect(res.code).toContain(
-      'await page.getByRole("option", { name: String(resolvedInputs.opt) }).first().click();',
+      'await page.getByRole("option", { name: String(resolvedInputs.opt), exact: true }).first().click()',
     );
     expect(res.code).toContain("await page.goBack();");
     expect(res.code).toContain("await page.goForward();");

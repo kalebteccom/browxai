@@ -23,7 +23,6 @@ use std::fs;
 use std::io::Read;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -38,7 +37,7 @@ use browxai_desktop_protocol::{
     LINUX_APP_PORTAL_UNAVAILABLE, LINUX_APP_WAYLAND_IDLE_UNAVAILABLE,
 };
 
-use crate::bus::{Connection, MessageIterator};
+use crate::bus::{is_timeout, Connection, MessageIterator};
 use crate::capture::{validate_and_encode_png_bytes, MAX_CAPTURE_BYTES};
 use crate::keysym::{char_to_keysym, key_name_to_keysym, modifier_keysym};
 
@@ -80,7 +79,12 @@ const PORTAL_CONSENT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Queue size of a portal `Response` subscription, which carries one signal.
 const PORTAL_RESPONSE_QUEUE: NonZeroUsize = NonZeroUsize::new(4).unwrap();
 
-static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
+/// Fills a portal token from the operating system's random source.
+type Entropy = fn(&mut [u8; 16]) -> std::io::Result<()>;
+
+fn os_entropy(buf: &mut [u8; 16]) -> std::io::Result<()> {
+    fs::File::open("/dev/urandom")?.read_exact(buf)
+}
 
 /// Display server session detected from the helper environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,29 +265,52 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
         match event.kind {
             DesktopPointerKind::Move => Ok(()),
             DesktopPointerKind::Down => {
-                self.transport
-                    .notify_pointer_button(&session.session_handle, button, true)
+                let press =
+                    self.transport
+                        .notify_pointer_button(&session.session_handle, button, true);
+                if press.is_err() {
+                    // The caller hears that nothing is held, so make that so.
+                    let _ = self.transport.notify_pointer_button(
+                        &session.session_handle,
+                        button,
+                        false,
+                    );
+                }
+                press
             }
             DesktopPointerKind::Up => {
                 self.transport
                     .notify_pointer_button(&session.session_handle, button, false)
             }
-            DesktopPointerKind::Click => {
-                self.transport
-                    .notify_pointer_button(&session.session_handle, button, true)?;
-                self.transport
-                    .notify_pointer_button(&session.session_handle, button, false)
-            }
+            DesktopPointerKind::Click => self.tap_button(&session, button),
             DesktopPointerKind::DoubleClick => {
-                for _ in 0..2 {
-                    self.transport
-                        .notify_pointer_button(&session.session_handle, button, true)?;
-                    self.transport
-                        .notify_pointer_button(&session.session_handle, button, false)?;
-                }
-                Ok(())
+                self.tap_button(&session, button)?;
+                self.tap_button(&session, button)
             }
         }
+    }
+
+    /// Press and release. The release goes out even when the press reports an error: a portal
+    /// that did not answer in time may still apply the press.
+    fn tap_button(&self, session: &PortalSession, button: i32) -> HelperResult<()> {
+        let press = self
+            .transport
+            .notify_pointer_button(&session.session_handle, button, true);
+        let release = self
+            .transport
+            .notify_pointer_button(&session.session_handle, button, false);
+        press.and(release)
+    }
+
+    /// `tap_button` for a key.
+    fn tap_keysym(&self, session: &PortalSession, keysym: i32) -> HelperResult<()> {
+        let press = self
+            .transport
+            .notify_keyboard_keysym(&session.session_handle, keysym, true);
+        let release = self
+            .transport
+            .notify_keyboard_keysym(&session.session_handle, keysym, false);
+        press.and(release)
     }
 
     pub fn send_keys(&mut self, chord: &DesktopKeyChord) -> HelperResult<()> {
@@ -315,23 +342,27 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
             ));
         }
 
+        // Every attempted press gets a release, the one that failed included.
+        let mut attempted = 0;
+        let mut result = Ok(());
         for &m in &mod_syms {
-            self.transport
-                .notify_keyboard_keysym(&session.session_handle, m, true)?;
+            attempted += 1;
+            result = self
+                .transport
+                .notify_keyboard_keysym(&session.session_handle, m, true);
+            if result.is_err() {
+                break;
+            }
         }
-        let press_res = self
-            .transport
-            .notify_keyboard_keysym(&session.session_handle, key_i32, true)
-            .and_then(|()| {
-                self.transport
-                    .notify_keyboard_keysym(&session.session_handle, key_i32, false)
-            });
-        for &m in mod_syms.iter().rev() {
+        if result.is_ok() {
+            result = self.tap_keysym(&session, key_i32);
+        }
+        for &m in mod_syms[..attempted].iter().rev() {
             let _ = self
                 .transport
                 .notify_keyboard_keysym(&session.session_handle, m, false);
         }
-        press_res
+        result
     }
 
     pub fn send_text_chunk(&mut self, chunk: &str) -> HelperResult<usize> {
@@ -356,10 +387,7 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
             let sym_i32 = i32::try_from(sym).map_err(|_| {
                 HelperError::refused(DESKTOP_KEY_INVALID, "character keysym out of i32 range.")
             })?;
-            self.transport
-                .notify_keyboard_keysym(&session.session_handle, sym_i32, true)?;
-            self.transport
-                .notify_keyboard_keysym(&session.session_handle, sym_i32, false)?;
+            self.tap_keysym(&session, sym_i32)?;
             count += 1;
         }
         Ok(count)
@@ -667,6 +695,7 @@ fn read_safe_portal_file_with_limit(path: &Path, max_bytes: usize) -> HelperResu
 /// helper's blocking `zbus` client (`crate::bus`).
 pub struct ZbusPortalTransport {
     conn: Connection,
+    entropy: Entropy,
 }
 
 impl ZbusPortalTransport {
@@ -677,12 +706,26 @@ impl ZbusPortalTransport {
                 format!("cannot connect to D-Bus session bus for Wayland portals: {err}"),
             )
         })?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            entropy: os_entropy,
+        })
     }
 
-    fn next_token(prefix: &str) -> String {
-        let seq = TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
-        format!("browxai_{prefix}_{}_{}", std::process::id(), seq)
+    /// An unguessable D-Bus object path element: the portal derives the Request and
+    /// Session paths from it.
+    fn next_token(&self, prefix: &str) -> HelperResult<String> {
+        let mut bytes = [0u8; 16];
+        (self.entropy)(&mut bytes).map_err(|err| {
+            HelperError::refused(
+                LINUX_APP_PORTAL_UNAVAILABLE,
+                format!("cannot read randomness for a portal request token: {err}"),
+            )
+        })?;
+        Ok(format!(
+            "browxai_{prefix}_{:032x}",
+            u128::from_ne_bytes(bytes)
+        ))
     }
 
     fn request_call(
@@ -822,8 +865,8 @@ impl ZbusPortalTransport {
 
 impl PortalTransport for ZbusPortalTransport {
     fn create_remote_desktop_session(&self, persist_mode: u32) -> HelperResult<PortalSession> {
-        let create_token = Self::next_token("rd_create");
-        let session_token = Self::next_token("rd_sess");
+        let create_token = self.next_token("rd_create")?;
+        let session_token = self.next_token("rd_sess")?;
         let mut create_opts: HashMap<&str, Variant<'_>> = HashMap::new();
         create_opts.insert("handle_token", Variant::from(create_token.as_str()));
         create_opts.insert(
@@ -861,7 +904,7 @@ impl PortalTransport for ZbusPortalTransport {
             )
         })?;
 
-        let select_token = Self::next_token("rd_dev");
+        let select_token = self.next_token("rd_dev")?;
         let mut dev_opts: HashMap<&str, Variant<'_>> = HashMap::new();
         dev_opts.insert("handle_token", Variant::from(select_token.as_str()));
         dev_opts.insert(
@@ -890,7 +933,7 @@ impl PortalTransport for ZbusPortalTransport {
 
         // Attach a ScreenCast window/monitor source to the same session so
         // RemoteDesktop.Start provides a stream node_id for absolute pointer events.
-        let src_token = Self::next_token("sc_src");
+        let src_token = self.next_token("sc_src")?;
         let mut src_opts: HashMap<&str, Variant<'_>> = HashMap::new();
         src_opts.insert("handle_token", Variant::from(src_token.as_str()));
         src_opts.insert("types", Variant::from(PORTAL_SOURCE_MONITOR_OR_WINDOW));
@@ -912,7 +955,7 @@ impl PortalTransport for ZbusPortalTransport {
             },
         );
 
-        let start_token = Self::next_token("rd_start");
+        let start_token = self.next_token("rd_start")?;
         let mut start_opts: HashMap<&str, Variant<'_>> = HashMap::new();
         start_opts.insert("handle_token", Variant::from(start_token.as_str()));
         let start_res = match self.request_call(
@@ -1073,7 +1116,7 @@ impl PortalTransport for ZbusPortalTransport {
     }
 
     fn screenshot_interactive(&self) -> HelperResult<String> {
-        let token = Self::next_token("shot");
+        let token = self.next_token("shot")?;
         let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
         opts.insert("handle_token", Variant::from(token.as_str()));
         opts.insert("interactive", Variant::from(true));
@@ -1104,16 +1147,26 @@ impl PortalTransport for ZbusPortalTransport {
 
     fn query_idle_ms(&self) -> HelperResult<u64> {
         // 1. GNOME Shell / Mutter exposes idle time in milliseconds.
-        if let Ok(reply) = self.conn.call_method(
+        match self.conn.call_method(
             Some(MUTTER_IDLE_BUS),
             MUTTER_IDLE_PATH,
             Some(MUTTER_IDLE_BUS),
             "GetIdletime",
             &(),
         ) {
-            if let Ok(ms) = reply.body().deserialize::<u64>() {
-                return Ok(ms);
+            Ok(reply) => {
+                if let Ok(ms) = reply.body().deserialize::<u64>() {
+                    return Ok(ms);
+                }
             }
+            // A monitor that does not answer is not an absent one.
+            Err(err) if is_timeout(&err) => {
+                return Err(HelperError::refused(
+                    LINUX_APP_WAYLAND_IDLE_UNAVAILABLE,
+                    "the idle monitor did not answer in time; refusing input (G8).",
+                ));
+            }
+            Err(_) => {}
         }
         // 2. KDE Plasma / freedesktop ScreenSaver fallback (milliseconds on KWin).
         if let Ok(reply) = self.conn.call_method(
@@ -1179,6 +1232,8 @@ mod tests {
         session_result: RefCell<Option<HelperResult<PortalSession>>>,
         screenshot_result: RefCell<Option<HelperResult<String>>>,
         idle_result: RefCell<HelperResult<u64>>,
+        /// The keysym or button whose press reports an error after it was sent.
+        failing_press: Option<i32>,
     }
 
     impl MockPortal {
@@ -1188,7 +1243,15 @@ mod tests {
                 session_result: RefCell::new(Some(session)),
                 screenshot_result: RefCell::new(None),
                 idle_result: RefCell::new(Ok(5_000)),
+                failing_press: None,
             }
+        }
+
+        fn press_result(&self, code: i32, pressed: bool) -> HelperResult<()> {
+            if pressed && self.failing_press == Some(code) {
+                return Err(HelperError::refused(LINUX_APP_PORTAL_ERROR, "no reply"));
+            }
+            Ok(())
         }
 
         fn default_ok() -> Self {
@@ -1240,7 +1303,7 @@ mod tests {
             pressed: bool,
         ) -> HelperResult<()> {
             self.ops.borrow_mut().push(Op::Button(button, pressed));
-            Ok(())
+            self.press_result(button, pressed)
         }
 
         fn notify_pointer_axis_discrete(
@@ -1260,7 +1323,7 @@ mod tests {
             pressed: bool,
         ) -> HelperResult<()> {
             self.ops.borrow_mut().push(Op::Keysym(keysym, pressed));
-            Ok(())
+            self.press_result(keysym, pressed)
         }
 
         fn screenshot_interactive(&self) -> HelperResult<String> {
@@ -1274,6 +1337,51 @@ mod tests {
         fn query_idle_ms(&self) -> HelperResult<u64> {
             self.idle_result.borrow().clone()
         }
+    }
+
+    #[test]
+    fn a_press_that_reports_an_error_is_still_released() {
+        let button = evdev_button(DesktopMouseButton::Left);
+        for kind in [
+            DesktopPointerKind::Down,
+            DesktopPointerKind::Click,
+            DesktopPointerKind::DoubleClick,
+        ] {
+            let mut mock = MockPortal::default_ok();
+            mock.failing_press = Some(button);
+            let mut client = WaylandPortalClient::new(mock);
+            let event = DesktopPointerEvent {
+                kind,
+                at: NativePoint { x: 5.0, y: 5.0 },
+                button: DesktopMouseButton::Left,
+            };
+            assert!(client.send_pointer(&event).is_err());
+            let ops = client.transport.ops.borrow();
+            assert_eq!(
+                ops[ops.len() - 2..],
+                [Op::Button(button, true), Op::Button(button, false)]
+            );
+        }
+
+        let control = i32::try_from(modifier_keysym(DesktopModifier::Control)).unwrap();
+        let shift = i32::try_from(modifier_keysym(DesktopModifier::Shift)).unwrap();
+        let mut mock = MockPortal::default_ok();
+        mock.failing_press = Some(shift);
+        let mut client = WaylandPortalClient::new(mock);
+        let chord = DesktopKeyChord {
+            key: "a".into(),
+            modifiers: vec![DesktopModifier::Control, DesktopModifier::Shift],
+        };
+        assert!(client.send_keys(&chord).is_err());
+        assert_eq!(
+            client.transport.ops.borrow()[1..],
+            [
+                Op::Keysym(control, true),
+                Op::Keysym(shift, true),
+                Op::Keysym(shift, false),
+                Op::Keysym(control, false),
+            ]
+        );
     }
 
     #[test]

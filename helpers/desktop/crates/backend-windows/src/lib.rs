@@ -90,7 +90,7 @@ impl DesktopBackend for WindowsBackend {
         }
     }
 
-    fn quit(&self, identity: &str) -> HelperResult<()> {
+    fn quit(&self, identity: &str, pid: Option<u32>) -> HelperResult<()> {
         input::require_not_stopped()?;
         if input::is_denied_system_surface(identity) {
             return Err(HelperError::refused(
@@ -100,7 +100,7 @@ impl DesktopBackend for WindowsBackend {
         }
         #[cfg(windows)]
         {
-            win32_input::perform_quit(identity)
+            win32_input::perform_quit(identity, pid)
         }
         #[cfg(not(windows))]
         {
@@ -330,7 +330,7 @@ mod tests {
             DESKTOP_APP_HIGH_REACH
         );
         assert_eq!(
-            b.quit(r"path:C:\Windows\System32\LogonUI.exe")
+            b.quit(r"path:C:\Windows\System32\LogonUI.exe", None)
                 .unwrap_err()
                 .code,
             DESKTOP_APP_HIGH_REACH

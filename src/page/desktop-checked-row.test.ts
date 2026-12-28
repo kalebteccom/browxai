@@ -124,7 +124,7 @@ describe("toggle gaps from the helper", () => {
     };
     const handle = {
       platform: "macos",
-      target: { identity: "com.example.browser", pid: 5100, name: "Browser", launched: false },
+      target: { identity: "com.example.browser", pid: 5100, name: "Browser" },
       driver: {
         windows: async () => [window],
         tree: async () => ({ root, nodes: 7, ms: 1, toggleGaps }),
