@@ -21,6 +21,7 @@ surface" covers.
 
 ### Fixed
 
+- Windows app: an approval that offers no grant, such as a desktop app or secret-typing confirmation, no longer shares the pending limit of page permission and notification prompts. It counts as a confirm hook, as in browxai and Browxai.app.
 - `macos-app`: `press` and `shortcut` follow the current keyboard layout, so `Meta+A` is Cmd+A on AZERTY, QWERTZ and Dvorak. Not tried on a live Mac.
 - `macos-app`: a pointer move or scroll made while the helper holds a button posts the matching dragged event, which AppKit needs to track a drag. Not tried on a live Mac.
 - `BROWX_DESKTOP_QUIT_ON_CLOSE=1` works on macOS and Windows: closing a session asks the apps it started to quit. An app that was already running, has a second instance, is attached to another session or would need approval to quit stays open. A Windows Store app started by its app id stays open too.

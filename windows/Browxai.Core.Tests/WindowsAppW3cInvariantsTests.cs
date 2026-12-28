@@ -915,8 +915,8 @@ public sealed class WindowsAppW3cInvariantsTests
         Assert.Contains("ComputeCapabilityRepairDigest(", repairBody, StringComparison.Ordinal);
         Assert.Contains("_bridge.AuthenticateOwner(", repairBody, StringComparison.Ordinal);
 
-        // Capability risk wording parity against src/util/capabilities.ts CAPABILITY_WARNINGS.
-        var capTs = ReadNormalizedText(Path.Combine(RepoRoot, "src", "util", "capabilities.ts"));
+        // Capability risk wording parity against src/util/capabilities-helpers.ts CAPABILITY_WARNINGS.
+        var capTs = ReadNormalizedText(Path.Combine(RepoRoot, "src", "util", "capabilities-helpers.ts"));
         Assert.Contains("with your real cookies and logins", capTs, StringComparison.Ordinal);
         Assert.Contains("screenshots are not masked", capTs, StringComparison.Ordinal);
         Assert.Contains("approve the confirmation prompts that hold its own actions", capTs, StringComparison.Ordinal);
