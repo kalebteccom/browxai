@@ -22,6 +22,8 @@ on:
       - "scripts/gen-doctor-findings.mjs"
       - "test/fixtures/app-settings/**"
       - "test/fixtures/doctor/**"
+      - "test/fixtures/operator-channel/**"
+      - "src/util/capabilities*"
       - "src/util/windows-*"
       - "src/cli/serve*"
       - "src/cli/shell-connect.ts"
