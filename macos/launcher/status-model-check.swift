@@ -61,7 +61,8 @@
 //     macos/launcher/status-desktop-helper-check.swift \
 //     macos/desktop-helper/ax-secure-model.swift macos/desktop-helper/ax-tree-journal.swift \
 //     macos/launcher/status-ax-tree-check.swift \
-//     macos/desktop-helper/human-idle-model.swift macos/desktop-helper/ax-path-model.swift \
+//     macos/desktop-helper/human-idle-model.swift macos/desktop-helper/held-mouse-model.swift \
+//     macos/desktop-helper/ax-path-model.swift \
 //     macos/desktop-helper/ax-toggle-model.swift macos/desktop-helper/protocol.swift \
 //     macos/launcher/status-desktop-input-check.swift \
 //     macos/launcher/status-helper-freshness-model.swift macos/launcher/status-helper-freshness-check.swift \

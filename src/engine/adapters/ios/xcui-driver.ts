@@ -3,6 +3,10 @@
 // screenshot and the deep link go through the device host: `simctl` on a
 // simulator, WebDriverAgent on a phone (RFC 0014 §3).
 //
+// XCUITest measures in points and a screenshot is in pixels, 2 or 3 per point. The
+// driver converts here, so every rect it returns and every point it takes is in
+// screenshot pixels, and a tap at a pixel read off a screenshot lands there.
+//
 // This file also holds the ONE place WebDriverAgent's source JSON becomes
 // browxai's `NativeNode`. Keeping the conversion here rather than in the snapshot
 // substrate is what keeps the substrate free of WebDriverAgent's field names, and
@@ -16,6 +20,7 @@ import type {
   NativePoint,
   NativeRect,
 } from "../../native-types.js";
+import { pngDimensions } from "../../../util/png-dimensions.js";
 import type { IosDeviceHost } from "./device-host.js";
 import { WdaClient } from "./wda-client.js";
 
@@ -131,12 +136,23 @@ export function toNativeTree(raw: unknown, maxDepth = 200): NativeNode {
   return convert(raw ?? {}, 0);
 }
 
+function scaleRects(node: NativeNode, by: number): NativeNode {
+  const { x, y, width, height } = node.rect;
+  return {
+    ...node,
+    rect: { x: x * by, y: y * by, width: width * by, height: height * by },
+    children: node.children.map((child) => scaleRects(child, by)),
+  };
+}
+
 /** Seconds, because `dragfromtoforduration` takes seconds while every browxai
  *  gesture argument is milliseconds. */
 const MS_PER_SEC = 1000;
 
 export class IosXcuiDriver implements NativeDriver {
   readonly platform = "ios" as const;
+  /** Screenshot pixels per point, once measured. A device's scale never changes. */
+  private scale: number | undefined;
 
   constructor(
     private readonly wda: WdaClient,
@@ -144,7 +160,37 @@ export class IosXcuiDriver implements NativeDriver {
   ) {}
 
   async hierarchy(): Promise<NativeNode> {
-    return toNativeTree(await this.wda.source());
+    const tree = toNativeTree(await this.wda.source());
+    const scale = await this.pixelsPerPoint(tree.rect);
+    return scale === 1 ? tree : scaleRects(tree, scale);
+  }
+
+  /** Read once per session, from WebDriverAgent. A build that does not report it is
+   *  measured from one screenshot and the app's own frame, long side against long
+   *  side so a rotated screen gives the same answer; that assumes the app fills the
+   *  screen. A failed read throws: guessing would send the next tap to the wrong
+   *  place. A measurement with no size, or under one pixel per point, answers 1 and
+   *  is made again next time. */
+  private async pixelsPerPoint(frame?: NativeRect): Promise<number> {
+    if (this.scale !== undefined) return this.scale;
+    const reported = await this.wda.screenScale();
+    if (reported !== undefined) {
+      this.scale = reported;
+      return reported;
+    }
+    const { width, height } = frame ?? toNativeTree(await this.wda.source(), 0).rect;
+    const image = pngDimensions(await this.host.screenshot());
+    const points = Math.max(width, height);
+    if (!image || !(points > 0)) return 1;
+    const measured = Math.max(image.width, image.height) / points;
+    if (measured < 1) return 1;
+    this.scale = measured;
+    return measured;
+  }
+
+  private async toPoints(at: NativePoint): Promise<NativePoint> {
+    const scale = await this.pixelsPerPoint();
+    return { x: at.x / scale, y: at.y / scale };
   }
 
   /** The host's screenshot. On a simulator that is simctl's, the one read that
@@ -176,11 +222,13 @@ export class IosXcuiDriver implements NativeDriver {
   }
 
   async tap(at: NativePoint): Promise<void> {
-    await this.wda.tap(at.x, at.y);
+    const point = await this.toPoints(at);
+    await this.wda.tap(point.x, point.y);
   }
 
   async swipe(from: NativePoint, to: NativePoint, durationMs: number): Promise<void> {
-    await this.wda.drag(from, to, durationMs / MS_PER_SEC);
+    const start = await this.toPoints(from);
+    await this.wda.drag(start, await this.toPoints(to), durationMs / MS_PER_SEC);
   }
 
   /** XCUITest's pinch is element-scoped, so a whole-screen pinch applies to the

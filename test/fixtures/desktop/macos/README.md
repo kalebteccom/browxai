@@ -32,6 +32,7 @@ The keystone test locates the running app by bundle identifier `com.kalebtec.fix
      macos/desktop-helper/ax-tree-journal.swift \
      macos/desktop-helper/ax-tree.swift \
      macos/desktop-helper/human-idle-model.swift \
+     macos/desktop-helper/held-mouse-model.swift \
      macos/desktop-helper/ax-path-model.swift \
      macos/desktop-helper/ax-toggle-model.swift \
      macos/desktop-helper/main.swift \

@@ -5,7 +5,7 @@
 // Full-screen and region (`clip`) captures need no WebDriverAgent hierarchy read,
 // so a simulator whose XCUITest driver is down can still be photographed.
 // Element-scoped captures re-resolve the target through `ElementSubstrate` and
-// map its XCUITest point bounds into PNG pixels using the root application frame.
+// map its bounds onto the PNG using the root application frame.
 // `jpeg` stays refused: browxai bundles no image encoder to transcode PNG.
 //
 // Dependency direction (architecture doctrine section 1): tool handler ->

@@ -33,8 +33,10 @@ import type * as actions from "./actions-types.js";
 import { desktopElementPathOf } from "./desktop-hierarchy.js";
 import {
   DESKTOP_ACTION_MAX_AGE_MS,
+  UNSCALED,
   type DesktopScreen,
   type DesktopScreenView,
+  type PixelScale,
 } from "./desktop-screen.js";
 import { elementQueryFor } from "./element-query.js";
 import type { ElementQuery, ElementRefusal } from "./element-substrate-types.js";
@@ -121,12 +123,19 @@ export function parseDesktopKeyChord(raw: string): DesktopKeyChord {
   return { key, modifiers };
 }
 
-/** Project window-relative coordinates into screen coordinates and enforce
- *  that the point lies strictly inside the target window's frame (RFC 0016 §5.2). */
-export function windowCoordsToScreen(coords: NativePoint, window: DesktopWindow): NativePoint {
+/** Project a pixel of the window screenshot into screen coordinates and enforce
+ *  that the point lies strictly inside the target window's frame (RFC 0016 §5.2).
+ *  A scaled point keeps its fraction, so the last pixel row stays inside. */
+export function windowCoordsToScreen(
+  coords: NativePoint,
+  window: DesktopWindow,
+  scale: PixelScale = UNSCALED,
+): NativePoint {
+  const project = (origin: number, at: number, per: number): number =>
+    per === 1 ? Math.round(origin + at) : origin + at / per;
   const point: NativePoint = {
-    x: Math.round(window.frame.x + coords.x),
-    y: Math.round(window.frame.y + coords.y),
+    x: project(window.frame.x, coords.x, scale.x),
+    y: project(window.frame.y, coords.y, scale.y),
   };
   const insideErr = insideWindowFence(point, window.frame);
   if (insideErr) throw insideErr;

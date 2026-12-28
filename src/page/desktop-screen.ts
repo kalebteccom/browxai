@@ -21,6 +21,7 @@ import {
   type DesktopWindowLock,
 } from "../engine/index.js";
 import { log } from "../util/logging.js";
+import { pngDimensions } from "../util/png-dimensions.js";
 import type { A11yNode } from "./a11y-types.js";
 import { composeDesktopTree } from "./desktop-hierarchy.js";
 import type { NativeRefRecipe } from "./native-hierarchy.js";
@@ -31,6 +32,14 @@ export const DESKTOP_ACTION_MAX_AGE_MS = 0;
 
 /** Short read-side cache to avoid duplicate helper walks within one tool call. */
 export const DESKTOP_READ_MAX_AGE_MS = 250;
+
+/** Screenshot pixels per screen coordinate, per axis. */
+export interface PixelScale {
+  x: number;
+  y: number;
+}
+
+export const UNSCALED: PixelScale = { x: 1, y: 1 };
 
 export interface DesktopScreenView {
   root: A11yNode;
@@ -101,6 +110,8 @@ export class DesktopScreen {
   private inFlight: Promise<DesktopScreenView> | undefined;
   /** The toggle gap count last logged, so an unchanged count is logged once. */
   private loggedToggleGaps = 0;
+  /** Pixels per point of each window's last capture, by window id. */
+  private readonly scales = new Map<string, PixelScale>();
 
   constructor(
     private readonly handle: DesktopSessionHandle,
@@ -199,8 +210,39 @@ export class DesktopScreen {
   async captureWindow(): Promise<{ capture: DesktopCapture; window: DesktopWindow }> {
     const window = await this.targetWindow();
     const capture = await this.handle.driver.captureWindow(window.windowId);
+    this.scales.set(window.windowId, captureScale(capture.png, window));
     return { capture, window };
   }
+
+  /** Pixels per screen coordinate for `window`: element boxes are reported, and
+   *  `coords` read, in the pixels of its screenshot. Only macOS measures in points.
+   *  The last capture answers, so a pixel read off it stays right after the window
+   *  moves to another display. With none yet, one is taken and dropped. When that
+   *  fails there is no screenshot to match, and 1:1 holds until one succeeds. */
+  async pixelScale(window: DesktopWindow): Promise<PixelScale> {
+    if (this.handle.platform !== "macos") return UNSCALED;
+    const known = this.scales.get(window.windowId);
+    if (known) return known;
+    let scale = UNSCALED;
+    try {
+      const capture = await this.handle.driver.captureWindow(window.windowId);
+      scale = captureScale(capture.png, window);
+    } catch (err) {
+      log.info("desktop: no window capture to measure the pixel scale, using 1:1", {
+        app: this.handle.target.identity,
+        reason: err instanceof DesktopError ? err.code : "capture-failed",
+      });
+    }
+    this.scales.set(window.windowId, scale);
+    return scale;
+  }
+}
+
+function captureScale(png: Buffer, window: DesktopWindow): PixelScale {
+  const { width, height } = window.frame;
+  const size = pngDimensions(png);
+  if (!size || !(width > 0) || !(height > 0)) return UNSCALED;
+  return { x: size.width / width, y: size.height / height };
 }
 
 /** The toggle gap samples as the daemon logs them: the known fields only, and

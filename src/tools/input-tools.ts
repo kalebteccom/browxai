@@ -53,7 +53,7 @@ export function registerInputTools(host: ToolHost): void {
       {
         // mouse_down / mouse_move / mouse_up — low-level pointer dispatch.
         capability: "action",
-        description: `Send one low-level mouse ${act.slice(6)} for custom gestures the higher-level tools don't cover (scrub and trim handles). Use \`drag\` for a whole press, move, release. ${act === "mouse_move" ? "Requires `coords` (viewport CSS px)." : "`coords` is optional (viewport CSS px): the pointer moves there first when given, else the event fires at its current position."}`,
+        description: `Send one low-level mouse ${act.slice(6)} for custom gestures the higher-level tools don't cover (scrub and trim handles). Use \`drag\` for a whole press, move, release. ${act === "mouse_move" ? "Requires `coords` (viewport CSS px; screenshot pixels in a native app)." : "`coords` is optional (viewport CSS px; screenshot pixels in a native app): the pointer moves there first when given, else the event fires at its current position."}`,
         inputSchema: {
           coords: z
             .object({ x: z.number(), y: z.number() })

@@ -173,7 +173,8 @@ export class DesktopActionSubstrate implements ActionSubstrate {
     button: "left" | "right" | "middle",
   ): Promise<ActionResult> {
     const window = await this.screen.targetWindow();
-    const point = windowCoordsToScreen(coords, window);
+    const scale = await this.screen.pixelScale(window);
+    const point = windowCoordsToScreen(coords, window, scale);
     const inputTarget = await preflightDesktopInput(this.handle, window, this.env, { point });
     await this.handle.driver.pointer(inputTarget, { kind: "click", at: point, button });
     this.rememberPointer(point);
@@ -237,7 +238,8 @@ export class DesktopActionSubstrate implements ActionSubstrate {
     value: string,
   ): Promise<ActionResult> {
     const window = await this.screen.targetWindow();
-    const point = windowCoordsToScreen(coords, window);
+    const scale = await this.screen.pixelScale(window);
+    const point = windowCoordsToScreen(coords, window, scale);
     const inputTarget = await preflightDesktopInput(this.handle, window, this.env, { point });
     await this.handle.driver.pointer(inputTarget, { kind: "click", at: point, button: "left" });
     this.rememberPointer(point);

@@ -5,7 +5,7 @@
 //   swiftc -O -target arm64-apple-macos14.0 \
 //     protocol.swift peer-auth.swift accessibility.swift capture.swift ax-action-model.swift \
 //     ax-read-model.swift ax-secure-model.swift input.swift lifecycle.swift serve-model.swift \
-//     ax-tree-journal.swift ax-tree.swift human-idle-model.swift ax-path-model.swift \
+//     ax-tree-journal.swift ax-tree.swift human-idle-model.swift held-mouse-model.swift ax-path-model.swift \
 //     ax-toggle-model.swift main.swift \
 //     -o browxai-desktop-helper
 //

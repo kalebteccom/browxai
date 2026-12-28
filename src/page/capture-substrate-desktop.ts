@@ -12,9 +12,9 @@ import type {
   ScreenshotRequest,
   VideoSave,
 } from "./capture-substrate-types.js";
-import type { DesktopScreen } from "./desktop-screen.js";
+import type { DesktopScreen, PixelScale } from "./desktop-screen.js";
 import type { ElementSubstrate, Rect } from "./element-substrate-types.js";
-import { cropPng, pngSize } from "./native-png-crop.js";
+import { cropPng, scaleRectToPng } from "./native-png-crop.js";
 import type { ScreenshotSaveResult } from "./screenshot-save.js";
 
 export interface DesktopCaptureDeps {
@@ -28,27 +28,16 @@ function refusal(error: string, hint: string): CaptureResult {
   return { kind: "refusal", error, hint };
 }
 
-/** Convert an element's screen-space rect into pixel coordinates within the captured PNG. */
-function toWindowImageRect(elementRect: Rect, window: DesktopWindow, png: Buffer): Rect {
-  const relX = elementRect.x - window.frame.x;
-  const relY = elementRect.y - window.frame.y;
-  let scaleX = 1;
-  let scaleY = 1;
-  if (window.frame.width > 0 && window.frame.height > 0) {
-    try {
-      const size = pngSize(png);
-      scaleX = size.width / window.frame.width;
-      scaleY = size.height / window.frame.height;
-    } catch {
-      /* fallback to 1:1 */
-    }
-  }
-  return {
-    x: relX * scaleX,
-    y: relY * scaleY,
-    width: elementRect.width * scaleX,
-    height: elementRect.height * scaleY,
+/** Convert an element's box, in the substrate's `scale`, into the captured PNG's own
+ *  pixels. The two are the same on macOS. */
+function toWindowImageRect(box: Rect, scale: PixelScale, window: DesktopWindow, png: Buffer): Rect {
+  const unscaled = {
+    x: box.x / scale.x,
+    y: box.y / scale.y,
+    width: box.width / scale.x,
+    height: box.height / scale.y,
   };
+  return scaleRectToPng(unscaled, { ...window.frame, x: 0, y: 0 }, png);
 }
 
 export class DesktopCaptureSubstrate implements CaptureSubstrate {
@@ -108,7 +97,8 @@ export class DesktopCaptureSubstrate implements CaptureSubstrate {
         ),
       };
     }
-    return this.cropBuffer(png, toWindowImageRect(bounds.rect, window, png));
+    const scale = await this.screen.pixelScale(window);
+    return this.cropBuffer(png, toWindowImageRect(bounds.rect, scale, window, png));
   }
 
   private cropBuffer(png: Buffer, rect: Rect): { buf: Buffer } | { refusal: CaptureResult } {

@@ -152,7 +152,8 @@ export async function resolvePointTarget(
 ): Promise<{ point: NativePoint; window: DesktopWindow; resolved?: ResolvedDesktopElement }> {
   if (target.coords) {
     const window = await deps.screen.targetWindow();
-    const point = windowCoordsToScreen(target.coords, window);
+    const scale = await deps.screen.pixelScale(window);
+    const point = windowCoordsToScreen(target.coords, window, scale);
     return { point, window };
   }
   const resolved = await resolveDesktopElement(deps.screen, deps.refs, target);
@@ -288,10 +289,13 @@ export async function runDesktopDrag(
   try {
     for (let i = 1; i <= steps; i += 1) {
       const t = i / steps;
-      const pt: NativePoint = {
-        x: Math.round(start.point.x + (end.point.x - start.point.x) * t),
-        y: Math.round(start.point.y + (end.point.y - start.point.y) * t),
-      };
+      const pt: NativePoint =
+        i === steps
+          ? end.point
+          : {
+              x: Math.round(start.point.x + (end.point.x - start.point.x) * t),
+              y: Math.round(start.point.y + (end.point.y - start.point.y) * t),
+            };
       await deps.handle.driver.pointer(inputTarget, { kind: "move", at: pt, button: "left" });
       reached = pt;
     }
@@ -314,7 +318,7 @@ export async function runDesktopMouse(
   const window = await deps.screen.targetWindow();
   let point: NativePoint;
   if (coords) {
-    point = windowCoordsToScreen(coords, window);
+    point = windowCoordsToScreen(coords, window, await deps.screen.pixelScale(window));
   } else if (phase !== "move" && lastPointer) {
     point = lastPointer;
   } else {

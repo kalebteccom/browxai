@@ -1,7 +1,8 @@
-// Local self-check for three pure parts of the desktop helper, part of
+// Local self-check for four pure parts of the desktop helper, part of
 // status-model-check.swift. Not compiled into Browxai.app or the helper and not
 // run in CI: the human-first idle time with the helper's own events left out
-// (macos/desktop-helper/human-idle-model.swift), resolving an element path in a
+// (macos/desktop-helper/human-idle-model.swift), the mouse buttons a Stop
+// lifts (held-mouse-model.swift), resolving an element path in a
 // fake tree (ax-path-model.swift), and the checked state of a toggle
 // (ax-toggle-model.swift), with the tree result's JSON from the helper's own
 // encoder (protocol.swift).
@@ -29,8 +30,29 @@ struct FakeAxTree: AxPathTree {
 extension StatusModelCheck {
     static func checkDesktopInputModels() {
         checkHumanIdleLedger()
+        checkHeldMouseLedger()
         checkElementPathResolution()
         checkToggleState()
+    }
+
+    // MARK: - Buttons lifted on Stop
+
+    static func checkHeldMouseLedger() {
+        var ledger = HeldMouseLedger()
+        check(ledger.takeForStop().isEmpty, "held mouse: a Stop with nothing pressed lifts nothing")
+        check(!ledger.wasReleasedOnStop("left"), "held mouse: a button never pressed was not lifted")
+
+        ledger.pressed("left", x: 10, y: 20)
+        ledger.released("left")
+        check(ledger.takeForStop().isEmpty, "held mouse: a finished click leaves nothing to lift")
+
+        ledger.pressed("left", x: 10, y: 20)
+        ledger.pressed("right", x: 30, y: 40)
+        check(ledger.takeForStop() == [HeldMouseButton(button: "left", x: 10, y: 20), HeldMouseButton(button: "right", x: 30, y: 40)],
+              "held mouse: a Stop lifts each held button")
+        check(ledger.takeForStop().isEmpty, "held mouse: a second Stop lifts nothing more")
+        check(ledger.wasReleasedOnStop("left") && ledger.wasReleasedOnStop("right") && !ledger.wasReleasedOnStop("middle"),
+              "held mouse: only the lifted buttons accept a late up")
     }
 
     // MARK: - Human first

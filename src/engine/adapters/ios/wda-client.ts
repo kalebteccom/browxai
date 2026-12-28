@@ -200,6 +200,18 @@ export class WdaClient {
     return (await this.get(`${this.scoped()}/screenshot`)) as string;
   }
 
+  /** Screenshot pixels per point, or undefined from a build that does not say. */
+  async screenScale(): Promise<number | undefined> {
+    try {
+      const screen = (await this.get(`${this.scoped()}/wda/screen`)) as { scale?: unknown } | null;
+      const scale = screen?.scale;
+      return typeof scale === "number" && Number.isFinite(scale) && scale >= 1 ? scale : undefined;
+    } catch (err) {
+      if (err instanceof WdaCommandError && !/invalid session id/i.test(err.code)) return undefined;
+      throw err;
+    }
+  }
+
   /** The frontmost application, as WebDriverAgent reports it. */
   async activeAppInfo(): Promise<{ bundleId?: string; pid?: number; name?: string }> {
     return (await this.get(`${this.scoped()}/wda/activeAppInfo`)) as {

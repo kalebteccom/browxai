@@ -119,10 +119,27 @@ export class DesktopElementSubstrate implements ElementSubstrate {
     });
   }
 
+  /** The box in pixels of the window screenshot, the space `coords` are read in. */
   async bounds(el: ElementToken): Promise<ElementBoundsResult> {
-    const found = await this.locate(el.query);
+    const view = await this.screen.read(this.refs, {
+      maxAgeMs: DESKTOP_ACTION_MAX_AGE_MS,
+      prune: false,
+    });
+    const found = this.locate(view, el.query);
     if ("kind" in found && found.kind === "refusal") return found;
-    return { kind: "bounds", rect: (found as NativeMatch).recipe.bounds };
+    const rect = (found as NativeMatch).recipe.bounds;
+    if (!rect) return { kind: "bounds", rect: null };
+    const { frame } = view.window;
+    const scale = await this.screen.pixelScale(view.window);
+    return {
+      kind: "bounds",
+      rect: {
+        x: (rect.x - frame.x) * scale.x,
+        y: (rect.y - frame.y) * scale.y,
+        width: rect.width * scale.x,
+        height: rect.height * scale.y,
+      },
+    };
   }
 
   async probe(el: ElementToken, want: ElementProbeRequest): Promise<ElementProbeResult> {
@@ -190,11 +207,7 @@ export class DesktopElementSubstrate implements ElementSubstrate {
     }
   }
 
-  private async locate(query: ElementQuery): Promise<NativeMatch | ElementRefusal> {
-    const view = await this.screen.read(this.refs, {
-      maxAgeMs: DESKTOP_ACTION_MAX_AGE_MS,
-      prune: false,
-    });
+  private locate(view: DesktopScreenView, query: ElementQuery): NativeMatch | ElementRefusal {
     const matches = this.matchesIn(view, query);
     if ("kind" in matches && matches.kind === "refusal") return matches;
     const list = matches as NativeMatch[];
