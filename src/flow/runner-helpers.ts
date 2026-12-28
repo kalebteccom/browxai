@@ -183,12 +183,15 @@ export function normalizeStepError(err: unknown, stepId: string): FlowRunError {
   });
 }
 
-/** An action or `eval_js` step whose daemon call got no answer may already have
- *  run, so it is never sent a second time. */
+/** An action or `eval_js` step that may already have run, because its daemon call
+ *  got no answer or the failure does not show it stopped before dispatch, is never
+ *  sent a second time. */
 function mayHaveActed(step: FlowStep, err: FlowRunError): boolean {
   const acts = "read" in step ? step.read === "eval_js" : step.action !== "assert";
   if (!acts) return false;
-  return err.cause instanceof Error && err.cause.name === "DaemonTransportLostError";
+  if (!(err.cause instanceof Error)) return false;
+  if (err.cause.name === "DaemonTransportLostError") return true;
+  return (err.cause as { mayHaveDispatched?: unknown }).mayHaveDispatched === true;
 }
 
 export interface StepExecutionOutcome {

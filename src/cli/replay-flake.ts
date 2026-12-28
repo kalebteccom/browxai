@@ -147,7 +147,9 @@ function emitReadFailure(
     stdout(printableJson({ ok: false, code, runIndex, path, error }) + "\n");
     return 1;
   }
-  stderr(`browxai replay flake: run #${runIndex} (${path}): ${printableLine(error)}\n`);
+  stderr(
+    `browxai replay flake: run #${runIndex} (${printableLine(path)}): ${printableLine(error)}\n`,
+  );
   return 1;
 }
 
@@ -178,7 +180,7 @@ export async function runReplayFlakeCli(
     const prior = seenResolved.get(resolvedPath);
     if (prior !== undefined) {
       stderr(
-        `browxai replay flake: duplicate archive path "${rawPath}" (same resolved path as "${prior}"); pass distinct run archives\n${REPLAY_FLAKE_USAGE}`,
+        `browxai replay flake: duplicate archive path "${printableLine(rawPath)}" (same resolved path as "${printableLine(prior)}"); pass distinct run archives\n${REPLAY_FLAKE_USAGE}`,
       );
       return 2;
     }

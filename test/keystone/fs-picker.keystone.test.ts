@@ -20,6 +20,8 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer as createHttpServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { createServer } from "../../src/server.js";
 import { startFixture, waitFor, type Fixture } from "./fixture.js";
 
@@ -32,6 +34,55 @@ let server: Awaited<ReturnType<typeof createServer>>;
 let handlers: Handlers;
 let workspace: string;
 const savedEnv: Record<string, string | undefined> = {};
+let writerPage: Server;
+let writerUrl: string;
+
+// Writes a save-picker file in ways the shared fixture does not. The report
+// goes into the title of the button's output.
+const WRITER_PAGE = `<!doctype html><title>writer</title>
+<button data-testid="blobs">blobs</button>
+<button data-testid="reopen">reopen</button>
+<output data-testid="report">unset</output>
+<script>
+  const report = document.querySelector('[data-testid="report"]');
+  const run = (id, body) => {
+    document.querySelector('[data-testid="' + id + '"]').onclick = async () => {
+      try {
+        const handle = await window.showSaveFilePicker();
+        await body(handle);
+        report.textContent = "done-" + id;
+      } catch (err) {
+        report.textContent = "failed " + err.name + " " + err.message;
+      }
+    };
+  };
+  run("blobs", async (handle) => {
+    const w = await handle.createWritable();
+    const large = new Uint8Array(3 * 1024 * 1024).fill(120);
+    await Promise.all([
+      w.write(new Blob(["blob|"])),
+      w.write({ type: "write", data: new Blob(["wrapped|"]) }),
+      w.write("text|"),
+      w.write(large),
+      w.close(),
+    ]);
+  });
+  run("reopen", async (handle) => {
+    const first = await handle.createWritable();
+    await first.write("a long first version");
+    await first.close();
+    const second = await handle.createWritable();
+    await second.write("dropped by the next writable");
+    const third = await handle.createWritable();
+    await second.abort();
+    await second.close();
+    await third.write("third");
+    await third.close();
+    const fourth = await handle.createWritable({ keepExistingData: true });
+    await fourth.write("+kept");
+    await fourth.close();
+  });
+</script>`;
 
 async function callJson<T = Record<string, unknown>>(
   name: string,
@@ -49,6 +100,28 @@ async function callText(name: string, args: Record<string, unknown>): Promise<st
   return (res.content[0] as { text: string }).text;
 }
 
+/** Open the writer page, stage `path` and click the button named `id`. */
+async function runWriter(session: string, id: string, path: string): Promise<void> {
+  await callJson("open_session", { session, mode: "incognito" });
+  await callJson("set_fs_picker_policy", { session, mode: "allow" });
+  await callJson("fs_picker_respond", {
+    session,
+    api: "showSaveFilePicker",
+    files: [{ path }],
+  });
+  await callJson("navigate", { session, url: writerUrl });
+  await callJson("click", { session, selector: `[data-testid="${id}"]` });
+  let seen = "";
+  await waitFor(
+    async () => {
+      seen = await callText("snapshot", { session });
+      return seen.includes(`done-${id}`) || seen.includes("failed ");
+    },
+    { timeoutMs: 30_000 },
+  ).catch(() => undefined);
+  expect(seen).toContain(`done-${id}`);
+}
+
 beforeAll(async () => {
   for (const k of Object.keys(process.env)) {
     if (k.startsWith("BROWX_") && k !== "BROWX_CHANNEL") {
@@ -62,6 +135,11 @@ beforeAll(async () => {
   process.env.BROWX_CAPABILITIES = "read,navigation,action,human,file-io";
 
   fixture = await startFixture();
+  writerPage = createHttpServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html" }).end(WRITER_PAGE);
+  });
+  await new Promise<void>((resolve) => writerPage.listen(0, "127.0.0.1", resolve));
+  writerUrl = `http://127.0.0.1:${(writerPage.address() as AddressInfo).port}/`;
   server = await createServer({ headless: true });
   handlers = server.handlers;
 }, KEYSTONE_TIMEOUT);
@@ -69,6 +147,8 @@ beforeAll(async () => {
 afterAll(async () => {
   await server?.shutdown().catch(() => undefined);
   await fixture?.close().catch(() => undefined);
+  writerPage?.closeAllConnections();
+  writerPage?.close();
   delete process.env.BROWX_WORKSPACE;
   delete process.env.BROWX_CAPABILITIES;
   for (const [k, v] of Object.entries(savedEnv)) if (v !== undefined) process.env[k] = v;
@@ -170,6 +250,32 @@ describe("fs-picker keystone — showSaveFilePicker against real Chromium", () =
       ).catch(() => undefined);
       expect(denyText).toMatch(/picker-error name=NotAllowedError/);
 
+      await callJson("close_session", { session });
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "writes Blob and large chunks in the order the page made the calls",
+    async () => {
+      const session = "ks-fspicker-blobs";
+      await runWriter(session, "blobs", "ks-blobs.bin");
+      const bytes = readFileSync(join(workspace, "ks-blobs.bin"));
+      const head = "blob|wrapped|text|";
+      expect(bytes.subarray(0, head.length).toString()).toBe(head);
+      expect(bytes.length).toBe(head.length + 3 * 1024 * 1024);
+      expect(bytes.subarray(head.length).every((b) => b === 120)).toBe(true);
+      await callJson("close_session", { session });
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "starts the file over on each createWritable()",
+    async () => {
+      const session = "ks-fspicker-reopen";
+      await runWriter(session, "reopen", "ks-reopen.txt");
+      expect(readFileSync(join(workspace, "ks-reopen.txt"), "utf8")).toBe("third+kept");
       await callJson("close_session", { session });
     },
     KEYSTONE_TIMEOUT,

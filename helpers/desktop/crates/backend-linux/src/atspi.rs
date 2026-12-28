@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use zbus::{OwnedObjectPath, OwnedVariant};
+use zbus::{Message, OwnedObjectPath, OwnedVariant};
 
 use browxai_desktop_core::budget::{is_secure_role, should_prune, WalkBudget};
 use browxai_desktop_core::{HelperError, HelperResult};
@@ -15,7 +15,7 @@ use browxai_desktop_protocol::{
     LINUX_APP_NO_ATSPI_BUS, LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
 };
 
-use crate::bus::Connection;
+use crate::bus::{is_timeout, Connection};
 use crate::proc::{identity_for_pid, is_protected_linux_system_surface, is_protected_pid};
 
 /// Prefix used for AT-SPI2-backed window identifiers on Wayland sessions.
@@ -50,6 +50,37 @@ pub struct AtSpiClient {
 }
 
 impl AtSpiClient {
+    #[cfg(test)]
+    pub(crate) fn over(conn: Connection) -> Self {
+        Self { conn }
+    }
+
+    /// Call `method` on the accessibility bus. The outer `Err` is an unanswered call, which
+    /// every caller must pass on: it ends the whole operation at the first one. The inner
+    /// result is the peer's own answer, which callers may treat as an optional attribute.
+    fn call<B>(
+        &self,
+        bus: &str,
+        path: &str,
+        iface: &str,
+        method: &str,
+        body: &B,
+    ) -> HelperResult<zbus::Result<Message>>
+    where
+        B: serde::ser::Serialize + zbus::DynamicType,
+    {
+        match self
+            .conn
+            .call_method(Some(bus), path, Some(iface), method, body)
+        {
+            Err(err) if is_timeout(&err) => Err(HelperError::refused(
+                LINUX_APP_NO_ACCESSIBILITY,
+                format!("{method} on {bus}{path} got no reply in time; refusing."),
+            )),
+            reply => Ok(reply),
+        }
+    }
+
     /// Discover the AT-SPI2 accessibility bus via the session bus and connect.
     pub fn connect() -> HelperResult<Self> {
         let session = Connection::session().map_err(|err| {
@@ -98,20 +129,21 @@ impl AtSpiClient {
         let children = self.get_children(REGISTRY_BUS, REGISTRY_ROOT)?;
         let mut out = Vec::new();
         for (bus_name, path) in children {
-            let Ok(pid) = self.pid_for_bus(&bus_name) else {
+            let Ok(pid) = self.try_pid_for_bus(&bus_name)? else {
                 continue;
             };
             let Some(identity) = identity_for_pid(pid) else {
                 continue;
             };
             let name = self
-                .get_string_prop(&bus_name, path.as_str(), IFACE_ACCESSIBLE, "Name")
+                .get_string_prop(&bus_name, path.as_str(), IFACE_ACCESSIBLE, "Name")?
                 .unwrap_or_default();
             out.push(DesktopApp {
                 identity,
                 pid,
                 name,
                 frontmost: pid == frontmost_pid,
+                started: None,
             });
         }
         Ok(out)
@@ -124,11 +156,11 @@ impl AtSpiClient {
         let children = self.get_children(&app_bus, app_path.as_str())?;
         let mut out = Vec::with_capacity(children.len());
         for (bus, path) in children {
-            let states = self.get_states(&bus, path.as_str());
+            let states = self.get_states(&bus, path.as_str())?;
             let title = self
-                .get_string_prop(&bus, path.as_str(), IFACE_ACCESSIBLE, "Name")
+                .get_string_prop(&bus, path.as_str(), IFACE_ACCESSIBLE, "Name")?
                 .unwrap_or_default();
-            let frame = self.get_extents(&bus, path.as_str());
+            let frame = self.get_extents(&bus, path.as_str())?;
             let focused = has_state(&states, STATE_ACTIVE) || has_state(&states, STATE_FOCUSED);
             let on_screen = has_state(&states, STATE_SHOWING) || has_state(&states, STATE_VISIBLE);
             let minimized = has_state(&states, STATE_ICONIFIED);
@@ -153,14 +185,14 @@ impl AtSpiClient {
         let apps = self.get_children(REGISTRY_BUS, REGISTRY_ROOT)?;
         let mut active: Option<DesktopForeground> = None;
         for (app_bus, app_path) in apps {
-            let Ok(pid) = self.pid_for_bus(&app_bus) else {
+            let Ok(pid) = self.try_pid_for_bus(&app_bus)? else {
                 continue;
             };
-            let Ok(windows) = self.get_children(&app_bus, app_path.as_str()) else {
+            let Ok(windows) = self.try_get_children(&app_bus, app_path.as_str())? else {
                 continue;
             };
             for (win_bus, win_path) in windows {
-                let states = self.get_states(&win_bus, win_path.as_str());
+                let states = self.get_states(&win_bus, win_path.as_str())?;
                 if !has_state(&states, STATE_ACTIVE) {
                     continue;
                 }
@@ -213,14 +245,13 @@ impl AtSpiClient {
         let x = point.x.round() as i32;
         let y = point.y.round() as i32;
         let hit_ref = self
-            .conn
-            .call_method(
-                Some(win_ref.0.as_str()),
+            .call(
+                &win_ref.0,
                 win_ref.1.as_str(),
-                Some(IFACE_COMPONENT),
+                IFACE_COMPONENT,
                 "GetAccessibleAtPoint",
                 &(x, y, 0u32),
-            )
+            )?
             .ok()
             .and_then(|r| r.body().deserialize::<ObjRef>().ok());
         match hit_ref {
@@ -229,7 +260,7 @@ impl AtSpiClient {
                     && !path.as_str().is_empty()
                     && path.as_str() != "/org/a11y/atspi/null" =>
             {
-                let role = self.get_role_name(&bus, path.as_str());
+                let role = self.get_role_name(&bus, path.as_str())?;
                 Ok(DesktopHit {
                     pid: fg.pid,
                     window_id: Some(focused_id.to_string()),
@@ -278,10 +309,10 @@ impl AtSpiClient {
             })?;
         let apps = self.get_children(REGISTRY_BUS, REGISTRY_ROOT)?;
         for (app_bus, app_path) in apps {
-            let Ok(pid) = self.pid_for_bus(&app_bus) else {
+            let Ok(pid) = self.try_pid_for_bus(&app_bus)? else {
                 continue;
             };
-            let Ok(windows) = self.get_children(&app_bus, app_path.as_str()) else {
+            let Ok(windows) = self.try_get_children(&app_bus, app_path.as_str())? else {
                 continue;
             };
             if windows.iter().any(|(_, p)| p.as_str() == target_path) {
@@ -319,7 +350,7 @@ impl AtSpiClient {
                 app_path.as_str(),
                 IFACE_APPLICATION,
                 "ToolkitName",
-            )
+            )?
             .unwrap_or_else(|| "at-spi".to_string());
         let mut walk = WalkBudget::new(budget);
 
@@ -412,14 +443,7 @@ impl AtSpiClient {
         match action {
             DesktopElementAction::Focus => {
                 let ok: bool = self
-                    .conn
-                    .call_method(
-                        Some(bus.as_str()),
-                        obj.as_str(),
-                        Some(IFACE_COMPONENT),
-                        "GrabFocus",
-                        &(),
-                    )
+                    .call(&bus, obj.as_str(), IFACE_COMPONENT, "GrabFocus", &())?
                     .and_then(|r| r.body().deserialize())
                     .unwrap_or(false);
                 if !ok {
@@ -431,13 +455,7 @@ impl AtSpiClient {
                 Ok(())
             }
             DesktopElementAction::ScrollToVisible => {
-                let _ = self.conn.call_method(
-                    Some(bus.as_str()),
-                    obj.as_str(),
-                    Some(IFACE_COMPONENT),
-                    "ScrollTo",
-                    &(0u32,),
-                );
+                let _ = self.call(&bus, obj.as_str(), IFACE_COMPONENT, "ScrollTo", &(0u32,))?;
                 Ok(())
             }
             other => {
@@ -449,14 +467,7 @@ impl AtSpiClient {
                     )
                 })?;
                 let ok: bool = self
-                    .conn
-                    .call_method(
-                        Some(bus.as_str()),
-                        obj.as_str(),
-                        Some(IFACE_ACTION),
-                        "DoAction",
-                        &(idx,),
-                    )
+                    .call(&bus, obj.as_str(), IFACE_ACTION, "DoAction", &(idx,))?
                     .and_then(|r| r.body().deserialize())
                     .map_err(|err| {
                         HelperError::refused(
@@ -484,19 +495,23 @@ impl AtSpiClient {
         x11_windows: &[DesktopWindow],
     ) -> HelperResult<()> {
         let (bus, obj) = self.resolve_element(path, x11_windows)?;
-        let role = self.get_role_name(&bus, obj.as_str()).unwrap_or_default();
+        let Some(role) = self.get_role_name(&bus, obj.as_str())? else {
+            return Err(HelperError::refused(
+                DESKTOP_SECURE_FIELD,
+                "cannot read the element's role; refusing to set its value (G10).",
+            ));
+        };
         if is_secure_role(&role) {
             return Err(HelperError::secure_field());
         }
         let ok: bool = self
-            .conn
-            .call_method(
-                Some(bus.as_str()),
+            .call(
+                &bus,
                 obj.as_str(),
-                Some(IFACE_EDITABLE_TEXT),
+                IFACE_EDITABLE_TEXT,
                 "SetTextContents",
                 &(text,),
-            )
+            )?
             .and_then(|r| r.body().deserialize())
             .map_err(|err| {
                 HelperError::refused(
@@ -526,7 +541,7 @@ impl AtSpiClient {
         // supplied an accessible id, resolve by id first and refuse 0 or >1 hits.
         if let Some(target_id) = path.identifier.as_deref() {
             let mut hits = Vec::new();
-            self.find_by_identifier(&win_ref.0, win_ref.1.as_str(), target_id, 0, &mut hits);
+            self.find_by_identifier(&win_ref.0, win_ref.1.as_str(), target_id, 0, &mut hits)?;
             return match hits.len() {
                 0 => Err(HelperError::stale_element(format!(
                     "no element with identifier {target_id:?} in window {}.",
@@ -563,26 +578,27 @@ impl AtSpiClient {
         target_id: &str,
         depth: u32,
         hits: &mut Vec<ObjRef>,
-    ) {
+    ) -> HelperResult<()> {
         if depth > browxai_desktop_core::budget::DEFAULT_MAX_DEPTH || hits.len() > 2 {
-            return;
+            return Ok(());
         }
-        if self.get_identifier(bus, path).as_deref() == Some(target_id) {
+        if self.get_identifier(bus, path)?.as_deref() == Some(target_id) {
             if let Ok(obj_path) = OwnedObjectPath::try_from(path) {
                 hits.push((bus.to_string(), obj_path));
             }
         }
-        if let Ok(children) = self.get_children(bus, path) {
+        if let Ok(children) = self.try_get_children(bus, path)? {
             for (cbus, cpath) in children {
-                self.find_by_identifier(&cbus, cpath.as_str(), target_id, depth + 1, hits);
+                self.find_by_identifier(&cbus, cpath.as_str(), target_id, depth + 1, hits)?;
             }
         }
+        Ok(())
     }
 
     fn find_app_root(&self, pid: u32) -> HelperResult<ObjRef> {
         let children = self.get_children(REGISTRY_BUS, REGISTRY_ROOT)?;
         for (bus, path) in children {
-            if self.pid_for_bus(&bus).ok() == Some(pid) {
+            if self.try_pid_for_bus(&bus)?.ok() == Some(pid) {
                 return Ok((bus, path));
             }
         }
@@ -625,7 +641,7 @@ impl AtSpiClient {
             if !xw.title.is_empty() {
                 for cand in &windows {
                     let name = self
-                        .get_string_prop(&cand.0, cand.1.as_str(), IFACE_ACCESSIBLE, "Name")
+                        .get_string_prop(&cand.0, cand.1.as_str(), IFACE_ACCESSIBLE, "Name")?
                         .unwrap_or_default();
                     if name == xw.title {
                         return Ok(cand.clone());
@@ -635,7 +651,7 @@ impl AtSpiClient {
             // Fall back to closest bounding-box geometry match.
             let mut best: Option<(f64, ObjRef)> = None;
             for cand in &windows {
-                let rect = self.get_extents(&cand.0, cand.1.as_str());
+                let rect = self.get_extents(&cand.0, cand.1.as_str())?;
                 let dist = (rect.x - xw.frame.x).abs()
                     + (rect.y - xw.frame.y).abs()
                     + (rect.width - xw.frame.width).abs()
@@ -663,8 +679,8 @@ impl AtSpiClient {
         is_root: bool,
         walk: &mut WalkBudget,
     ) -> HelperResult<Option<DesktopNode>> {
-        let states = self.get_states(bus, path);
-        let rect = self.get_extents(bus, path);
+        let states = self.get_states(bus, path)?;
+        let rect = self.get_extents(bus, path)?;
         let visible = has_state(&states, STATE_VISIBLE) || has_state(&states, STATE_SHOWING);
         if !is_root && should_prune(visible, rect, walk.include_hidden()) {
             return Ok(None);
@@ -674,22 +690,22 @@ impl AtSpiClient {
         }
 
         let role = self
-            .get_role_name(bus, path)
+            .get_role_name(bus, path)?
             .unwrap_or_else(|| "unknown".to_string());
         let secure = is_secure_role(&role);
         let name = self
-            .get_string_prop(bus, path, IFACE_ACCESSIBLE, "Name")
+            .get_string_prop(bus, path, IFACE_ACCESSIBLE, "Name")?
             .filter(|s| !s.is_empty());
         let description = self
-            .get_string_prop(bus, path, IFACE_ACCESSIBLE, "Description")
+            .get_string_prop(bus, path, IFACE_ACCESSIBLE, "Description")?
             .filter(|s| !s.is_empty());
         let label = name.or(description);
-        let identifier = self.get_identifier(bus, path);
+        let identifier = self.get_identifier(bus, path)?;
         // RFC 0016 section 9: never read Text or Value on a `password text` node.
         let value = if secure {
             Some("<secure>".to_string())
         } else {
-            self.read_value(bus, path, &role)
+            self.read_value(bus, path, &role)?
         };
         let enabled = has_state(&states, STATE_ENABLED) || has_state(&states, STATE_SENSITIVE);
         let focused = if has_state(&states, STATE_FOCUSED) {
@@ -704,7 +720,7 @@ impl AtSpiClient {
         };
 
         let mut children = Vec::new();
-        if let Ok(raw_children) = self.get_children(bus, path) {
+        if let Ok(raw_children) = self.try_get_children(bus, path)? {
             for (cbus, cpath) in raw_children {
                 if !walk.can_descend(depth + 1) {
                     break;
@@ -744,62 +760,75 @@ impl AtSpiClient {
         }))
     }
 
-    fn pid_for_bus(&self, bus_name: &str) -> HelperResult<u32> {
-        let reply = self
-            .conn
-            .call_method(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                Some("org.freedesktop.DBus"),
-                "GetConnectionUnixProcessID",
-                &(bus_name,),
-            )
+    /// Like [`Self::call`], the outer `Err` is an unanswered call only.
+    fn try_pid_for_bus(&self, bus_name: &str) -> HelperResult<HelperResult<u32>> {
+        let reply = self.call(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID",
+            &(bus_name,),
+        )?;
+        Ok(reply
             .map_err(|err| {
                 HelperError::refused(
                     LINUX_APP_NO_ATSPI_BUS,
                     format!("GetConnectionUnixProcessID failed: {err}"),
                 )
-            })?;
-        reply.body().deserialize::<u32>().map_err(|err| {
-            HelperError::refused(LINUX_APP_NO_ATSPI_BUS, format!("invalid PID reply: {err}"))
-        })
+            })
+            .and_then(|reply| {
+                reply.body().deserialize::<u32>().map_err(|err| {
+                    HelperError::refused(
+                        LINUX_APP_NO_ATSPI_BUS,
+                        format!("invalid PID reply: {err}"),
+                    )
+                })
+            }))
     }
 
-    fn get_children(&self, bus: &str, path: &str) -> HelperResult<Vec<ObjRef>> {
-        let reply = self
-            .conn
-            .call_method(Some(bus), path, Some(IFACE_ACCESSIBLE), "GetChildren", &())
+    /// Like [`Self::call`], the outer `Err` is an unanswered call only.
+    fn try_get_children(&self, bus: &str, path: &str) -> HelperResult<HelperResult<Vec<ObjRef>>> {
+        let reply = self.call(bus, path, IFACE_ACCESSIBLE, "GetChildren", &())?;
+        Ok(reply
             .map_err(|err| {
                 HelperError::refused(
                     LINUX_APP_NO_ACCESSIBILITY,
                     format!("Accessible.GetChildren failed on {bus}{path}: {err}"),
                 )
-            })?;
-        reply.body().deserialize::<Vec<ObjRef>>().map_err(|err| {
-            HelperError::refused(
-                LINUX_APP_NO_ACCESSIBILITY,
-                format!("failed to decode GetChildren reply: {err}"),
-            )
-        })
+            })
+            .and_then(|reply| {
+                reply.body().deserialize::<Vec<ObjRef>>().map_err(|err| {
+                    HelperError::refused(
+                        LINUX_APP_NO_ACCESSIBILITY,
+                        format!("failed to decode GetChildren reply: {err}"),
+                    )
+                })
+            }))
     }
 
-    fn get_role_name(&self, bus: &str, path: &str) -> Option<String> {
-        self.conn
-            .call_method(Some(bus), path, Some(IFACE_ACCESSIBLE), "GetRoleName", &())
-            .ok()?
-            .body()
-            .deserialize::<String>()
+    fn get_children(&self, bus: &str, path: &str) -> HelperResult<Vec<ObjRef>> {
+        self.try_get_children(bus, path)?
+    }
+
+    fn get_role_name(&self, bus: &str, path: &str) -> HelperResult<Option<String>> {
+        Ok(self
+            .call(bus, path, IFACE_ACCESSIBLE, "GetRoleName", &())?
             .ok()
+            .and_then(|r| r.body().deserialize::<String>().ok()))
     }
 
-    fn get_states(&self, bus: &str, path: &str) -> Vec<u32> {
-        self.try_get_states(bus, path).unwrap_or_default()
+    /// No states when the element answers with an error.
+    fn get_states(&self, bus: &str, path: &str) -> HelperResult<Vec<u32>> {
+        Ok(self
+            .call(bus, path, IFACE_ACCESSIBLE, "GetState", &())?
+            .ok()
+            .and_then(|r| r.body().deserialize::<Vec<u32>>().ok())
+            .unwrap_or_default())
     }
 
     fn try_get_states(&self, bus: &str, path: &str) -> HelperResult<Vec<u32>> {
         let reply = self
-            .conn
-            .call_method(Some(bus), path, Some(IFACE_ACCESSIBLE), "GetState", &())
+            .call(bus, path, IFACE_ACCESSIBLE, "GetState", &())?
             .map_err(|err| {
                 HelperError::refused(
                     LINUX_APP_NO_ACCESSIBILITY,
@@ -814,19 +843,12 @@ impl AtSpiClient {
         })
     }
 
-    fn get_extents(&self, bus: &str, path: &str) -> NativeRect {
+    fn get_extents(&self, bus: &str, path: &str) -> HelperResult<NativeRect> {
         let coords = self
-            .conn
-            .call_method(
-                Some(bus),
-                path,
-                Some(IFACE_COMPONENT),
-                "GetExtents",
-                &(0u32,),
-            )
+            .call(bus, path, IFACE_COMPONENT, "GetExtents", &(0u32,))?
             .ok()
             .and_then(|r| r.body().deserialize::<(i32, i32, i32, i32)>().ok());
-        match coords {
+        Ok(match coords {
             Some((x, y, w, h)) => NativeRect {
                 x: f64::from(x),
                 y: f64::from(y),
@@ -839,63 +861,56 @@ impl AtSpiClient {
                 width: 0.0,
                 height: 0.0,
             },
-        }
+        })
     }
 
-    fn get_string_prop(&self, bus: &str, path: &str, iface: &str, prop: &str) -> Option<String> {
-        let val: OwnedVariant = self
-            .conn
-            .call_method(Some(bus), path, Some(IFACE_PROPS), "Get", &(iface, prop))
-            .ok()?
-            .body()
-            .deserialize()
-            .ok()?;
-        String::try_from(val).ok()
+    fn get_string_prop(
+        &self,
+        bus: &str,
+        path: &str,
+        iface: &str,
+        prop: &str,
+    ) -> HelperResult<Option<String>> {
+        Ok(self
+            .call(bus, path, IFACE_PROPS, "Get", &(iface, prop))?
+            .ok()
+            .and_then(|r| r.body().deserialize::<OwnedVariant>().ok())
+            .and_then(|val| String::try_from(val).ok()))
     }
 
-    fn get_identifier(&self, bus: &str, path: &str) -> Option<String> {
+    fn get_identifier(&self, bus: &str, path: &str) -> HelperResult<Option<String>> {
         if let Some(id) = self
-            .get_string_prop(bus, path, IFACE_ACCESSIBLE, "AccessibleId")
+            .get_string_prop(bus, path, IFACE_ACCESSIBLE, "AccessibleId")?
             .filter(|s| !s.is_empty())
         {
-            return Some(id);
+            return Ok(Some(id));
         }
         let attrs = self
-            .conn
-            .call_method(
-                Some(bus),
-                path,
-                Some(IFACE_ACCESSIBLE),
-                "GetAttributes",
-                &(),
-            )
+            .call(bus, path, IFACE_ACCESSIBLE, "GetAttributes", &())?
             .ok()
-            .and_then(|r| r.body().deserialize::<HashMap<String, String>>().ok())?;
-        attrs
-            .get("id")
-            .or_else(|| attrs.get("buildable-id"))
-            .filter(|s| !s.is_empty())
-            .cloned()
+            .and_then(|r| r.body().deserialize::<HashMap<String, String>>().ok());
+        Ok(attrs.and_then(|attrs| {
+            attrs
+                .get("id")
+                .or_else(|| attrs.get("buildable-id"))
+                .filter(|s| !s.is_empty())
+                .cloned()
+        }))
     }
 
-    fn read_value(&self, bus: &str, path: &str, role: &str) -> Option<String> {
-        if matches!(role, "text" | "entry" | "spin button" | "combo box") {
-            let text = self
-                .conn
-                .call_method(Some(bus), path, Some(IFACE_TEXT), "GetText", &(0i32, -1i32))
-                .ok()
-                .and_then(|r| r.body().deserialize::<String>().ok());
-            if text.is_some() {
-                return text;
-            }
+    fn read_value(&self, bus: &str, path: &str, role: &str) -> HelperResult<Option<String>> {
+        if !matches!(role, "text" | "entry" | "spin button" | "combo box") {
+            return Ok(None);
         }
-        None
+        Ok(self
+            .call(bus, path, IFACE_TEXT, "GetText", &(0i32, -1i32))?
+            .ok()
+            .and_then(|r| r.body().deserialize::<String>().ok()))
     }
 
     fn get_actions(&self, bus: &str, path: &str) -> HelperResult<Vec<(String, String, String)>> {
         let reply = self
-            .conn
-            .call_method(Some(bus), path, Some(IFACE_ACTION), "GetActions", &())
+            .call(bus, path, IFACE_ACTION, "GetActions", &())?
             .map_err(|err| {
                 HelperError::refused(
                     LINUX_APP_ACTION_UNSUPPORTED,
@@ -918,7 +933,7 @@ fn scan_secure_focus<N>(
     root: N,
     max_nodes: usize,
     mut get_states: impl FnMut(&N) -> HelperResult<Vec<u32>>,
-    mut get_role: impl FnMut(&N) -> Option<String>,
+    mut get_role: impl FnMut(&N) -> HelperResult<Option<String>>,
     mut get_children: impl FnMut(&N) -> HelperResult<Vec<N>>,
 ) -> HelperResult<bool> {
     let mut stack = vec![root];
@@ -933,7 +948,7 @@ fn scan_secure_focus<N>(
         visited += 1;
         let states = get_states(&node)?;
         if has_state(&states, STATE_FOCUSED) {
-            let Some(role) = get_role(&node) else {
+            let Some(role) = get_role(&node)? else {
                 return Err(HelperError::refused(
                     DESKTOP_SECURE_FIELD,
                     "cannot read role of focused AT-SPI2 node; refusing keyboard input (G10).",
@@ -1100,7 +1115,7 @@ mod tests {
             0usize,
             64,
             |&i| Ok(nodes[i].states.clone()),
-            |&i| nodes[i].role.map(str::to_string),
+            |&i| Ok(nodes[i].role.map(str::to_string)),
             |&i| Ok(nodes[i].children.clone()),
         )
         .unwrap();
@@ -1112,7 +1127,7 @@ mod tests {
             0usize,
             64,
             |&i| Ok(nodes[i].states.clone()),
-            |&i| nodes[i].role.map(str::to_string),
+            |&i| Ok(nodes[i].role.map(str::to_string)),
             |&i| Ok(nodes[i].children.clone()),
         )
         .unwrap();
@@ -1124,7 +1139,7 @@ mod tests {
             0usize,
             64,
             |&i| Ok(nodes[i].states.clone()),
-            |&i| nodes[i].role.map(str::to_string),
+            |&i| Ok(nodes[i].role.map(str::to_string)),
             |&i| Ok(nodes[i].children.clone()),
         )
         .unwrap();
@@ -1140,7 +1155,7 @@ mod tests {
             0usize,
             64,
             |_| Err(HelperError::refused(LINUX_APP_NO_ACCESSIBILITY, "bus err")),
-            |_| Some("text".into()),
+            |_| Ok(Some("text".into())),
             |_| Ok(vec![]),
         )
         .unwrap_err();
@@ -1151,7 +1166,7 @@ mod tests {
             0usize,
             64,
             |_| Ok(vec![0]),
-            |_| Some("frame".into()),
+            |_| Ok(Some("frame".into())),
             |_| {
                 Err(HelperError::refused(
                     LINUX_APP_NO_ACCESSIBILITY,
@@ -1167,7 +1182,7 @@ mod tests {
             0usize,
             64,
             |_| Ok(vec![FOCUSED_BIT]),
-            |_| None,
+            |_| Ok(None),
             |_| Ok(vec![]),
         )
         .unwrap_err();
@@ -1178,7 +1193,7 @@ mod tests {
             0usize,
             2,
             |_| Ok(vec![0]),
-            |_| Some("panel".into()),
+            |_| Ok(Some("panel".into())),
             |&i| Ok(if i < 5 { vec![i + 1] } else { vec![] }),
         )
         .unwrap_err();

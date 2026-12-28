@@ -5,11 +5,8 @@
 // WebSocket counts, and explicit RFC 0007 fidelity caveats.
 
 import type { ReplayArtifact } from "./artifact.js";
-import type {
-  NetworkOutcomeRecord,
-  RecordedActionOutcome,
-  RecordedAssertionOutcome,
-} from "./reexecute-diff.js";
+import type { RecordedActionOutcome, RecordedAssertionOutcome } from "./reexecute-diff.js";
+import { NetworkPlan } from "./reexecute-plan-network.js";
 import { isRedacted } from "./schema.js";
 import {
   STANDARD_REEXECUTION_CAVEATS,
@@ -42,19 +39,11 @@ export {
 };
 
 type Rec = Readonly<Record<string, unknown>>;
-type BodyInfo = Pick<
-  ReexecutionRouteEntry,
-  "bodyStatus" | "bodyText" | "bodyBytes" | "assetDigest" | "redactedReason"
->;
 
 const SKIPPED_META_TOOLS = new Set(["start_recording", "end_recording"]);
-const NO_BODY_STATUSES = new Set([204, 205, 304]);
 
 const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
 const asStr = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-const asNum = (v: unknown): number | undefined =>
-  typeof v === "number" && Number.isFinite(v) ? v : undefined;
-const asBool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
 
 function containsRedacted(value: unknown, depth = 0): boolean {
   if (depth > 12 || value === null || value === undefined) return false;
@@ -64,70 +53,6 @@ function containsRedacted(value: unknown, depth = 0): boolean {
     return Object.values(value as Rec).some((item) => containsRedacted(item, depth + 1));
   }
   return false;
-}
-
-function extractHeaders(raw: unknown): {
-  headers: Record<string, string>;
-  redactedHeaders: string[];
-} {
-  const headers: Record<string, string> = {};
-  const redactedHeaders: string[] = [];
-  if (!isRec(raw)) return { headers, redactedHeaders };
-  for (const [k, v] of Object.entries(raw)) {
-    if (k === "__proto__") continue;
-    if (isRedacted(v)) redactedHeaders.push(k);
-    else if (typeof v === "string") headers[k] = v;
-  }
-  return { headers, redactedHeaders };
-}
-
-function resolveBody(payload: Rec, assets: ReadonlyMap<string, Uint8Array>): BodyInfo {
-  const digest =
-    ["bodyAsset", "bodyDigest", "assetDigest", "bodySha256"]
-      .map((f) => asStr(payload[f]))
-      .find(Boolean) ??
-    (isRec(payload.body) && !isRedacted(payload.body)
-      ? ["asset", "digest", "sha256"].map((f) => asStr((payload.body as Rec)[f])).find(Boolean)
-      : undefined);
-  if (digest !== undefined) {
-    const blob = assets.get(digest);
-    if (!blob) return { bodyStatus: "missing-asset", assetDigest: digest };
-    return {
-      bodyStatus: "asset",
-      assetDigest: digest,
-      bodyBytes: blob,
-      bodyText: Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength).toString("utf8"),
-    };
-  }
-  if (isRedacted(payload.body))
-    return { bodyStatus: "redacted", redactedReason: payload.body.reason };
-  if (typeof payload.body === "string") {
-    return {
-      bodyStatus: "inline",
-      bodyText: payload.body,
-      bodyBytes: Buffer.from(payload.body, "utf8"),
-    };
-  }
-  return { bodyStatus: "missing" };
-}
-
-function pushRouteEntry(
-  queues: Map<string, ReexecutionRouteQueue>,
-  method: string,
-  url: string,
-  entry: Omit<ReexecutionRouteEntry, "index">,
-): void {
-  const normMethod = method.toUpperCase();
-  const key = `${normMethod} ${url}`;
-  const queue = queues.get(key) ?? { key, method: normMethod, url, entries: [] };
-  if (!queues.has(key)) queues.set(key, queue);
-  queue.entries.push({ ...entry, index: queue.entries.length });
-}
-
-function isBodyExpected(status: number | undefined): boolean {
-  return (
-    status === undefined || (!(status >= 100 && status < 200) && !NO_BODY_STATUSES.has(status))
-  );
 }
 
 function appendWarnings(
@@ -192,25 +117,9 @@ export function buildReexecutionPlan(artifact: ReplayArtifact): ReexecutionPlan 
   if (malformed.length > 0)
     warnings.push(`Skipped ${malformed.length} malformed event line(s) in archive.`);
 
-  const pendingReq = new Map<
-    string,
-    { requestId: string; method: string; url: string; t: number }
-  >();
-  const routeQueuesMap = new Map<string, ReexecutionRouteQueue>();
-  const network: NetworkOutcomeRecord[] = [];
-  const net: ReexecutionNetworkSummary = {
-    totalRequests: 0,
-    responses: 0,
-    failed: 0,
-    incomplete: 0,
-    inlineBodies: 0,
-    assetBodies: 0,
-    redactedBodies: 0,
-    missingBodies: 0,
-    missingAssets: 0,
-    serviceWorkerResponses: 0,
-  };
+  const net = new NetworkPlan(assets);
   const pendingCalls: ReexecutionStep[] = [];
+  const pendingNested: ReexecutionStep[] = [];
   const steps: ReexecutionStep[] = [];
   const actions: RecordedActionOutcome[] = [];
   const assertions: RecordedAssertionOutcome[] = [];
@@ -237,92 +146,20 @@ export function buildReexecutionPlan(artifact: ReplayArtifact): ReexecutionPlan 
 
   for (const ev of events) {
     const p = isRec(ev.payload) ? ev.payload : {};
-    if (ev.type === "net/request") {
-      const req = isRec(p.request) ? p.request : {};
-      const requestId = asStr(p.requestId);
-      net.totalRequests++;
-      if (requestId) {
-        pendingReq.set(requestId, {
-          requestId,
-          method: (asStr(req.method) ?? "GET").toUpperCase(),
-          url: asStr(req.url) ?? "",
-          t: ev.t,
-        });
-      }
-    } else if (ev.type === "net/response") {
-      const requestId = asStr(p.requestId);
-      const pending = requestId ? pendingReq.get(requestId) : undefined;
-      if (requestId && pending) pendingReq.delete(requestId);
-      const resp = isRec(p.response) ? p.response : {};
-      const method = pending?.method ?? "GET";
-      const url = pending?.url ?? asStr(resp.url) ?? "";
-      const status = asNum(resp.status);
-      const fromServiceWorker = asBool(resp.fromServiceWorker);
-      const { headers, redactedHeaders } = extractHeaders(resp.headers);
-      const bodyInfo = resolveBody(p, assets);
-
-      net.responses++;
-      if (fromServiceWorker) net.serviceWorkerResponses++;
-      if (bodyInfo.bodyStatus === "inline") net.inlineBodies++;
-      else if (bodyInfo.bodyStatus === "asset") net.assetBodies++;
-      else if (bodyInfo.bodyStatus === "redacted") net.redactedBodies++;
-      else if (bodyInfo.bodyStatus === "missing-asset") net.missingAssets++;
-      else if (isBodyExpected(status)) net.missingBodies++;
-
-      const statusText = asStr(resp.statusText);
-      const mimeType = asStr(resp.mimeType);
-      pushRouteEntry(routeQueuesMap, method, url, {
-        t: ev.t,
-        outcome: "response",
-        headers,
-        redactedHeaders,
-        ...bodyInfo,
-        ...(requestId ? { requestId } : {}),
-        ...(status !== undefined ? { status } : {}),
-        ...(statusText !== undefined ? { statusText } : {}),
-        ...(mimeType !== undefined ? { mimeType } : {}),
-        ...(fromServiceWorker !== undefined ? { fromServiceWorker } : {}),
-      });
-      network.push({
-        method,
-        url,
-        outcome: "response",
-        ...(status !== undefined ? { status } : {}),
-      });
-    } else if (ev.type === "net/failed") {
-      const requestId = asStr(p.requestId);
-      const pending = requestId ? pendingReq.get(requestId) : undefined;
-      if (requestId && pending) pendingReq.delete(requestId);
-      const method = pending?.method ?? "GET";
-      const url = pending?.url ?? "";
-      const errorText = asStr(p.errorText);
-      const canceled = asBool(p.canceled);
-      net.failed++;
-      pushRouteEntry(routeQueuesMap, method, url, {
-        t: ev.t,
-        outcome: "failed",
-        headers: {},
-        redactedHeaders: [],
-        bodyStatus: "missing",
-        ...(requestId ? { requestId } : {}),
-        ...(errorText !== undefined ? { errorText } : {}),
-        ...(canceled !== undefined ? { canceled } : {}),
-      });
-      network.push({
-        method,
-        url,
-        outcome: "failed",
-        ...(errorText !== undefined ? { errorText } : {}),
-      });
-    } else if (ev.type === "action/call") {
+    if (ev.type === "net/request") net.request(p, ev.t);
+    else if (ev.type === "net/response") net.response(p, ev.t);
+    else if (ev.type === "net/failed") net.failure(p, ev.t);
+    else if (ev.type === "action/call") {
       const tool = asStr(p.tool);
       if (!tool) continue;
       if (SKIPPED_META_TOOLS.has(tool)) {
         skippedMeta++;
         continue;
       }
+      // A nested call is repeated by the call that made it, so it is no step.
+      const nested = p.nested === true;
       const hasRedactedArgs = containsRedacted(p.args);
-      if (hasRedactedArgs) redactedArgs++;
+      if (hasRedactedArgs && !nested) redactedArgs++;
       const step: ReexecutionStep = {
         index: steps.length,
         kind: "action",
@@ -332,16 +169,21 @@ export function buildReexecutionPlan(artifact: ReplayArtifact): ReexecutionPlan 
         hasRedactedArgs,
         ...(isRec(p.target) ? { target: p.target } : {}),
       };
-      steps.push(step);
-      pendingCalls.push(step);
+      if (nested) pendingNested.push(step);
+      else {
+        steps.push(step);
+        pendingCalls.push(step);
+      }
     } else if (ev.type === "action/result" || ev.type === "assert/result") {
       const tool = asStr(p.tool) ?? "unknown";
       const isAssert = ev.type === "assert/result";
       if (!isAssert && SKIPPED_META_TOOLS.has(tool)) continue;
       const ok = p.ok === true;
       const error = asStr(p.error);
-      const matchIdx = pendingCalls.findIndex((s) => s.tool === tool);
-      const matched = matchIdx >= 0 ? pendingCalls.splice(matchIdx, 1)[0] : undefined;
+      const nested = p.nested === true;
+      const open = nested ? pendingNested : pendingCalls;
+      const matchIdx = open.findIndex((s) => s.tool === tool);
+      const matched = matchIdx >= 0 ? open.splice(matchIdx, 1)[0] : undefined;
       if (matched) {
         matched.kind = isAssert ? "assert" : "action";
         matched.recordedOutcome = {
@@ -361,6 +203,7 @@ export function buildReexecutionPlan(artifact: ReplayArtifact): ReexecutionPlan 
           ...(error !== undefined ? { error } : {}),
           ...(p.expected !== undefined ? { expected: p.expected } : {}),
           ...(p.actual !== undefined ? { actual: p.actual } : {}),
+          ...(nested ? { nested } : {}),
         });
       } else {
         actions.push({
@@ -368,6 +211,7 @@ export function buildReexecutionPlan(artifact: ReplayArtifact): ReexecutionPlan 
           tool,
           ok,
           ...(error !== undefined ? { error } : {}),
+          ...(nested ? { nested } : {}),
         });
       }
     } else if (ev.type === "console/message") {
@@ -401,20 +245,9 @@ export function buildReexecutionPlan(artifact: ReplayArtifact): ReexecutionPlan 
     }
   }
 
-  for (const pending of pendingReq.values()) {
-    net.incomplete++;
-    pushRouteEntry(routeQueuesMap, pending.method, pending.url, {
-      requestId: pending.requestId,
-      t: pending.t,
-      outcome: "incomplete",
-      headers: {},
-      redactedHeaders: [],
-      bodyStatus: "missing",
-    });
-    network.push({ method: pending.method, url: pending.url, outcome: "incomplete" });
-  }
+  const { routeQueues, network, networkSummary } = net.finish();
 
-  appendWarnings(warnings, net, ws, pendingCalls.length, redactedArgs, skippedMeta);
+  appendWarnings(warnings, networkSummary, ws, pendingCalls.length, redactedArgs, skippedMeta);
   ws.urls = [...wsUrls];
 
   const session: ReexecutionSessionMeta = {
@@ -435,9 +268,9 @@ export function buildReexecutionPlan(artifact: ReplayArtifact): ReexecutionPlan 
       warnings,
       caveats: [...STANDARD_REEXECUTION_CAVEATS],
     },
-    routeQueues: [...routeQueuesMap.values()],
+    routeQueues,
     network,
-    networkSummary: net,
+    networkSummary,
     steps,
     actions,
     assertions,

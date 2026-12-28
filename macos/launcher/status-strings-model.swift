@@ -265,6 +265,7 @@ let promptStringsEnglishFallback: [String: String] = [
     "settings.desktopApps.sealBroken.body": "Browxai couldn't verify your list of apps that open without asking. Blocked apps still apply.",
     "settings.desktopApps.sealBroken.button": "Review",
     "settings.desktopApps.liveLater": "Saved. This change takes effect the next time Browxai starts.",
+    "settings.desktopApps.blockNotLive": "The running Browxai service has not received this block yet. It applies when the service next connects or starts.",
     "settings.desktopApps.searchPlaceholder": "Search",
     "settings.desktopApps.searchNoMatches": "No matching apps.",
     "settings.desktopApps.saved": "Saved.",

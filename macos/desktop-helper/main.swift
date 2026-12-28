@@ -6,7 +6,8 @@
 //     protocol.swift peer-auth.swift accessibility.swift capture.swift ax-action-model.swift \
 //     ax-read-model.swift ax-secure-model.swift input.swift lifecycle.swift serve-model.swift \
 //     ax-tree-journal.swift ax-tree.swift human-idle-model.swift held-mouse-model.swift ax-path-model.swift \
-//     ax-toggle-model.swift main.swift \
+//     ax-toggle-model.swift mouse-drag-model.swift key-layout-model.swift \
+//     main.swift \
 //     -o browxai-desktop-helper
 //
 // Serves JSON-line requests over a private Unix domain socket (mode 0600 inside a 0700 dir).
@@ -301,7 +302,8 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any], cal
 
         case "quit":
             let identity = try requireString(params, "identity")
-            try performQuit(identity: identity)
+            let pid = params["pid"] == nil ? nil : Int32(try requireInt(params, "pid"))
+            try performQuit(identity: identity, pid: pid)
             return encodeOkNull(id: id)
 
         case "focusWindow":
@@ -324,7 +326,7 @@ private func dispatchRequest(id: Int, method: String, params: [String: Any], cal
         case "pointer":
             let target = try parseInputTarget(params)
             let event = try parsePointerEvent(params)
-            try performPointer(target: target, event: event)
+            try performPointer(target: target, event: event, connection: caller.connection)
             return encodeOkNull(id: id)
 
         case "keys":
@@ -473,6 +475,7 @@ private func serveClient(fd: Int32, connectionId: Int, teamID: String?, allowUns
         // Whatever this connection turned on and did not restore goes back now,
         // after any request of it still on the queue.
         serialWork.submit { restoreAxTreeFlags(ownedBy: connectionId) }
+        serialWork.submit { disconnectHeldMouseButtons(ownedBy: connectionId) }
         clientTable.release(connectionId)
         touchActivity()
     }

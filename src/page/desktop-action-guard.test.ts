@@ -65,7 +65,7 @@ function makeHandle(
   const handle: DesktopSessionHandle = {
     engine: "macos-app",
     platform: "macos",
-    target: { identity: "exe:/usr/bin/fixture-app", pid: 100, name: "Fixture", launched: false },
+    target: { identity: "exe:/usr/bin/fixture-app", pid: 100, name: "Fixture" },
     driver,
     guard: {
       canonical: (s) => s,

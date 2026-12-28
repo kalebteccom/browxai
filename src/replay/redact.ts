@@ -13,6 +13,7 @@
 //     marker. The key stays, so a reviewer can tell "nothing was there" from
 //     "something was taken out".
 
+import { capFramePayload } from "../util/frame-cap.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { DEFAULT_DROPPED_HEADERS } from "../util/sensitive-headers.js";
 import type { MaybeRedacted, Redacted, ReplayEvent } from "./schema.js";
@@ -23,8 +24,9 @@ export { DEFAULT_DROPPED_HEADERS };
  *  every body and frame payload wholesale. */
 export const ROOT_PATH = "$";
 
-/** Bodies above this size are not parsed for path rules (the secret mask still
- *  runs over them). Mirrors the network slice's own parse ceiling. */
+/** Bodies and frame payloads above this size are not parsed. With path rules set
+ *  they are replaced by the body-rule marker, since no rule can be checked
+ *  against them. Mirrors the network slice's own parse ceiling. */
 export const MAX_BODY_BYTES_TO_PARSE = 256_000;
 
 const MAX_PATH_DEPTH = 16;
@@ -94,11 +96,23 @@ export class Redactor {
   payload(raw: string | undefined): MaybeRedacted<string> | undefined {
     if (raw === undefined) return undefined;
     if (this.dropWholeBody) return redactedMarker("body-rule");
+    if (this.paths.length > 0 && raw.length > MAX_BODY_BYTES_TO_PARSE) {
+      return redactedMarker("body-rule");
+    }
     const masked = this.mask(raw);
-    if (this.paths.length === 0 || masked.length > MAX_BODY_BYTES_TO_PARSE) return masked;
+    if (this.paths.length === 0) return masked;
     const parsed = parseJson(masked);
     if (parsed === undefined) return masked;
     return JSON.stringify(this.applyPaths(parsed));
+  }
+
+  /** A WS/SSE frame payload cut to `max` characters. Path rules read the whole
+   *  payload, so they run before the cut. */
+  frame(raw: string, max: number): { payload: MaybeRedacted<string>; truncated?: boolean } {
+    const hasRules = this.dropWholeBody || this.paths.length > 0;
+    const ruled = hasRules ? this.payload(raw) : raw;
+    if (typeof ruled !== "string") return { payload: ruled };
+    return capFramePayload(ruled, max, (s) => this.mask(s));
   }
 
   private applyPaths(value: unknown): unknown {

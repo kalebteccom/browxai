@@ -141,6 +141,13 @@ function validateReadStep(
       message: 'read step "find" requires a non-empty `query`',
     });
   }
+  if (step.read === "find" && step.target !== undefined) {
+    issues.push({
+      code: "unsupported-find-target",
+      path: `${base}.target`,
+      message: 'read step "find" takes no `target`: it searches by `query`. Remove `target`.',
+    });
+  }
   if (step.read === "eval_js" && (step.expr === undefined || step.expr.length === 0)) {
     issues.push({
       code: "missing-read-field",

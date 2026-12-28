@@ -213,17 +213,23 @@ function formatHumanDiffReport(
   candidatePath: string,
   report: ReplayArchiveDiffReport,
 ): string {
-  const { baseline, candidate, metadataDiff, diff } = report;
+  const { baseline, candidate, metadataDiff, inputDiff, diff } = report;
   const lines: string[] = [
     `Baseline:  ${baselinePath} (${baseline.sessionId}, tier=${baseline.tier}, engine=${baseline.engine}, events=${baseline.eventCount})`,
     `Candidate: ${candidatePath} (${candidate.sessionId}, tier=${candidate.tier}, engine=${candidate.engine}, events=${candidate.eventCount})`,
     `Result: deterministic=${report.deterministic ? "yes" : "no"}, identical=${report.identical ? "yes" : "no"}`,
-    `Checked: actions=${diff.summary.actionsChecked}, assertions=${diff.summary.assertsChecked}, network=${diff.summary.networkChecked}, divergences=${diff.summary.divergenceCount}, metadataDiffs=${metadataDiff.length}`,
+    `Checked: actions=${diff.summary.actionsChecked}, assertions=${diff.summary.assertsChecked}, network=${diff.summary.networkChecked}, divergences=${diff.summary.divergenceCount}, metadataDiffs=${metadataDiff.length}, inputDiffs=${inputDiff.length}`,
   ];
   if (metadataDiff.length > 0) {
     lines.push(
       `Metadata differences (${metadataDiff.length}):`,
       ...metadataDiff.map((m) => `  - [${m.field}] ${m.detail}`),
+    );
+  }
+  if (inputDiff.length > 0) {
+    lines.push(
+      `Input differences (${inputDiff.length}):`,
+      ...inputDiff.map((i) => `  - [${i.kind}] ${i.detail}`),
     );
   }
   if (diff.divergences.length > 0) {

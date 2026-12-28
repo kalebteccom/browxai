@@ -5,8 +5,8 @@ use serde_json::Value;
 
 use browxai_desktop_protocol::{
     encode_frame, ActParams, FindParams, HelloParams, HitTestParams, HumanIdleResult,
-    IdentityParams, KeysParams, PidParams, PointerParams, RpcRequest, RpcResponse, ScrollParams,
-    SetValueParams, TextParams, TreeParams, WindowIdParams, RPC_ERR_INTERNAL,
+    IdentityParams, KeysParams, PidParams, PointerParams, QuitParams, RpcRequest, RpcResponse,
+    ScrollParams, SetValueParams, TextParams, TreeParams, WindowIdParams, RPC_ERR_INTERNAL,
     RPC_ERR_INVALID_PARAMS, RPC_ERR_INVALID_REQUEST, RPC_ERR_METHOD_NOT_FOUND, RPC_ERR_PARSE,
 };
 
@@ -78,8 +78,8 @@ pub fn dispatch_line<B: DesktopBackend>(backend: &B, line: &str) -> (String, boo
             Ok(p) => to_response(id, backend.launch(&p.identity)),
             Err(r) => r,
         },
-        "quit" => match parse_params::<IdentityParams>(id, req.params) {
-            Ok(p) => to_response(id, backend.quit(&p.identity).map(|()| Value::Null)),
+        "quit" => match parse_params::<QuitParams>(id, req.params) {
+            Ok(p) => to_response(id, backend.quit(&p.identity, p.pid).map(|()| Value::Null)),
             Err(r) => r,
         },
         "windows" => match parse_params::<PidParams>(id, req.params) {
@@ -199,7 +199,7 @@ mod tests {
         fn launch(&self, _: &str) -> HelperResult<DesktopApp> {
             Err(HelperError::not_built("no launch"))
         }
-        fn quit(&self, _: &str) -> HelperResult<()> {
+        fn quit(&self, _: &str, _: Option<u32>) -> HelperResult<()> {
             Err(HelperError::not_built("no quit"))
         }
         fn windows(&self, _: u32) -> HelperResult<Vec<DesktopWindow>> {

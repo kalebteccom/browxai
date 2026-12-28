@@ -25,7 +25,20 @@ final class DispatchSerialWork: DesktopHelperSerialWork {
 }
 
 extension StatusModelCheck {
+    static func checkLaunchStarted() {
+        func started(_ pid: Int32, _ before: Set<Int32>, _ at: Double?) -> Bool {
+            launchStartedProcess(pid: pid, runningBefore: before, startedAt: at, openedAt: 1000)
+        }
+        check(started(7, [], 1000.5), "launch: a process begun after the open is started")
+        check(started(7, [3], 1000), "launch: beside another instance, the new one is started")
+        check(!started(7, [7], 1000.5), "launch: an instance already running is not started")
+        check(!started(7, [], 999.9), "launch: a process older than the open is not started")
+        check(!started(7, [], nil), "launch: an unknown start time is not started")
+        check(processStartTime(pid: getpid()) != nil, "launch: the kernel start time reads")
+    }
+
     static func checkDesktopHelperReads() {
+        checkLaunchStarted()
         check(desktopAxErrorCode == "desktop-ax-error", "ax read: the refusal code")
         let named: [(AXError, String)] = [
             (.success, "kAXErrorSuccess"),

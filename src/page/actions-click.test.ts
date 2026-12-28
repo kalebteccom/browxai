@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import type { ActionContext, ElementProbe } from "./actionresult.js";
 import { click } from "./actions.js";
+import { refuseDisabled } from "./actions-click-block.js";
 
 // The action window has its own tests. Here it only runs the body, so a thrown
 // error surfaces as a rejection and a probe as the resolved value.
@@ -61,6 +62,52 @@ describe("click recovery", () => {
     const { run, forced } = setup(timeout("element is not stable"), async () => false);
     await expect(run()).rejects.toThrow(/the element is disabled/);
     expect(forced).toEqual([false]);
+  });
+
+  it("does not click again when the first click was sent", async () => {
+    const { run, forced } = setup(
+      timeout("performing click action", "click action done", "waiting for scheduled navigations"),
+      async () => false,
+    );
+    const probe = (await run()) as unknown as ElementProbe;
+    expect(forced).toEqual([false]);
+    expect(probe.warnings?.[0]).toMatch(/the click was sent/);
+  });
+
+  it("never says a click that may have landed was not clicked", async () => {
+    const { run, forced } = setup(
+      timeout("element is not enabled", "retrying click action", "performing click action"),
+      async () => false,
+    );
+    await expect(run()).rejects.toThrow(/Timeout 3500ms exceeded/);
+    expect(forced).toEqual([false]);
+  });
+
+  it("names the cover when it blocked the click that was started", async () => {
+    const { run } = setup(
+      timeout("performing click action", "<div>x</div> intercepts pointer events"),
+    );
+    await expect(run()).rejects.toThrow(/another element \(<div>\) covers the target/);
+  });
+
+  it.each(["click action done", "performing click action"])(
+    "ignores %s in the element's own markup",
+    async (label) => {
+      const { run, forced } = setup(
+        timeout(
+          `locator resolved to <button disabled aria-label="${label}">x</button>`,
+          "element is not enabled",
+        ),
+      );
+      await expect(run()).rejects.toThrow(/the element is disabled/);
+      expect(forced).toEqual([false]);
+    },
+  );
+
+  it("never reads the enabled state without a time limit", async () => {
+    const isEnabled = vi.fn(async (_: { timeout: number }) => true);
+    await refuseDisabled({ isEnabled }, 1, undefined);
+    expect(isEnabled).toHaveBeenCalledWith({ timeout: 1 });
   });
 
   it("still forces when the enabled state cannot be read", async () => {

@@ -52,6 +52,7 @@ import {
   noteImplicitSession,
   pendingImplicitSessionId,
 } from "./implicit-session-warning.js";
+import { inToolCall } from "./replay-nesting.js";
 import { jsonResult, jsonResultWithEstimate, type TextResponse } from "./json-result.js";
 import type { StartOptions } from "./start-options.js";
 import { parseToolArgs } from "./tool-input.js";
@@ -273,12 +274,12 @@ export function createWrappedToolHandlers<S extends z.ZodRawShape = Record<strin
     name !== "close_session" &&
     name !== "open_session";
 
-  const wrapped = async (rawArgs: unknown, ctx: ToolCallContext = {}): Promise<ToolResponse> => {
+  const dispatch = async (rawArgs: unknown, ctx: ToolCallContext): Promise<ToolResponse> => {
     const input = parseToolArgs(name, def.inputSchema, rawArgs);
     if (!input.ok) return (def.capability ? gateCheck(name) : null) ?? input.response;
     const args = input.args as z.infer<z.ZodObject<S>>;
     const startedAt = Date.now();
-    noteReplayCall(name, args);
+    const nested = noteReplayCall(name, args);
     const run = async (): Promise<ToolResponse> => {
       try {
         const gated = def.capability !== undefined ? gateCheck(name) : null;
@@ -322,9 +323,11 @@ export function createWrappedToolHandlers<S extends z.ZodRawShape = Record<strin
     const inner = maskToolResponse(raw, liveRegistries());
     noteMetrics(name, args, inner, startedAt);
     noteDiagnostics(name, args, inner, startedAt);
-    noteReplayResult(name, args, inner);
+    noteReplayResult(name, args, inner, nested);
     return inner;
   };
+  const wrapped = (rawArgs: unknown, ctx: ToolCallContext = {}): Promise<ToolResponse> =>
+    inToolCall(() => dispatch(rawArgs, ctx));
 
   const onWire: WireHandler = async (
     rawArgs: unknown,

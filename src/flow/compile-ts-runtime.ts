@@ -4,6 +4,13 @@
 
 import { jsString } from "./compile-shared.js";
 import { emitActionStateHelpers } from "./compile-ts-ancestors.js";
+import {
+  DISPATCH_MARKER,
+  ELEMENT_ACTION_TIMEOUT,
+  NOT_READY_MARKER,
+  RESOLVED_MARKER,
+  RESOLVED_MARKUP,
+} from "./dispatch.js";
 import type { ResolvedStepFailurePolicy } from "./failure-policy.js";
 
 export interface RuntimeHelperFlags {
@@ -15,6 +22,8 @@ export interface RuntimeHelperFlags {
   usesContinueHelper: boolean;
   usesRetryHelper: boolean;
   usesRequireOutputHelper: boolean;
+  usesResendGuard: boolean;
+  usesRegexHelper: boolean;
 }
 
 export interface WrapStepPolicyArgs {
@@ -24,6 +33,9 @@ export interface WrapStepPolicyArgs {
   readonly kind: "action" | "read" | "assert";
   readonly outputVar?: string;
   readonly attemptVar?: string;
+  /** Set for a step that acts on the page: it is retried only when the failure
+   *  shows that nothing was dispatched. */
+  readonly guardResend?: boolean;
 }
 
 /** Wrap lowered step statements with non-abort `continue` or bounded `retry`
@@ -78,6 +90,7 @@ export function wrapStepLinesWithFailurePolicy(args: WrapStepPolicyArgs): string
       ...returnLine.map((line) => `  ${line}`),
       "  },",
       "  options?.onStepError,",
+      ...(args.guardResend ? ["  flowFailedBeforeDispatch,"] : []),
       ");",
     ];
   }
@@ -143,7 +156,9 @@ export function emitRuntimeHelpers(flags: RuntimeHelperFlags): string[] {
       "",
       "async function readFlowElementBag(locator: Locator" + prior + "): Promise<FlowElementBag> {",
       '  const displayText = (await locator.innerText().catch(() => "")).trim();',
-      "  const value = await locator.inputValue().catch(() => null);",
+      // The `value` property as the runner reads it, for any element that has one.
+      "  const raw = await locator.evaluate((el) => (el as unknown as { value?: unknown }).value).catch(() => undefined);",
+      "  const value = raw === undefined || raw === null ? null : String(raw);",
       ...(flags.usesActionState
         ? [
             "  const after = prior ? await readFlowAncestors(prior.locator) : {};",
@@ -161,6 +176,20 @@ export function emitRuntimeHelpers(flags: RuntimeHelperFlags): string[] {
       "      container: {" + (flags.usesActionState ? " rowText: after.rowText " : "") + "},",
       "    },",
       "  };",
+      "}",
+      "",
+    );
+  }
+  if (flags.usesRegexHelper) {
+    lines.push(
+      "// A match over page text is stopped after 250 ms, as `browxai run` does.",
+      "function testFlowRegex(pattern: string, text: string): boolean {",
+      "  try {",
+      "    const slot = createContext({ re: new RegExp(pattern), text });",
+      '    return new Script("re.test(text)").runInContext(slot, { timeout: 250 }) === true;',
+      "  } catch {",
+      "    return false;",
+      "  }",
       "}",
       "",
     );
@@ -192,6 +221,13 @@ export function emitRuntimeHelpers(flags: RuntimeHelperFlags): string[] {
       "  return cur;",
       "}",
       "",
+      "function flowContains(haystack: unknown, needle: unknown): boolean {",
+      '  if (typeof needle !== "string" && typeof needle !== "number") return false;',
+      "  const n = String(needle);",
+      '  if (typeof haystack === "string") return haystack.includes(n);',
+      "  return Array.isArray(haystack) && haystack.some((item) => item === needle || String(item) === n);",
+      "}",
+      "",
       "function evalFlowPredicate(node: FlowPredicateNode, data: unknown): boolean {",
       '  if (node.kind === "and") return (node.predicates ?? []).every((c) => evalFlowPredicate(c, data));',
       '  if (node.kind === "or") return (node.predicates ?? []).some((c) => evalFlowPredicate(c, data));',
@@ -203,14 +239,16 @@ export function emitRuntimeHelpers(flags: RuntimeHelperFlags): string[] {
       "  switch (node.kind) {",
       '    case "equals": return actual === (node.value ?? null);',
       '    case "notEquals": return actual !== (node.value ?? null);',
-      '    case "contains": return typeof actual === "string" && typeof node.value === "string" && actual.includes(node.value);',
-      '    case "notContains": return !(typeof actual === "string" && typeof node.value === "string" && actual.includes(node.value));',
+      '    case "contains": return flowContains(actual, node.value);',
+      '    case "notContains": return !flowContains(actual, node.value);',
       '    case "gt": return typeof actual === "number" && typeof node.value === "number" && actual > node.value;',
       '    case "lt": return typeof actual === "number" && typeof node.value === "number" && actual < node.value;',
       '    case "gte": return typeof actual === "number" && typeof node.value === "number" && actual >= node.value;',
       '    case "lte": return typeof actual === "number" && typeof node.value === "number" && actual <= node.value;',
       '    case "between": return typeof actual === "number" && typeof node.lo === "number" && typeof node.hi === "number" && actual >= node.lo && actual <= node.hi;',
-      '    case "matches": return typeof actual === "string" && typeof node.value === "string" && new RegExp(node.value).test(actual);',
+      flags.usesRegexHelper
+        ? '    case "matches": return typeof actual === "string" && typeof node.value === "string" && testFlowRegex(node.value, actual);'
+        : "",
       '    case "exists": return actual !== undefined && actual !== null;',
       "    default: return false;",
       "  }",
@@ -241,6 +279,8 @@ export function emitRuntimeHelpers(flags: RuntimeHelperFlags): string[] {
       "  err: unknown,",
       "  onStepError?: (error: FlowStepError) => void,",
       "): void {",
+      "  // A refusal stops the flow whatever the step's policy says.",
+      '  if (err instanceof Error && err.name === "FlowRefusalError") throw err;',
       "  const message = err instanceof Error ? err.message : String(err);",
       '  const rec: FlowStepError = { stepId, mode: "continue", message, attempts: 1, recovered: false };',
       '  console.warn("[step-continued] step " + stepId + " failed: " + message + "; continuing flow");',
@@ -257,6 +297,7 @@ export function emitRuntimeHelpers(flags: RuntimeHelperFlags): string[] {
       "  delayMs: number,",
       "  fn: () => Promise<T>,",
       "  onStepError?: (error: FlowStepError) => void,",
+      "  mayResend: (err: unknown) => boolean = () => true,",
       "): Promise<T> {",
       "  const maxAttempts = retries + 1;",
       "  let lastErr: unknown;",
@@ -272,13 +313,26 @@ export function emitRuntimeHelpers(flags: RuntimeHelperFlags): string[] {
       "      return res;",
       "    } catch (err) {",
       "      lastErr = err;",
-      "      if (attempt >= maxAttempts) throw err;",
+      '      if (err instanceof Error && err.name === "FlowRefusalError") throw err;',
+      "      if (attempt >= maxAttempts || !mayResend(err)) throw err;",
       "      if (delayMs > 0) {",
       "        await new Promise<void>((resolve) => setTimeout(resolve, delayMs));",
       "      }",
       "    }",
       "  }",
       "  throw lastErr;",
+      "}",
+      "",
+    );
+  }
+  if (flags.usesResendGuard) {
+    lines.push(
+      "// True only for a failure that stopped before the action reached the page.",
+      "function flowFailedBeforeDispatch(err: unknown): boolean {",
+      "  const message = err instanceof Error ? err.message : String(err);",
+      '  if (message.startsWith("locator $")) return true;',
+      `  if (!${String(ELEMENT_ACTION_TIMEOUT)}.test(message) || ${String(DISPATCH_MARKER)}.test(message)) return false;`,
+      `  return !${String(RESOLVED_MARKER)}.test(message) || ${String(NOT_READY_MARKER)}.test(message.replace(${String(RESOLVED_MARKUP)}, ""));`,
       "}",
       "",
     );

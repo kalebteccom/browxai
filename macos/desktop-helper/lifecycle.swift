@@ -26,6 +26,26 @@ let desktopHelperStandaloneIdleTimeoutSeconds: TimeInterval = 300
 /// File name of the operator Stop marker, next to `desktop-helper.sock`.
 let desktopHelperStopMarkerName = "desktop-helper.stopped"
 
+/// Whether a launch started `pid`: it was not running before the open, and the
+/// kernel says it began no earlier than the open. An unknown start time is no.
+/// Times are seconds since 1970.
+func launchStartedProcess(
+    pid: Int32, runningBefore: Set<Int32>, startedAt: Double?, openedAt: Double
+) -> Bool {
+    guard let startedAt = startedAt, !runningBefore.contains(pid) else { return false }
+    return startedAt >= openedAt
+}
+
+/// The kernel's start time of `pid`, nil when it cannot be read.
+func processStartTime(pid: Int32) -> Double? {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
+    let started = info.kp_proc.p_un.__p_starttime
+    return Double(started.tv_sec) + Double(started.tv_usec) / 1_000_000
+}
+
 enum DesktopHelperIdlePolicy: Equatable {
     case exitAfter(TimeInterval)
     case stayUp

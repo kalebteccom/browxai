@@ -150,7 +150,8 @@ function convertStep(
     return {
       id: step.id,
       read: read.type,
-      ...(target !== undefined ? { target } : {}),
+      // A `find` step takes no target. Its locator still joins the block.
+      ...(target !== undefined && read.type !== "find" ? { target } : {}),
       ...(read.type === "extract" ? { schema: read.schema } : {}),
       ...(read.type === "find"
         ? { query: hoistLiteralIfTemplate(read.query, step.id, "query", ctx) }

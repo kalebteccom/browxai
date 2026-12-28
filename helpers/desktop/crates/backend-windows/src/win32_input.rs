@@ -49,8 +49,8 @@ use crate::input::{
     split_utf16_chunks, to_sendinput_abs, virtual_key_for, LaunchTarget, MAX_TEXT_CHUNK_UTF16,
 };
 use crate::win32::{
-    app_identity_for_pid, collect_top_level_hwnds, ensure_not_elevated, human_idle_ms, window_pid,
-    window_rect, ComGuard, HandleGuard,
+    app_identity_for_pid, collect_top_level_hwnds, ensure_not_elevated, human_idle_ms,
+    window_owner_identities, window_pid, window_rect, ComGuard, HandleGuard,
 };
 
 fn to_wide_nul(s: &str) -> Vec<u16> {
@@ -600,6 +600,16 @@ pub fn perform_text(target: &DesktopInputTarget, text: &str) -> HelperResult<Tex
     Ok(TextResult { sent })
 }
 
+/// A new process of an app that was already running hands off to that instance,
+/// so only the first one counts as started. An unreadable identity does not.
+fn started_by_launch(identity: Option<&str>, running_before: &[String]) -> bool {
+    identity.is_some_and(|id| {
+        !running_before
+            .iter()
+            .any(|other| other.eq_ignore_ascii_case(id))
+    })
+}
+
 pub fn perform_launch(identity: &str) -> HelperResult<DesktopApp> {
     require_not_stopped()?;
     match parse_launch_target(identity)? {
@@ -610,6 +620,7 @@ pub fn perform_launch(identity: &str) -> HelperResult<DesktopApp> {
                 ..Default::default()
             };
             let mut pi = PROCESS_INFORMATION::default();
+            let running_before = window_owner_identities();
             // SAFETY: launches explicit executable path with NO command line, NO args, NO shell.
             unsafe {
                 CreateProcessW(
@@ -634,7 +645,12 @@ pub fn perform_launch(identity: &str) -> HelperResult<DesktopApp> {
             let _proc_guard = HandleGuard(pi.hProcess);
             let _thread_guard = HandleGuard(pi.hThread);
             ensure_not_elevated(pi.dwProcessId)?;
-            let (id, name) = app_identity_for_pid(pi.dwProcessId).unwrap_or_else(|| {
+            let resolved = app_identity_for_pid(pi.dwProcessId);
+            let started = started_by_launch(
+                resolved.as_ref().map(|(id, _)| id.as_str()),
+                &running_before,
+            );
+            let (id, name) = resolved.unwrap_or_else(|| {
                 (
                     format!("path:{exe_path}"),
                     display_name_from_path(&exe_path),
@@ -645,6 +661,7 @@ pub fn perform_launch(identity: &str) -> HelperResult<DesktopApp> {
                 pid: pi.dwProcessId,
                 name,
                 frontmost: false,
+                started: Some(started),
             })
         }
         LaunchTarget::Aumid(aumid) => {
@@ -675,12 +692,15 @@ pub fn perform_launch(identity: &str) -> HelperResult<DesktopApp> {
                 pid: 0,
                 name: aumid,
                 frontmost: false,
+                // The shell returns no process id, so nothing says it started one.
+                started: None,
             })
         }
     }
 }
 
-pub fn perform_quit(identity: &str) -> HelperResult<()> {
+/// Ask an app to quit: the process `only_pid`, or every instance without it.
+pub fn perform_quit(identity: &str, only_pid: Option<u32>) -> HelperResult<()> {
     require_not_stopped()?;
     if is_denied_system_surface(identity) {
         return Err(HelperError::refused(
@@ -692,7 +712,7 @@ pub fn perform_quit(identity: &str) -> HelperResult<()> {
     let mut closed_any = false;
     for hwnd in collect_top_level_hwnds() {
         let pid = window_pid(hwnd);
-        if pid == 0 {
+        if pid == 0 || only_pid.is_some_and(|only| only != pid) {
             continue;
         }
         let Some((id, _)) = app_identity_for_pid(pid) else {
@@ -751,4 +771,17 @@ pub fn perform_focus_window(window_id: &str) -> HelperResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::started_by_launch;
+
+    #[test]
+    fn only_a_launch_of_an_app_with_no_instance_is_started() {
+        let before = vec!["path:C:\\Apps\\Mail.exe".to_string()];
+        assert!(started_by_launch(Some("path:C:\\Apps\\Notes.exe"), &before));
+        assert!(!started_by_launch(Some("path:c:\\apps\\mail.exe"), &before));
+        assert!(!started_by_launch(None, &before));
+    }
 }

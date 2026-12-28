@@ -4,6 +4,7 @@
 // repository's 450-line cap with one reason to change. Zero playwright-core imports.
 
 import type { CompositePredicate, Predicate } from "../util/predicates.js";
+import { assertReadsElement } from "./assert.js";
 import type { FlowAssertStep } from "./schema.js";
 import type { NormalizedFlowLocator } from "./stability.js";
 import { jsJson, jsString, stepVarName } from "./compile-shared.js";
@@ -26,8 +27,13 @@ export function lowerAssertStep(
   usedVars: Set<string>,
   lowerTpl: TemplateLowerFn,
   resolveLoc: LocatorResolveFn,
-  prior?: { readonly selector: string | undefined },
+  context: {
+    readonly prior?: { readonly selector: string | undefined };
+    /** Variable holding the preceding step's result. */
+    readonly actionResult?: string;
+  } = {},
 ): string[] {
+  const { prior, actionResult } = context;
   const lines: string[] = [];
   const bagVar = stepVarName(`${step.id}_bag`, usedVars);
   let targetExpr = 'page.locator("body")';
@@ -35,6 +41,13 @@ export function lowerAssertStep(
     const locVar = stepVarName(`${step.id}_loc`, usedVars);
     lines.push(...resolveLoc(step.target, locVar).lines);
     targetExpr = locVar;
+    if (assertReadsElement(step.expect)) {
+      lines.push(
+        `if ((await ${locVar}.count()) === 0) {`,
+        `  throw new Error(${jsString(`assert ${step.id} failed: target ${step.target} matched no element`)});`,
+        "}",
+      );
+    }
   }
   // With no target the assert describes whatever the prior action touched.
   const priorArg =
@@ -43,7 +56,12 @@ export function lowerAssertStep(
       : prior.selector === undefined
         ? ", flowPrior"
         : `, flowPrior?.selector === ${jsString(prior.selector)} ? flowPrior : undefined`;
-  lines.push(`const ${bagVar} = await readFlowElementBag(${targetExpr}${priorArg});`);
+  const read = `await readFlowElementBag(${targetExpr}${priorArg})`;
+  lines.push(
+    actionResult === undefined
+      ? `const ${bagVar} = ${read};`
+      : `const ${bagVar} = { ...(${actionResult} !== undefined ? { actionResult: ${actionResult} } : {}), ...(${read}) };`,
+  );
 
   const exp = step.expect;
   const includesChecks: Array<[string | undefined, string, string]> = [
@@ -60,7 +78,7 @@ export function lowerAssertStep(
     if (rawExpected === undefined) continue;
     const expected = lowerTpl(rawExpected);
     lines.push(
-      `if (!(${actualExpr} ?? "").includes(${expected})) {`,
+      `if (typeof ${actualExpr} !== "string" || !${actualExpr}.includes(${expected})) {`,
       `  throw new Error(${jsString(`assert ${step.id} failed: ${label} does not include `)} + JSON.stringify(${expected}));`,
       "}",
     );

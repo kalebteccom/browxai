@@ -18,6 +18,10 @@ final class InMemoryDesktopSealKeychainStore: DesktopSealKeychainStore {
     var writeError: DesktopSealKeychainWriteError?
     var writes: [DesktopSealKeychainRecord] = []
     var replaceUntrustedCalls: [DesktopSealKeychainRecord] = []
+    var deleteCalls = 0
+    var deleteError: DesktopSealKeychainWriteError?
+    /// Runs once, after the next successful write or replace.
+    var afterNextWrite: (() -> Void)?
 
     init(_ initial: DesktopSealKeychainRead = .missing) {
         self.readState = initial
@@ -34,6 +38,7 @@ final class InMemoryDesktopSealKeychainStore: DesktopSealKeychainStore {
         }
         writes.append(record)
         readState = .present(record)
+        runAfterWrite()
         return .success(())
     }
 
@@ -41,7 +46,21 @@ final class InMemoryDesktopSealKeychainStore: DesktopSealKeychainStore {
         if let err = writeError { return .failure(err) }
         replaceUntrustedCalls.append(record)
         readState = .present(record)
+        runAfterWrite()
         return .success(())
+    }
+
+    func delete() -> Result<Void, DesktopSealKeychainWriteError> {
+        deleteCalls += 1
+        if let err = deleteError { return .failure(err) }
+        readState = .missing
+        return .success(())
+    }
+
+    private func runAfterWrite() {
+        let hook = afterNextWrite
+        afterNextWrite = nil
+        hook?()
     }
 }
 
@@ -52,6 +71,7 @@ extension StatusModelCheck {
         checkDesktopSettingsHandoffGolden()
         checkDesktopSealKeychainCodecAndACL()
         checkWriteSealedDaemonSettingsDisk()
+        checkRefusedSealedSettingsWrite()
     }
 
     static func permabanSeedJSON() -> [String: Any] {
@@ -652,8 +672,8 @@ extension StatusModelCheck {
             check(false, "seal disk: pre-seeded v1-file readable")
         }
 
-        // 11. Failed disk write leaves keychain at gen+1 (fail-closed `stale-generation`),
-        //     and the next save advances to gen+2 and recovers cleanly.
+        // 11. A refused disk write puts the keychain back at the earlier generation with the
+        //     refused ban mirrored, so the file still verifies; the next save keeps every entry.
         try? fm.removeItem(atPath: path)
         let recoveryStore = InMemoryDesktopSealKeychainStore(.missing)
         let gen1Settings = DaemonSettings(
@@ -677,39 +697,44 @@ extension StatusModelCheck {
             gen2Settings, expected: gen1Bytes,
             keychain: recoveryStore, home: home, now: t0.addingTimeInterval(520), generateKey: { fixedKey })
         chmod(supportDir, 0o700)
-        if case .refused = failedDiskWrite {
-            check(true, "seal disk: failed disk write refused on read-only support dir")
+        if case .refused(let why) = failedDiskWrite {
+            check(!why.contains("Nothing was changed.") && why.contains("blocked list for now") && !why.contains("confirmed again"), "seal disk: failed disk write refused on read-only support dir")
         } else {
             check(false, "seal disk: read-only support dir must refuse write")
         }
         if case .present(let recAfterFail) = recoveryStore.read() {
-            check(recAfterFail.generation == 2 && recAfterFail.lastGoodPermaban == ["com.example.bank", "com.example.mail"], "seal disk: keychain left at gen 2 with mirrored bans after failed disk write")
+            check(recAfterFail.generation == 1 && recAfterFail.key == fixedKey && recAfterFail.lastGoodPermaban == ["com.example.bank", "com.example.mail"], "seal disk: keychain back at gen 1 with mirrored bans after failed disk write")
         } else {
             check(false, "seal disk: keychain present after failed disk write")
         }
-        let staleAfterFail = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: recoveryStore.read())
-        if case .apply(_, let sealAfterFail, _) = staleAfterFail {
-            check(sealAfterFail == .failed(.staleGeneration), "seal disk: older gen 1 file fails closed as stale-generation after failed write")
-            let envAfterFail = applyDaemonSettingsHandoff(staleAfterFail, to: [:])
-            check(envAfterFail["BROWX_DESKTOP_APPS"] == nil, "seal disk: stale-generation drops allows")
-            check(envAfterFail["BROWX_DESKTOP_PERMABAN"] == "com.example.bank,com.example.mail", "seal disk: stale-generation keeps both mirrored bans")
+        check(fm.contents(atPath: path) == gen1Bytes, "seal disk: failed disk write left the file alone")
+        let afterFail = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: recoveryStore.read())
+        if case .apply(let kept, let sealAfterFail, _) = afterFail {
+            check(sealAfterFail == .verified && kept.allowedDesktopIds == ["com.example.notes"], "seal disk: gen 1 file still verifies with every allow after failed write")
+            let envAfterFail = applyDaemonSettingsHandoff(afterFail, to: [:])
+            check(envAfterFail["BROWX_DESKTOP_APPS"] == "com.example.notes", "seal disk: allows still apply after failed write")
+            check(envAfterFail["BROWX_DESKTOP_PERMABAN"] == "com.example.bank,com.example.mail", "seal disk: failed write keeps both mirrored bans")
         } else {
-            check(false, "seal disk: stale-generation handoff expected after failed disk write")
+            check(false, "seal disk: verified handoff expected after failed disk write")
         }
         let recoverRes = writeSealedDaemonSettings(
             gen2Settings, expected: gen1Bytes,
-            authorizedAllowIds: ["com.example.notes"],
             keychain: recoveryStore, home: home, now: t0.addingTimeInterval(540), generateKey: { fixedKey })
         check(recoverRes == .written(hadBackup: true), "seal disk: next save after failed write recovers")
         if case .apply(let recovered, let sealRecovered, _) = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: recoveryStore.read()) {
-            check(sealRecovered == .verified && recovered.desktopListsGeneration == 3, "seal disk: recovery advances to gen 3 and verifies cleanly")
+            check(sealRecovered == .verified && recovered.desktopListsGeneration == 2, "seal disk: recovery advances to gen 2 and verifies cleanly")
             check(recovered.allowedDesktopIds == ["com.example.notes"] && recovered.permabannedDesktopIds == ["com.example.bank", "com.example.mail"], "seal disk: recovered file holds expected lists")
         } else {
             check(false, "seal disk: recovered file must verify")
         }
+        if case .present(let afterRecovery) = recoveryStore.read(), case .success(let older) = parseDaemonSettings(gen1Bytes) {
+            check(verifyDesktopListsSeal(settings: older, keychain: .present(afterRecovery)) == .failed(.staleGeneration), "seal disk: older file is still refused as stale")
+        } else {
+            check(false, "seal disk: older file check needs a present record")
+        }
 
         // 12. Symlink at daemon-settings.json refused (O_NOFOLLOW) before touching keychain.
-        let gen3Bytes = fm.contents(atPath: path)!
+        let gen2Bytes = fm.contents(atPath: path)!
         try? fm.removeItem(atPath: path)
         let decoy = home + "/decoy.json"
         fm.createFile(atPath: decoy, contents: Data("{}".utf8), attributes: [.posixPermissions: 0o600])
@@ -725,25 +750,25 @@ extension StatusModelCheck {
         try? fm.removeItem(atPath: path)
 
         // 13. Removing a ban after valid write syncs keychain mirror only after verified write.
-        try? gen3Bytes.write(to: URL(fileURLWithPath: path))
+        try? gen2Bytes.write(to: URL(fileURLWithPath: path))
         guard case .valid(var unbanned) = readDaemonSettings(home: home) else {
-            check(false, "seal disk: reload gen 3 for unban")
+            check(false, "seal disk: reload gen 2 for unban")
             return
         }
         unbanned.desktopPermaban = []
-        let res3 = writeSealedDaemonSettings(unbanned, expected: gen3Bytes, keychain: recoveryStore, home: home, now: t0.addingTimeInterval(600), generateKey: { fixedKey })
+        let res3 = writeSealedDaemonSettings(unbanned, expected: gen2Bytes, keychain: recoveryStore, home: home, now: t0.addingTimeInterval(600), generateKey: { fixedKey })
         check(res3 == .written(hadBackup: true), "seal disk: unban write succeeds")
         check(recoveryStore.read().mirroredPermaban == [], "seal disk: keychain mirror updated after verified unban write")
         if case .apply(let afterUnban, let sealUnban, _) = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: recoveryStore.read()) {
-            check(sealUnban == .verified && afterUnban.allowedDesktopIds == ["com.example.notes"] && afterUnban.desktopListsGeneration == 4, "seal disk: unban preserves verified allow at gen 4")
+            check(sealUnban == .verified && afterUnban.allowedDesktopIds == ["com.example.notes"] && afterUnban.desktopListsGeneration == 3, "seal disk: unban preserves verified allow at gen 3")
         } else {
             check(false, "seal disk: unban file must verify")
         }
 
         // 14. Unrelated save never blesses editor-tampered widening/sensitive settings.* entries (browxai-desktop-lists-seal-v3).
-        let gen4Bytes = fm.contents(atPath: path)!
+        let gen3Bytes = fm.contents(atPath: path)!
         guard case .valid(var tamperedOnDisk) = readDaemonSettings(home: home) else {
-            check(false, "seal disk: reload gen 4 for settings tamper test")
+            check(false, "seal disk: reload gen 3 for settings tamper test")
             return
         }
         tamperedOnDisk.axTreeApps = ["com.example.notes"]
@@ -768,7 +793,7 @@ extension StatusModelCheck {
             keychain: recoveryStore, home: home, now: t0.addingTimeInterval(660), generateKey: { fixedKey })
         check(resTamper == .written(hadBackup: true), "seal disk: unrelated save over tampered settings succeeds")
         if case .apply(let afterTamper, let sealTamper, _) = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: recoveryStore.read()) {
-            check(sealTamper == .verified && afterTamper.desktopListsGeneration == 5, "seal disk: sanitized save verifies at gen 5")
+            check(sealTamper == .verified && afterTamper.desktopListsGeneration == 4, "seal disk: sanitized save verifies at gen 4")
             check(afterTamper.settings["browser.disableWebSecurity"] == nil, "seal disk: tampered disableWebSecurity stripped")
             check(afterTamper.settings["credentials.oathtoolBin"] == nil, "seal disk: tampered oathtoolBin stripped")
             check(afterTamper.settings["desktop.axEnhancedApps"] == nil, "seal disk: tampered axEnhancedApps stripped")
@@ -781,7 +806,7 @@ extension StatusModelCheck {
 
         // 15. Per-entry list authorization never blesses tampered sibling list entries on disk (Round-2 Finding 3).
         guard case .valid(var tamperedPlugins) = readDaemonSettings(home: home) else {
-            check(false, "seal disk: reload gen 5 for per-entry list auth test")
+            check(false, "seal disk: reload gen 4 for per-entry list auth test")
             return
         }
         tamperedPlugins.settings["tools.plugins"] = .stringList(["evil"])
@@ -800,12 +825,175 @@ extension StatusModelCheck {
             keychain: recoveryStore, home: home, now: t0.addingTimeInterval(720), generateKey: { fixedKey })
         check(resPerEntry == .written(hadBackup: true), "seal disk: per-entry list write succeeds")
         if case .apply(let afterPerEntry, let sealPerEntry, _) = daemonSettingsHandoff(readDaemonSettings(home: home), keychain: recoveryStore.read()) {
-            check(sealPerEntry == .verified && afterPerEntry.desktopListsGeneration == 6, "seal disk: per-entry save verifies at gen 6")
+            check(sealPerEntry == .verified && afterPerEntry.desktopListsGeneration == 5, "seal disk: per-entry save verifies at gen 5")
             check(afterPerEntry.settings["tools.plugins"] == .stringList(["good"]), "seal disk: tampered evil plugin stripped, only owner-authorized good sealed")
             check(afterPerEntry.settings["credentials.oathtoolBin"] == .string("/opt/homebrew/bin/oathtool"), "seal disk: exact owner-authorized scalar sealed, tampered path discarded")
         } else {
             check(false, "seal disk: per-entry save must verify")
         }
-        _ = gen4Bytes
+        _ = gen3Bytes
+    }
+
+    /// The refused-write paths, each from its own seeded home: present, missing and
+    /// replaced keychain records.
+    static func checkRefusedSealedSettingsWrite() {
+        let fm = FileManager.default
+        let key = Data(0..<32)
+        let freshKey = Data(32..<64)
+        let now = Date(timeIntervalSince1970: 1_796_731_200)
+        let allow = DesktopAlwaysAllowEntry(id: "com.example.notes", added: "2026-12-08T12:00:00Z", via: .prompt, teamId: "ABCDE12345")
+        let bank = DesktopPermabanEntry(id: "com.example.bank", added: "2026-12-08T12:00:00Z")
+        let seed = DaemonSettings(version: daemonSettingsVersionV2, desktopAlwaysAllow: [allow], desktopPermaban: [bank])
+        var withBan = seed
+        withBan.desktopPermaban = [bank, DesktopPermabanEntry(id: "com.example.mail", added: "2026-12-08T12:01:00Z")]
+
+        // `body` gets the home, the settings path and the support directory.
+        func inHome(_ body: (String, String, String) -> Void) {
+            guard let home = makeTempHome("seal-refused") else {
+                check(false, "seal refused: temp home")
+                return
+            }
+            chmod(home, 0o700)
+            let path = daemonSettingsPath(home: home)
+            let dir = (path as NSString).deletingLastPathComponent
+            try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            defer {
+                chmod(dir, 0o700)
+                try? fm.removeItem(atPath: home)
+            }
+            body(home, path, dir)
+        }
+        func save(_ settings: DaemonSettings, _ expected: Data?, _ store: InMemoryDesktopSealKeychainStore, _ home: String, authorized: Set<String> = []) -> SettingsWriteResult {
+            writeSealedDaemonSettings(
+                settings, expected: expected, authorizedAllowIds: authorized,
+                keychain: store, home: home, now: now, generateKey: { freshKey })
+        }
+        func message(_ result: SettingsWriteResult) -> String {
+            if case .refused(let why) = result { return why }
+            check(false, "seal refused: write must be refused, got \(result)")
+            return ""
+        }
+        /// Seeds a sealed file at generation 1 under `key`.
+        func seeded(_ home: String, _ path: String) -> (InMemoryDesktopSealKeychainStore, Data) {
+            let store = InMemoryDesktopSealKeychainStore(.missing)
+            let result = writeSealedDaemonSettings(
+                seed, expected: nil, authorizedAllowIds: [allow.id],
+                keychain: store, home: home, now: now, generateKey: { key })
+            check(result == .written(hadBackup: false), "seal refused: seed written")
+            return (store, fm.contents(atPath: path) ?? Data())
+        }
+        let confirm = "need to be confirmed again"
+        let unchanged = "Nothing was changed."
+
+        // Present record, no new ban: restored exactly, and the message is the file writer's.
+        inHome { home, path, dir in
+            let (store, bytes) = seeded(home, path)
+            let before = store.read()
+            chmod(dir, 0o500)
+            let why = message(save(seed, bytes, store, home))
+            check(why.contains(unchanged) && !why.contains(confirm), "seal refused: present record restored says nothing changed")
+            check(store.read() == before, "seal refused: present record is exactly as before")
+        }
+
+        // Present record, the put-back fails: the message asks for the allows again.
+        inHome { home, path, dir in
+            let (store, bytes) = seeded(home, path)
+            store.afterNextWrite = { store.writeError = .keychainLocked }
+            chmod(dir, 0o500)
+            let why = message(save(withBan, bytes, store, home))
+            check(why.contains(confirm) && !why.contains(unchanged), "seal refused: failed put-back asks for confirmation")
+            check(store.read().mirroredPermaban == ["com.example.bank", "com.example.mail"], "seal refused: failed put-back keeps the new ban")
+        }
+
+        // The file changed during the write: the record is not put back.
+        inHome { home, path, _ in
+            let (store, bytes) = seeded(home, path)
+            store.afterNextWrite = { try? (bytes + Data("\n".utf8)).write(to: URL(fileURLWithPath: path)) }
+            let why = message(save(seed, bytes, store, home))
+            check(!why.contains(unchanged) && why.contains(confirm), "seal refused: changed file asks for confirmation")
+            if case .present(let record) = store.read() {
+                check(record.generation == 2, "seal refused: changed file keeps the newer generation")
+            } else {
+                check(false, "seal refused: record present after changed file")
+            }
+        }
+
+        // Another writer's newer record is left alone.
+        inHome { home, path, dir in
+            let (store, bytes) = seeded(home, path)
+            let newer = DesktopSealKeychainRecord(key: key, generation: 9, lastGoodPermaban: ["com.example.bank"])
+            store.afterNextWrite = { store.readState = .present(newer) }
+            chmod(dir, 0o500)
+            let why = message(save(seed, bytes, store, home))
+            check(store.read() == .present(newer), "seal refused: newer record not overwritten")
+            check(!why.contains(unchanged) && why.contains(confirm), "seal refused: newer record asks for confirmation")
+        }
+
+        // Missing record, no file: the created item is removed.
+        inHome { home, _, dir in
+            let store = InMemoryDesktopSealKeychainStore(.missing)
+            chmod(dir, 0o500)
+            let why = message(save(DaemonSettings(version: daemonSettingsVersionV2, desktopAlwaysAllow: [allow]), nil, store, home, authorized: [allow.id]))
+            check(store.read() == .missing && store.deleteCalls == 1, "seal refused: created item removed")
+            check(why.contains(unchanged), "seal refused: removed item says nothing changed")
+        }
+
+        // Missing record, legacy v1 file: without a new ban the item goes and the v1 allows still
+        // apply; with a new ban, or a failed delete, the item stays and the message says so.
+        let v1 = DaemonSettings(desktopApps: ["com.example.notes"])
+        guard case .success(let v1Bytes) = encodeDaemonSettings(v1) else {
+            check(false, "seal refused: encode v1")
+            return
+        }
+        var v1WithBan = v1
+        v1WithBan.version = daemonSettingsVersionV2
+        v1WithBan.desktopApps = nil
+        v1WithBan.desktopAlwaysAllow = [allow]
+        v1WithBan.desktopPermaban = [bank]
+        for (settings, deleteFails) in [(v1, false), (v1, true), (v1WithBan, false)] {
+            inHome { home, path, dir in
+                fm.createFile(atPath: path, contents: v1Bytes, attributes: [.posixPermissions: 0o600])
+                let store = InMemoryDesktopSealKeychainStore(.missing)
+                store.deleteError = deleteFails ? .keychainLocked : nil
+                chmod(dir, 0o500)
+                let why = message(save(settings, v1Bytes, store, home))
+                let addsBan = settings.desktopPermaban != nil
+                let seal = verifyDesktopListsSeal(settings: v1, keychain: store.read())
+                if !addsBan && !deleteFails {
+                    check(seal == .legacyUnmigratedV1 && why.contains(unchanged), "seal refused: v1 file back to legacy")
+                } else {
+                    check(seal == .failed(.unsealedLegacyDowngrade), "seal refused: kept item fails the v1 file closed")
+                    check(why.contains(confirm) && !why.contains(unchanged), "seal refused: kept item asks for confirmation")
+                    check(store.read().mirroredPermaban == (addsBan ? ["com.example.bank"] : []), "seal refused: kept item mirrors the new ban")
+                    check(store.deleteCalls == (addsBan ? 0 : 1), "seal refused: no delete when a new ban would be lost")
+                }
+            }
+        }
+
+        // A file whose only sealed content is a setting is reported the same way.
+        inHome { home, path, dir in
+            let store = InMemoryDesktopSealKeychainStore(.missing)
+            var onlySetting = DaemonSettings(version: daemonSettingsVersionV2)
+            onlySetting.settings = ["tools.plugins": .stringList(["example"])]
+            let seeding = writeSealedDaemonSettings(
+                onlySetting, expected: nil, authorizedSettings: onlySetting.settings,
+                keychain: store, home: home, now: now, generateKey: { key })
+            check(seeding == .written(hadBackup: false), "seal refused: setting seed written")
+            let bytes = fm.contents(atPath: path) ?? Data()
+            store.afterNextWrite = { store.writeError = .keychainLocked }
+            chmod(dir, 0o500)
+            let why = message(save(onlySetting, bytes, store, home))
+            check(why.contains(confirm) && !why.contains(unchanged), "seal refused: saved setting asks for confirmation")
+        }
+
+        // Replaced untrusted record: never put back.
+        inHome { home, path, dir in
+            let (_, bytes) = seeded(home, path)
+            let store = InMemoryDesktopSealKeychainStore(.unreadable(desktopSealUntrustedACLCode))
+            chmod(dir, 0o500)
+            let why = message(save(seed, bytes, store, home))
+            check(store.replaceUntrustedCalls.count == 1 && store.writes.isEmpty && store.deleteCalls == 0, "seal refused: replaced record is not put back")
+            check(why.contains(confirm) && !why.contains(unchanged), "seal refused: replaced record asks for confirmation")
+        }
     }
 }

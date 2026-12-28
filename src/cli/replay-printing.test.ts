@@ -51,4 +51,19 @@ describe("replay commands print archive strings without control characters", () 
     expect(out.join("")).not.toMatch(CONTROLS);
     expect(out.join("")).toContain("title");
   });
+
+  it.each([
+    ["a flake archive that cannot be read", ["flake", "a.browx", `gone-${HOSTILE}`], 1],
+    ["a flake archive named twice", ["flake", `gone-${HOSTILE}`, `gone-${HOSTILE}`], 2],
+  ])("%s", async (_name, argv, exit) => {
+    const out: string[] = [];
+    const code = await runReplayCli(argv, {
+      cwd: ws,
+      stdout: (c) => out.push(c),
+      stderr: (c) => out.push(c),
+    });
+    expect(code).toBe(exit);
+    expect(out.join("")).not.toMatch(CONTROLS);
+    expect(out.join("")).toContain("title");
+  });
 });

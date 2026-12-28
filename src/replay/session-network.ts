@@ -13,7 +13,6 @@ import type { CDPSession } from "playwright-core";
 
 import { DeadlineError, withDeadline } from "../util/deadline.js";
 import { capEventName, EndpointUrls } from "../util/endpoint-urls.js";
-import { capFramePayload, type CappedPayload } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
 import type { AssetStore } from "./artifact.js";
 import type { ReplayLog } from "./log.js";
@@ -220,7 +219,6 @@ function attachHttp(
 function attachWs(cdp: CDPSession, ctx: SourceContext, rlog: ReplayLog): () => void {
   const mask = (t: string): string => ctx.redact.mask(t);
   const urls = new EndpointUrls(() => mask);
-  const trunc = (s: string): CappedPayload => capFramePayload(s, WS_MAX_PAYLOAD, mask);
   const onCreated = (payload: unknown): void => {
     const e = payload as { requestId: string; url: string };
     urls.track(e.requestId, e.url);
@@ -237,31 +235,27 @@ function attachWs(cdp: CDPSession, ctx: SourceContext, rlog: ReplayLog): () => v
         requestId: string;
         response: { opcode: number; payloadData: string };
       };
-      const capped = trunc(e.response.payloadData ?? "");
-      rlog.append(
-        wsFrameEvent(ctx, {
-          requestId: e.requestId,
-          url: urls.of(e.requestId),
-          dir,
-          kind: "ws",
-          opcode: e.response.opcode,
-          ...capped,
-        }),
-      );
+      const frame = {
+        requestId: e.requestId,
+        url: urls.of(e.requestId),
+        dir,
+        kind: "ws" as const,
+        opcode: e.response.opcode,
+        payload: e.response.payloadData ?? "",
+      };
+      rlog.append(wsFrameEvent(ctx, frame, undefined, WS_MAX_PAYLOAD));
     };
   const onSse = (payload: unknown): void => {
     const e = payload as { requestId: string; eventName?: string; data: string };
-    const capped = trunc(e.data ?? "");
-    rlog.append(
-      wsFrameEvent(ctx, {
-        requestId: e.requestId,
-        url: urls.of(e.requestId),
-        dir: "recv",
-        kind: "sse",
-        ...(e.eventName ? { event: capEventName(e.eventName, mask) } : {}),
-        ...capped,
-      }),
-    );
+    const frame = {
+      requestId: e.requestId,
+      url: urls.of(e.requestId),
+      dir: "recv" as const,
+      kind: "sse" as const,
+      ...(e.eventName ? { event: capEventName(e.eventName, mask) } : {}),
+      payload: e.data ?? "",
+    };
+    rlog.append(wsFrameEvent(ctx, frame, undefined, WS_MAX_PAYLOAD));
   };
   const onClosed = (payload: unknown): void => {
     const e = payload as { requestId: string };

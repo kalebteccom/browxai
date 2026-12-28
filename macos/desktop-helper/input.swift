@@ -66,6 +66,34 @@ func triggerOperatorStop() {
 private let heldMouseLock = NSLock()
 private var heldMouse = HeldMouseLedger()
 
+/// A connection ended. Its buttons stop turning moves into drags, but stay in
+/// the ledger so a Stop still lifts them. No event is posted.
+func disconnectHeldMouseButtons(ownedBy connection: Int) {
+    heldMouseLock.lock()
+    defer { heldMouseLock.unlock() }
+    heldMouse.disconnected(connection)
+}
+
+/// An `up` for `button` was refused, so it may still be down.
+private func recordRefusedUp(_ button: String) {
+    heldMouseLock.lock()
+    defer { heldMouseLock.unlock() }
+    heldMouse.upRefused(button)
+}
+
+/// Post a pointer move, as a drag while a button is held. The Stop is checked
+/// again under the lock, so no drag follows the release a Stop posts.
+private func postMove(source: CGEventSource?, at point: CGPoint) throws {
+    heldMouseLock.lock()
+    defer { heldMouseLock.unlock() }
+    try requireNotStopped()
+    let dragging = heldMouse.dragging { name in
+        CGEventSource.buttonState(.combinedSessionState, button: mouseButtonTypes(name).2)
+    }
+    let move = mouseMoveEvent(held: dragging)
+    try postMouse(source: source, type: move.type, at: point, button: move.button)
+}
+
 /// Lift the buttons the helper pressed itself, where the pointer is now, so the
 /// release moves nothing. Called only after the Stop is latched.
 private func releaseHeldMouseButtons() {
@@ -567,9 +595,13 @@ private func postMouse(
     postSynthetic(ev)
 }
 
-func performPointer(target: WireInputTarget, event: WirePointerEvent) throws {
+func performPointer(target: WireInputTarget, event: WirePointerEvent, connection: Int) throws {
     // The Stop already lifted this button: the `up` asked for has happened.
     if event.kind == "up", isOperatorStopped(), heldButtonReleasedOnStop(event.button) { return }
+    var released = false
+    defer {
+        if event.kind == "up", !released { recordRefusedUp(event.button) }
+    }
     try requireNotStopped()
     try requireTrusted()
     try requireHumanIdle()
@@ -590,7 +622,7 @@ func performPointer(target: WireInputTarget, event: WirePointerEvent) throws {
     func postDown(clickState: Int64) throws {
         try requireNotStopped()
         try postMouse(source: source, type: downType, at: point, button: cgButton, clickState: clickState)
-        heldMouse.pressed(event.button, x: event.x, y: event.y)
+        heldMouse.pressed(event.button, x: event.x, y: event.y, connection: connection)
     }
     func postUp(clickState: Int64) throws {
         try postMouse(source: source, type: upType, at: point, button: cgButton, clickState: clickState)
@@ -611,12 +643,13 @@ func performPointer(target: WireInputTarget, event: WirePointerEvent) throws {
     switch event.kind {
     case "move":
         try check()
-        try postMouse(source: source, type: .mouseMoved, at: point, button: cgButton)
+        try postMove(source: source, at: point)
     case "down":
         try check()
         try holdingLock { try postDown(clickState: 1) }
     case "up":
         try holdingLock { try postUp(clickState: 1) }
+        released = true
     case "click":
         try check()
         try postMouse(source: source, type: .mouseMoved, at: point, button: cgButton)
@@ -649,7 +682,7 @@ func performScroll(target: WireInputTarget, x: Double, y: Double, dx: Double, dy
 
     let source = CGEventSource(stateID: .privateState)
     try requireSafeToPost(target: target)
-    try postMouse(source: source, type: .mouseMoved, at: point, button: .left)
+    try postMove(source: source, at: point)
     guard let ev = CGEvent(
         scrollWheelEvent2Source: source,
         units: .pixel,
@@ -665,6 +698,8 @@ func performScroll(target: WireInputTarget, x: Double, y: Double, dx: Double, dy
     postSynthetic(ev)
 }
 
+/// Keys that sit in one place on every layout. A printable character has no
+/// entry: its key comes from the current layout (key-layout-model.swift).
 private let virtualKeyCodes: [String: CGKeyCode] = [
     "enter": CGKeyCode(kVK_Return),
     "return": CGKeyCode(kVK_Return),
@@ -690,22 +725,6 @@ private let virtualKeyCodes: [String: CGKeyCode] = [
     "f1": CGKeyCode(kVK_F1), "f2": CGKeyCode(kVK_F2), "f3": CGKeyCode(kVK_F3), "f4": CGKeyCode(kVK_F4),
     "f5": CGKeyCode(kVK_F5), "f6": CGKeyCode(kVK_F6), "f7": CGKeyCode(kVK_F7), "f8": CGKeyCode(kVK_F8),
     "f9": CGKeyCode(kVK_F9), "f10": CGKeyCode(kVK_F10), "f11": CGKeyCode(kVK_F11), "f12": CGKeyCode(kVK_F12),
-    "a": CGKeyCode(kVK_ANSI_A), "b": CGKeyCode(kVK_ANSI_B), "c": CGKeyCode(kVK_ANSI_C), "d": CGKeyCode(kVK_ANSI_D),
-    "e": CGKeyCode(kVK_ANSI_E), "f": CGKeyCode(kVK_ANSI_F), "g": CGKeyCode(kVK_ANSI_G), "h": CGKeyCode(kVK_ANSI_H),
-    "i": CGKeyCode(kVK_ANSI_I), "j": CGKeyCode(kVK_ANSI_J), "k": CGKeyCode(kVK_ANSI_K), "l": CGKeyCode(kVK_ANSI_L),
-    "m": CGKeyCode(kVK_ANSI_M), "n": CGKeyCode(kVK_ANSI_N), "o": CGKeyCode(kVK_ANSI_O), "p": CGKeyCode(kVK_ANSI_P),
-    "q": CGKeyCode(kVK_ANSI_Q), "r": CGKeyCode(kVK_ANSI_R), "s": CGKeyCode(kVK_ANSI_S), "t": CGKeyCode(kVK_ANSI_T),
-    "u": CGKeyCode(kVK_ANSI_U), "v": CGKeyCode(kVK_ANSI_V), "w": CGKeyCode(kVK_ANSI_W), "x": CGKeyCode(kVK_ANSI_X),
-    "y": CGKeyCode(kVK_ANSI_Y), "z": CGKeyCode(kVK_ANSI_Z),
-    "0": CGKeyCode(kVK_ANSI_0), "1": CGKeyCode(kVK_ANSI_1), "2": CGKeyCode(kVK_ANSI_2), "3": CGKeyCode(kVK_ANSI_3),
-    "4": CGKeyCode(kVK_ANSI_4), "5": CGKeyCode(kVK_ANSI_5), "6": CGKeyCode(kVK_ANSI_6), "7": CGKeyCode(kVK_ANSI_7),
-    "8": CGKeyCode(kVK_ANSI_8), "9": CGKeyCode(kVK_ANSI_9),
-    "-": CGKeyCode(kVK_ANSI_Minus), "=": CGKeyCode(kVK_ANSI_Equal),
-    "[": CGKeyCode(kVK_ANSI_LeftBracket), "]": CGKeyCode(kVK_ANSI_RightBracket),
-    "\\": CGKeyCode(kVK_ANSI_Backslash), ";": CGKeyCode(kVK_ANSI_Semicolon),
-    "'": CGKeyCode(kVK_ANSI_Quote), ",": CGKeyCode(kVK_ANSI_Comma),
-    ".": CGKeyCode(kVK_ANSI_Period), "/": CGKeyCode(kVK_ANSI_Slash),
-    "`": CGKeyCode(kVK_ANSI_Grave),
 ]
 
 private func modifierFlags(_ modifiers: [String]) -> CGEventFlags {
@@ -722,6 +741,54 @@ private func modifierFlags(_ modifiers: [String]) -> CGEventFlags {
     return flags
 }
 
+/// The current keyboard layout's data. The ASCII capable layout stands in when
+/// the current input source carries none.
+private func currentKeyLayoutData() -> CFData? {
+    // TIS keeps the selected source cached and hears of a switch through the
+    // main run loop, which nothing else runs here: deliver what is waiting.
+    // A switch whose notice has not arrived yet is read as the old layout.
+    var handled = 0
+    while handled < 16, CFRunLoopRunInMode(.defaultMode, 0, true) == .handledSource { handled += 1 }
+    let sources = [TISCopyCurrentKeyboardLayoutInputSource, TISCopyCurrentASCIICapableKeyboardLayoutInputSource]
+    for copy in sources {
+        guard let source = copy()?.takeRetainedValue() else { continue }
+        // The source owns the data, so keep it alive until the data is retained.
+        let data = withExtendedLifetime(source) { () -> CFData? in
+            TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+                .map { Unmanaged<CFData>.fromOpaque($0).takeUnretainedValue() }
+        }
+        if let data { return data }
+    }
+    return nil
+}
+
+/// `resolveLayoutKey` over the layout in use, read again on every call.
+private func resolveOnCurrentLayout(character: String, modifiers: [String]) throws -> LayoutKeyResolution {
+    // The TIS calls are main thread only. Requests run there (main.swift).
+    guard Thread.isMainThread else {
+        throw HelperError(code: "desktop-action-failed", message: "the keyboard layout can only be read on the main thread.")
+    }
+    let data = currentKeyLayoutData()
+    let keyboardType = UInt32(LMGetKbdType())
+    return resolveLayoutKey(character: character, modifiers: modifiers) { keyCode, state in
+        guard let data, let bytes = CFDataGetBytePtr(data) else { return nil }
+        let carbon = (state.shift ? shiftKey : 0) | (state.command ? cmdKey : 0)
+        var deadKeyState: UInt32 = 0
+        var length = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        // A dead key gives no character here: pressing it types nothing. A
+        // Command shortcut matches it all the same.
+        let options = state.command ? OptionBits(kUCKeyTranslateNoDeadKeysMask) : 0
+        let status = bytes.withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) { layout in
+            UCKeyTranslate(
+                layout, keyCode, UInt16(kUCKeyActionDown), UInt32((carbon >> 8) & 0xFF), keyboardType,
+                options, &deadKeyState, chars.count, &length, &chars)
+        }
+        guard status == noErr, length > 0 else { return nil }
+        return String(decoding: chars[0..<length], as: UTF16.self)
+    }
+}
+
 func performKeys(target: WireInputTarget, chord: WireKeyChord) throws {
     try requireNotStopped()
     try requireTrusted()
@@ -733,39 +800,44 @@ func performKeys(target: WireInputTarget, chord: WireKeyChord) throws {
     let flags = modifierFlags(chord.modifiers)
     let lower = chord.key.lowercased()
 
-    if let keyCode = virtualKeyCodes[lower] {
-        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-            let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
+    var keyCode = virtualKeyCodes[lower]
+    let utf16 = Array(chord.key.utf16)
+    if keyCode == nil {
+        guard utf16.count == 1, let scalar = chord.key.unicodeScalars.first,
+            !CharacterSet.controlCharacters.contains(scalar)
         else {
-            throw HelperError(code: "desktop-action-failed", message: "could not construct CGEvent keyboard event.")
+            throw HelperError(
+                code: "desktop-key-invalid",
+                message: "unsupported key '\(chord.key)' on macOS."
+            )
         }
-        if !flags.isEmpty {
-            down.flags = flags
-            up.flags = flags
+        switch try resolveOnCurrentLayout(character: chord.key, modifiers: chord.modifiers) {
+        case .keyCode(let code): keyCode = CGKeyCode(code)
+        case .unicodeString: break
+        case .refused:
+            throw HelperError(
+                code: "desktop-key-invalid",
+                message: "'\(chord.key)' is not on the current keyboard layout with these modifiers, so the chord was not sent. "
+                    + "Use a chord whose key the layout has, adding Shift if the layout needs it for this character."
+            )
         }
-        try requireSafeToPost(target: target)
-        postSyntheticToPid(target.pid, down, up)
-        return
     }
 
-    let utf16 = Array(chord.key.utf16)
-    guard utf16.count == 1 else {
-        throw HelperError(
-            code: "desktop-key-invalid",
-            message: "unsupported key '\(chord.key)' on macOS."
-        )
-    }
-    guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-        let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+    // Virtual key 0 is a real key, so the Unicode event, which uses it, is only
+    // reached without Control, Option or Command.
+    guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode ?? 0, keyDown: true),
+        let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode ?? 0, keyDown: false)
     else {
-        throw HelperError(code: "desktop-action-failed", message: "could not construct CGEvent unicode key event.")
+        throw HelperError(code: "desktop-action-failed", message: "could not construct CGEvent keyboard event.")
     }
     if !flags.isEmpty {
         down.flags = flags
         up.flags = flags
     }
-    down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
-    up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+    if keyCode == nil {
+        down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+        up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+    }
     try requireSafeToPost(target: target)
     postSyntheticToPid(target.pid, down, up)
 }
@@ -831,6 +903,11 @@ func performLaunch(identity: String) throws -> WireApp {
     var launchedApp: NSRunningApplication?
     var launchErr: Error?
 
+    refreshRunningApps()
+    let runningBefore = Set(
+        NSRunningApplication.runningApplications(withBundleIdentifier: identity)
+            .map { $0.processIdentifier })
+    let openedAt = Date().timeIntervalSince1970
     NSWorkspace.shared.openApplication(at: appUrl, configuration: config) { app, err in
         launchedApp = app
         launchErr = err
@@ -859,16 +936,23 @@ func performLaunch(identity: String) throws -> WireApp {
         identity: app.bundleIdentifier ?? identity,
         pid: app.processIdentifier,
         name: app.localizedName ?? identity,
-        frontmost: app.processIdentifier == frontPid
+        frontmost: app.processIdentifier == frontPid,
+        started: launchStartedProcess(
+            pid: app.processIdentifier,
+            runningBefore: runningBefore,
+            startedAt: processStartTime(pid: app.processIdentifier),
+            openedAt: openedAt
+        )
     )
 }
 
-func performQuit(identity: String) throws {
+/// Ask an app to quit: the process `pid`, or every instance without it.
+func performQuit(identity: String, pid: Int32?) throws {
     try requireNotStopped()
     try requireNotDeniedSystemBundle(identity, verb: "quit")
     let instances = NSRunningApplication.runningApplications(withBundleIdentifier: identity)
     // Polite quit only (RFC 0016 D27): never call forceTerminate().
-    for app in instances {
+    for app in instances where pid == nil || app.processIdentifier == pid {
         _ = app.terminate()
     }
 }

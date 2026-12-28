@@ -4,6 +4,7 @@
 
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { failedBeforeDispatch } from "../flow/dispatch.js";
 import type { FlowElementBag, FlowStepExecutor } from "../flow/index.js";
 import { buildDocument, EXIT, type ContentItem, type ToolResult } from "./shell-result.js";
 
@@ -31,6 +32,41 @@ export class DaemonTransportLostError extends Error {
     super(message);
     this.name = "DaemonTransportLostError";
   }
+}
+
+/** The daemon answered that the call failed. `mayHaveDispatched` is set when the
+ *  action or expression may have run all the same. */
+export class DaemonToolFailedError extends Error {
+  readonly mayHaveDispatched: boolean;
+  constructor(message: string, mayHaveDispatched: boolean) {
+    super(message);
+    this.name = "DaemonToolFailedError";
+    this.mayHaveDispatched = mayHaveDispatched;
+  }
+}
+
+/** Tools that change the page, or may. */
+const ACTING_TOOLS: ReadonlySet<string> = new Set([
+  "navigate",
+  "click",
+  "fill",
+  "press",
+  "hover",
+  "select",
+  "choose_option",
+  "go_back",
+  "go_forward",
+  "eval_js",
+]);
+
+function mayHaveDispatched(tool: string, message: string, data: unknown): boolean {
+  if (!ACTING_TOOLS.has(tool)) return false;
+  // `choose_option` opens the control before it looks for the option, so a
+  // failure to find one says nothing about the first click.
+  if (tool === "choose_option") return true;
+  const navigation = isRecord(data) ? data["navigation"] : undefined;
+  if (isRecord(navigation) && navigation["changed"] === true) return true;
+  return !failedBeforeDispatch(message);
 }
 
 const NO_ANSWER_CODES: readonly number[] = [ErrorCode.ConnectionClosed, ErrorCode.RequestTimeout];
@@ -74,7 +110,8 @@ async function sendDaemonTool(
           : `connection to daemon lost during "${tool}": ${err.message}`,
       );
     }
-    throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    throw new DaemonToolFailedError(message, ACTING_TOOLS.has(tool));
   }
   return buildDocument(toolRes, 0);
 }
@@ -108,7 +145,7 @@ async function callDaemonTool(
     if (isRecord(data) && typeof data["refusalCode"] === "string") {
       throw new DaemonPolicyRefusedError(msg, data["refusalCode"]);
     }
-    throw new Error(msg);
+    throw new DaemonToolFailedError(msg, mayHaveDispatched(tool, msg, data));
   }
   return built.doc.data !== undefined ? built.doc.data : (built.doc.text ?? null);
 }
@@ -199,7 +236,7 @@ export function createDaemonFlowExecutor(
     extract: async ({ schema, target, scope }) => {
       const args: Record<string, unknown> = { schema };
       if (target !== undefined) {
-        args["scope"] = target.selector;
+        args["scope"] = countExpression(target.selector);
       } else if (scope !== undefined) {
         if (/^e\d+$/.test(scope)) args["ref"] = scope;
         else args["scope"] = scope;
@@ -216,7 +253,8 @@ export function createDaemonFlowExecutor(
       return raw;
     },
     readElementBag: async ({ target }): Promise<FlowElementBag> => {
-      const selector = target !== undefined ? target.selector : "body";
+      // The element `countLocator` counted, not the selector as written.
+      const selector = target !== undefined ? countExpression(target.selector) : "body";
       const raw = await invoke("extract", {
         schema: {
           type: "object",

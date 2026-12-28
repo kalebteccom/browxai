@@ -127,7 +127,15 @@ export async function launchDesktopApp(
     }
   }
   handle.guard.take("launch");
-  const app = await handle.driver.launch(identity);
+  // Recorded before the signer check below: a launch that fails it still
+  // started a process this session owns.
+  const settle = handle.launches?.begin();
+  let app: DesktopApp | undefined;
+  try {
+    app = await handle.driver.launch(identity);
+  } finally {
+    settle?.(app && { identity, app });
+  }
   // RFC 0025 P7/P8: Post-launch kernel-backed PID signer verification before
   // reporting success on a silent R4/R5 launch, so Launch Services picking an
   // unindexed impostor copy fails closed (kills nothing).
@@ -172,6 +180,7 @@ export async function quitDesktopApp(handle: DesktopSessionHandle, raw: string):
   if (verdict.kind === "refuse") throw refusalFrom(verdict.code, verdict.error, verdict.detail);
   handle.guard.take("launch");
   await handle.driver.quit(identity);
+  handle.launches?.forget(identity);
   log.info("desktop: quit", { engine: handle.engine, app: identity });
   return identity;
 }

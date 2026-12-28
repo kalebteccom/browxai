@@ -3,6 +3,7 @@
 // outcomes via `compareReexecution` alongside archive metadata, without ever
 // leaking `userAgent`.
 
+import { compareInputs, type ArchiveInputDiffEntry } from "./archive-diff-inputs.js";
 import type { ReplayArtifact } from "./artifact.js";
 import { compareReexecution, type ReexecutionDiffResult } from "./reexecute-diff.js";
 import { buildReexecutionPlan, type ReexecutionNetworkSummary } from "./reexecute-plan.js";
@@ -41,6 +42,7 @@ export interface ReplayArchiveDiffReport {
   readonly baseline: ReplayArchiveDiffSide;
   readonly candidate: ReplayArchiveDiffSide;
   readonly metadataDiff: ArchiveMetadataDiffEntry[];
+  readonly inputDiff: ArchiveInputDiffEntry[];
   readonly diff: ReexecutionDiffResult;
 }
 
@@ -188,12 +190,15 @@ export function diffReplayArchives(
   const metadataDiff = compareMetadata(baselineSide, candidateSide);
   const diff = compareReexecution(baselinePlan.baseline, candidatePlan.baseline);
 
+  const inputDiff = compareInputs(baselinePlan, candidatePlan);
+
   return {
     deterministic: diff.deterministic,
-    identical: diff.deterministic && metadataDiff.length === 0,
+    identical: diff.deterministic && metadataDiff.length === 0 && inputDiff.length === 0,
     baseline: baselineSide,
     candidate: candidateSide,
     metadataDiff,
+    inputDiff,
     diff,
   };
 }

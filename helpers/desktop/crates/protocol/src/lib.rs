@@ -127,6 +127,15 @@ pub struct IdentityParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct QuitParams {
+    pub identity: String,
+    /// Quit only this process. Absent: every instance of the identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PidParams {
     pub pid: u32,
 }

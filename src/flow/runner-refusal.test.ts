@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { DaemonPolicyRefusedError, DaemonTransportLostError } from "../cli/run-daemon.js";
+import {
+  DaemonPolicyRefusedError,
+  DaemonToolFailedError,
+  DaemonTransportLostError,
+} from "../cli/run-daemon.js";
 import { runFlow, type FlowStepExecutor } from "./runner.js";
 import type { FlowDocument } from "./schema.js";
 
@@ -52,6 +56,44 @@ describe("runFlow with a refused or unanswered step", () => {
       runFlow(doc, { executor: { evalJs } as unknown as FlowStepExecutor }),
     ).rejects.toMatchObject({ code: "step-execution-failed" });
     expect(evalJs).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("runFlow retry after a failed action", () => {
+  it("never re-sends one that may have been dispatched", async () => {
+    const exec = executor(new DaemonToolFailedError("A dialog was raised", true));
+    await expect(run(flow("retry"), exec)).rejects.toMatchObject({ code: "step-execution-failed" });
+    expect(exec.click).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-sends one that stopped before dispatch", async () => {
+    const exec = executor(new DaemonToolFailedError("disabled", false));
+    await expect(run(flow("retry"), exec)).rejects.toMatchObject({ attempts: 3 });
+    expect(exec.click).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("runFlow assert on a target that matches nothing", () => {
+  const doc = (expected: Record<string, unknown>): FlowDocument => ({
+    name: "absent-flow",
+    locators: { row: { selector: '[data-testid="row"]', onMiss: "warn" } },
+    steps: [{ id: "check_1", action: "assert", target: "$row", expect: expected }],
+  });
+  const absent = {
+    countLocator: async () => 0,
+    readElementBag: async () => ({ element: { displayText: "", value: null } }),
+  } as unknown as FlowStepExecutor;
+  const leaf = { kind: "notContains", key: "element.displayText", value: "Error" } as const;
+
+  it.each([
+    { predicate: leaf },
+    { predicate: { kind: "not", predicates: [{ ...leaf, kind: "contains" }] } },
+    { predicate: { kind: "notEquals", key: "element.value", value: "x" } },
+    { textIncludes: "" },
+  ])("fails %o", async (expected) => {
+    await expect(runFlow(doc(expected), { executor: absent })).rejects.toMatchObject({
+      code: "assertion-failed",
+    });
   });
 });
 

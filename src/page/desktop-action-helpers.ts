@@ -24,6 +24,7 @@ import {
   preflightDesktopInput,
   rectCenter,
   resolveDesktopElement,
+  screenToWindowCoords,
   verifyPointerPoint,
   windowCoordsToScreen,
   type ResolvedDesktopElement,
@@ -269,11 +270,16 @@ export async function runDesktopDrag(
   setLastPointer: (pt: NativePoint) => void,
 ): Promise<SubstrateDragResult> {
   const start = await resolvePointTarget(deps, args.from);
+  // Input goes out in screen units. The result reports points as `coords`.
+  const asCoords = async (at: { point: NativePoint; window: DesktopWindow }) =>
+    screenToWindowCoords(at.point, at.window, await deps.screen.pixelScale(at.window));
+  const from = await asCoords(start);
   if (args.preflight) {
     const hit = await deps.handle.driver.hitTest(start.point);
-    return { ok: true, preflight: { point: start.point, hit, resizeRisk: false } };
+    return { ok: true, preflight: { point: from, hit, resizeRisk: false } };
   }
   const end = await resolvePointTarget(deps, args.to);
+  const to = await asCoords(end);
   const steps = Math.min(Math.max(args.steps ?? 12, 1), 100);
   const inputTarget = await preflightDesktopInput(deps.handle, start.window, deps.env, {
     point: start.point,
@@ -305,7 +311,7 @@ export async function runDesktopDrag(
   await release().catch((err: unknown) => {
     throw stillHeldError(err, MOUSE_STILL_HELD);
   });
-  return { ok: true, from: start.point, to: end.point, steps };
+  return { ok: true, from, to, steps };
 }
 
 export async function runDesktopMouse(

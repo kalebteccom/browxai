@@ -1,7 +1,7 @@
 // Unit tests for native device log tailing (`NativeLogTail`, parsers, arg
 // builders, mask-before-cut, ring eviction, PID restart, and cleanup).
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   NativeLifecycle,
   NativeLogSource,
@@ -694,5 +694,121 @@ describe("NativeLogTail lazy lifecycle, ring cap, PID restart, and mask-before-c
 
     unsub();
     stopNativeDeviceLogs(handle);
+  });
+});
+
+describe("NativeLogTail wait for a new stream's first output", () => {
+  const HEADER = "--------- beginning of main";
+  const row = (text: string): string => `12-01 19:00:00.001  4242  4242 I App: ${text}`;
+  const getEgress = (): EgressSanitiser => new EgressSanitiser(null);
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function begin(): Promise<{
+    stream: FakeStream;
+    tail: NativeLogTail;
+    read: () => Promise<{ done: boolean; rows: string[] }>;
+  }> {
+    vi.useFakeTimers();
+    const stream = new FakeStream("pid:4242");
+    const tail = new NativeLogTail(
+      {
+        async resolveScope() {
+          return { kind: "ok", scopeKey: "pid:4242", start: async () => stream };
+        },
+        parseLine: parseLogcatLine,
+      },
+      getEgress,
+    );
+    const read = async (): Promise<{ done: boolean; rows: string[] }> => {
+      const state = { done: false, rows: [] as string[] };
+      void tail.read(10, getEgress).then((r) => {
+        state.done = true;
+        if (r.kind === "rows") state.rows = r.rows.map((x) => x.text);
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      return state;
+    };
+    return { stream, tail, read };
+  }
+
+  it("waits for a first line that takes over a second, then settles", async () => {
+    const { stream, tail, read } = await begin();
+    const res = await read();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(res.done).toBe(false);
+    stream.push(row("late"));
+    await vi.advanceTimersByTimeAsync(40);
+    expect(res).toEqual({ done: true, rows: ["App: late"] });
+    tail.stop();
+  });
+
+  it("gives rows that trail a header longer than the row debounce", async () => {
+    const { stream, tail, read } = await begin();
+    const res = await read();
+    stream.push(HEADER);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(res.done).toBe(false);
+    stream.push(row("after-header"));
+    await vi.advanceTimersByTimeAsync(40);
+    expect(res).toEqual({ done: true, rows: ["App: after-header"] });
+    tail.stop();
+  });
+
+  it("returns empty after a header with no rows, and after 2 s of silence", async () => {
+    const header = await begin();
+    const afterHeader = await header.read();
+    header.stream.push(HEADER);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(afterHeader).toEqual({ done: true, rows: [] });
+    header.tail.stop();
+
+    const quiet = await begin();
+    const silent = await quiet.read();
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(silent.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(silent).toEqual({ done: true, rows: [] });
+    // Only the first read of a stream waits.
+    const again = await quiet.read();
+    expect(again.done).toBe(true);
+    quiet.tail.stop();
+  });
+
+  it("bounds the burst of an app that never stops logging", async () => {
+    const { stream, tail, read } = await begin();
+    const res = await read();
+    for (let i = 0; i < 12; i++) {
+      stream.push(row(`n${i}`));
+      await vi.advanceTimersByTimeAsync(25);
+    }
+    expect(res.done).toBe(true);
+    tail.stop();
+  });
+
+  it("makes a read wait on a stream replay capture started, but not the subscribe", async () => {
+    const { stream, tail, read } = await begin();
+    // Resolves with no timer advanced.
+    await tail.subscribe(() => undefined, getEgress);
+    const res = await read();
+    expect(res.done).toBe(false);
+    stream.push(row("shared"));
+    await vi.advanceTimersByTimeAsync(40);
+    expect(res).toEqual({ done: true, rows: ["App: shared"] });
+    tail.stop();
+  });
+
+  it("returns at once when the stream closes or errors", async () => {
+    for (const end of ["close", "error"] as const) {
+      const { stream, tail, read } = await begin();
+      const res = await read();
+      if (end === "close") stream.close();
+      else stream.fail(new Error("adb gone"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(res.done, end).toBe(true);
+      tail.stop();
+    }
   });
 });

@@ -10,7 +10,7 @@
 // `createWritable()`-driven writes to the workspace.
 
 import type { BrowserContext } from "playwright-core";
-import { appendFileSync, existsSync, openSync, ftruncateSync, closeSync } from "node:fs";
+import { appendFileSync, existsSync, openSync, ftruncateSync, closeSync, statSync } from "node:fs";
 import { dirname, basename } from "node:path";
 import { boundPageCall } from "../util/deadline.js";
 import { capRecordText, textCutFor } from "../util/frame-cap.js";
@@ -50,6 +50,8 @@ export interface WritableTarget {
   path: string | null;
   truncated: boolean;
   closed: boolean;
+  /** Which `createWritable()` call the handle's state belongs to. */
+  writer?: number;
   /** Every byte the page has sent through `write` on this handle. It only
    *  grows, so truncating and rewriting cannot reset it. */
   bytesWritten: number;
@@ -107,6 +109,25 @@ class ShedWriteError extends Error {
     );
     this.name = "NotAllowedError";
   }
+}
+
+/** Thrown out of the write binding for a `write` or `truncate` on a writable
+ *  that a later `createWritable()` on the same handle replaced. */
+class ReplacedWritableError extends Error {
+  constructor() {
+    super("browxai: this writable was replaced by a later createWritable()");
+    this.name = "TypeError";
+  }
+}
+
+/** A new `createWritable()`: the next write starts the file over, or appends
+ *  when the page asked to keep the existing data. The handle's byte total and
+ *  its shed state carry over. */
+function openWritable(target: WritableTarget, writer: number, keep: boolean): void {
+  target.writer = writer;
+  target.closed = false;
+  target.truncated = keep && target.path !== null && existsSync(target.path);
+  target.fileBytes = target.truncated ? statSync(target.path!).size : 0;
 }
 
 /** Server-side wire-up. Installs:
@@ -247,14 +268,25 @@ export async function attachFsPickerPolicy(
               handleId?: string;
               op?: string;
               data?: string | null;
+              writer?: number;
             };
             const id = o.handleId;
             const op = o.op;
             if (!id || !op) return undefined;
             const target = handles.get(id);
             if (!target) return undefined;
-            if (target.shed && op !== "close" && op !== "abort") throw new ShedWriteError();
-            if (target.closed && op !== "close" && op !== "abort") return undefined;
+            const ends = op === "close" || op === "abort";
+            if (target.shed && !ends) throw new ShedWriteError();
+            const writer = o.writer ?? 0;
+            if (op === "open") {
+              openWritable(target, writer, o.data === "keep");
+              return undefined;
+            }
+            if (writer !== (target.writer ?? 0)) {
+              if (ends || op === "seek") return undefined;
+              throw new ReplacedWritableError();
+            }
+            if (target.closed && !ends) return undefined;
             if (target.path === null) {
               // Open-picker read-side; the page is writing back to a virtual
               // handle. Drop on the floor with a one-time warning so the page
@@ -355,7 +387,13 @@ export async function attachFsPickerPolicy(
                 return undefined;
             }
           } catch (err) {
-            if (err instanceof ShedWriteError || err instanceof FsPickerWriteRefused) throw err;
+            if (
+              err instanceof ShedWriteError ||
+              err instanceof FsPickerWriteRefused ||
+              err instanceof ReplacedWritableError
+            ) {
+              throw err;
+            }
             log.warn("session.fs-picker: write handler error", {
               error: err instanceof Error ? err.message : String(err),
             });

@@ -25,10 +25,14 @@ import { capConsoleText, type ConsoleMessage } from "./console.js";
 
 /** Maximum lines retained per native session ring buffer (matches console_read max). */
 export const NATIVE_LOG_RING_CAP = 500;
-/** Idle debounce after the first line arrives on a fresh stream start. */
+/** Idle debounce after a log row arrives on a fresh stream. */
 const DEFAULT_SETTLE_MS = 40;
-/** Hard ceiling on waiting for an initial burst on a newly spawned stream. */
-const DEFAULT_MAX_WAIT_MS = 250;
+/** Ceiling on waiting for a new stream's first log row. It covers starting the
+ *  child process on a slow host, so only a quiet app waits this long. */
+const DEFAULT_MAX_WAIT_MS = 2_000;
+/** Ceiling on collecting the burst once the first row is in, and the idle wait
+ *  after output that is not a row (a header line). */
+const DEFAULT_BURST_MS = 250;
 
 export type NativeLogReadResult =
   { kind: "rows"; rows: ConsoleMessage[] } | { kind: "refusal"; error: string; hint?: string };
@@ -39,6 +43,7 @@ export interface NativeLogTailOptions {
   cap?: number;
   settleMs?: number;
   maxWaitMs?: number;
+  burstMs?: number;
 }
 
 export class NativeLogTail {
@@ -46,6 +51,9 @@ export class NativeLogTail {
   private readonly cap: number;
   private readonly settleMs: number;
   private readonly maxWaitMs: number;
+  private readonly burstMs: number;
+  /** Settles when the current stream's first output is in. Readers await it. */
+  private burst: Promise<void> = Promise.resolve();
   private stream: NativeLogStream | null = null;
   private activeScopeKey: string | null = null;
   private activeAppKey: string | null = null;
@@ -58,7 +66,7 @@ export class NativeLogTail {
   } | null = null;
   private lastError: Error | null = null;
   private getEgress: () => EgressSanitiser;
-  private onActivity: (() => void) | null = null;
+  private onActivity: ((isRow: boolean) => void) | null = null;
   private onDone: (() => void) | null = null;
   private readonly listeners = new Set<NativeLogListener>();
   private hasReadConsumer = false;
@@ -72,6 +80,7 @@ export class NativeLogTail {
     this.cap = opts.cap ?? NATIVE_LOG_RING_CAP;
     this.settleMs = opts.settleMs ?? DEFAULT_SETTLE_MS;
     this.maxWaitMs = opts.maxWaitMs ?? DEFAULT_MAX_WAIT_MS;
+    this.burstMs = opts.burstMs ?? DEFAULT_BURST_MS;
   }
 
   async read(limit: number, getEgress: () => EgressSanitiser): Promise<NativeLogReadResult> {
@@ -160,13 +169,14 @@ export class NativeLogTail {
     const needsStart = !this.stream || this.streamClosed || this.activeScopeKey !== scopeKey;
     if (!needsStart) {
       if (appKey !== undefined) this.activeAppKey = appKey;
-      return null;
+      // Another caller, or replay capture, may have only just started it.
+      return this.firstOutput(waitBurst, false);
     }
     let startResult: NativeLogReadResult | null;
     if (this.pendingStart && this.pendingStart.scopeKey === scopeKey) {
       startResult = await this.pendingStart.promise;
     } else {
-      const promise = this.startScopedStream(scopeKey, appKey, start, waitBurst);
+      const promise = this.startScopedStream(scopeKey, appKey, start);
       const entry = { scopeKey, promise };
       this.pendingStart = entry;
       try {
@@ -175,8 +185,20 @@ export class NativeLogTail {
         if (this.pendingStart === entry) this.pendingStart = null;
       }
     }
-    if (startResult) return startResult;
-    return this.disposed ? this.closedRefusal() : null;
+    return startResult ?? this.firstOutput(waitBurst, true);
+  }
+
+  /** Waits, for a reader, until the current stream's first output is in. */
+  private async firstOutput(
+    wait: boolean,
+    newStream: boolean,
+  ): Promise<NativeLogReadResult | null> {
+    if (wait) await this.burst;
+    if (this.disposed) return this.closedRefusal();
+    if (wait && newStream && this.lastError && this.ring.length === 0) {
+      return { kind: "refusal", error: this.lastError.message };
+    }
+    return null;
   }
 
   stop(): void {
@@ -190,7 +212,6 @@ export class NativeLogTail {
     scopeKey: string,
     appKey: string | undefined,
     start: () => Promise<NativeLogStream>,
-    waitBurst: boolean,
   ): Promise<NativeLogReadResult | null> {
     this.stopStream();
     this.lastError = null;
@@ -216,22 +237,7 @@ export class NativeLogTail {
       return null;
     }
     this.attachStream(started, scopeKey, appKey);
-    if (waitBurst) await this.waitInitialBurst();
-    if (this.disposed) {
-      return {
-        kind: "refusal",
-        error: "native-log-closed: session closed while reading device logs.",
-      };
-    }
-    const startErr = this.currentError();
-    if (startErr && this.ring.length === 0) {
-      return { kind: "refusal", error: startErr.message };
-    }
     return null;
-  }
-
-  private currentError(): Error | null {
-    return this.lastError;
   }
 
   private attachStream(stream: NativeLogStream, scopeKey: string, appKey?: string): void {
@@ -240,10 +246,12 @@ export class NativeLogTail {
     this.activeScopeKey = scopeKey;
     if (appKey !== undefined) this.activeAppKey = appKey;
     this.streamClosed = false;
+    // Armed before the listeners: a stream replays buffered output on attach.
+    this.burst = this.waitInitialBurst();
     stream.onLine((raw) => {
       if (this.stream !== stream) return;
-      this.ingestRawLine(raw);
-      this.onActivity?.();
+      const isRow = this.ingestRawLine(raw);
+      this.onActivity?.(isRow);
     });
     stream.onError((err) => {
       if (this.stream !== stream) return;
@@ -257,9 +265,10 @@ export class NativeLogTail {
     });
   }
 
-  private ingestRawLine(rawLine: string): void {
+  /** Buffer one raw line. False when it is not a log row. */
+  private ingestRawLine(rawLine: string): boolean {
     const parsed = this.source.parseLine(rawLine, Date.now());
-    if (!parsed) return;
+    if (!parsed) return false;
     const sanitised = sanitizeUrlsInText(parsed.text);
     const egress = this.getEgress();
     const cut = egress.textCut();
@@ -284,29 +293,36 @@ export class NativeLogTail {
         }
       }
     }
+    return true;
   }
 
   private waitInitialBurst(): Promise<void> {
-    if (this.streamClosed || this.lastError) return Promise.resolve();
     return new Promise<void>((resolve) => {
-      let finished = false;
       let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      let burstTimer: ReturnType<typeof setTimeout> | null = null;
       const done = (): void => {
-        if (finished) return;
-        finished = true;
         clearTimeout(maxTimer);
+        if (burstTimer) clearTimeout(burstTimer);
         if (idleTimer) clearTimeout(idleTimer);
         this.onActivity = null;
         this.onDone = null;
         resolve();
       };
-      const maxTimer = setTimeout(done, this.maxWaitMs);
-      maxTimer.unref();
+      const after = (ms: number): ReturnType<typeof setTimeout> => {
+        const timer = setTimeout(done, ms);
+        timer.unref();
+        return timer;
+      };
+      const maxTimer = after(this.maxWaitMs);
       this.onDone = done;
-      this.onActivity = () => {
+      this.onActivity = (isRow) => {
+        if (isRow && !burstTimer) {
+          clearTimeout(maxTimer);
+          burstTimer = after(this.burstMs);
+        }
         if (idleTimer) clearTimeout(idleTimer);
-        idleTimer = setTimeout(done, this.settleMs);
-        idleTimer.unref();
+        // A header alone says the child is running, not that its rows are in.
+        idleTimer = after(burstTimer ? this.settleMs : this.burstMs);
       };
     });
   }

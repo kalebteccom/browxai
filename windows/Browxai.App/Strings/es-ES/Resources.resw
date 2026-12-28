@@ -4002,6 +4002,9 @@
   <data name="settings.desktopApps.liveLater" xml:space="preserve">
     <value>Guardado. Este cambio se aplicará la próxima vez que se inicie Browxai.</value>
   </data>
+  <data name="settings.desktopApps.blockNotLive" xml:space="preserve">
+    <value>El servicio de Browxai en ejecución aún no ha recibido este bloqueo. Se aplicará cuando el servicio vuelva a conectarse o a iniciarse.</value>
+  </data>
   <data name="settings.desktopApps.searchPlaceholder" xml:space="preserve">
     <value>Buscar</value>
   </data>

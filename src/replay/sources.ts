@@ -194,11 +194,17 @@ export function wsFrameEvent(
   ctx: SourceContext,
   frame: WsFrameSource,
   wallMs?: number,
+  /** Cut the payload to this many characters, after the path rules. */
+  maxPayload?: number,
 ): ReplayEvent<WsFramePayload> {
+  const body =
+    maxPayload === undefined
+      ? { payload: ctx.redact.payload(frame.payload) }
+      : ctx.redact.frame(frame.payload, maxPayload);
   return event(
     ctx,
     "ws/frame",
-    { ...frame, url: redactUrlForLog(frame.url), payload: ctx.redact.payload(frame.payload) },
+    { ...frame, url: redactUrlForLog(frame.url), ...body },
     wallMs ?? frame.ts,
   );
 }

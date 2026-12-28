@@ -100,6 +100,10 @@ export function renderFlowRunnerBody(
   lines.push(...renderInputResolver(inputsTypeName, flow.inputs));
   lines.push(...emitRuntimeHelpers(lowered));
   if (guardNavigation) lines.push(...emitNavigationGuard());
+  const imports = [
+    ...(guardNavigation ? NAVIGATION_GUARD_IMPORTS : []),
+    ...(lowered.usesRegexHelper ? ['import { createContext, Script } from "node:vm";'] : []),
+  ];
 
   const inputEntries = Object.entries(flow.inputs);
   const hasRequiredInput = inputEntries.some(([, spec]) => inputIsRequired(spec));
@@ -132,7 +136,7 @@ export function renderFlowRunnerBody(
     outputsTypeName,
     usesLocatorType: lowered.usesLocatorHelper || lowered.usesElementBagHelper,
     usesFailurePolicy,
-    imports: guardNavigation ? NAVIGATION_GUARD_IMPORTS : [],
+    imports,
   };
 }
 
@@ -335,6 +339,7 @@ export function compileFlowToTs(
   }
   header.push(
     "",
+    ...runner.imports,
     `import type { ${typeImports} } from "playwright-core";`,
     "",
     `export const REQUIRED_CAPABILITIES: readonly string[] = ${jsJson(prepared.derivedCapabilities)};`,

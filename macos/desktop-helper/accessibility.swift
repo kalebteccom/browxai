@@ -398,7 +398,16 @@ func reportedFrontmostPid() -> Int32? {
     return liveFrontmostPid() ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
 }
 
+/// The workspace's running apps change only when this thread's run loop runs,
+/// and the helper does not otherwise run it. Bounded, so it always returns.
+func refreshRunningApps() {
+    for _ in 0..<32 {
+        if !RunLoop.current.run(mode: .default, before: Date()) { return }
+    }
+}
+
 func listRunningApps() -> [WireApp] {
+    refreshRunningApps()
     let frontPid = reportedFrontmostPid()
     var out: [WireApp] = []
     for app in NSWorkspace.shared.runningApplications {

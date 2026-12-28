@@ -19,13 +19,13 @@ namespace Browxai.Core;
 /// </summary>
 public sealed class AppStrings
 {
-    public const int KeyCount = 1360;
+    public const int KeyCount = 1361;
 
     /// <summary>
     /// Maps each original catalog ID to its MakePRI-safe .resw &lt;data name="..."&gt; key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToReswKey =
-        new Dictionary<string, string>(1360, StringComparer.Ordinal)
+        new Dictionary<string, string>(1361, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor.install.node-too-old.title",
             ["doctor.install.node-too-old.body"] = "doctor.install.node-too-old.body",
@@ -1341,6 +1341,7 @@ public sealed class AppStrings
             ["settings.desktopApps.sealBroken.body"] = "settings.desktopApps.sealBroken.body",
             ["settings.desktopApps.sealBroken.button"] = "settings.desktopApps.sealBroken.button",
             ["settings.desktopApps.liveLater"] = "settings.desktopApps.liveLater",
+            ["settings.desktopApps.blockNotLive"] = "settings.desktopApps.blockNotLive",
             ["settings.desktopApps.searchPlaceholder"] = "settings.desktopApps.searchPlaceholder",
             ["settings.desktopApps.searchNoMatches"] = "settings.desktopApps.searchNoMatches",
             ["settings.desktopApps.saved"] = "settings.desktopApps.saved",
@@ -1393,7 +1394,7 @@ public sealed class AppStrings
     /// Maps each original catalog ID to its MRT Core ResourceLoader.GetString(...) forward-slash key.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CatalogToResourceLoaderKey =
-        new Dictionary<string, string>(1360, StringComparer.Ordinal)
+        new Dictionary<string, string>(1361, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "doctor/install/node-too-old/title",
             ["doctor.install.node-too-old.body"] = "doctor/install/node-too-old/body",
@@ -2709,6 +2710,7 @@ public sealed class AppStrings
             ["settings.desktopApps.sealBroken.body"] = "settings/desktopApps/sealBroken/body",
             ["settings.desktopApps.sealBroken.button"] = "settings/desktopApps/sealBroken/button",
             ["settings.desktopApps.liveLater"] = "settings/desktopApps/liveLater",
+            ["settings.desktopApps.blockNotLive"] = "settings/desktopApps/blockNotLive",
             ["settings.desktopApps.searchPlaceholder"] = "settings/desktopApps/searchPlaceholder",
             ["settings.desktopApps.searchNoMatches"] = "settings/desktopApps/searchNoMatches",
             ["settings.desktopApps.saved"] = "settings/desktopApps/saved",
@@ -2771,7 +2773,7 @@ public sealed class AppStrings
     /// Always matches windows/Browxai.App/Strings/en-US/Resources.resw 1:1.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> EnglishFallbackTable =
-        new Dictionary<string, string>(1360, StringComparer.Ordinal)
+        new Dictionary<string, string>(1361, StringComparer.Ordinal)
         {
             ["doctor.install.node-too-old.title"] = "Node is too old",
             ["doctor.install.node-too-old.body"] = "browxai needs Node 22 or later.",
@@ -4087,6 +4089,7 @@ public sealed class AppStrings
             ["settings.desktopApps.sealBroken.body"] = "Browxai couldn't verify your list of apps that open without asking. Blocked apps still apply.",
             ["settings.desktopApps.sealBroken.button"] = "Review",
             ["settings.desktopApps.liveLater"] = "Saved. This change takes effect the next time Browxai starts.",
+            ["settings.desktopApps.blockNotLive"] = "The running Browxai service has not received this block yet. It applies when the service next connects or starts.",
             ["settings.desktopApps.searchPlaceholder"] = "Search",
             ["settings.desktopApps.searchNoMatches"] = "No matching apps.",
             ["settings.desktopApps.saved"] = "Saved.",
