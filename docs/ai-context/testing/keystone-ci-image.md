@@ -26,4 +26,4 @@ pull when the tag is missing, so build the image before the `browser.yml` change
   change in the same commit. The same test fails when the Dockerfile's `PNPM_VERSION` default differs from `packageManager`.
 - Rebuild when the base image needs a security refresh. A move of `packageManager` needs no rebuild: `browser.yml` sets
   `COREPACK_HOME` to the host cache, so the shards use the pnpm that the `install` step put there.
-- The `browsers` step, `website-layout` and the other workflows keep `node:26-bookworm`.
+- The `browsers` step and the other workflows keep `node:26-bookworm`. `website-layout` reuses `browxai-ci:node26-pw<version>`.

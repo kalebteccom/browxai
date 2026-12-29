@@ -6,7 +6,7 @@
 // branch and can miss earlier commits in the same PR).
 //
 // Usage:
-//   node scripts/ci-affected.mjs needs <code|desktop|android-helper|website-layout> [...]
+//   node scripts/ci-affected.mjs needs <code|desktop|desktop-deps|android-helper|website-layout|github-workflows> [...]
 //     Exit 0: at least one requested bucket is needed (or fail-open triggered).
 //     Exit 1: none of the requested buckets are needed (safe to skip step).
 //     Exit 2: invalid CLI arguments (never treated as skip by callers).
@@ -72,6 +72,7 @@ export const CODE_TRIGGERED_NON_CODE_EXACT = Object.freeze(
     "CHANGELOG.md",
     "README.md",
     "AGENTS.md",
+    "THIRD_PARTY_NOTICES.md",
     "website/src/content/docs/getting-started.md",
     "website/src/content/docs/guides/troubleshooting.md",
     "website/public/_headers",
@@ -109,6 +110,7 @@ export function isCodeTriggeredNonCode(rawFile) {
   const p = normalizePath(rawFile);
   if (!p) return false;
   if (CODE_TRIGGERED_NON_CODE_EXACT.has(p)) return true;
+  if (/^packages\/plugins\/[^/]+\/README\.md$/.test(p)) return true;
   if (p.startsWith("website/scripts/")) return true;
   if (p.startsWith("website/plugins/")) return true;
   if (p.startsWith("website/src/styles/")) return true;
@@ -167,20 +169,24 @@ export function isDesktopDepsFile(rawFile) {
   const p = normalizePath(rawFile);
   if (!p) return false;
   if (/^helpers\/desktop\/(?:.*\/)?Cargo\.(?:toml|lock)$/.test(p)) return true;
-  if (p === "helpers/desktop/deny.toml") return true;
-  if (p === "helpers/desktop/.cargo/audit.toml") return true;
-  if (p === "helpers/desktop/rust-toolchain.toml") return true;
+  if (p.startsWith("helpers/desktop/.cargo/")) return true;
+  if (p === "helpers/desktop/deny.toml" || p === "helpers/desktop/.deny.toml") return true;
+  if (p === "helpers/desktop/rust-toolchain.toml" || p === "helpers/desktop/rust-toolchain") {
+    return true;
+  }
   if (p === ".woodpecker/desktop.yml") return true;
   return false;
 }
 
-/** GitHub Actions workflow, action, and Dependabot files scanned by zizmor. */
+/** GitHub Actions workflow, action, zizmor, and Dependabot files scanned by zizmor. */
 export function isGithubWorkflowFile(rawFile) {
   const p = normalizePath(rawFile);
   if (!p) return false;
   if (p.startsWith(".github/workflows/")) return true;
   if (p.startsWith(".github/actions/")) return true;
-  if (p === ".github/dependabot.yml") return true;
+  if (p === ".github/dependabot.yml" || p === ".github/dependabot.yaml") return true;
+  if (/^(?:\.github\/)?\.?zizmor\.ya?ml$/.test(p)) return true;
+  if (/(?:^|\/)action\.ya?ml$/.test(p)) return true;
   return false;
 }
 

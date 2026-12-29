@@ -490,8 +490,6 @@ describe("desktopAppVerdict: RFC 0025 P3 verdict table v2, permaban, expiry and 
       detail: { list: "person" },
     });
   });
-
-  it.todo("hides rememberable from live bundle signer inspection once P5 wires unsigned facts");
 });
 
 describe("SessionDesktopGuard", () => {

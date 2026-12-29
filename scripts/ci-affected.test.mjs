@@ -58,7 +58,9 @@ describe("classifyFiles", () => {
       expect(res.failOpen).toBe(true);
       expect(res.code).toBe(true);
       expect(res.desktop).toBe(true);
+      expect(res.desktopDeps).toBe(true);
       expect(res.websiteLayout).toBe(true);
+      expect(res.githubWorkflows).toBe(true);
       expect(res.docsOnly).toBe(false);
     }
   });
@@ -85,7 +87,9 @@ describe("classifyFiles", () => {
       expect(res.failOpen, file).toBe(true);
       expect(res.code, file).toBe(true);
       expect(res.desktop, file).toBe(true);
+      expect(res.desktopDeps, file).toBe(true);
       expect(res.websiteLayout, file).toBe(true);
+      expect(res.githubWorkflows, file).toBe(true);
     }
   });
 
@@ -131,6 +135,8 @@ describe("classifyFiles", () => {
       "CHANGELOG.md",
       "README.md",
       "AGENTS.md",
+      "THIRD_PARTY_NOTICES.md",
+      "packages/plugins/example/README.md",
       "website/src/content/docs/getting-started.md",
       "website/src/content/docs/guides/troubleshooting.md",
       "website/public/_headers",
@@ -225,8 +231,10 @@ describe("classifyFiles", () => {
       expect(res.failOpen, file).toBe(false);
       expect(res.code, file).toBe(false);
       expect(res.desktop, file).toBe(false);
+      expect(res.desktopDeps, file).toBe(false);
       expect(res.androidHelper, file).toBe(false);
       expect(res.websiteLayout, file).toBe(false);
+      expect(res.githubWorkflows, file).toBe(false);
       expect(res.docsOnly, file).toBe(false);
       expect(res.buckets, file).toEqual([]);
       expect(
@@ -440,8 +448,11 @@ describe("runCli", () => {
       "helpers/desktop/Cargo.lock",
       "helpers/desktop/crates/bin/Cargo.toml",
       "helpers/desktop/deny.toml",
+      "helpers/desktop/.deny.toml",
       "helpers/desktop/.cargo/audit.toml",
+      "helpers/desktop/.cargo/config.toml",
       "helpers/desktop/rust-toolchain.toml",
+      "helpers/desktop/rust-toolchain",
     ]) {
       const res = runCli(["needs", "desktop-deps"], { runGit: makeStubGit([file]) });
       expect(res.code, file).toBe(0);
@@ -458,11 +469,15 @@ describe("runCli", () => {
     }
   });
 
-  it("gates github-workflows on .github/workflows, .github/actions, and dependabot.yml", () => {
+  it("gates github-workflows on workflows, actions, zizmor config, and dependabot files", () => {
     for (const file of [
       ".github/workflows/release.yml",
       ".github/actions/setup/action.yml",
+      "sub/action.yml",
       ".github/dependabot.yml",
+      ".github/dependabot.yaml",
+      "zizmor.yml",
+      ".github/zizmor.yml",
     ]) {
       const res = runCli(["needs", "github-workflows"], { runGit: makeStubGit([file]) });
       expect(res.code, file).toBe(0);

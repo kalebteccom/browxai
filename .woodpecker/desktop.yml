@@ -3,9 +3,10 @@
 # Heavy commands go through scripts/gate-slot.sh. Exact image tags only.
 # No brace-style variable references (Woodpecker substitutes them before the shell runs).
 # AFFECTED CHECK: `check-affected` runs `node scripts/ci-affected.mjs needs desktop`
-# before `install`, `helper-build`, `helper-check-windows`, `helper-audit`, `helper-deny`
-# (rust images without node), and `keystone-linux`.
-# Non-desktop PRs exit 0 holding zero gate slots; git/base errors and infra files fail open.
+# and `needs desktop-deps` before `install`, `helper-build`, `helper-check-windows`,
+# `helper-audit`, `helper-deny` (rust images without node), and `keystone-linux`.
+# Non-desktop PRs exit 0 holding zero gate slots; non-dependency desktop PRs skip
+# `helper-audit` and `helper-deny`; git/base errors and infra files fail open.
 when:
   - event: push
     branch:
