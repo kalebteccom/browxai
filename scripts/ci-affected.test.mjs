@@ -185,8 +185,10 @@ describe("classifyFiles", () => {
       expect(res.failOpen, file).toBe(false);
       expect(res.code, file).toBe(true);
       expect(res.desktop, file).toBe(true);
+      expect(res.desktopDeps, file).toBe(false);
       expect(res.androidHelper, file).toBe(false);
       expect(res.websiteLayout, file).toBe(false);
+      expect(res.githubWorkflows, file).toBe(false);
     }
   });
 
@@ -430,5 +432,47 @@ describe("runCli", () => {
     });
     expect(skipHelper.code).toBe(1);
     expect(skipHelper.stdout).toContain("ci-affected: skip android-helper");
+  });
+
+  it("gates desktop-deps on Cargo/audit/deny/toolchain files without triggering on adapter or Rust src changes", () => {
+    for (const file of [
+      "helpers/desktop/Cargo.toml",
+      "helpers/desktop/Cargo.lock",
+      "helpers/desktop/crates/bin/Cargo.toml",
+      "helpers/desktop/deny.toml",
+      "helpers/desktop/.cargo/audit.toml",
+      "helpers/desktop/rust-toolchain.toml",
+    ]) {
+      const res = runCli(["needs", "desktop-deps"], { runGit: makeStubGit([file]) });
+      expect(res.code, file).toBe(0);
+      expect(res.stdout, file).toContain("ci-affected: run desktop-deps");
+    }
+
+    for (const file of [
+      "helpers/desktop/crates/bin/src/main.rs",
+      "src/engine/adapters/desktop/connect-linux.ts",
+    ]) {
+      const res = runCli(["needs", "desktop-deps"], { runGit: makeStubGit([file]) });
+      expect(res.code, file).toBe(1);
+      expect(res.stdout, file).toContain("ci-affected: skip desktop-deps");
+    }
+  });
+
+  it("gates github-workflows on .github/workflows, .github/actions, and dependabot.yml", () => {
+    for (const file of [
+      ".github/workflows/release.yml",
+      ".github/actions/setup/action.yml",
+      ".github/dependabot.yml",
+    ]) {
+      const res = runCli(["needs", "github-workflows"], { runGit: makeStubGit([file]) });
+      expect(res.code, file).toBe(0);
+      expect(res.stdout, file).toContain("ci-affected: run github-workflows");
+    }
+
+    const skip = runCli(["needs", "github-workflows"], {
+      runGit: makeStubGit(["src/page/actions.ts"]),
+    });
+    expect(skip.code).toBe(1);
+    expect(skip.stdout).toContain("ci-affected: skip github-workflows");
   });
 });

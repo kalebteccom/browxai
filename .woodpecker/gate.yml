@@ -48,6 +48,7 @@ steps:
     name: static-1
     depends_on: [install]
     commands:
+      - rc=0; node scripts/ci-affected.mjs needs code || rc=$?; if [ "$rc" -eq 1 ]; then exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
       - corepack enable
       - &bundle-loop |
         BUNDLE_LOOP='failed=""
@@ -98,6 +99,7 @@ steps:
     image: node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
     depends_on: [install]
     commands:
+      - rc=0; node scripts/ci-affected.mjs needs code || rc=$?; if [ "$rc" -eq 1 ]; then exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
       - command -v corepack >/dev/null || npm install --global corepack
       - corepack enable
       # The build, the package audit and the examples check run in one private copy of the workspace (scripts/gate-private-tree.sh), so dist/ and packages/plugins/*/dist never appear in the checkout the other steps read.
@@ -174,6 +176,7 @@ steps:
       - /home/gitops/cache/browxai/tools:/tools
       - /srv/trackxai-gate-locks:/srv/trackxai-gate-locks
     commands:
+      - rc=0; node scripts/ci-affected.mjs needs github-workflows || rc=$?; if [ "$rc" -eq 1 ]; then exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
       - |
         set -eu
         ASSET=zizmor-x86_64-unknown-linux-gnu.tar.gz
