@@ -48,6 +48,7 @@ jobs:
   # file at the tagged commit, and that commit can drop this job.
   check-tag:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
@@ -73,7 +74,8 @@ jobs:
 
   build:
     needs: check-tag
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
     strategy:
@@ -161,7 +163,8 @@ jobs:
   # Each of them recomputes it from its own download.
   reproducibility:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -199,7 +202,8 @@ jobs:
   # `contents: read` and hands the file to `create-release`.
   sbom:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -227,6 +231,7 @@ jobs:
   create-release:
     needs: [reproducibility, sbom]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     environment: release
     permissions:
       contents: write # action-gh-release creates the Release and attaches sbom.cdx.json
@@ -259,7 +264,8 @@ jobs:
 
   publish:
     needs: [build, reproducibility]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     environment: release
     permissions:
       id-token: write # mints the OIDC token npm trusted publishing exchanges
@@ -338,7 +344,8 @@ jobs:
   # RELEASING.md "Workspace plugin publishing").
   publish-plugins:
     needs: [build, reproducibility]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     environment: release
     permissions:
       id-token: write # mints the OIDC token npm trusted publishing exchanges
@@ -415,6 +422,7 @@ jobs:
     needs: [build, reproducibility]
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     permissions:
       contents: read
     strategy:
@@ -480,6 +488,7 @@ jobs:
     needs: build-linux-artifact
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -519,6 +528,7 @@ jobs:
     needs: [publish, create-release, build-linux-artifact, stage-linux-installer]
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     environment: release
     permissions:
       contents: read
@@ -591,6 +601,7 @@ jobs:
     needs: attest-linux-release
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     environment: release
     permissions:
       contents: write # attaches the files to the tag's GitHub Release

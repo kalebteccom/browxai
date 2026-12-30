@@ -77,13 +77,12 @@ steps:
   # Layout check of the built docs site (centering, overflow, 44 px tap targets, flat surfaces, transitions) in Chromium. Builds the site itself (about 20 s), serves website/dist on loopback and exits 1 on any hit outside scripts/check-layout-allow.json. It queues behind the shards when the agent is full.
   - <<: *step
     name: website-layout
-    image: node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
+    # Reuse the prebuilt keystone CI image on the same browser-runner host: Node 26, corepack, pnpm, and Chromium OS libraries are already baked in, avoiding repeated corepack install and install-deps apt fetches.
+    image: browxai-ci:node26-pw1.65.1
     depends_on: [browsers]
     commands:
       - rc=0; node scripts/ci-affected.mjs needs website-layout || rc=$?; if [ "$rc" -eq 1 ]; then exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-      - command -v corepack >/dev/null || npm install --global corepack
       - corepack enable
-      - bash scripts/gate-slot.sh pnpm exec playwright-core install-deps chromium
       - bash scripts/gate-slot.sh pnpm docs:build
       - node scripts/design-audit/serve.mjs website/dist 4411 > /tmp/website-layout-server.log 2>&1 &
       - for i in $(seq 1 30); do curl --silent --fail --output /dev/null http://127.0.0.1:4411/ && break; sleep 1; done

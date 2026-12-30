@@ -43,19 +43,28 @@ describe("keystone CI image", () => {
     expect(packageManager).toBe(`pnpm@${arg}`);
   });
 
-  it("uses that image tag, and only that tag, for the shard steps", () => {
+  it("uses that image tag, and only that tag, for the shard and website-layout steps", () => {
     const tags = [...workflow.matchAll(/^\s*image: browxai-ci:node26-pw(\S+)$/gm)].map((m) => m[1]);
-    expect(tags).toEqual([pin]);
+    expect(tags).toEqual([pin, pin]);
     expect(shardAnchor()).toContain(`image: browxai-ci:node26-pw${pin}`);
   });
 
-  it("installs no OS libraries in the shard steps", () => {
+  it("installs no OS libraries in the shard or website-layout steps", () => {
     const commands = shardAnchor()
       .split("\n")
       .filter((line) => !line.trim().startsWith("#"))
       .join("\n");
     expect(commands).not.toContain("install-deps");
     expect(commands).not.toContain("apt-get");
+    const layoutStart = workflow.indexOf("name: website-layout");
+    expect(layoutStart).toBeGreaterThan(-1);
+    const layoutCommands = workflow
+      .slice(layoutStart)
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("#"))
+      .join("\n");
+    expect(layoutCommands).not.toContain("install-deps");
+    expect(layoutCommands).not.toContain("apt-get");
   });
 
   it("builds the image from a node 26 base with the three browsers' libraries", () => {

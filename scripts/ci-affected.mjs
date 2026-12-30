@@ -6,7 +6,7 @@
 // branch and can miss earlier commits in the same PR).
 //
 // Usage:
-//   node scripts/ci-affected.mjs needs <code|desktop|android-helper|website-layout> [...]
+//   node scripts/ci-affected.mjs needs <code|desktop|desktop-deps|android-helper|website-layout|github-workflows> [...]
 //     Exit 0: at least one requested bucket is needed (or fail-open triggered).
 //     Exit 1: none of the requested buckets are needed (safe to skip step).
 //     Exit 2: invalid CLI arguments (never treated as skip by callers).
@@ -14,15 +14,19 @@
 //     Prints JSON classification to stdout and exits 0.
 //
 // Buckets:
-//   code            unit tests, browser keystones. Any file that is not
-//                   docs/website/markdown (isNonCodeFile) and not a macOS app
-//                   source (isMacosAppSource) sets it.
-//   desktop         desktop helper builds and keystones (isDesktopFile). macOS
-//                   app sources do not set it; other macos/ paths do.
+//   code              unit tests, browser keystones, static-1, package-contents.
+//                     Any file that is not docs/website/markdown (isNonCodeFile)
+//                     and not a macOS app source (isMacosAppSource) sets it.
+//   desktop           desktop helper builds and keystones (isDesktopFile). macOS
+//                     app sources do not set it; other macos/ paths do.
+//   desktop-deps      Cargo dependency/audit/deny checks for helpers/desktop
+//                     (isDesktopDepsFile). Daily live RustSec checks stay in
+//                     advisory-check.yml.
 // macOS app sources (isMacosAppSource) set no bucket, so a PR touching only
 // them skips every `needs` check.
-//   android-helper  helpers/android build (isAndroidHelperFile).
-//   website-layout  docs site build and layout audit (isWebsiteLayoutFile).
+//   android-helper    helpers/android build (isAndroidHelperFile).
+//   website-layout    docs site build and layout audit (isWebsiteLayoutFile).
+//   github-workflows  GitHub Actions and Dependabot static analysis (zizmor).
 // Infra files (isInfraFile, including scripts/macos/**) fail open and set all.
 
 import { execFileSync } from "node:child_process";
@@ -30,7 +34,14 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const VALID_BUCKETS = Object.freeze(["code", "desktop", "android-helper", "website-layout"]);
+export const VALID_BUCKETS = Object.freeze([
+  "code",
+  "desktop",
+  "desktop-deps",
+  "android-helper",
+  "website-layout",
+  "github-workflows",
+]);
 
 const GIT_TIMEOUT_MS = 15_000;
 const BASE_REF = "origin/main";
@@ -61,6 +72,7 @@ export const CODE_TRIGGERED_NON_CODE_EXACT = Object.freeze(
     "CHANGELOG.md",
     "README.md",
     "AGENTS.md",
+    "THIRD_PARTY_NOTICES.md",
     "website/src/content/docs/getting-started.md",
     "website/src/content/docs/guides/troubleshooting.md",
     "website/public/_headers",
@@ -98,6 +110,7 @@ export function isCodeTriggeredNonCode(rawFile) {
   const p = normalizePath(rawFile);
   if (!p) return false;
   if (CODE_TRIGGERED_NON_CODE_EXACT.has(p)) return true;
+  if (/^packages\/plugins\/[^/]+\/README\.md$/.test(p)) return true;
   if (p.startsWith("website/scripts/")) return true;
   if (p.startsWith("website/plugins/")) return true;
   if (p.startsWith("website/src/styles/")) return true;
@@ -151,6 +164,32 @@ export function isDesktopFile(rawFile) {
   return false;
 }
 
+/** Desktop helper Cargo manifest, lockfile, audit/deny policy, and toolchain paths. */
+export function isDesktopDepsFile(rawFile) {
+  const p = normalizePath(rawFile);
+  if (!p) return false;
+  if (/^helpers\/desktop\/(?:.*\/)?Cargo\.(?:toml|lock)$/.test(p)) return true;
+  if (p.startsWith("helpers/desktop/.cargo/")) return true;
+  if (p === "helpers/desktop/deny.toml" || p === "helpers/desktop/.deny.toml") return true;
+  if (p === "helpers/desktop/rust-toolchain.toml" || p === "helpers/desktop/rust-toolchain") {
+    return true;
+  }
+  if (p === ".woodpecker/desktop.yml") return true;
+  return false;
+}
+
+/** GitHub Actions workflow, action, zizmor, and Dependabot files scanned by zizmor. */
+export function isGithubWorkflowFile(rawFile) {
+  const p = normalizePath(rawFile);
+  if (!p) return false;
+  if (p.startsWith(".github/workflows/")) return true;
+  if (p.startsWith(".github/actions/")) return true;
+  if (p === ".github/dependabot.yml" || p === ".github/dependabot.yaml") return true;
+  if (/^(?:\.github\/)?\.?zizmor\.ya?ml$/.test(p)) return true;
+  if (/(?:^|\/)action\.ya?ml$/.test(p)) return true;
+  return false;
+}
+
 /** Android multi-touch helper source, build script, and workflow paths. */
 export function isAndroidHelperFile(rawFile) {
   const p = normalizePath(rawFile);
@@ -177,8 +216,10 @@ function makeFailOpen(reason, files = []) {
     reason,
     code: true,
     desktop: true,
+    desktopDeps: true,
     androidHelper: true,
     websiteLayout: true,
+    githubWorkflows: true,
     docsOnly: false,
     siteOnly: false,
     buckets: [...VALID_BUCKETS],
@@ -204,14 +245,18 @@ export function classifyFiles(rawFiles) {
 
   let code = false;
   let desktop = false;
+  let desktopDeps = false;
   let androidHelper = false;
   let websiteLayout = false;
+  let githubWorkflows = false;
 
   for (const file of files) {
     if (!isNonCodeFile(file) && !isMacosAppSource(file)) code = true;
     if (isDesktopFile(file)) desktop = true;
+    if (isDesktopDepsFile(file)) desktopDeps = true;
     if (isAndroidHelperFile(file)) androidHelper = true;
     if (isWebsiteLayoutFile(file)) websiteLayout = true;
+    if (isGithubWorkflowFile(file)) githubWorkflows = true;
   }
 
   const docsOnly = files.every(isNonCodeFile);
@@ -219,16 +264,20 @@ export function classifyFiles(rawFiles) {
   const buckets = [];
   if (code) buckets.push("code");
   if (desktop) buckets.push("desktop");
+  if (desktopDeps) buckets.push("desktop-deps");
   if (androidHelper) buckets.push("android-helper");
   if (websiteLayout) buckets.push("website-layout");
+  if (githubWorkflows) buckets.push("github-workflows");
 
   return {
     failOpen: false,
     reason: null,
     code,
     desktop,
+    desktopDeps,
     androidHelper,
     websiteLayout,
+    githubWorkflows,
     docsOnly,
     siteOnly,
     buckets,
@@ -327,8 +376,10 @@ export function needsAnyBucket(result, requested) {
   for (const bucket of requested) {
     if (bucket === "code" && result.code) return true;
     if (bucket === "desktop" && result.desktop) return true;
+    if (bucket === "desktop-deps" && result.desktopDeps) return true;
     if (bucket === "android-helper" && result.androidHelper) return true;
     if (bucket === "website-layout" && result.websiteLayout) return true;
+    if (bucket === "github-workflows" && result.githubWorkflows) return true;
   }
   return false;
 }

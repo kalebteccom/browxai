@@ -3,9 +3,10 @@
 # Heavy commands go through scripts/gate-slot.sh. Exact image tags only.
 # No brace-style variable references (Woodpecker substitutes them before the shell runs).
 # AFFECTED CHECK: `check-affected` runs `node scripts/ci-affected.mjs needs desktop`
-# before `install`, `helper-build`, `helper-check-windows`, `helper-audit`, `helper-deny`
-# (rust images without node), and `keystone-linux`.
-# Non-desktop PRs exit 0 holding zero gate slots; git/base errors and infra files fail open.
+# and `needs desktop-deps` before `install`, `helper-build`, `helper-check-windows`,
+# `helper-audit`, `helper-deny` (rust images without node), and `keystone-linux`.
+# Non-desktop PRs exit 0 holding zero gate slots; non-dependency desktop PRs skip
+# `helper-audit` and `helper-deny`; git/base errors and infra files fail open.
 when:
   - event: push
     branch:
@@ -15,8 +16,9 @@ steps:
     image: node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63
     depends_on: []
     commands:
-      - rm -f .ci-skip-desktop
+      - rm -f .ci-skip-desktop .ci-skip-desktop-deps
       - rc=0; node scripts/ci-affected.mjs needs desktop || rc=$?; if [ "$rc" -eq 1 ]; then touch .ci-skip-desktop; exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+      - rc=0; node scripts/ci-affected.mjs needs desktop-deps || rc=$?; if [ "$rc" -eq 1 ]; then touch .ci-skip-desktop-deps; exit 0; fi; if [ "$rc" -ne 0 ]; then exit "$rc"; fi
 
   - name: install
     image: node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63
@@ -76,7 +78,7 @@ steps:
     environment:
       CARGO_HOME: /cargo-cache
     commands:
-      - 'if [ -f .ci-skip-desktop ]; then echo "ci-affected: skip desktop"; exit 0; fi'
+      - 'if [ -f .ci-skip-desktop ] || [ -f .ci-skip-desktop-deps ]; then echo "ci-affected: skip desktop-deps"; exit 0; fi'
       - >-
         bash scripts/gate-slot.sh bash -c
         'set -e; export PATH="/cargo-cache/bin:$PATH";
@@ -94,7 +96,7 @@ steps:
     environment:
       CARGO_HOME: /cargo-cache
     commands:
-      - 'if [ -f .ci-skip-desktop ]; then echo "ci-affected: skip desktop"; exit 0; fi'
+      - 'if [ -f .ci-skip-desktop ] || [ -f .ci-skip-desktop-deps ]; then echo "ci-affected: skip desktop-deps"; exit 0; fi'
       - >-
         bash scripts/gate-slot.sh bash -c
         'set -e; export PATH="/cargo-cache/bin:$PATH";
