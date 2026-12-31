@@ -109,6 +109,9 @@ export interface HostDeps {
   asTarget: ToolHost["asTarget"];
   /** Override app-context detection for capability hints. Defaults to `isRunningInMacosApp()`. */
   runningInApp?: boolean;
+  /** False when an initialized MCP host has no interactive channel for DevTools
+   *  confirm tickets (no TTY stderr; browxai does not yet implement `elicitInput`). */
+  hasInteractiveConfirmHost?: () => boolean;
 }
 
 export interface RegisterToolDef<S extends z.ZodRawShape = Record<string, never>> {
@@ -296,7 +299,13 @@ export function createWrappedToolHandlers<S extends z.ZodRawShape = Record<strin
         try {
           const precheck = def.byobPrecheck;
           const refused = held
-            ? await holdAttached(name, args, hold, precheck && ((e) => precheck(args, e)))
+            ? await holdAttached(
+                name,
+                args,
+                hold,
+                precheck && ((e) => precheck(args, e)),
+                ctx.signal,
+              )
             : null;
           if (refused) return refused;
           const out = await handler(args, ctx);

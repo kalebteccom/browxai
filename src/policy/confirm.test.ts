@@ -10,7 +10,7 @@ import {
   type ConfirmContext,
 } from "./confirm.js";
 import { resolveOriginPolicy, type OriginPolicy } from "./origin.js";
-import { BrowxBridge } from "../helper/bridge.js";
+import { BrowxBridge, HUMAN_CANCELLED } from "../helper/bridge.js";
 import { addLogMask, clearLogMasks, log } from "../util/logging.js";
 import { SecretRegistry } from "../util/secrets.js";
 
@@ -731,5 +731,163 @@ describe("confirmNativeSecretType: a blind secret fill into a native password fi
     expect(d.reason).toMatch(/^native_secret_type: /);
     expect(d.reason).toContain("no human channel");
     expect(approvals.list().every((g) => g.uses === 0)).toBe(true);
+  });
+});
+
+describe("confirm hooks — non-interactive MCP host and cancel signal", () => {
+  function mockBridge(over: Record<string, unknown> = {}) {
+    const awaitSignal = vi.fn(async () => ({ name: "respond", data: { value: true } }));
+    const bridge = {
+      humanChannelAvailable: () => true,
+      newTicket: () => "abc123",
+      answerHint: (s: string) => s,
+      awaitSignal,
+      ...over,
+    };
+    return { bridge: bridge as unknown as BrowxBridge, awaitSignal };
+  }
+
+  it("fails closed without calling awaitSignal for an initialized non-interactive MCP host (byob_action)", async () => {
+    const { bridge, awaitSignal } = mockBridge({ usesOperatorChannel: () => false });
+    const d = await confirmByobAction(
+      "click",
+      ctx({ bridge, hasInteractiveConfirmHost: () => false }),
+    );
+    expect(d.ok).toBe(false);
+    expect(d.asked).toBe(false);
+    expect(d.reason).toContain("operator-channel");
+    expect(d.reason).toContain("BROWX_CONFIRM_REQUIRED");
+    expect(d.reason).toContain("approve_actions");
+    expect(d.reason).toContain('"byob_action"');
+    expect(awaitSignal).not.toHaveBeenCalled();
+  });
+
+  it("fails closed without suggesting approve_actions for navigate_off_allowlist or removing person-only hooks", async () => {
+    const { bridge, awaitSignal } = mockBridge({ usesOperatorChannel: () => false });
+    const nav = await confirmNavigation(
+      "https://off.example/",
+      ctx({
+        bridge,
+        isByob: false,
+        policy: resolveOriginPolicy({ BROWX_ALLOWED_ORIGINS: "https://on.example" }),
+        hasInteractiveConfirmHost: () => false,
+      }),
+    );
+    expect(nav.ok).toBe(false);
+    expect(nav.asked).toBe(false);
+    expect(nav.reason).toContain("operator-channel");
+    expect(nav.reason).toContain('"navigate_off_allowlist"');
+    expect(nav.reason).not.toContain("approve_actions");
+
+    const device = await confirmNativeDeviceApp(
+      "app_launch",
+      "com.bank.app",
+      "not on BROWX_IOS_DEVICE_APPS",
+      ctx({
+        hooks: new Set(["native_device_app"]),
+        bridge,
+        isByob: false,
+        hasInteractiveConfirmHost: () => false,
+      }),
+    );
+    expect(device.ok).toBe(false);
+    expect(device.asked).toBe(false);
+    expect(device.reason).toContain(
+      "Enable operator-channel (Browxai app or daemon) to approve this action.",
+    );
+    expect(device.reason).not.toContain("DevTools");
+    expect(device.reason).not.toContain("BROWX_CONFIRM_REQUIRED");
+    expect(device.reason).not.toContain("approve_actions");
+    expect(awaitSignal).not.toHaveBeenCalled();
+  });
+
+  it("still calls awaitSignal when operator-channel is enabled on a non-interactive host", async () => {
+    const { bridge, awaitSignal } = mockBridge({ usesOperatorChannel: () => true });
+    const d = await confirmByobAction(
+      "click",
+      ctx({ bridge, hasInteractiveConfirmHost: () => false }),
+    );
+    expect(d).toEqual({ ok: true, reason: "human-approved", asked: true });
+    expect(awaitSignal).toHaveBeenCalledOnce();
+  });
+
+  it("still calls awaitSignal when hasInteractiveConfirmHost is undefined (in-process callers)", async () => {
+    const { bridge, awaitSignal } = mockBridge();
+    const d = await confirmByobAction("click", ctx({ bridge }));
+    expect(d).toEqual({ ok: true, reason: "human-approved", asked: true });
+    expect(awaitSignal).toHaveBeenCalledOnce();
+    expect(awaitSignal.mock.calls[0]).toHaveLength(4);
+  });
+
+  it("works with a mock bridge that omits usesOperatorChannel and operatorConnected", async () => {
+    const { bridge, awaitSignal } = mockBridge();
+    const d = await confirmByobAction(
+      "click",
+      ctx({ bridge, hasInteractiveConfirmHost: () => false }),
+    );
+    expect(d.ok).toBe(false);
+    expect(d.asked).toBe(false);
+    expect(awaitSignal).not.toHaveBeenCalled();
+  });
+
+  it("threads AbortSignal to awaitSignal for confirmByobAction, confirmNavigation, and confirmLanding", async () => {
+    const { bridge, awaitSignal } = mockBridge();
+    const ac = new AbortController();
+    const policy = resolveOriginPolicy({ BROWX_ALLOWED_ORIGINS: "https://on.example" });
+
+    await confirmByobAction("click", ctx({ bridge }), ac.signal);
+    expect(awaitSignal.mock.calls[0]).toHaveLength(5);
+    expect((awaitSignal.mock.calls[0] as unknown[])[4]).toEqual({ signal: ac.signal });
+
+    await confirmNavigation(
+      "https://off.example/",
+      ctx({ bridge, isByob: false, policy }),
+      ac.signal,
+    );
+    expect((awaitSignal.mock.calls[1] as unknown[])[4]).toEqual({ signal: ac.signal });
+
+    await confirmLanding(
+      "https://on.example/",
+      "https://off.example/landed",
+      ctx({ bridge, isByob: false, policy }),
+      ac.signal,
+    );
+    expect((awaitSignal.mock.calls[2] as unknown[])[4]).toEqual({ signal: ac.signal });
+  });
+
+  it("returns a human-cancelled decision instead of timed out when AbortSignal fires", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const { bridge } = mockBridge({
+      awaitSignal: vi.fn(async () => {
+        throw new Error(`${HUMAN_CANCELLED}: the call was cancelled before a person answered`);
+      }),
+    });
+    const d = await confirmByobAction("click", ctx({ bridge }), ac.signal);
+    expect(d.ok).toBe(false);
+    expect(d.asked).toBe(true);
+    expect(d.reason).toContain(HUMAN_CANCELLED);
+    expect(d.reason).not.toContain("timed out");
+  });
+
+  it("returns human-cancelled when a real BrowxBridge wait is aborted mid-flight", async () => {
+    const ac = new AbortController();
+    const ask = vi.fn(
+      (_req: unknown, signal?: AbortSignal) =>
+        new Promise<never>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        }),
+    );
+    const bridge = new BrowxBridge({
+      operator: { ask, close: () => undefined },
+      sessionId: "cancel-test",
+    });
+    const pending = confirmByobAction("click", ctx({ bridge }), ac.signal);
+    ac.abort();
+    const d = await pending;
+    expect(d.ok).toBe(false);
+    expect(d.asked).toBe(true);
+    expect(d.reason).toContain(HUMAN_CANCELLED);
+    expect(d.reason).not.toContain("timed out");
   });
 });

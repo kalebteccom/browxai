@@ -120,9 +120,11 @@ describe("chromium engine — channel resolution", () => {
 describe("chromium engine — automation switch", () => {
   afterEach(() => {
     delete process.env.BROWX_AUTOMATION_SWITCH;
+    vi.unstubAllEnvs();
   });
 
   it("drops --enable-automation on the persistent and ephemeral launches", async () => {
+    vi.stubEnv("CI", "1");
     expect((await capturePersistentOptions({})).ignoreDefaultArgs).toEqual(["--enable-automation"]);
     expect((await captureEphemeralLaunchOptions({})).ignoreDefaultArgs).toEqual([
       "--enable-automation",
@@ -137,9 +139,42 @@ describe("chromium engine — automation switch", () => {
   });
 
   it("keeps Playwright's default switch for BROWX_AUTOMATION_SWITCH=1", async () => {
+    vi.stubEnv("CI", "1");
     process.env.BROWX_AUTOMATION_SWITCH = "1";
     expect(await capturePersistentOptions({})).not.toHaveProperty("ignoreDefaultArgs");
     expect(await captureEphemeralLaunchOptions({})).not.toHaveProperty("ignoreDefaultArgs");
+  });
+});
+
+describe("chromium engine — mock keychain flag", () => {
+  afterEach(() => {
+    delete process.env.BROWX_AUTOMATION_SWITCH;
+    vi.unstubAllEnvs();
+  });
+
+  it("drops --use-mock-keychain only on headed persistent installed-channel macOS launches outside CI", async () => {
+    vi.stubEnv("CI", "");
+    const persistent = await capturePersistentOptions({ headless: false });
+    expect(persistent.ignoreDefaultArgs).toEqual(
+      process.platform === "darwin"
+        ? ["--enable-automation", "--use-mock-keychain"]
+        : ["--enable-automation"],
+    );
+
+    expect((await capturePersistentOptions({ headless: true })).ignoreDefaultArgs).toEqual([
+      "--enable-automation",
+    ]);
+    expect(
+      (await capturePersistentOptions({ headless: false, channel: "chromium" })).ignoreDefaultArgs,
+    ).toEqual(["--enable-automation"]);
+    expect((await captureEphemeralLaunchOptions({ headless: false })).ignoreDefaultArgs).toEqual([
+      "--enable-automation",
+    ]);
+
+    vi.stubEnv("CI", "1");
+    expect((await capturePersistentOptions({ headless: false })).ignoreDefaultArgs).toEqual([
+      "--enable-automation",
+    ]);
   });
 });
 

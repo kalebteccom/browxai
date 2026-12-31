@@ -69,7 +69,7 @@ export function registerActionCoreTools(
       // hold asks a human to approve it.
       byobPrecheck: ({ url }, e) => requestedUrlRefusal(host, "navigate", e, url),
     },
-    async ({ url, mode, maxResultTokens, timeoutMs, session }) => {
+    async ({ url, mode, maxResultTokens, timeoutMs, session }, { signal } = {}) => {
       const g = host.gateCheck("navigate");
       if (g) return g;
       const e = await host.entryFor(session);
@@ -81,7 +81,7 @@ export function registerActionCoreTools(
       if (eg) return eg;
       const refused = requestedUrlRefusal(host, "navigate", e, url);
       if (refused) return refused;
-      const decision = await confirmNavigation(url, host.confirmCtxFor(e));
+      const decision = await confirmNavigation(url, host.confirmCtxFor(e), signal);
       if (!decision.ok) return host.denyContent("navigate", decision);
       // After the origin rules: this check looks the hostname up, and the DNS
       // query itself carries the name out, so a held URL must not reach it.
@@ -98,7 +98,16 @@ export function registerActionCoreTools(
       });
       // A redirect can land on a scheme or an origin the policy holds, so the
       // final URL goes through the same checks as the requested one.
-      const held = await checkLanding(host, "navigate", e, url, result.navigation, td.ms, started);
+      const held = await checkLanding(
+        host,
+        "navigate",
+        e,
+        url,
+        result.navigation,
+        td.ms,
+        started,
+        signal,
+      );
       return held ?? host.asActionResultText(Promise.resolve(result));
     },
   );

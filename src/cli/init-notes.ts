@@ -39,6 +39,7 @@ export function nextSteps(platform: NodeJS.Platform, workspace: string, browxDir
     `  3) to sign in by hand once, run \`BROWX_WORKSPACE=${ws} browxai chrome login\`. The \`browxai\` entry reuses that login\n` +
     `  4) to attach to a Chrome you start yourself (BYOB, bring your own browser), run \`BROWX_WORKSPACE=${ws} browxai chrome start\`, then use \`browxai-attached\`.\n` +
     `     That entry's env sets ${capabilitiesLine}; without byob-attach every attach is refused.\n` +
+    `     Actions on \`browxai-attached\` hold on \`byob_action\` by default until approved via operator-channel, \`approve_actions\` (with \`self-approval\`), or removing \`byob_action\` from \`BROWX_CONFIRM_REQUIRED\`.\n` +
     `  5) run \`browxai doctor\` if a session fails to open\n\n` +
     `Keep BROWX_WORKSPACE=${ws} on every \`browxai chrome\` command. The entries above use it, and a Chrome started without it uses ~/.browxai/profile, which is a different profile.\n`
   );

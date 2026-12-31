@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   automationSwitchOptions,
+  chromiumIgnoreDefaultArgsOptions,
   isBundledChannel,
   isChannelNotInstalled,
   LaunchChannelRefusal,
   launchWithChannelPlan,
+  MOCK_KEYCHAIN_FLAG,
   planChromiumChannel,
 } from "./chromium-launch-posture.js";
 import { playwrightInstallCommand } from "../util/playwright-version.js";
@@ -202,5 +204,139 @@ describe("automationSwitchOptions", () => {
     },
   ])("$label", ({ env, expected }) => {
     expect(automationSwitchOptions(env)).toEqual(expected);
+  });
+});
+
+describe("chromiumIgnoreDefaultArgsOptions", () => {
+  it.each([
+    {
+      label: "darwin persistent installed chrome headed outside CI drops both flags",
+      ctx: {
+        mode: "persistent" as const,
+        channel: "chrome",
+        headless: false,
+        platform: "darwin" as const,
+        env: {},
+      },
+      expected: { ignoreDefaultArgs: ["--enable-automation", MOCK_KEYCHAIN_FLAG] },
+    },
+    {
+      label: "darwin persistent with BROWX_AUTOMATION_SWITCH=1 drops only --use-mock-keychain",
+      ctx: {
+        mode: "persistent" as const,
+        channel: "chrome",
+        headless: false,
+        platform: "darwin" as const,
+        env: { BROWX_AUTOMATION_SWITCH: "1" },
+      },
+      expected: { ignoreDefaultArgs: [MOCK_KEYCHAIN_FLAG] },
+    },
+    {
+      label: "darwin persistent headless keeps --use-mock-keychain",
+      ctx: {
+        mode: "persistent" as const,
+        channel: "chrome",
+        headless: true,
+        platform: "darwin" as const,
+        env: {},
+      },
+      expected: { ignoreDefaultArgs: ["--enable-automation"] },
+    },
+    {
+      label:
+        "darwin persistent omitted headless (Playwright default true) keeps --use-mock-keychain",
+      ctx: { mode: "persistent" as const, channel: "chrome", platform: "darwin" as const, env: {} },
+      expected: { ignoreDefaultArgs: ["--enable-automation"] },
+    },
+    {
+      label: "darwin persistent CI=1 keeps --use-mock-keychain",
+      ctx: {
+        mode: "persistent" as const,
+        channel: "chrome",
+        headless: false,
+        platform: "darwin" as const,
+        env: { CI: "1" },
+      },
+      expected: { ignoreDefaultArgs: ["--enable-automation"] },
+    },
+    {
+      label: "darwin persistent CI=true keeps --use-mock-keychain",
+      ctx: {
+        mode: "persistent" as const,
+        channel: "chrome",
+        headless: false,
+        platform: "darwin" as const,
+        env: { CI: "true" },
+      },
+      expected: { ignoreDefaultArgs: ["--enable-automation"] },
+    },
+    {
+      label: "darwin persistent CI=0 drops --use-mock-keychain",
+      ctx: {
+        mode: "persistent" as const,
+        channel: "chrome",
+        headless: false,
+        platform: "darwin" as const,
+        env: { CI: "0" },
+      },
+      expected: { ignoreDefaultArgs: ["--enable-automation", MOCK_KEYCHAIN_FLAG] },
+    },
+    {
+      label: "darwin persistent CI=false drops --use-mock-keychain",
+      ctx: {
+        mode: "persistent" as const,
+        channel: "chrome",
+        headless: false,
+        platform: "darwin" as const,
+        env: { CI: "false" },
+      },
+      expected: { ignoreDefaultArgs: ["--enable-automation", MOCK_KEYCHAIN_FLAG] },
+    },
+    {
+      label: "darwin persistent bundled chromium (no channel) keeps --use-mock-keychain",
+      ctx: {
+        mode: "persistent" as const,
+        channel: undefined,
+        headless: false,
+        platform: "darwin" as const,
+        env: {},
+      },
+      expected: { ignoreDefaultArgs: ["--enable-automation"] },
+    },
+    {
+      label: "darwin ephemeral installed chrome headed keeps --use-mock-keychain",
+      ctx: {
+        mode: "ephemeral" as const,
+        channel: "chrome",
+        headless: false,
+        platform: "darwin" as const,
+        env: {},
+      },
+      expected: { ignoreDefaultArgs: ["--enable-automation"] },
+    },
+    {
+      label: "linux persistent installed chrome headed keeps Playwright default",
+      ctx: {
+        mode: "persistent" as const,
+        channel: "chrome",
+        headless: false,
+        platform: "linux" as const,
+        env: {},
+      },
+      expected: { ignoreDefaultArgs: ["--enable-automation"] },
+    },
+    {
+      label: "win32 persistent installed chrome headed keeps Playwright default",
+      ctx: {
+        mode: "persistent" as const,
+        channel: "chrome",
+        headless: false,
+        platform: "win32" as const,
+        env: {},
+      },
+      expected: { ignoreDefaultArgs: ["--enable-automation"] },
+    },
+  ])("$label", ({ ctx, expected }) => {
+    expect(chromiumIgnoreDefaultArgsOptions(ctx)).toEqual(expected);
   });
 });

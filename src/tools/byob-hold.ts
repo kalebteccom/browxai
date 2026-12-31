@@ -69,6 +69,7 @@ export async function holdAttached(
   args: unknown,
   deps: ByobHoldDeps,
   precheck?: (e: SessionEntry) => ToolResponse | null,
+  signal?: AbortSignal,
 ): Promise<ToolResponse | null> {
   if (!deps.armed) return null;
   const e = await deps.entryFor(sessionArg(args));
@@ -76,6 +77,6 @@ export async function holdAttached(
   if (!ctx.isByob) return null;
   const refused = deps.engineGate(toolName, e) ?? precheck?.(e) ?? null;
   if (refused) return refused;
-  const decision = await confirmByobAction(toolName, ctx);
+  const decision = await confirmByobAction(toolName, ctx, signal);
   return decision.ok ? null : deps.denyContent(toolName, decision);
 }

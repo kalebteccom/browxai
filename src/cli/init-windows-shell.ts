@@ -94,6 +94,7 @@ export function formatWindowsNextSteps(opts: {
     `     PowerShell: ${start.ps}\n` +
     cmdLine(start.cmd) +
     `     Then use \`browxai-attached\`. That entry's env sets ${opts.capabilitiesLine}; without byob-attach every attach is refused.\n` +
+    `     Actions on \`browxai-attached\` hold on \`byob_action\` by default until approved via operator-channel, \`approve_actions\` (with \`self-approval\`), or removing \`byob_action\` from \`BROWX_CONFIRM_REQUIRED\`.\n` +
     `  5) run \`browxai doctor\` if a session fails to open\n\n` +
     (percentNote ? `${percentNote}\n\n` : "") +
     `Keep BROWX_WORKSPACE set on every \`browxai chrome\` command (PowerShell: \`${psSet}\`${keepCmd}). ` +
