@@ -134,6 +134,16 @@ describe("resolvePmCommand", () => {
 });
 
 describe("sanitizedPmEnv (SC-05)", () => {
+  it("makes pnpm delete the copy of a removed package, and sets nothing for npm", () => {
+    const base = { NPM_CONFIG_MODULES_CACHE_MAX_AGE: "10080" };
+    const keys = ["npm_config_modules_cache_max_age", "pnpm_config_modules_cache_max_age"];
+    const pnpm = sanitizedPmEnv(base, "pnpm");
+    expect(keys.map((k) => pnpm[k])).toEqual(["0", "0"]);
+    expect(pnpm.NPM_CONFIG_MODULES_CACHE_MAX_AGE).toBeUndefined();
+    const npm = sanitizedPmEnv({}, "npm");
+    expect(keys.some((k) => k in npm)).toBe(false);
+  });
+
   it("strips ignore_scripts case variants and NODE_OPTIONS and forces ignore_scripts=true", () => {
     const env = sanitizedPmEnv({
       PATH: "/usr/bin",

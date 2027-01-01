@@ -3,7 +3,7 @@
 // installed package, so a new hash at an unchanged version is an edit nobody
 // installed. It is kept out of the lock until the operator passes ACCEPT_CHANGED_FLAG.
 
-import { lstatSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isValidNpmPackageName } from "../util/npm-package-name.js";
 import { isSameOrWithinPath } from "../util/win32-fs.js";
@@ -19,31 +19,66 @@ export const ACCEPT_CHANGED_FLAG = "--accept-changed";
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Packages on disk before the package manager ran: the content hash by name, `""`
- *  for one that cannot be hashed, null for one that was not there. */
-export type InstalledBefore = ReadonlyMap<string, string | null>;
+/** The copies of each package on disk before the package manager ran: the content
+ *  hash by real path, `""` for a copy that cannot be hashed. pnpm keeps copies that
+ *  nothing links to in `.pnpm`, and can link one again without fetching it. Null when
+ *  the copies could not be listed. */
+export type InstalledBefore = ReadonlyMap<string, ReadonlyMap<string, string> | null>;
 
-export function installedBefore(paths: PluginPaths, names: readonly string[]): InstalledBefore {
-  const found = new Map<string, string | null>();
-  for (const name of names) {
-    if (!isValidNpmPackageName(name) || name.startsWith("-")) continue;
-    const pkgRoot = join(paths.nodeModulesDir, name);
-    try {
-      lstatSync(pkgRoot);
-      found.set(name, sha256OfPackage(pkgRoot));
-    } catch (e) {
-      found.set(name, (e as NodeJS.ErrnoException).code === "ENOENT" ? null : "");
-    }
+const isAbsent = (e: unknown): boolean =>
+  ["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "");
+
+/** The directories that can hold a copy: `node_modules` and each one in `.pnpm`. */
+function copyDirs(paths: PluginPaths): string[] | null {
+  const store = join(paths.nodeModulesDir, ".pnpm");
+  try {
+    const inStore = readdirSync(store).map((d) => join(store, d, "node_modules"));
+    return [paths.nodeModulesDir, ...inStore];
+  } catch (e) {
+    return isAbsent(e) ? [paths.nodeModulesDir] : null;
   }
-  return found;
 }
 
-/** True when this run of the package manager wrote the package: it was not there, or
- *  its contents changed. The manager leaves a package it takes for installed alone,
- *  and its lockfile then says nothing about the files. */
-function writtenByManager(before: InstalledBefore, entry: LockEntry): boolean {
-  const old = before.get(entry.name);
-  return old === null || (old !== undefined && old !== "" && old !== entry.contentSha256);
+function copiesOf(dirs: readonly string[], name: string): Map<string, string> | null {
+  const copies = new Map<string, string>();
+  for (const dir of dirs) {
+    try {
+      const real = realpathSync(join(dir, name));
+      if (!copies.has(real)) copies.set(real, sha256OfPackage(real));
+    } catch (e) {
+      if (!isAbsent(e)) return null;
+    }
+  }
+  return copies;
+}
+
+export function installedBefore(paths: PluginPaths, names: readonly string[]): InstalledBefore {
+  const dirs = copyDirs(paths);
+  return new Map(
+    names
+      .filter((name) => isValidNpmPackageName(name) && !name.startsWith("-"))
+      .map((name) => [name, dirs && copiesOf(dirs, name)]),
+  );
+}
+
+/** True when this run of the package manager wrote the files: the copy that is
+ *  installed now was not on disk, or its contents changed. The manager leaves a copy
+ *  it takes for installed alone, and its lockfile then says nothing about the files.
+ *  False for a copy outside the places `installedBefore` looked in. */
+function writtenByManager(paths: PluginPaths, before: InstalledBefore, entry: LockEntry): boolean {
+  const copies = before.get(entry.name);
+  if (!copies) return false;
+  try {
+    const root = realpathSync(paths.nodeModulesDir);
+    const real = realpathSync(join(root, entry.name));
+    if (real !== join(root, entry.name) && !isSameOrWithinPath(real, join(root, ".pnpm"))) {
+      return false;
+    }
+    const old = copies.get(real);
+    return old === undefined || (old !== "" && old !== entry.contentSha256);
+  } catch {
+    return false;
+  }
 }
 
 /** Pin entry for `plugins-lock.json`: the installed version and content hash, with no
@@ -143,7 +178,7 @@ function withRegistryIntegrity(
   const { name, version } = entry;
   const integrity = readRegistryIntegrity(paths.installDir, name, version, opts.activePm);
   if (!integrity) return entry;
-  if (writtenByManager(opts.before, entry)) return { ...entry, integrity };
+  if (writtenByManager(paths, opts.before, entry)) return { ...entry, integrity };
   process.stderr.write(
     `browxai plugin: ${name} was already installed, so it is pinned without its registry integrity. ` +
       `To record it, run \`browxai plugin remove ${name}\` and install it again.\n`,

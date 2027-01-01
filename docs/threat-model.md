@@ -1524,9 +1524,10 @@ and what the operator is told. They do not contain a plugin that runs.
   tier. Removing the plugin and installing it again replaces its files with the
   registry's. Accepting changed contents with `--accept-changed` drops the integrity,
   and a later `sync`, `upgrade` or `install` of the same contents does not bring it
-  back. An integrity is recorded only when the package manager wrote the files in
-  that run, so a deleted lock or a version edited by hand does not bring it back
-  either. browxai 0.37.0 and older kept the integrity of contents accepted with
+  back. An integrity is recorded only when the copy the package manager installed was
+  not on disk before that run or changed during it, so a deleted lock or a version
+  edited by hand does not bring it back either. pnpm runs with
+  `modules-cache-max-age=0`, so removing a plugin also deletes its copy in `.pnpm`. browxai 0.37.0 and older kept the integrity of contents accepted with
   `--accept-changed`. Their lock does not say which those were, so such a plugin
   keeps its `kalebtec` tier after an upgrade until it is removed and installed
   again. A lock file that exists and cannot be read as version 1 stops every plugin
@@ -2042,8 +2043,9 @@ written by Playwright with the default umask. Windows has no POSIX mode bits, an
 writes there are unchanged. `set_config` also refuses an origin or confirm hook
 the next start could not parse. A `config.json` browxai cannot
 parse fails the server start, so corrupting the file cannot drop saved
-restrictions. So does one owned by anyone but this user, root or the owner of
-the workspace folder. `set_config` writes only a file this user owns.
+restrictions. So does one owned by another user. Root may own it, and a server
+that runs as root also reads one owned by the owner of the workspace folder, as in
+a container over a volume of the host user. `set_config` writes only a file this user owns.
 
 **Saved logins can be encrypted at rest.** File modes keep other local users out,
 not a backup, a synced folder, a stolen disk or a support bundle. When the

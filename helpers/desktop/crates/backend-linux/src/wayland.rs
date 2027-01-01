@@ -1469,10 +1469,14 @@ mod tests {
         slot.with_input(|| Ok(MockPortal::default_ok()), |c| c.ensure_session())
             .unwrap();
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = slot.client.lock().unwrap();
-            panic!("poison");
+            slot.with_input(
+                || unreachable!("the client is connected"),
+                |_| -> HelperResult<()> {
+                    slot.set_stopped(true);
+                    panic!("the call fails");
+                },
+            )
         }));
-        slot.set_stopped(true);
         let Err(poisoned) = slot.client.lock() else {
             panic!("the lock is poisoned");
         };

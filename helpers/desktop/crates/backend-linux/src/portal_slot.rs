@@ -52,11 +52,9 @@ impl<T: PortalTransport> PortalSlot<T> {
         connect: impl FnOnce() -> HelperResult<T>,
         f: impl FnOnce(&mut WaylandPortalClient<T>) -> HelperResult<R>,
     ) -> HelperResult<R> {
-        let result = self.run(connect, f);
-        if self.is_stopped_after_release() {
-            self.close_if_free();
-        }
-        result
+        // Dropped after `run` released the client, also when `f` panics.
+        let _close = CloseAfterStop(self);
+        self.run(connect, f)
     }
 
     /// `with` for a call that sends input. Stop is checked while the client is held,
@@ -105,6 +103,16 @@ impl<T: PortalTransport> PortalSlot<T> {
         };
         if let Some(client) = guard.as_mut() {
             client.close();
+        }
+    }
+}
+
+struct CloseAfterStop<'a, T: PortalTransport>(&'a PortalSlot<T>);
+
+impl<T: PortalTransport> Drop for CloseAfterStop<'_, T> {
+    fn drop(&mut self) {
+        if self.0.is_stopped_after_release() {
+            self.0.close_if_free();
         }
     }
 }

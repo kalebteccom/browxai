@@ -158,24 +158,24 @@ describe("ConfigStore precedence", () => {
     expect(() => new ConfigStore(dir, {})).toThrow(/larger than/);
   });
 
-  it("accepts a file of this user, root or the owner of the workspace folder", () => {
+  it("accepts a file of this user or root, and of the folder owner when it runs as root", () => {
     expect(configOwnerAccepted(501, 501, 501)).toBe(true);
     expect(configOwnerAccepted(0, 501, 501)).toBe(true);
     expect(configOwnerAccepted(1000, 1000, 0)).toBe(true);
     expect(configOwnerAccepted(1000, 0, 0)).toBe(false);
     expect(configOwnerAccepted(502, 501, 501)).toBe(false);
+    expect(configOwnerAccepted(502, 502, 501)).toBe(false);
     expect(configOwnerAccepted(502, 501, undefined)).toBe(true);
   });
 
   it.skipIf(process.platform === "win32")(
-    "starts on the saved file when the process runs as another user than the workspace owner",
+    "starts on the saved file when the server runs as root over another user's workspace",
     () => {
       writeFileSync(
         join(dir, "config.json"),
         JSON.stringify({ user: { blockedOrigins: ["https://blocked.example"] } }),
       );
-      const uid = statSync(dir).uid;
-      const getuid = vi.spyOn(process, "getuid").mockReturnValue(uid + 1);
+      const getuid = vi.spyOn(process, "getuid").mockReturnValue(0);
       try {
         expect(new ConfigStore(dir, {}).resolve().blockedOrigins).toEqual([
           "https://blocked.example",

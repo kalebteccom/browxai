@@ -80,7 +80,7 @@ impl HelperError {
         )
     }
 
-    /// This refusal with the count of characters typed before it. One that
+    /// This refusal with the count of code units typed before it. One that
     /// already carries a count, such as `focus_moved`, is returned as it is.
     pub fn with_sent(mut self, sent: usize) -> Self {
         let extra = self.extra.get_or_insert_with(Map::new);
@@ -90,7 +90,7 @@ impl HelperError {
         extra.insert("sent".to_string(), Value::from(sent));
         if sent > 0 {
             self.message
-                .push_str(&format!(" {sent} characters were typed before that."));
+                .push_str(&format!(" {sent} code units were typed before that."));
         }
         self
     }

@@ -4,7 +4,15 @@
 // sets `manager.fetch`.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runPlugin } from "./cli.js";
@@ -223,6 +231,31 @@ describe("the integrity of a package the manager did not write", () => {
       }
     },
   );
+
+  it("stays absent when pnpm links a copy it kept in its virtual store", async () => {
+    await accepted();
+    const kept = join(root, "plugins/node_modules/.pnpm", `${NAME}@1.0.0`, "node_modules", NAME);
+    mkdirSync(join(kept, ".."), { recursive: true });
+    renameSync(pkgRoot, kept);
+    rmSync(join(root, "plugins-lock.json"));
+    manager.fetch = () => symlinkSync(kept, pkgRoot, "junction");
+    expect(await runPlugin(["install", NAME])).toBe(0);
+    expect(entry()?.contentSha256).toBe(sha256OfPackage(kept));
+    expect(entry()?.integrity).toBeUndefined();
+  });
+
+  it("is recorded when pnpm fetches a new copy into its virtual store", async () => {
+    const dir = join(root, "plugins/node_modules/.pnpm", `${NAME}@1.0.0`, "node_modules");
+    manager.fetch = () => {
+      writePackage("1.0.0", "export function register(){}");
+      writeManagerLock();
+      mkdirSync(dir, { recursive: true });
+      renameSync(pkgRoot, join(dir, NAME));
+      symlinkSync(join(dir, NAME), pkgRoot, "junction");
+    };
+    expect(await runPlugin(["install", NAME])).toBe(0);
+    expect(entry()?.integrity).toBe(INTEGRITY);
+  });
 
   it("is recorded when an upgrade fetches a new version", async () => {
     await accepted();

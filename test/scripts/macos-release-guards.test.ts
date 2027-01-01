@@ -146,7 +146,7 @@ describe.skipIf(process.platform === "win32")("scripts/macos/verify-app.sh entit
   function keysWith(codesign: string, ...args: string[]): { status: number; out: string } {
     const dir = mkdtempSync(join(tmpdir(), "browxai-verify-app-"));
     try {
-      const stubs = { codesign, plutil: `printf '{\n  "a.key" => true\n}\n'` };
+      const stubs = { codesign, plutil: `cat >/dev/null; printf '{\n  "a.key" => true\n}\n'` };
       for (const [name, body] of Object.entries(stubs)) {
         writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
         chmodSync(join(dir, name), 0o755);

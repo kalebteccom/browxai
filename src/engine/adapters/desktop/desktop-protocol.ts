@@ -125,7 +125,7 @@ export interface RpcRequest<M extends DesktopMethod = DesktopMethod> {
 }
 
 /** `data.code` carries the refusal code; `data` may carry more fields, such as
- *  `sent` on `desktop-focus-moved`. */
+ *  `sent` on a refusal part way through typing. */
 export interface RpcErrorObject {
   code: number;
   message: string;

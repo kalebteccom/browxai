@@ -358,9 +358,9 @@ export class SecretRegistry {
    *  Object keys are masked like strings. A number is replaced by the string
    *  `"<NAME>"` when its decimal digits contain a registered value made only of
    *  digits, or when it equals a registered value read as a number (12345 for
-   *  `012345`). Both need a value of at least `DIGIT_VALUE_MIN_LENGTH` digits;
-   *  shorter ones would match ordinary counts and sizes. Other leaves pass
-   *  through. Returns a new object — the input is not mutated.
+   *  `012345`). Both need a value of at least `DIGIT_VALUE_MIN_LENGTH` digits, the
+   *  second also `SIGNIFICANT_DIGITS_MIN` after any leading zeros; shorter ones
+   *  would match ordinary counts and sizes. Other leaves pass through. Returns a new object — the input is not mutated.
    *
    *  There is no depth cap, and there must not be one. A cap here is not a
    *  safety bound, it is a leak: the previous `depth > 8` guard returned the
@@ -571,6 +571,9 @@ export class SecretRegistry {
 /** Fewest digits of a registered value `applyMaskDeep` looks for in a number. */
 const DIGIT_VALUE_MIN_LENGTH = 6;
 
+/** Fewest digits of such a value after its leading zeros: `000200` equals every 200. */
+const SIGNIFICANT_DIGITS_MIN = 4;
+
 /** Above this length, only the raw literal form is registered so a huge secret
  *  cannot trigger 25x multi-MB memory amplification during form expansion. */
 const MAX_ENCODED_EXPAND_LEN = 64 * 1024;
@@ -581,7 +584,7 @@ interface NumericValue {
   number: number;
   /** The value as an exact integer, when it is written as one. */
   integer?: bigint;
-  /** True with at least `DIGIT_VALUE_MIN_LENGTH` digits, leading zeros included. */
+  /** True when it has enough digits for `applyMaskDeep` to compare numbers with it. */
   long: boolean;
   /** How a JSON document can write `number` without an exponent. */
   spellings: string[];
@@ -603,10 +606,13 @@ function readAsNumber(value: string): Omit<NumericValue, "name"> | undefined {
   const digits = plain.replaceAll(",", "");
   const number = Number(digits);
   if (!Number.isFinite(number)) return undefined;
+  const shown = digits.replace(/e.*$/i, "").replace(/\D/g, "");
   return {
     number,
     ...(/^[+-]?\d+$/.test(digits) ? { integer: BigInt(digits) } : {}),
-    long: digits.replace(/e.*$/i, "").replace(/\D/g, "").length >= DIGIT_VALUE_MIN_LENGTH,
+    long:
+      shown.length >= DIGIT_VALUE_MIN_LENGTH &&
+      shown.replace(/^0+/, "").length >= SIGNIFICANT_DIGITS_MIN,
     spellings: [String(number), digits],
   };
 }

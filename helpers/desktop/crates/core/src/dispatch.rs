@@ -388,7 +388,7 @@ mod tests {
         assert_eq!(sent(&partial), 32);
         assert!(partial
             .message
-            .ends_with("32 characters were typed before that."));
+            .ends_with("32 code units were typed before that."));
         let none = HelperError::secure_field().with_sent(0);
         assert_eq!(sent(&none), 0);
         assert_eq!(none.message, HelperError::secure_field().message);

@@ -182,20 +182,30 @@ function hasControlChar(value: string): boolean {
 
 const IGNORE_SCRIPTS_ENV_RE = /^(?:npm|pnpm)_config_ignore_scripts$/i;
 const NODE_OPTIONS_ENV_RE = /^node_options$/i;
+const MODULES_CACHE_ENV_RE = /^(?:npm|pnpm)_config_modules_cache_max_age$/i;
 
 /** Build a sanitized child env for package manager execution: strips case
  *  variants of `npm_config_ignore_scripts` / `pnpm_config_ignore_scripts` and
- *  `NODE_OPTIONS`, then forces both `ignore_scripts` vars to `"true"`. */
+ *  `NODE_OPTIONS`, then forces both `ignore_scripts` vars to `"true"`. pnpm keeps a
+ *  removed package in `.pnpm` for seven days and links that copy on the next install.
+ *  A cache age of 0 makes it delete the copy, so a reinstall fetches the files. npm has
+ *  no such option and warns about it, so only pnpm gets it. */
 export function sanitizedPmEnv(
   baseEnv: Readonly<Record<string, string | undefined>> = process.env,
+  pm?: PackageManager,
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(baseEnv)) {
     if (IGNORE_SCRIPTS_ENV_RE.test(k) || NODE_OPTIONS_ENV_RE.test(k)) continue;
+    if (pm === "pnpm" && MODULES_CACHE_ENV_RE.test(k)) continue;
     env[k] = v;
   }
   env.npm_config_ignore_scripts = "true";
   env.pnpm_config_ignore_scripts = "true";
+  if (pm === "pnpm") {
+    env.npm_config_modules_cache_max_age = "0";
+    env.pnpm_config_modules_cache_max_age = "0";
+  }
   return env;
 }
 
@@ -283,7 +293,7 @@ export async function runPm(paths: PluginPaths, op: PmOperation, target?: string
       stdio: "inherit",
       // Lifecycle scripts stay off for every operation via both `--ignore-scripts`
       // and sanitized env vars that both npm and pnpm honour.
-      env: sanitizedPmEnv(process.env),
+      env: sanitizedPmEnv(process.env, pm),
       ...(process.platform === "win32" ? { windowsHide: true } : {}),
       ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });

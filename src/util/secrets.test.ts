@@ -533,7 +533,8 @@ describe("SecretRegistry.applyMaskDeep — recursive object/array masking", () =
     r.register({ name: "PRICE", value: "1.50" });
     r.register({ name: "PIN", value: "00042" });
     r.register({ name: "POWER", value: "1e100" });
-    const input = { a: 1.5, b: 42, c: 42n, d: 1e100 };
+    r.register({ name: "ZEROS", value: "000200" });
+    const input = { a: 1.5, b: 42, c: 42n, d: 1e100, e: 200, f: 200n };
     expect(r.applyMaskDeep(input)).toEqual(input);
   });
 
