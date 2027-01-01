@@ -136,12 +136,11 @@ const TOOL_REASON: Readonly<Record<string, string>> = {
     "(refuse-pending). Route-level `delayMs` approximations still work cross-engine.",
   set_user_agent:
     "Playwright has no live user-agent setter off Chromium (the current path uses " +
-    "CDP `Network.setUserAgentOverride`). Bake the UA at session creation instead: " +
-    '`open_session({ device: { userAgent: "…" } })`. Live BiDi UA override ' +
-    "(`emulation.setUserAgentOverride`) arrives with the stock-Firefox BiDi lane.",
+    "CDP `Network.setUserAgentOverride`). On Playwright browser engines, bake the UA at " +
+    'session creation instead: `open_session({ device: { userAgent: "…" } })`.',
   pdf_save:
-    "Playwright `page.pdf()` is Headless-Chromium-only and throws on Firefox " +
-    "(`browsingContext.print` over BiDi is the eventual path). Open a chromium session to print.",
+    "Playwright `page.pdf()` is Headless-Chromium-only and throws on non-Chromium engines " +
+    "(no CDP `Page.printToPDF`). Open a chromium session to print.",
   set_locale:
     "Live locale override uses CDP `Emulation.setLocaleOverride`. Bake it at session " +
     "creation (`open_session({ locale })`) or use a chromium session for mid-session override.",

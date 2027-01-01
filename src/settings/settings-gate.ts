@@ -51,6 +51,8 @@ export interface SettingsGateDecision {
 export interface SettingsGateOptions {
   /** Predicate identifying high-reach desktop bundle IDs (defaults to the real macOS table). */
   isHighReachDesktopApp?: (bundleId: string) => boolean;
+  /** Target platform for path validation (defaults to the host `process.platform`). */
+  platform?: NodeJS.Platform;
 }
 
 function failClosed(code: string): SettingsGateDecision {
@@ -125,7 +127,8 @@ export function evaluateSettingsTextGate(
   } catch {
     return failClosed("invalid-json");
   }
-  const afterParsed = parseSettingsObject(afterRaw, specById);
+  const parseOpts = options.platform ? { platform: options.platform } : undefined;
+  const afterParsed = parseSettingsObject(afterRaw, specById, parseOpts);
   if (!afterParsed.ok) return failClosed(afterParsed.code);
   if (afterParsed.doc.settingDiagnostics.length > 0) {
     return failClosed("invalid-setting-value");
@@ -135,7 +138,7 @@ export function evaluateSettingsTextGate(
   if (beforeText !== null) {
     try {
       const beforeRaw: unknown = JSON.parse(beforeText);
-      const beforeParsed = parseSettingsObject(beforeRaw, specById);
+      const beforeParsed = parseSettingsObject(beforeRaw, specById, parseOpts);
       if (beforeParsed.ok) beforeDoc = beforeParsed.doc;
     } catch {
       // Unparseable prior file counts as registry defaults (fail-closed toward gating).

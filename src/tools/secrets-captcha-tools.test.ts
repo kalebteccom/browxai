@@ -117,6 +117,175 @@ describe("solve_captcha — no Playwright page", () => {
   });
 });
 
+function captureTools(overrides: Partial<ToolHost> = {}): Record<string, CapturedHandler> {
+  const handlers: Record<string, CapturedHandler> = {};
+  const host = {
+    z,
+    register: (name: string, _def: unknown, handler: CapturedHandler) => {
+      handlers[name] = handler;
+    },
+    gateCheck: () => undefined,
+    entryFor: () => ({ session: safariSession(), secrets: { applyMaskDeep: (x: unknown) => x } }),
+    caps: { enabled: new Set<string>() },
+    credentialsResolved: {},
+    targetFor: () => safariTarget(),
+    ...overrides,
+  } as unknown as ToolHost;
+  registerSecretsCaptchaTools(host);
+  return handlers;
+}
+
+describe("register_secret — empty scope fails closed", () => {
+  it("refuses empty string scope instead of registering unscoped", async () => {
+    const secrets = new SecretRegistry();
+    const handlers = captureTools({
+      entryFor: () => Promise.resolve({ session: safariSession(), secrets }),
+    } as unknown as Partial<ToolHost>);
+    const body = bodyOf(await handlers.register_secret!({ name: "PW", value: "val", scope: "" }));
+    expect(body.ok).toBe(false);
+    expect(secrets.size()).toBe(0);
+  });
+});
+
+describe("solve_captcha — URL redaction, base64 guards, handle cleanup & timeout", () => {
+  const realFetch = globalThis.fetch;
+  let posts: Array<{ url: string; body: string }>;
+
+  beforeEach(() => {
+    process.env.BROWX_CAPTCHA_PROVIDER = "2captcha";
+    process.env.BROWX_CAPTCHA_API_KEY = "test-key";
+    process.env.BROWX_CAPTCHA_TIMEOUT_MS = "50";
+    process.env.BROWX_CAPTCHA_POLL_MS = "10";
+    posts = [];
+    globalThis.fetch = vi.fn((url: string | URL | Request, init?: RequestInit) => {
+      posts.push({ url: String(url), body: String(init?.body ?? "") });
+      return Promise.resolve(new Response("", { status: 503 }));
+    });
+  });
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    delete process.env.BROWX_CAPTCHA_PROVIDER;
+    delete process.env.BROWX_CAPTCHA_API_KEY;
+    delete process.env.BROWX_CAPTCHA_TIMEOUT_MS;
+    delete process.env.BROWX_CAPTCHA_POLL_MS;
+  });
+
+  it.each(["file:///etc/passwd", "about:blank", "data:text/html,hi"])(
+    "refuses non-http(s) page URL %s before submitting",
+    async (pageUrl) => {
+      const handlers = captureTools({
+        targetFor: () => ({ url: () => Promise.resolve(pageUrl) }),
+      } as unknown as Partial<ToolHost>);
+      const body = bodyOf(await handlers.solve_captcha!({ type: "recaptcha2", siteKey: "k" }));
+      expect(body.ok).toBe(false);
+      expect(body.provider).toBe("2captcha");
+      expect(posts).toEqual([]);
+    },
+  );
+
+  it("strips username, password, and hash from pageUrl before submitting", async () => {
+    const creds = ["alice", "hunter2"].join(":");
+    const targetUrl = ["https://", creds, "@", "shop.test/checkout?step=2#secret-hash"].join("");
+    const handlers = captureTools({
+      targetFor: () => ({
+        url: () => Promise.resolve(targetUrl),
+      }),
+    } as unknown as Partial<ToolHost>);
+    await handlers.solve_captcha!({ type: "hcaptcha", siteKey: "hc-key" });
+    expect(posts).toHaveLength(1);
+    const pageUrl = new URLSearchParams(posts[0]!.body).get("pageurl");
+    expect(pageUrl).toBe("https://shop.test/checkout?step=2");
+    expect(pageUrl).not.toContain("alice");
+    expect(pageUrl).not.toContain("hunter2");
+    expect(pageUrl).not.toContain("secret-hash");
+  });
+
+  it("rejects data: prefix, invalid base64, and oversized imageBase64 before submitting", async () => {
+    const handlers = captureTools();
+    for (const imageBase64 of [
+      "data:image/png;base64,AQID",
+      "not!valid!base64",
+      "abc",
+      "A".repeat(10_485_764),
+    ]) {
+      const body = bodyOf(await handlers.solve_captcha!({ type: "image", imageBase64 }));
+      expect(body.ok).toBe(false);
+      expect(body.provider).toBe("2captcha");
+    }
+    expect(posts).toEqual([]);
+  });
+
+  it("disposes element handle even when getAttribute throws", async () => {
+    const dispose = vi.fn(() => Promise.resolve());
+    const handle = {
+      getAttribute: vi.fn(() => Promise.reject(new Error("detached"))),
+      dispose,
+    };
+    const page = { $: vi.fn(() => Promise.resolve(handle)) };
+    const handlers = captureTools({
+      entryFor: () =>
+        Promise.resolve({
+          session: { engine: "chromium", playwright: () => ({ page }) },
+          secrets: new SecretRegistry(),
+        }),
+      cfgActionTimeout: () => 500,
+    } as unknown as Partial<ToolHost>);
+    const body = bodyOf(
+      await handlers.solve_captcha!({ type: "recaptcha2", selector: ".g-recaptcha" }),
+    );
+    expect(body.ok).toBe(false);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(posts).toEqual([]);
+  });
+
+  it("returns structured refusal when submitToProvider exceeds its deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      globalThis.fetch = vi.fn(() => new Promise<Response>(() => undefined));
+      process.env.BROWX_CAPTCHA_TIMEOUT_MS = "1";
+      const handlers = captureTools();
+      const pending = handlers.solve_captcha!({ type: "hcaptcha", siteKey: "hc-key" });
+      await vi.advanceTimersByTimeAsync(10_500);
+      const body = bodyOf(await pending);
+      expect(body.ok).toBe(false);
+      expect(body.provider).toBe("2captcha");
+      expect(String(body.error)).toContain("anti-wedge timeout");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("credentials tools — provider throw envelope", () => {
+  it("returns accountRefusal envelope when getTotp or getCredential throws", async () => {
+    const provider = makeFakeProvider(
+      {
+        getTotp: () => Promise.reject(new Error("vault locked")),
+        getCredential: () => Promise.reject(new Error("cli crashed")),
+      },
+      "1password",
+    );
+    const secrets = new SecretRegistry();
+    const handlers = captureTools({
+      entryFor: () => Promise.resolve({ secrets }),
+      credentialsResolved: {
+        provider,
+        config: {
+          provider: "1password",
+          warnings: [],
+          origins: { acme: ["https://app.example.com"] },
+        },
+      },
+    } as unknown as Partial<ToolHost>);
+    const totpBody = bodyOf(await handlers.get_totp!({ account: "acme" }));
+    expect(totpBody).toMatchObject({ ok: false, provider: "1password", error: "vault locked" });
+    const credBody = bodyOf(await handlers.get_credential!({ account: "acme" }));
+    expect(credBody).toMatchObject({ ok: false, provider: "1password", error: "cli crashed" });
+    expect(secrets.size()).toBe(0);
+  });
+});
+
 // get_credential binds the vault password to the origins the operator listed
 // for the account in BROWX_CREDENTIAL_ORIGINS, and refuses any other account.
 describe("get_credential — origin binding and account names", () => {

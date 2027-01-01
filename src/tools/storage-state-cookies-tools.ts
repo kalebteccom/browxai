@@ -5,6 +5,7 @@ import {
   readStorageStateFile,
   type StorageStateBlob,
 } from "../session/storage.js";
+import { validateStorageStateShape } from "../session/storage-file.js";
 import { SESSION_ARG } from "./schemas.js";
 import { fileReadGate, fileWriteGate } from "./file-write-gate.js";
 import {
@@ -150,10 +151,13 @@ export function registerStorageStateCookiesTools(
         const e = await entryFor(session);
         const repRef = attachedInjectRefusal(mode, e);
         if (repRef) return repRef;
-        const blob: StorageStateBlob =
-          typeof state === "string"
-            ? readStorageStateFile(workspace.root, state, "inject_storage_state")
-            : state;
+        let blob: StorageStateBlob;
+        if (typeof state === "string") {
+          blob = readStorageStateFile(workspace.root, state, "inject_storage_state");
+        } else {
+          validateStorageStateShape(state, "inject_storage_state");
+          blob = state;
+        }
         const cookieRef =
           mode === "merge"
             ? attachedCookieListScopeRefusal("inject_storage_state", e, blob.cookies)

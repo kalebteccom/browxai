@@ -32,7 +32,7 @@ export default defineConfig({
   // `--remote-debugging-port`.
   markdown: {
     processor: unified({
-      rehypePlugins: [rehypeStripAgentAsides, rehypeTableWrap, rehypeCopyableCode],
+      rehypePlugins: [rehypeStripAgentAsides, rehypeCopyableCode, rehypeTableWrap],
       smartypants: { dashes: false },
     }),
   },

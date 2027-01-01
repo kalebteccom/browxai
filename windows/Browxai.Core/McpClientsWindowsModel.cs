@@ -75,7 +75,83 @@ public static class McpClientsWindowsModel
         if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.IndexOf('/') >= 0) return null;
         if (trimmed.Length < 4 || !char.IsAsciiLetter(trimmed[0]) || trimmed[1] != ':' || trimmed[2] != '\\') return null;
         if (trimmed.IndexOf(':', 2) >= 0) return null;
-        return OperatorChannelProtocol.CanonicalizeWindowsPath(trimmed.TrimEnd('\\'));
+        var canonical = OperatorChannelProtocol.CanonicalizeWindowsPath(trimmed.TrimEnd('\\'));
+        if (canonical is null || IsForbiddenCodexHomeDirectory(canonical)) return null;
+        return canonical;
+    }
+
+    private static bool IsWindowsDrivePath(string? value) =>
+        !string.IsNullOrWhiteSpace(value)
+        && value.Length >= 3
+        && char.IsAsciiLetter(value[0])
+        && value[1] == ':'
+        && value[2] == '\\';
+
+    private static bool MatchesWindowsRootSubtree(string canonical, string folderName)
+    {
+        var rest = canonical.AsSpan(2);
+        return rest.Equals(folderName.AsSpan(), StringComparison.OrdinalIgnoreCase)
+            || (rest.Length > folderName.Length
+                && rest.StartsWith(folderName.AsSpan(), StringComparison.OrdinalIgnoreCase)
+                && rest[folderName.Length] == '\\');
+    }
+
+    private static bool MatchesWindowsRelativeSubtree(string canonical, string segment)
+    {
+        var idx = canonical.IndexOf(segment, StringComparison.OrdinalIgnoreCase);
+        while (idx >= 0)
+        {
+            var end = idx + segment.Length;
+            if (end == canonical.Length || canonical[end] == '\\')
+            {
+                return true;
+            }
+            idx = canonical.IndexOf(segment, end, StringComparison.OrdinalIgnoreCase);
+        }
+        return false;
+    }
+
+    private static bool IsForbiddenCodexHomeDirectory(string canonical)
+    {
+        var systemRoot = Environment.GetEnvironmentVariable("SystemRoot");
+        var winDir = Environment.GetEnvironmentVariable("WINDIR");
+        var programFiles = Environment.GetEnvironmentVariable("ProgramFiles");
+        var programFilesX86 = Environment.GetEnvironmentVariable("ProgramFiles(x86)");
+        var localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        var appData = Environment.GetEnvironmentVariable("APPDATA");
+
+        var effectiveWinDir = IsWindowsDrivePath(systemRoot) ? systemRoot : (IsWindowsDrivePath(winDir) ? winDir : null);
+        var effectiveProgramFiles = IsWindowsDrivePath(programFiles) ? programFiles : null;
+        if ((effectiveWinDir is not null || effectiveProgramFiles is not null)
+            && CommandLinkModel.IsForbiddenWindowsTargetDirectory(
+                canonical, effectiveWinDir, effectiveProgramFiles, tempDir: null, workspaceDir: null))
+        {
+            return true;
+        }
+        if (IsWindowsDrivePath(winDir) && CommandLinkModel.WithinWindowsPath(canonical, winDir!))
+        {
+            return true;
+        }
+        if (IsWindowsDrivePath(programFilesX86) && CommandLinkModel.WithinWindowsPath(canonical, programFilesX86!))
+        {
+            return true;
+        }
+        if (IsWindowsDrivePath(localAppData)
+            && CommandLinkModel.WithinWindowsPath(canonical, $"{localAppData!.TrimEnd('\\')}\\Browxai"))
+        {
+            return true;
+        }
+        if (IsWindowsDrivePath(appData)
+            && CommandLinkModel.WithinWindowsPath(canonical, $"{appData!.TrimEnd('\\')}\\browxai"))
+        {
+            return true;
+        }
+
+        return MatchesWindowsRootSubtree(canonical, @"\Windows")
+            || MatchesWindowsRootSubtree(canonical, @"\Program Files")
+            || MatchesWindowsRootSubtree(canonical, @"\Program Files (x86)")
+            || MatchesWindowsRelativeSubtree(canonical, @"\AppData\Local\Browxai")
+            || MatchesWindowsRelativeSubtree(canonical, @"\AppData\Roaming\browxai");
     }
 
     public static string? ResolveConfigPath(
@@ -152,8 +228,22 @@ public static class McpClientsWindowsModel
             using var strictCheck = StrictJson.ParseStrict(existingBytes);
             if (strictCheck is null) return McpConfigTransformResult.Fail("invalid-json");
             if (strictCheck.RootElement.ValueKind != JsonValueKind.Object) return McpConfigTransformResult.Fail("root-not-object");
-            if (JsonNode.Parse(existingBytes) is not JsonObject obj) return McpConfigTransformResult.Fail("root-not-object");
-            rootObj = obj;
+            try
+            {
+                var docOptions = new JsonDocumentOptions
+                {
+                    AllowTrailingCommas = false,
+                    CommentHandling = JsonCommentHandling.Disallow,
+                    MaxDepth = StrictJson.DefaultMaxDepth,
+                };
+                if (JsonNode.Parse(existingBytes, documentOptions: docOptions) is not JsonObject obj)
+                    return McpConfigTransformResult.Fail("root-not-object");
+                rootObj = obj;
+            }
+            catch (JsonException)
+            {
+                return McpConfigTransformResult.Fail("invalid-json");
+            }
         }
         else
         {

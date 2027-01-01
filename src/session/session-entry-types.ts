@@ -16,6 +16,7 @@ import type { FulfilScope } from "../page/fulfil-policy.js";
 import type { SnapshotSubstrate } from "../page/snapshot-substrate.js";
 import type { EventSubstrate } from "../page/event-substrate.js";
 import type { FrameRegistry } from "../page/frames.js";
+import type { PersistentWatchManager } from "./persistent-watch.js";
 import type { ConsoleBuffer } from "../page/console.js";
 import type { SessionNetworkRing, SessionWsRing } from "../page/network.js";
 import type { NetworkSubstrate } from "../page/network-substrate.js";
@@ -134,6 +135,10 @@ export interface SessionObserveRole {
    *  resolve a `frame` arg back to a Playwright `Frame` handle. */
   frames: FrameRegistry;
   console: ConsoleBuffer;
+  /** Per-session persistent background DOM event watcher (CDP isolated world +
+   *  MutationObserver). Wired lazily by the Playwright post-wire when CDP is
+   *  present; absent on non-CDP engines. */
+  persistentWatch?: PersistentWatchManager;
 }
 
 /** Network role — the session-wide rings + the engine-selected network substrate

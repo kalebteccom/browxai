@@ -228,6 +228,28 @@ pub fn parse_reset_family_request(raw: &[u8]) -> Result<SealResetFamilyRequest, 
 /// Maximum stdout JSON response byte budget enforced on helper seal commands.
 pub const MAX_STDOUT_JSON_BYTES: usize = 64 * 1024;
 
+#[cfg(any(windows, test))]
+pub(crate) fn bounded_stdout_output(
+    json: String,
+    exit_success: bool,
+    on_cap_exceeded: impl FnOnce() -> Result<String, String>,
+) -> Result<SealCliOutput, String> {
+    if json.len() > MAX_STDOUT_JSON_BYTES {
+        let bounded_json = on_cap_exceeded()?;
+        if bounded_json.len() > MAX_STDOUT_JSON_BYTES {
+            return Err("seal command response exceeded maximum stdout JSON byte cap.".to_string());
+        }
+        return Ok(SealCliOutput {
+            stdout_json: bounded_json,
+            exit_success: false,
+        });
+    }
+    Ok(SealCliOutput {
+        stdout_json: json,
+        exit_success,
+    })
+}
+
 /// Validate that a `seal-write` or `seal-rotate` mutation respects the permaban
 /// entry count and byte-size cap while allowing `seal-rotate` to repair an
 /// existing legacy over-cap store without dropping any verified ban.
@@ -454,8 +476,6 @@ pub fn seal_error_code(err: &SealStoreError) -> String {
 
 #[cfg(windows)]
 pub mod win32_cli {
-    use std::fs;
-    use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
 
     use base64::engine::general_purpose::STANDARD as BASE64;
@@ -463,7 +483,7 @@ pub mod win32_cli {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
-    use crate::endpoint::win32_fs::verify_path_no_reparse_and_owner_sddl;
+    use crate::endpoint::win32_fs::{read_private_file_bounded_no_reparse, BoundedReadError};
     use crate::pipe::server::current_user_sid;
     use crate::seal_store::win32_seal::{
         acquire_seal_store_mutation_lock, detect_key_acl_posture_for_family,
@@ -478,11 +498,11 @@ pub mod win32_cli {
     };
 
     use super::{
-        bytes_have_v2_sealed_settings_fields, check_permaban_mutation_policy,
-        parse_empty_seal_request, parse_mutate_seal_request, parse_reset_family_request,
-        seal_error_code, validate_permaban_bounds, SealCliOutput, SealMutateResponse,
-        SealReadResponse, SealResetFamilyResponse, SealStatusResponse, SealSubcommand,
-        MAX_SETTINGS_INSPECT_BYTES, MAX_STDOUT_JSON_BYTES, SEAL_CLI_VERSION,
+        bounded_stdout_output, bytes_have_v2_sealed_settings_fields,
+        check_permaban_mutation_policy, parse_empty_seal_request, parse_mutate_seal_request,
+        parse_reset_family_request, seal_error_code, validate_permaban_bounds, SealCliOutput,
+        SealMutateResponse, SealReadResponse, SealResetFamilyResponse, SealStatusResponse,
+        SealSubcommand, MAX_SETTINGS_INSPECT_BYTES, MAX_STDOUT_JSON_BYTES, SEAL_CLI_VERSION,
     };
 
     /// Fixed context for seal subcommand execution. Production callers always use
@@ -548,28 +568,17 @@ pub mod win32_cli {
         settings_path: &Path,
         owner_sid: &str,
     ) -> Result<bool, SealStoreError> {
-        if let Some(parent) = settings_path.parent() {
-            if parent.exists() {
-                verify_path_no_reparse_and_owner_sddl(parent, owner_sid)
-                    .map_err(|_| SealStoreError::UntrustedSealStore)?;
-            }
+        match read_private_file_bounded_no_reparse(
+            settings_path,
+            owner_sid,
+            MAX_SETTINGS_INSPECT_BYTES,
+        ) {
+            Ok(raw) => Ok(bytes_have_v2_sealed_settings_fields(&raw)),
+            Err(BoundedReadError::NotFound | BoundedReadError::Empty) => Ok(false),
+            Err(BoundedReadError::Untrusted) => Err(SealStoreError::UntrustedSealStore),
+            Err(BoundedReadError::TooLarge) => Err(SealStoreError::CorruptRecord),
+            Err(BoundedReadError::Io) => Err(SealStoreError::LockedOrUnreadable),
         }
-        match fs::symlink_metadata(settings_path) {
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
-            Err(_) => return Err(SealStoreError::LockedOrUnreadable),
-            Ok(_) => {}
-        }
-        verify_path_no_reparse_and_owner_sddl(settings_path, owner_sid)
-            .map_err(|_| SealStoreError::UntrustedSealStore)?;
-        let meta = fs::metadata(settings_path).map_err(|_| SealStoreError::LockedOrUnreadable)?;
-        if meta.len() == 0 {
-            return Ok(false);
-        }
-        if meta.len() as usize > MAX_SETTINGS_INSPECT_BYTES {
-            return Err(SealStoreError::CorruptRecord);
-        }
-        let raw = fs::read(settings_path).map_err(|_| SealStoreError::LockedOrUnreadable)?;
-        Ok(bytes_have_v2_sealed_settings_fields(&raw))
     }
 
     /// Execute one narrow fixed seal subcommand against `ctx`.
@@ -683,9 +692,26 @@ pub mod win32_cli {
                 };
                 let json = serde_json::to_string(&resp)
                     .map_err(|_| "failed to serialize seal-status response.".to_string())?;
-                Ok(SealCliOutput {
-                    stdout_json: json,
-                    exit_success: resp.ok,
+                bounded_stdout_output(json, resp.ok, || {
+                    let bounded = SealStatusResponse {
+                        version: SEAL_CLI_VERSION,
+                        command: cmd.as_str().to_string(),
+                        ok: false,
+                        tpm_available,
+                        tpm_probe_state: resp.tpm_probe_state,
+                        strength: resp.strength,
+                        key_acl_posture,
+                        store_present: resp.store_present,
+                        mirror_present,
+                        tpm_auth_keys_present,
+                        highest_auth_key_generation,
+                        generation: resp.generation,
+                        verified_permaban: Vec::new(),
+                        unverified_permaban: Vec::new(),
+                        error_code: Some("cap-exceeded".to_string()),
+                    };
+                    serde_json::to_string(&bounded)
+                        .map_err(|_| "failed to serialize seal-status response.".to_string())
                 })
             }
 
@@ -754,9 +780,24 @@ pub mod win32_cli {
                                 let json = serde_json::to_string(&resp).map_err(|_| {
                                     "failed to serialize seal-read response.".to_string()
                                 })?;
-                                return Ok(SealCliOutput {
-                                    stdout_json: json,
-                                    exit_success: false,
+                                return bounded_stdout_output(json, false, || {
+                                    let bounded = SealReadResponse {
+                                        version: SEAL_CLI_VERSION,
+                                        command: cmd.as_str().to_string(),
+                                        status: "failed".to_string(),
+                                        key_base64: None,
+                                        generation: None,
+                                        strength: None,
+                                        user_presence_policy: None,
+                                        key_acl_posture,
+                                        must_rotate_key: false,
+                                        verified_permaban: Vec::new(),
+                                        unverified_permaban: Vec::new(),
+                                        error_code: Some("cap-exceeded".to_string()),
+                                    };
+                                    serde_json::to_string(&bounded).map_err(|_| {
+                                        "failed to serialize seal-read response.".to_string()
+                                    })
                                 });
                             }
                         };
@@ -867,9 +908,24 @@ pub mod win32_cli {
                                 let json = serde_json::to_string(&resp).map_err(|_| {
                                     "failed to serialize seal-read response.".to_string()
                                 })?;
-                                Ok(SealCliOutput {
-                                    stdout_json: json,
-                                    exit_success: true,
+                                bounded_stdout_output(json, true, || {
+                                    let bounded = SealReadResponse {
+                                        version: SEAL_CLI_VERSION,
+                                        command: cmd.as_str().to_string(),
+                                        status: "failed".to_string(),
+                                        key_base64: None,
+                                        generation: Some(env.generation),
+                                        strength: Some(strength),
+                                        user_presence_policy: Some(env.user_presence_policy),
+                                        key_acl_posture,
+                                        must_rotate_key,
+                                        verified_permaban: Vec::new(),
+                                        unverified_permaban: Vec::new(),
+                                        error_code: Some("cap-exceeded".to_string()),
+                                    };
+                                    serde_json::to_string(&bounded).map_err(|_| {
+                                        "failed to serialize seal-read response.".to_string()
+                                    })
                                 })
                             }
                             Err(err) => {
@@ -890,9 +946,24 @@ pub mod win32_cli {
                                 let json = serde_json::to_string(&resp).map_err(|_| {
                                     "failed to serialize seal-read response.".to_string()
                                 })?;
-                                Ok(SealCliOutput {
-                                    stdout_json: json,
-                                    exit_success: false,
+                                bounded_stdout_output(json, false, || {
+                                    let bounded = SealReadResponse {
+                                        version: SEAL_CLI_VERSION,
+                                        command: cmd.as_str().to_string(),
+                                        status: "failed".to_string(),
+                                        key_base64: None,
+                                        generation: None,
+                                        strength: None,
+                                        user_presence_policy: None,
+                                        key_acl_posture,
+                                        must_rotate_key: false,
+                                        verified_permaban: Vec::new(),
+                                        unverified_permaban: Vec::new(),
+                                        error_code: Some("cap-exceeded".to_string()),
+                                    };
+                                    serde_json::to_string(&bounded).map_err(|_| {
+                                        "failed to serialize seal-read response.".to_string()
+                                    })
                                 })
                             }
                         }
@@ -914,9 +985,23 @@ pub mod win32_cli {
                         };
                         let json = serde_json::to_string(&resp)
                             .map_err(|_| "failed to serialize seal-read response.".to_string())?;
-                        Ok(SealCliOutput {
-                            stdout_json: json,
-                            exit_success: false,
+                        bounded_stdout_output(json, false, || {
+                            let bounded = SealReadResponse {
+                                version: SEAL_CLI_VERSION,
+                                command: cmd.as_str().to_string(),
+                                status: "failed".to_string(),
+                                key_base64: None,
+                                generation: None,
+                                strength: None,
+                                user_presence_policy: None,
+                                key_acl_posture,
+                                must_rotate_key: false,
+                                verified_permaban: Vec::new(),
+                                unverified_permaban: Vec::new(),
+                                error_code: Some("cap-exceeded".to_string()),
+                            };
+                            serde_json::to_string(&bounded)
+                                .map_err(|_| "failed to serialize seal-read response.".to_string())
                         })
                     }
                 }
@@ -1090,9 +1175,24 @@ pub mod win32_cli {
                         let json = serde_json::to_string(&resp).map_err(|_| {
                             "failed to serialize seal mutation response.".to_string()
                         })?;
-                        Ok(SealCliOutput {
-                            stdout_json: json,
-                            exit_success: true,
+                        bounded_stdout_output(json, true, || {
+                            let bounded = SealMutateResponse {
+                                version: SEAL_CLI_VERSION,
+                                command: cmd.as_str().to_string(),
+                                ok: false,
+                                key_base64: None,
+                                generation: Some(outcome.envelope.generation),
+                                strength: Some(outcome.strength),
+                                key_check_value: None,
+                                user_presence_policy: Some(outcome.envelope.user_presence_policy),
+                                must_rotate_key: false,
+                                last_good_permaban: Vec::new(),
+                                warnings: Vec::new(),
+                                error_code: Some("cap-exceeded".to_string()),
+                            };
+                            serde_json::to_string(&bounded).map_err(|_| {
+                                "failed to serialize seal mutation response.".to_string()
+                            })
                         })
                     }
                     Err(err) => {
@@ -1272,6 +1372,26 @@ mod tests {
 
         let too_big = vec![b' '; MAX_SEAL_CLI_STDIN_BYTES + 1];
         assert!(read_bounded_stdin(&mut Cursor::new(too_big)).is_err());
+    }
+
+    #[test]
+    fn enforces_max_stdout_json_bytes_cap() {
+        let ok = "x".repeat(MAX_STDOUT_JSON_BYTES);
+        let out = bounded_stdout_output(ok.clone(), true, || {
+            Ok(r#"{"errorCode":"cap-exceeded"}"#.to_string())
+        })
+        .unwrap();
+        assert!(out.exit_success);
+        assert_eq!(out.stdout_json, ok);
+
+        let too_big = "x".repeat(MAX_STDOUT_JSON_BYTES + 1);
+        let capped = bounded_stdout_output(too_big, true, || {
+            Ok(r#"{"ok":false,"errorCode":"cap-exceeded"}"#.to_string())
+        })
+        .unwrap();
+        assert!(!capped.exit_success);
+        assert!(capped.stdout_json.contains("cap-exceeded"));
+        assert!(capped.stdout_json.len() <= MAX_STDOUT_JSON_BYTES);
     }
 
     #[test]

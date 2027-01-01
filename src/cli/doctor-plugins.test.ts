@@ -6,13 +6,14 @@
 // the entry module bodies in these fixtures would throw if imported.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pluginChecks } from "./doctor-plugins.js";
 import type { Check } from "./doctor.js";
 import { pluginPaths } from "../plugin/resolver.js";
 import { sha256OfPackage, type LockEntry } from "../plugin/cli.js";
+import { legacySha256OfPackage } from "../plugin/legacy-pin.js";
 import { DEFAULT_CAPABILITIES, type Capability } from "../util/capabilities.js";
 
 let root: string;
@@ -216,6 +217,44 @@ describe("lock health", () => {
     expect(row?.detail).toMatch(/not what was pinned/i);
     expect(row?.fix).toMatch(/do not trust the install until audited/);
     expect(row?.fix).toContain("browxai plugin sync --accept-changed");
+  });
+
+  it("✓ a matching pin in the older format is healthy, and doctor leaves it as it is", () => {
+    declare({ "plugin-good": {} });
+    install("plugin-good", { namespace: "good" });
+    const contentSha256 = legacySha256OfPackage(
+      join(pluginPaths(root).nodeModulesDir, "plugin-good"),
+    );
+    writeLockFile({ "plugin-good": pinFor("plugin-good", { contentSha256 }) });
+    const before = readFileSync(join(root, "plugins-lock.json"), "utf8");
+    const checks = run();
+    expect(find(checks, /contentSha256 MISMATCH/)).toBeUndefined();
+    expect(find(checks, /lock ok/)?.ok).toBe(true);
+    expect(readFileSync(join(root, "plugins-lock.json"), "utf8")).toBe(before);
+  });
+
+  it("✗ rejects empty, short, padded, non-hex, uppercase, and mismatched 64-hex pins", () => {
+    declare({ "plugin-good": {} });
+    install("plugin-good", { namespace: "good" });
+    const actual = sha256OfPackage(join(pluginPaths(root).nodeModulesDir, "plugin-good"));
+    const flipped = (actual[0] === "0" ? "1" : "0") + actual.slice(1);
+    const badPins = [
+      "",
+      "a".repeat(63),
+      "a".repeat(65),
+      ` ${actual} `,
+      `${actual}\n`,
+      "g".repeat(64),
+      actual.toUpperCase(),
+      flipped,
+    ];
+    for (const contentSha256 of badPins) {
+      writeLockFile({ "plugin-good": pinFor("plugin-good", { contentSha256 }) });
+      const checks = run();
+      const row = find(checks, /contentSha256 MISMATCH/);
+      expect(row?.ok, `expected rejection for pin ${JSON.stringify(contentSha256)}`).toBe(false);
+      expect(find(checks, /lock ok/)).toBeUndefined();
+    }
   });
 
   it("✗ installed + declared plugin missing its lock pin → sync", () => {

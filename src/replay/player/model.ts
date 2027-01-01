@@ -332,6 +332,7 @@ export interface ReplayHealth {
   malformed: number;
   unknownTypes: UnknownTypeSummary[];
   digestVerified: boolean | undefined;
+  digestSkippedReason?: "too-large" | "no-crypto";
 }
 
 /** Everything the player has to say out loud. Truncation is the load-bearing
@@ -340,11 +341,13 @@ export function healthOf(
   manifest: ReplayManifest,
   model: TimelineModel,
   digestVerified: boolean | undefined,
+  digestSkippedReason?: "too-large" | "no-crypto",
 ): ReplayHealth {
   return {
     ...(manifest.truncated ? { truncated: manifest.truncated } : {}),
     malformed: model.malformedCount,
     unknownTypes: model.unknownTypes,
     digestVerified,
+    ...(digestSkippedReason && digestVerified === undefined ? { digestSkippedReason } : {}),
   };
 }

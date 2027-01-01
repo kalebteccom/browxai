@@ -23,7 +23,9 @@ class FakeNode {
   sent: Array<{ message: Record<string, unknown>; target: string }> = [];
   classes = new Set<string>();
   classList = { add: (name: string): void => void this.classes.add(name) };
-  contentWindow = {
+  contentWindow: {
+    postMessage: (message: Record<string, unknown>, target: string) => void;
+  } | null = {
     postMessage: (message: Record<string, unknown>, target: string): void => {
       this.sent.push({ message, target });
     },
@@ -50,7 +52,7 @@ class FakeNode {
   }
 }
 
-type MessageHandler = (ev: { source: unknown; data: unknown }) => void;
+type MessageHandler = (ev: { source: unknown; origin?: string; data: unknown }) => void;
 
 function withDom<T>(run: (messages: MessageHandler[]) => T): T {
   const g = globalThis as Record<string, unknown>;
@@ -139,6 +141,7 @@ describe("sandboxedPanel", () => {
       expect(frame.attrs.sandbox).toBe(PANEL_SANDBOX);
       expect(frame.attrs.sandbox).not.toContain("allow-same-origin");
       expect(frame.attrs.referrerpolicy).toBe("no-referrer");
+      expect(frame.attrs.allow).toBe("");
       expect(frame.attrs.src).toBeUndefined();
       expect(frame.srcdoc).toContain('http-equiv="Content-Security-Policy"');
       expect(frame.srcdoc).toMatch(
@@ -165,9 +168,13 @@ describe("sandboxedPanel", () => {
     withDom((handlers) => {
       const { frame } = mount(manifest(["list"]), harness("replay"));
       const stranger = {};
-      for (const fn of handlers) fn({ source: stranger, data: msg({ kind: "ready" }) });
+      for (const fn of handlers) {
+        fn({ source: stranger, origin: "null", data: msg({ kind: "ready" }) });
+      }
       expect(frame.sent).toHaveLength(0);
-      for (const fn of handlers) fn({ source: frame.contentWindow, data: msg({ kind: "ready" }) });
+      for (const fn of handlers) {
+        fn({ source: frame.contentWindow, origin: "null", data: msg({ kind: "ready" }) });
+      }
       const [init, seek] = frame.sent.map((s) => s.message);
       expect(init).toMatchObject({
         browxPanel: PANEL_CHANNEL,
@@ -188,11 +195,42 @@ describe("sandboxedPanel", () => {
       const h = harness("replay");
       const { frame } = mount(manifest(["list", "seek-on-select"]), h);
       for (const fn of handlers) {
-        fn({ source: frame.contentWindow, data: { kind: "seek-to", t: 5 } });
-        fn({ source: frame.contentWindow, data: null });
-        fn({ source: {}, data: msg({ kind: "seek-to", t: 6 }) });
+        fn({ source: frame.contentWindow, origin: "null", data: { kind: "seek-to", t: 5 } });
+        fn({ source: frame.contentWindow, origin: "null", data: null });
+        fn({ source: {}, origin: "null", data: msg({ kind: "seek-to", t: 6 }) });
+        fn({
+          source: frame.contentWindow,
+          origin: "https://evil.example",
+          data: msg({ kind: "seek-to", t: 7 }),
+        });
+        fn({ source: frame.contentWindow, data: msg({ kind: "seek-to", t: 8 }) });
       }
       expect(h.seeks).toEqual([]);
+    });
+  });
+
+  it("ignores messages with a non-opaque origin or a null source when contentWindow is null", () => {
+    withDom((handlers) => {
+      const h = harness("replay");
+      const { frame } = mount(manifest(["list", "seek-on-select"]), h);
+      const saved = frame.contentWindow;
+      for (const fn of handlers) {
+        fn({
+          source: frame.contentWindow,
+          origin: "https://evil.example",
+          data: msg({ kind: "ready" }),
+        });
+        fn({ source: frame.contentWindow, data: msg({ kind: "ready" }) });
+      }
+      expect(frame.sent).toHaveLength(0);
+      frame.contentWindow = null;
+      for (const fn of handlers) {
+        fn({ source: null, origin: "null", data: msg({ kind: "seek-to", t: 10 }) });
+        fn({ source: null, origin: "null", data: msg({ kind: "ready" }) });
+      }
+      frame.contentWindow = saved;
+      expect(h.seeks).toEqual([]);
+      expect(frame.sent).toHaveLength(0);
     });
   });
 
@@ -203,10 +241,33 @@ describe("sandboxedPanel", () => {
       const no = harness("replay");
       const b = mount(manifest(["list"]), no);
       for (const fn of handlers) {
-        fn({ source: a.frame.contentWindow, data: msg({ kind: "seek-to", t: 40 }) });
-        fn({ source: a.frame.contentWindow, data: msg({ kind: "seek-to", t: "NaN" }) });
-        fn({ source: a.frame.contentWindow, data: msg({ kind: "seek-to", t: Infinity }) });
-        fn({ source: b.frame.contentWindow, data: msg({ kind: "seek-to", t: 50 }) });
+        fn({
+          source: a.frame.contentWindow,
+          origin: "null",
+          data: msg({ kind: "seek-to", t: 40 }),
+        });
+        fn({
+          source: a.frame.contentWindow,
+          origin: "null",
+          data: msg({ kind: "seek-to", t: "NaN" }),
+        });
+        fn({
+          source: a.frame.contentWindow,
+          origin: "null",
+          data: msg({ kind: "seek-to", t: Infinity }),
+        });
+        for (const bad of [null, "", false, [], [42]]) {
+          fn({
+            source: a.frame.contentWindow,
+            origin: "null",
+            data: msg({ kind: "seek-to", t: bad }),
+          });
+        }
+        fn({
+          source: b.frame.contentWindow,
+          origin: "null",
+          data: msg({ kind: "seek-to", t: 50 }),
+        });
       }
       expect(yes.seeks).toEqual([40]);
       expect(no.seeks).toEqual([]);
@@ -232,6 +293,7 @@ describe("sandboxedPanel", () => {
       for (const fn of handlers) {
         fn({
           source: frame.contentWindow,
+          origin: "null",
           data: msg({ kind: "error", what: "open", message: long }),
         });
       }
@@ -273,7 +335,7 @@ describe("sandboxedPanel hygiene", () => {
       const { frame } = open(manifest(["list"]), harness("replay"));
       for (let i = 0; i < 50; i++) {
         for (const fn of handlers)
-          fn({ source: frame.contentWindow, data: msg({ kind: "ready" }) });
+          fn({ source: frame.contentWindow, origin: "null", data: msg({ kind: "ready" }) });
       }
       expect(frame.sent.filter((s) => s.message.kind === "init")).toHaveLength(1);
       expect(frame.sent).toHaveLength(2);
@@ -287,7 +349,7 @@ describe("sandboxedPanel hygiene", () => {
       const { frame } = open(manifest(["list", "seek-on-select"]), h, () => clock);
       const seek = (t: number): void => {
         for (const fn of handlers) {
-          fn({ source: frame.contentWindow, data: msg({ kind: "seek-to", t }) });
+          fn({ source: frame.contentWindow, origin: "null", data: msg({ kind: "seek-to", t }) });
         }
       };
       for (let i = 0; i < SEEK_LIMIT.perWindow + 30; i++) seek(i);
@@ -305,6 +367,7 @@ describe("sandboxedPanel hygiene", () => {
       for (const fn of handlers) {
         fn({
           source: frame.contentWindow,
+          origin: "null",
           data: msg({ kind: "error", what: "<img src=x> then more text", message: "m" }),
         });
       }
@@ -331,6 +394,7 @@ describe("sandboxedPanel hygiene", () => {
       for (const fn of handlers) {
         fn({
           source: frame.contentWindow,
+          origin: "null",
           data: msg({ kind: "error", what: "run", message: "x" }),
         });
       }

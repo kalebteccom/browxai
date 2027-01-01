@@ -1,19 +1,18 @@
 // Unit-test the excalidraw plugin handlers against a mocked `api.callTool`.
 
 import { describe, it, expect } from "vitest";
-import { handlers, register } from "./index.js";
+import registerDefault, { handlers, register } from "./index.js";
 
-type CallToolFn = (
-  name: string,
-  args?: Record<string, unknown>,
-) => Promise<{
+type ToolRes = {
   content: ReadonlyArray<
     { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
   >;
-}>;
+};
 
-function evalEnvelope(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify({ ok: true, value }) }] };
+type CallToolFn = (name: string, args?: Record<string, unknown>) => Promise<ToolRes>;
+
+function evalEnvelope(value: unknown): ToolRes {
+  return { content: [{ type: "text", text: JSON.stringify({ ok: true, value }) }] };
 }
 
 function makeApi(callTool: CallToolFn) {
@@ -35,11 +34,22 @@ function parseFirst(res: {
 }
 
 // A loaded page answers the typeof probe with true and everything else with `page`.
-function loadedApi(page: unknown) {
-  return makeApi(async (_name, args) => {
+function loadedApi(page: unknown, seen: string[] = []) {
+  return makeApi(async (name, args) => {
+    expect(name).toBe("eval_js");
     const expr = (args as { expr: string }).expr;
     if (expr.includes("typeof window.excalidrawAPI")) return evalEnvelope(true);
+    seen.push(expr);
     return evalEnvelope(page);
+  });
+}
+
+function failingEvalApi(response: ToolRes) {
+  return makeApi(async (name, args) => {
+    expect(name).toBe("eval_js");
+    const expr = (args as { expr: string }).expr;
+    if (expr.includes("typeof window.excalidrawAPI")) return evalEnvelope(true);
+    return response;
   });
 }
 
@@ -51,13 +61,16 @@ interface HappyRow {
   expected: Record<string, unknown>;
 }
 
-interface ErrorRow {
+interface NotLoadedRow {
   label: string;
   tool: keyof typeof handlers;
   args: Record<string, unknown>;
-  loaded: boolean;
-  page?: unknown;
-  code: string;
+}
+
+interface BadArgRow {
+  label: string;
+  tool: keyof typeof handlers;
+  args: unknown;
 }
 
 const element = { id: "el1", type: "rectangle", x: 0, y: 0, width: 100, height: 50 };
@@ -105,70 +118,227 @@ describe("@browxai/plugin-excalidraw handlers", () => {
     expect(parseFirst(res)).toEqual(row.expected);
   });
 
-  it.each<ErrorRow>([
+  it("add_element forwards passthrough props and explicit id in eval_js expression", async () => {
+    const seen: string[] = [];
+    const res = await handlers.add_element(loadedApi({ elementId: "custom-1" }, seen), {
+      type: "rectangle",
+      x: 10,
+      y: 20,
+      width: 100,
+      height: 50,
+      id: "custom-1",
+      strokeColor: "#1e1e1e",
+    });
+    expect(parseFirst(res)).toEqual({ ok: true, elementId: "custom-1" });
+    expect(seen.at(-1)).toContain('"id":"custom-1"');
+    expect(seen.at(-1)).toContain('"strokeColor":"#1e1e1e"');
+  });
+
+  it("delete_element quotes elementId via JSON.stringify", async () => {
+    const seen: string[] = [];
+    const trickyId = `el-"1'\\2`;
+    const res = await handlers.delete_element(loadedApi({ removed: 1 }, seen), {
+      elementId: trickyId,
+    });
+    expect(parseFirst(res)).toEqual({ ok: true, elementId: trickyId });
+    expect(seen.at(-1)).toContain(`e.id !== ${JSON.stringify(trickyId)}`);
+  });
+
+  it("set_scroll embeds scrollX and scrollY coords in eval_js expression", async () => {
+    const seen: string[] = [];
+    const res = await handlers.set_scroll(loadedApi({ scrollX: -12, scrollY: 34.5 }, seen), {
+      scrollX: -12,
+      scrollY: 34.5,
+    });
+    expect(parseFirst(res)).toEqual({ ok: true, scrollX: -12, scrollY: 34.5 });
+    expect(seen.at(-1)).toContain("scrollX: -12, scrollY: 34.5");
+  });
+
+  it.each<NotLoadedRow>([
+    { label: "get_scene_state", tool: "get_scene_state", args: {} },
+    { label: "get_viewport", tool: "get_viewport", args: {} },
     {
-      label: "get_scene_state returns excalidraw-not-loaded when excalidrawAPI is undefined",
-      tool: "get_scene_state",
-      args: {},
-      loaded: false,
-      code: "excalidraw-not-loaded",
-    },
-    {
-      label: "add_element returns bad-arg when type is missing",
+      label: "add_element",
       tool: "add_element",
-      args: { x: 0, y: 0, width: 100, height: 50 },
-      loaded: true,
-      code: "bad-arg",
+      args: { type: "rectangle", x: 0, y: 0, width: 100, height: 50 },
     },
-    {
-      label: "delete_element returns element-not-found when the element is absent",
-      tool: "delete_element",
-      args: { elementId: "missing" },
-      loaded: true,
-      page: { removed: 0 },
-      code: "element-not-found",
-    },
-    {
-      label: "delete_element returns bad-arg when elementId is missing",
-      tool: "delete_element",
-      args: {},
-      loaded: true,
-      code: "bad-arg",
-    },
-    {
-      label: "set_scroll returns bad-arg when scrollY is missing",
-      tool: "set_scroll",
-      args: { scrollX: 50 },
-      loaded: true,
-      code: "bad-arg",
-    },
-  ])("$label", async (row) => {
-    const api = row.loaded ? loadedApi(row.page ?? true) : makeApi(async () => evalEnvelope(false));
+    { label: "delete_element", tool: "delete_element", args: { elementId: "el1" } },
+    { label: "set_scroll", tool: "set_scroll", args: { scrollX: 10, scrollY: 20 } },
+  ])("$label returns excalidraw-not-loaded when probe returns false", async (row) => {
+    const api = makeApi(async () => evalEnvelope(false));
     const parsed = parseFirst(await handlers[row.tool](api, row.args));
     expect(parsed.ok).toBe(false);
-    expect(parsed.code).toBe(row.code);
+    expect(parsed.code).toBe("excalidraw-not-loaded");
+  });
+
+  it("returns eval-failed when probe eval_js fails", async () => {
+    const api = makeApi(async () => ({
+      content: [{ type: "text", text: JSON.stringify({ ok: false, error: "boom" }) }],
+    }));
+    const parsed = parseFirst(await handlers.get_scene_state(api, {}));
+    expect(parsed.ok).toBe(false);
+    expect(parsed.code).toBe("eval-failed");
+  });
+
+  it.each<BadArgRow>([
+    {
+      label: "add_element when type is missing",
+      tool: "add_element",
+      args: { x: 0, y: 0, width: 100, height: 50 },
+    },
+    {
+      label: "add_element when type is empty",
+      tool: "add_element",
+      args: { type: "", x: 0, y: 0, width: 100, height: 50 },
+    },
+    {
+      label: "add_element when x is not a number",
+      tool: "add_element",
+      args: { type: "rectangle", x: "0", y: 0, width: 100, height: 50 },
+    },
+    {
+      label: "add_element when y is missing",
+      tool: "add_element",
+      args: { type: "rectangle", x: 0, width: 100, height: 50 },
+    },
+    {
+      label: "add_element when width is not a number",
+      tool: "add_element",
+      args: { type: "rectangle", x: 0, y: 0, width: "100", height: 50 },
+    },
+    {
+      label: "add_element when height is missing",
+      tool: "add_element",
+      args: { type: "rectangle", x: 0, y: 0, width: 100 },
+    },
+    {
+      label: "delete_element when elementId is missing",
+      tool: "delete_element",
+      args: {},
+    },
+    {
+      label: "delete_element when elementId is empty",
+      tool: "delete_element",
+      args: { elementId: "" },
+    },
+    {
+      label: "delete_element when elementId is not a string",
+      tool: "delete_element",
+      args: { elementId: 123 },
+    },
+    {
+      label: "set_scroll when scrollX is missing",
+      tool: "set_scroll",
+      args: { scrollY: 75 },
+    },
+    {
+      label: "set_scroll when scrollX is not a number",
+      tool: "set_scroll",
+      args: { scrollX: "50", scrollY: 75 },
+    },
+    {
+      label: "set_scroll when scrollY is missing",
+      tool: "set_scroll",
+      args: { scrollX: 50 },
+    },
+    {
+      label: "set_scroll when scrollY is not a number",
+      tool: "set_scroll",
+      args: { scrollX: 50, scrollY: null },
+    },
+  ])("returns bad-arg without calling api.callTool: $label", async (row) => {
+    let calls = 0;
+    const api = makeApi(async () => {
+      calls += 1;
+      return evalEnvelope(true);
+    });
+    const parsed = parseFirst(await handlers[row.tool](api, row.args));
+    expect(parsed.ok).toBe(false);
+    expect(parsed.code).toBe("bad-arg");
+    expect(calls).toBe(0);
+  });
+
+  it("delete_element returns element-not-found when the element is absent", async () => {
+    const parsed = parseFirst(
+      await handlers.delete_element(loadedApi({ removed: 0 }), { elementId: "missing" }),
+    );
+    expect(parsed.ok).toBe(false);
+    expect(parsed.code).toBe("element-not-found");
+  });
+
+  it.each<{ label: string; response: ToolRes; errorMatch: string }>([
+    {
+      label: "eval_js envelope ok:false",
+      response: {
+        content: [{ type: "text", text: JSON.stringify({ ok: false, error: "page threw" }) }],
+      },
+      errorMatch: "page threw",
+    },
+    {
+      label: "invalid JSON envelope",
+      response: { content: [{ type: "text", text: "{not-json" }] },
+      errorMatch: "parse failure",
+    },
+    {
+      label: "empty content array",
+      response: { content: [] },
+      errorMatch: "no text content",
+    },
+    {
+      label: "non-text content item",
+      response: { content: [{ type: "image", data: "", mimeType: "image/png" }] },
+      errorMatch: "no text content",
+    },
+  ])("returns eval-failed on $label", async ({ response, errorMatch }) => {
+    const parsed = parseFirst(await handlers.get_scene_state(failingEvalApi(response), {}));
+    expect(parsed.ok).toBe(false);
+    expect(parsed.code).toBe("eval-failed");
+    expect(String(parsed.error)).toContain(errorMatch);
   });
 });
 
 describe("@browxai/plugin-excalidraw register()", () => {
-  it("registers exactly 5 namespaced tools", () => {
-    const registered: string[] = [];
+  it("registers 5 namespaced tools with inputSchemas and default === register", () => {
+    expect(registerDefault).toBe(register);
+    const schemas = new Map<string, Record<string, unknown> | undefined>();
     const fakeApi = {
       namespace: "excalidraw",
       declaredCapabilities: ["eval", "canvas"],
-      registerTool: (name: string) => {
-        registered.push(name);
+      registerTool: (name: string, def: { inputSchema?: Record<string, unknown> }) => {
+        schemas.set(name, def.inputSchema);
       },
       callTool: async () => ({ content: [] }),
       log: { info: () => undefined, warn: () => undefined, error: () => undefined },
     };
     register(fakeApi);
-    expect(registered.sort()).toEqual([
+    expect([...schemas.keys()].sort()).toEqual([
       "excalidraw.add_element",
       "excalidraw.delete_element",
       "excalidraw.get_scene_state",
       "excalidraw.get_viewport",
       "excalidraw.set_scroll",
     ]);
+    expect(schemas.get("excalidraw.get_scene_state")).toEqual({});
+    expect(schemas.get("excalidraw.get_viewport")).toEqual({});
+    expect(schemas.get("excalidraw.add_element")).toMatchObject({
+      type: "object",
+      required: ["type", "x", "y", "width", "height"],
+      additionalProperties: true,
+    });
+    expect(
+      Object.keys(
+        (schemas.get("excalidraw.add_element")?.properties as Record<string, unknown>) ?? {},
+      ).sort(),
+    ).toEqual(["height", "id", "type", "width", "x", "y"]);
+    expect(schemas.get("excalidraw.delete_element")).toMatchObject({
+      type: "object",
+      properties: { elementId: { type: "string" } },
+      required: ["elementId"],
+    });
+    expect(schemas.get("excalidraw.set_scroll")).toMatchObject({
+      type: "object",
+      properties: { scrollX: { type: "number" }, scrollY: { type: "number" } },
+      required: ["scrollX", "scrollY"],
+    });
   });
 });

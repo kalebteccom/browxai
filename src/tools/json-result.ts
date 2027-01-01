@@ -6,6 +6,47 @@ export interface TextResponse {
   content: Array<{ type: "text"; text: string }>;
 }
 
+export function safeJsonStringify(body: unknown, space?: number): string {
+  try {
+    return JSON.stringify(body, null, space) ?? "null";
+  } catch {
+    const ancestors: object[] = [];
+    try {
+      return (
+        JSON.stringify(
+          body,
+          function (this: unknown, _key: string, value: unknown): unknown {
+            if (typeof value === "bigint") return String(value);
+            if (typeof value === "object" && value !== null) {
+              while (ancestors.length > 0 && ancestors.at(-1) !== this) {
+                ancestors.pop();
+              }
+              if (ancestors.includes(value)) return "[Circular]";
+              ancestors.push(value);
+            }
+            return value;
+          },
+          space,
+        ) ?? "null"
+      );
+    } catch {
+      return '"[Unserializable]"';
+    }
+  }
+}
+
+export function safeErrorMessage(err: unknown): string {
+  try {
+    return err instanceof Error && typeof err.message === "string" ? err.message : String(err);
+  } catch {
+    try {
+      return safeJsonStringify(err);
+    } catch {
+      return "unknown error";
+    }
+  }
+}
+
 /**
  * The two JSON envelopes the tool families put on the wire, and the one place
  * that builds either. Which of the two a tool uses is part of its documented
@@ -18,16 +59,16 @@ export interface TextResponse {
  * `src/tools/tool-result-envelope.test.ts` pins the text per tool.
  */
 export function jsonResult(body: unknown): TextResponse {
-  return { content: [{ type: "text" as const, text: JSON.stringify(body, null, 2) }] };
+  return { content: [{ type: "text" as const, text: safeJsonStringify(body, 2) }] };
 }
 
 export function jsonResultWithEstimate(body: object): TextResponse {
-  return jsonResult({ ...body, tokensEstimate: estimateTokens(JSON.stringify(body)) });
+  return jsonResult({ ...body, tokensEstimate: estimateTokens(safeJsonStringify(body)) });
 }
 
 /** The `{ok: false, error, failure}` body a handler renders from its own `catch`. */
 export function errorBody(err: unknown): FailureBody {
-  return failureResult(err);
+  return failureResult(safeErrorMessage(err));
 }
 
 /** A caught error in the BARE envelope. */

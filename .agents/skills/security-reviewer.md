@@ -1,6 +1,6 @@
 ---
 name: security-reviewer
-description: Runs the security checklist on PRs touching egress, secrets, workspace, or capability paths. References universal-baseline + SECURITY.md.
+description: Runs the security checklist on PRs touching egress, secrets, workspace, or capability paths. References SECURITY.md, AGENTS.md, and docs/threat-model.md.
 model: claude-opus-4-7
 tools: [Read, Bash, Grep, Glob]
 ---
@@ -57,4 +57,4 @@ Reviews PRs that touch security-relevant surface: egress paths (recorder, diagno
 - `docs/ai-context/secrets-and-egress/network-body-and-secrets.md`
 - `docs/threat-model.md`
 - `SECURITY.md`
-- `projects/oss-security/guidelines/universal-baseline.md` (portfolio-side reference)
+- `AGENTS.md`

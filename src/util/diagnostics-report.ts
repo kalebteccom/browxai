@@ -43,14 +43,15 @@ export function buildReportSummary(
   records: DiagnosticsRecord[],
   opts: { since?: string; session?: string } = {},
 ): ReportSummary {
-  const sinceMs = opts.since ? Date.parse(opts.since) : undefined;
+  const parsedSince = opts.since ? Date.parse(opts.since) : undefined;
+  const sinceMs = parsedSince !== undefined && !Number.isNaN(parsedSince) ? parsedSince : undefined;
   const perTool = new Map<string, { count: number; failureCount: number; durations: number[] }>();
   const evalByPattern = new Map<
     string,
     { count: number; exprHead: string; taxonomy: EvalTaxonomy }
   >();
-  const capabilityDenials: Record<string, number> = {};
-  const notesByCategory: Record<string, number> = {};
+  const capabilityDenials = Object.create(null) as Record<string, number>;
+  const notesByCategory = Object.create(null) as Record<string, number>;
   const evalTaxonomyCounts = new Map<EvalTaxonomy, { count: number; sampleHead: string }>();
 
   for (const r of records) {
@@ -90,7 +91,7 @@ export function buildReportSummary(
     }
   }
 
-  const perToolOut: ReportSummary["perTool"] = {};
+  const perToolOut = Object.create(null) as ReportSummary["perTool"];
   for (const [tool, row] of perTool) {
     perToolOut[tool] = {
       count: row.count,

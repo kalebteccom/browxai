@@ -192,7 +192,7 @@ function applyServiceFacts(
       facts["service.answering"] = true;
     } else if (macosApp.daemonReachable === false) {
       const running = probeServiceRunning(run);
-      facts["service.running"] = running ?? false;
+      if (running !== undefined) facts["service.running"] = running;
       facts["service.answering"] = false;
     }
   }

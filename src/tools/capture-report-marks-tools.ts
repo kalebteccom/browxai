@@ -81,6 +81,23 @@ export function registerCaptureReportMarksTools(host: ToolHost): void {
     },
   );
 
+  const MARK_BBOX_SCHEMA = z.object({
+    x: z.number().finite(),
+    y: z.number().finite(),
+    width: z.number().finite().nonnegative(),
+    height: z.number().finite().nonnegative(),
+  });
+
+  const MARK_CANDIDATE_SCHEMA = z
+    .object({
+      ref: z.string(),
+      role: z.string().max(128).optional(),
+      name: z.string().max(512).optional(),
+      testId: z.string().max(256).optional(),
+      bbox: MARK_BBOX_SCHEMA.nullable().optional(),
+    })
+    .passthrough();
+
   register(
     "screenshot_marks",
     {
@@ -90,7 +107,7 @@ export function registerCaptureReportMarksTools(host: ToolHost): void {
         'Take a PNG with numbered boxes painted over candidate elements, so a vision read can point at refs ("click 2") instead of estimating coordinates. Each candidate is a bare `{ref}` (its box comes from the ref table, resolved the way a click resolves it, so a ref from `snapshot` or `find` works as is; a ref the table has never seen is named in `warnings`) or a full `find` candidate row passed through. `label:"index"` (default) paints 1..N and returns an `{index→ref}` mapping, `"ref"` paints the `eN` ref, `"role"` paints the role. The numbers share the `eN` ref namespace, so `mapping["2"] === "e7"`. A candidate with `bbox:null` (clipped or off-screen) stays in `marks` with `painted:false`. A temporary in-page overlay is removed before return. Use `screenshot` when you do not need marks.',
       inputSchema: {
         candidates: z
-          .array(z.union([z.object({ ref: z.string() }).passthrough(), z.object({}).passthrough()]))
+          .array(MARK_CANDIDATE_SCHEMA)
           .min(1)
           .max(50)
           .describe(
@@ -245,15 +262,26 @@ export function registerCaptureReportMarksTools(host: ToolHost): void {
       const ig = gateCheck(innerTool);
       if (ig) return ig;
       const sampleEntry = await entryFor(args.sampleSession);
-      const samplePromise = sampleMetric(
-        requirePlaywrightPage(sampleEntry.session),
-        sampleEntry.refs,
-        {
+      let samplePage: ReturnType<typeof requirePlaywrightPage>;
+      try {
+        samplePage = requirePlaywrightPage(sampleEntry.session);
+      } catch (err) {
+        return jsonResult({
+          ok: false,
+          error: `cross_session_sample: cannot sample session "${args.sampleSession}": ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        });
+      }
+      const samplePromise = withDeadline(
+        sampleMetric(samplePage, sampleEntry.refs, {
           metric: args.metric,
           durationMs: args.durationMs,
           everyFrame: args.everyFrame,
           intervalMs: args.intervalMs,
-        },
+        }),
+        Math.max(cfgActionTimeout(), args.durationMs + 5_000),
+        "cross_session_sample",
       );
       const innerArgs = { ...(args.action.args ?? {}), session: args.actionSession };
       const parseInner = (resp: { content: Array<{ type: string; text?: string }> }): unknown => {

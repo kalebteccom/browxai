@@ -21,6 +21,7 @@
 import {
   closeSync,
   constants as fsConstants,
+  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -109,33 +110,13 @@ export interface DirectoryTrustDeps {
   readonly realpath?: (path: string) => string;
 }
 
-/** Every directory from `dir` up to the root is owned by this user or root.
- *  `dir` itself is writable by nobody else. An ancestor may be writable by
- *  others only when it is sticky (`/tmp`) and the next directory down is owned
- *  by this user or root, or, on macOS, group-writable by `admin`.
- *  On Windows, walks the ancestor chain with `lstat` to reject missing paths,
- *  non-directories, and symlinks or directory junctions. */
-export function directoryChainIsTrusted(dir: string, deps: DirectoryTrustDeps = {}): boolean {
-  const platform = deps.platform ?? process.platform;
-  const getuid = deps.getuid ?? myUid;
-  const me = platform === "win32" ? undefined : getuid();
-  if (me === undefined) {
-    const lstat = deps.lstat ?? lstatSync;
-    let current = resolve(dir);
-    // cap: one step per path segment; `dirname` reaches the root and stops.
-    for (;;) {
-      let st: Stats;
-      try {
-        st = lstat(current);
-      } catch {
-        return false;
-      }
-      if (st.isSymbolicLink() || !st.isDirectory()) return false;
-      const parent = dirname(current);
-      if (parent === current || current === parse(current).root) return true;
-      current = parent;
-    }
-  }
+function checkPosixChain(
+  dir: string,
+  me: number,
+  platform: NodeJS.Platform,
+  deps: DirectoryTrustDeps,
+  leafChildUid?: number,
+): boolean {
   const realpath = deps.realpath ?? realpathSync;
   const stat = deps.stat ?? statSync;
   let current: string;
@@ -146,7 +127,10 @@ export function directoryChainIsTrusted(dir: string, deps: DirectoryTrustDeps = 
   }
   const ownedByMeOrRoot = (uid: number) => uid === me || uid === 0;
   // The leaf holds the record: nobody else may write in it, sticky or not.
-  let child: Stats | undefined;
+  // When validating an existing proper ancestor before mkdirSync, pass the
+  // future child's uid so sticky parents like `/tmp` are accepted.
+  let child: { readonly uid: number } | undefined =
+    leafChildUid !== undefined ? { uid: leafChildUid } : undefined;
   // cap: one step per path segment; `dirname` reaches the root and stops.
   for (;;) {
     let st: Stats;
@@ -174,6 +158,36 @@ export function directoryChainIsTrusted(dir: string, deps: DirectoryTrustDeps = 
   }
 }
 
+/** Every directory from `dir` up to the root is owned by this user or root.
+ *  `dir` itself is writable by nobody else. An ancestor may be writable by
+ *  others only when it is sticky (`/tmp`) and the next directory down is owned
+ *  by this user or root, or, on macOS, group-writable by `admin`.
+ *  On Windows, walks the ancestor chain with `lstat` to reject missing paths,
+ *  non-directories, and symlinks or directory junctions. */
+export function directoryChainIsTrusted(dir: string, deps: DirectoryTrustDeps = {}): boolean {
+  const platform = deps.platform ?? process.platform;
+  const getuid = deps.getuid ?? myUid;
+  const me = platform === "win32" ? undefined : getuid();
+  if (me === undefined) {
+    const lstat = deps.lstat ?? lstatSync;
+    let current = resolve(dir);
+    // cap: one step per path segment; `dirname` reaches the root and stops.
+    for (;;) {
+      let st: Stats;
+      try {
+        st = lstat(current);
+      } catch {
+        return false;
+      }
+      if (st.isSymbolicLink() || !st.isDirectory()) return false;
+      const parent = dirname(current);
+      if (parent === current || current === parse(current).root) return true;
+      current = parent;
+    }
+  }
+  return checkPosixChain(dir, me, platform, deps);
+}
+
 const MISSING = "missing";
 
 /** Why the record's own directory cannot hold it, `missing`, or undefined when it can. */
@@ -181,8 +195,12 @@ function directoryProblem(dir: string): string | undefined {
   let st;
   try {
     st = lstatSync(dir);
-  } catch {
-    return MISSING;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return MISSING;
+    if (code === "ELOOP") return "a folder above it is a symbolic link loop";
+    if (code === "ENOTDIR") return "a path component above it is not a directory";
+    return `the folder could not be checked (${code ?? String(e)})`;
   }
   if (st.isSymbolicLink()) return "the folder is a symbolic link";
   if (!st.isDirectory()) return "the folder is not a directory";
@@ -191,6 +209,49 @@ function directoryProblem(dir: string): string | undefined {
   if (!directoryChainIsTrusted(dir))
     return "the folder or one above it can be changed by another user";
   return undefined;
+}
+
+/** Check the deepest existing ancestor before `mkdirSync` creates missing folders. */
+function existingAncestorProblem(dir: string): string | undefined {
+  const me = process.platform === "win32" ? undefined : myUid();
+  let current = resolve(dir);
+  // cap: one step per path segment; `dirname` reaches the root and stops.
+  for (;;) {
+    let st: Stats;
+    try {
+      st = lstatSync(current);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        const parent = dirname(current);
+        if (parent === current || current === parse(current).root) return undefined;
+        current = parent;
+        continue;
+      }
+      if (code === "ELOOP") return "a folder above it is a symbolic link loop";
+      if (code === "ENOTDIR") return "a path component above it is not a directory";
+      return `the folder could not be checked (${code ?? String(e)})`;
+    }
+    if (st.isSymbolicLink()) {
+      if (me === undefined) return "a folder above it is a symbolic link";
+      if (st.uid !== me && st.uid !== 0) return "a folder above it can be changed by another user";
+      const parent = dirname(current);
+      if (parent !== current && !checkPosixChain(parent, me, process.platform, {}, st.uid))
+        return "a folder above it can be changed by another user";
+      return checkPosixChain(current, me, process.platform, {}, me)
+        ? undefined
+        : "a folder above it can be changed by another user";
+    }
+    if (!st.isDirectory()) return "a path component above it is not a directory";
+    if (me === undefined) {
+      return directoryChainIsTrusted(current)
+        ? undefined
+        : "a folder above it is a symbolic link or not a directory";
+    }
+    return checkPosixChain(current, me, process.platform, {}, me)
+      ? undefined
+      : "a folder above it can be changed by another user";
+  }
 }
 
 /** Read the bytes, or say why the file is not used. Never throws. */
@@ -215,6 +276,12 @@ export function decodeSetupRecord(
   file: CheckedFile,
   platform: NodeJS.Platform = process.platform,
 ): SetupRecordRead {
+  if (file.bytes.length > SETUP_RECORD_MAX_BYTES)
+    return {
+      state: "ignored",
+      reason: "too-large",
+      detail: `it is larger than ${SETUP_RECORD_MAX_BYTES} bytes`,
+    };
   if (platform !== "win32" && (file.mode & 0o077) !== 0)
     return {
       state: "ignored",
@@ -242,6 +309,11 @@ export function readSetupRecord(path: string): SetupRecordRead {
 
 /** Create the record's directory at 0700 when it is missing, then check it. */
 function ensureDirectory(dir: string): void {
+  const existingWhy = directoryProblem(dir);
+  if (existingWhy === undefined) return;
+  if (existingWhy !== MISSING) throw new SetupRecordWriteError("untrusted-directory", existingWhy);
+  const parentWhy = existingAncestorProblem(dir);
+  if (parentWhy) throw new SetupRecordWriteError("untrusted-directory", parentWhy);
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   } catch (e) {
@@ -264,7 +336,9 @@ export function setupBackupName(file: string, date: Date, attempt = 0): string {
 }
 
 const backupPattern = (file: string) =>
-  new RegExp(`^${file.replaceAll(".", "\\.")}\\.browxai-bak-\\d{8}-\\d{6}(-[1-9]\\d*)?$`);
+  new RegExp(
+    `^${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.browxai-bak-\\d{8}-\\d{6}(-[1-9]\\d*)?$`,
+  );
 
 /** Backup names of `file` among `names` beyond the newest three, oldest first.
  *  Names that do not match the writers' own pattern are never pruned. */
@@ -280,10 +354,11 @@ function backUp(path: string, bytes: Buffer, now: Date): void {
   const file = basename(path);
   let written = false;
   for (let attempt = 0; attempt < 10 && !written; attempt++) {
+    const backupPath = join(dir, setupBackupName(file, now, attempt));
     let fd: number;
     try {
       fd = openSync(
-        join(dir, setupBackupName(file, now, attempt)),
+        backupPath,
         fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW,
         0o600,
       );
@@ -298,21 +373,47 @@ function backUp(path: string, bytes: Buffer, now: Date): void {
       let offset = 0;
       // cap: each write moves `offset` forward until the buffer is out.
       while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
-    } finally {
+      fsyncSync(fd);
+    } catch (e) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* preserve the write error and still remove the partial backup */
+      }
+      rmSync(backupPath, { force: true });
+      throw new SetupRecordWriteError(
+        "io",
+        `the backup could not be written (${(e as Error).message})`,
+      );
+    }
+    try {
       closeSync(fd);
+    } catch (e) {
+      rmSync(backupPath, { force: true });
+      throw new SetupRecordWriteError(
+        "io",
+        `the backup could not be closed (${(e as Error).message})`,
+      );
     }
     written = true;
   }
   if (!written) throw new SetupRecordWriteError("io", "no free backup name");
-  for (const old of setupBackupsToPrune(readdirSync(dir), file))
-    rmSync(join(dir, old), { force: true });
+  try {
+    for (const old of setupBackupsToPrune(readdirSync(dir), file))
+      rmSync(join(dir, old), { force: true });
+  } catch (e) {
+    throw new SetupRecordWriteError(
+      "io",
+      `old backups could not be pruned (${(e as Error).message})`,
+    );
+  }
 }
 
 /** The record to merge into, or null when the file is absent or is to be
  *  replaced. Throws for a file that must stay as it is. */
-function baseFor(file: CheckedFile | null): SetupRecord | null {
+function baseFor(file: CheckedFile | null, platform?: NodeJS.Platform): SetupRecord | null {
   if (file === null) return null;
-  const decoded = decodeSetupRecord(file);
+  const decoded = decodeSetupRecord(file, platform);
   if (decoded.state === "ok") return decoded.record;
   if (decoded.state === "ignored" && decoded.reason === "unsupported-version")
     throw new SetupRecordWriteError("unsupported-version", decoded.detail);
@@ -341,7 +442,7 @@ export function writeSetupRecord(
     const read = readFile(path);
     if ("reason" in read) throw new SetupRecordWriteError(read.reason, read.detail);
     const before = read.file;
-    const base = baseFor(before);
+    const base = baseFor(before, opts.platform);
     const merged = mergeSetupRecord(base, update);
     const checked = checkSetupRecord(merged);
     if (!checked.ok) throw new SetupRecordWriteError("invalid", checked.detail);
@@ -361,14 +462,15 @@ export function writeSetupRecord(
     try {
       // Another writer replaced the file since it was read: merge again on top of it.
       const again = readFile(path);
-      if (!("file" in again) || !sameBytes(again.file?.bytes ?? null, before?.bytes ?? null))
-        continue;
+      if ("reason" in again) throw new SetupRecordWriteError(again.reason, again.detail);
+      if (!sameBytes(again.file?.bytes ?? null, before?.bytes ?? null)) continue;
       renameSyncWithRetry(tmp, path, {
         platform: opts.platform,
         rename: opts.rename ?? renameSync,
         sleepSync: opts.sleepSync,
       });
     } catch (e) {
+      if (e instanceof SetupRecordWriteError) throw e;
       throw new SetupRecordWriteError(
         "io",
         `the record could not be replaced (${(e as Error).message})`,

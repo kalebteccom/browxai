@@ -64,15 +64,42 @@ export function sanitiseAssetFilename(raw: string): string {
   return disk || "asset";
 }
 
+/** Opaque URL schemes whose body can embed secrets, raw payloads, or wrapped
+ *  URLs with userinfo (mirrors `src/util/url-sanitizer.ts`). */
+const OPAQUE_PROTOCOLS = new Set(["blob:", "data:", "filesystem:", "view-source:", "javascript:"]);
+const MAX_OPAQUE_SCHEME_LEN = 12; // "view-source:".length
+
+/** Return the canonical opaque scheme (`"data:"`, `"blob:"`, …) when an
+ *  unparseable string begins with an opaque scheme prefix, ignoring leading or
+ *  embedded whitespace/control bytes (via char codes, not a control regex).
+ *  Bounded to `MAX_OPAQUE_SCHEME_LEN` non-ignored chars. */
+export function opaqueSchemePrefix(raw: string): string | undefined {
+  let prefix = "";
+  for (let i = 0; i < raw.length && prefix.length < MAX_OPAQUE_SCHEME_LEN; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) continue;
+    prefix += raw.charAt(i);
+    if (code === 0x3a /* ':' */) {
+      const lower = prefix.toLowerCase();
+      return OPAQUE_PROTOCOLS.has(lower) ? lower : undefined;
+    }
+  }
+  return undefined;
+}
+
 /** Derive a base filename from a URL: take the last path segment, decode
- *  percent-encoding, drop a query string. Falls back to `"asset"` when the
- *  URL has no usable basename (e.g. `https://example.com/`). Exported for
- *  unit tests. */
+ *  percent-encoding, drop a query string. Falls back to `"asset"` for opaque
+ *  URL schemes (`data:`, `blob:`, `filesystem:`, `view-source:`, `javascript:`)
+ *  or when the URL has no usable basename (e.g. `https://example.com/`).
+ *  Exported for unit tests. */
 export function filenameFromUrl(url: string, mask: Mask | null = null): string {
   let pathname: string;
   try {
-    pathname = new URL(url).pathname;
+    const parsed = new URL(url);
+    if (OPAQUE_PROTOCOLS.has(parsed.protocol)) return "asset";
+    pathname = parsed.pathname;
   } catch {
+    if (opaqueSchemePrefix(url) !== undefined) return "asset";
     pathname = url;
   }
   // basename strips the trailing slash; pathname like `/` → `""`.

@@ -7,7 +7,7 @@ use std::ptr;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetWindowDC, ReleaseDC,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetWindowDC, ReleaseDC,
     SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
@@ -22,7 +22,7 @@ use browxai_desktop_protocol::{
 use crate::capture::{encode_bgra_top_down_png, validate_capture_dimensions};
 use crate::identity::parse_hwnd;
 use crate::input::{is_denied_system_surface, require_not_stopped};
-use crate::win32::{app_identity_for_pid, ensure_not_elevated, window_pid, window_rect};
+use crate::win32::{ensure_not_elevated, process_exe_basename, window_pid, window_rect};
 
 /// Win32 `PW_RENDERFULLCONTENT` (captures DWM-composed/DirectComposition content).
 const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
@@ -72,13 +72,17 @@ pub fn capture_window_png(window_id: &str) -> HelperResult<DesktopCaptureResult>
         ));
     }
     ensure_not_elevated(owner_pid)?;
-    if let Some((ref id, _)) = app_identity_for_pid(owner_pid) {
-        if is_denied_system_surface(id) {
-            return Err(HelperError::refused(
-                DESKTOP_APP_HIGH_REACH,
-                "refusing to capture a protected Windows system surface.",
-            ));
-        }
+    let Some(exe) = process_exe_basename(owner_pid) else {
+        return Err(HelperError::refused(
+            DESKTOP_APP_HIGH_REACH,
+            "refusing to capture a window whose owning executable cannot be verified.",
+        ));
+    };
+    if is_denied_system_surface(&exe) {
+        return Err(HelperError::refused(
+            DESKTOP_APP_HIGH_REACH,
+            "refusing to capture a protected Windows system surface.",
+        ));
     }
 
     // SAFETY: checks window visibility and iconic (minimized) state.
@@ -138,15 +142,21 @@ pub fn capture_window_png(window_id: &str) -> HelperResult<DesktopCaptureResult>
                     format!("CreateDIBSection failed: {e}"),
                 )
             })?;
+        let _bmp_guard = BitmapGuard(bitmap);
         if bitmap.is_invalid() || bits.is_null() {
             return Err(HelperError::refused(
                 WINDOWS_APP_CAPTURE_FAILED,
                 "CreateDIBSection returned a null pixel buffer.",
             ));
         }
-        let _bmp_guard = BitmapGuard(bitmap);
 
         let prev = SelectObject(mem_dc, HGDIOBJ(bitmap.0));
+        if prev.is_invalid() {
+            return Err(HelperError::refused(
+                WINDOWS_APP_CAPTURE_FAILED,
+                "SelectObject failed for capture DIB section.",
+            ));
+        }
         let ok = PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
         let _ = SelectObject(mem_dc, prev);
         if !ok {
@@ -155,6 +165,7 @@ pub fn capture_window_png(window_id: &str) -> HelperResult<DesktopCaptureResult>
                 format!("PrintWindow({window_id}, PW_RENDERFULLCONTENT) failed."),
             ));
         }
+        let _ = GdiFlush();
 
         std::slice::from_raw_parts(bits.cast::<u8>(), byte_len).to_vec()
     };

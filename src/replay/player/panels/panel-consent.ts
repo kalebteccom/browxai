@@ -23,10 +23,13 @@ export const CONSENT_TEXT = {
   readsLabel: "Event types it reads",
   tierLabel: "Capture tier it needs",
   tierValue: (tier: string): string => `${tier} or higher`,
+  timelineLabel: "Timeline actions",
+  seekOnSelect: "Can jump the timeline playhead",
+  playheadMarker: "Draws markers on the timeline",
   canSee:
-    "It can see every recorded event of those types, as stored in the file, with secrets already masked. It cannot see the page, other event types, your files or your browser data.",
+    "It can see every recorded event of those types, as stored in the file, with secrets already masked. It receives those events as soon as you select Run panel, for this replay only. It cannot see the page, other event types, your files or your browser data.",
   network:
-    "It runs in a sandbox with no network access, and the sandbox blocks what it can. The recorded data is passed to it all the same. A browser cannot stop every way a page can send data out, so run it only if you trust where it came from.",
+    "It runs in a sandbox designed for no network access: it blocks network requests, but browsers cannot stop every leak (such as DNS lookups or WebRTC). The recorded data is passed to it all the same. Run it only if you trust where it came from.",
   cancel: "Cancel",
   run: "Run panel",
   declined: (panel: string): string => `The panel "${panel}" was not run.`,
@@ -41,15 +44,22 @@ export interface ConsentSummary {
 /** What the confirmation says, as data, so the wording is asserted in a test
  *  and the DOM code below only lays it out. */
 export function consentSummary(manifest: PanelManifest): ConsentSummary {
+  const actions: string[] = [];
+  if (manifest.extensionPoints.includes("seek-on-select")) actions.push(CONSENT_TEXT.seekOnSelect);
+  if (manifest.extensionPoints.includes("playhead-marker")) {
+    actions.push(CONSENT_TEXT.playheadMarker);
+  }
+  const rows: Array<readonly [label: string, value: string]> = [
+    [CONSENT_TEXT.authorLabel, manifest.author ?? CONSENT_TEXT.authorMissing],
+    [CONSENT_TEXT.versionLabel, manifest.version],
+    [CONSENT_TEXT.readsLabel, manifest.data.eventTypes.join(", ")],
+    [CONSENT_TEXT.tierLabel, CONSENT_TEXT.tierValue(manifest.data.minTier)],
+  ];
+  if (actions.length > 0) rows.push([CONSENT_TEXT.timelineLabel, actions.join("; ")]);
   return {
     title: CONSENT_TEXT.title(manifest.title),
     paragraphs: [CONSENT_TEXT.origin, CONSENT_TEXT.canSee, CONSENT_TEXT.network],
-    rows: [
-      [CONSENT_TEXT.authorLabel, manifest.author ?? CONSENT_TEXT.authorMissing],
-      [CONSENT_TEXT.versionLabel, manifest.version],
-      [CONSENT_TEXT.readsLabel, manifest.data.eventTypes.join(", ")],
-      [CONSENT_TEXT.tierLabel, CONSENT_TEXT.tierValue(manifest.data.minTier)],
-    ],
+    rows,
   };
 }
 
@@ -64,7 +74,15 @@ export function askConsent(manifest: PanelManifest): Promise<boolean> {
     const title = el("h2", "panel-consent-title", summary.title);
     title.id = "panel-consent-title";
     dialog.append(title);
-    for (const text of summary.paragraphs) dialog.append(el("p", "panel-consent-text", text));
+    const descIds: string[] = [];
+    for (let i = 0; i < summary.paragraphs.length; i++) {
+      const p = el("p", "panel-consent-text", summary.paragraphs[i]);
+      const id = `panel-consent-desc-${i}`;
+      p.id = id;
+      descIds.push(id);
+      dialog.append(p);
+    }
+    dialog.setAttribute("aria-describedby", descIds.join(" "));
     const list = el("dl", "panel-consent-facts");
     for (const [label, value] of summary.rows) {
       list.append(el("dt", undefined, label), el("dd", undefined, value));

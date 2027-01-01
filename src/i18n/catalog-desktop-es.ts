@@ -16,27 +16,28 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "prompt.desktop.signer.unsigned": "App sin firma (desarrollador sin verificar).",
   "prompt.desktop.actionLine.open": "Acción: clic, escribir y leer ventanas.",
   "prompt.desktop.actionLine.launch": "Acción: abrir esta app.",
-  "prompt.desktop.risk.browser": "{appName} es un navegador. La IA puede ver webs y tus cuentas.",
+  "prompt.desktop.risk.browser":
+    "{appName} es un navegador. La IA puede ver páginas y tus cuentas abiertas.",
   "prompt.desktop.risk.terminal":
-    "{appName} es una terminal. La IA puede ejecutar comandos y ver archivos.",
+    "{appName} es una terminal. La IA puede ejecutar comandos y acceder a cualquier archivo.",
   "prompt.desktop.risk.scriptEditor":
-    "{appName} corre automatizaciones. La IA puede crear y ejecutar scripts.",
+    "{appName} ejecuta automatizaciones. La IA puede escribir y ejecutar scripts como tú.",
   "prompt.desktop.risk.passwordManager":
-    "{appName} guarda secretos. La IA podría ver contraseñas y claves.",
+    "{appName} guarda secretos. La IA podría ver tus contraseñas y claves privadas.",
   "prompt.desktop.risk.systemTool":
-    "{appName} es una app del sistema. La IA puede ver datos o cambiar ajustes.",
+    "{appName} es una app del sistema. La IA puede ver actividad o cambiar ajustes del equipo.",
   "prompt.desktop.risk.installer":
-    "{appName} gestiona software. La IA puede instalar o borrar apps.",
+    "{appName} gestiona software. La IA puede instalar, actualizar o quitar apps.",
   "prompt.desktop.risk.remoteAccess":
     "{appName} conecta con otros equipos. La IA podría controlarlos.",
   "prompt.desktop.risk.security":
-    "{appName} es una app de seguridad. La IA puede ver registros o cuentas.",
+    "{appName} es una app de seguridad. La IA puede ver registros o cambiar cuentas.",
   "prompt.desktop.risk.fileManager":
     "{appName} accede a tus archivos. La IA puede abrir, mover o borrarlos.",
   "prompt.desktop.risk.unsigned":
     "{appName} no está firmada. Permítela solo si confías en su fuente.",
   "prompt.desktop.risk.unknown":
-    "{appName} tiene acceso amplio. La IA podría ver datos de otras apps.",
+    "{appName} tiene acceso amplio. La IA podría acceder a datos fuera de esta app.",
   "prompt.desktop.risk.axTree": "También puede leer y usar páginas web en {appName}.",
   "prompt.desktop.risk.backgroundInput": "Puede actuar en {appName} en segundo plano.",
   "prompt.agentNameLine": 'Etiqueta del agente (sin verificar): "{agentName}"',
@@ -74,7 +75,7 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "prompt.scope.native_device_app.title": "¿Permitir una app en tu teléfono?",
   "prompt.scope.native_device_app.lead":
     "Un agente de IA quiere abrir o instalar una app en tu teléfono conectado.",
-  "prompt.scope.native_desktop_app.title": "¿Permitir una app del Mac?",
+  "prompt.scope.native_desktop_app.title": "¿Permitir una app de escritorio?",
   "prompt.scope.native_desktop_app.lead": "Un agente de IA quiere usar una app en tu Mac.",
   "prompt.scope.native_secret_type.title": "¿Permitir escribir una contraseña guardada?",
   "prompt.scope.native_secret_type.lead":
@@ -85,7 +86,7 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "prompt.scope.notification.lead": "Un sitio web quiere mostrar notificaciones.",
   "prompt.scope.other.title": "¿Permitir esta acción de IA?",
   "prompt.scope.other.lead": "Browxai pausó esta acción hasta que elijas Permitir o Rechazar.",
-  "prompt.scope.authReason.native_desktop_app": "dejar que una IA abra una app del Mac",
+  "prompt.scope.authReason.native_desktop_app": "dejar que una IA abra una app de escritorio",
   "prompt.scope.authReason.native_device_app": "dejar que una IA abra una app en tu teléfono",
   "prompt.scope.authReason.native_secret_type": "dejar que una IA escriba una contraseña guardada",
   "prompt.scope.authReason.fallback": "dejar continuar a un agente de IA",
@@ -275,7 +276,7 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
     "Touch ID y contraseña no están disponibles, así que {featureNames} sigue igual.",
   "settings.capability.button.cancel": "Cancelar",
   "settings.capability.button.turnOnRestart": "Activar y reiniciar",
-  "settings.capability.button.turnOffRestart": "Apagar y reiniciar",
+  "settings.capability.button.turnOffRestart": "Desactivar y reiniciar",
   "settings.axTree.row.label": "Leer páginas web",
   "settings.axTree.row.onHint":
     "Los agentes de IA pueden leer las páginas web abiertas en {appName}.",
@@ -289,9 +290,16 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
     "Los campos de contraseña solo se ocultan si {appName} los marca como tales.",
   "settings.axTree.sheet.learnMore": "Qué comparte esto",
   "settings.axTree.authReason": "leer webs en {appName}",
-  "settings.axTree.disabled.notRunning": "El control de apps del Mac no está en marcha ahora.",
+  "settings.axTree.disabled.notRunning":
+    "El control de apps de escritorio no está en marcha ahora.",
   "settings.axTree.disabled.unsupported":
-    "Esta versión de Browxai no permite leer páginas web dentro de apps del Mac.",
+    "Esta versión de Browxai no permite leer páginas web dentro de apps de escritorio.",
+  "settings.axTree.button.turnOn": "Activar",
+  "settings.axTree.button.turnOff": "Desactivar",
+  "settings.axTree.inherited.replaced":
+    "Tu archivo de ajustes reemplaza la lista de lectura web del entorno de inicio.",
+  "settings.axTree.inherited.passedThrough":
+    "Leer páginas web está configurado por el entorno de inicio para {apps} (solo lectura).",
 
   // 4. Passive Notices
   "prompt.desktop.persistFailed":

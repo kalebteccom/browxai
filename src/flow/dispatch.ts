@@ -11,6 +11,8 @@ export const DISPATCH_MARKER = /performing [\w ]*action|action done/;
 export const RESOLVED_MARKER = /locator resolved to/;
 /** The rest of that line is the element's own markup, which proves nothing. */
 export const RESOLVED_MARKUP = /locator resolved to .*/g;
+/** The selector text on the waiting line is also user/page controlled. */
+export const WAITING_LINE = /waiting for .*/g;
 export const NOT_READY_MARKER =
   /element is not (?:enabled|editable|visible|stable)|element is outside of the viewport|intercepts pointer events|did not find some options/;
 /** The messages `click` fails with when it did not click. */
@@ -21,7 +23,6 @@ export function failedBeforeDispatch(message: string): boolean {
   if (CLICK_REFUSALS.test(message)) return true;
   if (!ELEMENT_ACTION_TIMEOUT.test(message) || DISPATCH_MARKER.test(message)) return false;
   // Never found, or found and never ready.
-  return (
-    !RESOLVED_MARKER.test(message) || NOT_READY_MARKER.test(message.replace(RESOLVED_MARKUP, ""))
-  );
+  const log = message.replace(RESOLVED_MARKUP, "").replace(WAITING_LINE, "");
+  return !RESOLVED_MARKER.test(message) || NOT_READY_MARKER.test(log);
 }

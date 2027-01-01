@@ -19,11 +19,9 @@
 // THE LIMIT, written down. An app that overrides its default user agent
 // (`app.userAgentFallback = …`) erases the marker, and this returns `chromium`
 // for it. That is the safe direction to be wrong in: the operator gets today's
-// behaviour. It is recoverable two ways — the attach pool still refuses
-// structurally when `Target.createTarget` turns out to be unavailable, and an
-// operator who knows what they pointed at can say
-// `open_session({ engine: "electron" })`. Probing by CALLING `Target.createTarget`
-// would be the stronger oracle and is rejected on purpose: on real Chrome it
+// behaviour. Naming `engine: "electron"` for such an app takes effect only with
+// the operator's `BROWX_ATTACH_CLAIM_EXISTING=1` (`resolveAttachProfile` in
+// `session/byob-attach.ts`). Probing by CALLING `Target.createTarget` would be the stronger oracle and is rejected on purpose: on real Chrome it
 // succeeds, and succeeding means opening an unwanted tab in the operator's
 // browser to learn something.
 
@@ -31,6 +29,7 @@ import type { Browser } from "playwright-core";
 import { browserAnswer, openCdp } from "../../util/cdp-open.js";
 import { DeadlineError, teardownCall } from "../../util/deadline.js";
 import { docsUrl } from "../../util/docs-links.js";
+import { log } from "../../util/logging.js";
 
 /** `Electron/39.8.8`. Anchored on the token boundary so a page title or a path
  *  segment containing the word cannot match. */
@@ -121,7 +120,7 @@ const CHROMIUM_PROFILE: AttachedBrowserProfile = {
  *  `navigate` refusal rests on this answer, so the attach fails. */
 export async function profileAttachedBrowser(browser: Browser): Promise<AttachedBrowserProfile> {
   const ua = await browserUserAgent(browser);
-  if (ua === undefined) return CHROMIUM_PROFILE;
+  if (typeof ua !== "string") return CHROMIUM_PROFILE;
   const electron = ELECTRON_UA.exec(ua);
   if (!electron) return CHROMIUM_PROFILE;
   const electronVersion = electron[1] ?? "unknown";
@@ -138,10 +137,9 @@ async function browserUserAgent(browser: Browser): Promise<string | undefined> {
   try {
     const cdp = await openCdp(() => browser.newBrowserCDPSession());
     try {
-      const { userAgent } = (await browserAnswer(cdp.send("Browser.getVersion"))) as {
-        userAgent?: string;
-      };
-      return userAgent;
+      const result = (await browserAnswer(cdp.send("Browser.getVersion"))) as
+        { userAgent?: unknown } | null | undefined;
+      return typeof result?.userAgent === "string" ? result.userAgent : undefined;
     } finally {
       await teardownCall(cdp.detach());
     }
@@ -150,6 +148,9 @@ async function browserUserAgent(browser: Browser): Promise<string | undefined> {
     // No browser-level CDP session, or the endpoint answered nothing usable.
     // Undefined means "the protocol did not say", which the caller reads as
     // chromium — never as electron.
+    log.warn("electron-detect: Browser.getVersion probe failed; assuming chromium", {
+      reason: err instanceof Error ? err.message : String(err),
+    });
     return undefined;
   }
 }

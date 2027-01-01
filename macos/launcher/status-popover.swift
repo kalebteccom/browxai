@@ -269,11 +269,24 @@ func makeMcpClientRow(_ card: McpClientCard, width: CGFloat, target: AnyObject, 
         controls: controls, width: width)
 }
 
+private final class AlertLearnMoreTarget: NSObject {
+    private let url: URL
+
+    init(url: URL) {
+        self.url = url
+    }
+
+    @objc func openURL(_ sender: Any?) {
+        NSWorkspace.shared.open(url)
+    }
+}
+
 /// The confirmation every change goes through. Cancel is the first (default) button, so
 /// Return changes nothing. True only for the confirm button.
 func runChangeConfirmation(
     title: String, body: String, confirmLabel: String, cancelLabel: String,
-    warns: Bool = false, destructive: Bool = false
+    warns: Bool = false, destructive: Bool = false,
+    learnMoreTitle: String? = nil, learnMoreURL: String? = nil
 ) -> Bool {
     let alert = NSAlert()
     alert.alertStyle = warns ? .warning : .informational
@@ -282,14 +295,39 @@ func runChangeConfirmation(
     alert.addButton(withTitle: cancelLabel)
     let confirm = alert.addButton(withTitle: confirmLabel)
     confirm.hasDestructiveAction = destructive
+    var learnMoreTarget: AlertLearnMoreTarget?
+    if let linkTitle = learnMoreTitle, !linkTitle.isEmpty,
+        let rawURL = learnMoreURL,
+        let url = URL(string: rawURL),
+        url.scheme?.lowercased() == "https",
+        let host = url.host, !host.isEmpty
+    {
+        let target = AlertLearnMoreTarget(url: url)
+        learnMoreTarget = target
+        let link = NSButton(
+            title: linkTitle, target: target, action: #selector(AlertLearnMoreTarget.openURL(_:)))
+        link.isBordered = false
+        link.font = .systemFont(ofSize: 12)
+        link.contentTintColor = .linkColor
+        link.alignment = .left
+        link.setAccessibilityLabel(linkTitle)
+        link.sizeToFit()
+        alert.accessoryView = link
+    }
     NSApp.activate(ignoringOtherApps: true)
-    return alert.runModal() == .alertSecondButtonReturn
+    return withExtendedLifetime(learnMoreTarget) {
+        alert.runModal() == .alertSecondButtonReturn
+    }
 }
 
-func runChangeConfirmation(_ sheet: CapabilityConfirmation, warns: Bool) -> Bool {
+func runChangeConfirmation(
+    _ sheet: CapabilityConfirmation, warns: Bool,
+    learnMoreTitle: String? = nil, learnMoreURL: String? = nil
+) -> Bool {
     runChangeConfirmation(
         title: sheet.title, body: sheet.paragraphs.joined(separator: "\n\n"),
-        confirmLabel: sheet.confirmLabel, cancelLabel: sheet.cancelLabel, warns: warns)
+        confirmLabel: sheet.confirmLabel, cancelLabel: sheet.cancelLabel, warns: warns,
+        learnMoreTitle: learnMoreTitle, learnMoreURL: learnMoreURL)
 }
 
 final class StatusPopoverViewController: NSViewController {

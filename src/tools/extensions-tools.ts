@@ -40,7 +40,8 @@ function discoverExtensionRuntimeIds(ctx: unknown): string[] {
     urls
       .map((w) => w.url())
       .filter((u) => u.startsWith("chrome-extension://"))
-      .map((u) => u.slice("chrome-extension://".length).split("/")[0]!);
+      .map((u) => u.slice("chrome-extension://".length).split("/")[0] ?? "")
+      .filter((id) => /^[a-z0-9_-]+$/i.test(id));
   const c = ctx as {
     serviceWorkers?: () => Array<{ url: () => string }>;
     backgroundPages?: () => Array<{ url: () => string }>;
@@ -48,6 +49,23 @@ function discoverExtensionRuntimeIds(ctx: unknown): string[] {
   const swIds = idsFrom(c.serviceWorkers?.() ?? []);
   const bgIds = idsFrom(c.backgroundPages?.() ?? []);
   return Array.from(new Set([...swIds, ...bgIds]));
+}
+
+/** Per-session mutation queue so concurrent install/reload/uninstall calls
+ *  cannot interleave `e.extensions.loaded` mutations or rollbacks across an
+ *  awaited rebuild. */
+const extensionMutations = new WeakMap<SessionEntry, Promise<unknown>>();
+
+function withExtensionLock<T>(e: SessionEntry, fn: () => Promise<T>): Promise<T> {
+  const prev = extensionMutations.get(e);
+  const run = (): Promise<T> => fn();
+  const next = prev ? prev.then(run, run) : run();
+  const tail = next.catch(() => undefined);
+  extensionMutations.set(e, tail);
+  void tail.finally(() => {
+    if (extensionMutations.get(e) === tail) extensionMutations.delete(e);
+  });
+  return next;
 }
 
 export function registerExtensionsTools(
@@ -146,34 +164,36 @@ export function registerExtensionsTools(
       } catch (err) {
         return extensionErrorEnvelope("extensions_install", err);
       }
-      let installed;
-      try {
-        const r = applyExtensionInstall(
-          e.extensions,
-          { path: resolved, name: manifest.name, version: manifest.version },
-          "extensions_install",
-        );
-        e.extensions.loaded = r.loaded;
-        installed = e.extensions.loaded.find((x) => x.id === r.id)!;
-      } catch (err) {
-        return extensionErrorEnvelope("extensions_install", err);
-      }
-      try {
-        await rebuildPersistentForExtensions(e, rebuildDeps);
-      } catch (err) {
-        // rebuild failed — roll back the registry so the next call doesn't
-        // try to re-apply a now-doomed extension list.
-        e.extensions.loaded = e.extensions.loaded.filter((x) => x.id !== installed.id);
-        return extensionErrorEnvelope("extensions_install", err);
-      }
-      return extensionEnvelope(e, {
-        installed: {
-          id: installed.id,
-          name: installed.name,
-          version: installed.version,
-          path: installed.path,
-        },
-        note: "browser context rebuilt: refs, console, network and ws buffers were reset, and the on-disk profile state is preserved",
+      return withExtensionLock(e, async () => {
+        let installed;
+        try {
+          const r = applyExtensionInstall(
+            e.extensions,
+            { path: resolved, name: manifest.name, version: manifest.version },
+            "extensions_install",
+          );
+          e.extensions.loaded = r.loaded;
+          installed = e.extensions.loaded.find((x) => x.id === r.id)!;
+        } catch (err) {
+          return extensionErrorEnvelope("extensions_install", err);
+        }
+        try {
+          await rebuildPersistentForExtensions(e, rebuildDeps);
+        } catch (err) {
+          // rebuild failed — roll back the registry so the next call doesn't
+          // try to re-apply a now-doomed extension list.
+          e.extensions.loaded = e.extensions.loaded.filter((x) => x.id !== installed.id);
+          return extensionErrorEnvelope("extensions_install", err);
+        }
+        return extensionEnvelope(e, {
+          installed: {
+            id: installed.id,
+            name: installed.name,
+            version: installed.version,
+            path: installed.path,
+          },
+          note: "browser context rebuilt: refs, console, network and ws buffers were reset, and the on-disk profile state is preserved",
+        });
       });
     },
   );
@@ -221,38 +241,43 @@ export function registerExtensionsTools(
       if (eg) return eg;
       const refused = extensionRefusal(e, "extensions_reload");
       if (refused) return refused;
-      const target = e.extensions.loaded.find((x) => x.id === id);
-      if (!target) {
-        return extensionErrorEnvelope(
-          "extensions_reload",
-          new Error(
-            `no extension with id "${id}" is loaded in this session (call extensions_list to see ids)`,
-          ),
-        );
-      }
-      let parsed;
-      try {
-        parsed = readManifest(target.path, "extensions_reload");
-      } catch (err) {
-        return extensionErrorEnvelope("extensions_reload", err);
-      }
-      try {
-        const r = applyExtensionReload(e.extensions, id, parsed, "extensions_reload");
-        e.extensions.loaded = r.loaded;
-      } catch (err) {
-        return extensionErrorEnvelope("extensions_reload", err);
-      }
-      try {
-        await rebuildPersistentForExtensions(e, rebuildDeps);
-      } catch (err) {
-        return extensionErrorEnvelope("extensions_reload", err);
-      }
-      const after = e.extensions.loaded.find((x) => x.id === id);
-      return extensionEnvelope(e, {
-        reloaded: after
-          ? { id: after.id, name: after.name, version: after.version, path: after.path }
-          : null,
-        note: "browser context rebuilt: content scripts were re-injected, and refs and buffers were reset",
+      return withExtensionLock(e, async () => {
+        const target = e.extensions.loaded.find((x) => x.id === id);
+        if (!target) {
+          return extensionErrorEnvelope(
+            "extensions_reload",
+            new Error(
+              `no extension with id "${id}" is loaded in this session (call extensions_list to see ids)`,
+            ),
+          );
+        }
+        let parsed;
+        try {
+          parsed = readManifest(target.path, "extensions_reload");
+        } catch (err) {
+          return extensionErrorEnvelope("extensions_reload", err);
+        }
+        const prevLoaded = e.extensions.loaded;
+        try {
+          const r = applyExtensionReload(e.extensions, id, parsed, "extensions_reload");
+          e.extensions.loaded = r.loaded;
+        } catch (err) {
+          return extensionErrorEnvelope("extensions_reload", err);
+        }
+        try {
+          await rebuildPersistentForExtensions(e, rebuildDeps);
+        } catch (err) {
+          // Restore previous metadata so extensions_list matches the running browser.
+          e.extensions.loaded = prevLoaded;
+          return extensionErrorEnvelope("extensions_reload", err);
+        }
+        const after = e.extensions.loaded.find((x) => x.id === id);
+        return extensionEnvelope(e, {
+          reloaded: after
+            ? { id: after.id, name: after.name, version: after.version, path: after.path }
+            : null,
+          note: "browser context rebuilt: content scripts were re-injected, and refs and buffers were reset",
+        });
       });
     },
   );
@@ -362,36 +387,43 @@ export function registerExtensionsTools(
       if (eg) return eg;
       const refused = extensionRefusal(e, "extensions_uninstall");
       if (refused) return refused;
-      let removed;
-      try {
-        const r = applyExtensionUninstall(e.extensions, id, "extensions_uninstall");
-        e.extensions.loaded = r.loaded;
-        removed = r.removed;
-      } catch (err) {
-        return extensionErrorEnvelope("extensions_uninstall", err);
-      }
-      try {
-        await rebuildPersistentForExtensions(e, rebuildDeps);
-      } catch (err) {
-        // rebuild failed after registry mutation — restore the entry so the
-        // agent can retry the operation. The original BrowserSession is
-        // already torn down (we cannot recover it), so the session itself
-        // is in a degraded state; surface that explicitly.
-        return extensionErrorEnvelope(
-          "extensions_uninstall",
-          new Error(
-            `extensions_uninstall: the browser restart after removal failed (${err instanceof Error ? err.message : String(err)}). Session "${e.id}" is no longer usable; close it and open a fresh one.`,
-          ),
-        );
-      }
-      return extensionEnvelope(e, {
-        uninstalled: {
-          id: removed.id,
-          name: removed.name,
-          version: removed.version,
-          path: removed.path,
-        },
-        note: "browser context rebuilt without this extension: refs and buffers were reset",
+      return withExtensionLock(e, async () => {
+        const prevLoaded = e.extensions.loaded;
+        let removed;
+        try {
+          const r = applyExtensionUninstall(e.extensions, id, "extensions_uninstall");
+          e.extensions.loaded = r.loaded;
+          removed = r.removed;
+        } catch (err) {
+          return extensionErrorEnvelope("extensions_uninstall", err);
+        }
+        try {
+          await rebuildPersistentForExtensions(e, rebuildDeps);
+        } catch (err) {
+          // rebuild failed after registry mutation — restore the previous list
+          // so extensions_list reflects the extension still loaded (or lets the
+          // agent retry). Preserve LaunchChannelRefusal code/message when the
+          // refusal fired before teardown.
+          e.extensions.loaded = prevLoaded;
+          if (err instanceof LaunchChannelRefusal || !e.dead) {
+            return extensionErrorEnvelope("extensions_uninstall", err);
+          }
+          return extensionErrorEnvelope(
+            "extensions_uninstall",
+            new Error(
+              `extensions_uninstall: the browser restart after removal failed (${err instanceof Error ? err.message : String(err)}). Session "${e.id}" is no longer usable; close it and open a fresh one.`,
+            ),
+          );
+        }
+        return extensionEnvelope(e, {
+          uninstalled: {
+            id: removed.id,
+            name: removed.name,
+            version: removed.version,
+            path: removed.path,
+          },
+          note: "browser context rebuilt without this extension: refs and buffers were reset",
+        });
       });
     },
   );

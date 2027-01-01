@@ -6,7 +6,12 @@
 
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
-import { getEnvValue, isSameOrWithinPath, windowsSystemToolPath } from "./win32-fs.js";
+import {
+  getEnvValue,
+  isSameOrWithinPath,
+  isWin32DriveAbsoluteDir,
+  windowsSystemToolPath,
+} from "./win32-fs.js";
 
 const ICACLS_TIMEOUT_MS = 5_000;
 
@@ -31,7 +36,12 @@ export function isUnderPrivateWin32Root(
 ): boolean {
   const userProfile = getEnvValue(env, "USERPROFILE", "win32")?.trim() || home;
   const localAppData = getEnvValue(env, "LOCALAPPDATA", "win32")?.trim();
-  const roots = [userProfile, localAppData].filter((r): r is string => Boolean(r));
+  const roots = [userProfile, localAppData].filter(
+    (r): r is string =>
+      Boolean(r) &&
+      (isWin32DriveAbsoluteDir(r!) ||
+        (process.platform !== "win32" && r!.startsWith("/") && !r!.startsWith("//"))),
+  );
   return roots.some((root) => isSameOrWithinPath(dir, resolve(root), "win32"));
 }
 

@@ -40,7 +40,10 @@ document.getElementById('recolor').addEventListener('click', () => { hue = (hue 
 window.__canvasApp = {
   camera: { x: 0, y: 0, zoom: 1 },
   worldToScreen(p) { return { x: (p.x - this.camera.x) * this.camera.zoom, y: (p.y - this.camera.y) * this.camera.zoom }; },
-  screenToWorld(p) { return { x: p.x / this.camera.zoom + this.camera.x, y: p.y / this.camera.zoom + this.camera.y }; },
+  screenToWorld(p) {
+    const z = this.camera.zoom || 1;
+    return { x: p.x / z + this.camera.x, y: p.y / z + this.camera.y };
+  },
 };
 
 // Record pointer strokes (gesture_chain target).
@@ -49,6 +52,7 @@ const stroke = [];
 cv.addEventListener('pointerdown', () => { stroke.length = 0; });
 cv.addEventListener('pointermove', (e) => { if (e.buttons) stroke.push([Math.round(e.offsetX), Math.round(e.offsetY)]); });
 cv.addEventListener('pointerup', () => { out.textContent = 'stroke points:' + stroke.length; window.__lastStroke = stroke.slice(); });
+cv.addEventListener('pointercancel', () => { out.textContent = 'stroke cancelled:' + stroke.length; stroke.length = 0; });
 `,
       },
     ),

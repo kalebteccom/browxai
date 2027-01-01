@@ -230,6 +230,7 @@ export function resolveConfirmHooks(
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+  if (list.length === 0) return new Set(DEFAULT_CONFIRM_HOOKS);
   const unknown = list.filter((h) => !ALL_CONFIRM_HOOKS.includes(h as ConfirmHook));
   if (unknown.length) {
     throw new Error(

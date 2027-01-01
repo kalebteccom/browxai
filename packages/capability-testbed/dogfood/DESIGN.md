@@ -57,7 +57,7 @@ haiku wrapper process
     owns the browser, sessions, diagnostics JSONL, and capability gates
   codex app-server -c mcp_servers.browxai.*
     owns the model thread only
-    mcp server command: node dogfood/dist/browxai-socket-proxy.js --socket <sock>
+    mcp server command: <process.execPath> dogfood/dist/dogfood/src/runtime/browxai-socket-proxy.js --socket <sock>
       stdio MCP on Codex side, Unix-socket MCP on browxai side
 ```
 
@@ -120,8 +120,8 @@ The inline `InlineCodexAppServerOwn` spawns:
 
 ```bash
 codex app-server \
-  -c 'mcp_servers.browxai.command="node"' \
-  -c 'mcp_servers.browxai.args=["<dogfoodDist>/browxai-socket-proxy.js","--socket","<runRoot>/browxai.sock"]' \
+  -c 'mcp_servers.browxai.command="<process.execPath>"' \
+  -c 'mcp_servers.browxai.args=["<dogfoodDist>/dogfood/src/runtime/browxai-socket-proxy.js","--socket","<runRoot>/browxai.sock"]' \
   -c 'mcp_servers.browxai.startup_timeout_sec=30' \
   -c 'mcp_servers.browxai.tool_timeout_sec=180'
 ```
@@ -143,7 +143,7 @@ For a fresh mission run it sends `thread/start` with the exact pinned defaults:
 
 ```json
 {
-  "model": "gpt-5.3-codex",
+  "model": "gpt-5.5",
   "reasoningEffort": "xhigh",
   "sandbox": "read-only",
   "approvalPolicy": "never"
@@ -296,7 +296,7 @@ manifest row today are tagged explicitly:
   uses managed host-owned Chromium, not BYOB attach, so its report marks the
   capability as rowless until a separate BYOB mission is added.
 
-Initial fixed catalog:
+Initial fixed catalog (note: the live `dogfood/src/missions/catalog.ts` now defines 18 missions, adding `multi-engine-sessions` and `extensions-browser`):
 
 ```ts
 export const CATALOG: DogfoodMission[] = [
@@ -822,9 +822,17 @@ const attempts = Math.max(1, totalEventsForTool);
 const errorRate = errorCount / attempts;
 const retryRate = retryCount / attempts;
 const abandonRate = abandonCount / attempts;
+const schemaRate = schemaValidationFailureCount / attempts;
+const wrongToolRate = wrongToolAttemptCount / attempts;
 const latencyPenalty = Math.min(1, avgDurationMs / 10_000);
 confusionScore = Math.round(
-  100 * (0.35 * errorRate + 0.25 * retryRate + 0.25 * abandonRate + 0.15 * latencyPenalty)
+  100 *
+    (0.25 * errorRate +
+      0.2 * retryRate +
+      0.2 * abandonRate +
+      0.15 * latencyPenalty +
+      0.1 * schemaRate +
+      0.1 * wrongToolRate),
 );
 ```
 
@@ -927,7 +935,7 @@ The implementation should add a package script to
 ```json
 {
   "scripts": {
-    "dogfood": "tsx dogfood/src/haiku.ts"
+    "dogfood": "pnpm run dogfood:build && node dogfood/dist/dogfood/src/haiku.js"
   }
 }
 ```
@@ -951,11 +959,12 @@ Fixed inputs:
 
 - Mission catalog is git-tracked in `dogfood/src/missions/catalog.ts`.
 - Driver defaults are pinned in `dogfood/src/config.ts`:
-  - model: `gpt-5.3-codex`;
+  - model: `gpt-5.5`;
   - effort: `xhigh`;
   - sandbox: `read-only`;
   - approvalPolicy: `never`;
-  - default K: `5`.
+  - default K: `5`;
+  - browxaiServerNames: `["browxai", "browxai-attached"]` (override via `DOGFOOD_BROWXAI_SERVER_NAMES`).
 - The test app version is the repository git SHA. Every report records
   `git rev-parse HEAD` and whether `git status --porcelain` was non-empty.
 - The browxai server binary is the local `dist/cli.js`. The wrapper preflights
@@ -1003,7 +1012,7 @@ Flags:
 ```text
 --mission <id|all>             Mission id or all missions. Default: all.
 --k <number>                   Override K for every selected mission.
---model <model>                Default: gpt-5.3-codex.
+--model <model>                Default: gpt-5.5.
 --effort <low|medium|high|xhigh>
                                 Default: xhigh.
 --sandbox <read-only|workspace-write|danger-full-access>
@@ -1035,7 +1044,8 @@ DOGFOOD_K                      Same as --k.
 DOGFOOD_TESTBED_PORT           Same as --testbed-port.
 DOGFOOD_RUN_ROOT               Same as --run-root.
 DOGFOOD_CODEX_BIN              Same as --codex-bin.
-DOGFOOD_HEADLESS               "1" means --headless, "0" means --headed.
+DOGFOOD_HEADLESS               "1", "true", or "yes" means --headless; otherwise --headed.
+DOGFOOD_BROWXAI_SERVER_NAMES    Comma-separated MCP server aliases (default: browxai,browxai-attached).
 ```
 
 Wrapper sequence:

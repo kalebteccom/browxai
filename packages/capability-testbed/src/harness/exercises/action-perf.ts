@@ -126,17 +126,25 @@ async function runTrace(ctx: ExerciseCtx, name: string): Promise<TraceSetup> {
     return { kind: "result", result: skip(`perf_start unsupported on engine: ${String(started.engine)}`) };
   }
   requireOk(started, "perf_start");
-  await ctx.call("click", { selector: PERF.thrash });
-  await verifyText(ctx, PERF.out, "thrashed", true);
-  const stopped = payloadRecord(
-    await ctx.call("perf_stop", { path: artifactPath(ctx, `${name}.json`) }),
-    "perf_stop",
-  );
-  if (unsupportedEngine(stopped)) {
-    return { kind: "result", result: skip(`perf_stop unsupported on engine: ${String(stopped.engine)}`) };
+  let stopCalled = false;
+  try {
+    await ctx.call("click", { selector: PERF.thrash });
+    await verifyText(ctx, PERF.out, "thrashed", true);
+    stopCalled = true;
+    const stopped = payloadRecord(
+      await ctx.call("perf_stop", { path: artifactPath(ctx, `${name}.json`) }),
+      "perf_stop",
+    );
+    if (unsupportedEngine(stopped)) {
+      return { kind: "result", result: skip(`perf_stop unsupported on engine: ${String(stopped.engine)}`) };
+    }
+    requireOk(stopped, "perf_stop");
+    return { kind: "data", data: stopped };
+  } finally {
+    if (!stopCalled) {
+      await ctx.call("perf_stop", { path: artifactPath(ctx, `${name}-cleanup.json`) }).catch(() => undefined);
+    }
   }
-  requireOk(stopped, "perf_stop");
-  return { kind: "data", data: stopped };
 }
 
 async function timedLoop(ctx: ExerciseCtx): Promise<number> {
@@ -166,21 +174,29 @@ const perf_start = exercise(async (ctx) => {
   const started = payloadRecord(await ctx.call("perf_start"), "perf_start");
   if (unsupportedEngine(started)) return skip(`perf_start unsupported on engine: ${String(started.engine)}`);
   requireOk(started, "perf_start");
-  await ctx.call("click", { selector: PERF.thrash });
-  const verified = await verifyText(ctx, PERF.out, "thrashed", true);
-  const stopped = payloadRecord(
-    await ctx.call("perf_stop", { path: artifactPath(ctx, "perf-start.json") }),
-    "perf_stop",
-  );
-  requireOk(stopped, "perf_stop");
-  if (started.running === true && stringAt(stopped, "path")) {
-    return pass("perf_start armed tracing and perf_stop flushed the resulting trace", {
-      started,
-      stopped: { path: stopped.path, eventCount: stopped.eventCount, bytes: stopped.bytes },
-      verified,
-    });
+  let stopCalled = false;
+  try {
+    await ctx.call("click", { selector: PERF.thrash });
+    const verified = await verifyText(ctx, PERF.out, "thrashed", true);
+    stopCalled = true;
+    const stopped = payloadRecord(
+      await ctx.call("perf_stop", { path: artifactPath(ctx, "perf-start.json") }),
+      "perf_stop",
+    );
+    requireOk(stopped, "perf_stop");
+    if (started.running === true && stringAt(stopped, "path")) {
+      return pass("perf_start armed tracing and perf_stop flushed the resulting trace", {
+        started,
+        stopped: { path: stopped.path, eventCount: stopped.eventCount, bytes: stopped.bytes },
+        verified,
+      });
+    }
+    return fail("perf_start did not report a running trace", { started, stopped });
+  } finally {
+    if (!stopCalled) {
+      await ctx.call("perf_stop", { path: artifactPath(ctx, "perf-start-cleanup.json") }).catch(() => undefined);
+    }
   }
-  return fail("perf_start did not report a running trace", { started, stopped });
 });
 
 const perf_stop = exercise(async (ctx) => {
@@ -230,20 +246,28 @@ const coverage_start = exercise(async (ctx) => {
   const started = payloadRecord(await ctx.call("coverage_start"), "coverage_start");
   if (unsupportedEngine(started)) return skip(`coverage_start unsupported on engine: ${String(started.engine)}`);
   requireOk(started, "coverage_start");
-  await ctx.call("click", { selector: PERF.thrash });
-  const verified = await verifyText(ctx, PERF.out, "thrashed", true);
-  const stopped = payloadRecord(await ctx.call("coverage_stop"), "coverage_stop");
-  if (unsupportedEngine(stopped)) return skip(`coverage_stop unsupported on engine: ${String(stopped.engine)}`);
-  requireOk(stopped, "coverage_stop");
-  if (started.running === true && Array.isArray(stopped.jsCoverage) && Array.isArray(stopped.cssCoverage)) {
-    return pass("coverage_start armed coverage and coverage_stop returned JS/CSS arrays", {
-      startedAt: started.startedAt,
-      jsEntries: stopped.jsCoverage.length,
-      cssEntries: stopped.cssCoverage.length,
-      verified,
-    });
+  let stopCalled = false;
+  try {
+    await ctx.call("click", { selector: PERF.thrash });
+    const verified = await verifyText(ctx, PERF.out, "thrashed", true);
+    stopCalled = true;
+    const stopped = payloadRecord(await ctx.call("coverage_stop"), "coverage_stop");
+    if (unsupportedEngine(stopped)) return skip(`coverage_stop unsupported on engine: ${String(stopped.engine)}`);
+    requireOk(stopped, "coverage_stop");
+    if (started.running === true && Array.isArray(stopped.jsCoverage) && Array.isArray(stopped.cssCoverage)) {
+      return pass("coverage_start armed coverage and coverage_stop returned JS/CSS arrays", {
+        startedAt: started.startedAt,
+        jsEntries: stopped.jsCoverage.length,
+        cssEntries: stopped.cssCoverage.length,
+        verified,
+      });
+    }
+    return fail("coverage_start did not produce a structured coverage report", { started, stopped });
+  } finally {
+    if (!stopCalled) {
+      await ctx.call("coverage_stop").catch(() => undefined);
+    }
   }
-  return fail("coverage_start did not produce a structured coverage report", { started, stopped });
 });
 
 const heap_snapshot = exercise(async (ctx) => {
@@ -305,8 +329,12 @@ const cpu_emulate = exercise(async (ctx) => {
   const data = payloadRecord(await ctx.call("cpu_emulate", { throttleRate: 4 }), "cpu_emulate");
   if (unsupportedEngine(data)) return skip(`cpu_emulate unsupported on engine: ${String(data.engine)}`);
   requireOk(data, "cpu_emulate");
-  const throttledMs = await timedLoop(ctx);
-  await ctx.call("cpu_emulate", { throttleRate: 1 });
+  let throttledMs: number;
+  try {
+    throttledMs = await timedLoop(ctx);
+  } finally {
+    await ctx.call("cpu_emulate", { throttleRate: 1 }).catch(() => undefined);
+  }
   const applied = recordAt(data, "applied");
   const throttleRate = applied ? numberAt(applied, "throttleRate") : undefined;
   if (throttleRate === 4 && throttledMs > baselineMs * 1.2) {
@@ -329,8 +357,12 @@ const clock = exercise(async (ctx) => {
   const data = payloadRecord(await ctx.call("clock", { mode: "freeze", atIso }), "clock");
   if (unsupportedEngine(data)) return skip(`clock unsupported on engine: ${String(data.engine)}`);
   requireOk(data, "clock");
-  const observed = await evalValue(ctx, "new Date().toISOString()");
-  await ctx.call("clock", { mode: "release" });
+  let observed: unknown;
+  try {
+    observed = await evalValue(ctx, "new Date().toISOString()");
+  } finally {
+    await ctx.call("clock", { mode: "release" }).catch(() => undefined);
+  }
   if (typeof observed === "string" && observed.startsWith("2030-01-02T03:04:05")) {
     return pass("clock froze Date on the page at the requested instant", {
       applied: data.applied,

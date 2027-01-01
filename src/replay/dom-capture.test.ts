@@ -154,10 +154,12 @@ describe("attachDomCapture — injection", () => {
       ["rr.record("],
     ],
     [
-      "masks input[type=password] by default and appends the configured selectors",
+      "masks input[type=password], OTP, and payment card autocomplete fields by default and appends configured selectors",
       [".pii", "#ssn"],
       [
         '"always":"input[type=password],[data-rr-is-password],input[autocomplete*=',
+        'input[autocomplete=\\"one-time-code\\" i]',
+        'input[autocomplete^=\\"cc-\\" i]',
         '"extra":".pii,#ssn"',
         '"password"',
       ],

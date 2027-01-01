@@ -17,6 +17,7 @@ export const dialogs: Surface = {
   <button id="do-alert" data-testid="do-alert">alert()</button>
   <button id="do-confirm" data-testid="do-confirm">confirm()</button>
   <button id="do-prompt" data-testid="do-prompt">prompt()</button>
+  <button id="toggle-beforeunload" data-testid="toggle-beforeunload">enable beforeunload</button>
   <output id="out" data-status data-testid="dialog-out">none</output>
 </section>
 `,
@@ -35,6 +36,21 @@ document.getElementById('do-confirm').addEventListener('click', () => {
 document.getElementById('do-prompt').addEventListener('click', () => {
   const v = prompt('prompt-question', 'default-answer');
   out.textContent = 'prompt:' + v;
+});
+let beforeUnloadEnabled = false;
+const onBeforeUnload = (e) => { e.preventDefault(); e.returnValue = ''; };
+const toggleBtn = document.getElementById('toggle-beforeunload');
+toggleBtn.addEventListener('click', () => {
+  beforeUnloadEnabled = !beforeUnloadEnabled;
+  if (beforeUnloadEnabled) {
+    window.addEventListener('beforeunload', onBeforeUnload);
+    toggleBtn.textContent = 'disable beforeunload';
+    out.textContent = 'beforeunload:enabled';
+  } else {
+    window.removeEventListener('beforeunload', onBeforeUnload);
+    toggleBtn.textContent = 'enable beforeunload';
+    out.textContent = 'beforeunload:disabled';
+  }
 });
 `,
       },

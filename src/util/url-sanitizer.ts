@@ -60,13 +60,15 @@ export function patternisePath(pathname: string, opts?: SanitizeUrlOptions): str
     .join("/");
 }
 
+const OPAQUE_PROTOCOLS = new Set(["blob:", "data:", "filesystem:", "view-source:", "javascript:"]);
+
 /**
  * Redact a single URL: keep scheme + host + patternised path; drop the query
  * string, fragment, and any `user:pass@` userinfo. A present-but-stripped
  * query/fragment is signalled with `?…` / `#…` so the agent still knows it
- * existed without seeing its contents. Opaque schemes (`blob:`, `data:`)
- * collapse to just the scheme - their body can itself embed a full URL.
- * Non-URL input is returned unchanged.
+ * existed without seeing its contents. Opaque schemes (`blob:`, `data:`,
+ * `filesystem:`, `view-source:`, `javascript:`) collapse to just the scheme -
+ * their body can itself embed a full URL. Non-URL input is returned unchanged.
  */
 export function sanitizeUrl(raw: string, opts?: SanitizeUrlOptions): string {
   let u: URL;
@@ -75,7 +77,7 @@ export function sanitizeUrl(raw: string, opts?: SanitizeUrlOptions): string {
   } catch {
     return raw;
   }
-  if (u.protocol === "blob:" || u.protocol === "data:") return `${u.protocol}…`;
+  if (OPAQUE_PROTOCOLS.has(u.protocol)) return `${u.protocol}…`;
   const path = patternisePath(u.pathname, opts);
   const q = u.search ? "?…" : "";
   const frag = u.hash ? "#…" : "";
@@ -99,7 +101,7 @@ export function redactUrlForLog(raw: string, opts?: SanitizeUrlOptions): string 
   } catch {
     u = null;
   }
-  if (u && (u.host || u.protocol === "file:" || u.protocol === "blob:" || u.protocol === "data:")) {
+  if (u && (u.host || u.protocol === "file:" || OPAQUE_PROTOCOLS.has(u.protocol))) {
     return sanitizeUrl(raw, opts);
   }
   const cut = raw.search(/[?#]/);
@@ -116,7 +118,7 @@ export function redactUrlForLog(raw: string, opts?: SanitizeUrlOptions): string 
 // bracket, other than those of an IPv6 host. The group is what follows a closing
 // bracket, up to the next URL: it may be the rest of this one (`?f[0]=1&k=v`).
 const URL_IN_TEXT =
-  /\b(?:https?|wss?):\/\/(?:(?:[^\s"'<>`)\]}/?#@]*@)?\[[\da-f:.]+\](?:(?!\b(?:https?|wss?):\/\/)[^\s"'<>`)\]}])*|[^\s"'<>`)\]}]+)([)\]}](?:(?!\b(?:https?|wss?):\/\/)[^\s"'<>`])*)?/gi;
+  /(?<![A-Za-z])(?:https?|wss?):\/\/(?:(?:[^\s"'<>`)\]}/?#@]*@)?\[[\da-f:.]+\](?:(?!(?<![A-Za-z])(?:https?|wss?):\/\/)[^\s"'<>`)\]}])*|[^\s"'<>`)\]}]+)([)\]}](?:(?!(?<![A-Za-z])(?:https?|wss?):\/\/)[^\s"'<>`])*)?/gi;
 
 /** `text` cut at its first `?` or `#` that has something after it. */
 function cutQuery(text: string): string | undefined {
@@ -131,17 +133,85 @@ function closingPunctuation(text: string): string {
   return text.slice(at);
 }
 
+/** Drop `userinfo@` from an unparseable URL's authority while keeping its scheme. */
+function stripUnparseableUserinfo(url: string): string {
+  const schemeEnd = url.indexOf("://");
+  if (schemeEnd === -1) return url;
+  const bodyStart = schemeEnd + 3;
+  const body = url.slice(bodyStart);
+  const authEnd = body.search(/[/?#]/);
+  const authority = authEnd === -1 ? body : body.slice(0, authEnd);
+  const at = authority.lastIndexOf("@");
+  return at === -1 ? url : url.slice(0, bodyStart) + body.slice(at + 1);
+}
+
+/** Return `\` when `match` ends with an odd run of backslashes right before
+ *  `"` in `source`, so a JSON-escaping backslash is not consumed into the URL. */
+function trailingJsonEscape(match: string, end: number, source: string): string {
+  if (source[end] !== '"') return "";
+  let backslashes = 0;
+  for (let i = match.length - 1; i >= 0 && match[i] === "\\"; i--) backslashes++;
+  return backslashes % 2 === 1 ? "\\" : "";
+}
+
+/** Replace a single `URL_IN_TEXT` match with its sanitised form. */
+function replaceUrlMatch(
+  match: string,
+  rest: string | undefined = "",
+  offset = 0,
+  source = "",
+): string {
+  const jsonEscape = trailingJsonEscape(match, offset + match.length, source);
+  const full = jsonEscape ? match.slice(0, -1) : match;
+  const tail = jsonEscape && rest.length > 0 ? rest.slice(0, -1) : rest;
+  const url = full.slice(0, full.length - tail.length);
+  const rawSafe = sanitizeUrl(url);
+  // `sanitizeUrl` returns text it cannot parse as it is.
+  const safe = rawSafe === url ? stripUnparseableUserinfo(url) : rawSafe;
+  if (/[?#]/.test(url)) {
+    const out = rawSafe === url ? (cutQuery(safe) ?? safe) : safe;
+    return out + closingPunctuation(tail) + jsonEscape;
+  }
+  const cut = cutQuery(tail);
+  return safe + (cut === undefined ? tail : cut + closingPunctuation(tail)) + jsonEscape;
+}
+
 /** Replace every URL substring in arbitrary text with its sanitized form.
  *  Leaves all non-URL text untouched. */
 export function sanitizeUrlsInText(text: string): string {
-  return text.replace(URL_IN_TEXT, (match: string, rest: string | undefined = "") => {
-    const url = match.slice(0, match.length - rest.length);
-    const safe = sanitizeUrl(url);
-    // `sanitizeUrl` returns text it cannot parse as it is.
-    if (/[?#]/.test(url)) {
-      return (safe === url ? (cutQuery(url) ?? url) : safe) + closingPunctuation(rest);
+  return text.replace(URL_IN_TEXT, replaceUrlMatch);
+}
+
+/** Sanitise URLs in `text` while tracking the output offset that corresponds
+ *  to `safeRawEnd` in the input. Used by mask-first cut helpers so an earlier
+ *  URL shrinking and a tail URL expanding (e.g. `/1` → `/:id` or UTF-8
+ *  percent-encoding) can never shift the cut boundary into an unsafe tail. Any
+ *  URL match crossing `safeRawEnd` places `safeEnd` strictly before it. */
+export function sanitizeUrlsInTextWithSafeEnd(
+  text: string,
+  safeRawEnd: number,
+): { text: string; safeEnd: number } {
+  const safeEndIn = Math.max(0, Math.min(text.length, safeRawEnd));
+  if (safeEndIn === 0) return { text: sanitizeUrlsInText(text), safeEnd: 0 };
+  let cursor = 0;
+  let out = "";
+  let safeOutEnd = -1;
+  for (const m of text.matchAll(URL_IN_TEXT)) {
+    const index = m.index ?? 0;
+    const full = m[0];
+    if (safeOutEnd === -1 && index >= safeEndIn) {
+      safeOutEnd = out.length + (safeEndIn - cursor);
     }
-    const cut = cutQuery(rest);
-    return safe + (cut === undefined ? rest : cut + closingPunctuation(rest));
-  });
+    out += text.slice(cursor, index);
+    if (safeOutEnd === -1 && index + full.length > safeEndIn) {
+      safeOutEnd = out.length;
+    }
+    out += replaceUrlMatch(full, m[1], index, text);
+    cursor = index + full.length;
+  }
+  if (safeOutEnd === -1) {
+    safeOutEnd = out.length + Math.max(0, safeEndIn - cursor);
+  }
+  out += text.slice(cursor);
+  return { text: out, safeEnd: Math.max(0, Math.min(out.length, safeOutEnd)) };
 }

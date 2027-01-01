@@ -96,7 +96,14 @@ async function rebuild(e: SessionEntry, deps: ExtensionRebuildDeps): Promise<voi
   // open a second persistent context on the same profile dir.
   e.unwatchDead?.();
   e.unwatchDead = undefined;
-  e.unwire?.();
+  try {
+    e.unwire?.();
+  } catch {
+    // Keep tearing down even if a listener unsubscribe throws.
+  }
+  e.unwire = undefined;
+  await e.persistentWatch?.dispose().catch(() => undefined);
+  e.persistentWatch = undefined;
   await e.bridge.detach().catch(() => undefined);
   // A running HAR recording is stopped and scrubbed before its context closes:
   // Playwright would otherwise write the raw file, cookies included.
@@ -124,9 +131,13 @@ async function rebuild(e: SessionEntry, deps: ExtensionRebuildDeps): Promise<voi
     // the session is left with no browser, and none runs that nothing would close.
     await orClose(sess, async () => {
       await wireRelaunched(e, sess, deps);
-      assertStillOpen(e, deps);
     });
   } catch (err) {
+    // `orClose` already closed the relaunched browser if one started, and the
+    // previous browser was closed above; dispose any guard installed for either
+    // so it cannot linger on the dead entry.
+    await e.egressGuard?.dispose().catch(() => undefined);
+    e.egressGuard = undefined;
     // The previous browser was already closed above; mark the entry dead so
     // subsequent calls fail with a structured `session-dead` error and
     // `open_session` can replace it.
@@ -180,8 +191,24 @@ async function wireRelaunched(
       workers,
       reapplyCurrentPage: true,
     });
+    // Check before splicing onto `e` so a session closed mid-relaunch is never
+    // mutated or re-armed with death watchers/listeners for the doomed browser.
+    assertStillOpen(e, deps);
   } catch (err) {
-    for (const off of offs.splice(0)) off();
+    for (const off of offs.splice(0)) {
+      try {
+        off();
+      } catch {
+        // Best-effort cleanup of listeners wired for the doomed relaunch.
+      }
+    }
+    await e.persistentWatch?.dispose().catch(() => undefined);
+    e.persistentWatch = undefined;
+    try {
+      workers.dispose();
+    } catch {
+      // Best-effort cleanup of the never-spliced registry.
+    }
     await br.detach().catch(() => undefined);
     throw err;
   }

@@ -12,6 +12,7 @@ using System.Text;
 using System.Threading;
 using System.Xml;
 using Browxai.Core;
+using Microsoft.Win32.SafeHandles;
 
 namespace Browxai.Platform.Windows;
 
@@ -820,33 +821,49 @@ public sealed class WindowsShortcutTargetResolver : IShortcutTargetResolver
             return null;
         }
 
-        byte[] bytes;
-        try
+        byte[]? bytes;
+        if (OperatingSystem.IsWindows())
         {
-            using var fs = new FileStream(shortcutPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            if (fs.Length <= 0 || fs.Length > maxFileBytes)
-            {
-                return null;
-            }
-            bytes = new byte[fs.Length];
-            var read = 0;
-            while (read < bytes.Length)
-            {
-                var n = fs.Read(bytes, read, bytes.Length - read);
-                if (n <= 0)
-                {
-                    break;
-                }
-                read += n;
-            }
-            if (read != bytes.Length)
+            bytes = WindowsRegistryMsixAppsSource.TryReadBoundedNonReparseBytes(shortcutPath, maxFileBytes);
+            if (bytes is null)
             {
                 return null;
             }
         }
-        catch
+        else
         {
-            return null;
+            try
+            {
+                var info = new FileInfo(shortcutPath);
+                if (!info.Exists || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    return null;
+                }
+                using var fs = new FileStream(shortcutPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                if (fs.Length <= 0 || fs.Length > maxFileBytes)
+                {
+                    return null;
+                }
+                bytes = new byte[fs.Length];
+                var read = 0;
+                while (read < bytes.Length)
+                {
+                    var n = fs.Read(bytes, read, bytes.Length - read);
+                    if (n <= 0)
+                    {
+                        break;
+                    }
+                    read += n;
+                }
+                if (read != bytes.Length)
+                {
+                    return null;
+                }
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         // Refuse malformed headers and MSI-advertised shortcuts (SLDF_HAS_DARWINID) BEFORE any COM
@@ -881,6 +898,21 @@ public sealed class WindowsShortcutTargetResolver : IShortcutTargetResolver
     [SupportedOSPlatform("windows")]
     private static string? TryResolveViaComShellLinkWin32(string shortcutPath)
     {
+        // Re-check directory chain + non-reparse before COM IPersistFile.Load (residual: IPersistFile
+        // re-opens by path; we already parsed & rejected DarwinID/oversized/reparse shortcuts above).
+        var parent = Path.GetDirectoryName(shortcutPath);
+        if (string.IsNullOrEmpty(parent) || !WindowsSecurityPrimitives.VerifyDirectoryChainNoReparse(parent))
+        {
+            return null;
+        }
+        var attrs = WindowsSecurityPrimitives.NativeMethods.GetFileAttributesW(shortcutPath);
+        if (attrs == WindowsSecurityPrimitives.NativeMethods.InvalidFileAttributes
+            || (attrs & WindowsSecurityPrimitives.NativeMethods.FileAttributeDirectory) != 0
+            || (attrs & WindowsSecurityPrimitives.NativeMethods.FileAttributeReparsePoint) != 0)
+        {
+            return null;
+        }
+
         var coInitHr = CoInitializeEx(IntPtr.Zero, CoInitApartmentThreaded | CoInitDisableOle1Dde);
         var shouldUninit = coInitHr is SOk or SFalse;
         if (!shouldUninit && coInitHr != RpcEChangedMode)
@@ -888,17 +920,16 @@ public sealed class WindowsShortcutTargetResolver : IShortcutTargetResolver
             return null;
         }
 
-        IShellLinkW? shellLink = null;
+        object? comObj = null;
         try
         {
             var clsid = ClsidShellLink;
             var iid = IidShellLinkW;
-            var hr = CoCreateInstance(ref clsid, IntPtr.Zero, ClsctxInprocServer, ref iid, out var obj);
-            if (hr != SOk || obj is not IShellLinkW link || obj is not IPersistFile persistFile)
+            var hr = CoCreateInstance(ref clsid, IntPtr.Zero, ClsctxInprocServer, ref iid, out comObj);
+            if (hr != SOk || comObj is not IShellLinkW link || comObj is not IPersistFile persistFile)
             {
                 return null;
             }
-            shellLink = link;
             if (persistFile.Load(shortcutPath, StgmRead) != SOk)
             {
                 return null;
@@ -917,9 +948,9 @@ public sealed class WindowsShortcutTargetResolver : IShortcutTargetResolver
         }
         finally
         {
-            if (shellLink is not null)
+            if (comObj is not null)
             {
-                Marshal.FinalReleaseComObject(shellLink);
+                Marshal.FinalReleaseComObject(comObj);
             }
             if (shouldUninit)
             {
@@ -1236,7 +1267,7 @@ public sealed class WindowsRegistryMsixAppsSource : IMsixInstalledAppsSource
                 }
 
                 var manifestPath = Path.Combine(resolvedRoot.CanonicalPath, "AppxManifest.xml");
-                var manifestBytes = TryReadBoundedNonReparseBytes(manifestPath, MaxManifestFileBytes);
+                var manifestBytes = TryReadBoundedNonReparseBytes(manifestPath, MaxManifestFileBytes, requireSingleLink: false);
                 if (manifestBytes is null)
                 {
                     continue;
@@ -1310,39 +1341,72 @@ public sealed class WindowsRegistryMsixAppsSource : IMsixInstalledAppsSource
     }
 
     [SupportedOSPlatform("windows")]
-    private static byte[]? TryReadBoundedNonReparseBytes(string path, int maxBytes)
+    internal static byte[]? TryReadBoundedNonReparseBytes(string path, int maxBytes, bool requireSingleLink = true)
     {
-        var attrs = WindowsSecurityPrimitives.NativeMethods.GetFileAttributesW(path);
-        if (attrs == WindowsSecurityPrimitives.NativeMethods.InvalidFileAttributes
-            || (attrs & WindowsSecurityPrimitives.NativeMethods.FileAttributeDirectory) != 0
-            || (attrs & WindowsSecurityPrimitives.NativeMethods.FileAttributeReparsePoint) != 0)
+        if (string.IsNullOrWhiteSpace(path) || maxBytes <= 0)
         {
             return null;
         }
-        try
+        var rawHandle = WindowsSecurityPrimitives.NativeMethods.CreateFileWNoSec(
+            path,
+            WindowsSecurityPrimitives.NativeMethods.GenericRead,
+            WindowsSecurityPrimitives.NativeMethods.FileShareRead
+                | WindowsSecurityPrimitives.NativeMethods.FileShareWrite
+                | WindowsSecurityPrimitives.NativeMethods.FileShareDelete,
+            IntPtr.Zero,
+            WindowsSecurityPrimitives.NativeMethods.OpenExisting,
+            WindowsSecurityPrimitives.NativeMethods.FileFlagOpenReparsePoint,
+            IntPtr.Zero);
+        if (rawHandle == WindowsSecurityPrimitives.NativeMethods.InvalidHandleValue || rawHandle == IntPtr.Zero)
         {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            if (fs.Length <= 0 || fs.Length > maxBytes)
+            return null;
+        }
+
+        using var safeFile = new SafeFileHandle(rawHandle, ownsHandle: true);
+        if (!WindowsSecurityPrimitives.NativeMethods.GetFileInformationByHandle(
+                safeFile.DangerousGetHandle(),
+                out var info)
+            || (info.dwFileAttributes & WindowsSecurityPrimitives.NativeMethods.FileAttributeReparsePoint) != 0
+            || (info.dwFileAttributes & WindowsSecurityPrimitives.NativeMethods.FileAttributeDirectory) != 0
+            || (requireSingleLink && info.nNumberOfLinks != 1))
+        {
+            return null;
+        }
+
+        var reportedSize = ((ulong)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+        if (reportedSize == 0 || reportedSize > (ulong)maxBytes)
+        {
+            return null;
+        }
+
+        using var ms = new MemoryStream((int)Math.Min(reportedSize, 64 * 1024));
+        var chunk = new byte[8192];
+        var total = 0;
+        while (true)
+        {
+            var remaining = maxBytes - total;
+            var toRead = (uint)Math.Min(chunk.Length, remaining + 1);
+            if (!WindowsSecurityPrimitives.NativeMethods.ReadFile(
+                    safeFile.DangerousGetHandle(),
+                    chunk,
+                    toRead,
+                    out var read,
+                    IntPtr.Zero))
             {
                 return null;
             }
-            var buf = new byte[fs.Length];
-            var total = 0;
-            while (total < buf.Length)
+            if (read == 0)
             {
-                var n = fs.Read(buf, total, buf.Length - total);
-                if (n <= 0)
-                {
-                    break;
-                }
-                total += n;
+                break;
             }
-            return total == buf.Length ? buf : null;
+            if (total + (int)read > maxBytes)
+            {
+                return null;
+            }
+            ms.Write(chunk, 0, (int)read);
+            total += (int)read;
         }
-        catch
-        {
-            return null;
-        }
+        return total > 0 ? ms.ToArray() : null;
     }
 
     [DllImport("advapi32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]

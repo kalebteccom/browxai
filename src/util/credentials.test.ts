@@ -1,4 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   accountError,
   aliasFromAccount,
@@ -304,6 +307,26 @@ describe("applyCredentialToRegistry — origin binding", () => {
     expect(registry.materialize("<PASSWORD_ACME>", "https://sso.example.com/").ok).toBe(true);
   });
 
+  it("refuses to silently overwrite an existing alias bound to a different account", () => {
+    const registry = new SecretRegistry();
+    const first = applyCredentialToRegistry(
+      { ok: true, provider: "1password", username: "a", _password: "pw-1" },
+      registry,
+      "foo-bar",
+      ["https://a.example"],
+    );
+    expect(first.ok).toBe(true);
+    const second = applyCredentialToRegistry(
+      { ok: true, provider: "1password", username: "b", _password: "pw-2" },
+      registry,
+      "foo_bar",
+      ["https://b.example"],
+    );
+    expect(second.ok).toBe(false);
+    expect(second.error).toMatch(/already bound/);
+    expect(registry.materialize("<PASSWORD_FOO_BAR>", "https://a.example").value).toBe("pw-1");
+  });
+
   it("refuses to register a password with no origin to bind it to", () => {
     const registry = new SecretRegistry();
     const result = applyCredentialToRegistry(provided, registry, "acme", []);
@@ -426,8 +449,59 @@ describe("vault CLIs get `--` before the account", () => {
     await provider.getCredential("Shared/Acme");
     expect(calls).toEqual([
       ["lpass", "show", "--field=otp", "--", "Shared/Acme"],
-      ["lpass", "show", "--username", "--password", "--", "Shared/Acme"],
+      ["lpass", "show", "--username", "--", "Shared/Acme"],
+      ["lpass", "show", "--password", "--", "Shared/Acme"],
     ]);
+  });
+
+  it("lastpass preserves whitespace/multi-line passwords and refuses empty username", async () => {
+    const runEmpty = (argv: readonly string[]): Promise<RunResult> =>
+      Promise.resolve({
+        ok: true,
+        stdout: argv.includes("--username") ? "\n" : "pw-line-1\npw-line-2\n",
+        stderr: "",
+        code: 0,
+      });
+    const emptyRes = await resolveCredentialsProvider(
+      { BROWX_CREDENTIALS_PROVIDER: "lastpass" },
+      runEmpty,
+    ).provider.getCredential("acct");
+    expect(emptyRes.ok).toBe(false);
+    expect(JSON.stringify(emptyRes)).not.toContain("pw-line-1");
+
+    const runMulti = (argv: readonly string[]): Promise<RunResult> =>
+      Promise.resolve({
+        ok: true,
+        stdout: argv.includes("--username") ? "alice\n" : "  pw-line-1\npw-line-2  \n",
+        stderr: "",
+        code: 0,
+      });
+    const multiRes = (await resolveCredentialsProvider(
+      { BROWX_CREDENTIALS_PROVIDER: "lastpass" },
+      runMulti,
+    ).provider.getCredential("acct")) as ProviderCredentialInternal;
+    expect(multiRes.ok).toBe(true);
+    expect(multiRes.username).toBe("alice");
+    expect(multiRes._password).toBe("  pw-line-1\npw-line-2  ");
+  });
+
+  it("sanitizes provider stderr hints (URL credentials, API keys, length cap)", async () => {
+    const secretKey = `sk-ant-${"a1B2c3D4e5F6g7H8i9J0k1L2m3"}`;
+    const stderr =
+      `failed https://user:pw@vault.example.com/auth?token=abc ${secretKey} ` + "x".repeat(700);
+    const runFail = (): Promise<RunResult> =>
+      Promise.resolve({ ok: false, stdout: "", stderr, code: 1 });
+    for (const p of ["1password", "bitwarden", "lastpass"] as const) {
+      const r = await resolveCredentialsProvider(
+        { BROWX_CREDENTIALS_PROVIDER: p },
+        runFail,
+      ).provider.getTotp("acct");
+      expect(r.ok).toBe(false);
+      expect(r.hint).not.toContain("pw@");
+      expect(r.hint).not.toContain("token=abc");
+      expect(r.hint).not.toContain(secretKey);
+      expect((r.hint ?? "").length).toBeLessThanOrEqual(513);
+    }
   });
 
   it("puts `--` immediately before the account, last in argv", async () => {
@@ -578,6 +652,30 @@ describe("resolveWin32Argv (credentials CLI shims)", () => {
       args: ["status"],
     });
   });
+
+  it.skipIf(process.platform !== "win32")(
+    "uses bounded shim reads when no readFile override is provided",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "browx-cred-shim-"));
+      try {
+        const jsPath = join(dir, "bw.js");
+        const shimPath = join(dir, "bw.cmd");
+        writeFileSync(jsPath, "", "utf8");
+        writeFileSync(
+          shimPath,
+          `@ECHO off\r\nREM ${"x".repeat(17 * 1024)}\r\n"%_prog%" "%dp0%\\bw.js" %*\r\n`,
+          "utf8",
+        );
+        const spec = resolveWin32Argv([shimPath, "status"], {
+          platform: "win32",
+          env: { SystemRoot: "C:\\Windows" },
+        });
+        expect(spec.command).toBe("C:\\Windows\\System32\\cmd.exe");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("runArgv with a CLI that quits before reading its input", () => {

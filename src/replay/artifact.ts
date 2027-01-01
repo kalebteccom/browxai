@@ -8,21 +8,20 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { createGzip, deflateRawSync, gunzipSync, inflateRawSync, type Gzip } from "node:zlib";
+import { createGzip, gunzipSync, type Gzip } from "node:zlib";
 
 import { resolveWorkspaceReadPath, resolveWorkspaceWritePath } from "../util/workspace.js";
 import { PRIVATE_FILE_MODE, tightenMode } from "../util/private-write.js";
+import { readZipEntries, zipBuild, type ZipEntry } from "./artifact-zip.js";
 import { capEventLines, type EventCapResult } from "./event-cap.js";
 import { ARTIFACT_LIMITS, type ArtifactLimits } from "./limits.js";
 import { limitsOf, withCut } from "./write-limits.js";
 import { REPLAY_ARTIFACT_EXT, type ReplayEvent, type ReplayManifest } from "./schema.js";
 import {
   parseJsonObject,
-  parseZipCentralDirectory,
   SCREENSHOT_FILE_RE,
+  SHA256_HEX_RE,
   stripProtoReviver,
-  ZIP_FLAG_UTF8,
-  ZIP_METHOD_DEFLATE,
 } from "./zip-parse.js";
 
 const TOOL = "replay_artifact";
@@ -33,10 +32,8 @@ export const ASSET_PREFIX = "assets/";
 export const SCREENSHOT_PREFIX = "screenshots/";
 export const VIDEO_ENTRY = "video.webm";
 
-const ZIP_MAX_ENTRIES = ARTIFACT_LIMITS.entries;
 /** Room kept under the archive limit for the manifest. */
 const MANIFEST_RESERVE_BYTES = 1024 * 1024;
-const ZIP_MAX_OFFSET = 0xffffffff;
 
 export class ArtifactIntegrityError extends Error {
   constructor(message: string) {
@@ -131,12 +128,7 @@ export interface ReplayArtifact {
   video?: Uint8Array;
 }
 
-export interface ZipEntry {
-  name: string;
-  data: Uint8Array;
-  /** When true, store uncompressed without running deflate (e.g. already-gzipped entries). */
-  store?: boolean;
-}
+export { zipBuild, type ZipEntry };
 
 function isAsyncIterable(v: ReplayEventsInput): v is AsyncIterable<Uint8Array | string> {
   return typeof v === "object" && v !== null && Symbol.asyncIterator in v;
@@ -306,8 +298,18 @@ export async function readArtifact(workspaceRoot: string, path: string): Promise
   const assets = new Map<string, Uint8Array>();
   const shots: { index: number; data: Uint8Array }[] = [];
   for (const [entryName, data] of files) {
-    if (entryName.startsWith(ASSET_PREFIX)) assets.set(entryName.slice(ASSET_PREFIX.length), data);
-    else if (entryName.startsWith(SCREENSHOT_PREFIX)) {
+    if (entryName.startsWith(ASSET_PREFIX)) {
+      const digest = entryName.slice(ASSET_PREFIX.length);
+      if (SHA256_HEX_RE.test(digest)) {
+        const actualDigest = sha256(data);
+        if (actualDigest !== digest) {
+          throw new ArtifactIntegrityError(
+            `${path}: asset digest mismatch for "${entryName}" — expected ${digest}, got ${actualDigest}`,
+          );
+        }
+      }
+      assets.set(digest, data);
+    } else if (entryName.startsWith(SCREENSHOT_PREFIX)) {
       const match = SCREENSHOT_FILE_RE.exec(entryName.slice(SCREENSHOT_PREFIX.length));
       if (match?.[1] !== undefined) shots.push({ index: Number.parseInt(match[1], 10), data });
     }
@@ -330,21 +332,44 @@ export async function readArtifact(workspaceRoot: string, path: string): Promise
  *  object becomes an event, whatever its `type`, and the parsed record is spread
  *  through so unknown payload AND envelope fields survive verbatim. Nothing is
  *  validated away. */
-export function parseEventLog(text: string): { events: ReplayEvent[]; malformed: string[] } {
+export function parseEventLog(
+  text: string,
+  maxEvents = ARTIFACT_LIMITS.maxEvents,
+): { events: ReplayEvent[]; malformed: string[] } {
   const events: ReplayEvent[] = [];
   const malformed: string[] = [];
-  for (const line of text.split("\n")) {
+  let start = 0;
+  while (start <= text.length) {
+    const nl = text.indexOf("\n", start);
+    const end = nl === -1 ? text.length : nl;
+    const line = text.slice(start, end);
+    start = nl === -1 ? text.length + 1 : nl + 1;
     if (line.trim() === "") continue;
     let raw: unknown;
     try {
       raw = JSON.parse(line, stripProtoReviver);
     } catch {
+      if (malformed.length >= maxEvents) {
+        throw new ArtifactIntegrityError(
+          `replay artifact: event log exceeds maximum malformed line count (${maxEvents})`,
+        );
+      }
       malformed.push(line);
       continue;
     }
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      if (malformed.length >= maxEvents) {
+        throw new ArtifactIntegrityError(
+          `replay artifact: event log exceeds maximum malformed line count (${maxEvents})`,
+        );
+      }
       malformed.push(line);
       continue;
+    }
+    if (events.length >= maxEvents) {
+      throw new ArtifactIntegrityError(
+        `replay artifact: event log exceeds maximum event count (${maxEvents})`,
+      );
     }
     const rec = raw as Record<string, unknown>;
     events.push({
@@ -363,7 +388,6 @@ function sortedAssets(store: AssetStore | undefined): [string, Buffer][] {
 }
 
 const MAX_ENTRY_DECOMPRESSED_BYTES = ARTIFACT_LIMITS.entryBytes;
-const MAX_ARCHIVE_DECOMPRESSED_BYTES = ARTIFACT_LIMITS.archiveBytes;
 
 function decompressEvents(name: string, data: Buffer): Buffer {
   if (name.endsWith(".gz")) {
@@ -384,127 +408,6 @@ function decompressEvents(name: string, data: Buffer): Buffer {
   return data;
 }
 
-const CRC_TABLE = buildCrcTable();
-
-function buildCrcTable(): Uint32Array {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) c = (c & 1) === 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    table[i] = c >>> 0;
-  }
-  return table;
-}
-
-function crc32(data: Uint8Array): number {
-  let c = 0xffffffff;
-  for (const byte of data) c = (CRC_TABLE[(c ^ byte) & 0xff] ?? 0) ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-export function zipBuild(entries: readonly ZipEntry[]): Buffer {
-  if (entries.length > ZIP_MAX_ENTRIES) {
-    throw new Error(`replay artifact: ${entries.length} entries exceeds the zip limit`);
-  }
-  const locals: Buffer[] = [];
-  const central: Buffer[] = [];
-  let offset = 0;
-  for (const entry of entries) {
-    const name = Buffer.from(entry.name, "utf8");
-    if (name.length === 0 || name.length > 0xffff) {
-      throw new Error(`replay artifact: invalid zip entry name length (${name.length} bytes)`);
-    }
-    const raw = Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength);
-    if (raw.byteLength > ZIP_MAX_OFFSET) {
-      throw new Error("replay artifact: entry exceeds the 4GB zip limit");
-    }
-    let stored = entry.store === true;
-    let body = raw;
-    if (!stored) {
-      const deflated = deflateRawSync(raw);
-      stored = deflated.byteLength >= raw.byteLength;
-      if (!stored) body = deflated;
-    }
-    const crc = crc32(raw);
-    if (offset + 30 + name.length + body.byteLength > ZIP_MAX_OFFSET) {
-      throw new Error("replay artifact: exceeds the 4GB zip limit — lower the capture size cap");
-    }
-
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(ZIP_FLAG_UTF8, 6);
-    local.writeUInt16LE(stored ? 0 : 8, 8);
-    local.writeUInt16LE(0x0021, 12);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(body.byteLength, 18);
-    local.writeUInt32LE(raw.byteLength, 22);
-    local.writeUInt16LE(name.length, 26);
-    locals.push(local, name, body);
-
-    const dir = Buffer.alloc(46);
-    dir.writeUInt32LE(0x02014b50, 0);
-    dir.writeUInt16LE(20, 4);
-    dir.writeUInt16LE(20, 6);
-    dir.writeUInt16LE(ZIP_FLAG_UTF8, 8);
-    dir.writeUInt16LE(stored ? 0 : 8, 10);
-    dir.writeUInt16LE(0x0021, 14);
-    dir.writeUInt32LE(crc, 16);
-    dir.writeUInt32LE(body.byteLength, 20);
-    dir.writeUInt32LE(raw.byteLength, 24);
-    dir.writeUInt16LE(name.length, 28);
-    dir.writeUInt32LE(offset, 42);
-    central.push(dir, name);
-
-    offset += 30 + name.length + body.byteLength;
-  }
-
-  const directory = Buffer.concat(central);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(entries.length, 8);
-  end.writeUInt16LE(entries.length, 10);
-  end.writeUInt32LE(directory.byteLength, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, directory, end]);
-}
-
 export function zipRead(buf: Buffer): Map<string, Buffer> {
-  const entries = parseZipCentralDirectory(
-    buf,
-    (msg) => new ArtifactIntegrityError(`replay artifact: ${msg}`),
-  );
-  const files = new Map<string, Buffer>();
-  let totalDecompressed = 0;
-  for (const [name, entry] of entries) {
-    const remainingBudget = MAX_ARCHIVE_DECOMPRESSED_BYTES - totalDecompressed;
-    const entryBudget = Math.min(MAX_ENTRY_DECOMPRESSED_BYTES, remainingBudget);
-    if (entry.size > entryBudget) {
-      throw new ArtifactIntegrityError(`replay artifact: "${name}" exceeds decompression limit`);
-    }
-    const body = buf.subarray(entry.bodyOffset, entry.bodyOffset + entry.compressedSize);
-    let data: Buffer;
-    try {
-      data =
-        entry.method === ZIP_METHOD_DEFLATE
-          ? inflateRawSync(body, { maxOutputLength: Math.max(1, entryBudget) })
-          : Buffer.from(body);
-    } catch (err) {
-      throw new ArtifactIntegrityError(
-        `replay artifact: "${name}" failed to decompress: ${String(err)}`,
-      );
-    }
-    if (data.byteLength !== entry.size) {
-      throw new ArtifactIntegrityError(`replay artifact: corrupt entry size mismatch on "${name}"`);
-    }
-    totalDecompressed += data.byteLength;
-    if (totalDecompressed > MAX_ARCHIVE_DECOMPRESSED_BYTES) {
-      throw new ArtifactIntegrityError("replay artifact: archive exceeds decompression limit");
-    }
-    if (crc32(data) !== entry.crc) {
-      throw new ArtifactIntegrityError(`replay artifact: CRC mismatch on "${name}"`);
-    }
-    files.set(name, data);
-  }
-  return files;
+  return readZipEntries(buf, (message) => new ArtifactIntegrityError(message));
 }

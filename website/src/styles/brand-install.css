@@ -40,7 +40,7 @@
   border-color: var(--browx-accent-active);
 }
 .browx-btn--ghost {
-  border: 1px solid var(--sl-color-gray-5);
+  border: 1px solid var(--sl-color-gray-3);
   color: var(--sl-color-white);
 }
 .browx-btn--ghost:hover {
@@ -60,12 +60,21 @@
   font-size: 0.8125rem;
   color: var(--sl-color-gray-3);
 }
-/* Install one-liner: the landing's command chip. */
-.browx-install {
+/* Install one-liner wrapper and command chip. */
+.browx-install-wrap {
   margin-top: var(--space-6);
   max-width: 100%;
-  flex-wrap: wrap;
+}
+.browx-cta + .browx-install-wrap {
+  margin-top: var(--space-4);
+}
+.browx-install-scope + .browx-install-wrap {
+  margin-top: 0;
+}
+.browx-install {
+  max-width: 100%;
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   font-family: var(--browx-font-mono);
@@ -73,16 +82,23 @@
   color: var(--sl-color-gray-2);
   border: 1px solid var(--sl-color-hairline-shade);
   border-radius: var(--browx-radius-card);
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-2);
   background: var(--browx-surface);
 }
-.browx-cta + .browx-install {
-  margin-top: var(--space-4);
-}
-.browx-install-scope + .browx-install {
-  margin-top: 0;
+.browx-install-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 min(10rem, 100%);
+  min-width: 0;
+  min-height: var(--browx-tap);
+  padding-inline-start: var(--space-1);
+  white-space: nowrap;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
 }
 .browx-install .pfx {
+  flex: none;
   color: var(--sl-color-text-accent);
   user-select: none;
 }
@@ -94,25 +110,40 @@
   padding: 0;
   user-select: all;
 }
-/* Copy button: plain text inside the bordered command chip. The three labels sit
+.browx-install-hint {
+  margin: var(--space-1h) 0 0;
+  font-family: var(--browx-font-body);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--browx-danger);
+  visibility: hidden;
+}
+.browx-install-hint[data-visible] {
+  visibility: visible;
+}
+/* Copy button: bordered control inside the command chip. The three labels sit
    in one grid cell, so the button is as wide as the longest and the state changes
    without moving the line. It keeps its space while it waits for the script, so
    the chip never resizes. */
 .browx-copy {
+  flex: none;
   display: inline-grid;
   align-content: center;
+  align-items: center;
+  min-width: 0;
   min-height: var(--browx-tap);
-  padding: var(--space-1) var(--space-2);
+  padding: var(--space-1) var(--space-3);
   /* A long label wraps inside the button, so it never widens the page. */
   max-width: 100%;
   overflow-wrap: anywhere;
   font: inherit;
   font-family: var(--browx-font-body);
   font-size: 0.8125rem;
+  font-weight: 500;
   line-height: 1.3;
   color: var(--sl-color-gray-2);
   background: transparent;
-  border: 0;
+  border: 1px solid var(--sl-color-gray-3);
   border-radius: calc(var(--browx-radius-card) - var(--space-2));
   cursor: pointer;
 }
@@ -120,9 +151,11 @@
   visibility: hidden;
 }
 .browx-copy:hover {
+  border-color: var(--sl-color-text-accent);
   color: var(--sl-color-text-accent);
 }
 .browx-copy:active {
+  border-color: var(--sl-color-text-accent);
   background: var(--browx-tint);
   color: var(--sl-color-text-accent);
 }
@@ -137,10 +170,12 @@
   visibility: visible;
 }
 .browx-copy[data-state="copied"] {
+  border-color: var(--sl-color-green-high);
   color: var(--sl-color-green-high);
 }
 .browx-copy[data-state="failed"] {
-  color: var(--sl-color-red-high);
+  border-color: var(--browx-danger-stroke);
+  color: var(--browx-danger);
 }
 
 /* Platforms and MCP clients, at the foot of the landing page. */
@@ -214,8 +249,13 @@
 .browx-snap .t-ref {
   color: var(--sl-color-text-accent);
 }
-/* Smaller type on small screens, so the sample fits without an inner scroll. */
+/* Smaller type on small screens, so the sample fits without an inner scroll.
+   Balance hero CTAs to equal full width on narrow phones. */
 @media (max-width: 34rem) {
+  .browx-cta .browx-btn {
+    flex: 1 1 100%;
+    width: 100%;
+  }
   .browx-snap {
     column-gap: var(--space-2);
     padding: var(--space-3) var(--space-4);

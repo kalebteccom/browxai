@@ -1,7 +1,8 @@
 import { DEFAULT_SESSION_ID, type SessionRegistry } from "../session/registry.js";
 import { type DispatchOutcome } from "../session/metrics.js";
 import { withDeadline } from "../util/deadline.js";
-import { textCutFor } from "../util/frame-cap.js";
+import { textCutFor, type Mask } from "../util/frame-cap.js";
+import type { SecretRegistry } from "../util/secrets.js";
 import {
   buildEvalJsCapture,
   redactArgs,
@@ -96,6 +97,55 @@ export function buildObservation(deps: ObservationDeps): Observation {
     }
     return null;
   };
+  /** Read a string session id from tool args; falls back to the default session
+   *  for missing or non-string values (e.g. direct plugin-runtime calls). */
+  const sessionIdOf = (args: unknown): string => {
+    if (args && typeof args === "object") {
+      const s = (args as { session?: unknown }).session;
+      if (typeof s === "string") return s;
+    }
+    return DEFAULT_SESSION_ID;
+  };
+
+  /** Collect every open session's non-empty secret registry (matching
+   *  `activeSecretRegistries` in `host-egress-mask.ts`) plus `entry?.secrets`
+   *  when provided by a minimal registry stub without `list()`. */
+  const secretRegistriesFor = (
+    entry: { secrets?: SecretRegistry } | undefined,
+  ): SecretRegistry[] => {
+    const out: SecretRegistry[] = [];
+    const seen = new Set<SecretRegistry>();
+    const add = (r: SecretRegistry | undefined) => {
+      if (r && r.size() > 0 && !seen.has(r)) {
+        seen.add(r);
+        out.push(r);
+      }
+    };
+    if (typeof registry.list === "function") {
+      for (const e of registry.list()) add(e.secrets);
+    }
+    add(entry?.secrets);
+    return out;
+  };
+
+  const maskWithRegistries = (value: unknown, registries: readonly SecretRegistry[]): unknown => {
+    let out = value;
+    for (const r of registries) out = r.applyMaskDeep(out);
+    return out;
+  };
+
+  const composeTextMask = (registries: readonly SecretRegistry[]): Mask | null => {
+    if (registries.length === 0) return null;
+    if (registries.length === 1) return textCutFor(registries[0]).mask;
+    const masks = registries.map((r) => textCutFor(r).mask).filter((m): m is Mask => m !== null);
+    if (masks.length === 0) return null;
+    return (text: string) => {
+      let out = text;
+      for (const m of masks) out = m(out);
+      return out;
+    };
+  };
+
   /** Update the session's wedge counter from a tool result and, once the
    *  session is wedged, splice `sessionWedged` + a recovery hint onto it.
    *  An anti-wedge timeout increments the streak; any responsive result
@@ -109,7 +159,7 @@ export function buildObservation(deps: ObservationDeps): Observation {
    *  fine to evaluate). A successful probe clears the streak instead of
    *  falsely tipping the caller into a session-discard. */
   const noteWedgeOutcome = async (args: unknown, res: ToolResponse): Promise<ToolResponse> => {
-    const sessionId = (args as { session?: string } | undefined)?.session ?? DEFAULT_SESSION_ID;
+    const sessionId = sessionIdOf(args);
     const entry = registry.peek(sessionId);
     if (!entry) return res;
     const parsed = firstJsonResult(res);
@@ -191,7 +241,7 @@ export function buildObservation(deps: ObservationDeps): Observation {
     res: ToolResponse,
     startedAt: number,
   ): void => {
-    const sessionId = (args as { session?: string } | undefined)?.session ?? DEFAULT_SESSION_ID;
+    const sessionId = sessionIdOf(args);
     const entry = registry.peek(sessionId);
     if (!entry) return;
     const { outcome, tokensEstimate } = classifyOutcome(res);
@@ -213,16 +263,18 @@ export function buildObservation(deps: ObservationDeps): Observation {
     startedAt: number,
   ): void => {
     if (!diagnostics.enabled) return;
-    const sessionId = (args as { session?: string } | undefined)?.session ?? DEFAULT_SESSION_ID;
+    const sessionId = sessionIdOf(args);
     const entry = registry.peek(sessionId);
     // Drop the secret-value fields first (a `register_secret` value the
     // registry refused, or a cookie value, is never in the mask), then apply
-    // the per-session secrets mask BEFORE structural redaction so a
+    // every open session's secrets mask BEFORE structural redaction so a
     // registered secret value echoed in the call args never lands raw in the
-    // JSONL store.
+    // JSONL store — even when it belongs to another session or the target
+    // session is not yet open.
     const recordable = recordableArgs(toolName, args);
-    const maskedArgsIn = entry?.secrets ? entry.secrets.applyMaskDeep(recordable) : recordable;
-    const mask = textCutFor(entry?.secrets).mask;
+    const registries = secretRegistriesFor(entry);
+    const maskedArgsIn = maskWithRegistries(recordable, registries);
+    const mask = composeTextMask(registries);
     const parsed = firstJsonResult(res);
     const sizeBytes = res.content.reduce((n, item) => {
       if (item.type === "text") return n + Buffer.byteLength(item.text, "utf8");
@@ -276,7 +328,7 @@ export function buildObservation(deps: ObservationDeps): Observation {
 
   const noteReplayCall = (toolName: string, args: unknown): boolean => {
     if (REPLAY_LIFECYCLE_SKIP.has(toolName)) return false;
-    const sessionId = (args as { session?: string } | undefined)?.session ?? DEFAULT_SESSION_ID;
+    const sessionId = sessionIdOf(args);
     const entry = registry.peek(sessionId);
     if (!entry?.replay?.active?.()) return false;
     const nested = enterRecordedCall(entry.replay);
@@ -291,7 +343,7 @@ export function buildObservation(deps: ObservationDeps): Observation {
     nested: boolean,
   ): void => {
     if (REPLAY_LIFECYCLE_SKIP.has(toolName)) return;
-    const sessionId = (args as { session?: string } | undefined)?.session ?? DEFAULT_SESSION_ID;
+    const sessionId = sessionIdOf(args);
     const entry = registry.peek(sessionId);
     if (!entry?.replay?.active?.()) return;
     const parsed = firstJsonResult(res);

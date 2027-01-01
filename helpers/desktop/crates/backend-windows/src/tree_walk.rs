@@ -9,6 +9,13 @@ use browxai_desktop_protocol::{
     NativeRect,
 };
 
+/// Hard ceiling on UIA tree recursion depth enforced across walk, materialize,
+/// convert, and query matching.
+pub(crate) const MAX_UIA_TREE_DEPTH: u32 = 64;
+
+/// Hard ceiling on matches returned by `match_query_in_tree` to bound clone growth.
+pub(crate) const MAX_UIA_MATCHES: usize = 512;
+
 /// Raw UIA node fields captured from a `CacheRequest` walk (or unit test fixture).
 #[derive(Debug, Clone)]
 pub struct RawUiaNode {
@@ -46,7 +53,7 @@ pub fn build_tree_from_raw(raw: &RawUiaNode, budget: &DesktopTreeBudget) -> Desk
 /// preserving the `WalkBudget` truncation state and elapsed time recorded by
 /// the upstream UIA walk.
 pub fn materialize_tree_from_walk(raw: &RawUiaNode, walk: &WalkBudget) -> DesktopTree {
-    let (root, nodes) = materialize_node(raw);
+    let (root, nodes) = materialize_node(raw, 0);
     DesktopTree {
         root,
         nodes,
@@ -55,11 +62,14 @@ pub fn materialize_tree_from_walk(raw: &RawUiaNode, walk: &WalkBudget) -> Deskto
     }
 }
 
-fn materialize_node(raw: &RawUiaNode) -> (DesktopNode, u32) {
+fn materialize_node(raw: &RawUiaNode, depth: u32) -> (DesktopNode, u32) {
+    if depth >= MAX_UIA_TREE_DEPTH {
+        return (to_desktop_node(raw, Vec::new()), 1);
+    }
     let mut children = Vec::with_capacity(raw.children.len());
     let mut total = 1u32;
     for child in &raw.children {
-        let (node, count) = materialize_node(child);
+        let (node, count) = materialize_node(child, depth + 1);
         children.push(node);
         total = total.saturating_add(count);
     }
@@ -119,6 +129,9 @@ fn to_desktop_node(raw: &RawUiaNode, children: Vec<DesktopNode>) -> DesktopNode 
 }
 
 fn convert_node(raw: &RawUiaNode, depth: u32, walk: &mut WalkBudget) -> Option<DesktopNode> {
+    if depth > MAX_UIA_TREE_DEPTH {
+        return None;
+    }
     let visible = !raw.is_offscreen;
     if depth > 0 && should_prune(visible, raw.rect, walk.include_hidden()) {
         return None;
@@ -127,12 +140,14 @@ fn convert_node(raw: &RawUiaNode, depth: u32, walk: &mut WalkBudget) -> Option<D
         return None;
     }
     let mut children = Vec::new();
-    for child in &raw.children {
-        if !walk.can_descend(depth + 1) {
-            break;
-        }
-        if let Some(converted) = convert_node(child, depth + 1, walk) {
-            children.push(converted);
+    if depth < MAX_UIA_TREE_DEPTH {
+        for child in &raw.children {
+            if !walk.can_descend(depth + 1) {
+                break;
+            }
+            if let Some(converted) = convert_node(child, depth + 1, walk) {
+                children.push(converted);
+            }
         }
     }
     Some(to_desktop_node(raw, children))
@@ -142,7 +157,7 @@ fn convert_node(raw: &RawUiaNode, depth: u32, walk: &mut WalkBudget) -> Option<D
 pub fn match_query_in_tree(root: &DesktopNode, query: &DesktopQuery) -> Vec<DesktopMatch> {
     let mut out = Vec::new();
     let mut path = Vec::new();
-    visit_matches(root, query, &mut path, &mut out);
+    visit_matches(root, query, &mut path, 0, &mut out);
     out
 }
 
@@ -150,8 +165,12 @@ fn visit_matches(
     node: &DesktopNode,
     query: &DesktopQuery,
     path: &mut Vec<u32>,
+    depth: u32,
     out: &mut Vec<DesktopMatch>,
 ) {
+    if depth > MAX_UIA_TREE_DEPTH || out.len() >= MAX_UIA_MATCHES {
+        return;
+    }
     let win_ok = query
         .window_id
         .as_deref()
@@ -177,9 +196,15 @@ fn visit_matches(
             node: node.clone(),
         });
     }
+    if depth >= MAX_UIA_TREE_DEPTH || out.len() >= MAX_UIA_MATCHES {
+        return;
+    }
     for (idx, child) in node.children.iter().enumerate() {
+        if out.len() >= MAX_UIA_MATCHES {
+            break;
+        }
         path.push(u32::try_from(idx).unwrap_or(u32::MAX));
-        visit_matches(child, query, path, out);
+        visit_matches(child, query, path, depth + 1, out);
         path.pop();
     }
 }
@@ -349,5 +374,84 @@ mod tests {
         );
         assert!(tree.root.children[0].secure);
         assert_eq!(tree.root.children[0].value.as_deref(), Some("<secure>"));
+    }
+
+    #[test]
+    fn enforces_hard_depth_cap_and_match_cap() {
+        let mut deep = RawUiaNode {
+            class_name: "Pane".to_string(),
+            role: "Pane".to_string(),
+            is_dialog: false,
+            automation_id: None,
+            name: None,
+            value: None,
+            is_password: false,
+            is_enabled: true,
+            is_offscreen: false,
+            has_keyboard_focus: false,
+            rect: rect(10.0, 10.0),
+            window_id: "1".to_string(),
+            pid: 42,
+            children: vec![],
+        };
+        for _ in 0..(MAX_UIA_TREE_DEPTH + 10) {
+            deep = RawUiaNode {
+                children: vec![deep],
+                ..sample_raw()
+            };
+        }
+        let budget = DesktopTreeBudget {
+            max_nodes: 500,
+            max_depth: 64,
+            max_ms: 5_000,
+            include_hidden: true,
+            scope: TreeScope::Window,
+        };
+        let walk = WalkBudget::new(&budget);
+        let materialized = materialize_tree_from_walk(&deep, &walk);
+        assert_eq!(materialized.nodes, MAX_UIA_TREE_DEPTH + 1);
+
+        let mut cur = &materialized.root;
+        let mut depth = 0u32;
+        while let Some(next) = cur.children.first() {
+            cur = next;
+            depth += 1;
+        }
+        assert_eq!(depth, MAX_UIA_TREE_DEPTH);
+
+        let wide_children: Vec<RawUiaNode> = (0..(MAX_UIA_MATCHES + 20))
+            .map(|i| RawUiaNode {
+                class_name: "Button".to_string(),
+                role: "Button".to_string(),
+                is_dialog: false,
+                automation_id: Some(format!("b{i}")),
+                name: Some("btn".to_string()),
+                value: None,
+                is_password: false,
+                is_enabled: true,
+                is_offscreen: false,
+                has_keyboard_focus: false,
+                rect: rect(10.0, 10.0),
+                window_id: "1".to_string(),
+                pid: 42,
+                children: vec![],
+            })
+            .collect();
+        let wide = RawUiaNode {
+            children: wide_children,
+            ..sample_raw()
+        };
+        let wide_tree = materialize_tree_from_walk(&wide, &walk);
+        let matches = match_query_in_tree(
+            &wide_tree.root,
+            &DesktopQuery {
+                pid: 42,
+                window_id: Some("1".to_string()),
+                identifier: None,
+                role: Some("Button".to_string()),
+                label: None,
+            },
+        );
+        assert_eq!(matches.len(), MAX_UIA_MATCHES);
     }
 }

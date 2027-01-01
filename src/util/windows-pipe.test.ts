@@ -139,6 +139,17 @@ describe("windows-pipe strict D:P SDDL enforcement", () => {
       SYSTEMROOT: "C:\\Windows",
       LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local",
     });
+
+    const deduped = scrubWindowsHelperChildEnv({
+      Path: "C:\\first",
+      PATH: "C:\\second",
+      SystemRoot: "C:\\Windows",
+      SYSTEMROOT: "D:\\Other",
+    });
+    expect(deduped).toEqual({
+      Path: "C:\\first",
+      SystemRoot: "C:\\Windows",
+    });
   });
 
   it("rejects D:PAI, unprotected DACLs, broad/group ACEs, wrong owners, and SID injection", () => {
@@ -165,6 +176,12 @@ describe("windows-pipe strict D:P SDDL enforcement", () => {
     expect(isValidWindowsSid("S-1-5-21-1)(A;;GA;;;WD")).toBe(false);
     expect(isValidWindowsSid("WD")).toBe(false);
     expect(isValidWindowsSid("S-1-5")).toBe(false);
+    expect(isValidWindowsSid("S-1-05-21-1-2-3")).toBe(false);
+    expect(isValidWindowsSid("S-1-5-021-1-2-3")).toBe(false);
+    expect(isValidWindowsSid("S-1-281474976710656-1-2")).toBe(false); // 2^48
+    expect(isValidWindowsSid("S-1-5-4294967296-1")).toBe(false); // 2^32
+    expect(isValidWindowsSid(`S-1-5-${Array(17).fill("1").join("-")}`)).toBe(false); // 19 parts > 18
+    expect(isValidWindowsSid("S-1-0-0-0")).toBe(true);
     expect(() => buildUserOnlySddl("S-1-5-21-1)(A;;GA;;;WD")).toThrow();
   });
 });
@@ -241,6 +258,41 @@ describe("windows-pipe-endpoint discovery schema", () => {
         JSON.stringify({
           version: 1,
           pipe: daemonPipe,
+          pid: 0x1_0000_0000,
+          processStartTime: "133800000000000000",
+          startedAt: "2026-12-10T09:00:00Z",
+        }),
+      ),
+    ).toThrow(/32-bit integer/);
+    expect(() =>
+      parsePipeEndpointJson(
+        JSON.stringify({
+          version: 1,
+          pipe: daemonPipe,
+          pid: 4242,
+          processStartTime: "133800000000000000",
+          startedAt: "2026-02-30T09:00:00Z",
+        }),
+      ),
+    ).toThrow(/ISO-8601/);
+    const longBadKey = `bad\x01${"k".repeat(100)}`;
+    expect(() =>
+      parsePipeEndpointJson(
+        JSON.stringify({
+          version: 1,
+          pipe: daemonPipe,
+          pid: 4242,
+          processStartTime: "133800000000000000",
+          startedAt: "2026-12-10T09:00:00Z",
+          [longBadKey]: 1,
+        }),
+      ),
+    ).toThrow(/unexpected field "bad\?k{28}"/);
+    expect(() =>
+      parsePipeEndpointJson(
+        JSON.stringify({
+          version: 1,
+          pipe: daemonPipe,
           pid: 4242,
           processStartTime: "0",
           startedAt: "2026-12-10T09:00:00Z",
@@ -253,6 +305,15 @@ describe("windows-pipe-endpoint discovery schema", () => {
     expect(
       defaultWindowsPipeEndpointPath({ LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" }),
     ).toBe("C:\\Users\\alice\\AppData\\Local\\Browxai\\run\\pipe-endpoint.json");
+    expect(
+      defaultWindowsPipeEndpointPath({ localappdata: "C:\\Users\\alice\\AppData\\Local" }),
+    ).toBe("C:\\Users\\alice\\AppData\\Local\\Browxai\\run\\pipe-endpoint.json");
+    expect(() => defaultWindowsPipeEndpointPath({ LOCALAPPDATA: "\\\\evil\\share" })).toThrow(
+      /LOCALAPPDATA/,
+    );
+    expect(() =>
+      defaultWindowsPipeEndpointPath({ LOCALAPPDATA: "C:\\Users\\alice\x00\\Local" }),
+    ).toThrow(/LOCALAPPDATA/);
     expect(() => defaultWindowsPipeEndpointPath({})).toThrow(/LOCALAPPDATA/);
   });
 });

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +21,11 @@ import { ConfigStore } from "../util/config-store.js";
 import { resolveWorkspace } from "../util/workspace.js";
 import { jsonResultWithEstimate } from "./json-result.js";
 import { buildSessionRegistry } from "./session-registry.js";
-import { executeGetVideo } from "./video-tool-helpers.js";
+import {
+  executeGetVideo,
+  executeStopVideo,
+  readBoundedRegularFileNoFollow,
+} from "./video-tool-helpers.js";
 
 function parseBody<T>(res: { content: Array<{ type: string; text?: string }> }): {
   text: string;
@@ -216,6 +221,108 @@ describe("video-tool-helpers and SessionRegistry closedVideos security invariant
     failFactory = true;
     await expect(reg.get("reuse")).rejects.toThrow("reopen-refused");
     expect(reg.lastClosedVideo("reuse")).toBeUndefined();
+  });
+
+  it("rejects unfinalized browser videos for both live and closed sessions", async () => {
+    const env = makeEnv();
+    const targetPath = join(ws, "videos/unfinalized.webm");
+    writeFileSync(targetPath, "partial-webm");
+    const unfinalizedBrowser: VideoRecorderState = {
+      active: true,
+      finalized: false,
+      pendingFinalize: true,
+      targetPath,
+    };
+    const reg = new SessionRegistry(
+      async (id) =>
+        ({
+          ...stubEntry(id, unfinalizedBrowser),
+          session: {
+            mode: "managed",
+            ownsBrowser: false,
+            engine: "chromium",
+            close: async () => {},
+          },
+        }) as unknown as SessionEntry,
+      async () => undefined,
+    );
+
+    await reg.get("live-unfin");
+    const liveRes = parseBody<{ ok: boolean; error?: string; videoBase64?: string }>(
+      await executeGetVideo(
+        { session: "live-unfin", format: "bytes" },
+        { registry: reg, entryFor: (s) => reg.get(s), workspaceRoot: ws, ...env },
+      ),
+    );
+    expect(liveRes.body.ok, liveRes.text).toBe(false);
+    expect(liveRes.body.error, liveRes.text).toMatch(/not yet finalized/i);
+    expect(liveRes.body.videoBase64).toBeUndefined();
+
+    await reg.close("live-unfin");
+    const closedRes = parseBody<{ ok: boolean; error?: string; videoBase64?: string }>(
+      await executeGetVideo(
+        { session: "live-unfin", format: "bytes" },
+        { registry: reg, entryFor: (s) => reg.get(s), workspaceRoot: ws, ...env },
+      ),
+    );
+    expect(closedRes.body.ok, closedRes.text).toBe(false);
+    expect(closedRes.body.error, closedRes.text).toMatch(/not finalized/i);
+    expect(closedRes.body.videoBase64).toBeUndefined();
+  });
+
+  it("peeks registry without calling entryFor on absent sessions for get_video and stop_video", async () => {
+    const env = makeEnv();
+    let entryForCalls = 0;
+    const reg = new SessionRegistry(
+      async (id) => {
+        entryForCalls += 1;
+        return stubEntry(id, { active: false, finalized: false, pendingFinalize: false });
+      },
+      async () => undefined,
+    );
+
+    const getRes = parseBody<{ ok: boolean; error?: string }>(
+      await executeGetVideo(
+        { session: "missing", format: "path" },
+        {
+          registry: reg,
+          entryFor: async (s) => {
+            entryForCalls += 1;
+            return reg.get(s);
+          },
+          workspaceRoot: ws,
+          ...env,
+        },
+      ),
+    );
+    expect(getRes.body.ok, getRes.text).toBe(false);
+    expect(getRes.body.error, getRes.text).toMatch(/no active session/i);
+    expect(entryForCalls).toBe(0);
+
+    const stopRes = parseBody<{ ok: boolean; error?: string }>(
+      await executeStopVideo(undefined, env, { session: "missing", registry: reg }),
+    );
+    expect(stopRes.body.ok, stopRes.text).toBe(false);
+    expect(stopRes.body.error, stopRes.text).toMatch(/no active session/i);
+    expect(entryForCalls).toBe(0);
+  });
+
+  it("readBoundedRegularFileNoFollow reads regular files and refuses missing, oversize, symlink, and FIFO", () => {
+    const okPath = join(ws, "videos/ok.bin");
+    writeFileSync(okPath, "hello");
+    expect(readBoundedRegularFileNoFollow(okPath, 5)?.toString("utf8")).toBe("hello");
+    expect(readBoundedRegularFileNoFollow(okPath, 4)).toBeUndefined();
+    expect(readBoundedRegularFileNoFollow(join(ws, "videos/missing.bin"), 64)).toBeUndefined();
+    expect(readBoundedRegularFileNoFollow(join(ws, "videos"), 64)).toBeUndefined();
+
+    if (process.platform === "win32") return;
+    const linkPath = join(ws, "videos/link.bin");
+    symlinkSync(okPath, linkPath);
+    expect(readBoundedRegularFileNoFollow(linkPath, 64)).toBeUndefined();
+
+    const fifoPath = join(ws, "videos/pipe.fifo");
+    execFileSync("mkfifo", [fifoPath]);
+    expect(readBoundedRegularFileNoFollow(fifoPath, 64)).toBeUndefined();
   });
 
   it("closes session and stops spawned native video child if postWire throws after startNativeVideo", async () => {

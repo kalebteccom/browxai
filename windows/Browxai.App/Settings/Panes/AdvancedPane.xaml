@@ -51,7 +51,7 @@
                         <Button x:Name="AdoptAllButton" Grid.Column="1" MinHeight="44" Click="OnAdoptAllClick" />
                     </Grid>
                     <TextBox x:Name="FilterBox" MinHeight="44" TextChanged="OnFilterChanged" />
-                    <TextBlock x:Name="FeedbackText" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="FeedbackText" MinHeight="20" AutomationProperties.LiveSetting="Polite" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                     <StackPanel x:Name="EffectiveRowsPanel" Spacing="8" />
                 </StackPanel>
             </Border>

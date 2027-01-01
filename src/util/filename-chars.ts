@@ -1,6 +1,7 @@
 // Characters Windows refuses in a file name. A name that holds one fails to
 // write on NTFS, and on a Windows-shared folder, whatever system wrote it.
-const WINDOWS_ILLEGAL_CHARS = /[<>:"|?*]/g;
+// eslint-disable-next-line no-control-regex
+const WINDOWS_ILLEGAL_CHARS = /[<>:"/\\|?*\x00-\x1f]/g;
 
 // Windows reserved device names (case-insensitive, with or without an
 // extension, including spaces before the first dot).
@@ -10,7 +11,8 @@ const WINDOWS_RESERVED_NAME = /^(?:CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[1-9]|LPT
 const WINDOWS_TRAILING_DOT_OR_SPACE = /[. ]+$/;
 
 /** The on-disk form of a name:
- *  - each of `<>:"|?*` becomes `_` (a masked name `<NAME>` becomes `_NAME_`).
+ *  - each of `<>:"/\|?*` and control characters `\x00-\x1f` becomes `_`
+ *    (a masked name `<NAME>` becomes `_NAME_`).
  *  - trailing dots and spaces are stripped (including any exposed by a cut).
  *  - Windows reserved device names (`CON`, `CONIN$`, `CONOUT$`, `PRN`, `AUX`,
  *    `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, with or without extension) receive a

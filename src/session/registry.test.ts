@@ -575,6 +575,29 @@ describe("SessionRegistry", () => {
       expect(reg.list()).toEqual([]);
     });
 
+    it("closeAll() abandons hung starts so a late rejection releases its profile claim", async () => {
+      let rejectLate!: (err: Error) => void;
+      const reg = new SessionRegistry(
+        (id) => {
+          reg.profiles.claim("/ws/profile-all", id);
+          return new Promise<SessionEntry>((_r, rej) => {
+            rejectLate = rej;
+          });
+        },
+        async () => undefined,
+        { startTimeoutMs: 5_000, closeInflightMs: 25 },
+      );
+      const pendingOpen = reg.get("hung-profile").catch(() => "aborted");
+      await new Promise((r) => setTimeout(r, 5));
+      await reg.closeAll();
+      expect(reg.profiles.list()).toEqual([
+        { id: "hung-profile", session: { profileDir: "/ws/profile-all" } },
+      ]);
+      rejectLate(new Error("late launch failure"));
+      await pendingOpen;
+      await vi.waitFor(() => expect(reg.profiles.list()).toEqual([]));
+    });
+
     it("keeps profile claim held across abandoned close() and start timeout until late teardown finishes", async () => {
       let resolveLate!: (e: SessionEntry) => void;
       let releaseTeardown!: () => void;
@@ -666,7 +689,7 @@ describe("SessionRegistry", () => {
 
       expect(SESSION_START_TIMEOUT_MS).toBe(45_000);
       expect(engineStartTimeoutMs("ios-app")).toBe(150_000);
-      expect(engineStartTimeoutMs("android-app")).toBe(330_000);
+      expect(engineStartTimeoutMs("android-app")).toBe(60_000);
       expect(engineStartTimeoutMs("chromium")).toBeUndefined();
     });
   });
@@ -679,6 +702,26 @@ describe("SessionRegistry", () => {
       );
       await reg.get("keep-me");
       await expect(reg.closeMatching({ prefix: "" })).rejects.toThrow(/non-empty/i);
+      expect(reg.has("keep-me")).toBe(true);
+    });
+
+    it("rejects empty selectors and non-positive or non-finite idleMs", async () => {
+      const reg = new SessionRegistry(
+        async (id) => fakeEntry(id),
+        async () => undefined,
+      );
+      await reg.get("keep-me");
+      await expect(reg.closeMatching({})).rejects.toThrow(/all: true/i);
+      await expect(reg.closeMatching({ all: false })).rejects.toThrow(/all: true/i);
+      for (const idleMs of [
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        0,
+        -5,
+      ]) {
+        await expect(reg.closeMatching({ idleMs })).rejects.toThrow(/finite positive/i);
+      }
       expect(reg.has("keep-me")).toBe(true);
     });
 

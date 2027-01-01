@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; frame-src about:; form-action 'none'"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; frame-src about:; form-action 'none'; base-uri about:"
     />
     <!-- A panel's srcdoc frame takes this document's base URL as its own, so without this
          `document.baseURI` in a third-party panel reads the player's path and fragment. It
@@ -21,7 +21,12 @@
       <h1>browxai session replay</h1>
       <div id="meta"></div>
       <span id="progress" role="status"></span>
-      <button id="open-file" type="button" title="A .browx artifact, or a panel manifest (.json)">
+      <button
+        id="open-file"
+        type="button"
+        aria-label="Open file (.browx artifact or .json panel manifest)"
+        title="A .browx artifact, or a panel manifest (.json)"
+      >
         Open file
       </button>
     </header>
@@ -35,18 +40,18 @@
           <div id="stage" inert></div>
           <p id="stage-empty" hidden>The page was not recorded in this artifact.</p>
           <div id="dropzone">
-            <p>Drop a <code>.browx</code> artifact here</p>
+            <p>Drop a <code>.browx</code> artifact or panel manifest (<code>.json</code>) here</p>
             <input
               id="file-picker"
               type="file"
-              aria-label="Choose a .browx artifact"
+              aria-label="Choose a .browx artifact or panel manifest (.json)"
               title="A panel manifest (.json) adds a tab"
               accept=".browx,.json,application/zip,application/json"
             />
           </div>
         </section>
 
-        <section id="panels">
+        <section id="panels" aria-label="Replay panels">
           <div id="panel-tabs" role="tablist" aria-label="Panels"></div>
           <div id="panel-body"></div>
         </section>

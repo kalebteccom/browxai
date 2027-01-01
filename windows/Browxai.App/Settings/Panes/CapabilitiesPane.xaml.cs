@@ -310,6 +310,7 @@ public sealed partial class CapabilitiesPane : UserControl
             ", ",
             missingNames.Select(n => SettingsLocalizationModel.FormatCapabilityDisplayName(_strings, n)));
 
+        var configPath = _bridge.UserConfigPath ?? ConfigDisplayPath;
         string body;
         if (mode == CapabilityRepairMode.AddMissing)
         {
@@ -318,7 +319,7 @@ public sealed partial class CapabilitiesPane : UserControl
                 "windows.settings.capabilities.repair-confirm-add-body",
                 new Dictionary<string, string>(StringComparer.Ordinal)
                 {
-                    ["path"] = ConfigDisplayPath,
+                    ["path"] = configPath,
                     ["items"] = displayItems,
                 },
                 maxCharsPerParam: 320);
@@ -330,7 +331,7 @@ public sealed partial class CapabilitiesPane : UserControl
                 "windows.settings.capabilities.repair-confirm-remove-body",
                 new Dictionary<string, string>(StringComparer.Ordinal)
                 {
-                    ["path"] = ConfigDisplayPath,
+                    ["path"] = configPath,
                     ["items"] = displayItems,
                 },
                 maxCharsPerParam: 320);
@@ -340,7 +341,7 @@ public sealed partial class CapabilitiesPane : UserControl
             body = LocalizedAppStrings.Render(
                 _strings,
                 "windows.settings.capabilities.repair-confirm-remove-empty-body",
-                new Dictionary<string, string>(StringComparer.Ordinal) { ["path"] = ConfigDisplayPath },
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["path"] = configPath },
                 maxCharsPerParam: 320);
         }
 

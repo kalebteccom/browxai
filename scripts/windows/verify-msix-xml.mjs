@@ -7,6 +7,17 @@ const XML_MAX_DEPTH = 32;
 const XML_MAX_ELEMENTS = 1000;
 const XML_QNAME_RE = /^[A-Za-z_][A-Za-z0-9._-]*(?::[A-Za-z_][A-Za-z0-9._-]*)?$/;
 
+function isValidXmlChar(cp) {
+  return (
+    cp === 0x9 ||
+    cp === 0xa ||
+    cp === 0xd ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff)
+  );
+}
+
 function decodeXmlEntities(raw, context) {
   let out = "";
   let i = 0;
@@ -29,13 +40,13 @@ function decodeXmlEntities(raw, context) {
     else if (ref === "apos") out += "'";
     else if (/^#[0-9]+$/.test(ref)) {
       const cp = Number.parseInt(ref.slice(1), 10);
-      if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+      if (!Number.isFinite(cp) || !isValidXmlChar(cp)) {
         throw new Error(`invalid numeric XML character reference "&${ref};"`);
       }
       out += String.fromCodePoint(cp);
     } else if (/^#x[0-9a-fA-F]+$/.test(ref)) {
       const cp = Number.parseInt(ref.slice(2), 16);
-      if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+      if (!Number.isFinite(cp) || !isValidXmlChar(cp)) {
         throw new Error(`invalid hex XML character reference "&${ref};"`);
       }
       out += String.fromCodePoint(cp);
@@ -119,11 +130,34 @@ export function parseXmlStrict(input) {
     return decodeXmlEntities(raw, `attribute "${attrName}"`);
   }
 
+  function validateXmlDeclaration(body) {
+    const m =
+      /^\s+version\s*=\s*(?:"([^"]*)"|'([^']*)')(?:\s+encoding\s*=\s*(?:"([^"]*)"|'([^']*)'))?(?:\s+standalone\s*=\s*(?:"([^"]*)"|'([^']*)'))?\s*$/.exec(
+        body,
+      );
+    if (!m) {
+      throw new Error("invalid XML declaration syntax");
+    }
+    const version = m[1] ?? m[2] ?? "";
+    if (version !== "1.0") {
+      throw new Error(`unsupported XML version "${version}" (only "1.0" is allowed)`);
+    }
+    const encoding = m[3] ?? m[4];
+    if (encoding !== undefined && encoding.toLowerCase() !== "utf-8") {
+      throw new Error(`unsupported XML encoding "${encoding}" (only "UTF-8" is allowed)`);
+    }
+    const standalone = m[5] ?? m[6];
+    if (standalone !== undefined && standalone !== "yes" && standalone !== "no") {
+      throw new Error(`invalid XML standalone value "${standalone}"`);
+    }
+  }
+
   function parseProlog() {
     skipWs();
     if (src.startsWith("<?xml", pos) && (isWs(src[pos + 5] ?? "") || src[pos + 5] === "?")) {
       const end = src.indexOf("?>", pos + 5);
       if (end === -1) throw new Error("unterminated XML declaration");
+      validateXmlDeclaration(src.slice(pos + 5, end));
       pos = end + 2;
     }
     while (pos < len) {
@@ -175,10 +209,37 @@ export function parseXmlStrict(input) {
       const attrVal = readQuotedValue(attrName);
       rawAttrs.set(attrName, attrVal);
       if (attrName === "xmlns") {
+        if (
+          attrVal === "http://www.w3.org/XML/1998/namespace" ||
+          attrVal === "http://www.w3.org/2000/xmlns/"
+        ) {
+          throw new Error(`illegal default XML namespace binding "${attrVal}" on <${tag}>`);
+        }
         nsMap.set("", attrVal);
       } else if (attrName.startsWith("xmlns:")) {
         const prefix = attrName.slice("xmlns:".length);
         if (!prefix) throw new Error(`empty xmlns prefix on <${tag}>`);
+        if (attrVal === "") {
+          throw new Error(`empty XML namespace URI for prefix "${prefix}" on <${tag}>`);
+        }
+        if (prefix === "xmlns") {
+          throw new Error(`rebinding reserved prefix "xmlns" is forbidden on <${tag}>`);
+        }
+        if (prefix === "xml" && attrVal !== "http://www.w3.org/XML/1998/namespace") {
+          throw new Error(
+            `rebinding reserved prefix "xml" to "${attrVal}" is forbidden on <${tag}>`,
+          );
+        }
+        if (prefix !== "xml" && attrVal === "http://www.w3.org/XML/1998/namespace") {
+          throw new Error(
+            `binding prefix "${prefix}" to the reserved xml namespace is forbidden on <${tag}>`,
+          );
+        }
+        if (attrVal === "http://www.w3.org/2000/xmlns/") {
+          throw new Error(
+            `binding prefix "${prefix}" to the reserved xmlns namespace is forbidden on <${tag}>`,
+          );
+        }
         nsMap.set(prefix, attrVal);
       }
     }
@@ -191,14 +252,34 @@ export function parseXmlStrict(input) {
     }
     const ns = nsMap.get(prefix) ?? "";
 
-    const attrs = {};
+    const attrs = Object.create(null);
+    const seenExpandedAttrs = new Set();
     for (const [k, v] of rawAttrs.entries()) {
       const cIdx = k.indexOf(":");
       if (cIdx !== -1) {
         const aPrefix = k.slice(0, cIdx);
-        if (aPrefix !== "xmlns" && aPrefix !== "xml" && !nsMap.has(aPrefix)) {
-          throw new Error(`undeclared XML attribute namespace prefix "${aPrefix}" on "${k}"`);
+        const aLocal = k.slice(cIdx + 1);
+        if (aPrefix !== "xmlns") {
+          let attrNs = "";
+          if (aPrefix === "xml") {
+            attrNs = "http://www.w3.org/XML/1998/namespace";
+          } else if (!nsMap.has(aPrefix)) {
+            throw new Error(`undeclared XML attribute namespace prefix "${aPrefix}" on "${k}"`);
+          } else {
+            attrNs = nsMap.get(aPrefix) ?? "";
+          }
+          const expandedKey = `${attrNs}\0${aLocal}`;
+          if (seenExpandedAttrs.has(expandedKey)) {
+            throw new Error(`duplicate expanded attribute "${k}" on <${tag}>`);
+          }
+          seenExpandedAttrs.add(expandedKey);
         }
+      } else if (k !== "xmlns") {
+        const expandedKey = `\0${k}`;
+        if (seenExpandedAttrs.has(expandedKey)) {
+          throw new Error(`duplicate expanded attribute "${k}" on <${tag}>`);
+        }
+        seenExpandedAttrs.add(expandedKey);
       }
       attrs[k] = v;
     }

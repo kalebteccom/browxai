@@ -2,6 +2,12 @@
 
 /* ---- Sidebar: non-collapsible, Vercel / Next.js / MCP-docs feel ---------- */
 
+/* Subtle theme-aware scrollbar in the sidebar pane. */
+#starlight__sidebar {
+  scrollbar-width: thin;
+  scrollbar-color: var(--sl-color-gray-3) transparent;
+}
+
 /* Inter-group air: each top-level group reads as its own section. */
 #starlight__sidebar .top-level > li + li {
   margin-top: var(--space-5);
@@ -165,6 +171,10 @@
     width: 100%;
   }
   .sl-markdown-content table[data-browx-wrap] :is(th, td, code) {
+    overflow-wrap: anywhere;
+  }
+  .sl-markdown-content table[data-browx-wrap] code.browx-copyable {
+    white-space: normal;
     overflow-wrap: anywhere;
   }
 }

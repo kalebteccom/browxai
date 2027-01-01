@@ -279,7 +279,12 @@ export function createWrappedToolHandlers<S extends z.ZodRawShape = Record<strin
 
   const dispatch = async (rawArgs: unknown, ctx: ToolCallContext): Promise<ToolResponse> => {
     const input = parseToolArgs(name, def.inputSchema, rawArgs);
-    if (!input.ok) return (def.capability ? gateCheck(name) : null) ?? input.response;
+    if (!input.ok) {
+      return maskToolResponse(
+        (def.capability ? gateCheck(name) : null) ?? input.response,
+        liveRegistries(),
+      );
+    }
     const args = input.args as z.infer<z.ZodObject<S>>;
     const startedAt = Date.now();
     const nested = noteReplayCall(name, args);

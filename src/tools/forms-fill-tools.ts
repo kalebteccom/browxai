@@ -35,6 +35,8 @@ export function registerFormsFillTools(
 
   // ---------- multi-field form fill (compose fill into one action window) ----------
 
+  const MAX_FILL_FORM_FIELDS = 128;
+
   // Per-field target shape — same surface as the single-field tools, minus
   // `coords` (fill needs a real input element, not a viewport point).
   const FILL_FORM_FIELD = z.object({
@@ -66,15 +68,21 @@ export function registerFormsFillTools(
     label: string,
     refs: RefRegistry,
   ): ActionTarget => {
-    const provided = [raw.ref, raw.selector, raw.named].filter(Boolean).length;
+    const provided = [raw.ref, raw.selector, raw.named].filter((v) => v !== undefined).length;
     if (provided === 0)
       throw new Error(`fill_form: ${label} requires one of \`ref\` / \`selector\` / \`named\``);
     if (provided > 1)
       throw new Error(
         `fill_form: ${label}: pass exactly one of \`ref\` / \`selector\` / \`named\``,
       );
-    if (raw.ref) return { ref: raw.ref };
-    if (raw.named) {
+    if (raw.ref !== undefined) {
+      if (raw.ref.length === 0)
+        throw new Error(`fill_form: ${label}: \`ref\` must be a non-empty string`);
+      return { ref: raw.ref };
+    }
+    if (raw.named !== undefined) {
+      if (raw.named.length === 0)
+        throw new Error(`fill_form: ${label}: \`named\` must be a non-empty string`);
       const resolved = refs.refByNameLookup(raw.named);
       if (!resolved)
         throw new Error(
@@ -82,9 +90,12 @@ export function registerFormsFillTools(
         );
       return { ref: resolved };
     }
+    if (!raw.selector) {
+      throw new Error(`fill_form: ${label}: \`selector\` must be a non-empty string`);
+    }
     return raw.contextRef
-      ? { selector: raw.selector!, contextRef: raw.contextRef }
-      : { selector: raw.selector! };
+      ? { selector: raw.selector, contextRef: raw.contextRef }
+      : { selector: raw.selector };
   };
 
   register(
@@ -98,8 +109,9 @@ export function registerFormsFillTools(
         fields: z
           .array(FILL_FORM_FIELD)
           .min(1)
+          .max(MAX_FILL_FORM_FIELDS)
           .describe(
-            "Ordered list of {target, value} pairs. Filled sequentially after atomic pre-resolution.",
+            `Ordered list of {target, value} pairs (max ${MAX_FILL_FORM_FIELDS}). Filled sequentially after atomic pre-resolution.`,
           ),
         submit: FILL_FORM_SUBMIT.optional().describe(
           "Optional click target dispatched after every field fills. Aborts atomically if its target misses.",

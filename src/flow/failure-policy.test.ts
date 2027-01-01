@@ -14,6 +14,7 @@ import {
   planFlowRun,
   resolveStepFailurePolicy,
   runFlow,
+  sleepWithAbort,
   validateFlow,
   type FlowDocument,
   type FlowElementBag,
@@ -541,6 +542,69 @@ describe("runFlow and planFlowRun - non-abort failure modes", () => {
       }),
     ).rejects.toMatchObject({ code: "aborted", stepId: "c1" });
     expect(abortExec.click).toHaveBeenCalledTimes(1);
+
+    // Abort firing inside a failing step must not be swallowed by continue or lost on final retry.
+    const abortInStep = new AbortController();
+    const abortInStepExec = createExecutor({
+      click: vi.fn(async () => {
+        abortInStep.abort("cancelled mid-step");
+        throw new Error("generic failure after abort");
+      }),
+    });
+    const abortContinueDoc: FlowDocument = {
+      name: "abort-mid-continue",
+      locators: { btn: '[data-testid="btn"]' },
+      steps: [{ id: "c1", action: "click", target: "$btn", onError: "continue" }],
+    };
+    await expect(
+      runFlow(abortContinueDoc, { executor: abortInStepExec, signal: abortInStep.signal }),
+    ).rejects.toMatchObject({ code: "aborted", stepId: "c1" });
+
+    const abortInFinalRetry = new AbortController();
+    let retryAttempt = 0;
+    const abortRetryExec = createExecutor({
+      click: vi.fn(async () => {
+        retryAttempt += 1;
+        if (retryAttempt === 2) {
+          abortInFinalRetry.abort("cancelled on final attempt");
+        }
+        throw new Error(`generic failure on attempt ${retryAttempt}`);
+      }),
+    });
+    const abortRetryDoc: FlowDocument = {
+      name: "abort-mid-final-retry",
+      locators: { btn: '[data-testid="btn"]' },
+      steps: [
+        {
+          id: "c1",
+          action: "click",
+          target: "$btn",
+          onError: "retry",
+          retries: 1,
+          retryDelayMs: 0,
+        },
+      ],
+    };
+    await expect(
+      runFlow(abortRetryDoc, { executor: abortRetryExec, signal: abortInFinalRetry.signal }),
+    ).rejects.toMatchObject({ code: "aborted", stepId: "c1" });
+    expect(abortRetryExec.click).toHaveBeenCalledTimes(2);
+
+    // NaN / non-positive delays resolve cleanly without throwing or hanging.
+    await expect(sleepWithAbort(Number.NaN)).resolves.toBeUndefined();
+    await expect(sleepWithAbort(-10)).resolves.toBeUndefined();
+
+    // Infinity clamps to MAX_TIMER_MS instead of overflowing to 1ms, and still aborts cleanly.
+    const infController = new AbortController();
+    let infSettled = false;
+    const infSleep = sleepWithAbort(Number.POSITIVE_INFINITY, infController.signal).then(() => {
+      infSettled = true;
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    expect(infSettled).toBe(false);
+    infController.abort("stop infinite sleep");
+    await infSleep;
+    expect(infSettled).toBe(true);
   });
 });
 

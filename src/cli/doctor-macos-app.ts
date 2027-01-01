@@ -80,7 +80,7 @@ function loginAgent(
   // and prints the status line on stdout. Keep original behaviour when status !== 0 for
   // unrecognized output so older tests that return status 1 with empty stdout show nothing.
   const status = firstLine(r.stdout).toLowerCase();
-  if (/not\s*registered/.test(status)) {
+  if (/\b(?:not|un|de)[\s_-]*registered\b/.test(status)) {
     return {
       launcher,
       probe: { state: "not-registered", detail: "login agent not registered" },
@@ -101,7 +101,12 @@ function loginAgent(
       },
     };
   }
-  if (r.status === 0 && /enabled|registered/.test(status)) {
+  if (
+    r.status === 0 &&
+    !/\bnot[\s_-]*enabled\b/.test(status) &&
+    !/\b(?:enabled|registered)\s*[:=]\s*(?:false|no|0)\b/.test(status) &&
+    /\b(?:enabled|registered)\b/.test(status)
+  ) {
     return {
       launcher,
       probe: { state: "registered", detail: "login agent registered" },
@@ -209,6 +214,13 @@ export function macosAppFacts(opts: MacosAppOptions = {}): MacosAppFacts | undef
   const fixes: string[] = [];
   if (verified.state === "failed") {
     fixes.push("the app changed after it was signed. Reinstall it from the release build.");
+  }
+  if (sig.identifier !== MACOS_APP_BUNDLE_ID) {
+    fixes.push(
+      sig.identifier
+        ? `expected identifier ${MACOS_APP_BUNDLE_ID}, got ${sig.identifier}. Reinstall the app from the release build.`
+        : `the signature has no identifier (expected ${MACOS_APP_BUNDLE_ID}). Reinstall the app from the release build.`,
+    );
   }
   if (!sig.team) {
     fixes.push(

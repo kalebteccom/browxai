@@ -55,21 +55,35 @@ export function parseInitArgs(rest: ReadonlyArray<string>): ParsedArgs {
   let name: string | undefined;
   let dir: string | undefined;
   let namespace: string | undefined;
+  let afterDoubleDash = false;
   for (let i = 0; i < rest.length;) {
     const token = rest[i] ?? "";
-    if (token === "--help" || token === "-h") return { kind: "help" };
-    const isDir = token === "--dir" || token.startsWith("--dir=");
-    const isNs = token === "--namespace" || token.startsWith("--namespace=");
-    if (isDir || isNs) {
-      const flag = isDir ? "--dir" : "--namespace";
-      const read = readFlag(rest, i, flag);
-      if (!read || read.value === "") return { kind: "error", error: `${flag} needs a value` };
-      if (isDir) dir = read.value;
-      else namespace = read.value;
-      i = read.next;
-      continue;
+    if (!afterDoubleDash) {
+      if (token === "--") {
+        afterDoubleDash = true;
+        i += 1;
+        continue;
+      }
+      if (token === "--help" || token === "-h") return { kind: "help" };
+      const isDir = token === "--dir" || token.startsWith("--dir=");
+      const isNs = token === "--namespace" || token.startsWith("--namespace=");
+      if (isDir || isNs) {
+        const flag = isDir ? "--dir" : "--namespace";
+        const read = readFlag(rest, i, flag);
+        if (!read || read.value === "") return { kind: "error", error: `${flag} needs a value` };
+        if (token === flag && read.value.startsWith("-")) {
+          return {
+            kind: "error",
+            error: `${flag} value cannot start with "-" (pass ${flag}=${read.value} if intentional)`,
+          };
+        }
+        if (isDir) dir = read.value;
+        else namespace = read.value;
+        i = read.next;
+        continue;
+      }
+      if (token.startsWith("-")) return { kind: "error", error: `unknown option ${token}` };
     }
-    if (token.startsWith("-")) return { kind: "error", error: `unknown option ${token}` };
     if (name !== undefined) return { kind: "error", error: `unexpected argument ${token}` };
     name = token;
     i += 1;

@@ -85,6 +85,13 @@ public sealed partial class DesktopAppsPane : UserControl
         RevokeAllButton.Content = revokeAll;
         AutomationProperties.SetName(AddAllowButton, addAllow);
         AutomationProperties.SetName(RevokeAllButton, revokeAll);
+        var revokeScope = string.Join(
+            ", ",
+            LocalizedAppStrings.Render(_strings, "windows.settings.title.desktop-apps"),
+            LocalizedAppStrings.Render(_strings, "windows.settings.desktop.default-app-title"),
+            LocalizedAppStrings.Render(_strings, "windows.settings.desktop.ax-tree-title"));
+        ToolTipService.SetToolTip(RevokeAllButton, revokeScope);
+        AutomationProperties.SetHelpText(RevokeAllButton, revokeScope);
 
         BanTitleText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.ban.title");
         BanSubtitleText.Text = LocalizedAppStrings.Render(_strings, "settings.desktopApps.ban.subtitle");
@@ -477,10 +484,17 @@ public sealed partial class DesktopAppsPane : UserControl
             PendingStateChanged?.Invoke();
             return;
         }
-        if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
-            || !_session.StageSetting(settingId, SettingValue.FromInt(parsed)).Accepted)
+        if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
         {
-            FeedbackRequested?.Invoke(SettingsLocalizationModel.FormatUserFacingError(_strings, "invalid-value"));
+            // "invalid-non-negative-int" maps to windows.settings.err.invalid-number in SettingsLocalizationModel.
+            FeedbackRequested?.Invoke(SettingsLocalizationModel.FormatUserFacingError(_strings, "invalid-non-negative-int"));
+            RefreshView();
+            return;
+        }
+        var stageRes = _session.StageSetting(settingId, SettingValue.FromInt(parsed));
+        if (!stageRes.Accepted)
+        {
+            FeedbackRequested?.Invoke(SettingsLocalizationModel.FormatUserFacingError(_strings, stageRes.ErrorCode ?? "invalid-non-negative-int"));
             RefreshView();
             return;
         }

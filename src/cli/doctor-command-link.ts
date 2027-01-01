@@ -218,13 +218,61 @@ export function evaluateCommandLink(params: CommandLinkProbeParams): CommandLink
   return decideCommandLink(input);
 }
 
-/** Ensure `~/.local/bin` exists (0755) before writing the fallback command link. */
+/** Ensure `~/.local/bin` exists (0755) without following symlinks before writing
+ *  the fallback command link. */
 export function writeFallbackCommandLink(
   fallbackDir: string,
   target: string,
   runtimeDirs?: string[],
 ): CommandLinkWriteResult {
-  mkdirSync(fallbackDir, { recursive: true, mode: 0o755 });
-  const resolved = realOr(fallbackDir);
-  return writeCommandLink({ dir: resolved, target, runtimeDirs });
+  const path = join(fallbackDir, COMMAND_NAME);
+  if (!isAbsolute(fallbackDir) || resolve(fallbackDir) !== fallbackDir || !isAbsolute(target)) {
+    return { ok: false, refusal: "relative-path", path };
+  }
+  const chain: string[] = [];
+  for (let p = fallbackDir; ; p = dirname(p)) {
+    chain.unshift(p);
+    if (p === dirname(p)) break;
+  }
+  const refusalForStatError = (err: unknown): CommandLinkWriteResult | undefined => {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOTDIR") return { ok: false, refusal: "not-directory", path };
+    if (code === "ELOOP") return { ok: false, refusal: "symlink-in-path", path };
+    if (code === "EACCES" || code === "EPERM") return { ok: false, refusal: "not-writable", path };
+    return undefined;
+  };
+  for (const p of chain) {
+    let st: Stats;
+    try {
+      st = lstatSync(p);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        try {
+          mkdirSync(p, { mode: 0o755 });
+          continue;
+        } catch (mkErr) {
+          const mkCode = (mkErr as NodeJS.ErrnoException).code;
+          if (mkCode === "EACCES" || mkCode === "EPERM") {
+            return { ok: false, refusal: "not-writable", path };
+          }
+          if (mkCode !== "EEXIST") throw mkErr;
+          try {
+            st = lstatSync(p);
+          } catch (reErr) {
+            const refused = refusalForStatError(reErr);
+            if (refused) return refused;
+            throw reErr;
+          }
+        }
+      } else {
+        const refused = refusalForStatError(e);
+        if (refused) return refused;
+        throw e;
+      }
+    }
+    if (st.isSymbolicLink()) return { ok: false, refusal: "symlink-in-path", path };
+    if (!st.isDirectory()) return { ok: false, refusal: "not-directory", path };
+  }
+  return writeCommandLink({ dir: fallbackDir, target, runtimeDirs });
 }

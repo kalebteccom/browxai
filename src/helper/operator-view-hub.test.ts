@@ -455,3 +455,432 @@ describe("ViewHub — what leaves", () => {
     }
   });
 });
+
+describe("ViewHub — hardening regressions", () => {
+  it("acks but does not emit frames arriving before view.started is sent", async () => {
+    let emittedDuringStart = false;
+    const earlySource: ViewSource = {
+      async start(_p, onFrame) {
+        onFrame({ data: "AAAA", ack: () => void (emittedDuringStart = true) });
+        return { stop: async () => undefined };
+      },
+    };
+    hub.register("early", earlySource);
+    await startView({}, "early");
+    expect(emittedDuringStart).toBe(true);
+    expect(sink.of("view.started")).toHaveLength(1);
+    expect(sink.of("frame")).toEqual([]);
+  });
+
+  it("caps pending delayed CDP acks under a frame burst", async () => {
+    await startView({ maxFps: 5 });
+    for (let i = 0; i < 10; i++) source.emit();
+    // First frame acks immediately; at most 4 timers queue; excess ack immediately.
+    expect(source.acked).toBeGreaterThanOrEqual(6);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(source.acked).toBe(10);
+  });
+
+  it("does not let replaying an old ack reset stall tracking", async () => {
+    await startView();
+    source.emit(); // seq 1
+    hub.handle({ type: "frame.ack", session: "default", seq: 1 });
+    await vi.advanceTimersByTimeAsync(300);
+    source.emit(); // seq 2 (never acked)
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(6_000);
+      hub.handle({ type: "frame.ack", session: "default", seq: 1 });
+      source.emit();
+    }
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sink.of("view.stopped")).toEqual([
+      { type: "view.stopped", session: "default", reason: "stalled" },
+    ]);
+  });
+
+  it("does not emit stale view.stopped after stopAll during end()", async () => {
+    let resolveStop!: () => void;
+    const slowStopSource: ViewSource = {
+      async start() {
+        return {
+          stop: () =>
+            new Promise<void>((resolve) => {
+              resolveStop = resolve;
+            }),
+        };
+      },
+    };
+    hub.register("slow", slowStopSource);
+    await startView({}, "slow");
+    hub.handle({ type: "view.stop", session: "slow" });
+    await vi.advanceTimersByTimeAsync(0);
+    hub.stopAll("channel-down");
+    resolveStop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sink.of("view.stopped")).toEqual([]);
+  });
+
+  it("ignores invalid session lengths in register and frame.ack and survives sink throws", async () => {
+    hub.register("", source);
+    hub.register("x".repeat(129), source);
+    await startView({}, "x".repeat(129));
+    expect(sink.of("error").pop()).toMatchObject({ code: "invalid-view" });
+
+    const throwingSink: ViewSink = {
+      canWrite: () => true,
+      send: () => {
+        throw new Error("socket gone");
+      },
+    };
+    const safeHub = new ViewHub(throwingSink);
+    safeHub.register("default", source);
+    safeHub.handle({ type: "view.start", session: "default" });
+    await vi.advanceTimersByTimeAsync(0);
+    safeHub.handle({ type: "view.stop", session: "default" });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("re-checks MAX_STREAMS after finishing a replaced stream", async () => {
+    let resolveOldStop!: () => void;
+    let first = true;
+    const slowOld: ViewSource = {
+      async start() {
+        const isFirst = first;
+        first = false;
+        return {
+          stop: async () => {
+            if (isFirst) {
+              await new Promise<void>((resolve) => {
+                resolveOldStop = resolve;
+              });
+            }
+          },
+        };
+      },
+    };
+    hub.register("s0", slowOld);
+    for (let i = 1; i < MAX_STREAMS; i++) {
+      hub.register(`s${i}`, new FakeSource());
+      await startView({}, `s${i}`);
+    }
+    await startView({}, "s0");
+    hub.register("s4", new FakeSource());
+    // Trigger replacement on s0 (removes s0 while awaiting old stop).
+    hub.handle({ type: "view.start", session: "s0" });
+    await vi.advanceTimersByTimeAsync(0);
+    // s4 claims the freed slot before s0's old stop resolves.
+    await startView({}, "s4");
+    resolveOldStop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sink.of("error").pop()).toEqual({ type: "error", code: "view-limit", session: "s0" });
+  });
+
+  it("does not drop view.stop when the per-session queue is full and bounds overflow stops", async () => {
+    source.startDelayMs = 20;
+    for (let i = 0; i < 16; i++) {
+      hub.handle({ type: "view.start", session: "default" });
+    }
+    for (let i = 0; i < 5; i++) {
+      hub.handle({ type: "view.stop", session: "default" });
+    }
+    await vi.advanceTimersByTimeAsync(500);
+    expect(source.active).toBe(0);
+    expect(source.live).toBe(false);
+    expect(source.starts.length).toBeLessThanOrEqual(1);
+    expect(sink.of("view.stopped")).toEqual([
+      { type: "view.stopped", session: "default", reason: "daemon" },
+    ]);
+  });
+
+  it("does not let a 129-char view.stop stop a valid 128-char session", async () => {
+    const id = "s".repeat(128);
+    hub.register(id, source);
+    await startView({}, id);
+    expect(source.active).toBe(1);
+    hub.handle({ type: "view.stop", session: id + "x" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(source.active).toBe(1);
+    expect(source.live).toBe(true);
+    expect(sink.of("view.stopped")).toEqual([]);
+  });
+
+  it("cleans up the stream immediately when sending view.started throws", async () => {
+    const throwingSink: ViewSink = {
+      canWrite: () => true,
+      send: (frame) => {
+        if (frame.type === "view.started") throw new Error("socket gone");
+      },
+    };
+    const localHub = new ViewHub(throwingSink);
+    localHub.register("default", source);
+    localHub.handle({ type: "view.start", session: "default" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(source.active).toBe(0);
+    expect(source.stops).toBe(1);
+  });
+
+  it("awaits an in-flight retune open before replacing a stream", async () => {
+    let call = 0;
+    let resolveRetuneStart!: () => void;
+    const state: { onFrame: ((f: ViewFrame) => void) | null; onClosed: (() => void) | null } = {
+      onFrame: null,
+      onClosed: null,
+    };
+    let active = 0;
+    const retuneSource: ViewSource = {
+      async start(_picture, frameCb, closedCb) {
+        call++;
+        if (call === 2) {
+          await new Promise<void>((resolve) => {
+            resolveRetuneStart = resolve;
+          });
+        }
+        active++;
+        state.onFrame = frameCb;
+        state.onClosed = closedCb;
+        return {
+          stop: async () => {
+            active--;
+            state.onFrame = null;
+            state.onClosed = null;
+          },
+        };
+      },
+    };
+    hub.register("retune", retuneSource);
+    await startView({ quality: 45 }, "retune");
+    expect(active).toBe(1);
+    // One slow window triggers a width step-down and stalls in the deferred 2nd start().
+    for (let i = 0; i < 8; i++) {
+      state.onFrame?.({ data: "AAAA", ack: () => undefined });
+      await vi.advanceTimersByTimeAsync(250);
+    }
+    expect(call).toBe(2);
+    // Replacement view.start arrives while retune start is pending.
+    hub.handle({ type: "view.start", session: "retune", quality: 50 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call).toBe(2);
+    resolveRetuneStart();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call).toBe(3);
+    expect(active).toBe(1);
+    expect(state.onFrame !== null && state.onClosed !== null).toBe(true);
+  });
+
+  it("does not emit stale view.stopped after stopAll when view.stop queued behind start", async () => {
+    source.startDelayMs = 50;
+    hub.handle({ type: "view.start", session: "default" });
+    await vi.advanceTimersByTimeAsync(0);
+    hub.handle({ type: "view.stop", session: "default" });
+    hub.stopAll("channel-down");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(source.active).toBe(0);
+    expect(sink.of("view.stopped")).toEqual([]);
+  });
+
+  it("emits session-closed when unregister races replacement view.start awaiting old.end()", async () => {
+    let resolveOldStop!: () => void;
+    let first = true;
+    let active = 0;
+    const slowOld: ViewSource = {
+      async start() {
+        const isFirst = first;
+        first = false;
+        active++;
+        return {
+          stop: async () => {
+            if (isFirst) {
+              await new Promise<void>((resolve) => {
+                resolveOldStop = resolve;
+              });
+            }
+            active--;
+          },
+        };
+      },
+    };
+    hub.register("slow", slowOld);
+    await startView({}, "slow");
+    expect(active).toBe(1);
+    hub.handle({ type: "view.start", session: "slow" });
+    await vi.advanceTimersByTimeAsync(0);
+    const closing = hub.unregister("slow");
+    resolveOldStop();
+    await vi.advanceTimersByTimeAsync(0);
+    await closing;
+    expect(active).toBe(0);
+    expect(sink.of("view.stopped")).toEqual([
+      { type: "view.stopped", session: "slow", reason: "session-closed" },
+    ]);
+  });
+
+  it("emits exactly one view.stopped when unregister and view.stop race replacement start", async () => {
+    const runRace = async (order: "unregister-first" | "stop-first") => {
+      const localSink = new FakeSink();
+      const localHub = new ViewHub(localSink);
+      let resolveOldStop!: () => void;
+      let first = true;
+      let active = 0;
+      const slowOld: ViewSource = {
+        async start() {
+          const isFirst = first;
+          first = false;
+          active++;
+          return {
+            stop: async () => {
+              if (isFirst) {
+                await new Promise<void>((resolve) => {
+                  resolveOldStop = resolve;
+                });
+              }
+              active--;
+            },
+          };
+        },
+      };
+      localHub.register("slow", slowOld);
+      localHub.handle({ type: "view.start", session: "slow" });
+      await vi.advanceTimersByTimeAsync(0);
+      localHub.handle({ type: "view.start", session: "slow" });
+      await vi.advanceTimersByTimeAsync(0);
+      let closing: Promise<void>;
+      if (order === "unregister-first") {
+        closing = localHub.unregister("slow");
+        localHub.handle({ type: "view.stop", session: "slow" });
+      } else {
+        localHub.handle({ type: "view.stop", session: "slow" });
+        closing = localHub.unregister("slow");
+      }
+      resolveOldStop();
+      await vi.advanceTimersByTimeAsync(0);
+      await closing;
+      expect(active).toBe(0);
+      expect(localSink.of("view.stopped")).toEqual([
+        {
+          type: "view.stopped",
+          session: "slow",
+          reason: order === "unregister-first" ? "session-closed" : "daemon",
+        },
+      ]);
+      localHub.stopAll("channel-closed");
+    };
+    await runRace("unregister-first");
+    await runRace("stop-first");
+  });
+
+  it("emits session-closed when unregister races replacement view.start during new.begin()", async () => {
+    const runRace = async (outcome: "resolve" | "reject") => {
+      const localSink = new FakeSink();
+      const localHub = new ViewHub(localSink);
+      let resolveNewBegin!: () => void;
+      let rejectNewBegin!: (err: Error) => void;
+      let secondStarted = false;
+      let call = 0;
+      let active = 0;
+      const slowNew: ViewSource = {
+        async start() {
+          call++;
+          if (call === 2) {
+            secondStarted = true;
+            await new Promise<void>((resolve, reject) => {
+              resolveNewBegin = resolve;
+              rejectNewBegin = reject;
+            });
+          }
+          active++;
+          return {
+            stop: async () => {
+              active--;
+            },
+          };
+        },
+      };
+      localHub.register("slow", slowNew);
+      localHub.handle({ type: "view.start", session: "slow" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(active).toBe(1);
+      localHub.handle({ type: "view.start", session: "slow" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(secondStarted).toBe(true);
+      const closing = localHub.unregister("slow");
+      if (outcome === "resolve") resolveNewBegin();
+      else rejectNewBegin(new Error("begin failed"));
+      await vi.advanceTimersByTimeAsync(0);
+      await closing;
+      expect(active).toBe(0);
+      expect(localSink.of("error")).toEqual([]);
+      expect(localSink.of("view.stopped")).toEqual([
+        { type: "view.stopped", session: "slow", reason: "session-closed" },
+      ]);
+      localHub.stopAll("channel-closed");
+    };
+    await runRace("resolve");
+    await runRace("reject");
+  });
+
+  it("emits exactly one view.stopped when unregister and view.stop race replacement new.begin()", async () => {
+    const runRace = async (
+      order: "unregister-first" | "stop-first",
+      outcome: "resolve" | "reject",
+    ) => {
+      const localSink = new FakeSink();
+      const localHub = new ViewHub(localSink);
+      let resolveNewBegin!: () => void;
+      let rejectNewBegin!: (err: Error) => void;
+      let secondStarted = false;
+      let call = 0;
+      let active = 0;
+      const slowNew: ViewSource = {
+        async start() {
+          call++;
+          if (call === 2) {
+            secondStarted = true;
+            await new Promise<void>((resolve, reject) => {
+              resolveNewBegin = resolve;
+              rejectNewBegin = reject;
+            });
+          }
+          active++;
+          return {
+            stop: async () => {
+              active--;
+            },
+          };
+        },
+      };
+      localHub.register("slow", slowNew);
+      localHub.handle({ type: "view.start", session: "slow" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(active).toBe(1);
+      localHub.handle({ type: "view.start", session: "slow" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(secondStarted).toBe(true);
+      let closing: Promise<void>;
+      if (order === "unregister-first") {
+        closing = localHub.unregister("slow");
+        localHub.handle({ type: "view.stop", session: "slow" });
+      } else {
+        localHub.handle({ type: "view.stop", session: "slow" });
+        closing = localHub.unregister("slow");
+      }
+      if (outcome === "resolve") resolveNewBegin();
+      else rejectNewBegin(new Error("begin failed"));
+      await vi.advanceTimersByTimeAsync(0);
+      await closing;
+      expect(active).toBe(0);
+      expect(localSink.of("error")).toEqual([]);
+      expect(localSink.of("view.stopped")).toEqual([
+        {
+          type: "view.stopped",
+          session: "slow",
+          reason: order === "unregister-first" ? "session-closed" : "daemon",
+        },
+      ]);
+      localHub.stopAll("channel-closed");
+    };
+    await runRace("unregister-first", "resolve");
+    await runRace("unregister-first", "reject");
+    await runRace("stop-first", "resolve");
+    await runRace("stop-first", "reject");
+  });
+});

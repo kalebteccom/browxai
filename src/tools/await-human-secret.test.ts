@@ -90,6 +90,11 @@ describe("await_human secret: arguments", () => {
     expect(secretArgError("confirm", true, undefined)).toMatch(/only to `kind: "input"`/);
     expect(secretArgError("acknowledge", true, undefined)).toMatch(/not "acknowledge"/);
     expect(secretArgError("input", false, "OTP")).toMatch(/only with `secret: true`/);
+    expect(secretArgError("input", true, "")).toMatch(/secretName/);
+    expect(secretArgError("input", true, "otp")).toMatch(/secretName/);
+    expect(secretArgError("input", true, "<OTP>")).toMatch(/secretName/);
+    expect(secretArgError("input", true, "A".repeat(65))).toMatch(/secretName/);
+    expect(secretArgError("input", true, "A".repeat(64))).toBeNull();
   });
 
   it("refuses a secret on another kind before anyone is asked", async () => {

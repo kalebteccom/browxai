@@ -32,7 +32,7 @@
 import { pathToFileURL } from "node:url";
 import { log } from "../util/logging.js";
 import { makeCallTool } from "./call-graph.js";
-import { toToolInput } from "./input-schema.js";
+import { snapshotPluginInput } from "./input-schema.js";
 import { validatePlugins } from "./validate.js";
 import type { RuntimeStartOptions, RuntimeStartResult } from "./host-hooks.js";
 import type {
@@ -48,6 +48,10 @@ import type {
 // importers and colocated tests.
 export { PLUGIN_CALL_GRAPH_VIOLATION } from "./call-graph.js";
 export type { RuntimeHostHooks, RuntimeStartOptions, RuntimeStartResult } from "./host-hooks.js";
+
+const DEFAULT_REGISTER_TIMEOUT_MS = 15_000;
+const MAX_TOOL_NAME_LENGTH = 128;
+const TOOL_SUFFIX_RE = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/;
 
 /**
  * Top-level entry point: read the declaration, resolve manifests,
@@ -82,6 +86,7 @@ export async function startPluginRuntime(opts: RuntimeStartOptions): Promise<Run
 
   for (const name of depResult.loadOrder) {
     const m = validResolved.get(name)!;
+    const declaredCaps = Object.freeze([...m.browxai.capabilities]);
     const reason = capFail.get(name);
     if (reason) {
       records.push({
@@ -90,7 +95,7 @@ export async function startPluginRuntime(opts: RuntimeStartOptions): Promise<Run
         tools: [],
         transitiveDeps: [...(transitiveDeps.get(name) ?? new Set())],
         statusReason: reason,
-        declaredCapabilities: m.browxai.capabilities,
+        declaredCapabilities: declaredCaps,
         declaredAt,
       });
       log.warn(`plugin runtime: ${name} disabled — ${reason}`);
@@ -111,67 +116,111 @@ export async function startPluginRuntime(opts: RuntimeStartOptions): Promise<Run
       versionOf: (pluginName) => validResolved.get(pluginName)?.version,
     });
 
-    const api: PluginApi = {
-      namespace: m.browxai.namespace,
-      declaredCapabilities: m.browxai.capabilities,
-      registerTool: (toolName, def, handler) => {
-        if (!registering) {
-          // Logged, with no throw: this runs in the plugin's own later async work, where
-          // a throw would be an unhandled rejection and end the server.
-          log.error(
-            `plugin runtime: ${name} called registerTool("${toolName}") after its register() ended, so the tool was not registered`,
-          );
-          return;
-        }
-        if (!toolName.startsWith(`${m.browxai.namespace}.`)) {
-          throw new Error(
-            `plugin "${name}": tool "${toolName}" must be prefixed with "${m.browxai.namespace}." — namespace prefix is mandatory. ` +
-              `Plugins cannot override or wrap core browxai tools.`,
-          );
-        }
-        if (toolName === `${m.browxai.namespace}.`) {
-          throw new Error(
-            `plugin "${name}": tool name has empty suffix after the namespace — pass a real tool name like "${m.browxai.namespace}.do_thing".`,
-          );
-        }
-        if (staged.has(toolName) || liveTools.has(toolName) || opts.host.isCoreTool(toolName)) {
-          throw new Error(
-            `plugin "${name}": tool "${toolName}" is already registered. Tool names are globally unique.`,
-          );
-        }
-        // A malformed declaration throws here, while nothing is registered yet.
-        toToolInput(toolName, def.inputSchema);
-        // The plugin's capabilities gate ALL its tools. The simple v1
-        // contract — fine-grained per-tool capabilities can be layered on
-        // top later without breaking this signature. Every declared
-        // capability is passed to the host's gate, so a call refuses
-        // cleanly when any one of them is off. The record keeps the first
-        // as the tool's listed capability.
-        const caps = m.browxai.capabilities;
-        const cap = caps[0];
-        const record: PluginToolRecord = {
-          name: toolName,
-          ownerPlugin: name,
-          ...(cap !== undefined ? { capability: cap } : {}),
-          description: def.description,
-          ...(def.inputSchema !== undefined ? { inputSchema: def.inputSchema } : {}),
-        };
-        staged.set(toolName, {
-          record,
-          commit: () => opts.host.registerTool(toolName, def, handler, caps, name),
-        });
-      },
-      callTool,
-      log: {
-        info: (msg, meta) =>
-          log.info(`plugin[${m.browxai.namespace}]: ${msg}`, { plugin: name, ...(meta ?? {}) }),
-        warn: (msg, meta) =>
-          log.warn(`plugin[${m.browxai.namespace}]: ${msg}`, { plugin: name, ...(meta ?? {}) }),
-        error: (msg, meta) =>
-          log.error(`plugin[${m.browxai.namespace}]: ${msg}`, { plugin: name, ...(meta ?? {}) }),
-      },
+    const apiLog: PluginApi["log"] = Object.freeze({
+      info: (msg, meta) =>
+        log.info(`plugin[${m.browxai.namespace}]: ${msg}`, { ...(meta ?? {}), plugin: name }),
+      warn: (msg, meta) =>
+        log.warn(`plugin[${m.browxai.namespace}]: ${msg}`, { ...(meta ?? {}), plugin: name }),
+      error: (msg, meta) =>
+        log.error(`plugin[${m.browxai.namespace}]: ${msg}`, { ...(meta ?? {}), plugin: name }),
+    });
+
+    const registerTool: PluginApi["registerTool"] = (toolName, def, handler) => {
+      if (!registering) {
+        // Logged, with no throw: this runs in the plugin's own later async work, where
+        // a throw would be an unhandled rejection and end the server.
+        log.error(
+          `plugin runtime: ${name} called registerTool("${toolName}") after its register() ended, so the tool was not registered`,
+        );
+        return;
+      }
+      if (typeof toolName !== "string") {
+        throw new Error(`plugin "${name}": tool name must be a string.`);
+      }
+      if (toolName.length > MAX_TOOL_NAME_LENGTH) {
+        throw new Error(
+          `plugin "${name}": tool name exceeds maximum length (${MAX_TOOL_NAME_LENGTH}).`,
+        );
+      }
+      if (!toolName.startsWith(`${m.browxai.namespace}.`)) {
+        throw new Error(
+          `plugin "${name}": tool "${toolName}" must be prefixed with "${m.browxai.namespace}." — namespace prefix is mandatory. ` +
+            `Plugins cannot override or wrap core browxai tools.`,
+        );
+      }
+      const suffix = toolName.slice(m.browxai.namespace.length + 1);
+      if (suffix.length === 0) {
+        throw new Error(
+          `plugin "${name}": tool name has empty suffix after the namespace — pass a real tool name like "${m.browxai.namespace}.do_thing".`,
+        );
+      }
+      if (!TOOL_SUFFIX_RE.test(suffix)) {
+        throw new Error(
+          `plugin "${name}": tool name suffix "${suffix}" must match ${TOOL_SUFFIX_RE.source}.`,
+        );
+      }
+      if (def === null || typeof def !== "object") {
+        throw new Error(
+          `plugin "${name}": tool "${toolName}" definition must be an object with a string description.`,
+        );
+      }
+      const description: unknown = def.description;
+      if (typeof description !== "string") {
+        throw new Error(
+          `plugin "${name}": tool "${toolName}" definition must be an object with a string description.`,
+        );
+      }
+      if (typeof handler !== "function") {
+        throw new Error(`plugin "${name}": tool "${toolName}" handler must be a function.`);
+      }
+      if (staged.has(toolName) || liveTools.has(toolName) || opts.host.isCoreTool(toolName)) {
+        throw new Error(
+          `plugin "${name}": tool "${toolName}" is already registered. Tool names are globally unique.`,
+        );
+      }
+      // Snapshot def once so post-registration mutations cannot alter what
+      // commits or what the host sees. A malformed declaration throws here,
+      // while nothing is registered yet.
+      const { schema: snapshottedSchema } = snapshotPluginInput(toolName, def.inputSchema);
+      const snapshottedDef = Object.freeze({
+        description,
+        ...(snapshottedSchema !== undefined ? { inputSchema: snapshottedSchema } : {}),
+      });
+      // The plugin's capabilities gate ALL its tools. The simple v1
+      // contract — fine-grained per-tool capabilities can be layered on
+      // top later without breaking this signature. Every declared
+      // capability is passed to the host's gate, so a call refuses
+      // cleanly when any one of them is off. The record keeps the first
+      // as the tool's listed capability.
+      const cap = declaredCaps[0];
+      const record: PluginToolRecord = {
+        name: toolName,
+        ownerPlugin: name,
+        ...(cap !== undefined ? { capability: cap } : {}),
+        description,
+        ...(snapshottedSchema !== undefined ? { inputSchema: snapshottedSchema } : {}),
+      };
+      staged.set(toolName, {
+        record,
+        commit: () => opts.host.registerTool(toolName, snapshottedDef, handler, declaredCaps, name),
+      });
     };
 
+    const api: PluginApi = Object.freeze({
+      namespace: m.browxai.namespace,
+      declaredCapabilities: Object.freeze([...declaredCaps]),
+      registerTool,
+      callTool,
+      log: apiLog,
+    });
+
+    const timeoutMs =
+      typeof opts.registerTimeoutMs === "number" &&
+      Number.isFinite(opts.registerTimeoutMs) &&
+      opts.registerTimeoutMs > 0
+        ? opts.registerTimeoutMs
+        : DEFAULT_REGISTER_TIMEOUT_MS;
+    const committed: string[] = [];
     let loaded = false;
     let loadError: string | undefined;
     try {
@@ -185,15 +234,49 @@ export async function startPluginRuntime(opts: RuntimeStartOptions): Promise<Run
           `entry module ${m.entryPath} must export a \`register(api)\` function (named or default).`,
         );
       }
-      await fn(api);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        let callPromise: Promise<void>;
+        try {
+          callPromise = Promise.resolve(fn(api));
+        } catch (syncErr) {
+          callPromise = Promise.reject(
+            syncErr instanceof Error ? syncErr : new Error(String(syncErr), { cause: syncErr }),
+          );
+        }
+        await Promise.race([
+          callPromise,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+              registering = false;
+              reject(new Error(`plugin "${name}": register() timed out after ${timeoutMs}ms.`));
+            }, timeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
       registering = false;
       for (const [toolName, { record, commit }] of staged) {
         commit();
         liveTools.set(toolName, record);
+        committed.push(toolName);
       }
       loaded = true;
     } catch (e) {
       registering = false;
+      for (let i = committed.length - 1; i >= 0; i--) {
+        const toolName = committed[i]!;
+        liveTools.delete(toolName);
+        try {
+          opts.host.unregisterTool?.(toolName);
+        } catch (rollbackErr) {
+          log.warn(
+            `plugin runtime: ${name} rollback of "${toolName}" failed — ${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`,
+          );
+        }
+      }
       loadError = e instanceof Error ? e.message : String(e);
       log.warn(`plugin runtime: ${name} failed to load — ${loadError}`);
     }
@@ -206,7 +289,7 @@ export async function startPluginRuntime(opts: RuntimeStartOptions): Promise<Run
       tools: myToolNames,
       transitiveDeps: [...myDeps].sort(),
       ...(status === "loaded" ? {} : { statusReason: loadError ?? "unknown load error" }),
-      declaredCapabilities: m.browxai.capabilities,
+      declaredCapabilities: declaredCaps,
       declaredAt,
       imported: true,
       ...(loaded ? { enabledAt: new Date().toISOString() } : {}),

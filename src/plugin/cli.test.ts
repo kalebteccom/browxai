@@ -129,8 +129,8 @@ describe("package-manager detection + verb mapping", () => {
       "--",
       "@browxai/plugin-figma",
     ]);
-    expect(pmArgs("npm", "remove", "x")).toEqual(["uninstall", "--", "x"]);
-    expect(pmArgs("npm", "update", "x")).toEqual(["update", "--", "x"]);
+    expect(pmArgs("npm", "remove", "x")).toEqual(["uninstall", "--ignore-scripts", "--", "x"]);
+    expect(pmArgs("npm", "update", "x")).toEqual(["update", "--ignore-scripts", "--", "x"]);
     expect(pmArgs("npm", "install")).toEqual(["install", "--ignore-scripts"]);
   });
 
@@ -141,12 +141,33 @@ describe("package-manager detection + verb mapping", () => {
       "--",
       "file:/tmp/p",
     ]);
-    expect(pmArgs("pnpm", "remove", "x")).toEqual(["remove", "--", "x"]);
+    expect(pmArgs("pnpm", "remove", "x")).toEqual(["remove", "--ignore-scripts", "--", "x"]);
+    expect(pmArgs("pnpm", "update", "x")).toEqual(["update", "--ignore-scripts", "--", "x"]);
   });
 
   it("refuses a spec that starts with a dash", () => {
     expect(() => pmArgs("pnpm", "add", "--global")).toThrow(/never starts with "-"/);
     expect(() => pmArgs("npm", "remove", "-g")).toThrow(/never starts with "-"/);
+  });
+});
+
+describe("runPlugin extra argument rejection (SC-18)", () => {
+  it.each([
+    ["install", "plugin-a", "extra"],
+    ["remove", "plugin-a", "extra"],
+    ["list", "extra"],
+    ["info", "plugin-a", "extra"],
+    ["upgrade", "plugin-a", "extra"],
+    ["sync", "--bogus"],
+  ])("rejects %s with unexpected arguments (exit 2)", async (...args) => {
+    const code = await runPlugin(args);
+    expect(code).toBe(2);
+    expect(stderrLog.join("")).toMatch(/unexpected argument/);
+  });
+
+  it("rejects invalid package names on info and remove (exit 2)", async () => {
+    expect(await runPlugin(["info", "../../evil"])).toBe(2);
+    expect(await runPlugin(["remove", "../../evil"])).toBe(2);
   });
 });
 

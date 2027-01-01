@@ -694,7 +694,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "approvals.hook.native-desktop-app.desc":
     "Pregunta cuando un agente quiere usar una app de Mac que no está en tu lista de apps que se abren sin preguntar. Al desactivarlo, esas apps se rechazan sin preguntar.",
   "approvals.hook.native-desktop-app.on-risk":
-    "Activar esto cambia las apps de Mac que no están en tu lista de rechazo automático a una solicitud de aprobación.",
+    "Activar esto hace que las apps de Mac que no están en tu lista pasen de rechazarse automáticamente a pedir aprobación.",
   "approvals.hook.native-secret-type.title": "Escribir contraseñas guardadas",
   "approvals.hook.native-secret-type.desc":
     "Pregunta antes de rellenar una contraseña guardada en un campo de tu Mac o teléfono.",
@@ -917,8 +917,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "tray.status.unreadable-subline": "Prueba a apagarlo y volver a encenderlo",
   "tray.status.needs-attention": "Browxai necesita tu atención",
   "tray.status.seal-paused": "Los permisos guardados de apps se pausaron",
-  "tray.status.helper-unanswered": "El ayudante de escritorio no responde",
-  "tray.status.helper-paused": "El ayudante de escritorio está en pausa",
+  "tray.status.helper-unanswered": "El asistente de escritorio no responde",
+  "tray.status.helper-paused": "El asistente de escritorio está en pausa",
   "tray.status.startup-disabled": "Iniciar al entrar está desactivado en Configuración de Windows",
   "tray.status.review-health": "Abre Browxai para revisar el estado",
   "tray.action.finish-setup": "Termina la configuración (paso {step} de {total})",
@@ -926,12 +926,12 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "tray.action.stopping": "Deteniendo...",
   "tray.action.start-service": "Iniciar servicio",
   "tray.action.stop-service": "Detener servicio",
-  "tray.action.stop-helper": "Detener ayudante de escritorio",
+  "tray.action.stop-helper": "Detener asistente de escritorio",
   "tray.action.quit-app": "Salir de Browxai",
   "tray.action.open-startup-settings": "Abrir inicio en Configuración",
   "tray.action.open-wizard": "Configurar de nuevo",
   "tray.row.service": "Servicio",
-  "tray.row.helper": "Ayudante de escritorio",
+  "tray.row.helper": "Asistente de escritorio",
   "tray.row.startup": "Iniciar al entrar en Windows",
   "tray.row.detail.running-version": "En marcha (v{version})",
   "tray.row.detail.paused": "En pausa",
@@ -957,7 +957,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Activa el inicio al entrar desde los ajustes de Browxai para confirmar.",
   "tray.startup.enable-in-settings":
     "Vuelve a activar Browxai en Configuración de inicio de Windows.",
-  "tray.feedback.helper-stopped": "Se detuvo el ayudante de escritorio.",
+  "tray.feedback.helper-stopped": "Se detuvo el asistente de escritorio.",
   "tray.feedback.service-start-failed":
     "No se pudo iniciar el servicio de Browxai. Inténtalo de nuevo.",
   "tray.feedback.channel-rejected": "Se bloqueó una conexión en segundo plano por tu seguridad.",
@@ -1062,20 +1062,20 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.widen.generic-setting": "Amplía el acceso controlado por {setting}.",
   "windows.settings.tpm-reset.title": "¿Restablecer la protección de apps guardadas?",
   "windows.settings.tpm-reset.body":
-    "Faltan tus archivos de protección de seguridad mientras aún hay claves antiguas almacenadas en este equipo. Al restablecer se borran esas claves antiguas y se limpia tu lista de apps que se abren sin preguntar para que Browxai cree una protección nueva en tu próximo guardado.",
+    "Faltan tus archivos de protección mientras quedan claves antiguas en este equipo. Al restablecer se eliminan permanentemente esas claves y se borra tu lista de apps que se abren sin preguntar. Esas apps volverán a preguntar hasta que las añadas de nuevo, y tu próximo guardado creará una protección nueva.",
   "windows.settings.tpm-reset.bans-note":
-    "Las apps bloqueadas en disco, del entorno de inicio o integradas en Browxai siguen bloqueadas hasta que las vuelvas a guardar.",
+    "Las apps bloqueadas en disco, del entorno de inicio o integradas en Browxai siguen bloqueadas tras el restablecimiento. Al volver a guardar se protegen los bloqueos en disco con las claves nuevas.",
   "windows.settings.tpm-reset.auth-note":
     "Windows Hello o tu contraseña de Windows y el aviso de seguridad del sistema confirmarán este restablecimiento.",
   "windows.settings.tpm-reset.auth-reason":
     "restablecer la protección de apps guardadas de Browxai",
-  "windows.settings.tpm-reset.confirm": "Restablecer protección",
+  "windows.settings.tpm-reset.confirm": "Eliminar claves y restablecer",
   "windows.settings.tpm-reset.wait-hint": "Espera un momento antes de confirmar.",
   "windows.settings.tpm-reset.working": "Restableciendo la protección de apps guardadas...",
   "windows.settings.tpm-reset.success":
     "Se restableció la protección de apps guardadas. Tu próximo guardado creará una protección nueva.",
   "windows.settings.tpm-reset.partial":
-    "La protección solo se restableció parcialmente. Intenta restablecer de nuevo.",
+    "Se eliminaron algunas claves antiguas, pero al menos una sigue ahí. Las apps bloqueadas siguen bloqueadas. Restablece de nuevo para eliminar el resto.",
   "windows.settings.tpm-reset.indeterminate":
     "El restablecimiento agotó el tiempo y pudo cambiar claves de protección. Recarga el estado e inténtalo de nuevo.",
   "windows.settings.tpm-reset.failed":
@@ -1114,7 +1114,6 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.picker.badge-high-reach": "Acceso amplio",
   "windows.settings.picker.high-reach-warning":
     "{appName} es {category}. Añadirla aquí permite que los agentes de IA la abran sin preguntar cada vez y da acceso amplio en tu equipo, con un aviso al usarla.",
-  "windows.settings.picker.select-confirm": "Seleccionar app",
   "windows.settings.desktop.allow-subtitle":
     "Los agentes de IA pueden abrir estas apps sin preguntar ni pedir Windows Hello. Cualquier otra app que no esté bloqueada sigue permitida y te pide permiso cada vez que un agente intenta abrirla.",
   "windows.settings.desktop.add-allow": "Añadir app...",
@@ -1645,17 +1644,17 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.title.launcher-operator-socket": "Socket del canal de aprobación",
   "windows.settings.title.launcher-operator-token": "Secreto del canal de aprobación",
   "windows.settings.title.trust-desktop-helper-socket":
-    "Anulación de socket del ayudante de escritorio",
+    "Anulación de socket del asistente de escritorio",
   "windows.settings.title.trust-desktop-helper-path":
-    "Anulación de programa del ayudante de escritorio",
+    "Anulación de programa del asistente de escritorio",
   "windows.settings.title.trust-desktop-helper-dir":
-    "Anulación de carpeta del ayudante de escritorio",
+    "Anulación de carpeta del asistente de escritorio",
   "windows.settings.title.trust-desktop-helper-pipe":
-    "Anulación de canalización del ayudante de escritorio",
+    "Anulación de canalización del asistente de escritorio",
   "windows.settings.title.trust-desktop-helper-allow-unsigned-peer":
-    "Permitir conexión de ayudante de escritorio sin firma",
+    "Permitir conexión de asistente de escritorio sin firma",
   "windows.settings.title.trust-android-pinch-dex-path":
-    "Anulación del paquete ayudante de Android",
+    "Anulación del paquete asistente de Android",
 
   // Asistente inicial de Windows (es-ES, tuteo)
   "windows.wizard.window-title-review": "Configurar de nuevo",

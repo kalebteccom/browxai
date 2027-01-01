@@ -8,6 +8,7 @@
 //   6. workspace-escape rejection: sessionId of `../escape` is refused
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { execFileSync } from "node:child_process";
 import {
   mkdtempSync,
   rmSync,
@@ -272,6 +273,45 @@ describe("redactArgs and buildEvalJsCapture mask before they cut", () => {
     expect(cap?.exprHead).not.toContain(B.slice(0, 8));
     expect(cap?.exprHead).toBe(`<A>${"x".repeat(40)}<B>.length`);
   });
+
+  it("redacts URL credentials and built-in API keys in eval_js exprHead and exprSha", () => {
+    const fakeKey = `sk-ant-${"a1B2c3D4e5F6g7H8i9J0k1L2m3"}`;
+    const creds = ["user", "pass"].join(":");
+    const target = ["https://", creds, "@", "api.example.com/?token=secret"].join("");
+    const expr = `fetch("${target}") // ${fakeKey}`;
+    const cap = buildEvalJsCapture("eval_js", { expr }, null, null);
+    expect(cap?.exprHead).not.toContain("pass");
+    expect(cap?.exprHead).not.toContain("secret");
+    expect(cap?.exprHead).not.toContain(fakeKey);
+    const rawCap = buildEvalJsCapture(
+      "eval_js",
+      { expr: `fetch("https://api.example.com/?…")` },
+      null,
+      null,
+    );
+    expect(cap?.exprSha).not.toBe(rawCap?.exprSha);
+  });
+
+  it("redacts top-level strings, arrays, keys, and __proto__ without prototype mutation", () => {
+    const secrets = registry();
+    expect(redactArgs(A, (s) => secrets.applyMaskInText(s))).toEqual({
+      __scalar: "string",
+      __value: "<A>",
+    });
+    expect(redactArgs([A, B], (s) => secrets.applyMaskInText(s))).toEqual({
+      __array: true,
+      length: 2,
+    });
+    const parsed = JSON.parse(`{"__proto__":{"polluted":1},"${A}":"ok"}`) as Record<
+      string,
+      unknown
+    >;
+    const out = redactArgs(parsed, (s) => secrets.applyMaskInText(s));
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(out, "__proto__")).toBe(true);
+    expect(out["<A>"]).toBe("ok");
+    expect(Object.keys(out)).not.toContain(A);
+  });
 });
 
 describe("retention sweep", () => {
@@ -488,6 +528,62 @@ describe("DiagnosticsRecorder symlink and prototype safety", () => {
       } finally {
         rmSync(outside, { recursive: true, force: true });
       }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses to append through a symlinked JSONL target",
+    () => {
+      const outside = mkdtempSync(join(tmpdir(), "browx-diag-sym-"));
+      try {
+        const victim = join(outside, "victim.jsonl");
+        writeFileSync(victim, "untouched\n", "utf8");
+        const sessionDir = join(workspace, "diagnostics", "s1");
+        mkdirSync(sessionDir, { recursive: true });
+        symlinkSync(victim, join(sessionDir, "run.jsonl"));
+
+        const rec = new DiagnosticsRecorder({
+          enabled: true,
+          workspaceRoot: workspace,
+          serverStartIso: "run",
+        });
+        rec.write({
+          kind: "note",
+          ts: "2026-06-08T00:00:00.000Z",
+          sessionId: "s1",
+          insight: "should-not-write",
+          category: "other",
+          severity: "info",
+        });
+        expect(readFileSync(victim, "utf8")).toBe("untouched\n");
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses to block or write when the JSONL target is a FIFO",
+    () => {
+      const sessionDir = join(workspace, "diagnostics", "s-fifo");
+      mkdirSync(sessionDir, { recursive: true });
+      const fifoPath = join(sessionDir, "run.jsonl");
+      execFileSync("mkfifo", [fifoPath]);
+
+      const rec = new DiagnosticsRecorder({
+        enabled: true,
+        workspaceRoot: workspace,
+        serverStartIso: "run",
+      });
+      rec.write({
+        kind: "note",
+        ts: "2026-06-08T00:00:00.000Z",
+        sessionId: "s-fifo",
+        insight: "should-not-block-or-write",
+        category: "other",
+        severity: "info",
+      });
+      expect(existsSync(fifoPath)).toBe(true);
     },
   );
 });

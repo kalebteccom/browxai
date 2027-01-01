@@ -212,9 +212,12 @@ public static class SettingsWindowModel
 
     /// <summary>
     /// Search settings across <see cref="SettingsRegistry.Specs"/> by localized title, English title,
-    /// id, keywords, or pane name (case-insensitive substring match).
+    /// id, keywords, English pane name, or optional localized pane title (case-insensitive substring match).
     /// </summary>
-    public static IReadOnlyList<SettingsSearchHit> SearchSettings(string? query, AppStrings? strings = null)
+    public static IReadOnlyList<SettingsSearchHit> SearchSettings(
+        string? query,
+        AppStrings? strings = null,
+        Func<SettingsWindowPane, string>? localizedPaneTitle = null)
     {
         var q = query?.Trim();
         if (string.IsNullOrEmpty(q))
@@ -230,6 +233,7 @@ public static class SettingsWindowModel
             }
             var windowPane = MapRegistryPane(spec.Pane);
             var paneTitle = Panes.First(p => p.Pane == windowPane).Title;
+            var localizedPane = localizedPaneTitle?.Invoke(windowPane);
             var localizedTitle = strings is not null
                 ? SettingsLocalizationModel.ResolveSettingTitle(strings, spec.Id, spec.Title)
                 : spec.Title;
@@ -238,6 +242,7 @@ public static class SettingsWindowModel
                 || spec.Title.Contains(q, StringComparison.OrdinalIgnoreCase)
                 || localizedTitle.Contains(q, StringComparison.OrdinalIgnoreCase)
                 || paneTitle.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrEmpty(localizedPane) && localizedPane.Contains(q, StringComparison.OrdinalIgnoreCase))
                 || spec.Keywords.Any(k => k.Contains(q, StringComparison.OrdinalIgnoreCase));
             if (matches)
             {

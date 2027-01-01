@@ -79,6 +79,7 @@ describe("subcommand usage registry", () => {
       "doctor",
       "init",
       "plugin",
+      "profile",
       "replay",
       "run",
       "runtime",
@@ -100,6 +101,7 @@ describe("subcommand usage registry", () => {
       "tools",
       "call",
       "bridge",
+      "profile",
       "replay",
       "run",
       "runtime",
@@ -123,6 +125,10 @@ describe("subcommand usage registry", () => {
     ])
       expect(text, flag).toContain(flag);
     expect(text).not.toContain("browxai drives a browser");
+  });
+
+  it("gives profile the manual login usage", () => {
+    expect(usageFor("profile")).toContain("usage: browxai profile login <name> [url]");
   });
 
   it("gives each other subcommand its own flags", () => {

@@ -3,13 +3,20 @@
 All notable changes to browxai are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and browxai adheres to
 [semantic versioning](https://semver.org/), see the
-[Stability & semver](docs/tool-reference.md) policy for what "the stable
+[Stability & semver](docs/tool-reference.md#stability-and-semver) policy for what "the stable
 surface" covers.
 
 ## Unreleased
 
+### Added
+
+- `watch_start`, `watch_read` and `watch_stop` keep a DOM watch on a page between calls, for chats and live dashboards. `watch_start` takes a CSS selector and the event kinds to record, `watch_read` returns the events after a cursor and can wait up to 30 s for the next one, and `watch_stop` ends one watch or all of them. A watch survives navigation within its starting origin. They need the `read` capability and a Chromium engine.
+
 ### Changed
 
+- The pin in `plugins-lock.json` covers every file of the installed plugin and records its format in `pinVersion`. A pin from an older browxai is checked the way it was written. When it matches, the next server start or `browxai plugin sync` rewrites it and keeps the plugin's source, integrity and trust tier, with nothing to accept. After a downgrade, the older browxai reads the new pin as a mismatch and needs `browxai plugin sync --accept-changed`.
+- A plugin whose changed contents were accepted with `--accept-changed` has no registry integrity and no `kalebtec` tier. Remove it and install it again to get both back.
+- An Electron app that replaced its user agent attaches as `engine: "electron"` when the call names that engine and the operator set `BROWX_ATTACH_CLAIM_EXISTING=1`. Without the setting, the session attaches as `chromium` and opens its own tab.
 - `macos-app`: a chord whose character the current keyboard layout can't give without an added modifier refuses with `desktop-key-invalid`. On a French layout that can include `Meta+1`.
 - The points that `double_click` and `drag` return on a desktop engine are in the unit and origin of `coords`: relative to the window, and pixels of its full-resolution screenshot on `macos-app`. They were screen positions.
 - `linux-app`: connecting to a D-Bus peer is limited to 10 s and each call to 5 s. An unanswered call ends the operation with a refusal, where the helper used to wait without limit.
@@ -30,6 +37,8 @@ surface" covers.
 - `browxai run` reads asserts and targeted `extract` steps from the same element it counted for a `role=x[name="Y"]` locator.
 - Compiled runners: `chooseOption` matches the option name exactly; predicates agree with `run` on numeric needles, `actionResult`, element `value` and the `matches` time limit.
 - A refused navigation ends the flow in a generated MCP server.
+- `cookies_delete` with `url` also deletes domain-wide cookies on an attached session, as it does on every other session.
+- When a plugin fails part way through registering its tools, the ones already registered are removed.
 - Flow YAML: block scalars keep `#`, blank and `---` lines, and fold as YAML does; an apostrophe or quote inside a plain scalar no longer opens a quoted string.
 - `click`, `fill`, `hover`, `press` and `select` report why the element was not ready (disabled, covered, not found) instead of a generic deadline error. A `click` that Playwright logged as done before the page stalled returns `ok:true` with a warning and is not sent again.
 - A save-picker writable's `write()` sends the contents of a `Blob`, bare or in a `{ type: "write" }` command, and calls that were not awaited reach the file in the order the page made them.
@@ -39,6 +48,10 @@ surface" covers.
 - Calls made by `batch` and the composing tools are marked as nested in a replay recording. They stay in the player, and a re-execution plan runs them once, through the outer call.
 - `replay diff` reports `identical: false` when steps ran with different arguments or assertions have different expected or actual values, and lists each under `inputDiff`.
 - `replay flake` errors print archive paths without terminal control characters.
+- When an initialized MCP client or `browxai serve --socket` daemon has no `operator-channel` and `stderr` is not a TTY, confirmation prompts fail closed immediately (`ok: false`, `asked: false`) with scope-specific remediation instead of waiting on an unreachable DevTools ticket.
+- Cancelled confirmation waits return `human-cancelled` instead of hanging or timing out; `AbortSignal` is now threaded through confirm hooks, `holdAttached`, `navigate`, `checkLanding`, `go_back`, and `go_forward`.
+- On macOS, headed persistent launches of an installed Chromium channel outside CI drop `--use-mock-keychain`, preserving Keychain-encrypted cookies and Touch ID / iCloud Keychain passkeys. Ephemeral sessions, bundled Chromium, headless runs, Linux, and CI keep Playwright's default.
+- `browxai init` next-step notes (POSIX and Windows) state that actions on `browxai-attached` hold on `byob_action` by default until approved via `operator-channel`, `approve_actions` (with `self-approval`), or removing `byob_action` from `BROWX_CONFIRM_REQUIRED`.
 
 ### Security
 
@@ -854,7 +867,7 @@ surface" covers.
 
 ### Changed
 
-- **The signed macOS app tooling (RFC 0012) is in the repository, and none of it is part of the npm package.** The package ships only `dist` and `THIRD_PARTY_NOTICES.md`, so `macos/`, `scripts/macos/*` and `packaging/homebrew/` are not in the tarball. A signed app is a separate artifact that the owner builds, signs, notarizes and uploads by hand on a Mac. `release.yml` does not build it, and this release publishes no app. What is new: the macOS app sources (a Swift launcher in `macos/launcher/`, the Info.plist and login agent plist templates, and a pinned Node version in `macos/node-version.txt`), `scripts/macos/build-app.sh`, which assembles the unsigned `Browxai.app` that `release-app.sh` signs, and a Homebrew cask template (`packaging/homebrew/browxai.rb`) with `scripts/macos/make-cask.sh`, which prints the finished cask for a release zip with its real SHA-256 and needs no network. The helper's signing identifier is now `com.kalebtec.browxai-cloud`. RFC 0012 gains a Build section with the owner's commands and a "Homebrew" section with the update path, `RELEASING.md` gains a manual "macOS app" section, and the roadmap marks the slices. The tap repository name `kalebteccom/homebrew-tap` is a proposal, and creating it is the owner's step.
+- **The signed macOS app tooling (RFC 0012) is in the repository, and none of it is part of the npm package.** The package ships only `dist` and `THIRD_PARTY_NOTICES.md`, so `macos/`, `scripts/macos/*` and `packaging/homebrew/` are not in the tarball. A signed app is a separate artifact that a maintainer builds, signs, notarizes and uploads by hand on a Mac. `release.yml` does not build it, and this release publishes no app. What is new: the macOS app sources (a Swift launcher in `macos/launcher/`, the Info.plist and login agent plist templates, and a pinned Node version in `macos/node-version.txt`), `scripts/macos/build-app.sh`, which assembles the unsigned `Browxai.app` that `release-app.sh` signs, and a Homebrew cask template (`packaging/homebrew/browxai.rb`) with `scripts/macos/make-cask.sh`, which prints the finished cask for a release zip with its real SHA-256 and needs no network. The helper's signing identifier is now `com.kalebtec.browxai-cloud`. RFC 0012 gains a Build section with the build commands and a "Homebrew" section with the update path, `RELEASING.md` gains a manual "macOS app" section, and the roadmap marks the slices. The tap repository name `kalebteccom/homebrew-tap` is a proposal, and creating it is a manual maintainer step.
 - The macOS app was built and notarized once on one Mac (macOS 26.5, arm64, 2026-11-24). The signed app ran `browxai doctor`, a `serve --socket` daemon and a headless Chromium session. The login item, the x86_64 and universal builds, the cloud helper and the cask are not yet run.
 - Docs: the first run of `scripts/ios/wda-run.sh probe` against a real WebDriverAgent (v16.15.3 on an iPhone 17e, iOS 27.2, Xcode 26.5, 2026-11-24) is recorded in RFC 0008 section 10.10, in a second `ios-app (real device)` row of the engine evidence table, in the README and in the roadmap. The engine itself has not run against a device yet.
 - Docs only: RFC 0008 gains a real-device lane plan (section 10), and RFC 0012 proposes a signed, notarized macOS app that hosts the server. The roadmap marks item 7 as plan written, with the device lane as a manual runbook, and adds item 12. New helper scripts, never run in CI: `scripts/ios/wda-run.sh` (build, run and probe WebDriverAgent) and `scripts/macos/release-app.sh`, `scripts/macos/verify-app.sh` and `scripts/macos/entitlements.plist` (sign, notarize and check the app on a Mac). No behavior change.
@@ -2371,7 +2384,7 @@ Security release: fixes GHSA-m8v2-5758-xw44 (approval prompts in 0.10.1 and earl
   escape hatch that mirrors `safari?()`. Page-availability is declared once, as
   `caps.subInterfaces.has("page")`; `if (session.page)` is a second spelling of
   it and is not the migration path. Every existing caller now routes through
-  `requirePage(session)` (`src/engine/session-page.ts`), which mirrors
+  `requirePage(session)` (formerly `src/engine/session-page.ts`, since removed), which mirrors
   `requireCdp`: it returns the handle on an engine that has one and throws a
   structured, engine-naming error on one that does not, instead of letting
   `undefined()` surface as an opaque `TypeError`. Behaviour is unchanged on every
@@ -3242,12 +3255,11 @@ Security release: fixes GHSA-m8v2-5758-xw44 (approval prompts in 0.10.1 and earl
   licensing note. `pnpm licenses:notices` now prints the raw inventory
   to stdout instead of overwriting the curated file.
 - **Internal artifact references swept from public-facing surfaces.**
-  Internal work-item / baseline-document citations
-  (`universal-baseline`, `npm-package-defense`, `ci-and-bot-threats`,
-  "portfolio repo") are removed from MCP tool descriptions, workflow and
-  CODEOWNERS/Dependabot comments, `AGENTS.md`, and the public docs — the
-  actual reasons are now stated inline instead. Historical CHANGELOG
-  entries and the unpublished `docs/ai-context/` layer are unchanged.
+  Internal work-item and baseline-document citations are removed from MCP tool
+  descriptions, workflow and CODEOWNERS/Dependabot comments, `AGENTS.md`, and
+  the public docs — the actual reasons are now stated inline instead.
+  Historical CHANGELOG entries and the unpublished `docs/ai-context/` layer are
+  unchanged.
 - **MCP handshake version drift.** The server's exported `VERSION` (sent
   in the MCP handshake and used by the SDK client identities) was a
   hand-maintained `"0.1.0"` literal while the package shipped 0.7.0. It
@@ -3257,7 +3269,7 @@ Security release: fixes GHSA-m8v2-5758-xw44 (approval prompts in 0.10.1 and earl
 
 ## v0.7.0 — 2026-06-08 — Canvas substrate + canvas plugins + perf optimization module
 
-v0.7.0 is the final v0.x release; v1.0 launches with the public flip per the standing roadmap.
+At the time, v0.7.0 was planned as the final v0.x release before v1.0.
 
 ### Added
 
@@ -4009,7 +4021,7 @@ consumers of this foundation.
 
 ## v0.4.0 — 2026-05-30 — image-to-path + page archive + asset export + session video
 
-Patch release on the path to v1.0. Four small additive primitives lead the new-feature roadmap shipping ahead of the public flip. v0.3.x stable surface is **unchanged** — every addition is net-additive. Default capability set unchanged; new disk-writing primitives all ride the existing off-by-default `file-io` capability (no new capability gates).
+Patch release on the path to v1.0. Four small additive primitives added as part of the v0.x roadmap ahead of v1.0. v0.3.x stable surface is **unchanged** — every addition is net-additive. Default capability set unchanged; new disk-writing primitives all ride the existing off-by-default `file-io` capability (no new capability gates).
 
 ### Added
 
@@ -4290,8 +4302,8 @@ emitted `.d.ts` is the canonical reference for LLM-authoring consumers
 
 Patch release, layering on v0.2.2's diagnostic improvements. Ships the
 three contract-affecting proposals deferred in v0.2.2's
-`docs/extract-ergonomics-proposal.md` (Proposals A / B / D), now
-explicitly authorized by the owner. **Two of the three (A, B) loosen
+`docs/extract-ergonomics-proposal.md` (since removed; Proposals A / B / D),
+explicitly authorized for v0.2.3. **Two of the three (A, B) loosen
 the contract** — previously-rejected schema shapes now succeed; flagged
 explicitly. The third (D) is opt-in only and tightens unknown-key
 diagnostics into hard rejections when enabled.
@@ -4367,7 +4379,7 @@ The v0.2.2 close-out flagged the `evidence.partialMisses` growth as a
 strict-sense contract change. v0.2.3 extends the same posture: the
 relaxation notes are additive entries on the previously-succeeding
 path, and the strict-mode rejection is opt-in only. The
-`docs/extract-ergonomics-proposal.md` file is updated to mark all
+`docs/extract-ergonomics-proposal.md` file (since removed) was updated to mark all
 three proposals shipped.
 
 ## v0.2.2 — 2026-05-28 — extract() schema-discovery ergonomics
@@ -4435,7 +4447,7 @@ arrays need `x-browx-source.collection`, silently mis-spelled `attr` as
 ### Deferred — owner sign-off needed
 
 - Three contract-affecting follow-ups are documented in
-  `docs/extract-ergonomics-proposal.md`: (A) auto-coerce
+  `docs/extract-ergonomics-proposal.md` (since removed): (A) auto-coerce
   `type:"integer"` → `type:"number"` with a warning, (B) treat
   `x-browx-source.selector` on arrays as an alias for `collection`,
   (C) `BROWX_EXTRACT_STRICT=1` that turns unknown-key diagnostics into
@@ -4531,7 +4543,7 @@ hard-break. Default capability set is unchanged (`read`/`navigation`/`action`/
   Closes the gap for canvas, virtualised lists, and map tiles that listen for
   `wheel` and ignore the element-level `scroll` path. Net-additive — one new
   tool under capability `action`. See
-  [docs/tool-reference.md § Pointer gestures](docs/tool-reference.md#pointer-gestures--drag--double_click--mouse_down--mouse_move--mouse_up--mouse_wheel).
+  [docs/tool-reference.md § Pointer gestures](docs/tool-reference.md#pointer-gestures-drag--double_click--mouse_down--mouse_move--mouse_up--mouse_wheel).
 - **`pdf_save`** — print the current page to a workspace-rooted PDF via
   Playwright `page.pdf()` (CDP `Page.printToPDF` under the hood). The mirror
   of `upload_file`: file-io OUT instead of IN — the first-class alternative
@@ -4552,7 +4564,7 @@ hard-break. Default capability set is unchanged (`read`/`navigation`/`action`/
   Playwright call is made — driving PrintToPDF on a human's own Chrome would
   surface a print dialog / mutate window state. Open a managed
   (`persistent` / `incognito`) session and re-run there. See
-  [docs/tool-reference.md § `pdf_save`](docs/tool-reference.md#pdf_save--path-format-scale-printbackground-session-).
+  [docs/tool-reference.md § `pdf_save`](docs/tool-reference.md#pdf_save-path-format-scale-printbackground-session-).
 - **`heap_snapshot` / `heap_retainers`** — V8 heap snapshots + retainer queries.
   `heap_snapshot` wraps CDP `HeapProfiler.takeHeapSnapshot` and writes a
   workspace-rooted `.heapsnapshot` JSON (the format `chrome://inspect`'s Memory
@@ -4569,7 +4581,7 @@ hard-break. Default capability set is unchanged (`read`/`navigation`/`action`/
   — doesn't have to juggle two grants); both batch-allowed. Bring-your-own
   snapshot works: any `.heapsnapshot` exported from DevTools or saved by CI
   parses through the same retainer query. See
-  [docs/tool-reference.md § V8 heap snapshots](docs/tool-reference.md#v8-heap-snapshots--heap_snapshot--heap_retainers).
+  [docs/tool-reference.md § V8 heap snapshots](docs/tool-reference.md#v8-heap-snapshots-heap_snapshot--heap_retainers).
 - **`fill_form`** — multi-field form-fill primitive. Fills N field/value pairs
   atomically in one action window, with an optional final `submit` click —
   replaces the fill / fill / fill / click round-trip pattern with a single
@@ -4590,7 +4602,7 @@ hard-break. Default capability set is unchanged (`read`/`navigation`/`action`/
   never the real value). Field targets accept `ref`/`selector`/`named` (no
   `coords` — fill needs a real input element). Capability `action`. Also in
   the `batch` whitelist. See [docs/tool-reference.md §
-  `fill_form`](docs/tool-reference.md#fill_form-fields-submit-opts).
+  `fill_form`](docs/tool-reference.md#fill_form-fields-submitopts-).
 - **`seed_random`** — per-session deterministic `Math.random` override. Injects
   a Mulberry32 PRNG via Playwright `context.addInitScript`, seeded by the
   caller-supplied integer in `[0, 2^32 - 1]`. The current page's main realm is
@@ -4605,7 +4617,7 @@ hard-break. Default capability set is unchanged (`read`/`navigation`/`action`/
   attached Chrome's context for as long as the context lives — surfaced as a
   `warning` on the result. Also in the batch whitelist so agents can compose
   `seed_random → action → …` in a single batch. See
-  [docs/tool-reference.md § Deterministic `Math.random`](docs/tool-reference.md#deterministic-mathrandom--seed_random).
+  [docs/tool-reference.md § Deterministic `Math.random`](docs/tool-reference.md#deterministic-mathrandom-seed_random).
 - **`screenshot_marks`** — composed PNG with numbered bounding boxes painted
   over caller-supplied candidates: the set-of-marks primitive multimodal
   agents reach for when they want to ground a vision read against a small
@@ -4641,7 +4653,7 @@ hard-break. Default capability set is unchanged (`read`/`navigation`/`action`/
   `action` (the inner whitelist mirrors `batch`; nested `batch` / `flake_check`
   rejected; each inner tool's own gateCheck still fires through the batch
   handler map). See [docs/tool-reference.md §
-  `flake_check`](docs/tool-reference.md#flake_check-calls-n-stoponallgreen).
+  `flake_check`](docs/tool-reference.md#flake_check-calls-n-stoponallgreen-).
 - **`session_metrics`** — per-session cumulative tool-call rollup. One read-only
   tool, capability `read`. Returns `{callsByTool, durationMsByTool,
   errorsByTool, tokensEstimateSum, capabilityDenials, sessionStartedAt,
@@ -4738,7 +4750,7 @@ hard-break. Default capability set is unchanged (`read`/`navigation`/`action`/
   (wiped subdir; sessions that never wrote an artifact leave no trace).
   Capability split: `artifact_save` → `action`; `artifact_get` /
   `artifact_list` → `read`. No new capability gate.
-  See [docs/tool-reference.md § Per-session artifacts](docs/tool-reference.md#per-session-artifacts--artifact_save--artifact_get--artifact_list).
+  See [docs/tool-reference.md § Per-session artifacts](docs/tool-reference.md#per-session-artifacts-artifact_save--artifact_get--artifact_list).
 - **`clock`** — per-session virtual-clock control via CDP
   `Emulation.setVirtualTimePolicy`. Three modes: `freeze` pauses virtual time
   at `atIso` (or wall-clock now if omitted) so date-sensitive flows
@@ -4753,7 +4765,7 @@ hard-break. Default capability set is unchanged (`read`/`navigation`/`action`/
   as a `warning` on the result (a frozen wall-clock-looking page is a
   debugging trap). Also in the batch whitelist so agents can compose
   freeze → action → release in a single batch. See
-  [docs/tool-reference.md § Clock control](docs/tool-reference.md#clock-control--clock).
+  [docs/tool-reference.md § Clock control](docs/tool-reference.md#clock-control-clock).
 - **HAR record / replay** — full-session reproducibility. Two new MCP tools
   + an additive `open_session` schema extension; all under capability `action`.
   - `start_har({path?, mode?, content?, urlFilter?})` — begin HAR recording on
@@ -4781,7 +4793,7 @@ hard-break. Default capability set is unchanged (`read`/`navigation`/`action`/
     the constraint is visible rather than implicit.
   - Both recording tools are in the batch whitelist so agents can compose
     `start_har → navigate → … → stop_har` in one call. See
-    [docs/tool-reference.md § HAR record / replay](docs/tool-reference.md#har-record--replay--start_har--stop_har--open_sessionhar--open_sessionhars).
+    [docs/tool-reference.md § HAR record / replay](docs/tool-reference.md#har-record--replay-start_har--stop_har--open_sessionhar--open_sessionhars).
 - **`perf_start` / `perf_stop` / `perf_insights`** — per-session performance
   tracing on top of CDP `Tracing.start` / `Tracing.end`. Closes the "this
   click took 4s — why?" diagnostic gap that the read-only tools (snapshot /
@@ -4807,7 +4819,7 @@ hard-break. Default capability set is unchanged (`read`/`navigation`/`action`/
   `perf_insights` as a single batch. BYOB / `attached` mode: `perf_stop`
   releases the trace buffer on the human's Chrome (also cleaned up by
   `close_session` on the way out). See
-  [docs/tool-reference.md § Performance tracing](docs/tool-reference.md#performance-tracing--perf_start--perf_stop--perf_insights).
+  [docs/tool-reference.md § Performance tracing](docs/tool-reference.md#performance-tracing-perf_start--perf_stop--perf_insights).
 - **`extensions_*` + `extensions` capability** — per-session unpacked-
   Chromium-extension management. Five tools, all under the off-by-default
   `extensions` capability (same posture class as `eval` / `network-body` /
@@ -4916,7 +4928,7 @@ hard-break. Default capability set is unchanged (`read`/`navigation`/`action`/
   other four use Playwright's stable mid-session mutators. BYOB / attached
   sessions surface a warning that CDP overrides persist on the human's Chrome
   after detach. See
-  [docs/tool-reference.md § Device emulation](docs/tool-reference.md#device-emulation--set_locale--set_timezone--set_geolocation--set_color_scheme--set_reduced_motion--set_user_agent--grant_permissions).
+  [docs/tool-reference.md § Device emulation](docs/tool-reference.md#device-emulation-set_locale--set_timezone--set_geolocation--set_color_scheme--set_reduced_motion--set_user_agent--grant_permissions).
 - **Three-layer storage-state** — the previously deferred bulk-state ask,
   shipped as three layers so adopters don't have to round-trip a full blob to
   read one cookie. Capability split (no new gate): reads under `read`, writes
@@ -4995,7 +5007,7 @@ hard-break. Default capability set is unchanged (`read`/`navigation`/`action`/
   / self-healing flows can re-plan deterministically. Supported verbs: `click`,
   `fill`, `hover`, `press`, `select`. `plan` is `read`; `execute` is `action`
   AND enforces the underlying verb's capability. See
-  [docs/tool-reference.md](docs/tool-reference.md#plan-query-verb-verbargs-contextref-confidencefloor-ttlms-session--execute-descriptor-opts).
+  [docs/tool-reference.md](docs/tool-reference.md#plan-query-verb-verbargs-contextref-confidencefloor-ttlms-session---execute-descriptoropts-).
 - **`verify_*` family** — assertive read primitives that fail-emit (`ok:false`
   + `failure:{source,kind,expected,actual,evidence?}`) when an assertion
   doesn't hold, so agent loops terminate deterministically instead of relying
@@ -5075,3 +5087,42 @@ First public release. The stable tool surface is frozen at this version.
 - **Harness adapters** (`harness/`) — ready-to-use setup for Claude Code, Codex,
   and Pi: MCP-server registration per harness plus a portable "driving browxai
   well" Agent Skill.
+
+[0.37.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.37.0
+[0.36.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.36.0
+[0.35.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.35.0
+[0.34.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.34.0
+[0.33.1]: https://github.com/kalebteccom/browxai/releases/tag/v0.33.1
+[0.33.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.33.0
+[0.32.1]: https://github.com/kalebteccom/browxai/releases/tag/v0.32.1
+[0.32.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.32.0
+[0.31.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.31.0
+[0.30.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.30.0
+[0.29.1]: https://github.com/kalebteccom/browxai/releases/tag/v0.29.1
+[0.29.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.29.0
+[0.28.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.28.0
+[0.27.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.27.0
+[0.26.3]: https://github.com/kalebteccom/browxai/releases/tag/v0.26.3
+[0.26.2]: https://github.com/kalebteccom/browxai/releases/tag/v0.26.2
+[0.26.1]: https://github.com/kalebteccom/browxai/releases/tag/v0.26.1
+[0.26.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.26.0
+[0.25.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.25.0
+[0.24.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.24.0
+[0.23.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.23.0
+[0.22.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.22.0
+[0.21.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.21.0
+[0.20.2]: https://github.com/kalebteccom/browxai/releases/tag/v0.20.2
+[0.20.1]: https://github.com/kalebteccom/browxai/releases/tag/v0.20.1
+[0.20.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.20.0
+[0.19.1]: https://github.com/kalebteccom/browxai/releases/tag/v0.19.1
+[0.19.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.19.0
+[0.18.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.18.0
+[0.17.3]: https://github.com/kalebteccom/browxai/releases/tag/v0.17.3
+[0.17.2]: https://github.com/kalebteccom/browxai/releases/tag/v0.17.2
+[0.17.1]: https://github.com/kalebteccom/browxai/releases/tag/v0.17.1
+[0.17.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.17.0
+[0.16.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.16.0
+[0.15.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.15.0
+[0.14.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.14.0
+[0.13.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.13.0
+[0.12.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.12.0

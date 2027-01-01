@@ -7,6 +7,8 @@ import {
   jsonResult,
   jsonResultWithEstimate,
   jsonToolResult,
+  safeErrorMessage,
+  safeJsonStringify,
 } from "./json-result.js";
 
 const text = (r: { content: Array<{ type: "text"; text: string }> }) => {
@@ -14,6 +16,67 @@ const text = (r: { content: Array<{ type: "text"; text: string }> }) => {
   expect(r.content[0]!.type).toBe("text");
   return r.content[0]!.text;
 };
+
+describe("safeJsonStringify", () => {
+  it("serializes undefined as null", () => {
+    expect(safeJsonStringify(undefined)).toBe("null");
+    expect(text(jsonResult(undefined))).toBe("null");
+  });
+
+  it("converts BigInt values to strings", () => {
+    expect(JSON.parse(safeJsonStringify({ id: 42n, nested: [1n, 2] }))).toEqual({
+      id: "42",
+      nested: ["1", 2],
+    });
+  });
+
+  it("replaces circular ancestors without breaking shared DAG references", () => {
+    const shared = { x: 1 };
+    const cyclic: Record<string, unknown> = { a: shared, b: shared };
+    cyclic.self = cyclic;
+    expect(JSON.parse(safeJsonStringify(cyclic))).toEqual({
+      a: { x: 1 },
+      b: { x: 1 },
+      self: "[Circular]",
+    });
+  });
+
+  it("renders unserializable throwing toJSON objects safely", () => {
+    const bad = {
+      toJSON() {
+        throw new Error("boom");
+      },
+    };
+    expect(safeJsonStringify(bad)).toBe('"[Unserializable]"');
+  });
+});
+
+describe("safeErrorMessage", () => {
+  it("formats null-prototype and throwing-getter errors without throwing", () => {
+    const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, {
+      reason: "nope",
+    });
+    expect(safeErrorMessage(nullProto)).toBe('{"reason":"nope"}');
+    expect(errorBody(nullProto)).toMatchObject({ ok: false, error: '{"reason":"nope"}' });
+
+    const throwingErr = new Error("ignored");
+    Object.defineProperty(throwingErr, "message", {
+      get() {
+        throw new Error("message getter exploded");
+      },
+    });
+    expect(typeof safeErrorMessage(throwingErr)).toBe("string");
+    expect(errorBody(throwingErr).ok).toBe(false);
+
+    class NonStringMessageError extends Error {
+      constructor() {
+        super("fallback");
+        Object.defineProperty(this, "message", { value: 42 });
+      }
+    }
+    expect(safeErrorMessage(new NonStringMessageError())).toBe("Error: 42");
+  });
+});
 
 describe("jsonResult", () => {
   it("pretty-prints the body with two spaces and adds nothing", () => {

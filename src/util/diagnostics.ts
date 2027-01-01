@@ -39,7 +39,17 @@
 // Retention: env `BROWX_DIAGNOSTICS_RETENTION_DAYS` (default 30). Expired
 // session directories are removed at server start AND on session close.
 
-import { existsSync, lstatSync, readdirSync, rmSync, appendFileSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, sep as pathSep } from "node:path";
 import { readBoundedRegularFile, stripProtoReviver } from "./bounded-file-read.js";
 import { ensurePrivateDir, PRIVATE_FILE_MODE, tightenMode } from "./private-write.js";
@@ -86,6 +96,8 @@ export const MAX_DIAGNOSTICS_FILE_BYTES = 16 * 1024 * 1024;
 
 /** Workspace subdir for diagnostics JSONL. */
 const DIAG_DIR = "diagnostics";
+const NOFOLLOW = typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
+const NONBLOCK = typeof fsConstants.O_NONBLOCK === "number" ? fsConstants.O_NONBLOCK : 0;
 
 /** Args fields the recorder rewrites to the `<NAME>` alias before writing,
  *  using the same `applyMaskDeep` the egress sinks do — so a secret echoed in
@@ -271,7 +283,11 @@ export class DiagnosticsRecorder {
     let path: string;
     try {
       path = resolveDiagnosticsPath(this.workspaceRoot, record.sessionId, this.serverStartIso);
-      assertWriteStaysInside(this.workspaceRoot, path, "diagnostics");
+      assertWriteStaysInside(
+        resolveWorkspacePath(this.workspaceRoot, DIAG_DIR, "diagnostics"),
+        path,
+        "diagnostics",
+      );
     } catch {
       // Workspace-escape: skip silently. The session id was already
       // validated upstream (session ids are agent-provided strings); a
@@ -289,10 +305,17 @@ export class DiagnosticsRecorder {
       ensurePrivateDir(dir);
       // workspace.root-rooted by construction (see comment above).
       tightenMode(path, PRIVATE_FILE_MODE);
-      appendFileSync(path, JSON.stringify(record) + "\n", {
-        encoding: "utf8",
-        mode: PRIVATE_FILE_MODE,
-      });
+      const fd = openSync(
+        path,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_APPEND | NONBLOCK | NOFOLLOW,
+        PRIVATE_FILE_MODE,
+      );
+      try {
+        if (!fstatSync(fd).isFile()) return;
+        writeFileSync(fd, JSON.stringify(record) + "\n", { encoding: "utf8" });
+      } finally {
+        closeSync(fd);
+      }
       tightenMode(path, PRIVATE_FILE_MODE);
     } catch {
       // Best-effort — a disk-full / permission error on the diagnostics

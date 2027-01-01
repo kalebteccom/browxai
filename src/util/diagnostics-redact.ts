@@ -118,45 +118,68 @@ function sanitizeArgString(raw: string, mask: Mask | null): string {
 export function redactArgs(args: unknown, mask: Mask | null = null, depth = 0): RedactedArgs {
   if (depth > 6) return { __truncated: true };
   if (args == null) return {};
-  if (typeof args !== "object" || Array.isArray(args)) {
-    return { __scalar: typeof args, __value: args };
+  if (typeof args === "string") {
+    const v = sanitizeArgString(args, mask);
+    const { payload, truncated } = capMasked(v, ARG_MAX_CHARS, null);
+    return {
+      __scalar: "string",
+      __value: truncated ? `${payload}…[+${v.length - ARG_MAX_CHARS}]` : payload,
+    };
+  }
+  if (Array.isArray(args)) {
+    return { __array: true, length: args.length };
+  }
+  if (typeof args !== "object") {
+    if (typeof args === "number" || typeof args === "boolean") {
+      return { __scalar: typeof args, __value: args };
+    }
+    return { __scalar: typeof args };
   }
   const out: RedactedArgs = {};
-  for (const [k, raw] of Object.entries(args as Record<string, unknown>)) {
+  const setOwn = (key: string, value: unknown): void => {
+    Object.defineProperty(out, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  };
+  for (const [rawKey, raw] of Object.entries(args as Record<string, unknown>)) {
+    const k = sanitizeArgString(rawKey, mask);
     const v = typeof raw === "string" ? sanitizeArgString(raw, mask) : raw;
-    if (BIG_BLOB_FIELDS.has(k) && typeof v === "string") {
+    if (BIG_BLOB_FIELDS.has(rawKey) && typeof v === "string") {
       const byteLen = Buffer.byteLength(v, "utf8");
       // Only redact when the payload is genuinely large — small strings
       // (typed `<NAME>` aliases, single-line CSS values, short URLs) stay
       // readable so the JSONL keeps its diff-friendly debuggability.
       if (byteLen >= BIG_BLOB_REDACT_BYTES) {
-        out[k] = {
+        setOwn(k, {
           __redacted: true,
           sha256: createHash("sha256").update(v, "utf8").digest("hex"),
           byteLength: byteLen,
-        };
+        });
         continue;
       }
     }
     if (typeof v === "string") {
       // Already masked above: the cut only drops characters.
       const { payload, truncated } = capMasked(v, ARG_MAX_CHARS, null);
-      out[k] = truncated ? `${payload}…[+${v.length - ARG_MAX_CHARS}]` : payload;
+      setOwn(k, truncated ? `${payload}…[+${v.length - ARG_MAX_CHARS}]` : payload);
       continue;
     }
     if (typeof v === "number" || typeof v === "boolean" || v === null) {
-      out[k] = v;
+      setOwn(k, v);
       continue;
     }
     if (Array.isArray(v)) {
-      out[k] = { __array: true, length: v.length };
+      setOwn(k, { __array: true, length: v.length });
       continue;
     }
     if (typeof v === "object") {
-      out[k] = redactArgs(v, mask, depth + 1);
+      setOwn(k, redactArgs(v, mask, depth + 1));
       continue;
     }
-    out[k] = { __type: typeof v };
+    setOwn(k, { __type: typeof v });
   }
   return out;
 }
@@ -258,8 +281,9 @@ export function buildEvalJsCapture(
       ? ((args as Record<string, unknown>).expr ?? (args as Record<string, unknown>).expression)
       : undefined;
   if (typeof expr !== "string") return undefined;
-  const exprHead = capMasked(expr, EVAL_HEAD_LEN, mask).payload;
-  const exprSha = createHash("sha256").update(expr, "utf8").digest("hex");
+  const sanitized = sanitizeArgString(expr, mask);
+  const exprHead = capMasked(sanitized, EVAL_HEAD_LEN, null).payload;
+  const exprSha = createHash("sha256").update(sanitized, "utf8").digest("hex");
   const taxonomy = classifyEvalExpr(exprHead);
   let returnType = "unknown";
   let returnSizeBytes = 0;

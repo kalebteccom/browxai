@@ -12,6 +12,5 @@ Installers:
     InstallerType: msstore
     MSStoreProductIdentifier: "000000000000"
     PackageFamilyName: Kalebtec.Browxai.Placeholder_0000000000000
-    InstallerSha256: "0000000000000000000000000000000000000000000000000000000000000000"
 ManifestType: installer
 ManifestVersion: 1.6.0

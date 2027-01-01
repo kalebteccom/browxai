@@ -149,6 +149,7 @@ export function registerDeepCoverageTools(host: ToolHost): void {
       return jsonToolResult(async () => {
         const r = await runLayoutThrashTrace(requireCdp(e.session), workspace.root, e.id, {
           durationMs,
+          secrets: e.secrets,
         });
         const body: Record<string, unknown> = {
           ok: true,

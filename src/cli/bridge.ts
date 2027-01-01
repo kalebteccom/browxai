@@ -10,7 +10,9 @@
 // written there.
 
 import type { Readable, Writable } from "node:stream";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { DEFAULT_LANG, type Lang } from "../i18n/locale.js";
 import { createTranslator } from "../i18n/translate.js";
 import { connectOwnSocket, SocketGuardError } from "../transport/socket-guard.js";
@@ -248,6 +250,154 @@ function announce(io: BridgeIo): void {
   if (io.stdin.isTTY) io.stderr(TTY_HINT);
 }
 
+/** Stdio MCP transport for `browxai bridge`. Unlike the SDK's `StdioServerTransport`,
+ *  a `send()` waiting for `drain` settles with an error when stdout emits `error` or
+ *  `close`, is already destroyed/ended, or when the transport closes, and `close()`
+ *  idempotently removes only this transport's own stdin/stdout listeners. */
+export class BridgeStdioTransport implements Transport {
+  private readonly _stdin: Readable;
+  private readonly _stdout: Writable;
+  private readonly _readBuffer: ReadBuffer;
+  private readonly _pendingSendCancel = new Set<() => void>();
+  private _started = false;
+  private _closed = false;
+  private _stdoutBroken = false;
+
+  public onclose?: () => void;
+  public onerror?: (error: Error) => void;
+  public onmessage?: (message: JSONRPCMessage) => void;
+
+  constructor(stdin: Readable, stdout: Writable, options?: { maxBufferSize?: number }) {
+    this._stdin = stdin;
+    this._stdout = stdout;
+    this._readBuffer = new ReadBuffer({ maxBufferSize: options?.maxBufferSize });
+  }
+
+  public start(): Promise<void> {
+    if (this._started) {
+      return Promise.reject(new Error("BridgeStdioTransport already started"));
+    }
+    if (this._closed) return Promise.resolve();
+    this._started = true;
+    this._stdin.on("data", this._onData);
+    this._stdin.on("error", this._onError);
+    return Promise.resolve();
+  }
+
+  public send(message: JSONRPCMessage): Promise<void> {
+    if (this._closed) {
+      return Promise.reject(new Error("BridgeStdioTransport: send after close"));
+    }
+    if (this._stdoutBroken || this._stdout.destroyed || this._stdout.writableEnded) {
+      this._stdoutBroken = true;
+      return Promise.reject(new Error("BridgeStdioTransport: stdout is closed"));
+    }
+    let json: string;
+    try {
+      json = serializeMessage(message);
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = (): void => {
+        this._stdout.off("drain", onDrain);
+        this._stdout.off("error", onError);
+        this._stdout.off("close", onClose);
+        this._pendingSendCancel.delete(onCancel);
+      };
+      const settleResolve = (): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      };
+      const settleReject = (err: Error): void => {
+        if (settled) return;
+        settled = true;
+        this._stdoutBroken = true;
+        cleanup();
+        reject(err);
+      };
+      const onDrain = (): void => settleResolve();
+      const onError = (err: Error): void => settleReject(err);
+      const onClose = (): void =>
+        settleReject(new Error("BridgeStdioTransport: stdout closed before drain"));
+      const onCancel = (): void =>
+        settleReject(new Error("BridgeStdioTransport: closed while waiting for drain"));
+
+      this._stdout.once("error", onError);
+      this._stdout.once("close", onClose);
+      this._pendingSendCancel.add(onCancel);
+
+      let ok: boolean;
+      try {
+        ok = this._stdout.write(json, (err) => {
+          if (!err) return;
+          this._stdoutBroken = true;
+          settleReject(err);
+        });
+      } catch (err) {
+        settleReject(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+      if (settled) return;
+      if (ok) {
+        settleResolve();
+        return;
+      }
+      if (this._stdout.destroyed || this._stdout.writableEnded) {
+        settleReject(new Error("BridgeStdioTransport: stdout closed before drain"));
+        return;
+      }
+      this._stdout.once("drain", onDrain);
+    });
+  }
+
+  public close(): Promise<void> {
+    if (this._closed) return Promise.resolve();
+    this._closed = true;
+    this._stdin.off("data", this._onData);
+    this._stdin.off("error", this._onError);
+    if (this._started && this._stdin.listenerCount("data") === 0) {
+      this._stdin.pause();
+    }
+    this._readBuffer.clear();
+    for (const cancel of [...this._pendingSendCancel]) cancel();
+    this.onclose?.();
+    return Promise.resolve();
+  }
+
+  private _onData = (chunk: Buffer | string): void => {
+    if (this._closed) return;
+    try {
+      this._readBuffer.append(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      this._processReadBuffer();
+    } catch (err) {
+      this.onerror?.(err instanceof Error ? err : new Error(String(err)));
+      void this.close().catch(() => undefined);
+    }
+  };
+
+  private _onError = (err: Error): void => {
+    if (this._closed) return;
+    this.onerror?.(err);
+  };
+
+  private _processReadBuffer(): void {
+    // cap: ends when the buffer has no more complete lines or the transport closes.
+    while (!this._closed) {
+      try {
+        const message = this._readBuffer.readMessage();
+        if (message === null) break;
+        this.onmessage?.(message);
+      } catch (err) {
+        this.onerror?.(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+  }
+}
+
 /** Relay between the client on stdio and the daemon until one side ends it. */
 async function relay(
   path: string,
@@ -258,7 +408,7 @@ async function relay(
   toolProfile: ToolProfile | undefined,
 ): Promise<number> {
   const connect = io.connect ?? openDaemonLink;
-  const stdio = new StdioServerTransport(io.stdin, io.stdout, {
+  const stdio = new BridgeStdioTransport(io.stdin, io.stdout, {
     maxBufferSize: MAX_SOCKET_MESSAGE_BYTES + CLIENT_BUFFER_SLACK_BYTES,
   });
   const client =
@@ -292,17 +442,25 @@ async function relay(
     sleep: io.sleep,
     clientLineLimit: "32 MiB",
   });
-  // The SDK's stdio transport does not watch for the end of input.
+  // The stdio transport does not watch for the end of input.
   const inputEnded = (): void => void bridge.drain(DRAIN_MS);
+  const onStdoutError = (): void => void bridge.close();
   io.stdin.once("end", inputEnded);
   io.stdin.once("close", inputEnded);
   // A failed write to standard output means the client is gone.
-  io.stdout.on("error", () => void bridge.close());
+  io.stdout.on("error", onStdoutError);
   io.onStop(() => void bridge.close());
-  await bridge.start(first);
-  const end = await bridge.done;
-  if (end.message !== undefined) io.stderr(`${end.message}\n`);
-  return end.code;
+  try {
+    await bridge.start(first);
+    const end = await bridge.done;
+    if (end.message !== undefined) io.stderr(`${end.message}\n`);
+    return end.code;
+  } finally {
+    io.stdin.off("end", inputEnded);
+    io.stdin.off("close", inputEnded);
+    io.stdout.off("error", onStdoutError);
+    await stdio.close().catch(() => undefined);
+  }
 }
 
 /** The handler for `browxai bridge`. Returns the exit code. */

@@ -40,13 +40,19 @@ const READ_BUFFER_SLACK_BYTES = 1;
 const NEWLINE = 0x0a;
 
 export class SocketTransport implements Transport {
+  private static readonly _ignoreError = (): void => undefined;
+
   private readonly _socket: Duplex;
   private readonly _readBuffer: ReadBuffer;
   private readonly _maxMessageBytes: number;
+  /** Copied slices of the current unfinished line, joined once when `\n` arrives so
+   *  trickled reads stay O(N) instead of triggering repeated O(N^2) Buffer.concat copies. */
+  private _partialChunks: Buffer[] = [];
   /** Bytes buffered since the last newline: the length of the line in progress. */
   private _pendingBytes = 0;
   private _started = false;
   private _closed = false;
+  private _closePromise?: Promise<void>;
 
   public onclose?: () => void;
   public onerror?: (error: Error) => void;
@@ -54,7 +60,11 @@ export class SocketTransport implements Transport {
 
   constructor(socket: Duplex, opts: { maxMessageBytes?: number } = {}) {
     const maxMessageBytes = opts.maxMessageBytes ?? MAX_SOCKET_MESSAGE_BYTES;
-    if (!Number.isSafeInteger(maxMessageBytes) || maxMessageBytes <= 0) {
+    if (
+      !Number.isSafeInteger(maxMessageBytes) ||
+      maxMessageBytes <= 0 ||
+      !Number.isSafeInteger(maxMessageBytes + READ_BUFFER_SLACK_BYTES)
+    ) {
       throw new RangeError(
         `SocketTransport: maxMessageBytes must be a positive integer (got ${String(maxMessageBytes)})`,
       );
@@ -67,6 +77,9 @@ export class SocketTransport implements Transport {
   }
 
   public start(): Promise<void> {
+    if (this._closed) {
+      return Promise.reject(new Error("SocketTransport already closed"));
+    }
     if (this._started) {
       return Promise.reject(new Error("SocketTransport already started"));
     }
@@ -78,24 +91,31 @@ export class SocketTransport implements Transport {
   }
 
   public async send(message: JSONRPCMessage): Promise<void> {
-    if (this._closed) throw new Error("SocketTransport: send after close");
+    if (this._closed || this._socket.destroyed || this._socket.writableEnded) {
+      throw new Error("SocketTransport: send after close");
+    }
     return new Promise<void>((resolve, reject) => {
       const line = serializeMessage(message);
       this._socket.write(line, (err) => (err ? reject(err) : resolve()));
     });
   }
 
-  public async close(): Promise<void> {
-    if (this._closed) return;
+  public close(): Promise<void> {
+    if (this._closePromise) return this._closePromise;
+    if (this._closed) return Promise.resolve();
     this._closed = true;
+    this._closePromise = this._performClose();
+    return this._closePromise;
+  }
+
+  private async _performClose(): Promise<void> {
     this._socket.removeListener("data", this._onData);
     // The peer can still reset the connection while the queued output flushes. With no
     // listener that error would be an uncaught exception for the whole process.
-    this._socket.on("error", () => undefined);
+    this._suppressSocketErrors();
     this._socket.removeListener("error", this._onError);
     this._socket.removeListener("close", this._onClose);
-    this._readBuffer.clear();
-    this._pendingBytes = 0;
+    this._resetReadState();
     await new Promise<void>((resolve) => {
       if (this._socket.destroyed) return resolve();
       let settled = false;
@@ -108,12 +128,28 @@ export class SocketTransport implements Transport {
       };
       this._socket.once("close", done);
       this._socket.once("error", done);
-      this._socket.end(done);
+      try {
+        this._socket.end(done);
+      } catch {
+        done();
+      }
     });
     this.onclose?.();
   }
 
+  private _suppressSocketErrors(): void {
+    this._socket.removeListener("error", SocketTransport._ignoreError);
+    this._socket.on("error", SocketTransport._ignoreError);
+  }
+
+  private _resetReadState(): void {
+    this._readBuffer.clear();
+    this._partialChunks = [];
+    this._pendingBytes = 0;
+  }
+
   private _onData = (chunk: Buffer | string): void => {
+    if (this._closed) return;
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     if (this._overLimit(buf)) {
       this._closeWithError(
@@ -132,15 +168,30 @@ export class SocketTransport implements Transport {
   };
 
   /** Append `chunk` one line at a time and deliver each finished line, so the read
-   *  buffer holds one line at most whatever the size of the chunk. */
+   *  buffer holds one line at most whatever the size of the chunk. Partial lines stay
+   *  in `_partialChunks` until `\n` arrives so trickled reads stay O(N). */
   private _appendByLine(chunk: Buffer): void {
     let start = 0;
     // cap: one pass per newline in `chunk`; `start` moves past each one.
     while (start < chunk.length && !this._closed) {
       const newline = chunk.indexOf(NEWLINE, start);
       const end = newline === -1 ? chunk.length : newline + 1;
-      this._readBuffer.append(chunk.subarray(start, end));
-      if (newline !== -1) this._deliverLine();
+      const slice = chunk.subarray(start, end);
+      if (newline === -1) {
+        // Copy small trickled slices so they cannot pin oversized slab ArrayBuffers.
+        this._partialChunks.push(Buffer.from(slice));
+      } else {
+        let completeLine: Buffer;
+        if (this._partialChunks.length === 0) {
+          completeLine = slice;
+        } else {
+          this._partialChunks.push(slice);
+          completeLine = Buffer.concat(this._partialChunks);
+          this._partialChunks = [];
+        }
+        this._readBuffer.append(completeLine);
+        this._deliverLine();
+      }
       start = end;
     }
   }
@@ -161,8 +212,9 @@ export class SocketTransport implements Transport {
       pending = 0;
       start = newline + 1;
     }
+    if (pending > this._maxMessageBytes) return true;
     this._pendingBytes = pending;
-    return pending > this._maxMessageBytes;
+    return false;
   }
 
   /** Destroy the connection and report why. Nothing more is read from it. */
@@ -170,11 +222,10 @@ export class SocketTransport implements Transport {
     if (this._closed) return;
     this._closed = true;
     this._socket.removeListener("data", this._onData);
-    this._socket.on("error", () => undefined);
+    this._suppressSocketErrors();
     this._socket.removeListener("error", this._onError);
     this._socket.removeListener("close", this._onClose);
-    this._readBuffer.clear();
-    this._pendingBytes = 0;
+    this._resetReadState();
     this._socket.destroy();
     try {
       this.onerror?.(new Error(message));
@@ -189,7 +240,12 @@ export class SocketTransport implements Transport {
   }
 
   private _onError = (err: Error): void => {
-    this.onerror?.(err);
+    if (this._closed) return;
+    try {
+      this.onerror?.(err);
+    } catch {
+      // A throwing error listener must not escape the socket event as an uncaught exception.
+    }
   };
 
   private _onClose = (): void => {
@@ -198,20 +254,42 @@ export class SocketTransport implements Transport {
     this._socket.removeListener("data", this._onData);
     this._socket.removeListener("error", this._onError);
     this._socket.removeListener("close", this._onClose);
-    this._readBuffer.clear();
-    this._pendingBytes = 0;
-    this.onclose?.();
+    this._resetReadState();
+    try {
+      this.onclose?.();
+    } catch {
+      // A throwing close listener must not escape the socket event as an uncaught exception.
+    }
   };
 
   /** Deliver the line the read buffer just finished. A line that is not a valid
    *  message is reported and dropped: the buffer has already moved past it, so the
    *  lines after it in the same chunk still arrive. */
   private _deliverLine(): void {
+    let msg: JSONRPCMessage | null;
     try {
-      const msg = this._readBuffer.readMessage();
-      if (msg) this.onmessage?.(msg);
+      msg = this._readBuffer.readMessage();
     } catch (err) {
-      this.onerror?.(err instanceof Error ? err : new Error(String(err)));
+      try {
+        this.onerror?.(err instanceof Error ? err : new Error(String(err)));
+      } catch {
+        // Keep reading subsequent lines if error listener throws.
+      }
+      return;
+    } finally {
+      // Release ReadBuffer's empty subarray view immediately so a completed large
+      // message cannot pin its backing ArrayBuffer on an idle connection.
+      this._readBuffer.clear();
+    }
+    if (!msg) return;
+    try {
+      this.onmessage?.(msg);
+    } catch (err) {
+      try {
+        this.onerror?.(err instanceof Error ? err : new Error(String(err)));
+      } catch {
+        // Keep reading subsequent lines if error listener throws.
+      }
     }
   }
 }

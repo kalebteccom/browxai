@@ -15,6 +15,12 @@ describe("cachePutHeaders", () => {
     "application/javascript; charset=utf-8",
     "text/html",
     "image/svg+xml",
+    "text/xml",
+    "application/xml",
+    "application/xslt+xml",
+    "text/xsl",
+    "application/rss+xml",
+    "application/rss+xml; charset=utf-8",
   ])("names %s as executable without eval", (ct) => {
     expect(cachePutHeaders({ "Content-Type": ct }, false)).toEqual({ executable: ct });
   });
@@ -28,6 +34,10 @@ describe("cachePutHeaders", () => {
     [
       { "content-type": " Application/JSON ,TEXT/HTML ;charset=utf-8" },
       " Application/JSON ,TEXT/HTML ;charset=utf-8",
+    ],
+    [
+      { "content-type": "application/json, application/xslt+xml; charset=utf-8" },
+      "application/json, application/xslt+xml; charset=utf-8",
     ],
   ] as Array<[Record<string, string>, string]>)(
     "checks every Content-Type key and every comma-separated part: %o",
@@ -156,6 +166,38 @@ describe("caches_put", () => {
       "x-content-type-options": "nosniff",
     });
   });
+
+  it.each([
+    "text/xml",
+    "application/xml",
+    "application/xslt+xml",
+    "text/xsl",
+    "application/rss+xml",
+    "application/x_custom+xml",
+    "text/xml-external-parsed-entity",
+    "application/xml-external-parsed-entity",
+  ])("refuses %s without eval and allows it with eval", async (ct) => {
+    const withoutEval = caching(["read", "action"]);
+    const refused = bodyOf(await withoutEval.put(args(ct)));
+    expect(refused.requiredCapability).toBe("eval");
+    expect(withoutEval.stored).toEqual([]);
+
+    const withEval = caching(["read", "action", "eval"]);
+    expect(bodyOf(await withEval.put(args(ct))).ok).toBe(true);
+    expect(withEval.stored[0]?.headers).toEqual({ "content-type": ct });
+  });
+
+  it.each(["application/json", "text/plain"])(
+    "keeps %s allowed with nosniff without eval",
+    async (ct) => {
+      const { put, stored } = caching(["read", "action"]);
+      expect(bodyOf(await put(args(ct))).ok).toBe(true);
+      expect(stored[0]?.headers).toEqual({
+        "content-type": ct,
+        "x-content-type-options": "nosniff",
+      });
+    },
+  );
 
   it("stores a script as given with eval", async () => {
     const { put, stored } = caching(["read", "action", "eval"]);

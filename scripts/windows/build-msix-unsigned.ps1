@@ -77,11 +77,9 @@ function Assert-PathChainNoReparse([string]$TargetPath, [string]$Label) {
   $full = [System.IO.Path]::GetFullPath($TargetPath)
   $current = $full
   while (-not [string]::IsNullOrEmpty($current)) {
-    if (Test-Path -LiteralPath $current) {
-      $item = Get-Item -LiteralPath $current -Force
-      if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-        Fail "$Label must not traverse a reparse point or symlink: $current"
-      }
+    $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+    if ($null -ne $item -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+      Fail "$Label must not traverse a reparse point or symlink: $current"
     }
     $parent = [System.IO.Path]::GetDirectoryName($current)
     if ($parent -eq $current) { break }
@@ -137,6 +135,50 @@ function Assert-NoReparsePoints([string]$RootPath) {
       Fail "Reparse point / symlink forbidden in staged tree: $($item.FullName)"
     }
   }
+}
+
+function Assert-Pe32PlusAmd64([string]$FilePath, [string]$Label) {
+  $fs = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+  try {
+    $br = [System.IO.BinaryReader]::new($fs)
+    if ($fs.Length -lt 64) {
+      Fail "$Label is too small to be a valid PE32+ image: $FilePath"
+    }
+    if ($br.ReadUInt16() -ne 0x5A4D) {
+      Fail "$Label is missing PE MZ signature: $FilePath"
+    }
+    [void]$fs.Seek(60, [System.IO.SeekOrigin]::Begin)
+    $peOffset = [int64]$br.ReadUInt32()
+    if ($peOffset -lt 64 -or ($peOffset + 24) -gt $fs.Length) {
+      Fail "$Label has invalid PE header offset ($peOffset): $FilePath"
+    }
+    [void]$fs.Seek($peOffset, [System.IO.SeekOrigin]::Begin)
+    if ($br.ReadUInt32() -ne 0x00004550) {
+      Fail "$Label is missing PE\0\0 signature: $FilePath"
+    }
+    $machine = $br.ReadUInt16()
+    if ($machine -ne 0x8664) {
+      Fail "$Label expected AMD64 PE machine type 0x8664, got 0x$($machine.ToString('x4')): $FilePath"
+    }
+    [void]$fs.Seek($peOffset + 20, [System.IO.SeekOrigin]::Begin)
+    $sizeOfOptionalHeader = [int64]$br.ReadUInt16()
+    $optOffset = $peOffset + 24
+    if ($sizeOfOptionalHeader -lt 2 -or ($optOffset + 2) -gt $fs.Length) {
+      Fail "$Label PE32+ optional header is too small: $FilePath"
+    }
+    [void]$fs.Seek($optOffset, [System.IO.SeekOrigin]::Begin)
+    $optMagic = $br.ReadUInt16()
+    if ($optMagic -ne 0x020B) {
+      Fail "$Label expected PE32+ optional header magic 0x020B, got 0x$($optMagic.ToString('x4')): $FilePath"
+    }
+  } finally {
+    $fs.Dispose()
+  }
+}
+
+function Write-Sha256Sidecar([string]$Path, [string]$Hash, [string]$FileName) {
+  Assert-PathChainNoReparse -TargetPath $Path -Label "SHA-256 sidecar"
+  [System.IO.File]::WriteAllText($Path, "$Hash  $FileName`n", [System.Text.Encoding]::ASCII)
 }
 
 function Resolve-PinnedNodeArchive([string]$WorkDir, [string]$NodeZipOverride, [string]$NodeVersion, [string]$NodeFile, [string]$NodePinSha) {
@@ -214,12 +256,18 @@ if ($nodePinSha -notmatch '^[0-9a-f]{64}$') {
 
 $WorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("browxai-msix-" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
+$origNpmIgnoreScripts = $env:npm_config_ignore_scripts
+$hadNpmIgnoreScripts = Test-Path Env:npm_config_ignore_scripts
 
 try {
   # Mode A: Re-verify an existing staged tree with hash-checked pinned node.exe and pack via SDK MakeAppx.exe
   if ($PackFromStaged) {
     $targetStageDir = if (-not [string]::IsNullOrWhiteSpace($StagedDir)) { $StagedDir } else { Join-Path $OutDir "staged-msix" }
     $targetManifest = if (-not [string]::IsNullOrWhiteSpace($VerifyManifestPath)) { $VerifyManifestPath } else { Join-Path $OutDir "payload-manifest.sha256" }
+    Assert-PathChainNoReparse -TargetPath $targetStageDir -Label "Staged directory"
+    Assert-PathChainNoReparse -TargetPath $targetManifest -Label "Payload manifest"
+    Assert-OutsideRepo -RepoRoot $RepoRoot -Candidate $targetStageDir
+    Assert-OutsideRepo -RepoRoot $RepoRoot -Candidate $targetManifest
     if (-not (Test-Path -LiteralPath $targetStageDir -PathType Container)) {
       Fail "Staged directory not found for -PackFromStaged: $targetStageDir"
     }
@@ -244,24 +292,47 @@ try {
       $verifyArgs += "--release-mode"
     }
     & $nodeExeSrc @verifyArgs
+    if ($LASTEXITCODE -ne 0) {
+      Fail "verify-msix-payload.mjs failed with exit code $LASTEXITCODE."
+    }
+
+    if ($ReleaseMode) {
+      $stagedManifestXmlPath = Join-Path $targetStageDir "AppxManifest.xml"
+      [xml]$stagedManifestXml = Get-Content -LiteralPath $stagedManifestXmlPath -Raw
+      $stagedNsMgr = New-Object System.Xml.XmlNamespaceManager($stagedManifestXml.NameTable)
+      $stagedNsMgr.AddNamespace("m", "http://schemas.microsoft.com/appx/manifest/foundation/windows10")
+      $runtimeDep = $stagedManifestXml.SelectSingleNode("/m:Package/m:Dependencies/m:PackageDependency[contains(@Name, 'WindowsAppRuntime')]", $stagedNsMgr)
+      if (-not $runtimeDep) {
+        Write-Warning "build-msix-unsigned: -ReleaseMode staged AppxManifest.xml has no Microsoft.WindowsAppRuntime <PackageDependency>. Because Browxai.App.csproj currently uses WindowsAppSDKSelfContained=false (and framework-dependent .NET 10), verify runtime dependency declaration before Microsoft Store submission (see docs/windows-store-submission.md)."
+      }
+    }
 
     $makeAppx = Find-MakeAppx -ExplicitPath $MakeAppxPath
+    Assert-PathChainNoReparse -TargetPath $OutDir -Label "OutDir"
     New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
     $msixName = "browxai-$appVersion-windows-x64-unsigned.msix"
     $msixPath = Join-Path $OutDir $msixName
-    & $makeAppx pack /d $targetStageDir /p $msixPath /nv /o
+    Assert-PathChainNoReparse -TargetPath $msixPath -Label "MSIX output"
+    $makeAppxArgs = @("pack", "/d", $targetStageDir, "/p", $msixPath, "/o")
+    if (-not $ReleaseMode) {
+      $makeAppxArgs += "/nv"
+    }
+    & $makeAppx @makeAppxArgs
+    if ($LASTEXITCODE -ne 0) {
+      Fail "MakeAppx.exe pack failed with exit code $LASTEXITCODE."
+    }
 
     $msixSha = Get-LowerSha256 $msixPath
-    "$msixSha  $msixName" | Set-Content -LiteralPath "$msixPath.sha256" -Encoding ASCII
+    Write-Sha256Sidecar -Path "$msixPath.sha256" -Hash $msixSha -FileName $msixName
     Write-Host "build-msix-unsigned: packed from verified staged tree to $msixPath ($msixSha)"
     return
   }
 
   # Mode B: Full stage (and optional pack)
   # Validate identity consistency and -ReleaseMode guard
-  $isPlaceholderName = ($PackageName -eq "Kalebtec.Browxai.Placeholder") -or ($PackageName -match '\.Placeholder$')
-  $isPlaceholderPublisher = ($Publisher -eq "CN=PlaceholderPublisher") -or ($Publisher -match 'Placeholder')
-  $isPlaceholderDisplay = $PublisherDisplayName -match 'Placeholder'
+  $isPlaceholderName = ($PackageName -eq "Kalebtec.Browxai.Placeholder") -or ($PackageName -imatch 'placeholder')
+  $isPlaceholderPublisher = ($Publisher -eq "CN=PlaceholderPublisher") -or ($Publisher -imatch 'placeholder')
+  $isPlaceholderDisplay = $PublisherDisplayName -imatch 'placeholder'
   if ($isPlaceholderName -ne $isPlaceholderPublisher) {
     Fail "Mixed placeholder and release identity is forbidden: supply both Store-reserved -PackageName and -Publisher, or keep both as placeholders."
   }
@@ -291,6 +362,7 @@ try {
     Fail "Helper binary not found: $HelperPath"
   }
   Assert-PathChainNoReparse -TargetPath $HelperPath -Label "Helper binary"
+  Assert-Pe32PlusAmd64 -FilePath $HelperPath -Label "Helper binary"
   $actualHelperSha = Get-LowerSha256 $HelperPath
   if ($actualHelperSha -ne $HelperSha256.ToLowerInvariant()) {
     Fail "Helper binary SHA-256 mismatch: expected $($HelperSha256.ToLowerInvariant()), got $actualHelperSha."
@@ -306,16 +378,24 @@ try {
   if ([string]::IsNullOrWhiteSpace($DistDir)) {
     $DistDir = Join-Path $RepoRoot "dist"
   }
+  Assert-PathChainNoReparse -TargetPath $DistDir -Label "DistDir"
   if (-not (Test-Path -LiteralPath (Join-Path $DistDir "cli.js"))) {
     Fail "dist/cli.js not found in $DistDir. Run pnpm build first or pass -DistDir."
   }
+  Assert-NoReparsePoints -RootPath $DistDir
 
   # 4. Build Browxai.App Release x64 unless supplied
   if ([string]::IsNullOrWhiteSpace($AppBuildDir)) {
     Push-Location (Join-Path $RepoRoot "windows")
     try {
       dotnet restore Browxai.App\Browxai.App.csproj --locked-mode --configfile nuget.config
-      dotnet build Browxai.App\Browxai.App.csproj --configuration Release --no-restore -p:Platform=x64
+      if ($LASTEXITCODE -ne 0) {
+        Fail "dotnet restore failed with exit code $LASTEXITCODE."
+      }
+      dotnet build Browxai.App\Browxai.App.csproj --configuration Release --no-restore -p:Platform=x64 -p:Version=$appVersion -p:AssemblyVersion=$msixVersion -p:FileVersion=$msixVersion -p:InformationalVersion=$appVersion
+      if ($LASTEXITCODE -ne 0) {
+        Fail "dotnet build failed with exit code $LASTEXITCODE."
+      }
     } finally {
       Pop-Location
     }
@@ -327,15 +407,20 @@ try {
       }
     }
   }
+  Assert-PathChainNoReparse -TargetPath $AppBuildDir -Label "AppBuildDir"
   if (-not (Test-Path -LiteralPath (Join-Path $AppBuildDir "Browxai.App.exe"))) {
     Fail "Browxai.App.exe not found in $AppBuildDir."
   }
+  Assert-NoReparsePoints -RootPath $AppBuildDir
 
   # 5. Build thin CLI launcher shim unless supplied
   if ([string]::IsNullOrWhiteSpace($CliShimPath)) {
     Push-Location (Join-Path $RepoRoot "helpers\desktop")
     try {
       cargo build --release --locked --bin browxai-cli-shim
+      if ($LASTEXITCODE -ne 0) {
+        Fail "cargo build for browxai-cli-shim failed with exit code $LASTEXITCODE."
+      }
     } finally {
       Pop-Location
     }
@@ -345,6 +430,7 @@ try {
     Fail "CLI shim binary not found: $CliShimPath"
   }
   Assert-PathChainNoReparse -TargetPath $CliShimPath -Label "CLI shim binary"
+  Assert-Pe32PlusAmd64 -FilePath $CliShimPath -Label "CLI shim binary"
 
   # 6. Prepare hoisted, zero-symlink production node_modules
   if ([string]::IsNullOrWhiteSpace($DeployDir)) {
@@ -354,6 +440,9 @@ try {
       $env:npm_config_ignore_scripts = "true"
       # --legacy: pnpm 10 otherwise refuses a workspace that does not set inject-workspace-packages.
       pnpm --filter browxai deploy --legacy --prod $pnpmDeploy
+      if ($LASTEXITCODE -ne 0) {
+        Fail "pnpm deploy failed with exit code $LASTEXITCODE."
+      }
     } finally {
       Pop-Location
     }
@@ -380,14 +469,20 @@ try {
     Push-Location $DeployDir
     try {
       pnpm install --frozen-lockfile --prod --ignore-scripts
+      if ($LASTEXITCODE -ne 0) {
+        Fail "pnpm install for hoisted production node_modules failed with exit code $LASTEXITCODE."
+      }
     } finally {
       Pop-Location
     }
   }
+  Assert-PathChainNoReparse -TargetPath $DeployDir -Label "DeployDir"
   $prodNodeModules = Join-Path $DeployDir "node_modules"
   if (-not (Test-Path -LiteralPath $prodNodeModules)) {
     Fail "Production node_modules not found in $DeployDir."
   }
+  Assert-NoReparsePoints -RootPath $prodNodeModules
+  Assert-NoReparsePoints -RootPath $AssetsDir
 
   # 7. Stage MSIX layout
   $StageDir = Join-Path $WorkDir "stage"
@@ -400,6 +495,8 @@ try {
   New-Item -ItemType Directory -Path (Join-Path $StageDir "Resources\helpers") -Force | Out-Null
 
   Copy-Item -Path (Join-Path $AppBuildDir "*") -Destination $StageDir -Recurse -Force
+  Get-ChildItem -LiteralPath $StageDir -Filter "*.pdb" -Recurse -File -Force |
+    Remove-Item -Force
   Copy-Item -Path (Join-Path $AssetsDir "*.png") -Destination (Join-Path $StageDir "Assets") -Force
   Copy-Item -LiteralPath $nodeExeSrc -Destination (Join-Path $StageDir "Resources\node\node.exe")
   Copy-Item -LiteralPath $nodeLicenseSrc -Destination (Join-Path $StageDir "Resources\node\node-LICENSE")
@@ -455,13 +552,25 @@ Node.js is released under the MIT license. Its full license text is in Resources
       Push-Location $RepoRoot
       try {
         pnpm exec cdxgen -t pnpm -o $SbomPath --no-recurse .
+        if ($LASTEXITCODE -ne 0) {
+          Fail "cdxgen SBOM generation failed with exit code $LASTEXITCODE."
+        }
       } finally {
         Pop-Location
       }
     }
   }
-  if (-not (Test-Path -LiteralPath $SbomPath)) {
+  if (-not (Test-Path -LiteralPath $SbomPath -PathType Leaf)) {
     Fail "SBOM file not found: $SbomPath"
+  }
+  Assert-PathChainNoReparse -TargetPath $SbomPath -Label "SBOM file"
+  try {
+    $sbomJson = Get-Content -LiteralPath $SbomPath -Raw | ConvertFrom-Json -ErrorAction Stop
+  } catch {
+    Fail "SBOM file is not valid JSON ($SbomPath): $($_.Exception.Message)"
+  }
+  if ($null -eq $sbomJson -or -not ($sbomJson.PSObject.Properties.Name -contains "bomFormat") -or [string]$sbomJson.bomFormat -ne "CycloneDX") {
+    Fail "SBOM file must be valid CycloneDX JSON with bomFormat='CycloneDX': $SbomPath"
   }
   Copy-Item -LiteralPath $SbomPath -Destination (Join-Path $StageDir "Resources\sbom.cdx.json")
 
@@ -481,12 +590,21 @@ Node.js is released under the MIT license. Its full license text is in Resources
   $manifestOut = Join-Path $StageDir "AppxManifest.xml"
   $manifestXml.Save($manifestOut)
 
+  if ($ReleaseMode) {
+    $runtimeDep = $manifestXml.SelectSingleNode("/m:Package/m:Dependencies/m:PackageDependency[contains(@Name, 'WindowsAppRuntime')]", $nsMgr)
+    if (-not $runtimeDep) {
+      Write-Warning "build-msix-unsigned: -ReleaseMode AppxManifest.xml has no Microsoft.WindowsAppRuntime <PackageDependency>. Because Browxai.App.csproj currently uses WindowsAppSDKSelfContained=false (and framework-dependent .NET 10), verify runtime dependency declaration before Microsoft Store submission (see docs/windows-store-submission.md)."
+    }
+  }
+
   # 8. Enforce Windows reparse-point gate and run cross-platform payload auditor
   #    using the hash-checked pinned Node.js binary (never PATH node).
   Assert-NoReparsePoints -RootPath $StageDir
 
+  Assert-PathChainNoReparse -TargetPath $OutDir -Label "OutDir"
   New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
   $payloadManifestOut = Join-Path $OutDir "payload-manifest.sha256"
+  Assert-PathChainNoReparse -TargetPath $payloadManifestOut -Label "Payload manifest"
   $verifyArgs = @($VerifierScript, "--stage", $StageDir, "--write-manifest", $payloadManifestOut)
   if ($ReleaseMode) {
     $verifyArgs += "--release-mode"
@@ -494,9 +612,14 @@ Node.js is released under the MIT license. Its full license text is in Resources
     $verifyArgs += "--require-placeholder-identity"
   }
   & $nodeExeSrc @verifyArgs
+  if ($LASTEXITCODE -ne 0) {
+    Fail "verify-msix-payload.mjs failed with exit code $LASTEXITCODE."
+  }
 
   if ($StageOnly) {
     $stageDest = Join-Path $OutDir "staged-msix"
+    Assert-PathChainNoReparse -TargetPath $stageDest -Label "StageOnly output"
+    Assert-OutsideRepo -RepoRoot $RepoRoot -Candidate $stageDest
     if (Test-Path -LiteralPath $stageDest) { Remove-Item -LiteralPath $stageDest -Recurse -Force }
     Copy-Item -LiteralPath $StageDir -Destination $stageDest -Recurse -Force
     Write-Host "build-msix-unsigned: staged tree written to $stageDest"
@@ -507,12 +630,25 @@ Node.js is released under the MIT license. Its full license text is in Resources
   $makeAppx = Find-MakeAppx -ExplicitPath $MakeAppxPath
   $msixName = "browxai-$appVersion-windows-x64-unsigned.msix"
   $msixPath = Join-Path $OutDir $msixName
-  & $makeAppx pack /d $StageDir /p $msixPath /nv /o
+  Assert-PathChainNoReparse -TargetPath $msixPath -Label "MSIX output"
+  $makeAppxArgs = @("pack", "/d", $StageDir, "/p", $msixPath, "/o")
+  if (-not $ReleaseMode) {
+    $makeAppxArgs += "/nv"
+  }
+  & $makeAppx @makeAppxArgs
+  if ($LASTEXITCODE -ne 0) {
+    Fail "MakeAppx.exe pack failed with exit code $LASTEXITCODE."
+  }
 
   $msixSha = Get-LowerSha256 $msixPath
-  "$msixSha  $msixName" | Set-Content -LiteralPath "$msixPath.sha256" -Encoding ASCII
+  Write-Sha256Sidecar -Path "$msixPath.sha256" -Hash $msixSha -FileName $msixName
   Write-Host "build-msix-unsigned: wrote $msixPath ($msixSha)"
 } finally {
+  if ($hadNpmIgnoreScripts) {
+    $env:npm_config_ignore_scripts = $origNpmIgnoreScripts
+  } else {
+    Remove-Item Env:npm_config_ignore_scripts -ErrorAction SilentlyContinue
+  }
   if (Test-Path -LiteralPath $WorkDir) {
     Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue
   }

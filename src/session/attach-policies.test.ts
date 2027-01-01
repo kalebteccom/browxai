@@ -240,6 +240,9 @@ describe("policy state", () => {
     expect(s.modeFor("notifications")).toBe("deny");
     expect(s.modeFor("camera")).toBe("ask-human");
     expect(s.modeFor("microphone")).toBe("allow"); // falls back
+    expect(s.modeFor("toString")).toBe("allow");
+    expect(s.modeFor("constructor")).toBe("allow");
+    expect(s.modeFor("__proto__")).toBe("allow");
   });
 
   it("notification normalise rejects unknown modes at construction", () => {

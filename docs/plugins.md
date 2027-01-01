@@ -114,7 +114,7 @@ the server.
 
 ### The `sync` + lock flow
 
-Each install/upgrade pins `{version, source, contentSha256}` per plugin
+Each install/upgrade pins `{version, source, contentSha256, pinVersion}` per plugin
 into `<workspace>/plugins-lock.json`. `browxai plugin sync` re-runs the
 package-manager install inside `<workspace>/plugins/` (reconciling
 `node_modules/` with what was previously installed there) and refreshes
@@ -150,10 +150,24 @@ pin and exit 1. Audit the package, then accept the new contents:
 browxai plugin sync --accept-changed
 ```
 
-A `file:` install is pinned again without the flag. The hash covers
-`package.json`, the entry module, `main` and whatever `files` in `package.json`
-names. A module outside those, and the plugin's own dependencies, are not
-covered.
+Accepted contents lose the registry integrity, and with it the `kalebtec` tier.
+Another `sync`, `upgrade` or `install` of the same contents does not restore it.
+To restore it, run `browxai plugin remove` and install the plugin again.
+
+A `file:` install is pinned again without the flag. The hash covers every file
+in the installed package. The plugin's own dependencies (`node_modules`) are not
+covered. A package with a link that leads out of it, or into `node_modules`,
+cannot be hashed, so it never matches a pin.
+
+`pinVersion` names the algorithm that wrote the hash. A pin without one comes
+from an older browxai, whose hash covered `package.json`, the entry module,
+`main` and whatever `files` names. It is checked with that algorithm. When it
+matches, the next server start, `sync`, `install` or `upgrade` replaces it with
+a current pin and keeps the recorded source and integrity, so the trust tier
+stays the same. Files the older hash left out are pinned as they are at that
+moment. When it does not match, the plugin counts as changed. A browxai older
+than this format reads a current pin as a mismatch, so after a downgrade run
+`browxai plugin sync --accept-changed` with the older version.
 
 `browxai doctor` reports this whole surface as its plugins section:
 declaration parseability, declared-but-not-installed drift, orphan

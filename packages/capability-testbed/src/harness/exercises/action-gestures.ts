@@ -1,5 +1,5 @@
 import type { Exercise, ExerciseCtx, ExerciseMap, ExerciseResult } from "../types.js";
-import { fail, pass } from "../types.js";
+import { fail, pass, skip } from "../types.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -115,13 +115,16 @@ function actionFailed(tool: string, data: JsonRecord): ExerciseResult | undefine
 }
 
 function structuredRefusal(data: JsonRecord): boolean {
+  if (data.ok !== false) return false;
+  if (typeof data.engine === "string" && data.engine.length > 0) return true;
+  const code = stringAt(data, "code")?.toLowerCase() ?? "";
+  if (code.includes("unsupported") || code.includes("refused")) return true;
   const error = stringAt(data, "error")?.toLowerCase() ?? "";
   return (
-    data.ok === false &&
-    (typeof data.engine === "string" ||
-      typeof data.hint === "string" ||
-      error.includes("not supported") ||
-      error.includes("cdp"))
+    error.includes("not supported") ||
+    error.includes("unsupported") ||
+    error.includes("has no cdp connection") ||
+    error.includes("requires cdp")
   );
 }
 
@@ -337,7 +340,7 @@ const mouse_wheel = exercise(async (ctx) => {
     "mouse_wheel",
   );
   if (structuredRefusal(action)) {
-    return pass("mouse_wheel returned a structured engine refusal", action);
+    return skip(`mouse_wheel skipped (structured engine refusal): ${stringAt(action, "error") ?? "unsupported"}`);
   }
   const failed = actionFailed("mouse_wheel", action);
   if (failed) return failed;
@@ -367,7 +370,7 @@ const touch_start = exercise(async (ctx) => {
     "touch_start",
   );
   if (structuredRefusal(action)) {
-    return pass("touch_start returned a structured engine refusal", action);
+    return skip(`touch_start skipped (structured engine refusal): ${stringAt(action, "error") ?? "unsupported"}`);
   }
   const failed = actionFailed("touch_start", action);
   if (failed) return failed;
@@ -393,7 +396,7 @@ const touch_move = exercise(async (ctx) => {
       "touch_move",
     );
     if (structuredRefusal(refusedMove)) {
-      return pass("touch_move returned a structured engine refusal", { setup, refusedMove });
+      return skip(`touch_move skipped (structured engine refusal): ${stringAt(refusedMove, "error") ?? "unsupported"}`);
     }
     return fail("touch_start refused but touch_move did not return a matching refusal", {
       setup,
@@ -411,7 +414,7 @@ const touch_move = exercise(async (ctx) => {
     "touch_move",
   );
   if (structuredRefusal(action)) {
-    return pass("touch_move returned a structured engine refusal", action);
+    return skip(`touch_move skipped (structured engine refusal): ${stringAt(action, "error") ?? "unsupported"}`);
   }
   const failed = actionFailed("touch_move", action);
   if (failed) return failed;
@@ -447,7 +450,7 @@ const touch_end = exercise(async (ctx) => {
   if (structuredRefusal(setup)) {
     const refusedEnd = payloadRecord(await ctx.call("touch_end", { identifier: 31 }), "touch_end");
     if (structuredRefusal(refusedEnd)) {
-      return pass("touch_end returned a structured engine refusal", { setup, refusedEnd });
+      return skip(`touch_end skipped (structured engine refusal): ${stringAt(refusedEnd, "error") ?? "unsupported"}`);
     }
     return fail("touch_start refused but touch_end did not return a matching refusal", {
       setup,
@@ -462,7 +465,7 @@ const touch_end = exercise(async (ctx) => {
   }
   const action = payloadRecord(await ctx.call("touch_end", { identifier: 31 }), "touch_end");
   if (structuredRefusal(action)) {
-    return pass("touch_end returned a structured engine refusal", action);
+    return skip(`touch_end skipped (structured engine refusal): ${stringAt(action, "error") ?? "unsupported"}`);
   }
   const failed = actionFailed("touch_end", action);
   if (failed) return failed;
@@ -496,7 +499,7 @@ const gesture_pinch = exercise(async (ctx) => {
     "gesture_pinch",
   );
   if (structuredRefusal(action)) {
-    return pass("gesture_pinch returned a structured engine refusal", action);
+    return skip(`gesture_pinch skipped (structured engine refusal): ${stringAt(action, "error") ?? "unsupported"}`);
   }
   const failed = actionFailed("gesture_pinch", action);
   if (failed) return failed;
@@ -522,7 +525,7 @@ const gesture_swipe = exercise(async (ctx) => {
     "gesture_swipe",
   );
   if (structuredRefusal(action)) {
-    return pass("gesture_swipe returned a structured engine refusal", action);
+    return skip(`gesture_swipe skipped (structured engine refusal): ${stringAt(action, "error") ?? "unsupported"}`);
   }
   const failed = actionFailed("gesture_swipe", action);
   if (failed) return failed;

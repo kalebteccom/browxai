@@ -29,7 +29,7 @@ import {
   type DeclaredPlugin,
 } from "../plugin/resolver.js";
 import { buildDepGraph, DepGraphCycleError } from "../plugin/depgraph.js";
-import { sha256OfPackage } from "../plugin/cli.js";
+import { checkPin } from "../plugin/content-pin.js";
 import { inspectLock } from "../plugin/lock-store.js";
 import { installedPluginNames } from "./doctor-plugins-scan.js";
 import { docsUrl } from "../util/docs-links.js";
@@ -268,7 +268,9 @@ export function pluginChecks(opts: PluginChecksOptions): Check[] {
         });
         continue;
       }
-      if (entry.contentSha256 !== sha256OfPackage(pkgRoot)) {
+      // A pin in the older format that matches is healthy: the server rewrites it at
+      // its next start, and doctor writes nothing.
+      if (checkPin(entry, pkgRoot).mismatch) {
         note(decl.name, {
           detail: `${decl.name} contentSha256 MISMATCH vs plugins-lock.json. The installed contents are not what was pinned`,
           fix: "do not trust the install until audited; after verifying the package contents, re-pin with `browxai plugin sync --accept-changed`",

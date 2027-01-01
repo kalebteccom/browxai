@@ -195,16 +195,17 @@ function verbose(checks: readonly Check[], ctx: VerboseContext): string {
   out += `browxai doctor (v${version}): environment and connectivity\n\n`;
   const attachedCodes = new Set<string>();
   for (const c of checks) {
+    const attached = c.findingCode ? findings.find((x) => x.code === c.findingCode) : undefined;
     if (c.findingCode) attachedCodes.add(c.findingCode);
     const glyph = c.info ? "−" : c.warn ? "⚠" : c.ok ? "✓" : "✗";
     out += `  ${glyph} ${c.name.padEnd(12)} ${c.detail}\n`;
     if ((!c.ok || c.warn) && c.fix) {
       out += `    fix: ${c.fix}${codeSuffix(c.findingCode, colour)}\n`;
-    } else if (c.findingCode) {
-      const f = findings.find((x) => x.code === c.findingCode);
-      if (f?.fix) out += `    fix: ${f.fix}${codeSuffix(f.code, colour)}\n`;
+    } else if (attached?.fix) {
+      out += `    fix: ${attached.fix}${codeSuffix(attached.code, colour)}\n`;
     }
     if (c.info && c.enable) out += `    enable with: ${c.enable}\n`;
+    for (const detail of attached?.verboseDetails ?? []) out += `    detail: ${detail}\n`;
   }
   const extra = findings.filter((f) => !attachedCodes.has(f.code));
   if (extra.length > 0) {

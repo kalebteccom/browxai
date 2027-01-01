@@ -224,6 +224,26 @@ describePool("attached-target pool — two sessions, one Chrome", () => {
   );
 
   it(
+    "opens its own tab when electron is requested for a Chrome endpoint",
+    async () => {
+      const before = await openPageUrls();
+      const s = await attachByobDesktop({
+        attachCdp: endpoint,
+        sessionId: "pool-declared",
+        browserType: "electron",
+      });
+      try {
+        expect(s.engine).toBe("chromium");
+        expect((await openPageUrls()).length).toBe(before.length + 1);
+      } finally {
+        await s.close();
+      }
+      expect(await openPageUrls()).toEqual(before);
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
     "claims the pre-existing tab only under BROWX_ATTACH_CLAIM_EXISTING=1, and leaves it open",
     async () => {
       const before = await openPageUrls();

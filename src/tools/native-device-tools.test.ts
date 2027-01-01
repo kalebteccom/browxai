@@ -1,10 +1,21 @@
 // `app_install` reads its bundle from under $BROWX_WORKSPACE only.
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveAppBundlePath } from "./native-device-tools.js";
+import { z } from "zod";
+import { AndroidEmulatorAdapter } from "../engine/adapters/android-app/emulator.js";
+import { NativeDeviceError } from "../engine/adapters/android-app/device-error.js";
+import type { ToolResponse } from "./host.js";
+import { registerNativeDeviceTools, resolveAppBundlePath } from "./native-device-tools.js";
+
+vi.mock("../engine/adapters/ios/simulator.js", () => ({
+  listSimulators: vi.fn(async () => []),
+}));
+vi.mock("../engine/adapters/ios/device-discovery.js", () => ({
+  listIosDevices: vi.fn(async () => ({ iosDevices: [], iosDevicesNotAllowed: 0 })),
+}));
 
 let tmp: string;
 let ws: string;
@@ -63,5 +74,73 @@ describe("resolveAppBundlePath", () => {
     expect(refusal("../outside/real.apk")).toBe(refusal("../outside/missing.apk"));
     symlinkSync(outside, join(ws, "link"));
     expect(refusal("link/real.apk")).toBe(refusal("link/missing.apk"));
+  });
+
+  it("refuses a path containing a NUL byte", () => {
+    expect(() => resolveAppBundlePath(ws, "apps/a.apk\0.png")).toThrow(/inside \$BROWX_WORKSPACE/);
+    expect(() => resolveAppBundlePath(ws, "\0")).toThrow(/inside \$BROWX_WORKSPACE/);
+    expect(refusal("apps/a.apk\0.png")).toBe(refusal("../outside/missing.apk"));
+  });
+});
+
+type Handler = (args: Record<string, unknown>) => Promise<ToolResponse>;
+
+function deviceListHandler(): Handler {
+  const handlers: Record<string, Handler> = {};
+  const host = {
+    z,
+    register: (name: string, _def: unknown, handler: Handler) => {
+      handlers[name] = handler;
+    },
+    gateCheck: () => null,
+    entryFor: async () => {
+      throw new Error("unexpected entryFor");
+    },
+    targetFor: () => {
+      throw new Error("unexpected targetFor");
+    },
+    workspace: { root: ws },
+  };
+  registerNativeDeviceTools(host as never);
+  const fn = handlers.device_list;
+  if (!fn) throw new Error("device_list was not registered");
+  return fn;
+}
+
+describe("device_list", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("falls back to an empty Android device list when adb is missing", async () => {
+    vi.spyOn(AndroidEmulatorAdapter.prototype, "listDevices").mockRejectedValue(
+      new NativeDeviceError("adb-missing", "adb not found on PATH"),
+    );
+    vi.spyOn(AndroidEmulatorAdapter.prototype, "avds").mockResolvedValue([]);
+
+    const res = await deviceListHandler()({});
+    const item = res.content[0];
+    expect(item?.type).toBe("text");
+    const body = JSON.parse((item as { text: string }).text) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      ok: true,
+      devices: [],
+      androidDevicesNotAllowed: 0,
+      ready: 0,
+    });
+  });
+
+  it("re-throws unrelated errors from listDevices", async () => {
+    vi.spyOn(AndroidEmulatorAdapter.prototype, "listDevices").mockRejectedValue(
+      new NativeDeviceError("invalid-config", "bad android allowlist"),
+    );
+    vi.spyOn(AndroidEmulatorAdapter.prototype, "avds").mockResolvedValue([]);
+
+    const res = await deviceListHandler()({});
+    const item = res.content[0];
+    expect(item?.type).toBe("text");
+    const body = JSON.parse((item as { text: string }).text) as Record<string, unknown>;
+    expect(body.ok).toBe(false);
+    expect(String(body.error)).toMatch(/bad android allowlist/);
   });
 });

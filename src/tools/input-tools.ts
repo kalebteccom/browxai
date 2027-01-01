@@ -42,23 +42,28 @@ export function registerInputTools(host: ToolHost): void {
   const { z, register, gateCheck, entryFor, actionsFor, cfgActionTimeout, registry, workspace } =
     host;
 
+  const coordBound = () => z.number().finite().min(-1_000_000).max(1_000_000);
+
   // A *factory* — each call returns a fresh schema instance. Reusing one
   // shared instance across `from`/`to`/`target` made zod-to-json-schema emit a
   // `$ref` for the repeats, which some MCP schema viewers render wrong (the
   // reported `drag.to.coords` showing as `string`). Distinct instances → no
   // `$ref` dedup → every field renders identically.
   for (const act of ["mouse_down", "mouse_move", "mouse_up"] as const) {
+    const requiresCoords = act === "mouse_move";
     register(
       act,
       {
         // mouse_down / mouse_move / mouse_up — low-level pointer dispatch.
         capability: "action",
-        description: `Send one low-level mouse ${act.slice(6)} for custom gestures the higher-level tools don't cover (scrub and trim handles). Use \`drag\` for a whole press, move, release. ${act === "mouse_move" ? "Requires `coords` (viewport CSS px; screenshot pixels in a native app)." : "`coords` is optional (viewport CSS px; screenshot pixels in a native app): the pointer moves there first when given, else the event fires at its current position."}`,
+        description: `Send one low-level mouse ${act.slice(6)} for custom gestures the higher-level tools don't cover (scrub and trim handles). Use \`drag\` for a whole press, move, release. ${requiresCoords ? "Requires `coords` (viewport CSS px; screenshot pixels in a native app)." : "`coords` is optional (viewport CSS px; screenshot pixels in a native app): the pointer moves there first when given, else the event fires at its current position."}`,
         inputSchema: {
-          coords: z
-            .object({ x: z.number(), y: z.number() })
-            .optional()
-            .describe("Viewport point in CSS px."),
+          coords: requiresCoords
+            ? z.object({ x: coordBound(), y: coordBound() }).describe("Viewport point in CSS px.")
+            : z
+                .object({ x: coordBound(), y: coordBound() })
+                .optional()
+                .describe("Viewport point in CSS px."),
           ...SESSION_ARG,
         },
       },
@@ -69,6 +74,10 @@ export function registerInputTools(host: ToolHost): void {
         try {
           const phase = act.slice(6) as "down" | "move" | "up";
           const actions = actionsFor?.(e);
+          if (!actions?.mouse) {
+            const pg = host.subInterfaceGate?.(act, "page", e);
+            if (pg) return pg;
+          }
           const r = await withDeadline(
             actions?.mouse
               ? actions.mouse(phase, coords)
@@ -116,9 +125,9 @@ export function registerInputTools(host: ToolHost): void {
           "`identifier` (default 1) maps to `TouchEvent.changedTouches[].identifier`: use a distinct id per finger for multi-touch. Touch events do not fire mouse events, and the `mouse_*` tools do not fire touch events.",
         inputSchema: {
           coords: requiresCoords
-            ? z.object({ x: z.number(), y: z.number() }).describe("Viewport point in CSS px.")
+            ? z.object({ x: coordBound(), y: coordBound() }).describe("Viewport point in CSS px.")
             : z
-                .object({ x: z.number(), y: z.number() })
+                .object({ x: coordBound(), y: coordBound() })
                 .optional()
                 .describe(
                   "Viewport point in CSS px. Omit to send an empty touchPoints[] (all fingers up).",
@@ -127,6 +136,7 @@ export function registerInputTools(host: ToolHost): void {
             .number()
             .int()
             .nonnegative()
+            .max(2_147_483_647)
             .optional()
             .describe(
               "Touch identifier (default 1). Use a distinct value per finger for multi-touch.",
@@ -170,9 +180,17 @@ export function registerInputTools(host: ToolHost): void {
             ? 'Copy a persistent profile directory into a named snapshot under `<workspace>/profile-snapshots/`, to checkpoint a clean authenticated state before a destructive test. Restore it with `profile_restore`. `profile` defaults to "default". Every session must be closed first (use `list_sessions` and `close_sessions`), because copying a live profile directory corrupts it. A profile that a starting session or a Chrome outside the server holds is refused with `profile-in-use`. When the operator configured an at-rest key, each file in the snapshot is encrypted and the result says `encrypted: true`. Requires the `file-io` capability (off by default).'
             : "Restore a named profile snapshot over a profile directory, to reset to a clean checkpoint between destructive runs. Every session must be closed first (use `list_sessions` and `close_sessions`). A profile that a starting session or a Chrome outside the server holds is refused with `profile-in-use`. A snapshot that `profile_snapshot` did not write, or whose files changed since, is refused: each snapshot carries a signed manifest. Needs the `action` capability.",
         inputSchema: {
-          snapshot: z.string().describe("Snapshot name (letters/digits/._- only)."),
+          snapshot: z
+            .string()
+            .min(1)
+            .max(128)
+            .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
+            .refine((s) => !s.includes(".."), 'snapshot name must not contain ".."')
+            .describe("Snapshot name (letters/digits/._- only)."),
           profile: z
             .string()
+            .min(1)
+            .max(128)
             .optional()
             .describe(
               'Profile to snapshot/restore. Default "default" (the default session\'s profile: BROWX_DEFAULT_PROFILE when set, else <workspace>/profile); else a named profile under <workspace>/profiles/.',

@@ -30,6 +30,7 @@ import {
   parseFieldsJson,
   parseSeedsEnv,
   runArgv,
+  sanitizeCredentialHint,
   type CredentialProvider,
   type CredentialResult,
   type ProviderCredentialInternal,
@@ -94,7 +95,9 @@ class OnePasswordProvider implements CredentialProvider {
         ok: false,
         provider: "1password",
         error: `op item get --otp failed (exit ${r.code ?? "?"})`,
-        hint: r.stderr.trim() || "ensure you've run `op signin` and the item name is correct",
+        hint:
+          sanitizeCredentialHint(r.stderr) ||
+          "ensure you've run `op signin` and the item name is correct",
       };
     }
     const code = r.stdout.trim();
@@ -137,7 +140,9 @@ class OnePasswordProvider implements CredentialProvider {
         ok: false,
         provider: "1password",
         error: `op item get failed (exit ${r.code ?? "?"})`,
-        hint: r.stderr.trim() || "ensure you've run `op signin` and the item name is correct",
+        hint:
+          sanitizeCredentialHint(r.stderr) ||
+          "ensure you've run `op signin` and the item name is correct",
       };
     }
     const parsed = parseFieldsJson(r.stdout);
@@ -183,7 +188,9 @@ class BitwardenProvider implements CredentialProvider {
         ok: false,
         provider: "bitwarden",
         error: `bw get totp failed (exit ${r.code ?? "?"})`,
-        hint: r.stderr.trim() || "ensure $BW_SESSION is set (`bw unlock`) and the item exists",
+        hint:
+          sanitizeCredentialHint(r.stderr) ||
+          "ensure $BW_SESSION is set (`bw unlock`) and the item exists",
       };
     }
     const code = r.stdout.trim();
@@ -212,7 +219,9 @@ class BitwardenProvider implements CredentialProvider {
         ok: false,
         provider: "bitwarden",
         error: `bw get item failed (exit ${r.code ?? "?"})`,
-        hint: r.stderr.trim() || "ensure $BW_SESSION is set (`bw unlock`) and the item exists",
+        hint:
+          sanitizeCredentialHint(r.stderr) ||
+          "ensure $BW_SESSION is set (`bw unlock`) and the item exists",
       };
     }
     try {
@@ -238,7 +247,7 @@ class BitwardenProvider implements CredentialProvider {
         ok: false,
         provider: "bitwarden",
         error: "could not parse bw output as JSON",
-        hint: e instanceof Error ? e.message : String(e),
+        hint: sanitizeCredentialHint(e instanceof Error ? e.message : String(e)),
       };
     }
   }
@@ -271,7 +280,9 @@ class LastpassProvider implements CredentialProvider {
         ok: false,
         provider: "lastpass",
         error: `lpass show --field=otp failed (exit ${r.code ?? "?"})`,
-        hint: r.stderr.trim() || "ensure you've run `lpass login` and the item has an otp field",
+        hint:
+          sanitizeCredentialHint(r.stderr) ||
+          "ensure you've run `lpass login` and the item has an otp field",
       };
     }
     const code = r.stdout.trim();
@@ -286,10 +297,10 @@ class LastpassProvider implements CredentialProvider {
     return { ok: true, code, provider: "lastpass" };
   }
   async getCredential(account: string): Promise<CredentialResult> {
-    const r = await this.run([this.binary, "show", "--username", "--password", "--", account], {
+    const userRes = await this.run([this.binary, "show", "--username", "--", account], {
       timeoutMs: 5000,
     });
-    if (r.spawnError && /ENOENT/.test(r.spawnError)) {
+    if (userRes.spawnError && /ENOENT/.test(userRes.spawnError)) {
       return {
         ok: false,
         provider: "lastpass",
@@ -297,20 +308,42 @@ class LastpassProvider implements CredentialProvider {
         hint: "install lpass (macOS: `brew install lastpass-cli`)",
       };
     }
-    if (!r.ok) {
+    if (!userRes.ok) {
       return {
         ok: false,
         provider: "lastpass",
-        error: `lpass show failed (exit ${r.code ?? "?"})`,
-        hint: r.stderr.trim() || "ensure you've run `lpass login` and the item exists",
+        error: `lpass show --username failed (exit ${userRes.code ?? "?"})`,
+        hint:
+          sanitizeCredentialHint(userRes.stderr) ||
+          "ensure you've run `lpass login` and the item exists",
       };
     }
-    // lpass emits the requested fields one per line in the order requested.
-    const lines = r.stdout
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const [username, password] = lines;
+    const passRes = await this.run([this.binary, "show", "--password", "--", account], {
+      timeoutMs: 5000,
+    });
+    if (passRes.spawnError && /ENOENT/.test(passRes.spawnError)) {
+      return {
+        ok: false,
+        provider: "lastpass",
+        error: `lastpass CLI "${this.binary}" not found on PATH`,
+        hint: "install lpass (macOS: `brew install lastpass-cli`)",
+      };
+    }
+    if (!passRes.ok) {
+      return {
+        ok: false,
+        provider: "lastpass",
+        error: `lpass show --password failed (exit ${passRes.code ?? "?"})`,
+        hint:
+          sanitizeCredentialHint(passRes.stderr) ||
+          "ensure you've run `lpass login` and the item exists",
+      };
+    }
+    // Strip only the single trailing newline emitted by `lpass show` so an empty
+    // username never shifts password line 1 into cleartext `username`, and
+    // leading/trailing spaces and multi-line passwords are preserved intact.
+    const username = userRes.stdout.replace(/\r?\n$/, "");
+    const password = passRes.stdout.replace(/\r?\n$/, "");
     if (!username || !password) {
       return {
         ok: false,

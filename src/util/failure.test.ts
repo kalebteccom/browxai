@@ -38,6 +38,11 @@ describe("classifyFailure", () => {
     expect(r.source).toBe("unknown");
     expect(r.hint).toMatch(/list_sessions|indeterminate/i);
   });
+
+  it("bounds pattern matching to the first 4096 characters", () => {
+    const huge = `${"a".repeat(4_096)}Target page, context or browser has been closed`;
+    expect(classifyFailure(huge).source).toBe("unknown");
+  });
 });
 
 describe("failureResult", () => {
@@ -57,5 +62,39 @@ describe("failureResult", () => {
       failure: classifyFailure("Page crashed"),
       tool: "snapshot",
     });
+  });
+
+  it("never throws for unstringifiable values, symbols, or throwing getters", () => {
+    const nullProto = Object.create(null) as object;
+    expect(failureResult(nullProto).error).toBe("[unstringifiable error]");
+    expect(failureResult(nullProto).failure.source).toBe("unknown");
+
+    const throwingToString = {
+      toString() {
+        throw new Error("boom");
+      },
+    };
+    expect(failureResult(throwingToString).error).toBe("[unstringifiable error]");
+
+    const throwingPrimitive = {
+      [Symbol.toPrimitive]() {
+        throw new Error("boom");
+      },
+    };
+    expect(failureResult(throwingPrimitive).error).toBe("[unstringifiable error]");
+
+    const throwingMessage = new Error("ignored");
+    Object.defineProperty(throwingMessage, "message", {
+      get() {
+        throw new Error("getter boom");
+      },
+    });
+    expect(failureResult(throwingMessage).error).toBe("[unstringifiable error]");
+
+    const nonStringMessage = new Error("ignored");
+    Object.defineProperty(nonStringMessage, "message", { value: 42 });
+    expect(failureResult(nonStringMessage).error).toBe("42");
+
+    expect(failureResult(Symbol("sym")).error).toBe("Symbol(sym)");
   });
 });

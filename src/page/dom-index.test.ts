@@ -177,4 +177,13 @@ describe("buildDomIndex — the path the DOM walk speaks", () => {
     expect(index.testAttrCount).toBe(0);
     expect(index.backendIdFor("body:nth-child(2)", CLEAN)).toBeUndefined();
   });
+
+  it("degrades to an empty index when DOM.getDocument omits root", async () => {
+    const cdp = {
+      send: vi.fn(async () => ({})),
+    } as unknown as CDPSession;
+    const index = await buildDomIndex(cdp, ATTRS);
+    expect(index.testAttrCount).toBe(0);
+    expect(index.backendIdFor("body:nth-child(2)", CLEAN)).toBeUndefined();
+  });
 });

@@ -251,20 +251,77 @@ describe("connectMacosHelper auto-start", () => {
     expect(state.lastFailureReason).toBeUndefined();
   });
 
-  it("never starts the helper for an overridden socket path", async () => {
+  it("never starts the helper for an overridden socket path and explains why", async () => {
     const h = harness(["ENOENT"], {}, { env: { BROWX_DESKTOP_HELPER_SOCKET: "/tmp/dev.sock" } });
     const err = await refusal(connectMacosHelper(h.opts));
     expect(err.code).toBe("macos-app-helper-missing");
+    expect(err.message).toContain(
+      "(BROWX_DESKTOP_HELPER_SOCKET is set, so auto-start is disabled)",
+    );
     expect(h.connects).toEqual(["/tmp/dev.sock"]);
     expect(h.launches).toBe(0);
     expect(h.stoppedChecks).toEqual([]);
   });
 
-  it("does not start on an error that is not a missing socket", async () => {
-    const h = harness(["EACCES"]);
+  it("omits the env-override hint when socketPath is passed programmatically", async () => {
+    const h = harness(["ENOENT"], {}, { socketPath: "/tmp/explicit.sock" });
     const err = await refusal(connectMacosHelper(h.opts));
     expect(err.code).toBe("macos-app-helper-missing");
-    expect(err.message).toContain("connect EACCES");
+    expect(err.message).not.toContain("BROWX_DESKTOP_HELPER_SOCKET");
+    expect(h.connects).toEqual(["/tmp/explicit.sock"]);
+    expect(h.launches).toBe(0);
+  });
+
+  it.each(["EACCES", "EPERM"])(
+    "does not start on %s and reports an actionable permission diagnostic",
+    async (code) => {
+      const h = harness([code]);
+      const err = await refusal(connectMacosHelper(h.opts));
+      expect(err.code).toBe("macos-app-helper-missing");
+      expect(err.message).toContain(`permission denied (${code})`);
+      expect(err.message).toContain("ownership and permissions");
+      expect(err.message).toContain(`connect ${code}`);
+      expect(err.message).not.toContain("Install and start Browxai.app");
+      expect(h.launches).toBe(0);
+    },
+  );
+
+  it("treats ENOTSOCK as a missing socket and auto-starts the helper", async () => {
+    const h = harness(["ENOTSOCK", "ok"]);
+    await connectMacosHelper(h.opts);
+    expect(h.launches).toBe(1);
+    expect(h.connects).toEqual([SOCKET, SOCKET]);
+  });
+
+  it("starts the retry deadline after a slow auto.launch completes", async () => {
+    const h = harness(["ENOENT", "ENOENT", "ok"], {
+      waitMs: 500,
+      pollMs: 250,
+      launch: async () => {
+        h.launches += 1;
+        h.clock.t += 600;
+      },
+    });
+    await connectMacosHelper(h.opts);
+    expect(h.launches).toBe(1);
+    expect(h.sleeps).toEqual([250, 250]);
+    expect(h.connects).toEqual([SOCKET, SOCKET, SOCKET]);
+  });
+
+  it("clamps pollMs to at least 1 ms", async () => {
+    const h = harness(["ENOENT", "ok"], { waitMs: 5, pollMs: 0 });
+    await connectMacosHelper(h.opts);
+    expect(h.sleeps).toEqual([1]);
+  });
+
+  it("clears stale lastFailureReason when the first connect succeeds after a manual start", async () => {
+    const state: MacosAutoStartState = {
+      lastStartAt: 1_000_000,
+      lastFailureReason: "previous launch failure",
+    };
+    const h = harness(["ok"], { state });
+    await connectMacosHelper(h.opts);
+    expect(state.lastFailureReason).toBeUndefined();
     expect(h.launches).toBe(0);
   });
 

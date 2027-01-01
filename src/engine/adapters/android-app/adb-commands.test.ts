@@ -150,8 +150,8 @@ describe("argv construction", () => {
 
 describe("parsers", () => {
   const CURRENT =
-    "  mCurrentFocus=Window{7f64b6a u0 app.controlplus/com.webverif.MainActivity}\n" +
-    "  mFocusedApp=ActivityRecord{fc1e8d6 u0 app.controlplus/com.webverif.MainActivity t9}";
+    "  mCurrentFocus=Window{7f64b6a u0 com.example.app/com.example.demo.MainActivity}\n" +
+    "  mFocusedApp=ActivityRecord{fc1e8d6 u0 com.example.app/com.example.demo.MainActivity t9}";
 
   it.each([
     {
@@ -169,7 +169,7 @@ describe("parsers", () => {
     {
       label: "parseForeground reads the package and activity from mCurrentFocus",
       actual: parseForeground(CURRENT),
-      expected: { packageName: "app.controlplus", activity: "com.webverif.MainActivity" },
+      expected: { packageName: "com.example.app", activity: "com.example.demo.MainActivity" },
     },
     {
       // `mCurrentFocus` is momentarily `null` during a window animation.
@@ -215,9 +215,9 @@ describe("parsers", () => {
       label: "parseResolvedActivity skips the priority preamble and returns the component",
       actual: parseResolvedActivity(
         "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\n" +
-          "app.controlplus/com.webverif.SplashActivity",
+          "com.example.app/com.example.demo.SplashActivity",
       ),
-      expected: "app.controlplus/com.webverif.SplashActivity",
+      expected: "com.example.app/com.example.demo.SplashActivity",
     },
     {
       label: "parseResolvedActivity returns null when nothing resolved",

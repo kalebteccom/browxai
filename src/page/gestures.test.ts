@@ -185,6 +185,17 @@ describe("mouseWheel", () => {
     );
     expect(calls).toEqual([]);
   });
+
+  it("rejects non-finite deltaX or deltaY", async () => {
+    const { cdp, calls } = fakeCdp();
+    await expect(mouseWheel(cdp, { coords: { x: 1, y: 2 }, deltaX: Number.NaN })).rejects.toThrow(
+      /finite/,
+    );
+    await expect(
+      mouseWheel(cdp, { coords: { x: 1, y: 2 }, deltaY: Number.POSITIVE_INFINITY }),
+    ).rejects.toThrow(/finite/);
+    expect(calls).toEqual([]);
+  });
 });
 
 describe("mouseAction", () => {
@@ -308,6 +319,43 @@ describe("gesturePinch", () => {
     expect(r.steps).toBe(100);
     // 1 start + 100 moves + 1 end
     expect(calls).toHaveLength(102);
+  });
+
+  it("rejects non-finite or non-positive startOffset and falls back on non-finite steps", async () => {
+    const { cdp, calls } = fakeCdp();
+    await expect(
+      gesturePinch(cdp, { coords: { x: 0, y: 0 }, scale: 2, startOffset: Number.NaN }),
+    ).rejects.toThrow(/startOffset/);
+    await expect(
+      gesturePinch(cdp, { coords: { x: 0, y: 0 }, scale: 2, startOffset: 0 }),
+    ).rejects.toThrow(/startOffset/);
+    await expect(
+      gesturePinch(cdp, { coords: { x: 0, y: 0 }, scale: 2, startOffset: -10 }),
+    ).rejects.toThrow(/startOffset/);
+    const r = await gesturePinch(cdp, { coords: { x: 0, y: 0 }, scale: 2, steps: Number.NaN });
+    expect(r.steps).toBe(12);
+    expect(calls).toHaveLength(14);
+  });
+
+  it("rounds fractional steps and durationMs", async () => {
+    const { cdp, calls } = fakeCdp();
+    const r = await gestureSwipe(cdp, {
+      from: { x: 0, y: 0 },
+      to: { x: 10, y: 0 },
+      durationMs: 0.4,
+      steps: 2.6,
+    });
+    expect(r.steps).toBe(3);
+    expect(r.durationMs).toBe(0);
+    expect(calls).toHaveLength(5);
+    const rNan = await gestureSwipe(cdp, {
+      from: { x: 0, y: 0 },
+      to: { x: 10, y: 0 },
+      durationMs: Number.NaN,
+      steps: Number.POSITIVE_INFINITY,
+    });
+    expect(rNan.steps).toBe(16);
+    expect(rNan.durationMs).toBe(200);
   });
 });
 

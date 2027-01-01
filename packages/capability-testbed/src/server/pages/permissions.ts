@@ -32,12 +32,22 @@ document.getElementById('geo').addEventListener('click', () => {
   );
 });
 document.getElementById('notif').addEventListener('click', async () => {
-  out.textContent = 'notif:' + (await Notification.requestPermission());
-  try { new Notification('hello from testbed'); } catch (e) { out.textContent += ' (ctor:' + e + ')'; }
+  try {
+    out.textContent = 'notif:' + (await Notification.requestPermission());
+    try { new Notification('hello from testbed'); } catch (e) { out.textContent += ' (ctor:' + e + ')'; }
+  } catch (e) {
+    out.textContent = 'notif-error:' + e;
+  }
 });
 document.getElementById('cam').addEventListener('click', async () => {
-  try { const s = await navigator.mediaDevices.getUserMedia({ video: true }); out.textContent = 'cam:' + s.getVideoTracks().length; }
-  catch (e) { out.textContent = 'cam-error:' + e.name; }
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video: true });
+    const count = s.getVideoTracks().length;
+    for (const t of s.getTracks()) t.stop();
+    out.textContent = 'cam:' + count;
+  } catch (e) {
+    out.textContent = 'cam-error:' + e.name;
+  }
 });
 document.getElementById('query').addEventListener('click', async () => {
   const names = ['geolocation', 'notifications', 'camera'];

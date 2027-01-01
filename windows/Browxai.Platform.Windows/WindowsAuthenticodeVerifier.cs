@@ -74,7 +74,12 @@ public static class WindowsAuthenticodeVerifier
     private const uint GenericRead = 0x80000000;
     private const uint FileShareRead = 0x00000001;
     private const uint OpenExisting = 3;
+    private const uint FileAttributeDirectory = 0x00000010;
     private const uint FileAttributeNormal = 0x00000080;
+    private const uint FileAttributeReparsePoint = 0x00000400;
+    private const uint FileFlagOpenReparsePoint = 0x00200000;
+    private const uint FileNameNormalized = 0x0;
+    private const uint VolumeNameDos = 0x0;
     private const uint FileBegin = 0;
 
     private const uint WtdUiNone = 2;
@@ -179,14 +184,15 @@ public static class WindowsAuthenticodeVerifier
                 unchecked((int)0x80004001));
         }
 
-        // Open ONCE with GENERIC_READ and FILE_SHARE_READ ONLY (blocks concurrent writers while verifying).
+        // Open ONCE with GENERIC_READ, FILE_SHARE_READ ONLY (blocks concurrent writers while verifying),
+        // and FILE_FLAG_OPEN_REPARSE_POINT so symlinks/reparse points cannot be traversed silently.
         using var fileHandle = CreateFileW(
             canonicalExecutablePath,
             GenericRead,
             FileShareRead,
             IntPtr.Zero,
             OpenExisting,
-            FileAttributeNormal,
+            FileAttributeNormal | FileFlagOpenReparsePoint,
             IntPtr.Zero);
 
         if (fileHandle.IsInvalid)
@@ -195,6 +201,29 @@ public static class WindowsAuthenticodeVerifier
                 AuthenticodeTrustOutcome.SignatureNotChecked,
                 DesktopAppSigner.SignatureNotChecked,
                 Marshal.GetHRForLastWin32Error());
+        }
+
+        // Verify the locked handle is a regular non-reparse file AND still resolves to canonicalExecutablePath.
+        if (!WindowsSecurityPrimitives.NativeMethods.GetFileInformationByHandle(
+                fileHandle.DangerousGetHandle(),
+                out var fileInfo)
+            || (fileInfo.dwFileAttributes & FileAttributeReparsePoint) != 0
+            || (fileInfo.dwFileAttributes & FileAttributeDirectory) != 0)
+        {
+            return new AuthenticodeVerificationResult(
+                AuthenticodeTrustOutcome.SignatureNotChecked,
+                DesktopAppSigner.SignatureNotChecked,
+                unchecked((int)0x80070005));
+        }
+
+        var expectedCanonical = OperatorChannelProtocol.CanonicalizeWindowsPath(canonicalExecutablePath)
+            ?? canonicalExecutablePath;
+        if (!HandleMatchesCanonicalPath(fileHandle, expectedCanonical))
+        {
+            return new AuthenticodeVerificationResult(
+                AuthenticodeTrustOutcome.SignatureNotChecked,
+                DesktopAppSigner.SignatureNotChecked,
+                unchecked((int)0x80070005));
         }
 
         onHandleLockedBeforeVerify?.Invoke(fileHandle);
@@ -217,6 +246,35 @@ public static class WindowsAuthenticodeVerifier
         {
             DisplayName = displayName,
         };
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool HandleMatchesCanonicalPath(SafeFileHandle fileHandle, string expectedCanonicalPath)
+    {
+        var required = GetFinalPathNameByHandleW(
+            fileHandle.DangerousGetHandle(),
+            null,
+            0,
+            FileNameNormalized | VolumeNameDos);
+        if (required == 0 || required > 32_768)
+        {
+            return false;
+        }
+        var buffer = new char[required];
+        var written = GetFinalPathNameByHandleW(
+            fileHandle.DangerousGetHandle(),
+            buffer,
+            (uint)buffer.Length,
+            FileNameNormalized | VolumeNameDos);
+        if (written == 0 || written >= buffer.Length)
+        {
+            return false;
+        }
+        var finalRaw = new string(buffer, 0, (int)written);
+        var normalized = WindowsPathResolver.NormalizeKernelFinalPath(finalRaw, traversedReparsePoint: false);
+        return normalized.Ok
+            && !string.IsNullOrEmpty(normalized.CanonicalPath)
+            && string.Equals(normalized.CanonicalPath, expectedCanonicalPath, StringComparison.OrdinalIgnoreCase);
     }
 
     [SupportedOSPlatform("windows")]
@@ -618,8 +676,15 @@ public static class WindowsAuthenticodeVerifier
             return null;
         }
 
+        var minCertSize = (uint)Marshal.SizeOf<CRYPT_PROVIDER_CERT>();
+        var cbCertStruct = unchecked((uint)Marshal.ReadInt32(provCertPtr));
+        if (cbCertStruct < minCertSize)
+        {
+            return null;
+        }
+
         var provCert = Marshal.PtrToStructure<CRYPT_PROVIDER_CERT>(provCertPtr);
-        if (provCert.pCert == IntPtr.Zero)
+        if (provCert.cbStruct < minCertSize || provCert.pCert == IntPtr.Zero)
         {
             return null;
         }
@@ -773,6 +838,13 @@ public static class WindowsAuthenticodeVerifier
         long liDistanceToMove,
         IntPtr lpNewFilePointer,
         uint dwMoveMethod);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern uint GetFinalPathNameByHandleW(
+        IntPtr hFile,
+        [Out] char[]? lpszFilePath,
+        uint cchFilePath,
+        uint dwFlags);
 
     [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true)]
     private static extern int WinVerifyTrust(IntPtr hwnd, ref Guid pgActionID, ref WINTRUST_DATA pWVTData);

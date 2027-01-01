@@ -55,9 +55,14 @@ export function sandboxRelaxHint(source: ChromiumSandboxSource | undefined): str
   );
 }
 
-const STRICTNESS: Record<ChromiumSandboxMode, number> = { off: 0, auto: 1, on: 2 };
+const STRICTNESS: ReadonlyMap<ChromiumSandboxMode, number> = new Map([
+  ["off", 0],
+  ["auto", 1],
+  ["on", 2],
+]);
 
-/** True when `mode` asks for less sandboxing than `floor`. */
+/** True when `mode` asks for less sandboxing than `floor`. Unknown modes fail closed. */
 export function sandboxBelow(mode: ChromiumSandboxMode, floor: ChromiumSandboxMode): boolean {
-  return STRICTNESS[mode] < STRICTNESS[floor];
+  if (!isChromiumSandboxMode(mode) || !isChromiumSandboxMode(floor)) return true;
+  return STRICTNESS.get(mode)! < STRICTNESS.get(floor)!;
 }

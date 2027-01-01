@@ -1,6 +1,7 @@
 // Trust tier: `kalebtec` follows the recorded install, never the name alone.
 
 import { describe, expect, it } from "vitest";
+import type { TrustTier } from "./manifest.js";
 import {
   clampDeclaredTrust,
   inferTrustFromInstallIdentity,
@@ -35,6 +36,12 @@ describe("isPlainRegistrySpec", () => {
     "@browxai/plugin-figmax",
     `${NAME}@`,
   ])("rejects %s", (spec) => expect(isPlainRegistrySpec(spec, NAME)).toBe(false));
+
+  it("rejects non-string specs", () => {
+    for (const bad of [undefined, null, 123, {}]) {
+      expect(isPlainRegistrySpec(bad as string, NAME)).toBe(false);
+    }
+  });
 });
 
 describe("isVerifiedFirstParty", () => {
@@ -57,9 +64,12 @@ describe("isVerifiedFirstParty", () => {
     expect(isVerifiedFirstParty(NAME, entry("file:/tmp/figma"), NAME)).toBe(false);
   });
 
-  it("refuses a lock entry without an integrity hash, or no entry at all", () => {
+  it("refuses a lock entry without a strong SRI integrity hash, or no entry at all", () => {
     expect(isVerifiedFirstParty(NAME, entry(NAME, null), NAME)).toBe(false);
     expect(isVerifiedFirstParty(NAME, entry(NAME, ""), NAME)).toBe(false);
+    expect(isVerifiedFirstParty(NAME, entry(NAME, "sha1-AAAA"), NAME)).toBe(false);
+    expect(isVerifiedFirstParty(NAME, entry(NAME, "md5-AAAA"), NAME)).toBe(false);
+    expect(isVerifiedFirstParty(NAME, entry(NAME, "not-a-hash"), NAME)).toBe(false);
     expect(isVerifiedFirstParty(NAME, undefined, NAME)).toBe(false);
   });
 
@@ -71,6 +81,18 @@ describe("isVerifiedFirstParty", () => {
     const other = { name: "browxai-plugin-x", source: "browxai-plugin-x", integrity: INTEGRITY };
     expect(isVerifiedFirstParty("browxai-plugin-x", other, "browxai-plugin-x")).toBe(false);
   });
+
+  it("refuses entries whose source is not a string", () => {
+    for (const bad of [undefined, null, 42, []]) {
+      expect(
+        isVerifiedFirstParty(
+          NAME,
+          { name: NAME, source: bad as unknown as string, integrity: INTEGRITY },
+          NAME,
+        ),
+      ).toBe(false);
+    }
+  });
 });
 
 describe("tier helpers", () => {
@@ -80,13 +102,17 @@ describe("tier helpers", () => {
     expect(inferTrustFromInstallIdentity(NAME, false)).toBe("community");
   });
 
-  it("drops a kalebtec claim the install does not support and keeps downgrades", () => {
+  it("drops a kalebtec claim the install does not support, drops unknown tiers, and keeps downgrades", () => {
     expect(clampDeclaredTrust("kalebtec", false)).toEqual({
       trust: undefined,
       rejected: "kalebtec",
     });
     expect(clampDeclaredTrust("kalebtec", true)).toEqual({ trust: "kalebtec" });
     expect(clampDeclaredTrust("community", false)).toEqual({ trust: "community" });
+    expect(clampDeclaredTrust("admin" as unknown as TrustTier, true)).toEqual({
+      trust: undefined,
+      rejected: "admin",
+    });
     expect(clampDeclaredTrust(undefined, false)).toEqual({ trust: undefined });
   });
 });

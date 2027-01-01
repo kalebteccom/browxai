@@ -23,10 +23,10 @@
 export const HUMAN_WORLD = "browxai";
 
 const STUB_HINT =
-  `[browxai] window.__browx in the page is display-only and does not answer anything. ` +
-  `In DevTools, switch the console context dropdown from "top" to the "${HUMAN_WORLD}-…" ` +
-  `context named in browxai's prompt, then call __browx.proceed() / confirm(true|false) / ` +
-  `choose(idx) / input(text) there, or abort(reason) to cancel the prompt.`;
+  `[browxai] window.__browx in the page is display-only. ` +
+  `In DevTools, switch the console context dropdown to the "${HUMAN_WORLD}-…" context named in ` +
+  `browxai's prompt, then call __browx.proceed(ticket) / confirm(true|false, ticket) / ` +
+  `choose(idx, ticket) / input(text, ticket), or abort(reason, ticket) to cancel.`;
 
 export const BROWX_PAGE_STUB = `(() => {
   if (window.__browx) return;

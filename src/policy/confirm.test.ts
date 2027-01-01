@@ -396,6 +396,43 @@ describe("confirmLanding", () => {
     );
     expect(decision.ok).toBe(true);
   });
+
+  it("does not treat two opaque or unparseable origins as matching", async () => {
+    const restricted = ctx({
+      isByob: false,
+      policy: resolveOriginPolicy({ BROWX_ALLOWED_ORIGINS: "https://on.example" }),
+    });
+    for (const [req, landed] of [
+      ["data:text/html,a", "data:text/html,b"],
+      ["file:///tmp/a.html", "file:///tmp/b.html"],
+      ["not-a-url-a", "not-a-url-b"],
+    ] as const) {
+      const decision = await confirmLanding(req, landed, restricted);
+      expect(decision.ok).toBe(false);
+      expect(decision.reason).toContain("no human channel");
+    }
+  });
+
+  it("unwraps blob URLs to the inner origin when checking landing", async () => {
+    const restricted = ctx({
+      isByob: false,
+      policy: resolveOriginPolicy({ BROWX_ALLOWED_ORIGINS: "https://on.example" }),
+    });
+    const same = await confirmLanding(
+      "https://on.example/page",
+      "blob:https://on.example/uuid-1",
+      restricted,
+    );
+    expect(same).toEqual({ ok: true, reason: "landed on requested origin", asked: false });
+
+    const cross = await confirmLanding(
+      "blob:https://on.example/uuid-1",
+      "blob:https://evil.example/uuid-2",
+      restricted,
+    );
+    expect(cross.ok).toBe(false);
+    expect(cross.reason).toContain("no human channel");
+  });
 });
 
 describe("confirm log lines: URL redaction and the log mask", () => {
@@ -889,5 +926,61 @@ describe("confirm hooks — non-interactive MCP host and cancel signal", () => {
     expect(d.asked).toBe(true);
     expect(d.reason).toContain(HUMAN_CANCELLED);
     expect(d.reason).not.toContain("timed out");
+  });
+
+  it("threads AbortSignal through native device, desktop, and secret confirm hooks", async () => {
+    const { bridge, awaitSignal } = mockBridge();
+    const ac = new AbortController();
+    const nativeHooks = new Set([
+      "native_device_app",
+      "native_desktop_app",
+      "native_secret_type",
+    ] as const);
+
+    await confirmNativeDeviceApp(
+      "app_launch",
+      "com.bank.app",
+      "off allowlist",
+      ctx({ hooks: nativeHooks, bridge, isByob: false }),
+      ac.signal,
+    );
+    await confirmNativeDesktopApp(
+      "desktop_app_launch",
+      "com.example.mail",
+      "off allowlist",
+      ctx({ hooks: nativeHooks, bridge, isByob: false }),
+      {},
+      ac.signal,
+    );
+    await confirmNativeSecretType(
+      { alias: "<PW>", appId: "com.acme.app", field: "e1", physical: true },
+      ctx({ hooks: nativeHooks, bridge, isByob: false }),
+      ac.signal,
+    );
+
+    expect(awaitSignal).toHaveBeenCalledTimes(3);
+    for (const call of awaitSignal.mock.calls as unknown[][]) {
+      expect(call[4]).toEqual({ signal: ac.signal });
+    }
+  });
+
+  it("refuses and stores no grant if AbortSignal fires before awaitSignal resolves", async () => {
+    const ac = new AbortController();
+    const approvals = new ApprovalStore();
+    const { bridge } = mockBridge({
+      awaitSignal: vi.fn(async () => {
+        ac.abort();
+        return {
+          name: "respond",
+          data: { value: true },
+          grant: { scope: "workspace", ttlSeconds: 600 },
+        };
+      }),
+    });
+    const d = await confirmByobAction("click", ctx({ bridge, approvals }), ac.signal);
+    expect(d.ok).toBe(false);
+    expect(d.asked).toBe(true);
+    expect(d.reason).toContain(HUMAN_CANCELLED);
+    expect(approvals.list()).toHaveLength(0);
   });
 });

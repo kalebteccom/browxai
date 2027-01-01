@@ -27,6 +27,8 @@ const NOT_OFFERED_CAPS = new Set([
 ]);
 const RETIRED_CAPS = new Set(["unstable"]);
 const STRICT_WHOLE_INT_RE = /^\d+$/;
+/** Matches MAX_CONFIG_FILE_BYTES (8 MiB) to refuse oversized JSON payloads before parsing. */
+const MAX_SETTINGS_DOC_BYTES = 8 * 1024 * 1024;
 
 export interface SettingsPortabilityOptions {
   configReadOnly?: boolean;
@@ -212,6 +214,12 @@ export function parseAndValidateText(
     isHighReachDesktopApp?: (id: string) => boolean;
   },
 ): { ok: true; doc: CanonicalDoc } | PortabilityRefusal {
+  if (
+    text.length > MAX_SETTINGS_DOC_BYTES ||
+    Buffer.byteLength(text, "utf8") > MAX_SETTINGS_DOC_BYTES
+  ) {
+    return { ok: false, code: "too-large" };
+  }
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -272,6 +280,7 @@ export function parseAndValidateText(
   }
   const gateCheck = evaluateSettingsTextGate(registry, null, text, {
     isHighReachDesktopApp: opts.isHighReachDesktopApp,
+    platform: opts.platform,
   });
   if (gateCheck.invalidCode !== null) return { ok: false, code: gateCheck.invalidCode };
   return { ok: true, doc: extractValidatedDoc(raw) };
@@ -347,10 +356,12 @@ export function evaluateCandidate(
   currentFileText: string | null,
   candidate: CanonicalDoc,
   isHighReachDesktopApp?: (bundleId: string) => boolean,
+  platform?: NodeJS.Platform,
 ): PortabilityGateOutcome | PortabilityRefusal {
   const candidateJson = serializeCanonicalV2(candidate);
   const decision = evaluateSettingsTextGate(registry, currentFileText, candidateJson, {
     isHighReachDesktopApp,
+    platform,
   });
   if (decision.invalidCode !== null) return { ok: false, code: decision.invalidCode };
   return {

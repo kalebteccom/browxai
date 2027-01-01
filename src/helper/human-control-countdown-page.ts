@@ -39,7 +39,7 @@ export const HUMAN_CONTROL_COUNTDOWN_FN = function (): HumanControlCountdown {
     if (!st.status) return;
     const left = Math.max(0, Math.ceil((st.until - performance.now()) / 1000));
     const line = st.text.replace("{seconds}", String(left));
-    const next = st.note ? `${line}. ${st.note}` : line;
+    const next = st.note ? `${line.replace(/\.$/, "")}. ${st.note}` : line;
     // The status is a live region: writing the same words again would have a
     // screen reader repeat them on every tick.
     if (st.status.textContent !== next) st.status.textContent = next;
@@ -55,7 +55,7 @@ export const HUMAN_CONTROL_COUNTDOWN_FN = function (): HumanControlCountdown {
       st.until = performance.now() + ms;
       if (st.button) st.button.hidden = false;
       render();
-      st.timer = window.setInterval(render, 200);
+      if (Math.ceil(ms / 1000) > 0) st.timer = window.setInterval(render, 200);
     },
     note(text) {
       if (!st.status) return false;

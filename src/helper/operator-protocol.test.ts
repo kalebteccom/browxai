@@ -4,14 +4,25 @@ import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  MAX_FRAME_BYTES,
+  OPERATOR_PROTOCOL_VERSION,
   checkAnswer,
   checkOperatorSocket,
   handshakeProof,
+  isInvalidRemember,
   proofMatches,
   takeOperatorEnv,
   type AnswerRules,
 } from "./operator-protocol.js";
-import { requestFrame } from "./operator-frames.js";
+import { cut, dedupeKey, requestFrame } from "./operator-frames.js";
+import {
+  consumeOperatorChunk,
+  encodeOperatorFrame,
+  verifyWelcomeAndBuildAuth,
+} from "./operator-channel-helpers.js";
+import { abortReason } from "./abort-reason.js";
+import { notificationPrompt, permissionPrompt } from "./operator-prompts.js";
+import { openOperatorTransport } from "./operator-dial.js";
 
 describe("takeOperatorEnv", () => {
   it.each([
@@ -382,4 +393,239 @@ describe("rememberable requests and remember answer validation (RFC 0025 section
       });
     }
   });
+
+  it("isInvalidRemember isolates remember failures from grant/value/decision errors", () => {
+    const bothRules: AnswerRules = {
+      answers: ["approve", "deny"],
+      grantable: "navigate_off_allowlist",
+      rememberable: true,
+    };
+    expect(isInvalidRemember(rememberableRules, { decision: "approve", remember: "bogus" })).toBe(
+      true,
+    );
+    expect(isInvalidRemember(rememberableRules, { decision: "deny", remember: "saved" })).toBe(
+      true,
+    );
+    expect(isInvalidRemember(plainRules, { decision: "approve", remember: "saved" })).toBe(true);
+    // Valid remember paired with invalid grant or grant-not-allowed must NOT trigger deny.
+    expect(
+      isInvalidRemember(bothRules, {
+        decision: "approve",
+        remember: "saved",
+        grant: { scope: "global", ttlSeconds: 60 },
+      }),
+    ).toBe(false);
+    expect(
+      isInvalidRemember(rememberableRules, {
+        decision: "approve",
+        remember: "saved",
+        grant: { scope: "session", ttlSeconds: 60 },
+      }),
+    ).toBe(false);
+    // Invalid value or unknown decision paired with remember must NOT trigger deny.
+    expect(
+      isInvalidRemember(rememberableRules, {
+        decision: "approve",
+        value: true,
+        remember: "bogus",
+      }),
+    ).toBe(false);
+    expect(isInvalidRemember(rememberableRules, { decision: "done", remember: "bogus" })).toBe(
+      false,
+    );
+  });
+
+  it("normalizes -0 to +0 for choose answers", () => {
+    const got = checkAnswer(
+      { answers: ["done", "abort"], humanKind: "choose", choiceCount: 2 },
+      {
+        decision: "done",
+        value: -0,
+      },
+    );
+    expect(got.ok).toBe(true);
+    if (got.ok) expect(Object.is(got.value, 0)).toBe(true);
+  });
+});
+
+describe("hardened framing, prompts, dedupe, abortReason, and dial teardown", () => {
+  it("cut() never splits UTF-16 surrogate pairs", () => {
+    const s = "ab😀cd"; // indices: 0='a', 1='b', 2..3='😀', 4='c', 5='d'
+    const res = cut(s, 4); // end would be 3 (inside surrogate pair), must step back to 2
+    expect(res).toBe("ab…");
+    expect(res).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+  });
+
+  it("dedupeKey() hashes un-truncated session and summary identity", () => {
+    const mkAsk = (session: string, summary: string) => ({
+      session,
+      timeoutMs: 1_000,
+      mask: <T>(v: T): T => v,
+      prompt: {
+        kind: "approval" as const,
+        scope: "notification",
+        tool: "notification_construct",
+        summary,
+      },
+    });
+    const prefix = "a".repeat(1_200);
+    const a1 = mkAsk("s", `${prefix}-one`);
+    const a2 = mkAsk("s", `${prefix}-two`);
+    const f1 = requestFrame("r1", a1, 0).frame;
+    const f2 = requestFrame("r2", a2, 0).frame;
+    expect(f1.summary).toBe(f2.summary);
+    const k1 = dedupeKey("page", f1, a1);
+    const k2 = dedupeKey("page", f2, a2);
+    expect(k1).toMatch(/^[0-9a-f]{64}$/);
+    expect(k2).toMatch(/^[0-9a-f]{64}$/);
+    expect(k1).not.toBe(k2);
+
+    const sPrefix = "s".repeat(200);
+    const sa1 = mkAsk(`${sPrefix}-1`, "same");
+    const sa2 = mkAsk(`${sPrefix}-2`, "same");
+    expect(dedupeKey("page", requestFrame("r1", sa1, 0).frame, sa1)).not.toBe(
+      dedupeKey("page", requestFrame("r2", sa2, 0).frame, sa2),
+    );
+    expect(dedupeKey("hook", f1, a1)).toBeNull();
+    expect(dedupeKey("human", f1, a1)).toBeNull();
+  });
+
+  it("requestFrame() guards non-finite/non-positive timeoutMs and expiryDays", () => {
+    const { frame } = requestFrame(
+      "req_guard",
+      {
+        session: "s",
+        timeoutMs: Number.NaN,
+        mask: (v) => v,
+        prompt: {
+          kind: "approval",
+          scope: "native_desktop_app",
+          tool: "open_session",
+          summary: "open app",
+          rememberable: true,
+          expiryDays: Number.POSITIVE_INFINITY,
+        },
+      },
+      1_000,
+    );
+    expect(frame.expiresAt).toBe(1_000);
+    expect(frame.expiryDays).toBeUndefined();
+  });
+
+  it("abortReason() strips invisible/bidi/tag controls and keeps surrogates intact", () => {
+    const injected =
+      "ok\u00ad\u061c\u200b\u200c\u200d\u200e\u200f\u202e\u2060\u2064\u2066\u2069\ufeff\u{e0041}\u{e007f}go";
+    expect(abortReason(injected)).toBe("ok go");
+    const longEmoji = "a".repeat(199) + "😀b";
+    const cutReason = abortReason(longEmoji);
+    expect(cutReason.length).toBeLessThanOrEqual(200);
+    expect(cutReason).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+    expect(abortReason("a".repeat(199) + " b")).toBe("a".repeat(199));
+  });
+
+  it("permissionPrompt and notificationPrompt preserve long origins, suffixes, and strip controls", () => {
+    const origin220 = `https://${"sub.".repeat(50)}example.com:8443`;
+    expect(origin220.length).toBeGreaterThan(200);
+    expect(origin220.length).toBeLessThan(300);
+    expect(permissionPrompt("camera", origin220)).toMatchObject({
+      summary: `grant ${origin220} the camera permission`,
+    });
+    expect(notificationPrompt({ title: "Hi", origin: origin220 })).toMatchObject({
+      summary: `from ${origin220}, show a notification titled "Hi"`,
+    });
+
+    const origin340 = `https://${"x".repeat(320)}.example.net:9443`;
+    const pLong = permissionPrompt("mic", origin340);
+    expect(pLong.kind === "approval" && pLong.summary).toContain("…");
+    expect(pLong.kind === "approval" && pLong.summary).toContain(".example.net:9443");
+    const nLong = notificationPrompt({ title: "t\u202e\u{e0058}x", origin: origin340 });
+    expect(nLong.kind === "approval" && nLong.summary).toContain(".example.net:9443");
+    expect(nLong.kind === "approval" && nLong.summary).not.toContain("\u202e");
+    expect(nLong.kind === "approval" && nLong.summary).not.toContain("\u{e0058}");
+
+    expect(permissionPrompt("camera", "")).toMatchObject({
+      summary: "grant the page the camera permission",
+    });
+    expect(notificationPrompt({ title: "Hi", origin: "" })).toMatchObject({
+      summary: 'from the page, show a notification titled "Hi"',
+    });
+  });
+
+  it("consumeOperatorChunk enforces UTF-8 byte limits and multi-line cursor parsing", () => {
+    const state = { buf: "" };
+    const lines: string[] = [];
+    // 22_000 * 3 bytes = 66_000 bytes > 65_536 even though string length is 22_000.
+    const multiByte = "中".repeat(22_000);
+    expect(
+      consumeOperatorChunk(state, multiByte, (l) => {
+        lines.push(l);
+        return true;
+      }),
+    ).toBe("overflow");
+    expect(state.buf).toBe("");
+    expect(lines).toEqual([]);
+
+    const state2 = { buf: "a" };
+    expect(
+      consumeOperatorChunk(state2, `b\ncd\ne`, (l) => {
+        lines.push(l);
+        return true;
+      }),
+    ).toBe("ok");
+    expect(lines).toEqual(["ab", "cd"]);
+    expect(state2.buf).toBe("e");
+  });
+
+  it("encodeOperatorFrame locks protocol version and accounts for trailing newline", () => {
+    const wire = encodeOperatorFrame({ v: 99, type: "ping" });
+    expect(wire).not.toBeNull();
+    expect(JSON.parse(wire!)).toEqual({ v: OPERATOR_PROTOCOL_VERSION, type: "ping" });
+    const overhead = Buffer.byteLength(
+      JSON.stringify({ v: OPERATOR_PROTOCOL_VERSION, x: "" }),
+      "utf8",
+    );
+    const exactMax = "a".repeat(MAX_FRAME_BYTES - overhead - 1);
+    expect(encodeOperatorFrame({ x: exactMax })).not.toBeNull();
+    expect(encodeOperatorFrame({ x: exactMax + "a" })).toBeNull();
+  });
+
+  it("verifyWelcomeAndBuildAuth rejects empty and control-char nonces", () => {
+    const token = "t".repeat(32);
+    for (const nonce of ["", "abc\ndef", "abc\x00def", "abc\x7fdef"]) {
+      expect(verifyWelcomeAndBuildAuth(token, "aa", { type: "welcome", nonce })).toEqual({
+        kind: "malformed",
+      });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "openOperatorTransport destroys a stream safely without throwing when closed mid-dial",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "bx-dial-"));
+      chmodSync(dir, 0o700);
+      const sockPath = join(dir, "d.sock");
+      const srv = createServer();
+      await new Promise<void>((r) => srv.listen(sockPath, r));
+      chmodSync(sockPath, 0o600);
+      let connected = false;
+      let failed = false;
+      try {
+        openOperatorTransport(sockPath, undefined, {
+          isClosed: () => true,
+          onConnected: () => {
+            connected = true;
+          },
+          onDialFailed: () => {
+            failed = true;
+          },
+        });
+        await new Promise((r) => setTimeout(r, 40));
+        expect(connected).toBe(false);
+        expect(failed).toBe(false);
+      } finally {
+        await new Promise<void>((r) => srv.close(() => r()));
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

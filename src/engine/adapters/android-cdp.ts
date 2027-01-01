@@ -17,13 +17,17 @@
 //     idempotently on teardown, mid-start failure, or close-during-start abort.
 //   - Physical serials and `host:port` endpoints are never echoed in errors.
 
+import { randomUUID } from "node:crypto";
 import type { Browser } from "playwright-core";
+import { ATTACH_TARGET_CALL_TIMEOUT_MS } from "../../session/attach-pool.js";
+import { teardownCall, withDeadline } from "../../util/deadline.js";
 import { resolveBrowserType } from "../select.js";
 import { capabilitiesFor } from "../capabilities.js";
 import type { EngineCapabilities, EngineKind } from "../types.js";
 import {
   AdbNotInstalledError,
   CHROME_ANDROID_SOCKET,
+  ChromeSocketUnreachableError,
   defaultAdbRunner,
   defaultFetcher,
   pickFreePort,
@@ -38,6 +42,7 @@ import {
 } from "./adb.js";
 import { firstAdbErrorLine, maskTransportText } from "./android-app/adb-commands.js";
 import type { AndroidDeviceClass } from "./android-app/device-config.js";
+import { NativeDeviceError } from "./android-app/device-error.js";
 import type { AndroidDeviceLeaseTable } from "./android-app/device-leases.js";
 import {
   assertPhysicalAndroidCdpGuards,
@@ -101,9 +106,72 @@ function sanitizeAttachError(err: unknown, serial: string, deviceClass: AndroidD
   const raw = err instanceof Error ? err.message : String(err);
   const masked = maskTransportText(raw, serial);
   if (err instanceof Error && masked === err.message) return err;
+  if (err instanceof NativeDeviceError) {
+    const prefix = `${err.code}: `;
+    const detail = masked.startsWith(prefix) ? masked.slice(prefix.length) : masked;
+    return new NativeDeviceError(err.code, detail);
+  }
+  if (err instanceof ChromeSocketUnreachableError) {
+    const wrapped = new Error(masked);
+    Object.setPrototypeOf(wrapped, ChromeSocketUnreachableError.prototype);
+    wrapped.name = err.name;
+    return wrapped;
+  }
   const wrapped = new Error(masked);
   if (err instanceof Error) wrapped.name = err.name;
   return wrapped;
+}
+
+function isAmbiguousForwardFailure(err: unknown): boolean {
+  const code = err instanceof Error ? (err as { code?: string }).code : undefined;
+  if (code === "ETIMEDOUT") return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /timed ?out|timeout|aborted|ETIMEDOUT|ECONNRESET|closed|ambiguous/i.test(msg);
+}
+
+async function connectOverCdpWithBounds(
+  connectOverCdp: (wsUrl: string) => Promise<Browser>,
+  wsUrl: string,
+  signal?: AbortSignal,
+): Promise<Browser> {
+  throwIfAborted(signal);
+  const connecting = connectOverCdp(wsUrl);
+  let settled = false;
+  const onLate = (late: Browser): void => {
+    if (!settled) void teardownCall(Promise.resolve().then(() => late.close()));
+  };
+
+  let abortListener: (() => void) | undefined;
+  const abortPromise = signal
+    ? new Promise<never>((_, reject) => {
+        abortListener = () => {
+          reject(new Error("android-attach-aborted: session was closed while attaching over adb."));
+        };
+        if (signal.aborted) {
+          abortListener();
+        } else {
+          signal.addEventListener("abort", abortListener, { once: true });
+        }
+      })
+    : undefined;
+
+  try {
+    const raceTarget = abortPromise ? Promise.race([connecting, abortPromise]) : connecting;
+    const browser = await withDeadline(
+      raceTarget,
+      ATTACH_TARGET_CALL_TIMEOUT_MS,
+      "android-cdp-connect",
+    );
+    settled = true;
+    return browser;
+  } catch (err) {
+    void connecting.then(onLate, () => undefined);
+    throw err;
+  } finally {
+    if (signal && abortListener) {
+      signal.removeEventListener("abort", abortListener);
+    }
+  }
 }
 
 async function runMaskedDevicesAdb(runAdb: AdbRunner): Promise<string> {
@@ -163,7 +231,7 @@ export class AndroidCdpAdapter {
     const rawReleaseLease = opts.leaseTable
       ? opts.leaseTable.acquire({
           serial,
-          sessionId: opts.sessionId ?? "android-cdp",
+          sessionId: opts.sessionId ?? `android-cdp-${randomUUID()}`,
           kind: "cdp",
           ...(mode.kind === "webview" ? { appId: mode.appId, isWebView: true } : {}),
         })
@@ -179,6 +247,7 @@ export class AndroidCdpAdapter {
 
     let removeForward: (() => Promise<void>) | undefined;
     let browser: Browser | undefined;
+    let onDisconnected: (() => void) | undefined;
 
     try {
       if (deviceClass === "device") {
@@ -198,6 +267,9 @@ export class AndroidCdpAdapter {
       try {
         await runSanitizedAdb(this.runAdb, forwardArgs(localPort, serial, socket), serial);
       } catch (err) {
+        if (opts.signal?.aborted || isAmbiguousForwardFailure(err)) {
+          await this.runAdb(forwardRemoveArgs(localPort, serial)).catch(() => undefined);
+        }
         if (deviceClass === "device") {
           throw new Error(`adb-forward-failed: ${firstAdbErrorLine(err, serial)}`);
         }
@@ -206,6 +278,10 @@ export class AndroidCdpAdapter {
 
       let removePromise: Promise<void> | undefined;
       removeForward = (): Promise<void> => {
+        if (browser && onDisconnected) {
+          browser.off?.("disconnected", onDisconnected);
+          onDisconnected = undefined;
+        }
         removePromise ??= this.runAdb(forwardRemoveArgs(localPort, serial))
           .then(() => undefined)
           .catch(() => undefined);
@@ -218,8 +294,14 @@ export class AndroidCdpAdapter {
       throwIfAborted(opts.signal);
 
       const wsUrl = extractWsUrl(versionBody, localPort);
-      browser = await this.connectOverCdp(wsUrl);
+      browser = await connectOverCdpWithBounds(this.connectOverCdp, wsUrl, opts.signal);
       throwIfAborted(opts.signal);
+
+      const cleanupOnDisconnect = removeForward;
+      onDisconnected = () => {
+        void cleanupOnDisconnect().finally(() => releaseLease());
+      };
+      browser.once?.("disconnected", onDisconnected);
 
       return {
         browser,
@@ -233,7 +315,7 @@ export class AndroidCdpAdapter {
         releaseLease,
       };
     } catch (err) {
-      if (browser) await browser.close().catch(() => undefined);
+      if (browser) await teardownCall(browser.close());
       if (removeForward) await removeForward();
       await releaseLease();
       throw sanitizeAttachError(err, serial, deviceClass);

@@ -32,6 +32,7 @@ import { registerCaptureReportMarksTools } from "./capture-report-marks-tools.js
 import { registerInputTools } from "./input-tools.js";
 import { registerSessionLifecycleTools } from "./session-lifecycle-tools.js";
 import { registerLiveEmulationTools } from "./live-emulation-tools.js";
+import { registerDeviceEmulationTools } from "./device-emulation-tools.js";
 import { registerDeepDeterminismTools } from "./deep-determinism-tools.js";
 import { registerExtensionsTools } from "./extensions-tools.js";
 import { registerSecretsCaptchaTools } from "./secrets-captcha-tools.js";
@@ -690,16 +691,35 @@ describe("session lifecycle tools", () => {
 });
 
 describe("live emulation tools", () => {
+  const emulationHostExtra = {
+    subInterfaceGate: () => null,
+    emulationFor: () => ({
+      setGeolocation: async () => {
+        throw new Error(NO_PAGE);
+      },
+      setColorScheme: async () => {
+        throw new Error(NO_PAGE);
+      },
+      setReducedMotion: async () => {
+        throw new Error(NO_PAGE);
+      },
+    }),
+  };
+
   // The emulation failure envelope carries a literal `tokensEstimate: 0`.
   it.each([
     ["set_locale", { locale: "fr-FR" }, NO_PAGE],
     ["set_timezone", { timezoneId: "Europe/Madrid" }, NO_CDP],
+    ["set_geolocation", { latitude: 1, longitude: 2 }, NO_PAGE],
+    ["set_color_scheme", { scheme: "dark" }, NO_PAGE],
+    ["set_reduced_motion", { on: true }, NO_PAGE],
     ["set_user_agent", { userAgent: "x" }, NO_CDP],
     ["grant_permissions", { permissions: ["geolocation"] }, NO_PAGE],
+    ["tab_visibility", { state: "background" }, NO_PAGE],
   ] as Array<[string, Body, string | RegExp]>)(
     "%s renders a thrown error with the action and a zero estimate",
     async (tool, args, message) => {
-      const h = handlersOf(registerLiveEmulationTools, noBrowser);
+      const h = handlersOf(registerLiveEmulationTools, noBrowser, emulationHostExtra);
       const text = textOf(await h[tool]!(args));
       const body = JSON.parse(text) as Body;
       expect(Object.keys(body)).toEqual(["ok", "action", "error", "tokensEstimate"]);
@@ -707,6 +727,47 @@ describe("live emulation tools", () => {
       expect(body).toMatchObject({ ok: false, action: { type: tool }, tokensEstimate: 0 });
       if (typeof message === "string") expect(body.error).toBe(message);
       else expect(body.error).toMatch(message);
+    },
+  );
+});
+
+describe("device emulation tools", () => {
+  it.each([
+    ["emulate_bluetooth", "bluetooth"],
+    ["emulate_usb", "usb"],
+    ["emulate_hid", "hid"],
+  ] as const)("%s renders its result with a trailing estimate", async (tool, api) => {
+    const entry = {
+      ...noBrowser,
+      webDeviceEmulation: {
+        set: (a: string, devices: unknown[]) => ({
+          devices: devices.map((d) => ({ api: a, ...((d as object) ?? {}) })),
+        }),
+      },
+    };
+    const h = handlersOf(registerDeviceEmulationTools, entry, {
+      subInterfaceGate: () => null,
+    });
+    const body = estimated(await h[tool]!({ devices: [] }));
+    expect(Object.keys(body)).toEqual(["ok", "session", "api", "catalog"]);
+    expect(body).toEqual({ ok: true, session: "s1", api, catalog: { devices: [] } });
+  });
+
+  it.each(["emulate_bluetooth", "emulate_usb", "emulate_hid"] as const)(
+    "%s renders a thrown error bare",
+    async (tool) => {
+      const entry = {
+        ...noBrowser,
+        webDeviceEmulation: {
+          set: () => {
+            throw new Error("boom");
+          },
+        },
+      };
+      const h = handlersOf(registerDeviceEmulationTools, entry, {
+        subInterfaceGate: () => null,
+      });
+      bareError(await h[tool]!({ devices: [] }), "boom");
     },
   );
 });

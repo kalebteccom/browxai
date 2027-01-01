@@ -8,7 +8,7 @@
 //   https://github.com/lirantal/lockfile-lint/issues/203
 //
 // Until upstream lands pnpm support, this script is the equivalent gate.
-// Mirrors the .lockfile-lintrc.json policy:
+// Enforces the repository's lockfile security policy:
 //   - allowed-hosts: [npm]               → tarball/git URLs must be on the
 //                                          npm registry
 //   - allowed-schemes: ["https:"]        → every URL must be https

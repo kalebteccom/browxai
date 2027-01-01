@@ -3,6 +3,7 @@ import {
   redactUrlForLog,
   sanitizeUrl,
   sanitizeUrlsInText,
+  sanitizeUrlsInTextWithSafeEnd,
   patterniseSegment,
 } from "./url-sanitizer.js";
 
@@ -39,10 +40,13 @@ describe("sanitizeUrl — credential/identity redaction", () => {
       ],
     ],
     [
-      "collapses opaque blob:/data: urls to just the scheme",
+      "collapses opaque blob:/data:/filesystem:/view-source:/javascript: urls to just the scheme",
       [
         ["blob:https://example.com/9f1c-uuid-here", "blob:…"],
         ["data:text/html;base64,SGVsbG8=", "data:…"],
+        ["filesystem:https://example.com/temporary/file.txt?token=abc", "filesystem:…"],
+        ["view-source:https://example.com/page?token=abc", "view-source:…"],
+        ["javascript:fetch('https://example.com/?token=abc')", "javascript:…"],
       ],
     ],
     ["returns non-URL input unchanged", [["not a url", "not a url"]]],
@@ -116,12 +120,83 @@ describe("sanitizeUrlsInText — url substrings inside free text", () => {
       "https://a.example.com/f(1)/https://?…",
     ],
     [
+      "redacts a URL preceded by an underscore",
+      "prefix_https://b.example.com/?k=SEKRET99",
+      "prefix_https://b.example.com/?…",
+    ],
+    [
       "redacts a URL joined to one on an IPv6 host",
       `http://[::1]/x,https://${["user", "SEKRET99"].join(":")}@b.example.com/users/12345`,
       "http://[::1]/x,https://b.example.com/users/:id",
     ],
+    [
+      "strips userinfo from an unparseable URL with an invalid port (no query)",
+      `GET https://${["user", "SEKRET99"].join(":")}@example.com:99999/path failed`,
+      "GET https://example.com:99999/path failed",
+    ],
+    [
+      "strips userinfo and query from an unparseable URL with an invalid port",
+      `GET https://${["user", "SEKRET99"].join(":")}@example.com:99999/path?token=abc failed`,
+      "GET https://example.com:99999/path?… failed",
+    ],
+    [
+      "strips userinfo from an unparseable IPv6 host with and without query",
+      `see (http://${["user", "SEKRET99"].join(":")}@[::1:xyz]) and http://${["user", "SEKRET99"].join(":")}@[::1:xyz]/?k=v`,
+      "see (http://[::1:xyz]) and http://[::1:xyz]/?…",
+    ],
+    [
+      "strips everything up to the last @ in an unparseable authority",
+      `GET https://${["user", "p@ss"].join(":")}@example.com:99999/path failed`,
+      "GET https://example.com:99999/path failed",
+    ],
+    [
+      "keeps @ in the path or query marker of an unparseable URL",
+      "https://example.com:99999/users/@alice and https://example.com:99999?email=a@b.com",
+      "https://example.com:99999/users/@alice and https://example.com:99999?…",
+    ],
+    [
+      "preserves a trailing JSON-escaping backslash after a URL query",
+      '{"msg":"GET https://example.com/a?b=1\\" failed"}',
+      '{"msg":"GET https://example.com/a?…\\" failed"}',
+    ],
+    [
+      "preserves a trailing JSON-escaping backslash after a URL fragment",
+      '{"msg":"GET https://example.com/a#frag\\" failed"}',
+      '{"msg":"GET https://example.com/a#…\\" failed"}',
+    ],
+    [
+      "preserves a trailing JSON-escaping backslash after a plain or bracketed URL",
+      '{"u":"\\"https://example.com/a\\"","q":"https://example.com/a?f[0]=1\\""}',
+      '{"u":"\\"https://example.com/a\\"","q":"https://example.com/a?…\\""}',
+    ],
+    [
+      "preserves a trailing JSON-escaping backslash after closing parens",
+      '{"a":"https://example.com/a(1)\\"","b":"https://example.com/a(1)?b=2).\\""}',
+      '{"a":"https://example.com/a(1)\\"","b":"https://example.com/a(1)?…).\\""}',
+    ],
+    [
+      "preserves only the escaping backslash on odd runs and leaves even runs valid JSON",
+      '{"odd":"https://example.com/a?b=1\\\\\\"","even":"https://example.com/a?b=1\\\\"}',
+      '{"odd":"https://example.com/a?…\\"","even":"https://example.com/a?…"}',
+    ],
   ])("sanitizeUrlsInText: %s", (_label, input, expected) => {
     expect(sanitizeUrlsInText(input)).toBe(expected);
+  });
+
+  it("keeps sanitizeUrlsInTextWithSafeEnd aligned when preserving JSON escapes", () => {
+    const input = '{"msg":"GET https://example.com/a?b=1\\" failed"}';
+    const full = sanitizeUrlsInTextWithSafeEnd(input, input.length);
+    expect(full.text).toBe('{"msg":"GET https://example.com/a?…\\" failed"}');
+    expect(full.safeEnd).toBe(full.text.length);
+    // Boundary landing inside the trailing escaping backslash stays strictly before the URL.
+    const escIdx = input.indexOf('\\"');
+    const cut = sanitizeUrlsInTextWithSafeEnd(input, escIdx);
+    expect(cut.text).toBe(full.text);
+    expect(cut.safeEnd).toBe(input.indexOf("https://"));
+    // Boundary landing right after the trailing escaping backslash stays right before `"`.
+    const afterEsc = sanitizeUrlsInTextWithSafeEnd(input, escIdx + 1);
+    expect(afterEsc.text).toBe(full.text);
+    expect(afterEsc.safeEnd).toBe(full.text.indexOf('\\"') + 1);
   });
 });
 

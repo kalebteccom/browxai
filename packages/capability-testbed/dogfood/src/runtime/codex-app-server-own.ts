@@ -6,7 +6,14 @@ import {
   type CodexEvent,
   type RpcFrame,
 } from "./codex-events.js";
-import type { CodexApprovalPolicy, CodexEffort, CodexSandbox } from "../config.js";
+import {
+  DEFAULT_BROWXAI_SERVER_NAMES,
+  type CodexApprovalPolicy,
+  type CodexEffort,
+  type CodexSandbox,
+} from "../config.js";
+
+export { DEFAULT_BROWXAI_SERVER_NAMES };
 
 export interface CodexChild {
   readonly stdin: Writable;
@@ -36,13 +43,16 @@ export interface CodexOwnOptions {
   readonly approvalPolicy: CodexApprovalPolicy;
 }
 
+// Approval methods must never be auto-approved outside the read-only sandbox;
+// under `workspace-write` or `danger-full-access` we decline them so
+// unattended runs cannot execute arbitrary commands or modify files.
 const APPROVAL_METHODS = new Set([
   "item/commandExecution/requestApproval",
   "item/fileChange/requestApproval",
-  "item/permissions/requestApproval",
-  "item/tool/requestUserInput",
   "applyPatchApproval",
   "execCommandApproval",
+  "item/permissions/requestApproval",
+  "item/tool/requestUserInput",
 ]);
 
 // MCP "elicitation" = a server asking the client for input/confirmation mid
@@ -94,11 +104,14 @@ export class InlineCodexAppServerOwn {
   private initializeId = 0;
   private ready = false;
   private closed = false;
+  private exited = false;
+  private stopPromise: Promise<void> | undefined;
   private threadId: string | null = null;
   private currentTurnId: string | null = null;
   private rawHandler?: (direction: "in" | "out", frame: RpcFrame) => void;
   private readonly rawBacklog: Array<{ direction: "in" | "out"; frame: RpcFrame }> = [];
   private readonly nativeIdListeners: Array<(nativeId: string) => void> = [];
+  private readonly exitListeners: Array<() => void> = [];
   private readonly eventQueue: CodexEvent[] = [];
   private readonly waiters: Array<(event: CodexEvent | null) => void> = [];
 
@@ -110,9 +123,14 @@ export class InlineCodexAppServerOwn {
       appServerArgs: opts.appServerArgs ?? [],
       env: opts.env ?? process.env,
     });
+    this.child.stdin?.on?.("error", () => {
+      /* ignore async EPIPE/write errors when child exits early */
+    });
     this.child.stdout.setEncoding("utf8");
     this.child.stdout.on("data", (chunk: string) => this.onData(chunk));
     this.child.on("error", (err: Error) => {
+      this.exited = true;
+      this.notifyExitListeners();
       this.flush({
         kind: "rpc_error",
         requestId: "spawn",
@@ -122,6 +140,8 @@ export class InlineCodexAppServerOwn {
     });
     this.child.on("close", () => {
       this.closed = true;
+      this.exited = true;
+      this.notifyExitListeners();
       this.flush(null);
     });
     this.initializeId = this.send("initialize", {
@@ -145,7 +165,7 @@ export class InlineCodexAppServerOwn {
   }
 
   pid(): number | null {
-    return this.closed ? null : (this.child.pid ?? null);
+    return this.closed || this.exited ? null : (this.child.pid ?? null);
   }
 
   async *events(): AsyncIterable<CodexEvent> {
@@ -161,6 +181,11 @@ export class InlineCodexAppServerOwn {
       if (event === null) return;
       yield event;
     }
+  }
+
+  async waitForReady(timeoutMs = 30_000): Promise<string | null> {
+    await this.waitForThreadId(timeoutMs);
+    return this.threadId;
   }
 
   async startTurn(text: string, timeoutMs = 30_000): Promise<void> {
@@ -181,15 +206,48 @@ export class InlineCodexAppServerOwn {
   }
 
   stop(): Promise<void> {
-    if (this.closed) return Promise.resolve();
+    if (this.stopPromise !== undefined) return this.stopPromise;
     this.closed = true;
+    this.flush(null);
+    try {
+      if (this.child.stdin && !this.child.stdin.destroyed) {
+        this.child.stdin.end();
+      }
+    } catch {
+      /* stdin already closed */
+    }
+    if (this.exited) {
+      this.stopPromise = Promise.resolve();
+      return this.stopPromise;
+    }
     try {
       this.child.kill("SIGTERM");
     } catch {
       /* child already exited */
     }
-    this.flush(null);
-    return Promise.resolve();
+    this.stopPromise = new Promise<void>((resolve) => {
+      let settled = false;
+      const onExit = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.removeExitListener(onExit);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        if (!this.exited) {
+          try {
+            this.child.kill("SIGKILL");
+          } catch {
+            /* child already exited */
+          }
+        }
+        onExit();
+      }, 500);
+      this.exitListeners.push(onExit);
+      if (this.exited) onExit();
+    });
+    return this.stopPromise;
   }
 
   private onData(chunk: string): void {
@@ -211,25 +269,37 @@ export class InlineCodexAppServerOwn {
     }
   }
 
+  private writeFrame(frame: RpcFrame): boolean {
+    const stdin = this.child.stdin;
+    if (this.closed || !stdin || stdin.destroyed) return false;
+    try {
+      stdin.write(`${JSON.stringify(frame)}\n`);
+      return true;
+    } catch {
+      this.closed = true;
+      return false;
+    }
+  }
+
   private send(method: string, params: unknown): number {
     const id = this.nextId;
     this.nextId += 1;
     const frame = { id, method, params };
     this.emitRaw("out", frame);
-    this.child.stdin.write(`${JSON.stringify(frame)}\n`);
+    this.writeFrame(frame);
     return id;
   }
 
   private notify(method: string, params: unknown): void {
     const frame = { method, params };
     this.emitRaw("out", frame);
-    this.child.stdin.write(`${JSON.stringify(frame)}\n`);
+    this.writeFrame(frame);
   }
 
   private reply(id: string | number, result: unknown): void {
     const frame = { id, result };
     this.emitRaw("out", frame);
-    this.child.stdin.write(`${JSON.stringify(frame)}\n`);
+    this.writeFrame(frame);
   }
 
   private handle(frame: RpcFrame): void {
@@ -259,12 +329,12 @@ export class InlineCodexAppServerOwn {
       APPROVAL_METHODS.has(frame.method) &&
       frame.id !== undefined
     ) {
-      // APPROVE the agent's actions. The dogfood agent's whole job is to drive
-      // browxai MCP tools; DECLINING approval requests made every browxai call
-      // come back as "user rejected MCP tool call". The proven codex reply shape
-      // is `{decision:"accept"}`. The read-only sandbox +
-      // the mission prompt (no shell / no local browser) are the real guardrails.
-      this.reply(frame.id, { decision: "accept" });
+      // Only auto-approve under the read-only sandbox where shell/file writes
+      // are constrained by Codex itself. Under wider sandboxes (such as
+      // `danger-full-access` or `workspace-write`), decline approval requests
+      // so unattended runs cannot execute arbitrary commands or patch files.
+      const decision = this.opts.sandbox === "read-only" ? "accept" : "decline";
+      this.reply(frame.id, { decision });
       return;
     }
     if (
@@ -272,13 +342,10 @@ export class InlineCodexAppServerOwn {
       ELICITATION_METHODS.has(frame.method) &&
       frame.id !== undefined
     ) {
-      // codex-cli 0.140.0 gates EACH MCP tool call behind an elicitation the
-      // client must ALLOW. Declining here surfaces as "user rejected MCP tool
-      // call" and blocks the whole mission, so accept. (Unvalidated against a
-      // live run — the exact accept shape/content for 0.140.0 still needs one
-      // host-side confirmation; marking the browxai server trusted in the codex
-      // config so it is not elicit-gated at all is the alternative.)
-      this.reply(frame.id, { action: "accept", content: {} });
+      // An unattended dogfood turn has no human to answer interactive MCP
+      // elicitation prompts, so decline immediately instead of stalling until
+      // the mission timeout (matches the ELICITATION_METHODS comment above).
+      this.reply(frame.id, { action: "decline" });
       return;
     }
 
@@ -305,17 +372,34 @@ export class InlineCodexAppServerOwn {
     this.rawBacklog.push({ direction, frame });
   }
 
+  private notifyExitListeners(): void {
+    for (const handler of [...this.exitListeners]) handler();
+  }
+
+  private removeExitListener(handler: () => void): void {
+    const idx = this.exitListeners.indexOf(handler);
+    if (idx >= 0) this.exitListeners.splice(idx, 1);
+  }
+
   private waitForThreadId(timeoutMs: number): Promise<void> {
-    if (this.threadId !== null) return Promise.resolve();
+    if (this.threadId !== null || this.exited || this.closed) return Promise.resolve();
     return new Promise((resolve) => {
       let settled = false;
+      const onNativeId = (): void => done();
+      const onExit = (): void => done();
       const done = (): void => {
         if (settled) return;
         settled = true;
+        clearTimeout(timer);
+        const idIdx = this.nativeIdListeners.indexOf(onNativeId);
+        if (idIdx >= 0) this.nativeIdListeners.splice(idIdx, 1);
+        this.removeExitListener(onExit);
         resolve();
       };
-      this.nativeIdListeners.push(() => done());
-      setTimeout(done, timeoutMs);
+      const timer = setTimeout(done, timeoutMs);
+      this.nativeIdListeners.push(onNativeId);
+      this.exitListeners.push(onExit);
+      if (this.threadId !== null || this.exited || this.closed) done();
     });
   }
 
@@ -328,14 +412,6 @@ export class InlineCodexAppServerOwn {
     if (event !== null) this.eventQueue.push(event);
   }
 }
-
-/** Default browxai-named MCP servers a driving Codex may already have in its
- *  `~/.codex/config.toml`. The dogfood session must point ALL of them at the
- *  harness's host-side socket proxy — otherwise the agent can pick the user's
- *  real `browxai-attached` server, which tries to attach to a non-existent
- *  Chrome and then HANGS the tool call on an elicitation request. Override via
- *  DOGFOOD_BROWXAI_SERVER_NAMES (comma-separated). */
-export const DEFAULT_BROWXAI_SERVER_NAMES = ["browxai", "browxai-attached"] as const;
 
 export function codexMcpConfigArgs(input: {
   readonly command: string;

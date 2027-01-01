@@ -35,7 +35,6 @@ public sealed class TrayIconHost : IDisposable
     private const uint NifMessage = 0x00000001;
     private const uint NifIcon = 0x00000002;
     private const uint NifTip = 0x00000004;
-    private const uint NifGuid = 0x00000020;
     private const uint NifShowTip = 0x00000080;
     private const uint NotifyIconVersion4 = 4;
 
@@ -53,8 +52,6 @@ public sealed class TrayIconHost : IDisposable
     private const int MdtEffectiveDpi = 0;
     private const int SmCxSmIcon = 49;
     private const uint WsPopup = 0x80000000;
-
-    private static readonly Guid TrayIconGuid = new("8C9D4A1F-6B2C-4E18-A31B-7F9A0E4D2C61");
 
     private readonly string _windowClassName;
     private readonly WndProcDelegate _wndProcDelegate;
@@ -118,12 +115,13 @@ public sealed class TrayIconHost : IDisposable
     public TrayAnchorMetrics MeasureAnchorMetrics()
     {
         ScreenRect iconRect;
+        // Identify solely by (hWnd, uID) without NIF_GUID so MSIX Store package-path updates
+        // never collide with a stale GUID registration in Explorer.
         var identifier = new NOTIFYICONIDENTIFIER
         {
             cbSize = (uint)Marshal.SizeOf<NOTIFYICONIDENTIFIER>(),
             hWnd = _hwnd,
             uID = TrayIconUid,
-            guidItem = TrayIconGuid,
         };
 
         if (_hwnd != IntPtr.Zero && Shell_NotifyIconGetRect(ref identifier, out var rect) == 0 && rect.Right > rect.Left && rect.Bottom > rect.Top)
@@ -212,16 +210,17 @@ public sealed class TrayIconHost : IDisposable
             return;
         }
 
+        // Omit NIF_GUID and identify consistently by (hWnd, uID) across add/modify/delete/GetRect
+        // so MSIX Store updates do not cause tray icon disappearance.
         var nid = new NOTIFYICONDATAW
         {
             cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
             hWnd = _hwnd,
             uID = TrayIconUid,
-            uFlags = NifMessage | NifIcon | NifTip | NifShowTip | NifGuid,
+            uFlags = NifMessage | NifIcon | NifTip | NifShowTip,
             uCallbackMessage = WmTrayCallback,
             hIcon = _currentIcon,
             szTip = _currentTooltip,
-            guidItem = TrayIconGuid,
             uTimeoutOrVersion = NotifyIconVersion4,
         };
 
@@ -304,44 +303,52 @@ public sealed class TrayIconHost : IDisposable
 
     private IntPtr WindowProc(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam)
     {
-        if (msg == WmTrayCallback)
+        try
         {
-            // Security item 7: strictly validate NOTIFYICON_VERSION_4 HIWORD(lParam) == TrayIconUid and event code.
-            if (!TrayCallbackValidator.TryExtractNotifyIconEvent(wParam, lParam, TrayIconUid, out var evt))
+            if (msg == WmTrayCallback)
             {
+                // Security item 7: strictly validate NOTIFYICON_VERSION_4 HIWORD(lParam) == TrayIconUid and event code.
+                if (!TrayCallbackValidator.TryExtractNotifyIconEvent(wParam, lParam, TrayIconUid, out var evt))
+                {
+                    return IntPtr.Zero;
+                }
+                if (TrayCallbackValidator.IsLeftClickEvent(evt))
+                {
+                    LeftClicked?.Invoke();
+                    return IntPtr.Zero;
+                }
+                if (TrayCallbackValidator.IsContextMenuEvent(evt))
+                {
+                    ShowNativeContextMenu();
+                    return IntPtr.Zero;
+                }
                 return IntPtr.Zero;
             }
-            if (TrayCallbackValidator.IsLeftClickEvent(evt))
+            else if (_wmTaskbarCreated != 0 && msg == _wmTaskbarCreated)
             {
-                LeftClicked?.Invoke();
+                _iconAdded = false;
+                AddOrRefreshTrayIcon(add: true);
                 return IntPtr.Zero;
             }
-            if (TrayCallbackValidator.IsContextMenuEvent(evt))
+            else if (msg == WmDpiChanged)
             {
-                ShowNativeContextMenu();
+                var newDpi = QueryTrayDpi();
+                if (newDpi != _currentIconDpi)
+                {
+                    _currentIconDpi = newDpi;
+                    ReplaceCurrentIcon(_currentStatus, newDpi);
+                    AddOrRefreshTrayIcon(add: !_iconAdded);
+                }
                 return IntPtr.Zero;
             }
-            return IntPtr.Zero;
-        }
-        else if (_wmTaskbarCreated != 0 && msg == _wmTaskbarCreated)
-        {
-            _iconAdded = false;
-            AddOrRefreshTrayIcon(add: true);
-            return IntPtr.Zero;
-        }
-        else if (msg == WmDpiChanged)
-        {
-            var newDpi = QueryTrayDpi();
-            if (newDpi != _currentIconDpi)
-            {
-                _currentIconDpi = newDpi;
-                ReplaceCurrentIcon(_currentStatus, newDpi);
-                AddOrRefreshTrayIcon(add: !_iconAdded);
-            }
-            return IntPtr.Zero;
-        }
 
-        return DefWindowProcW(hwnd, msg, wParam, lParam);
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+        catch
+        {
+            // Never let managed exceptions unwind across a Win32 WndProc boundary.
+            return IntPtr.Zero;
+        }
     }
 
     private uint QueryTrayDpi()
@@ -532,8 +539,7 @@ public sealed class TrayIconHost : IDisposable
                 cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
                 hWnd = _hwnd,
                 uID = TrayIconUid,
-                uFlags = NifGuid,
-                guidItem = TrayIconGuid,
+                uFlags = 0,
             };
             _ = Shell_NotifyIconW(NimDelete, ref nid);
             _iconAdded = false;

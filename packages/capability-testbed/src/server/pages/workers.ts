@@ -51,6 +51,7 @@ export const workers: Surface = {
 const out = document.getElementById('w-out');
 let worker;
 document.getElementById('spawn').addEventListener('click', () => {
+  if (worker) worker.terminate();
   worker = new Worker('/workers/worker.js');
   worker.addEventListener('message', (e) => { out.textContent += JSON.stringify(e.data) + '\\n'; });
   worker.postMessage({ type: 'square', value: 7 });
@@ -63,8 +64,12 @@ document.getElementById('reg-sw').addEventListener('click', async () => {
   } catch (err) { out.textContent += 'sw-error:' + err + '\\n'; }
 });
 document.getElementById('sw-fetch').addEventListener('click', async () => {
-  const r = await fetch('/workers/sw-ping');
-  out.textContent += 'sw-ping:' + (await r.text()) + '\\n';
+  try {
+    const r = await fetch('/workers/sw-ping');
+    out.textContent += 'sw-ping:' + (await r.text()) + '\\n';
+  } catch (err) {
+    out.textContent += 'sw-ping-error:' + err + '\\n';
+  }
 });
 `,
       },
@@ -74,7 +79,11 @@ document.getElementById('sw-fetch').addEventListener('click', async () => {
       method: "GET",
       path: "/workers/worker.js",
       handle: ({ res }) => {
-        res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
+        res.writeHead(200, {
+          "content-type": "text/javascript; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
         res.end(WORKER_JS);
       },
     },
@@ -85,6 +94,8 @@ document.getElementById('sw-fetch').addEventListener('click', async () => {
         res.writeHead(200, {
           "content-type": "text/javascript; charset=utf-8",
           "service-worker-allowed": "/",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
         });
         res.end(SW_JS);
       },
@@ -94,7 +105,11 @@ document.getElementById('sw-fetch').addEventListener('click', async () => {
       path: "/workers/sw-ping",
       handle: ({ res }) => {
         // Network fallback when the SW is not controlling the request.
-        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
         res.end(JSON.stringify({ fromServiceWorker: false }));
       },
     },

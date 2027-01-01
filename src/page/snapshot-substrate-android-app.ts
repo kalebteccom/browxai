@@ -111,7 +111,7 @@ export class NativeSnapshotSubstrate implements SnapshotSubstrate {
 function countAddressable(root: A11yNode): number {
   let n = 0;
   for (const { node } of walk(root)) {
-    if (node.name ?? node.testId) n += 1;
+    if (node.name || node.testId) n += 1;
   }
   return n;
 }

@@ -210,7 +210,7 @@ export type { BrowxaiClientWithPlugins, PluginSchema } from "./plugin-types.js";
  */
 export async function createBrowxai(opts: BrowxaiSdkOptions = {}): Promise<BrowxaiClient> {
   const capabilities: ReadonlySet<Capability> =
-    opts.capabilities && opts.capabilities.length
+    opts.capabilities !== undefined
       ? new Set<Capability>([...opts.capabilities])
       : defaultSdkCapabilities();
 
@@ -223,5 +223,10 @@ export async function createBrowxai(opts: BrowxaiSdkOptions = {}): Promise<Browx
   // error for an unknown mode.
   const transport = await openTransport(mode, opts);
 
-  return buildClient({ transport, capabilities, session: opts.session });
+  try {
+    return buildClient({ transport, capabilities, session: opts.session });
+  } catch (err) {
+    await transport.close().catch(() => undefined);
+    throw err;
+  }
 }

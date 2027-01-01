@@ -8,9 +8,12 @@ import { classifyFailure, failureResult, type FailureBody } from "../util/failur
 import { estimateTokens } from "../util/tokens.js";
 import { SESSION_ARG } from "./schemas.js";
 import type { ToolHost, ToolResponse } from "./host.js";
+import type { EgressSanitiser } from "../util/egress-sanitiser.js";
 import type { TargetSubstrate } from "../page/target-substrate.js";
 import { engineDeclares, requirePlaywrightPage } from "../engine/index.js";
+import { redactKnownSecrets } from "../util/secret-patterns.js";
 import { jsonResult } from "./json-result.js";
+import { maskReadOutput, maskReadText, redactKnownSecretsDeep } from "./read-observe-mask.js";
 
 type SessionEntry = Awaited<ReturnType<ToolHost["entryFor"]>>;
 type Session = SessionEntry["session"];
@@ -18,12 +21,26 @@ type FrameTarget = ReturnType<typeof resolveFrameById>;
 
 /** Wrap a JSON-serialisable error object as a tool text-content response,
  *  attaching structured `failure: { source, hint }` when absent. */
-function jsonErrorContent(payload: FailureBody | Record<string, unknown>): ToolResponse {
+function jsonErrorContent(
+  payload: FailureBody | Record<string, unknown>,
+  egress?: Partial<Pick<EgressSanitiser, "maskText" | "maskDeep">>,
+): ToolResponse {
   const obj = payload as Record<string, unknown>;
-  if (obj.ok === false && typeof obj.error === "string" && obj.failure === undefined) {
-    return jsonResult({ ...obj, failure: classifyFailure(obj.error) });
+  const withFailure: Record<string, unknown> =
+    obj.ok === false && typeof obj.error === "string" && obj.failure === undefined
+      ? { ...obj, failure: classifyFailure(obj.error) }
+      : { ...obj };
+  // Run URL sanitisation BEFORE session-secret deep-masking so `<NAME>`
+  // placeholders never terminate `URL_IN_TEXT` early and leave `?token=…`.
+  if (typeof withFailure.error === "string") {
+    withFailure.error = maskReadText(egress, withFailure.error);
   }
-  return jsonResult(payload);
+  if (typeof withFailure.hint === "string") {
+    withFailure.hint = maskReadText(egress, withFailure.hint);
+  }
+  const afterSession =
+    typeof egress?.maskDeep === "function" ? egress.maskDeep(withFailure) : withFailure;
+  return jsonResult(redactKnownSecretsDeep(afterSession));
 }
 
 /** Resolve a child-frame target by stable id (minting ids first so the lookup
@@ -97,6 +114,8 @@ export function registerReadObserveDomTools(host: ToolHost): void {
     subInterfaceGate,
     elementFor,
   } = host;
+  const safeEgress = (e: SessionEntry) =>
+    typeof egressFor === "function" ? egressFor(e) : undefined;
 
   register(
     "snapshot",
@@ -149,11 +168,14 @@ export function registerReadObserveDomTools(host: ToolHost): void {
       // Resolve the frame target (byte-identical legacy path for the main frame).
       const targetFrame = isMainFrame ? null : resolveSnapshotFrame(s, e, frame);
       if (!isMainFrame && !targetFrame) {
-        return jsonErrorContent({
-          ok: false,
-          error: `unknown frame "${frame}"; call frames_list() to see currently-attached frames`,
-          hint: "Frame IDs are per-session-stable but a navigation may have detached the iframe.",
-        });
+        return jsonErrorContent(
+          {
+            ok: false,
+            error: `unknown frame "${frame}"; call frames_list() to see currently-attached frames`,
+            hint: "Frame IDs are per-session-stable but a navigation may have detached the iframe.",
+          },
+          safeEgress(e),
+        );
       }
       // The main-frame tree comes from the session's snapshot substrate; the
       // child-frame path runs the portable frame.evaluate walker. Neither has an
@@ -176,18 +198,23 @@ export function registerReadObserveDomTools(host: ToolHost): void {
           "snapshot",
         );
       } catch (err) {
-        return jsonErrorContent(failureResult(err));
+        return jsonErrorContent(failureResult(err), safeEgress(e));
       }
       const { tree, stats, warnings } = composed;
       const { url, title } = await readSnapshotHeader(targetFor(e), isMainFrame, targetFrame);
       const masksSecrets = caps.enabled.has("secrets");
       const scoped = scopeAndSerialise(tree, { scope, maxNodes, omit }, (raw) =>
-        masksSecrets ? e.secrets.applyMaskInText(raw) : raw,
+        redactKnownSecrets(masksSecrets ? e.secrets.applyMaskInText(raw) : raw),
       );
       e.recorder.recordRead({ type: "snapshot", scope }, url);
-      const allWarnings = [...warnings, ...scoped.scopeWarnings];
+      const egress = egressFor(e);
+      const safeUrl = maskReadText(egress, url);
+      const safeTitle = maskReadText(egress, title);
+      const allWarnings = [...warnings, ...scoped.scopeWarnings].map((w) =>
+        maskReadText(egress, w),
+      );
       const frameLabel = isMainFrame ? "" : `\nframe: ${frame}`;
-      const header = `url: ${url}\ntitle: ${title}\nstats: ${JSON.stringify(stats)}${frameLabel}${scope ? `\nscope: ${scope}` : ""}${allWarnings.length ? `\nwarnings:\n  - ${allWarnings.join("\n  - ")}` : ""}\n`;
+      const header = `url: ${safeUrl}\ntitle: ${safeTitle}\nstats: ${JSON.stringify(stats)}${frameLabel}${scope ? `\nscope: ${scope}` : ""}${allWarnings.length ? `\nwarnings:\n  - ${allWarnings.join("\n  - ")}` : ""}\n`;
       return { content: [{ type: "text", text: `${header}\n${scoped.body}` }] };
     },
   );
@@ -260,11 +287,14 @@ export function registerReadObserveDomTools(host: ToolHost): void {
       const isMainFrame = !frame || frame === MAIN_FRAME_ID;
       const targetFrame = isMainFrame ? null : resolveSnapshotFrame(s, e, frame);
       if (!isMainFrame && !targetFrame) {
-        return jsonErrorContent({
-          query,
-          ok: false,
-          error: `unknown frame "${frame}"; call frames_list() to see currently-attached frames`,
-        });
+        return jsonErrorContent(
+          {
+            query,
+            ok: false,
+            error: `unknown frame "${frame}"; call frames_list() to see currently-attached frames`,
+          },
+          safeEgress(e),
+        );
       }
       let result;
       try {
@@ -309,7 +339,7 @@ export function registerReadObserveDomTools(host: ToolHost): void {
           "find",
         );
       } catch (err) {
-        return jsonErrorContent({ query, ...failureResult(err) });
+        return jsonErrorContent({ query, ...failureResult(err) }, safeEgress(e));
       }
       // The recorder keeps the query and the locator the top candidate
       // resolved to — that pair is what a named locator lowers from on export.
@@ -329,7 +359,7 @@ export function registerReadObserveDomTools(host: ToolHost): void {
       // echo a registered secret if the page rendered it (e.g. an
       // <input value="hunter2"> whose accessible name embeds the value). Mask
       // the entire result via the deep-walk helper before serialising.
-      const masked = egressFor(e).maskDeep({ query, ...result });
+      const masked = maskReadOutput(egressFor(e), { query, ...result });
       return jsonResult(masked);
     },
   );
@@ -361,7 +391,14 @@ export function registerReadObserveDomTools(host: ToolHost): void {
       // other engine-can't case returns `{ok:false, error, engine, hint}`.
       const sg = subInterfaceGate("frames_list", "page", e);
       if (sg) return sg;
-      const frames = listFrames(requirePlaywrightPage(e.session), e.frames);
+      const egress = egressFor(e);
+      const frames = maskReadOutput(
+        egress,
+        listFrames(requirePlaywrightPage(e.session), e.frames).map((f) => ({
+          ...f,
+          url: maskReadText(egress, f.url),
+        })),
+      );
       const body = { ok: true as const, frames, tokensEstimate: 0 };
       body.tokensEstimate = estimateTokens(JSON.stringify(body));
       return jsonResult(body);
@@ -430,12 +467,12 @@ export function registerReadObserveDomTools(host: ToolHost): void {
           "text_search",
         );
       } catch (err) {
-        return jsonErrorContent({ query: text, ...failureResult(err) });
+        return jsonErrorContent({ query: text, ...failureResult(err) }, safeEgress(e));
       }
       // egress masking — same posture as `find` (matches carry visible
       // text). The action-class catch-all so an `<input value=hunter2>`
       // rendered text leak doesn't slip through text_search.
-      const masked = egressFor(e).maskDeep({ query: text, ...result });
+      const masked = maskReadOutput(egressFor(e), { query: text, ...result });
       return jsonResult(masked);
     },
   );

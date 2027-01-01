@@ -259,4 +259,14 @@ describe("isBrowxaiLinkTarget", () => {
     expect(isBrowxaiLinkTarget("/Users/ana/scripts/browxai")).toBe(false);
     expect(isBrowxaiLinkTarget("/srv/rt/bin/browxai")).toBe(false);
   });
+
+  it("rejects null bytes and empty or root runtime/install dirs", () => {
+    expect(isBrowxaiLinkTarget("/Applications/Browxai.app/Contents/Resources/bin/browxai\0")).toBe(
+      false,
+    );
+    expect(isBrowxaiLinkTarget("/bin/browxai", ["", "/", "//"])).toBe(false);
+    expect(isBrowxaiLinkTarget("/bin/browxai", [], ["", "/", "//"])).toBe(false);
+    expect(isBrowxaiLinkTarget("/current/bin/browxai", [], ["", "/", "//"])).toBe(false);
+    expect(isBrowxaiLinkTarget("///bin/browxai", [], ["//"])).toBe(false);
+  });
 });

@@ -32,6 +32,7 @@ src/
     main.ts              CLI entry: `pnpm --filter @browxai/capability-testbed serve`
     http.ts              static + route + ws-upgrade server
     ws.ts                minimal RFC6455 text-frame server (no deps)
+    html.ts              HTML escaping + document shell + JSON helpers
     registry.ts          surface registry (collects pages + their routes/sockets)
     types.ts             Surface / Route / SocketRoute contracts
     pages/               one module per capability surface (HTML + APIs)
@@ -49,7 +50,7 @@ src/
       <capability>.ts    read, navigation, action, human, eval, file-io, network,
                          storage, workers, emulation, canvas, diagnostics, secrets,
                          extensions, perf, control
-reports/                 generated reports (report-<stamp>.json + .md) — tracked
+reports/                 curated FULL-REPORT.md (tracked); report-*.{json,md} (gitignored)
 ```
 
 ## The contract (how to add coverage)
@@ -79,14 +80,16 @@ isolates failures so one wedged tool never aborts the report.
 - **fail** — the tool ran but produced a wrong/unexpected result (a real finding).
 - **error** — the tool threw / the call rejected unexpectedly (a real finding).
 - **skip** — not exercisable in this environment by design (e.g. `extensions_*`
-  needs headed non-incognito Chromium; `solve_captcha`/`get_credential` need an
-  external provider — the _correct_ behavior is a structured "no provider"
-  result, which the exercise asserts rather than skips where possible).
+  needs headed non-incognito Chromium; `solve_captcha` returns a structured
+  "no provider" result when unconfigured, and `get_totp`/`get_credential` return
+  structured provider results for the default `oathtool` backend unless
+  `BROWX_CREDENTIALS_PROVIDER=none` is set — exercises assert those structured
+  outcomes rather than skipping where possible).
 - **pending** — no exercise written yet.
 
-## Capability coverage map (all 16 + control plane)
+## Capability coverage map (14 tool-bearing + 2 behaviour-gated + control plane)
 
-Every capability MUST have a surface that triggers it and an exercise per tool:
+The live runtime exposes 23 capabilities total; `HARNESS_CAPABILITIES` enables 21 web-relevant ones, and the manifest lists **199 rows** (189 capability-gated + 10 control plane; the 10 native-device tools have no row). Every capability listed below has a surface that triggers it and an exercise per tool:
 
 | Capability         | Tools | Surface(s) driving it                                            |
 | ------------------ | ----- | --------------------------------------------------------------- |
@@ -102,10 +105,10 @@ Every capability MUST have a surface that triggers it and an exercise per tool:
 | extensions (5)     | extensions_install/list/reload/trigger/uninstall              | core (headed only) |
 | stealth            | (behaviour-gated: init-script patches)                        | core |
 | captcha (1)        | solve_captcha                                                 | forms (asserts no-provider result) |
-| credentials (2)    | get_totp, get_credential                                     | forms (asserts no-provider result) |
+| credentials (2)    | get_totp, get_credential                                     | forms (asserts structured provider result) |
 | device-emulation (4) | emulate_bluetooth, emulate_usb, emulate_hid, device_requests | devices |
 | diagnostics (1)    | diagnostics_note (+ read-side search/report)                 | any |
-| canvas (5)         | canvas_capture, canvas_diff, canvas_query, canvas_world_to_screen, canvas_screen_to_world, gesture_chain | canvas |
+| canvas (6)         | canvas_capture, canvas_diff, canvas_query, canvas_world_to_screen, canvas_screen_to_world, gesture_chain | canvas |
 | control plane (10) | open_session, close_session, close_sessions, list_sessions, batch, get_config, set_config, reset_config, list_approvals, approve_actions | n/a |
 
 \* screenshot/screenshot_region/screenshot_marks are `read`; the file-writing

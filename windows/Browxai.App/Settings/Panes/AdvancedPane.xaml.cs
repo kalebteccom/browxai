@@ -226,7 +226,11 @@ public sealed partial class AdvancedPane : UserControl
     private void OnAdoptAllClick(object sender, RoutedEventArgs e)
     {
         var adoptable = _advSnapshot?.Rows.Where(r => r.CanAdopt).ToList() ?? [];
-        if (adoptable.Count == 0) { FeedbackText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.adopt-none"); return; }
+        if (adoptable.Count == 0)
+        {
+            SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.advanced.adopt-none"), isWarningOrError: false);
+            return;
+        }
         AdoptRows(adoptable);
     }
 
@@ -234,7 +238,7 @@ public sealed partial class AdvancedPane : UserControl
     {
         if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly"), isWarningOrError: true);
             return;
         }
         var staged = 0;
@@ -245,10 +249,11 @@ public sealed partial class AdvancedPane : UserControl
             var parsed = SettingsWindowModel.TryParseAdoptSettingValue(spec, row.DisplayValue, _snapshot.IsConfigReadOnly);
             if (parsed.IsValid && parsed.Value is not null && _session.StageSetting(spec.Id, parsed.Value).Accepted) staged++;
         }
-        FeedbackText.Text = staged == 0
+        var message = staged == 0
             ? LocalizedAppStrings.Render(_strings, "windows.settings.advanced.adopt-none")
             : LocalizedAppStrings.Render(_strings, staged == 1 ? "windows.settings.advanced.adopt-staged.one" : "windows.settings.advanced.adopt-staged.other",
                 new Dictionary<string, string>(StringComparer.Ordinal) { ["count"] = staged.ToString() });
+        SettingsPaneHelpers.SetFeedback(FeedbackText, message, isWarningOrError: false);
         if (staged > 0) PendingStateChanged?.Invoke();
     }
 
@@ -268,7 +273,7 @@ public sealed partial class AdvancedPane : UserControl
             SetTransferBusy(true);
             if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead)
             {
-                FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
+                SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly"), isWarningOrError: true);
                 return;
             }
             var exportRes = SettingsWindowModel.ExportSettings(_session.SeededBaseline, _snapshot.IsConfigReadOnly);
@@ -277,7 +282,7 @@ public sealed partial class AdvancedPane : UserControl
                 : null;
             if (encoded is null || !encoded.IsSuccess || encoded.Bytes is null)
             {
-                FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, exportRes.ErrorCode ?? encoded?.Error?.Code ?? "export-failed");
+                SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, exportRes.ErrorCode ?? encoded?.Error?.Code ?? "export-failed"), isWarningOrError: true);
                 return;
             }
 
@@ -287,16 +292,33 @@ public sealed partial class AdvancedPane : UserControl
             var file = await picker.PickSaveFileAsync();
             if (file is null) return;
 
-            await File.WriteAllBytesAsync(file.Path, encoded.Bytes);
-            FeedbackText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.export-ok", new Dictionary<string, string>(StringComparer.Ordinal)
+            var writeRes = await Task.Run(() => WindowsMcpConfigFileStore.Default.WriteAtomicWithExplicitDpBackup(
+                file.Path,
+                backupPath: null,
+                priorBytesForBackup: null,
+                newData: encoded.Bytes));
+            if (writeRes.Kind == PostReplaceDaclOutcomeKind.RolledBackToBackup)
+            {
+                SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "export-write-failed"), isWarningOrError: true);
+                return;
+            }
+            var exportMessage = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.export-ok", new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["file"] = Path.GetFileName(file.Path),
                 ["count"] = exportRes.OmittedSettingIds.Count.ToString(CultureInfo.InvariantCulture),
             });
+            if (writeRes.Kind == PostReplaceDaclOutcomeKind.CommittedWithDaclWarning)
+            {
+                exportMessage = $"{exportMessage} {SettingsLocalizationModel.FormatUserFacingError(_strings, "post-replace-dacl-warning")}";
+            }
+            SettingsPaneHelpers.SetFeedback(
+                FeedbackText,
+                exportMessage,
+                isWarningOrError: writeRes.Kind == PostReplaceDaclOutcomeKind.CommittedWithDaclWarning);
         }
         catch (Exception)
         {
-            FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "export-write-failed");
+            SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "export-write-failed"), isWarningOrError: true);
         }
         finally { SetTransferBusy(false); }
     }
@@ -309,7 +331,7 @@ public sealed partial class AdvancedPane : UserControl
             SetTransferBusy(true);
             if (_snapshot is null || _session is null || _snapshot.IsConfigReadOnly || _snapshot.IsFallbackRead)
             {
-                FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly");
+                SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, "config-readonly"), isWarningOrError: true);
                 return;
             }
             if (_session.HasPendingChanges && ConfirmDiscardBeforeImportAsync is not null)
@@ -337,7 +359,7 @@ public sealed partial class AdvancedPane : UserControl
             var stageRes = _session.StageImportedSettings(parsed.Settings);
             if (!stageRes.Accepted) { ShowImportFailed(stageRes.ErrorCode ?? "invalid-setting-value"); return; }
 
-            FeedbackText.Text = LocalizedAppStrings.Render(_strings, "windows.settings.advanced.import-staged", new Dictionary<string, string>(StringComparer.Ordinal) { ["file"] = Path.GetFileName(file.Path) });
+            SettingsPaneHelpers.SetFeedback(FeedbackText, LocalizedAppStrings.Render(_strings, "windows.settings.advanced.import-staged", new Dictionary<string, string>(StringComparer.Ordinal) { ["file"] = Path.GetFileName(file.Path) }), isWarningOrError: false);
             PendingStateChanged?.Invoke();
             if (_session.HasPendingChanges) ApplyRequested?.Invoke();
         }
@@ -349,7 +371,7 @@ public sealed partial class AdvancedPane : UserControl
     }
 
     private void ShowImportFailed(string code) =>
-        FeedbackText.Text = SettingsLocalizationModel.FormatUserFacingError(_strings, code);
+        SettingsPaneHelpers.SetFeedback(FeedbackText, SettingsLocalizationModel.FormatUserFacingError(_strings, code), isWarningOrError: true);
 
     private void OnOpenTpmResetClick(object sender, RoutedEventArgs e) => OpenTpmResetRequested?.Invoke();
 }

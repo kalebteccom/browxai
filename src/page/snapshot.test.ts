@@ -208,3 +208,26 @@ describe("serialise: a long test id", () => {
     expect(out).not.toContain("tok_");
   });
 });
+
+describe("serialise edge cases", () => {
+  it("does not treat synthetic delimiter '|' in omit as matching every node", () => {
+    const tree = node("WebArea", "Home", "e1", [node("button", "Save", "e2")]);
+    const out = serialise(tree, { omit: ["|"] });
+    expect(out).toContain('button "Save" [ref=e2]');
+  });
+
+  it("returns empty name when maxNameLen is 0 or negative", () => {
+    const tree = node("button", "SecretLabel", "e1");
+    expect(serialise(tree, { maxNameLen: 0 })).toContain('button "" [ref=e1]');
+    expect(serialise(tree, { maxNameLen: -5 })).toContain('button "" [ref=e1]');
+  });
+
+  it("counts omitted deep subtrees iteratively without overflowing the call stack", () => {
+    let cur = node("button", "Leaf", "e_leaf");
+    for (let i = 0; i < 12_000; i++) {
+      cur = node("group", i === 11_999 ? "DropMe" : "Wrap", `e_${i}`, [cur]);
+    }
+    const out = serialise(cur, { omit: ["DropMe"] });
+    expect(out).toContain("12001 nodes total");
+  });
+});

@@ -8,7 +8,7 @@
     Performs zero registry writes and requires zero Administrator privileges.
 
     NOTE: This script is unverified on Windows hardware until run on a
-    Windows 10 (version 1903, build 18362+) or Windows 11 host.
+    Windows 10 (version 2004, build 19041+) or Windows 11 host.
 
     Steps performed:
       1. Verifies the host OS is Windows.
@@ -218,13 +218,15 @@ function Test-AclHasBroadWriteAccess {
         'S-1-5-11'      # Authenticated Users
     )
 
-    $writeMask = [System.Security.AccessControl.FileSystemRights]::Write `
-        -bor [System.Security.AccessControl.FileSystemRights]::WriteData `
-        -bor [System.Security.AccessControl.FileSystemRights]::AppendData `
-        -bor [System.Security.AccessControl.FileSystemRights]::Modify `
-        -bor [System.Security.AccessControl.FileSystemRights]::FullControl `
-        -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions `
-        -bor [System.Security.AccessControl.FileSystemRights]::TakeOwnership
+    $writeMask = [int][System.Security.AccessControl.FileSystemRights]::Write `
+        -bor [int][System.Security.AccessControl.FileSystemRights]::WriteData `
+        -bor [int][System.Security.AccessControl.FileSystemRights]::AppendData `
+        -bor [int][System.Security.AccessControl.FileSystemRights]::Modify `
+        -bor [int][System.Security.AccessControl.FileSystemRights]::FullControl `
+        -bor [int][System.Security.AccessControl.FileSystemRights]::ChangePermissions `
+        -bor [int][System.Security.AccessControl.FileSystemRights]::TakeOwnership `
+        -bor 0x40000000 `
+        -bor 0x10000000
 
     try {
         $acl = Get-Acl -LiteralPath $Path
@@ -232,7 +234,7 @@ function Test-AclHasBroadWriteAccess {
             if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) {
                 continue
             }
-            if (($rule.FileSystemRights -band $writeMask) -eq 0) {
+            if (([int]$rule.FileSystemRights -band $writeMask) -eq 0) {
                 continue
             }
             $sid = $null
@@ -250,6 +252,29 @@ function Test-AclHasBroadWriteAccess {
     }
 
     return $null
+}
+
+function Assert-PathChainNoReparse {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$TargetPath,
+        [Parameter(Mandatory = $true)]
+        [string]$Label
+    )
+
+    $full = [System.IO.Path]::GetFullPath($TargetPath)
+    $current = $full
+    while (-not [string]::IsNullOrEmpty($current)) {
+        $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+        if ($null -ne $item -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+            throw "$Label must not traverse a symlink or reparse point: $current"
+        }
+        $parent = [System.IO.Path]::GetDirectoryName($current)
+        if ($parent -eq $current) {
+            break
+        }
+        $current = $parent
+    }
 }
 
 function Assert-SafeHelperPath {
@@ -281,16 +306,8 @@ function Assert-SafeHelperPath {
         throw "Helper binary does not exist or is not a regular file: $fullPath"
     }
 
-    $item = Get-Item -LiteralPath $fullPath -Force
-    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Helper binary must be a regular file, not a symlink or reparse point: $fullPath"
-    }
-
+    Assert-PathChainNoReparse -TargetPath $fullPath -Label 'Helper binary'
     $parentDir = Split-Path -Path $fullPath -Parent
-    $parentItem = Get-Item -LiteralPath $parentDir -Force
-    if (($parentItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Helper parent directory must not be a symlink or reparse point: $parentDir"
-    }
 
     foreach ($forbidden in @(Get-ForbiddenParentRoots)) {
         if (Test-PathUnderDirectory -CandidatePath $fullPath -DirectoryPath $forbidden) {
@@ -336,13 +353,11 @@ function Assert-SafeInstallDirectory {
         }
     }
 
+    Assert-PathChainNoReparse -TargetPath $fullDir -Label 'InstallDir'
     if (Test-Path -LiteralPath $fullDir) {
         $existing = Get-Item -LiteralPath $fullDir -Force
         if (-not $existing.PSIsContainer) {
             throw "InstallDir path exists and is not a directory: $fullDir"
-        }
-        if (($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-            throw "InstallDir must not be a symlink or reparse point: $fullDir"
         }
     }
 
@@ -352,7 +367,7 @@ function Assert-SafeInstallDirectory {
 # --- Main flow ---
 
 if (-not (Test-IsWindowsHost)) {
-    throw 'scripts/windows/build-helper.ps1 must be run on Windows (Windows 10 build 18362+ or Windows 11).'
+    throw 'scripts/windows/build-helper.ps1 must be run on Windows (Windows 10 build 19041+ or Windows 11).'
 }
 
 $isDotSourced = ($MyInvocation.InvocationName -eq '.')
@@ -486,6 +501,16 @@ if ($InstallLocal) {
     }
 
     $destExe = Join-Path $safeTargetDir $binaryFileName
+    Assert-PathChainNoReparse -TargetPath $destExe -Label 'Install target'
+    if (Test-Path -LiteralPath $destExe) {
+        $destItem = Get-Item -LiteralPath $destExe -Force
+        if ($destItem.PSIsContainer) {
+            throw "Install target path exists and is a directory: $destExe"
+        }
+        if (($destItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Install target must not be a symlink or reparse point: $destExe"
+        }
+    }
     Copy-Item -LiteralPath $effectiveExe -Destination $destExe -Force
     $effectiveExe = Assert-SafeHelperPath -FilePath $destExe
     Write-Host "Installed  : $effectiveExe (user-owned dev copy, zero admin, zero registry writes)"

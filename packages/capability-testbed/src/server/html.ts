@@ -9,7 +9,8 @@ export function esc(s: string): string {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 export interface DocOpts {
@@ -50,5 +51,5 @@ ${opts.script ? `<script>${opts.script}</script>` : ""}
 
 /** JSON response helper for surface routes. */
 export function json(value: unknown): { type: string; body: string } {
-  return { type: "application/json; charset=utf-8", body: JSON.stringify(value) };
+  return { type: "application/json; charset=utf-8", body: JSON.stringify(value) ?? "null" };
 }

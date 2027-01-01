@@ -328,8 +328,8 @@ function Assert-NoWeakOrSecretArgs([string[]]$ArgList, [string]$Label, [bool]$Fo
     if ($null -eq $arg -or (Test-ControlChars $arg)) {
       Fail "$Label contains null or control characters."
     }
-    if ($arg -match '(?i)^(?:/|--?)(?:p|pass|password|[^:=\s]*(?:password|secret|token)[^:=\s]*)(?:$|[:=])') {
-      Fail "$Label must not pass cleartext secret/password/token flags ('$arg'). Use a hardware token, cert store, or cloud HSM."
+    if ($arg -match '(?i)^(?:/|--?)(?:p|pass|password|pfx|[^:=\s]*(?:password|secret|token|api[-_]?key|private[-_]?key|pfx)[^:=\s]*)(?:$|[:=])') {
+      Fail "$Label must not pass cleartext secret/password/token/key/pfx flags ('$arg'). Use a hardware token, cert store, or cloud HSM."
     }
     if ($arg -match '(?i)^(?:/|--?)t(?:$|[:=])') {
       Fail "$Label must not use legacy Authenticode SHA-1 timestamp flag '/t'. RFC 3161 '/tr <https-url> /td SHA256' is enforced."
@@ -481,54 +481,63 @@ function Assert-SignedPkcs7Digests([byte[]]$Pkcs7Bytes) {
     Fail "Authenticode SpcIndirectDataContent messageDigest algorithm is weak or unsupported: '$spcDigestAlgOid' (SHA-256+ required)."
   }
 
-  # Require RFC 3161 timestamp token ONLY (no CounterSignerInfos fallback).
+  # Require RFC 3161 timestamp token ONLY (no CounterSignerInfos fallback), validating ALL present tokens.
+  $foundTimestampCount = 0
   $tsDigestAlg = $null
   $tstImprintAlgOid = $null
   foreach ($attr in $si.UnsignedAttributes) {
     if (($attr.Oid.Value -eq "1.3.6.1.4.1.311.3.3.1" -or $attr.Oid.Value -eq "1.2.840.113549.1.9.16.2.14") -and $attr.Values.Count -gt 0) {
-      $tsCms = [System.Security.Cryptography.Pkcs.SignedCms]::new()
-      try {
-        $tsCms.Decode($attr.Values[0].RawData)
-      } catch {
-        Fail "Failed to decode RFC 3161 timestamp SignedCms token: $($_.Exception.Message)"
-      }
-      if ($tsCms.SignerInfos.Count -lt 1) {
-        Fail "RFC 3161 timestamp token contains no SignerInfo entries."
-      }
-      $tsSi = $tsCms.SignerInfos[0]
-      $tsDigestAlg = if (-not [string]::IsNullOrWhiteSpace($tsSi.DigestAlgorithm.Value)) {
-        $tsSi.DigestAlgorithm.Value
-      } else {
-        $tsSi.DigestAlgorithm.FriendlyName
-      }
+      foreach ($attrVal in $attr.Values) {
+        $foundTimestampCount++
+        $tsCms = [System.Security.Cryptography.Pkcs.SignedCms]::new()
+        try {
+          $tsCms.Decode($attrVal.RawData)
+        } catch {
+          Fail "Failed to decode RFC 3161 timestamp SignedCms token #$foundTimestampCount`: $($_.Exception.Message)"
+        }
+        if ($tsCms.SignerInfos.Count -lt 1) {
+          Fail "RFC 3161 timestamp token #$foundTimestampCount contains no SignerInfo entries."
+        }
+        $tsSi = $tsCms.SignerInfos[0]
+        $curTsDigestAlg = if (-not [string]::IsNullOrWhiteSpace($tsSi.DigestAlgorithm.Value)) {
+          $tsSi.DigestAlgorithm.Value
+        } else {
+          $tsSi.DigestAlgorithm.FriendlyName
+        }
 
-      # Verify TSTInfo (1.2.840.113549.1.9.16.1.4) messageImprint.hashAlgorithm.algorithm
-      $tstContentType = $tsCms.ContentInfo.ContentType.Value
-      if ($tstContentType -ne "1.2.840.113549.1.9.16.1.4") {
-        Fail "Unexpected RFC 3161 timestamp ContentInfo type '$tstContentType' (expected id-ct-TSTInfo 1.2.840.113549.1.9.16.1.4)."
+        # Verify TSTInfo (1.2.840.113549.1.9.16.1.4) messageImprint.hashAlgorithm.algorithm
+        $tstContentType = $tsCms.ContentInfo.ContentType.Value
+        if ($tstContentType -ne "1.2.840.113549.1.9.16.1.4") {
+          Fail "Unexpected RFC 3161 timestamp ContentInfo type '$tstContentType' in token #$foundTimestampCount (expected id-ct-TSTInfo 1.2.840.113549.1.9.16.1.4)."
+        }
+        try {
+          $tstReader = [System.Formats.Asn1.AsnReader]::new($tsCms.ContentInfo.Content, [System.Formats.Asn1.AsnEncodingRules]::BER)
+          $tstSeq = $tstReader.ReadSequence()
+          $null = $tstSeq.ReadInteger() # version
+          $null = $tstSeq.ReadObjectIdentifier() # policy
+          $imprintSeq = $tstSeq.ReadSequence() # MessageImprint messageImprint
+          $imprintAlgSeq = $imprintSeq.ReadSequence() # AlgorithmIdentifier hashAlgorithm
+          $curTstImprintAlgOid = $imprintAlgSeq.ReadObjectIdentifier()
+          $null = $imprintSeq.ReadOctetString() # hashedMessage
+          $imprintSeq.ThrowIfNotEmpty()
+          $tstReader.ThrowIfNotEmpty()
+        } catch {
+          Fail "Failed to parse RFC 3161 TSTInfo ASN.1 messageImprint in token #$foundTimestampCount`: $($_.Exception.Message)"
+        }
+
+        if (-not (Test-StrongAlgorithm $curTsDigestAlg)) {
+          Fail "Authenticode RFC 3161 timestamp token #$foundTimestampCount digest algorithm is weak or unsupported: '$curTsDigestAlg' (RFC 3161 SHA-256+ required)."
+        }
+        if (-not (Test-StrongAlgorithm $curTstImprintAlgOid)) {
+          Fail "Authenticode RFC 3161 TSTInfo token #$foundTimestampCount messageImprint hash algorithm is weak or unsupported: '$curTstImprintAlgOid' (SHA-256+ required)."
+        }
+        $tsDigestAlg = $curTsDigestAlg
+        $tstImprintAlgOid = $curTstImprintAlgOid
       }
-      try {
-        $tstReader = [System.Formats.Asn1.AsnReader]::new($tsCms.ContentInfo.Content, [System.Formats.Asn1.AsnEncodingRules]::BER)
-        $tstSeq = $tstReader.ReadSequence()
-        $null = $tstSeq.ReadInteger() # version
-        $null = $tstSeq.ReadObjectIdentifier() # policy
-        $imprintSeq = $tstSeq.ReadSequence() # MessageImprint messageImprint
-        $imprintAlgSeq = $imprintSeq.ReadSequence() # AlgorithmIdentifier hashAlgorithm
-        $tstImprintAlgOid = $imprintAlgSeq.ReadObjectIdentifier()
-        $null = $imprintSeq.ReadOctetString() # hashedMessage
-        $imprintSeq.ThrowIfNotEmpty()
-        $tstReader.ThrowIfNotEmpty()
-      } catch {
-        Fail "Failed to parse RFC 3161 TSTInfo ASN.1 messageImprint: $($_.Exception.Message)"
-      }
-      break
     }
   }
-  if (-not (Test-StrongAlgorithm $tsDigestAlg)) {
-    Fail "Authenticode RFC 3161 timestamp digest algorithm is missing, weak, or unsupported: '$tsDigestAlg' (RFC 3161 SHA-256+ required)."
-  }
-  if (-not (Test-StrongAlgorithm $tstImprintAlgOid)) {
-    Fail "Authenticode RFC 3161 TSTInfo messageImprint hash algorithm is missing, weak, or unsupported: '$tstImprintAlgOid' (SHA-256+ required)."
+  if ($foundTimestampCount -lt 1) {
+    Fail "Authenticode RFC 3161 timestamp token is missing (RFC 3161 SHA-256+ required)."
   }
   return @{
     FileDigestAlgorithm = $fileDigestAlg
@@ -696,6 +705,9 @@ try {
     & ([System.IO.Path]::GetFullPath($ExternalSignCommand)) @expandedArgs
     if ($LASTEXITCODE -ne 0) {
       Fail "External signing command exited with status $LASTEXITCODE."
+    }
+    if ((Get-LowerSha256File $resolvedInputExe) -ne $actualUnsignedSha) {
+      Fail "External signing command modified the unsigned input binary in place; refusing altered input."
     }
   }
 

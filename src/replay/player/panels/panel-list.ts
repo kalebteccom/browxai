@@ -66,6 +66,7 @@ export function mountListPanel<Row extends { key: string }>(
   const text = textFilter(opts.text.id, "Filter", opts.text.placeholder);
   const choice = choiceFilter(opts.choice.id, opts.choice.label, opts.choice.options);
   const status = el("span", "panel-status");
+  status.setAttribute("role", "status");
   const toolbar = el("div", "panel-toolbar");
   toolbar.append(text.label, choice.label, status);
   const table = el("div", "panel-table");

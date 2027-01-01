@@ -9,7 +9,7 @@
                 <TextBlock x:Name="PaneTitleText" Style="{ThemeResource TitleTextBlockStyle}" TextWrapping="Wrap" />
                 <TextBlock x:Name="PaneIntroText" Style="{ThemeResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
             </StackPanel>
-            <TextBlock x:Name="ValidationText" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource BrowxaiStatusWarningBrush}" TextWrapping="Wrap" />
+            <TextBlock x:Name="ValidationText" MinHeight="20" AutomationProperties.LiveSetting="Polite" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource BrowxaiStatusWarningBrush}" TextWrapping="Wrap" />
             <StackPanel x:Name="HooksPanel" Spacing="10" />
         </StackPanel>
     </ScrollViewer>

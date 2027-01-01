@@ -25,7 +25,7 @@ import type { CDPSession } from "playwright-core";
  *  exports already in flight. */
 const TAG_GRACE_MS = 5_000;
 
-const shownHosts = new Map<number, string>();
+const shownHosts = new Map<number, Map<string, number>>();
 const shownTags = new Map<string, number>();
 
 /** A fresh host tag: a letter, then hex, with the hyphen a custom element name
@@ -49,11 +49,22 @@ export function noteTagHidden(tag: string): void {
 }
 
 export function registerShownHost(backendNodeId: number, tag: string): void {
-  shownHosts.set(backendNodeId, tag);
+  let tags = shownHosts.get(backendNodeId);
+  if (!tags) {
+    tags = new Map();
+    shownHosts.set(backendNodeId, tags);
+  }
+  tags.set(tag, (tags.get(tag) ?? 0) + 1);
 }
 
-export function unregisterShownHost(backendNodeId: number): void {
-  shownHosts.delete(backendNodeId);
+export function unregisterShownHost(backendNodeId: number, tag: string): void {
+  const tags = shownHosts.get(backendNodeId);
+  if (!tags) return;
+  const count = tags.get(tag);
+  if (count === undefined) return;
+  if (count > 1) tags.set(tag, count - 1);
+  else tags.delete(tag);
+  if (tags.size === 0) shownHosts.delete(backendNodeId);
 }
 
 /** True when `name` is the tag of a control shown now (or just now). */
@@ -81,18 +92,20 @@ interface DomLike {
 }
 
 const isShownHost = (n: DomLike): boolean =>
-  n.backendNodeId !== undefined && shownHosts.get(n.backendNodeId) === n.localName;
+  n.backendNodeId !== undefined &&
+  typeof n.localName === "string" &&
+  (shownHosts.get(n.backendNodeId)?.has(n.localName) ?? false);
 
 /** Registered hosts that are in the document `cdp` speaks for. Backend node
  *  ids are per renderer, so each is checked against its tag there. */
 async function hostsIn(cdp: CDPSession): Promise<Set<number>> {
   const ids = new Set<number>();
-  for (const [backendNodeId, tag] of shownHosts) {
+  for (const [backendNodeId, tags] of shownHosts) {
     try {
       const { node } = (await cdp.send("DOM.describeNode", { backendNodeId })) as {
         node: DomLike;
       };
-      if (node.localName === tag) ids.add(backendNodeId);
+      if (typeof node.localName === "string" && tags.has(node.localName)) ids.add(backendNodeId);
     } catch {
       // Not a node of this document.
     }
@@ -138,11 +151,15 @@ export function pruneControlHosts<T extends DomLike>(root: T): T {
   return root;
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /** Remove empty control host elements from serialised HTML. */
 export function stripControlHosts(html: string): string {
   let out = html;
   for (const tag of shownTags.keys()) {
-    if (!out.includes(`<${tag}`)) continue;
+    if (!new RegExp(`<${escapeRegExp(tag)}(?!\\w)`, "i").test(out)) continue;
     out = stripEmptyElements(out, tag);
   }
   return out;
@@ -152,8 +169,9 @@ export function stripControlHosts(html: string): string {
  *  never reads the same attribute text twice: page text can repeat the opening
  *  tag any number of times with no `>` after it. */
 function stripEmptyElements(html: string, tag: string): string {
-  const open = new RegExp(`<${tag}(?!\\w)`, "gi");
-  const close = new RegExp(`></${tag}>`, "iy");
+  const escaped = escapeRegExp(tag);
+  const open = new RegExp(`<${escaped}(?!\\w)`, "gi");
+  const close = new RegExp(`></${escaped}>`, "iy");
   const kept: string[] = [];
   let copied = 0;
   // cap: `open.lastIndex` moves forward on every pass
@@ -175,8 +193,14 @@ function stripEmptyElements(html: string, tag: string): string {
 export function dropControlEntries<T extends { tag?: unknown; depth?: unknown }>(nodes: T[]): T[] {
   return nodes.filter((n, i) => {
     if (!isShownControlTag(n.tag)) return true;
+    if (typeof n.depth !== "number" || !Number.isFinite(n.depth)) return true;
     const next = nodes[i + 1];
-    return !!next && Number(next.depth) > Number(n.depth);
+    return (
+      !!next &&
+      typeof next.depth === "number" &&
+      Number.isFinite(next.depth) &&
+      next.depth > n.depth
+    );
   });
 }
 
@@ -193,22 +217,29 @@ interface RrwebEvent {
 const isEmptyHost = (n: RrwebNode | undefined): boolean =>
   !!n && isShownControlTag(n.tagName) && !(n.childNodes ?? []).length;
 
+function pruneRrwebTree(root: RrwebNode): void {
+  const stack: RrwebNode[] = [root];
+  while (stack.length) {
+    const n = stack.pop()!;
+    if (!n.childNodes) continue;
+    n.childNodes = n.childNodes.filter((c) => !isEmptyHost(c));
+    for (const c of n.childNodes) stack.push(c);
+  }
+}
+
 /** An rrweb event without empty control hosts: pruned from a full snapshot
  *  (type 2) and from a mutation's added nodes (type 3, source 0). */
 export function dropControlFromRrweb<T>(payload: T): T {
   if (!shownTags.size || !payload || typeof payload !== "object") return payload;
   const ev = payload as RrwebEvent;
   if (ev.type === 2 && ev.data?.node) {
-    const stack: RrwebNode[] = [ev.data.node];
-    while (stack.length) {
-      const n = stack.pop()!;
-      if (!n.childNodes) continue;
-      n.childNodes = n.childNodes.filter((c) => !isEmptyHost(c));
-      for (const c of n.childNodes) stack.push(c);
-    }
+    pruneRrwebTree(ev.data.node);
   }
   if (ev.type === 3 && ev.data?.source === 0 && Array.isArray(ev.data.adds)) {
     ev.data.adds = ev.data.adds.filter((a) => !isEmptyHost(a.node));
+    for (const a of ev.data.adds) {
+      if (a.node) pruneRrwebTree(a.node);
+    }
   }
   return payload;
 }

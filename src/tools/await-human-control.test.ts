@@ -129,4 +129,24 @@ describe("withHumanControl", () => {
     );
     expect(listeners()).toBe(0);
   });
+
+  it("takes the control down if subscribing to detection pending throws", async () => {
+    const bridge = new BrowxBridge();
+    const calls: string[] = [];
+    bridge.control.show = () => {
+      calls.push("show");
+      return { hide: async () => void calls.push("hide") };
+    };
+    bridge.onDetectionPending = () => {
+      throw new Error("subscribe failed");
+    };
+    await expect(
+      withHumanControl(
+        bridge,
+        { kind: "acknowledge", prompt: "p", secret: false, ticket: "t" },
+        () => Promise.resolve("never"),
+      ),
+    ).rejects.toThrow("subscribe failed");
+    expect(calls).toEqual(["show", "hide"]);
+  });
 });

@@ -2,15 +2,23 @@ import { describe, it, expect } from "vitest";
 import { ENCODED_FORM_MIN_LENGTH, MAX_FORMS_PER_SECRET, secretForms } from "./secret-forms.js";
 
 /** The forms a value had before JSON and HTML escapes were added: itself, its
- *  two percent-encodings and its base64 spellings. */
+ *  percent-encodings (upper and lower case) and its base64 spellings. */
+function lowerPct(s: string): string {
+  return s.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+}
+
 function baseForms(value: string): string[] {
   const bytes = Buffer.from(value, "utf8");
   const base64 = bytes.toString("base64");
+  const pct = encodeURIComponent(value);
+  const form = new URLSearchParams([["", value]]).toString().slice(1);
   return [
     ...new Set([
       value,
-      encodeURIComponent(value),
-      new URLSearchParams([["", value]]).toString().slice(1),
+      pct,
+      lowerPct(pct),
+      form,
+      lowerPct(form),
       base64,
       bytes.toString("base64url"),
       base64.replace(/=+$/, ""),
@@ -155,11 +163,22 @@ describe("secretForms: how many forms a value gets", () => {
   it("stays within the cap for a value every escape rewrites", () => {
     const value = "a&b\"c<d>e'f/ñ\\";
     const forms = secretForms(value);
-    expect(MAX_FORMS_PER_SECRET).toBe(25);
+    expect(MAX_FORMS_PER_SECRET).toBe(27);
     expect(forms.length).toBeLessThanOrEqual(MAX_FORMS_PER_SECRET);
     // 8 JSON-escaped and 10 HTML-escaped forms, all distinct for this value.
     expect(forms).toHaveLength(baseForms(value).length + 18);
     expect(forms[0]).toBe(value);
+  });
+
+  it("includes lowercase percent-encoded forms when they differ from uppercase", () => {
+    const forms = secretForms("a b+c=d'e");
+    expect(forms).toContain(
+      encodeURIComponent("a b+c=d'e")
+        .toLowerCase()
+        .replace(/%[0-9a-f]{2}/g, (m) => m),
+    );
+    expect(forms).toContain("a%20b%2bc%3dd'e");
+    expect(forms).toContain("a+b%2bc%3dd%27e");
   });
 });
 

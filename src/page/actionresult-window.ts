@@ -98,7 +98,7 @@ export async function closeTap(
 
 interface OpenWindow {
   urlBefore: string;
-  tabsBefore: Set<string>;
+  tabsBefore: Set<object>;
   tBefore: number;
   state: PageState;
   net: ReturnType<NonNullable<ActionContext["network"]>["openActionTap"]> | null;
@@ -117,7 +117,7 @@ export async function openActionWindow(
   warnings: string[],
 ): Promise<OpenWindow> {
   const urlBefore = ctx.page.url();
-  const tabsBefore = new Set(ctx.pages().map((p) => p.url()));
+  const tabsBefore = new Set<object>(ctx.pages());
   const tBefore = Date.now();
   const state = await readTree(ctx, window);
   if (state.timedOut) warnings.push(stateUnavailable("before", window.treeMs));
@@ -169,10 +169,10 @@ export async function readNewTabs(p: {
   ctx: ActionContext;
   window: WindowDeadline;
   warnings: string[];
-  tabsBefore: Set<string>;
+  tabsBefore: Set<object>;
 }): Promise<RegionDiff["newTabs"]> {
   const opened = capList(
-    p.ctx.pages().filter((page) => !p.tabsBefore.has(page.url())),
+    p.ctx.pages().filter((page) => !p.tabsBefore.has(page)),
     RESULT_MAX_NEW_TABS,
     "structure.newTabs",
     p.warnings,

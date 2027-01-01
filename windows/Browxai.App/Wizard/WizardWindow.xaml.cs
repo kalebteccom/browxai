@@ -943,6 +943,7 @@ public sealed partial class WizardWindow : Window
                 MinHeight = 44,
             };
             AutomationProperties.SetName(copyBtn, copyLabel);
+            AutomationProperties.SetHelpText(copyBtn, terminalFallbackCmd);
             copyBtn.Click += (_, _) => CopyTextToClipboard(terminalFallbackCmd, "clients.copy-fallback");
             RegisterFocusTarget("clients.copy-fallback", copyBtn);
             fallbackStack.Children.Add(copyBtn);
@@ -1412,7 +1413,11 @@ public sealed partial class WizardWindow : Window
             var result = await _bridge.ApplyStartupToggleAsync(desiredEnabled, WindowHandle);
             _session = _session with
             {
-                ServiceFeedback = result.Succeeded ? null : result.Decision.Message,
+                ServiceFeedback = result.Succeeded
+                    ? null
+                    : !string.IsNullOrWhiteSpace(result.ErrorCode)
+                        ? SettingsLocalizationModel.FormatUserFacingError(_strings, result.ErrorCode)
+                        : OperatorPromptModel.SanitizeOneLine(result.Decision.Message, 240),
             };
             await ReloadAndRenderAsync(initializeSession: false, preserveFocusKey: "service.startup-toggle");
         }

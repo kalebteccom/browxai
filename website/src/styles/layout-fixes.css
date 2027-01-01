@@ -1,11 +1,41 @@
 /* Layout fixes from scripts/check-layout.mjs. Kept apart from brand.css. */
 
-/* Menu button: centre the icon in its box. */
-nav.sidebar > button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
+/* Menu button: keep Starlight's desktop hide intact (unlayered display:flex
+   would otherwise override @layer starlight.utils .md\:sl-hidden). Below 50rem,
+   style the button with theme tokens instead of a stark white circle on dark. */
+@media (min-width: 50rem) {
+  nav.sidebar > button,
+  starlight-menu-button button {
+    display: none;
+  }
+}
+@media (max-width: 49.9375rem) {
+  nav.sidebar > button,
+  starlight-menu-button button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 1px solid var(--sl-color-gray-3);
+    background-color: var(--browx-surface);
+    color: var(--sl-color-white);
+    box-shadow: none;
+  }
+  starlight-menu-button button:hover {
+    border-color: var(--sl-color-text-accent);
+    color: var(--sl-color-text-accent);
+  }
+  starlight-menu-button button:active {
+    border-color: var(--sl-color-text-accent);
+    background-color: var(--browx-tint);
+    color: var(--sl-color-text-accent);
+  }
+  starlight-menu-button[aria-expanded="true"] button {
+    border-color: var(--sl-color-text-accent);
+    background-color: var(--browx-tint);
+    color: var(--sl-color-text-accent);
+    box-shadow: none;
+  }
 }
 
 /* Tap targets reach 44px on touch. */
@@ -64,16 +94,27 @@ nav.sidebar > button {
   }
 }
 
-/* Theme and language selects: Starlight draws them with no edge. A 1px gray-3
-   border reaches 3:1 on both canvases, and 0.375rem inline padding leaves a
-   clear gap between adjacent selects. The :not() lifts the rule over
-   Starlight's scoped selector. */
+/* Theme and language selects: Starlight draws them with no edge, a negative
+   inline margin, and a fixed width that truncates "Automático" in Spanish.
+   Remove the negative margin, size to the longest option (capped at 100%),
+   inset the icons cleanly inside the border, and use a 1px gray-3 border (3:1+
+   on both canvases). The :not() lifts specificity over Starlight's scoped rules. */
 :is(starlight-theme-select, starlight-lang-select) label:not([data-x]) {
   --sl-inline-padding: 0.375rem;
+  min-width: 0;
 }
 :is(starlight-theme-select, starlight-lang-select) select:not([data-x]) {
+  margin-inline: 0;
+  width: auto;
+  max-width: 100%;
   border: 1px solid var(--sl-color-gray-3);
   border-radius: var(--browx-radius-control);
+}
+:is(starlight-theme-select, starlight-lang-select) .label-icon:not([data-x]) {
+  inset-inline-start: var(--sl-inline-padding);
+}
+:is(starlight-theme-select, starlight-lang-select) .caret:not([data-x]) {
+  inset-inline-end: var(--sl-inline-padding);
 }
 
 /* Header between 50rem and 72rem: cap rem-scaled chrome so the title, search
@@ -96,15 +137,15 @@ nav.sidebar > button {
   header.header :is(starlight-theme-select, starlight-lang-select) label:not([data-x]) {
     --sl-inline-padding: min(0.375rem, 6px);
   }
-  header.header .header {
+  header.header :is(.header, .browx-header-row > .header) {
     grid-template-columns: auto minmax(0, 1fr) auto;
   }
-  header.header .header > :nth-child(2) {
+  header.header :is(.header, .browx-header-row > .header) > :nth-child(2) {
     min-width: 0;
   }
 }
 @media (min-width: 64rem) and (max-width: 71.9375rem) {
-  header.header > .header {
+  header.header :is(.header, .browx-header-row > .header) {
     grid-template-columns:
       minmax(
         min(

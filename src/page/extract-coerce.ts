@@ -15,7 +15,7 @@ const NUMBER =
 /** The number in `raw`, or null when it holds none or more than one ("4.5 out of 5",
  *  "10-20", a date): joining their digits would make up a value. */
 export function coerceNumber(raw: unknown): number | null {
-  if (typeof raw === "number") return raw;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
   const found = String(raw).matchAll(NUMBER);
   const first = found.next();
   if (first.done || !found.next().done) return null;

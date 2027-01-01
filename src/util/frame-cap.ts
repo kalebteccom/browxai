@@ -61,23 +61,44 @@ export function copyText(text: string): string {
  * crosses the window's end never reaches the output. `Infinity` masks the
  * whole text.
  */
+const MAX_MASK_PASSES = 16;
+
 export function capMasked(
   raw: string,
   max: number,
   mask: Mask | null,
   slack = Infinity,
 ): CappedPayload {
-  if (raw.length <= max) return { payload: raw };
-  if (!mask) return { payload: copyText(raw.slice(0, max)), truncated: true };
-  let end = Math.min(raw.length, max + slack);
+  const safeMax = Number.isNaN(max) ? 0 : Math.max(0, max);
+  const safeSlack = Number.isNaN(slack) ? 0 : Math.max(0, slack);
+  if (raw.length <= safeMax) return { payload: raw };
+  if (!mask) return { payload: copyText(raw.slice(0, safeMax)), truncated: true };
+  if (safeSlack === Infinity) {
+    const masked = mask(raw);
+    if (masked.length <= safeMax) return { payload: masked };
+    return { payload: copyText(masked.slice(0, safeMax)), truncated: true };
+  }
+  const maxScanChars = Math.max(safeMax + safeSlack, 1) * 64;
+  let end = Math.min(raw.length, safeMax + safeSlack);
   let masked = mask(raw.slice(0, end));
-  // bound: `end` grows by at least 1 on every pass and stops at `raw.length`.
-  while (end < raw.length && masked.length - slack < max) {
-    end = Math.min(raw.length, end + Math.max(slack, max - (masked.length - slack) + slack, 1));
+  let step = Math.max(safeSlack, safeMax, 64);
+  // bound: exponential growth capped by MAX_MASK_PASSES and maxScanChars.
+  for (
+    let pass = 0;
+    pass < MAX_MASK_PASSES &&
+    end < raw.length &&
+    end < maxScanChars &&
+    masked.length - safeSlack < safeMax;
+    pass++
+  ) {
+    const deficit = safeMax - (masked.length - safeSlack);
+    step = Math.max(step * 2, deficit + safeSlack);
+    end = Math.min(raw.length, maxScanChars, end + step);
     masked = mask(raw.slice(0, end));
   }
-  if (end >= raw.length && masked.length <= max) return { payload: masked };
-  return { payload: copyText(masked.slice(0, max)), truncated: true };
+  if (end >= raw.length && masked.length <= safeMax) return { payload: masked };
+  const safeLen = end < raw.length ? Math.max(0, masked.length - safeSlack) : masked.length;
+  return { payload: copyText(masked.slice(0, Math.min(safeMax, safeLen))), truncated: true };
 }
 
 /** The frame-ring name for `capMasked` over the whole payload. */
@@ -110,10 +131,13 @@ export function clipMasked(
   opts: ClipOptions = {},
 ): string {
   const { cut = false, slack = 0, marker = "" } = opts;
-  const keep = opts.keep ?? max - marker.length;
+  const safeMax = Number.isNaN(max) ? 0 : Math.max(0, max);
+  const safeSlack = Number.isNaN(slack) ? 0 : Math.max(0, slack);
+  const rawKeep = opts.keep ?? safeMax - marker.length;
+  const keep = Number.isNaN(rawKeep) ? 0 : Math.max(0, rawKeep);
   const masked = mask ? mask(raw) : raw;
-  if (!cut && masked.length <= max) return masked;
-  const safe = cut ? Math.max(0, masked.length - slack) : masked.length;
+  if (!cut && masked.length <= safeMax) return masked;
+  const safe = cut ? Math.max(0, masked.length - safeSlack) : masked.length;
   return masked.slice(0, Math.min(keep, safe)) + marker;
 }
 

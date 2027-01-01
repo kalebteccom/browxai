@@ -44,10 +44,41 @@ describe("npm package-lock.json", () => {
     expect(readRegistryIntegrity(dir, NAME, "0.1.1")).toBeUndefined();
   });
 
-  it("returns nothing for a git or tarball install", () => {
+  it("returns nothing for a git, tarball, spoofed-host, query, port, userinfo, or weak-SRI install", () => {
     npmLock({ version: "0.1.1", resolved: "git+ssh://git@github.com/someone/repo.git#abc" });
     expect(readRegistryIntegrity(dir, NAME, "0.1.1")).toBeUndefined();
     npmLock({ version: "0.1.1", resolved: "https://example.com/p.tgz", integrity: SRI });
+    expect(readRegistryIntegrity(dir, NAME, "0.1.1")).toBeUndefined();
+    npmLock({
+      version: "0.1.1",
+      resolved: "https://evil.example/@browxai/plugin-figma/-/plugin-figma-0.1.1.tgz",
+      integrity: SRI,
+    });
+    expect(readRegistryIntegrity(dir, NAME, "0.1.1")).toBeUndefined();
+    npmLock({
+      version: "0.1.1",
+      resolved: "https://registry.npmjs.org:8443/@browxai/plugin-figma/-/plugin-figma-0.1.1.tgz",
+      integrity: SRI,
+    });
+    expect(readRegistryIntegrity(dir, NAME, "0.1.1")).toBeUndefined();
+    npmLock({
+      version: "0.1.1",
+      resolved:
+        "https://user:pass@registry.npmjs.org/@browxai/plugin-figma/-/plugin-figma-0.1.1.tgz",
+      integrity: SRI,
+    });
+    expect(readRegistryIntegrity(dir, NAME, "0.1.1")).toBeUndefined();
+    npmLock({
+      version: "0.1.1",
+      resolved: "https://registry.npmjs.org/@browxai/plugin-figma/-/plugin-figma-0.1.1.tgz?x=1",
+      integrity: SRI,
+    });
+    expect(readRegistryIntegrity(dir, NAME, "0.1.1")).toBeUndefined();
+    npmLock({
+      version: "0.1.1",
+      resolved: "https://registry.npmjs.org/@browxai/plugin-figma/-/plugin-figma-0.1.1.tgz",
+      integrity: "sha1-AAAA",
+    });
     expect(readRegistryIntegrity(dir, NAME, "0.1.1")).toBeUndefined();
   });
 });
@@ -93,6 +124,57 @@ describe("pnpm-lock.yaml", () => {
       `  '${NAME}@0.1.1':\n    resolution: {commit: abc, repo: https://github.com/someone/repo, type: git}\n`,
     );
     expect(readRegistryIntegrity(dir, NAME, "0.1.1")).toBeUndefined();
+  });
+  it("returns nothing for a custom tarball field or weak SRI", () => {
+    pnpmLock(
+      "0.1.1",
+      `  '${NAME}@0.1.1':\n    resolution: {integrity: ${SRI}, tarball: https://evil.example/x.tgz}\n`,
+    );
+    expect(readRegistryIntegrity(dir, NAME, "0.1.1")).toBeUndefined();
+    pnpmLock("0.1.1", `  '${NAME}@0.1.1':\n    resolution: {integrity: sha1-AAAA}\n`);
+    expect(readRegistryIntegrity(dir, NAME, "0.1.1")).toBeUndefined();
+  });
+
+  it("ignores non-root importers in pnpm-lock.yaml", () => {
+    writeFileSync(
+      join(dir, "pnpm-lock.yaml"),
+      [
+        "lockfileVersion: '9.0'",
+        "",
+        "importers:",
+        "",
+        "  .:",
+        "    dependencies:",
+        `      '${NAME}':`,
+        "        specifier: npm:evil@0.1.1",
+        "        version: evil@0.1.1",
+        "",
+        "  packages/other:",
+        "    dependencies:",
+        `      '${NAME}':`,
+        "        specifier: ^0.1.1",
+        "        version: 0.1.1",
+        "",
+        "packages:",
+        "",
+        `  '${NAME}@0.1.1':`,
+        `    resolution: {integrity: ${SRI}}`,
+        "",
+      ].join("\n"),
+    );
+    expect(readRegistryIntegrity(dir, NAME, "0.1.1", "pnpm")).toBeUndefined();
+  });
+
+  it("refuses cross-fallback when both lockfiles exist and activePm is omitted", () => {
+    npmLock({
+      version: "0.1.1",
+      resolved: "https://registry.npmjs.org/@browxai/plugin-figma/-/plugin-figma-0.1.1.tgz",
+      integrity: SRI,
+    });
+    pnpmLock("evil@0.1.1", `  '${NAME}@0.1.1':\n    resolution: {integrity: ${SRI}}\n`);
+    expect(readRegistryIntegrity(dir, NAME, "0.1.1")).toBeUndefined();
+    expect(readRegistryIntegrity(dir, NAME, "0.1.1", "npm")).toBe(SRI);
+    expect(readRegistryIntegrity(dir, NAME, "0.1.1", "pnpm")).toBeUndefined();
   });
 });
 

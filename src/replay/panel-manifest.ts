@@ -69,6 +69,7 @@ export const RESERVED_PANEL_IDS: ReadonlySet<string> = new Set([
 export const PANEL_MANIFEST_LIMITS = {
   idMax: 32,
   titleMax: 40,
+  versionMax: 32,
   descriptionMax: 280,
   authorMax: 80,
   eventTypesMax: 32,
@@ -156,14 +157,15 @@ function utf8Bytes(text: string): number {
 }
 
 /** Characters that change how text reads without showing: bidirectional
- *  controls and marks (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069),
- *  the line and paragraph separators (U+2028, U+2029) and the byte order mark
- *  (U+FEFF). A title or an author name with one of them can display as
- *  something other than what it is. */
+ *  controls and marks (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to
+ *  U+2069), the line and paragraph separators (U+2028, U+2029) and the byte
+ *  order mark (U+FEFF). A title or an author name with one of them can display
+ *  as something other than what it is. */
 function hasInvisibleControl(text: string): boolean {
   for (const ch of text) {
     const code = ch.charCodeAt(0);
     if (
+      code === 0x061c ||
       code === 0x200e ||
       code === 0x200f ||
       (code >= 0x202a && code <= 0x202e) ||
@@ -178,11 +180,13 @@ function hasInvisibleControl(text: string): boolean {
   return false;
 }
 
-/** For a one-line field: no ASCII control and no invisible control. */
-function hasControlChar(text: string): boolean {
+/** No C0/C1 control, DEL or invisible bidirectional control. Multiline fields
+ *  may keep LF (0x0A) and HT (0x09). */
+function hasControlChar(text: string, allowMultiline = false): boolean {
   for (const ch of text) {
     const code = ch.charCodeAt(0);
-    if (code < 0x20 || code === 0x7f) return true;
+    if (allowMultiline && (code === 0x09 || code === 0x0a)) continue;
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return true;
   }
   return hasInvisibleControl(text);
 }
@@ -277,14 +281,15 @@ export const panelManifestSchema = z.strictObject(
     ),
     version: z
       .string(required("a string"))
+      .max(L.versionMax, `must be at most ${L.versionMax} characters`)
       .regex(VERSION_PATTERN, "must be a semver version such as 1.0.0"),
     description: scanned(
       z
         .string()
         .max(L.descriptionMax, `must be at most ${L.descriptionMax} characters`)
         .refine(
-          (d) => !hasInvisibleControl(d),
-          "must not contain bidirectional or invisible controls",
+          (d) => !hasControlChar(d, true),
+          "must not contain control, bidirectional or invisible characters",
         ),
     ).optional(),
     // Shown to the reviewer in the confirmation before a panel runs. It is the

@@ -2,6 +2,8 @@
 // rules). Playwright's own URL filter has no path boundary and matches a
 // host-only cookie from subdomains, which is too wide to delete by.
 
+import { trimTrailingDots } from "./trailing-dots.js";
+
 export interface MatchableCookie {
   domain?: string;
   path?: string;
@@ -9,11 +11,9 @@ export interface MatchableCookie {
 }
 
 function isLoopback(hostname: string): boolean {
+  const h = trimTrailingDots(hostname.toLowerCase());
   return (
-    hostname === "localhost" ||
-    hostname.endsWith(".localhost") ||
-    hostname === "[::1]" ||
-    /^127(\.\d+){3}$/.test(hostname)
+    h === "localhost" || h.endsWith(".localhost") || h === "[::1]" || /^127(\.\d+){3}$/.test(h)
   );
 }
 
@@ -25,14 +25,18 @@ export function cookieSentTo(
   url: URL,
   opts: { loopbackIsSecure?: boolean } = {},
 ): boolean {
-  const domain = cookie.domain ?? url.hostname;
+  const hostname = url.hostname.toLowerCase();
+  const domain = (cookie.domain ?? hostname).toLowerCase();
+  if (!trimTrailingDots(domain)) return false;
   const hostMatches = domain.startsWith(".")
-    ? url.hostname === domain.slice(1) || url.hostname.endsWith(domain)
-    : url.hostname === domain;
+    ? hostname === domain.slice(1) || hostname.endsWith(domain)
+    : hostname === domain;
   const path = cookie.path ?? "/";
   const pathMatches =
     url.pathname === path || url.pathname.startsWith(path.endsWith("/") ? path : `${path}/`);
   const secureChannel =
-    url.protocol === "https:" || (!!opts.loopbackIsSecure && isLoopback(url.hostname));
+    url.protocol === "https:" ||
+    url.protocol === "wss:" ||
+    (!!opts.loopbackIsSecure && isLoopback(hostname));
   return hostMatches && pathMatches && (!cookie.secure || secureChannel);
 }

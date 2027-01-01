@@ -42,17 +42,19 @@ public sealed partial class StoragePane : UserControl
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
 
         var wsRisk = LocalizedAppStrings.Render(_strings, "windows.settings.storage.workspace-risk");
+        var wsHint = LocalizedAppStrings.Render(_strings, "windows.settings.storage.workspace-hint");
         var (wsRow, wsBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "storage.workspace"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.storage.workspace-hint"),
+            wsHint,
             string.Empty,
             StageWorkspacePath);
         AutomationProperties.SetHelpText(wsBox, wsRisk);
         _workspaceBox = wsBox;
 
+        var profHint = LocalizedAppStrings.Render(_strings, "windows.settings.storage.profile-hint");
         var (profRow, profBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "storage.defaultProfile"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.storage.profile-hint"),
+            profHint,
             string.Empty,
             v => StagePathSetting("storage.defaultProfile", v, _profileBox!));
         _profileBox = profBox;
@@ -71,7 +73,9 @@ public sealed partial class StoragePane : UserControl
             null,
             SettingsPaneHelpers.MakeRiskText(wsRisk),
             wsRow,
+            SettingsPaneHelpers.MakeDisclosureText(wsHint),
             profRow,
+            SettingsPaneHelpers.MakeDisclosureText(profHint),
             SettingsPaneHelpers.MakeRiskText(extRisk),
             extRow));
         foreach (var box in new[] { _workspaceBox, _profileBox, _extensionsBox })

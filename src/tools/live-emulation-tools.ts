@@ -9,19 +9,24 @@ import {
   clearUserAgentCdp,
   applyPermissions,
   clearPermissions,
-  BYOB_EMULATION_WARNING,
   type ReducedMotion,
 } from "../session/emulation.js";
-import type { SessionEntry } from "../session/registry.js";
 import { setTabVisibility } from "../page/visibility.js";
-import { estimateTokens } from "../util/tokens.js";
-import type { EmulationResult } from "../page/emulation-substrate.js";
 import type { ToolHost } from "./host.js";
 import { SESSION_ARG } from "./schemas.js";
 import { askHumanGrantGate } from "./ask-human-gate.js";
 import { handleNativeGrantPermissions } from "./native-file-tools.js";
 import { WRAPPED_PERMISSIONS } from "../session/permission-policy.js";
-import { jsonResult, type TextResponse } from "./json-result.js";
+import { jsonResult } from "./json-result.js";
+import {
+  buildNativeGrantInput,
+  byobPermissionsRefusal,
+  clearPermissionsNote,
+  emulationError,
+  emulationRefusal,
+  emulationResult,
+  emulationSchemas,
+} from "./live-emulation-helpers.js";
 
 /**
  * Per-primitive live emulation — the seven sibling mutators that each set ONE
@@ -32,70 +37,12 @@ import { jsonResult, type TextResponse } from "./json-result.js";
  */
 export function registerLiveEmulationTools(host: ToolHost): void {
   const { z, register, gateCheck, subInterfaceGate, engineGate, entryFor, emulationFor } = host;
+  const schemas = emulationSchemas(z);
 
-  // ---------- Per-primitive device emulation ----------
-  //
-  // Seven sibling tools (deliberately NOT a bundled `emulate({…})`) — each
-  // mutates ONE Playwright/CDP knob on the live session: `set_locale`,
-  // `set_timezone`, `set_geolocation`, `set_color_scheme`, `set_reduced_motion`,
-  // `set_user_agent`, `grant_permissions`. State persists on the SessionEntry
-  // so new pages within the same context re-apply automatically. CONTEXT-
-  // time-only Playwright settings (locale, timezone, UA) are routed through
-  // their CDP equivalents (`Emulation.setLocaleOverride`,
-  // `Emulation.setTimezoneOverride`, `Network.setUserAgentOverride`) — those
-  // DO take effect mid-session. The other four use Playwright's stable
-  // mutators. BYOB / attached sessions surface a warning that overrides
-  // applied via CDP outlive browxai's detach.
-
-  /** Wrap an emulation-tool result with the standard envelope (`ok`, `applied`,
-   *  `state` snapshot, `tokensEstimate`, plus BYOB warning when applicable). */
-  const emulationResult = (
-    e: SessionEntry,
-    applied: Record<string, unknown>,
-    extra: { warnings?: string[]; note?: string } = {},
-  ): TextResponse => {
-    const warnings: string[] = [...(extra.warnings ?? [])];
-    if (e.mode === "attached") warnings.push(BYOB_EMULATION_WARNING);
-    const body: Record<string, unknown> = {
-      ok: true,
-      session: e.id,
-      applied,
-      state: {
-        locale: e.deviceEmulation.locale ?? null,
-        timezoneId: e.deviceEmulation.timezoneId ?? null,
-        geolocation: e.deviceEmulation.geolocation ?? null,
-        colorScheme: e.deviceEmulation.colorScheme ?? null,
-        reducedMotion: e.deviceEmulation.reducedMotion ?? null,
-        userAgent: e.deviceEmulation.userAgent ?? null,
-        permissions: Object.fromEntries(e.deviceEmulation.permissions),
-      },
-    };
-    if (warnings.length) body.warnings = warnings;
-    if (extra.note) body.note = extra.note;
-    body.tokensEstimate = estimateTokens(JSON.stringify(body));
-    return jsonResult(body);
-  };
-
-  /** Standard emulation failure envelope. */
-  const emulationError = (toolName: string, err: unknown) =>
-    jsonResult({
-      ok: false,
-      action: { type: toolName },
-      error: err instanceof Error ? err.message : String(err),
-      tokensEstimate: 0,
-    });
-
-  /** Render an EmulationSubstrate refusal as the standard failure envelope (the
-   *  Safari adapter has no live surface for the knob). Carries the adapter's
-   *  `hint` so the agent knows where the override IS available. */
-  const emulationRefusal = (toolName: string, refusal: EmulationResult & { kind: "refusal" }) =>
-    jsonResult({
-      ok: false,
-      action: { type: toolName },
-      error: refusal.error,
-      ...(refusal.hint ? { hint: refusal.hint } : {}),
-      tokensEstimate: 0,
-    });
+  // Seven sibling mutators (locale, timezone, geolocation, colour scheme,
+  // reduced motion, UA, permissions). State persists on `SessionEntry` so new
+  // tabs inherit overrides. Context-time-only Playwright knobs route via CDP;
+  // attached sessions emit a BYOB persistence warning.
 
   register(
     "set_locale",
@@ -106,12 +53,9 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       description:
         "Override the session's browser locale (`navigator.language` and `languages`, `Intl.*` defaults, the `Accept-Language` header). It applies to the current page at once, persists across navigation and new tabs, and `locale: null` clears it. Playwright's context locale is fixed at creation, so this combines CDP `Emulation.setLocaleOverride` (Accept-Language and Intl) with an init script that patches the `navigator.language(s)` getters. On `attached` sessions both overrides stay on your Chrome until it navigates or restarts after detach.",
       inputSchema: {
-        locale: z
-          .union([z.string(), z.null()])
-          .optional()
-          .describe(
-            'BCP-47 locale tag, e.g. "en-US", "de-DE", "ja-JP". Pass null (or omit) to clear the override and restore the browser default.',
-          ),
+        locale: schemas.locale.describe(
+          'BCP-47 locale tag, e.g. "en-US", "de-DE", "ja-JP". Pass null (or omit) to clear the override and restore the browser default.',
+        ),
         ...SESSION_ARG,
       },
     },
@@ -148,12 +92,9 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       description:
         "Override the session's IANA timezone for `Date`, `Intl.DateTimeFormat` and similar. Persists across navigation and new tabs; `timezoneId: null` clears it. Playwright's context timezone is fixed at creation, so this uses CDP `Emulation.setTimezoneOverride`. On `attached` sessions the override stays on your Chrome after detach.",
       inputSchema: {
-        timezoneId: z
-          .union([z.string(), z.null()])
-          .optional()
-          .describe(
-            'IANA timezone, e.g. "America/New_York", "Europe/London", "Asia/Tokyo". Pass null (or omit) to clear.',
-          ),
+        timezoneId: schemas.timezoneId.describe(
+          'IANA timezone, e.g. "America/New_York", "Europe/London", "Asia/Tokyo". Pass null (or omit) to clear.',
+        ),
         ...SESSION_ARG,
       },
     },
@@ -186,16 +127,11 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       description:
         "Override the session's Geolocation reading (`context.setGeolocation()` on the live context). The page must also hold the `geolocation` permission (`grant_permissions`) before `navigator.geolocation` delivers it. Omit the coordinates, or pass `latitude:null`, to clear.",
       inputSchema: {
-        latitude: z
-          .union([z.number(), z.null()])
-          .optional()
-          .describe("Latitude in degrees [-90, 90]. Pass null (or omit) to clear the override."),
-        longitude: z.number().optional().describe("Longitude in degrees [-180, 180]."),
-        accuracy: z
-          .number()
-          .nonnegative()
-          .optional()
-          .describe("Accuracy radius in metres. Default 0."),
+        latitude: schemas.latitude.describe(
+          "Latitude in degrees [-90, 90]. Pass null (or omit) to clear the override.",
+        ),
+        longitude: schemas.longitude.describe("Longitude in degrees [-180, 180]."),
+        accuracy: schemas.accuracy.describe("Accuracy radius in metres. Default 0."),
         ...SESSION_ARG,
       },
     },
@@ -208,6 +144,12 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       try {
         const isClear = latitude === null || latitude === undefined;
         if (isClear) {
+          if (longitude !== undefined || accuracy !== undefined) {
+            return emulationError(
+              "set_geolocation",
+              new Error("latitude is required when longitude or accuracy is set"),
+            );
+          }
           const r = await emulationFor(e).setGeolocation(null);
           if (r.kind === "refusal") return emulationRefusal("set_geolocation", r);
           e.deviceEmulation.geolocation = undefined;
@@ -310,12 +252,9 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       description:
         "Override the session's User-Agent (HTTP header and `navigator.userAgent`). Persists across navigation and new tabs; `userAgent: null` clears it. Playwright's context user agent is fixed at creation, so this uses CDP `Network.setUserAgentOverride`, which updates both values. On `attached` sessions the override stays on your Chrome after detach.",
       inputSchema: {
-        userAgent: z
-          .union([z.string(), z.null()])
-          .optional()
-          .describe(
-            "Full User-Agent string. Pass null (or omit) to clear and restore the browser default.",
-          ),
+        userAgent: schemas.userAgent.describe(
+          "Full User-Agent string. Pass null (or omit) to clear and restore the browser default.",
+        ),
         ...SESSION_ARG,
       },
     },
@@ -345,27 +284,22 @@ export function registerLiveEmulationTools(host: ToolHost): void {
     {
       capability: "action",
       batchable: true,
+      byobPrecheck: (_args, e) => byobPermissionsRefusal(e),
       description:
         "Grant (or revoke/reset) permissions for the active session. On browsers, grants Chromium permissions in bulk (`geolocation`, `notifications`, `clipboard-read`, `clipboard-write`, `camera`, `microphone`, `midi`, `background-sync`, sensors, `payment-handler`), scoped with `origin`, and an empty/omitted `permissions` list clears all grants for the context. On `android-app` emulator (`adb shell pm grant/revoke`) and `ios-app` Simulator (`xcrun simctl privacy grant|revoke|reset`), applies allowlisted runtime permissions ONLY to the app under test (`camera`, `microphone`, `geolocation`/`location`, `notifications` under `action`; `photos`/`media`, `photos-add`, `storage` additionally require `file-io`; personal data stores such as `contacts`, `calendar`, `phone`, `sms`, `reminders` are refused; `simctl privacy` omits `camera` and `notifications`). Physical Android devices and real iPhones refuse with `android-device-permissions-refused` / `ios-device-permissions-refused`. Permissions held on `ask-human` require `human-gate-override`.",
       inputSchema: {
-        permissions: z
-          .array(z.string())
-          .optional()
-          .describe(
-            "List of permission names. Pass empty array (or omit) to clear/reset grants (context-wide on browsers; scoped to the app under test on Android emulator and iOS Simulator).",
-          ),
+        permissions: schemas.permissions.describe(
+          "List of permission names. Pass empty array (or omit) to clear/reset grants (context-wide on browsers; scoped to the app under test on Android emulator and iOS Simulator).",
+        ),
         action: z
           .enum(["grant", "revoke", "reset"])
           .optional()
           .describe(
-            'Optional action for native emulator/simulator sessions: `"grant"` (default when `permissions` is non-empty), `"revoke"`, or `"reset"` (default when `permissions` is empty/omitted). Ignored on browser sessions unless `"reset"` (clears grants).',
+            'Optional action for native emulator/simulator sessions: `"grant"` (default when `permissions` is non-empty), `"revoke"`, or `"reset"` (default when `permissions` is empty/omitted). On browser sessions, `"revoke"` is refused (use `"reset"` to clear all grants).',
           ),
-        origin: z
-          .string()
-          .optional()
-          .describe(
-            'Browser only: origin to scope the grant to (e.g. "https://example.com"). Omit to use the current page\'s origin.',
-          ),
+        origin: schemas.origin.describe(
+          'Browser only: origin to scope the grant to (e.g. "https://example.com"). Omit to use the current page\'s origin.',
+        ),
         ...SESSION_ARG,
       },
     },
@@ -376,28 +310,30 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       try {
         const nativeHandle = e.session.native?.();
         if (nativeHandle) {
-          return await handleNativeGrantPermissions(gateCheck, e, nativeHandle, {
-            ...(permissions !== undefined ? { permissions } : {}),
-            ...(action !== undefined ? { action } : {}),
-          });
+          return await handleNativeGrantPermissions(
+            gateCheck,
+            e,
+            nativeHandle,
+            buildNativeGrantInput(permissions, action),
+          );
         }
-        if (e.mode === "attached") {
-          return jsonResult({
-            ok: false,
-            action: { type: "grant_permissions" },
-            code: "byob-permissions-unsupported",
-            error:
-              "`grant_permissions` is not supported on attached sessions: Playwright permission grants and clears apply to every tab in the shared browser context. Use `set_permission_policy` instead.",
-            tokensEstimate: 0,
-          });
+        const attachedRefusal = byobPermissionsRefusal(e);
+        if (attachedRefusal) return attachedRefusal;
+        if (action === "revoke") {
+          return emulationError(
+            "grant_permissions",
+            new Error(
+              'action "revoke" is not supported on browser sessions; use action "reset" (or empty/omitted `permissions`) to clear all grants.',
+            ),
+          );
         }
         if (action === "reset" || !permissions || permissions.length === 0) {
-          const hadOrigin = origin !== undefined;
           await clearPermissions(requirePlaywright(e.session).context, e.deviceEmulation, origin);
-          const note = hadOrigin
-            ? "Per-origin permission revocation isn't supported by Playwright; cleared all grants for the session context."
-            : "Cleared all permission grants for the session context.";
-          return emulationResult(e, { permissions: [], origin: origin ?? null }, { note });
+          return emulationResult(
+            e,
+            { permissions: [], origin: origin ?? null },
+            { note: clearPermissionsNote(origin) },
+          );
         }
         const refused = askHumanGrantGate(
           gateCheck,
@@ -446,13 +382,19 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       const g = gateCheck("tab_visibility");
       if (g) return g;
       const e = await entryFor(session);
-      const result = await setTabVisibility(
-        requirePlaywrightPage(e.session),
-        requirePlaywright(e.session).context,
-        state,
-        holdMs,
-      );
-      return jsonResult(result);
+      const sg = subInterfaceGate("tab_visibility", "page", e);
+      if (sg) return sg;
+      try {
+        const result = await setTabVisibility(
+          requirePlaywrightPage(e.session),
+          requirePlaywright(e.session).context,
+          state,
+          holdMs,
+        );
+        return jsonResult(result);
+      } catch (err) {
+        return emulationError("tab_visibility", err);
+      }
     },
   );
 }

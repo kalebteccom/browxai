@@ -75,11 +75,14 @@ export function buildHelloFrame(nonce: string): Record<string, unknown> {
 export function buildOperatorRequest(req: OperatorAsk, now: number): BuiltOperatorRequest {
   const id = `req_${randomBytes(16).toString("hex")}`;
   const { frame, rules } = requestFrame(id, req, now);
-  if (Buffer.byteLength(JSON.stringify(frame)) > MAX_FRAME_BYTES) {
+  if (
+    Buffer.byteLength(JSON.stringify({ ...frame, v: OPERATOR_PROTOCOL_VERSION }), "utf8") + 1 >
+    MAX_FRAME_BYTES
+  ) {
     return { ok: false, error: new Error("operator-channel: the request is too large to send") };
   }
   const cls = classOf(req.prompt);
-  const key = dedupeKey(cls, frame);
+  const key = dedupeKey(cls, frame, req);
   return { ok: true, id, cls, key, frame, rules };
 }
 
@@ -108,31 +111,58 @@ export function joinOperatorAsk(
 /** Serialize one outbound wire frame with protocol version, returning null if
  *  the encoded line exceeds `MAX_FRAME_BYTES`. */
 export function encodeOperatorFrame(frame: Record<string, unknown>): string | null {
-  const line = JSON.stringify({ v: OPERATOR_PROTOCOL_VERSION, ...frame });
+  const line = JSON.stringify({ ...frame, v: OPERATOR_PROTOCOL_VERSION });
   // The receiver drops a connection on an oversized line, so one that big
   // never goes out: it would loop through redial and resend.
-  if (Buffer.byteLength(line) > MAX_FRAME_BYTES) return null;
+  if (Buffer.byteLength(line, "utf8") + 1 > MAX_FRAME_BYTES) return null;
   return line + "\n";
 }
 
 /** Append an incoming chunk to `state.buf` and deliver complete lines while
  *  `onLine` returns true. Returns `"overflow"` when any line or remainder
- *  exceeds `MAX_FRAME_BYTES`. */
+ *  exceeds `MAX_FRAME_BYTES` in UTF-8 bytes. */
 export function consumeOperatorChunk(
   state: { buf: string },
   chunk: string,
   onLine: (line: string) => boolean,
 ): "ok" | "overflow" {
-  state.buf += chunk;
-  let nl = state.buf.indexOf("\n");
-  while (nl >= 0) {
-    const line = state.buf.slice(0, nl);
-    state.buf = state.buf.slice(nl + 1);
-    if (line.length > MAX_FRAME_BYTES) return "overflow";
-    if (!onLine(line)) return "ok";
-    nl = state.buf.indexOf("\n");
+  let nl = chunk.indexOf("\n");
+  if (nl < 0) {
+    if (Buffer.byteLength(state.buf, "utf8") + Buffer.byteLength(chunk, "utf8") > MAX_FRAME_BYTES) {
+      state.buf = "";
+      return "overflow";
+    }
+    state.buf += chunk;
+    return "ok";
   }
-  return state.buf.length > MAX_FRAME_BYTES ? "overflow" : "ok";
+
+  const head = chunk.slice(0, nl);
+  if (Buffer.byteLength(state.buf, "utf8") + Buffer.byteLength(head, "utf8") > MAX_FRAME_BYTES) {
+    state.buf = "";
+    return "overflow";
+  }
+  const firstLine = state.buf + head;
+  state.buf = "";
+  let cursor = nl + 1;
+  if (!onLine(firstLine)) {
+    state.buf = "";
+    return "ok";
+  }
+
+  while ((nl = chunk.indexOf("\n", cursor)) >= 0) {
+    const line = chunk.slice(cursor, nl);
+    cursor = nl + 1;
+    if (Buffer.byteLength(line, "utf8") > MAX_FRAME_BYTES) return "overflow";
+    if (!onLine(line)) {
+      state.buf = "";
+      return "ok";
+    }
+  }
+
+  const remainder = chunk.slice(cursor);
+  if (Buffer.byteLength(remainder, "utf8") > MAX_FRAME_BYTES) return "overflow";
+  state.buf = remainder;
+  return "ok";
 }
 
 /** Parse one wire line as a version-matched JSON object frame, or null. */
@@ -149,6 +179,14 @@ export function parseOperatorFrameLine(line: string): Record<string, unknown> | 
   return f;
 }
 
+function hasAsciiControl(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 /** Verify the daemon's `welcome` frame and HMAC proof, producing the client
  *  `auth` frame on success. */
 export function verifyWelcomeAndBuildAuth(
@@ -156,7 +194,13 @@ export function verifyWelcomeAndBuildAuth(
   helloNonce: string,
   f: Record<string, unknown>,
 ): WelcomeCheckResult {
-  if (f.type !== "welcome" || typeof f.nonce !== "string" || f.nonce.length > 128) {
+  if (
+    f.type !== "welcome" ||
+    typeof f.nonce !== "string" ||
+    f.nonce.length === 0 ||
+    f.nonce.length > 128 ||
+    hasAsciiControl(f.nonce)
+  ) {
     return { kind: "malformed" };
   }
   const expected = handshakeProof(token, "daemon", helloNonce, f.nonce);

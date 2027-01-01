@@ -106,9 +106,13 @@ export const HUMAN_CONTROL_GUARD_FN = function (): HumanControlGuard {
     window.addEventListener("pointerup", onUp, true);
     window.addEventListener("keydown", onKey, true);
     for (const t of ["focus", "blur", "pageshow", "resize"]) {
-      window.addEventListener(t, (e) => {
-        if (e.target === window || e.target === document) rearm();
-      });
+      window.addEventListener(
+        t,
+        (e) => {
+          if (e.target === window || e.target === document) rearm();
+        },
+        true,
+      );
     }
     document.addEventListener("visibilitychange", rearm, true);
   }
@@ -128,7 +132,7 @@ export const HUMAN_CONTROL_GUARD_FN = function (): HumanControlGuard {
     },
     rearmedAt: () => st.rearmed,
     poll() {
-      const key = [screenX, screenY, innerWidth, innerHeight].join(",");
+      const key = [window.screenX, window.screenY, window.innerWidth, window.innerHeight].join(",");
       if (st.screen && key !== st.screen) rearm();
       st.screen = key;
     },

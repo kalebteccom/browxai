@@ -291,6 +291,7 @@ function scoreText(textLower: string, q: string, qTokens: string[], isIconOnly: 
  *  `data-testid="feature-panel-language-input"` even when the role tree doesn't
  *  surface a wrapper. */
 export function scoreNode(node: A11yNode, q: string, qTokens: string[]): number {
+  if (!q.trim()) return 0;
   const nameLower = (node.name ?? "").toLowerCase();
   const testIdLower = (node.testId ?? "").toLowerCase();
   const isIconOnly = !nameLower && !!testIdLower;
@@ -366,7 +367,30 @@ export function isLikelyStableId(id: string): boolean {
 
 /** Minimal CSS escape for the id-selector value: covers the common cases
  *  (escapes leading digit, special chars). Doesn't aim to be a full CSS.escape() shim. */
+function isCssControl(code: number): boolean {
+  return (code >= 0x01 && code <= 0x1f) || code === 0x7f;
+}
+
+function isLeadingCssDigit(s: string, i: number, code: number): boolean {
+  return code >= 0x30 && code <= 0x39 && (i === 0 || (i === 1 && s.charCodeAt(0) === 0x2d));
+}
+
+function cssEscapeUnit(s: string, i: number): string {
+  const ch = s[i]!;
+  const code = s.charCodeAt(i);
+  if (code === 0) return "\ufffd";
+  if (isCssControl(code)) return `\\${code.toString(16)} `;
+  if (isLeadingCssDigit(s, i, code)) return `\\3${ch} `;
+  if (i === 0 && s.length === 1 && ch === "-") return "\\-";
+  if (code >= 0x80 || /^[a-zA-Z0-9_-]$/.test(ch)) return ch;
+  return `\\${ch}`;
+}
+
 function cssEscape(s: string): string {
-  // Escape any character that isn't [A-Za-z0-9_-].
-  return s.replace(/([^a-zA-Z0-9_-])/g, "\\$1").replace(/^(\d)/, "\\3$1 ");
+  // Follow CSSOM §2.1: pass code units >= 0x80 through unescaped so astral
+  // surrogate pairs stay intact; escape controls, NUL, leading digits, leading
+  // hyphen-digit, lone hyphen, and ASCII chars outside [A-Za-z0-9_-].
+  let out = "";
+  for (let i = 0; i < s.length; i++) out += cssEscapeUnit(s, i);
+  return out;
 }

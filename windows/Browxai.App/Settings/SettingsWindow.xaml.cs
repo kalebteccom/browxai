@@ -452,7 +452,7 @@ public sealed partial class SettingsWindow : Window
     private void OnSearchTextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
-        var hits = SettingsWindowModel.SearchSettings(sender.Text, _strings);
+        var hits = SettingsWindowModel.SearchSettings(sender.Text, _strings, LocalizedPaneTitle);
         if (hits.Count == 0 && !string.IsNullOrWhiteSpace(sender.Text))
         {
             sender.ItemsSource = new[] { LocalizedAppStrings.Render(_strings, "windows.settings.search.no-results") };
@@ -469,7 +469,7 @@ public sealed partial class SettingsWindow : Window
     private void OnSearchQuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
     {
         if (args.ChosenSuggestion is SearchSuggestionEntry chosen) { SelectPane(chosen.Hit.Pane); return; }
-        var hits = SettingsWindowModel.SearchSettings(args.QueryText, _strings);
+        var hits = SettingsWindowModel.SearchSettings(args.QueryText, _strings, LocalizedPaneTitle);
         if (hits.Count > 0) SelectPane(hits[0].Pane);
     }
 

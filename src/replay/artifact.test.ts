@@ -24,6 +24,7 @@ import {
   parseEventLine,
   readCentralDirectory,
 } from "./player/artifact-open.js";
+import { crc32 } from "./zip-parse.js";
 import { REPLAY_ARTIFACT_EXT, REPLAY_SCHEMA_VERSION, type ReplayManifest } from "./schema.js";
 
 let root: string;
@@ -645,5 +646,86 @@ describe("zip and archive security hardening", () => {
     const read = await readArtifact(root, "huge-shot.browx");
     expect(read.screenshots).toHaveLength(2);
     expect(Buffer.from(read.screenshots[0]!).toString("utf8")).toBe("ok-0");
+  });
+
+  it("exports standard IEEE 802.3 crc32 and rejects overlapping ZIP entry spans", () => {
+    expect(crc32(Buffer.from("123456789", "ascii"))).toBe(0xcbf43926);
+
+    const zip = zipBuild([
+      { name: "first.txt", data: Buffer.from("AAAAAAAAAA") },
+      { name: "second.txt", data: Buffer.from("BBBBBBBBBB") },
+    ]);
+    const cdOffset = zip.readUInt32LE(zip.byteLength - 6);
+    // Point first entry's compressedSize (and uncompressedSize for stored) past second entry's start.
+    const firstNameLen = zip.readUInt16LE(cdOffset + 28);
+    const firstExtraLen = zip.readUInt16LE(cdOffset + 30);
+    const firstCommentLen = zip.readUInt16LE(cdOffset + 32);
+    const secondCd = cdOffset + 46 + firstNameLen + firstExtraLen + firstCommentLen;
+    const secondLocalOffset = zip.readUInt32LE(secondCd + 42);
+    const overlappedSize = secondLocalOffset - (30 + firstNameLen) + 4;
+    zip.writeUInt32LE(overlappedSize, cdOffset + 20);
+    zip.writeUInt32LE(overlappedSize, cdOffset + 24);
+    expect(() => zipRead(zip)).toThrow(/overlapping zip entry/);
+    expect(() => readCentralDirectory(zip)).toThrow(/overlapping zip entry/);
+  });
+
+  it("enforces maxEvents in parseEventLog for both valid and malformed lines", () => {
+    expect(() => parseEventLog("{}\n{}\n{}\n", 2)).toThrow(/maximum event count/);
+    expect(() => parseEventLog("bad1\nbad2\nbad3\n", 2)).toThrow(/maximum malformed line count/);
+    const ok = parseEventLog("{}\n{}\nbad\n", 2);
+    expect(ok.events).toHaveLength(2);
+    expect(ok.malformed).toEqual(["bad"]);
+  });
+
+  it("verifies content-addressed assets/<sha256> digests in readArtifact", async () => {
+    const eventsText = '{"t":0,"type":"a","v":1,"payload":{}}\n';
+    const goodDigest = sha256(Buffer.from("original", "utf8"));
+    const tampered = zipBuild([
+      {
+        name: MANIFEST_ENTRY,
+        data: Buffer.from(
+          JSON.stringify({ ...manifest(), eventsDigest: sha256(Buffer.from(eventsText, "utf8")) }),
+        ),
+      },
+      { name: EVENTS_ENTRY, data: gzipSync(Buffer.from(eventsText, "utf8")), store: true },
+      { name: `assets/${goodDigest}`, data: Buffer.from("tampered", "utf8") },
+    ]);
+    writeFileSync(join(root, "tampered-asset.browx"), tampered);
+    await expect(readArtifact(root, "tampered-asset.browx")).rejects.toThrow(
+      ArtifactIntegrityError,
+    );
+    await expect(readArtifact(root, "tampered-asset.browx")).rejects.toThrow(
+      /asset digest mismatch/,
+    );
+  });
+
+  it("verifies CRC32 and falls back to pure-JS SHA-256 without crypto.subtle in openArtifact", async () => {
+    const eventsText = '{"t":0,"type":"a","v":1,"payload":{}}\n';
+    const eventsDigest = sha256(Buffer.from(eventsText, "utf8"));
+    const valid = zipBuild([
+      { name: MANIFEST_ENTRY, data: Buffer.from(JSON.stringify({ ...manifest(), eventsDigest })) },
+      { name: EVENTS_ENTRY, data: gzipSync(Buffer.from(eventsText, "utf8")), store: true },
+    ]);
+
+    // Corrupt manifest CRC in central directory without altering bytes.
+    const badCrc = Buffer.from(valid);
+    const cdOffset = badCrc.readUInt32LE(badCrc.byteLength - 6);
+    badCrc.writeUInt32LE((badCrc.readUInt32LE(cdOffset + 16) ^ 1) >>> 0, cdOffset + 16);
+    await expect(openArtifact(badCrc)).rejects.toThrow(/CRC mismatch/);
+
+    // Verify pure-JS SHA-256 fallback when crypto.subtle is absent.
+    const desc = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    Object.defineProperty(globalThis, "crypto", {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const opened = await openArtifact(valid);
+      expect(opened.digestVerified).toBe(true);
+    } finally {
+      if (desc) Object.defineProperty(globalThis, "crypto", desc);
+      else delete (globalThis as { crypto?: unknown }).crypto;
+    }
   });
 });

@@ -299,4 +299,15 @@ describe("connectOwnSocket Windows named-pipe endpoint pinning", () => {
     ).rejects.toThrow(SocketGuardError);
     expect(spawned).toBe(false);
   });
+
+  it("fails closed with SocketGuardError when readEndpoint throws unexpectedly", async () => {
+    await expect(
+      connectOwnSocket(endpointPipe, {
+        platform: "win32",
+        readEndpoint: () => {
+          throw new Error("endpoint helper crashed");
+        },
+      }),
+    ).rejects.toThrow(SocketGuardError);
+  });
 });

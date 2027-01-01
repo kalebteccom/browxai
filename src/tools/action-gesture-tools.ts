@@ -29,21 +29,33 @@ export function registerActionGestureTools(
   // `$ref` for the repeats, which some MCP schema viewers render wrong (the
   // reported `drag.to.coords` showing as `string`). Distinct instances → no
   // `$ref` dedup → every field renders identically.
+  const coordBound = () => z.number().finite().min(-1_000_000).max(1_000_000);
   const gestureTarget = () =>
     z.object({
-      ref: z.string().optional().describe("Stable [eN] ref from snapshot() or find()."),
-      selector: z.string().optional().describe("CSS selector or a `selectorHint` from find()."),
+      ref: z
+        .string()
+        .min(1)
+        .max(256)
+        .optional()
+        .describe("Stable [eN] ref from snapshot() or find()."),
+      selector: z
+        .string()
+        .min(1)
+        .max(16_384)
+        .optional()
+        .describe("CSS selector or a `selectorHint` from find()."),
       coords: z
-        .object({ x: z.number(), y: z.number() })
+        .object({ x: coordBound(), y: coordBound() })
         .optional()
         .describe("Viewport point in CSS px."),
     });
   type GestureTargetArg = { ref?: string; selector?: string; coords?: { x: number; y: number } };
   const toActionTarget = (o: GestureTargetArg) => {
-    if (o.coords) return { coords: o.coords };
-    if (o.ref) return { ref: o.ref };
-    if (o.selector) return { selector: o.selector };
-    throw new Error("target requires one of ref / selector / coords");
+    const count = [o.coords, o.ref, o.selector].filter((v) => v !== undefined).length;
+    if (count !== 1) throw new Error("target requires exactly one of ref / selector / coords");
+    if (o.coords !== undefined) return { coords: o.coords };
+    if (o.ref !== undefined) return { ref: o.ref };
+    return { selector: o.selector! };
   };
 
   host.register(
@@ -82,6 +94,10 @@ export function registerActionGestureTools(
       const e = await host.entryFor(session);
       try {
         const actions = host.actionsFor?.(e);
+        if (!actions?.drag) {
+          const pg = host.subInterfaceGate?.("drag", "page", e);
+          if (pg) return pg;
+        }
         const buildDragArgs = () => ({
           from: toActionTarget(from),
           to: to ? toActionTarget(to) : { coords: { x: 0, y: 0 } },
@@ -121,6 +137,10 @@ export function registerActionGestureTools(
       const e = await host.entryFor(session);
       try {
         const actions = host.actionsFor?.(e);
+        if (!actions?.doubleClick) {
+          const pg = host.subInterfaceGate?.("double_click", "page", e);
+          if (pg) return pg;
+        }
         const r = await withDeadline(
           actions?.doubleClick
             ? actions.doubleClick(toActionTarget(target))

@@ -56,6 +56,9 @@ const REF_FIX =
 /** One short warning per selector that matched nothing, so an empty `data` with
  *  `ok:true` says which selector to fix. Capped so a many-field schema stays small. */
 const MAX_UNMATCHED_WARNINGS = 10;
+/** Hard cap on items extracted from a single array collection so a broad
+ *  selector (e.g. `div`) on a huge DOM cannot wedge or OOM the host. */
+const MAX_COLLECTION_ITEMS = 2_000;
 
 function noteUnmatched(ctx: ResolveCtx, selector: string): void {
   if (!ctx.unmatched.has(selector)) ctx.unmatched.set(selector, ctx.path || "(root)");
@@ -153,9 +156,19 @@ async function resolveObject(ctx: ResolveCtx): Promise<Record<string, unknown>> 
       path: subPath,
     });
     if (value !== MISS) {
-      out[name] = value;
+      Object.defineProperty(out, name, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     } else if (subSchema.default !== undefined) {
-      out[name] = subSchema.default;
+      Object.defineProperty(out, name, {
+        value: subSchema.default,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   }
   return out;
@@ -177,14 +190,14 @@ async function resolveArray(ctx: ResolveCtx): Promise<unknown[]> {
   const items = ctx.schema.items!;
   // Try CSS selector first; if it doesn't match, fall back to a tree-scan
   // by query (find()-style ranking restricted to repeated containers).
-  const collectionLocators = await resolveCollection(ctx, hint.collection);
+  const resolved = await resolveCollection(ctx, hint.collection);
   ctx.evidence.selectorsUsed.push(hint.collection);
-  if (!collectionLocators) {
+  if (!resolved) {
     noteNotTried(ctx, "collection", hint.collection);
     if (ctx.schema.required) ctx.requiredMisses.push(ctx.path);
     return [];
   }
-  if (collectionLocators.length === 0) {
+  if (resolved.entries.length === 0) {
     noteUnmatched(ctx, hint.collection);
     ctx.evidence.partialMisses.push(
       `${ctx.path}: collection "${hint.collection}" matched 0 elements`,
@@ -193,8 +206,13 @@ async function resolveArray(ctx: ResolveCtx): Promise<unknown[]> {
     return [];
   }
   const out: unknown[] = [];
-  for (let i = 0; i < collectionLocators.length; i++) {
-    const entry = collectionLocators[i]!;
+  if (resolved.totalCount > MAX_COLLECTION_ITEMS) {
+    ctx.evidence.partialMisses.push(
+      `${ctx.path || "(root)"}: collection "${hint.collection}" matched ${resolved.totalCount} elements; capped at ${MAX_COLLECTION_ITEMS}`,
+    );
+  }
+  for (let i = 0; i < resolved.entries.length; i++) {
+    const entry = resolved.entries[i]!;
     const itemValue = await resolveSchema({
       ...ctx,
       schema: items,
@@ -249,7 +267,7 @@ async function selectorRoot(ctx: ResolveCtx): Promise<Locator | Page | undefined
 async function resolveCollection(
   ctx: ResolveCtx,
   collection: string,
-): Promise<CollectionEntry[] | undefined> {
+): Promise<{ entries: CollectionEntry[]; totalCount: number } | undefined> {
   // Try as a CSS selector first.
   const { scopeTree } = ctx;
   const root = await selectorRoot(ctx);
@@ -260,9 +278,10 @@ async function resolveCollection(
     const loc = root?.locator(collection);
     const count = loc ? await loc.count() : 0;
     if (loc && count > 0) {
-      const out: CollectionEntry[] = [];
-      for (let i = 0; i < count; i++) out.push({ loc: loc.nth(i) });
-      return out;
+      const entries: CollectionEntry[] = [];
+      const take = Math.min(count, MAX_COLLECTION_ITEMS);
+      for (let i = 0; i < take; i++) entries.push({ loc: loc.nth(i) });
+      return { entries, totalCount: count };
     }
   } catch {
     /* fall through to tree-scan */
@@ -271,9 +290,12 @@ async function resolveCollection(
   // structures pick up `context.collection`). Names resolve over the subtree;
   // a `selector` needs the item's element (`nodeScope`). Adopters needing
   // attr/prop reads inside a list should use the CSS-selector form.
-  if (!scopeTree) return [];
+  if (!scopeTree) return { entries: [], totalCount: 0 };
   const matches = scanTreeForCollection(scopeTree, collection);
-  return matches.map((node) => ({ subTree: node }));
+  const take = Math.min(matches.length, MAX_COLLECTION_ITEMS);
+  const entries: CollectionEntry[] = [];
+  for (let i = 0; i < take; i++) entries.push({ subTree: matches[i]! });
+  return { entries, totalCount: matches.length };
 }
 
 /** Shared a11y-tree search combinator (RFC 0004 P3 / D4). Folds `visit` over
@@ -305,8 +327,8 @@ function scanTreeForCollection(tree: A11yNode, query: string): A11yNode[] {
   if (byRole.length > 0) return byRole;
   return treeSearch<A11yNode[]>(tree, [], (out, node) => {
     if (node === tree) return out;
-    const hay = `${node.role}|${node.name ?? ""}|${node.testId ?? ""}`.toLowerCase();
-    if (hay.includes(lower)) out.push(node);
+    const fields = [node.role, node.name ?? "", node.testId ?? ""];
+    if (fields.some((f) => f.toLowerCase().includes(lower))) out.push(node);
     return out;
   });
 }
@@ -407,6 +429,7 @@ function missLeaf(ctx: ResolveCtx): unknown {
 /** Relevance score of one node for a lowercased query — exact name/testId wins,
  *  then testId/name substring, role-equals, then per-token substring. */
 function scoreMatch(node: A11yNode, q: string): number {
+  if (!q.trim()) return 0;
   const name = (node.name ?? "").toLowerCase();
   const tid = (node.testId ?? "").toLowerCase();
   const role = node.role.toLowerCase();
@@ -490,7 +513,8 @@ function readLeafFromNode(ctx: ResolveCtx, node: A11yNode, hint: ExtractSourceHi
   if (hint.value && node.value !== undefined) {
     return typedLeaf(ctx, node.value);
   }
-  const txt = (node.name ?? node.value ?? node.text ?? "").toString().trim();
+  const txt =
+    [node.name, node.value, node.text].map((v) => v?.toString().trim()).find(Boolean) ?? "";
   if (!txt) return missLeaf(ctx);
   return typedLeaf(ctx, txt);
 }

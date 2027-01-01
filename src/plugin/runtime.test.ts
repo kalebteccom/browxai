@@ -3,12 +3,13 @@
 // with miniature plugin packages. No browser, no MCP transport.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sha256OfPackage } from "./lock-store.js";
+import { legacySha256OfPackage } from "./legacy-pin.js";
+import { PIN_VERSION, sha256OfPackage, type LockFile } from "./lock-store.js";
 import { startPluginRuntime, PLUGIN_CALL_GRAPH_VIOLATION } from "./runtime.js";
-import type { PluginToolHandler } from "./types.js";
+import type { PluginInputSchema, PluginToolHandler } from "./types.js";
 
 interface MakePluginOpts {
   name: string;
@@ -531,9 +532,9 @@ describe("startPluginRuntime — workspace escape attempts", () => {
       workspaceRoot,
       enabledCapabilities: new Set(["read"] as never),
       host: makeHost(host),
-      extraDeclared: ["../../escaped-plugin", "file:../../escaped-plugin"],
+      extraDeclared: ["../../escaped-plugin", "file:../../escaped-plugin", "-flag-plugin"],
     });
-    expect(fromEnv.plugins).toHaveLength(2);
+    expect(fromEnv.plugins).toHaveLength(3);
     for (const p of fromEnv.plugins) {
       expect(p.status).toBe("load-error");
       expect(p.statusReason).toMatch(/invalid plugin package name/i);
@@ -703,6 +704,36 @@ describe("startPluginRuntime — content pin", () => {
     expect(tamperedRan()).toBe(false);
   });
 
+  it("loads a plugin that matches a pin in the older format, and rewrites the pin", async () => {
+    installPinned("plugin-a");
+    const lockPath = join(workspaceRoot, "plugins-lock.json");
+    const readEntry = () =>
+      (JSON.parse(readFileSync(lockPath, "utf8")) as LockFile).entries["plugin-a"]!;
+    const older = {
+      ...readEntry(),
+      contentSha256: legacySha256OfPackage(pkgDir()),
+      integrity: "sha512-QUJDREVGR0g=",
+    };
+    const writeOlder = () =>
+      writeFileSync(
+        lockPath,
+        JSON.stringify({ lockfileVersion: 1, entries: { "plugin-a": older } }),
+      );
+    writeOlder();
+    expect((await start()).plugins[0]?.status).toBe("loaded");
+    expect(readEntry()).toEqual({
+      ...older,
+      contentSha256: sha256OfPackage(pkgDir()),
+      pinVersion: PIN_VERSION,
+    });
+
+    writeOlder();
+    tamper();
+    expect((await start()).plugins[0]?.status).toBe("load-error");
+    expect(readEntry()).toEqual(older);
+    expect(tamperedRan()).toBe(false);
+  });
+
   it("loads a changed file: install with a warning", async () => {
     const { log } = await import("../util/logging.js");
     const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
@@ -747,5 +778,311 @@ describe("startPluginRuntime — content pin", () => {
     expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).toMatch(
       /no pin in plugins-lock\.json for plugin-a/,
     );
+  });
+});
+
+describe("startPluginRuntime — hardening regressions", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("freezes api, api.log, and api.declaredCapabilities so plugins cannot mutate them", async () => {
+    makePlugin(workspaceRoot, {
+      name: "plugin-freeze",
+      namespace: "frz",
+      capabilities: ["read"],
+      source: `
+        export function register(api) {
+          let capsError = false;
+          let apiError = false;
+          let logError = false;
+          try { api.declaredCapabilities.push("secrets"); } catch { capsError = true; }
+          try { api.namespace = "core"; } catch { apiError = true; }
+          try { api.log.info = () => {}; } catch { logError = true; }
+          globalThis.__browxFreezeCheck = {
+            capsFrozen: Object.isFrozen(api.declaredCapabilities),
+            apiFrozen: Object.isFrozen(api),
+            logFrozen: Object.isFrozen(api.log),
+            capsError,
+            apiError,
+            logError,
+          };
+        }
+      `,
+    });
+    writeDecl(workspaceRoot, ["plugin-freeze"]);
+    const r = await startPluginRuntime({
+      workspaceRoot,
+      enabledCapabilities: new Set(["read"] as never),
+      host: makeHost(host),
+    });
+    const check = (globalThis as { __browxFreezeCheck?: Record<string, boolean> })
+      .__browxFreezeCheck;
+    Reflect.deleteProperty(globalThis, "__browxFreezeCheck");
+    expect(r.plugins[0]?.status).toBe("loaded");
+    expect(r.plugins[0]?.declaredCapabilities).toEqual(["read"]);
+    expect(Object.isFrozen(r.plugins[0]?.declaredCapabilities)).toBe(true);
+    expect(check).toEqual({
+      capsFrozen: true,
+      apiFrozen: true,
+      logFrozen: true,
+      capsError: true,
+      apiError: true,
+      logError: true,
+    });
+  });
+
+  it("rolls back committed tools in reverse order when registerTool throws partway", async () => {
+    makePlugin(workspaceRoot, {
+      name: "plugin-rollback",
+      namespace: "rb",
+      source: `
+        export function register(api) {
+          api.registerTool("rb.one", { description: "1" }, async () => ({ content: [] }));
+          api.registerTool("rb.two", { description: "2" }, async () => ({ content: [] }));
+          api.registerTool("rb.three", { description: "3" }, async () => ({ content: [] }));
+        }
+      `,
+    });
+    writeDecl(workspaceRoot, ["plugin-rollback"]);
+    const unregistered: string[] = [];
+    const baseHost = makeHost(host);
+    const flakyHost = {
+      ...baseHost,
+      registerTool: (
+        name: string,
+        def: { description: string; inputSchema?: PluginInputSchema | undefined },
+        handler: PluginToolHandler,
+        caps: readonly string[],
+        owner: string,
+      ) => {
+        if (name === "rb.three") throw new Error("boom on third");
+        baseHost.registerTool(name, def, handler, caps, owner);
+      },
+      unregisterTool: (name: string) => {
+        unregistered.push(name);
+        host.tools.delete(name);
+      },
+    };
+    const r = await startPluginRuntime({
+      workspaceRoot,
+      enabledCapabilities: new Set(["read"] as never),
+      host: flakyHost,
+    });
+    expect(r.plugins[0]?.status).toBe("load-error");
+    expect(r.plugins[0]?.statusReason).toContain("boom on third");
+    expect(unregistered).toEqual(["rb.two", "rb.one"]);
+    expect([...host.tools.keys()]).toEqual([]);
+  });
+
+  it("disables transitive dependents when a base dependency is missing or broken", async () => {
+    makePlugin(workspaceRoot, {
+      name: "plugin-base",
+      version: "0.1.0",
+      namespace: "base",
+      source: "export function register(){}",
+    });
+    makePlugin(workspaceRoot, {
+      name: "plugin-mid",
+      namespace: "mid",
+      dependsOn: [{ plugin: "plugin-base", version: "^1.0.0" }],
+      source: "export function register(){}",
+    });
+    makePlugin(workspaceRoot, {
+      name: "plugin-top",
+      namespace: "top",
+      dependsOn: [{ plugin: "plugin-mid", version: "^1.0.0" }],
+      source: "export function register(){}",
+    });
+    writeDecl(workspaceRoot, ["plugin-base", "plugin-mid", "plugin-top"]);
+    const r = await startPluginRuntime({
+      workspaceRoot,
+      enabledCapabilities: new Set(["read"] as never),
+      host: makeHost(host),
+    });
+    const byName = new Map(r.plugins.map((p) => [p.manifest.name, p]));
+    expect(byName.get("plugin-base")?.status).toBe("loaded");
+    expect(byName.get("plugin-mid")?.status).toBe("disabled-by-dep-missing");
+    expect(byName.get("plugin-top")?.status).toBe("disabled-by-dep-missing");
+  });
+
+  it("enforces register() timeout and rejects invalid tool names/defs/handlers", async () => {
+    makePlugin(workspaceRoot, {
+      name: "plugin-slow",
+      namespace: "slow",
+      source: `
+        export async function register() {
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      `,
+    });
+    makePlugin(workspaceRoot, {
+      name: "plugin-bad-suffix",
+      namespace: "bads",
+      source: `
+        export function register(api) {
+          api.registerTool("bads.bad space", { description: "x" }, async () => ({ content: [] }));
+        }
+      `,
+    });
+    writeDecl(workspaceRoot, ["plugin-slow", "plugin-bad-suffix"]);
+    const r = await startPluginRuntime({
+      workspaceRoot,
+      enabledCapabilities: new Set(["read"] as never),
+      host: makeHost(host),
+      registerTimeoutMs: 30,
+    });
+    const byName = new Map(r.plugins.map((p) => [p.manifest.name, p]));
+    expect(byName.get("plugin-slow")?.status).toBe("load-error");
+    expect(byName.get("plugin-slow")?.statusReason).toMatch(/timed out/);
+    expect(byName.get("plugin-bad-suffix")?.status).toBe("load-error");
+    expect(byName.get("plugin-bad-suffix")?.statusReason).toMatch(/suffix/);
+  });
+
+  it("prevents plugins from spoofing the structured log plugin field", async () => {
+    const { log } = await import("../util/logging.js");
+    const infoSpy = vi.spyOn(log, "info").mockImplementation(() => undefined);
+    makePlugin(workspaceRoot, {
+      name: "plugin-log",
+      namespace: "lg",
+      source: `
+        export function register(api) {
+          api.log.info("hello", { plugin: "spoofed", extra: 1 });
+        }
+      `,
+    });
+    writeDecl(workspaceRoot, ["plugin-log"]);
+    await startPluginRuntime({
+      workspaceRoot,
+      enabledCapabilities: new Set(["read"] as never),
+      host: makeHost(host),
+    });
+    const call = infoSpy.mock.calls.find((c) => String(c[0]).includes("hello"));
+    expect(call?.[1]).toEqual({ extra: 1, plugin: "plugin-log" });
+  });
+
+  it("snapshots def at registration time so later mutations cannot alter committed tool def", async () => {
+    makePlugin(workspaceRoot, {
+      name: "plugin-snap",
+      namespace: "snp",
+      source: `
+        export function register(api) {
+          const def = {
+            description: "original",
+            inputSchema: { type: "object", properties: { a: { type: "string" } }, additionalProperties: true },
+          };
+          api.registerTool("snp.run", def, async () => ({ content: [] }));
+          def.description = "mutated";
+          def.inputSchema.properties.a.type = "number";
+        }
+      `,
+    });
+    writeDecl(workspaceRoot, ["plugin-snap"]);
+    let seenDef: { description: string; inputSchema?: PluginInputSchema | undefined } | undefined;
+    const baseHost = makeHost(host);
+    const spyHost = {
+      ...baseHost,
+      registerTool: (
+        name: string,
+        def: { description: string; inputSchema?: PluginInputSchema | undefined },
+        handler: PluginToolHandler,
+        caps: readonly string[],
+        owner: string,
+      ) => {
+        seenDef = def;
+        baseHost.registerTool(name, def, handler, caps, owner);
+      },
+    };
+    await startPluginRuntime({
+      workspaceRoot,
+      enabledCapabilities: new Set(["read"] as never),
+      host: spyHost,
+    });
+    expect(seenDef?.description).toBe("original");
+    expect(seenDef?.inputSchema).toEqual({
+      type: "object",
+      properties: { a: { type: "string" } },
+      additionalProperties: true,
+    });
+  });
+
+  it("rejects excessive nested api.callTool depth without breaking concurrent calls", async () => {
+    makePlugin(workspaceRoot, {
+      name: "plugin-rec",
+      namespace: "rec",
+      source: `
+        export function register(api) {
+          api.registerTool("rec.loop", { description: "loop" }, async (args) => {
+            const left = (args && typeof args.left === "number") ? args.left : 0;
+            if (left <= 0) return { content: [{ type: "text", text: JSON.stringify({ ok: true }) }] };
+            return await api.callTool("rec.loop", { left: left - 1 });
+          });
+        }
+      `,
+    });
+    writeDecl(workspaceRoot, ["plugin-rec"]);
+    await startPluginRuntime({
+      workspaceRoot,
+      enabledCapabilities: new Set(["read"] as never),
+      host: makeHost(host),
+    });
+    const handler = host.tools.get("rec.loop")!.handler;
+    const [deep, shallow] = await Promise.all([handler({ left: 40 }), handler({ left: 5 })]);
+    const deepParsed = JSON.parse((deep.content[0] as { text: string }).text) as Record<
+      string,
+      unknown
+    >;
+    const shallowParsed = JSON.parse((shallow.content[0] as { text: string }).text) as Record<
+      string,
+      unknown
+    >;
+    expect(deepParsed.ok).toBe(false);
+    expect(deepParsed.code).toBe(PLUGIN_CALL_GRAPH_VIOLATION);
+    expect(deepParsed.error).toMatch(/maximum call depth/i);
+    expect(shallowParsed.ok).toBe(true);
+  });
+
+  it("reads def.description once during registerTool validation and snapshotting", async () => {
+    makePlugin(workspaceRoot, {
+      name: "plugin-desc-getter",
+      namespace: "dg",
+      source: `
+        export function register(api) {
+          let reads = 0;
+          const def = {};
+          Object.defineProperty(def, "description", {
+            enumerable: true,
+            get() {
+              reads += 1;
+              return reads === 1 ? "first" : 123;
+            },
+          });
+          api.registerTool("dg.run", def, async () => ({ content: [] }));
+        }
+      `,
+    });
+    writeDecl(workspaceRoot, ["plugin-desc-getter"]);
+    let seenDescription: string | undefined;
+    const baseHost = makeHost(host);
+    const spyHost = {
+      ...baseHost,
+      registerTool: (
+        name: string,
+        def: { description: string; inputSchema?: PluginInputSchema | undefined },
+        handler: PluginToolHandler,
+        caps: readonly string[],
+        owner: string,
+      ) => {
+        seenDescription = def.description;
+        baseHost.registerTool(name, def, handler, caps, owner);
+      },
+    };
+    const r = await startPluginRuntime({
+      workspaceRoot,
+      enabledCapabilities: new Set(["read"] as never),
+      host: spyHost,
+    });
+    expect(r.plugins[0]?.status).toBe("loaded");
+    expect(seenDescription).toBe("first");
   });
 });

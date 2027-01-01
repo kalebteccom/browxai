@@ -68,7 +68,7 @@ case "$OUT_REQ" in
 esac
 probe="$OUT_REQ"
 rest=""
-while [ ! -e "$probe" ]; do
+while [ ! -e "$probe" ] && [ ! -L "$probe" ]; do
   rest="/$(basename "$probe")$rest"
   probe="$(dirname "$probe")"
 done
@@ -129,6 +129,7 @@ file -b "$STAGED" | grep -qi 'icon' || die "unexpected output format from iconut
 
 mkdir -p "$OUT_DIR"
 FINAL="$OUT_DIR/$ICON_NAME"
+[ ! -L "$FINAL" ] || die "refusing to overwrite symlink: $FINAL"
 cp "$STAGED" "$FINAL"
 chmod 644 "$FINAL"
 

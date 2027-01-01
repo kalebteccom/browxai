@@ -79,6 +79,7 @@ export function registerGestureCoordTools(
         scale: z
           .number()
           .positive()
+          .max(10_000)
           .describe(
             "Final separation / initial separation. <1 = pinch-in (zoom out); >1 = pinch-out (zoom in).",
           ),
@@ -92,6 +93,7 @@ export function registerGestureCoordTools(
         startOffset: z
           .number()
           .positive()
+          .max(100_000)
           .optional()
           .describe("Initial half-separation in CSS px (default 40)."),
         ...SESSION_ARG,

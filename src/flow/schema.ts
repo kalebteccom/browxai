@@ -6,6 +6,7 @@
 // binding validation to `schema-steps.ts`. Pure TypeScript with zero
 // `playwright-core` imports.
 
+import { DENIED_IDENTIFIERS } from "./compile-primitives.js";
 import { precheckStepFailurePolicy } from "./failure-policy.js";
 import {
   isValidSecretAlias,
@@ -141,6 +142,19 @@ function precheckUnsupportedConstructs(raw: unknown): FlowValidationIssue[] {
       path: "recordedAgainst",
       message: describeInvalidRecordedAgainst(rec.recordedAgainst),
     });
+  }
+  for (const section of ["locators", "inputs", "outputs"] as const) {
+    const map = rec[section];
+    if (typeof map !== "object" || map === null || Array.isArray(map)) continue;
+    for (const key of Object.keys(map)) {
+      if (DENIED_IDENTIFIERS.has(key)) {
+        issues.push({
+          code: "unsafe-identifier",
+          path: `${section}.${key}`,
+          message: `forbidden identifier "${key}" in ${section} section`,
+        });
+      }
+    }
   }
   if (Array.isArray(rec.steps)) {
     const steps: unknown[] = rec.steps;

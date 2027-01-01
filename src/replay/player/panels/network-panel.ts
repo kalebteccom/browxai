@@ -312,9 +312,12 @@ export function networkDetail(
   tier?: CaptureTier,
   assets?: ReadonlyMap<string, string>,
 ): DetailSection[] {
-  const finished = net.endT === undefined ? "not recorded" : `${net.endT} ms`;
+  const finished =
+    net.endT === undefined ? "not recorded" : `${Math.round(net.endT).toLocaleString()} ms`;
   const duration =
-    net.endT === undefined ? EM_DASH : `${Math.max(0, net.endT - net.startT).toLocaleString()} ms`;
+    net.endT === undefined
+      ? EM_DASH
+      : `${Math.round(Math.max(0, net.endT - net.startT)).toLocaleString()} ms`;
   const general: DetailField[] = [
     { label: "URL", value: net.url },
     { label: "Method", value: net.method },
@@ -322,7 +325,11 @@ export function networkDetail(
     { label: "Type", value: net.resourceType === "" ? undefined : net.resourceType },
     { label: "MIME type", value: net.mimeType },
     { label: "Size", value: net.size, text: formatBytes(net.size) },
-    { label: "Started at", value: net.startT, text: `${net.startT} ms` },
+    {
+      label: "Started at",
+      value: net.startT,
+      text: `${Math.round(net.startT).toLocaleString()} ms`,
+    },
     { label: "Finished at", value: net.endT, text: finished },
     { label: "Duration", value: net.endT, text: duration },
   ];
@@ -384,6 +391,7 @@ function rowNode(view: NetRowView): HTMLElement {
   ]);
   node.dataset.state = view.state;
   node.dataset.requestId = view.requestId;
+  if (view.orphan) node.title = "Request start was not recorded";
   return node;
 }
 
@@ -393,19 +401,24 @@ export function statusLine(
   resolved: { total: number; matched: number },
   filter: NetFilter,
 ): string {
-  return isFiltered(filter)
-    ? `${resolved.matched.toLocaleString()} of ${plural(resolved.total, "request")} match`
-    : plural(resolved.total, "request");
+  if (!isFiltered(filter)) return plural(resolved.total, "request");
+  const verb = resolved.matched === 1 && resolved.total === 1 ? "matches" : "match";
+  return `${resolved.matched.toLocaleString()} of ${plural(resolved.total, "request")} ${verb}`;
 }
 
 function windowAt(rows: readonly NetRow[], t: number, chosen: ListFilter): ListWindow<NetRowView> {
   const filter: NetFilter = { text: chosen.text, state: chosen.choice as NetStatusFilter };
   const resolved = resolveNetwork(rows, t, MAX_ROWS, filter);
   const note = overflowNote(resolved.hidden, "request");
+  const baseStatus = statusLine(resolved, filter);
+  const status =
+    resolved.hidden > 0
+      ? `${baseStatus} (${resolved.rows.length.toLocaleString()} shown)`
+      : baseStatus;
   return {
     rows: resolved.rows,
     ...(note ? { note } : {}),
-    status: statusLine(resolved, filter),
+    status,
     empty: resolved.total === 0 ? NETWORK_NONE_YET : NETWORK_FILTERED,
   };
 }

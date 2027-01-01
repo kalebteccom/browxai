@@ -17,62 +17,124 @@ const K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
+const IV = [
+  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
 const rotr = (x: number, n: number): number => (x >>> n) | (x << (32 - n));
 
-export function sha256Bytes(data: Uint8Array): Uint8Array {
-  const padded = new Uint8Array(((data.length + 9 + 63) >> 6) << 6);
-  padded.set(data);
-  padded[data.length] = 0x80;
-  const view = new DataView(padded.buffer);
-  view.setUint32(padded.length - 8, Math.floor((data.length * 8) / 0x100000000));
-  view.setUint32(padded.length - 4, (data.length * 8) >>> 0);
+export interface IncrementalSha256 {
+  update(chunk: Uint8Array): void;
+  digest(): Uint8Array;
+  hex(): string;
+}
 
-  const h = new Uint32Array([
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-  ]);
-  const w = new Uint32Array(64);
-  for (let offset = 0; offset < padded.length; offset += 64) {
-    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4);
-    for (let i = 16; i < 64; i++) {
-      const a = w[i - 15] as number;
-      const b = w[i - 2] as number;
-      const s0 = rotr(a, 7) ^ rotr(a, 18) ^ (a >>> 3);
-      const s1 = rotr(b, 17) ^ rotr(b, 19) ^ (b >>> 10);
-      w[i] = ((w[i - 16] as number) + s0 + (w[i - 7] as number) + s1) >>> 0;
-    }
-    let [a, b, c, d, e, f, g, hh] = h as unknown as [
-      number,
-      number,
-      number,
-      number,
-      number,
-      number,
-      number,
-      number,
-    ];
-    for (let i = 0; i < 64; i++) {
-      const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-      const ch = (e & f) ^ (~e & g);
-      const t1 = (hh + s1 + ch + (K[i] as number) + (w[i] as number)) >>> 0;
-      const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const t2 = (s0 + maj) >>> 0;
-      hh = g;
-      g = f;
-      f = e;
-      e = (d + t1) >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = (t1 + t2) >>> 0;
-    }
-    const sum = [a, b, c, d, e, f, g, hh];
-    for (let i = 0; i < 8; i++) h[i] = ((h[i] as number) + (sum[i] as number)) >>> 0;
+function sha256Compress(state: Uint32Array, w: Uint32Array, view: DataView, offset: number): void {
+  for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
+  for (let i = 16; i < 64; i++) {
+    const a = w[i - 15] ?? 0;
+    const b = w[i - 2] ?? 0;
+    const s0 = rotr(a, 7) ^ rotr(a, 18) ^ (a >>> 3);
+    const s1 = rotr(b, 17) ^ rotr(b, 19) ^ (b >>> 10);
+    w[i] = ((w[i - 16] ?? 0) + s0 + (w[i - 7] ?? 0) + s1) >>> 0;
   }
-  const out = new Uint8Array(32);
-  const outView = new DataView(out.buffer);
-  for (let i = 0; i < 8; i++) outView.setUint32(i * 4, h[i] as number);
-  return out;
+  let a = state[0] ?? 0;
+  let b = state[1] ?? 0;
+  let c = state[2] ?? 0;
+  let d = state[3] ?? 0;
+  let e = state[4] ?? 0;
+  let f = state[5] ?? 0;
+  let g = state[6] ?? 0;
+  let hh = state[7] ?? 0;
+  for (let i = 0; i < 64; i++) {
+    const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+    const ch = (e & f) ^ (~e & g);
+    const t1 = (hh + s1 + ch + (K[i] ?? 0) + (w[i] ?? 0)) >>> 0;
+    const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+    const maj = (a & b) ^ (a & c) ^ (b & c);
+    const t2 = (s0 + maj) >>> 0;
+    hh = g;
+    g = f;
+    f = e;
+    e = (d + t1) >>> 0;
+    d = c;
+    c = b;
+    b = a;
+    a = (t1 + t2) >>> 0;
+  }
+  state[0] = ((state[0] ?? 0) + a) >>> 0;
+  state[1] = ((state[1] ?? 0) + b) >>> 0;
+  state[2] = ((state[2] ?? 0) + c) >>> 0;
+  state[3] = ((state[3] ?? 0) + d) >>> 0;
+  state[4] = ((state[4] ?? 0) + e) >>> 0;
+  state[5] = ((state[5] ?? 0) + f) >>> 0;
+  state[6] = ((state[6] ?? 0) + g) >>> 0;
+  state[7] = ((state[7] ?? 0) + hh) >>> 0;
+}
+
+/** Pure-TS incremental FIPS 180-4 SHA-256 (zero buffering beyond one 64-byte block). */
+export function createSha256(): IncrementalSha256 {
+  const h = new Uint32Array(IV);
+  const block = new Uint8Array(64);
+  const blockView = new DataView(block.buffer);
+  const w = new Uint32Array(64);
+  let blockLen = 0;
+  let totalBytes = 0;
+
+  return {
+    update(chunk: Uint8Array): void {
+      if (chunk.byteLength === 0) return;
+      totalBytes += chunk.byteLength;
+      let offset = 0;
+      if (blockLen > 0) {
+        const take = Math.min(64 - blockLen, chunk.byteLength);
+        block.set(chunk.subarray(0, take), blockLen);
+        blockLen += take;
+        offset += take;
+        if (blockLen === 64) {
+          sha256Compress(h, w, blockView, 0);
+          blockLen = 0;
+        }
+      }
+      if (offset + 64 <= chunk.byteLength) {
+        const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+        while (offset + 64 <= chunk.byteLength) {
+          sha256Compress(h, w, view, offset);
+          offset += 64;
+        }
+      }
+      if (offset < chunk.byteLength) {
+        block.set(chunk.subarray(offset), 0);
+        blockLen = chunk.byteLength - offset;
+      }
+    },
+    digest(): Uint8Array {
+      const state = new Uint32Array(h);
+      const tailLen = blockLen < 56 ? 64 : 128;
+      const tail = new Uint8Array(tailLen);
+      tail.set(block.subarray(0, blockLen), 0);
+      tail[blockLen] = 0x80;
+      const tailView = new DataView(tail.buffer);
+      tailView.setUint32(tailLen - 8, Math.floor(totalBytes / 0x20000000) >>> 0, false);
+      tailView.setUint32(tailLen - 4, (totalBytes << 3) >>> 0, false);
+      for (let off = 0; off < tailLen; off += 64) {
+        sha256Compress(state, w, tailView, off);
+      }
+      const out = new Uint8Array(32);
+      const outView = new DataView(out.buffer);
+      for (let i = 0; i < 8; i++) outView.setUint32(i * 4, state[i] ?? 0, false);
+      return out;
+    },
+    hex(): string {
+      return toHex(this.digest());
+    },
+  };
+}
+
+export function sha256Bytes(data: Uint8Array): Uint8Array {
+  const hasher = createSha256();
+  hasher.update(data);
+  return hasher.digest();
 }
 
 function toBase64(bytes: Uint8Array): string {

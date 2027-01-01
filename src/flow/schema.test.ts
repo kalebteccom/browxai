@@ -254,6 +254,31 @@ describe("validateFlow - error cases", () => {
     const capRes = validateFlow({ name: "huge", steps: tooManySteps });
     expect(capRes.ok).toBe(false);
   });
+
+  it("rejects denied prototype-polluting identifiers in locators, inputs, and outputs", () => {
+    const protoLoc = JSON.parse(
+      '{"name":"p","locators":{"__proto__":"[data-testid=\\"a\\"]"},"steps":[]}',
+    ) as unknown;
+    const protoIn = JSON.parse(
+      '{"name":"p","inputs":{"__proto__":{"type":"string"}},"steps":[]}',
+    ) as unknown;
+    const protoOut = JSON.parse(
+      '{"name":"p","outputs":{"__proto__":{"type":"boolean","from":"assert.a1"}},"steps":[{"id":"a1","action":"assert","expect":{"textIncludes":"ok"}}]}',
+    ) as unknown;
+    for (const raw of [
+      protoLoc,
+      protoIn,
+      protoOut,
+      { name: "c", locators: { constructor: '[data-testid="a"]' }, steps: [] },
+      { name: "c", inputs: { prototype: { type: "string" } }, steps: [] },
+    ]) {
+      const res = validateFlow(raw);
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.issues.some((i) => i.code === "unsafe-identifier")).toBe(true);
+      }
+    }
+  });
 });
 
 describe("evaluateFlowAssert", () => {

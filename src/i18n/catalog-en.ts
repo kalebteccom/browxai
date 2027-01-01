@@ -1034,18 +1034,19 @@ export const EN = {
   "windows.settings.widen.generic-setting": "Widen access controlled by {setting}.",
   "windows.settings.tpm-reset.title": "Reset saved app protection?",
   "windows.settings.tpm-reset.body":
-    "Your saved security protection files are missing while older security keys are still stored on this PC. Resetting removes those old keys and clears your list of apps that open without asking so Browxai can create fresh protection on your next save.",
+    "Your saved protection files are missing while older keys remain on this PC. Resetting permanently deletes those keys and clears your list of apps that open without asking. Those apps will ask again until you re-add them, and your next save creates fresh protection.",
   "windows.settings.tpm-reset.bans-note":
-    "Blocked apps on disk, from your launch environment, or built into Browxai stay enforced until you save them again.",
+    "Blocked apps on disk, from your launch environment, or built into Browxai stay blocked after the reset. Saving again protects your on-disk blocks with the new keys.",
   "windows.settings.tpm-reset.auth-note":
     "Windows Hello or your Windows password and the OS security prompt will confirm this reset.",
   "windows.settings.tpm-reset.auth-reason": "reset Browxai saved app protection",
-  "windows.settings.tpm-reset.confirm": "Reset protection",
+  "windows.settings.tpm-reset.confirm": "Delete keys and reset",
   "windows.settings.tpm-reset.wait-hint": "Wait a moment before confirming.",
   "windows.settings.tpm-reset.working": "Resetting saved app protection...",
   "windows.settings.tpm-reset.success":
     "Saved app protection was reset. Your next save creates fresh protection.",
-  "windows.settings.tpm-reset.partial": "Protection was only partly reset. Try resetting again.",
+  "windows.settings.tpm-reset.partial":
+    "Some old keys were deleted, but at least one key remains. Blocked apps stay blocked. Reset again to remove the rest.",
   "windows.settings.tpm-reset.indeterminate":
     "Reset timed out and may have changed protection keys. Reload status and try again.",
   "windows.settings.tpm-reset.failed":
@@ -1081,7 +1082,6 @@ export const EN = {
   "windows.settings.picker.badge-high-reach": "Broad access",
   "windows.settings.picker.high-reach-warning":
     "{appName} is {category}. Adding it here lets AI agents open it without asking each time and gives broad access on your PC, with a notice on use.",
-  "windows.settings.picker.select-confirm": "Select app",
   "windows.settings.desktop.allow-subtitle":
     "AI agents can open these apps without asking or needing Windows Hello. Any other app not blocked is still allowed and asks for your approval each time an agent tries to open it.",
   "windows.settings.desktop.add-allow": "Add app...",

@@ -27,6 +27,41 @@ describe("resolveEndpointPath — unix:// + pipe:// + reject-unknown", () => {
       endpoint: "unix://",
       error: /empty unix:\/\/ path/,
     },
+    {
+      label: "rejects unix:// containing a NUL byte",
+      endpoint: "unix:///tmp/a\0b.sock",
+      error: /NUL byte/,
+    },
+    {
+      label: "rejects pipe:// containing a NUL byte",
+      endpoint: "pipe://./pipe/a\0b",
+      error: /NUL byte/,
+    },
+    {
+      label: "rejects pipe:// not under the local pipe prefix",
+      endpoint: "pipe://./not-a-pipe",
+      error: /local pipe prefix/,
+    },
+    {
+      label: "rejects pipe:// with path traversal",
+      endpoint: "pipe://./pipe/../foo",
+      error: /path separators or traversal/,
+    },
+    {
+      label: "rejects pipe:// with nested path segments",
+      endpoint: "pipe://./pipe/a/b",
+      error: /path separators or traversal/,
+    },
+    {
+      label: "rejects pipe:// with an empty pipe name",
+      endpoint: "pipe://./pipe/",
+      error: /pipe name is empty/,
+    },
+    {
+      label: "rejects pipe:// containing control characters",
+      endpoint: "pipe://./pipe/bad\nname",
+      error: /control characters/,
+    },
   ])("$label", ({ endpoint, path, error }) => {
     if (error) expect(() => resolveEndpointPath(endpoint)).toThrow(error);
     else expect(resolveEndpointPath(endpoint)).toBe(path);

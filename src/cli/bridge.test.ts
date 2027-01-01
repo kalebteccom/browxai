@@ -8,13 +8,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, type Writable } from "node:stream";
 import { z } from "zod";
 import type { ToolRegistration, ToolResponse } from "../tools/host.js";
 import { SocketTransport } from "../transport/socket-transport.js";
 import { AGY_COMPACT_MAX_TOOL_BYTES, toolDescriptorBytes } from "../util/tool-compact.js";
 import {
   BRIDGE_USAGE,
+  BridgeStdioTransport,
   ignoredSettings,
   openDaemonLink,
   registerBridgeStopSignals,
@@ -724,5 +725,214 @@ describe("browxai bridge: client-side tool profile projection", () => {
     expect(String(plainSnap.description)).toContain("Detailed prose.");
     plain.stdin.end();
     expect(await plainExit).toBe(0);
+  });
+});
+
+/** Minimal writable stream whose `write()` return value and flags a test controls. */
+function fakeStdout(writeImpl: (chunk: string) => boolean) {
+  const emitter = new EventEmitter() as EventEmitter & {
+    write: (chunk: string, cb?: (err?: Error | null) => void) => boolean;
+    destroyed: boolean;
+    writableEnded: boolean;
+  };
+  emitter.destroyed = false;
+  emitter.writableEnded = false;
+  emitter.write = (chunk) => writeImpl(chunk);
+  return emitter;
+}
+
+describe("BridgeStdioTransport", () => {
+  const msg: Msg = { jsonrpc: "2.0", id: 1, method: "ping" };
+
+  it("rejects a pending drain wait when stdout emits error and leaks no listeners", async () => {
+    const stdin = new PassThrough();
+    const stdout = fakeStdout(() => false);
+    const transport = new BridgeStdioTransport(stdin, stdout as unknown as Writable);
+    await transport.start();
+
+    const sending = transport.send(msg as never);
+    expect(stdout.listenerCount("drain")).toBe(1);
+    stdout.emit("error", refused("EPIPE"));
+
+    await expect(sending).rejects.toThrow("EPIPE");
+    expect(stdout.listenerCount("drain")).toBe(0);
+    expect(stdout.listenerCount("error")).toBe(0);
+    expect(stdout.listenerCount("close")).toBe(0);
+
+    // Subsequent sends fail fast without attaching a drain listener.
+    await expect(transport.send(msg as never)).rejects.toThrow(/stdout is closed/);
+    expect(stdout.listenerCount("drain")).toBe(0);
+    await transport.close();
+  });
+
+  it("rejects a pending drain wait when stdout emits close and leaks no listeners", async () => {
+    const stdin = new PassThrough();
+    const stdout = fakeStdout(() => false);
+    const transport = new BridgeStdioTransport(stdin, stdout as unknown as Writable);
+    await transport.start();
+
+    const sending = transport.send(msg as never);
+    stdout.emit("close");
+
+    await expect(sending).rejects.toThrow(/stdout closed before drain/);
+    expect(stdout.listenerCount("drain")).toBe(0);
+    expect(stdout.listenerCount("error")).toBe(0);
+    expect(stdout.listenerCount("close")).toBe(0);
+    await transport.close();
+  });
+
+  it("rejects immediately when stdout is already destroyed or writableEnded", async () => {
+    const stdin = new PassThrough();
+    const destroyed = fakeStdout(() => false);
+    destroyed.destroyed = true;
+    const t1 = new BridgeStdioTransport(stdin, destroyed as unknown as Writable);
+    await expect(t1.send(msg as never)).rejects.toThrow(/stdout is closed/);
+    expect(destroyed.listenerCount("drain")).toBe(0);
+
+    const ended = fakeStdout(() => false);
+    ended.writableEnded = true;
+    const t2 = new BridgeStdioTransport(stdin, ended as unknown as Writable);
+    await expect(t2.send(msg as never)).rejects.toThrow(/stdout is closed/);
+    expect(ended.listenerCount("drain")).toBe(0);
+  });
+
+  it("resolves a pending drain wait on drain and cleans up listeners", async () => {
+    const stdin = new PassThrough();
+    const stdout = fakeStdout(() => false);
+    const transport = new BridgeStdioTransport(stdin, stdout as unknown as Writable);
+    await transport.start();
+
+    const sending = transport.send(msg as never);
+    stdout.emit("drain");
+    await expect(sending).resolves.toBeUndefined();
+    expect(stdout.listenerCount("drain")).toBe(0);
+    expect(stdout.listenerCount("error")).toBe(0);
+    expect(stdout.listenerCount("close")).toBe(0);
+    await transport.close();
+  });
+
+  it("cancels a pending drain wait on close and rejects synchronous write throws", async () => {
+    const stdin = new PassThrough();
+    const throwing = fakeStdout(() => {
+      throw refused("ERR_STREAM_DESTROYED");
+    });
+    const tThrow = new BridgeStdioTransport(stdin, throwing as unknown as Writable);
+    await expect(tThrow.send(msg as never)).rejects.toThrow("ERR_STREAM_DESTROYED");
+    expect(throwing.listenerCount("error")).toBe(0);
+    expect(throwing.listenerCount("close")).toBe(0);
+
+    const stdout = fakeStdout(() => false);
+    const tCancel = new BridgeStdioTransport(stdin, stdout as unknown as Writable);
+    await tCancel.start();
+    const sending = tCancel.send(msg as never);
+    await tCancel.close();
+    await expect(sending).rejects.toThrow(/closed while waiting for drain/);
+    expect(stdout.listenerCount("drain")).toBe(0);
+    expect(stdout.listenerCount("error")).toBe(0);
+    expect(stdout.listenerCount("close")).toBe(0);
+  });
+
+  it("idempotently removes only its own stdin listeners on close", async () => {
+    const stdin = new PassThrough();
+    const stdout = fakeStdout(() => true);
+    const foreignData = vi.fn();
+    const foreignError = vi.fn();
+    stdin.on("data", foreignData);
+    stdin.on("error", foreignError);
+    const pauseSpy = vi.spyOn(stdin, "pause");
+
+    const transport = new BridgeStdioTransport(stdin, stdout as unknown as Writable);
+    const onclose = vi.fn();
+    transport.onclose = onclose;
+    await transport.start();
+    expect(stdin.listenerCount("data")).toBe(2);
+    expect(stdin.listenerCount("error")).toBe(2);
+
+    await transport.close();
+    await transport.close();
+    expect(onclose).toHaveBeenCalledOnce();
+    expect(stdin.listenerCount("data")).toBe(1);
+    expect(stdin.listenerCount("error")).toBe(1);
+    expect(pauseSpy).not.toHaveBeenCalled();
+
+    // Without foreign listeners, closing pauses stdin and removes everything.
+    stdin.off("data", foreignData);
+    stdin.off("error", foreignError);
+    const unstarted = new BridgeStdioTransport(stdin, stdout as unknown as Writable);
+    await unstarted.close();
+    expect(pauseSpy).not.toHaveBeenCalled();
+
+    const solo = new BridgeStdioTransport(stdin, stdout as unknown as Writable);
+    await solo.start();
+    await solo.close();
+    expect(stdin.listenerCount("data")).toBe(0);
+    expect(stdin.listenerCount("error")).toBe(0);
+    expect(pauseSpy).toHaveBeenCalledOnce();
+    await expect(solo.send(msg as never)).rejects.toThrow(/send after close/);
+  });
+
+  it("marks stdout broken when an async write callback errors after write() returned true", async () => {
+    const stdin = new PassThrough();
+    const stdout = new EventEmitter() as EventEmitter & {
+      write: (chunk: string, cb?: (err?: Error | null) => void) => boolean;
+      destroyed: boolean;
+      writableEnded: boolean;
+    };
+    stdout.destroyed = false;
+    stdout.writableEnded = false;
+    let writeCb: ((err?: Error | null) => void) | undefined;
+    stdout.write = (_chunk, cb) => {
+      writeCb = cb;
+      return true;
+    };
+    const transport = new BridgeStdioTransport(stdin, stdout as unknown as Writable);
+    await transport.start();
+    await expect(transport.send(msg as never)).resolves.toBeUndefined();
+    writeCb?.(refused("EPIPE"));
+    await expect(transport.send(msg as never)).rejects.toThrow(/stdout is closed/);
+    await transport.close();
+  });
+
+  it("removes stdin and stdout relay listeners when runBridge closes on stdout error", async () => {
+    const stdin = new PassThrough();
+    const stdout = fakeStdout(() => false);
+    let daemonTransport:
+      | {
+          onmessage?: (m: unknown) => void;
+          onclose?: () => void;
+          onerror?: (e: Error) => void;
+          start: () => Promise<void>;
+          send: () => Promise<void>;
+          close: () => Promise<void>;
+        }
+      | undefined;
+    const p = fakeProcess({
+      stdin,
+      stdout: stdout as unknown as Writable,
+      connect: () => {
+        const transport = {
+          start: () => Promise.resolve(),
+          send: () => Promise.resolve(),
+          close: () => Promise.resolve(),
+        };
+        daemonTransport = transport;
+        return Promise.resolve({ transport });
+      },
+    });
+    const exit = runBridge(["--socket", "/tmp/unused.sock"], p.io);
+    await until(() => stdin.listenerCount("data") === 1, "relay started");
+    expect(daemonTransport).toBeDefined();
+    daemonTransport?.onmessage?.(msg);
+    await until(() => stdout.listenerCount("drain") === 1, "waiting for drain");
+    stdout.emit("error", refused("EPIPE"));
+
+    expect(await exit).toBe(0);
+    expect(stdin.listenerCount("data")).toBe(0);
+    expect(stdin.listenerCount("error")).toBe(0);
+    expect(stdin.listenerCount("end")).toBe(0);
+    expect(stdin.listenerCount("close")).toBe(0);
+    expect(stdout.listenerCount("drain")).toBe(0);
+    expect(stdout.listenerCount("error")).toBe(0);
+    expect(stdout.listenerCount("close")).toBe(0);
   });
 });

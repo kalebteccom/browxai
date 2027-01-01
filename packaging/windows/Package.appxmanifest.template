@@ -56,6 +56,16 @@
       Name="Windows.Desktop"
       MinVersion="10.0.19041.0"
       MaxVersionTested="10.0.26100.0" />
+    <!--
+      Browxai.App.csproj uses WindowsAppSDKSelfContained=false with modular Windows App SDK 1.8
+      packages (Microsoft.WindowsAppSDK.Runtime 1.8.260921001). Framework package versions use the
+      8000.x.y.0 scheme; 8000.616.304.0 is the verified GA 1.8.0 floor. Verify/raise MinVersion to
+      match the exact restored 1.8.x framework package version on Windows before Store upload.
+    -->
+    <PackageDependency
+      Name="Microsoft.WindowsAppRuntime.1.8"
+      MinVersion="8000.616.304.0"
+      Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" />
   </Dependencies>
 
   <Resources>

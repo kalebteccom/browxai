@@ -328,6 +328,11 @@ export function registerDeepPerfTools(host: ToolHost): void {
       const e = await entryFor(session);
       const eg = engineGate("perf_audit", e);
       if (eg) return eg;
+      // Same isolation rule as `perf_start` and `layout_thrash_trace`: CDP
+      // tracing captures events across every tab in the shared browser process,
+      // and `perf_audit` is `read`-scoped (not held on attached sessions).
+      const attached = tracingAttachedRefusal("perf_audit", e);
+      if (attached) return attached;
       // Every audit writes its trace (and coverage) evidence files. After the
       // engine gate, as in `perf_stop`.
       const fg = fileWriteGate(gateCheck, "perf_audit", "its trace and coverage evidence files");
@@ -348,10 +353,6 @@ export function registerDeepPerfTools(host: ToolHost): void {
           categoriesRun: r.categoriesRun,
           warnings: r.report.warnings,
         };
-        if (e.mode === "attached") {
-          body.warning =
-            "BYOB / attached Chrome: trace + coverage state has been released on the human's Chrome. Evidence files remain under $BROWX_WORKSPACE.";
-        }
         return body;
       });
     },

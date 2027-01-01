@@ -34,8 +34,31 @@ export async function openStdioChildTransport(opts: StdioChildOptions = {}): Pro
     stderr: "inherit",
   });
   const client = new Client({ name: `${NAME}-sdk`, version: VERSION }, { capabilities: {} });
-  await client.connect(transport);
+  // StdioClientTransport.close() clears its internal process reference
+  // synchronously before awaiting exit/SIGTERM/SIGKILL, so a second concurrent
+  // close() (e.g. Client.connect's unawaited close on init failure followed by
+  // our catch cleanup, or two callers calling close() together) would return
+  // early while the child is still running. Deduplicate onto one promise.
+  const origClose =
+    typeof transport.close === "function" ? transport.close.bind(transport) : undefined;
+  let transportClosePromise: Promise<void> | undefined;
+  const closeTransport = (): Promise<void> => {
+    transportClosePromise ??= (async () => {
+      await origClose?.();
+    })().catch(() => undefined);
+    return transportClosePromise;
+  };
+  if (origClose) {
+    transport.close = closeTransport;
+  }
+  try {
+    await client.connect(transport);
+  } catch (err) {
+    await closeTransport();
+    throw err;
+  }
   let closed = false;
+  let closePromise: Promise<void> | undefined;
 
   const dispatch = async (toolName: string, args: Record<string, unknown>): Promise<unknown> => {
     if (closed)
@@ -47,14 +70,17 @@ export async function openStdioChildTransport(opts: StdioChildOptions = {}): Pro
       undefined,
       TOOL_OWNS_DEADLINE,
     );
-    const content = (res.content as BrowxaiContentItem[]) ?? [];
+    const content = Array.isArray(res?.content) ? (res.content as BrowxaiContentItem[]) : [];
     return unwrapResult(content);
   };
 
-  const close = async (): Promise<void> => {
-    if (closed) return;
+  const close = (): Promise<void> => {
     closed = true;
-    await client.close().catch(() => undefined);
+    closePromise ??= (async () => {
+      await client.close().catch(() => undefined);
+      await closeTransport();
+    })();
+    return closePromise;
   };
 
   return { dispatch, close };

@@ -180,6 +180,24 @@ describe("macosAppRow", () => {
     expect(r?.fix).toContain("asks for permissions again after an update");
   });
 
+  it("warns with an actionable fix when the signature has the wrong or missing bundle id", () => {
+    const wrongId = SIGNED.replace("Identifier=com.kalebtec.browxai", "Identifier=com.evil.fake");
+    const r = row({ codesign: done(0, "", wrongId) });
+    expect(r?.ok).toBe(true);
+    expect(r?.info).toBeUndefined();
+    expect(r?.warn).toBe(true);
+    expect(r?.detail).toContain("identifier com.evil.fake");
+    expect(r?.fix).toContain(`expected identifier ${MACOS_APP_BUNDLE_ID}`);
+    expect(r?.fix).toContain("com.evil.fake");
+
+    const noId = SIGNED.replace("Identifier=com.kalebtec.browxai\n", "");
+    const missing = row({ codesign: done(0, "", noId) });
+    expect(missing?.ok).toBe(true);
+    expect(missing?.info).toBeUndefined();
+    expect(missing?.warn).toBe(true);
+    expect(missing?.fix).toContain(MACOS_APP_BUNDLE_ID);
+  });
+
   it("stays informational when codesign cannot run", () => {
     const r = row({ codesign: done(null) });
     expect(r?.ok).toBe(true);
@@ -197,9 +215,20 @@ describe("macosAppRow", () => {
   describe("login agent", () => {
     it.each([
       ["enabled", "login agent registered"],
+      ["enabled: the login agent is registered and allowed to run", "login agent registered"],
       ["registered", "login agent registered"],
       ["not registered", "login agent not registered"],
       ["notRegistered", "login agent not registered"],
+      ["unregistered", "login agent not registered"],
+      ["un-registered", "login agent not registered"],
+      ["deregistered", "login agent not registered"],
+      ["de-registered", "login agent not registered"],
+      ["not enabled", "login agent status unknown"],
+      ["not-enabled", "login agent status unknown"],
+      ["enabled: false", "login agent status unknown"],
+      ["registered=no", "login agent status unknown"],
+      ["enabled=0", "login agent status unknown"],
+      ["disabled", "login agent status unknown"],
       ["requires approval", "login agent waits for approval in System Settings, Login Items"],
       ["not found", "login agent not found in the app"],
       ["something else", "login agent status unknown"],

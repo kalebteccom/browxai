@@ -179,6 +179,7 @@ export async function buildDomIndex(cdp: CDPSession, attrs: string[]): Promise<D
     // No DOM agent (detached target, mid-navigation) — no index this pass.
     return EMPTY_DOM_INDEX;
   }
+  if (!root) return EMPTY_DOM_INDEX;
   // `<html>`: the page walk's `cssPath` starts at its children, so it is where
   // a resolution starts.
   const html = (root.children ?? []).find((c) => c.nodeType === 1);

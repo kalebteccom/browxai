@@ -39,6 +39,12 @@ describe("serialised output", () => {
     );
   });
 
+  it("strips uppercase-only hosts without a lowercase match", () => {
+    const upper = tag.toUpperCase();
+    const html = `<div><${upper} data-x="1"></${upper}><span>ok</span></div>`;
+    expect(stripControlHosts(html)).toBe(`<div><span>ok</span></div>`);
+  });
+
   it("strips attributed and upper-case hosts and leaves longer tag names", () => {
     const upper = tag.toUpperCase();
     const html = `a<${upper} x="1"></${upper}>b<${tag}x></${tag}>c<${tag}></${tag}>d`;
@@ -67,12 +73,16 @@ describe("serialised output", () => {
       { tag: "body", depth: 1 },
       { tag, depth: 2 },
       { tag: "p", depth: 3 },
+      { tag, depth: Number.NaN },
+      { tag },
     ];
     expect(dropControlEntries(nodes).map((n) => `${n.tag}@${n.depth}`)).toEqual([
       "html@0",
       "body@1",
       `${tag}@2`,
       "p@3",
+      `${tag}@NaN`,
+      `${tag}@undefined`,
     ]);
   });
 
@@ -98,10 +108,28 @@ describe("serialised output", () => {
     expect(full.data.node.childNodes[0]!.childNodes.map((c) => c.tagName)).toEqual(["body", tag]);
     const added = {
       type: 3,
-      data: { source: 0, adds: [{ node: { tagName: tag } }, { node: { tagName: "p" } }] },
+      data: {
+        source: 0,
+        adds: [
+          { node: { tagName: tag } },
+          {
+            node: {
+              tagName: "div",
+              childNodes: [
+                { tagName: "span", childNodes: [{ tagName: tag }] },
+                { tagName: tag, childNodes: [{ tagName: "p" }] },
+              ],
+            },
+          },
+          { node: { tagName: "p" } },
+        ],
+      },
     };
     dropControlFromRrweb(added);
-    expect(added.data.adds.map((a) => a.node.tagName)).toEqual(["p"]);
+    expect(added.data.adds.map((a) => a.node.tagName)).toEqual(["div", "p"]);
+    const wrapped = added.data.adds[1 - 1]!.node.childNodes!;
+    expect(wrapped[0]!.childNodes).toEqual([]);
+    expect(wrapped[1]!.tagName).toBe(tag);
   });
 });
 
@@ -151,7 +179,38 @@ describe("identity filters", () => {
       const body = root.children[0]!.children[0]!;
       expect(body.children.map((c) => c.backendNodeId)).toEqual([9]);
     } finally {
-      unregisterShownHost(7);
+      unregisterShownHost(7, tag);
+    }
+    expect(controlShown()).toBe(false);
+  });
+
+  it("handles cross-renderer backendNodeId collisions with per-tag refcounts", async () => {
+    const otherTag = mintControlTag();
+    registerShownHost(7, tag);
+    registerShownHost(7, tag);
+    registerShownHost(7, otherTag);
+    try {
+      unregisterShownHost(7, tag);
+      const otherCdp = {
+        send: async (_m: string, p: { backendNodeId: number }) => {
+          if (p.backendNodeId === 7) return { node: { localName: otherTag } };
+          throw new Error("no node");
+        },
+      } as unknown as CDPSession;
+      expect((await withoutControlAxNodes(cdp, nodes)).map((n) => n.nodeId)).toEqual(["1", "2"]);
+      expect((await withoutControlAxNodes(otherCdp, nodes)).map((n) => n.nodeId)).toEqual([
+        "1",
+        "2",
+      ]);
+
+      unregisterShownHost(7, tag);
+      expect(await withoutControlAxNodes(cdp, nodes)).toHaveLength(5);
+      expect((await withoutControlAxNodes(otherCdp, nodes)).map((n) => n.nodeId)).toEqual([
+        "1",
+        "2",
+      ]);
+    } finally {
+      unregisterShownHost(7, otherTag);
     }
     expect(controlShown()).toBe(false);
   });
@@ -161,7 +220,7 @@ describe("identity filters", () => {
     try {
       expect(await withoutControlAxNodes(cdp, nodes)).toHaveLength(5);
     } finally {
-      unregisterShownHost(7);
+      unregisterShownHost(7, "zzz-other");
     }
   });
 });

@@ -48,7 +48,7 @@ blockquote,
 .sl-markdown-content :not(pre) > code {
   background: color-mix(in srgb, var(--sl-color-accent-low) 55%, var(--sl-color-bg));
   border: 1px solid var(--browx-code-border);
-  border-radius: 0.35rem;
+  border-radius: var(--browx-radius-chip);
   /* Em units: the chip padding scales with the code font size. */
   padding: 0.1em 0.38em;
   font-size: 0.86em;
@@ -182,12 +182,14 @@ main:has(.browx-404) {
    sets a radius, so focus does not change a control's shape. */
 .browx-btn:focus-visible,
 .browx-copy:focus-visible,
+.browx-install-cmd:focus-visible,
 .browx-topnav a:focus-visible,
 .browx-sidebar-llms:focus-visible,
 .browx-credit a:focus-visible,
 .browx-facts a:focus-visible,
 .browx-card a:focus-visible,
 .browx-copyable:focus-visible,
+starlight-menu-button button:focus-visible,
 .pagination-links a:focus-visible,
 .sl-markdown-content .sl-anchor-link:focus-visible,
 .sl-markdown-content table:focus-visible {

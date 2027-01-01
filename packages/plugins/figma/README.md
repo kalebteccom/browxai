@@ -1,6 +1,6 @@
 # @browxai/plugin-figma
 
-Adds five Figma tools to browxai: `figma.get_selection`, `figma.get_viewport`, `figma.select_node`, `figma.move_node` and `figma.create_rectangle`. Each one runs a short expression against the `figma.*` global on the page, through `eval_js`. When the page has no `figma` global, every tool returns `code:"figma-not-loaded"`.
+Adds five Figma tools to browxai: `figma.get_selection`, `figma.get_viewport`, `figma.select_node`, `figma.move_node` and `figma.create_rectangle`. Each one runs a short expression against the `figma.*` global on the page, through `eval_js`. When the page has no `figma` global, every tool returns `code:"figma-not-loaded"`; when the probe `eval_js` call itself fails, every tool returns `code:"eval-failed"`.
 
 ## Capabilities it needs
 
@@ -35,7 +35,7 @@ Restart the server after every install. Plugins load once, at server start. Then
 ## Notes
 
 - The tools act on the default session. Open the Figma page there first.
-- They use the long-lived parts of the Figma plugin API: `figma.viewport.{center,zoom}`, `figma.currentPage.selection`, `figma.getNodeById()`, `figma.createRectangle()`, and the `x`, `y` and `fills` properties of scene nodes.
+- They use the long-lived parts of the Figma plugin API: `figma.viewport.{center,zoom}`, `figma.currentPage.selection`, `figma.getNodeById()`, `figma.createRectangle()`, `rect.resize()`, and the `x`, `y` and `fills` properties of scene nodes.
 - Typed SDK access: `client.plugins.figma.get_selection({})`, with the types from `@browxai/plugin-figma/schema`.
 
 ## Full reference

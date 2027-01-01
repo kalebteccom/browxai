@@ -15,6 +15,7 @@ import type { SessionEntry } from "../session/registry.js";
 import { REF_OR_SELECTOR, SESSION_ARG } from "./schemas.js";
 import type { ToolHost } from "./host.js";
 import { jsonResultWithEstimate, type TextResponse } from "./json-result.js";
+import { redactKnownSecretsDeep } from "./read-observe-mask.js";
 
 /**
  * Read / observe — the assertive verify_* family. Fail-emitting siblings of
@@ -82,8 +83,9 @@ export function registerReadObserveVerifyTools(host: ToolHost): void {
    *  thread a session entry (no page-derived strings) pass `undefined`. */
   const verifyResultText = (res: VerifyResult, e?: SessionEntry): TextResponse => {
     const rawBody = res.ok ? { ok: true as const } : { ok: false as const, failure: res.failure };
-    const body = e && caps.enabled.has("secrets") ? e.secrets.applyMaskDeep(rawBody) : rawBody;
-    return jsonResultWithEstimate(body);
+    const afterSession =
+      e && caps.enabled.has("secrets") ? e.secrets.applyMaskDeep(rawBody) : rawBody;
+    return jsonResultWithEstimate(redactKnownSecretsDeep(afterSession));
   };
 
   register(

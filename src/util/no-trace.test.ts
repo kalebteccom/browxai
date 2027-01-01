@@ -88,6 +88,9 @@ describe("no-trace contract — static source guard", () => {
     // `<workspace>/config.json` (constructor takes the workspace root; the path
     // is `join(workspaceRoot, CONFIG_FILE)` — never cwd). Both explicitly
     // allowlisted as workspace-rooted by construction.
+    // util/workspace-default-profile.ts was extracted from util/workspace.ts and
+    // creates/checks the operator-set `BROWX_DEFAULT_PROFILE` directory (mode 0700,
+    // never cwd).
     // cli/init-user-config.ts runs in `browxai init` unless `--no-write-user-config` or
     // `--no-write` is given. It writes the MCP client's own user-level config (e.g.
     // ~/.cursor/mcp.json) after printing the diff, so the path is the client's own file,
@@ -136,6 +139,7 @@ describe("no-trace contract — static source guard", () => {
     // `ensurePrivateDir` and `ensurePrivateParent` as mutation calls and checks each caller instead.
     const ALLOWED_FILES = new Set([
       "util/workspace.ts",
+      "util/workspace-default-profile.ts",
       "util/private-write.ts",
       "util/config-store.ts",
       "cli/init-user-config.ts",

@@ -44,13 +44,15 @@ use browxai_desktop_protocol::{
 
 use crate::identity::{display_name_from_path, format_hwnd, parse_hwnd};
 use crate::input::{
-    check_not_password_field, configured_human_idle_ms, is_denied_system_surface, modifier_vk,
-    parse_launch_target, point_in_rect, require_not_stopped, scroll_wheel_delta,
-    split_utf16_chunks, to_sendinput_abs, virtual_key_for, LaunchTarget, MAX_TEXT_CHUNK_UTF16,
+    check_not_password_field, configured_human_idle_ms, is_denied_launch_binary,
+    is_denied_system_surface, modifier_vk, normalize_canonical_windows_path, parse_launch_target,
+    point_in_rect, require_not_stopped, scroll_wheel_delta, split_utf16_chunks, to_sendinput_abs,
+    virtual_key_for, LaunchTarget, MAX_TEXT_CHUNK_UTF16,
 };
 use crate::win32::{
     app_identity_for_pid, collect_top_level_hwnds, ensure_not_elevated, human_idle_ms,
-    window_owner_identities, window_pid, window_rect, ComGuard, HandleGuard,
+    last_input_tick, process_exe_basename, window_owner_identities, window_pid, window_rect,
+    ComGuard, HandleGuard,
 };
 
 fn to_wide_nul(s: &str) -> Vec<u16> {
@@ -85,13 +87,17 @@ fn parse_target_hwnd(pid: u32, window_id: &str) -> HelperResult<HWND> {
             format!("window '{window_id}' does not belong to pid {pid}."),
         ));
     }
-    if let Some((ref id, _)) = app_identity_for_pid(owner_pid) {
-        if is_denied_system_surface(id) {
-            return Err(HelperError::refused(
-                DESKTOP_APP_HIGH_REACH,
-                "target window belongs to a protected Windows system surface.",
-            ));
-        }
+    let Some(exe) = process_exe_basename(owner_pid) else {
+        return Err(HelperError::refused(
+            DESKTOP_APP_HIGH_REACH,
+            "target window owning executable could not be verified.",
+        ));
+    };
+    if is_denied_system_surface(&exe) {
+        return Err(HelperError::refused(
+            DESKTOP_APP_HIGH_REACH,
+            "target window belongs to a protected Windows system surface.",
+        ));
     }
     Ok(hwnd)
 }
@@ -118,12 +124,15 @@ fn require_input_fences(
         ));
     }
     let fg_pid = window_pid(fg_hwnd);
-    if let Some((ref fg_id, _)) = app_identity_for_pid(fg_pid) {
-        if is_denied_system_surface(fg_id) {
-            return Err(HelperError::not_frontmost(
-                "a protected Windows system surface is frontmost; input was not sent.",
-            ));
-        }
+    let Some(fg_exe) = process_exe_basename(fg_pid) else {
+        return Err(HelperError::not_frontmost(
+            "foreground window owning executable could not be verified; input was not sent.",
+        ));
+    };
+    if is_denied_system_surface(&fg_exe) {
+        return Err(HelperError::not_frontmost(
+            "a protected Windows system surface is frontmost; input was not sent.",
+        ));
     }
     ensure_not_elevated(fg_pid)?;
     if fg_pid != target.pid {
@@ -210,6 +219,16 @@ fn resolve_uia_element(
         }
     }
 
+    const MAX_INDEX_PATH_LEN: usize = 64;
+    const MAX_SIBLING_STEPS: usize = 2048;
+
+    if path.index_path.len() > MAX_INDEX_PATH_LEN {
+        return Err(HelperError::stale_element(format!(
+            "element index path depth {} exceeds safety cap {MAX_INDEX_PATH_LEN}.",
+            path.index_path.len()
+        )));
+    }
+
     // Fallback: walk ControlViewWalker along `index_path`.
     // SAFETY: obtains standard ControlViewWalker and walks child indices bounded by path length.
     let walker = unsafe { uia.ControlViewWalker() }.map_err(|e| {
@@ -219,6 +238,7 @@ fn resolve_uia_element(
         )
     })?;
     let mut current = root;
+    let mut total_sibling_steps = 0usize;
     for &idx in &path.index_path {
         let mut child = unsafe { walker.GetFirstChildElement(&current) }.map_err(|_| {
             HelperError::stale_element(format!(
@@ -226,7 +246,15 @@ fn resolve_uia_element(
                 path.index_path, path.window_id
             ))
         })?;
-        for _ in 0..idx {
+        let steps = idx as usize;
+        if steps > MAX_SIBLING_STEPS.saturating_sub(total_sibling_steps) {
+            return Err(HelperError::stale_element(format!(
+                "element index path {:?} exceeds sibling step cap {MAX_SIBLING_STEPS}.",
+                path.index_path
+            )));
+        }
+        total_sibling_steps += steps;
+        for _ in 0..steps {
             child = unsafe { walker.GetNextSiblingElement(&child) }.map_err(|_| {
                 HelperError::stale_element(format!(
                     "element index path {:?} out of range in window '{}'.",
@@ -504,7 +532,18 @@ pub fn perform_pointer(
             mouse_input(ax, ay, 0, abs_move | up_flag),
         ],
     };
-    send_inputs(&inputs)
+    if let Err(err) = send_inputs(&inputs) {
+        if matches!(
+            event.kind,
+            DesktopPointerKind::Down | DesktopPointerKind::Click | DesktopPointerKind::DoubleClick
+        ) {
+            let release = [mouse_input(ax, ay, 0, abs_move | up_flag)];
+            // SAFETY: best-effort release of mouse button after partial SendInput failure.
+            let _ = unsafe { SendInput(&release, size_of::<INPUT>() as i32) };
+        }
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub fn perform_scroll(
@@ -535,13 +574,17 @@ pub fn perform_keys(target: &DesktopInputTarget, chord: &DesktopKeyChord) -> Hel
     ensure_focused_not_password(&uia)?;
 
     let mut inputs = Vec::new();
+    let mut releases = Vec::new();
     for &m in &chord.modifiers {
-        inputs.push(key_vk_input(modifier_vk(m), false));
+        let vk = modifier_vk(m);
+        inputs.push(key_vk_input(vk, false));
+        releases.push(key_vk_input(vk, true));
     }
 
     if let Some(vk) = virtual_key_for(&chord.key) {
         inputs.push(key_vk_input(vk, false));
         inputs.push(key_vk_input(vk, true));
+        releases.push(key_vk_input(vk, true));
     } else {
         let units: Vec<u16> = chord.key.encode_utf16().collect();
         if units.is_empty() || units.len() > 2 {
@@ -553,13 +596,20 @@ pub fn perform_keys(target: &DesktopInputTarget, chord: &DesktopKeyChord) -> Hel
         for unit in units {
             inputs.push(key_unicode_input(unit, false));
             inputs.push(key_unicode_input(unit, true));
+            releases.push(key_unicode_input(unit, true));
         }
     }
 
     for &m in chord.modifiers.iter().rev() {
         inputs.push(key_vk_input(modifier_vk(m), true));
     }
-    send_inputs(&inputs)
+    if let Err(err) = send_inputs(&inputs) {
+        releases.reverse();
+        // SAFETY: best-effort key-up release in reverse order after partial SendInput failure.
+        let _ = unsafe { SendInput(&releases, size_of::<INPUT>() as i32) };
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub fn perform_text(target: &DesktopInputTarget, text: &str) -> HelperResult<TextResult> {
@@ -571,10 +621,18 @@ pub fn perform_text(target: &DesktopInputTarget, text: &str) -> HelperResult<Tex
     let chunks = split_utf16_chunks(text, MAX_TEXT_CHUNK_UTF16);
     let pause_ms = configured_human_idle_ms();
     let mut sent = 0usize;
+    let mut last_synthetic_tick: Option<u32> = None;
 
-    for chunk in chunks {
+    for (chunk_idx, chunk) in chunks.into_iter().enumerate() {
         require_not_stopped()?;
-        check_human_first(human_idle_ms()?, pause_ms)?;
+        if chunk_idx == 0 {
+            check_human_first(human_idle_ms()?, pause_ms)?;
+        } else if pause_ms > 0 {
+            let current_tick = last_input_tick()?;
+            if current_tick.is_none() || current_tick != last_synthetic_tick {
+                return Err(HelperError::human_active(human_idle_ms()?, pause_ms));
+            }
+        }
         ensure_focused_not_password(&uia)?;
 
         // Re-check foreground HWND before EVERY <=32 UTF-16 chunk (RFC 0016 §5.2).
@@ -594,6 +652,7 @@ pub fn perform_text(target: &DesktopInputTarget, text: &str) -> HelperResult<Tex
             inputs.push(key_unicode_input(*unit, true));
         }
         send_inputs(&inputs)?;
+        last_synthetic_tick = last_input_tick()?;
         sent += chunk.len();
     }
 
@@ -610,11 +669,36 @@ fn started_by_launch(identity: Option<&str>, running_before: &[String]) -> bool 
     })
 }
 
+fn resolve_long_path(path: &str) -> HelperResult<String> {
+    let canonical = std::fs::canonicalize(path).map_err(|_| {
+        HelperError::refused(
+            DESKTOP_APP_HIGH_REACH,
+            format!("failed to resolve canonical Windows path for '{path}'."),
+        )
+    })?;
+    let canonical_str = canonical.to_str().ok_or_else(|| {
+        HelperError::refused(
+            DESKTOP_APP_HIGH_REACH,
+            format!("canonical Windows path for '{path}' is not valid UTF-8."),
+        )
+    })?;
+    normalize_canonical_windows_path(canonical_str)
+}
+
 pub fn perform_launch(identity: &str) -> HelperResult<DesktopApp> {
     require_not_stopped()?;
     match parse_launch_target(identity)? {
         LaunchTarget::ExecutablePath(exe_path) => {
-            let app_wide = to_wide_nul(&exe_path);
+            let canonical_exe = resolve_long_path(&exe_path)?;
+            if is_denied_launch_binary(&canonical_exe) {
+                return Err(HelperError::refused(
+                    DESKTOP_APP_HIGH_REACH,
+                    format!(
+                        "refusing to launch protected or high-reach Windows binary '{canonical_exe}'."
+                    ),
+                ));
+            }
+            let app_wide = to_wide_nul(&canonical_exe);
             let si = STARTUPINFOW {
                 cb: size_of::<STARTUPINFOW>() as u32,
                 ..Default::default()
@@ -639,7 +723,7 @@ pub fn perform_launch(identity: &str) -> HelperResult<DesktopApp> {
             .map_err(|e| {
                 HelperError::refused(
                     DESKTOP_ACTION_FAILED,
-                    format!("CreateProcessW failed for '{exe_path}': {e}"),
+                    format!("CreateProcessW failed for '{canonical_exe}': {e}"),
                 )
             })?;
             let _proc_guard = HandleGuard(pi.hProcess);
@@ -652,8 +736,8 @@ pub fn perform_launch(identity: &str) -> HelperResult<DesktopApp> {
             );
             let (id, name) = resolved.unwrap_or_else(|| {
                 (
-                    format!("path:{exe_path}"),
-                    display_name_from_path(&exe_path),
+                    format!("path:{canonical_exe}"),
+                    display_name_from_path(&canonical_exe),
                 )
             });
             Ok(DesktopApp {
@@ -723,8 +807,9 @@ pub fn perform_quit(identity: &str, only_pid: Option<u32>) -> HelperResult<()> {
         }
         ensure_not_elevated(pid)?;
         // Polite quit ONLY (RFC 0016 D27): WM_CLOSE to top-level windows, NEVER TerminateProcess.
-        let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
-        closed_any = true;
+        if unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok() {
+            closed_any = true;
+        }
     }
     if !closed_any {
         return Err(HelperError::refused(
@@ -748,13 +833,17 @@ pub fn perform_focus_window(window_id: &str) -> HelperResult<()> {
         ));
     }
     ensure_not_elevated(owner_pid)?;
-    if let Some((ref id, _)) = app_identity_for_pid(owner_pid) {
-        if is_denied_system_surface(id) {
-            return Err(HelperError::refused(
-                DESKTOP_APP_HIGH_REACH,
-                "refusing to focus a window belonging to a protected Windows system surface.",
-            ));
-        }
+    let Some(exe) = process_exe_basename(owner_pid) else {
+        return Err(HelperError::refused(
+            DESKTOP_APP_HIGH_REACH,
+            "refusing to focus a window whose owning executable cannot be verified.",
+        ));
+    };
+    if is_denied_system_surface(&exe) {
+        return Err(HelperError::refused(
+            DESKTOP_APP_HIGH_REACH,
+            "refusing to focus a window belonging to a protected Windows system surface.",
+        ));
     }
     // SAFETY: restores minimized target window and requests foreground activation.
     unsafe {

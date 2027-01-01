@@ -61,8 +61,10 @@ pub fn validate_daemon_listen_pipe(pipe_name: &str, owner_sid: &str) -> Result<S
 pub mod win32_listener {
     use std::io::{self, Read, Write};
     use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
+    use std::time::Duration;
 
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{GetLastError, INVALID_HANDLE_VALUE};
@@ -78,7 +80,8 @@ pub mod win32_listener {
     use windows::Win32::System::IO::CancelIoEx;
 
     use crate::endpoint::win32_fs::{
-        read_endpoint_file_verified, write_endpoint_file_atomic, EndpointFileGuard,
+        acquire_endpoint_mutex, read_endpoint_file_verified, write_endpoint_file_atomic,
+        EndpointFileGuard,
     };
     use crate::endpoint::{PipeEndpointRecord, PIPE_ENDPOINT_VERSION};
     use crate::pipe::server::{
@@ -95,6 +98,39 @@ pub mod win32_listener {
     /// Default bounded wait for the parent Node daemon to dial an announced
     /// internal relay pipe before closing the client handle and exiting the relay thread.
     pub const DEFAULT_DAEMON_ACCEPT_TIMEOUT_MS: u32 = 5_000;
+
+    /// Maximum consecutive retries to recreate the listening pipe instance
+    /// before failing closed.
+    const MAX_PIPE_RECREATE_RETRIES: u32 = 30;
+
+    /// Maximum number of concurrent client-to-daemon pipe relay threads.
+    pub const MAX_CONCURRENT_RELAYS: usize = 32;
+
+    struct RelaySlot(Arc<AtomicUsize>);
+
+    impl Drop for RelaySlot {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    fn try_acquire_relay(counter: &Arc<AtomicUsize>) -> Option<RelaySlot> {
+        let mut current = counter.load(Ordering::Acquire);
+        loop {
+            if current >= MAX_CONCURRENT_RELAYS {
+                return None;
+            }
+            match counter.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(RelaySlot(Arc::clone(counter))),
+                Err(observed) => current = observed,
+            }
+        }
+    }
 
     fn create_hardened_pipe_instance(
         pipe_name: &str,
@@ -243,22 +279,41 @@ pub mod win32_listener {
         let c1 = Arc::clone(&client_arc);
         let d1 = Arc::clone(&daemon_arc);
         let s1 = Arc::clone(&stop_event);
-        let t1 = thread::spawn(move || {
+        let t1 = match thread::Builder::new().spawn(move || {
             copy_loop(&c1, &d1, &s1);
             // Signal manual-reset stop event + CancelIoEx so the reverse thread exits
             // deterministically without closing any handle.
             signal_stop_event(s1.0);
             let _ = unsafe { CancelIoEx(d1.0, None) };
-        });
+        }) {
+            Ok(h) => h,
+            Err(_) => {
+                signal_stop_event(stop_event.0);
+                let _ = unsafe { DisconnectNamedPipe(client_arc.0) };
+                let _ = unsafe { DisconnectNamedPipe(daemon_arc.0) };
+                return;
+            }
+        };
 
         let c2 = Arc::clone(&client_arc);
         let d2 = Arc::clone(&daemon_arc);
         let s2 = Arc::clone(&stop_event);
-        let t2 = thread::spawn(move || {
+        let t2 = match thread::Builder::new().spawn(move || {
             copy_loop(&d2, &c2, &s2);
             signal_stop_event(s2.0);
             let _ = unsafe { CancelIoEx(c2.0, None) };
-        });
+        }) {
+            Ok(h) => h,
+            Err(_) => {
+                signal_stop_event(stop_event.0);
+                let _ = unsafe { CancelIoEx(client_arc.0, None) };
+                let _ = unsafe { CancelIoEx(daemon_arc.0, None) };
+                let _ = t1.join();
+                let _ = unsafe { DisconnectNamedPipe(client_arc.0) };
+                let _ = unsafe { DisconnectNamedPipe(daemon_arc.0) };
+                return;
+            }
+        };
 
         // Join BOTH threads BEFORE disconnecting or dropping either HandleGuard.
         let _ = t1.join();
@@ -303,6 +358,17 @@ pub mod win32_listener {
         let own_sid = current_user_sid()?;
         validate_daemon_listen_pipe(pipe_name, &own_sid)?;
 
+        let listener_pid = unsafe { GetCurrentProcessId() };
+        let listener_start_time = current_process_creation_time_100ns()?.to_string();
+
+        // Serialize stale-endpoint check + pipe creation + endpoint write with a
+        // per-user private-DACL named mutex so concurrent startups never clobber.
+        let startup_mutex = if let Some(ep) = endpoint_path {
+            Some(acquire_endpoint_mutex(ep, &own_sid)?)
+        } else {
+            None
+        };
+
         // Refuse to start a second listener while a live listener for this user
         // already holds `pipe-endpoint.json` (never clobber the active endpoint).
         if let Some(ep) = endpoint_path {
@@ -313,9 +379,6 @@ pub mod win32_listener {
                 );
             }
         }
-
-        let listener_pid = unsafe { GetCurrentProcessId() };
-        let listener_start_time = current_process_creation_time_100ns()?.to_string();
 
         let mut current_pipe =
             create_hardened_pipe_instance(pipe_name, &own_sid, true, PIPE_UNLIMITED_INSTANCES)?;
@@ -335,23 +398,38 @@ pub mod win32_listener {
         } else {
             None
         };
-
-        let cleanup_path = endpoint_path.map(Path::to_path_buf);
-        thread::spawn(move || {
-            let mut stdin = io::stdin().lock();
-            let mut sink = [0u8; 64];
-            while let Ok(n) = stdin.read(&mut sink) {
-                if n == 0 {
-                    break;
-                }
-            }
-            if let Some(p) = cleanup_path {
-                let _ = std::fs::remove_file(p);
-            }
-            std::process::exit(0);
-        });
+        drop(startup_mutex);
 
         let stdout_lock = Arc::new(Mutex::new(()));
+        let cleanup_path = endpoint_path.map(Path::to_path_buf);
+        let watchdog_sid = own_sid.clone();
+        let watchdog_start_time = listener_start_time.clone();
+        let watchdog_stdout_lock = Arc::clone(&stdout_lock);
+        thread::Builder::new()
+            .spawn(move || {
+                let mut stdin = io::stdin().lock();
+                let mut sink = [0u8; 64];
+                while let Ok(n) = stdin.read(&mut sink) {
+                    if n == 0 {
+                        break;
+                    }
+                }
+                if let Some(p) = cleanup_path {
+                    if let Ok(record) = read_endpoint_file_verified(&p, &watchdog_sid) {
+                        if record.pid == listener_pid
+                            && record.process_start_time == watchdog_start_time
+                        {
+                            let _ = std::fs::remove_file(p);
+                        }
+                    }
+                }
+                // Hold stdout_lock across process::exit so no in-flight or new JSON
+                // event line is truncated mid-write.
+                let _stdout_guard = watchdog_stdout_lock.lock();
+                std::process::exit(0);
+            })
+            .map_err(|e| format!("failed to spawn stdin EOF watchdog thread: {e}"))?;
+
         emit_event(
             &stdout_lock,
             &ListenerEvent::Listening {
@@ -361,15 +439,40 @@ pub mod win32_listener {
             },
         )?;
 
+        let active_relays = Arc::new(AtomicUsize::new(0));
         loop {
             let accept = connect_named_pipe_overlapped(current_pipe.0)?;
-            let connected = current_pipe;
-            current_pipe = create_hardened_pipe_instance(
-                pipe_name,
-                &own_sid,
-                false,
-                PIPE_UNLIMITED_INSTANCES,
-            )?;
+            let mut connected = Some(current_pipe);
+            let mut backoff_ms = 50u64;
+            let mut retries = 0u32;
+            current_pipe = loop {
+                match create_hardened_pipe_instance(
+                    pipe_name,
+                    &own_sid,
+                    false,
+                    PIPE_UNLIMITED_INSTANCES,
+                ) {
+                    Ok(instance) => break instance,
+                    Err(err) => {
+                        if let Some(c) = connected.take() {
+                            let _ = unsafe { DisconnectNamedPipe(c.0) };
+                            drop(c);
+                        }
+                        retries += 1;
+                        if retries >= MAX_PIPE_RECREATE_RETRIES {
+                            return Err(format!(
+                                "failed to recreate hardened daemon pipe after {MAX_PIPE_RECREATE_RETRIES} retries: {err}"
+                            ));
+                        }
+                        thread::sleep(Duration::from_millis(backoff_ms));
+                        backoff_ms = (backoff_ms * 2).min(1_000);
+                    }
+                }
+            };
+
+            let Some(connected) = connected else {
+                continue;
+            };
 
             // Treat ERROR_NO_DATA / early disconnect as per-connection (never DoS the listener).
             if matches!(
@@ -380,19 +483,38 @@ pub mod win32_listener {
                 continue;
             }
 
+            let Some(relay_slot) = try_acquire_relay(&active_relays) else {
+                let _ = unsafe { DisconnectNamedPipe(connected.0) };
+                continue;
+            };
+
             match verify_client_sid(connected.0, None) {
                 Ok(peer_sec) => {
+                    struct DisconnectingPipeGuard(Option<HandleGuard>);
+                    impl Drop for DisconnectingPipeGuard {
+                        fn drop(&mut self) {
+                            if let Some(guard) = self.0.take() {
+                                // SAFETY: `guard.0` stays open until `guard` drops right after.
+                                let _ = unsafe { DisconnectNamedPipe(guard.0) };
+                            }
+                        }
+                    }
+
                     let sid_clone = own_sid.clone();
                     let out_clone = Arc::clone(&stdout_lock);
-                    thread::spawn(move || {
-                        relay_client_to_daemon(
-                            connected,
-                            peer_sec.pid,
-                            sid_clone,
-                            daemon_pid,
-                            accept_timeout,
-                            out_clone,
-                        );
+                    let mut connected_guard = DisconnectingPipeGuard(Some(connected));
+                    let _ = thread::Builder::new().spawn(move || {
+                        let _slot = relay_slot;
+                        if let Some(client_pipe) = connected_guard.0.take() {
+                            relay_client_to_daemon(
+                                client_pipe,
+                                peer_sec.pid,
+                                sid_clone,
+                                daemon_pid,
+                                accept_timeout,
+                                out_clone,
+                            );
+                        }
                     });
                 }
                 Err(_) => {

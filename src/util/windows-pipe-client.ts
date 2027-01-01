@@ -57,6 +57,13 @@ export const WINDOWS_PIPE_CLIENT_UNAVAILABLE =
   "refusing to connect to Windows named pipe without verified server SID client connector";
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
+const MAX_TIMER_MS = 0x7fff_ffff;
+
+function normalizeTimeoutMs(raw: number | undefined): number {
+  if (raw === undefined || !Number.isFinite(raw)) return DEFAULT_CONNECT_TIMEOUT_MS;
+  if (raw < 1) return 1;
+  return Math.min(Math.floor(raw), MAX_TIMER_MS);
+}
 
 export type PipeConnectorSpawn = (
   binary: string,
@@ -143,7 +150,12 @@ class VerifiedHelperPipeStream extends Duplex {
       callback(new Error("verified Windows pipe helper stdin is closed"));
       return;
     }
-    stdin.write(chunk, encoding, callback);
+    try {
+      stdin.write(chunk, encoding, callback);
+    } catch (err) {
+      const writeErr = err instanceof Error ? err : new Error(String(err));
+      callback(writeErr);
+    }
   }
 
   override _final(callback: (error?: Error | null) => void): void {
@@ -195,6 +207,17 @@ export function connectVerifiedWindowsPipe(
   }
   const args = ["pipe-connect", "--pipe", pipePath];
   if (opts.expectedServerPid !== undefined) {
+    if (
+      typeof opts.expectedServerPid !== "number" ||
+      !Number.isInteger(opts.expectedServerPid) ||
+      opts.expectedServerPid < 1 ||
+      opts.expectedServerPid > 0xffff_ffff
+    ) {
+      staged.cleanup();
+      return Promise.reject(
+        new Error("expectedServerPid must be a positive 32-bit integer (1..4294967295)"),
+      );
+    }
     args.push("--expected-pid", String(opts.expectedServerPid));
   }
   if (opts.expectedServerStartTime !== undefined) {
@@ -214,7 +237,7 @@ export function connectVerifiedWindowsPipe(
     staged.cleanup();
     return Promise.reject(err instanceof Error ? err : new Error(String(err)));
   }
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  const timeoutMs = normalizeTimeoutMs(opts.timeoutMs);
 
   return waitForVerifiedHelper(child, timeoutMs, staged.cleanup);
 }
@@ -271,7 +294,7 @@ export function readVerifiedWindowsPipeEndpointSync(
       : nodeExecFileSync(staged.path, args, {
           env,
           encoding: "utf8",
-          timeout: opts.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
+          timeout: normalizeTimeoutMs(opts.timeoutMs),
           maxBuffer: 16_384,
           windowsHide: true,
         });
@@ -301,7 +324,7 @@ export async function readVerifiedWindowsPipeEndpoint(
             {
               env,
               encoding: "utf8",
-              timeout: opts.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
+              timeout: normalizeTimeoutMs(opts.timeoutMs),
               maxBuffer: 16_384,
               windowsHide: true,
             },
@@ -348,6 +371,7 @@ function waitForVerifiedHelper(
         settled = true;
         clearTimeout(timer);
         child.stderr?.off("data", onStderr);
+        child.stderr?.resume();
         child.off("exit", onExit);
         child.off("error", onError);
         resolve(new VerifiedHelperPipeStream(child, cleanup));
@@ -366,6 +390,7 @@ function waitForVerifiedHelper(
     const timer = setTimeout(() => {
       fail(new Error(`Windows pipe server verification timed out after ${timeoutMs} ms`));
     }, timeoutMs);
+    timer.unref?.();
 
     child.stderr?.on("data", onStderr);
     child.once("exit", onExit);

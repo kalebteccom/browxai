@@ -24,6 +24,7 @@
 
 import { capabilitiesFor } from "../capabilities.js";
 import type { EngineCapabilities, EngineKind } from "../types.js";
+import { log } from "../../util/logging.js";
 import { SafariWebDriverClient, WebDriverError } from "./safari/webdriver-client.js";
 import { SafariBidiClient } from "./safari/bidi-client.js";
 import {
@@ -90,6 +91,8 @@ export class SafaridriverHybridAdapter {
   private readonly deps: SafariAdapterDeps;
   /** The single live session (safaridriver is single-session). */
   private active: SafariSessionHandle | undefined;
+  /** Guards against concurrent `launchManaged()` calls racing past `this.active`. */
+  private launching = false;
 
   constructor(deps: SafariAdapterDeps = {}) {
     // safari always has a declaration (see capabilities.ts).
@@ -98,58 +101,90 @@ export class SafaridriverHybridAdapter {
   }
 
   /** Launch a managed, isolated Safari automation window and create a hybrid
-   *  Classic+BiDi session. Single-session: refuses if one is already live. */
+   *  Classic+BiDi session. Single-session: refuses if one is already live or launching. */
   async launchManaged(): Promise<SafariSessionHandle> {
-    if (this.active) throw new SafariSessionBusyError();
-
-    const launch = this.deps.launch ?? launchSafaridriver;
-    const driver = await launch(this.deps.launchDeps);
-
-    const webDriver = (
-      this.deps.webDriverFactory ?? ((baseUrl) => new SafariWebDriverClient({ baseUrl }))
-    )(driver.baseUrl);
-
-    let session;
+    if (this.active || this.launching) throw new SafariSessionBusyError();
+    this.launching = true;
     try {
-      // Request BiDi (experimental cap) AND Classic — BiDi is additive; a boolean
-      // placeholder (cap off) simply means no ws:// URL, so we stay Classic-only.
-      session = await webDriver.newSession({ webSocketUrl: true, experimentalWebSocketUrl: true });
-    } catch (err) {
-      driver.stop();
-      throw mapSessionError(err);
-    }
+      const launch = this.deps.launch ?? launchSafaridriver;
+      const driver = await launch(this.deps.launchDeps);
 
-    let bidi: SafariBidiClient | undefined;
-    if (session.webSocketUrl) {
-      const client = (this.deps.bidiFactory ?? ((url) => new SafariBidiClient({ url })))(
-        session.webSocketUrl,
-      );
+      let webDriver: SafariWebDriverClient;
+      let session;
       try {
-        await client.connect();
-        bidi = client;
-      } catch {
-        // BiDi is optional — a failed connect degrades to Classic-only, never
-        // fails the session.
-        bidi = undefined;
-      }
-    }
-
-    const handle: SafariSessionHandle = {
-      engine: this.engine,
-      capabilities: this.capabilities,
-      sessionId: session.sessionId,
-      webDriver,
-      bidi,
-      hasBidi: bidi !== undefined,
-      close: async () => {
-        bidi?.close();
-        await webDriver.deleteSession(session.sessionId).catch(() => undefined);
+        webDriver = (
+          this.deps.webDriverFactory ?? ((baseUrl) => new SafariWebDriverClient({ baseUrl }))
+        )(driver.baseUrl);
+        // Request BiDi (experimental cap) AND Classic — BiDi is additive; a boolean
+        // placeholder (cap off) simply means no ws:// URL, so we stay Classic-only.
+        session = await webDriver.newSession({
+          webSocketUrl: true,
+          experimentalWebSocketUrl: true,
+        });
+      } catch (err) {
         driver.stop();
-        this.active = undefined;
-      },
-    };
-    this.active = handle;
-    return handle;
+        throw mapSessionError(err);
+      }
+
+      let bidi: SafariBidiClient | undefined;
+      if (session.webSocketUrl) {
+        let client: SafariBidiClient | undefined;
+        try {
+          client = (this.deps.bidiFactory ?? ((url) => new SafariBidiClient({ url })))(
+            session.webSocketUrl,
+          );
+          await client.connect();
+          bidi = client;
+        } catch (err) {
+          // BiDi is optional — a failed connect degrades to Classic-only, never
+          // fails the session.
+          try {
+            client?.close();
+          } catch {
+            /* best-effort cleanup of failed BiDi socket */
+          }
+          log.warn("safari-bidi: connect failed, continuing Classic-only", {
+            reason: err instanceof Error ? err.message : String(err),
+          });
+          bidi = undefined;
+        }
+      }
+
+      let closePromise: Promise<void> | undefined;
+      const handle: SafariSessionHandle = {
+        engine: this.engine,
+        capabilities: this.capabilities,
+        sessionId: session.sessionId,
+        webDriver,
+        bidi,
+        hasBidi: bidi !== undefined,
+        close: () => {
+          if (!closePromise) {
+            closePromise = (async () => {
+              try {
+                try {
+                  bidi?.close();
+                } catch {
+                  /* ensure deleteSession and driver.stop() still run */
+                }
+                await webDriver.deleteSession(session.sessionId).catch(() => undefined);
+              } finally {
+                try {
+                  driver.stop();
+                } finally {
+                  if (this.active === handle) this.active = undefined;
+                }
+              }
+            })();
+          }
+          return closePromise;
+        },
+      };
+      this.active = handle;
+      return handle;
+    } finally {
+      this.launching = false;
+    }
   }
 
   /** Attach is NOT supported: safaridriver hard-isolates automation into a clean
@@ -168,11 +203,16 @@ export class SafaridriverHybridAdapter {
   }
 }
 
-/** Map a session-create failure to a structured, actionable error. safaridriver
- *  signals "Allow Remote Automation" being off as a `session not created`. */
+/** Map a session-create failure to a structured, actionable error. */
 function mapSessionError(err: unknown): Error {
   if (err instanceof WebDriverError) {
-    if (err.code === "session not created" || /automation/i.test(err.message)) {
+    const lower = err.message.toLowerCase();
+    if (lower.includes("already paired") || lower.includes("another webdriver session")) {
+      return new SafariSessionBusyError();
+    }
+    if (
+      /allow remote automation|must enable.*automation|safaridriver --enable/i.test(err.message)
+    ) {
       return new SafariRemoteAutomationDisabledError(err.message || err.code);
     }
     return err;

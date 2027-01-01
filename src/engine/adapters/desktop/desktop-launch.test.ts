@@ -9,6 +9,7 @@ import type { DesktopDriver, DesktopEngineKind } from "../../desktop-types.js";
 import { DesktopHelperClient } from "./desktop-client.js";
 import { desktopIdentityKey, parseIdentity } from "./desktop-identity.js";
 import { DesktopLeaseTable } from "./desktop-lease.js";
+import { DesktopLaunchLedger } from "./desktop-quit-on-close.js";
 import { DesktopPolicyRuntime } from "./desktop-prompt-cooldown.js";
 import { launchDesktopSession, missingHelper, type DesktopLaunchDeps } from "./desktop-launch.js";
 import { defaultDesktop, fakeHelper, type FakeDesktop } from "./__fixtures__/fake-helper.js";
@@ -437,6 +438,84 @@ describe("steps 8 and 9: the instance and the lease", () => {
     await handle.close();
     expect(leases.holder(100)).toBeUndefined();
     expect(helper.methods()).not.toContain("quit");
+  });
+
+  it("refuses Linux accessibility=false with linux-app-no-accessibility and accepts not-applicable", async () => {
+    const denied = defaultDesktop();
+    denied.hello.platform = "linux";
+    denied.hello.permissions = { accessibility: false, screenRecording: "not-applicable" };
+    const first = connector(denied);
+    await expect(
+      launchDesktopSession(
+        "linux-app",
+        { sessionId: "linux-no-ax" },
+        deps({ connect: first.connect }),
+      ),
+    ).rejects.toThrow(/^linux-app-no-accessibility: /);
+    expect(first.helper.methods()).toEqual(["hello", "close"]);
+
+    const na = defaultDesktop();
+    na.hello.platform = "linux";
+    na.hello.permissions = { accessibility: "not-applicable", screenRecording: "not-applicable" };
+    const second = connector(na);
+    const handle = await launchDesktopSession(
+      "linux-app",
+      { sessionId: "linux-na-ax" },
+      deps({ connect: second.connect }),
+    );
+    await handle.close();
+  });
+
+  it("coalesces concurrent and repeated close() calls so driver.close() runs once", async () => {
+    const made = fakeHelper();
+    const client = new DesktopHelperClient(made.transport);
+    let closeCalls = 0;
+    const origClose = client.close.bind(client);
+    client.close = async () => {
+      closeCalls += 1;
+      return origClose();
+    };
+    const handle = await launchDesktopSession(
+      "linux-app",
+      { sessionId: "close-coalesce" },
+      deps({ connect: async () => client }),
+    );
+    const p1 = handle.close();
+    const p2 = handle.close();
+    expect(p1).toBe(p2);
+    await Promise.all([p1, p2]);
+    await handle.close();
+    expect(closeCalls).toBe(1);
+  });
+
+  it("still releases lease and calls driver.close() when teardown throws", async () => {
+    const leases = new DesktopLeaseTable();
+    const made = fakeHelper();
+    const client = new DesktopHelperClient(made.transport);
+    let closeCalls = 0;
+    const origClose = client.close.bind(client);
+    client.close = async () => {
+      closeCalls += 1;
+      return origClose();
+    };
+    const handle = await launchDesktopSession(
+      "linux-app",
+      { sessionId: "close-throw" },
+      deps({
+        env: { ...LINUX_ENV, BROWX_DESKTOP_QUIT_ON_CLOSE: "1" },
+        connect: async () => client,
+        leases,
+      }),
+    );
+    if (!(handle.launches instanceof DesktopLaunchLedger)) {
+      throw new Error("expected DesktopLaunchLedger");
+    }
+    handle.launches.quitStarted = async () => {
+      throw new Error("quit boom");
+    };
+    await expect(handle.close()).rejects.toThrow("quit boom");
+    expect(leases.holder(100)).toBeUndefined();
+    expect(closeCalls).toBe(1);
   });
 });
 

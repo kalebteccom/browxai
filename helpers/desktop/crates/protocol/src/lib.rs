@@ -16,6 +16,9 @@ pub const DESKTOP_PROTOCOL_VERSION: u32 = 1;
 /// Maximum wire frame size in bytes (64 MiB). Matches `MAX_FRAME_BYTES` in TS.
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
+/// Maximum inbound JSON-RPC request frame size in bytes (4 MiB).
+pub const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+
 /// Complete list of RPC methods supported by the protocol.
 pub const DESKTOP_METHODS: &[&str] = &[
     "hello",
@@ -214,5 +217,32 @@ pub struct HitTestParams {
 pub fn encode_frame<T: Serialize>(frame: &T) -> Result<String, serde_json::Error> {
     let mut s = serde_json::to_string(frame)?;
     s.push('\n');
+    if s.len() > MAX_FRAME_BYTES {
+        return Err(serde_json::Error::io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("encoded frame exceeded {MAX_FRAME_BYTES} bytes"),
+        )));
+    }
     Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_limit_is_bounded_by_frame_limit() {
+        const _: () = assert!(MAX_REQUEST_BYTES <= MAX_FRAME_BYTES);
+        assert_eq!(MAX_REQUEST_BYTES, 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn encode_frame_appends_newline_and_rejects_oversized_frame() {
+        let small = encode_frame(&"ok").expect("small frame encodes");
+        assert_eq!(small, "\"ok\"\n");
+
+        let oversized = "a".repeat(MAX_FRAME_BYTES);
+        let err = encode_frame(&oversized).expect_err("oversized frame must fail");
+        assert!(err.to_string().contains("exceeded"), "got: {err}");
+    }
 }

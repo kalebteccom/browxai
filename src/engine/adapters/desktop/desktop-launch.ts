@@ -213,6 +213,15 @@ function helloCheck(platform: DesktopPlatform, hello: DesktopHello, runningInApp
             "browxai desktop permissions to check. (permission.accessibility-missing)",
     );
   }
+  if (platform === "linux" && hello.permissions.accessibility === false) {
+    throw new DesktopError(
+      DESKTOP_CODES.linuxNoAccessibility,
+      "AT-SPI2 accessibility is not enabled or accessible for the Linux desktop helper. " +
+        "Ensure an AT-SPI2 bus is running (DBUS_SESSION_BUS_ADDRESS / org.a11y.Bus) and " +
+        "desktop accessibility is enabled (e.g. `gsettings set org.gnome.desktop.interface toolkit-accessibility true`). " +
+        "(permission.accessibility-missing)",
+    );
+  }
 }
 
 /** Step 3a: the target the session would open on, when it is on the built-in
@@ -468,6 +477,7 @@ export async function launchDesktopSession(
     });
     const target = { identity, pid: app.pid, name: app.name };
     const launches = new DesktopLaunchLedger(platform);
+    let closePromise: Promise<void> | undefined;
     return {
       engine: kind,
       platform,
@@ -477,15 +487,25 @@ export async function launchDesktopSession(
       windowLock: new SessionWindowLock(),
       openWarnings,
       launches,
-      close: async () => {
-        await enhanced.restore();
-        await tree.restore();
-        release();
-        if (quitOnClose) {
-          const sessionId = opts.sessionId ?? "default";
-          await launches.quitStarted({ driver, guard, leases, sessionId });
-        }
-        await driver.close();
+      close: () => {
+        if (closePromise) return closePromise;
+        closePromise = (async () => {
+          try {
+            try {
+              await enhanced.restore();
+              await tree.restore();
+            } finally {
+              release();
+            }
+            if (quitOnClose) {
+              const sessionId = opts.sessionId ?? "default";
+              await launches.quitStarted({ driver, guard, leases, sessionId });
+            }
+          } finally {
+            await driver.close();
+          }
+        })();
+        return closePromise;
       },
     };
   } catch (err) {

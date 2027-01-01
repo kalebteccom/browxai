@@ -48,7 +48,7 @@ public sealed partial class ToolsPane : UserControl
 
         var (listRow, listCombo) = SettingsPaneHelpers.MakeComboRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "tools.toolList"),
-            null,
+            LocalizedAppStrings.Render(_strings, "tools.list.desc"),
             [
                 new("all", LocalizedAppStrings.Render(_strings, "windows.settings.tools.list-all")),
                 new("enabled", LocalizedAppStrings.Render(_strings, "windows.settings.tools.list-enabled")),
@@ -58,7 +58,7 @@ public sealed partial class ToolsPane : UserControl
 
         var (profRow, profCombo) = SettingsPaneHelpers.MakeComboRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "tools.toolProfile"),
-            null,
+            LocalizedAppStrings.Render(_strings, "tools.profile.desc"),
             [
                 new("full", LocalizedAppStrings.Render(_strings, "windows.settings.tools.profile-full")),
                 new("core", LocalizedAppStrings.Render(_strings, "windows.settings.tools.profile-core")),
@@ -70,7 +70,7 @@ public sealed partial class ToolsPane : UserControl
         var (strictRow, strictToggle) = SettingsPaneHelpers.MakeToggleRow(
             _strings,
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "tools.extractStrict"),
-            null,
+            LocalizedAppStrings.Render(_strings, "tools.extract-strict.desc"),
             null,
             v => StageBool("tools.extractStrict", v));
         _extractStrictToggle = strictToggle;

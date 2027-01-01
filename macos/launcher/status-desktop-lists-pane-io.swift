@@ -24,6 +24,8 @@ func readDesktopListsPaneInput(
     banSearch: String = "",
     busy: Bool = false,
     lastNotice: String? = nil,
+    helper: HelperProbeState = .notRunning,
+    axTreeSwitchEnabled: Bool = false,
     home: String = NSHomeDirectory()
 ) -> DesktopListsPaneInput {
     let settingsFile = readCapabilityFile(path: daemonSettingsPath(home: home), home: home)
@@ -31,8 +33,9 @@ func readDesktopListsPaneInput(
     let usage = readDesktopAppUsage(home: home)
     let inheritedAllows = splitEnvDesktopList(environment[desktopAppsEnvKey])
     let inheritedBans = splitEnvDesktopList(environment[desktopPermabanEnvKey])
+    let inheritedAxTree = splitEnvDesktopList(environment[desktopAxTreeAppsEnvKey])
 
-    var idsToInspect: [String] = inheritedAllows + inheritedBans + kcRead.mirroredPermaban
+    var idsToInspect: [String] = inheritedAllows + inheritedBans + inheritedAxTree + kcRead.mirroredPermaban
     if case .valid(let parsed) = daemonSettingsState(settingsFile) {
         idsToInspect += parsed.allowedDesktopIds
         idsToInspect += parsed.permabannedDesktopIds
@@ -57,7 +60,10 @@ func readDesktopListsPaneInput(
         allowSearch: allowSearch,
         banSearch: banSearch,
         busy: busy,
-        lastNotice: lastNotice)
+        lastNotice: lastNotice,
+        inheritedAxTree: inheritedAxTree,
+        helper: helper,
+        axTreeSwitchEnabled: axTreeSwitchEnabled)
 }
 
 /// Persist a confirmed (and when widening, owner-authenticated) Settings >
@@ -84,7 +90,7 @@ func performDesktopListsWrite(
     generateKey: () -> Data? = generateDesktopSealKey,
     sendLiveLists: (OperatorDesktopLists) -> Bool
 ) -> DesktopListsWriteOutcome {
-    if prepared.needsOwnerAuthentication || !prepared.authorizedAllowIds.isEmpty {
+    if prepared.needsOwnerAuthentication || !prepared.authorizedAllowIds.isEmpty || !prepared.authorizedAxTreeApps.isEmpty {
         guard let proof = authProof, proof.consume(expectedDigest: prepared.changeDigest) else {
             return .refused(strings.text("settings.desktopApps.authRequired"))
         }
@@ -110,11 +116,32 @@ func performDesktopListsWrite(
         }
     }
 
+    // Write-time TOCTOU defense: re-inspect every newly authorized `axTreeApps`
+    // bundle right before sealing. Signed high-reach apps (for example browsers)
+    // remain allowed because they are the primary target of `axTreeApps`.
+    for bundleId in prepared.authorizedAxTreeApps {
+        let liveFacts = facts.appFacts(bundleID: bundleId)
+        let name = settingsDesktopAppDisplayName(bundleId: bundleId, facts: liveFacts, strings: strings)
+        let entryTeam = prepared.nextSettings.desktopAlwaysAllow?
+            .first(where: { sameBundleId($0.id, bundleId) })?.teamId
+        guard isValidBundleId(bundleId),
+            !isBuiltInPermabanned(bundleId),
+            !isStructuralOnlyHighReachApp(bundleId, appCategoryType: liveFacts.appCategoryType),
+            liveFacts.signer.isRememberable,
+            let liveTeam = liveFacts.signer.boundTeamId,
+            let expectedTeam = entryTeam,
+            liveTeam == expectedTeam
+        else {
+            return .refused(strings.text("settings.desktopApps.signerReverifyFailed", ["appName": name]))
+        }
+    }
+
     let result = writeSealedDaemonSettings(
         prepared.nextSettings,
         expected: prepared.expected,
         authorizedAllowIds: prepared.authorizedAllowIds,
         authorizedDesktopApp: prepared.authorizedDesktopApp,
+        authorizedAxTreeApps: prepared.authorizedAxTreeApps,
         keychain: keychain,
         home: home,
         now: now,

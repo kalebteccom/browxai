@@ -18,7 +18,9 @@
 // from `./cli.js` unchanged.
 
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { isValidNpmPackageName } from "../util/npm-package-name.js";
+import { isSameOrWithinPath } from "../util/win32-fs.js";
 import { resolveWorkspace } from "../util/workspace.js";
 import { pluginPaths, type PluginPaths } from "./resolver.js";
 import { registerPluginCommand, pluginCommandFor } from "./command-registry.js";
@@ -31,9 +33,14 @@ import { parseFileSpec } from "./file-spec.js";
 import { runPluginInit } from "./init-command.js";
 import { installDirDependencies, installedPackageName, localPathSpec } from "./installed-name.js";
 import { inspectLock, type LockFile, readLock, writeLock } from "./lock-store.js";
-import { checkPmTarget, runPm } from "./pm-runner.js";
+import { TRUST_TIERS, type TrustTier } from "./manifest.js";
+import { checkPmTarget, lastPmForInstallDir, type PackageManager, runPm } from "./pm-runner.js";
 import { ACCEPT_CHANGED_FLAG, repin } from "./repin.js";
 import { inferTrustFromInstallIdentity, isVerifiedFirstParty } from "./trust.js";
+
+const VALID_TRUST_TIERS: ReadonlySet<string> = new Set<TrustTier>(TRUST_TIERS);
+const isSafePackageName = (name: string): boolean =>
+  isValidNpmPackageName(name) && !name.startsWith("-");
 
 // Back-compat barrel — preserve the public surface of `./cli.js` for callers
 // (`./doctor-plugins.js`, `./cli.test.ts`, `./doctor-plugins.test.ts`) that
@@ -118,24 +125,57 @@ async function cmdInstall(
     );
     return 1;
   }
-  const { entry: pinned, held } = repin(paths, lock, name, { source: spec, acceptChanged });
+  const { entry: pinned, held } = repin(paths, lock, name, {
+    source: spec,
+    acceptChanged,
+    activePm: lastPmForInstallDir(paths.installDir),
+  });
   if (held) return 1;
+  if (pinned === null) {
+    process.stderr.write(
+      `browxai plugin: could not verify and pin "${name}" after install (package.json missing, invalid, name mismatch, or unreadable), so plugins.json and the lock were not changed.\n`,
+    );
+    return 1;
+  }
   writeLock(paths, lock);
   const data = readPluginsJson(paths);
-  const trust = inferTrustFromInstallIdentity(
+  const existing = Object.hasOwn(data.plugins, name) ? data.plugins[name] : undefined;
+  const computedTrust = inferTrustFromInstallIdentity(
     spec,
-    isVerifiedFirstParty(name, pinned ?? undefined),
+    isVerifiedFirstParty(name, pinned, pinned.name),
   );
-  data.plugins[name] = { enabled: true, ...(trust === "local" ? { trust: "local" } : {}) };
+  const preservedTrust =
+    existing && typeof existing.trust === "string" && VALID_TRUST_TIERS.has(existing.trust)
+      ? existing.trust
+      : undefined;
+  const trust =
+    preservedTrust !== undefined
+      ? preservedTrust === "kalebtec" && computedTrust !== "kalebtec"
+        ? computedTrust
+        : preservedTrust
+      : computedTrust === "local"
+        ? "local"
+        : undefined;
+  data.plugins[name] = { enabled: true, ...(trust ? { trust } : {}) };
   writePluginsJson(paths, data);
   process.stderr.write(
-    `browxai plugin: installed ${name}@${pinned?.version ?? "?"} (trust=${trust})\n`,
+    `browxai plugin: installed ${name}@${pinned.version} (trust=${trust ?? computedTrust})\n`,
   );
   process.stderr.write(`browxai plugin: ${RESTART_NOTICE}\n`);
   return 0;
 }
 
 async function cmdRemove(name: string): Promise<number> {
+  try {
+    checkPmTarget(name);
+  } catch (err) {
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    return 2;
+  }
+  if (!isSafePackageName(name)) {
+    process.stderr.write(`browxai plugin: invalid plugin package name ${JSON.stringify(name)}\n`);
+    return 2;
+  }
   const ws = resolveWorkspace();
   const paths = pluginPaths(ws.root);
   if (!lockIsUsable(paths)) return 1;
@@ -170,7 +210,7 @@ function cmdList(): number {
   process.stdout.write(`browxai plugin: ${names.length} declared\n`);
   for (const name of names) {
     const entry = data.plugins[name]!;
-    const pin = lock.entries[name];
+    const pin = Object.hasOwn(lock.entries, name) ? lock.entries[name] : undefined;
     const installed = pin ? `${pin.version}` : "(not installed)";
     const enabled = entry.enabled === false ? " [disabled]" : "";
     const trust = entry.trust ? ` trust=${entry.trust}` : "";
@@ -180,18 +220,27 @@ function cmdList(): number {
 }
 
 function cmdInfo(name: string): number {
+  if (!isSafePackageName(name)) {
+    process.stderr.write(`browxai plugin: invalid plugin package name ${JSON.stringify(name)}\n`);
+    return 2;
+  }
   const ws = resolveWorkspace();
   const paths = pluginPaths(ws.root);
   const data = readPluginsJson(paths);
   const lock = readLock(paths);
-  const entry = data.plugins[name];
+  const entry = Object.hasOwn(data.plugins, name) ? data.plugins[name] : undefined;
   if (!entry) {
     process.stderr.write(`browxai plugin: "${name}" is not declared in plugins.json\n`);
     return 1;
   }
-  const pkgJsonPath = join(paths.nodeModulesDir, name, "package.json");
+  const resolvedModulesDir = resolve(paths.nodeModulesDir);
+  const pkgRoot = resolve(resolvedModulesDir, name);
+  const pkgJsonPath =
+    pkgRoot !== resolvedModulesDir && isSameOrWithinPath(pkgRoot, resolvedModulesDir)
+      ? join(pkgRoot, "package.json")
+      : undefined;
   let manifestSummary: unknown = null;
-  if (existsSync(pkgJsonPath)) {
+  if (pkgJsonPath && existsSync(pkgJsonPath)) {
     try {
       const parsed = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as {
         name?: string;
@@ -211,7 +260,7 @@ function cmdInfo(name: string): number {
   }
   const info = {
     declared: entry,
-    lock: lock.entries[name] ?? null,
+    lock: Object.hasOwn(lock.entries, name) ? (lock.entries[name] ?? null) : null,
     manifest: manifestSummary,
     notes:
       manifestSummary === null
@@ -228,13 +277,32 @@ function repinAll(
   lock: LockFile,
   names: readonly string[],
   acceptChanged: boolean,
+  opts: { readonly activePm?: PackageManager; readonly omitIntegrity?: boolean } = {},
 ): number {
-  return names.filter(
-    (n) => repin(paths, lock, n, { source: lock.entries[n]?.source ?? n, acceptChanged }).held,
-  ).length;
+  return names.filter((n) => {
+    const prev = Object.hasOwn(lock.entries, n) ? lock.entries[n] : undefined;
+    return repin(paths, lock, n, {
+      source: typeof prev?.source === "string" ? prev.source : n,
+      acceptChanged,
+      activePm: opts.activePm,
+      omitIntegrity: opts.omitIntegrity,
+    }).held;
+  }).length;
 }
 
 async function cmdUpgrade(name: string | undefined, acceptChanged: boolean): Promise<number> {
+  if (name !== undefined) {
+    try {
+      checkPmTarget(name);
+    } catch (err) {
+      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+      return 2;
+    }
+    if (!isSafePackageName(name)) {
+      process.stderr.write(`browxai plugin: invalid plugin package name ${JSON.stringify(name)}\n`);
+      return 2;
+    }
+  }
   const ws = resolveWorkspace();
   const paths = pluginPaths(ws.root);
   if (!lockIsUsable(paths)) return 1;
@@ -246,8 +314,10 @@ async function cmdUpgrade(name: string | undefined, acceptChanged: boolean): Pro
   }
   // Re-pin the lock for affected entries.
   const lock = readLock(paths);
-  const targets = name ? [name] : Object.keys(lock.entries);
-  const held = repinAll(paths, lock, targets, acceptChanged);
+  const targets = name ? [name] : Object.keys(lock.entries).filter(isSafePackageName);
+  const held = repinAll(paths, lock, targets, acceptChanged, {
+    activePm: lastPmForInstallDir(paths.installDir),
+  });
   writeLock(paths, lock);
   process.stderr.write(`browxai plugin: ${RESTART_NOTICE}\n`);
   return held > 0 ? 1 : 0;
@@ -257,11 +327,13 @@ async function cmdSync(acceptChanged: boolean): Promise<number> {
   const ws = resolveWorkspace();
   const paths = pluginPaths(ws.root);
   const data = readPluginsJson(paths);
-  const declared = Object.keys(data.plugins);
+  const declared = Object.keys(data.plugins).filter(isSafePackageName);
   if (declared.length === 0) {
     process.stdout.write("browxai plugin: nothing to sync (no plugins declared)\n");
     return 0;
   }
+  const initialLock = inspectLock(paths);
+  const lockMissingOrUnusable = Boolean(initialLock.problem) || !existsSync(paths.lockFile);
   // With the flag the operator accepts what is installed, so a new lock is written.
   if (!acceptChanged && !lockIsUsable(paths)) return 1;
   process.stderr.write(`browxai plugin: syncing ${declared.length} declared plugin(s)\n`);
@@ -273,9 +345,14 @@ async function cmdSync(acceptChanged: boolean): Promise<number> {
     process.stderr.write(`browxai plugin: sync install failed (exit ${code})\n`);
     return code;
   }
-  // Refresh lock for everything.
+  // Refresh lock for everything. When rebuilding from a missing/unusable lock
+  // under --accept-changed, omit registry integrity so stale PM lockfile hashes
+  // cannot silently re-verify locally-modified code.
   const lock = readLock(paths);
-  const held = repinAll(paths, lock, declared, acceptChanged);
+  const held = repinAll(paths, lock, declared, acceptChanged, {
+    activePm: lastPmForInstallDir(paths.installDir),
+    omitIntegrity: acceptChanged && lockMissingOrUnusable,
+  });
   writeLock(paths, lock);
   if (held > 0) {
     process.stderr.write(
@@ -321,32 +398,70 @@ function takeAcceptChanged(args: readonly string[]): {
 
 registerPluginCommand("install", (args, cwd) => {
   const { acceptChanged, rest } = takeAcceptChanged(args);
-  if (!rest[0]) {
+  const pkg = rest[0];
+  if (!pkg) {
     process.stderr.write("browxai plugin install: missing <pkg> argument\n");
     return 1;
   }
-  return cmdInstall(rest[0], acceptChanged, cwd);
+  const extra = rest[1];
+  if (extra !== undefined) {
+    process.stderr.write(`browxai plugin install: unexpected argument "${extra}"\n`);
+    return 2;
+  }
+  return cmdInstall(pkg, acceptChanged, cwd);
 });
 registerPluginCommand("remove", (rest) => {
-  if (!rest[0]) {
+  const pkg = rest[0];
+  if (!pkg) {
     process.stderr.write("browxai plugin remove: missing <pkg> argument\n");
     return 1;
   }
-  return cmdRemove(rest[0]);
+  const extra = rest[1];
+  if (extra !== undefined) {
+    process.stderr.write(`browxai plugin remove: unexpected argument "${extra}"\n`);
+    return 2;
+  }
+  return cmdRemove(pkg);
 });
-registerPluginCommand("list", () => cmdList());
+registerPluginCommand("list", (rest) => {
+  const extra = rest[0];
+  if (extra !== undefined) {
+    process.stderr.write(`browxai plugin list: unexpected argument "${extra}"\n`);
+    return 2;
+  }
+  return cmdList();
+});
 registerPluginCommand("info", (rest) => {
-  if (!rest[0]) {
+  const pkg = rest[0];
+  if (!pkg) {
     process.stderr.write("browxai plugin info: missing <pkg> argument\n");
     return 1;
   }
-  return cmdInfo(rest[0]);
+  const extra = rest[1];
+  if (extra !== undefined) {
+    process.stderr.write(`browxai plugin info: unexpected argument "${extra}"\n`);
+    return 2;
+  }
+  return cmdInfo(pkg);
 });
 registerPluginCommand("upgrade", (args) => {
   const { acceptChanged, rest } = takeAcceptChanged(args);
+  const extra = rest[1];
+  if (extra !== undefined) {
+    process.stderr.write(`browxai plugin upgrade: unexpected argument "${extra}"\n`);
+    return 2;
+  }
   return cmdUpgrade(rest[0], acceptChanged);
 });
-registerPluginCommand("sync", (args) => cmdSync(takeAcceptChanged(args).acceptChanged));
+registerPluginCommand("sync", (args) => {
+  const { acceptChanged, rest } = takeAcceptChanged(args);
+  const extra = rest[0];
+  if (extra !== undefined) {
+    process.stderr.write(`browxai plugin sync: unexpected argument "${extra}"\n`);
+    return 2;
+  }
+  return cmdSync(acceptChanged);
+});
 // `init` writes a new package into the caller's directory. It never touches the
 // workspace, the package manager or the network.
 registerPluginCommand("init", (rest, cwd) => runPluginInit(rest, cwd));

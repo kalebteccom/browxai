@@ -72,6 +72,20 @@ function unsupportedExtensions(data: JsonRecord | undefined): boolean {
   return data?.ok === false && hint.length > 0 && (error.includes("headless") || error.includes("incognito") || error.includes("attached"));
 }
 
+function isUnsupportedExtensionError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  return (
+    msg.includes("extensions-need-chromium") ||
+    msg.includes("extension management is refused on attached") ||
+    msg.includes("extension management is refused on incognito") ||
+    msg.includes("extension management requires a headed session") ||
+    msg.includes("is not supported on the ") ||
+    msg.includes("not supported in headless") ||
+    msg.includes("unsupported session")
+  );
+}
+
 function loadedExtensions(data: JsonRecord | undefined): JsonRecord[] {
   return records(data?.loaded);
 }
@@ -142,7 +156,7 @@ const extensions_install = exercise(async (ctx) => {
   try {
     const result = await installTarget(ctx, target);
     if (unsupportedExtensions(result)) {
-      return pass("extensions_install returned a structured unsupported-session refusal", result);
+      return skip(`extensions_install skipped (unsupported session): ${stringAt(result, "error") ?? "unsupported"}`);
     }
     const id = installedId(result);
     if (result?.ok === true && id && loadedExtensions(result).some((entry) => entry.id === id)) {
@@ -160,7 +174,7 @@ const extensions_list = exercise(async (ctx) => {
   try {
     const install = await installTarget(ctx, target);
     if (unsupportedExtensions(install)) {
-      return pass("extensions_list setup hit a structured unsupported-session refusal", install);
+      return skip(`extensions_list skipped (unsupported session): ${stringAt(install, "error") ?? "unsupported"}`);
     }
     const result = dataRecord(
       await ctx.client.callTool("extensions_list", { session: target.session }),
@@ -181,7 +195,7 @@ const extensions_reload = exercise(async (ctx) => {
   try {
     const install = await installTarget(ctx, target);
     if (unsupportedExtensions(install)) {
-      return pass("extensions_reload setup hit a structured unsupported-session refusal", install);
+      return skip(`extensions_reload skipped (unsupported session): ${stringAt(install, "error") ?? "unsupported"}`);
     }
     const id = installedId(install);
     if (!id) return fail("extensions_reload setup did not return an extension id", install);
@@ -203,7 +217,7 @@ const extensions_trigger = exercise(async (ctx) => {
   try {
     const install = await installTarget(ctx, target);
     if (unsupportedExtensions(install)) {
-      return pass("extensions_trigger setup hit a structured unsupported-session refusal", install);
+      return skip(`extensions_trigger skipped (unsupported session): ${stringAt(install, "error") ?? "unsupported"}`);
     }
     const id = installedId(install);
     if (!id) return fail("extensions_trigger setup did not return an extension id", install);
@@ -239,7 +253,7 @@ const extensions_uninstall = exercise(async (ctx) => {
   try {
     const install = await installTarget(ctx, target);
     if (unsupportedExtensions(install)) {
-      return pass("extensions_uninstall setup hit a structured unsupported-session refusal", install);
+      return skip(`extensions_uninstall skipped (unsupported session): ${stringAt(install, "error") ?? "unsupported"}`);
     }
     const id = installedId(install);
     if (!id) return fail("extensions_uninstall setup did not return an extension id", install);
@@ -264,8 +278,8 @@ const extensions_uninstall = exercise(async (ctx) => {
       listed,
     });
   } catch (err) {
-    if (err instanceof Error && err.message.includes("unsupported")) {
-      return skip("extensions_uninstall is not runnable in this browser environment");
+    if (isUnsupportedExtensionError(err)) {
+      return skip(`extensions_uninstall refused in this browser environment: ${err instanceof Error ? err.message : String(err)}`);
     }
     throw err;
   } finally {

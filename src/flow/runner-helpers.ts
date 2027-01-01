@@ -241,6 +241,7 @@ export async function executeStepWithFailurePolicy(
       }
       return { ok: true, result };
     } catch (err) {
+      checkAborted(signal, step.id);
       const flowErr = normalizeStepError(err, step.id);
       if (isNonRecoverableStepError(flowErr)) throw flowErr;
 

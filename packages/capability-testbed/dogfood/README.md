@@ -51,27 +51,50 @@ points at the compiled socket proxy.
 Default live posture:
 
 ```text
-model=gpt-5.3-codex
+model=gpt-5.5
 effort=xhigh
 sandbox=read-only
 approvalPolicy=never
 BROWX_HEADLESS=0
+DOGFOOD_BROWXAI_SERVER_NAMES=browxai,browxai-attached
 ```
 
 The Codex sandbox constrains model-generated shell commands. Chromium is owned
 by the host-side browxai server, so browser launch does not depend on Codex
-subprocess sandbox permissions.
+subprocess sandbox permissions. Under `read-only`, server approval prompts are
+auto-accepted; under wider sandboxes (`workspace-write` /
+`danger-full-access`), approval prompts are declined. Unattended MCP
+elicitation requests are declined so runs do not stall waiting on interactive
+input.
+
+The catalog currently defines 18 missions covering all 199 manifest tools and
+all 16 registered surfaces.
+
+The wrapper invokes the compiled socket proxy at:
+
+```text
+dogfood/dist/dogfood/src/runtime/browxai-socket-proxy.js
+```
+
+via `pnpm run dogfood:build && node dogfood/dist/dogfood/src/haiku.js`.
 
 ## Useful flags
 
 ```text
+--model <model>
+--effort <low|medium|high|xhigh>
+--sandbox <read-only|workspace-write|danger-full-access>
+--approval-policy <never|on-request|on-failure|untrusted>
 --mission <id|all>
 --k <number>
 --mock
 --headless
 --headed
+--skip-oracle
 --timeout-ms <number>
 --oracle-timeout-ms <number>
+--max-tool-calls <number>
+--max-turns <number>
 --run-root <path>
 --workspace <path>
 --browxai-socket <path>
@@ -99,6 +122,7 @@ Structured refusals and unavailable-provider results count as coverage when
 they are the expected surface behavior. Schema failures, abandoned calls,
 wrong-tool attempts, and ordinary errors do not.
 
-`byob-attach`, `clipboard`, and `stealth` are recorded as rowless posture or
-behavior tags until the manifest grows concrete rows for them. BYOB attach is
-not included in the tool coverage denominator.
+The 7 capabilities `byob-attach`, `clipboard`, `stealth`, `self-approval`,
+`human-gate-override`, `operator-channel`, and `live-view` are recorded as
+rowless posture or behavior tags until the manifest grows concrete rows for
+them. BYOB attach is not included in the tool coverage denominator.

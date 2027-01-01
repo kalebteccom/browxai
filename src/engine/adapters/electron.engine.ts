@@ -23,9 +23,10 @@
 //
 // ATTACH IS SHARED. `makeAdapter`'s byob branch calls the SAME
 // `attachByobDesktop` the chromium engine calls; the engine the session ends up
-// on is whatever `profileAttachedBrowser` read off the protocol. So selecting
-// `browserType: "electron"` is a hint about the default session MODE, never a
-// claim the attach lane trusts over `Browser.getVersion`.
+// on is whatever `profileAttachedBrowser` read off the protocol. Selecting
+// `browserType: "electron"` sets the default session MODE. It changes the engine
+// of an endpoint that reads as Chromium only when the operator set
+// `BROWX_ATTACH_CLAIM_EXISTING` (`resolveAttachProfile`).
 
 import type { BrowserSession, SessionOptions } from "../../session/types.js";
 import { registerEngine } from "../registry.js";
@@ -47,7 +48,9 @@ async function makeElectronAdapter(opts: SessionOptions): Promise<BrowserSession
   throw new Error(
     "electron-launch-not-supported: the electron engine only attaches. browxai does not " +
       "launch desktop applications. Start the app yourself with a loopback debugging port " +
-      "(e.g. `/Applications/Slack.app/Contents/MacOS/Slack --remote-debugging-port=9333`), " +
+      "(e.g. macOS `/Applications/Slack.app/Contents/MacOS/Slack --remote-debugging-port=9333`, " +
+      "Linux `slack --remote-debugging-port=9333`, Windows " +
+      '`"%LOCALAPPDATA%\\slack\\slack.exe" --remote-debugging-port=9333`), ' +
       "then point browxai at it with BROWX_ATTACH_CDP=http://127.0.0.1:9333 and enable the " +
       "`byob-attach` capability. The port has no authentication while the app runs, and the app " +
       "holds a logged-in session, so read " +
@@ -59,6 +62,8 @@ async function makeElectronAdapter(opts: SessionOptions): Promise<BrowserSession
 registerEngine({
   kind: "electron",
   capabilities: capabilitiesFor("electron")!,
+  // Attached desktop apps manage their own profile; browxai opens no profile directory.
+  usesBrowserProfile: false,
   makeAdapter: makeElectronAdapter,
   makeSubstrates: (deps) => playwrightSubstrateBundle(deps),
   postWire: (entry, deps) => playwrightPostWire(entry, deps),

@@ -358,6 +358,14 @@ describe("console panel", () => {
     expect(rows[0]).toMatchObject({ level: "log", rawType: "timeEnd" });
   });
 
+  it("ignores inherited Object properties when mapping console types", () => {
+    for (const type of ["constructor", "toString", "valueOf"]) {
+      expect(levelOf(type)).toBe("log");
+      const [row] = buildConsoleRows(indexEvents([ev(0, "console/message", { type, text: "t" })]));
+      expect(row).toMatchObject({ level: "log", rawType: type });
+    }
+  });
+
   it("shows nothing logged after the playhead and filters by level", () => {
     const rows = buildConsoleRows(indexEvents(sampleEvents()));
     expect(resolveConsole(rows, 20).rows).toHaveLength(0);
@@ -925,6 +933,7 @@ describe("network filter", () => {
     expect(statusLine(resolveNetwork(rows, 100, 300, filter), filter)).toBe(
       "3 of 4 requests match",
     );
+    expect(statusLine(resolveNetwork(rows, 0, 300, filter), filter)).toBe("1 of 1 request matches");
   });
 
   it("matches a view the same way the resolver does", () => {

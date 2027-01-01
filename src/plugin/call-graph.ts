@@ -16,11 +16,27 @@
 // This module decides ALLOW vs REFUSE; it never weakens or bypasses the
 // host's own gate — an allowed call is still gated downstream by the host.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { RuntimeHostHooks } from "./host-hooks.js";
 import type { PluginToolResponse } from "./types.js";
 
 /** Error code emitted when a plugin's `api.callTool` violates the call graph. */
 export const PLUGIN_CALL_GRAPH_VIOLATION = "plugin-call-graph-violation";
+
+/** Maximum nested `api.callTool` depth per async call chain. */
+export const MAX_PLUGIN_CALL_DEPTH = 32;
+
+const callDepth = new AsyncLocalStorage<number>();
+
+function safeTargetLabel(target: unknown): string {
+  if (typeof target === "string") return target;
+  if (typeof target === "symbol") return target.toString();
+  try {
+    return String(target);
+  } catch {
+    return Object.prototype.toString.call(target);
+  }
+}
 
 /** Inputs the call-graph factory needs to enforce one plugin's graph. */
 export interface CallToolContext {
@@ -63,9 +79,55 @@ export function makeCallTool(
     targetName: string,
     args?: Record<string, unknown>,
   ): Promise<PluginToolResponse> => {
+    if (typeof targetName !== "string" || targetName.length === 0) {
+      const label = safeTargetLabel(targetName);
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                ok: false,
+                error: `plugin "${name}" passed an invalid tool name "${label}"`,
+                code: PLUGIN_CALL_GRAPH_VIOLATION,
+                fromPlugin: name,
+                targetTool: label,
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    }
+    const depth = callDepth.getStore() ?? 0;
+    if (depth >= MAX_PLUGIN_CALL_DEPTH) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                ok: false,
+                error: `plugin "${name}" exceeded maximum call depth (${MAX_PLUGIN_CALL_DEPTH}) calling "${targetName}"`,
+                code: PLUGIN_CALL_GRAPH_VIOLATION,
+                fromPlugin: name,
+                targetTool: targetName,
+                depth,
+                maxDepth: MAX_PLUGIN_CALL_DEPTH,
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    }
+    const dispatch = (): Promise<PluginToolResponse> =>
+      callDepth.run(depth + 1, () => host.dispatch(targetName, args ?? {}));
     // Core tools: always allowed (implicit-root).
     if (host.isCoreTool(targetName)) {
-      return host.dispatch(targetName, args ?? {});
+      return dispatch();
     }
     const targetOwner = ownerOf(targetName);
     if (!targetOwner) {
@@ -90,7 +152,7 @@ export function makeCallTool(
     }
     // Owner-call: a plugin may always call its own tools.
     if (targetOwner === name) {
-      return host.dispatch(targetName, args ?? {});
+      return dispatch();
     }
     // Declared-graph check.
     if (!myDeps.has(targetOwner)) {
@@ -120,6 +182,6 @@ export function makeCallTool(
         ],
       };
     }
-    return host.dispatch(targetName, args ?? {});
+    return dispatch();
   };
 }

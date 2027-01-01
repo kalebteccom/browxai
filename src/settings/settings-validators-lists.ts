@@ -68,7 +68,10 @@ export function isTrimmedNonEmpty(v: unknown): v is string {
 }
 
 function isIosLoopbackHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const h = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
   if (h === "localhost" || h.endsWith(".localhost")) return true;
   if (h === "::1" || h === "::" || h === "0.0.0.0") return true;
   if (/^127\./.test(h)) return true;
@@ -120,7 +123,7 @@ export function checkOrigin(item: string): string | null {
   const schemeSep = item.indexOf("://");
   if (schemeSep === -1) return "invalid-origin";
   const rest = item.slice(schemeSep + 3);
-  if (/[/?#]/.test(rest)) return "invalid-origin";
+  if (/[\\/?#]/.test(rest)) return "invalid-origin";
   if (
     parsed.search !== "" ||
     parsed.hash !== "" ||

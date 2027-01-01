@@ -10,6 +10,7 @@ import {
   SECRETS_REQUIRED_ERROR,
   type ProviderCredentialInternal,
 } from "../util/credentials.js";
+import { DEFAULT_ACTION_TIMEOUT_MS, withDeadline } from "../util/deadline.js";
 import { estimateTokens } from "../util/tokens.js";
 import type { ToolHost } from "./host.js";
 import { SESSION_ARG } from "./schemas.js";
@@ -21,6 +22,110 @@ import {
   type TextResponse,
 } from "./json-result.js";
 
+const CAPTCHA_IMAGE_BASE64_MAX_CHARS = 10_485_760;
+
+const VALID_BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+function isValidBase64(value: string): boolean {
+  return value.length > 0 && value.length % 4 === 0 && VALID_BASE64_RE.test(value);
+}
+
+/** Validate & redact `solve_captcha` inputs before touching the page or provider. */
+function prepareCaptchaInput(
+  provider: string,
+  type: CaptchaType,
+  rawPageUrl: string,
+  imageBase64: string | undefined,
+): { ok: true; pageUrl: string } | { ok: false; refusal: TextResponse } {
+  const fail = (error: string, hint?: string) => ({
+    ok: false as const,
+    refusal: jsonResultWithEstimate({ ok: false, provider, error, ...(hint ? { hint } : {}) }),
+  });
+  if (type !== "image") {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawPageUrl);
+    } catch {
+      return fail(`solve_captcha: current page URL "${rawPageUrl}" is not a valid http/https URL`);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return fail(`solve_captcha: refusing non-http(s) page URL scheme "${parsed.protocol}"`);
+    }
+    parsed.username = "";
+    parsed.password = "";
+    parsed.hash = "";
+    return { ok: true, pageUrl: parsed.toString() };
+  }
+  if (imageBase64 === undefined) return { ok: true, pageUrl: rawPageUrl };
+  if (imageBase64.length > CAPTCHA_IMAGE_BASE64_MAX_CHARS) {
+    return fail(
+      `solve_captcha: \`imageBase64\` exceeds the ${CAPTCHA_IMAGE_BASE64_MAX_CHARS}-character limit`,
+    );
+  }
+  if (/^data:/i.test(imageBase64)) {
+    return fail(
+      "solve_captcha: `imageBase64` must be raw base64 without a `data:` URL prefix",
+      "Strip the leading `data:image/...;base64,` prefix and pass only the base64 payload.",
+    );
+  }
+  if (!isValidBase64(imageBase64)) {
+    return fail(
+      "solve_captcha: `imageBase64` is not valid base64",
+      "Pass raw standard base64 bytes (A-Z, a-z, 0-9, +, /, with valid = padding).",
+    );
+  }
+  return { ok: true, pageUrl: rawPageUrl };
+}
+
+/** Resolve a widget captcha's site-key from `selector` with an anti-wedge deadline. */
+async function resolveWidgetSiteKey(
+  host: ToolHost,
+  session: Parameters<typeof requirePlaywrightPage>[0],
+  provider: string,
+  selector: string,
+): Promise<{ ok: true; siteKey: string } | { ok: false; refusal: TextResponse }> {
+  const read = pageForSiteKeyRead(session, provider);
+  if ("refusal" in read) return { ok: false, refusal: read.refusal };
+  const timeoutMs = host.cfgActionTimeout?.() ?? DEFAULT_ACTION_TIMEOUT_MS;
+  const key = await withDeadline(
+    readSiteKeyFromSelector(read.page, selector),
+    timeoutMs,
+    "solve_captcha",
+  ).catch(() => undefined);
+  if (key) return { ok: true, siteKey: key };
+  return {
+    ok: false,
+    refusal: jsonResultWithEstimate({
+      ok: false,
+      provider,
+      error: `solve_captcha: could not read a site-key attribute from selector "${selector}"`,
+      hint: "Pass `siteKey` explicitly, or pass a `selector` that points at an element carrying `data-sitekey` (the standard reCAPTCHA / hCaptcha / Turnstile widget attribute).",
+    }),
+  };
+}
+
+/** Submit a captcha challenge under a deadline and mask the response through `secrets`. */
+async function submitCaptchaWithDeadline(
+  challenge: Parameters<typeof submitToProvider>[0],
+  config: Parameters<typeof submitToProvider>[1],
+  secrets: { applyMaskDeep<T>(value: T): T },
+): Promise<TextResponse> {
+  try {
+    const result = await withDeadline(
+      submitToProvider(challenge, config),
+      config.timeoutMs + 10_000,
+      "solve_captcha",
+    );
+    return jsonResultWithEstimate(secrets.applyMaskDeep(result));
+  } catch (err) {
+    return jsonResultWithEstimate({
+      ok: false,
+      provider: config.provider,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 type CaptchaPage = ReturnType<typeof requirePlaywrightPage>;
 
 /** Read the widget site-key from a selector — `data-sitekey` (the
@@ -30,18 +135,20 @@ async function readSiteKeyFromSelector(
   page: CaptchaPage,
   selector: string,
 ): Promise<string | undefined> {
+  let handle: Awaited<ReturnType<CaptchaPage["$"]>> = null;
   try {
-    const handle = await page.$(selector);
+    handle = await page.$(selector);
     if (!handle) return undefined;
     const key =
       (await handle.getAttribute("data-sitekey")) ??
       (await handle.getAttribute("data-site-key")) ??
       (await handle.getAttribute("sitekey")) ??
       undefined;
-    await handle.dispose().catch(() => undefined);
     return key;
   } catch {
     return undefined;
+  } finally {
+    if (handle) await handle.dispose().catch(() => undefined);
   }
 }
 
@@ -170,7 +277,7 @@ export function registerSecretsCaptchaTools(host: ToolHost): void {
         e.secrets.register({
           name,
           value,
-          ...(scope !== undefined && scope !== "" ? { scope } : {}),
+          ...(scope !== undefined ? { scope } : {}),
         });
       } catch (err) {
         return errorResult(err);
@@ -234,6 +341,7 @@ export function registerSecretsCaptchaTools(host: ToolHost): void {
           ),
         imageBase64: z
           .string()
+          .max(CAPTCHA_IMAGE_BASE64_MAX_CHARS)
           .optional()
           .describe(
             "Raw base64-encoded image bytes (no `data:image/...;base64,` prefix). Required for `image` type; ignored for widget types.",
@@ -241,19 +349,7 @@ export function registerSecretsCaptchaTools(host: ToolHost): void {
         ...SESSION_ARG,
       },
     },
-    async ({
-      type,
-      selector,
-      siteKey,
-      imageBase64,
-      session,
-    }: {
-      type: CaptchaType;
-      selector?: string;
-      siteKey?: string;
-      imageBase64?: string;
-      session?: string;
-    }) => {
+    async ({ type, selector, siteKey, imageBase64, session }) => {
       const g = gateCheck("solve_captcha");
       if (g) return g;
       // Resolve provider config fresh per call so an operator can rotate creds
@@ -269,11 +365,10 @@ export function registerSecretsCaptchaTools(host: ToolHost): void {
         });
       }
       const e = await entryFor(session);
-      // The scope the provider is told to solve against. Read through the target
-      // port, so an engine with no Playwright Page answers from its own client.
-      let pageUrl: string;
+      // Read the solve scope through the target port so non-Playwright engines work.
+      let rawPageUrl: string;
       try {
-        pageUrl = await targetFor(e).url();
+        rawPageUrl = await targetFor(e).url();
       } catch {
         return jsonResultWithEstimate({
           ok: false,
@@ -282,36 +377,24 @@ export function registerSecretsCaptchaTools(host: ToolHost): void {
           hint: "Call open_session + navigate first.",
         });
       }
-      // Resolve siteKey: explicit > selector-derived. For `image` neither is
-      // needed (imageBase64 is the payload).
+      const prepared = prepareCaptchaInput(cfg.config.provider, type, rawPageUrl, imageBase64);
+      if (!prepared.ok) return prepared.refusal;
       let resolvedSiteKey = siteKey;
       if (!resolvedSiteKey && selector && type !== "image") {
-        const read = pageForSiteKeyRead(e.session, cfg.config.provider);
-        if ("refusal" in read) return read.refusal;
-        resolvedSiteKey = await readSiteKeyFromSelector(read.page, selector);
-        if (!resolvedSiteKey) {
-          return jsonResultWithEstimate({
-            ok: false,
-            provider: cfg.config.provider,
-            error: `solve_captcha: could not read a site-key attribute from selector "${selector}"`,
-            hint: "Pass `siteKey` explicitly, or pass a `selector` that points at an element carrying `data-sitekey` (the standard reCAPTCHA / hCaptcha / Turnstile widget attribute).",
-          });
-        }
+        const res = await resolveWidgetSiteKey(host, e.session, cfg.config.provider, selector);
+        if (!res.ok) return res.refusal;
+        resolvedSiteKey = res.siteKey;
       }
-      const result = await submitToProvider(
+      return submitCaptchaWithDeadline(
         {
           type,
-          pageUrl,
+          pageUrl: prepared.pageUrl,
           ...(resolvedSiteKey ? { siteKey: resolvedSiteKey } : {}),
-          ...(imageBase64 ? { imageBase64 } : {}),
+          ...(type === "image" && imageBase64 ? { imageBase64 } : {}),
         },
         cfg.config,
+        e.secrets,
       );
-      // Mask the solution through the per-session secrets registry so a
-      // solver-issued token containing a registered value (unlikely but
-      // defensible) doesn't bypass the egress layer.
-      const masked = e.secrets.applyMaskDeep(result);
-      return jsonResultWithEstimate(masked);
     },
   );
 
@@ -343,8 +426,15 @@ export function registerSecretsCaptchaTools(host: ToolHost): void {
       if (g) return g;
       const bad = accountError(account);
       if (bad) return accountRefusal(credentialsResolved.config.provider, bad);
-      const result = await credentialsResolved.provider.getTotp(account);
-      return jsonResultWithEstimate(result);
+      try {
+        const result = await credentialsResolved.provider.getTotp(account);
+        return jsonResultWithEstimate(result);
+      } catch (err) {
+        return accountRefusal(
+          credentialsResolved.config.provider,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
     },
   );
 
@@ -378,9 +468,12 @@ export function registerSecretsCaptchaTools(host: ToolHost): void {
       const origins = listedOrigins(credentialsResolved.config.origins, account);
       if (!origins) return accountRefusal(provider, unlistedAccountError(account));
       const e = await entryFor(session);
-      const raw = (await credentialsResolved.provider.getCredential(
-        account,
-      )) as ProviderCredentialInternal;
+      let raw: ProviderCredentialInternal;
+      try {
+        raw = await credentialsResolved.provider.getCredential(account);
+      } catch (err) {
+        return accountRefusal(provider, err instanceof Error ? err.message : String(err));
+      }
       // `applyCredentialToRegistry` strips `_password` before the result leaves
       // this module — so the response we serialise never contains cleartext.
       const result = applyCredentialToRegistry(raw, e.secrets, account, origins);

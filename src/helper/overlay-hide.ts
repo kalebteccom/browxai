@@ -16,27 +16,36 @@ import { log } from "../util/logging.js";
 const STYLE_ID = "__browx_overlay_hide";
 
 /** Build the init-script body for the given selectors. Selectors are embedded
- *  as JSON string literals (no expression interpolation) and written via
- *  `style.textContent` (not parsed as HTML), so a hostile selector can at
- *  worst break its own CSS rule — it cannot escape into script. */
+ *  as JSON string literals (no expression interpolation) and validated at
+ *  runtime (non-empty strings free of `{`, `}`, `;`, `@`, `/*`, `*\/`, `\n`,
+ *  `\r`) before being written via `style.textContent` (not parsed as HTML), so
+ *  invalid entries are skipped without breaking neighboring rules or escaping
+ *  into HTML/script. */
 export function buildOverlayHideScript(selectors: string[]): string {
   return `(() => {
   var SELS = ${JSON.stringify(selectors)};
   if (!SELS.length) return;
-  var css = SELS.map(function (s) {
+  var BAD = /[{}@\\n\\r;]|\\/\\*|\\*\\//;
+  var valid = SELS.filter(function (s) {
+    return typeof s === "string" && s.trim().length > 0 && !BAD.test(s);
+  });
+  if (!valid.length) return;
+  var css = valid.map(function (s) {
     return s + "{pointer-events:none !important;display:none !important;}";
   }).join("\\n");
   var ID = ${JSON.stringify(STYLE_ID)};
   var inject = function () {
-    if (document.getElementById(ID)) return;
+    if (document.getElementById(ID)) return true;
+    var root = document.head || document.documentElement;
+    if (!root) return false;
     var st = document.createElement("style");
     st.id = ID;
     st.textContent = css;
-    (document.head || document.documentElement).appendChild(st);
+    root.appendChild(st);
+    return true;
   };
-  inject();
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", inject);
+  if (!inject() || document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", inject, { once: true });
   }
 })();`;
 }

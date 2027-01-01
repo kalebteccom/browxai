@@ -54,40 +54,85 @@ const badArg = (which: string) => ({
   code: "bad-arg" as const,
 });
 
+const isFiniteNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const UNEXPECTED_VALUE = {
+  ok: false as const,
+  error: "eval_js returned unexpected value shape",
+  code: "eval-failed" as const,
+};
+
+const isArray = (v: unknown): boolean => Array.isArray(v);
+
 function parseEvalEnvelope(res: ToolResponse): { ok: boolean; value?: unknown; error?: string } {
-  const first = res.content[0];
-  if (!first || first.type !== "text") {
+  if (!isArray(res?.content)) {
     return { ok: false, error: "eval_js returned no text content" };
   }
+  const first = res.content[0];
+  if (!first || first.type !== "text" || typeof first.text !== "string") {
+    return { ok: false, error: "eval_js returned no text content" };
+  }
+  let parsed: unknown;
   try {
-    return JSON.parse(first.text) as { ok: boolean; value?: unknown; error?: string };
+    parsed = JSON.parse(first.text);
   } catch (e) {
     return { ok: false, error: `eval_js envelope parse failure: ${(e as Error).message}` };
   }
+  if (!isRecord(parsed)) {
+    return { ok: false, error: "eval_js returned non-object envelope" };
+  }
+  if (typeof parsed.ok !== "boolean") {
+    return { ok: false, error: "eval_js envelope missing boolean `ok`" };
+  }
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      error:
+        typeof parsed.error === "string" && parsed.error.length > 0
+          ? parsed.error
+          : "eval_js failed",
+    };
+  }
+  return { ok: true, value: parsed.value };
 }
 
 async function runEval(
   api: PluginApi,
   expr: string,
 ): Promise<{ ok: true; value: unknown } | { ok: false; error: string }> {
-  const res = await api.callTool("eval_js", { expr });
+  let res: ToolResponse;
+  try {
+    res = await api.callTool("eval_js", { expr });
+  } catch (e) {
+    return {
+      ok: false,
+      error: `eval_js call failed: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
   const env = parseEvalEnvelope(res);
   if (!env.ok) return { ok: false, error: env.error ?? "eval_js failed" };
   return { ok: true, value: env.value };
 }
 
-async function excalidrawLoaded(api: PluginApi): Promise<boolean> {
+async function ensureExcalidrawLoaded(api: PluginApi): Promise<ToolResponse | null> {
   const r = await runEval(
     api,
     `(typeof window !== "undefined" && typeof window.excalidrawAPI !== "undefined" && window.excalidrawAPI !== null)`,
   );
-  return r.ok && r.value === true;
+  if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
+  if (typeof r.value !== "boolean") return json(UNEXPECTED_VALUE);
+  if (!r.value) return json(NOT_LOADED);
+  return null;
 }
 
 export const handlers = {
   /** `excalidraw.get_scene_state()` → `{ok, elements:[...], appState:{...}}`. */
   async get_scene_state(api: PluginApi, _args: unknown): Promise<ToolResponse> {
-    if (!(await excalidrawLoaded(api))) return json(NOT_LOADED);
+    const notReady = await ensureExcalidrawLoaded(api);
+    if (notReady) return notReady;
     const expr = `(() => {
       const a = window.excalidrawAPI;
       const els = (a.getSceneElements ? a.getSceneElements() : []) || [];
@@ -110,12 +155,14 @@ export const handlers = {
     })()`;
     const r = await runEval(api, expr);
     if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
-    return json({ ok: true, ...(r.value as Record<string, unknown>) });
+    if (!isRecord(r.value)) return json(UNEXPECTED_VALUE);
+    return json({ ...r.value, ok: true });
   },
 
   /** `excalidraw.get_viewport()` → `{ok, scrollX, scrollY, zoom}`. */
   async get_viewport(api: PluginApi, _args: unknown): Promise<ToolResponse> {
-    if (!(await excalidrawLoaded(api))) return json(NOT_LOADED);
+    const notReady = await ensureExcalidrawLoaded(api);
+    if (notReady) return notReady;
     const expr = `(() => {
       const a = window.excalidrawAPI;
       const st = (a.getAppState ? a.getAppState() : {}) || {};
@@ -124,18 +171,20 @@ export const handlers = {
     })()`;
     const r = await runEval(api, expr);
     if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
-    return json({ ok: true, ...(r.value as Record<string, unknown>) });
+    if (!isRecord(r.value)) return json(UNEXPECTED_VALUE);
+    return json({ ...r.value, ok: true });
   },
 
   /** `excalidraw.add_element({type, x, y, width, height, ...})` — append via updateScene. */
   async add_element(api: PluginApi, args: unknown): Promise<ToolResponse> {
     const a = (args ?? {}) as Record<string, unknown>;
     if (typeof a.type !== "string" || a.type.length === 0) return json(badArg("type"));
-    if (typeof a.x !== "number") return json(badArg("x"));
-    if (typeof a.y !== "number") return json(badArg("y"));
-    if (typeof a.width !== "number") return json(badArg("width"));
-    if (typeof a.height !== "number") return json(badArg("height"));
-    if (!(await excalidrawLoaded(api))) return json(NOT_LOADED);
+    if (!isFiniteNumber(a.x)) return json(badArg("x"));
+    if (!isFiniteNumber(a.y)) return json(badArg("y"));
+    if (!isFiniteNumber(a.width)) return json(badArg("width"));
+    if (!isFiniteNumber(a.height)) return json(badArg("height"));
+    const notReady = await ensureExcalidrawLoaded(api);
+    if (notReady) return notReady;
     const elementJson = JSON.stringify(a);
     const expr = `(() => {
       const apiRef = window.excalidrawAPI;
@@ -151,8 +200,13 @@ export const handlers = {
     })()`;
     const r = await runEval(api, expr);
     if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
-    const v = r.value as { elementId: string };
-    return json({ ok: true, elementId: v.elementId });
+    if (
+      !isRecord(r.value) ||
+      typeof r.value.elementId !== "string" ||
+      r.value.elementId.length === 0
+    )
+      return json(UNEXPECTED_VALUE);
+    return json({ ok: true, elementId: r.value.elementId });
   },
 
   /** `excalidraw.delete_element({elementId})` — updateScene without that element. */
@@ -160,7 +214,8 @@ export const handlers = {
     const a = (args ?? {}) as { elementId?: unknown };
     if (typeof a.elementId !== "string" || a.elementId.length === 0)
       return json(badArg("elementId"));
-    if (!(await excalidrawLoaded(api))) return json(NOT_LOADED);
+    const notReady = await ensureExcalidrawLoaded(api);
+    if (notReady) return notReady;
     const id = JSON.stringify(a.elementId);
     const expr = `(() => {
       const apiRef = window.excalidrawAPI;
@@ -171,8 +226,8 @@ export const handlers = {
     })()`;
     const r = await runEval(api, expr);
     if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
-    const v = r.value as { removed: number };
-    if (v.removed === 0)
+    if (!isRecord(r.value) || !isFiniteNumber(r.value.removed)) return json(UNEXPECTED_VALUE);
+    if (r.value.removed === 0)
       return json({
         ok: false,
         error: `element not found: ${a.elementId}`,
@@ -184,9 +239,10 @@ export const handlers = {
   /** `excalidraw.set_scroll({scrollX, scrollY})` — updateScene with appState. */
   async set_scroll(api: PluginApi, args: unknown): Promise<ToolResponse> {
     const a = (args ?? {}) as { scrollX?: unknown; scrollY?: unknown };
-    if (typeof a.scrollX !== "number") return json(badArg("scrollX"));
-    if (typeof a.scrollY !== "number") return json(badArg("scrollY"));
-    if (!(await excalidrawLoaded(api))) return json(NOT_LOADED);
+    if (!isFiniteNumber(a.scrollX)) return json(badArg("scrollX"));
+    if (!isFiniteNumber(a.scrollY)) return json(badArg("scrollY"));
+    const notReady = await ensureExcalidrawLoaded(api);
+    if (notReady) return notReady;
     const expr = `(() => {
       const apiRef = window.excalidrawAPI;
       const cur = (apiRef.getAppState ? apiRef.getAppState() : {}) || {};

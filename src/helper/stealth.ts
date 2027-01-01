@@ -37,11 +37,14 @@ const SCRIPT_TAG = "__browx_stealth";
 export function buildStealthScript(): string {
   return `(() => {
   if (window.${SCRIPT_TAG}) return;
-  Object.defineProperty(window, ${JSON.stringify(SCRIPT_TAG)}, { value: true, configurable: true });
+  try {
+    Object.defineProperty(window, ${JSON.stringify(SCRIPT_TAG)}, { value: true, configurable: true });
+  } catch (e) { /* best-effort */ }
   // 1. navigator.webdriver — the load-bearing Playwright fingerprint.
   try {
     Object.defineProperty(navigator, "webdriver", {
       get: function () { return false; },
+      enumerable: true,
       configurable: true,
     });
   } catch (e) { /* best-effort */ }
@@ -49,9 +52,16 @@ export function buildStealthScript(): string {
   //    plausible non-empty PluginArray-like (length 1 with a "Chrome PDF
   //    Viewer" entry mirrors real Chrome defaults).
   try {
-    var fake = [{ name: "Chrome PDF Viewer", filename: "internal-pdf-viewer", description: "Portable Document Format" }];
+    var fake = Object.freeze([
+      Object.freeze({
+        name: "Chrome PDF Viewer",
+        filename: "internal-pdf-viewer",
+        description: "Portable Document Format",
+      }),
+    ]);
     Object.defineProperty(navigator, "plugins", {
       get: function () { return fake; },
+      enumerable: true,
       configurable: true,
     });
   } catch (e) { /* best-effort */ }
@@ -59,8 +69,10 @@ export function buildStealthScript(): string {
   //    populate at least the page-locale entry.
   try {
     if (!navigator.languages || navigator.languages.length === 0) {
+      var langs = Object.freeze(["en-US", "en"]);
       Object.defineProperty(navigator, "languages", {
-        get: function () { return ["en-US", "en"]; },
+        get: function () { return langs; },
+        enumerable: true,
         configurable: true,
       });
     }
@@ -74,7 +86,7 @@ export function buildStealthScript(): string {
         configurable: true,
         writable: true,
       });
-    } else if (!window.chrome.runtime) {
+    } else if (typeof window.chrome === "object" && window.chrome !== null && !window.chrome.runtime) {
       try { window.chrome.runtime = {}; } catch (e) { /* best-effort */ }
     }
   } catch (e) { /* best-effort */ }

@@ -72,7 +72,18 @@ function requireOk(record: JsonRecord, label: string): void {
 }
 
 function isStructuredRefusal(record: JsonRecord): boolean {
-  return record.ok === false && typeof record.error === "string";
+  if (record.ok !== false) return false;
+  if (typeof record.engine === "string" && record.engine.length > 0) return true;
+  const code = stringAt(record, "code")?.toLowerCase() ?? "";
+  if (code.includes("unsupported") || code.includes("refused")) return true;
+  const error = stringAt(record, "error")?.toLowerCase() ?? "";
+  return (
+    error.includes("not supported") ||
+    error.includes("unsupported") ||
+    error.includes("refused") ||
+    error.includes("has no cdp connection") ||
+    error.includes("only works on chromium")
+  );
 }
 
 async function verifyVisible(ctx: ExerciseCtx, selector: string): Promise<JsonRecord> {

@@ -6,7 +6,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
-import { warnNonFirstPartyPlugins, wirePluginRuntime } from "./plugin-runtime.js";
+import {
+  PLUGIN_INFO_TOOL_CAPABILITY,
+  warnNonFirstPartyPlugins,
+  wirePluginRuntime,
+} from "./plugin-runtime.js";
 import type { ToolHost } from "./host.js";
 import { log } from "../util/logging.js";
 import { SecretRegistry } from "../util/secrets.js";
@@ -76,6 +80,40 @@ describe("warnNonFirstPartyPlugins", () => {
     const msg = warn.mock.calls[0]![0];
     expect(msg).toContain("browxai-plugin-broken@1.0.0 [community]");
     expect(msg).toContain("failed to load, but its code may have run");
+  });
+
+  it("sanitizes CR, LF, C0/DEL/C1 controls, and Unicode line separators in logged metadata", () => {
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    warnNonFirstPartyPlugins([
+      {
+        ...record("bad\r\nname\x00\x1b\x7f\u0085\u009f\u2028\u2029", "community", ["read\neval"]),
+        manifest: {
+          ...record("bad", "community", ["read"]).manifest,
+          name: "bad\r\nname\x00\x1b\x7f\u0085\u009f\u2028\u2029",
+          version: "1.0\r\n0",
+          trust: "local\x07" as TrustTier,
+        },
+        declaredCapabilities: ["read\neval"],
+      },
+    ]);
+    const msg = warn.mock.calls[0]![0];
+    expect(msg).toContain("bad name @1.0 0 [local ] capabilities: read eval");
+    expect(msg).not.toContain("\x00");
+    expect(msg).not.toContain("\x1b");
+    expect(msg).not.toContain("\x7f");
+    expect(msg).not.toContain("\u0085");
+    expect(msg).not.toContain("\u009f");
+    expect(msg).not.toContain("\u2028");
+    expect(msg).not.toContain("\u2029");
+    expect(msg).not.toContain("bad\r\n");
+  });
+});
+
+describe("PLUGIN_INFO_TOOL_CAPABILITY", () => {
+  it("is frozen", () => {
+    expect(Object.isFrozen(PLUGIN_INFO_TOOL_CAPABILITY)).toBe(true);
+    expect(PLUGIN_INFO_TOOL_CAPABILITY.plugins_list).toBe("read");
+    expect(PLUGIN_INFO_TOOL_CAPABILITY.plugins_info).toBe("read");
   });
 });
 
@@ -149,6 +187,7 @@ describe("wirePluginRuntime — declared parameters over MCP", () => {
         },
       }, echoArgs);
       api.registerTool("tst.bare", { description: "Declares nothing.", inputSchema: {} }, echoArgs);
+      api.registerTool("tst.noschema", { description: "Omits inputSchema." }, echoArgs);
       api.registerTool("tst.boom", { description: "Throws.", inputSchema: {} }, async () => {
         throw new Error("plugin saw hunter2");
       });
@@ -190,7 +229,19 @@ describe("wirePluginRuntime — declared parameters over MCP", () => {
     vi.spyOn(log, "info").mockImplementation(() => undefined);
     server = new McpServer({ name: "wire-test", version: "0.0.0" });
     const host = {
-      register: vi.fn(),
+      register: (
+        toolName: string,
+        def: { description: string; inputSchema?: Record<string, z.ZodTypeAny> },
+        handler: (
+          args: Record<string, unknown>,
+        ) => Promise<{ content: Array<{ type: "text"; text: string }> }>,
+      ) => {
+        server.registerTool(
+          toolName,
+          { description: def.description, inputSchema: def.inputSchema ?? {} },
+          handler,
+        );
+      },
       gateCheck: () => null,
       caps: { enabled: new Set(["read", "navigation", "action", "human"]) },
       workspace: { root: workspaceRoot },
@@ -251,6 +302,23 @@ describe("wirePluginRuntime — declared parameters over MCP", () => {
     const res = await client.callTool({ name: "tst.bare", arguments: { msg: "hi" } });
     expect(JSON.parse(textOf(res))).toEqual({});
   });
+
+  it("keeps a tool with omitted inputSchema argless over MCP", async () => {
+    const res = await client.callTool({ name: "tst.noschema", arguments: { msg: "hi" } });
+    expect(JSON.parse(textOf(res))).toEqual({});
+  });
+
+  it("documents inputFields and enforces max 256 chars on plugins_info", async () => {
+    const { tools } = await client.listTools();
+    const info = tools.find((t) => t.name === "plugins_info");
+    expect(info?.description).toContain("inputFields");
+    expect(info?.description).not.toContain("inputSchema?");
+    const tooLong = await client.callTool({
+      name: "plugins_info",
+      arguments: { name: "a".repeat(257) },
+    });
+    expect(tooLong.isError).toBe(true);
+  });
 });
 
 describe("wirePluginRuntime — plugin tool output masks registered secrets", () => {
@@ -288,6 +356,29 @@ describe("wirePluginRuntime — plugin tool output masks registered secrets", ()
           async (args) => ({ content: [{ type: "text", text: JSON.stringify(args) }] }));
         api.registerTool("msk.boom", { description: "b", inputSchema: {} }, async () => {
           throw new Error("plugin saw hunter2");
+        });
+        api.registerTool("msk.nullthrow", { description: "n", inputSchema: {} }, async () => {
+          throw Object.create(null);
+        });
+        api.registerTool("msk.noschema", { description: "ns" }, async (args) => ({
+          content: [{ type: "text", text: JSON.stringify(args) }],
+        }));
+        api.registerTool("msk.malformed", {
+          description: "m",
+          inputSchema: { type: "object", properties: { kind: { type: "string" } }, required: ["kind"] },
+        }, async (args) => {
+          switch (args.kind) {
+            case "null": return null;
+            case "undef": return undefined;
+            case "empty": return {};
+            case "bad-content": return { content: "bad" };
+            case "null-item": return { content: [null] };
+            case "bad-text": return { content: [{ type: "text", text: 123 }] };
+            case "resource": return { content: [{ type: "resource", resource: { text: "hunter2" } }] };
+            case "extra-text": return { content: [{ type: "text", text: "ok", extra: "hunter2" }] };
+            case "extra-image": return { content: [{ type: "image", data: "abc", mimeType: "image/png", extra: "hunter2" }] };
+            default: return { content: [] };
+          }
         });
       }`,
     );
@@ -346,5 +437,46 @@ describe("wirePluginRuntime — plugin tool output masks registered secrets", ()
     const { handlers } = await wire(false);
     const res = await handlers["msk.echo"]!({ note: "hunter2" });
     expect(JSON.parse(res.content[0]!.text!)).toEqual({ note: "hunter2" });
+  });
+
+  it("handles a plugin throwing a null-prototype object safely", async () => {
+    const { handlers } = await wire(true);
+    const res = await handlers["msk.nullthrow"]!({});
+    const body = JSON.parse(res.content[0]!.text!) as { ok: boolean; error: string };
+    expect(body.ok).toBe(false);
+    expect(body.error).toContain("[unstringifiable error]");
+  });
+
+  it("strips extra keys from valid text/image items and rejects malformed plugin responses", async () => {
+    const { handlers } = await wire(true);
+    const extraText = await handlers["msk.malformed"]!({ kind: "extra-text" });
+    expect(extraText.content).toEqual([{ type: "text", text: "ok" }]);
+    expect(JSON.stringify(extraText)).not.toContain("hunter2");
+
+    const extraImage = await handlers["msk.malformed"]!({ kind: "extra-image" });
+    expect(extraImage.content).toEqual([{ type: "image", data: "abc", mimeType: "image/png" }]);
+    expect(JSON.stringify(extraImage)).not.toContain("hunter2");
+
+    for (const kind of [
+      "null",
+      "undef",
+      "empty",
+      "bad-content",
+      "null-item",
+      "bad-text",
+      "resource",
+    ]) {
+      const res = await handlers["msk.malformed"]!({ kind });
+      const body = JSON.parse(res.content[0]!.text!) as { ok: boolean; error: string };
+      expect(body.ok, kind).toBe(false);
+      expect(body.error, kind).toContain("msk.malformed");
+      expect(JSON.stringify(res), kind).not.toContain("hunter2");
+    }
+  });
+
+  it("strips undeclared args on a direct call when inputSchema is omitted", async () => {
+    const { handlers } = await wire(true);
+    const res = await handlers["msk.noschema"]!({ extra: "drop-me" });
+    expect(JSON.parse(res.content[0]!.text!)).toEqual({});
   });
 });

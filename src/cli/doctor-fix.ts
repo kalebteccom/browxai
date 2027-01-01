@@ -59,9 +59,13 @@ export const CLI_FIX_HANDLERS: Readonly<Record<CliFixActionId, FixHandler>> = {
       const r = ctx.run("xdg-open", [OFFICIAL_DOWNLOAD_URL]);
       return r.status === 0
         ? { ok: true }
-        : { ok: false, reason: r.stderr.trim() || `xdg-open exited ${r.status ?? "null"}` };
+        : {
+            ok: false,
+            reason: r.stderr.trim() || `xdg-open exited ${r.status ?? "null"}`,
+            friendly: true,
+          };
     }
-    return { ok: false, reason: `download at ${OFFICIAL_DOWNLOAD_URL}` };
+    return { ok: false, reason: `download at ${OFFICIAL_DOWNLOAD_URL}`, friendly: true };
   },
   "command-link": handleCommandLink,
   "service-register": (ctx) => runLauncherAction(ctx, "register"),
@@ -85,7 +89,7 @@ export const CLI_FIX_HANDLERS: Readonly<Record<CliFixActionId, FixHandler>> = {
   },
   "client-use-bridge": (ctx) => {
     if (ctx.platform !== "darwin" || !ctx.appBundle) {
-      return { ok: false, reason: "requires the Browxai macOS app" };
+      return { ok: false, reason: "requires the Browxai macOS app", friendly: true };
     }
     const app = ctx.appBundle;
     const entryFor = (id: ClientId): ServerEntry =>

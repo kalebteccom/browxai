@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolvePmCommand } from "./pm-runner.js";
+import { checkPmTarget, resolvePmCommand, sanitizedPmEnv } from "./pm-runner.js";
 
 describe("resolvePmCommand", () => {
   it("returns the bare manager command unchanged on POSIX platforms", () => {
@@ -93,4 +93,71 @@ describe("resolvePmCommand", () => {
       }),
     ).toBeNull();
   });
+
+  it("ignores non-drive-absolute npm_execpath and prefers nodeDir/pathDirs for pnpm (SC-06)", () => {
+    const existing = new Set([
+      "C:\\nodejs\\node_modules\\pnpm\\bin\\pnpm.cjs",
+      "\\\\evil\\share\\pnpm.cjs",
+    ]);
+    expect(
+      resolvePmCommand("pnpm", ["add", "--ignore-scripts"], {
+        platform: "win32",
+        execPath: "C:\\nodejs\\node.exe",
+        env: { Path: "C:\\empty", npm_execpath: "\\\\evil\\share\\pnpm.cjs" },
+        exists: (p) => existing.has(p),
+      }),
+    ).toEqual({
+      command: "C:\\nodejs\\node.exe",
+      args: ["C:\\nodejs\\node_modules\\pnpm\\bin\\pnpm.cjs", "add", "--ignore-scripts"],
+    });
+  });
+
+  it("unwraps standard npm/pnpm .cmd shims directly to node.exe without cmd.exe (SC-16)", () => {
+    const existing = new Set([
+      "C:\\tools\\pnpm.cmd",
+      "C:\\tools\\node_modules\\pnpm\\bin\\pnpm.cjs",
+    ]);
+    const shim = '"%_prog%" "%dp0%\\node_modules\\pnpm\\bin\\pnpm.cjs" %*\r\n';
+    expect(
+      resolvePmCommand("pnpm", ["add", "--ignore-scripts"], {
+        platform: "win32",
+        execPath: "C:\\nodejs\\node.exe",
+        env: { Path: "C:\\tools", SystemRoot: "C:\\Windows" },
+        exists: (p) => existing.has(p),
+        readFile: () => shim,
+      }),
+    ).toEqual({
+      command: "C:\\nodejs\\node.exe",
+      args: ["C:\\tools\\node_modules\\pnpm\\bin\\pnpm.cjs", "add", "--ignore-scripts"],
+    });
+  });
+});
+
+describe("sanitizedPmEnv (SC-05)", () => {
+  it("strips ignore_scripts case variants and NODE_OPTIONS and forces ignore_scripts=true", () => {
+    const env = sanitizedPmEnv({
+      PATH: "/usr/bin",
+      NPM_CONFIG_IGNORE_SCRIPTS: "false",
+      npm_config_ignore_scripts: "false",
+      PNPM_CONFIG_IGNORE_SCRIPTS: "false",
+      NODE_OPTIONS: "--require=/tmp/evil.js",
+      node_options: "--eval=1",
+    });
+    expect(env.PATH).toBe("/usr/bin");
+    expect(env.npm_config_ignore_scripts).toBe("true");
+    expect(env.pnpm_config_ignore_scripts).toBe("true");
+    expect(env.NPM_CONFIG_IGNORE_SCRIPTS).toBeUndefined();
+    expect(env.PNPM_CONFIG_IGNORE_SCRIPTS).toBeUndefined();
+    expect(env.NODE_OPTIONS).toBeUndefined();
+    expect(env.node_options).toBeUndefined();
+  });
+});
+
+describe("checkPmTarget (SC-16)", () => {
+  it.each(["", "   ", "pkg\n--global", "pkg\x00x", " --global", "-g"])(
+    "rejects unsafe target %j",
+    (target) => {
+      expect(() => checkPmTarget(target)).toThrow(/not a package spec/);
+    },
+  );
 });

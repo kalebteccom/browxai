@@ -1486,7 +1486,7 @@ pub fn cng_auth_key_name(base_name: &str, generation: u64) -> String {
 pub fn parse_cng_auth_key_generation(base_name: &str, key_name: &str) -> Option<u64> {
     let prefix = format!("{base_name}.auth.g");
     let rest = key_name.strip_prefix(&prefix)?;
-    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+    if rest.is_empty() || rest.starts_with('0') || !rest.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let gen = rest.parse::<u64>().ok()?;
@@ -1620,9 +1620,8 @@ pub fn zeroize_bytes(buf: &mut [u8]) {
 #[cfg(windows)]
 pub mod win32_seal {
     use std::ffi::c_void;
-    use std::fs::{self, OpenOptions};
-    use std::io::{ErrorKind, Read as _};
-    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+    use std::fs;
+    use std::io::ErrorKind;
     use std::path::Path;
     use std::ptr;
 
@@ -1654,14 +1653,12 @@ pub mod win32_seal {
         NCRYPT_UI_POLICY_PROPERTY, NCRYPT_UI_PROTECT_KEY_FLAG,
     };
     use windows::Win32::Security::{
-        AclSizeInformation, EqualSid, FreeSid, GetAce, GetAclInformation,
-        GetSecurityDescriptorDacl, GetTokenInformation, IsValidSid, TokenAppContainerSid,
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
+        AclSizeInformation, EqualSid, FreeSid, GetAce, GetAclInformation, GetLengthSid,
+        GetSecurityDescriptorDacl, GetTokenInformation, IsValidAcl, IsValidSecurityDescriptor,
+        IsValidSid, TokenAppContainerSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+        ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE,
         OBJECT_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-        TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
-    };
-    use windows::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        SECURITY_DESCRIPTOR_RELATIVE, TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
     };
     use windows::Win32::Storage::Packaging::Appx::{
         GetCurrentPackageFamilyName, GetCurrentPackageFullName,
@@ -1674,7 +1671,8 @@ pub mod win32_seal {
     };
 
     use crate::endpoint::win32_fs::{
-        verify_path_no_reparse_and_owner_sddl, write_private_file_atomic,
+        read_private_file_bounded_no_reparse as endpoint_read_bounded_no_reparse,
+        verify_path_no_reparse_and_owner_sddl, write_private_file_atomic, BoundedReadError,
     };
     use crate::pipe::server::to_wide_nul;
     use crate::sha256::sha256_bytes;
@@ -2275,11 +2273,15 @@ pub mod win32_seal {
             )
         }
         .ok()?;
-        if written == 0 {
+        if (written as usize) < std::mem::size_of::<SECURITY_DESCRIPTOR_RELATIVE>() {
             return None;
         }
 
         let sd = PSECURITY_DESCRIPTOR(aligned.as_mut_ptr().cast::<c_void>());
+        // SAFETY: `sd` points to at least `size_of::<SECURITY_DESCRIPTOR_RELATIVE>()` bytes returned by NCryptGetProperty.
+        if !unsafe { IsValidSecurityDescriptor(sd) }.as_bool() {
+            return None;
+        }
         let mut dacl_present = BOOL(0);
         let mut dacl_ptr: *mut ACL = ptr::null_mut();
         let mut dacl_defaulted = BOOL(0);
@@ -2290,6 +2292,10 @@ pub mod win32_seal {
         .ok()?;
         if !dacl_present.as_bool() || dacl_ptr.is_null() {
             return Some(false);
+        }
+        // SAFETY: `dacl_ptr` is non-null inside validated `sd`.
+        if !unsafe { IsValidAcl(dacl_ptr) }.as_bool() {
+            return None;
         }
 
         let mut size_info = ACL_SIZE_INFORMATION::default();
@@ -2304,6 +2310,7 @@ pub mod win32_seal {
         }
         .ok()?;
 
+        let sid_offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
         for idx in 0..size_info.AceCount {
             let mut ace_ptr: *mut c_void = ptr::null_mut();
             // SAFETY: `idx < size_info.AceCount` within valid `dacl_ptr`.
@@ -2315,17 +2322,32 @@ pub mod win32_seal {
             if header.AceType != ACCESS_ALLOWED_ACE_TYPE_VALUE {
                 continue;
             }
-            // SAFETY: `AceType == ACCESS_ALLOWED_ACE_TYPE` matches `ACCESS_ALLOWED_ACE`.
+            if (u32::from(header.AceFlags) & INHERIT_ONLY_ACE.0) != 0 {
+                continue;
+            }
+            if (header.AceSize as usize) < std::mem::size_of::<ACCESS_ALLOWED_ACE>() {
+                return None;
+            }
+            // SAFETY: `AceType == ACCESS_ALLOWED_ACE_TYPE` and `AceSize >= size_of::<ACCESS_ALLOWED_ACE>()`.
             let allowed_ace = unsafe { &*(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
+            if allowed_ace.Mask == 0 {
+                continue;
+            }
             let ace_sid = PSID(
                 (&allowed_ace.SidStart as *const u32)
                     .cast::<c_void>()
                     .cast_mut(),
             );
             // SAFETY: `ace_sid` points to the trustee SID inside the ACE.
-            if unsafe { IsValidSid(ace_sid) }.as_bool()
-                && unsafe { EqualSid(ace_sid, target_guard.0) }.is_ok()
-            {
+            if !unsafe { IsValidSid(ace_sid) }.as_bool() {
+                return None;
+            }
+            let trustee_len = unsafe { GetLengthSid(ace_sid) } as usize;
+            if (header.AceSize as usize) < sid_offset.saturating_add(trustee_len) {
+                return None;
+            }
+            // SAFETY: both `ace_sid` and `target_guard.0` passed `IsValidSid`.
+            if unsafe { EqualSid(ace_sid, target_guard.0) }.is_ok() {
                 return Some(true);
             }
         }
@@ -2412,6 +2434,8 @@ pub mod win32_seal {
                     std::slice::from_raw_parts(sd_guard.0 .0.cast::<u8>(), sd_len as usize)
                 };
                 // SAFETY: sets the DACL security descriptor on the unfinalized CNG key.
+                // Do NOT OR in `PROTECTED_DACL_SECURITY_INFORMATION` (0x8000_0000),
+                // which collides with `NCRYPT_PERSIST_FLAG` in `NCryptSetProperty`.
                 unsafe {
                     NCryptSetProperty(
                         key.into(),
@@ -2858,35 +2882,17 @@ pub mod win32_seal {
         path: &Path,
         owner_sid: &str,
     ) -> Result<Vec<u8>, SealStoreError> {
-        if let Some(parent) = path.parent() {
-            verify_path_no_reparse_and_owner_sddl(parent, owner_sid)
-                .map_err(|_| SealStoreError::UntrustedSealStore)?;
-        }
-        verify_path_no_reparse_and_owner_sddl(path, owner_sid)
-            .map_err(|_| SealStoreError::UntrustedSealStore)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-            .open(path)
-            .map_err(|_| SealStoreError::LockedOrUnreadable)?;
-        let meta = file
-            .metadata()
-            .map_err(|_| SealStoreError::LockedOrUnreadable)?;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
-            return Err(SealStoreError::UntrustedSealStore);
-        }
-        let file_len = meta.len();
-        if file_len == 0 || file_len as usize > MAX_SEAL_STORE_BYTES {
-            return Err(SealStoreError::CorruptRecord);
-        }
-        let mut buf = Vec::with_capacity(file_len as usize);
-        file.take((MAX_SEAL_STORE_BYTES as u64) + 1)
-            .read_to_end(&mut buf)
-            .map_err(|_| SealStoreError::LockedOrUnreadable)?;
-        if buf.is_empty() || buf.len() > MAX_SEAL_STORE_BYTES {
-            return Err(SealStoreError::CorruptRecord);
-        }
-        Ok(buf)
+        endpoint_read_bounded_no_reparse(path, owner_sid, MAX_SEAL_STORE_BYTES).map_err(|err| {
+            match err {
+                BoundedReadError::Untrusted => SealStoreError::UntrustedSealStore,
+                BoundedReadError::Empty | BoundedReadError::TooLarge => {
+                    SealStoreError::CorruptRecord
+                }
+                BoundedReadError::NotFound | BoundedReadError::Io => {
+                    SealStoreError::LockedOrUnreadable
+                }
+            }
+        })
     }
 
     /// Hardened best-effort extraction of parseable unverified bans from the envelope
@@ -3314,6 +3320,9 @@ pub mod win32_seal {
     ) -> Result<(), SealStoreError> {
         let mirror_path = permaban_mirror_path(seal_store_path);
         let bytes = serde_json::to_vec_pretty(record).map_err(|_| SealStoreError::CorruptRecord)?;
+        if bytes.len() > MAX_SEAL_STORE_BYTES {
+            return Err(SealStoreError::CorruptRecord);
+        }
         write_private_file_atomic(&mirror_path, &bytes, owner_sid)
             .map_err(|_| SealStoreError::UntrustedSealStore)
     }
@@ -3369,22 +3378,9 @@ pub mod win32_seal {
                 TpmProbeResult::Absent => MirrorReadOutcome::AbsentClean,
             };
         }
-        if let Some(parent) = mirror_path.parent() {
-            if verify_path_no_reparse_and_owner_sddl(parent, owner_sid).is_err() {
-                return MirrorReadOutcome::Failed(SealStoreError::UntrustedSealStore);
-            }
-        }
-        if verify_path_no_reparse_and_owner_sddl(&mirror_path, owner_sid).is_err() {
-            return MirrorReadOutcome::Failed(SealStoreError::UntrustedSealStore);
-        }
-        let Ok(meta) = fs::metadata(&mirror_path) else {
-            return MirrorReadOutcome::Failed(SealStoreError::LockedOrUnreadable);
-        };
-        if meta.len() == 0 || meta.len() as usize > MAX_SEAL_STORE_BYTES {
-            return MirrorReadOutcome::Failed(SealStoreError::CorruptRecord);
-        }
-        let Ok(raw) = fs::read(&mirror_path) else {
-            return MirrorReadOutcome::Failed(SealStoreError::LockedOrUnreadable);
+        let raw = match read_private_file_bounded_no_reparse(&mirror_path, owner_sid) {
+            Ok(bytes) => bytes,
+            Err(err) => return MirrorReadOutcome::Failed(err),
         };
         let Ok(record) = serde_json::from_slice::<PermabanMirrorRecord>(&raw) else {
             return MirrorReadOutcome::Failed(SealStoreError::CorruptRecord);
@@ -3485,17 +3481,7 @@ pub mod win32_seal {
         pinned_cng_base_name: &str,
         expected_gen: u64,
     ) -> Result<(), SealStoreError> {
-        if let Some(parent) = path.parent() {
-            verify_path_no_reparse_and_owner_sddl(parent, owner_sid)
-                .map_err(|_| SealStoreError::UntrustedSealStore)?;
-        }
-        verify_path_no_reparse_and_owner_sddl(path, owner_sid)
-            .map_err(|_| SealStoreError::UntrustedSealStore)?;
-        let meta = fs::metadata(path).map_err(|_| SealStoreError::LockedOrUnreadable)?;
-        if meta.len() == 0 || meta.len() as usize > MAX_SEAL_STORE_BYTES {
-            return Err(SealStoreError::CorruptRecord);
-        }
-        let raw = fs::read(path).map_err(|_| SealStoreError::LockedOrUnreadable)?;
+        let raw = read_private_file_bounded_no_reparse(path, owner_sid)?;
         let envelope: SealKeyStoreEnvelope =
             serde_json::from_slice(&raw).map_err(|_| SealStoreError::CorruptRecord)?;
         if envelope.version != SEAL_STORE_ENVELOPE_VERSION
@@ -3684,6 +3670,9 @@ pub mod win32_seal {
 
                 let bytes = serde_json::to_vec_pretty(&envelope)
                     .map_err(|_| SealStoreError::CorruptRecord)?;
+                if bytes.len() > MAX_SEAL_STORE_BYTES {
+                    return Err(SealStoreError::CorruptRecord);
+                }
                 write_private_file_atomic(path, &bytes, owner_sid)
                     .map_err(|_| SealStoreError::UntrustedSealStore)?;
 
@@ -3754,6 +3743,9 @@ pub mod win32_seal {
                 };
                 let bytes = serde_json::to_vec_pretty(&envelope)
                     .map_err(|_| SealStoreError::CorruptRecord)?;
+                if bytes.len() > MAX_SEAL_STORE_BYTES {
+                    return Err(SealStoreError::CorruptRecord);
+                }
                 write_private_file_atomic(path, &bytes, owner_sid)
                     .map_err(|_| SealStoreError::UntrustedSealStore)?;
                 Ok(SealStoreWriteOutcome {
@@ -3879,17 +3871,7 @@ pub mod win32_seal {
         ),
         SealStoreError,
     > {
-        if let Some(parent) = path.parent() {
-            verify_path_no_reparse_and_owner_sddl(parent, owner_sid)
-                .map_err(|_| SealStoreError::UntrustedSealStore)?;
-        }
-        verify_path_no_reparse_and_owner_sddl(path, owner_sid)
-            .map_err(|_| SealStoreError::UntrustedSealStore)?;
-        let meta = fs::metadata(path).map_err(|_| SealStoreError::LockedOrUnreadable)?;
-        if meta.len() as usize > MAX_SEAL_STORE_BYTES {
-            return Err(SealStoreError::CorruptRecord);
-        }
-        let raw = fs::read(path).map_err(|_| SealStoreError::LockedOrUnreadable)?;
+        let raw = read_private_file_bounded_no_reparse(path, owner_sid)?;
         let envelope: SealKeyStoreEnvelope =
             serde_json::from_slice(&raw).map_err(|_| SealStoreError::CorruptRecord)?;
         if envelope.version != SEAL_STORE_ENVELOPE_VERSION
@@ -4318,6 +4300,10 @@ mod tests {
         );
         assert_eq!(
             parse_cng_auth_key_generation("BrowxaiSealTest", "BrowxaiSealTest.auth.g0"),
+            None
+        );
+        assert_eq!(
+            parse_cng_auth_key_generation("BrowxaiSealTest", "BrowxaiSealTest.auth.g05"),
             None
         );
         assert_eq!(

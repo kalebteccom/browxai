@@ -1,14 +1,13 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { sep as pathSep } from "node:path";
+import { dirname } from "node:path";
 import { estimateTokens } from "../util/tokens.js";
-import { sanitizeUrl } from "../util/url-sanitizer.js";
-import { resolveWorkspaceWritePath as writePath } from "../session/storage.js";
+import { sanitizeUrl, sanitizeUrlsInText } from "../util/url-sanitizer.js";
+import { assertWriteStaysInside, resolveWorkspaceWriteFilePath } from "../util/workspace.js";
+import { ensurePrivateParent, writePrivateFile } from "../util/private-write.js";
 import { DEFAULT_SESSION_ID } from "../session/registry.js";
 import {
   buildReportSummary,
+  resolveDiagnosticsPath,
   type DiagnosticsRecord,
-  type NoteCategory,
-  type NoteSeverity,
 } from "../util/diagnostics.js";
 import {
   lowerTraceToSpec,
@@ -20,6 +19,21 @@ import { fileWriteGate } from "./file-write-gate.js";
 import type { ToolHost } from "./host.js";
 import { jsonResult, jsonResultWithEstimate } from "./json-result.js";
 
+/** Parse an optional ISO timestamp filter, returning an error when invalid. */
+function parseSince(
+  since: string | undefined,
+): { ok: true; ms: number | undefined } | { ok: false; error: string } {
+  if (since === undefined) return { ok: true, ms: undefined };
+  const ms = Date.parse(since);
+  if (!Number.isFinite(ms)) {
+    return {
+      ok: false,
+      error: `invalid \`since\` timestamp "${since}". Pass a valid ISO timestamp (e.g. "2026-06-08T12:34:56.000Z").`,
+    };
+  }
+  return { ok: true, ms };
+}
+
 /** Filter a diagnostics record against the `diagnostics_search` query. The
  *  `tool` filter implies a `call` record; the `category` filter implies a `note`
  *  record (records of the other kind are excluded when either is set). */
@@ -27,7 +41,7 @@ function matchesDiagnosticFilter(
   r: DiagnosticsRecord,
   q: { sinceMs?: number; sessionId?: string; tool?: string; category?: string },
 ): boolean {
-  if (q.sinceMs !== undefined && Date.parse(r.ts) < q.sinceMs) return false;
+  if (q.sinceMs !== undefined && !(Date.parse(r.ts) >= q.sinceMs)) return false;
   if (q.sessionId && r.sessionId !== q.sessionId) return false;
   if (q.tool) {
     if (r.kind !== "call" || r.tool !== q.tool) return false;
@@ -38,17 +52,39 @@ function matchesDiagnosticFilter(
   return true;
 }
 
+/** Apply secret masking from every open session in `host.registry`, skipping
+ *  `skipId` when already masked. Respects `secrets` capability when `caps` is
+ *  present (stub hosts without `caps` still mask). */
+function maskAcrossSessions(host: ToolHost, text: string, skipId?: string): string {
+  if (host.caps && !host.caps.enabled.has("secrets")) return text;
+  let out = text;
+  for (const other of host.registry.list()) {
+    if (other.id !== skipId && other.secrets) out = other.secrets.applyMaskInText(out);
+  }
+  return out;
+}
+
+/** Build the URL-sanitising + secret-masking transform for `diagnostics_note`. */
+function makeNoteMasker(host: ToolHost, sessionId: string): (s: string) => string {
+  const maskSecrets = host.caps ? host.caps.enabled.has("secrets") : true;
+  const sessionSecrets = maskSecrets ? host.registry.peek(sessionId)?.secrets : undefined;
+  return (s: string): string => {
+    let out = sanitizeUrlsInText(s);
+    if (sessionSecrets) out = sessionSecrets.applyMaskInText(out);
+    return maskSecrets ? maskAcrossSessions(host, out, sessionId) : out;
+  };
+}
+
 /** Write a lowered Playwright spec inside `$BROWX_WORKSPACE`, creating any
- *  missing parent directories. */
+ *  missing parent directories with owner-only permissions. */
 function writeExportedSpec(
   workspaceRoot: string,
   path: string,
   source: string,
 ): { path: string; bytes: number } {
-  const resolved = writePath(workspaceRoot, path, "export_playwright_script");
-  const parent = resolved.substring(0, Math.max(resolved.lastIndexOf(pathSep), 0));
-  if (parent && !existsSync(parent)) mkdirSync(parent, { recursive: true });
-  writeFileSync(resolved, source, "utf8");
+  const resolved = resolveWorkspaceWriteFilePath(workspaceRoot, path, "export_playwright_script");
+  ensurePrivateParent(dirname(resolved));
+  writePrivateFile(resolved, source);
   return { path: resolved, bytes: Buffer.byteLength(source, "utf8") };
 }
 
@@ -167,6 +203,7 @@ export function registerCaptureReportDiagnosticsTools(host: ToolHost): void {
         insight: z
           .string()
           .min(1)
+          .max(16_384)
           .describe(
             "Free-text observation — what was tried, what was missing, what ergonomic friction surfaced.",
           ),
@@ -182,6 +219,7 @@ export function registerCaptureReportDiagnosticsTools(host: ToolHost): void {
           .describe('Default `info`. `blocker` means "this stopped me completing the task".'),
         ref: z
           .string()
+          .max(512)
           .optional()
           .describe(
             "Optional reference to a prior record — e.g. `eval_js:2026-06-08T12:34:56.000Z` or a record id surfaced by `diagnostics_search`.",
@@ -189,28 +227,32 @@ export function registerCaptureReportDiagnosticsTools(host: ToolHost): void {
         ...SESSION_ARG,
       },
     },
-    async ({
-      insight,
-      category,
-      severity,
-      ref,
-      session,
-    }: {
-      insight: string;
-      category?: NoteCategory;
-      severity?: NoteSeverity;
-      ref?: string;
-      session?: string;
-    }) => {
+    async ({ insight, category, severity, ref, session }) => {
       const g = gateCheck("diagnostics_note");
       if (g) return g;
       const sessionId = session ?? DEFAULT_SESSION_ID;
-      // The note text is agent-written and lands in the JSONL as is, so a
-      // registered value in it is replaced by its alias before the write, the
-      // same as the recorded call arguments. A peek: a note never opens a
-      // session.
-      const secrets = registry.peek(sessionId)?.secrets;
-      const mask = (s: string): string => (secrets ? secrets.applyMaskInText(s) : s);
+      if (sessionId === "." || sessionId === ".." || /[/\\]/.test(sessionId)) {
+        return jsonResult({
+          ok: false as const,
+          error: `diagnostics_note: invalid sessionId "${sessionId}" (must not escape workspace or contain path separators)`,
+        });
+      }
+      try {
+        const diagPath = resolveDiagnosticsPath(
+          workspace.root,
+          sessionId,
+          diagnostics.serverStartIso ?? "probe",
+        );
+        assertWriteStaysInside(workspace.root, diagPath, "diagnostics_note");
+      } catch (err) {
+        return jsonResult({
+          ok: false as const,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      // Agent-written note text lands in the JSONL as is, so URLs and
+      // registered secret values are redacted before write. Peek only.
+      const mask = makeNoteMasker(host, sessionId);
       const record: DiagnosticsRecord = {
         kind: "note",
         ts: new Date().toISOString(),
@@ -221,7 +263,7 @@ export function registerCaptureReportDiagnosticsTools(host: ToolHost): void {
         ...(ref ? { ref: mask(ref) } : {}),
       };
       diagnostics.write(record);
-      const body = {
+      return jsonResult({
         ok: true as const,
         session: sessionId,
         recorded: {
@@ -230,9 +272,15 @@ export function registerCaptureReportDiagnosticsTools(host: ToolHost): void {
           category: record.category,
           severity: record.severity,
         },
-        tokensEstimate: estimateTokens(JSON.stringify({ insight, category, severity, ref })),
-      };
-      return jsonResult(body);
+        tokensEstimate: estimateTokens(
+          JSON.stringify({
+            insight: record.insight,
+            category: record.category,
+            severity: record.severity,
+            ...(record.ref ? { ref: record.ref } : {}),
+          }),
+        ),
+      });
     },
   );
 
@@ -266,25 +314,13 @@ export function registerCaptureReportDiagnosticsTools(host: ToolHost): void {
         ...SESSION_ARG,
       },
     },
-    async ({
-      since,
-      tool,
-      category,
-      sessionId,
-      limit,
-      session: _session,
-    }: {
-      since?: string;
-      tool?: string;
-      category?: string;
-      sessionId?: string;
-      limit?: number;
-      session?: string;
-    }) => {
+    async ({ since, tool, category, sessionId, limit }) => {
       const g = gateCheck("diagnostics_search");
       if (g) return g;
       const lim = limit ?? 100;
-      const sinceMs = since ? Date.parse(since) : undefined;
+      const parsedSince = parseSince(since);
+      if (!parsedSince.ok) return jsonResult({ ok: false as const, error: parsedSince.error });
+      const sinceMs = parsedSince.ms;
       const matched: DiagnosticsRecord[] = [];
       let truncated = false;
       for (const r of diagnostics.readAll()) {
@@ -328,30 +364,22 @@ export function registerCaptureReportDiagnosticsTools(host: ToolHost): void {
         ...SESSION_ARG,
       },
     },
-    async ({
-      format,
-      since,
-      sessionId,
-      session: _session,
-    }: {
-      format?: "summary" | "full";
-      since?: string;
-      sessionId?: string;
-      session?: string;
-    }) => {
+    async ({ format, since, sessionId }) => {
       const g = gateCheck("diagnostics_report");
       if (g) return g;
       const fmt = format ?? "summary";
+      const parsedSince = parseSince(since);
+      if (!parsedSince.ok) return jsonResult({ ok: false as const, error: parsedSince.error });
       const all = diagnostics.readAll();
-      const summary = buildReportSummary(all, { since, session: sessionId });
+      const sinceMs = parsedSince.ms;
+      const filtered = sinceMs === undefined ? all : all.filter((r) => Date.parse(r.ts) >= sinceMs);
+      const summary = buildReportSummary(filtered, { since, session: sessionId });
       let records: DiagnosticsRecord[] | undefined;
       let truncated = false;
       if (fmt === "full") {
         const CAP = 500;
-        const sinceMs = since ? Date.parse(since) : undefined;
         records = [];
-        for (const r of all) {
-          if (sinceMs !== undefined && Date.parse(r.ts) < sinceMs) continue;
+        for (const r of filtered) {
           if (sessionId && r.sessionId !== sessionId) continue;
           if (records.length >= CAP) {
             truncated = true;
@@ -416,7 +444,7 @@ export function registerCaptureReportDiagnosticsTools(host: ToolHost): void {
       const egress = egressFor(e);
       const maskedSnap = egress.maskDeep(snap);
       const lowered = lowerTraceToSpec(maskedSnap.name, maskedSnap.steps);
-      const source = egress.maskDeep(lowered.source);
+      let source = egress.maskDeep(lowered.source);
       const check = parsePlaywrightSpec(source);
       if (!check.ok) {
         return jsonResultWithEstimate({
@@ -429,6 +457,7 @@ export function registerCaptureReportDiagnosticsTools(host: ToolHost): void {
       }
       let written: { path: string; bytes: number } | undefined;
       if (path !== undefined) {
+        if (host.caps?.enabled.has("secrets")) source = maskAcrossSessions(host, source, e.id);
         try {
           written = writeExportedSpec(workspace.root, path, source);
         } catch (err) {

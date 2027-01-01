@@ -104,7 +104,7 @@ class NetDesktopTransport implements DesktopTransport {
   }
 
   send(line: string): void {
-    if (this.closed || this.socket.destroyed) return;
+    if (this.closed || this.socket.destroyed || !this.socket.writable) return;
     this.socket.write(line, "utf8");
   }
 
@@ -119,8 +119,11 @@ class NetDesktopTransport implements DesktopTransport {
 
   close(): void {
     if (this.closed) return;
-    this.notifyClosed();
-    this.socket.destroy();
+    try {
+      this.notifyClosed();
+    } finally {
+      this.socket.destroy();
+    }
   }
 }
 

@@ -6,15 +6,19 @@ import type { ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildLinuxHelperEnv,
   connectLinuxHelper,
+  detectLinuxDisplaySession,
   LINUX_HELPER_ALLOWED_ENV,
+  resolveVerifiedLinuxHelper,
+  waitForSocketReady,
 } from "./connect-linux.js";
 import { fakeHelper } from "./__fixtures__/fake-helper.js";
 import { HELPER_PATH_ENV } from "./helper-pins.js";
 import type { HelperLayoutContext } from "./helper-layout.js";
+import { log } from "../../../util/logging.js";
 
 const temps: string[] = [];
 
@@ -84,9 +88,12 @@ describe("connect-linux", () => {
     const rawChild = Object.assign(new EventEmitter(), {
       killed: false,
       exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
       kill() {
         killed = true;
         rawChild.killed = true;
+        rawChild.signalCode = "SIGTERM";
+        rawChild.emit("exit", null, "SIGTERM");
         return true;
       },
     });
@@ -125,10 +132,294 @@ describe("connect-linux", () => {
     expect(existsSync(sockDir)).toBe(false);
   });
 
+  it("trims allowlisted environment values and drops whitespace-only entries", () => {
+    const filtered = buildLinuxHelperEnv({
+      DISPLAY: "  :99  ",
+      WAYLAND_DISPLAY: "   ",
+      XDG_SESSION_TYPE: "  x11\n",
+      DBUS_SESSION_BUS_ADDRESS: "\t",
+    });
+    expect(filtered).toEqual({
+      DISPLAY: ":99",
+      XDG_SESSION_TYPE: "x11",
+    });
+  });
+
+  it("classifies Linux display sessions and D-Bus session bus presence", () => {
+    expect(detectLinuxDisplaySession({})).toEqual({ session: "none", hasDbusSessionBus: false });
+    expect(detectLinuxDisplaySession({ DISPLAY: "   ", WAYLAND_DISPLAY: " " })).toEqual({
+      session: "none",
+      hasDbusSessionBus: false,
+    });
+    expect(
+      detectLinuxDisplaySession({
+        DISPLAY: ":99",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      }),
+    ).toEqual({ session: "x11", hasDbusSessionBus: true });
+    expect(detectLinuxDisplaySession({ WAYLAND_DISPLAY: "wayland-0" })).toEqual({
+      session: "wayland",
+      hasDbusSessionBus: false,
+    });
+    expect(
+      detectLinuxDisplaySession({
+        WAYLAND_DISPLAY: " wayland-0 ",
+        DISPLAY: " :0 ",
+        DBUS_SESSION_BUS_ADDRESS: "  ",
+      }),
+    ).toEqual({ session: "xwayland", hasDbusSessionBus: false });
+    expect(detectLinuxDisplaySession({ XDG_SESSION_TYPE: " WAYLAND ", DISPLAY: ":0" })).toEqual({
+      session: "xwayland",
+      hasDbusSessionBus: false,
+    });
+  });
+
+  it("refuses off-Linux hosts with linux-app-os-unsupported", async () => {
+    const dir = makeTempDir();
+    const ctx: HelperLayoutContext = {
+      env: { DISPLAY: ":99" },
+      home: dir,
+      platform: "darwin",
+      uid: testUid(),
+    };
+    await expect(resolveVerifiedLinuxHelper({ ctx, arch: "arm64" })).rejects.toThrow(
+      /^linux-app-os-unsupported: /,
+    );
+    await expect(connectLinuxHelper({ ctx, arch: "arm64" })).rejects.toThrow(
+      /^linux-app-os-unsupported: /,
+    );
+  });
+
+  it("fails fast on headless sessions and warns on pure Wayland sessions", async () => {
+    const dir = makeTempDir();
+    const headlessCtx: HelperLayoutContext = {
+      env: {},
+      home: dir,
+      platform: "linux",
+      uid: testUid(),
+    };
+    await expect(connectLinuxHelper({ ctx: headlessCtx, arch: "x64" })).rejects.toThrow(
+      /^linux-app-no-x11: .*(?:Wayland|xvfb-run)/,
+    );
+
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    try {
+      const waylandCtx: HelperLayoutContext = {
+        env: {
+          WAYLAND_DISPLAY: "wayland-0",
+          XDG_SESSION_TYPE: "wayland",
+          DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/dbus",
+        },
+        home: dir,
+        platform: "linux",
+        uid: testUid(),
+      };
+      await expect(connectLinuxHelper({ ctx: waylandCtx, arch: "x64" })).rejects.toThrow(
+        /^linux-app-helper-missing: /,
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("pure Wayland session detected"),
+        expect.objectContaining({ waylandDisplay: "wayland-0" }),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("logs warnings for XWayland and missing DBUS_SESSION_BUS_ADDRESS", async () => {
+    const dir = makeTempDir();
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    try {
+      const ctx: HelperLayoutContext = {
+        env: { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0" },
+        home: dir,
+        platform: "linux",
+        uid: testUid(),
+      };
+      await expect(connectLinuxHelper({ ctx, arch: "x64" })).rejects.toThrow(
+        /^linux-app-helper-missing: /,
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("XWayland session detected"),
+        expect.objectContaining({ display: ":0", waylandDisplay: "wayland-0" }),
+      );
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("DBUS_SESSION_BUS_ADDRESS"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("cleans up the socket directory if spawn throws synchronously", async () => {
+    const dir = makeTempDir();
+    const bin = join(dir, "browxai-desktop-helper");
+    writeFileSync(bin, "binary");
+    if (process.platform !== "win32") chmodSync(bin, 0o755);
+
+    const ctx: HelperLayoutContext = {
+      env: {
+        [HELPER_PATH_ENV]: bin,
+        DISPLAY: ":99",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/dbus",
+      },
+      home: dir,
+      platform: "linux",
+      uid: testUid(),
+    };
+
+    let capturedSockDir = "";
+    await expect(
+      connectLinuxHelper({
+        ctx,
+        arch: "x64",
+        spawn: (_b, args) => {
+          capturedSockDir = dirname(args[1]!);
+          throw new Error("spawn boom");
+        },
+      }),
+    ).rejects.toThrow("spawn boom");
+    expect(capturedSockDir).not.toBe("");
+    expect(existsSync(capturedSockDir)).toBe(false);
+  });
+
+  it("runs idempotent cleanup when the underlying transport closes unexpectedly", async () => {
+    const dir = makeTempDir();
+    const bin = join(dir, "browxai-desktop-helper");
+    writeFileSync(bin, "binary");
+    if (process.platform !== "win32") chmodSync(bin, 0o755);
+
+    const ctx: HelperLayoutContext = {
+      env: {
+        [HELPER_PATH_ENV]: bin,
+        DISPLAY: ":99",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/dbus",
+      },
+      home: dir,
+      platform: "linux",
+      uid: testUid(),
+    };
+
+    let killCalls = 0;
+    let capturedSocketPath = "";
+    const rawChild = Object.assign(new EventEmitter(), {
+      killed: false,
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill() {
+        killCalls += 1;
+        rawChild.killed = true;
+        rawChild.signalCode = "SIGTERM";
+        rawChild.emit("exit", null, "SIGTERM");
+        return true;
+      },
+    });
+    const { transport } = fakeHelper();
+    const driver = await connectLinuxHelper({
+      ctx,
+      arch: "x64",
+      spawn: () => rawChild as unknown as ChildProcess,
+      connectSocket: (socketPath) => {
+        capturedSocketPath = socketPath;
+        return Promise.resolve(transport);
+      },
+    });
+
+    const sockDir = dirname(capturedSocketPath);
+    expect(existsSync(sockDir)).toBe(true);
+    transport.close();
+    expect(killCalls).toBe(1);
+    expect(existsSync(sockDir)).toBe(false);
+    await driver.close();
+    expect(killCalls).toBe(1);
+  });
+
+  it("clears SIGKILL escalation on graceful exit and escalates after 500 ms otherwise", async () => {
+    vi.useFakeTimers();
+    try {
+      const dir = makeTempDir();
+      const bin = join(dir, "browxai-desktop-helper");
+      writeFileSync(bin, "binary");
+      if (process.platform !== "win32") chmodSync(bin, 0o755);
+      const ctx: HelperLayoutContext = {
+        env: {
+          [HELPER_PATH_ENV]: bin,
+          DISPLAY: ":99",
+          DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/dbus",
+        },
+        home: dir,
+        platform: "linux",
+        uid: testUid(),
+      };
+
+      const gracefulSignals: Array<NodeJS.Signals | number | undefined> = [];
+      const graceful = Object.assign(new EventEmitter(), {
+        killed: false,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill(sig?: NodeJS.Signals | number) {
+          gracefulSignals.push(sig);
+          graceful.killed = true;
+          return true;
+        },
+      });
+      const d1 = await connectLinuxHelper({
+        ctx,
+        arch: "x64",
+        spawn: () => graceful as unknown as ChildProcess,
+        connectSocket: () => Promise.resolve(fakeHelper().transport),
+      });
+      await d1.close();
+      graceful.exitCode = 0;
+      graceful.emit("exit", 0, null);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(gracefulSignals).toEqual(["SIGTERM"]);
+
+      const stubbornSignals: Array<NodeJS.Signals | number | undefined> = [];
+      const stubborn = Object.assign(new EventEmitter(), {
+        killed: false,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill(sig?: NodeJS.Signals | number) {
+          stubbornSignals.push(sig);
+          stubborn.killed = true;
+          return true;
+        },
+      });
+      const d2 = await connectLinuxHelper({
+        ctx,
+        arch: "x64",
+        spawn: () => stubborn as unknown as ChildProcess,
+        connectSocket: () => Promise.resolve(fakeHelper().transport),
+      });
+      await d2.close();
+      expect(stubbornSignals).toEqual(["SIGTERM"]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(stubbornSignals).toEqual(["SIGTERM", "SIGKILL"]);
+
+      const throwingChild = Object.assign(new EventEmitter(), {
+        killed: false,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill() {
+          throw new Error("ESRCH");
+        },
+      });
+      const d3 = await connectLinuxHelper({
+        ctx,
+        arch: "x64",
+        spawn: () => throwingChild as unknown as ChildProcess,
+        connectSocket: () => Promise.resolve(fakeHelper().transport),
+      });
+      await d3.close();
+      expect(throwingChild.listenerCount("exit")).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("refuses with linux-app-helper-missing when no override or published pin exists", async () => {
     const dir = makeTempDir();
     const ctx: HelperLayoutContext = {
-      env: {},
+      env: { DISPLAY: ":99", DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/dbus" },
       home: dir,
       platform: "linux",
       uid: testUid(),
@@ -136,5 +427,83 @@ describe("connect-linux", () => {
     await expect(connectLinuxHelper({ ctx, arch: "x64" })).rejects.toThrow(
       /^linux-app-helper-missing: /,
     );
+  });
+});
+
+describe("waitForSocketReady", () => {
+  function makeChild() {
+    let resumed = false;
+    const stderr = Object.assign(new EventEmitter(), {
+      resume() {
+        resumed = true;
+      },
+    });
+    const child = Object.assign(new EventEmitter(), {
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      stderr,
+    });
+    return {
+      child: child as unknown as ChildProcess,
+      emitter: child,
+      stderr,
+      wasResumed: () => resumed,
+    };
+  }
+
+  it("handles chunk-split readiness markers, cleans up listeners, resumes stderr, and guards post-ready errors", async () => {
+    const dir = makeTempDir();
+    const socketPath = join(dir, "helper.sock");
+    writeFileSync(socketPath, "");
+    const { child, emitter, stderr, wasResumed } = makeChild();
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    try {
+      const wait = waitForSocketReady(child, socketPath, 500);
+      stderr.emit("data", Buffer.from("browxai-desktop-"));
+      stderr.emit("data", Buffer.from("helper: listening\n"));
+      await wait;
+      expect(stderr.listenerCount("data")).toBe(0);
+      expect(wasResumed()).toBe(true);
+      expect(() => emitter.emit("error", new Error("late error"))).not.toThrow();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("helper process error after startup"),
+        expect.objectContaining({ error: "late error" }),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("rejects immediately when child already exited", async () => {
+    const dir = makeTempDir();
+    const { child, emitter } = makeChild();
+    emitter.exitCode = 2;
+    await expect(waitForSocketReady(child, join(dir, "missing.sock"), 500)).rejects.toThrow(
+      /^desktop-helper-closed: .*code=2/,
+    );
+  });
+
+  it("rejects on spawn error and early exit with stderr tail", async () => {
+    const dir = makeTempDir();
+    const first = makeChild();
+    const p1 = waitForSocketReady(first.child, join(dir, "missing.sock"), 500);
+    first.emitter.emit("error", new Error("ENOENT"));
+    await expect(p1).rejects.toThrow(/^desktop-helper-closed: .*ENOENT/);
+
+    const second = makeChild();
+    const p2 = waitForSocketReady(second.child, join(dir, "missing.sock"), 500);
+    second.stderr.emit("data", "cannot open display :99\n");
+    second.emitter.emit("exit", 1, null);
+    await expect(p2).rejects.toThrow(/^desktop-helper-closed: .*cannot open display :99/);
+  });
+
+  it("appends stderr tail on timeout", async () => {
+    const dir = makeTempDir();
+    const { child, stderr, wasResumed } = makeChild();
+    const p = waitForSocketReady(child, join(dir, "missing.sock"), 40);
+    stderr.emit("data", "waiting for dbus\n");
+    await expect(p).rejects.toThrow(/^desktop-helper-timeout: .*waiting for dbus/);
+    expect(stderr.listenerCount("data")).toBe(0);
+    expect(wasResumed()).toBe(true);
   });
 });

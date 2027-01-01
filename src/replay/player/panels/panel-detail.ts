@@ -13,7 +13,7 @@
 // `displayText` the table cells use, and it adds nothing the log does not carry.
 
 import { isRedacted } from "../../schema.js";
-import { el } from "../dom.js";
+import { el, plural } from "../dom.js";
 import { displayText } from "./panel-ui.js";
 
 /** One long body is one long text node, not a reason to freeze the tab. */
@@ -57,7 +57,10 @@ function fieldNode(field: DetailField): HTMLElement {
     "pd-value",
     field.text ?? displayText(field.value, Number.POSITIVE_INFINITY),
   );
-  if (isRedacted(field.value)) value.dataset.redacted = field.value.reason;
+  if (isRedacted(field.value)) {
+    const reason: unknown = field.value.reason;
+    value.dataset.redacted = typeof reason === "string" ? reason : "";
+  }
   row.append(el("span", "pd-label", field.label), value);
   return row;
 }
@@ -73,10 +76,13 @@ function sectionNode(section: DetailSection): HTMLElement {
   if (section.text !== undefined) {
     const block = blockText(section.text);
     const pre = el("pre", "pd-block", block.text);
-    if (isRedacted(section.text)) pre.dataset.redacted = section.text.reason;
+    if (isRedacted(section.text)) {
+      const reason: unknown = section.text.reason;
+      pre.dataset.redacted = typeof reason === "string" ? reason : "";
+    }
     node.append(pre);
     if (block.cut > 0) {
-      node.append(el("p", "pd-note", `${block.cut.toLocaleString()} more characters not shown.`));
+      node.append(el("p", "pd-note", `${plural(block.cut, "more character")} not shown.`));
     }
     return node;
   }

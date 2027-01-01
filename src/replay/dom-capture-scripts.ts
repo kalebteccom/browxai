@@ -19,12 +19,12 @@ const START_FN = "__browx_rrweb_start";
 export const DOM_EVENT_TYPE = "dom/rrweb";
 export const DOM_PAYLOAD_VERSION = 1;
 
-/** Password fields are masked whatever the caller asks for. rrweb sets
- *  `data-rr-is-password` on a field whose type changed away from `password`
- *  (a "show password" toggle), so that field stays masked. The autocomplete
- *  hint covers a field that was already shown when the recording started. */
+/** Password, OTP, and payment card fields are masked whatever the caller asks
+ *  for. rrweb sets `data-rr-is-password` on a field whose type changed away from
+ *  `password` (a "show password" toggle), so that field stays masked. The
+ *  autocomplete hints cover fields that were already shown when recording started. */
 const ALWAYS_MASKED_SELECTOR =
-  'input[type=password],[data-rr-is-password],input[autocomplete*="-password" i]';
+  'input[type=password],[data-rr-is-password],input[autocomplete*="-password" i],input[autocomplete="one-time-code" i],input[autocomplete^="cc-" i]';
 
 /** Every rrweb input-type key except `select`: masking a `<select>` also drops
  *  `option.selected`, which costs replay fidelity for no privacy gain. */

@@ -150,7 +150,8 @@ public sealed record PromptContent(
     string? SignerLine = null,
     string? IconPath = null,
     bool CanRemember = false,
-    string? AlwaysAuthenticationReason = null)
+    string? AlwaysAuthenticationReason = null,
+    string? CanonicalPathLine = null)
 {
     /// <summary>First button is always the default (Deny on every approval).</summary>
     public int DefaultButtonIndex => 0;
@@ -1209,83 +1210,113 @@ public static class OperatorPromptModel
         return DesktopIdentity.IsBuiltInPermabanned(app, platform);
     }
 
-    public static string? ScopeAuthenticationReason(string scope) => scope switch
+    public static string? ScopeAuthenticationReason(
+        string scope,
+        AppStrings? strings = null,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows)
     {
-        "native_desktop_app" => "let an AI agent open a desktop app",
-        "native_device_app" => "let an AI agent open an app on your phone",
-        "native_secret_type" => "let an AI agent fill a saved password",
-        _ => null,
-    };
+        var s = strings ?? AppStrings.EnglishFallback;
+        return scope switch
+        {
+            // Keep Windows-safe wording until source catalog replaces "del Mac" / Mac wording.
+            "native_desktop_app" => platform == DoctorFindingPlatform.Windows
+                ? "let an AI agent open a desktop app"
+                : s.Text("prompt.scope.authReason.native_desktop_app"),
+            "native_device_app" => s.Text("prompt.scope.authReason.native_device_app"),
+            "native_secret_type" => s.Text("prompt.scope.authReason.native_secret_type"),
+            _ => null,
+        };
+    }
 
-    public static string CategoryLabel(string category) => category switch
+    public static string CategoryLabel(string category, AppStrings? strings = null)
     {
-        "browser" => "a web browser",
-        "terminal" => "a terminal",
-        "script-editor" => "an automation app",
-        "password-manager" => "a password manager",
-        "system-settings" => "a system tool",
-        "installer" => "a software installer",
-        "remote-access" => "a remote access app",
-        "security" => "a security tool",
-        "file-manager" => "a file manager",
-        "unsigned" => "an unsigned app",
-        _ => "a broad-access app",
-    };
+        var s = strings ?? AppStrings.EnglishFallback;
+        return category switch
+        {
+            "browser" => s.Text("prompt.desktop.category.browser"),
+            "terminal" => s.Text("prompt.desktop.category.terminal"),
+            "script-editor" => s.Text("prompt.desktop.category.scriptEditor"),
+            "password-manager" => s.Text("prompt.desktop.category.passwordManager"),
+            "system-settings" => s.Text("prompt.desktop.category.systemTool"),
+            "installer" => s.Text("prompt.desktop.category.installer"),
+            "remote-access" => s.Text("prompt.desktop.category.remoteAccess"),
+            "security" => s.Text("prompt.desktop.category.security"),
+            "file-manager" => s.Text("prompt.desktop.category.fileManager"),
+            "unsigned" => s.Text("prompt.desktop.category.unsigned"),
+            _ => s.Text("prompt.desktop.category.unknown"),
+        };
+    }
 
-    public static string CategoryRiskLine(string category, string appName, DoctorFindingPlatform platform) => category switch
+    public static string CategoryRiskLine(
+        string category,
+        string appName,
+        DoctorFindingPlatform platform,
+        AppStrings? strings = null)
     {
-        "browser" => $"{appName} is a browser. AI can see pages and your signed-in accounts.",
-        "terminal" => $"{appName} is a terminal. AI can run commands and reach any file.",
-        "script-editor" => $"{appName} runs automations. AI can write and run scripts as you.",
-        "password-manager" => $"{appName} holds secrets. AI could see your passwords and private keys.",
-        "system-settings" => platform == DoctorFindingPlatform.Windows
-            ? $"{appName} is a system tool. AI can view activity or change Windows settings."
-            : $"{appName} is a system tool. AI can view activity or change Mac settings.",
-        "installer" => $"{appName} manages software. AI can install, update, or remove apps.",
-        "remote-access" => $"{appName} connects to other computers. AI could control those devices.",
-        "security" => platform == DoctorFindingPlatform.Windows
-            ? $"{appName} is a security tool. AI can view logs or change Windows accounts."
-            : $"{appName} is a security tool. AI can view logs or change Mac accounts.",
-        "file-manager" => $"{appName} accesses your files. AI can open, move, or delete files.",
-        "unsigned" => $"{appName} isn't signed. Only allow it if you trust where it came from.",
-        _ => $"{appName} has broad access. AI may reach data outside this app.",
-    };
+        var s = strings ?? AppStrings.EnglishFallback;
+        var appParams = new Dictionary<string, string>(StringComparer.Ordinal) { ["appName"] = appName };
+        return category switch
+        {
+            "browser" => s.Text("prompt.desktop.risk.browser", appParams),
+            "terminal" => s.Text("prompt.desktop.risk.terminal", appParams),
+            "script-editor" => s.Text("prompt.desktop.risk.scriptEditor", appParams),
+            "password-manager" => s.Text("prompt.desktop.risk.passwordManager", appParams),
+            // Keep Windows-safe wording until source catalog replaces "Mac settings".
+            "system-settings" => platform == DoctorFindingPlatform.Windows
+                ? $"{appName} is a system tool. AI can view activity or change Windows settings."
+                : $"{appName} is a system tool. AI can view activity or change Mac settings.",
+            "installer" => s.Text("prompt.desktop.risk.installer", appParams),
+            "remote-access" => s.Text("prompt.desktop.risk.remoteAccess", appParams),
+            // Keep Windows-safe wording until source catalog replaces "Mac accounts".
+            "security" => platform == DoctorFindingPlatform.Windows
+                ? $"{appName} is a security tool. AI can view logs or change Windows accounts."
+                : $"{appName} is a security tool. AI can view logs or change Mac accounts.",
+            "file-manager" => s.Text("prompt.desktop.risk.fileManager", appParams),
+            "unsigned" => s.Text("prompt.desktop.risk.unsigned", appParams),
+            _ => s.Text("prompt.desktop.risk.unknown", appParams),
+        };
+    }
 
-    private static (string Title, string Lead) ScopeWords(string scope, DoctorFindingPlatform platform) => scope switch
+    private static (string Title, string Lead) ScopeWords(string scope, DoctorFindingPlatform platform, AppStrings strings) => scope switch
     {
         "navigate_off_allowlist" => (
-            "Open a website outside your allowed sites?",
-            "An AI agent wants to visit a website that isn't on your allowed sites list."),
+            strings.Text("prompt.scope.navigate_off_allowlist.title"),
+            strings.Text("prompt.scope.navigate_off_allowlist.lead")),
         "byob_action" => (
-            "Allow an action in your browser?",
-            "An AI agent wants to act in your connected browser, where you may be signed in."),
+            strings.Text("prompt.scope.byob_action.title"),
+            strings.Text("prompt.scope.byob_action.lead")),
         "native_device_app" => (
-            "Allow an app on your phone?",
-            "An AI agent wants to open or install an app on your connected phone."),
+            strings.Text("prompt.scope.native_device_app.title"),
+            strings.Text("prompt.scope.native_device_app.lead")),
+        // Keep Windows-safe title and lead until source catalog replaces "your Mac" / "del Mac".
         "native_desktop_app" => (
-            "Allow a desktop app?",
+            platform == DoctorFindingPlatform.Windows
+                ? "Allow a desktop app?"
+                : strings.Text("prompt.scope.native_desktop_app.title"),
             platform == DoctorFindingPlatform.Windows
                 ? "An AI agent wants to use an app on your PC."
-                : "An AI agent wants to use an app on your Mac."),
+                : strings.Text("prompt.scope.native_desktop_app.lead")),
         "native_secret_type" => (
-            "Allow filling in a saved password?",
-            "An AI agent wants to type a saved password into a field. The password stays hidden."),
+            strings.Text("prompt.scope.native_secret_type.title"),
+            strings.Text("prompt.scope.native_secret_type.lead")),
         "permission" => (
-            "Allow a website permission?",
-            "A website is asking for a browser permission."),
+            strings.Text("prompt.scope.permission.title"),
+            strings.Text("prompt.scope.permission.lead")),
         "notification" => (
-            "Allow website notifications?",
-            "A website wants to show notifications."),
+            strings.Text("prompt.scope.notification.title"),
+            strings.Text("prompt.scope.notification.lead")),
         _ => (
-            "Allow this AI action?",
-            "Browxai paused this action until you choose Allow or Deny."),
+            strings.Text("prompt.scope.other.title"),
+            strings.Text("prompt.scope.other.lead")),
     };
 
-    private static string SessionLine(OperatorRequest request)
+    private static string SessionLine(OperatorRequest request, AppStrings strings)
     {
         var cleaned = SanitizeOneLine(request.Session, SessionMaxChars);
-        var label = string.IsNullOrEmpty(cleaned) ? "(none)" : cleaned;
-        return $"Agent label (unverified): \"{label}\"";
+        var label = string.IsNullOrEmpty(cleaned) ? strings.Text("prompt.generic.emptyValue") : cleaned;
+        return strings.Text(
+            "prompt.agentNameLine",
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["agentName"] = label });
     }
 
     private static string AuthPromptLine(DoctorFindingPlatform platform, AppStrings strings) =>
@@ -1356,17 +1387,39 @@ public static class OperatorPromptModel
         var signer = facts.EffectiveSigner;
         var signerLine = FormatSignerLine(signer, platform, strings);
         string? canonicalIdentityLine = null;
+        string? canonicalPathLine = null;
 
         var lines = new List<string> { body };
         if (platform == DoctorFindingPlatform.Windows)
         {
+            var parsedId = OperatorChannelProtocol.TryParseWindowsDesktopIdentity(request.App);
             var canonicalId = FormatWindowsCanonicalIdentity(request.App) ?? "(unknown)";
             canonicalIdentityLine = $"{canonicalId} ({signerLine})";
             lines.Add($"App identity: {canonicalIdentityLine}");
+
+            var rawPath = !string.IsNullOrWhiteSpace(facts.BundleOrExecutablePath)
+                ? facts.BundleOrExecutablePath
+                : parsedId?.CanonicalValue ?? request.App;
+            if (!string.IsNullOrWhiteSpace(rawPath))
+            {
+                var sanitizedPath = SanitizeOneLine(rawPath, 4096);
+                if (!string.IsNullOrEmpty(sanitizedPath))
+                {
+                    canonicalPathLine = sanitizedPath;
+                }
+            }
         }
         else
         {
             lines.Add(signerLine);
+            if (!string.IsNullOrWhiteSpace(facts.BundleOrExecutablePath))
+            {
+                var sanitizedPath = SanitizeOneLine(facts.BundleOrExecutablePath, 4096);
+                if (!string.IsNullOrEmpty(sanitizedPath))
+                {
+                    canonicalPathLine = sanitizedPath;
+                }
+            }
         }
 
         lines.Add(actionLine);
@@ -1374,7 +1427,7 @@ public static class OperatorPromptModel
         var effectiveCategory = EffectiveHighReachCategory(request, facts, platform);
         if (!string.IsNullOrEmpty(effectiveCategory))
         {
-            lines.Add(CategoryRiskLine(effectiveCategory, appName, platform));
+            lines.Add(CategoryRiskLine(effectiveCategory, appName, platform, strings));
         }
         if (signer.Kind == DesktopAppSignerKind.Unsigned)
         {
@@ -1389,7 +1442,7 @@ public static class OperatorPromptModel
             lines.Add(strings.Text("prompt.desktop.risk.backgroundInput", appParams));
         }
 
-        lines.Add(SessionLine(request));
+        lines.Add(SessionLine(request, strings));
         lines.Add(AuthPromptLine(platform, strings));
 
         var canRemember = CanOfferAlwaysAllow(
@@ -1447,7 +1500,8 @@ public static class OperatorPromptModel
             SignerLine: signerLine,
             IconPath: facts.BundleOrExecutablePath,
             CanRemember: canRemember,
-            AlwaysAuthenticationReason: alwaysAuthReason);
+            AlwaysAuthenticationReason: alwaysAuthReason,
+            CanonicalPathLine: canonicalPathLine);
     }
 
     private static PromptContent BuildGenericApprovalPrompt(
@@ -1455,38 +1509,50 @@ public static class OperatorPromptModel
         DoctorFindingPlatform platform,
         AppStrings strings)
     {
-        var (title, lead) = ScopeWords(request.Scope, platform);
+        var (title, lead) = ScopeWords(request.Scope, platform, strings);
         var needsAuth = NeedsOwnerAuthentication(request);
         var lines = new List<string> { lead, "" };
 
         if (!KnownApprovalScopes.Contains(request.Scope, StringComparer.Ordinal))
         {
-            lines.Add($"Safety check: {SanitizeOneLine(request.Scope, ToolMaxChars)}");
+            lines.Add(strings.Text(
+                "prompt.generic.checkLine",
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["check"] = SanitizeOneLine(request.Scope, ToolMaxChars) }));
         }
-        lines.Add($"Action requested: {SanitizeOneLine(request.Tool, ToolMaxChars)}");
+        lines.Add(strings.Text(
+            "prompt.generic.toolLine",
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["tool"] = SanitizeOneLine(request.Tool, ToolMaxChars) }));
 
         if (!string.IsNullOrEmpty(request.App))
         {
             var cleanApp = SanitizeOneLine(request.App, AppIdMaxChars);
-            lines.Add(string.Equals(request.Scope, "native_device_app", StringComparison.Ordinal)
-                ? $"Phone app: {cleanApp}"
-                : $"App: {cleanApp}");
+            var appLineKey = string.Equals(request.Scope, "native_device_app", StringComparison.Ordinal)
+                ? "prompt.generic.appPhoneLine"
+                : "prompt.generic.appLine";
+            lines.Add(strings.Text(
+                appLineKey,
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["appName"] = cleanApp }));
         }
 
         if (!string.IsNullOrEmpty(request.Category))
         {
-            lines.Add($"App type: {CategoryLabel(request.Category)}");
+            lines.Add(strings.Text(
+                "prompt.generic.categoryLine",
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["category"] = CategoryLabel(request.Category, strings) }));
         }
 
         var cleanSummary = SanitizeOneLine(request.Summary, SummaryMaxChars);
-        lines.Add($"Request (not verified): \"{(string.IsNullOrEmpty(cleanSummary) ? "(none)" : cleanSummary)}\"");
-        lines.Add(SessionLine(request));
+        var summaryDisplay = string.IsNullOrEmpty(cleanSummary) ? strings.Text("prompt.generic.emptyValue") : cleanSummary;
+        lines.Add(strings.Text(
+            "prompt.generic.requestLine",
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["summary"] = summaryDisplay }));
+        lines.Add(SessionLine(request, strings));
         if (request.Truncated)
         {
-            lines.Add("Some text was shortened to fit here.");
+            lines.Add(strings.Text("prompt.generic.truncated"));
         }
         lines.Add("");
-        lines.Add("Allow applies only to this one request.");
+        lines.Add(strings.Text("prompt.generic.onceOnly"));
         if (needsAuth)
         {
             lines.Add(AuthPromptLine(platform, strings));
@@ -1501,13 +1567,13 @@ public static class OperatorPromptModel
             Escape: PromptAction.Deny,
             Accessory: PromptAccessory.None,
             NeedsOwnerAuthentication: needsAuth,
-            AuthenticationReason: needsAuth ? ScopeAuthenticationReason(request.Scope) : null);
+            AuthenticationReason: needsAuth ? ScopeAuthenticationReason(request.Scope, strings, platform) : null);
     }
 
-    private static string ChoiceTitle(int index, string raw, int maxChars)
+    private static string ChoiceTitle(int index, string raw, int maxChars, AppStrings strings)
     {
         var clean = SanitizeOneLine(raw, maxChars);
-        return $"{index + 1}. {(string.IsNullOrEmpty(clean) ? "(empty)" : clean)}";
+        return $"{index + 1}. {(string.IsNullOrEmpty(clean) ? strings.Text("prompt.human.emptyChoice") : clean)}";
     }
 
     private static PromptContent BuildHumanPrompt(OperatorRequest request, AppStrings strings)
@@ -1543,7 +1609,7 @@ public static class OperatorPromptModel
                     actions = [PromptAction.Abort];
                     for (var i = 0; i < bounded.Count; i++)
                     {
-                        buttons.Add(ChoiceTitle(i, bounded[i], ChoiceButtonMaxChars));
+                        buttons.Add(ChoiceTitle(i, bounded[i], ChoiceButtonMaxChars, strings));
                         actions.Add(PromptAction.Pick(i));
                     }
                 }
@@ -1554,7 +1620,7 @@ public static class OperatorPromptModel
                     var items = new List<string>(bounded.Count);
                     for (var i = 0; i < bounded.Count; i++)
                     {
-                        items.Add(ChoiceTitle(i, bounded[i], ChoiceMaxChars));
+                        items.Add(ChoiceTitle(i, bounded[i], ChoiceMaxChars, strings));
                     }
                     accessory = PromptAccessory.FromChoices(items);
                 }
@@ -1575,28 +1641,37 @@ public static class OperatorPromptModel
 
         lines.Add("");
         var cleanPrompt = SanitizeOneLine(request.Prompt, PromptTextMaxChars);
-        lines.Add($"Message from agent (not verified): \"{(string.IsNullOrEmpty(cleanPrompt) ? "(none)" : cleanPrompt)}\"");
+        var promptDisplay = string.IsNullOrEmpty(cleanPrompt) ? strings.Text("prompt.generic.emptyValue") : cleanPrompt;
+        lines.Add(strings.Text(
+            "prompt.human.messageLine",
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["message"] = promptDisplay }));
 
         if (request.Kind == OperatorPromptKind.Choose && request.Choices.Count <= MaxChoiceButtons)
         {
-            lines.Add("Options from agent (not verified):");
+            lines.Add(strings.Text("prompt.human.choicesHeading"));
             for (var i = 0; i < request.Choices.Count; i++)
             {
-                lines.Add(ChoiceTitle(i, request.Choices[i], ChoiceMaxChars));
+                lines.Add(ChoiceTitle(i, request.Choices[i], ChoiceMaxChars, strings));
             }
         }
 
         if (request.OmittedChoices > 0)
         {
-            lines.Add(request.OmittedChoices == 1
-                ? "1 more option wasn't shown."
-                : $"{request.OmittedChoices} more options weren't shown.");
+            var omittedKey = request.OmittedChoices == 1
+                ? "prompt.human.omittedChoices.one"
+                : "prompt.human.omittedChoices.other";
+            lines.Add(strings.Text(
+                omittedKey,
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["count"] = request.OmittedChoices.ToString(CultureInfo.InvariantCulture),
+                }));
         }
 
-        lines.Add(SessionLine(request));
+        lines.Add(SessionLine(request, strings));
         if (request.Truncated)
         {
-            lines.Add("Some text was shortened to fit here.");
+            lines.Add(strings.Text("prompt.generic.truncated"));
         }
 
         return new PromptContent(
@@ -1621,8 +1696,10 @@ public static class OperatorPromptModel
         WindowsRuntimeSelfIdentity? windowsSelf = null,
         bool alwaysAllowOfferEnabled = DesktopAlwaysAllowOfferEnabled,
         bool highReachAlwaysAllowEnabled = DesktopHighReachAlwaysAllowEnabled,
-        bool inCooldown = false)
+        bool inCooldown = false,
+        AppStrings? strings = null)
     {
+        var s = strings ?? AppStrings.EnglishFallback;
         var refusal = PromptOutcome.FromAnswer(new OperatorUIAnswer(request.Refusal));
         PromptAction action;
         switch (ret.Press.Kind)
@@ -1663,17 +1740,17 @@ public static class OperatorPromptModel
                         && highReachAllowed
                         && !IsBuiltInOrSelfApp(request.App, platform, windowsSelf);
 
-                    const string fallbackReason = "let an AI agent continue";
+                    var fallbackReason = s.Text("prompt.scope.authReason.fallback");
                     if (remember)
                     {
                         var reason = content.AlwaysAuthenticationReason
                             ?? content.AuthenticationReason
-                            ?? ScopeAuthenticationReason(request.Scope)
+                            ?? ScopeAuthenticationReason(request.Scope, s, platform)
                             ?? fallbackReason;
                         return PromptOutcome.FromAuthenticate(reason, rememberAlways: true);
                     }
                     var onceReason = content.AuthenticationReason
-                        ?? ScopeAuthenticationReason(request.Scope)
+                        ?? ScopeAuthenticationReason(request.Scope, s, platform)
                         ?? fallbackReason;
                     return PromptOutcome.FromAuthenticate(onceReason, rememberAlways: false);
                 }
@@ -1708,7 +1785,12 @@ public static class OperatorPromptModel
                         OperatorAnswerValue.FromText(ret.Text)))
                     : PromptOutcome.FromAnswer(
                         new OperatorUIAnswer(OperatorDecision.Abort),
-                        $"Your answer was over {OperatorChannelProtocol.MaxInputChars} characters, so the question was cancelled."),
+                        s.Text(
+                            "prompt.human.inputTooLong",
+                            new Dictionary<string, string>(StringComparer.Ordinal)
+                            {
+                                ["max"] = OperatorChannelProtocol.MaxInputChars.ToString(CultureInfo.InvariantCulture),
+                            })),
             _ => refusal,
         };
     }
@@ -1762,33 +1844,37 @@ public static class OperatorPromptModel
 
     // --- Localized notices and passive toasts (S3) ---
 
-    public static string? AbandonNotice(OperatorPromptKind kind, OperatorAbandonCause cause)
+    public static string? AbandonNotice(
+        OperatorPromptKind kind,
+        OperatorAbandonCause cause,
+        AppStrings? strings = null)
     {
         if (cause == OperatorAbandonCause.Shutdown)
         {
             return null;
         }
+        var s = strings ?? AppStrings.EnglishFallback;
         if (kind == OperatorPromptKind.Approval)
         {
             return cause switch
             {
                 OperatorAbandonCause.DaemonTimeout or OperatorAbandonCause.ServerTimeout =>
-                    "An approval prompt timed out and was denied.",
+                    s.Text("prompt.abandon.expired"),
                 OperatorAbandonCause.Cancelled =>
-                    "An approval prompt was cancelled by the agent.",
+                    s.Text("prompt.abandon.cancelled"),
                 OperatorAbandonCause.Disconnected =>
-                    "An approval prompt closed because Browxai disconnected.",
+                    s.Text("prompt.abandon.disconnected"),
                 _ => null,
             };
         }
         return cause switch
         {
             OperatorAbandonCause.DaemonTimeout or OperatorAbandonCause.ServerTimeout =>
-                "An agent's question timed out before it was answered.",
+                s.Text("prompt.human.abandon.expired"),
             OperatorAbandonCause.Cancelled =>
-                "An agent cancelled its question.",
+                s.Text("prompt.human.abandon.cancelled"),
             OperatorAbandonCause.Disconnected =>
-                "An agent's question closed because Browxai disconnected.",
+                s.Text("prompt.human.abandon.disconnected"),
             _ => null,
         };
     }
@@ -1796,31 +1882,46 @@ public static class OperatorPromptModel
     public static string? AuthenticationNotice(
         OperatorRequest request,
         OwnerAuthenticationResult result,
-        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows)
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows,
+        AppStrings? strings = null)
     {
         if (result == OwnerAuthenticationResult.Authenticated)
         {
             return null;
         }
-        var noun = IsDesktopApprovalShowable(request, platform)
-            ? (VerbOf(request) == ApprovalVerb.Launch ? "app launch" : "app access")
-            : "request";
+        var s = strings ?? AppStrings.EnglishFallback;
+        var nounKey = IsDesktopApprovalShowable(request, platform)
+            ? (VerbOf(request) == ApprovalVerb.Launch ? "prompt.auth.noun.launch" : "prompt.auth.noun.open")
+            : "prompt.auth.noun.request";
+        var noun = s.Text(nounKey);
+        var nounParams = new Dictionary<string, string>(StringComparer.Ordinal) { ["noun"] = noun };
         return result switch
         {
-            OwnerAuthenticationResult.Cancelled => $"You cancelled verification, so the {noun} was denied.",
-            OwnerAuthenticationResult.Failed => $"Verification failed, so the {noun} was denied.",
+            OwnerAuthenticationResult.Cancelled => s.Text("prompt.auth.cancelled", nounParams),
+            OwnerAuthenticationResult.Failed => s.Text("prompt.auth.failed", nounParams),
+            // Keep Windows-safe wording until source catalog replaces "Your Mac".
             OwnerAuthenticationResult.Unavailable => platform == DoctorFindingPlatform.Windows
-                ? $"Windows Hello and password verification are unavailable, so the {noun} was denied."
-                : $"Your Mac couldn't check Touch ID or your password, so the {noun} was denied.",
-            _ => $"Verification failed, so the {noun} was denied.",
+                ? $"Windows Hello and password verification are unavailable, so the {(IsDesktopApprovalShowable(request, platform) ? (VerbOf(request) == ApprovalVerb.Launch ? "app launch" : "app access") : "request")} was denied."
+                : s.Text("prompt.auth.unavailable", nounParams),
+            _ => s.Text("prompt.auth.failed", nounParams),
         };
     }
 
-    public static string PersistSavedNotice(string appName) =>
-        $"{SanitizeOneLine(appName, AppNameMaxChars)} was added to apps that open without asking.";
+    public static string PersistSavedNotice(string appName, AppStrings? strings = null) =>
+        (strings ?? AppStrings.EnglishFallback).Text(
+            "prompt.desktop.persistSaved",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["appName"] = SanitizeOneLine(appName, AppNameMaxChars),
+            });
 
-    public static string PersistFailedNotice(string appName) =>
-        $"Allowed {SanitizeOneLine(appName, AppNameMaxChars)} once, but couldn't save it. Next time will ask.";
+    public static string PersistFailedNotice(string appName, AppStrings? strings = null) =>
+        (strings ?? AppStrings.EnglishFallback).Text(
+            "prompt.desktop.persistFailed",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["appName"] = SanitizeOneLine(appName, AppNameMaxChars),
+            });
 
     /// <summary>
     /// Build a strictly passive Windows toast notice for an R5 high-reach saved-allow
@@ -1887,6 +1988,7 @@ public sealed class OperatorPromptFlow
     private readonly bool _asyncDesktopFacts;
     private readonly DesktopPromptCooldown _cooldown;
     private readonly Func<long>? _monotonicNowMs;
+    private readonly AppStrings _strings;
     private readonly Func<OperatorRequest, DesktopAppFacts, bool, PromptContent> _buildContent;
 
     private readonly Queue<OperatorRequest> _waiting = new();
@@ -1930,6 +2032,7 @@ public sealed class OperatorPromptFlow
         _cooldown = cooldown ?? new DesktopPromptCooldown();
         _monotonicNowMs = monotonicNowMs;
         var effectiveStrings = strings ?? AppStrings.EnglishFallback;
+        _strings = effectiveStrings;
         _buildContent = contentBuilder is not null
             ? (req, facts, inCooldown) =>
             {
@@ -2045,7 +2148,7 @@ public sealed class OperatorPromptFlow
         List<PromptUIEffect> WithNotice(OperatorPromptKind kind, params PromptUIEffect[] effects)
         {
             var list = new List<PromptUIEffect>(effects);
-            var notice = OperatorPromptModel.AbandonNotice(kind, cause);
+            var notice = OperatorPromptModel.AbandonNotice(kind, cause, _strings);
             if (notice is not null)
             {
                 list.Add(PromptUIEffect.FromNotice(notice));
@@ -2088,7 +2191,7 @@ public sealed class OperatorPromptFlow
         if (Phase == PromptFlowPhaseKind.Persisting && _activeRequest?.Id == id)
         {
             var kind = _activeRequest.Kind;
-            RecordAbandonedPersist(id, _authAppName ?? "an unnamed app");
+            RecordAbandonedPersist(id, _authAppName ?? _strings.Text("prompt.appNameFallback"));
             ResetActive();
             var effects = WithNotice(kind, PromptUIEffect.CancelPersistence(id));
             effects.AddRange(Promote());
@@ -2144,7 +2247,8 @@ public sealed class OperatorPromptFlow
                 _windowsSelf,
                 _alwaysAllowOfferEnabledProvider(),
                 _highReachAlwaysAllowEnabled,
-                inCooldown);
+                inCooldown,
+                _strings);
 
             if (outcome.Kind == PromptOutcomeKind.Authenticate)
             {
@@ -2230,7 +2334,7 @@ public sealed class OperatorPromptFlow
         {
             PromptUIEffect.FromAnswer(req.Id, new OperatorUIAnswer(OperatorDecision.Deny)),
         };
-        var notice = OperatorPromptModel.AuthenticationNotice(req, status, _platform);
+        var notice = OperatorPromptModel.AuthenticationNotice(req, status, _platform, _strings);
         if (notice is not null)
         {
             effects.Add(PromptUIEffect.FromNotice(notice));
@@ -2309,8 +2413,8 @@ public sealed class OperatorPromptFlow
                 ? OperatorRemember.Saved
                 : OperatorRemember.Failed;
             var notice = result == DesktopAlwaysAllowPersistResult.Saved
-                ? OperatorPromptModel.PersistSavedNotice(appName)
-                : OperatorPromptModel.PersistFailedNotice(appName);
+                ? OperatorPromptModel.PersistSavedNotice(appName, _strings)
+                : OperatorPromptModel.PersistFailedNotice(appName, _strings);
             var effects = new List<PromptUIEffect>
             {
                 PromptUIEffect.FromAnswer(id, new OperatorUIAnswer(OperatorDecision.Approve, Remember: remember)),
@@ -2324,7 +2428,7 @@ public sealed class OperatorPromptFlow
         {
             if (result == DesktopAlwaysAllowPersistResult.Saved)
             {
-                return [PromptUIEffect.FromNotice(OperatorPromptModel.PersistSavedNotice(lateAppName))];
+                return [PromptUIEffect.FromNotice(OperatorPromptModel.PersistSavedNotice(lateAppName, _strings))];
             }
         }
 

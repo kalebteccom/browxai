@@ -26,7 +26,7 @@ export const CONSOLE_EVENT_TYPES = ["console/message", "page/error"] as const;
 export const CONSOLE_EMPTY = "No console output or page errors in this artifact.";
 export const CONSOLE_NONE_YET = "Nothing had been logged by this point on the timeline.";
 export const CONSOLE_FILTERED =
-  "Nothing matches the filters yet. Lower the level or clear the text.";
+  "No messages match the filters by this point on the timeline. Lower the level or clear the text.";
 
 const MAX_ROWS = 400;
 
@@ -68,11 +68,13 @@ export interface ConsoleRow {
 }
 
 export function levelOf(consoleType: string): ConsoleLevel {
-  return LEVEL_BY_CONSOLE_TYPE[consoleType.toLowerCase()] ?? "log";
+  const key = consoleType.toLowerCase();
+  return Object.hasOwn(LEVEL_BY_CONSOLE_TYPE, key) ? LEVEL_BY_CONSOLE_TYPE[key]! : "log";
 }
 
 function messageRow(event: ReplayEvent): ConsoleRow {
   const type = strField(event, "type", "log");
+  const key = type.toLowerCase();
   const level = levelOf(type);
   const built: ConsoleRow = {
     key: "",
@@ -81,7 +83,7 @@ function messageRow(event: ReplayEvent): ConsoleRow {
     source: "console",
     text: rawPayload(event).text,
   };
-  if (LEVEL_BY_CONSOLE_TYPE[type.toLowerCase()] === undefined) built.rawType = type;
+  if (!Object.hasOwn(LEVEL_BY_CONSOLE_TYPE, key)) built.rawType = type;
   return built;
 }
 
@@ -162,7 +164,7 @@ export function consoleDetail(entry: ConsoleRow): DetailSection[] {
       fields: [
         { label: "Level", value: levelLabel(entry) },
         { label: "Source", value: entry.source === "page" ? "Page error" : "Console API" },
-        { label: "Time", value: entry.t, text: `${entry.t} ms` },
+        { label: "Time", value: entry.t, text: `${Math.round(entry.t).toLocaleString()} ms` },
       ],
     },
     { id: "message", title: "Message", text: entry.text, empty: "No message text recorded." },

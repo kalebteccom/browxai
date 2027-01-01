@@ -18,8 +18,8 @@ That base gives you Chromium with the system libraries it needs and a non-root
 user called `pwuser`. The tag is followed by the image's multi-arch digest, so a
 moved tag cannot change what you build. The Dockerfile then installs browxai into
 that user's home directory with `npm install --ignore-scripts`, puts the
-installed `browxai` command on `PATH`, sets four environment variables and
-declares `/workspace` as a volume.
+installed `browxai` command on `PATH`, sets four `BROWX_*` environment
+variables (plus `NODE_ENV=production`) and declares `/workspace` as a volume.
 
 ### Why the tag has to match
 
@@ -77,7 +77,7 @@ docker build --build-arg BROWXAI_VERSION=0.37.0 -t browxai-ref deploy/
 docker run --rm browxai-ref doctor
 ```
 
-The entrypoint is `npx browxai`, so anything after the image name is a browxai
+The entrypoint is `browxai`, so anything after the image name is a browxai
 subcommand. `doctor` prints one line per area and exits 0 when nothing failed.
 
 ### What the image sets
@@ -88,7 +88,7 @@ subcommand. `doctor` prints one line per area and exits 0 when nothing failed.
 | `BROWX_WORKSPACE=/workspace`   | All browxai file IO is rooted here, never in the working directory. Profiles, screenshots and downloads land in this directory.                                                                                                |
 | `BROWX_CHANNEL=chromium`       | The image has Playwright's Chromium and no Google Chrome. Without this, every session is refused with `chrome-not-installed`.                                                                                                  |
 | `BROWX_DENY_PRIVATE_NETWORK=1` | The egress guard refuses loopback, RFC 1918, CGNAT and unique-local addresses, on top of the cloud-metadata and link-local addresses it always refuses. A page cannot send the browser to the host's LAN or another container. |
-| `USER pwuser`                  | browxai and Chromium run as a non-root user. `/workspace` is created and owned by that user in the image.                                                                                                                      |
+| `USER pwuser`                  | browxai and Chromium run as a non-root user. `/workspace` is created and owned by that user with mode `0700` in the image.                                                                                                     |
 | `VOLUME ["/workspace"]`        | Mount a volume here to keep the workspace out of the container's writable layer, so you can inspect it or throw it away on its own.                                                                                            |
 
 A named volume that starts empty takes its ownership from the image, so

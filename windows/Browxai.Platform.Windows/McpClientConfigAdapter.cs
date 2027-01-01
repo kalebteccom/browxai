@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Browxai.Core;
@@ -271,7 +272,7 @@ public sealed class McpClientConfigAdapter
 
         _userProfileDir = userProfileDir ?? ResolveDefaultUserProfileDir();
         _appDataDir = appDataDir ?? ResolveDefaultAppDataDir();
-        _codexHomeDir = ResolveSafeCodexHomeDir(codexHomeDir ?? Environment.GetEnvironmentVariable("CODEX_HOME"));
+        _codexHomeDir = ResolveSafeCodexHomeDir(codexHomeDir ?? Environment.GetEnvironmentVariable("CODEX_HOME"), _appDataDir);
         _isConfigReadOnlyProvider = isConfigReadOnlyProvider;
         _fileStore = fileStore ?? WindowsMcpConfigFileStore.Default;
         _pathResolver = pathResolver ?? WindowsPathResolver.Default;
@@ -343,9 +344,17 @@ public sealed class McpClientConfigAdapter
         }
 
         var existingBytes = read.Exists ? read.Bytes : null;
-        var status = descriptor.Format == McpConfigFormat.Toml
-            ? McpClientsWindowsModel.InspectCodexTomlConfig(existingBytes, detected, expectedBridgeExePath)
-            : McpClientsWindowsModel.InspectMcpJsonConfig(existingBytes, detected, expectedBridgeExePath);
+        McpClientConfigStatus status;
+        try
+        {
+            status = descriptor.Format == McpConfigFormat.Toml
+                ? McpClientsWindowsModel.InspectCodexTomlConfig(existingBytes, detected, expectedBridgeExePath)
+                : McpClientsWindowsModel.InspectMcpJsonConfig(existingBytes, detected, expectedBridgeExePath);
+        }
+        catch (JsonException)
+        {
+            status = new McpClientConfigStatus(McpClientConfigStatusKind.Unreadable, "invalid-json");
+        }
 
         return new McpClientInspectionOutcome(
             descriptor,
@@ -418,17 +427,25 @@ public sealed class McpClientConfigAdapter
                 return McpClientWriteResult.Fail(clientId, configPath, "file-changed-concurrently");
             }
 
-            var transform = descriptor.Format == McpConfigFormat.Toml
-                ? McpClientsWindowsModel.TransformCodexTomlConfig(
-                    currentDiskBytes,
-                    operation,
-                    validatedBridgeExe,
-                    isConfigReadOnly: false)
-                : McpClientsWindowsModel.TransformMcpJsonConfig(
-                    currentDiskBytes,
-                    operation,
-                    validatedBridgeExe,
-                    isConfigReadOnly: false);
+            McpConfigTransformResult transform;
+            try
+            {
+                transform = descriptor.Format == McpConfigFormat.Toml
+                    ? McpClientsWindowsModel.TransformCodexTomlConfig(
+                        currentDiskBytes,
+                        operation,
+                        validatedBridgeExe,
+                        isConfigReadOnly: false)
+                    : McpClientsWindowsModel.TransformMcpJsonConfig(
+                        currentDiskBytes,
+                        operation,
+                        validatedBridgeExe,
+                        isConfigReadOnly: false);
+            }
+            catch (JsonException)
+            {
+                return McpClientWriteResult.Fail(clientId, configPath, "invalid-json");
+            }
 
             if (!transform.IsSuccess)
             {
@@ -515,7 +532,7 @@ public sealed class McpClientConfigAdapter
 
         // Step 2: Live NTFS reparse-free check via IWindowsPathResolver (refuses junctions, symlinks,
         // 8.3 short-name aliases, UNC escapes, and missing binaries).
-        var resolved = _pathResolver.ResolveStrictNoReparsePath(canonical, ancestorCheckDepth: 16);
+        var resolved = _pathResolver.ResolveStrictNoReparsePath(canonical, ancestorCheckDepth: 32);
         if (!resolved.Ok || string.IsNullOrEmpty(resolved.CanonicalPath))
         {
             return (null, resolved.ErrorCode ?? "reparse-point-refused");
@@ -645,10 +662,14 @@ public sealed class McpClientConfigAdapter
             Encoding.ASCII.GetBytes(actualHex));
     }
 
-    private static string? ResolveSafeCodexHomeDir(string? rawCodexHome)
+    private static string? ResolveSafeCodexHomeDir(string? rawCodexHome, string? appDataDir = null)
     {
         var validated = McpClientsWindowsModel.ValidateCodexHomePath(rawCodexHome);
         if (validated is null)
+        {
+            return null;
+        }
+        if (IsForbiddenCodexHomeSystemOrBrowxaiDir(validated, appDataDir))
         {
             return null;
         }
@@ -658,6 +679,68 @@ public sealed class McpClientConfigAdapter
         }
         return validated;
     }
+
+    private static bool IsForbiddenCodexHomeSystemOrBrowxaiDir(string canonicalCodexHome, string? appDataDir)
+    {
+        var systemRoot = OperatingSystem.IsWindows()
+            ? (WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdWindows)
+                ?? Environment.GetEnvironmentVariable("SystemRoot"))
+            : Environment.GetEnvironmentVariable("SystemRoot");
+        var programFiles = OperatingSystem.IsWindows()
+            ? (WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdProgramFiles)
+                ?? Environment.GetEnvironmentVariable("ProgramFiles"))
+            : Environment.GetEnvironmentVariable("ProgramFiles");
+        var programFilesX86 = OperatingSystem.IsWindows()
+            ? (WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdProgramFilesX86)
+                ?? Environment.GetEnvironmentVariable("ProgramFiles(x86)"))
+            : Environment.GetEnvironmentVariable("ProgramFiles(x86)");
+        var localAppData = OperatingSystem.IsWindows()
+            ? (WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdLocalAppData)
+                ?? Environment.GetEnvironmentVariable("LOCALAPPDATA"))
+            : Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        var roamingAppData = OperatingSystem.IsWindows()
+            ? (WindowsPathResolver.TryGetKnownFolderCanonicalPath(WindowsPathResolver.FolderIdRoamingAppData)
+                ?? Environment.GetEnvironmentVariable("APPDATA"))
+            : Environment.GetEnvironmentVariable("APPDATA");
+
+        if (CommandLinkModel.IsForbiddenWindowsTargetDirectory(
+                canonicalCodexHome,
+                IsWindowsDriveRooted(systemRoot) ? systemRoot : null,
+                IsWindowsDriveRooted(programFiles) ? programFiles : null,
+                tempDir: null,
+                workspaceDir: null))
+        {
+            return true;
+        }
+        if (IsWindowsDriveRooted(programFilesX86)
+            && CommandLinkModel.WithinWindowsPath(canonicalCodexHome, programFilesX86!))
+        {
+            return true;
+        }
+        if (IsWindowsDriveRooted(localAppData)
+            && CommandLinkModel.WithinWindowsPath(canonicalCodexHome, $"{localAppData!.TrimEnd('\\')}\\Browxai"))
+        {
+            return true;
+        }
+        if (IsWindowsDriveRooted(roamingAppData)
+            && CommandLinkModel.WithinWindowsPath(canonicalCodexHome, $"{roamingAppData!.TrimEnd('\\')}\\browxai"))
+        {
+            return true;
+        }
+        if (IsWindowsDriveRooted(appDataDir)
+            && CommandLinkModel.WithinWindowsPath(canonicalCodexHome, $"{appDataDir!.TrimEnd('\\')}\\browxai"))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private static bool IsWindowsDriveRooted(string? path) =>
+        !string.IsNullOrWhiteSpace(path)
+        && path.Length >= 3
+        && char.IsAsciiLetter(path[0])
+        && path[1] == ':'
+        && path[2] == '\\';
 
     private static string? ResolveDefaultUserProfileDir() =>
         OperatingSystem.IsWindows()

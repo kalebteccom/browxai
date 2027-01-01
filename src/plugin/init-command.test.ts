@@ -161,6 +161,8 @@ describe("plugin init: arguments", () => {
     [["a", "b"], /unexpected argument b/],
     [["a", "--bogus"], /unknown option --bogus/],
     [["a", "--dir"], /--dir needs a value/],
+    [["a", "--dir", "--namespace"], /cannot start with "-"/],
+    [["a", "--namespace", "-x"], /cannot start with "-"/],
     [["a", "--namespace="], /--namespace needs a value/],
   ] as const)("rejects %j", async (args, message) => {
     expect(await init(...args)).toBe(2);
@@ -457,9 +459,33 @@ describe("plugin init: Windows-hostile and shell-hostile names", () => {
     ["/tmp/a\\b", "linux", "'/tmp/a\\b'"],
     ["C:\\work\\plugin", "win32", "C:\\work\\plugin"],
     ["C:\\my work\\plugin", "win32", '"C:\\my work\\plugin"'],
+    ["C:\\%TEMP%\\plugin", "win32", "'C:\\%TEMP%\\plugin'"],
+    ["C:\\$(evil)\\plugin", "win32", "'C:\\$(evil)\\plugin'"],
+    ["C:\\it's $HOME", "win32", "'C:\\it''s $HOME'"],
   ] as const)("shellQuote(%j, %s)", (path, platform, expected) => {
     expect(shellQuote(path, platform)).toBe(expected);
   });
+
+  it("refuses CR/LF/NUL in win32 shellQuote (SC-14)", () => {
+    expect(() => shellQuote("C:\\a\nb", "win32")).toThrow(/CR, LF, or NUL/);
+    expect(() => shellQuote("C:\\a\rb", "win32")).toThrow(/CR, LF, or NUL/);
+  });
+
+  it.each(["\\\\server\\share\\plugin", "CONIN$", "CONOUT$", "dir:stream", "bad.", "bad "])(
+    "refuses Windows-unsafe --dir %j (SC-15)",
+    async (dir) => {
+      expect(await init("browxai-plugin-notes", "--dir", dir)).toBe(1);
+      expect(readdirSync(cwd)).toEqual([]);
+    },
+  );
+
+  it.each(["-bad", "~bad", "@acme/-bad", "@acme/~bad"])(
+    "refuses leading dash or tilde package name %s (SC-13)",
+    async (name) => {
+      expect(await init(name, "--namespace", "ok")).toBe(2);
+      expect(readdirSync(cwd)).toEqual([]);
+    },
+  );
 });
 
 describe("plugin init: stays offline", () => {

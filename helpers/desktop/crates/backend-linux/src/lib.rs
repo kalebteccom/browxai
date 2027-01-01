@@ -40,7 +40,7 @@ use browxai_desktop_protocol::{
 };
 
 use crate::atspi::AtSpiClient;
-use crate::proc::{is_protected_linux_system_surface, is_protected_pid, os_version};
+use crate::proc::{check_protected_pid, is_protected_linux_system_surface, os_version};
 use crate::wayland::{
     current_session_mode, LinuxSessionMode, WaylandPortalClient, ZbusPortalTransport,
 };
@@ -83,10 +83,13 @@ impl LinuxBackend {
     }
 
     /// Engage the operator Stop flag (G13), refusing further input on this helper.
+    /// Uses `try_lock` so setting Stop never blocks behind an in-flight portal
+    /// consent dialog; callers re-check `stopped` after waiting and close any
+    /// newly created session immediately.
     pub fn set_stopped(&self, stopped: bool) {
-        self.stopped.store(stopped, Ordering::SeqCst);
+        self.stopped.store(stopped, Ordering::Release);
         if stopped {
-            if let Ok(mut guard) = self.wayland.lock() {
+            if let Ok(mut guard) = self.wayland.try_lock() {
                 if let Some(client) = guard.as_mut() {
                     client.close();
                 }
@@ -95,7 +98,22 @@ impl LinuxBackend {
     }
 
     fn ensure_not_stopped(&self) -> HelperResult<()> {
-        if self.stopped.load(Ordering::SeqCst) {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(HelperError::refused(
+                DESKTOP_STOPPED_BY_OPERATOR,
+                "operator stopped desktop helper input; restart the helper to resume.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn close_wayland_if_stopped(&self) -> HelperResult<()> {
+        if self.stopped.load(Ordering::Acquire) {
+            if let Ok(mut guard) = self.wayland.lock() {
+                if let Some(client) = guard.as_mut() {
+                    client.close();
+                }
+            }
             return Err(HelperError::refused(
                 DESKTOP_STOPPED_BY_OPERATOR,
                 "operator stopped desktop helper input; restart the helper to resume.",
@@ -113,7 +131,11 @@ impl LinuxBackend {
         if guard.is_none() {
             *guard = Some(X11Client::connect()?);
         }
-        f(guard.as_ref().unwrap())
+        let res = f(guard.as_ref().unwrap());
+        if guard.as_ref().is_some_and(X11Client::is_broken) {
+            *guard = None;
+        }
+        res
     }
 
     fn with_atspi<T>(&self, f: impl FnOnce(&AtSpiClient) -> HelperResult<T>) -> HelperResult<T> {
@@ -121,7 +143,11 @@ impl LinuxBackend {
         if guard.is_none() {
             *guard = Some(AtSpiClient::connect()?);
         }
-        f(guard.as_ref().unwrap())
+        let res = f(guard.as_ref().unwrap());
+        if guard.as_ref().is_some_and(AtSpiClient::is_broken) {
+            *guard = None;
+        }
+        res
     }
 
     fn with_wayland<T>(
@@ -136,17 +162,19 @@ impl LinuxBackend {
         f(guard.as_mut().unwrap())
     }
 
-    fn windows_for_tree(&self, pid: u32) -> Vec<DesktopWindow> {
+    fn windows_for_tree(&self, pid: u32) -> HelperResult<Vec<DesktopWindow>> {
         if self.is_wayland() {
-            Vec::new()
+            Ok(Vec::new())
         } else {
             self.with_x11(|x| x.windows_for_pid(pid))
-                .unwrap_or_default()
         }
     }
 
     fn ensure_wayland_session(&self) -> HelperResult<bool> {
-        self.with_wayland(|w| w.ensure_session())
+        self.ensure_not_stopped()?;
+        let created = self.with_wayland(|w| w.ensure_session())?;
+        self.close_wayland_if_stopped()?;
+        Ok(created)
     }
 
     fn enforce_human_first(&self) -> HelperResult<()> {
@@ -162,16 +190,22 @@ impl LinuxBackend {
         target_pid: u32,
         fg: &DesktopForeground,
     ) -> HelperResult<()> {
+        if target_pid == 0 {
+            return Err(HelperError::refused(
+                DESKTOP_APP_HIGH_REACH,
+                "refusing input with invalid target pid 0 (G9).",
+            ));
+        }
         if fg
             .identity
             .as_deref()
             .is_some_and(is_protected_linux_system_surface)
-            || is_protected_pid(fg.pid)
-            || is_protected_pid(target_pid)
+            || is_protected_or_unreadable_pid(fg.pid)
+            || is_protected_or_unreadable_pid(target_pid)
         {
             return Err(HelperError::refused(
                 DESKTOP_APP_HIGH_REACH,
-                "refusing input on a protected Linux system or portal surface (G9).",
+                "refusing input on a protected or unreadable Linux system or portal surface (G9).",
             ));
         }
         Ok(())
@@ -199,7 +233,7 @@ impl LinuxBackend {
     }
 
     fn enforce_not_secure_focus(&self, target: &DesktopInputTarget) -> HelperResult<()> {
-        let wins = self.windows_for_tree(target.pid);
+        let wins = self.windows_for_tree(target.pid)?;
         let is_secure =
             self.with_atspi(|a| a.focused_node_is_secure(target.pid, &target.window_id, &wins))?;
         if is_secure {
@@ -207,6 +241,12 @@ impl LinuxBackend {
         }
         Ok(())
     }
+}
+
+fn is_protected_or_unreadable_pid(pid: u32) -> bool {
+    // Fail closed on every unreadable /proc/<pid>/exe error, including
+    // NotFound (e.g. hidepid=1/2 or raced exit).
+    check_protected_pid(pid).unwrap_or(true)
 }
 
 impl DesktopBackend for LinuxBackend {
@@ -223,7 +263,7 @@ impl DesktopBackend for LinuxBackend {
             platform: DesktopPlatform::Linux,
             os_version: os_version(),
             permissions: DesktopPermissions::NOT_APPLICABLE,
-            stopped: self.stopped.load(Ordering::SeqCst),
+            stopped: self.stopped.load(Ordering::Acquire),
         })
     }
 
@@ -276,7 +316,7 @@ impl DesktopBackend for LinuxBackend {
         window_id: &str,
         budget: &DesktopTreeBudget,
     ) -> HelperResult<DesktopTree> {
-        let wins = self.windows_for_tree(pid);
+        let wins = self.windows_for_tree(pid)?;
         self.with_atspi(|a| a.tree(pid, window_id, budget, &wins))
     }
 
@@ -284,8 +324,7 @@ impl DesktopBackend for LinuxBackend {
         let wins = if self.is_wayland() {
             self.with_atspi(|a| a.windows_for_pid(query.pid))?
         } else {
-            self.with_x11(|x| x.windows_for_pid(query.pid))
-                .unwrap_or_default()
+            self.with_x11(|x| x.windows_for_pid(query.pid))?
         };
         self.with_atspi(|a| a.find(query, &wins))
     }
@@ -296,7 +335,7 @@ impl DesktopBackend for LinuxBackend {
             window_id: path.window_id.clone(),
         };
         self.enforce_human_and_foreground(&target)?;
-        let wins = self.windows_for_tree(path.pid);
+        let wins = self.windows_for_tree(path.pid)?;
         self.with_atspi(|a| a.act(path, action, &wins))
     }
 
@@ -306,7 +345,7 @@ impl DesktopBackend for LinuxBackend {
             window_id: path.window_id.clone(),
         };
         self.enforce_human_and_foreground(&target)?;
-        let wins = self.windows_for_tree(path.pid);
+        let wins = self.windows_for_tree(path.pid)?;
         self.with_atspi(|a| a.set_value(path, text, &wins))
     }
 
@@ -413,7 +452,10 @@ impl DesktopBackend for LinuxBackend {
         self.ensure_not_stopped()?;
         if self.is_wayland() {
             self.with_atspi(|a| a.verify_wayland_window_for_capture(window_id))?;
-            self.with_wayland(|w| w.capture_window_png())
+            self.ensure_not_stopped()?;
+            let res = self.with_wayland(|w| w.capture_window_png());
+            self.close_wayland_if_stopped()?;
+            res
         } else {
             self.with_x11(|x| x.capture_window(window_id))
         }
@@ -470,23 +512,48 @@ mod tests {
             },
             1500,
         );
+        let self_pid = std::process::id();
         let fg = DesktopForeground {
-            pid: 999_999,
+            pid: self_pid,
             identity: Some("exe:/usr/bin/swaylock".into()),
             focused_window_id: Some("atspi:/lock".into()),
         };
         let err = backend
-            .enforce_not_protected_surface(999_999, &fg)
+            .enforce_not_protected_surface(self_pid, &fg)
             .unwrap_err();
         assert_eq!(err.code, DESKTOP_APP_HIGH_REACH);
 
         let safe_fg = DesktopForeground {
+            pid: self_pid,
+            identity: Some("exe:/usr/bin/gedit".into()),
+            focused_window_id: Some("atspi:/doc".into()),
+        };
+        let err = backend
+            .enforce_not_protected_surface(0, &safe_fg)
+            .unwrap_err();
+        assert_eq!(err.code, DESKTOP_APP_HIGH_REACH);
+
+        // Synthetic/unreadable PID fails closed (e.g. hidepid=1/2 or exited process).
+        let unreadable_fg = DesktopForeground {
             pid: 999_999,
             identity: Some("exe:/usr/bin/gedit".into()),
             focused_window_id: Some("atspi:/doc".into()),
         };
-        backend
+        let err = backend
+            .enforce_not_protected_surface(999_999, &unreadable_fg)
+            .unwrap_err();
+        assert_eq!(err.code, DESKTOP_APP_HIGH_REACH);
+        let err = backend
             .enforce_not_protected_surface(999_999, &safe_fg)
+            .unwrap_err();
+        assert_eq!(err.code, DESKTOP_APP_HIGH_REACH);
+        let err = backend
+            .enforce_not_protected_surface(self_pid, &unreadable_fg)
+            .unwrap_err();
+        assert_eq!(err.code, DESKTOP_APP_HIGH_REACH);
+
+        backend
+            .enforce_not_protected_surface(self_pid, &safe_fg)
             .unwrap();
     }
 }

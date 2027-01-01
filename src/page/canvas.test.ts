@@ -171,6 +171,21 @@ describe("validateGestureChain (caps, floors, refusals)", () => {
     },
     { name: "move/down/up without coords", steps: [{ kind: "down" as const }], code: undefined },
     {
+      name: "non-finite pointer coords",
+      steps: [{ kind: "move" as const, x: Number.NaN, y: 1 }],
+      code: "bad-step",
+    },
+    {
+      name: "non-finite wait ms",
+      steps: [{ kind: "wait" as const, ms: Number.NaN }],
+      code: "bad-step",
+    },
+    {
+      name: "non-finite wheel delta",
+      steps: [{ kind: "wheel" as const, deltaX: Number.POSITIVE_INFINITY, deltaY: 0 }],
+      code: "bad-step",
+    },
+    {
       name: "an unknown kind",
       steps: [{ kind: "teleport" as unknown as "down" }],
       code: undefined,
@@ -187,6 +202,12 @@ describe("validateGestureChain (caps, floors, refusals)", () => {
       steps: [{ kind: "move" as const, x: 1, y: 1, ms: 1 }],
       ms: GESTURE_CHAIN_MIN_MOVE_MS,
       warn: /floored/,
+    },
+    {
+      name: "clamps a too-long move ms with a warning",
+      steps: [{ kind: "move" as const, x: 1, y: 1, ms: 60_000 }],
+      ms: GESTURE_CHAIN_MAX_WAIT_MS,
+      warn: /clamped/,
     },
     {
       name: "clamps a too-long wait ms with a warning",

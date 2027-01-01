@@ -279,7 +279,11 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
         {
             effects = _machine.Answer(requestId, answer);
         }
-        await ExecuteEffectsAsync(effects, ct).ConfigureAwait(false);
+        var shouldClose = await ExecuteEffectsAsync(effects, ct).ConfigureAwait(false);
+        if (shouldClose)
+        {
+            DisconnectAndClosePipe();
+        }
     }
 
     public bool DesktopListsOutOfSync
@@ -682,7 +686,11 @@ public sealed class OperatorPipeServer : IOperatorDesktopListsSender, IAsyncDisp
                         }
                         if (pending is not null)
                         {
-                            await SendDesktopListsAsync(pending, ct).ConfigureAwait(false);
+                            var sent = await SendDesktopListsAsync(pending, ct).ConfigureAwait(false);
+                            if (!sent)
+                            {
+                                return true;
+                            }
                         }
                         Ready?.Invoke();
                     }

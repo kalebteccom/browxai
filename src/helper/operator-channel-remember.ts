@@ -8,6 +8,7 @@ import { CLASS_LIMIT, MAX_PENDING, SESSION_LIMIT, type PromptClass } from "./ope
 import {
   OPERATOR_DOWNGRADED,
   checkAnswer,
+  isInvalidRemember,
   type AnswerRules,
   type OperatorDecision,
   type OperatorGrant,
@@ -96,7 +97,7 @@ export function handleOperatorAnswer(
     send({ type: "error", id, code: check.code });
     // RFC 0025 section 3.6: an invalid `remember` field is treated as a deny
     // immediately so the prompt does not hang waiting for timeout.
-    if (frame.remember !== undefined && p.rules.answers.includes("deny")) {
+    if (isInvalidRemember(p.rules, frame) && p.rules.answers.includes("deny")) {
       send({ type: "resolved", id, outcome: "denied", by: "browxai" });
       p.settle({ answer: { decision: "deny" } });
     }

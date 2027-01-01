@@ -30,7 +30,7 @@ cask "browxai" do
   binary "#{appdir}/Browxai.app/Contents/Resources/bin/browxai-cloud" # helper-only
 
   uninstall launchctl: "com.kalebtec.browxai.agent",
-            quit:      "com.kalebtec.browxai"
+            quit:      ["com.kalebtec.browxai", "com.kalebtec.browxai.desktop-helper"]
 
   # The workspace (~/.browxai: profiles, saved logins, replay archives) is user data and stays.
   zap trash: [

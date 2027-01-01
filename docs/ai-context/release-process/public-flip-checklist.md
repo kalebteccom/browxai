@@ -11,8 +11,6 @@ Cross-references used throughout, worth keeping open on a second screen next to 
 - Branch ruleset config: [`branch-protection.md`](./branch-protection.md)
 - Release-cutting steps: [`../../../RELEASING.md`](../../../RELEASING.md)
 - Vuln reporting channel: [`../../../SECURITY.md`](../../../SECURITY.md)
-- Universal OSS security baseline (canonical lives in the portfolio repo
-  under `projects/oss-security/guidelines/universal-baseline.md`)
 
 ---
 
@@ -104,7 +102,7 @@ Cross-references used throughout, worth keeping open on a second screen next to 
 - [ ] Verify each of the 5 packages published successfully via
       `npm view <name>` (look for the bumped version under `dist-tags.latest`)
 
-Full release ritual + Changesets handling for plugins:
+Full release ritual and independent plugin versioning (manual bumps; no Changesets automation):
 [`RELEASING.md`](../../../RELEASING.md).
 
 ## 6. Post-publish hardening
@@ -117,8 +115,8 @@ Full release ritual + Changesets handling for plugins:
 - [ ] Verify provenance attestation for each:
       `npm view <name> --json | jq .dist.attestations`
 - [ ] Verify the Sigstore transparency log shows the publish event
-- [ ] (Optional) trigger the typosquat-claims workflow per
-      `projects/oss-security/typosquat-pre-claims.md` in the portfolio repo
+- [ ] (Optional) pre-claim defensive typosquat package names and deprecate
+      them immediately after publishing
 
 ## 7. Adopter readiness
 
@@ -148,11 +146,10 @@ If the public flip surfaces a leak:
       the window is permanently exposed: git history, CI logs, and the
       dependency graph were all public)
 - [ ] Audit what was exposed during the public window
-- [ ] Document the incident in `projects/oss-security/incident-log.md`
-      (portfolio repo)
+- [ ] Record the incident timeline, exposure scope, and remediation notes
 
 On a branch rule emergency override: there isn't one. No admin bypass exists
-on the `main` or `release/*` rulesets (universal-baseline rule 26), and that
+on the `main` or `release/*` rulesets, and that
 is the whole point of the ruleset. If a rule genuinely has to change during
 an incident, it changes the same way it changes on any other day, through a
 PR and a ruleset edit that leaves an audit trail.

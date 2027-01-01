@@ -230,7 +230,7 @@ Adding a new harness: place a pointer file in the harness's discovery location, 
 Repository-bundled expert agent definitions live in three mirrored locations:
 
 - `.claude/agents/<name>.md`: Claude Code subagent registry.
-- `.codex/agents/<name>.md`: Codex agent registry (format under iteration; see directory README).
+- `.codex/agents/<name>.toml`: Codex agent registry.
 - `.agents/skills/<name>.md`: cross-harness source of truth for non-harness-specific role logic.
 
 Current agents: `tool-author`, `plugin-author`, `keystone-writer`, `capability-gate-auditor`, `security-reviewer`, `docs-impact-auditor`, `release-engineer`, `tracker-id-auditor`, `architecture-fitness-auditor`.

@@ -119,11 +119,20 @@ function fail(where: string, why: string): never {
   throw new Invalid(`${where}: ${why}`);
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  const proto = Reflect.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+function ownValue(o: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(o, key) ? o[key] : undefined;
+}
+
 function objectAt(v: unknown, where: string, keys: readonly string[]): Record<string, unknown> {
-  if (v === null || typeof v !== "object" || Array.isArray(v)) fail(where, "is not an object");
-  const o = v as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (!keys.includes(k)) fail(where, `has an unknown field "${k}"`);
-  return o;
+  if (!isPlainObject(v)) fail(where, "is not an object");
+  for (const k of Object.keys(v)) if (!keys.includes(k)) fail(where, `has an unknown field "${k}"`);
+  return v;
 }
 
 function oneOf<T extends string>(v: unknown, allowed: readonly T[], where: string): T {
@@ -134,30 +143,33 @@ function oneOf<T extends string>(v: unknown, allowed: readonly T[], where: strin
 
 function stampAt(v: unknown, where: string, extra: readonly string[] = []): Stamp {
   const o = objectAt(v, where, ["by", "at", ...extra]);
-  const by = oneOf(o.by, SETUP_WRITERS, `${where}.by`);
-  if (!isSetupStamp(o.at)) fail(`${where}.at`, "is not a UTC time like 2026-12-06T10:02:11Z");
-  return { by, at: o.at };
+  const by = oneOf(ownValue(o, "by"), SETUP_WRITERS, `${where}.by`);
+  const at = ownValue(o, "at");
+  if (!isSetupStamp(at)) fail(`${where}.at`, "is not a UTC time like 2026-12-06T10:02:11Z");
+  return { by, at };
 }
 
 function draftAt(v: unknown, where: string): SetupDraft {
   const o = objectAt(v, where, ["step", "selectedClients", "deviceKind", "desktopApps"]);
-  const step = oneOf(o.step, SETUP_STEP_IDS, `${where}.step`);
+  const step = oneOf(ownValue(o, "step"), SETUP_STEP_IDS, `${where}.step`);
   const draft: { -readonly [K in keyof SetupDraft]: SetupDraft[K] } = { step };
-  if (o.selectedClients !== undefined) {
-    const list = o.selectedClients;
+  const list = ownValue(o, "selectedClients");
+  if (list !== undefined) {
     if (!Array.isArray(list) || list.length > MAX_DRAFT_CLIENTS)
       fail(`${where}.selectedClients`, `is not a list of at most ${MAX_DRAFT_CLIENTS} client ids`);
     for (const id of list)
       if (typeof id !== "string" || !CLIENT_ID.test(id))
         fail(`${where}.selectedClients`, "holds something that is not a client id");
     if (new Set(list).size !== list.length) fail(`${where}.selectedClients`, "repeats an id");
-    draft.selectedClients = list as string[];
+    draft.selectedClients = [...(list as string[])];
   }
-  if (o.deviceKind !== undefined)
-    draft.deviceKind = oneOf(o.deviceKind, DEVICE_KINDS, `${where}.deviceKind`);
-  if (o.desktopApps !== undefined) {
-    if (typeof o.desktopApps !== "boolean") fail(`${where}.desktopApps`, "is not true or false");
-    draft.desktopApps = o.desktopApps;
+  const deviceKind = ownValue(o, "deviceKind");
+  if (deviceKind !== undefined)
+    draft.deviceKind = oneOf(deviceKind, DEVICE_KINDS, `${where}.deviceKind`);
+  const desktopApps = ownValue(o, "desktopApps");
+  if (desktopApps !== undefined) {
+    if (typeof desktopApps !== "boolean") fail(`${where}.desktopApps`, "is not true or false");
+    draft.desktopApps = desktopApps;
   }
   return draft;
 }
@@ -165,11 +177,12 @@ function draftAt(v: unknown, where: string): SetupDraft {
 function consentAt(v: unknown): ConsentField {
   const stamp = stampAt(v, "consent", ["defaultsVersion", "desktopApps"]);
   const o = v as Record<string, unknown>;
-  const dv = o.defaultsVersion;
+  const dv = ownValue(o, "defaultsVersion");
   if (typeof dv !== "number" || !Number.isSafeInteger(dv) || dv < 1)
     fail("consent.defaultsVersion", "is not a whole number of 1 or more");
-  if (typeof o.desktopApps !== "boolean") fail("consent.desktopApps", "is not true or false");
-  return { defaultsVersion: dv, desktopApps: o.desktopApps, ...stamp };
+  const desktopApps = ownValue(o, "desktopApps");
+  if (typeof desktopApps !== "boolean") fail("consent.desktopApps", "is not true or false");
+  return { defaultsVersion: dv, desktopApps, ...stamp };
 }
 
 function keyedAt<K extends string, V>(
@@ -180,35 +193,44 @@ function keyedAt<K extends string, V>(
 ): Partial<Record<K, V>> {
   const o = objectAt(v, where, keys);
   const out: Partial<Record<K, V>> = {};
-  for (const k of keys) if (o[k] !== undefined) out[k] = each(o[k], `${where}.${k}`);
+  for (const k of keys) {
+    const val = ownValue(o, k);
+    if (val !== undefined) out[k] = each(val, `${where}.${k}`);
+  }
   return out;
 }
 
 function recordAt(o: Record<string, unknown>): SetupRecord {
   const r: { -readonly [K in keyof SetupRecord]: SetupRecord[K] } = { version: 1 };
-  if (o.deviceKind !== undefined) {
-    const s = stampAt(o.deviceKind, "deviceKind", ["value"]);
+  const deviceKind = ownValue(o, "deviceKind");
+  if (deviceKind !== undefined) {
+    const s = stampAt(deviceKind, "deviceKind", ["value"]);
     const value = oneOf(
-      (o.deviceKind as Record<string, unknown>).value,
+      ownValue(deviceKind as Record<string, unknown>, "value"),
       DEVICE_KINDS,
       "deviceKind.value",
     );
     r.deviceKind = { value, ...s };
   }
-  if (o.language !== undefined) {
-    const s = stampAt(o.language, "language", ["value"]);
+  const language = ownValue(o, "language");
+  if (language !== undefined) {
+    const s = stampAt(language, "language", ["value"]);
     const value = oneOf(
-      (o.language as Record<string, unknown>).value,
+      ownValue(language as Record<string, unknown>, "value"),
       SETUP_LANGUAGES,
       "language.value",
     );
     r.language = { value, ...s };
   }
-  if (o.consent !== undefined) r.consent = consentAt(o.consent);
-  if (o.skipped !== undefined)
-    r.skipped = keyedAt(o.skipped, "skipped", SETUP_STEP_IDS, (x, at) => stampAt(x, at));
-  if (o.completedOnce !== undefined) r.completedOnce = stampAt(o.completedOnce, "completedOnce");
-  if (o.drafts !== undefined) r.drafts = keyedAt(o.drafts, "drafts", SETUP_SURFACES, draftAt);
+  const consent = ownValue(o, "consent");
+  if (consent !== undefined) r.consent = consentAt(consent);
+  const skipped = ownValue(o, "skipped");
+  if (skipped !== undefined)
+    r.skipped = keyedAt(skipped, "skipped", SETUP_STEP_IDS, (x, at) => stampAt(x, at));
+  const completedOnce = ownValue(o, "completedOnce");
+  if (completedOnce !== undefined) r.completedOnce = stampAt(completedOnce, "completedOnce");
+  const drafts = ownValue(o, "drafts");
+  if (drafts !== undefined) r.drafts = keyedAt(drafts, "drafts", SETUP_SURFACES, draftAt);
   return r;
 }
 
@@ -229,9 +251,8 @@ const TOP_KEYS = [
  */
 export function checkSetupRecord(raw: unknown): SetupRecordCheck {
   try {
-    if (raw === null || typeof raw !== "object" || Array.isArray(raw))
-      fail("record", "is not an object");
-    const version = (raw as Record<string, unknown>).version;
+    if (!isPlainObject(raw)) fail("record", "is not an object");
+    const version = ownValue(raw, "version");
     if (
       typeof version === "number" &&
       Number.isSafeInteger(version) &&

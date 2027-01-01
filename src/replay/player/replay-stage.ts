@@ -17,6 +17,7 @@ import type { ReplayEvent } from "../schema.js";
  *  crosses as plain JSON and the player never imports rrweb's types. */
 const RRWEB_META = 4;
 const RRWEB_FULL_SNAPSHOT = 2;
+const RRWEB_INCREMENTAL = 3;
 
 export interface RrwebMeta {
   startTime: number;
@@ -72,22 +73,215 @@ export function isPlayable(payloads: readonly RrwebPayload[]): boolean {
  *  Content-Security-Policy directive covers the first two. */
 const HOST_HINTS = new Set(["preconnect", "dns-prefetch", "prefetch", "prerender"]);
 
-/** Take the connection hints out of every `rel` in a payload, in place: a full
- *  snapshot, a node added later, or a later change to the attribute. The page
- *  that was recorded chose these hosts, and opening its replay must not contact
- *  them. rrweb puts any non-boolean value through `toString`, so this does too. */
-export function dropHostHints(payload: unknown): void {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const isValidFullSnapshot = (p: unknown): boolean =>
+  isRecord(p) &&
+  p.type === RRWEB_FULL_SNAPSHOT &&
+  typeof p.timestamp === "number" &&
+  Number.isFinite(p.timestamp) &&
+  isRecord(p.data) &&
+  isRecord(p.data.node) &&
+  p.data.node.type === 0 &&
+  Array.isArray(p.data.node.childNodes);
+
+function trimAsciiControls(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) <= 0x20) start++;
+  while (end > start && value.charCodeAt(end - 1) <= 0x20) end--;
+  return value.slice(start, end);
+}
+
+function normalizedNodeId(id: unknown): string | undefined {
+  if (typeof id === "number" || typeof id === "string" || typeof id === "boolean") {
+    return String(id);
+  }
+  if (id === null) return "\0null";
+  if (id === undefined) return "\0undef";
+  return undefined;
+}
+
+interface EpochIds {
+  frameIds: Set<string>;
+  baseIds: Set<string>;
+  metaHttpEquivIds: Set<string>;
+}
+
+function createEpochIds(): EpochIds {
+  return { frameIds: new Set(), baseIds: new Set(), metaHttpEquivIds: new Set() };
+}
+
+const POSITION_SOURCES = new Set<unknown>([1, 6, 12]);
+
+function hasUnsafeMouseMove(payload: RrwebPayload): boolean {
+  const data = (payload as { data?: unknown }).data;
+  if (payload.type !== RRWEB_INCREMENTAL || !isRecord(data)) return false;
+  if (!POSITION_SOURCES.has(data.source)) return false;
+  if (!Array.isArray(data.positions) || data.positions.length === 0) return true;
+  for (const pos of data.positions) {
+    if (
+      !isRecord(pos) ||
+      typeof pos.timeOffset !== "number" ||
+      !Number.isFinite(pos.timeOffset) ||
+      pos.timeOffset > 0
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasSubDocAdd(payload: unknown): boolean {
   const stack: unknown[] = [payload];
   // bound: each value of the parsed payload is pushed once, and JSON has no cycles.
   while (stack.length > 0) {
     const value = stack.pop();
     if (typeof value !== "object" || value === null) continue;
+    if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i--) stack.push(value[i]);
+      continue;
+    }
     const record = value as Record<string, unknown>;
-    for (const [key, child] of Object.entries(record)) {
-      if (key.toLowerCase() !== "rel" || child === null) stack.push(child);
-      else record[key] = withoutHostHints(child);
+    if (
+      Array.isArray(record.adds) &&
+      record.adds.some((entry) => isRecord(entry) && isRecord(entry.node) && entry.node.type === 0)
+    ) {
+      return true;
+    }
+    for (const child of Object.values(record)) stack.push(child);
+  }
+  return false;
+}
+
+function canResetEpochs(ordered: readonly RrwebPayload[]): boolean {
+  let pendingMeta = false;
+  let seenFirstSnapshot = false;
+  let prevTimestamp: number | undefined;
+  for (const payload of ordered) {
+    const ts = payload.timestamp;
+    if (typeof ts !== "number" || !Number.isFinite(ts)) return false;
+    if (payload.type === RRWEB_META) {
+      pendingMeta = true;
+    } else if (isValidFullSnapshot(payload)) {
+      if (seenFirstSnapshot && prevTimestamp !== undefined && ts <= prevTimestamp) return false;
+      seenFirstSnapshot = true;
+      pendingMeta = false;
+    } else if (pendingMeta) {
+      return false;
+    }
+    if (hasUnsafeMouseMove(payload)) return false;
+    if (!isValidFullSnapshot(payload) && hasSubDocAdd(payload)) return false;
+    prevTimestamp = ts;
+  }
+  return true;
+}
+
+function isAllowedFrameSrc(value: unknown): boolean {
+  if (value === null || value === undefined || value === true) return true;
+  if (typeof value !== "string") return false;
+  const trimmed = trimAsciiControls(value).toLowerCase();
+  return trimmed === "" || trimmed === "about:blank";
+}
+
+function sanitizeNodeAttributes(
+  attrs: Record<string, unknown>,
+  isFrame: boolean,
+  isBase: boolean,
+  forceStripMetaContent: boolean,
+): void {
+  const keys = Object.keys(attrs);
+  const hasHttpEquiv = keys.some((k) => k.toLowerCase() === "http-equiv");
+  for (const key of keys) {
+    const lower = key.toLowerCase();
+    if (lower === "rel" && attrs[key] !== null) {
+      attrs[key] = withoutHostHints(attrs[key]);
+    } else if (lower === "http-equiv") {
+      delete attrs[key];
+    } else if (lower === "content" && (hasHttpEquiv || forceStripMetaContent)) {
+      delete attrs[key];
+    } else if (lower === "srcdoc") {
+      delete attrs[key];
+    } else if (isBase && lower === "href") {
+      delete attrs[key];
+    } else if (isFrame && lower === "src" && !isAllowedFrameSrc(attrs[key])) {
+      delete attrs[key];
     }
   }
+}
+
+function sanitizeDomPayload(payload: unknown, ids: EpochIds, sanitize: boolean): void {
+  const stack: Array<{ value: unknown; inAttrMutation: boolean }> = [
+    { value: payload, inAttrMutation: false },
+  ];
+  // bound: each value of the parsed payload is pushed once, and JSON has no cycles.
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (!item) continue;
+    const { value, inAttrMutation } = item;
+    if (typeof value !== "object" || value === null) continue;
+    if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i--) {
+        stack.push({ value: value[i], inAttrMutation });
+      }
+      continue;
+    }
+    const record = value as Record<string, unknown>;
+    const rawTag =
+      !inAttrMutation && typeof record.tagName === "string"
+        ? record.tagName.toLowerCase()
+        : undefined;
+    const rawId = normalizedNodeId(record.id);
+    if (!inAttrMutation && rawId !== undefined) {
+      if (rawTag === "iframe" || rawTag === "frame") ids.frameIds.add(rawId);
+      if (rawTag === "base") ids.baseIds.add(rawId);
+    }
+    const isFrame =
+      rawTag === "iframe" || rawTag === "frame" || (rawId !== undefined && ids.frameIds.has(rawId));
+    const isBase = rawTag === "base" || (rawId !== undefined && ids.baseIds.has(rawId));
+
+    if (isRecord(record.attributes)) {
+      const hasHttpEquiv = Object.keys(record.attributes).some(
+        (k) => k.toLowerCase() === "http-equiv",
+      );
+      if (sanitize) {
+        const stripMetaContent = rawId !== undefined && ids.metaHttpEquivIds.has(rawId);
+        sanitizeNodeAttributes(record.attributes, isFrame, isBase, stripMetaContent);
+      }
+      if (hasHttpEquiv && rawId !== undefined) ids.metaHttpEquivIds.add(rawId);
+    }
+
+    const entries = Object.entries(record);
+    // Push any `attributes` array first so sibling `node`/`adds` are visited before it
+    // on the LIFO stack regardless of JSON key order.
+    if (Array.isArray(record.attributes)) {
+      stack.push({ value: record.attributes, inAttrMutation: true });
+    }
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const [key, child] = entries[i] as [string, unknown];
+      if (key === "attributes" && (isRecord(child) || Array.isArray(child))) continue;
+      if (key.toLowerCase() !== "rel" || child === null) {
+        stack.push({ value: child, inAttrMutation });
+      } else if (sanitize) {
+        record[key] = withoutHostHints(child);
+      }
+    }
+  }
+}
+
+/** Take the connection hints and active egress vectors out of a payload, in
+ *  place: a full snapshot, a node added later, or a later change to the
+ *  attribute. Strips `rel` host hints, `<meta http-equiv>` (and its paired
+ *  `content`), `<base href>`, `<iframe/frame srcdoc>`, and non-`about:blank`
+ *  `<iframe/frame src>`. The page that was recorded chose these hosts, and
+ *  opening its replay must not contact them. rrweb puts any non-boolean value
+ *  through `toString`, so this does too. */
+export function dropHostHints(payload: unknown): void {
+  const ids = createEpochIds();
+  sanitizeDomPayload(payload, ids, false);
+  sanitizeDomPayload(payload, ids, true);
 }
 
 function withoutHostHints(rel: unknown): unknown {
@@ -180,28 +374,67 @@ export class ReplayStage {
   }
 
   static create(events: readonly ReplayEvent[], opts: StageOptions): ReplayStage | undefined {
-    const payloads = domPayloads(events);
+    const payloads = domPayloads(events).filter(
+      (p) => typeof p.timestamp === "number" && Number.isFinite(p.timestamp),
+    );
     const rrweb = rrwebGlobal(opts.rrweb);
     if (!rrweb || !isPlayable(payloads)) return undefined;
-    payloads.forEach(dropHostHints);
-    const replayer = new rrweb.Replayer(payloads, {
-      root: opts.root,
-      speed: 1,
-      skipInactive: false,
-      showWarning: false,
-      showDebug: false,
-      mouseTail: false,
-      // Replaying a recorded focus moves the real focus into the replay frame,
-      // and the player's keys stop working. `inert` on the stage does not stop
-      // a script's `focus()` inside the frame.
-      triggerFocus: false,
-      // The player's policy refuses the origin's stylesheets, so
-      // an un-inlined <link> would render an unstyled page and read as a bug in
-      // the capture. Blocking the class makes the gap visible instead.
-      blockClass: "browx-replay-blocked",
-      liveMode: false,
-    });
-    return new ReplayStage(replayer, opts.clockOrigin, opts, keepFocusOut(opts.root));
+    const ordered = payloads
+      .map((payload, index) => ({ payload, index, ts: payload.timestamp as number }))
+      .sort((a, b) => (a.ts === b.ts ? a.index - b.index : a.ts < b.ts ? -1 : 1))
+      .map((entry) => entry.payload);
+    const epochs: RrwebPayload[][] = [[]];
+    if (canResetEpochs(ordered)) {
+      let seenFirstSnapshot = false;
+      for (const payload of ordered) {
+        if (isValidFullSnapshot(payload)) {
+          if (seenFirstSnapshot) epochs.push([]);
+          else seenFirstSnapshot = true;
+        }
+        epochs[epochs.length - 1]?.push(payload);
+      }
+    } else {
+      epochs[0] = ordered;
+    }
+    for (const epoch of epochs) {
+      const ids = createEpochIds();
+      for (const payload of epoch) sanitizeDomPayload(payload, ids, false);
+      for (const payload of epoch) sanitizeDomPayload(payload, ids, true);
+    }
+    let replayer: RrwebReplayerLike;
+    try {
+      replayer = new rrweb.Replayer(payloads, {
+        root: opts.root,
+        speed: 1,
+        skipInactive: false,
+        showWarning: false,
+        showDebug: false,
+        mouseTail: false,
+        // Replaying a recorded focus moves the real focus into the replay frame,
+        // and the player's keys stop working. `inert` on the stage does not stop
+        // a script's `focus()` inside the frame.
+        triggerFocus: false,
+        // The player's policy refuses the origin's stylesheets, so
+        // an un-inlined <link> would render an unstyled page and read as a bug in
+        // the capture. Blocking the class makes the gap visible instead.
+        blockClass: "browx-replay-blocked",
+        liveMode: false,
+      });
+    } catch {
+      return undefined;
+    }
+    const releaseFocus = keepFocusOut(opts.root);
+    try {
+      return new ReplayStage(replayer, opts.clockOrigin, opts, releaseFocus);
+    } catch {
+      releaseFocus();
+      try {
+        replayer.destroy();
+      } catch {
+        // Best-effort cleanup after constructor failure.
+      }
+      return undefined;
+    }
   }
 
   /** Our timeline ms -> rrweb offset, clamped into the stream's own window. */
@@ -232,17 +465,29 @@ export class ReplayStage {
 
   seek(t: number): void {
     this.playing = false;
-    this.replayer.pause(this.seekOffsetFor(t));
+    try {
+      this.replayer.pause(this.seekOffsetFor(t));
+    } catch {
+      // Malformed incremental snapshot must not break the rest of the player.
+    }
   }
 
   play(t?: number): void {
     this.playing = true;
-    this.replayer.play(t === undefined ? undefined : this.offsetFor(t));
+    try {
+      this.replayer.play(t === undefined ? undefined : this.offsetFor(t));
+    } catch {
+      this.playing = false;
+    }
   }
 
   pause(): void {
     this.playing = false;
-    this.replayer.pause();
+    try {
+      this.replayer.pause();
+    } catch {
+      // Malformed incremental snapshot must not break the rest of the player.
+    }
   }
 
   get isPlaying(): boolean {

@@ -17,7 +17,7 @@ Owns the release ritual end to end.
 4. **Quality gate.** `pnpm typecheck && pnpm test && pnpm test:keystone && pnpm lint && pnpm format:check && pnpm build` all exit 0.
 5. **Commit + tag.** `chore(release): vX.Y.Z — <phase summary>` (≤72 chars). Tag `vX.Y.Z`.
 6. **Push tag.** `git push origin main && git push origin vX.Y.Z`. CI release workflow takes over from here.
-7. **CI release workflow** (sibling 14a owns the workflow file) runs: SBOM generation, npm publish via OIDC (no long-lived token), GitHub Release creation with the CHANGELOG section as the body, harness adapters bundle.
+7. **CI release workflow** (`.github/workflows/release.yml`) runs: SBOM generation, npm publish via OIDC (no long-lived token), GitHub Release creation with the CHANGELOG section as the body, harness adapters bundle.
 8. **Post-release smoke.** Install the published version (`npm install browxai@X.Y.Z` in a scratch dir) and run `browxai --version` + a minimal `navigate` + `snapshot`.
 9. **Announce.** Update README install snippet if the version is referenced by line.
 

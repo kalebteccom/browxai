@@ -24,12 +24,19 @@ export const RESULT_MAX_URL_CHARS = 1024;
 /** The most characters of one `responseShape` key. */
 const RESULT_MAX_KEY_CHARS = 64;
 
+/** Minimum lookahead slack so built-in API token patterns straddling the head
+ *  window are masked before the window is cut. */
+const BUILTIN_MASK_SLACK = 256;
+
 /** One line of page text for a result: masked, stripped of control characters
  *  and `[ref=` the way snapshot rows are, then cut to `max`. */
 export function resultText(raw: string, cut: TextCut, max = RESULT_MAX_TEXT_CHARS): string {
   const mask = cut.mask ?? ((s: string) => s);
+  const combined = (s: string) => redactKnownSecrets(mask(s));
   // Cleaning only ever shortens, so a bounded head is enough to fill `max`.
-  const head = capMasked(raw, max * 4, cut.mask, cut.slack);
+  // Mask built-in patterns in the head window too, so a token straddling the
+  // window boundary (exposed after zero-width stripping) is redacted whole.
+  const head = capMasked(raw, max * 4, combined, Math.max(cut.slack, BUILTIN_MASK_SLACK));
   // Masked again after cleaning: a zero-width character can split a value.
   // Built-in token patterns run last so registered `<NAME>` aliases win.
   const clean = redactKnownSecrets(mask(cleanPageText(mask(head.payload))));

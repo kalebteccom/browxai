@@ -2,10 +2,14 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 using Browxai.App.Prompts;
 using Browxai.App.Settings;
 using Browxai.App.Tray;
@@ -92,9 +96,11 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         (_packagingMode, _selfIdentity) = MsixStartupTaskBackend.DetectPackagingAndSelfIdentity();
         _commandLinkAdapter = new WindowsCommandLinkAdapter(ownPackageFamilyName: _selfIdentity?.PackageFamilyName);
         _appVersion = ResolveAppVersion();
-        _stateDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Browxai");
+        _stateDirectory = OperatingSystem.IsWindows()
+            ? WindowsPathResolver.GetCanonicalLocalAppDataBrowxaiDir()
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Browxai");
     }
 
     /// <summary>
@@ -252,7 +258,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         var nodePath = Path.Combine(baseDir, "Resources", "node", "node.exe");
         var cliPath = Path.Combine(baseDir, "Resources", "app", "dist", "cli.js");
         var helperPath = Path.Combine(baseDir, "Resources", "helpers", HelperBinaryVerifier.HelperExecutableFileName);
-        var helperPin = TryReadBundledHelperPin(baseDir);
+        var helperPin = TryReadBundledHelperPin(baseDir, requireSingleLink: _packagingMode != StartupRegistrationMode.MsixStartupTask);
 
         return new DaemonSupervisorConfig(
             NodeExecutablePath: nodePath,
@@ -274,18 +280,99 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         return File.Exists(nodePath) && File.Exists(cliPath) && File.Exists(helperPath);
     }
 
-    private static HelperBinaryPin? TryReadBundledHelperPin(string baseDir)
+    private const int MaxHelperPinFileBytes = 512;
+    private const uint PinGenericRead = 0x80000000;
+    private const uint PinFileShareRead = 0x00000001;
+    private const uint PinOpenExisting = 3;
+    private const uint PinFileFlagOpenReparsePoint = 0x00200000;
+    private const uint PinFileAttributeDirectory = 0x00000010;
+    private const uint PinFileAttributeReparsePoint = 0x00000400;
+    private const uint PinFileTypeDisk = 0x0001;
+
+    private static HelperBinaryPin? TryReadBundledHelperPin(string baseDir, bool requireSingleLink = true)
     {
-        var pinFile = Path.Combine(baseDir, "Resources", "helpers", "helper-pin.txt");
-        if (!File.Exists(pinFile))
+        // Follow-up: embed the helper SHA-256 and byte-length pin at build time so no runtime file read is needed.
+        // Note: Unpackaged builds enforce a single link, while TrustedInstaller-owned MSIX WindowsApps packages
+        // allow NTFS single-instanced hardlinks (AppxDeploymentService deduplication across updates). Always enforce
+        // strict non-reparse resolution, regular disk file, and a 512-byte cap via the open handle.
+        if (!OperatingSystem.IsWindows())
         {
             return null;
         }
         try
         {
-            var lines = File.ReadAllLines(pinFile);
+            var pinFile = Path.Combine(baseDir, "Resources", "helpers", "helper-pin.txt");
+            var resolved = WindowsPathResolver.Default.ResolveStrictNoReparsePath(pinFile);
+            if (!resolved.Ok || string.IsNullOrEmpty(resolved.CanonicalPath))
+            {
+                return null;
+            }
+
+            var rawHandle = CreateFileW(
+                resolved.CanonicalPath,
+                PinGenericRead,
+                PinFileShareRead,
+                IntPtr.Zero,
+                PinOpenExisting,
+                PinFileFlagOpenReparsePoint,
+                IntPtr.Zero);
+            if (rawHandle == IntPtr.Zero || rawHandle == new IntPtr(-1))
+            {
+                return null;
+            }
+
+            using var safeFile = new SafeFileHandle(rawHandle, ownsHandle: true);
+            if (GetFileType(safeFile) != PinFileTypeDisk)
+            {
+                return null;
+            }
+            if (!GetFileInformationByHandle(safeFile, out var fileInfo))
+            {
+                return null;
+            }
+            if ((fileInfo.dwFileAttributes & PinFileAttributeReparsePoint) != 0
+                || (fileInfo.dwFileAttributes & PinFileAttributeDirectory) != 0
+                || (requireSingleLink && fileInfo.nNumberOfLinks != 1))
+            {
+                return null;
+            }
+
+            var reportedSize = ((ulong)fileInfo.nFileSizeHigh << 32) | fileInfo.nFileSizeLow;
+            if (reportedSize == 0 || reportedSize > MaxHelperPinFileBytes)
+            {
+                return null;
+            }
+
+            var buf = new byte[MaxHelperPinFileBytes + 1];
+            var chunk = new byte[MaxHelperPinFileBytes + 1];
+            var total = 0;
+            while (total < buf.Length)
+            {
+                var remaining = (uint)(buf.Length - total);
+                if (!ReadFile(safeFile, chunk, remaining, out var bytesRead, IntPtr.Zero))
+                {
+                    return null;
+                }
+                if (bytesRead == 0)
+                {
+                    break;
+                }
+                if (bytesRead > remaining)
+                {
+                    return null;
+                }
+                Buffer.BlockCopy(chunk, 0, buf, total, (int)bytesRead);
+                total += (int)bytesRead;
+            }
+            if (total == 0 || total > MaxHelperPinFileBytes)
+            {
+                return null;
+            }
+
+            var text = Encoding.UTF8.GetString(buf, 0, total);
+            var lines = text.Split(["\r\n", "\n", "\r"], StringSplitOptions.None);
             if (lines.Length >= 2
-                && long.TryParse(lines[1].Trim(), out var byteLen))
+                && long.TryParse(lines[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var byteLen))
             {
                 var pin = new HelperBinaryPin(lines[0].Trim().ToLowerInvariant(), byteLen);
                 return pin.IsValid ? pin : null;
@@ -297,6 +384,49 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         }
         return null;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PinFileInformation
+    {
+        public uint dwFileAttributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME ftCreationTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME ftLastAccessTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME ftLastWriteTime;
+        public uint dwVolumeSerialNumber;
+        public uint nFileSizeHigh;
+        public uint nFileSizeLow;
+        public uint nNumberOfLinks;
+        public uint nFileIndexHigh;
+        public uint nFileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern uint GetFileType(SafeFileHandle hFile);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(
+        SafeFileHandle hFile,
+        out PinFileInformation lpFileInformation);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ReadFile(
+        SafeFileHandle hFile,
+        [Out] byte[] lpBuffer,
+        uint nNumberOfBytesToRead,
+        out uint lpNumberOfBytesRead,
+        IntPtr lpOverlapped);
 
     private TrayStatusSnapshot BuildSnapshot()
     {
@@ -996,16 +1126,25 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             return;
         }
 
-        // Pass the approval modal's real Win32 HWND so Windows Hello / CredUI parents over it (S4).
-        nint parentHwnd = 0;
-        if (_activeApprovalWindow is { } modal)
+        OwnerAuthProofResult proofResult;
+        try
         {
-            parentHwnd = modal.WindowHandle;
-            modal.BeginAuthenticating(LocalizedAppStrings.Render(_strings, "windows.prompt.waiting-verification"));
-        }
+            // Pass the approval modal's real Win32 HWND so Windows Hello / CredUI parents over it (S4).
+            nint parentHwnd = 0;
+            if (_activeApprovalWindow is { } modal)
+            {
+                parentHwnd = modal.WindowHandle;
+                modal.BeginAuthenticating(LocalizedAppStrings.Render(_strings, "windows.prompt.waiting-verification"));
+            }
 
-        var proofResult = await Task.Run(() =>
-            _authenticator.AuthenticateForOwnerProof(parentHwnd, reason, changeDigest)).ConfigureAwait(false);
+            proofResult = await Task.Run(() =>
+                _authenticator.AuthenticateForOwnerProof(parentHwnd, reason, changeDigest)).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Fail closed so AuthenticationFinished always runs, denies the request, and closes the modal.
+            proofResult = new OwnerAuthProofResult(OwnerAuthenticationResult.Failed, null);
+        }
 
         EnqueueUi(() =>
         {
@@ -1519,7 +1658,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         }
         catch (Exception ex)
         {
-            _desktopListsSyncTracker.Clear();
+            // Do not clear sync tracker on failure; only clear on confirmed delivery or clean daemon restart.
             outcome = new AlwaysAllowCoordinationOutcome(
                 DesktopAlwaysAllowPersistResult.Failed,
                 SentDesktopLists: false,

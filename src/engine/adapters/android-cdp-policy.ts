@@ -273,7 +273,15 @@ export function selectAndroidCdpDevice(
           endpointKey: androidCdpEndpointKey(requestedSerial, mode),
         };
       }
-      throw new NoAndroidDeviceError(emulatorRows);
+      const seen = emulatorRows.length
+        ? emulatorRows.map((d) => `${d.serial} (${d.state})`).join(", ")
+        : "none";
+      const ready = readyEmulators.length ? readyEmulators.map((d) => d.serial).join(", ") : "none";
+      const err = new NoAndroidDeviceError(emulatorRows);
+      err.message =
+        `no-device: requested Android emulator "${requestedSerial}" is not ready. ` +
+        `Seen emulators: ${seen}. Ready emulators: ${ready}.`;
+      throw err;
     }
     assertPhysicalRowReady(rows, requestedSerial);
     return {
@@ -391,6 +399,9 @@ export async function assertPhysicalAndroidCdpGuards(
   }
 }
 
+const PIDOF_TRANSPORT_ERROR_RE =
+  /offline|unauthorized|not found|no devices\/emulators found|protocol fault|cannot connect to daemon|device still authorizing|timed out|closed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|aborted/i;
+
 /** Discover the `localabstract:webview_devtools_remote_<pid>` socket for an
  *  allowlisted app via `pidof` + `/proc/net/unix`. */
 export async function discoverWebViewSocket(
@@ -402,7 +413,15 @@ export async function discoverWebViewSocket(
   try {
     pidOut = await runSanitizedAdb(runAdb, pidOfArgs(appId, serial), serial);
   } catch (err) {
-    if (err instanceof AdbNotInstalledError) throw err;
+    if (err instanceof AdbNotInstalledError || err instanceof NativeDeviceError) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    const detail = msg
+      .replace(/^adb-failed:\s*/i, "")
+      .replace(/^adb(?:\s+.*?\s+failed)?:\s*/i, "")
+      .replace(/^Command failed:[^\r\n]*(?:\r?\n)?/i, "");
+    if (PIDOF_TRANSPORT_ERROR_RE.test(detail)) {
+      throw err;
+    }
     pidOut = "";
   }
   const pids = parseAllPids(pidOut);

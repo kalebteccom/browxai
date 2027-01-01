@@ -260,6 +260,8 @@ const BUTTON_KEYS = new Set<string>([
   "prompt.desktop.alwaysUsed.action",
   "settings.desktopApps.sealBroken.button",
   "settings.axTree.sheet.learnMore",
+  "settings.axTree.button.turnOn",
+  "settings.axTree.button.turnOff",
 ]);
 
 const SHORT_TAG_KEYS = new Set<string>([
@@ -327,6 +329,7 @@ function worstCaseParams(
   );
   return {
     appName: "A".repeat(appNameLength),
+    apps: "A".repeat(40),
     developerName: "D".repeat(40),
     agentName: "G".repeat(64),
     settingsPlace: catalog["settings.desktopApps.settingsPlace"]!,
@@ -455,8 +458,8 @@ describe("CLI catalogs: copy rules", () => {
 });
 
 describe("RFC 0025 desktop/prompt/settings catalogs (Section 5.3)", () => {
-  it("contains all 225 desktop/prompt/settings/agent keys with 1:1 en/es parity", () => {
-    expect(DESKTOP_KEYS.length).toBe(225);
+  it("contains all 229 desktop/prompt/settings/agent keys with 1:1 en/es parity", () => {
+    expect(DESKTOP_KEYS.length).toBe(229);
     expect(Object.keys(DESKTOP_ES).sort()).toEqual([...DESKTOP_KEYS].sort());
   });
 
@@ -524,7 +527,9 @@ describe("RFC 0025 desktop/prompt/settings catalogs (Section 5.3)", () => {
       const violations: string[] = [];
       for (const key of DESKTOP_KEYS) {
         const slotClass = classifyDesktopSlot(key);
-        const limit = SLOT_LIMITS[slotClass];
+        // EN keeps the strict RFC 0025 20-char button ceiling; ES allows 24 chars
+        // for verb-consistent "Desactivar y reiniciar" (22 chars).
+        const limit = lang === "es" && slotClass === "button" ? 24 : SLOT_LIMITS[slotClass];
         const rendered60 = renderWorstCase(key, lang, 60);
         if (rendered60.length > limit) {
           violations.push(`${key} (${slotClass}): ${rendered60.length} > ${limit}`);
@@ -610,5 +615,31 @@ describe("RFC 0025 desktop/prompt/settings catalogs (Section 5.3)", () => {
         "jargon (es): árbol de accesibilidad",
       ]),
     );
+  });
+
+  it("preserves ES terminology, cross-platform neutrality, and TPM reset microcopy", () => {
+    const ayudanteHits = KEYS.filter((k) => /\bayudante\b/i.test(ES[k]));
+    expect(ayudanteHits).toEqual([]);
+    expect(ES["settings.capability.button.turnOffRestart"]).toBe("Desactivar y reiniciar");
+    expect(ES["settings.axTree.button.turnOff"]).toBe("Desactivar");
+
+    for (const key of [
+      "prompt.scope.native_desktop_app.title",
+      "prompt.scope.authReason.native_desktop_app",
+      "settings.axTree.disabled.notRunning",
+      "settings.axTree.disabled.unsupported",
+    ] as const) {
+      expect(EN[key], `en ${key}`).not.toMatch(/\bMac\b/i);
+      expect(ES[key], `es ${key}`).not.toMatch(/\bMac\b/i);
+    }
+
+    expect(EN["windows.settings.tpm-reset.body"]).toMatch(/\bpermanently deletes\b/i);
+    expect(ES["windows.settings.tpm-reset.body"]).toMatch(/\beliminan permanentemente\b/i);
+    expect(EN["windows.settings.tpm-reset.bans-note"]).not.toMatch(/until you save them again/i);
+    expect(ES["windows.settings.tpm-reset.bans-note"]).not.toMatch(
+      /hasta que las vuelvas a guardar/i,
+    );
+    expect(EN["windows.settings.tpm-reset.confirm"]).toBe("Delete keys and reset");
+    expect(ES["windows.settings.tpm-reset.confirm"]).toBe("Eliminar claves y restablecer");
   });
 });

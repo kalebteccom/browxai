@@ -5,12 +5,16 @@
 // `LOCALAPPDATA`) to choose the verifier binary, and NEVER skips digest pin
 // verification even when `helperBinary` is explicitly provided.
 
+import { execFileSync } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { chmodSync, lstatSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readBoundedRegularFile } from "./bounded-file-read.js";
 import { pinFor } from "./helper-pins-data.js";
+import { log } from "./logging.js";
+import { currentWin32UserSid, restrictWin32PrivateDir } from "./win32-acl.js";
 import { rmSyncWithRetry } from "./win32-fs.js";
 
 const HELPER_EXE_NAME = "browxai-desktop-helper.exe";
@@ -73,25 +77,37 @@ export function hasNoSymlinkInInstallChain(filePath: string): boolean {
   return true;
 }
 
+function readAndVerifyHelperBytesSync(
+  filePath: string,
+  pin: WindowsPipeHelperPin,
+): Buffer | undefined {
+  if (!isValidWindowsPipeHelperPin(pin)) return undefined;
+  if (!hasNoSymlinkInInstallChain(filePath)) return undefined;
+  const expectedHex = pin.sha256.toLowerCase();
+  try {
+    const data = readBoundedRegularFile(filePath, {
+      maxBytes: pin.bytes,
+      tool: "windows-pipe-client",
+      noFollow: true,
+    });
+    if (data.byteLength !== pin.bytes) return undefined;
+    const actualHex = createHash("sha256").update(data).digest("hex");
+    if (!timingSafeEqual(Buffer.from(actualHex, "utf8"), Buffer.from(expectedHex, "utf8"))) {
+      return undefined;
+    }
+    return data;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Verify a candidate helper binary on disk is a regular non-symlink file inside
  * a non-symlink install dir chain whose byte length and SHA-256 digest match
  * `pin` in constant time.
  */
 export function verifyHelperPinSync(filePath: string, pin: WindowsPipeHelperPin): boolean {
-  if (!isValidWindowsPipeHelperPin(pin)) return false;
-  if (!hasNoSymlinkInInstallChain(filePath)) return false;
-  const expectedHex = pin.sha256.toLowerCase();
-  try {
-    const stat = lstatSync(filePath);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== pin.bytes) return false;
-    const data = readFileSync(filePath);
-    if (data.byteLength !== pin.bytes) return false;
-    const actualHex = createHash("sha256").update(data).digest("hex");
-    return timingSafeEqual(Buffer.from(actualHex, "utf8"), Buffer.from(expectedHex, "utf8"));
-  } catch {
-    return false;
-  }
+  return readAndVerifyHelperBytesSync(filePath, pin) !== undefined;
 }
 
 /**
@@ -104,22 +120,23 @@ export function stageVerifiedHelperBinarySync(
   sourcePath: string,
   pin: WindowsPipeHelperPin,
 ): StagedHelperBinary | undefined {
-  if (!verifyHelperPinSync(sourcePath, pin)) return undefined;
+  const bytes = readAndVerifyHelperBytesSync(sourcePath, pin);
+  if (!bytes) return undefined;
   let stageDir: string | undefined;
   try {
-    const bytes = readFileSync(sourcePath);
-    if (bytes.byteLength !== pin.bytes) return undefined;
-    const srcDigest = createHash("sha256").update(bytes).digest("hex");
-    if (
-      !timingSafeEqual(
-        Buffer.from(srcDigest, "utf8"),
-        Buffer.from(pin.sha256.toLowerCase(), "utf8"),
-      )
-    ) {
-      return undefined;
-    }
     stageDir = mkdtempSync(join(tmpdir(), "browxai-helper-run-"));
-    if (process.platform !== "win32") chmodSync(stageDir, 0o700);
+    if (process.platform === "win32") {
+      restrictWin32PrivateDir(
+        "windows-pipe-client staging directory",
+        stageDir,
+        process.env,
+        (message) => log.warn(message),
+        (file, args, opts) => execFileSync(file, [...args], opts),
+        () => currentWin32UserSid(process.env),
+      );
+    } else {
+      chmodSync(stageDir, 0o700);
+    }
     const stagedPath = join(stageDir, HELPER_EXE_NAME);
     writeFileSync(stagedPath, bytes, { mode: 0o700 });
     if (!verifyHelperPinSync(stagedPath, pin)) {

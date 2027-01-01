@@ -2,11 +2,13 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Browser } from "playwright-core";
-import { PlaywrightChromiumAdapter } from "../engine/index.js";
+import { PlaywrightChromiumAdapter, type AttachedBrowserProfile } from "../engine/index.js";
+import { log } from "../util/logging.js";
 import { attachLeases } from "./attach-pool.js";
-import { attachByobDesktop } from "./byob-attach.js";
+import { attachByobDesktop, resolveAttachProfile } from "./byob-attach.js";
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -51,5 +53,42 @@ describe("attachByobDesktop that fails after it opened a tab", () => {
     expect(closeTab).toHaveBeenCalledTimes(1);
     expect(attachLeases.get("a")).toBeUndefined();
     expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("resolveAttachProfile", () => {
+  const detected = (engine: "chromium" | "electron"): AttachedBrowserProfile => ({
+    engine,
+    canCreateTargets: true,
+    detail: { owner: "external", engine },
+    warning: engine,
+  });
+
+  it.each([undefined, "0"])(
+    "keeps a Chromium endpoint Chromium when electron is requested and claiming is %s",
+    (claim) => {
+      vi.stubEnv("BROWX_ATTACH_CLAIM_EXISTING", claim);
+      const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+      const profile = detected("chromium");
+      expect(resolveAttachProfile("electron", profile)).toBe(profile);
+      expect(String(warn.mock.calls[0]?.[0])).toContain("BROWX_ATTACH_CLAIM_EXISTING=1");
+    },
+  );
+
+  it("uses the declared electron profile when the operator allows claiming", () => {
+    vi.stubEnv("BROWX_ATTACH_CLAIM_EXISTING", "1");
+    const profile = resolveAttachProfile("electron", detected("chromium"));
+    expect(profile.engine).toBe("electron");
+    expect(profile.canCreateTargets).toBe(false);
+  });
+
+  it("returns the detected profile for every other request", () => {
+    vi.stubEnv("BROWX_ATTACH_CLAIM_EXISTING", "1");
+    const electron = detected("electron");
+    const chromium = detected("chromium");
+    expect(resolveAttachProfile("chromium", electron)).toBe(electron);
+    expect(resolveAttachProfile("electron", electron)).toBe(electron);
+    expect(resolveAttachProfile("chromium", chromium)).toBe(chromium);
+    expect(resolveAttachProfile(undefined, chromium)).toBe(chromium);
   });
 });

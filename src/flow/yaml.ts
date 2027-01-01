@@ -13,10 +13,12 @@ import {
   MAX_YAML_NODES,
   UNQUOTED_TEMPLATE_ERROR,
   YamlParseError,
+  advanceFlowScanState,
   bumpYamlNode,
   checkYamlDepth,
+  createFlowScanState,
   findMappingColon,
-  isFlowBalanced,
+  isFlowScanBalanced,
   parseFlowCollection,
   parseYamlMappingKey,
   parseYamlScalar,
@@ -253,6 +255,7 @@ function parseMappingEntry(
   if (colonIdx === -1) {
     throw new YamlParseError(`expected "key: value" mapping entry, got "${entry}"`, lineNo);
   }
+  bumpYamlNode(state, lineNo);
   const key = parseYamlMappingKey(entry.slice(0, colonIdx).trim(), lineNo);
   if (DENIED_YAML_KEYS.has(key)) {
     throw new YamlParseError(`forbidden mapping key "${key}"`, lineNo);
@@ -298,12 +301,16 @@ function parseFlowAcrossLines(
     throw new YamlParseError(UNQUOTED_TEMPLATE_ERROR, startLine);
   }
   let buf = initial;
-  // cap: bounded by remaining lines in state.lines.
-  while (!isFlowBalanced(buf) && state.pos < state.lines.length) {
+  const scanState = createFlowScanState();
+  advanceFlowScanState(scanState, initial);
+  // cap: bounded by remaining lines in state.lines; incremental scan keeps total cost O(N).
+  while (!isFlowScanBalanced(scanState) && state.pos < state.lines.length) {
     const next = state.lines[state.pos];
     if (next === undefined) break;
     state.pos += 1;
-    buf += " " + stripInlineComment(next.content, next.lineNo, true);
+    const chunk = " " + stripInlineComment(next.content, next.lineNo, true);
+    buf += chunk;
+    advanceFlowScanState(scanState, chunk);
   }
   return parseFlowCollection(buf, startLine, depth, state);
 }

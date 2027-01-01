@@ -83,7 +83,14 @@ function parseBody(res: ToolResponse): Record<string, unknown> {
   return JSON.parse((res.content[0] as { text: string }).text) as Record<string, unknown>;
 }
 
-const PAGE_FREE_ENGINES: readonly EngineKind[] = ["ios-app", "android-app", "macos-app", "safari"];
+const PAGE_FREE_ENGINES: readonly EngineKind[] = [
+  "ios-app",
+  "android-app",
+  "macos-app",
+  "windows-app",
+  "linux-app",
+  "safari",
+];
 
 describe("page sub-interface gates on fill_form, watch, and act_and_sample", () => {
   it.each(PAGE_FREE_ENGINES)(

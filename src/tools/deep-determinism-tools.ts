@@ -1,5 +1,5 @@
 import { requireCdp, requirePlaywright, requirePlaywrightPage } from "../engine/index.js";
-import { withDeadline } from "../util/deadline.js";
+import { DeadlineError, withDeadline } from "../util/deadline.js";
 import { estimateTokens } from "../util/tokens.js";
 import { matchesResponse } from "../page/await_network.js";
 import { sanitizeUrl } from "../util/url-sanitizer.js";
@@ -176,7 +176,13 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
               .optional()
               .describe("Case-insensitive substring of the request URL."),
             method: z.string().optional().describe("HTTP method, e.g. POST."),
-            status: z.number().int().optional().describe("Exact HTTP status, e.g. 200."),
+            status: z
+              .number()
+              .int()
+              .min(100)
+              .max(599)
+              .optional()
+              .describe("Exact HTTP status, e.g. 200."),
           })
           .describe("Which response to wait for. At least one field is required."),
         timeoutMs: z
@@ -193,7 +199,12 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
       const g = gateCheck("act_and_wait_for_network");
       if (g) return g;
       const innerTool = args.action.tool;
-      if (!BATCH_ALLOWED_TOOLS.has(innerTool) || innerTool === "act_and_wait_for_network") {
+      if (
+        !BATCH_ALLOWED_TOOLS.has(innerTool) ||
+        innerTool === "act_and_wait_for_network" ||
+        !Object.hasOwn(toolHandlers, innerTool) ||
+        typeof toolHandlers[innerTool] !== "function"
+      ) {
         return determinismJsonError(
           `act_and_wait_for_network: inner tool "${innerTool}" not allowed (batch, await_human and recording tools cannot be inner tools, nor can the tool itself)`,
         );
@@ -240,7 +251,7 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
           () => ({ matched: false as const }),
         );
       const innerArgs = { ...(args.action.args ?? {}), session: args.session };
-      const [aRes, network] = await Promise.all([toolHandlers[innerTool]!(innerArgs), waitP]);
+      const [aRes, network] = await Promise.all([toolHandlers[innerTool](innerArgs), waitP]);
       return jsonResult({ action: parseInner(aRes), network });
     },
   );
@@ -280,15 +291,18 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
       const s = (await entryFor(session)).session;
       const interval = intervalMs ?? 250;
       const budget = timeoutMs ?? 5000;
-      const perPoll = Math.min(budget, 5000);
       const start = Date.now();
       let polls = 0;
       let value: unknown;
-      while (Date.now() - start < budget) {
+      for (;;) {
+        const remaining = polls === 0 ? budget : budget - (Date.now() - start);
+        if (remaining <= 0) break;
         polls++;
+        const perPoll = Math.min(remaining, 5000);
         try {
           value = await withDeadline(requirePlaywrightPage(s).evaluate(expr), perPoll, "poll_eval");
         } catch (err) {
+          if (err instanceof DeadlineError && perPoll < 5000) break;
           return determinismJson({
             ok: false,
             error: err instanceof Error ? err.message : String(err),

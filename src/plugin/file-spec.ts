@@ -8,6 +8,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { isValidNpmPackageName } from "../util/npm-package-name.js";
 
 export type FileSpec =
   | {
@@ -31,12 +32,19 @@ export function parseFileSpec(spec: string, cwd?: string): FileSpec | undefined 
   if (!existsSync(pkgJson)) return { ok: false, error: `no package.json in ${dir}` };
   let name: unknown;
   try {
-    name = (JSON.parse(readFileSync(pkgJson, "utf8")) as { name?: unknown }).name;
+    const parsed = JSON.parse(readFileSync(pkgJson, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, error: `${pkgJson} does not hold a JSON object` };
+    }
+    name = (parsed as { name?: unknown }).name;
   } catch {
     return { ok: false, error: `${pkgJson} is not valid JSON` };
   }
   if (typeof name !== "string" || name.length === 0) {
     return { ok: false, error: `${pkgJson} has no "name" field` };
+  }
+  if (!isValidNpmPackageName(name) || name.startsWith("-")) {
+    return { ok: false, error: `${pkgJson} has invalid package name ${JSON.stringify(name)}` };
   }
   return { ok: true, spec: `file:${dir}`, dir, name };
 }

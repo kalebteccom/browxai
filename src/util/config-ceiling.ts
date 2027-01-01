@@ -30,11 +30,28 @@ import { STRICTER_WHEN_ABSENT } from "./capabilities.js";
 const stricterWhenAbsent = (hook: string): boolean =>
   (STRICTER_WHEN_ABSENT as readonly string[]).includes(hook);
 
+/** One trimmed name per hook. An entry can hold several names separated by
+ *  commas, as the environment variable does. */
+function expandHooks(hooks: readonly string[]): string[] {
+  return [
+    ...new Set(
+      hooks.flatMap((h) =>
+        h
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ),
+    ),
+  ];
+}
+
 /** Hooks are added freely and never removed, except a stricter-when-absent
  *  hook, which survives only when both the ceiling and the config hold it. */
 function clampHooks(ceiling: readonly string[], wanted: readonly string[]): string[] {
-  return union(ceiling, wanted).filter(
-    (h) => !stricterWhenAbsent(h) || (ceiling.includes(h) && wanted.includes(h)),
+  const ceilHooks = expandHooks(ceiling);
+  const wantedHooks = expandHooks(wanted);
+  return union(ceilHooks, wantedHooks).filter(
+    (h) => !stricterWhenAbsent(h) || (ceilHooks.includes(h) && wantedHooks.includes(h)),
   );
 }
 
@@ -79,7 +96,7 @@ export function clampPolicy(c: ResolvedConfig, ceil: PolicyCeiling): ResolvedCon
     blockedOrigins: union(ceil.blockedOrigins, c.blockedOrigins),
     plugins: c.plugins.filter((p) => plugins.has(p)),
   };
-  if (ceil.disableWebSecurity && c.disableWebSecurity !== false) out.disableWebSecurity = true;
+  if (ceil.disableWebSecurity && c.disableWebSecurity === true) out.disableWebSecurity = true;
   else delete out.disableWebSecurity;
   const sandbox = c.chromiumSandbox ?? ceil.chromiumSandbox;
   out.chromiumSandbox = sandboxBelow(sandbox, ceil.chromiumSandbox)
@@ -95,10 +112,10 @@ export function policyWidening(patch: ConfigLayer, ceil: PolicyCeiling): Record<
   const missing = (need: readonly string[], have: readonly string[]) =>
     need.filter((x) => !have.includes(x));
   if (patch.confirmRequired) {
-    const removed = missing(ceil.confirmRequired, patch.confirmRequired).filter(
-      (h) => !stricterWhenAbsent(h),
-    );
-    const added = missing(patch.confirmRequired, ceil.confirmRequired).filter(stricterWhenAbsent);
+    const ceilHooks = expandHooks(ceil.confirmRequired);
+    const patchHooks = expandHooks(patch.confirmRequired);
+    const removed = missing(ceilHooks, patchHooks).filter((h) => !stricterWhenAbsent(h));
+    const added = missing(patchHooks, ceilHooks).filter(stricterWhenAbsent);
     if (removed.length || added.length) out.confirmRequired = [...removed, ...added];
   }
   if (patch.allowedOrigins && ceil.allowedOrigins.length > 0) {
@@ -134,5 +151,13 @@ export function policyAdjustments(raw: ResolvedConfig, clamped: ResolvedConfig):
     "plugins",
     "chromiumSandbox",
   ] as const;
-  return keys.filter((k) => JSON.stringify(raw[k] ?? null) !== JSON.stringify(clamped[k] ?? null));
+  const normalize = (k: (typeof keys)[number], cfg: ResolvedConfig): unknown => {
+    if (k === "disableWebSecurity") return cfg.disableWebSecurity === true;
+    const value = cfg[k];
+    if (Array.isArray(value)) return [...new Set(value)].sort();
+    return value ?? null;
+  };
+  return keys.filter(
+    (k) => JSON.stringify(normalize(k, raw)) !== JSON.stringify(normalize(k, clamped)),
+  );
 }

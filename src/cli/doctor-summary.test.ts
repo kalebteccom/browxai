@@ -243,6 +243,37 @@ describe("doctor summary", () => {
     expect(text).toContain("⚠ b");
     expect(text).toContain("all checks passed.");
   });
+
+  it("verbose prints verboseDetails on attached findings while brief hides them", () => {
+    const checks: Check[] = [
+      {
+        name: "workspace",
+        ok: false,
+        detail: "not writable",
+        fix: "fix perms",
+        findingCode: "workspace.not-writable",
+      },
+    ];
+    const findings = [
+      {
+        spec: {} as never,
+        code: "workspace.not-writable",
+        area: "workspace",
+        severity: "blocking" as const,
+        step: null,
+        title: "Workspace isn't writable",
+        body: "Cannot write workspace.",
+        fix: "Fix directory permissions.",
+        fixAction: null,
+        verboseDetails: ["/secret/internal/path"],
+      },
+    ];
+    const brief = formatDoctor(checks, { ...OPTS, verbose: false, findings });
+    expect(brief.text).not.toContain("/secret/internal/path");
+
+    const full = formatDoctor(checks, { ...OPTS, verbose: true, findings });
+    expect(full.text).toContain("    detail: /secret/internal/path\n");
+  });
 });
 
 describe("doctor summary: paths and the short command", () => {

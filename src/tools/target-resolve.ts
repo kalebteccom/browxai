@@ -16,12 +16,17 @@ import type { RawTargetArgs, ResolvedTarget } from "./host.js";
 // in `.dependency-cruiser.cjs`, each annotated "P2 (ElementSubstrate)". It takes
 // the element port now, and both exemptions are gone. (RFC 0009 P2.)
 
+type DescribableTarget =
+  | { ref: string }
+  | { selector: string; contextRef?: string }
+  | { coords: { x: number; y: number } };
+
 /** Structured one-liner alongside an element screenshot. Skips vision-reading
  *  when the agent only needs to confirm "yes the button is there." */
 export async function describeTarget(
   elements: ElementSubstrate,
   refs: RefRegistry,
-  target: { ref: string } | { selector: string } | { coords: { x: number; y: number } },
+  target: DescribableTarget,
 ): Promise<string> {
   const bits: string[] = [];
   let inputs: RefLocatorInputs | undefined;
@@ -49,50 +54,80 @@ export async function describeTarget(
  *  fell back to the descriptive bits alone. Returning early preserves that. */
 async function geometryBits(
   elements: ElementSubstrate,
-  target: { ref: string } | { selector: string } | { coords: { x: number; y: number } },
+  target: DescribableTarget,
 ): Promise<string> {
-  const query = elementQueryFor(target);
-  if (!query) return "";
-  const resolved = await elements.resolve(query);
-  if (resolved.kind === "refusal") return "";
-  const measured = await elements.bounds(resolved.el);
-  if (measured.kind === "refusal") return "";
-  const bits: string[] = [];
-  const box = measured.rect;
-  if (box) {
-    bits.push(
-      `bbox=${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.width)}×${Math.round(box.height)}`,
-    );
+  try {
+    const query = elementQueryFor(target);
+    if (!query) return "";
+    const resolved = await elements.resolve(query);
+    if (resolved.kind === "refusal") return "";
+    const measured = await elements.bounds(resolved.el, { timeoutMs: 2_000 });
+    if (measured.kind === "refusal") return "";
+    const bits: string[] = [];
+    const box = measured.rect;
+    if (box) {
+      bits.push(
+        `bbox=${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.width)}×${Math.round(box.height)}`,
+      );
+    }
+    const read = await elements.probe(resolved.el, {
+      visible: true,
+      enabled: true,
+      timeoutMs: 2_000,
+    });
+    if (read.kind === "reading") {
+      if (read.visible === false) bits.push("not-visible");
+      if (read.enabled === false) bits.push("disabled");
+    }
+    return bits.length > 0 ? ` ${bits.join(" ")}` : "";
+  } catch {
+    return "";
   }
-  const read = await elements.probe(resolved.el, { visible: true, enabled: true });
-  if (read.kind === "reading") {
-    if (read.visible === false) bits.push("not-visible");
-    if (read.enabled === false) bits.push("disabled");
-  }
-  return bits.length > 0 ? ` ${bits.join(" ")}` : "";
 }
 
 export function asTarget(args: RawTargetArgs, toolName: string, refs: RefRegistry): ResolvedTarget {
-  const provided = [args.ref, args.selector, args.named, args.coords].filter(Boolean).length;
+  const provided = [args.ref, args.selector, args.named, args.coords].filter(
+    (v) => v !== undefined,
+  ).length;
   if (provided > 1)
     throw new Error(
       `${toolName}: pass exactly one of \`ref\` / \`selector\` / \`named\` / \`coords\``,
     );
-  if (args.ref) return { ref: args.ref };
-  if (args.named) {
+  if (args.ref !== undefined) {
+    if (args.ref.trim().length === 0) {
+      throw new Error(`${toolName}: \`ref\` must be a non-empty string`);
+    }
+    return { ref: args.ref };
+  }
+  if (args.named !== undefined) {
+    if (args.named.trim().length === 0) {
+      throw new Error(`${toolName}: \`named\` must be a non-empty string`);
+    }
     const resolved = refs.refByNameLookup(args.named);
-    if (!resolved)
-      throw new Error(
-        `${toolName}: name "${args.named}" not bound. Call name_ref({name, ref}) first.`,
-      );
+    if (!resolved) {
+      const shown = args.named.length > 128 ? `${args.named.slice(0, 128)}…` : args.named;
+      throw new Error(`${toolName}: name "${shown}" not bound. Call name_ref({name, ref}) first.`);
+    }
     return { ref: resolved };
   }
-  if (args.selector) {
-    return args.contextRef
-      ? { selector: args.selector, contextRef: args.contextRef }
-      : { selector: args.selector };
+  if (args.selector !== undefined) {
+    if (args.selector.trim().length === 0) {
+      throw new Error(`${toolName}: \`selector\` must be a non-empty string`);
+    }
+    if (args.contextRef !== undefined) {
+      if (args.contextRef.trim().length === 0) {
+        throw new Error(`${toolName}: \`contextRef\` must be a non-empty string`);
+      }
+      return { selector: args.selector, contextRef: args.contextRef };
+    }
+    return { selector: args.selector };
   }
-  if (args.coords) return { coords: args.coords };
+  if (args.coords !== undefined) {
+    if (!Number.isFinite(args.coords.x) || !Number.isFinite(args.coords.y)) {
+      throw new Error(`${toolName}: \`coords\` x and y must be finite numbers`);
+    }
+    return { coords: args.coords };
+  }
   throw new Error(
     `${toolName}: requires one of \`ref\` (from find/snapshot), \`selector\`, \`named\`, or \`coords\``,
   );

@@ -128,6 +128,7 @@ async function runMockMission(input: {
     runIndex: input.runIndex,
     prompt,
     startedAtMs: 1_700_000_000_000 + input.runIndex * 1_000,
+    browxaiServerNames: input.config.browxaiServerNames,
   });
   let atMs = 1_700_000_000_100 + input.runIndex * 1_000;
   builder.addRaw(
@@ -177,10 +178,10 @@ async function runLiveMission(input: {
   readonly runIndex: number;
   readonly baseUrl: string;
 }): Promise<ReportTraceInput> {
-  const provisionalSessionId = initialSessionId(input.mission, input.runIndex);
   const appArgs = codexMcpConfigArgs({
     command: input.config.proxyCommand,
     args: [...input.config.proxyArgsPrefix, "--socket", input.config.browxaiSocket],
+    serverNames: input.config.browxaiServerNames,
   });
   const codex = new InlineCodexAppServerOwn({
     cwd: input.config.repoRoot,
@@ -191,49 +192,84 @@ async function runLiveMission(input: {
     sandbox: input.config.sandbox,
     approvalPolicy: input.config.approvalPolicy,
   });
-  await delay(100);
-  const sessionId =
-    sessionIdFor(input.mission, input.runIndex, codex.nativeId()) || provisionalSessionId;
-  const prompt = buildMissionPrompt({
-    mission: input.mission,
-    baseUrl: input.baseUrl,
-    sessionId,
-    maxToolCalls: input.config.maxToolCalls,
-    maxTurns: input.config.maxTurns,
-  });
-  const builder = new TraceBuilder({
-    sessionId,
-    missionId: input.mission.id,
-    runIndex: input.runIndex,
-    prompt,
-  });
-  codex.onRaw((direction, frame) => builder.addRaw(direction, frame));
-
   const deadline = Date.now() + input.config.timeoutMs;
+  const readyTimeoutMs = Math.max(1, Math.min(30_000, input.config.timeoutMs));
+  let sessionId = initialSessionId(input.mission, input.runIndex);
+  let builder: TraceBuilder | undefined;
   try {
-    await codex.startTurn(prompt, Math.max(1, Math.min(30_000, input.config.timeoutMs)));
-    while (Date.now() < deadline) {
-      const reason = budgetReason(builder, input.config);
-      if (reason !== undefined) {
-        builder.markTermination("budget_exhausted", reason);
-        await codex.interrupt();
-        break;
-      }
-      if (builder.hasCompletedTurn()) {
+    const nativeId = await codex.waitForReady(readyTimeoutMs);
+    sessionId = sessionIdFor(input.mission, input.runIndex, nativeId);
+    const prompt = buildMissionPrompt({
+      mission: input.mission,
+      baseUrl: input.baseUrl,
+      sessionId,
+      maxToolCalls: input.config.maxToolCalls,
+      maxTurns: input.config.maxTurns,
+    });
+    builder = new TraceBuilder({
+      sessionId,
+      missionId: input.mission.id,
+      runIndex: input.runIndex,
+      prompt,
+      browxaiServerNames: input.config.browxaiServerNames,
+    });
+    codex.onRaw((direction, frame) => builder?.addRaw(direction, frame));
+
+    if (nativeId === null) {
+      if (Date.now() >= deadline) {
         builder.markTermination(
-          "completed",
-          builder.hasMissionMarker() ? "mission completed" : "turn completed without DONE marker",
+          "timed_out",
+          `timed out after ${String(input.config.timeoutMs)}ms`,
         );
-        break;
+      } else {
+        builder.markTermination(
+          "errored",
+          codex.pid() === null
+            ? "codex app-server exited before returning a thread id"
+            : "codex app-server did not return a thread id before ready timeout",
+        );
       }
-      await delay(250);
-    }
-    if (!builder.hasCompletedTurn() && builder.toolCallCount() <= input.config.maxToolCalls) {
-      const reason = `timed out after ${String(input.config.timeoutMs)}ms`;
-      builder.markTermination("timed_out", reason);
-      await codex.interrupt();
+    } else if (Date.now() >= deadline) {
+      builder.markTermination(
+        "timed_out",
+        `timed out after ${String(input.config.timeoutMs)}ms`,
+      );
+    } else {
+      await codex.startTurn(prompt, Math.max(1, deadline - Date.now()));
+      while (Date.now() < deadline) {
+        const reason = budgetReason(builder, input.config);
+        if (reason !== undefined) {
+          builder.markTermination("budget_exhausted", reason);
+          await codex.interrupt();
+          break;
+        }
+        if (builder.hasCompletedTurn()) {
+          builder.markTermination(
+            "completed",
+            builder.hasMissionMarker()
+              ? "mission completed"
+              : "turn completed without DONE marker",
+          );
+          break;
+        }
+        if (codex.pid() === null) {
+          builder.markTermination("errored", "codex app-server exited before turn completed");
+          break;
+        }
+        await delay(250);
+      }
+      if (!builder.hasCompletedTurn() && budgetReason(builder, input.config) === undefined) {
+        if (codex.pid() === null) {
+          builder.markTermination("errored", "codex app-server exited before turn completed");
+        } else {
+          const reason = `timed out after ${String(input.config.timeoutMs)}ms`;
+          builder.markTermination("timed_out", reason);
+          await codex.interrupt();
+        }
+      }
     }
   } catch (err) {
+    if (!builder) throw err;
     if (Date.now() >= deadline) {
       builder.markTermination("timed_out", `timed out after ${String(input.config.timeoutMs)}ms`);
     } else {
@@ -249,7 +285,8 @@ async function runLiveMission(input: {
     path,
     builder,
     diagnostics,
-    mergeDiagnostics: (trace) => mergeDiagnosticsIntoTrace(trace, diagnostics),
+    mergeDiagnostics: (trace) =>
+      mergeDiagnosticsIntoTrace(trace, diagnostics, input.config.browxaiServerNames),
   });
   const oracleResults = input.config.runOracle
     ? await runMissionOracle({
@@ -289,6 +326,7 @@ async function runErroredMission(input: {
     missionId: input.mission.id,
     runIndex: input.runIndex,
     prompt,
+    browxaiServerNames: input.config.browxaiServerNames,
   });
   builder.markTermination(
     "errored",

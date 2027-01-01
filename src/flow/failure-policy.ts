@@ -187,10 +187,13 @@ export function flowUsesNonAbortFailureModes(steps: readonly FlowStepPolicyInput
   return steps.some((step) => resolveStepFailurePolicy(step).mode !== "abort");
 }
 
+const MAX_TIMER_MS = 2_147_483_647;
+
 /** Abort-aware bounded delay used between step retry attempts. Resolves early
  *  and clears its timer when `signal` aborts so no timers leak. */
 export function sleepWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
-  if (delayMs <= 0 || signal?.aborted) return Promise.resolve();
+  if (Number.isNaN(delayMs) || delayMs <= 0 || signal?.aborted) return Promise.resolve();
+  const boundedMs = Math.min(delayMs, MAX_TIMER_MS);
   return new Promise<void>((resolve) => {
     const onAbort = (): void => {
       clearTimeout(timer);
@@ -199,7 +202,7 @@ export function sleepWithAbort(delayMs: number, signal?: AbortSignal): Promise<v
     const timer = setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);
       resolve();
-    }, delayMs);
+    }, boundedMs);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }

@@ -617,6 +617,60 @@ enum StatusModelCheck {
             "numeric stopped 1 must be rejected as non-boolean"
         )
 
+        let featuresHello = Data(
+            """
+            {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"helperVersion":"0.2.0","platform":"macos","osVersion":"26.5.0","permissions":{"accessibility":true,"screenRecording":true},"stopped":false,"features":["ax-tree","other"]}}
+            """.utf8
+        )
+        let parsedFeatures = parseHelperHelloResponse(featuresHello)
+        check(
+            parsedFeatures
+                == .reachable(
+                    HelperHelloSummary(
+                        helperVersion: "0.2.0",
+                        accessibility: true,
+                        screenRecording: true,
+                        stopped: false,
+                        features: ["ax-tree", "other"]
+                    )
+                ),
+            "hello features array should parse accurately"
+        )
+        if case .reachable(let summary) = parsedFeatures {
+            check(summary.supportsAxTree, "supportsAxTree should be true when ax-tree feature is present")
+        } else {
+            check(false, "hello features response should be reachable")
+        }
+
+        let emptyFeaturesHello = Data(
+            """
+            {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"helperVersion":"0.2.0","platform":"macos","osVersion":"26.5.0","permissions":{"accessibility":true,"screenRecording":true},"stopped":false,"features":[]}}
+            """.utf8
+        )
+        if case .reachable(let emptySummary) = parseHelperHelloResponse(emptyFeaturesHello) {
+            check(emptySummary.features.isEmpty && !emptySummary.supportsAxTree, "empty hello features should mean unsupported")
+        } else {
+            check(false, "empty hello features should be reachable")
+        }
+        check(
+            !HelperHelloSummary(helperVersion: "0.1.0", accessibility: true, screenRecording: true, stopped: false).supportsAxTree,
+            "absent hello features should default to empty and unsupported"
+        )
+
+        for badFeaturesJSON in [
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocol\":1,\"helperVersion\":\"0.2.0\",\"permissions\":{\"accessibility\":true,\"screenRecording\":true},\"stopped\":false,\"features\":null}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocol\":1,\"helperVersion\":\"0.2.0\",\"permissions\":{\"accessibility\":true,\"screenRecording\":true},\"stopped\":false,\"features\":\"ax-tree\"}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocol\":1,\"helperVersion\":\"0.2.0\",\"permissions\":{\"accessibility\":true,\"screenRecording\":true},\"stopped\":false,\"features\":42}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocol\":1,\"helperVersion\":\"0.2.0\",\"permissions\":{\"accessibility\":true,\"screenRecording\":true},\"stopped\":false,\"features\":[\"ax-tree\",1]}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocol\":1,\"helperVersion\":\"0.2.0\",\"permissions\":{\"accessibility\":true,\"screenRecording\":true},\"stopped\":false,\"features\":[true]}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocol\":1,\"helperVersion\":\"0.2.0\",\"permissions\":{\"accessibility\":true,\"screenRecording\":true},\"stopped\":false,\"features\":[{}]}}",
+        ] {
+            check(
+                parseHelperHelloResponse(Data(badFeaturesJSON.utf8)) == .unreachable("unexpected hello payload"),
+                "invalid hello features payload must be rejected"
+            )
+        }
+
         let okPerms = Data(
             """
             {"jsonrpc":"2.0","id":1,"result":{"accessibility":true,"screenRecording":false}}

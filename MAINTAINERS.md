@@ -11,7 +11,7 @@ project. There is no hosted offering and none is planned.
 
 ## How decisions are made
 
-- The roadmap (in the `agent-browser-bridge` portfolio repo) defines committed
+- The roadmap ([`docs/roadmap.md`](docs/roadmap.md)) defines committed
   direction.
 - The decisions log records the _why_ behind each commitment.
 - Owner direction settles open questions.

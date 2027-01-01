@@ -43,4 +43,11 @@ describe("sandboxBelow", () => {
     expect(sandboxBelow("on", "auto")).toBe(false);
     expect(sandboxBelow("on", "off")).toBe(false);
   });
+
+  it("fails closed for unknown or prototype-key mode strings", () => {
+    expect(sandboxBelow("toString" as "auto", "on")).toBe(true);
+    expect(sandboxBelow("__proto__" as "auto", "auto")).toBe(true);
+    expect(sandboxBelow("auto", "constructor" as "on")).toBe(true);
+    expect(sandboxBelow("bogus" as "auto", "off")).toBe(true);
+  });
 });

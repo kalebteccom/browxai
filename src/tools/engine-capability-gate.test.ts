@@ -20,6 +20,7 @@ describe("engineCapabilityRefusal", () => {
       "capability-required: needs native-device",
       "native-device",
     );
+    expect(err.name).toBe("EngineCapabilityRefused");
     const res = engineCapabilityRefusal(gateCheck, err);
     expect(calls).toEqual([
       ["open_session", ["native-device"], "capability-required: needs native-device"],

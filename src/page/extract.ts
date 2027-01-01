@@ -100,9 +100,25 @@ type Prepared<T> = { ok: true; value: T } | { ok: false; failure: ExtractResult 
 function prepareSchema(
   opts: ExtractOptions,
 ): Prepared<{ schema: ExtractSchema; relaxationNotes: string[] }> {
+  if (!opts.schema || typeof opts.schema !== "object" || Array.isArray(opts.schema)) {
+    return failPrepared(
+      "invalid-schema",
+      "a JSON schema whose root is object or array",
+      "schema must be a plain object",
+    );
+  }
   // Clone first so we never mutate the caller-supplied object; relaxation notes
   // ride through to evidence.partialMisses on the successful path.
-  const schema = cloneSchema(opts.schema);
+  let schema: ExtractSchema;
+  try {
+    schema = cloneSchema(opts.schema);
+  } catch (e) {
+    return failPrepared(
+      "invalid-schema",
+      "a JSON-serializable schema object",
+      e instanceof Error ? e.message : String(e),
+    );
+  }
   const relaxationNotes: string[] = [];
   applySchemaRelaxations(schema, "", relaxationNotes);
 

@@ -10,6 +10,7 @@ import {
   NOT_READY_MARKER,
   RESOLVED_MARKER,
   RESOLVED_MARKUP,
+  WAITING_LINE,
 } from "./dispatch.js";
 import type { ResolvedStepFailurePolicy } from "./failure-policy.js";
 
@@ -216,6 +217,7 @@ export function emitRuntimeHelpers(flags: RuntimeHelperFlags): string[] {
       "      continue;",
       "    }",
       '    if (typeof cur !== "object") return undefined;',
+      "    if (!Object.prototype.hasOwnProperty.call(cur, part)) return undefined;",
       "    cur = (cur as Record<string, unknown>)[part];",
       "  }",
       "  return cur;",
@@ -332,7 +334,7 @@ export function emitRuntimeHelpers(flags: RuntimeHelperFlags): string[] {
       "  const message = err instanceof Error ? err.message : String(err);",
       '  if (message.startsWith("locator $")) return true;',
       `  if (!${String(ELEMENT_ACTION_TIMEOUT)}.test(message) || ${String(DISPATCH_MARKER)}.test(message)) return false;`,
-      `  return !${String(RESOLVED_MARKER)}.test(message) || ${String(NOT_READY_MARKER)}.test(message.replace(${String(RESOLVED_MARKUP)}, ""));`,
+      `  return !${String(RESOLVED_MARKER)}.test(message) || ${String(NOT_READY_MARKER)}.test(message.replace(${String(RESOLVED_MARKUP)}, "").replace(${String(WAITING_LINE)}, ""));`,
       "}",
       "",
     );

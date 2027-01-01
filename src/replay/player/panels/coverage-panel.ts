@@ -32,8 +32,7 @@ import { badge, drawIfChanged, EM_DASH, emptyState, headRow, row } from "./panel
 
 export const COVERAGE_EVENT_TYPES = ["annotate/span", "action/result", "assert/result"] as const;
 
-export const COVERAGE_EMPTY =
-  "No coverage spans in this artifact. record_annotate with a label marks the paths a reviewer asked for.";
+export const COVERAGE_EMPTY = "No coverage spans were recorded in this replay.";
 
 const MAX_STEPS_PER_LABEL = 60;
 
@@ -171,7 +170,7 @@ function spanBar(view: CoverageGroupView, duration: number): HTMLElement {
 /** A badge for an exception only: a span that closed with no failure has none. */
 function verdict(view: CoverageGroupView): HTMLElement | undefined {
   if (view.unclosed) return badge("unclosed", "unclosed");
-  if (view.failures > 0) return badge(`${view.failures} failed`, "fail");
+  if (view.failures > 0) return badge(`${view.failures.toLocaleString()} failed`, "fail");
   return undefined;
 }
 
@@ -179,13 +178,17 @@ function headerNode(view: CoverageGroupView, duration: number): HTMLElement {
   const node = row(view.from, "prow-cov-head", [
     el("span", "pcell pcell-label", view.label),
     spanBar(view, duration),
-    el("span", "pcell pcell-steps", `${view.stepsSoFar} of ${view.steps.length}`),
+    el(
+      "span",
+      "pcell pcell-steps",
+      `${view.stepsSoFar.toLocaleString()} of ${view.steps.length.toLocaleString()}`,
+    ),
     el("span", "pcell pcell-state", view.state),
   ]);
   node.dataset.state = view.state;
   node.dataset.key = view.label;
   const exception = verdict(view);
-  if (exception) node.append(exception);
+  if (exception) node.append(el("span", "sr-only", ", "), exception);
   if (view.note !== undefined) node.title = view.note;
   return node;
 }

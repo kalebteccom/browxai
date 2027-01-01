@@ -241,6 +241,9 @@ export async function runSecretTyping(
       }
       await req.beforeChunk();
       if (hooks.beforeChunk) await hooks.beforeChunk();
+      if (lease.isClosed()) {
+        throw new NativeDeviceError("android-pinch-session-closed", "session closed while typing.");
+      }
       sent = true;
       await runChunk(ctx, chunk, i === 0 && req.clear ? "clear-type" : "type");
     }

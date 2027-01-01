@@ -26,6 +26,7 @@ const SAVE = '[identifier="btn-save"]';
 function pngHeader(width: number, height: number): Buffer {
   const buf = Buffer.alloc(24);
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf);
+  buf.writeUInt32BE(13, 8);
   buf.write("IHDR", 12, "ascii");
   buf.writeUInt32BE(width, 16);
   buf.writeUInt32BE(height, 20);

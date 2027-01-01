@@ -57,12 +57,29 @@ export type OperatorDesktopListsHandler = (
 
 const LISTS_KEYS = new Set(["v", "type", "alwaysAllow", "permaban", "alwaysAllowTeams"]);
 const NOTICE_KEYS = new Set(["v", "type", "app", "via"]);
+const FORBIDDEN_MAP_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-/** True when `value` contains any ASCII control character (0x00-0x1f or 0x7f). */
+/** True when `value` contains C0/C1 control characters, DEL, Unicode line/
+ *  paragraph separators, bidi override/isolate controls, or lone surrogates. */
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+    if (
+      code === 0x2028 ||
+      code === 0x2029 ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      return true;
+    }
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i++;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return true;
   }
   return false;
 }
@@ -98,8 +115,9 @@ function checkTeamsMap(raw: unknown): Record<string, string> | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const entries = Object.entries(raw as Record<string, unknown>);
   if (entries.length > MAX_DESKTOP_LIST_ENTRIES) return null;
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const [id, team] of entries) {
+    if (FORBIDDEN_MAP_KEYS.has(id)) return null;
     if (!isValidWireIdentity(id) || !isValidDesktopSignerTeamId(team)) return null;
     out[id] = team;
   }
@@ -199,7 +217,15 @@ export function handleInboundDesktopLists(
     return;
   }
   if (!handler) return;
-  const result = handler(check.lists);
+  let result: DesktopListsApplyResult;
+  try {
+    result = handler(check.lists);
+  } catch {
+    const code = "internal-error";
+    warn("operator channel failed to apply desktop-lists update", { code });
+    send({ type: "error", code });
+    return;
+  }
   if (!result.ok) {
     warn("operator channel rejected desktop-lists update", { code: result.code });
     send({ type: "error", code: result.code });

@@ -1,5 +1,8 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import { chmodSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   OPERATOR_DOWNGRADED,
   openOperatorChannel,
@@ -914,5 +917,131 @@ describe("RFC 0025 P3: desktopPromptV2 feature and remember answer round-trip", 
     ]);
 
     unsubscribe?.();
+  });
+
+  it("rejects pre-aborted signal and detect without sending request or resolved frames", async () => {
+    const ch = open();
+    await until(() => ch.connected?.() === true);
+    const ac = new AbortController();
+    ac.abort();
+    await expect(ch.ask(approvalAsk(), ac.signal)).rejects.toThrow("bridge detached");
+
+    const dc = new AbortController();
+    dc.abort();
+    await expect(ch.ask(approvalAsk(), undefined, dc.signal)).rejects.toThrow(
+      "operator-channel: ended as detected",
+    );
+
+    await new Promise((r) => setTimeout(r, 80));
+    expect(daemon.frames.filter((f) => f.type === "request" || f.type === "resolved")).toHaveLength(
+      0,
+    );
+  });
+
+  it("does not send resolved frames before auth completes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bx-preauth-"));
+    chmodSync(dir, 0o700);
+    const socketPath = join(dir, "d.sock");
+    const received: string[] = [];
+    let gotHello = false;
+    const srv = createServer((sock) => {
+      sock.setEncoding("utf8");
+      sock.on("data", (chunk: string) => {
+        received.push(chunk);
+        if (chunk.includes('"hello"')) gotHello = true;
+      });
+    });
+    await new Promise<void>((r) => srv.listen(socketPath, r));
+    chmodSync(socketPath, 0o600);
+    const ch = openOperatorChannel(ON, {
+      BROWX_OPERATOR_SOCKET: socketPath,
+      BROWX_OPERATOR_TOKEN: "t".repeat(32),
+    })!;
+    try {
+      await until(() => gotHello);
+      const ac = new AbortController();
+      const p = ch.ask(approvalAsk({ timeoutMs: 5_000 }), ac.signal);
+      ac.abort();
+      await expect(p).rejects.toThrow("bridge detached");
+      // Also verify timeout while still in pre-auth "hello" state sends no resolved frame.
+      await expect(ch.ask(approvalAsk({ timeoutMs: 80 }))).rejects.toThrow(/timed out/);
+      await new Promise((r) => setTimeout(r, 80));
+      const all = received.join("");
+      expect(all).not.toContain('"resolved"');
+      expect(all).not.toContain('"request"');
+    } finally {
+      ch.close();
+      await new Promise<void>((r) => srv.close(() => r()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("evicts #pageAsks synchronously on settle so an immediate repeat sends a new request", async () => {
+    const ch = open();
+    await until(() => ch.connected?.() === true);
+    const mkPage = () =>
+      approvalAsk({
+        session: "p-sync",
+        timeoutMs: 5_000,
+        prompt: {
+          kind: "approval",
+          scope: "notification",
+          tool: "notification_construct",
+          summary: "same notification",
+        },
+      });
+    const first = ch.ask(mkPage());
+    const req1 = await daemon.nextRequest();
+    daemon.answer(req1.id, { decision: "deny" });
+    await expect(first).resolves.toEqual({ decision: "deny" });
+    const second = ch.ask(mkPage());
+    const req2 = await daemon.nextRequest();
+    expect(req2.id).not.toBe(req1.id);
+    daemon.answer(req2.id, { decision: "approve" });
+    await expect(second).resolves.toEqual({ decision: "approve" });
+  });
+
+  it("keeps request pending when grant is invalid on a frame with valid remember", async () => {
+    const v2Daemon = await startFakeDaemon({ readyFeatures: ["desktop-prompt-v2"] });
+    const ch = openOperatorChannel(ON, {
+      BROWX_OPERATOR_SOCKET: v2Daemon.socketPath,
+      BROWX_OPERATOR_TOKEN: v2Daemon.token,
+    })!;
+    try {
+      await until(() => ch.connected?.() === true);
+      const p = ch.ask({
+        session: "s",
+        timeoutMs: 3_000,
+        mask: (v) => v,
+        prompt: {
+          kind: "approval",
+          scope: "native_desktop_app",
+          tool: "open_session",
+          summary: "open com.example.notes",
+          app: "com.example.notes",
+          rememberable: true,
+        },
+      });
+      const req = await v2Daemon.nextRequest();
+      // Valid remember + disallowed grant must emit grant-not-allowed and stay pending.
+      v2Daemon.answer(req.id, {
+        decision: "approve",
+        remember: "saved",
+        grant: { scope: "session", ttlSeconds: 60 },
+      });
+      await until(() =>
+        v2Daemon.frames.some(
+          (f) => f.type === "error" && f.id === req.id && f.code === "grant-not-allowed",
+        ),
+      );
+      expect(v2Daemon.frames.filter((f) => f.type === "resolved" && f.id === req.id)).toHaveLength(
+        0,
+      );
+      v2Daemon.answer(req.id, { decision: "approve", remember: "saved" });
+      await expect(p).resolves.toEqual({ decision: "approve", remember: "saved" });
+    } finally {
+      ch.close();
+      await v2Daemon.close();
+    }
   });
 });

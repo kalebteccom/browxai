@@ -147,7 +147,9 @@ function writeStopMarkerSafe(socketPath: string): boolean {
 }
 
 export function openMacosUrl(ctx: FixContext, url: string): FixOutcome {
-  if (ctx.platform !== "darwin") return { ok: false, reason: "only available on macOS" };
+  if (ctx.platform !== "darwin") {
+    return { ok: false, reason: "only available on macOS", friendly: true };
+  }
   const r = ctx.run(OPEN_BIN, [url]);
   return r.status === 0
     ? { ok: true }
@@ -162,7 +164,7 @@ function linkTargetFor(ctx: FixContext): string {
 
 export async function handleCommandLink(ctx: FixContext): Promise<FixOutcome> {
   if (ctx.platform === "win32") {
-    return { ok: false, reason: "command linking is not supported on Windows" };
+    return { ok: false, reason: "command linking is not supported on Windows", friendly: true };
   }
   const target = linkTargetFor(ctx);
   const { decision } = ctx.evaluateLink({
@@ -177,11 +179,11 @@ export async function handleCommandLink(ctx: FixContext): Promise<FixOutcome> {
     return { ok: true };
   }
   if (decision.result === "shadowed") {
-    return { ok: false, reason: ctx.i18n.t("doctor.fix.command-shadowed") };
+    return { ok: false, reason: ctx.i18n.t("doctor.fix.command-shadowed"), friendly: true };
   }
   if (decision.result === "replace") {
     if (!ctx.stdinIsTTY) {
-      return { ok: false, reason: ctx.i18n.t("doctor.fix-run.confirm-required") };
+      return { ok: false, reason: ctx.i18n.t("doctor.fix-run.confirm-required"), friendly: true };
     }
     const ok = await ctx.confirm(ctx.i18n.t("doctor.fix-run.confirm-replace"));
     if (!ok) return { ok: false, reason: ctx.i18n.t("doctor.fix-run.skipped"), skipped: true };
@@ -263,16 +265,18 @@ export async function applyConfirmedClientUpdates(
 
 export function runHelperLaunch(ctx: FixContext, writeStopFirst: boolean): FixOutcome {
   if (ctx.platform !== "darwin" || !ctx.appBundle) {
-    return { ok: false, reason: "requires the Browxai macOS app" };
+    return { ok: false, reason: "requires the Browxai macOS app", friendly: true };
   }
   const helperPath = resolveNestedHelper(ctx.appBundle);
-  if (!helperPath) return { ok: false, reason: "desktop helper bundle not found inside app" };
+  if (!helperPath) {
+    return { ok: false, reason: "desktop helper bundle not found inside app", friendly: true };
+  }
   const socket = macosHelperSocketPath(ctx.env, ctx.home);
   if (writeStopFirst && !writeStopMarkerSafe(socket)) {
-    return { ok: false, reason: "refused to update helper stop marker" };
+    return { ok: false, reason: "refused to update helper stop marker", friendly: true };
   }
   if (!clearStopMarkerSafe(socket)) {
-    return { ok: false, reason: "refused to clear unexpected stop marker" };
+    return { ok: false, reason: "refused to clear unexpected stop marker", friendly: true };
   }
   const r = ctx.run(OPEN_BIN, ["-g", "-a", helperPath, "--args", "serve", "--managed"]);
   return r.status === 0
@@ -282,7 +286,7 @@ export function runHelperLaunch(ctx: FixContext, writeStopFirst: boolean): FixOu
 
 export function runLauncherAction(ctx: FixContext, verb: "register" | "start"): FixOutcome {
   if (ctx.platform !== "darwin" || !ctx.appLauncher) {
-    return { ok: false, reason: "requires the Browxai macOS app" };
+    return { ok: false, reason: "requires the Browxai macOS app", friendly: true };
   }
   const r = ctx.run(ctx.appLauncher, ["login-item", verb]);
   return r.status === 0
@@ -292,10 +296,12 @@ export function runLauncherAction(ctx: FixContext, verb: "register" | "start"): 
 
 export function restartMacosService(ctx: FixContext): FixOutcome {
   if (ctx.platform !== "darwin" || !ctx.appLauncher) {
-    return { ok: false, reason: "requires the Browxai macOS app" };
+    return { ok: false, reason: "requires the Browxai macOS app", friendly: true };
   }
   const uid = ctx.uid();
-  if (uid === undefined) return { ok: false, reason: "cannot determine user id" };
+  if (uid === undefined) {
+    return { ok: false, reason: "cannot determine user id", friendly: true };
+  }
   ctx.run(LAUNCHCTL_BIN, ["kill", "SIGTERM", `gui/${uid}/${PINNED_AGENT_LABEL}`]);
   return runLauncherAction(ctx, "start");
 }

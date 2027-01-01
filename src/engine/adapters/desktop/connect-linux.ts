@@ -14,9 +14,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopDriver } from "../../desktop-types.js";
 import { DesktopHelperClient } from "./desktop-client.js";
-import { DesktopError, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
+import { DesktopError, DESKTOP_CODES, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
 import type { DesktopTransport } from "./desktop-protocol.js";
 import { connectDesktopSocket } from "./desktop-socket-transport.js";
+import { log } from "../../../util/logging.js";
 import {
   helperPaths,
   inspectHelperDir,
@@ -47,6 +48,14 @@ export const LINUX_HELPER_ALLOWED_ENV = [
 
 const READY_TIMEOUT_MS = 5_000;
 const POLL_INTERVAL_MS = 25;
+const KILL_GRACE_MS = 500;
+
+export type LinuxDisplaySessionKind = "x11" | "wayland" | "xwayland" | "none";
+
+export interface LinuxDisplaySession {
+  session: LinuxDisplaySessionKind;
+  hasDbusSessionBus: boolean;
+}
 
 export type LinuxHelperSpawn = (
   binary: string,
@@ -69,10 +78,30 @@ export interface ConnectLinuxDeps {
 export function buildLinuxHelperEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   const out: Record<string, string> = {};
   for (const key of LINUX_HELPER_ALLOWED_ENV) {
-    const val = env[key];
+    const val = env[key]?.trim();
     if (val !== undefined && val !== "") out[key] = val;
   }
   return out;
+}
+
+/** Classify the active Linux display session and D-Bus session bus presence. */
+export function detectLinuxDisplaySession(env: NodeJS.ProcessEnv): LinuxDisplaySession {
+  const sessionType = env.XDG_SESSION_TYPE?.trim().toLowerCase() ?? "";
+  const waylandDisplay = env.WAYLAND_DISPLAY?.trim() ?? "";
+  const display = env.DISPLAY?.trim() ?? "";
+  const hasDbusSessionBus = Boolean(env.DBUS_SESSION_BUS_ADDRESS?.trim());
+
+  let session: LinuxDisplaySessionKind;
+  if (waylandDisplay && display) {
+    session = "xwayland";
+  } else if (waylandDisplay) {
+    session = "wayland";
+  } else if (display) {
+    session = sessionType === "wayland" ? "xwayland" : "x11";
+  } else {
+    session = "none";
+  }
+  return { session, hasDbusSessionBus };
 }
 
 /** Resolve and verify the Linux helper binary path before spawning it. */
@@ -80,6 +109,12 @@ export async function resolveVerifiedLinuxHelper(
   deps: Pick<ConnectLinuxDeps, "ctx" | "arch" | "pins"> = {},
 ): Promise<string> {
   const ctx = deps.ctx ?? realHelperContext();
+  if (ctx.platform !== "linux") {
+    throw new DesktopError(
+      "linux-app-os-unsupported",
+      `the linux-app engine drives Linux apps and this server runs on ${ctx.platform}. A server drives the desktop it runs on.`,
+    );
+  }
   const override = ctx.env[HELPER_PATH_ENV]?.trim();
   if (override) {
     return assertSafeHelperOverride(override, {
@@ -130,24 +165,39 @@ function defaultSpawn(
   });
 }
 
-async function waitForSocketReady(
+/** Wait until the Linux helper creates its socket or reports ready on stderr. */
+export async function waitForSocketReady(
   child: ChildProcess,
   socketPath: string,
   timeoutMs: number,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
+    const stderr = child.stderr;
     let stderrTail = "";
     let done = false;
+    const timers: {
+      poll?: ReturnType<typeof setInterval>;
+      timer?: ReturnType<typeof setTimeout>;
+    } = {};
 
     const finish = (err?: Error): void => {
       if (done) return;
       done = true;
-      clearInterval(poll);
-      clearTimeout(timer);
+      if (timers.poll) clearInterval(timers.poll);
+      if (timers.timer) clearTimeout(timers.timer);
       child.off("exit", onExit);
       child.off("error", onError);
-      if (err) reject(err);
-      else resolve();
+      stderr?.off("data", onStderr);
+      stderr?.resume();
+      if (err) {
+        child.on("error", () => undefined);
+        reject(err);
+      } else {
+        child.on("error", (postErr: Error) => {
+          log.warn("linux-app: helper process error after startup", { error: postErr.message });
+        });
+        resolve();
+      }
     };
 
     const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
@@ -167,26 +217,33 @@ async function waitForSocketReady(
         ),
       );
     };
+    const onStderr = (chunk: Buffer | string): void => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      stderrTail = (stderrTail + text).slice(-400);
+      if (stderrTail.includes("browxai-desktop-helper: listening") && existsSync(socketPath)) {
+        finish();
+      }
+    };
 
     child.on("exit", onExit);
     child.on("error", onError);
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      stderrTail = (stderrTail + text).slice(-400);
-      if (text.includes("browxai-desktop-helper: listening") && existsSync(socketPath)) {
-        finish();
-      }
-    });
+    stderr?.on("data", onStderr);
 
-    const poll = setInterval(() => {
+    if ((child.exitCode ?? null) !== null || (child.signalCode ?? null) !== null) {
+      onExit(child.exitCode ?? null, child.signalCode ?? null);
+      return;
+    }
+
+    timers.poll = setInterval(() => {
       if (existsSync(socketPath)) finish();
     }, POLL_INTERVAL_MS);
 
-    const timer = setTimeout(() => {
+    timers.timer = setTimeout(() => {
+      const detail = stderrTail.trim();
       finish(
         new DesktopError(
           DESKTOP_EXTRA_CODES.helperTimeout,
-          `Linux desktop helper did not create its socket within ${timeoutMs} ms.`,
+          `Linux desktop helper did not create its socket within ${timeoutMs} ms${detail ? `: ${detail}` : ""}.`,
         ),
       );
     }, timeoutMs);
@@ -199,24 +256,103 @@ async function waitForSocketReady(
  */
 export async function connectLinuxHelper(deps: ConnectLinuxDeps = {}): Promise<DesktopDriver> {
   const ctx = deps.ctx ?? realHelperContext();
+  if (ctx.platform !== "linux") {
+    throw new DesktopError(
+      "linux-app-os-unsupported",
+      `the linux-app engine drives Linux apps and this server runs on ${ctx.platform}. A server drives the desktop it runs on.`,
+    );
+  }
+  const display = detectLinuxDisplaySession(ctx.env);
+  if (display.session === "none") {
+    throw new DesktopError(
+      DESKTOP_CODES.linuxNoX11,
+      "no Linux display session detected (neither DISPLAY nor WAYLAND_DISPLAY is set). " +
+        "Run inside an X11 or Wayland session, or under `xvfb-run`, with an AT-SPI2 session bus.",
+    );
+  }
+  if (display.session === "wayland") {
+    log.warn("linux-app: pure Wayland session detected; portal and compositor limits may apply", {
+      waylandDisplay: ctx.env.WAYLAND_DISPLAY?.trim(),
+    });
+  }
+  if (display.session === "xwayland") {
+    log.warn("linux-app: XWayland session detected; portal and compositor limits may apply", {
+      display: ctx.env.DISPLAY?.trim(),
+      waylandDisplay: ctx.env.WAYLAND_DISPLAY?.trim(),
+    });
+  }
+  if (!display.hasDbusSessionBus) {
+    log.warn(
+      "linux-app: DBUS_SESSION_BUS_ADDRESS is not set; AT-SPI2 accessibility discovery may be unavailable",
+    );
+  }
+
   const binary = await resolveVerifiedLinuxHelper(deps);
   const sockDir = mkdtempSync(join(tmpdir(), "browxai-linux-helper-"));
-  if (ctx.platform !== "win32") chmodSync(sockDir, 0o700);
   const socketPath = join(sockDir, "helper.sock");
-  const childEnv = buildLinuxHelperEnv(ctx.env);
-  const spawnFn = deps.spawn ?? defaultSpawn;
-  const child = spawnFn(binary, ["--socket", socketPath], childEnv);
+  let child: ChildProcess | undefined;
+  let cleaned = false;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
 
   const cleanup = (): void => {
-    try {
-      if (!child.killed && child.exitCode === null) child.kill("SIGTERM");
-    } catch {
-      /* process already gone */
+    if (cleaned) return;
+    cleaned = true;
+    const proc = child;
+    if (proc) {
+      try {
+        if ((proc.exitCode ?? null) === null && (proc.signalCode ?? null) === null) {
+          const onChildExit = (): void => {
+            if (killTimer) {
+              clearTimeout(killTimer);
+              killTimer = undefined;
+            }
+          };
+          proc.once("exit", onChildExit);
+          let killFailed = false;
+          if (!proc.killed) {
+            try {
+              proc.kill("SIGTERM");
+            } catch {
+              killFailed = true;
+              proc.off("exit", onChildExit);
+            }
+          }
+          if (
+            !killFailed &&
+            (proc.exitCode ?? null) === null &&
+            (proc.signalCode ?? null) === null
+          ) {
+            killTimer = setTimeout(() => {
+              killTimer = undefined;
+              try {
+                if ((proc.exitCode ?? null) === null && (proc.signalCode ?? null) === null) {
+                  proc.kill("SIGKILL");
+                }
+              } catch {
+                /* process already gone */
+              }
+            }, KILL_GRACE_MS);
+            killTimer.unref?.();
+          } else {
+            proc.off("exit", onChildExit);
+          }
+        }
+      } catch {
+        /* process already gone */
+      }
     }
-    rmSync(sockDir, { recursive: true, force: true });
+    try {
+      rmSync(sockDir, { recursive: true, force: true });
+    } catch {
+      /* directory already gone or unremovable */
+    }
   };
 
   try {
+    if (process.platform !== "win32") chmodSync(sockDir, 0o700);
+    const childEnv = buildLinuxHelperEnv(ctx.env);
+    const spawnFn = deps.spawn ?? defaultSpawn;
+    child = spawnFn(binary, ["--socket", socketPath], childEnv);
     if (!deps.connectSocket) {
       await waitForSocketReady(child, socketPath, deps.readyTimeoutMs ?? READY_TIMEOUT_MS);
     }
@@ -224,6 +360,7 @@ export async function connectLinuxHelper(deps: ConnectLinuxDeps = {}): Promise<D
       deps.connectSocket ??
       ((path: string) => connectDesktopSocket(path, { platform: ctx.platform, uid: ctx.uid }))
     )(socketPath);
+    rawTransport.onClose(() => cleanup());
     const wrappedTransport: DesktopTransport = {
       send: (line) => rawTransport.send(line),
       onData: (listener) => rawTransport.onData(listener),

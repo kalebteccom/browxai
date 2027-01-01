@@ -60,6 +60,10 @@ export interface MacosCommandResult {
   status: number | null;
   stdout: string;
   stderr: string;
+  /** True when the command hit the execution timeout. */
+  timedOut?: boolean;
+  /** Error message when the command failed to spawn or was killed without an exit status. */
+  error?: string;
 }
 
 /** Runs one program with an argument list, never through a shell. Tests pass a fake. */
@@ -95,9 +99,19 @@ const runCommand: MacosCommandRunner = (file, args) =>
         env: macosHelperCommandEnv(),
       },
       (err, stdout, stderr) => {
-        const code = (err as { code?: unknown } | null)?.code;
+        const code = err?.code;
         const status = err ? (typeof code === "number" ? code : null) : 0;
-        resolve({ status, stdout: stdout ?? "", stderr: stderr ?? "" });
+        const timedOut = Boolean(err && err.killed && typeof code !== "number");
+        const fallbackErr =
+          typeof code === "string" && code ? code : (err?.signal ?? "command failed");
+        const error = err && typeof code !== "number" ? err.message || fallbackErr : undefined;
+        resolve({
+          status,
+          stdout: stdout ?? "",
+          stderr: stderr ?? "",
+          ...(timedOut ? { timedOut: true } : {}),
+          ...(error ? { error } : {}),
+        });
       },
     );
   });
@@ -112,7 +126,17 @@ export interface MacosHelperBundleDeps {
 export type MacosHelperBundleCheck =
   { ok: true; helperApp: string } | { ok: false; reason: string };
 
-async function plistId(run: MacosCommandRunner, bundle: string): Promise<string | undefined> {
+function commandFailureReason(r: MacosCommandResult): string | undefined {
+  if (r.timedOut) return r.error ? `timed out (${r.error})` : "timed out";
+  if (r.error) return r.error;
+  const firstErrLine = r.stderr.trim().split("\n")[0]?.trim();
+  return firstErrLine || undefined;
+}
+
+async function plistId(
+  run: MacosCommandRunner,
+  bundle: string,
+): Promise<{ id?: string; error?: string }> {
   const r = await run(PLUTIL, [
     "-extract",
     "CFBundleIdentifier",
@@ -121,15 +145,19 @@ async function plistId(run: MacosCommandRunner, bundle: string): Promise<string 
     "-",
     `${bundle}/Contents/Info.plist`,
   ]);
-  return r.status === 0 ? r.stdout.trim() || undefined : undefined;
+  if (r.status === 0) return { id: r.stdout.trim() || undefined };
+  if (r.timedOut || r.error) return { error: commandFailureReason(r) };
+  return {};
 }
 
 async function signatureOf(
   run: MacosCommandRunner,
   bundle: string,
-): Promise<SignatureFacts | undefined> {
+): Promise<{ facts?: SignatureFacts; error?: string }> {
   const r = await run(CODESIGN, ["-dv", "--verbose=4", bundle]);
-  return r.status === 0 ? parseSignature(`${r.stderr}\n${r.stdout}`) : undefined;
+  if (r.status === 0) return { facts: parseSignature(`${r.stderr}\n${r.stdout}`) };
+  if (r.timedOut || r.error) return { error: commandFailureReason(r) };
+  return {};
 }
 
 function signatureProblem(helper: SignatureFacts | undefined, app: SignatureFacts | undefined) {
@@ -139,7 +167,10 @@ function signatureProblem(helper: SignatureFacts | undefined, app: SignatureFact
   }
   if (!helper.team || helper.adhoc) return "the helper signature has no Developer ID team";
   if (!app || app.identifier !== MACOS_BROWXAI_APP_BUNDLE_ID || app.adhoc || !app.runtime) {
-    return "Browxai.app is not signed as com.kalebtec.browxai with the hardened runtime";
+    if (app && app.identifier && app.identifier !== MACOS_BROWXAI_APP_BUNDLE_ID) {
+      return `Browxai.app is not signed as ${MACOS_BROWXAI_APP_BUNDLE_ID} (got "${app.identifier}") with the hardened runtime`;
+    }
+    return `Browxai.app is not signed as ${MACOS_BROWXAI_APP_BUNDLE_ID} with the hardened runtime`;
   }
   if (!app.team || app.team !== helper.team) return "the helper team differs from Browxai.app's";
   if (!helper.runtime) return "the helper is not signed with the hardened runtime";
@@ -152,6 +183,7 @@ export async function verifyMacosHelperBundle(
 ): Promise<MacosHelperBundleCheck> {
   const run = deps.run ?? runCommand;
   const resolvePath = deps.realpath ?? realpath;
+  // Matches the outermost enclosing `.app/Contents/` bundle (lazy `.*?` stops at the first).
   const app = /^(.*?\.app)\/Contents\//.exec(deps.execPath ?? process.execPath)?.[1];
   if (!app) return { ok: false, reason: "browxai is not running from Browxai.app" };
   let realApp: string;
@@ -163,22 +195,50 @@ export async function verifyMacosHelperBundle(
     if (realHelper !== helper) {
       return { ok: false, reason: "the helper path leaves Browxai.app or passes a symlink" };
     }
-  } catch {
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "EACCES" || code === "EPERM" || code === "ELOOP") {
+      return {
+        ok: false,
+        reason: `could not resolve Browxai Desktop Helper.app inside Browxai.app (${code})`,
+      };
+    }
     return { ok: false, reason: "Browxai Desktop Helper.app is missing inside Browxai.app" };
   }
-  if ((await plistId(run, realApp)) !== MACOS_BROWXAI_APP_BUNDLE_ID) {
+  const appPlist = await plistId(run, realApp);
+  if (appPlist.error) {
+    return { ok: false, reason: `could not read Browxai.app Info.plist: ${appPlist.error}` };
+  }
+  if (appPlist.id !== MACOS_BROWXAI_APP_BUNDLE_ID) {
     return { ok: false, reason: "the app around this daemon is not Browxai.app" };
   }
-  if ((await plistId(run, realHelper)) !== MACOS_DESKTOP_HELPER_BUNDLE_ID) {
+  const helperPlist = await plistId(run, realHelper);
+  if (helperPlist.error) {
+    return { ok: false, reason: `could not read helper Info.plist: ${helperPlist.error}` };
+  }
+  if (helperPlist.id !== MACOS_DESKTOP_HELPER_BUNDLE_ID) {
     return { ok: false, reason: "the helper Info.plist does not carry the helper bundle id" };
   }
-  const problem = signatureProblem(
-    await signatureOf(run, realHelper),
-    await signatureOf(run, realApp),
-  );
+  const helperSig = await signatureOf(run, realHelper);
+  if (helperSig.error) {
+    return { ok: false, reason: `could not inspect the helper signature: ${helperSig.error}` };
+  }
+  const appSig = await signatureOf(run, realApp);
+  if (appSig.error) {
+    return { ok: false, reason: `could not inspect Browxai.app's signature: ${appSig.error}` };
+  }
+  const problem = signatureProblem(helperSig.facts, appSig.facts);
   if (problem) return { ok: false, reason: problem };
-  if ((await run(CODESIGN, ["--verify", "--strict", realHelper])).status !== 0) {
-    return { ok: false, reason: "the helper signature does not verify" };
+  const verifyRes = await run(CODESIGN, ["--verify", "--strict", realHelper]);
+  if (verifyRes.status !== 0) {
+    const detail =
+      verifyRes.timedOut || verifyRes.error ? commandFailureReason(verifyRes) : undefined;
+    return {
+      ok: false,
+      reason: detail
+        ? `the helper signature verification failed: ${detail}`
+        : "the helper signature does not verify",
+    };
   }
   return { ok: true, helperApp: realHelper };
 }
@@ -192,7 +252,7 @@ export async function launchVerifiedMacosHelper(deps: MacosHelperBundleDeps = {}
   // re-checks the signature at launch, and that boundary is accepted.
   const r = await run(OPEN, ["-g", "-j", check.helperApp, "--args", ...MACOS_DESKTOP_HELPER_ARGS]);
   if (r.status !== 0) {
-    const detail = r.stderr.trim().split("\n")[0] ?? "";
+    const detail = commandFailureReason(r) ?? "";
     throw new Error(`LaunchServices did not start the helper${detail ? `: ${detail}` : ""}`);
   }
 }

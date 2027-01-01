@@ -75,6 +75,32 @@ describe("renameSyncWithRetry", () => {
     expect(delays).toEqual([5, 10]);
   });
 
+  it("normalizes NaN/non-positive maxAttempts so win32 rename attempts at least once", () => {
+    let nanCalls = 0;
+    renameSyncWithRetry("a.tmp", "a.json", {
+      platform: "win32",
+      maxAttempts: Number.NaN,
+      baseDelayMs: Number.NaN,
+      rename: () => {
+        nanCalls++;
+      },
+    });
+    expect(nanCalls).toBe(1);
+
+    let zeroCalls = 0;
+    expect(() =>
+      renameSyncWithRetry("a.tmp", "a.json", {
+        platform: "win32",
+        maxAttempts: 0,
+        rename: () => {
+          zeroCalls++;
+          throw errno("EBUSY");
+        },
+      }),
+    ).toThrow(/EBUSY/);
+    expect(zeroCalls).toBe(1);
+  });
+
   it("does not retry on POSIX platforms", () => {
     let calls = 0;
     const sleepSync = vi.fn();
@@ -203,6 +229,13 @@ describe("resolveWindowsSystemRoot and windowsSystemToolPath", () => {
     expect(resolveWindowsSystemRoot({})).toBe("C:\\Windows");
   });
 
+  it("rejects deeply nested/crafted SystemRoot values quickly without ReDoS", () => {
+    const start = Date.now();
+    const evil = `C:\\${"a\\".repeat(40)}<bad>`;
+    expect(resolveWindowsSystemRoot({ SystemRoot: evil })).toBe("C:\\Windows");
+    expect(Date.now() - start).toBeLessThan(100);
+  });
+
   it("refuses a System32-relative path that could leave System32", () => {
     for (const bad of [
       "..\\evil.exe",
@@ -243,6 +276,13 @@ describe("buildSafeCmdShimSpawn and findOnWin32Path", () => {
       ],
       windowsVerbatimArguments: true,
     });
+  });
+
+  it("quotes cmd tokens containing commas, semicolons, or equals signs", () => {
+    const spec = buildSafeCmdShimSpawn("C:\\tools\\pm.cmd", ["a,b", "c;d", "k=v", "plain"], {
+      SystemRoot: "C:\\Windows",
+    });
+    expect(spec.args).toEqual(["/d", "/s", "/c", '"C:\\tools\\pm.cmd "a,b" "c;d" "k=v" plain"']);
   });
 
   it("refuses cmd.exe metacharacters, parentheses, control chars, and trailing backslash without echoing values", () => {
@@ -295,6 +335,15 @@ describe("buildSafeCmdShimSpawn and findOnWin32Path", () => {
       command: "C:\\Program Files\\nodejs\\node.exe",
       args: ["C:\\npm\\node_modules\\@bitwarden\\cli\\build\\bw.js", "get", "totp", "--", "acme"],
     });
+  });
+
+  it("refuses oversized npm .cmd shims over MAX_SHIM_BYTES", () => {
+    expect(
+      unwrapNpmCmdShim("C:\\npm\\big.cmd", [], {
+        exists: () => true,
+        readFile: () => " ".repeat(16 * 1024 + 1) + '"%_prog%" "%dp0%\\a.js" %*',
+      }),
+    ).toBeUndefined();
   });
 
   it("searches drive-rooted absolute Windows PATH entries only, skipping relative and UNC entries", () => {

@@ -80,4 +80,87 @@ describe("SendQueue", () => {
     await queue.idle();
     expect(sent).toEqual([1]);
   });
+
+  it("measures queued backlog in UTF-8 bytes rather than UTF-16 code units", async () => {
+    const flow: string[] = [];
+    let release: () => void = () => undefined;
+    const queue = new SendQueue({
+      send: () => new Promise<void>((resolve) => (release = resolve)),
+      flow: { pause: () => flow.push("pause"), resume: () => flow.push("resume") },
+      // Each CJK char is 1 UTF-16 code unit but 3 UTF-8 bytes; emoji is 2 vs 4.
+      highWaterBytes: 100,
+      onError: () => undefined,
+    });
+
+    const cjk = message(2, "中".repeat(20));
+    const cjkJson = JSON.stringify(cjk);
+    expect(cjkJson.length).toBeLessThanOrEqual(100);
+    expect(Buffer.byteLength(cjkJson, "utf8")).toBeGreaterThan(100);
+
+    queue.push(message(1));
+    queue.push(cjk);
+    expect(queue.paused).toBe(true);
+    expect(flow).toEqual(["pause"]);
+
+    await turn();
+    release();
+    await turn();
+    release();
+    await queue.idle();
+    expect(queue.paused).toBe(false);
+    expect(flow).toEqual(["pause", "resume"]);
+
+    // Emoji: UTF-16 length is 100 (<= 105), UTF-8 byte length is 140 (> 105).
+    const emojiFlow: string[] = [];
+    let releaseEmoji: () => void = () => undefined;
+    const emojiQueue = new SendQueue({
+      send: () => new Promise<void>((resolve) => (releaseEmoji = resolve)),
+      flow: { pause: () => emojiFlow.push("pause"), resume: () => emojiFlow.push("resume") },
+      highWaterBytes: 105,
+      onError: () => undefined,
+    });
+    const emoji = message(2, "😀".repeat(20));
+    const emojiJson = JSON.stringify(emoji);
+    expect(emojiJson.length).toBeLessThanOrEqual(105);
+    expect(Buffer.byteLength(emojiJson, "utf8")).toBeGreaterThan(105);
+
+    emojiQueue.push(message(1));
+    emojiQueue.push(emoji);
+    expect(emojiQueue.paused).toBe(true);
+    expect(emojiFlow).toEqual(["pause"]);
+
+    await turn();
+    releaseEmoji();
+    await turn();
+    releaseEmoji();
+    await emojiQueue.idle();
+    expect(emojiQueue.paused).toBe(false);
+    expect(emojiFlow).toEqual(["pause", "resume"]);
+
+    // Verify dequeue subtracted UTF-8 bytes identically: a tiny follow-up backlog does not pause.
+    let releaseSmall: () => void = () => undefined;
+    const smallQueue = new SendQueue({
+      send: () => new Promise<void>((resolve) => (releaseSmall = resolve)),
+      flow: { pause: () => emojiFlow.push("pause2"), resume: () => emojiFlow.push("resume2") },
+      highWaterBytes: 105,
+      onError: () => undefined,
+    });
+    smallQueue.push(message(1));
+    smallQueue.push(emoji);
+    expect(smallQueue.paused).toBe(true);
+    await turn();
+    releaseSmall();
+    await turn();
+    releaseSmall();
+    await smallQueue.idle();
+    smallQueue.push(message(3));
+    smallQueue.push(message(4));
+    expect(smallQueue.paused).toBe(false);
+    await turn();
+    releaseSmall();
+    await turn();
+    releaseSmall();
+    await smallQueue.idle();
+    expect(emojiFlow).toEqual(["pause", "resume", "pause2", "resume2"]);
+  });
 });

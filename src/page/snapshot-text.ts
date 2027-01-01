@@ -124,8 +124,9 @@ export function clipText(text: string, max: number): string {
 /** The first `n` UTF-16 units of `text`, one fewer when the cut would leave a
  *  lone high surrogate at the end. */
 export function sliceUnits(text: string, n: number): string {
+  if (n <= 0) return "";
   const code = text.charCodeAt(n - 1);
-  const end = n > 0 && n < text.length && code >= 0xd800 && code <= 0xdbff ? n - 1 : n;
+  const end = n < text.length && code >= 0xd800 && code <= 0xdbff ? n - 1 : n;
   return text.slice(0, end);
 }
 

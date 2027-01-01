@@ -1,0 +1,102 @@
+# Version control and CI metadata
+.git
+.gitignore
+.gitattributes
+.githooks
+.github
+.woodpecker
+
+# Dependencies
+node_modules
+**/node_modules
+
+# Environment files, secrets, keys, and local credentials
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.crt
+*.csr
+id_rsa*
+id_ed25519*
+.npmrc
+.pypirc
+.netrc
+.aws
+.ssh
+.gnupg
+credentials*
+secrets*
+
+# Build outputs, caches, and coverage
+dist
+**/dist
+build
+**/build
+coverage
+*.tsbuildinfo
+.netlify
+
+# Agent worktrees and editor metadata
+.gemini-wt
+.lead-wt
+.claude
+.codex
+.cursor
+.agents
+.idea
+.vscode
+.DS_Store
+
+# Browser session state and runtime artifacts
+.browxai
+.browx-profile
+.auth
+*.storageState.json
+artifacts
+
+# Non-runtime source trees, tests, docs, and platform helpers
+test
+tests
+docs
+website
+brand
+examples
+harness
+helpers
+macos
+windows
+packaging
+scripts
+
+# Logs, compiled helpers, and SBOM artifacts
+*.log
+*.dex
+sbom*
+sbom.cdx.json
+
+# Raw field/adopter reports (never include in build context)
+/*-REPORT-*.md
+/REPORT-*.md
+/*-report.md
+/*-report-*.md
+FIELD-REPORT-*.md
+USAGE-REPORT-*.md
+*-field-report.md
+
+# Repository meta docs
+CHANGELOG.md
+AGENTS.md
+CLAUDE.md
+RELEASING.md
+CONTRIBUTING.md
+CODE_OF_CONDUCT.md
+MAINTAINERS.md
+SECURITY.md
+TRADEMARKS.md

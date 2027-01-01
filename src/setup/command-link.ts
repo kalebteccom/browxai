@@ -241,12 +241,27 @@ export function isBrowxaiLinkTarget(
   runtimeDirs: string[] = [],
   installDirs: readonly string[] = [],
 ): boolean {
-  if (target.includes("/../") || target.includes("/./") || target.endsWith("/..")) return false;
+  if (
+    target.includes("\0") ||
+    target.includes("/../") ||
+    target.includes("/./") ||
+    target.endsWith("/..")
+  ) {
+    return false;
+  }
   if (/\.app\/Contents\/Resources\/bin\/browxai$/.test(target)) return true;
   if (/\/\.browxai-runtime\/bin\/browxai$/.test(target)) return true;
   if (/\/node_modules\/browxai\/dist\/cli\.js$/.test(target)) return true;
-  if (runtimeDirs.some((dir) => target === `${dir.replace(/\/+$/, "")}/bin/browxai`)) return true;
+  if (
+    runtimeDirs.some((dir) => {
+      const base = dir.replace(/\/+$/, "");
+      return base !== "" && target === `${base}/bin/browxai`;
+    })
+  ) {
+    return true;
+  }
   return installDirs.some((root) => {
+    if (root.replace(/\/+$/, "") === "") return false;
     if (target === `${root}/bin/browxai` || target === `${root}/current/bin/browxai`) return true;
     const prefix = `${root}/versions/`;
     if (!target.startsWith(prefix)) return false;

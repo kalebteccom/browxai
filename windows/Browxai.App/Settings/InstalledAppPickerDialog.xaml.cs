@@ -52,7 +52,11 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
                 ? "windows.settings.picker.title-allow"
                 : "windows.settings.picker.title-ban");
         Title = title;
-        PrimaryButtonText = LocalizedAppStrings.Render(_strings, "windows.settings.picker.select-confirm");
+        PrimaryButtonText = LocalizedAppStrings.Render(
+            _strings,
+            _mode == InstalledAppPickerMode.AddAlwaysAllow
+                ? "settings.desktopApps.allow.add.confirm"
+                : "settings.desktopApps.ban.add.confirm");
         CloseButtonText = LocalizedAppStrings.Render(_strings, "settings-write.sheet.cancel");
         AutomationProperties.SetName(this, title);
 
@@ -116,7 +120,19 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
         HighReachWarningBar.IsOpen = false;
         HighReachWarningBar.Visibility = Visibility.Collapsed;
         foreach (var candidate in filtered) AppsListView.Items.Add(BuildCandidateItem(candidate));
-        EmptyText.Visibility = _loaded && filtered.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_loaded && filtered.Count == 0)
+        {
+            EmptyText.Text = LocalizedAppStrings.Render(
+                _strings,
+                _allCandidates.Count == 0
+                    ? "settings.desktopApps.pickerEmpty"
+                    : "settings.desktopApps.searchNoMatches");
+            EmptyText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            EmptyText.Visibility = Visibility.Collapsed;
+        }
     }
 
     private ListViewItem BuildCandidateItem(InstalledWindowsAppCandidate candidate)
@@ -149,9 +165,7 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
         });
 
         var item = new ListViewItem { Tag = candidate, IsEnabled = IsSelectable(candidate), MinHeight = 44, Content = stack };
-        var a11yName = string.IsNullOrEmpty(conflictBadge)
-            ? $"{safeName}, {safeSubtitle}"
-            : $"{safeName}, {safeSubtitle}, {conflictBadge}";
+        var a11yName = string.Join(", ", new[] { safeName }.Concat(metaParts.Where(p => !string.IsNullOrEmpty(p))));
         AutomationProperties.SetName(item, a11yName);
         if (!string.IsNullOrEmpty(conflictBadge)) AutomationProperties.SetHelpText(item, conflictBadge);
         return item;
@@ -175,8 +189,10 @@ public sealed partial class InstalledAppPickerDialog : ContentDialog
             && !string.IsNullOrEmpty(picked.HighReachCategory))
         {
             var warning = SettingsLocalizationModel.FormatHighReachPickerWarning(_strings, picked.DisplayName, picked.HighReachCategory);
-            HighReachWarningBar.Title = LocalizedAppStrings.Render(_strings, "windows.settings.picker.badge-high-reach");
+            var barTitle = LocalizedAppStrings.Render(_strings, "windows.settings.picker.badge-high-reach");
+            HighReachWarningBar.Title = barTitle;
             HighReachWarningBar.Message = warning;
+            AutomationProperties.SetName(HighReachWarningBar, $"{barTitle}: {warning}");
             HighReachWarningBar.IsOpen = true;
             HighReachWarningBar.Visibility = Visibility.Visible;
         }

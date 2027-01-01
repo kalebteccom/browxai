@@ -57,18 +57,20 @@ export function registerFormsRecordingModeTools(
         .describe(`Event ceiling (max ${MAX_EVENT_CAP}). Truncation → \`event-cap\`.`),
       redaction: z
         .object({
-          headers: z.array(z.string()).optional(),
-          bodyPaths: z.array(z.string()).optional(),
+          headers: z.array(z.string().max(256)).max(128).optional(),
+          bodyPaths: z.array(z.string().max(256)).max(128).optional(),
         })
         .optional(),
       maskSelectors: z
-        .array(z.string())
+        .array(z.string().max(1024))
+        .max(128)
         .optional()
         .describe(
           "Extra CSS selectors masked in the DOM stream (input[type=password] is always masked).",
         ),
       dir: z
         .string()
+        .max(512)
         .optional()
         .describe("Workspace-relative directory for the artifact (defaults to `replays/`)."),
     })
@@ -102,14 +104,26 @@ export function registerFormsRecordingModeTools(
       const g = gateCheck("start_recording", replay ? REPLAY_EXTRA : undefined);
       if (g) return g;
       const entry = await entryFor(session);
-      const r = entry.recorder.start(flowName);
-      let replayInfo: unknown;
-      if (replay) {
-        const opts = normalizeReplayOptions(replay);
-        replayInfo = await entry.replay.start(opts, workspace);
+      if (!replay) {
+        return jsonResult(entry.recorder.start(flowName));
       }
-      const payload = replayInfo ? { ...r, replay: replayInfo } : r;
-      return jsonResult(payload);
+      // Start replay before replacing any existing YAML recording so a failed
+      // replay start (e.g. bad dir, already active, CDP attach failure) leaves
+      // the recorder untouched.
+      let replayInfo: unknown;
+      try {
+        replayInfo = await entry.replay.start(normalizeReplayOptions(replay), workspace);
+      } catch (err) {
+        return errorResult(err);
+      }
+      let r: { ok: true; name: string };
+      try {
+        r = entry.recorder.start(flowName);
+      } catch (err) {
+        await entry.replay.abort().catch(() => undefined);
+        return errorResult(err);
+      }
+      return jsonResult({ ...r, replay: replayInfo });
     },
   );
 
@@ -131,6 +145,9 @@ export function registerFormsRecordingModeTools(
         if (entry.replay.active()) payload.replay = await entry.replay.end(workspace);
         return jsonResult(payload);
       } catch (e) {
+        if (entry.replay.active()) {
+          await entry.replay.abort().catch(() => undefined);
+        }
         return errorResult(e);
       }
     },

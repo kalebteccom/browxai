@@ -19,9 +19,9 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <TextBox x:Name="FilterBox" Grid.Row="0" MinHeight="44" TextChanged="OnFilterTextChanged" />
-        <TextBlock x:Name="StatusText" Grid.Row="1" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+        <TextBlock x:Name="StatusText" Grid.Row="1" MinHeight="20" AutomationProperties.LiveSetting="Polite" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
         <ListView x:Name="AppsListView" Grid.Row="2" MaxHeight="320" SelectionMode="Single" SelectionChanged="OnSelectionChanged" />
-        <InfoBar x:Name="HighReachWarningBar" Grid.Row="3" Severity="Warning" IsClosable="False" IsOpen="False" Visibility="Collapsed" />
-        <TextBlock x:Name="EmptyText" Grid.Row="4" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+        <InfoBar x:Name="HighReachWarningBar" Grid.Row="3" AutomationProperties.LiveSetting="Polite" Severity="Warning" IsClosable="False" IsOpen="False" Visibility="Collapsed" />
+        <TextBlock x:Name="EmptyText" Grid.Row="4" MinHeight="20" AutomationProperties.LiveSetting="Polite" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
     </Grid>
 </ContentDialog>

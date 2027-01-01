@@ -79,9 +79,10 @@ public sealed partial class CredentialsPane : UserControl
             isWarningRisk: true);
         _requireMaskedToggle = maskedToggle;
 
+        var originsHint = LocalizedAppStrings.Render(_strings, "windows.settings.credentials.origins-hint");
         var (originsRow, originsBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "credentials.origins"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.credentials.origins-hint"),
+            originsHint,
             LocalizedAppStrings.Render(_strings, "windows.settings.credentials.origins-placeholder"),
             StageOriginsMap,
             acceptsReturn: true);
@@ -91,7 +92,8 @@ public sealed partial class CredentialsPane : UserControl
             LocalizedAppStrings.Render(_strings, "windows.settings.credentials.vault-section"),
             null,
             SettingsPaneHelpers.MakeRiskText(providerRisk),
-            providerRow, maskedRow, originsRow));
+            providerRow, maskedRow, originsRow,
+            SettingsPaneHelpers.MakeDisclosureText(originsHint)));
 
         var (oathRow, oathBox) = SettingsPaneHelpers.MakeTextRow(
             SettingsLocalizationModel.ResolveSettingTitle(_strings, "credentials.oathtoolBin"),
@@ -166,7 +168,8 @@ public sealed partial class CredentialsPane : UserControl
         _secretsPresencePanel = new StackPanel { Spacing = 6 };
         SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
             LocalizedAppStrings.Render(_strings, "windows.settings.credentials.secrets-section"),
-            LocalizedAppStrings.Render(_strings, "windows.settings.credentials.secrets-presence-note"),
+            null,
+            SettingsPaneHelpers.MakeDisclosureText(LocalizedAppStrings.Render(_strings, "windows.settings.credentials.secrets-presence-note")),
             _secretsPresencePanel));
         foreach (var box in new[] { _originsBox, _oathtoolBinBox, _onePasswordBinBox, _bitwardenBinBox, _lastpassBinBox, _captchaApiBaseBox, _captchaPollMsBox, _captchaTimeoutMsBox })
         {

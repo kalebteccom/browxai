@@ -10,17 +10,64 @@ use browxai_desktop_protocol::{
     RPC_ERR_INVALID_PARAMS, RPC_ERR_INVALID_REQUEST, RPC_ERR_METHOD_NOT_FOUND, RPC_ERR_PARSE,
 };
 
-use crate::{DesktopBackend, HelperError};
+use crate::{budget, DesktopBackend, HelperError};
+
+const MAX_KEY_MODIFIERS: usize = 16;
+
+fn invalid_params(id: u64, message: impl Into<String>) -> RpcResponse {
+    RpcResponse::rpc_error(id, RPC_ERR_INVALID_PARAMS, message, None)
+}
+
+fn validate_identity(id: u64, identity: &str, allow_empty: bool) -> Result<(), RpcResponse> {
+    if !allow_empty && identity.is_empty() {
+        return Err(invalid_params(
+            id,
+            "invalid params: identity must not be empty",
+        ));
+    }
+    if identity.chars().any(char::is_control) {
+        return Err(invalid_params(
+            id,
+            "invalid params: identity must not contain control characters",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_nonzero_pid(id: u64, pid: u32) -> Result<(), RpcResponse> {
+    if pid == 0 {
+        return Err(invalid_params(
+            id,
+            "invalid params: pid must be greater than 0",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_index_path(id: u64, index_path: &[u32]) -> Result<(), RpcResponse> {
+    let max_depth = budget::HARD_MAX_DEPTH as usize;
+    if index_path.len() > max_depth {
+        return Err(invalid_params(
+            id,
+            format!("invalid params: indexPath length exceeds maximum depth ({max_depth})"),
+        ));
+    }
+    Ok(())
+}
+
+fn fallback_internal_error_frame(id: u64) -> String {
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":{RPC_ERR_INTERNAL},\"message\":\"failed to encode response frame\"}}}}\n"
+    )
+}
+
+fn encode_response(id: u64, resp: &RpcResponse) -> String {
+    encode_frame(resp).unwrap_or_else(|_| fallback_internal_error_frame(id))
+}
 
 fn parse_params<T: DeserializeOwned>(id: u64, params: Value) -> Result<T, RpcResponse> {
-    serde_json::from_value(params).map_err(|err| {
-        RpcResponse::rpc_error(
-            id,
-            RPC_ERR_INVALID_PARAMS,
-            format!("invalid params: {err}"),
-            None,
-        )
-    })
+    serde_json::from_value(params)
+        .map_err(|err| invalid_params(id, format!("invalid params: {err}")))
 }
 
 fn to_response<T: serde::Serialize>(id: u64, res: Result<T, HelperError>) -> RpcResponse {
@@ -45,10 +92,7 @@ pub fn dispatch_line<B: DesktopBackend>(backend: &B, line: &str) -> (String, boo
         Err(err) => {
             let resp =
                 RpcResponse::rpc_error(0, RPC_ERR_PARSE, format!("parse error: {err}"), None);
-            return (
-                encode_frame(&resp).unwrap_or_else(|_| "\n".to_string()),
-                false,
-            );
+            return (encode_response(0, &resp), false);
         }
     };
 
@@ -59,10 +103,7 @@ pub fn dispatch_line<B: DesktopBackend>(backend: &B, line: &str) -> (String, boo
             "jsonrpc must be \"2.0\"",
             None,
         );
-        return (
-            encode_frame(&resp).unwrap_or_else(|_| "\n".to_string()),
-            false,
-        );
+        return (encode_response(req.id, &resp), false);
     }
 
     let id = req.id;
@@ -75,15 +116,32 @@ pub fn dispatch_line<B: DesktopBackend>(backend: &B, line: &str) -> (String, boo
         "requestPermissions" => to_response(id, backend.request_permissions()),
         "apps" => to_response(id, backend.apps()),
         "launch" => match parse_params::<IdentityParams>(id, req.params) {
-            Ok(p) => to_response(id, backend.launch(&p.identity)),
+            Ok(p) => match validate_identity(id, &p.identity, false) {
+                Ok(()) => to_response(id, backend.launch(&p.identity)),
+                Err(r) => r,
+            },
             Err(r) => r,
         },
         "quit" => match parse_params::<QuitParams>(id, req.params) {
-            Ok(p) => to_response(id, backend.quit(&p.identity, p.pid).map(|()| Value::Null)),
+            Ok(p) => {
+                let valid = validate_identity(id, &p.identity, true).and_then(|()| match p.pid {
+                    Some(pid) => validate_nonzero_pid(id, pid),
+                    None => Ok(()),
+                });
+                match valid {
+                    Ok(()) => {
+                        to_response(id, backend.quit(&p.identity, p.pid).map(|()| Value::Null))
+                    }
+                    Err(r) => r,
+                }
+            }
             Err(r) => r,
         },
         "windows" => match parse_params::<PidParams>(id, req.params) {
-            Ok(p) => to_response(id, backend.windows(p.pid)),
+            Ok(p) => match validate_nonzero_pid(id, p.pid) {
+                Ok(()) => to_response(id, backend.windows(p.pid)),
+                Err(r) => r,
+            },
             Err(r) => r,
         },
         "focusWindow" => match parse_params::<WindowIdParams>(id, req.params) {
@@ -91,22 +149,34 @@ pub fn dispatch_line<B: DesktopBackend>(backend: &B, line: &str) -> (String, boo
             Err(r) => r,
         },
         "tree" => match parse_params::<TreeParams>(id, req.params) {
-            Ok(p) => to_response(id, backend.tree(p.pid, &p.window_id, &p.budget)),
+            Ok(p) => match validate_nonzero_pid(id, p.pid) {
+                Ok(()) => to_response(id, backend.tree(p.pid, &p.window_id, &p.budget)),
+                Err(r) => r,
+            },
             Err(r) => r,
         },
         "find" => match parse_params::<FindParams>(id, req.params) {
-            Ok(p) => to_response(id, backend.find(&p.query)),
+            Ok(p) => match validate_nonzero_pid(id, p.query.pid) {
+                Ok(()) => to_response(id, backend.find(&p.query)),
+                Err(r) => r,
+            },
             Err(r) => r,
         },
         "act" => match parse_params::<ActParams>(id, req.params) {
-            Ok(p) => to_response(id, backend.act(&p.path, p.action).map(|()| Value::Null)),
+            Ok(p) => match validate_index_path(id, &p.path.index_path) {
+                Ok(()) => to_response(id, backend.act(&p.path, p.action).map(|()| Value::Null)),
+                Err(r) => r,
+            },
             Err(r) => r,
         },
         "setValue" => match parse_params::<SetValueParams>(id, req.params) {
-            Ok(p) => to_response(
-                id,
-                backend.set_value(&p.path, &p.text).map(|()| Value::Null),
-            ),
+            Ok(p) => match validate_index_path(id, &p.path.index_path) {
+                Ok(()) => to_response(
+                    id,
+                    backend.set_value(&p.path, &p.text).map(|()| Value::Null),
+                ),
+                Err(r) => r,
+            },
             Err(r) => r,
         },
         "pointer" => match parse_params::<PointerParams>(id, req.params) {
@@ -117,7 +187,18 @@ pub fn dispatch_line<B: DesktopBackend>(backend: &B, line: &str) -> (String, boo
             Err(r) => r,
         },
         "keys" => match parse_params::<KeysParams>(id, req.params) {
-            Ok(p) => to_response(id, backend.keys(&p.target, &p.chord).map(|()| Value::Null)),
+            Ok(p) => {
+                if p.chord.modifiers.len() > MAX_KEY_MODIFIERS {
+                    invalid_params(
+                        id,
+                        format!(
+                            "invalid params: chord modifiers length exceeds {MAX_KEY_MODIFIERS}"
+                        ),
+                    )
+                } else {
+                    to_response(id, backend.keys(&p.target, &p.chord).map(|()| Value::Null))
+                }
+            }
             Err(r) => r,
         },
         "text" => match parse_params::<TextParams>(id, req.params) {
@@ -155,10 +236,7 @@ pub fn dispatch_line<B: DesktopBackend>(backend: &B, line: &str) -> (String, boo
         ),
     };
 
-    (
-        encode_frame(&response).unwrap_or_else(|_| "\n".to_string()),
-        should_close,
-    )
+    (encode_response(id, &response), should_close)
 }
 
 #[cfg(test)]
@@ -314,5 +392,92 @@ mod tests {
             panic!("expected error");
         };
         assert_eq!(error.code, RPC_ERR_METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn rejects_invalid_params_across_methods() {
+        let deep_path = vec![0u32; budget::HARD_MAX_DEPTH as usize + 1];
+        let too_many_mods = vec!["shift"; MAX_KEY_MODIFIERS + 1];
+        let cases = [
+            r#"{"jsonrpc":"2.0","id":10,"method":"quit","params":{"identity":"app","pid":0}}"#
+                .to_string(),
+            r#"{"jsonrpc":"2.0","id":11,"method":"quit","params":{"identity":"bad\u0000id"}}"#
+                .to_string(),
+            r#"{"jsonrpc":"2.0","id":12,"method":"windows","params":{"pid":0}}"#.to_string(),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tree",
+                "params": {
+                    "pid": 0,
+                    "windowId": "1",
+                    "budget": {
+                        "maxNodes": 10,
+                        "maxDepth": 2,
+                        "maxMs": 100,
+                        "includeHidden": false,
+                        "scope": "window",
+                    }
+                }
+            })
+            .to_string(),
+            r#"{"jsonrpc":"2.0","id":14,"method":"find","params":{"query":{"pid":0}}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":15,"method":"launch","params":{"identity":""}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":16,"method":"launch","params":{"identity":"app\nname"}}"#
+                .to_string(),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 17,
+                "method": "act",
+                "params": {
+                    "path": { "pid": 1, "windowId": "1", "indexPath": deep_path },
+                    "action": "press",
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 18,
+                "method": "setValue",
+                "params": {
+                    "path": { "pid": 1, "windowId": "1", "indexPath": deep_path },
+                    "text": "hi",
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 19,
+                "method": "keys",
+                "params": {
+                    "target": { "pid": 1, "windowId": "1" },
+                    "chord": { "key": "a", "modifiers": too_many_mods },
+                }
+            })
+            .to_string(),
+        ];
+
+        for line in cases {
+            let (out, close) = dispatch_line(&DummyBackend, &line);
+            assert!(!close);
+            let resp: RpcResponse = serde_json::from_str(&out).expect("valid json-rpc response");
+            let RpcResponse::Err { error, .. } = resp else {
+                panic!("expected invalid params error for {line}");
+            };
+            assert_eq!(error.code, RPC_ERR_INVALID_PARAMS, "for {line}");
+        }
+    }
+
+    #[test]
+    fn fallback_frame_is_valid_json_rpc_preserving_id() {
+        let frame = fallback_internal_error_frame(42);
+        assert!(frame.ends_with('\n'));
+        assert_ne!(frame, "\n");
+        let resp: RpcResponse = serde_json::from_str(&frame).expect("valid json-rpc fallback");
+        let RpcResponse::Err { id, error, .. } = resp else {
+            panic!("expected error response");
+        };
+        assert_eq!(id, 42);
+        assert_eq!(error.code, RPC_ERR_INTERNAL);
     }
 }

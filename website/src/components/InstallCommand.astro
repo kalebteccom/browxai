@@ -1,7 +1,8 @@
 ---
 // A shell command with a copy button. Three labels share one fixed-width slot,
 // so the state changes without moving anything: idle, copied, and failed. A
-// failed copy selects the command so it can be copied by hand.
+// failed copy selects the command and shows a visible recovery hint so both
+// sighted and screen-reader users know what to do next.
 interface Props {
   command: string;
 }
@@ -10,40 +11,49 @@ const isEs = Astro.locals.starlightRoute?.lang === "es";
 const labels = isEs
   ? {
       aria: `Copiar comando: ${command}`,
+      cmdLabel: "Comando de instalación",
       idle: "Copiar",
       copied: "Copiado",
-      failed: "Error al copiar",
+      failed: "Error",
       copiedStatus: "Comando copiado al portapapeles.",
       failedStatus:
-        "No se pudo copiar. El comando quedó seleccionado, pulsa Ctrl+C o Cmd+C para copiarlo.",
+        "No se pudo copiar. El comando quedó seleccionado. Pulsa Ctrl+C o Cmd+C para copiarlo.",
+      failedVisible: "Comando seleccionado. Pulsa Ctrl+C o Cmd+C para copiarlo.",
     }
   : {
       aria: `Copy command: ${command}`,
+      cmdLabel: "Install command",
       idle: "Copy",
       copied: "Copied",
-      failed: "Copy failed",
+      failed: "Failed",
       copiedStatus: "Command copied to the clipboard.",
-      failedStatus: "Copy failed. The command is selected, press Ctrl+C or Cmd+C to copy it.",
+      failedStatus: "Copy failed. The command is selected. Press Ctrl+C or Cmd+C to copy it.",
+      failedVisible: "Command selected. Press Ctrl+C or Cmd+C to copy it.",
     };
 ---
 
-<div class="browx-install">
-  <span class="pfx" aria-hidden="true">$</span>
-  <code>{command}</code>
-  <button
-    type="button"
-    class="browx-copy"
-    data-copy={command}
-    data-copied-msg={labels.copiedStatus}
-    data-failed-msg={labels.failedStatus}
-    data-state="idle"
-    aria-label={labels.aria}
-  >
-    <span class="lbl lbl-idle" aria-hidden="true">{labels.idle}</span>
-    <span class="lbl lbl-copied" aria-hidden="true">{labels.copied}</span>
-    <span class="lbl lbl-failed" aria-hidden="true">{labels.failed}</span>
-  </button>
-  <span class="sr-only" role="status" aria-live="polite"></span>
+<div class="browx-install-wrap">
+  <div class="browx-install">
+    <span class="browx-install-cmd" data-cmd-label={labels.cmdLabel}>
+      <span class="pfx" aria-hidden="true">$</span>
+      <code>{command}</code>
+    </span>
+    <button
+      type="button"
+      class="browx-copy"
+      data-copy={command}
+      data-copied-msg={labels.copiedStatus}
+      data-failed-msg={labels.failedStatus}
+      data-state="idle"
+      aria-label={labels.aria}
+    >
+      <span class="lbl lbl-idle" aria-hidden="true">{labels.idle}</span>
+      <span class="lbl lbl-copied" aria-hidden="true">✓ {labels.copied}</span>
+      <span class="lbl lbl-failed" aria-hidden="true">! {labels.failed}</span>
+    </button>
+    <span class="sr-only" role="status" aria-live="polite"></span>
+  </div>
+  <p class="browx-install-hint" data-hint aria-hidden="true">{labels.failedVisible}</p>
 </div>
 
 <script>
@@ -51,24 +61,91 @@ const labels = isEs
 
   document.querySelectorAll<HTMLButtonElement>("button[data-copy]").forEach((btn) => {
     const root = btn.closest(".browx-install");
+    const wrap = btn.closest(".browx-install-wrap");
+    const cmd = root?.querySelector<HTMLElement>(".browx-install-cmd");
     const status = root?.querySelector<HTMLElement>("[role='status']");
+    const hint = wrap?.querySelector<HTMLElement>("[data-hint]");
     const code = root?.querySelector("code");
-    let timer: number | undefined;
+    let timer = 0;
+    let liveRaf = 0;
+    let detachFailed: (() => void) | undefined;
     btn.dataset.ready = "";
 
-    const show = (state: "idle" | "copied" | "failed") => {
-      btn.dataset.state = state;
-      if (status) {
-        status.textContent =
-          state === "copied"
-            ? (btn.dataset.copiedMsg ?? "")
-            : state === "failed"
-              ? (btn.dataset.failedMsg ?? "")
-              : "";
+    const syncScrollable = () => {
+      if (!cmd) return;
+      const scrolls = cmd.scrollWidth > cmd.clientWidth + 1;
+      if (scrolls) {
+        cmd.setAttribute("tabindex", "0");
+        cmd.setAttribute("role", "region");
+        cmd.setAttribute("aria-label", cmd.dataset.cmdLabel ?? "Install command");
+      } else {
+        cmd.removeAttribute("tabindex");
+        cmd.removeAttribute("role");
+        cmd.removeAttribute("aria-label");
       }
+    };
+
+    if (cmd) {
+      if ("ResizeObserver" in window) {
+        new ResizeObserver(syncScrollable).observe(cmd);
+      } else {
+        syncScrollable();
+        window.addEventListener("resize", syncScrollable);
+      }
+    }
+
+    const announce = (msg: string, state: "idle" | "copied" | "failed") => {
+      if (!status) return;
+      window.cancelAnimationFrame(liveRaf);
+      liveRaf = 0;
+      if (msg && status.textContent === msg) {
+        status.textContent = "";
+        liveRaf = window.requestAnimationFrame(() => {
+          liveRaf = 0;
+          if (btn.dataset.state === state) status.textContent = msg;
+        });
+      } else {
+        status.textContent = msg;
+      }
+    };
+
+    const show = (state: "idle" | "copied" | "failed") => {
       window.clearTimeout(timer);
+      detachFailed?.();
+      detachFailed = undefined;
+      btn.dataset.state = state;
+      if (hint) {
+        const failed = state === "failed";
+        hint.toggleAttribute("data-visible", failed);
+        hint.setAttribute("aria-hidden", failed ? "false" : "true");
+      }
+      const msg =
+        state === "copied"
+          ? (btn.dataset.copiedMsg ?? "")
+          : state === "failed"
+            ? (btn.dataset.failedMsg ?? "")
+            : "";
+      announce(msg, state);
       if (state === "copied") {
         timer = window.setTimeout(() => show("idle"), COPIED_RESET_MS);
+        return;
+      }
+      if (state === "failed") {
+        const onCopy = () => show("idle");
+        const onKey = (e: KeyboardEvent) => {
+          if (e.key === "Escape") show("idle");
+        };
+        const onPointerDown = (e: PointerEvent) => {
+          if (!root?.contains(e.target as Node)) show("idle");
+        };
+        document.addEventListener("copy", onCopy, true);
+        document.addEventListener("keydown", onKey);
+        document.addEventListener("pointerdown", onPointerDown, true);
+        detachFailed = () => {
+          document.removeEventListener("copy", onCopy, true);
+          document.removeEventListener("keydown", onKey);
+          document.removeEventListener("pointerdown", onPointerDown, true);
+        };
       }
     };
 

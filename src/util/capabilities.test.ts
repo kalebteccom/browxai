@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 // RFC 0004 P2: TOOL_CAPABILITY is now DERIVED from the colocated `host.register`
 // metadata (collected by the tools-layer bootstrap). A standalone caller of
 // `resolveCapabilities` / `isToolEnabled` — like this unit test — loads the
@@ -116,6 +116,42 @@ describe("resolveConfirmHooks (BROWX_CONFIRM_REQUIRED)", () => {
     expect(() => resolveConfirmHooks({ BROWX_CONFIRM_REQUIRED: "fly_to_moon" })).toThrow(
       /fly_to_moon/,
     );
+  });
+
+  it("keeps defaults when BROWX_CONFIRM_REQUIRED holds only commas and whitespace", () => {
+    const h = resolveConfirmHooks({ BROWX_CONFIRM_REQUIRED: " , , " });
+    expect(h.has("navigate_off_allowlist")).toBe(true);
+    expect(h.has("byob_action")).toBe(true);
+    expect(h.has("native_device_app")).toBe(true);
+    expect(h.has("native_desktop_app")).toBe(true);
+  });
+});
+
+describe("tool-metadata collector failure handling", () => {
+  it("fails closed and rolls back partial entries when the collector throws", async () => {
+    vi.resetModules();
+    const fresh = await import("./capabilities.js");
+    fresh.installToolMetadataCollector(() => {
+      fresh.declareToolCapability("snapshot", "read");
+      throw new Error("collector boom");
+    });
+    expect(() => fresh.toolCapabilityMap()).toThrow(/collector boom/);
+    // A second call must retry and fail closed instead of serving a partial map.
+    expect(() =>
+      fresh.isToolEnabled("eval_js", {
+        enabled: new Set(["read"]),
+        disabledTools: [],
+        warnings: [],
+      }),
+    ).toThrow(/collector boom/);
+    // Recovering collector succeeds cleanly with no leftover conflict.
+    fresh.installToolMetadataCollector(() => {
+      fresh.declareToolCapability("snapshot", "read");
+      fresh.declareToolCapability("eval_js", "eval");
+    });
+    const caps = fresh.resolveCapabilities({ BROWX_CAPABILITIES: "read" });
+    expect(fresh.isToolEnabled("snapshot", caps)).toBe(true);
+    expect(fresh.isToolEnabled("eval_js", caps)).toBe(false);
   });
 });
 

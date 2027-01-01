@@ -2,13 +2,18 @@ import { withDeadline } from "../util/deadline.js";
 import {
   startHar,
   stopHar,
-  readHarIfSmall,
   harWritesBodies,
   drainHarWarnings,
   harStopPendingWarning,
   HAR_INLINE_CAP_BYTES,
 } from "../page/har.js";
-import { executeGetVideo, executeStopVideo } from "./video-tool-helpers.js";
+import { DEFAULT_SESSION_ID } from "../session/registry.js";
+import { resolveWorkspaceReadPath } from "../util/workspace.js";
+import {
+  executeGetVideo,
+  executeStopVideo,
+  readBoundedRegularFileNoFollow,
+} from "./video-tool-helpers.js";
 import { SESSION_ARG } from "./schemas.js";
 import { fileWriteGate } from "./file-write-gate.js";
 import { jsonResult } from "./json-result.js";
@@ -23,6 +28,41 @@ import type {
   ServerServicesHost,
 } from "./host.js";
 import { requirePlaywright } from "../engine/index.js";
+
+const SCRUB_FAILURE_PHRASES = [
+  "could not be scrubbed",
+  "was not scrubbed",
+  "left in place",
+] as const;
+
+/** Read a finalized, scrubbed HAR for inline return via single-fd `O_NOFOLLOW`.
+ *  Appends a warning and returns `undefined` if validation or read fails. */
+function readInlineHarSafely(
+  workspaceRoot: string,
+  r: { path?: string; pending?: true; finalized: boolean },
+  warnings: string[],
+): string | undefined {
+  if (!r.path || r.pending || !r.finalized) return undefined;
+  if (warnings.some((w) => SCRUB_FAILURE_PHRASES.some((p) => w.includes(p)))) return undefined;
+  try {
+    const safePath = resolveWorkspaceReadPath(workspaceRoot, r.path, "stop_har");
+    const buf = readBoundedRegularFileNoFollow(safePath, HAR_INLINE_CAP_BYTES);
+    return buf !== undefined ? buf.toString("utf8") : undefined;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    warnings.push(`HAR "${r.path}" could not be inlined safely: ${detail}`);
+    return undefined;
+  }
+}
+
+function stopHarHint(r: { pending?: true; wasActive: boolean }): string {
+  if (r.pending) {
+    return "The page is not responding, so the .har file is not written yet. Do not read it. Call `close_session` to end the recording, or `stop_har` again later.";
+  }
+  return r.wasActive
+    ? "The .har file is written and scrubbed. To record again in this session, call `start_har`."
+    : "No HAR recorder was active.";
+}
 
 /**
  * Per-session artifact KV + HAR record/replay + video recording tools:
@@ -262,6 +302,7 @@ export function registerStorageArtifactHarVideoTools(
           cfgActionTimeout(),
           "start_har",
         );
+        const warnings = drainHarWarnings(e.har);
         return okText({
           ok: true,
           session: e.id,
@@ -269,6 +310,7 @@ export function registerStorageArtifactHarVideoTools(
           mode: r.mode,
           content: r.content,
           replacedPrior: r.replacedPrior,
+          ...(warnings.length > 0 ? { warnings } : {}),
           finalizesOn: "stop_har",
           hint: "Call `stop_har` to write and scrub the file (or `close_session`). Until then the file at `path` is absent. Re-call `start_har` to write this one and record to another path.",
         });
@@ -293,19 +335,22 @@ export function registerStorageArtifactHarVideoTools(
       const g = gateCheck("stop_har");
       if (g) return g;
       try {
+        const sessionId = session ?? DEFAULT_SESSION_ID;
+        if (!registry.peek(sessionId)) {
+          return okText({
+            ok: true,
+            session: sessionId,
+            wasActive: false,
+            finalized: false,
+            nativeRecord: false,
+          });
+        }
         const e = await entryFor(session);
         // `stopHar` bounds its own wait and says when the stop is still running.
         const r = await stopHar(requirePlaywright(e.session).context, e.har, cfgActionTimeout());
-        // Best-effort inline: only succeeds when the file already exists AND
-        // is under the cap. On the routeFromHAR(update:true) path that's
-        // typically not until close_session — surface the path either way so
-        // the caller can pick it up post-teardown.
-        // While the stop is pending the file may hold unscrubbed headers, so it
-        // is never inlined.
-        const inline =
-          r.path && !r.pending ? readHarIfSmall(r.path, HAR_INLINE_CAP_BYTES) : undefined;
         const warnings = drainHarWarnings(e.har);
         if (r.pending) warnings.push(harStopPendingWarning(r.path ?? ""));
+        const inline = readInlineHarSafely(workspace.root, r, warnings);
         return okText({
           ok: true,
           session: e.id,
@@ -318,11 +363,7 @@ export function registerStorageArtifactHarVideoTools(
             ? { har: inline, inlineBytes: Buffer.byteLength(inline, "utf8") }
             : {}),
           ...(warnings.length > 0 ? { warnings } : {}),
-          hint: r.pending
-            ? "The page is not responding, so the .har file is not written yet. Do not read it. Call `close_session` to end the recording, or `stop_har` again later."
-            : r.wasActive
-              ? "The .har file is written and scrubbed. To record again in this session, call `start_har`."
-              : "No HAR recorder was active.",
+          hint: stopHarHint(r),
         });
       } catch (err) {
         return errText("stop_har", err);
@@ -354,7 +395,13 @@ export function registerStorageArtifactHarVideoTools(
       const g = gateCheck("stop_video");
       if (g) return g;
       try {
-        return await executeStopVideo(await entryFor(session), { okText, errText });
+        const sessionId = session ?? DEFAULT_SESSION_ID;
+        const live = registry.peek(sessionId);
+        return await executeStopVideo(
+          live ? await entryFor(session) : undefined,
+          { okText, errText },
+          { session: sessionId, registry },
+        );
       } catch (err) {
         return errText("stop_video", err);
       }

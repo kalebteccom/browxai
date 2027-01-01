@@ -18,6 +18,7 @@
 
 import {
   closeSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -28,6 +29,7 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isWindowsReservedOrTrailingDotSpace } from "../util/win32-fs.js";
 import type { ScaffoldPlan } from "./scaffold.js";
 
 /** Device and inode of a filesystem object, as read from `lstat`. */
@@ -49,12 +51,12 @@ export function lstatOrUndefined(path: string): BigIntStats | undefined {
 }
 
 /** Windows reserves these names in every directory, with or without an extension. */
-const DEVICE_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const RESERVED_DEVICE_RE =
+  /^(?:CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\s*[.:]|\s*$)/i;
 
-/** True for `con`, `NUL.txt`, `com1 ` and the like. */
+/** True for `con`, `CONIN$`, `CONOUT$`, `NUL.txt`, `com1 `, trailing dots/spaces, and the like. */
 export function isDeviceName(segment: string): boolean {
-  const stem = (segment.split(".")[0] ?? "").replace(/ +$/, "");
-  return DEVICE_NAME_RE.test(stem);
+  return isWindowsReservedOrTrailingDotSpace(segment);
 }
 
 /** A refusal reason, or the resolved absolute target and the base the symlink walk starts at. */
@@ -64,6 +66,13 @@ export type TargetResult =
 
 export function resolveTarget(dirArg: string, cwd: string): TargetResult {
   if (dirArg.includes("\0")) return { ok: false, error: "--dir contains a NUL byte" };
+  if (/[\r\n]/.test(dirArg)) return { ok: false, error: "--dir contains a newline character" };
+  if (/^[\\/]{2}/.test(dirArg)) {
+    return {
+      ok: false,
+      error: `--dir ${JSON.stringify(dirArg)} is a UNC or Windows device path: give a local directory path`,
+    };
+  }
   if (/^[A-Za-z]:(?![\\/])/.test(dirArg)) {
     return {
       ok: false,
@@ -76,12 +85,25 @@ export function resolveTarget(dirArg: string, cwd: string): TargetResult {
   }
   // An absolute path names its own parent as trusted: only its last segment is vetted.
   const named = isAbsolute(dirArg) ? segments.slice(-1) : segments;
-  const device = named.find(isDeviceName);
-  if (device !== undefined) {
-    return {
-      ok: false,
-      error: `${JSON.stringify(device)} is a reserved device name on Windows: pick another directory name`,
-    };
+  for (const seg of named) {
+    if (seg.includes(":")) {
+      return {
+        ok: false,
+        error: `${JSON.stringify(seg)} contains a colon (":", NTFS alternate data stream): pick another directory name`,
+      };
+    }
+    if (RESERVED_DEVICE_RE.test(seg)) {
+      return {
+        ok: false,
+        error: `${JSON.stringify(seg)} is a reserved device name on Windows: pick another directory name`,
+      };
+    }
+    if (/[. ]$/.test(seg)) {
+      return {
+        ok: false,
+        error: `${JSON.stringify(seg)} ends with a dot or space, which Windows silently strips: pick another directory name`,
+      };
+    }
   }
   const target = resolve(cwd, dirArg);
   const base = isAbsolute(dirArg) ? dirname(target) : cwd;
@@ -131,8 +153,9 @@ export function targetIdentity(target: string): Identity | undefined {
 
 /** The filesystem calls the writer makes, so a test can inject a failure. */
 export interface WriteOps {
-  /** Create `path` exclusively and write it. `created` runs once the file exists. */
-  writeFile(path: string, content: string, created: () => void): void;
+  /** Create `path` exclusively and write it. `created` runs once the file exists,
+   *  with its fd-derived identity when available. */
+  writeFile(path: string, content: string, created: (id?: Identity) => void): void;
   mkdir(path: string): void;
   unlink(path: string): void;
   rmdir(path: string): void;
@@ -142,7 +165,8 @@ export const REAL_WRITE_OPS: WriteOps = {
   writeFile(path, content, created) {
     const fd = openSync(path, "wx", 0o644);
     try {
-      created();
+      const st = fstatSync(fd, { bigint: true });
+      created(identityOf(st));
       writeSync(fd, content);
     } finally {
       closeSync(fd);
@@ -226,9 +250,13 @@ export function writePlan(
 ): string | undefined {
   const files: Created[] = [];
   const dirs: Created[] = [];
+  let madeTarget = false;
   const ensureDir = (dir: string): void => {
     const st = lstatOrUndefined(dir);
     if (st !== undefined) {
+      if (dir === target && expected === undefined && !madeTarget) {
+        throw new Error(`${target} already exists: refusing to write into it`);
+      }
       if (strictlyBelow(base, dir) && (st.isSymbolicLink() || !st.isDirectory())) {
         throw new Error(`${dir} is not a real directory: refusing to write through it`);
       }
@@ -236,11 +264,15 @@ export function writePlan(
     }
     ensureDir(dirname(dir));
     ops.mkdir(dir);
+    if (dir === target) madeTarget = true;
     const made = lstatOrUndefined(dir);
     if (made !== undefined) dirs.push({ path: dir, id: identityOf(made) });
   };
   try {
     ensureDir(target);
+    if (expected === undefined && !madeTarget) {
+      throw new Error(`${target} appeared after it was checked`);
+    }
     const now = lstatOrUndefined(target);
     if (now === undefined || now.isSymbolicLink() || !now.isDirectory()) {
       throw new Error(`${target} changed while it was being prepared`);
@@ -253,7 +285,11 @@ export function writePlan(
     for (const [path, content] of plan.files) {
       const full = join(target, ...path.split("/"));
       ensureDir(dirname(full));
-      ops.writeFile(full, content, () => {
+      ops.writeFile(full, content, (id) => {
+        if (id !== undefined) {
+          files.push({ path: full, id });
+          return;
+        }
         const st = lstatOrUndefined(full);
         if (st !== undefined) files.push({ path: full, id: identityOf(st) });
       });
@@ -269,6 +305,18 @@ export function writePlan(
 /** Quote `path` for the shell that will run the printed command. */
 export function shellQuote(path: string, platform: NodeJS.Platform = process.platform): string {
   const win = platform === "win32";
-  if ((win ? /^[A-Za-z0-9_@%+=:,./\\-]+$/ : /^[A-Za-z0-9_@%+=:,./-]+$/).test(path)) return path;
-  return win ? `"${path}"` : `'${path.replace(/'/g, `'\\''`)}'`;
+  if (win) {
+    if (path.includes("\0") || /[\r\n]/.test(path)) {
+      throw new Error("cannot safely shell-quote a Windows path containing CR, LF, or NUL");
+    }
+    if (/^[A-Za-z0-9_@+=:,./\\-]+$/.test(path)) return path;
+    // Characters cmd.exe or PowerShell expand/break inside double quotes use
+    // PowerShell-safe single quoting (doubling literal single quotes).
+    if (/["%$`]/.test(path)) {
+      return `'${path.replace(/'/g, "''")}'`;
+    }
+    return `"${path}"`;
+  }
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(path)) return path;
+  return `'${path.replace(/'/g, `'\\''`)}'`;
 }

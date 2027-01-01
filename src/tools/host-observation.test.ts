@@ -51,4 +51,39 @@ describe("noteDiagnostics argument recording", () => {
     expect(json).not.toContain(VALUE);
     expect(json).toContain("<PW>");
   });
+
+  it("masks secrets registered on another open session in args and evalJs.exprHead", () => {
+    const s1Secrets = new SecretRegistry();
+    const s2Secrets = new SecretRegistry();
+    s2Secrets.register({ name: "OTHER_TOK", value: VALUE });
+    const written: DiagnosticsRecord[] = [];
+    const diagnostics = {
+      enabled: true,
+      write: (r: DiagnosticsRecord) => written.push(r),
+      noteDenial: () => undefined,
+      denialsCount: () => 0,
+    } as unknown as DiagnosticsRecorder;
+    const registry = {
+      peek: (id: string) => (id === "s1" ? { secrets: s1Secrets } : undefined),
+      list: () => [{ secrets: s1Secrets }, { secrets: s2Secrets }],
+    } as unknown as SessionRegistry;
+    const obs = buildObservation({ registry, diagnostics });
+
+    obs.noteDiagnostics(
+      "eval_js",
+      { session: "s1", expr: `send("${VALUE}")` },
+      refused,
+      Date.now(),
+    );
+    obs.noteDiagnostics("fill", { session: "missing", text: VALUE }, refused, Date.now());
+    obs.noteDiagnostics("fill", { session: 123, text: VALUE }, refused, Date.now());
+
+    expect(written).toHaveLength(3);
+    for (const rec of written) {
+      const json = JSON.stringify(rec);
+      expect(json).not.toContain(VALUE);
+      expect(json).toContain("<OTHER_TOK>");
+    }
+    expect(written[2]!.sessionId).toBe("default");
+  });
 });

@@ -19,6 +19,7 @@
 // and a second session naming the same serial gets a structured refusal naming
 // the holder rather than two sessions quietly corrupting each other's reads.
 
+import { randomUUID } from "node:crypto";
 import type { BrowserSession, SessionOptions } from "../../session/types.js";
 import { log } from "../../util/logging.js";
 import { registerEngine } from "../registry.js";
@@ -99,7 +100,7 @@ async function makeAndroidAppAdapter(opts: SessionOptions): Promise<BrowserSessi
         "state, use `app_reset`, which clears the app's data and its granted runtime permissions.",
     );
   }
-  const sessionId = opts.sessionId ?? "default";
+  const sessionId = opts.sessionId ?? `native-${randomUUID()}`;
   const target = resolveAndroidSessionTarget(process.env);
   if (target.kind === "device") {
     return buildNativeSession(
@@ -144,9 +145,10 @@ registerEngine({
   requiresCapability: "native-device",
   // An emulator or a handset, never a browser profile directory.
   usesBrowserProfile: false,
-  // Cold Android emulator boot allows 300s; give 330s overall so SessionRegistry
-  // does not abort emulator boot mid-flight.
-  startTimeoutMs: 330_000,
+  // Attach-only: leases an already-running emulator or physical device
+  // (cold boot lives in `device_boot`, not `open_session`). 60s covers adb
+  // readiness, lease acquisition, app launch, and foreground verification.
+  startTimeoutMs: 60_000,
   makeAdapter: makeAndroidAppAdapter,
   makeSubstrates: (deps) => androidAppSubstrateBundle(deps),
   // Nothing to wire. The Playwright engines attach console, bridge, policy,

@@ -150,8 +150,8 @@ const PAGE_WALK_FN = (args: {
     }
     return t.replace(/\s+/g, " ").trim();
   }
-  function visit(node: Element, depth: number): void {
-    if (oversizeBytes !== undefined || !node || node.nodeType !== 1) return;
+  const MAX_DEPTH = 2000;
+  function buildEntry(node: Element, depth: number): Record<string, unknown> {
     const entry: Record<string, unknown> = {
       tag: (node.tagName || "").toLowerCase(),
       attrs: attrsOf(node),
@@ -163,22 +163,45 @@ const PAGE_WALK_FN = (args: {
     if (txt) entry.text = txt;
     const refAttr = node.getAttribute("data-browx-ref") || "";
     if (refAttr) entry.ref = refAttr;
-    approxBytes += JSON.stringify(entry).length + 1;
-    if (approxBytes > maxBytes) {
-      oversizeBytes = approxBytes;
-      return;
+    return entry;
+  }
+  function pushChildren(
+    stack: Array<{ node: Element; depth: number }>,
+    node: Element,
+    depth: number,
+  ): void {
+    if (depth >= MAX_DEPTH) return;
+    // Push light children first (reversed), then shadow children (reversed),
+    // so shadow children pop before light children — preserving DFS order.
+    const kids = node.children;
+    for (let k = kids.length - 1; k >= 0; k--) {
+      stack.push({ node: kids[k]!, depth: depth + 1 });
     }
-    nodes.push(entry);
-
     if (includeShadow && node.shadowRoot) {
       shadowRoots++;
       const sKids = node.shadowRoot.children;
-      for (let j = 0; j < sKids.length; j++) visit(sKids[j]!, depth + 1);
+      for (let j = sKids.length - 1; j >= 0; j--) {
+        stack.push({ node: sKids[j]!, depth: depth + 1 });
+      }
     }
-    const kids = node.children;
-    for (let k = 0; k < kids.length; k++) visit(kids[k]!, depth + 1);
   }
-  if (document.documentElement) visit(document.documentElement, 0);
+  function visitRoot(start: Element): void {
+    const stack: Array<{ node: Element; depth: number }> = [{ node: start, depth: 0 }];
+    // cap: bounded by MAX_DEPTH and maxBytes
+    while (stack.length > 0 && oversizeBytes === undefined) {
+      const { node, depth } = stack.pop()!;
+      if (!node || node.nodeType !== 1 || depth > MAX_DEPTH) continue;
+      const entry = buildEntry(node, depth);
+      approxBytes += JSON.stringify(entry).length + 1;
+      if (approxBytes > maxBytes) {
+        oversizeBytes = approxBytes;
+        return;
+      }
+      nodes.push(entry);
+      pushChildren(stack, node, depth);
+    }
+  }
+  if (document.documentElement) visitRoot(document.documentElement);
   if (oversizeBytes !== undefined) {
     return {
       oversizeBytes,

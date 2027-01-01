@@ -97,6 +97,7 @@ public sealed partial class TrayFlyoutWindow : Window
             if (!string.IsNullOrEmpty(viewModel.FinishSetupLine) && viewModel.FinishSetupAction != TrayActionKind.None)
             {
                 FinishSetupText.Text = viewModel.FinishSetupLine;
+                AutomationProperties.SetName(FinishSetupButton, viewModel.FinishSetupLine);
                 FinishSetupButton.Visibility = Visibility.Visible;
             }
             else
@@ -325,7 +326,7 @@ public sealed partial class TrayFlyoutWindow : Window
             textStack.Children.Add(new TextBlock
             {
                 Text = row.Detail,
-                FontSize = 12,
+                Style = ResolveThemeStyle("CaptionTextBlockStyle"),
                 Foreground = ResolveThemeBrush("TextFillColorSecondaryBrush"),
                 TextWrapping = TextWrapping.Wrap,
             });
@@ -485,6 +486,19 @@ public sealed partial class TrayFlyoutWindow : Window
         if (Application.Current?.Resources is { } res && res.TryGetValue(key, out var val) && val is Brush brush)
         {
             return brush;
+        }
+        return null;
+    }
+
+    private Style? ResolveThemeStyle(string key)
+    {
+        if (RootPanel.Resources.TryGetValue(key, out var local) && local is Style ls)
+        {
+            return ls;
+        }
+        if (Application.Current?.Resources is { } res && res.TryGetValue(key, out var val) && val is Style style)
+        {
+            return style;
         }
         return null;
     }

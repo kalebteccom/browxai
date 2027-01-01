@@ -8,6 +8,7 @@ using Browxai.Core;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Input;
 using Windows.Graphics;
 using Windows.System;
@@ -136,9 +137,33 @@ public sealed partial class ApprovalPromptWindow : Window
         TitleText.Text = content.Title;
         InformativeText.Text = content.Informative;
 
-        if (!string.IsNullOrEmpty(content.CanonicalIdentityLine) || !string.IsNullOrEmpty(content.SignerLine))
+        var fullPath = !string.IsNullOrWhiteSpace(content.CanonicalPathLine)
+            ? content.CanonicalPathLine
+            : content.IconPath;
+        if (!string.IsNullOrEmpty(content.CanonicalIdentityLine)
+            || !string.IsNullOrEmpty(fullPath)
+            || !string.IsNullOrEmpty(content.SignerLine))
         {
-            CanonicalIdentityText.Text = content.CanonicalIdentityLine ?? content.AppName ?? string.Empty;
+            var identityLine = content.CanonicalIdentityLine ?? content.AppName ?? string.Empty;
+            if (!string.IsNullOrEmpty(content.SignerLine))
+            {
+                var duplicateSuffix = $" ({content.SignerLine})";
+                if (identityLine.EndsWith(duplicateSuffix, StringComparison.Ordinal))
+                {
+                    identityLine = identityLine[..^duplicateSuffix.Length];
+                }
+            }
+            CanonicalIdentityText.Text = identityLine;
+            if (!string.IsNullOrWhiteSpace(fullPath))
+            {
+                CanonicalPathText.Text = OperatorPromptModel.SanitizeOneLine(fullPath, 4096);
+                CanonicalPathText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                CanonicalPathText.Text = string.Empty;
+                CanonicalPathText.Visibility = Visibility.Collapsed;
+            }
             SignerLineText.Text = content.SignerLine ?? string.Empty;
             SignerLineText.Visibility = string.IsNullOrEmpty(content.SignerLine)
                 ? Visibility.Collapsed
@@ -158,10 +183,12 @@ public sealed partial class ApprovalPromptWindow : Window
         {
             AlwaysAllowCheckBox.Content = content.Accessory.AlwaysAllowLabel ?? string.Empty;
             AlwaysAllowHelpText.Text = content.Accessory.AlwaysAllowHelp ?? string.Empty;
+            AutomationProperties.SetHelpText(AlwaysAllowCheckBox, AlwaysAllowHelpText.Text);
             AlwaysAllowContainer.Visibility = Visibility.Visible;
         }
         else
         {
+            AutomationProperties.SetHelpText(AlwaysAllowCheckBox, string.Empty);
             AlwaysAllowContainer.Visibility = Visibility.Collapsed;
         }
 

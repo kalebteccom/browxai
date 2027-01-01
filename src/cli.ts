@@ -60,6 +60,13 @@ Usage: browxai [subcommand]
                                 done. --url URL, --profile NAME, --force
   browxai chrome stop           stop the Chrome that \`chrome start\` launched
   browxai chrome status         say whether that Chrome is still running
+  browxai profile login <name> [url]
+                                open a real browser (Chrome, Chromium, or Brave
+                                on macOS/Linux; Chrome, Edge, or Brave on
+                                Windows) on profiles/<name> with no debug port
+                                or automation flags so you can sign in yourself.
+                                Refuses locked profiles. [url] must be http(s)
+                                without embedded credentials.
   browxai init <workspace>      one-command setup. Writes <workspace>/.mcp.json,
                                 prints the setup line for each MCP client it
                                 finds (Claude Code, Cursor, Codex, Claude
@@ -150,7 +157,8 @@ Usage: browxai [subcommand]
 
   --engine <kind>               engine for the MCP server: chromium (default),
                                 firefox, webkit, android, safari, ios-app,
-                                android-app or electron. Overrides BROWX_ENGINE.
+                                android-app, electron, macos-app, windows-app
+                                or linux-app. Overrides BROWX_ENGINE.
                                 android implies attach mode (real Chrome on
                                 Android over adb, no BROWX_ATTACH_CDP needed).
   --stdio                       start the MCP server on stdio even in a

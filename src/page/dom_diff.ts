@@ -65,6 +65,7 @@ export async function captureDomMap(page: Page, scopeSelector?: string): Promise
 export interface DomChange {
   path: string;
   tag: string;
+  tagDelta?: { before: string; after: string };
   testId?: string;
   classDelta?: { added: string[]; removed: string[] };
   styleDelta?: { before: string; after: string };
@@ -91,16 +92,29 @@ function attrDeltaOf(
 ): Record<string, { before?: string; after?: string }> | null {
   const delta: Record<string, { before?: string; after?: string }> = {};
   for (const k of new Set([...Object.keys(b), ...Object.keys(a)])) {
-    if (b[k] !== a[k]) delta[k] = { before: b[k], after: a[k] };
+    const bv = Object.hasOwn(b, k) ? b[k] : undefined;
+    const av = Object.hasOwn(a, k) ? a[k] : undefined;
+    if (bv !== av) {
+      Object.defineProperty(delta, k, {
+        value: { before: bv, after: av },
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
   }
   return Object.keys(delta).length ? delta : null;
 }
 
 /** Diff one node (present before AND after) into a `DomChange`, or null when it
- *  is unchanged across class / style / attribute dimensions. */
+ *  is unchanged across tag / class / style / attribute dimensions. */
 function diffNode(path: string, b: DomNode, a: DomNode): DomChange | null {
   const change: DomChange = { path, tag: a.tag, ...(a.testId ? { testId: a.testId } : {}) };
   let dirty = false;
+  if (b.tag !== a.tag) {
+    change.tagDelta = { before: b.tag, after: a.tag };
+    dirty = true;
+  }
   if (b.classes !== a.classes) {
     const bt = tokens(b.classes);
     const at = tokens(a.classes);
@@ -136,7 +150,7 @@ export function diffDomMaps(before: DomMap | null, after: DomMap | null): DomDif
     };
   }
   for (const [path, b] of Object.entries(before)) {
-    const a = after[path];
+    const a = Object.hasOwn(after, path) ? after[path] : undefined;
     if (!a) {
       removed.push({ path, tag: b.tag, ...(b.testId ? { testId: b.testId } : {}) });
       continue;
@@ -145,7 +159,8 @@ export function diffDomMaps(before: DomMap | null, after: DomMap | null): DomDif
     if (change) changed.push(change);
   }
   for (const [path, a] of Object.entries(after)) {
-    if (!before[path]) added.push({ path, tag: a.tag, ...(a.testId ? { testId: a.testId } : {}) });
+    if (!Object.hasOwn(before, path))
+      added.push({ path, tag: a.tag, ...(a.testId ? { testId: a.testId } : {}) });
   }
   return {
     changed,

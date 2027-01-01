@@ -92,7 +92,10 @@ function lstatOrRefuse(path: string): Stats {
   try {
     return lstatSync(path);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") throw new Refused("missing");
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") throw new Refused("missing");
+    if (code === "ENOTDIR") throw new Refused("not-directory");
+    if (code === "ELOOP") throw new Refused("symlink-in-path");
     throw e;
   }
 }
@@ -141,7 +144,14 @@ function sameDir(a: Stats, b: Stats): boolean {
 function openChecked(dir: string, walked: Stats, me: number): number {
   let fd: number;
   try {
-    fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const cloexec = (constants as { readonly O_CLOEXEC?: number }).O_CLOEXEC;
+    fd = openSync(
+      dir,
+      constants.O_RDONLY |
+        constants.O_DIRECTORY |
+        constants.O_NOFOLLOW |
+        (typeof cloexec === "number" ? cloexec : 0),
+    );
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === "ELOOP") throw new Refused("symlink-in-path");
@@ -198,7 +208,14 @@ function existing(
     throw e;
   }
   if (!st.isSymbolicLink()) return { kind: "other" };
-  return { kind: "link", target: readlinkSync(path) };
+  try {
+    return { kind: "link", target: readlinkSync(path) };
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") throw new Refused("changed-since-decision");
+    if (code === "EINVAL") throw new Refused("not-a-link");
+    throw e;
+  }
 }
 
 function linkTargetAbs(path: string, raw: string): string {
@@ -231,6 +248,7 @@ function replace(path: string, target: string): void {
     } catch {
       /* the temporary link is ours; leaving it is harmless */
     }
+    if ((e as NodeJS.ErrnoException).code === "EISDIR") throw new Refused("not-a-link");
     permission(e);
   }
 }
@@ -258,7 +276,14 @@ function apply(req: CommandLinkWrite, path: string): "created" | "replaced" | "u
 /** Make or replace `<dir>/browxai` as a link to `req.target`. */
 export function writeCommandLink(req: CommandLinkWrite): CommandLinkWriteResult {
   const path = join(req.dir, COMMAND_NAME);
-  if (!isAbsolute(req.dir) || resolve(req.dir) !== req.dir || !isAbsolute(req.target)) {
+  if (
+    req.dir.includes("\0") ||
+    req.target.includes("\0") ||
+    !isAbsolute(req.dir) ||
+    resolve(req.dir) !== req.dir ||
+    !isAbsolute(req.target) ||
+    resolve(req.target) !== req.target
+  ) {
     return { ok: false, refusal: "relative-path", path };
   }
   const me = uid();

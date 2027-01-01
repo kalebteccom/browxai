@@ -24,10 +24,14 @@ import type {
   OperatorRemember,
 } from "../helper/operator-channel.js";
 import { log } from "../util/logging.js";
+import { originOf } from "../util/secret-scope.js";
 import { redactUrlForLog } from "../util/url-sanitizer.js";
 import { DESKTOP_PERSON_WAIT_MS, personWaitFailureReason } from "./person-wait.js";
 import { desktopAppPrompt } from "./desktop-app-prompt.js";
 import { deviceAppPrompt } from "./device-app-prompt.js";
+import { ApprovalStore } from "./confirm-approval-store.js";
+
+export { ApprovalStore };
 
 export interface ConfirmContext {
   hooks: ReadonlySet<ConfirmHook>;
@@ -49,122 +53,6 @@ export interface ConfirmContext {
    *  implement MCP `elicitInput`). Undefined keeps the DevTools isolated-world
    *  path for in-process callers and tests. */
   hasInteractiveConfirmHost?: () => boolean;
-}
-
-/**
- * session-scoped pre-approvals. The non-Claude verification path
- * surfaced that `__browx.confirm(true)` is operator-driven — a non-Claude MCP
- * client can't drive it from inside a blocked action call. This store lets
- * the client pre-approve confirm scopes for a TTL window. Each grant +
- * consume is logged for audit.
- *
- * Pre-approval is *not* an override; the confirm hook still runs, finds the
- * grant, and returns ok:true with `reason: "pre-approved"`. The human channel
- * is the fallback when no pre-approval covers the scope. The only writer is
- * `approve_actions`, behind the `self-approval` capability.
- */
-export class ApprovalStore {
-  /** Workspace grants (`approve_actions`, an operator `workspace` grant) cover
-   *  every session of this process. Session grants cover one session id. The
-   *  two never merge: a session grant is checked first and falls through to the
-   *  workspace grant. Nothing is wider than the process's one workspace. */
-  private grants = new Map<
-    string,
-    {
-      scope: ConfirmHook;
-      sessionId?: string;
-      expiresAt: number;
-      grantedAt: number;
-      uses: number;
-    }
-  >();
-
-  private static key(scope: ConfirmHook, sessionId?: string): string {
-    return sessionId === undefined ? `w:${scope}` : `s:${scope}:${sessionId}`;
-  }
-
-  /** Grant a scope for `ttlSeconds`. Overwrites any prior grant for the same
-   *  scope and session. With `sessionId` the grant covers that session only. */
-  grant(scope: ConfirmHook, ttlSeconds: number, sessionId?: string): void {
-    const ttl = Math.max(1, Math.floor(ttlSeconds));
-    const expiresAt = Date.now() + ttl * 1000;
-    this.grants.set(ApprovalStore.key(scope, sessionId), {
-      scope,
-      ...(sessionId !== undefined ? { sessionId } : {}),
-      expiresAt,
-      grantedAt: Date.now(),
-      uses: 0,
-    });
-    log.info(
-      `approve_actions: scope="${scope}"${sessionId !== undefined ? ` session="${sessionId}"` : ""} ttl=${ttl}s expires=${new Date(expiresAt).toISOString()}`,
-    );
-  }
-
-  /** Revoke a previously-granted workspace scope. Returns true if a live grant existed. */
-  revoke(scope: ConfirmHook): boolean {
-    const had = this.grants.delete(ApprovalStore.key(scope));
-    if (had) log.info(`approve_actions: revoked scope="${scope}"`);
-    return had;
-  }
-
-  /** Drop every grant held by one session. Run when the session closes, so a
-   *  later session that reuses the id does not inherit it. */
-  revokeSession(sessionId: string): number {
-    let n = 0;
-    for (const [key, g] of this.grants) {
-      if (g.sessionId !== sessionId) continue;
-      this.grants.delete(key);
-      n++;
-    }
-    return n;
-  }
-
-  /** Check (and consume) a grant. Returns true when an unexpired grant covers
-   *  the scope for this session, or for the whole workspace — the call is counted
-   *  toward audit. Returns false (and evicts the grant) when the grant has expired. */
-  consume(scope: ConfirmHook, sessionId?: string): boolean {
-    if (sessionId !== undefined && this.take(ApprovalStore.key(scope, sessionId), scope)) {
-      return true;
-    }
-    return this.take(ApprovalStore.key(scope), scope);
-  }
-
-  private take(key: string, scope: ConfirmHook): boolean {
-    const grant = this.grants.get(key);
-    if (!grant) return false;
-    if (Date.now() > grant.expiresAt) {
-      this.grants.delete(key);
-      log.info(`approve_actions: scope="${scope}" expired`);
-      return false;
-    }
-    grant.uses++;
-    return true;
-  }
-
-  /** Snapshot of live grants for audit / `list_approvals` style tooling. */
-  list(): Array<{
-    scope: ConfirmHook;
-    sessionId?: string;
-    grantedAt: number;
-    expiresAt: number;
-    uses: number;
-    remainingMs: number;
-  }> {
-    const now = Date.now();
-    const out: ReturnType<ApprovalStore["list"]> = [];
-    for (const grant of this.grants.values()) {
-      if (now > grant.expiresAt) continue;
-      out.push({
-        scope: grant.scope,
-        ...(grant.sessionId !== undefined ? { sessionId: grant.sessionId } : {}),
-        grantedAt: grant.grantedAt,
-        expiresAt: grant.expiresAt,
-        uses: grant.uses,
-        remainingMs: grant.expiresAt - now,
-      });
-    }
-    return out;
-  }
 }
 
 export interface ConfirmDecision {
@@ -255,18 +143,12 @@ export async function confirmLanding(
   ctx: ConfirmContext,
   signal?: AbortSignal,
 ): Promise<ConfirmDecision> {
-  if (landed === "about:blank" || originOf(requested) === originOf(landed)) {
+  const requestedOrigin = originOf(requested);
+  const landedOrigin = originOf(landed);
+  if (landed === "about:blank" || (requestedOrigin !== null && requestedOrigin === landedOrigin)) {
     return { ok: true, reason: "landed on requested origin", asked: false };
   }
   return confirmNavigation(landed, ctx, signal);
-}
-
-function originOf(url: string): string | null {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -380,6 +262,7 @@ async function confirmPersonOnly(
   why: string,
   ctx: ConfirmContext,
   facts: PersonOnlyFacts = {},
+  signal?: AbortSignal,
 ): Promise<ConfirmDecision> {
   const { hook, where } = hold;
   const fix = hold.fix(appId);
@@ -426,6 +309,7 @@ async function confirmPersonOnly(
       summary: `${toolName} "${appId}" ${hold.summaryWhere} (${why})`,
     },
     bounded,
+    signal,
   );
 }
 
@@ -440,8 +324,9 @@ export function confirmNativeDeviceApp(
   appId: string,
   why: string,
   ctx: ConfirmContext,
+  signal?: AbortSignal,
 ): Promise<ConfirmDecision> {
-  return confirmPersonOnly(DEVICE_HOLD, toolName, appId, why, ctx);
+  return confirmPersonOnly(DEVICE_HOLD, toolName, appId, why, ctx, {}, signal);
 }
 
 /**
@@ -460,8 +345,9 @@ export function confirmNativeDesktopApp(
   why: string,
   ctx: ConfirmContext,
   facts: PersonOnlyFacts = {},
+  signal?: AbortSignal,
 ): Promise<ConfirmDecision> {
-  return confirmPersonOnly(DESKTOP_HOLD, toolName, appId, why, ctx, facts);
+  return confirmPersonOnly(DESKTOP_HOLD, toolName, appId, why, ctx, facts, signal);
 }
 
 /** What a person sees before a blind secret fill: the alias, the app and the
@@ -488,6 +374,7 @@ export interface NativeSecretPrompt {
 export async function confirmNativeSecretType(
   prompt: NativeSecretPrompt,
   ctx: ConfirmContext,
+  signal?: AbortSignal,
 ): Promise<ConfirmDecision> {
   const hook: ConfirmHook = "native_secret_type";
   if (!prompt.physical && !ctx.hooks.has(hook)) {
@@ -501,12 +388,19 @@ export async function confirmNativeSecretType(
       asked: false,
     };
   }
-  return askHuman(ctx, "native-secret-type", `confirm fill: ${what}`, {
-    kind: "approval",
-    scope: hook,
-    tool: "fill",
-    summary: `fill: ${what}`,
-  });
+  return askHuman(
+    ctx,
+    "native-secret-type",
+    `confirm fill: ${what}`,
+    {
+      kind: "approval",
+      scope: hook,
+      tool: "fill",
+      summary: `fill: ${what}`,
+    },
+    undefined,
+    signal,
+  );
 }
 
 /** Extend the confirm scope the operator approved, when the answer carried a
@@ -581,6 +475,13 @@ async function askHuman(
     const sig = await (signal
       ? ctx.bridge.awaitSignal("respond", waitMs, ticket, operator, { signal })
       : ctx.bridge.awaitSignal("respond", waitMs, ticket, operator));
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        reason: `${HUMAN_CANCELLED}: confirm prompt cancelled before a person answered, so the action did not run.`,
+        asked: true,
+      };
+    }
     const value =
       sig.data && typeof sig.data === "object" && "value" in (sig.data as Record<string, unknown>)
         ? (sig.data as { value: unknown }).value

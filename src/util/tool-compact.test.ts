@@ -139,6 +139,27 @@ describe("compactInputSchema", () => {
     props.fixed.const.description = "mutated";
     expect(schema.properties.fixed.const.description).toBe("keep-const");
   });
+
+  it("preserves literal __proto__ keys as own data properties without mutating prototypes", () => {
+    const schema = JSON.parse(
+      '{"type":"object","properties":{"__proto__":{"type":"string","description":"drop"}}}',
+    ) as unknown;
+    const compacted = compactInputSchema(schema) as { properties: Record<string, unknown> };
+    expect(Object.getPrototypeOf(compacted.properties)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(compacted.properties, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(compacted.properties, "__proto__")?.value).toEqual({
+      type: "string",
+    });
+    const tool = JSON.parse(
+      '{"name":"demo","description":"Desc.","inputSchema":{"type":"object"},"__proto__":{"safe":true}}',
+    ) as unknown;
+    const compactedTool = compactToolDescriptor(tool) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(compactedTool)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(compactedTool, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(compactedTool, "__proto__")?.value).toEqual({
+      safe: true,
+    });
+  });
 });
 
 describe("compactToolDescriptor", () => {

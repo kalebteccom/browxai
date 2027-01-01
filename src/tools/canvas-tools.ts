@@ -1,17 +1,130 @@
 import { withDeadline } from "../util/deadline.js";
 import {
+  CANVAS_MAX_DIMENSION,
+  GESTURE_CHAIN_MAX_STEPS,
+  GESTURE_CHAIN_MAX_WAIT_MS,
   canvasCapture,
   canvasDiff,
   canvasScreenToWorld,
   canvasWorldToScreen,
   noAdapterError,
   runGestureChain,
+  type CanvasDiffArgs,
+  type CanvasDiffRegion,
+  type CanvasDiffResult,
+  type GestureChainStep,
 } from "../page/canvas.js";
 import { SESSION_ARG } from "./schemas.js";
 import { jsonResultWithEstimate, jsonToolResult } from "./json-result.js";
 import type { ToolHost } from "./host.js";
 import { requirePlaywrightPage } from "../engine/index.js";
 import { docsUrl } from "../util/docs-links.js";
+
+const CANVAS_REF_RE = /^[A-Za-z0-9_-]+$/;
+const MAX_CANVAS_DIFF_PIXELS = 16_777_216; // 4096x4096 RGBA (64 MiB raw)
+const MAX_CANVAS_DIFF_BASE64_CHARS = 90_000_000; // fits 4096x4096 RGBA base64 (89,478,488 chars)
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isValidBase64(value: string): boolean {
+  return (
+    value.length <= MAX_CANVAS_DIFF_BASE64_CHARS && value.length % 4 === 0 && BASE64_RE.test(value)
+  );
+}
+
+function canvasDiffFail(code: string, error: string): CanvasDiffResult {
+  const zero = { changedPixelCount: 0, changedBytes: 0, percentageChanged: 0 };
+  return { ok: false, ...zero, bboxOfChanges: null, warnings: [], code, error };
+}
+
+function isValidDim(n: number | undefined): boolean {
+  return n === undefined || (Number.isInteger(n) && n > 0 && n <= CANVAS_MAX_DIMENSION);
+}
+
+function isValidRegion(r: CanvasDiffRegion | undefined): boolean {
+  if (r === undefined) return true;
+  if (typeof r !== "object" || r === null) return false;
+  return [r.x, r.y, r.w, r.h].every(Number.isFinite) && r.w >= 0 && r.h >= 0;
+}
+
+function validateDiffArgs(args: CanvasDiffArgs): CanvasDiffResult | null {
+  const { width: w, height: h, beforeBase64: before, afterBase64: after, region } = args;
+  if (!isValidDim(w) || !isValidDim(h)) {
+    return canvasDiffFail(
+      "bad-dimensions",
+      `canvas_diff: size must be 1..${CANVAS_MAX_DIMENSION}.`,
+    );
+  }
+  if (w !== undefined && h !== undefined && w * h > MAX_CANVAS_DIFF_PIXELS) {
+    return canvasDiffFail(
+      "too-large",
+      `canvas_diff: ${w}x${h} exceeds ${MAX_CANVAS_DIFF_PIXELS}px.`,
+    );
+  }
+  if (typeof before !== "string" || typeof after !== "string") {
+    return canvasDiffFail("decode-failed", "canvas_diff: base64 inputs must be strings.");
+  }
+  if (!isValidBase64(before) || !isValidBase64(after)) {
+    return canvasDiffFail("decode-failed", "canvas_diff: malformed or oversized base64 input.");
+  }
+  if (!isValidRegion(region)) {
+    return canvasDiffFail(
+      "invalid-region",
+      "canvas_diff: region requires finite coords, w/h >= 0.",
+    );
+  }
+  return null;
+}
+
+function invalidStep(error: string): { ok: false; code: string; error: string } {
+  return { ok: false, code: "invalid-step", error };
+}
+
+const isArray = (v: unknown): boolean => Array.isArray(v);
+
+function validateGestureChainMs(
+  steps: readonly GestureChainStep[],
+  timeoutMs: number,
+): { ok: false; code: string; error: string } | null {
+  if (!isArray(steps) || steps.length > GESTURE_CHAIN_MAX_STEPS) return null;
+  let totalMs = 0;
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    if (!step || typeof step.ms !== "number") continue;
+    if (!Number.isFinite(step.ms) || step.ms < 0) {
+      return invalidStep(`gesture_chain: step[${i}] ms must be a finite non-negative number.`);
+    }
+    if (step.kind !== "wait" && step.ms > GESTURE_CHAIN_MAX_WAIT_MS) {
+      return invalidStep(`gesture_chain: step[${i}] ms must be <= ${GESTURE_CHAIN_MAX_WAIT_MS}.`);
+    }
+    totalMs += step.kind === "wait" ? Math.min(step.ms, GESTURE_CHAIN_MAX_WAIT_MS) : step.ms;
+  }
+  if (totalMs > timeoutMs) {
+    return invalidStep(`gesture_chain: total ms (${totalMs}) exceeds timeout (${timeoutMs}ms).`);
+  }
+  return null;
+}
+
+function ensureFiniteCoords<T extends { ok: boolean }>(
+  res: T,
+  coords: readonly [number | undefined, number | undefined],
+  label: string,
+): T | { ok: false; code: string; error: string } {
+  if (res.ok && (!Number.isFinite(coords[0]) || !Number.isFinite(coords[1]))) {
+    return { ok: false, code: "invalid-transform", error: `${label} coordinates are not finite.` };
+  }
+  return res;
+}
+
+function resolveCanvasQueryTarget(
+  toolHandlers: ToolHost["toolHandlers"],
+  adapter: string,
+  op: string,
+): ToolHost["toolHandlers"][string] | undefined {
+  if (!adapter || !op || PROTOTYPE_KEYS.has(adapter) || PROTOTYPE_KEYS.has(op)) return undefined;
+  const targetName = `${adapter}.${op}`;
+  return Object.hasOwn(toolHandlers, targetName) ? toolHandlers[targetName] : undefined;
+}
 
 /**
  * Canvas-app automation primitives.
@@ -53,6 +166,25 @@ import { docsUrl } from "../util/docs-links.js";
  */
 export function registerCanvasTools(host: ToolHost): void {
   const { z, register, gateCheck, entryFor, cfgActionTimeout, toolHandlers } = host;
+  const b64Schema = (desc: string) => z.string().max(MAX_CANVAS_DIFF_BASE64_CHARS).describe(desc);
+  const dimSchema = (axis: string) =>
+    z
+      .number()
+      .int()
+      .positive()
+      .max(CANVAS_MAX_DIMENSION)
+      .optional()
+      .describe(`Pixel ${axis} of the captures. Required for RGBA inputs.`);
+  const transformSchema = z
+    .object({
+      scale: z.number(),
+      panX: z.number(),
+      panY: z.number(),
+      originX: z.number().optional(),
+      originY: z.number().optional(),
+    })
+    .optional()
+    .describe("Explicit transform. Omit to trigger heuristic discovery.");
 
   register(
     "canvas_capture",
@@ -82,6 +214,15 @@ export function registerCanvasTools(host: ToolHost): void {
     async (args) => {
       const g = gateCheck("canvas_capture");
       if (g) return g;
+      if (
+        args.ref !== undefined &&
+        (typeof args.ref !== "string" || !CANVAS_REF_RE.test(args.ref))
+      ) {
+        return jsonResultWithEstimate({
+          ok: false,
+          error: 'canvas_capture: `ref` must contain only ASCII letters, digits, "_" or "-".',
+        });
+      }
       const e = await entryFor(args.session);
       return jsonToolResult(() =>
         withDeadline(
@@ -104,29 +245,14 @@ export function registerCanvasTools(host: ToolHost): void {
       description:
         'Compute the pixel and region delta between two captured RGBA payloads. Pure function: it does not touch the page. Inputs are base64 RGBA byte arrays from `canvas_capture({format:"2d-imagedata"})` or `canvas_capture({format:"webgl-framebuffer"})`; `width` and `height` are required for them because the bytes carry no dimensions. `region` is an optional sub-rectangle in image px (top-left origin), clamped to the image. Returns `{ ok, changedPixelCount, changedBytes, percentageChanged, bboxOfChanges:{x,y,w,h}|null, warnings[] }`; `changedBytes` sums absolute per-channel deltas, a measure of how much changed. For PNG inputs pass `inputFormat:"png"`: it compares base64 byte equality only and adds a warning. Capability `read`.',
       inputSchema: {
-        beforeBase64: z
-          .string()
-          .describe("Base64 RGBA bytes (or PNG when `inputFormat:'png'`) from a prior capture."),
-        afterBase64: z.string().describe("Base64 RGBA bytes (or PNG) from a later capture."),
-        width: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("Pixel width of the captures. Required for RGBA inputs."),
-        height: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("Pixel height of the captures. Required for RGBA inputs."),
+        beforeBase64: b64Schema(
+          "Base64 RGBA bytes (or PNG when `inputFormat:'png'`) from a prior capture.",
+        ),
+        afterBase64: b64Schema("Base64 RGBA bytes (or PNG) from a later capture."),
+        width: dimSchema("width"),
+        height: dimSchema("height"),
         region: z
-          .object({
-            x: z.number(),
-            y: z.number(),
-            w: z.number(),
-            h: z.number(),
-          })
+          .object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() })
           .optional()
           .describe("Optional sub-rectangle (image px, top-left origin)."),
         inputFormat: z
@@ -141,16 +267,18 @@ export function registerCanvasTools(host: ToolHost): void {
     async (args) => {
       const g = gateCheck("canvas_diff");
       if (g) return g;
-      return jsonToolResult(() =>
-        canvasDiff({
+      return jsonToolResult(() => {
+        const invalid = validateDiffArgs(args);
+        if (invalid) return invalid;
+        return canvasDiff({
           beforeBase64: args.beforeBase64,
           afterBase64: args.afterBase64,
           ...(args.width !== undefined ? { width: args.width } : {}),
           ...(args.height !== undefined ? { height: args.height } : {}),
           ...(args.region ? { region: args.region } : {}),
           ...(args.inputFormat ? { inputFormat: args.inputFormat } : {}),
-        }),
-      );
+        });
+      });
     },
   );
 
@@ -180,11 +308,14 @@ export function registerCanvasTools(host: ToolHost): void {
     async (args) => {
       const g = gateCheck("gesture_chain");
       if (g) return g;
+      const timeoutMs = cfgActionTimeout();
+      const msError = validateGestureChainMs(args.steps, timeoutMs);
+      if (msError) return jsonResultWithEstimate(msError);
       const e = await entryFor(args.session);
       return jsonToolResult(() =>
         withDeadline(
           runGestureChain(requirePlaywrightPage(e.session), { steps: args.steps }),
-          cfgActionTimeout(),
+          timeoutMs,
           "gesture_chain",
         ),
       );
@@ -210,16 +341,7 @@ export function registerCanvasTools(host: ToolHost): void {
           .describe(
             "Canvas selector path. Not used for math today; reserved for adapter dispatch.",
           ),
-        transform: z
-          .object({
-            scale: z.number(),
-            panX: z.number(),
-            panY: z.number(),
-            originX: z.number().optional(),
-            originY: z.number().optional(),
-          })
-          .optional()
-          .describe("Explicit transform. Omit to trigger heuristic discovery."),
+        transform: transformSchema,
         ...SESSION_ARG,
       },
     },
@@ -227,8 +349,8 @@ export function registerCanvasTools(host: ToolHost): void {
       const g = gateCheck("canvas_world_to_screen");
       if (g) return g;
       const e = await entryFor(args.session);
-      return jsonToolResult(() =>
-        withDeadline(
+      return jsonToolResult(async () => {
+        const res = await withDeadline(
           canvasWorldToScreen(requirePlaywrightPage(e.session), {
             worldX: args.worldX,
             worldY: args.worldY,
@@ -238,8 +360,13 @@ export function registerCanvasTools(host: ToolHost): void {
           }),
           cfgActionTimeout(),
           "canvas_world_to_screen",
-        ),
-      );
+        );
+        return ensureFiniteCoords(
+          res,
+          [res.screenX, res.screenY],
+          "canvas_world_to_screen: computed screen",
+        );
+      });
     },
   );
 
@@ -257,25 +384,26 @@ export function registerCanvasTools(host: ToolHost): void {
           .string()
           .optional()
           .describe("Canvas selector path. Reserved for adapter dispatch."),
-        transform: z
-          .object({
-            scale: z.number(),
-            panX: z.number(),
-            panY: z.number(),
-            originX: z.number().optional(),
-            originY: z.number().optional(),
-          })
-          .optional()
-          .describe("Explicit transform. Omit to trigger heuristic discovery."),
+        transform: transformSchema,
         ...SESSION_ARG,
       },
     },
     async (args) => {
       const g = gateCheck("canvas_screen_to_world");
       if (g) return g;
+      if (
+        args.transform !== undefined &&
+        (!Number.isFinite(args.transform.scale) || args.transform.scale === 0)
+      ) {
+        return jsonResultWithEstimate({
+          ok: false,
+          code: "invalid-transform",
+          error: "canvas_screen_to_world: `transform.scale` must be a finite non-zero number.",
+        });
+      }
       const e = await entryFor(args.session);
-      return jsonToolResult(() =>
-        withDeadline(
+      return jsonToolResult(async () => {
+        const res = await withDeadline(
           canvasScreenToWorld(requirePlaywrightPage(e.session), {
             screenX: args.screenX,
             screenY: args.screenY,
@@ -285,8 +413,13 @@ export function registerCanvasTools(host: ToolHost): void {
           }),
           cfgActionTimeout(),
           "canvas_screen_to_world",
-        ),
-      );
+        );
+        return ensureFiniteCoords(
+          res,
+          [res.worldX, res.worldY],
+          "canvas_screen_to_world: computed world",
+        );
+      });
     },
   );
 
@@ -315,11 +448,18 @@ export function registerCanvasTools(host: ToolHost): void {
     async (args) => {
       const g = gateCheck("canvas_query");
       if (g) return g;
-      const targetName = `${args.adapter}.${args.op}`;
-      const fn = toolHandlers[targetName];
-      if (!fn) {
-        const body = noAdapterError(args.adapter, args.op);
-        return jsonResultWithEstimate(body);
+      const fn = resolveCanvasQueryTarget(toolHandlers, args.adapter, args.op);
+      if (!fn) return jsonResultWithEstimate(noAdapterError(args.adapter, args.op));
+      if (
+        args.args &&
+        Object.hasOwn(args.args, "session") &&
+        args.args.session !== undefined &&
+        args.args.session !== args.session
+      ) {
+        return jsonResultWithEstimate({
+          ok: false,
+          error: "canvas_query: pass `session` at the top level, not inside `args`.",
+        });
       }
       // Forward through the live (wrapped) handler — this routes through
       // the plugin runtime's capability gate + metrics + diagnostics

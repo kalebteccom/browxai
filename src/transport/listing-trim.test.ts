@@ -209,6 +209,112 @@ describe("ListingTrimTransport", () => {
     await transport.send(later);
     expect(inner.sent[1]!.message).toBe(later);
   });
+
+  it("does not let a server-initiated request consume a pending tools/list id", async () => {
+    const inner = new FakeTransport();
+    const transport = new ListingTrimTransport(inner, (name) => name === "click");
+    inner.onmessage?.(listRequest(2));
+    await transport.send({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "ping",
+    });
+    await transport.send(
+      listing(
+        [
+          { name: "click", inputSchema: { type: "object" } },
+          { name: "eval_js", inputSchema: { type: "object" } },
+        ],
+        2,
+      ),
+    );
+    expect(toolsOf(inner.sent[1]!.message).map((t) => t.name)).toEqual(["click"]);
+  });
+
+  it("clears pending tools/list ids on notifications/cancelled and non-listing id reuse", async () => {
+    const { inner, transport } = wrapped();
+    inner.onmessage?.(listRequest(4));
+    inner.onmessage?.({
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId: 4 },
+    });
+    const cancelledResp = listing([sampleTool], 4);
+    await transport.send(cancelledResp);
+    expect(inner.sent[0]!.message).toBe(cancelledResp);
+
+    inner.onmessage?.(listRequest(5));
+    inner.onmessage?.({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "x" },
+    });
+    const reusedResp = listing([sampleTool], 5);
+    await transport.send(reusedResp);
+    expect(inner.sent[1]!.message).toBe(reusedResp);
+  });
+
+  it("clears pending ids when the inner transport closes", async () => {
+    const { inner, transport } = wrapped();
+    inner.onmessage?.(listRequest(7));
+    inner.onclose?.();
+    const msg = listing([sampleTool], 7);
+    await transport.send(msg);
+    expect(inner.sent[0]!.message).toBe(msg);
+  });
+
+  it("bounds pending tools/list tracking ids and ignores non-request ids", async () => {
+    const { inner, transport } = wrapped();
+    inner.onmessage?.({
+      jsonrpc: "2.0",
+      id: undefined,
+      method: "tools/list",
+    } as unknown as JSONRPCMessage);
+    for (let i = 1; i <= 1_025; i++) {
+      inner.onmessage?.(listRequest(i));
+    }
+    const evicted = listing([sampleTool], 1);
+    await transport.send(evicted);
+    expect(inner.sent[0]!.message).toBe(evicted);
+    await transport.send(listing([sampleTool], 1_025));
+    expect(toolsOf(inner.sent[1]!.message)[0]).not.toHaveProperty("execution");
+  });
+
+  it("handles cyclic schemas, inherited prototype keys, and array entries safely", () => {
+    const cyclic: Record<string, unknown> = { $schema: DRAFT_07, type: "object" };
+    cyclic.self = cyclic;
+    const inherited = Object.assign(Object.create({ $ref: "#/ignored" }), {
+      $schema: DRAFT_07,
+      type: "object",
+    });
+    const inheritedItems = Object.assign(Object.create({ items: [{ type: "number" }] }), {
+      $schema: DRAFT_07,
+      type: "object",
+    });
+    const inheritedSchema = Object.assign(Object.create({ $schema: DRAFT_07 }), {
+      type: "object",
+    });
+    const inheritedExec = Object.assign(Object.create({ taskSupport: "forbidden" }), {
+      extra: true,
+    });
+    const out = trimToolListing(
+      listing([
+        { name: "cyc", inputSchema: cyclic },
+        { name: "inh", inputSchema: inherited },
+        { name: "inhItems", inputSchema: inheritedItems },
+        { name: "inhSchema", inputSchema: inheritedSchema },
+        { name: "inhExec", inputSchema: { type: "object" }, execution: inheritedExec },
+        ["not-an-object"],
+      ]),
+    );
+    expect(toolsOf(out)[0]?.inputSchema).not.toHaveProperty("$schema");
+    expect(toolsOf(out)[1]?.inputSchema).not.toHaveProperty("$schema");
+    expect(toolsOf(out)[2]?.inputSchema).not.toHaveProperty("$schema");
+    expect(toolsOf(out)[3]?.inputSchema).toBe(inheritedSchema);
+    expect(toolsOf(out)[4]?.execution).toBe(inheritedExec);
+    expect(toolsOf(out)[5]).toEqual(["not-an-object"]);
+  });
 });
 
 describe("tools/list through a real McpServer", () => {

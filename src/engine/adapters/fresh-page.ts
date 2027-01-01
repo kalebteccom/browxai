@@ -22,15 +22,35 @@ export const CLOSE_STARTUP_TIMEOUT_MS = 1500;
 /** Maximum time to wait for each step of the unproven post-launch settle pass. */
 export const SETTLE_PAGE_TIMEOUT_MS = 1500;
 
-/** Race a best-effort async operation against a bounded timeout, swallowing
- *  errors and clearing the timer once settled so no handle leaks. */
-export async function boundedBestEffort(op: Promise<unknown>, timeoutMs: number): Promise<void> {
+/** Outcome of a bounded best-effort async operation. */
+export type BestEffortResult = "ok" | "error" | "timeout";
+
+/** Race a best-effort async operation (or thunk) against a bounded timeout,
+ *  swallowing sync throws and rejections while clearing the timer once settled
+ *  so no handle leaks. */
+export async function boundedBestEffort(
+  op: Promise<unknown> | (() => Promise<unknown>),
+  timeoutMs: number,
+): Promise<BestEffortResult> {
+  let pending: Promise<unknown>;
+  if (typeof op === "function") {
+    try {
+      pending = Promise.resolve(op());
+    } catch {
+      return "error";
+    }
+  } else {
+    pending = op;
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await Promise.race([
-      op.catch(() => undefined),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, timeoutMs);
+    return await Promise.race([
+      pending.then(
+        () => "ok" as const,
+        () => "error" as const,
+      ),
+      new Promise<BestEffortResult>((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), timeoutMs);
       }),
     ]);
   } finally {
@@ -43,6 +63,14 @@ function safePageUrl(page: Page): string | undefined {
     return page.url();
   } catch {
     return undefined;
+  }
+}
+
+function safeContextPages(context: BrowserContext): Page[] {
+  try {
+    return context.pages();
+  } catch {
+    return [];
   }
 }
 
@@ -61,7 +89,7 @@ export async function freshPersistentPage(
   try {
     fresh = await context.newPage();
   } catch (err) {
-    const existing = context.pages()[0];
+    const existing = safeContextPages(context)[0];
     if (existing) {
       log.info("engine.launch: fresh page failed, using existing startup tab", {
         engine,
@@ -70,22 +98,46 @@ export async function freshPersistentPage(
       });
       return existing;
     }
-    fresh = await context.newPage();
+    try {
+      fresh = await context.newPage();
+    } catch (retryErr) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+      throw new AggregateError(
+        [err, retryErr],
+        `engine.launch: failed to open fresh page (${errMsg}); retry also failed (${retryMsg})`,
+        { cause: err },
+      );
+    }
   }
 
   // Re-read `context.pages()` after `newPage()` because the browser's startup
   // tab may not have attached yet when `launchPersistentContext` resolved.
-  const blanks = context.pages().filter((p) => p !== fresh && safePageUrl(p) === "about:blank");
+  const blanks = safeContextPages(context).filter(
+    (p) => p !== fresh && safePageUrl(p) === "about:blank",
+  );
 
-  await Promise.all(
+  const outcomes = await Promise.all(
     blanks.map((p) =>
-      boundedBestEffort(p.close({ runBeforeUnload: false }), CLOSE_STARTUP_TIMEOUT_MS),
+      boundedBestEffort(() => p.close({ runBeforeUnload: false }), CLOSE_STARTUP_TIMEOUT_MS),
     ),
   );
+  const closedBlankTabs = outcomes.filter((r) => r === "ok").length;
+  const failedOrTimedOutBlankTabs = outcomes.length - closedBlankTabs;
+
+  if (failedOrTimedOutBlankTabs > 0) {
+    log.warn("engine.launch: failed or timed out closing blank startup tab(s)", {
+      engine,
+      closedBlankTabs,
+      failedOrTimedOutBlankTabs,
+      ms: Date.now() - startedAt,
+    });
+  }
 
   log.info("engine.launch: opened fresh startup page", {
     engine,
-    closedBlankTabs: blanks.length,
+    closedBlankTabs,
+    ...(failedOrTimedOutBlankTabs > 0 ? { failedOrTimedOutBlankTabs } : {}),
     ms: Date.now() - startedAt,
   });
   return fresh;
@@ -98,11 +150,8 @@ export async function freshPersistentPage(
  *  bounded so launch never blocks or throws. */
 export async function settlePage(page: Page): Promise<void> {
   await boundedBestEffort(
-    page.waitForLoadState("domcontentloaded", { timeout: SETTLE_PAGE_TIMEOUT_MS }),
+    () => page.waitForLoadState("domcontentloaded", { timeout: SETTLE_PAGE_TIMEOUT_MS }),
     SETTLE_PAGE_TIMEOUT_MS,
   );
-  await boundedBestEffort(
-    page.evaluate(() => document.readyState),
-    SETTLE_PAGE_TIMEOUT_MS,
-  );
+  await boundedBestEffort(() => page.evaluate(() => document.readyState), SETTLE_PAGE_TIMEOUT_MS);
 }

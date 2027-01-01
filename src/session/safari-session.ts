@@ -22,22 +22,79 @@
 import type { SafariSessionHandle } from "../engine/index.js";
 import type { BrowserSession } from "./types.js";
 
+type SafariSessionHandleWithDeath = SafariSessionHandle & {
+  readonly onDead?: (listener: (reason: string) => void) => () => void;
+};
+
 /** Wrap a live Safari adapter handle as a `BrowserSession`. No `page` member —
  *  the engine backs none and declares none; `safari()` exposes the native handle;
- *  `close()` tears the safaridriver session + process down. Managed/isolated only
- *  — Safari has no headless and no separate-context incognito (incognito/byob
- *  refuse upstream). */
-export function buildSafariSession(handle: SafariSessionHandle): BrowserSession {
+ *  `close()` tears the safaridriver session + process down (single-flight).
+ *  Managed/isolated only — Safari has no headless and no separate-context
+ *  incognito (incognito/byob refuse upstream).
+ *
+ *  When `handle.onDead` is provided, forwards unexpected disconnects through a
+ *  single-fire `onDead` hook that suppresses events during intentional `close()`,
+ *  replays the death reason to late subscribers, and unsubscribes cleanly on
+ *  death or `close()`. */
+export function buildSafariSession(handle: SafariSessionHandleWithDeath): BrowserSession {
   let closed = false;
+  let closePromise: Promise<void> | undefined;
+  let deadReason: string | undefined;
+  const listeners = new Set<(reason: string) => void>();
+  let unwatchHandle: (() => void) | undefined;
+
+  let hasHandleDeath = false;
+  if (typeof handle.onDead === "function") {
+    hasHandleDeath = true;
+    unwatchHandle = handle.onDead((reason) => {
+      if (closed || deadReason !== undefined) return;
+      deadReason = reason;
+      unwatchHandle?.();
+      unwatchHandle = undefined;
+      for (const fn of [...listeners]) {
+        try {
+          fn(reason);
+        } catch {
+          /* listener errors must not break event dispatch */
+        }
+      }
+    });
+    if (deadReason !== undefined) {
+      unwatchHandle?.();
+      unwatchHandle = undefined;
+    }
+  }
+
   return {
     mode: "managed",
     ownsBrowser: true,
     engine: "safari",
     safari: () => handle,
-    close: async () => {
-      if (closed) return;
-      closed = true;
-      await handle.close();
+    ...(hasHandleDeath
+      ? {
+          onDead: (listener: (reason: string) => void) => {
+            if (deadReason !== undefined) {
+              listener(deadReason);
+              return () => undefined;
+            }
+            listeners.add(listener);
+            return () => {
+              listeners.delete(listener);
+            };
+          },
+        }
+      : {}),
+    close: () => {
+      if (!closePromise) {
+        closed = true;
+        unwatchHandle?.();
+        unwatchHandle = undefined;
+        listeners.clear();
+        closePromise = (async () => {
+          await handle.close();
+        })();
+      }
+      return closePromise;
     },
   };
 }

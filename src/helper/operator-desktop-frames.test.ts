@@ -5,6 +5,7 @@ import {
   checkDesktopListsFrame,
   checkDesktopOpenNoticeFrame,
   desktopOpenNoticeFrame,
+  handleInboundDesktopLists,
 } from "./operator-desktop-frames.js";
 
 describe("operator-desktop-frames: desktop-lists wire validation", () => {
@@ -150,5 +151,83 @@ describe("operator-desktop-frames: desktop-open-notice wire validation", () => {
         code: "invalid-desktop-open-notice",
       });
     }
+  });
+});
+
+describe("operator-desktop-frames: hardening regressions", () => {
+  it("uses null-prototype alwaysAllowTeams and rejects prototype-pollution keys", () => {
+    const valid = checkDesktopListsFrame({
+      v: 1,
+      type: "desktop-lists",
+      alwaysAllow: ["com.example.app"],
+      permaban: [],
+      alwaysAllowTeams: { "com.example.app": "ABCDE12345" },
+    });
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(Object.getPrototypeOf(valid.lists.alwaysAllowTeams)).toBeNull();
+    }
+
+    for (const key of ["__proto__", "constructor", "prototype"]) {
+      const teams = JSON.parse(`{"${key}":"ABCDE12345"}`) as Record<string, unknown>;
+      expect(
+        checkDesktopListsFrame({
+          v: 1,
+          type: "desktop-lists",
+          alwaysAllow: [],
+          permaban: [],
+          alwaysAllowTeams: teams,
+        }),
+      ).toEqual({ ok: false, code: "invalid-desktop-lists" });
+    }
+  });
+
+  it("rejects C1 controls, line separators, bidi controls, and lone surrogates", () => {
+    const badIds = [
+      "com.example.\u0080app",
+      "com.example.\u0085app",
+      "com.example.\u009fapp",
+      "com.example.\u2028app",
+      "com.example.\u2029app",
+      "com.example.\u202eapp",
+      "com.example.\u2066app",
+      "com.example.\u2069app",
+      "com.example.\ud83dapp",
+      "com.example.\ude00app",
+    ];
+    for (const id of badIds) {
+      expect(
+        checkDesktopListsFrame({
+          v: 1,
+          type: "desktop-lists",
+          alwaysAllow: [id],
+          permaban: [],
+        }),
+      ).toEqual({ ok: false, code: "invalid-desktop-lists" });
+      expect(
+        checkDesktopOpenNoticeFrame({
+          v: 1,
+          type: "desktop-open-notice",
+          app: id,
+          via: "always-allow",
+        }),
+      ).toEqual({ ok: false, code: "invalid-desktop-open-notice" });
+    }
+  });
+
+  it("catches synchronous handler throws without leaking raw exception text", () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const warnings: Array<{ message: string; meta: Record<string, unknown> }> = [];
+    handleInboundDesktopLists(
+      { v: 1, type: "desktop-lists", alwaysAllow: ["com.example.app"], permaban: [] },
+      () => {
+        throw new Error("secret internal stack trace");
+      },
+      (frame) => sent.push(frame),
+      (message, meta) => warnings.push({ message, meta }),
+    );
+    expect(sent).toEqual([{ type: "error", code: "internal-error" }]);
+    expect(JSON.stringify(sent)).not.toContain("secret");
+    expect(JSON.stringify(warnings)).not.toContain("secret");
   });
 });

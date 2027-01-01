@@ -1,6 +1,6 @@
 # @browxai/plugin-excalidraw
 
-Adds five Excalidraw tools to browxai: `excalidraw.get_scene_state`, `excalidraw.get_viewport`, `excalidraw.add_element`, `excalidraw.delete_element` and `excalidraw.set_scroll`. Each one runs a short expression against the `window.excalidrawAPI` global through `eval_js`. When `window.excalidrawAPI` is undefined, every tool returns `code:"excalidraw-not-loaded"`.
+Adds five Excalidraw tools to browxai: `excalidraw.get_scene_state`, `excalidraw.get_viewport`, `excalidraw.add_element`, `excalidraw.delete_element` and `excalidraw.set_scroll`. Each one runs a short expression against the `window.excalidrawAPI` global through `eval_js`. When `window.excalidrawAPI` is undefined or `null`, every tool returns `code:"excalidraw-not-loaded"`; when the probe `eval_js` call itself fails, every tool returns `code:"eval-failed"`.
 
 ## Capabilities it needs
 

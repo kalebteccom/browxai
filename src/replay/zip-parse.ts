@@ -13,6 +13,38 @@ export const ZIP_METHOD_STORE = 0;
 export const ZIP_METHOD_DEFLATE = 8;
 export const ZIP_FLAG_UTF8 = 0x0800;
 export const SCREENSHOT_FILE_RE = /^(0|[1-9]\d*)\.webp$/;
+export const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+const CRC_TABLE = buildCrcTable();
+
+function buildCrcTable(): Uint32Array {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) === 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[i] = c >>> 0;
+  }
+  return table;
+}
+
+/** Update an IEEE 802.3 CRC-32 accumulator. Start with `0xffffffff`. */
+export function crc32Update(crc: number, data: Uint8Array): number {
+  let c = crc >>> 0;
+  for (let i = 0; i < data.byteLength; i++) {
+    c = (CRC_TABLE[(c ^ (data[i] ?? 0)) & 0xff] ?? 0) ^ (c >>> 8);
+  }
+  return c >>> 0;
+}
+
+/** Finalize an IEEE 802.3 CRC-32 accumulator into an unsigned 32-bit integer. */
+export function crc32Finish(crc: number): number {
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** Standard IEEE 802.3 CRC-32 (unsigned 32-bit integer). */
+export function crc32(data: Uint8Array): number {
+  return crc32Finish(crc32Update(0xffffffff, data));
+}
 
 export interface ParsedZipEntry {
   name: string;
@@ -89,6 +121,7 @@ export function parseZipCentralDirectory(
   }
   const cdEnd = cdOffset + cdSize;
   const entries = new Map<string, ParsedZipEntry>();
+  const spans: Array<{ start: number; end: number; name: string }> = [];
   const decoder = new TextDecoder();
   let p = cdOffset;
 
@@ -146,10 +179,19 @@ export function parseZipCentralDirectory(
       throw makeError(`corrupt local zip header for "${name}"`);
     }
     entries.set(name, { name, method, crc, compressedSize, size, bodyOffset });
+    spans.push({ start: localOffset, end: bodyOffset + compressedSize, name });
     p = nextP;
   }
   if (p !== cdEnd) {
     throw makeError("corrupt zip central directory");
+  }
+  spans.sort((a, b) => a.start - b.start || a.end - b.end);
+  for (let i = 1; i < spans.length; i++) {
+    const prev = spans[i - 1];
+    const curr = spans[i];
+    if (prev && curr && curr.start < prev.end) {
+      throw makeError(`overlapping zip entry "${curr.name}"`);
+    }
   }
   return entries;
 }

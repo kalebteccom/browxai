@@ -6,6 +6,8 @@
 // A frame is page pixels. Nothing in this file logs one or puts any part of one
 // in an error: a problem is described by a code.
 
+import { MAX_FRAME_BYTES } from "./operator-protocol.js";
+
 /** What a `view.start` gets when it leaves a field out. */
 export const DEFAULT_VIEW = { maxFps: 5, maxWidth: 960, quality: 60 } as const;
 
@@ -45,7 +47,7 @@ export interface ViewParams {
 export type ViewStartCheck =
   { ok: true; session: string; params: ViewParams } | { ok: false; code: "invalid-view" };
 
-const MAX_SESSION_CHARS = 128;
+export const MAX_SESSION_CHARS = 128;
 
 function num(v: unknown, fallback: number, min: number, max: number): number | null {
   if (v === undefined) return fallback;
@@ -72,7 +74,11 @@ export function parseViewStart(f: Record<string, unknown>): ViewStartCheck {
   );
   const quality = num(f.quality, DEFAULT_VIEW.quality, MIN_QUALITY, VIEW_CEILING.quality);
   if (maxFps === null || maxWidth === null || quality === null) return bad;
-  return { ok: true, session, params: { maxFps, maxWidth: Math.round(maxWidth), quality } };
+  return {
+    ok: true,
+    session,
+    params: { maxFps, maxWidth: Math.round(maxWidth), quality: Math.round(quality) },
+  };
 }
 
 // ---------- adaptive steps ----------
@@ -144,7 +150,9 @@ export class ViewAdapter {
   }
 
   noteAck(rttMs: number): void {
-    this.#rtt = this.#rtt === null ? rttMs : this.#rtt * (1 - RTT_WEIGHT) + rttMs * RTT_WEIGHT;
+    if (!Number.isFinite(rttMs)) return;
+    const clamped = Math.max(0, rttMs);
+    this.#rtt = this.#rtt === null ? clamped : this.#rtt * (1 - RTT_WEIGHT) + clamped * RTT_WEIGHT;
   }
 
   /** Close a window and say whether the level moved. Called every `WINDOW_MS`. */
@@ -190,21 +198,37 @@ export function jpegSize(base64: string): { width: number; height: number } | nu
   const head = Buffer.from(base64.slice(0, 12_000), "base64");
   if (head.length < 4 || head[0] !== 0xff || head[1] !== 0xd8) return null;
   let i = 2;
-  while (i + 9 < head.length) {
+  while (i + 1 < head.length) {
     if (head[i] !== 0xff) return null;
     const marker = head[i + 1] as number;
     if (marker === 0xff) {
       i++;
       continue;
     }
+    if (marker === 0x00) return null;
+    // Standalone markers with no length field: TEM (0x01) and RST0..RST7 (0xd0..0xd7).
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      i += 2;
+      continue;
+    }
+    // EOI (0xd9) or SOS (0xda) ends the header scan before any SOF.
+    if (marker === 0xd9 || marker === 0xda) return null;
+    if (i + 4 > head.length) return null;
+    const segLen = head.readUInt16BE(i + 2);
+    if (segLen < 2) return null;
     // SOF0..SOF15 except DHT (c4), JPG (c8) and DAC (cc).
     if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      return { height: head.readUInt16BE(i + 5), width: head.readUInt16BE(i + 7) };
+      if (segLen < 8 || i + 9 > head.length) return null;
+      const height = head.readUInt16BE(i + 5);
+      const width = head.readUInt16BE(i + 7);
+      return width > 0 && height > 0 ? { height, width } : null;
     }
-    i += 2 + head.readUInt16BE(i + 2);
+    i += 2 + segLen;
   }
   return null;
 }
+
+const BASE64_CHARS_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
 export interface FrameMeta {
   session: string;
@@ -213,15 +237,22 @@ export interface FrameMeta {
 }
 
 /** One screencast frame as the wire frames that carry it, each under the 64 KiB
- *  line limit. Null when the frame needs more than `MAX_PARTS`. A frame that
- *  fits in one part is a single frame with `part: 0, parts: 1`. */
+ *  line limit. Null when the frame needs more than `MAX_PARTS` or fails basic
+ *  wire validation. A frame that fits in one part is a single frame with
+ *  `part: 0, parts: 1`. */
 export function frameParts(meta: FrameMeta, base64: string): Array<Record<string, unknown>> | null {
+  if (typeof base64 !== "string" || base64.length === 0 || !BASE64_CHARS_RE.test(base64)) {
+    return null;
+  }
+  if (!Number.isSafeInteger(meta.seq) || meta.seq < 1 || !Number.isFinite(meta.at)) {
+    return null;
+  }
   const parts = Math.max(1, Math.ceil(base64.length / PART_CHARS));
   if (parts > MAX_PARTS) return null;
   const size = jpegSize(base64);
   const out: Array<Record<string, unknown>> = [];
   for (let part = 0; part < parts; part++) {
-    out.push({
+    const frame: Record<string, unknown> = {
       type: "frame",
       session: meta.session,
       seq: meta.seq,
@@ -231,7 +262,9 @@ export function frameParts(meta: FrameMeta, base64: string): Array<Record<string
       part,
       parts,
       data: base64.slice(part * PART_CHARS, (part + 1) * PART_CHARS),
-    });
+    };
+    if (Buffer.byteLength(JSON.stringify({ v: 1, ...frame })) > MAX_FRAME_BYTES) return null;
+    out.push(frame);
   }
   return out;
 }

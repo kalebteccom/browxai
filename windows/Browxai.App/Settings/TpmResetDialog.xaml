@@ -17,7 +17,7 @@
             <TextBlock x:Name="BodyText" Style="{ThemeResource BodyTextBlockStyle}" TextWrapping="Wrap" />
             <TextBlock x:Name="BansNoteText" Style="{ThemeResource BodyTextBlockStyle}" TextWrapping="Wrap" />
             <TextBlock x:Name="AuthNoteText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-            <TextBlock x:Name="StatusText" MinHeight="24" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource BrowxaiStatusWarningBrush}" TextWrapping="Wrap" />
+            <TextBlock x:Name="StatusText" MinHeight="24" AutomationProperties.LiveSetting="Polite" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource BrowxaiStatusWarningBrush}" TextWrapping="Wrap" />
         </StackPanel>
     </ScrollViewer>
 </ContentDialog>

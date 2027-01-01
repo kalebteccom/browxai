@@ -153,14 +153,14 @@ describe("buildDescriptor — assembled descriptor shape", () => {
       alternatives: [],
       query: "q",
       verb: "fill",
-      verbArgs: { value: "rowin@example.com" },
+      verbArgs: { value: "alice@example.com" },
       warnings: [],
       ttlMs: 30_000,
       now: 1_000_000,
     });
     expect(d.ref).toBe("e5");
     expect(d.verb).toBe("fill");
-    expect(d.args).toEqual({ value: "rowin@example.com" });
+    expect(d.args).toEqual({ value: "alice@example.com" });
     expect(d.expiresAt).toBe(1_030_000);
     // id is a uuid-ish opaque string — just assert non-empty.
     expect(d.id).toMatch(/^[0-9a-f-]{8,}$/i);
@@ -177,6 +177,15 @@ describe("validateDescriptor — shape guard at execute() entry", () => {
     expect(validateDescriptor({ id: "a", verb: "click", args: {}, expiresAt: 0 }).ok).toBe(false);
     expect(validateDescriptor({ id: "a", ref: "e1", verb: "click", expiresAt: 0 }).ok).toBe(false);
   });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    "rejects non-finite expiresAt (%s)",
+    (expiresAt) => {
+      const r = validateDescriptor({ id: "a", ref: "e1", verb: "click", args: {}, expiresAt });
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toMatch(/finite number/);
+    },
+  );
 });
 
 function descriptorFor(
@@ -242,12 +251,28 @@ describe("execute() — refusal modes (no dispatch happens)", () => {
       expect(vi.mocked(actions.fill)).not.toHaveBeenCalled();
     },
   );
+
+  it("refuses a non-finite expiresAt or clock without dispatching", async () => {
+    const refs = new RefRegistry();
+    refs.forKey("k1", { role: "button", name: "Save" });
+    const badExpiry = await execute(fakeCtx(refs), descriptorFor("click", {}, { expiresAt: NaN }));
+    expect(badExpiry.ok).toBe(false);
+    if (!badExpiry.ok) expect(badExpiry.reason).toBe("invalid");
+
+    const badClock = await execute(fakeCtx(refs), descriptorFor("click", {}), { now: NaN });
+    expect(badClock.ok).toBe(false);
+    if (!badClock.ok) {
+      expect(badClock.reason).toBe("expired");
+      expect(badClock.error).toContain("non-finite clock");
+    }
+    expect(vi.mocked(actions.click)).not.toHaveBeenCalled();
+  });
 });
 
 describe("execute() — dispatch routing per verb", () => {
   it.each([
     ["click", { button: "right" }, "button", "right"],
-    ["fill", { value: "rowin@example.com" }, "value", "rowin@example.com"],
+    ["fill", { value: "alice@example.com" }, "value", "alice@example.com"],
   ] as Array<[ActionDescriptor["verb"], ActionDescriptor["args"], string, string]>)(
     "%s dispatches its action with the bound ref and verb arg",
     async (verb, args, key, expected) => {

@@ -261,4 +261,53 @@ describe("resultText", () => {
     const raw = "x".repeat(RESULT_MAX_TEXT_CHARS - 5) + "tok_0123456789abcdef";
     expect(resultText(raw, textCutFor(secrets))).not.toContain("tok_");
   });
+
+  it("redacts a built-in token straddling the head window after zero-width stripping", () => {
+    const token = "cfut_0123456789abcdefghij12345";
+    const raw = "\u200b".repeat(RESULT_MAX_TEXT_CHARS * 4 - 10) + token;
+    expect(resultText(raw, PLAIN_CUT)).not.toContain("cfut_");
+  });
+});
+
+describe("newTabs identity tracking", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it("tracks new tabs by Page identity, not URL string", async () => {
+    let currentUrl = "https://a.example/";
+    const page = new FakePage(currentUrl);
+    page.url = () => currentUrl;
+    const sameUrlPopup = new FakePage("https://after.example/", async () => "Popup");
+    const existingTabs = [page];
+    const ctx = {
+      page,
+      pages: () => existingTabs,
+      refs: new RefRegistry(),
+      testAttributes: [],
+      snapshot: { a11yTree: async () => quiet() },
+      console: { errorsSince: () => [], pageErrorsSince: () => [], warningCountSince: () => 0 },
+    } as unknown as ActionContext;
+    const pending = runInActionWindow(
+      ctx,
+      { type: "click", ref: "e2" },
+      { deadlineMs: 5_000 },
+      async () => {
+        currentUrl = "https://after.example/";
+        existingTabs.push(sameUrlPopup);
+      },
+    );
+    await vi.runAllTimersAsync();
+    const result = await pending;
+    // Only the popup is new; the navigated original tab must not be listed.
+    expect(result.structure.newTabs).toEqual([{ url: "https://after.example/", title: "Popup" }]);
+  });
+
+  it("deduplicates scopeRefs when descriptor.ref also appears in structure.appeared", async () => {
+    const emptyTree = async (): Promise<A11yNode> => node("e1", "RootWebArea", "t");
+    const withDialog = async (): Promise<A11yNode> =>
+      node("e1", "RootWebArea", "t", [node("e2", "dialog", "Confirm")]);
+    const { result } = await harness({ trees: [emptyTree, withDialog] }).run();
+    expect(result.snapshotDelta?.scope).toBe("scoped to 1 subtree(s) [e2]");
+    expect(result.snapshotDelta?.tree).not.toContain("--- subtree 2/2 ---");
+  });
 });

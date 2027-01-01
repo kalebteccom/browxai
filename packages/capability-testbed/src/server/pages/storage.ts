@@ -30,26 +30,37 @@ function idb(run) {
     const open = indexedDB.open('testbed-db', 1);
     open.onupgradeneeded = () => { open.result.createObjectStore('kv'); };
     open.onerror = () => reject(open.error);
-    open.onsuccess = () => run(open.result, resolve, reject);
+    open.onsuccess = () => {
+      const db = open.result;
+      const done = (fn, arg) => { try { db.close(); } catch {} fn(arg); };
+      try {
+        run(db, (v) => done(resolve, v), (e) => done(reject, e));
+      } catch (e) {
+        done(reject, e);
+      }
+    };
   });
 }
 async function seed() {
   localStorage.setItem('ls-key', 'ls-value');
   sessionStorage.setItem('ss-key', 'ss-value');
   document.cookie = 'ck-key=ck-value; path=/';
-  await idb((db, resolve) => {
+  await idb((db, resolve, reject) => {
     const tx = db.transaction('kv', 'readwrite');
     tx.objectStore('kv').put('idb-value', 'idb-key');
     tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
   });
   const cache = await caches.open('testbed-cache');
   await cache.put('/cache-item', new Response('cache-value'));
   out.textContent = 'seeded';
 }
 async function read() {
-  const idbVal = await idb((db, resolve) => {
+  const idbVal = await idb((db, resolve, reject) => {
     const r = db.transaction('kv', 'readonly').objectStore('kv').get('idb-key');
     r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
   });
   const cache = await caches.open('testbed-cache');
   const cached = await cache.match('/cache-item');
@@ -65,12 +76,21 @@ async function clearAll() {
   localStorage.clear(); sessionStorage.clear();
   document.cookie = 'ck-key=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
   await caches.delete('testbed-cache');
-  indexedDB.deleteDatabase('testbed-db');
+  await new Promise((resolve, reject) => {
+    const req = indexedDB.deleteDatabase('testbed-db');
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error('indexedDB delete blocked'));
+  });
   out.textContent = 'cleared';
 }
-document.getElementById('seed').addEventListener('click', seed);
-document.getElementById('read').addEventListener('click', read);
-document.getElementById('clear').addEventListener('click', clearAll);
+async function runAction(fn) {
+  try { await fn(); }
+  catch (err) { out.textContent = 'error:' + (err && err.message ? err.message : String(err)); }
+}
+document.getElementById('seed').addEventListener('click', () => runAction(seed));
+document.getElementById('read').addEventListener('click', () => runAction(read));
+document.getElementById('clear').addEventListener('click', () => runAction(clearAll));
 `,
       },
     ),

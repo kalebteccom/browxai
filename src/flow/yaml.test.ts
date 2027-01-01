@@ -56,3 +56,14 @@ describe("quotes inside plain scalars", () => {
     expect(() => parseFlowYaml("a: 'open")).toThrow("unclosed");
   });
 });
+
+describe("YAML DoS bounds", () => {
+  it("parses large multi-line flow collections in linear time and enforces MAX_YAML_NODES", () => {
+    const items = Array.from({ length: 5000 }, (_, i) => `${i},`).join("\n");
+    const doc = parseFlowYaml(`nums: [\n${items}\n]\n`) as { nums: number[] };
+    expect(doc.nums).toHaveLength(5000);
+
+    const manyKeys = Array.from({ length: 10_005 }, (_, i) => `k${i}: 1`).join("\n");
+    expect(() => parseFlowYaml(manyKeys)).toThrow("maximum node count");
+  });
+});

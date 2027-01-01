@@ -141,6 +141,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       // `sess` first so no device lease or driver session is leaked.
       const videoState = newVideoRecorderState();
       let unsubConsole: (() => void) | undefined;
+      let createdEntry: SessionEntry | undefined;
       try {
         if (creationRecordVideoResolved && hasPlaywrightPage) {
           videoState.active = true;
@@ -281,6 +282,7 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
           replay: null as unknown as ReplaySession,
         };
         entry.replay = new ReplaySession(entry);
+        createdEntry = entry;
         // Post-creation wiring: the engine owns its own bookkeeping (RFC 0004 D1).
         // The four Playwright engines attach the full console/bridge/policy/download/
         // stealth/device-emulation/ws-interactive/workers set + await it; safari
@@ -298,10 +300,29 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
         );
         return entry;
       } catch (err) {
-        bestEffort(() => unsubConsole?.());
-        // An `open_session({har})` recording may be running: closing the browser
-        // under it would leave Playwright's raw file, cookies included.
-        await closeWithHar(harState, () => sess.close());
+        if (createdEntry) {
+          const failed = createdEntry;
+          bestEffort(() => failed.workers.dispose());
+          await failed.bridge.detach().catch(() => undefined);
+          if (operator?.liveView) {
+            try {
+              await teardownCall(operator.liveView.unregister(id));
+            } catch {
+              // Best-effort cleanup on failed open.
+            }
+          }
+          // Close through `closeGuarded` so any egress guard installed during
+          // postWire stays on until a launched browser closes (and comes off
+          // before detaching an attached tab). Stop/scrub HAR first.
+          await closeWithHar(harState, () => closeGuarded(failed));
+          if (failed.mode !== "attached") bestEffort(() => failed.unwire?.());
+          else bestEffort(() => unsubConsole?.());
+        } else {
+          bestEffort(() => unsubConsole?.());
+          // An `open_session({har})` recording may be running: closing the browser
+          // under it would leave Playwright's raw file, cookies included.
+          await closeWithHar(harState, () => sess.close());
+        }
         for (const w of drainHarWarnings(harState)) log.warn(`open_session: ${w}`);
         throw err;
       }
@@ -315,11 +336,22 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       // engine-name branch. Safari and the native engines have no CDP, so
       // `requireCdp` would refuse and abort teardown before the session closes.
       const teardownHasCdp = !e.session.safari && typeof e.session.cdp === "function";
-      if (teardownHasCdp) await teardownCall(e.perf.closeIfRunning(requireCdp(e.session)));
-      // also release any in-flight Profiler/CSS coverage on
-      // the attached target so a BYOB Chrome doesn't keep coverage state
-      // pinned past detach.
-      if (teardownHasCdp) await teardownCall(e.coverage.closeIfRunning(requireCdp(e.session)));
+      if (teardownHasCdp) {
+        let cdp: ReturnType<typeof requireCdp> | undefined;
+        try {
+          cdp = requireCdp(e.session);
+        } catch {
+          cdp = undefined;
+        }
+        if (cdp) {
+          const handle = cdp;
+          await teardownCall(Promise.resolve().then(() => e.perf.closeIfRunning(handle)));
+          // also release any in-flight Profiler/CSS coverage on
+          // the attached target so a BYOB Chrome doesn't keep coverage state
+          // pinned past detach.
+          await teardownCall(Promise.resolve().then(() => e.coverage.closeIfRunning(handle)));
+        }
+      }
       // workers registry CDP listeners. Detach before CDP closes
       // so we don't race the parent session shutdown.
       bestEffort(() => e.workers.dispose());
@@ -330,10 +362,17 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       // `close_session` on an active recording never leaves plaintext page
       // data on disk. `abort()` is a no-op when nothing is recording.
       await e.replay.abort().catch(() => undefined);
+      await e.persistentWatch?.dispose().catch(() => undefined);
       await e.bridge.detach().catch(() => undefined);
       // Stop the session's live view before its browser goes away.
-      if (operator?.liveView) await teardownCall(operator.liveView.unregister(e.id));
-      approvals?.revokeSession(e.id);
+      if (operator?.liveView) {
+        try {
+          await teardownCall(operator.liveView.unregister(e.id));
+        } catch {
+          // Best-effort: never block HAR scrub or browser close.
+        }
+      }
+      bestEffort(() => approvals?.revokeSession(e.id));
       // Take the video flush BEFORE close, run it after. The engine handle the
       // flush needs has to be resolved while the session is live, but the bytes
       // only exist once `e.session.close()` has closed the underlying context:
@@ -346,7 +385,16 @@ export function buildSessionRegistry(deps: SessionRegistryDeps): SessionRegistry
       // teardown path and the whole of the RFC's `video` bypass cluster. An
       // engine with no `Page` answers `null` and the teardown skips the flush,
       // which is what it already did for a session with no recorder.
-      const flushVideo = e.video.active ? await captureFor(e).prepareVideoSave(e.video) : null;
+      let flushVideo: (() => Promise<unknown>) | null = null;
+      if (e.video.active) {
+        try {
+          flushVideo = await captureFor(e).prepareVideoSave(e.video);
+        } catch (err) {
+          log.warn(`close_session: failed to prepare video save for "${e.id}"`, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
       // Stop a running HAR recording and scrub its file before the context
       // closes; a close with the recorder registered writes the raw file late.
       const harWarnings = await closeWithHar(e.har, async () => {

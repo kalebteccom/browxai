@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { MANIFEST, HARNESS_CAPABILITIES } from "../../../src/harness/manifest.js";
 import type { Capability } from "../../../src/harness/types.js";
-import type { DogfoodRunConfig } from "../config.js";
+import { DEFAULT_BROWXAI_SERVER_NAMES, type DogfoodRunConfig } from "../config.js";
 import type { DogfoodMission } from "../missions/schema.js";
 import { coverageEligibleOutcome } from "../trace/codex-normalizer.js";
 import type { ToolEvent, TraceRecord } from "../trace/trace-record.js";
@@ -52,9 +52,9 @@ function pct(touched: number, total: number): number {
   return total === 0 ? 100 : Math.round((touched / total) * 10_000) / 100;
 }
 
-function isEventCovered(event: ToolEvent): boolean {
+function isEventCovered(event: ToolEvent, serverSet: ReadonlySet<string>): boolean {
   return (
-    event.server === "browxai" &&
+    serverSet.has(event.server ?? "") &&
     manifestByTool.has(event.tool) &&
     coverageEligibleOutcome(event.coverageOutcome)
   );
@@ -82,9 +82,14 @@ function oraclePassed(results: readonly OracleToolOutcome[]): boolean {
   return results.every((result) => result.outcome === "pass" || result.outcome === "skip");
 }
 
-function runOutcome(input: ReportTraceInput): MissionRunOutcome {
+function runOutcome(
+  input: ReportTraceInput,
+  serverSet: ReadonlySet<string>,
+): MissionRunOutcome {
   const coveredTools = new Set(
-    input.trace.toolEvents.filter(isEventCovered).map((event) => event.tool),
+    input.trace.toolEvents
+      .filter((event) => isEventCovered(event, serverSet))
+      .map((event) => event.tool),
   );
   const required = new Set(input.mission.expectedTools);
   const missing = sorted([...required].filter((tool) => !coveredTools.has(tool)));
@@ -110,17 +115,17 @@ function runOutcome(input: ReportTraceInput): MissionRunOutcome {
       : "failed";
   const failReason = passed
     ? undefined
-    : termination?.reason !== undefined
+    : forcedIncomplete && termination?.reason !== undefined
       ? termination.reason
       : !finalMarkerPresent
-      ? "missing final marker"
-      : !markerDone
-        ? "agent reported blocked"
-        : !oracleOk
-          ? "oracle failure"
-          : !coverageComplete
-            ? "agent coverage incomplete"
-            : "mission failed";
+        ? "missing final marker"
+        : !markerDone
+          ? "agent reported blocked"
+          : !oracleOk
+            ? "oracle failure"
+            : !coverageComplete
+              ? "agent coverage incomplete"
+              : "mission failed";
   const finalAssistant = input.trace.turns
     .filter((turn) => turn.role === "assistant")
     .map((turn) => turn.content)
@@ -142,7 +147,10 @@ function runOutcome(input: ReportTraceInput): MissionRunOutcome {
   };
 }
 
-function missionOutcomes(inputs: readonly ReportTraceInput[]): Record<string, MissionOutcome> {
+function missionOutcomes(
+  inputs: readonly ReportTraceInput[],
+  serverSet: ReadonlySet<string>,
+): Record<string, MissionOutcome> {
   const byMission = new Map<string, ReportTraceInput[]>();
   for (const input of inputs) {
     const rows = byMission.get(input.mission.id) ?? [];
@@ -151,7 +159,7 @@ function missionOutcomes(inputs: readonly ReportTraceInput[]): Record<string, Mi
   }
   const out: Record<string, MissionOutcome> = {};
   for (const [missionId, rows] of byMission) {
-    const runs = rows.map(runOutcome).sort((a, b) => a.runIndex - b.runIndex);
+    const runs = rows.map((row) => runOutcome(row, serverSet)).sort((a, b) => a.runIndex - b.runIndex);
     const passCount = runs.filter((run) => run.passed).length;
     const runCount = runs.length;
     const requiredPassCount = runCount === 1 ? 1 : Math.ceil(0.8 * runCount);
@@ -201,11 +209,14 @@ function missionOutcomes(inputs: readonly ReportTraceInput[]): Record<string, Mi
   return out;
 }
 
-function coverageMatrix(traces: readonly TraceRecord[]): DogfoodReport["coverageMatrix"] {
+function coverageMatrix(
+  traces: readonly TraceRecord[],
+  serverSet: ReadonlySet<string>,
+): DogfoodReport["coverageMatrix"] {
   const touched = new Set<string>();
   for (const trace of traces) {
     for (const event of trace.toolEvents) {
-      if (isEventCovered(event)) touched.add(event.tool);
+      if (isEventCovered(event, serverSet)) touched.add(event.tool);
     }
   }
   const out: DogfoodReport["coverageMatrix"] = {};
@@ -343,10 +354,18 @@ function aggregateStability(
   outcomes: Record<string, MissionOutcome>,
 ): DogfoodReport["aggregateSummary"]["aggregateStability"] {
   const values = Object.values(outcomes);
-  if (values.every((outcome) => outcome.stability === "single-run")) return "single-run";
-  if (values.every((outcome) => outcome.stability === "stable_pass")) return "stable";
+  if (
+    values.some(
+      (outcome) =>
+        outcome.stability === "stable_fail" ||
+        (outcome.stability === "single-run" && !outcome.passed),
+    )
+  ) {
+    return "failed";
+  }
   if (values.some((outcome) => outcome.stability === "unstable_pass")) return "unstable";
-  return "failed";
+  if (values.every((outcome) => outcome.stability === "single-run")) return "single-run";
+  return "stable";
 }
 
 function normalizedReport(report: DogfoodReport): NormalizedDogfoodReport {
@@ -399,6 +418,10 @@ function normalizedReport(report: DogfoodReport): NormalizedDogfoodReport {
   };
 }
 
+function mdCell(value: string): string {
+  return value.replaceAll("|", "\\|").replaceAll(/\r?\n/g, " ");
+}
+
 function markdownSummary(report: DogfoodReport): string {
   const topFriction = report.aggregateSummary.topFrictionTools.length
     ? report.aggregateSummary.topFrictionTools.join(", ")
@@ -406,13 +429,13 @@ function markdownSummary(report: DogfoodReport): string {
   const missionRows = Object.entries(report.missionOutcomes)
     .map(
       ([id, outcome]) =>
-        `| ${id} | ${outcome.status} | ${outcome.passCount}/${outcome.runCount} | ${outcome.toolsMissing.length} | ${outcome.failReason ?? ""} |`,
+        `| ${mdCell(id)} | ${outcome.status} | ${outcome.passCount}/${outcome.runCount} | ${outcome.toolsMissing.length} | ${mdCell(outcome.failReason ?? "")} |`,
     )
     .join("\n");
   const coverageRows = Object.entries(report.coverageMatrix)
     .map(
       ([capability, bucket]) =>
-        `| ${capability} | ${bucket.pct.toFixed(2)} | ${bucket.toolsTouched.length} | ${bucket.toolsMissed.length} |`,
+        `| ${mdCell(capability)} | ${bucket.pct.toFixed(2)} | ${bucket.toolsTouched.length} | ${bucket.toolsMissed.length} |`,
     )
     .join("\n");
   return [
@@ -446,10 +469,11 @@ export async function generateDogfoodReport(input: ReportGenerationInput): Promi
   readonly normalized: NormalizedDogfoodReport;
   readonly paths: ReportPaths;
 }> {
+  const serverSet = new Set(input.config.browxaiServerNames ?? DEFAULT_BROWXAI_SERVER_NAMES);
   const traces = input.traces.map((row) => row.trace);
-  const matrix = coverageMatrix(traces);
+  const matrix = coverageMatrix(traces, serverSet);
   const metrics = frictionMetrics(traces);
-  const outcomes = missionOutcomes(input.traces);
+  const outcomes = missionOutcomes(input.traces, serverSet);
   const touchedTools = new Set<string>();
   for (const bucket of Object.values(matrix)) {
     for (const tool of bucket.toolsTouched) touchedTools.add(tool);

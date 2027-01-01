@@ -23,7 +23,17 @@
 // accessor-key allow-list (`isAllowedKey`) caps which paths the model may
 // probe.
 
-import { testBounded } from "./bounded-regex.js";
+import { REGEX_BUDGET_MS, RegexTimeoutError, testBounded } from "./bounded-regex.js";
+
+const MAX_PREDICATE_DEPTH = 16;
+const MAX_PREDICATE_NODES = 64;
+const MAX_REGEX_LENGTH = 1024;
+
+interface EvalBudget {
+  nodes: number;
+  deadlineMs: number;
+  aborted: boolean;
+}
 
 export type LeafKind =
   | "equals"
@@ -136,6 +146,7 @@ export function resolveKey(data: unknown, key: string): unknown {
       continue;
     }
     if (typeof cur !== "object") return undefined;
+    if (!Object.prototype.hasOwnProperty.call(cur, part)) return undefined;
     cur = (cur as Record<string, unknown>)[part];
   }
   return cur;
@@ -144,25 +155,63 @@ export function resolveKey(data: unknown, key: string): unknown {
 /** Top-level evaluator. Pure; the engine never touches DOM / page / network —
  *  callers stage the data bag and pass it in. */
 export function evaluatePredicate(predicate: Predicate, data: unknown): PredicateResult {
-  // Composite first so we don't fall through.
-  if (predicate.kind === "and") {
-    return evalAnd(predicate, data);
-  }
-  if (predicate.kind === "or") {
-    return evalOr(predicate, data);
-  }
-  if (predicate.kind === "not") {
-    return evalNot(predicate, data);
-  }
-  return evalLeaf(predicate as LeafPredicate, data);
+  const budget: EvalBudget = {
+    nodes: 0,
+    deadlineMs: Date.now() + REGEX_BUDGET_MS,
+    aborted: false,
+  };
+  return evalInner(predicate, data, 0, budget);
 }
 
-function evalAnd(p: CompositePredicate, data: unknown): PredicateResult {
+function evalInner(
+  predicate: Predicate,
+  data: unknown,
+  depth: number,
+  budget: EvalBudget,
+): PredicateResult {
+  if (depth > MAX_PREDICATE_DEPTH) {
+    budget.aborted = true;
+    return {
+      ok: false,
+      kind: predicate.kind,
+      expected: `predicate nesting depth <= ${MAX_PREDICATE_DEPTH}`,
+      actual: `depth ${depth} exceeded limit`,
+    };
+  }
+  budget.nodes += 1;
+  if (budget.nodes > MAX_PREDICATE_NODES) {
+    budget.aborted = true;
+    return {
+      ok: false,
+      kind: predicate.kind,
+      expected: `predicate node count <= ${MAX_PREDICATE_NODES}`,
+      actual: `node count exceeded ${MAX_PREDICATE_NODES}`,
+    };
+  }
+  // Composite first so we don't fall through.
+  if (predicate.kind === "and") {
+    return evalAnd(predicate, data, depth, budget);
+  }
+  if (predicate.kind === "or") {
+    return evalOr(predicate, data, depth, budget);
+  }
+  if (predicate.kind === "not") {
+    return evalNot(predicate, data, depth, budget);
+  }
+  return evalLeaf(predicate as LeafPredicate, data, budget);
+}
+
+function evalAnd(
+  p: CompositePredicate,
+  data: unknown,
+  depth: number,
+  budget: EvalBudget,
+): PredicateResult {
   if (!Array.isArray(p.predicates) || p.predicates.length === 0) {
     return { ok: false, kind: "and", expected: "and([…]) with ≥1 child", actual: "no children" };
   }
   for (let i = 0; i < p.predicates.length; i++) {
-    const r = evaluatePredicate(p.predicates[i]!, data);
+    const r = evalInner(p.predicates[i]!, data, depth + 1, budget);
     if (!r.ok) {
       return {
         ok: false,
@@ -176,14 +225,28 @@ function evalAnd(p: CompositePredicate, data: unknown): PredicateResult {
   return { ok: true };
 }
 
-function evalOr(p: CompositePredicate, data: unknown): PredicateResult {
+function evalOr(
+  p: CompositePredicate,
+  data: unknown,
+  depth: number,
+  budget: EvalBudget,
+): PredicateResult {
   if (!Array.isArray(p.predicates) || p.predicates.length === 0) {
     return { ok: false, kind: "or", expected: "or([…]) with ≥1 child", actual: "no children" };
   }
   const childActuals: unknown[] = [];
   for (const child of p.predicates) {
-    const r = evaluatePredicate(child, data);
+    const r = evalInner(child, data, depth + 1, budget);
     if (r.ok) return { ok: true };
+    if (budget.aborted) {
+      return {
+        ok: false,
+        kind: "or",
+        ...(r.key !== undefined ? { key: r.key } : {}),
+        expected: r.expected,
+        actual: r.actual,
+      };
+    }
     childActuals.push(r.actual);
   }
   return {
@@ -194,7 +257,12 @@ function evalOr(p: CompositePredicate, data: unknown): PredicateResult {
   };
 }
 
-function evalNot(p: CompositePredicate, data: unknown): PredicateResult {
+function evalNot(
+  p: CompositePredicate,
+  data: unknown,
+  depth: number,
+  budget: EvalBudget,
+): PredicateResult {
   if (!Array.isArray(p.predicates) || p.predicates.length !== 1) {
     return {
       ok: false,
@@ -203,7 +271,16 @@ function evalNot(p: CompositePredicate, data: unknown): PredicateResult {
       actual: `${p.predicates?.length ?? 0} children`,
     };
   }
-  const r = evaluatePredicate(p.predicates[0]!, data);
+  const r = evalInner(p.predicates[0]!, data, depth + 1, budget);
+  if (budget.aborted && !r.ok) {
+    return {
+      ok: false,
+      kind: "not",
+      ...(r.key !== undefined ? { key: r.key } : {}),
+      expected: r.expected,
+      actual: r.actual,
+    };
+  }
   if (r.ok) {
     return {
       ok: false,
@@ -215,7 +292,7 @@ function evalNot(p: CompositePredicate, data: unknown): PredicateResult {
   return { ok: true };
 }
 
-function evalLeaf(p: LeafPredicate, data: unknown): PredicateResult {
+function evalLeaf(p: LeafPredicate, data: unknown, budget: EvalBudget): PredicateResult {
   if (!isAllowedKey(p.key)) {
     return {
       ok: false,
@@ -273,6 +350,22 @@ function evalLeaf(p: LeafPredicate, data: unknown): PredicateResult {
           actual: `value=${jsonish(p.value)}`,
         };
       }
+      if (p.value.length > MAX_REGEX_LENGTH) {
+        budget.aborted = true;
+        return fail(
+          p,
+          `regex length ${p.value.length} exceeded ${MAX_REGEX_LENGTH}`,
+          `matches regex of length <= ${MAX_REGEX_LENGTH}`,
+        );
+      }
+      if (budget.aborted || Date.now() >= budget.deadlineMs) {
+        budget.aborted = true;
+        return fail(
+          p,
+          `the regex evaluation budget (${REGEX_BUDGET_MS} ms) was exceeded, so it was stopped.`,
+          `matches /${p.value}/`,
+        );
+      }
       let re: RegExp;
       try {
         re = new RegExp(p.value);
@@ -288,6 +381,7 @@ function evalLeaf(p: LeafPredicate, data: unknown): PredicateResult {
       try {
         if (typeof actual === "string" && testBounded(re, actual)) return { ok: true };
       } catch (e) {
+        if (e instanceof RegexTimeoutError) budget.aborted = true;
         return fail(p, e instanceof Error ? e.message : String(e), `matches /${p.value}/`);
       }
       return fail(p, actual, `matches /${p.value}/`);
@@ -339,6 +433,22 @@ function jsonish(v: unknown): string {
  * message; the evaluator itself also tolerates bad shapes (returns ok:false).
  */
 export function validatePredicate(p: unknown, path = "predicate"): string | null {
+  return validatePredicateInner(p, path, 0, { nodes: 0 });
+}
+
+function validatePredicateInner(
+  p: unknown,
+  path: string,
+  depth: number,
+  state: { nodes: number },
+): string | null {
+  if (depth > MAX_PREDICATE_DEPTH) {
+    return `${path}: predicate nesting depth exceeds maximum (${MAX_PREDICATE_DEPTH})`;
+  }
+  state.nodes += 1;
+  if (state.nodes > MAX_PREDICATE_NODES) {
+    return `${path}: predicate node count exceeds maximum (${MAX_PREDICATE_NODES})`;
+  }
   if (!p || typeof p !== "object") return `${path}: must be an object`;
   const obj = p as Record<string, unknown>;
   const kind = obj["kind"];
@@ -352,7 +462,7 @@ export function validatePredicate(p: unknown, path = "predicate"): string | null
       return `${path}: "not" takes exactly one child predicate`;
     }
     for (let i = 0; i < kids.length; i++) {
-      const child = validatePredicate(kids[i], `${path}.predicates[${i}]`);
+      const child = validatePredicateInner(kids[i], `${path}.predicates[${i}]`, depth + 1, state);
       if (child) return child;
     }
     return null;
@@ -387,5 +497,10 @@ export function validatePredicate(p: unknown, path = "predicate"): string | null
   if (kind === "exists") return null;
   // remaining kinds need `value`
   if (!("value" in obj)) return `${path}: "${kind}" requires "value"`;
+  if (kind === "matches" && typeof obj["value"] === "string") {
+    if (obj["value"].length > MAX_REGEX_LENGTH) {
+      return `${path}: "matches" regex exceeds maximum length (${MAX_REGEX_LENGTH})`;
+    }
+  }
   return null;
 }

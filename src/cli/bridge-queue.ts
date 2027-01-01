@@ -38,7 +38,7 @@ export class SendQueue {
     if (this._disposed) return;
     // A message is measured only when it has to wait behind another. With no backlog
     // there is nothing to bound, and the common case costs no second serialization.
-    const bytes = this._depth === 0 ? 0 : JSON.stringify(message).length;
+    const bytes = this._depth === 0 ? 0 : Buffer.byteLength(JSON.stringify(message), "utf8");
     this._depth++;
     this._waitingBytes += bytes;
     if (!this._paused && this._waitingBytes > this._opts.highWaterBytes) {

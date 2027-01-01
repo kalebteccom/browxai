@@ -252,6 +252,7 @@ public sealed class DesktopUsageStore
 
     private static bool IsSecurityReadFailure(string? errorCode) =>
         string.Equals(errorCode, "reparse-point-refused", StringComparison.Ordinal)
+        || string.Equals(errorCode, "hardlink-refused", StringComparison.Ordinal)
         || string.Equals(errorCode, "file-owner-mismatch", StringComparison.Ordinal)
         || string.Equals(errorCode, "not-a-regular-file", StringComparison.Ordinal)
         || string.Equals(errorCode, "file-acl-read-failed", StringComparison.Ordinal)

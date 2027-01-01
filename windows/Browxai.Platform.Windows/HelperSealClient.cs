@@ -1067,6 +1067,11 @@ public sealed class SingleFlightSealHealthProber
     private readonly object _gate = new();
     private Task<SealStoreHealthState>? _inFlight;
 
+    private sealed class TaskBox
+    {
+        public Task<SealStoreHealthState>? Task;
+    }
+
     public Task<SealStoreHealthState> ProbeAsync(
         Func<IHelperSealClient?> clientFactory,
         TimeSpan? timeout = null)
@@ -1079,9 +1084,10 @@ public sealed class SingleFlightSealHealthProber
             {
                 return existing;
             }
-            Task<SealStoreHealthState> created = null!;
-            created = RunProbeCoreAsync(clientFactory, effectiveTimeout, () => created);
-            _inFlight = created;
+            var box = new TaskBox();
+            var created = RunProbeCoreAsync(clientFactory, effectiveTimeout, box);
+            box.Task = created;
+            _inFlight = created.IsCompleted ? null : created;
             return created;
         }
     }
@@ -1089,7 +1095,7 @@ public sealed class SingleFlightSealHealthProber
     private async Task<SealStoreHealthState> RunProbeCoreAsync(
         Func<IHelperSealClient?> clientFactory,
         TimeSpan timeout,
-        Func<Task<SealStoreHealthState>> selfProvider)
+        TaskBox box)
     {
         try
         {
@@ -1127,10 +1133,9 @@ public sealed class SingleFlightSealHealthProber
         }
         finally
         {
-            var self = selfProvider();
             lock (_gate)
             {
-                if (ReferenceEquals(_inFlight, self))
+                if (box.Task is not null && ReferenceEquals(_inFlight, box.Task))
                 {
                     _inFlight = null;
                 }

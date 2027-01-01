@@ -10,6 +10,8 @@ import { extract } from "./extract.js";
 import { resolveAgainstTree } from "./extract-resolve.js";
 import type { ExtractSchema } from "./extract-types.js";
 import { RefRegistry } from "./refs.js";
+import { bindRefFrame } from "./ref-frames.js";
+import { uniqueElementForRef } from "./extract-element.js";
 
 interface El {
   tag: string;
@@ -309,5 +311,18 @@ describe("extract with `ref`", () => {
     });
     expect(out).toMatchObject({ ok: true, data: [] });
     expect(out.ok && out.evidence.partialMisses[0]).toContain('collection "li" was not tried');
+  });
+});
+
+describe("uniqueElementForRef — child-frame routing", () => {
+  it("resolves a ref bound to a child Frame via that frame instead of page", async () => {
+    const refs = new RefRegistry();
+    const ref = refs.forKey("frame-btn", { role: "button", cssPath: "frame-btn" });
+    const framePage = pageOver({ tag: "frame-btn", text: "Inside" });
+    const mainPage = pageOver({ tag: "frame-btn", text: "Outside" });
+    bindRefFrame(refs, ref, framePage as never);
+    const loc = await uniqueElementForRef(mainPage, refs, ref);
+    expect(loc).toBeDefined();
+    expect(await loc!.innerText()).toBe("Inside");
   });
 });

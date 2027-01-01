@@ -58,6 +58,12 @@ describe("held calls in flight", () => {
       d,
     );
     expect("refused" in desktop && error(desktop.refused)).toMatch(/session "browser"/);
+    if ("refused" in desktop) {
+      const parsed = JSON.parse((desktop.refused.content[0] as { text: string }).text) as {
+        refusalCode?: string;
+      };
+      expect(parsed.refusalCode).toBe("human-prompt-pending");
+    }
     // A browser tool on the other session is not held by it.
     expect("leave" in enterHeldCall("click", { session: "desktop" }, "action", d)).toBe(true);
     release();

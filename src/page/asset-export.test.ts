@@ -1,5 +1,13 @@
 import { describe, it, expect, vi } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  existsSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CDPSession, Page } from "playwright-core";
@@ -82,6 +90,28 @@ describe("filenameFromUrl", () => {
   });
   it("falls back to 'asset' on directory roots", () => {
     expect(filenameFromUrl("https://x.com/")).toBe("asset");
+  });
+  it("falls back to 'asset' for opaque URL protocols and malformed opaque prefixes", () => {
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "TOK", value: "inline-secret" });
+    const opaque = [
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
+      "data:text/plain,super-secret-inline-token-12345",
+      "DATA:text/plain,inline-secret",
+      "da\u0000ta:text/plain,secret",
+      "blob:https://user:pass@example.com",
+      "blob:https://user:pass@example.com/uuid",
+      "  BLOB:https://user:pass@example.com",
+      "filesystem:https://user:pass@example.com/temporary/secret.txt",
+      "view-source:https://user:pass@example.com/secret.html",
+      "view-source:http://[::1",
+      "javascript:void('secret')",
+    ];
+    for (const url of opaque) {
+      expect(filenameFromUrl(url)).toBe("asset");
+      expect(filenameFromUrl(url, (s) => secrets.applyMaskInText(s))).toBe("asset");
+    }
+    expect(filenameFromUrl("https://example.com/data:foo.png")).toBe("data_foo.png");
   });
 });
 
@@ -708,6 +738,145 @@ describe("assetExport integration", () => {
       expect(r.persistedCount).toBe(1);
       expect(pageEval).not.toHaveBeenCalled();
       expect(readFileSync(join(r.intoDir, "a.png"))).toEqual(Buffer.from("HELLO"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("sanitizes URLs and masks secrets written into on-disk _manifest.json", async () => {
+    const root = mkdtempSync(join(tmpdir(), "browx-asset-"));
+    try {
+      const secrets = new SecretRegistry();
+      secrets.register({ name: "TOK", value: "hunter2secretvalue" });
+      const creds = ["user", "pass"].join(":");
+      const assetUrl = [
+        "https://",
+        creds,
+        "@",
+        "cdn.example.com/assets/hunter2secretvalue/logo.png?token=xyz#frag",
+      ].join("");
+      const buf = bufferWith([
+        {
+          method: "GET",
+          url: assetUrl,
+          type: "Image",
+          status: 200,
+          mimeType: "image/png",
+          bytes: 5,
+          requestId: "r1",
+        },
+        {
+          method: "GET",
+          url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
+          type: "Image",
+          status: 200,
+          mimeType: "image/png",
+          bytes: 5,
+          requestId: "r2",
+        },
+        {
+          method: "GET",
+          url: "data:text/plain,super-secret-inline-token-12345",
+          type: "Other",
+          status: 200,
+          mimeType: "text/plain",
+          bytes: 5,
+          requestId: "r3",
+        },
+        {
+          method: "GET",
+          url: "blob:https://user:pass@example.com",
+          type: "Image",
+          status: 200,
+          mimeType: "image/png",
+          bytes: 5,
+          requestId: "r4",
+        },
+        {
+          method: "GET",
+          url: "data\x01:text/plain,smuggled-inline-secret-99999",
+          type: "Other",
+          status: 200,
+          mimeType: "text/plain",
+          bytes: 5,
+          requestId: "r5",
+        },
+        {
+          method: "GET",
+          url: "blob\x00:https://user:pass@example.com/smuggled",
+          type: "Image",
+          status: 200,
+          mimeType: "image/png",
+          bytes: 5,
+          requestId: "r6",
+        },
+      ]);
+      const cdp = {
+        send: vi.fn(async () => ({
+          body: Buffer.from("IMG").toString("base64"),
+          base64Encoded: true,
+        })),
+        on: vi.fn(),
+        off: vi.fn(),
+      } as unknown as CDPSession;
+      const page = { evaluate: vi.fn() } as unknown as Page;
+      const r = await assetExport(
+        {
+          cdp,
+          page,
+          buffer: buf,
+          workspaceRoot: root,
+          sessionId: "sess",
+          mask: (s) => secrets.applyMaskInText(s),
+        },
+        { filter: {} },
+      );
+      const rawManifest = readFileSync(join(r.intoDir, "_manifest.json"), "utf8");
+      const onDisk = JSON.parse(rawManifest) as {
+        manifest: Array<{ url: string; savedAs: string }>;
+      };
+      expect(onDisk.manifest.map((m) => m.url)).toEqual([
+        "https://cdn.example.com/assets/<TOK>/logo.png?…#…",
+        "data:…",
+        "data:…",
+        "blob:…",
+        "data:…",
+        "blob:…",
+      ]);
+      expect(onDisk.manifest.map((m) => m.savedAs)).toEqual([
+        "logo.png",
+        "asset",
+        "asset-1",
+        "asset-2",
+        "asset-3",
+        "asset-4",
+      ]);
+      const files = readdirSync(r.intoDir).sort();
+      expect(files).toEqual([
+        "_manifest.json",
+        "asset",
+        "asset-1",
+        "asset-2",
+        "asset-3",
+        "asset-4",
+        "logo.png",
+      ]);
+      const manifestEntries = JSON.stringify(onDisk.manifest);
+      const forbidden = [
+        "pass",
+        "user:pass@",
+        "user_pass@",
+        "token",
+        "xyz",
+        "hunter2secretvalue",
+        "iVBORw0KGgo",
+        "super-secret-inline-token-12345",
+        "smuggled-inline-secret-99999",
+      ];
+      for (const secret of forbidden) {
+        expect(manifestEntries).not.toContain(secret);
+        expect(files.join("\n")).not.toContain(secret);
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

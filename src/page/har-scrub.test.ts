@@ -30,12 +30,28 @@ import { trackHarRecording, untrackHarRecording } from "./har-active.js";
 import { newHarRecorderState } from "./har.js";
 import { SecretRegistry } from "../util/secrets.js";
 
-/** File names whose chmod fails as it does for a file another user owns. */
+/** File names whose chmod/fchmod fails as it does for a file another user owns. */
 const foreign = vi.hoisted(() => new Set<string>());
+const foreignFds = vi.hoisted(() => new Set<number>());
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
+    openSync: (p: Parameters<typeof actual.openSync>[0], ...rest: unknown[]) => {
+      const fd = (actual.openSync as (...a: unknown[]) => number)(p, ...rest);
+      if (typeof p === "string" && foreign.has(p.split("/").at(-1)!)) foreignFds.add(fd);
+      return fd;
+    },
+    closeSync: (fd: number) => {
+      foreignFds.delete(fd);
+      actual.closeSync(fd);
+    },
+    fchmodSync: (fd: number, mode: number) => {
+      if (foreignFds.has(fd)) {
+        throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+      }
+      actual.fchmodSync(fd, mode);
+    },
     chmodSync: (p: string, mode: number) => {
       if (foreign.has(p.split("/").at(-1)!)) {
         throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
@@ -51,6 +67,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   foreign.clear();
+  foreignFds.clear();
   rmSync(ws, { recursive: true, force: true });
 });
 

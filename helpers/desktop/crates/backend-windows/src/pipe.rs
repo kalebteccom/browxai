@@ -642,11 +642,11 @@ pub mod server {
         GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
         GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidAcl,
         IsValidSecurityDescriptor, IsValidSid, TokenHasRestrictions, TokenIntegrityLevel,
-        TokenIsAppContainer, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION,
-        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-        SECURITY_ATTRIBUTES, SE_DACL_AUTO_INHERITED, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_DEFAULTED,
-        SE_DACL_PRESENT, SE_DACL_PROTECTED, SE_SACL_PRESENT, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
-        TOKEN_USER,
+        TokenIsAppContainer, TokenSessionId, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+        ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SE_DACL_AUTO_INHERITED,
+        SE_DACL_AUTO_INHERIT_REQ, SE_DACL_DEFAULTED, SE_DACL_PRESENT, SE_DACL_PROTECTED,
+        SE_SACL_PRESENT, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
     };
     use windows::Win32::Storage::FileSystem::{
         FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
@@ -655,7 +655,6 @@ pub mod server {
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
         PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
-    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
         CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetProcessTimes,
         OpenProcess, OpenProcessToken, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
@@ -666,7 +665,7 @@ pub mod server {
     };
 
     use browxai_desktop_core::{dispatch_line, DesktopBackend};
-    use browxai_desktop_protocol::MAX_FRAME_BYTES;
+    use browxai_desktop_protocol::MAX_REQUEST_BYTES;
 
     use crate::sha256::encode_lower_hex;
 
@@ -1007,10 +1006,6 @@ pub mod server {
         process: HANDLE,
         pid: u32,
     ) -> Result<PeerTokenSecurity, String> {
-        let mut session_id: u32 = 0;
-        // SAFETY: `ProcessIdToSessionId` writes a u32 session ID.
-        unsafe { ProcessIdToSessionId(pid, &mut session_id) }
-            .map_err(|e| format!("ProcessIdToSessionId failed: {e}"))?;
         let creation_time_100ns = process_creation_time_100ns(process)?;
 
         let mut token = HANDLE::default();
@@ -1018,6 +1013,20 @@ pub mod server {
         unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }
             .map_err(|e| format!("OpenProcessToken failed: {e}"))?;
         let _token_guard = HandleGuard(token);
+
+        let mut session_id: u32 = 0;
+        let mut session_len: u32 = 0;
+        // SAFETY: queries u32 TokenSessionId from the already-opened token handle.
+        unsafe {
+            GetTokenInformation(
+                token,
+                TokenSessionId,
+                Some((&mut session_id as *mut u32).cast::<c_void>()),
+                std::mem::size_of::<u32>() as u32,
+                &mut session_len,
+            )
+        }
+        .map_err(|e| format!("GetTokenInformation(TokenSessionId) failed: {e}"))?;
 
         let user_buf = query_token_info_aligned(token, TokenUser)?;
         // SAFETY: `user_buf` is usize-aligned and populated by `GetTokenInformation(TokenUser)`.
@@ -1602,7 +1611,7 @@ pub mod server {
             }
             if let Some(pos) = available.iter().position(|&b| b == b'\n') {
                 let take = pos + 1;
-                if total + take > limit {
+                if take > limit - total {
                     return Err(format!("request frame exceeded {limit} bytes"));
                 }
                 out.extend_from_slice(&available[..take]);
@@ -1610,7 +1619,7 @@ pub mod server {
                 return Ok(total + take);
             }
             let len = available.len();
-            if total + len > limit {
+            if len > limit - total {
                 return Err(format!("request frame exceeded {limit} bytes"));
             }
             out.extend_from_slice(available);
@@ -1678,12 +1687,16 @@ pub mod server {
             return Err(err);
         }
 
+        const MAX_RETAINED_BUF_CAP: usize = 64 * 1024;
         let mut reader = BufReader::new(PipeStream(pipe));
         let mut writer = PipeStream(pipe);
         let mut buf = Vec::new();
         loop {
             buf.clear();
-            let n = read_bounded_line(&mut reader, &mut buf, MAX_FRAME_BYTES)?;
+            if buf.capacity() > MAX_RETAINED_BUF_CAP {
+                buf.shrink_to(MAX_RETAINED_BUF_CAP);
+            }
+            let n = read_bounded_line(&mut reader, &mut buf, MAX_REQUEST_BYTES)?;
             if n == 0 {
                 break;
             }

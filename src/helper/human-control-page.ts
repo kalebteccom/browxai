@@ -153,6 +153,7 @@ export const HUMAN_CONTROL_FN = function (
   function countdown(st: St, on: boolean, s: HumanControlSpec | undefined): void {
     const cd = g.__browxCountdown;
     if (!cd) return;
+    if (s && st.spec && st.spec.ticket !== s.ticket) return;
     const mine = !!s && st.spec?.ticket === s.ticket;
     st.held = null;
     if (!on || !s || !mine || !st.root || !st.status) return cd.stop();
@@ -396,8 +397,8 @@ export const HUMAN_CONTROL_FN = function (
   function pause(st: St, on: boolean): void {
     if (!st.panel) return;
     st.suspended = on;
-    if (on) st.panel.style.setProperty("display", "none", "important");
-    else st.panel.style.removeProperty("display");
+    if (on) st.panel.setAttribute("data-suspended", "");
+    else st.panel.removeAttribute("data-suspended");
     rearm(st);
   }
 
@@ -430,7 +431,8 @@ export const HUMAN_CONTROL_FN = function (
   function refuse(st: St, why: string, tell: boolean): void {
     st.refused++;
     st.notice = why;
-    if (tell && st.spec) say(st, st.spec.strings.clickAgain);
+    if (!tell || !st.spec) return;
+    say(st, why === "inert" ? st.spec.strings.inert : st.spec.strings.clickAgain);
   }
 
   /** Why an activation of `target` does not count now, or "" when it does.
@@ -459,7 +461,10 @@ export const HUMAN_CONTROL_FN = function (
       index: Number(target.getAttribute("data-index") ?? "0"),
       text: st.field ? st.field.value : "",
     };
-    if (act.act === "ok" && st.select) act.index = Number(st.select.value);
+    if (act.act === "ok" && st.select) {
+      if (st.select.value === "") return;
+      act.index = Number(st.select.value);
+    }
     st.sent = true;
     const seq = st.hiddenSeq;
     const rearmed = g.__browxGuard!.rearmedAt();
@@ -482,7 +487,11 @@ export const HUMAN_CONTROL_FN = function (
       resumeHeld(st);
       return refuse(st, "hidden", true);
     }
-    emit(st.spec, act);
+    if (!emit(st.spec, act)) {
+      st.sent = false;
+      resumeHeld(st);
+      return refuse(st, "no-channel", true);
+    }
     if (act.act === "notyet") {
       st.sent = false;
       st.held = null;
@@ -504,9 +513,9 @@ export const HUMAN_CONTROL_FN = function (
     if (had) st.root!.querySelector<HTMLElement>('[data-act="done"]')?.focus();
   }
 
-  function emit(s: HumanControlSpec, a: Act): void {
+  function emit(s: HumanControlSpec, a: Act): boolean {
     const b = g.__browx;
-    if (!b) return;
+    if (!b) return false;
     const send = (name: string, data: unknown): void => b.control(s.token, name, data, s.ticket);
     const choice = a.act === "choice" || (a.act === "ok" && s.kind === "choose");
     if (a.act === "done") send("proceed", null);
@@ -516,5 +525,7 @@ export const HUMAN_CONTROL_FN = function (
     else if (a.act === "ok") send("respond", { kind: "input", value: a.text });
     else if (a.act === "cancel") send("abort", "cancelled in the page control");
     else if (a.act === "notyet") send("veto", null);
+    else return false;
+    return true;
   }
 };

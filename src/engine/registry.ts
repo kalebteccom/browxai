@@ -241,13 +241,15 @@ export function hasEngine(kind: EngineKind): boolean {
 export { engineCapabilities };
 
 /** Whether an engine's BYOB/attach lane requires an explicit `BROWX_ATTACH_CDP`
- *  endpoint. Android attach is endpoint-DISCOVERED over adb (no endpoint needed);
- *  every other engine's CDP-attach lane requires the loopback endpoint. The
- *  session registry consults this so its attached-mode precondition stays
- *  engine-agnostic (the one android-specific fact lives here, in the engine layer,
- *  not as a literal branch in the session registry). */
+ *  endpoint. Only desktop CDP-attach engines (`chromium` and `electron`) need
+ *  the loopback endpoint; `android` discovers its endpoint over adb, and every
+ *  other engine handles attached mode in its own adapter (e.g. structured
+ *  `*-attach-not-supported` refusals), so the session registry must not mask
+ *  their adapter outcome with `byob-attach-endpoint-required`. The per-engine
+ *  fact lives here in the engine layer so the session registry stays
+ *  engine-agnostic (no literal branch). */
 export function byobAttachNeedsEndpoint(kind: EngineKind): boolean {
-  return kind !== "android";
+  return kind === "chromium" || kind === "electron";
 }
 
 /** Engines with no managed/ephemeral launch at all — browxai never spawns the
@@ -315,4 +317,17 @@ export function engineVideoUnsupported(kind: EngineKind): EngineVideoUnsupported
  *  undefined when the engine uses the default `SESSION_START_TIMEOUT_MS`. */
 export function engineStartTimeoutMs(kind: EngineKind): number | undefined {
   return REGISTRY.get(kind)?.startTimeoutMs;
+}
+
+/** Whether the declared engine differs from a Chromium answer in the one way the
+ *  attach lane can act on: an Electron app whose custom `app.userAgentFallback`
+ *  erases the `Electron/<ver>` marker reads as Chromium. A real Chrome gives the
+ *  same answer, and `declared` can come from a tool call, so a true result is a
+ *  question for the operator's setting. `resolveAttachProfile` in
+ *  `session/byob-attach.ts` applies it, with `attachClaimExisting()`. */
+export function declaredBrowserOverridesProfile(
+  declared: EngineKind | undefined,
+  detected: "chromium" | "electron",
+): boolean {
+  return declared === "electron" && detected === "chromium";
 }

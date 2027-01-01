@@ -333,6 +333,54 @@ interface FlowScan {
   open: boolean;
 }
 
+export interface FlowScanState {
+  depth: number;
+  quote: '"' | "'" | undefined;
+  escaped: boolean;
+  prevNonWs: string;
+}
+
+export function createFlowScanState(): FlowScanState {
+  return { depth: 0, quote: undefined, escaped: false, prevNonWs: "" };
+}
+
+/** Incrementally advance flow-collection nesting/quote state across appended
+ *  lines so multi-line flow parsing runs in O(N) instead of re-scanning from 0. */
+export function advanceFlowScanState(state: FlowScanState, text: string): void {
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] ?? "";
+    if (state.quote !== undefined) {
+      if (state.escaped) {
+        state.escaped = false;
+        continue;
+      }
+      if (state.quote === '"' && ch === "\\") {
+        state.escaped = true;
+      } else if (state.quote === "'" && ch === "'" && text[i + 1] === "'") {
+        i += 1;
+      } else if (ch === state.quote) {
+        state.quote = undefined;
+        state.prevNonWs = ch;
+      }
+      continue;
+    }
+    const nested = state.depth > 0;
+    const atTokenStart = state.prevNonWs === "" || (nested && "{[,:".includes(state.prevNonWs));
+    if ((ch === '"' || ch === "'") && atTokenStart) {
+      state.quote = ch;
+    } else if ((ch === "{" || ch === "[") && (nested || atTokenStart)) {
+      state.depth += 1;
+    } else if ((ch === "}" || ch === "]") && state.depth > 0) {
+      state.depth -= 1;
+    }
+    if (ch !== " " && ch !== "\t") state.prevNonWs = ch;
+  }
+}
+
+export function isFlowScanBalanced(state: FlowScanState): boolean {
+  return state.quote === undefined && state.depth <= 0;
+}
+
 /** Walk `text` outside its quoted strings. `visit` sees each such character with
  *  the flow depth before it, and stops the walk by returning true. */
 function scanYaml(

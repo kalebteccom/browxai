@@ -16,6 +16,31 @@ pub const MAX_CAPTURE_PIXELS: u64 = 33_554_432;
 /// Maximum encoded PNG payload size in bytes (16 MiB) before base64 encoding.
 pub const MAX_CAPTURE_PNG_BYTES: usize = 16 * 1024 * 1024;
 
+struct BoundedWriter<'a> {
+    inner: &'a mut Vec<u8>,
+    max_bytes: usize,
+}
+
+impl std::io::Write for BoundedWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let new_len = self.inner.len().checked_add(buf.len()).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "PNG output size overflow")
+        })?;
+        if new_len > self.max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("encoded PNG size exceeds {} byte cap", self.max_bytes),
+            ));
+        }
+        self.inner.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Validate window capture dimensions against zero and upper safety caps.
 pub fn validate_capture_dimensions(width: u32, height: u32) -> HelperResult<usize> {
     if width == 0 || height == 0 {
@@ -75,7 +100,11 @@ pub fn encode_bgra_top_down_png(
 
     let mut png_bytes = Vec::new();
     {
-        let mut encoder = png::Encoder::new(&mut png_bytes, width, height);
+        let bounded = BoundedWriter {
+            inner: &mut png_bytes,
+            max_bytes: MAX_CAPTURE_PNG_BYTES,
+        };
+        let mut encoder = png::Encoder::new(bounded, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().map_err(|e| {
@@ -151,5 +180,20 @@ mod tests {
             encode_bgra_top_down_png(&[0u8; 4], 2, 1).unwrap_err().code,
             WINDOWS_APP_CAPTURE_FAILED
         );
+    }
+
+    #[test]
+    fn bounded_writer_fails_fast_over_cap() {
+        use std::io::Write;
+
+        let mut buf = Vec::new();
+        let mut writer = BoundedWriter {
+            inner: &mut buf,
+            max_bytes: 8,
+        };
+        assert_eq!(writer.write(b"12345").unwrap(), 5);
+        let err = writer.write(b"6789").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(buf, b"12345");
     }
 }

@@ -11,17 +11,36 @@
 
 import { ARTIFACT_LIMITS } from "../limits.js";
 import type { ReplayEvent, ReplayManifest } from "../schema.js";
+import { sha256Bytes } from "../sha256.js";
 import {
+  crc32,
   parseJsonObject,
   parseZipCentralDirectory,
   SCREENSHOT_FILE_RE,
+  SHA256_HEX_RE,
   stripProtoReviver,
-  ZIP_METHOD_DEFLATE,
 } from "../zip-parse.js";
+import {
+  decodeTextAssets,
+  decompress,
+  drain,
+  entryStream,
+  hex,
+  limitStreamBytes,
+  MAX_DECODED_ASSET_BYTES,
+  MAX_DECODED_ASSETS,
+  MAX_DECODED_ASSETS_TOTAL_BYTES,
+  sha256HexBytes,
+} from "./artifact-assets.js";
+
+export { entryStream, MAX_DECODED_ASSET_BYTES, MAX_DECODED_ASSETS, MAX_DECODED_ASSETS_TOTAL_BYTES };
 
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 const MAX_ENTRY_INFLATE_BYTES = ARTIFACT_LIMITS.entryBytes;
-const MAX_LOG_INFLATE_BYTES = ARTIFACT_LIMITS.archiveBytes;
+const MAX_LOG_INFLATE_BYTES = ARTIFACT_LIMITS.entryBytes;
+/** When `crypto.subtle` is absent (e.g. non-secure `file://`), fall back to
+ *  pure-JS SHA-256 only up to this size to avoid freezing the main thread. */
+const PURE_JS_HASH_LIMIT = 16 * 1024 * 1024;
 
 /** Above this the log is streamed but not hashed: `crypto.subtle.digest` has no
  *  incremental form, so verifying would mean holding a second full copy of the
@@ -33,11 +52,6 @@ export const DIGEST_VERIFY_LIMIT = 96 * 1024 * 1024;
  *  noise, short enough that a frame still lands. */
 const SLICE_MS = 12;
 
-/** Bounds for eager UTF-8 decoding of `assets/<sha256>` response bodies. */
-export const MAX_DECODED_ASSETS = 512;
-export const MAX_DECODED_ASSET_BYTES = 256 * 1024;
-export const MAX_DECODED_ASSETS_TOTAL_BYTES = 8 * 1024 * 1024;
-
 export class ArtifactOpenError extends Error {
   constructor(message: string) {
     super(message);
@@ -48,6 +62,7 @@ export class ArtifactOpenError extends Error {
 export interface ZipEntryView {
   name: string;
   method: number;
+  crc?: number;
   compressedSize: number;
   size: number;
   bodyOffset: number;
@@ -78,9 +93,11 @@ export interface OpenedArtifact {
   /** Lines that were not parseable JSON. Counted, never dropped silently. */
   malformed: number;
   /** `undefined` when the log was too large to hash, or the platform has no
-   *  `crypto.subtle` (a `file://` page in a browser that is not a secure
-   *  context). A player that cannot verify says so instead of implying it did. */
+   *  `crypto.subtle` for a log above the pure-JS fallback cap. A player that
+   *  cannot verify says so instead of implying it did. */
   digestVerified: boolean | undefined;
+  /** Why `digestVerified` was left `undefined`, when applicable. */
+  digestSkippedReason?: "too-large" | "no-crypto";
   screenshotCount: number;
   /** Bounded UTF-8 text map for `assets/<digest>` entries (for network bodyAsset fallback). */
   assets: ReadonlyMap<string, string>;
@@ -99,68 +116,13 @@ export function readCentralDirectory(bytes: Uint8Array): Map<string, ZipEntryVie
     entries.set(name, {
       name: entry.name,
       method: entry.method,
+      crc: entry.crc,
       compressedSize: entry.compressedSize,
       size: entry.size,
       bodyOffset: entry.bodyOffset,
     });
   }
   return entries;
-}
-
-/** `DecompressionStream` is typed `BufferSource` in, `Uint8Array` out, which
- *  does not unify with a `ReadableStream<Uint8Array>` pipe. The cast is the
- *  whole disagreement: the values are already byte chunks. */
-function decompress(
-  stream: ReadableStream<Uint8Array>,
-  format: "gzip" | "deflate-raw",
-): ReadableStream<Uint8Array> {
-  const pair = new DecompressionStream(format) as unknown as ReadableWritablePair<
-    Uint8Array,
-    Uint8Array
-  >;
-  return stream.pipeThrough(pair);
-}
-
-function chunkStream(chunk: Uint8Array): ReadableStream<Uint8Array> {
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(chunk);
-      controller.close();
-    },
-  });
-}
-
-/** Raw body bytes of one entry, inflated if the entry was deflated. */
-export function entryStream(bytes: Uint8Array, entry: ZipEntryView): ReadableStream<Uint8Array> {
-  const body = bytes.subarray(entry.bodyOffset, entry.bodyOffset + entry.compressedSize);
-  const raw = chunkStream(body);
-  return entry.method === ZIP_METHOD_DEFLATE ? decompress(raw, "deflate-raw") : raw;
-}
-
-async function drain(
-  stream: ReadableStream<Uint8Array>,
-  maxBytes = MAX_ENTRY_INFLATE_BYTES,
-): Promise<Uint8Array> {
-  const parts: Uint8Array[] = [];
-  let total = 0;
-  const reader = stream.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      throw new ArtifactOpenError("archive entry exceeds maximum decompressed size");
-    }
-    parts.push(value);
-  }
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.byteLength;
-  }
-  return out;
 }
 
 export async function readEntry(
@@ -174,9 +136,16 @@ export async function readEntry(
   if (entry.size > maxBytes) {
     throw new ArtifactOpenError("archive entry exceeds maximum decompressed size");
   }
-  const data = await drain(entryStream(bytes, entry), maxBytes);
+  const data = await drain(
+    entryStream(bytes, entry),
+    maxBytes,
+    (msg) => new ArtifactOpenError(msg),
+  );
   if (data.byteLength !== entry.size) {
     throw new ArtifactOpenError(`corrupt zip entry size mismatch for "${name}"`);
+  }
+  if (entry.crc !== undefined && crc32(data) !== entry.crc) {
+    throw new ArtifactOpenError(`CRC mismatch on "${name}"`);
   }
   return data;
 }
@@ -213,24 +182,21 @@ interface ParsedLog {
   malformed: number;
   bytes: number;
   digest: Uint8Array | undefined;
+  digestSkippedReason?: "too-large" | "no-crypto";
 }
 
-async function hashOf(parts: Uint8Array[], total: number): Promise<Uint8Array | undefined> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) return undefined;
+async function hashOf(parts: Uint8Array[], total: number): Promise<Uint8Array> {
   const joined = new Uint8Array(total);
   let at = 0;
   for (const part of parts) {
     joined.set(part, at);
     at += part.byteLength;
   }
-  return new Uint8Array(await subtle.digest("SHA-256", joined));
-}
-
-function hex(bytes: Uint8Array): string {
-  let out = "";
-  for (const b of bytes) out += b.toString(16).padStart(2, "0");
-  return out;
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    return new Uint8Array(await subtle.digest("SHA-256", joined));
+  }
+  return sha256Bytes(joined);
 }
 
 /**
@@ -247,7 +213,10 @@ async function parseLog(
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   const events: ReplayEvent[] = [];
+  const hasSubtle = Boolean(globalThis.crypto?.subtle);
+  const effectiveDigestLimit = hasSubtle ? digestLimit : Math.min(digestLimit, PURE_JS_HASH_LIMIT);
   let rawParts: Uint8Array[] | undefined = [];
+  let digestSkippedReason: "too-large" | "no-crypto" | undefined;
   let malformed = 0;
   let bytes = 0;
   let tail = "";
@@ -260,8 +229,21 @@ async function parseLog(
     for (const line of lines) {
       if (line.trim() === "") continue;
       const event = parseEventLine(line);
-      if (event) events.push(event);
-      else malformed++;
+      if (event) {
+        if (events.length >= ARTIFACT_LIMITS.maxEvents) {
+          throw new ArtifactOpenError(
+            `events log exceeds maximum event count (${ARTIFACT_LIMITS.maxEvents})`,
+          );
+        }
+        events.push(event);
+      } else {
+        if (malformed >= ARTIFACT_LIMITS.maxEvents) {
+          throw new ArtifactOpenError(
+            `events log exceeds maximum malformed line count (${ARTIFACT_LIMITS.maxEvents})`,
+          );
+        }
+        malformed++;
+      }
       if (Date.now() - sliceStart >= SLICE_MS) {
         onProgress({ phase: "events", bytes, events: events.length });
         await yieldToUi();
@@ -270,19 +252,30 @@ async function parseLog(
     }
   };
 
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > MAX_LOG_INFLATE_BYTES) {
-      await reader.cancel().catch(() => {});
-      throw new ArtifactOpenError("events log exceeds maximum decompressed size");
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_LOG_INFLATE_BYTES) {
+        throw new ArtifactOpenError("events log exceeds maximum decompressed size");
+      }
+      if (rawParts && bytes > effectiveDigestLimit) {
+        rawParts = undefined;
+        digestSkippedReason = hasSubtle || bytes > digestLimit ? "too-large" : "no-crypto";
+      } else if (digestSkippedReason === "no-crypto" && bytes > digestLimit) {
+        digestSkippedReason = "too-large";
+      }
+      rawParts?.push(value);
+      await takeLines(decoder.decode(value, { stream: true }), false);
     }
-    if (rawParts && bytes > digestLimit) rawParts = undefined;
-    rawParts?.push(value);
-    await takeLines(decoder.decode(value, { stream: true }), false);
+    await takeLines(decoder.decode(), true);
+  } catch (err) {
+    await reader.cancel().catch(() => undefined);
+    throw err;
+  } finally {
+    reader.releaseLock();
   }
-  await takeLines(decoder.decode(), true);
   onProgress({ phase: "events", bytes, events: events.length });
 
   return {
@@ -290,6 +283,7 @@ async function parseLog(
     malformed,
     bytes,
     digest: rawParts ? await hashOf(rawParts, bytes) : undefined,
+    ...(digestSkippedReason ? { digestSkippedReason } : {}),
   };
 }
 
@@ -318,74 +312,6 @@ function countScreenshots(entries: Map<string, ZipEntryView>): number {
   return highest + 1;
 }
 
-async function drainBounded(
-  stream: ReadableStream<Uint8Array>,
-  maxBytes: number,
-): Promise<{ bytes: Uint8Array; truncated: boolean }> {
-  const parts: Uint8Array[] = [];
-  let total = 0;
-  let truncated = false;
-  const reader = stream.getReader();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const remaining = maxBytes - total;
-      if (value.byteLength > remaining) {
-        if (remaining > 0) {
-          parts.push(value.subarray(0, remaining));
-          total += remaining;
-        }
-        truncated = true;
-        await reader.cancel().catch(() => undefined);
-        break;
-      }
-      parts.push(value);
-      total += value.byteLength;
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.byteLength;
-  }
-  return { bytes: out, truncated };
-}
-
-async function decodeTextAssets(
-  bytes: Uint8Array,
-  entries: Map<string, ZipEntryView>,
-  opts: OpenArtifactOptions,
-): Promise<Map<string, string>> {
-  const maxCount = opts.maxAssetCount ?? MAX_DECODED_ASSETS;
-  const maxPerAsset = opts.maxAssetBytes ?? MAX_DECODED_ASSET_BYTES;
-  const maxTotal = opts.maxAssetsTotalBytes ?? MAX_DECODED_ASSETS_TOTAL_BYTES;
-  const decoded = new Map<string, string>();
-  let totalBytes = 0;
-
-  for (const [name, entry] of entries) {
-    if (!name.startsWith("assets/")) continue;
-    const digest = name.slice("assets/".length);
-    if (!digest) continue;
-    if (decoded.size >= maxCount || totalBytes >= maxTotal) break;
-    const budget = Math.min(maxPerAsset, maxTotal - totalBytes);
-    if (budget <= 0) break;
-    try {
-      const { bytes: raw, truncated } = await drainBounded(entryStream(bytes, entry), budget);
-      if (raw.includes(0)) continue;
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(raw, { stream: truncated });
-      totalBytes += raw.byteLength;
-      decoded.set(digest, text);
-    } catch {
-      /* Skip binary, non-UTF-8, or corrupt assets without consuming text decode budget. */
-    }
-  }
-  return decoded;
-}
-
 export async function openArtifact(
   bytes: Uint8Array,
   opts: OpenArtifactOptions = {},
@@ -404,13 +330,30 @@ export async function openArtifact(
   ) as unknown as ReplayManifest;
 
   const logEntry = eventsEntry(entries);
-  const rawLog = entryStream(bytes, logEntry);
-  const logStream = logEntry.name.endsWith(".gz") ? decompress(rawLog, "gzip") : rawLog;
+  if (logEntry.size > ARTIFACT_LIMITS.entryBytes) {
+    throw new ArtifactOpenError("events log exceeds maximum decompressed size");
+  }
+  const boundedRawLog = limitStreamBytes(
+    entryStream(bytes, logEntry),
+    Math.min(logEntry.size, ARTIFACT_LIMITS.entryBytes),
+    (msg) => new ArtifactOpenError(msg),
+    "events log",
+  );
+  const logStream = logEntry.name.endsWith(".gz")
+    ? decompress(boundedRawLog, "gzip")
+    : boundedRawLog;
   const parsed = await parseLog(logStream, opts.digestLimit ?? DIGEST_VERIFY_LIMIT, onProgress);
-  const assets = await decodeTextAssets(bytes, entries, opts);
+  const { decoded: assets, integrityFailed: assetIntegrityFailed } = await decodeTextAssets(
+    bytes,
+    entries,
+    opts,
+  );
 
   onProgress({ phase: "verify", bytes: parsed.bytes, events: parsed.events.length });
-  const digestVerified = parsed.digest ? hex(parsed.digest) === manifest.eventsDigest : undefined;
+  const eventsDigestVerified = parsed.digest
+    ? hex(parsed.digest) === manifest.eventsDigest
+    : undefined;
+  const digestVerified = assetIntegrityFailed ? false : eventsDigestVerified;
 
   onProgress({ phase: "done", bytes: parsed.bytes, events: parsed.events.length });
   return {
@@ -418,9 +361,21 @@ export async function openArtifact(
     events: parsed.events,
     malformed: parsed.malformed,
     digestVerified,
+    ...(parsed.digestSkippedReason && digestVerified === undefined
+      ? { digestSkippedReason: parsed.digestSkippedReason }
+      : {}),
     screenshotCount: countScreenshots(entries),
     assets,
-    asset: (digest) => readEntry(bytes, entries, `assets/${digest}`),
+    asset: async (digest) => {
+      const data = await readEntry(bytes, entries, `assets/${digest}`);
+      if (data && SHA256_HEX_RE.test(digest)) {
+        const actual = await sha256HexBytes(data);
+        if (actual !== digest) {
+          throw new ArtifactOpenError(`asset digest mismatch for "assets/${digest}"`);
+        }
+      }
+      return data;
+    },
     screenshot: (index) => readEntry(bytes, entries, `screenshots/${index}.webp`),
     video: () => readEntry(bytes, entries, "video.webm"),
   };

@@ -101,6 +101,7 @@
                     <StackPanel Spacing="6">
                         <TextBlock
                             x:Name="FeedbackText"
+                            AutomationProperties.LiveSetting="Polite"
                             Style="{ThemeResource CaptionTextBlockStyle}"
                             TextWrapping="Wrap" />
                         <Button

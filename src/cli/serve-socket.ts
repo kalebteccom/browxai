@@ -8,7 +8,7 @@
 // active hardened private-DACL Windows pipe listener is wired.
 
 import { lstatSync, unlinkSync, type Stats } from "node:fs";
-import { createConnection, type Server } from "node:net";
+import { createConnection, type Server, type Socket } from "node:net";
 import { resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { isPipePath } from "../transport/socket-guard.js";
@@ -96,29 +96,98 @@ export function removeOwnSocket(path: string, identity: SocketIdentity | undefin
   return true;
 }
 
+/** Default timeout for probing whether an existing socket accepts connections. */
+export const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
+
+export interface ProbeSocketOptions {
+  /** Maximum time to wait for connect/error/close before failing closed with `SocketPathError`. */
+  readonly timeoutMs?: number;
+  /** Socket factory override for deterministic tests. */
+  readonly connect?: (path: string) => Socket;
+}
+
 /** Whether the socket at `path` takes a connection. False when it is refused, which on
  *  macOS also happens when a live listener's backlog is full (see `socketHolder`). Any
- *  other failure (no permission, a full backlog on Linux) leaves it unknown and throws
- *  `SocketPathError`. */
-function acceptsConnection(path: string): Promise<boolean> {
+ *  other failure (no permission, a full backlog on Linux, timeout) leaves it unknown
+ *  and throws `SocketPathError`. */
+export function acceptsConnection(path: string, opts: ProbeSocketOptions = {}): Promise<boolean> {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const connect = opts.connect ?? createConnection;
   return new Promise<boolean>((resolveProbe, rejectProbe) => {
-    const probe = createConnection(path);
-    probe.once("connect", () => {
-      probe.destroy();
-      resolveProbe(true);
-    });
-    probe.once("error", (err: NodeJS.ErrnoException) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const probe = connect(path);
+
+    const unknownError = (reason: string): SocketPathError =>
+      new SocketPathError(
+        `browxai serve: could not tell whether a daemon is listening on ${path} ` +
+          `(${reason}), so it was left alone. Pass a different --socket path.`,
+      );
+
+    const swallowError = (): void => undefined;
+    const removeSwallow = (): void => {
+      probe.off("error", swallowError);
+    };
+
+    const cleanup = (keepErrorSwallow: boolean): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      probe.setTimeout(0);
+      probe.off("connect", onConnect);
+      probe.off("error", onError);
+      probe.off("close", onClose);
+      probe.off("timeout", onTimeout);
+      if (keepErrorSwallow && !probe.destroyed) {
+        probe.on("error", swallowError);
+        probe.once("close", removeSwallow);
+      }
+    };
+
+    const settleResolve = (value: boolean, keepErrorSwallow = false): void => {
+      if (settled) return;
+      settled = true;
+      cleanup(keepErrorSwallow);
+      if (!probe.destroyed) probe.destroy();
+      resolveProbe(value);
+    };
+
+    const settleReject = (err: Error, keepErrorSwallow = false): void => {
+      if (settled) return;
+      settled = true;
+      cleanup(keepErrorSwallow);
+      if (!probe.destroyed) probe.destroy();
+      rejectProbe(err);
+    };
+
+    const onConnect = (): void => {
+      settleResolve(true, true);
+    };
+
+    const onError = (err: NodeJS.ErrnoException): void => {
       if (err.code === "ECONNREFUSED" || err.code === "ENOENT") {
-        resolveProbe(false);
+        settleResolve(false);
         return;
       }
-      rejectProbe(
-        new SocketPathError(
-          `browxai serve: could not tell whether a daemon is listening on ${path} ` +
-            `(${err.code ?? err.message}), so it was left alone. Pass a different --socket path.`,
-        ),
-      );
-    });
+      settleReject(unknownError(err.code ?? err.message));
+    };
+
+    const onClose = (): void => {
+      settleResolve(false);
+    };
+
+    const onTimeout = (): void => {
+      settleReject(unknownError(`timed out after ${timeoutMs} ms`), true);
+    };
+
+    probe.once("connect", onConnect);
+    probe.once("error", onError);
+    probe.once("close", onClose);
+    probe.once("timeout", onTimeout);
+    probe.setTimeout(timeoutMs);
+    timer = setTimeout(onTimeout, timeoutMs);
+    timer.unref?.();
   });
 }
 

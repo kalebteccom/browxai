@@ -36,6 +36,27 @@ describe("withDeadline", () => {
       "boom",
     );
   });
+
+  it("clamps finite ms > 0x7fffffff so setTimeout does not overflow to 1 ms", async () => {
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const pending = withDeadline(
+        new Promise((r) => setTimeout(() => r("ok"), 500)),
+        0x7fff_ffff + 10_000,
+        "huge",
+      ).then((v) => {
+        settled = true;
+        return v;
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(490);
+      await expect(pending).resolves.toBe("ok");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("clampTimeout — ceiling", () => {
