@@ -588,9 +588,11 @@ mod tests {
         assert_eq!(String::from_utf16(&desktop.typed).unwrap(), text);
     }
 
+    type Event = fn(&mut FakeDesktop);
+
     #[test]
     fn typing_stops_on_what_happens_during_the_password_check() {
-        let cases: [(fn(&mut FakeDesktop), &str); 4] = [
+        let cases: [(Event, &str); 4] = [
             (|d| d.stopped = true, DESKTOP_STOPPED_BY_OPERATOR),
             (|d| d.tick += 1, DESKTOP_HUMAN_ACTIVE),
             (|d| d.focus_lost = true, DESKTOP_FOCUS_MOVED),
