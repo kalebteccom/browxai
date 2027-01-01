@@ -55,7 +55,7 @@ steps:
           exit "$rc"
         fi
   # OS libraries live in the container, not in the browser cache: the shard image has them baked in (deploy/ci/keystone.Dockerfile).
-  # SHARDS: the shard number is the digit in the step name and the shard count is the `--count 4` below. scripts/keystone-shard.mjs prints the files test/keystone/shards.json gives shard N (balanced by measured file time), plus each keystone file the map does not name whose sha1 mod 4 falls on N, and vitest runs only those paths. A script error or an empty list fails the step. Adding or removing a keystone-N step means `--count`, the steps and shards.json change in one commit (node scripts/keystone-shard.mjs --rebalance <timings.json> --count N); test/architecture/keystone-shards.test.ts fails when they disagree. The skip reporter and its must-run check see the files this shard ran.
+  # SHARDS: the shard number is the digit in the step name and the shard count is the `--count 4` below. scripts/keystone-shard.mjs prints the files test/keystone/shards.json gives shard N (balanced by measured file time), plus each keystone file the map does not name whose sha256 mod 4 falls on N, and vitest runs only those paths. A script error or an empty list fails the step. Adding or removing a keystone-N step means `--count`, the steps and shards.json change in one commit (node scripts/keystone-shard.mjs --rebalance <timings.json> --count N); test/architecture/keystone-shards.test.ts fails when they disagree. The skip reporter and its must-run check see the files this shard ran.
   - &shard
     <<: *step
     name: keystone-1

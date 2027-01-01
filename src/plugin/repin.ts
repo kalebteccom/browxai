@@ -3,7 +3,7 @@
 // installed package, so a new hash at an unchanged version is an edit nobody
 // installed. It is kept out of the lock until the operator passes ACCEPT_CHANGED_FLAG.
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isValidNpmPackageName } from "../util/npm-package-name.js";
 import { isSameOrWithinPath } from "../util/win32-fs.js";
@@ -19,13 +19,71 @@ export const ACCEPT_CHANGED_FLAG = "--accept-changed";
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Pin entry for `plugins-lock.json`: the installed version and content hash. */
-function pinEntry(
-  paths: PluginPaths,
-  name: string,
-  source: string,
-  opts: { readonly activePm?: PackageManager; readonly omitIntegrity?: boolean } = {},
-): LockEntry | null {
+/** The copies of each package on disk before the package manager ran: the content
+ *  hash by real path, `""` for a copy that cannot be hashed. pnpm keeps copies that
+ *  nothing links to in `.pnpm`, and can link one again without fetching it. Null when
+ *  the copies could not be listed. */
+export type InstalledBefore = ReadonlyMap<string, ReadonlyMap<string, string> | null>;
+
+const isAbsent = (e: unknown): boolean =>
+  ["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "");
+
+/** The directories that can hold a copy: `node_modules` and each one in `.pnpm`. */
+function copyDirs(paths: PluginPaths): string[] | null {
+  const store = join(paths.nodeModulesDir, ".pnpm");
+  try {
+    const inStore = readdirSync(store).map((d) => join(store, d, "node_modules"));
+    return [paths.nodeModulesDir, ...inStore];
+  } catch (e) {
+    return isAbsent(e) ? [paths.nodeModulesDir] : null;
+  }
+}
+
+function copiesOf(dirs: readonly string[], name: string): Map<string, string> | null {
+  const copies = new Map<string, string>();
+  for (const dir of dirs) {
+    try {
+      const real = realpathSync(join(dir, name));
+      if (!copies.has(real)) copies.set(real, sha256OfPackage(real));
+    } catch (e) {
+      if (!isAbsent(e)) return null;
+    }
+  }
+  return copies;
+}
+
+export function installedBefore(paths: PluginPaths, names: readonly string[]): InstalledBefore {
+  const dirs = copyDirs(paths);
+  return new Map(
+    names
+      .filter((name) => isValidNpmPackageName(name) && !name.startsWith("-"))
+      .map((name) => [name, dirs && copiesOf(dirs, name)]),
+  );
+}
+
+/** True when this run of the package manager wrote the files: the copy that is
+ *  installed now was not on disk, or its contents changed. The manager leaves a copy
+ *  it takes for installed alone, and its lockfile then says nothing about the files.
+ *  False for a copy outside the places `installedBefore` looked in. */
+function writtenByManager(paths: PluginPaths, before: InstalledBefore, entry: LockEntry): boolean {
+  const copies = before.get(entry.name);
+  if (!copies) return false;
+  try {
+    const root = realpathSync(paths.nodeModulesDir);
+    const real = realpathSync(join(root, entry.name));
+    if (real !== join(root, entry.name) && !isSameOrWithinPath(real, join(root, ".pnpm"))) {
+      return false;
+    }
+    const old = copies.get(real);
+    return old === undefined || (old !== "" && old !== entry.contentSha256);
+  } catch {
+    return false;
+  }
+}
+
+/** Pin entry for `plugins-lock.json`: the installed version and content hash, with no
+ *  integrity. */
+function pinEntry(paths: PluginPaths, name: string, source: string): LockEntry | null {
   if (!isValidNpmPackageName(name) || name.startsWith("-")) return null;
   const resolvedModulesDir = resolve(paths.nodeModulesDir);
   const pkgRoot = resolve(resolvedModulesDir, name);
@@ -42,17 +100,7 @@ function pinEntry(
       typeof parsed.version === "string" && parsed.version.length > 0 ? parsed.version : "0.0.0";
     const contentSha256 = sha256OfPackage(pkgRoot);
     if (!contentSha256) return null;
-    const integrity = opts.omitIntegrity
-      ? undefined
-      : readRegistryIntegrity(paths.installDir, name, version, opts.activePm);
-    return {
-      name,
-      version,
-      source,
-      contentSha256,
-      pinVersion: PIN_VERSION,
-      ...(integrity ? { integrity } : {}),
-    };
+    return { name, version, source, contentSha256, pinVersion: PIN_VERSION };
   } catch {
     return null;
   }
@@ -74,13 +122,10 @@ export function repin(
     readonly source: string;
     readonly acceptChanged: boolean;
     readonly activePm?: PackageManager;
-    readonly omitIntegrity?: boolean;
+    readonly before: InstalledBefore;
   },
 ): RepinResult {
-  const entry = pinEntry(paths, name, opts.source, {
-    activePm: opts.activePm,
-    omitIntegrity: opts.omitIntegrity,
-  });
+  const entry = pinEntry(paths, name, opts.source);
   if (!entry) return { entry: null, held: false };
   const prev = Object.hasOwn(lock.entries, name) ? lock.entries[name] : undefined;
   const renewed = prev && checkPin(prev, join(paths.nodeModulesDir, name)).renewed;
@@ -88,8 +133,7 @@ export function repin(
     // The same contents, and so the same version. The package manager's lockfile still
     // names the registry tarball after an edit the operator accepted, so the integrity,
     // or its absence, comes from the entry and never from that lockfile.
-    const { integrity: _fromManager, ...rest } = entry;
-    const next: LockEntry = prev.integrity ? { ...rest, integrity: prev.integrity } : rest;
+    const next: LockEntry = prev.integrity ? { ...entry, integrity: prev.integrity } : entry;
     lock.entries[name] = next;
     if (renewed !== undefined) {
       process.stderr.write(
@@ -115,11 +159,29 @@ export function repin(
     if (!expected && opts.acceptChanged) {
       // Locally-modified code accepted at an unchanged version cannot retain
       // registry-verified first-party integrity.
-      const { integrity: _dropped, ...unverified } = entry;
-      lock.entries[name] = unverified;
-      return { entry: unverified, held: false };
+      lock.entries[name] = entry;
+      return { entry, held: false };
     }
   }
-  lock.entries[name] = entry;
-  return { entry, held: false };
+  const next = withRegistryIntegrity(paths, entry, opts);
+  lock.entries[name] = next;
+  return { entry: next, held: false };
+}
+
+/** `entry` with the integrity the package manager recorded, when the manager wrote
+ *  these files in this run. Otherwise says on stderr how to get it. */
+function withRegistryIntegrity(
+  paths: PluginPaths,
+  entry: LockEntry,
+  opts: { readonly activePm?: PackageManager; readonly before: InstalledBefore },
+): LockEntry {
+  const { name, version } = entry;
+  const integrity = readRegistryIntegrity(paths.installDir, name, version, opts.activePm);
+  if (!integrity) return entry;
+  if (writtenByManager(paths, opts.before, entry)) return { ...entry, integrity };
+  process.stderr.write(
+    `browxai plugin: ${name} was already installed, so it is pinned without its registry integrity. ` +
+      `To record it, run \`browxai plugin remove ${name}\` and install it again.\n`,
+  );
+  return entry;
 }

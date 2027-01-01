@@ -104,6 +104,14 @@ describe("await_human secret: arguments", () => {
     expect(s.asks).toHaveLength(0);
   });
 
+  it("names the wrong kind, not a capability, when secrets is off as well", async () => {
+    const s = setup({ secretsOn: false, answer: true });
+    const r = await s.call({ kind: "confirm", prompt: "p", secret: true });
+    expect(r.error).toMatch(/only to `kind: "input"`/);
+    expect(r.reason).toBeUndefined();
+    expect(s.asks).toHaveLength(0);
+  });
+
   it("refuses without the secrets capability, before anyone is asked", async () => {
     const s = setup({ secretsOn: false, answer: TYPED });
     const r = await s.call({ kind: "input", prompt: "Type the code", secret: true });

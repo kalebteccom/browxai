@@ -517,6 +517,27 @@ describe("SecretRegistry.applyMaskDeep — recursive object/array masking", () =
     expect(r.applyMaskDeep(987654)).toBe("<OTP>");
   });
 
+  it("masks a number equal to a long registered value read as a number", () => {
+    const r = new SecretRegistry();
+    r.register({ name: "OTP", value: "012345" });
+    r.register({ name: "AMOUNT", value: "1,234.56" });
+    r.register({ name: "BIG", value: "9,007,199,254,740,993" });
+    const input = { a: 12345, b: [1234.56], c: 12345n, d: 9007199254740993n };
+    expect(r.applyMaskDeep(input)).toEqual({ a: "<OTP>", b: ["<AMOUNT>"], c: "<OTP>", d: "<BIG>" });
+    const near = { a: 123456, b: 1234.5, c: 12346n, d: 9007199254740992n, e: -12345 };
+    expect(r.applyMaskDeep(near)).toEqual(near);
+  });
+
+  it("leaves a number equal to a short registered value alone", () => {
+    const r = new SecretRegistry();
+    r.register({ name: "PRICE", value: "1.50" });
+    r.register({ name: "PIN", value: "00042" });
+    r.register({ name: "POWER", value: "1e100" });
+    r.register({ name: "ZEROS", value: "000200" });
+    const input = { a: 1.5, b: 42, c: 42n, d: 1e100, e: 200, f: 200n };
+    expect(r.applyMaskDeep(input)).toEqual(input);
+  });
+
   it("leaves numbers alone for short or non-digit values", () => {
     const r = new SecretRegistry();
     r.register({ name: "SHORT", value: "12345" });

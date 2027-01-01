@@ -152,7 +152,14 @@ browxai plugin sync --accept-changed
 
 Accepted contents lose the registry integrity, and with it the `kalebtec` tier.
 Another `sync`, `upgrade` or `install` of the same contents does not restore it.
-To restore it, run `browxai plugin remove` and install the plugin again.
+To restore it, run `browxai plugin remove` and install the plugin again. The
+integrity is recorded only when the package manager fetched the files in the same
+run. After you delete `plugins-lock.json`, `sync` pins the plugins that are
+already installed without it. npm and pnpm keep a plugin on disk while another
+installed package depends on it, so remove that package too. With a pnpm virtual
+store outside `node_modules/.pnpm` no integrity is recorded. browxai 0.37.0 and older kept the integrity of
+accepted contents. To drop it from a plugin you accepted there, remove it and
+install it again.
 
 A `file:` install is pinned again without the flag. The hash covers every file
 in the installed package. The plugin's own dependencies (`node_modules`) are not

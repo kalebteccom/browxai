@@ -21,7 +21,7 @@ import {
   readSync,
   statSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { log } from "./logging.js";
 import { invariant } from "./invariant.js";
 import { editConfigFile, MAX_CONFIG_FILE_BYTES } from "./config-file-write.js";
@@ -293,6 +293,19 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
 
+/** True when the saved config of owner `fileUid` may be read: this user, root (a
+ *  read-only mount), or, for a server that runs as root, the owner of the workspace
+ *  folder (a container over a volume of the host user). Windows has no user ids, so
+ *  `me` is undefined there. */
+export function configOwnerAccepted(
+  fileUid: number,
+  workspaceUid: number,
+  me: number | undefined,
+): boolean {
+  if (me === undefined || fileUid === me || fileUid === 0) return true;
+  return me === 0 && fileUid === workspaceUid;
+}
+
 /** Open and read the config file through one descriptor with bounded size,
  *  regular-file and owner checks. Preserves dotfile symlink following on read
  *  (writes refuse symlinks via `editConfigFile`). Returns null on ENOENT. */
@@ -318,8 +331,10 @@ function readBoundedConfigFile(path: string): string | null {
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) throw new Error("config file is not a regular file");
-    const me = process.getuid?.();
-    if (me !== undefined && st.uid !== me) throw new Error("config file is owned by another user");
+    if (!configOwnerAccepted(st.uid, statSync(dirname(path)).uid, process.getuid?.()))
+      throw new Error(
+        `config file is owned by another user (uid ${st.uid}). Make this user its owner`,
+      );
     if (st.size > MAX_CONFIG_FILE_BYTES)
       throw new Error(`config file is larger than ${MAX_CONFIG_FILE_BYTES} bytes`);
     const chunks: Buffer[] = [];

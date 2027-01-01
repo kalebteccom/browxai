@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   lstatSync,
   mkdirSync,
@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { ConfigWriteError, MAX_CONFIG_FILE_BYTES } from "./config-file-write.js";
 import {
   ConfigStore,
+  configOwnerAccepted,
   envLayer,
   isHeadlessEnv,
   resolvedToEnv,
@@ -156,6 +157,34 @@ describe("ConfigStore precedence", () => {
     writeFileSync(join(dir, "config.json"), Buffer.alloc(MAX_CONFIG_FILE_BYTES + 1, 0x20));
     expect(() => new ConfigStore(dir, {})).toThrow(/larger than/);
   });
+
+  it("accepts a file of this user or root, and of the folder owner when it runs as root", () => {
+    expect(configOwnerAccepted(501, 501, 501)).toBe(true);
+    expect(configOwnerAccepted(0, 501, 501)).toBe(true);
+    expect(configOwnerAccepted(1000, 1000, 0)).toBe(true);
+    expect(configOwnerAccepted(1000, 0, 0)).toBe(false);
+    expect(configOwnerAccepted(502, 501, 501)).toBe(false);
+    expect(configOwnerAccepted(502, 502, 501)).toBe(false);
+    expect(configOwnerAccepted(502, 501, undefined)).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "starts on the saved file when the server runs as root over another user's workspace",
+    () => {
+      writeFileSync(
+        join(dir, "config.json"),
+        JSON.stringify({ user: { blockedOrigins: ["https://blocked.example"] } }),
+      );
+      const getuid = vi.spyOn(process, "getuid").mockReturnValue(0);
+      try {
+        expect(new ConfigStore(dir, {}).resolve().blockedOrigins).toEqual([
+          "https://blocked.example",
+        ]);
+      } finally {
+        getuid.mockRestore();
+      }
+    },
+  );
 
   it("freezes BUILTIN_DEFAULTS and its nested arrays", () => {
     expect(Object.isFrozen(BUILTIN_DEFAULTS)).toBe(true);

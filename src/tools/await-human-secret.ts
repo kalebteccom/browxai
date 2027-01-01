@@ -44,22 +44,21 @@ export function secretArgError(
   return null;
 }
 
-/** The refusal for a call before anyone is asked, or null. A secret answer is
- *  registered and masked, which needs `secrets`: without it the typed text
- *  would reach the transcript. `gateCheck` is the host's capability gate. */
+/** The refusal for a call before anyone is asked, or null. Arguments that can
+ *  never work are refused before the `secrets` gate, so nobody is told to turn a
+ *  capability on for them. A secret answer is registered and masked, which needs
+ *  `secrets`: without it the typed text would reach the transcript. `gateCheck`
+ *  is the host's capability gate. */
 export function awaitHumanPrecheck<R>(
   gateCheck: (tool: string, extra?: readonly "secrets"[], reason?: string) => R | null,
   refuse: (error: string) => R,
   args: { kind: string; secret: boolean; secretName?: string | undefined },
 ): R | null {
-  const g = gateCheck(
-    "await_human",
-    args.secret ? ["secrets"] : undefined,
-    AWAIT_HUMAN_SECRETS_REQUIRED,
-  );
+  const g = gateCheck("await_human");
   if (g) return g;
   const bad = secretArgError(args.kind, args.secret, args.secretName);
-  return bad ? refuse(bad) : null;
+  if (bad) return refuse(bad);
+  return args.secret ? gateCheck("await_human", ["secrets"], AWAIT_HUMAN_SECRETS_REQUIRED) : null;
 }
 
 /** What a secret answer returns. An empty answer has nothing to hide and

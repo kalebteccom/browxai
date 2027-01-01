@@ -382,6 +382,22 @@ mod tests {
     }
 
     #[test]
+    fn with_sent_adds_the_count_once() {
+        let sent = |e: &HelperError| e.extra.as_ref().unwrap()["sent"].clone();
+        let partial = HelperError::secure_field().with_sent(32);
+        assert_eq!(sent(&partial), 32);
+        assert!(partial
+            .message
+            .ends_with("32 code units were typed before that."));
+        let none = HelperError::secure_field().with_sent(0);
+        assert_eq!(sent(&none), 0);
+        assert_eq!(none.message, HelperError::secure_field().message);
+        let moved = HelperError::focus_moved(7).with_sent(9);
+        assert_eq!(sent(&moved), 7);
+        assert_eq!(moved.message, HelperError::focus_moved(7).message);
+    }
+
+    #[test]
     fn rejects_unknown_method() {
         let (out, _) = dispatch_line(
             &DummyBackend,

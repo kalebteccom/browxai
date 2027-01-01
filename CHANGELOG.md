@@ -18,6 +18,8 @@ surface" covers.
 
 - The pin in `plugins-lock.json` covers every file of the installed plugin and records its format in `pinVersion`. A pin from an older browxai is checked the way it was written. When it matches, the next server start or `browxai plugin sync` rewrites it and keeps the plugin's source, integrity and trust tier, with nothing to accept. After a downgrade, the older browxai reads the new pin as a mismatch and needs `browxai plugin sync --accept-changed`.
 - A plugin whose changed contents were accepted with `--accept-changed` has no registry integrity and no `kalebtec` tier. Remove it and install it again to get both back.
+- The registry integrity of a plugin is recorded when the package manager fetched its files in the same run. `browxai plugin sync` after `plugins-lock.json` was deleted pins installed plugins without it, and says so. Remove the plugin and install it again to record it. With pnpm, removing a plugin also deletes the copy pnpm kept in `.pnpm`, unless another installed package depends on it.
+- The server refuses to start on a `config.json` owned by another user. Root may own it, and a server that runs as root also reads one owned by the owner of the workspace folder.
 - An Electron app that replaced its user agent attaches as `engine: "electron"` when the call names that engine and the operator set `BROWX_ATTACH_CLAIM_EXISTING=1`. Without the setting, the session attaches as `chromium` and opens its own tab.
 - On Windows, at-rest key files and their directories are checked by NTFS ACL, as file modes are on macOS and Linux.
 - Updated the header names and value formats that HAR files, replay recordings and tool results mask. The tool reference lists them under HAR record / replay.
@@ -51,6 +53,11 @@ surface" covers.
 
 ### Fixed
 
+- `windows-app`: typing runs its stop, human-pause and focus checks right before each chunk, and every refusal part way through reports in `sent` how many code units were typed.
+- Arguments and records masked with `applyMaskDeep`, such as diagnostics and replay data, also mask a number equal to a registered value of six or more digits, at least four after leading zeros, read as a number (`12345` for `012345`).
+- `await_human` with `secret: true` on a kind other than `input` names the wrong kind, also when the `secrets` capability is off.
+- The `start_har` and `open_session({har})` descriptions name all the kinds of header a written HAR has emptied.
+- `scripts/macos/verify-app.sh` reports a failure when `codesign` cannot read a file's entitlements.
 - Windows app: an approval that offers no grant, such as a desktop app or secret-typing confirmation, no longer shares the pending limit of page permission and notification prompts. It counts as a confirm hook, as in browxai and Browxai.app.
 - `macos-app`: `press` and `shortcut` follow the current keyboard layout, so `Meta+A` is Cmd+A on AZERTY, QWERTZ and Dvorak. Not tried on a live Mac.
 - `macos-app`: a pointer move or scroll made while the helper holds a button posts the matching dragged event, which AppKit needs to track a drag. Not tried on a live Mac.
