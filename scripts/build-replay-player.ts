@@ -65,8 +65,12 @@ function escapeForScript(source: string): string {
 const bundles = new Map<string, Promise<string>>();
 function bundlePlayer(pinned: readonly string[]): Promise<string> {
   const key = JSON.stringify(pinned);
-  const made = bundles.get(key) ?? buildBundle(key);
+  const cached = bundles.get(key);
+  if (cached) return cached;
+  const made = buildBundle(key);
   bundles.set(key, made);
+  // A failed build is not kept: the next caller runs it again.
+  made.catch(() => bundles.delete(key));
   return made;
 }
 

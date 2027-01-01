@@ -230,9 +230,9 @@ async function clearPageStyle(r: Rig): Promise<void> {
 }
 
 // Each case has its own browser context, page and bridge, and most of its time is
-// the control's own delays, so the cases run side by side. Four stay on their
-// own: one sets the process locale, one spies on the shared log, and two must
-// land an input inside the control's arming delay.
+// the control's own delays, so the cases run side by side. Five stay on
+// their own: one sets the process locale, one spies on the shared log, and three
+// must land an input inside the control's 600 ms arming delay.
 describeChromium("in-page await_human control (real Chromium)", () => {
   it.concurrent(
     "each kind renders and answers through a real click",
@@ -582,7 +582,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     KEYSTONE_TIMEOUT,
   );
 
-  it.concurrent(
+  it(
     "window changes re-arm it: focus, blur, visibilitychange, pageshow and resize",
     async () => {
       const r = await rig();

@@ -2467,6 +2467,11 @@ describePlayer("replay player keystone — capture with browxai, review with bro
             state: "attached",
             timeout: 20_000,
           });
+          // The window below starts once the panel's frame exists.
+          await page.waitForSelector(`iframe[data-panel-frame="nav-${id}"]`, {
+            state: "attached",
+            timeout: 20_000,
+          });
           if (HOST_NAME_LEAK_FORMS.has(id)) {
             await leakWindow(leak, NAV_SETTLE_MS);
             // A second connection for the same attempt would follow the first

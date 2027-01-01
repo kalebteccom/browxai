@@ -2,7 +2,7 @@
 // Firefox. Verifies each newly opened session reports a single page (the
 // browser's blank startup tab was closed on persistent launch) and completes
 // its first navigate to the local fixture with `navigation.changed === true`.
-// The launches in each mode run two at a time.
+// The launches in each mode overlap, a few at a time (LAUNCH_LANES).
 
 import { it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -15,10 +15,12 @@ import { useMemoryTmp } from "./support/memory-tmp.js";
 
 const KEYSTONE_TIMEOUT = 180_000;
 const SESSIONS_PER_MODE = 8;
-/** Concurrent launches per mode. Two halves the serial time while four keystone
- *  shards share the box, so a cold Firefox launch stays well inside the 5 s default
- *  deadline of the first navigate. Raise it only after measuring in CI. */
-const LAUNCH_LANES = 2;
+/** Concurrent launches per mode. A Chromium session mostly waits for its page to
+ *  settle, so four overlap at little cost. A cold Firefox launch is CPU work, and
+ *  the first navigate after it has the 5 s default deadline to keep while four
+ *  keystone shards share the box, so Firefox gets three. Raise either only after
+ *  measuring in CI. */
+const LAUNCH_LANES = { chromium: 4, firefox: 3 } as const;
 
 type Server = Awaited<ReturnType<typeof createServer>>;
 
@@ -105,7 +107,7 @@ async function runFreshSession(
   }
 }
 
-/** Run the SESSIONS_PER_MODE fresh launches over LAUNCH_LANES concurrent lanes.
+/** Run the SESSIONS_PER_MODE fresh launches over the engine's LAUNCH_LANES.
  *  Each session still gets its own browser launch (and its own profile in
  *  persistent mode), its own page count check and its own first navigate. The
  *  launches dominate this file's time, so overlapping them cuts the wall time
@@ -115,16 +117,16 @@ async function runFreshSessions(
   server: Server,
   fixture: Fixture,
   mode: "persistent" | "incognito",
-  prefix: string,
+  engine: keyof typeof LAUNCH_LANES,
 ): Promise<void> {
   let next = 1;
   const lane = async (): Promise<void> => {
     while (next <= SESSIONS_PER_MODE) {
       const i = next++;
-      await runFreshSession(server, fixture, mode, `${prefix}-${mode}-${i}`);
+      await runFreshSession(server, fixture, mode, `${engine}-${mode}-${i}`);
     }
   };
-  const results = await Promise.allSettled(Array.from({ length: LAUNCH_LANES }, lane));
+  const results = await Promise.allSettled(Array.from({ length: LAUNCH_LANES[engine] }, lane));
   const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
   if (failed) throw failed.reason;
 }
@@ -154,7 +156,7 @@ gatedDescribe(engineGate("chromium"))("startup tab on Chromium (bundled)", () =>
   it(
     "launches 8 persistent sessions with 1 page each and commits the first navigate",
     async () => {
-      await runFreshSessions(server, fixture, "persistent", "cr");
+      await runFreshSessions(server, fixture, "persistent", "chromium");
     },
     KEYSTONE_TIMEOUT,
   );
@@ -162,7 +164,7 @@ gatedDescribe(engineGate("chromium"))("startup tab on Chromium (bundled)", () =>
   it(
     "launches 8 incognito sessions with 1 page each and commits the first navigate",
     async () => {
-      await runFreshSessions(server, fixture, "incognito", "cr");
+      await runFreshSessions(server, fixture, "incognito", "chromium");
     },
     KEYSTONE_TIMEOUT,
   );
@@ -192,7 +194,7 @@ gatedDescribe(engineGate("firefox"))("startup tab on Firefox", () => {
   it(
     "launches 8 persistent sessions with 1 page each and commits the first navigate",
     async () => {
-      await runFreshSessions(server, fixture, "persistent", "ff");
+      await runFreshSessions(server, fixture, "persistent", "firefox");
     },
     KEYSTONE_TIMEOUT,
   );
@@ -200,7 +202,7 @@ gatedDescribe(engineGate("firefox"))("startup tab on Firefox", () => {
   it(
     "launches 8 incognito sessions with 1 page each and commits the first navigate",
     async () => {
-      await runFreshSessions(server, fixture, "incognito", "ff");
+      await runFreshSessions(server, fixture, "incognito", "firefox");
     },
     KEYSTONE_TIMEOUT,
   );

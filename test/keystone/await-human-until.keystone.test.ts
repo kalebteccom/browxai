@@ -45,6 +45,10 @@ const PASSWORD = "hunter2-never-logged";
 // The page signs itself in after this long, so the ask-time probe sees the form.
 const SELF_SUBMIT_MS = 2_500;
 
+// The page changes what an `until` condition watches after this long, so the watch
+// starts on the page as it was, also while other sessions launch beside it.
+const CHANGE_MS = 3_000;
+
 const page = (title: string, body: string): string =>
   `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body>${body}</body></html>`;
 
@@ -83,18 +87,22 @@ const ROUTES: Record<string, (res: ServerResponse) => void> = {
   "GET /plain-nav": (r) =>
     html(r, later(800, `location.href = "/home";`, "<p>Pick an account</p>")),
   "GET /cookie-later": (r) =>
-    html(r, later(1_000, `document.cookie = "sid=${COOKIE_VALUE}; path=/";`, "<p>waiting</p>")),
+    html(r, later(CHANGE_MS, `document.cookie = "sid=${COOKIE_VALUE}; path=/";`, "<p>waiting</p>")),
   // The cookie exists in the context but a request to this page would not carry it.
   "GET /cookie-elsewhere": (r) =>
     html(
       r,
-      later(1_000, `document.cookie = "other=${COOKIE_VALUE}; path=/elsewhere";`, "<p>wait</p>"),
+      later(
+        CHANGE_MS,
+        `document.cookie = "other=${COOKIE_VALUE}; path=/elsewhere";`,
+        "<p>wait</p>",
+      ),
     ),
   "GET /selectors": (r) =>
     html(
       r,
       later(
-        1_000,
+        CHANGE_MS,
         `document.getElementById("spinner").remove();
          const a = document.createElement("div"); a.id = "avatar"; a.textContent = "P";
          document.body.appendChild(a);`,
@@ -102,7 +110,7 @@ const ROUTES: Record<string, (res: ServerResponse) => void> = {
       ),
     ),
   "GET /leave": (r) =>
-    html(r, later(1_000, `location.href = "/elsewhere?token=${SECRET_QUERY}";`, "<p>bye</p>")),
+    html(r, later(CHANGE_MS, `location.href = "/elsewhere?token=${SECRET_QUERY}";`, "<p>bye</p>")),
   "GET /elsewhere": (r) => html(r, page("Elsewhere", "<p>here</p>")),
 };
 
@@ -297,7 +305,7 @@ describeChromium("await_human until: the MCP handlers", () => {
     "an MFA step stays pending until the timeout",
     async () => {
       const session = await on("/mfa-login");
-      const r = await call("await_human", { session, prompt: "Sign in", timeoutMs: 9_000 });
+      const r = await call("await_human", { session, prompt: "Sign in", timeoutMs: 11_000 });
       expect(r).toMatchObject({ value: null, timedOut: true });
       expect(r.completedBy).toBeUndefined();
       expect(r.detected).toBeUndefined();
@@ -366,7 +374,7 @@ describeChromium("await_human until: the MCP handlers", () => {
       const r = await call("await_human", {
         session,
         prompt: "Sign in",
-        timeoutMs: 5_000,
+        timeoutMs: 10_000,
         until: { cookie: { name: "other" }, settleMs: 500 },
       });
       expect(r).toMatchObject({ timedOut: true });
@@ -382,7 +390,7 @@ describeChromium("await_human until: the MCP handlers", () => {
       const off = await call("await_human", {
         session: none,
         prompt: "Sign in",
-        timeoutMs: SELF_SUBMIT_MS + 5_000,
+        timeoutMs: SELF_SUBMIT_MS + 8_000,
         until: "none",
       });
       expect(off).toMatchObject({ timedOut: true });
@@ -397,7 +405,7 @@ describeChromium("await_human until: the MCP handlers", () => {
       const notArmed = await call("await_human", {
         session: plain,
         prompt: "Pick the right account, then press Done",
-        timeoutMs: 5_000,
+        timeoutMs: 9_000,
       });
       expect(notArmed).toMatchObject({ timedOut: true });
       expect(notArmed.completedBy).toBeUndefined();
