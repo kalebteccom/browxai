@@ -143,6 +143,21 @@ public static class WindowsAuthenticodeVerifier
     }
 
     /// <summary>
+    /// Returns true only for accepted SHA-256+ catalog hash algorithm identifiers.
+    /// Legacy SHA-1, MD5, null, empty, and unknown values are rejected fail-closed.
+    /// </summary>
+    public static bool IsAcceptedCatalogHashAlgorithm(string? hashAlgorithm)
+    {
+        if (string.IsNullOrWhiteSpace(hashAlgorithm))
+        {
+            return false;
+        }
+        return string.Equals(hashAlgorithm, "SHA256", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(hashAlgorithm, "SHA384", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(hashAlgorithm, "SHA512", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Verify the Authenticode signature of <paramref name="canonicalExecutablePath"/> using
     /// a single <c>FILE_SHARE_READ</c> handle and extract the verified signer certificate
     /// directly from <c>WTHelper*</c> trust state.
@@ -196,16 +211,9 @@ public static class WindowsAuthenticodeVerifier
         }
 
         // 2. Embedded signature absent: rewind handle to byte 0 and resolve Windows catalog signature
-        //    on the exact same open handle (SHA-256 catalogs first, then legacy SHA-1 fallback).
+        //    on the exact same open handle (SHA-256 only; legacy SHA-1 catalog fallback removed).
         _ = SetFilePointerEx(fileHandle.DangerousGetHandle(), 0, IntPtr.Zero, FileBegin);
-        var sha256Catalog = VerifyCatalogSignatureOnHandle(canonicalExecutablePath, fileHandle, hashAlgorithm: "SHA256");
-        if (sha256Catalog.Outcome != AuthenticodeTrustOutcome.UnsignedOrInvalid || sha256Catalog.HResult != TrustENoSignature)
-        {
-            return sha256Catalog with { DisplayName = displayName };
-        }
-
-        _ = SetFilePointerEx(fileHandle.DangerousGetHandle(), 0, IntPtr.Zero, FileBegin);
-        return VerifyCatalogSignatureOnHandle(canonicalExecutablePath, fileHandle, hashAlgorithm: null) with
+        return VerifyCatalogSignatureOnHandle(canonicalExecutablePath, fileHandle, hashAlgorithm: "SHA256") with
         {
             DisplayName = displayName,
         };
@@ -277,16 +285,23 @@ public static class WindowsAuthenticodeVerifier
     private static AuthenticodeVerificationResult VerifyCatalogSignatureOnHandle(
         string canonicalExecutablePath,
         SafeFileHandle fileHandle,
-        string? hashAlgorithm)
+        string hashAlgorithm)
     {
+        if (!IsAcceptedCatalogHashAlgorithm(hashAlgorithm))
+        {
+            return new AuthenticodeVerificationResult(
+                AuthenticodeTrustOutcome.SignatureNotChecked,
+                DesktopAppSigner.SignatureNotChecked,
+                unchecked((int)0x80070057), // E_INVALIDARG
+                UsedCatalog: true);
+        }
+
         var catAdmin = IntPtr.Zero;
         var catInfoHandle = IntPtr.Zero;
         var driverAction = DriverActionVerify;
         try
         {
-            var acquired = !string.IsNullOrEmpty(hashAlgorithm)
-                ? CryptCATAdminAcquireContext2(out catAdmin, ref driverAction, hashAlgorithm, IntPtr.Zero, 0)
-                : CryptCATAdminAcquireContext(out catAdmin, ref driverAction, 0);
+            var acquired = CryptCATAdminAcquireContext2(out catAdmin, ref driverAction, hashAlgorithm, IntPtr.Zero, 0);
             if (!acquired)
             {
                 return new AuthenticodeVerificationResult(
@@ -791,13 +806,6 @@ public static class WindowsAuthenticodeVerifier
         ref Guid pgSubsystem,
         string pwszHashAlgorithm,
         IntPtr pStrongHashPolicy,
-        uint dwFlags);
-
-    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CryptCATAdminAcquireContext(
-        out IntPtr phCatAdmin,
-        ref Guid pgSubsystem,
         uint dwFlags);
 
     [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true)]

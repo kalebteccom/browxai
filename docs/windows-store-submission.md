@@ -16,8 +16,17 @@ decisions D5, D9, D10 and section 8).
 - **Microsoft signs on submission:** We hold no Authenticode signing certificate
   for `Browxai.App.exe`. Microsoft re-signs the uploaded MSIX package during Store
   certification.
-- **Zero WebView2:** `Browxai.App` and its MSIX payload contain zero WebView2
-  dependencies, assemblies, or manifest references.
+- **Zero WebView2 runtime, binaries, or API usage:** `Browxai.App` has zero
+  WebView2 API/XAML usage, and its build output and MSIX payload contain zero
+  WebView2 binaries (`WebView2Loader.dll`, `Microsoft.Web.WebView2.*.dll`) or
+  manifest references (enforced by `scripts/windows/verify-msix-payload.mjs`).
+  `Browxai.App.csproj` keeps a build-time-only NuGet suppression pin for
+  `Microsoft.Web.WebView2` (`PrivateAssets="all"`,
+  `ExcludeAssets="runtime;native;contentFiles;build;buildTransitive"`,
+  `WebView2EnableCsWinRTProjection=false`, plus `StripTransitiveWebView2Outputs`)
+  solely to prevent the unavoidable transitive WinMD metadata dependency of
+  `Microsoft.WindowsAppSDK.WinUI` from leaking runtime/native assets into the
+  packaged app.
 - **Package-private AppData virtualization (no `unvirtualizedResources`):** The
   MSIX manifest does not request `rescap:unvirtualizedResources` and does not
   declare `desktop6:FileSystemWriteVirtualization`. Every process inside the MSIX
