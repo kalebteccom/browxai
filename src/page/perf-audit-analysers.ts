@@ -370,26 +370,59 @@ export function analyseCacheOpportunities(ctx: AuditContext): CategoryResult {
   return { issues, remediations };
 }
 
-/** font-loading — fonts loaded > 200ms after document start. */
-export function analyseFontLoading(ctx: AuditContext): CategoryResult {
-  let docStartMs = 0;
-  for (const e of ctx.trace) {
-    if (e.name === "navigationStart" && typeof e.ts === "number") {
-      docStartMs = e.ts / 1000;
-      break;
-    }
+/** The `args.data` of a trace event. */
+function eventData(e: TraceEvent): Record<string, unknown> {
+  return ((e.args ?? {}).data ?? {}) as Record<string, unknown>;
+}
+
+const FONT_EXTENSIONS = new Set(["woff", "woff2", "ttf", "otf"]);
+
+interface FontRequest {
+  url: string;
+  frame: unknown;
+  sentAt: number;
+}
+
+/** The font requests of a trace by request id. Only the send event
+ *  carries the URL; the finish event has the id. */
+function fontRequests(trace: TraceEvent[]): Map<string, FontRequest> {
+  const fonts = new Map<string, FontRequest>();
+  for (const e of trace) {
+    if (e.name !== "ResourceSendRequest" || typeof e.ts !== "number") continue;
+    const { requestId, url, frame } = eventData(e);
+    if (typeof requestId !== "string" || typeof url !== "string") continue;
+    const ext = url.split(/[?#]/)[0]?.split(".").pop()?.toLowerCase() ?? "";
+    if (FONT_EXTENSIONS.has(ext)) fonts.set(requestId, { url, frame, sentAt: e.ts });
   }
+  return fonts;
+}
+
+/** When the document that asked for a font started: the last navigation of its
+ *  frame before `ts`, or of any frame when the trace has none for that one. */
+function documentStart(navigations: TraceEvent[], frame: unknown, ts: number): number | undefined {
+  const before = navigations.filter((n) => (n.ts ?? 0) <= ts);
+  const own = before.filter((n) => frame !== undefined && (n.args ?? {}).frame === frame);
+  const starts = (own.length > 0 ? own : before).map((n) => n.ts ?? 0);
+  return starts.length > 0 ? Math.max(...starts) : undefined;
+}
+
+/** font-loading: fonts loaded > 200ms after document start. With no navigation
+ *  in the trace there is no start to measure from, so nothing is reported. */
+export function analyseFontLoading(ctx: AuditContext): CategoryResult {
+  const navigations = ctx.trace.filter(
+    (e) => e.name === "navigationStart" && typeof e.ts === "number",
+  );
   const fontLoads: Array<{ url: string; offsetMs: number }> = [];
+  const fonts = fontRequests(ctx.trace);
   for (const e of ctx.trace) {
-    if (e.name !== "ResourceFinish") continue;
-    const args = e.args ?? {};
-    const data = (args.data ?? {}) as Record<string, unknown>;
-    const url = typeof data.url === "string" ? data.url : "";
-    const ext = url.split("?")[0]?.split(".").pop()?.toLowerCase() ?? "";
-    if (!["woff", "woff2", "ttf", "otf"].includes(ext)) continue;
-    const ts = typeof e.ts === "number" ? e.ts / 1000 : 0;
-    const offset = ts - docStartMs;
-    if (offset > 200) fontLoads.push({ url: shownUrl(url), offsetMs: offset });
+    if (e.name !== "ResourceFinish" || typeof e.ts !== "number") continue;
+    const { requestId, didFail } = eventData(e);
+    const font = typeof requestId === "string" ? fonts.get(requestId) : undefined;
+    if (font === undefined || didFail === true) continue;
+    const start = documentStart(navigations, font.frame, font.sentAt);
+    if (start === undefined) continue;
+    const offset = (e.ts - start) / 1000;
+    if (offset > 200) fontLoads.push({ url: shownUrl(font.url), offsetMs: offset });
   }
   const issues: AuditIssue[] = fontLoads.map((f) => ({
     category: "font-loading" as const,

@@ -113,6 +113,14 @@ export function buildNativeGrantInput(
   return input;
 }
 
+/** The origin a grant with no `origin` covers: the current page's. Undefined
+ *  when the page has none to grant to (`about:blank`, `data:`, `file:`). */
+export function grantOrigin(pageUrl: string): string | undefined {
+  if (!URL.canParse(pageUrl)) return undefined;
+  const { origin } = new URL(pageUrl);
+  return isValidHttpOrigin(origin) ? origin : undefined;
+}
+
 /** Human-readable note returned when clearing browser permission grants. */
 export function clearPermissionsNote(origin: string | undefined): string {
   return origin !== undefined

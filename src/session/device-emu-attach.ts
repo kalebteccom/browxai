@@ -82,25 +82,35 @@ export async function attachDeviceEmulation(
         "decision",
         (_source, payload: string) => {
           try {
-            const o = JSON.parse(payload) as { api?: string; filters?: unknown };
+            const o = JSON.parse(payload) as {
+              api?: string;
+              filters?: unknown;
+              listing?: unknown;
+            };
             const api = o.api as DeviceApi;
             if (!SUPPORTED_DEVICE_APIS.includes(api)) {
               return JSON.stringify({ decision: "refused", devices: [] });
             }
             const ts = Date.now();
             const filters = safeFilters(o.filters ?? null, textCutFor(secrets));
+            // `getDevices()` reads the same catalog but asks for nothing, so it
+            // is not one of the requests `device_requests` reports.
+            const record = (handledAs: DeviceRequestRecord["handledAs"], returned: number) => {
+              if (o.listing === true) return;
+              state.record({
+                api,
+                handledAs,
+                returned,
+                ts,
+                ...(filters !== undefined && filters !== null ? { filters } : {}),
+              });
+            };
             // Capability is off → refuse: page-side wrapper still resolves
             // to the user-dismissed shape (Bluetooth/USB reject; HID returns
             // []), but we record the call so `device_requests` shows "the
             // page asked for hardware and you didn't have the capability on".
             if (!state.capabilityEnabled()) {
-              state.record({
-                api,
-                handledAs: "refused",
-                returned: 0,
-                ts,
-                ...(filters !== undefined && filters !== null ? { filters } : {}),
-              });
+              record("refused", 0);
               return JSON.stringify({ decision: "refused", devices: [] });
             }
             const cat = state.catalog(api);
@@ -108,13 +118,7 @@ export async function attachDeviceEmulation(
             const handledAs: DeviceRequestRecord["handledAs"] =
               devices.length > 0 ? "resolved" : api === "hid" ? "empty" : "rejected";
             const returned = api === "hid" ? devices.length : devices.length > 0 ? 1 : 0;
-            state.record({
-              api,
-              handledAs,
-              returned,
-              ts,
-              ...(filters !== undefined && filters !== null ? { filters } : {}),
-            });
+            record(handledAs, returned);
             // Bluetooth/USB are single-result picker APIs: the page-side
             // wrapper expects to find devices[0] in the response and rejects
             // when the list is empty. HID is multi-result: empty resolves

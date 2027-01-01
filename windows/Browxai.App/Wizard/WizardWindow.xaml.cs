@@ -1273,6 +1273,11 @@ public sealed partial class WizardWindow : Window
             Close();
             return true;
         }
+        // Here, so a saved language also takes effect when the write succeeds on Retry.
+        if (WizardStateModel.LanguageToApply(transition.Effect) is { } language)
+        {
+            _bridge.ApplyLanguageSelection(language);
+        }
         RenderCurrentStep(moveFocusToHeading: moveFocusToHeading, preserveFocusKey: preserveFocusKey);
         return true;
     }
@@ -1343,11 +1348,7 @@ public sealed partial class WizardWindow : Window
         }
         var at = SetupRecordModel.FormatStamp(DateTimeOffset.UtcNow);
         var tr = WizardStateModel.SelectLanguage(_session, choice, at);
-        if (await ApplyExclusiveAsync(tr, preserveFocusKey: "welcome.language"))
-        {
-            _bridge.ApplyLanguageSelection(choice);
-        }
-        else
+        if (!await ApplyExclusiveAsync(tr, preserveFocusKey: "welcome.language"))
         {
             RenderCurrentStep(preserveFocusKey: "welcome.language");
         }

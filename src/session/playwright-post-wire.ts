@@ -36,6 +36,7 @@ import { attachFsPickerPolicy, type FsPickerFile } from "./fs-picker.js";
 import { prepareFsPickerRespondFiles } from "./fs-picker-respond.js";
 import { attachDeviceEmulation } from "./device-emu.js";
 import { reapplyAll as reapplyEmulation } from "./emulation.js";
+import { policyGrantsOf } from "./policy-grants.js";
 import { bindingOwner } from "./shared-binding.js";
 import { attachDownloadCapture } from "../page/downloads.js";
 import { startUntilWatch } from "../page/until-watch.js";
@@ -308,6 +309,7 @@ export async function wireContext(
     try {
       await reapplyEmulation(ctx, page, requireCdp(sess), entry.deviceEmulation, {
         attached: entry.mode === "attached",
+        policyGrants: policyGrantsOf(entry),
       });
     } catch {
       /* best-effort */
@@ -329,7 +331,9 @@ export async function wireContext(
         const newCdp = await ctx.newCDPSession(newPage);
         await reapplyEmulation(ctx, newPage, newCdp, entry.deviceEmulation, {
           attached: entry.mode === "attached",
+          policyGrants: policyGrantsOf(entry),
         });
+        if (entry.mode === "attached") await entry.seededRandom.applyToPopup(newPage);
       } catch {
         /* best-effort */
       }

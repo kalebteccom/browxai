@@ -4,6 +4,8 @@
 pub mod budget;
 pub mod dispatch;
 pub mod fence;
+pub mod idle;
+pub mod scroll;
 
 use serde_json::{Map, Value};
 
@@ -22,6 +24,8 @@ pub use fence::{
     check_foreground, check_hit_test, check_human_first, parse_human_idle_env, split_text_chunks,
     DEFAULT_HUMAN_IDLE_MS, TEXT_CHUNK_SIZE,
 };
+pub use idle::HumanIdleLedger;
+pub use scroll::scroll_notches;
 
 /// A structured helper refusal carrying a stable refusal code and optional
 /// extra payload fields (for example `sent` on `desktop-focus-moved`).

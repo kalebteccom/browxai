@@ -11,25 +11,25 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Threading::{
     CreateProcessW, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
 };
-use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree,
-    UIA_AutomationIdPropertyId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
-    UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    IUIAutomationTogglePattern, IUIAutomationValuePattern, UIA_ExpandCollapsePatternId,
+    UIA_InvokePatternId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
+    UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEINPUT, VIRTUAL_KEY,
+    GetKeyboardLayout, SendInput, VkKeyScanExW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+    VIRTUAL_KEY,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetForegroundWindow, GetSystemMetrics, IsIconic, PostMessageW,
-    SetForegroundWindow, ShowWindow, WindowFromPoint, GA_ROOT, SM_CXVIRTUALSCREEN,
+    GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, IsIconic,
+    PostMessageW, SetForegroundWindow, ShowWindow, WindowFromPoint, GA_ROOT, SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE,
 };
 
@@ -37,22 +37,23 @@ use browxai_desktop_core::fence::check_human_first;
 use browxai_desktop_core::{HelperError, HelperResult};
 use browxai_desktop_protocol::{
     DesktopApp, DesktopElementAction, DesktopElementPath, DesktopInputTarget, DesktopKeyChord,
-    DesktopMouseButton, DesktopPointerEvent, DesktopPointerKind, NativePoint, TextResult,
-    DESKTOP_ACTION_FAILED, DESKTOP_APP_HIGH_REACH, DESKTOP_APP_NOT_RUNNING, DESKTOP_KEY_INVALID,
+    DesktopModifier, DesktopMouseButton, DesktopPointerEvent, DesktopPointerKind, NativePoint,
+    TextResult, DESKTOP_ACTION_FAILED, DESKTOP_APP_HIGH_REACH, DESKTOP_APP_NOT_RUNNING,
     DESKTOP_WINDOW_NOT_FOUND, WINDOWS_APP_FOCUS_DENIED, WINDOWS_APP_UIA_ERROR,
 };
 
 use crate::identity::{display_name_from_path, format_hwnd, parse_hwnd};
 use crate::input::{
     check_not_password_field, configured_human_idle_ms, is_denied_launch_binary,
-    is_denied_system_surface, modifier_vk, normalize_canonical_windows_path, parse_launch_target,
-    point_in_rect, require_not_stopped, scroll_wheel_delta, to_sendinput_abs, type_text,
-    virtual_key_for, LaunchTarget, TypingHost,
+    is_denied_system_surface, is_extended_key, is_operator_stopped, let_go_if_refused, modifier_vk,
+    normalize_canonical_windows_path, own_input, parse_launch_target, plan_key, point_in_rect,
+    require_not_stopped, scroll_wheel_delta, to_sendinput_abs, type_text, KeyPlan, LaunchTarget,
+    TypingHost,
 };
 use crate::win32::{
     app_identity_for_pid, collect_top_level_hwnds, ensure_not_elevated, human_idle_ms,
-    last_input_tick, process_exe_basename, window_owner_identities, window_pid, window_rect,
-    ComGuard, HandleGuard,
+    last_input_tick, locate_uia_element, process_exe_basename, window_owner_identities, window_pid,
+    window_rect, ComGuard, HandleGuard,
 };
 
 fn to_wide_nul(s: &str) -> Vec<u16> {
@@ -109,12 +110,21 @@ fn require_input_fences(
     target: &DesktopInputTarget,
     point: Option<NativePoint>,
 ) -> HelperResult<HWND> {
+    input_fences(target, point, true)
+}
+
+/// `require_input_fences`, with the human-first pause only when `human_first`.
+fn input_fences(
+    target: &DesktopInputTarget,
+    point: Option<NativePoint>,
+    human_first: bool,
+) -> HelperResult<HWND> {
     require_not_stopped()?;
     let target_hwnd = parse_target_hwnd(target.pid, &target.window_id)?;
 
-    let pause_ms = configured_human_idle_ms();
-    let idle_ms = human_idle_ms()?;
-    check_human_first(idle_ms, pause_ms)?;
+    if human_first {
+        check_human_first(human_idle_ms()?, configured_human_idle_ms())?;
+    }
 
     // SAFETY: queries current foreground top-level HWND.
     let fg_hwnd = unsafe { GetForegroundWindow() };
@@ -194,79 +204,6 @@ fn ensure_focused_not_password(uia: &IUIAutomation) -> HelperResult<()> {
     ensure_element_not_password(&focused)
 }
 
-fn resolve_uia_element(
-    uia: &IUIAutomation,
-    hwnd: HWND,
-    path: &DesktopElementPath,
-) -> HelperResult<IUIAutomationElement> {
-    // SAFETY: obtains root UIA element for the verified target HWND.
-    let root = unsafe { uia.ElementFromHandle(hwnd) }.map_err(|e| {
-        HelperError::refused(
-            DESKTOP_WINDOW_NOT_FOUND,
-            format!("ElementFromHandle({}) failed: {e}", path.window_id),
-        )
-    })?;
-
-    if let Some(id) = path.identifier.as_deref().filter(|s| !s.is_empty()) {
-        let variant = VARIANT::from(id);
-        // SAFETY: creates a property condition on UIA_AutomationIdPropertyId and queries subtree.
-        if let Ok(cond) =
-            unsafe { uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, &variant) }
-        {
-            if let Ok(found) = unsafe { root.FindFirst(TreeScope_Subtree, &cond) } {
-                return Ok(found);
-            }
-        }
-    }
-
-    const MAX_INDEX_PATH_LEN: usize = 64;
-    const MAX_SIBLING_STEPS: usize = 2048;
-
-    if path.index_path.len() > MAX_INDEX_PATH_LEN {
-        return Err(HelperError::stale_element(format!(
-            "element index path depth {} exceeds safety cap {MAX_INDEX_PATH_LEN}.",
-            path.index_path.len()
-        )));
-    }
-
-    // Fallback: walk ControlViewWalker along `index_path`.
-    // SAFETY: obtains standard ControlViewWalker and walks child indices bounded by path length.
-    let walker = unsafe { uia.ControlViewWalker() }.map_err(|e| {
-        HelperError::refused(
-            WINDOWS_APP_UIA_ERROR,
-            format!("ControlViewWalker failed: {e}"),
-        )
-    })?;
-    let mut current = root;
-    let mut total_sibling_steps = 0usize;
-    for &idx in &path.index_path {
-        let mut child = unsafe { walker.GetFirstChildElement(&current) }.map_err(|_| {
-            HelperError::stale_element(format!(
-                "element index path {:?} no longer matches window '{}'.",
-                path.index_path, path.window_id
-            ))
-        })?;
-        let steps = idx as usize;
-        if steps > MAX_SIBLING_STEPS.saturating_sub(total_sibling_steps) {
-            return Err(HelperError::stale_element(format!(
-                "element index path {:?} exceeds sibling step cap {MAX_SIBLING_STEPS}.",
-                path.index_path
-            )));
-        }
-        total_sibling_steps += steps;
-        for _ in 0..steps {
-            child = unsafe { walker.GetNextSiblingElement(&child) }.map_err(|_| {
-                HelperError::stale_element(format!(
-                    "element index path {:?} out of range in window '{}'.",
-                    path.index_path, path.window_id
-                ))
-            })?;
-        }
-        current = child;
-    }
-    Ok(current)
-}
-
 pub fn perform_act(path: &DesktopElementPath, action: DesktopElementAction) -> HelperResult<()> {
     let target = DesktopInputTarget {
         pid: path.pid,
@@ -275,7 +212,9 @@ pub fn perform_act(path: &DesktopElementPath, action: DesktopElementAction) -> H
     let hwnd = require_input_fences(&target, None)?;
     let _com = ComGuard::init();
     let uia = create_uia()?;
-    let el = resolve_uia_element(&uia, hwnd, path)?;
+    let el = locate_uia_element(&uia, hwnd, path)?;
+    // Finding it can take seconds, so the checks run again right before the action.
+    require_input_fences(&target, None)?;
 
     // SAFETY: invokes the requested UI Automation control pattern on the resolved element.
     unsafe {
@@ -382,9 +321,10 @@ pub fn perform_set_value(path: &DesktopElementPath, text: &str) -> HelperResult<
     let hwnd = require_input_fences(&target, None)?;
     let _com = ComGuard::init();
     let uia = create_uia()?;
-    let el = resolve_uia_element(&uia, hwnd, path)?;
+    let el = locate_uia_element(&uia, hwnd, path)?;
     // Fail-closed G10 check BEFORE querying or calling ValuePattern::SetValue.
     ensure_element_not_password(&el)?;
+    require_input_fences(&target, None)?;
 
     // SAFETY: calls UIA ValuePattern::SetValue on a verified non-password element.
     unsafe {
@@ -406,13 +346,19 @@ pub fn perform_set_value(path: &DesktopElementPath, text: &str) -> HelperResult<
     }
 }
 
-/// Hands `inputs` to `SendInput` and returns how many it took.
+/// Hands `inputs` to `SendInput` and returns how many it took. Every send goes
+/// through here, so the input tick it leaves is known as the helper's.
 fn dispatch_inputs(inputs: &[INPUT]) -> usize {
     if inputs.is_empty() {
         return 0;
     }
+    let before = last_input_tick().ok().flatten();
     // SAFETY: `inputs` is a valid contiguous slice of Win32 `INPUT` structs.
-    unsafe { SendInput(inputs, size_of::<INPUT>() as i32) as usize }
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) as usize };
+    if sent > 0 {
+        own_input().record_send(before, last_input_tick().ok().flatten());
+    }
+    sent
 }
 
 fn incomplete_dispatch(sent: usize, total: usize) -> HelperError {
@@ -432,12 +378,7 @@ fn send_inputs(inputs: &[INPUT]) -> HelperResult<()> {
     Ok(())
 }
 
-fn mouse_input(
-    dx: i32,
-    dy: i32,
-    mouse_data: u32,
-    flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS,
-) -> INPUT {
+fn mouse_input(dx: i32, dy: i32, mouse_data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
@@ -454,17 +395,20 @@ fn mouse_input(
 }
 
 fn key_vk_input(vk: u16, key_up: bool) -> INPUT {
+    let mut flags = KEYBD_EVENT_FLAGS::default();
+    if key_up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    if is_extended_key(vk) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: VIRTUAL_KEY(vk),
                 wScan: 0,
-                dwFlags: if key_up {
-                    KEYEVENTF_KEYUP
-                } else {
-                    Default::default()
-                },
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -504,18 +448,39 @@ fn virtual_screen_abs(pt: NativePoint) -> (i32, i32) {
     to_sendinput_abs(pt.x, pt.y, vx, vy, vw, vh)
 }
 
+fn button_flags(button: DesktopMouseButton) -> (MOUSE_EVENT_FLAGS, MOUSE_EVENT_FLAGS) {
+    match button {
+        DesktopMouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        DesktopMouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        DesktopMouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    }
+}
+
+/// Let go of the button the helper holds where the pointer is, without moving it.
+/// Does nothing when the helper holds none.
+pub(crate) fn release_held_button() {
+    let held = own_input().held();
+    if let Some(button) = held {
+        let (_, up_flag) = button_flags(button);
+        if dispatch_inputs(&[mouse_input(0, 0, 0, up_flag)]) == 1 {
+            own_input().record_pointer(DesktopPointerKind::Up, button);
+        }
+    }
+}
+
 pub fn perform_pointer(
     target: &DesktopInputTarget,
     event: &DesktopPointerEvent,
 ) -> HelperResult<()> {
-    let _hwnd = require_input_fences(target, Some(event.at))?;
+    let releases_held = own_input().releases_held(event.kind, event.button);
+    let_go_if_refused(
+        input_fences(target, Some(event.at), !releases_held),
+        releases_held,
+        release_held_button,
+    )?;
     let (ax, ay) = virtual_screen_abs(event.at);
     let abs_move = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-    let (down_flag, up_flag) = match event.button {
-        DesktopMouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-        DesktopMouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-        DesktopMouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
-    };
+    let (down_flag, up_flag) = button_flags(event.button);
 
     let inputs = match event.kind {
         DesktopPointerKind::Move => vec![mouse_input(ax, ay, 0, abs_move)],
@@ -546,10 +511,15 @@ pub fn perform_pointer(
             DesktopPointerKind::Down | DesktopPointerKind::Click | DesktopPointerKind::DoubleClick
         ) {
             let release = [mouse_input(ax, ay, 0, abs_move | up_flag)];
-            // SAFETY: best-effort release of mouse button after partial SendInput failure.
-            let _ = unsafe { SendInput(&release, size_of::<INPUT>() as i32) };
+            // Best-effort release of the mouse button after a partial send.
+            dispatch_inputs(&release);
         }
         return Err(err);
+    }
+    own_input().record_pointer(event.kind, event.button);
+    // A Stop set while the press went out found no held button to let go of.
+    if is_operator_stopped() {
+        release_held_button();
     }
     Ok(())
 }
@@ -575,46 +545,62 @@ pub fn perform_scroll(
     send_inputs(&inputs)
 }
 
+/// The virtual key and shift state that give `unit` on the layout `hwnd` uses.
+fn layout_key(hwnd: HWND, unit: u16) -> Option<(u16, u8)> {
+    // SAFETY: reads the layout of the thread that owns `hwnd`, then looks one unit up in it.
+    let scan = unsafe {
+        let thread = GetWindowThreadProcessId(hwnd, None);
+        VkKeyScanExW(unit, GetKeyboardLayout(thread))
+    };
+    let [vk, state] = scan.to_le_bytes();
+    (scan != -1).then_some((u16::from(vk), state))
+}
+
 pub fn perform_keys(target: &DesktopInputTarget, chord: &DesktopKeyChord) -> HelperResult<()> {
-    let _hwnd = require_input_fences(target, None)?;
+    let hwnd = require_input_fences(target, None)?;
     let _com = ComGuard::init();
     let uia = create_uia()?;
     ensure_focused_not_password(&uia)?;
 
+    let plan = plan_key(&chord.key, &chord.modifiers, |unit| layout_key(hwnd, unit))?;
+    let mut modifiers = chord.modifiers.clone();
+    if let KeyPlan::Virtual {
+        add_shift: true, ..
+    } = plan
+    {
+        modifiers.push(DesktopModifier::Shift);
+    }
+
     let mut inputs = Vec::new();
     let mut releases = Vec::new();
-    for &m in &chord.modifiers {
+    for &m in &modifiers {
         let vk = modifier_vk(m);
         inputs.push(key_vk_input(vk, false));
         releases.push(key_vk_input(vk, true));
     }
 
-    if let Some(vk) = virtual_key_for(&chord.key) {
-        inputs.push(key_vk_input(vk, false));
-        inputs.push(key_vk_input(vk, true));
-        releases.push(key_vk_input(vk, true));
-    } else {
-        let units: Vec<u16> = chord.key.encode_utf16().collect();
-        if units.is_empty() || units.len() > 2 {
-            return Err(HelperError::refused(
-                DESKTOP_KEY_INVALID,
-                format!("unsupported key '{}' on Windows.", chord.key),
-            ));
+    match plan {
+        KeyPlan::Virtual { vk, .. } => {
+            inputs.push(key_vk_input(vk, false));
+            inputs.push(key_vk_input(vk, true));
+            releases.push(key_vk_input(vk, true));
         }
-        for unit in units {
-            inputs.push(key_unicode_input(unit, false));
-            inputs.push(key_unicode_input(unit, true));
-            releases.push(key_unicode_input(unit, true));
+        KeyPlan::Unicode(units) => {
+            for unit in units {
+                inputs.push(key_unicode_input(unit, false));
+                inputs.push(key_unicode_input(unit, true));
+                releases.push(key_unicode_input(unit, true));
+            }
         }
     }
 
-    for &m in chord.modifiers.iter().rev() {
+    for &m in modifiers.iter().rev() {
         inputs.push(key_vk_input(modifier_vk(m), true));
     }
     if let Err(err) = send_inputs(&inputs) {
         releases.reverse();
-        // SAFETY: best-effort key-up release in reverse order after partial SendInput failure.
-        let _ = unsafe { SendInput(&releases, size_of::<INPUT>() as i32) };
+        // Best-effort key-up release in reverse order after a partial send.
+        dispatch_inputs(&releases);
         return Err(err);
     }
     Ok(())
@@ -675,8 +661,8 @@ impl TypingHost for Win32Typing<'_> {
         }
         if dispatched % 2 == 1 {
             let release = [key_unicode_input(units[dispatched / 2], true)];
-            // SAFETY: best-effort key-up for the unit whose key-down went out alone.
-            let _ = unsafe { SendInput(&release, size_of::<INPUT>() as i32) };
+            // Best-effort key-up for the unit whose key-down went out alone.
+            dispatch_inputs(&release);
         }
         (
             dispatched.div_ceil(2),

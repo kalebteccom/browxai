@@ -73,7 +73,12 @@ public sealed partial class HealthPane : UserControl
                 LocalizedAppStrings.Render(_strings, "windows.settings.health.fallback-notice")));
         }
 
-        if (snapshot.HealthFindings.Count == 0 && !snapshot.IsFallbackRead)
+        if (HealthPaneModel.ShowsServiceStopped(snapshot.DaemonState.Status))
+        {
+            FindingsPanel.Children.Add(BuildServiceStoppedCard());
+        }
+
+        if (HealthPaneModel.ShowsAllClear(snapshot.HealthFindings.Count, snapshot.IsFallbackRead, snapshot.DaemonState.Status))
         {
             FindingsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(
                 null,
@@ -100,6 +105,38 @@ public sealed partial class HealthPane : UserControl
         _refreshing = false;
         _refreshButton.IsEnabled = !_busy;
         SettingsPaneHelpers.SetFeedback(FeedbackText, string.Empty, isWarningOrError: false);
+    }
+
+    /// <summary>
+    /// The shared service findings cover macOS only, so a stopped Windows service gets its own card.
+    /// </summary>
+    private Border BuildServiceStoppedCard()
+    {
+        var items = new List<UIElement>
+        {
+            new TextBlock
+            {
+                Text = LocalizedAppStrings.Render(_strings, "windows.settings.health.severity-blocking"),
+                Style = SettingsUiHelpers.ResolveStyle("CaptionTextBlockStyle"),
+                Foreground = SettingsUiHelpers.ResolveBrush("BrowxaiStatusStoppedBrush"),
+                TextWrapping = TextWrapping.Wrap,
+            },
+            new TextBlock
+            {
+                Text = LocalizedAppStrings.Render(_strings, "tray.status.stopped-subline"),
+                Style = SettingsUiHelpers.ResolveStyle("BodyTextBlockStyle"),
+                Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
+                TextWrapping = TextWrapping.Wrap,
+            },
+        };
+        if (BuildSafeFixButton(DoctorAppFixAction.ServiceStart) is { } startButton)
+        {
+            items.Add(startButton);
+        }
+        return SettingsPaneHelpers.MakeSectionCard(
+            LocalizedAppStrings.Render(_strings, "doctor.service.not-running.title"),
+            null,
+            items.ToArray());
     }
 
     private Border BuildFindingCard(DoctorFindingSpec finding)

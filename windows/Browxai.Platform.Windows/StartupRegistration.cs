@@ -269,6 +269,9 @@ public sealed class StartupRegistration
             writer.WriteElementString("StartWhenAvailable", ns, "false");
             writer.WriteElementString("Enabled", ns, "true");
             writer.WriteElementString("Hidden", ns, "false");
+            // Task Scheduler's own defaults stop a task after 72 hours and run it below normal priority.
+            writer.WriteElementString("ExecutionTimeLimit", ns, "PT0S");
+            writer.WriteElementString("Priority", ns, "5");
             writer.WriteEndElement();
 
             writer.WriteStartElement("Actions", ns);

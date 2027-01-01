@@ -40,7 +40,7 @@ function selectAllChords(platform: DesktopPlatform): DesktopKeyChord[] {
 const EDITABLE_ROLES: Readonly<Record<DesktopPlatform, ReadonlySet<string>>> = {
   macos: new Set(["AXTextField", "AXTextArea", "AXComboBox"]),
   windows: new Set(["Edit"]),
-  linux: new Set(["entry", "text"]),
+  linux: new Set(["entry", "text", "text box"]),
 };
 
 /** Terminals, and editors with a terminal inside, give Control+A their own

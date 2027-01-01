@@ -50,6 +50,18 @@ surface" covers.
 - Exported Playwright specs read a recorded `<NAME>` alias from the environment variable `NAME`. `browxai compile` refuses a flow that types one, as it does for `secret` inputs.
 - `end_recording` leaves out of the flow draft, and names in `warnings`, a step a flow file cannot hold: an action with no flow form such as `scroll`, or a target inside an iframe or a `contextRef`.
 - `ios-app`: `click`, `fill` and `press` refuse an element whose centre is off screen. `scroll({ by })` drags the distance asked for.
+- Native refs without a testID: on `android-app` and desktop engines a ref is stale when its control was renamed and refuses while several elements share its role and name, and on all native engines when an element with the same role and name came or went. Take a new `snapshot`.
+- Desktop refs whose identifier several elements share are told apart by role, name and position, and refuse with `stale-element` when that no longer fits.
+- `grant_permissions` without an `origin` covers the origin of the current page, as documented, and a new grant for an origin replaces the earlier one.
+- `canvas_capture` returns `no-canvas` when the given `ref` or `selector` names no canvas.
+- On an attached session `set_locale` and `seed_random` stay on the session's own tab and the popups it opens afterwards.
+- The descriptions of `set_locale` and `sw_intercept_fetch` say what each one covers: `set_locale` leaves `Accept-Language` as it is, and `sw_intercept_fetch` answers requests the page makes that no service worker answers.
+- Desktop `select` refuses more than one value.
+- `linux-app`: password fields of Qt and GTK 4 apps show as `<secure>` and refuse `fill` and typing. On X11 a click where another app's popup covers the target refuses, `scroll` sends one wheel notch per 120 px, and letters refuse while Caps Lock is on.
+- `windows-app`: a chord whose character the keyboard layout can't give without another modifier refuses with `desktop-key-invalid` and names the modifier.
+- Pipe and socket peers on Windows may hold a filtered token when browxai's own token is filtered too, as on an administrator account under UAC. Tokens with restricting SIDs are refused.
+- Codex and JSON client entries: `doctor --fix` keeps every other setting of the `browxai` entry.
+- The Browxai Windows app's logon task has no time limit. Turn Start at logon off and on once to update an existing task.
 
 ### Fixed
 
@@ -110,6 +122,20 @@ surface" covers.
 - `browxai chrome stop` gives Chrome up to 5 s to exit before it is killed.
 - `browxai runtime` reports a Codex client table that it cannot read.
 - `start_har` and `open_session({ har })` describe `urlFilter` as a glob, which is what it always was.
+- Desktop engines on Linux and Windows leave the helper's own input out of the human pause, so `drag`, chord sequences and click-then-type work with the pause on. `mouse_up` reaches the helper for a button the session holds. When a check refuses that release, the Linux and Windows helpers let the button go where the pointer is.
+- `linux-app` on Wayland waits for the desktop portal's consent dialog, and the answer to it does not count as use of the desktop. A refusal part way through typing says how much was typed.
+- `windows-app` works in physical pixels at any display scale, sends the character `press` names in its case, and returns the root with `truncated` for a slow window.
+- `find` on native engines returns hints that work as selectors, also for names with quotes or line breaks, and gives each of several equal elements its own box.
+- Desktop key chords accept `Control++` and `" "`.
+- `device_boot` fails at once when the emulator process fails. Multi-line typing on an Android phone checks the foreground app before each line. `grant_permissions` with `reset` covers only what the current app was granted.
+- `desktop_app_launch` uses the live allow and block lists.
+- CSS coverage names its style sheets on a page that was already loaded and on later runs. `perf_audit` reports layout thrashing and late fonts, and leaves a running `coverage_start` alone.
+- `class X extends Worker` keeps its methods, and binary worker messages are recorded as a type and size.
+- `ws_intercept` and `ws_unintercept` reach iframes that are already loaded. `shadow_trees` finds closed roots inside open ones. `device_requests` lists picker requests only. Parallel `heap_snapshot` calls on one session run one after the other.
+- Browxai for Windows: the service connects to the app for approvals through its helper and can reconnect; Start and Stop run one at a time; a file replacement that Windows stops half way is completed or undone; prompts follow the chosen language; Health shows a stopped service; a blocked app is never kept as the default; paths with a trailing separator, multi-line Codex arrays and shortcuts with accented names are read.
+- Browxai for Windows: a cancelled or failed seal signature leaves the saved settings readable.
+- Approval prompt text with an unpaired surrogate is sent with a replacement character.
+- Excalidraw plugin: `add_element` fills in the fields the app expects. Tldraw plugin: `delete_shape` reports a shape that is unknown or was not deleted.
 
 ### Security
 

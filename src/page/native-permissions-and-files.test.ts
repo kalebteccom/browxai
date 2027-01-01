@@ -211,6 +211,21 @@ describe("native runtime permissions policy and platform mappings", () => {
     );
   });
 
+  it("resets only what the app under test was granted", async () => {
+    const handle = makeHandle();
+    const src = buildAndroidPermissionSource(handle, { setRuntimePermission: async () => {} });
+    await src.apply({ action: "grant", permissions: ["camera"] });
+    handle.app = { appId: "com.acme.other" };
+    await src.apply({ action: "grant", permissions: ["microphone"] });
+    const reset = () => src.apply({ action: "reset", permissions: [] });
+    expect(await reset()).toMatchObject({
+      appId: "com.acme.other",
+      applied: ["android.permission.RECORD_AUDIO"],
+    });
+    handle.app = { appId: "com.acme.app" };
+    expect((await reset()).applied).toEqual(["android.permission.CAMERA"]);
+  });
+
   it("tracks granted Android emulator permissions for reset and refuses physical phones", async () => {
     const calls: Array<[string, string, string]> = [];
     const handle = makeHandle();

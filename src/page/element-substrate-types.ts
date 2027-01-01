@@ -64,7 +64,15 @@ export interface Rect {
  *  a substring match through `getByRole`. That divergence predates this port and
  *  is preserved, not fixed. */
 export type ElementQuery =
-  | { readonly kind: "ref"; readonly ref: string }
+  | {
+      readonly kind: "ref";
+      readonly ref: string;
+      /** Read only: the element that carries this ref in the latest tree, as `find`
+       *  needs it for a candidate it just minted. An action never sets it. Only the
+       *  Android and desktop engines read it, where a ref whose name several
+       *  elements share otherwise refuses. */
+      readonly shown?: boolean;
+    }
   | { readonly kind: "selector"; readonly selector: string; readonly contextRef?: string }
   | { readonly kind: "expression"; readonly expression: string };
 

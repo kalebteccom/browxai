@@ -196,10 +196,6 @@ export class CoverageTrackerState {
         allowTriggeredUpdates: false,
       }),
     );
-    // CSS rule usage. The styleSheetAdded events carry the URL + length mapping
-    // for styleSheetId; calling `CSS.getStyleSheetText` per id would be slow.
-    await enable("DOM");
-    await enable("CSS");
     const onAdded = (e: { header: CdpStyleSheetHeader }) => {
       const id = e?.header?.styleSheetId;
       if (!id) return;
@@ -222,6 +218,12 @@ export class CoverageTrackerState {
     cdp.on("CSS.styleSheetRemoved", onRemoved);
     this.onStyleSheetAdded = onAdded;
     this.onStyleSheetRemoved = onRemoved;
+    // CSS rule usage. The styleSheetAdded events carry the URL + length mapping
+    // for styleSheetId; calling `CSS.getStyleSheetText` per id would be slow.
+    // `CSS.enable` reports the sheets already on the page before it answers, so
+    // the listeners are on first.
+    await enable("DOM");
+    await enable("CSS");
     await pageAnswer(cdp.send("CSS.startRuleUsageTracking"));
   }
 
@@ -265,11 +267,12 @@ export class CoverageTrackerState {
   }
 
   private async stopInternal(cdp: CDPSession): Promise<void> {
-    try {
-      await teardownCall(cdp.send("Profiler.stopPreciseCoverage"));
-    } catch {
-      /* best-effort */
-    }
+    // `CSS.enable` reports only sheets it has not reported since the domain went
+    // on, so it goes off here and the next run gets every sheet again.
+    await Promise.allSettled([
+      teardownCall(cdp.send("CSS.disable")),
+      teardownCall(cdp.send("Profiler.stopPreciseCoverage")),
+    ]);
     if (this.onStyleSheetAdded) {
       try {
         cdp.off("CSS.styleSheetAdded", this.onStyleSheetAdded);

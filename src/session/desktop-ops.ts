@@ -52,6 +52,24 @@ export async function listDesktopApps(
   return { apps, notAllowed: running.length - apps.length };
 }
 
+/** Read the live policy again after the signer check or the prompt, which can take
+ *  seconds. A refusal stands, and a launch nobody was asked about (`silent`) needs
+ *  the same standing allow as before. */
+function assertLaunchStillAllowed(
+  handle: DesktopSessionHandle,
+  identity: string,
+  silent: boolean,
+): void {
+  const now = handle.guard.verdict("launch", identity);
+  if (now.kind === "refuse") throw refusalFrom(now.code, now.error, now.detail);
+  if (silent && now.kind !== "allow") {
+    throw new DesktopError(
+      DESKTOP_EXTRA_CODES.needsPerson,
+      `the standing allow for "${identity}" ended before the launch; a person must approve it.`,
+    );
+  }
+}
+
 /** Launch an app under the allowlist, the confirm hook and the launch limit. */
 export async function launchDesktopApp(
   handle: DesktopSessionHandle,
@@ -119,13 +137,8 @@ export async function launchDesktopApp(
         `desktop: launch: could not save "Always allow" for "${identity}"; this launch succeeded and the next one will ask again.`,
       );
     }
-    // Re-check live policy after awaiting the prompt so a live permaban
-    // arriving while the prompt was open still refuses fail-closed.
-    const postConfirm = handle.guard.verdict("launch", identity);
-    if (postConfirm.kind === "refuse") {
-      throw refusalFrom(postConfirm.code, postConfirm.error, postConfirm.detail);
-    }
   }
+  assertLaunchStillAllowed(handle, identity, verdict.kind === "allow");
   handle.guard.take("launch");
   // Recorded before the signer check below: a launch that fails it still
   // started a process this session owns.

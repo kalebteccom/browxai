@@ -388,10 +388,12 @@ private func requireNotSecureInput(pid: Int32) throws {
     }
 }
 
-private func findByIdentifier(_ root: AXUIElement, identifier: String) -> AXUIElement? {
+/// Search the window for `identifier`, up to the second element that has it.
+private func identifierRoute(_ root: AXUIElement, identifier: String) -> AxIdentifierRoute<AXUIElement> {
     var stack: [AXUIElement] = [root]
     var visited = 0
-    while !stack.isEmpty && visited < maxIdentifierResolveNodes {
+    var matches: [AXUIElement] = []
+    while !stack.isEmpty && matches.count < 2 && visited < maxIdentifierResolveNodes {
         let current = stack.removeLast()
         visited += 1
         AXUIElementSetMessagingTimeout(current, axMessagingTimeoutSeconds)
@@ -399,8 +401,11 @@ private func findByIdentifier(_ root: AXUIElement, identifier: String) -> AXUIEl
             current,
             attributes: [kAXIdentifierAttribute as String, kAXChildrenAttribute as String]
         )
-        if axString(attrs[kAXIdentifierAttribute as String]) == identifier {
-            return current
+        // An app can list one element under two parents.
+        if axString(attrs[kAXIdentifierAttribute as String]) == identifier,
+            !matches.contains(where: { CFEqual($0, current) })
+        {
+            matches.append(current)
         }
         if let children = attrs[kAXChildrenAttribute as String] as? [AXUIElement] {
             for child in children.reversed() {
@@ -408,7 +413,7 @@ private func findByIdentifier(_ root: AXUIElement, identifier: String) -> AXUIEl
             }
         }
     }
-    return nil
+    return axIdentifierRoute(matches: matches, searchedAll: stack.isEmpty)
 }
 
 /// The live tree for the path resolver: children enumerated exactly as the
@@ -442,14 +447,23 @@ private func resolveElement(path: WireElementPath) throws -> AXUIElement {
             message: "window '\(path.windowId)' was not found for pid \(path.pid)"
         )
     }
-    if let id = path.identifier, !id.isEmpty,
-        let byId = findByIdentifier(win.element, identifier: id)
-    {
-        return byId
+    var requiredIdentifier: String? = nil
+    if let id = path.identifier, !id.isEmpty {
+        switch identifierRoute(win.element, identifier: id) {
+        case .element(let only): return only
+        case .pathWithIdentifier: requiredIdentifier = id
+        case .path: break
+        }
     }
     let expect = path.role.map { AxPathExpectation(role: $0, label: path.label) }
     switch axResolvePath(LiveAxPathTree(), root: axReadNode(win.element), indexPath: path.indexPath, expect: expect) {
     case .found(let node, let reresolved):
+        if let id = requiredIdentifier, axString(node.attrs[kAXIdentifierAttribute as String]) != id {
+            throw HelperError(
+                code: "stale-element",
+                message: "the element at the snapshot's path in window '\(path.windowId)' no longer has its identifier."
+            )
+        }
         if reresolved {
             FileHandle.standardError.write(Data(
                 "browxai-desktop-helper: element path re-resolved by role and label at its last step\n".utf8))
@@ -858,7 +872,11 @@ func performText(target: WireInputTarget, text: String) throws -> WireTextSent {
     // check runs again: the operator Stop, the person's idle time, the frontmost
     // app and the session's key window (RFC 0016 section 5.2, G5, G8).
     while offset < units.count {
-        try requireNotSecureInput(pid: target.pid)
+        do {
+            try requireNotSecureInput(pid: target.pid)
+        } catch let err as HelperError {
+            throw err.afterSending(sent)
+        }
         do {
             try requireSafeToPost(target: target)
         } catch let err as HelperError where sent > 0 {
@@ -878,6 +896,7 @@ func performText(target: WireInputTarget, text: String) throws -> WireTextSent {
             let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
         else {
             throw HelperError(code: "desktop-action-failed", message: "could not construct CGEvent text event.")
+                .afterSending(sent)
         }
         down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
         up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)

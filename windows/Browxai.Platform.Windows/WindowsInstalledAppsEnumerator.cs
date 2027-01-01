@@ -198,6 +198,10 @@ public sealed class WindowsInstalledAppsEnumerator
                 timedOut = true;
                 truncated = true;
             }
+            if (msixScanned >= _maxMsixPackagesToScan)
+            {
+                truncated = true;
+            }
             foreach (var raw in msixApps)
             {
                 if (IsBudgetExpired(sw, ct, ref timedOut, ref truncated))
@@ -356,6 +360,11 @@ public sealed class WindowsInstalledAppsEnumerator
         {
             var localBaseOff = BinaryPrimitives.ReadUInt32LittleEndian(infoSlice.Slice(16, 4));
             var commonSuffixOff = BinaryPrimitives.ReadUInt32LittleEndian(infoSlice.Slice(24, 4));
+            if (HasNonAsciiString(infoSlice, localBaseOff) || HasNonAsciiString(infoSlice, commonSuffixOff))
+            {
+                // Written in the code page of the PC that made the shortcut: leave it to IShellLinkW.
+                return null;
+            }
             if (localBaseOff > 0 && localBaseOff < (uint)infoSlice.Length)
             {
                 basePath = ReadNullTerminatedAscii(infoSlice[(int)localBaseOff..]);
@@ -729,6 +738,17 @@ public sealed class WindowsInstalledAppsEnumerator
         {
             return false;
         }
+    }
+
+    private static bool HasNonAsciiString(ReadOnlySpan<byte> slice, uint offset)
+    {
+        if (offset == 0 || offset >= (uint)slice.Length)
+        {
+            return false;
+        }
+        var text = slice[(int)offset..];
+        var end = text.IndexOf((byte)0);
+        return !Ascii.IsValid(end < 0 ? text : text[..end]);
     }
 
     private static string? ReadNullTerminatedAscii(ReadOnlySpan<byte> slice)

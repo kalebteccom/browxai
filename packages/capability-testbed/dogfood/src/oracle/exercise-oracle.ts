@@ -1,6 +1,6 @@
 import { createConnection, type Socket } from "node:net";
 import { MANIFEST } from "../../../src/harness/manifest.js";
-import { buildContext, runExercise } from "../../../src/harness/driver.js";
+import { buildContext, callFailure, runExercise } from "../../../src/harness/driver.js";
 import type { BrowxaiResult, Client, ManifestRow } from "../../../src/harness/types.js";
 import type { DogfoodMission } from "../missions/schema.js";
 import type { OracleToolOutcome } from "../report/schema.js";
@@ -179,6 +179,42 @@ function manifestRow(tool: string): ManifestRow {
   return row;
 }
 
+async function withClient<T>(
+  socketPath: string,
+  timeoutMs: number,
+  run: (client: Client) => Promise<T>,
+): Promise<T> {
+  const client = await SocketMcpClient.connect(socketPath, timeoutMs);
+  try {
+    return await run(client);
+  } finally {
+    await client.close();
+  }
+}
+
+/** Open the session a mission prompt names, on the page it works on. */
+export async function openMissionSession(input: {
+  readonly socketPath: string;
+  readonly session: string;
+  readonly url: string;
+  readonly timeoutMs: number;
+}): Promise<void> {
+  await withClient(input.socketPath, input.timeoutMs, async (client) => {
+    const { session, url } = input;
+    const failure = callFailure(await client.open_session({ session, mode: "incognito" }));
+    if (failure !== undefined) throw new Error(`open_session failed: ${failure}`);
+    const blocked = callFailure(await client.callTool("navigate", { session, url }));
+    if (blocked !== undefined) throw new Error(`navigate failed: ${blocked}`);
+  });
+}
+
+/** Close every session on the server, the ones an agent opened itself included. */
+export async function closeAllSessions(socketPath: string, timeoutMs: number): Promise<void> {
+  await withClient(socketPath, timeoutMs, async (client) => {
+    await client.close_sessions({ all: true });
+  });
+}
+
 export async function runMissionOracle(input: {
   readonly mission: DogfoodMission;
   readonly runIndex: number;
@@ -195,12 +231,9 @@ export async function runMissionOracle(input: {
       let opened = false;
       try {
         const openResult = await client.open_session({ session, mode: "incognito" });
-        if (openResult.isError === true) {
-          results.push({
-            tool,
-            outcome: "error",
-            detail: `open_session failed: ${JSON.stringify(openResult.data ?? openResult.content)}`,
-          });
+        const failure = callFailure(openResult);
+        if (failure !== undefined) {
+          results.push({ tool, outcome: "error", detail: `open_session failed: ${failure}` });
           continue;
         }
         opened = true;

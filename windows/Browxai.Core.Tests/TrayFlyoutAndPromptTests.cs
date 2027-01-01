@@ -868,4 +868,28 @@ public sealed class TrayFlyoutAndPromptTests
         Assert.Equal(expectedOn, row.ToggleIsOn);
         Assert.False(row.ActionEnabled);
     }
+
+    [Fact]
+    public void PromptFlowReadsTheCatalogInUseForEachPromptAndNotice()
+    {
+        static AppStrings Catalog(string tag) => AppStrings.FromCatalogTable(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["prompt.button.deny"] = $"{tag}-deny",
+            ["prompt.abandon.cancelled"] = $"{tag}-cancelled",
+        });
+        var current = Catalog("one");
+        var flow = new OperatorPromptFlow(platform: DoctorFindingPlatform.Windows, stringsProvider: () => current);
+        var request = MakeWindowsDesktopRequest();
+
+        var first = Assert.Single(flow.Present(request));
+        Assert.Equal("one-deny", first.Content?.Buttons[0]);
+
+        current = Catalog("two");
+        var dismissed = flow.Dismissed(request.Id, OperatorAbandonCause.Cancelled);
+        Assert.Contains(dismissed, e => e.Kind == PromptUIEffectKind.Notice && e.Notice == "two-cancelled");
+        flow.AlertReturned(request.Id, new PromptReturn(PromptPress.Abandoned));
+
+        var second = Assert.Single(flow.Present(request));
+        Assert.Equal("two-deny", second.Content?.Buttons[0]);
+    }
 }

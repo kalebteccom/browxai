@@ -18,6 +18,7 @@ pub mod atspi;
 mod bus;
 pub mod capture;
 pub mod keysym;
+mod own_input;
 mod portal_slot;
 pub mod proc;
 pub mod wayland;
@@ -40,12 +41,17 @@ use browxai_desktop_protocol::{
 };
 
 use crate::atspi::AtSpiClient;
+use crate::own_input::OwnInput;
 use crate::portal_slot::PortalSlot;
 use crate::proc::{check_protected_pid, is_protected_linux_system_surface, os_version};
 use crate::wayland::{
     current_session_mode, LinuxSessionMode, WaylandPortalClient, ZbusPortalTransport,
 };
 use crate::x11::X11Client;
+
+/// How long after a portal call the compositor may still see its input: the portal
+/// answers before it passes the event on. X11 handles input before it answers.
+const PORTAL_INPUT_LAG_MS: f64 = 100.0;
 
 pub struct LinuxBackend {
     session_mode: LinuxSessionMode,
@@ -54,6 +60,7 @@ pub struct LinuxBackend {
     /// Also holds the operator Stop flag, which X11 calls read as well.
     wayland: PortalSlot<ZbusPortalTransport>,
     human_idle_pause_ms: u64,
+    own_input: OwnInput,
 }
 
 impl Default for LinuxBackend {
@@ -75,6 +82,7 @@ impl LinuxBackend {
             atspi: Mutex::new(None),
             wayland: PortalSlot::new(),
             human_idle_pause_ms,
+            own_input: OwnInput::new(),
         }
     }
 
@@ -85,8 +93,24 @@ impl LinuxBackend {
     /// Engage the operator Stop flag (G13), refusing further input on this helper.
     /// Never blocks behind an in-flight portal consent dialog. An open portal
     /// session is closed here, or by the call that is using it when that call ends.
+    /// A mouse button the helper holds is released.
     pub fn set_stopped(&self, stopped: bool) {
         self.wayland.set_stopped(stopped);
+        if stopped {
+            self.release_held_buttons();
+        }
+    }
+
+    /// Release what the helper still holds once Stop is set. On Wayland closing the
+    /// portal session does it.
+    fn release_held_buttons(&self) {
+        let held = self.own_input.take_held();
+        if held.is_empty() || self.is_wayland() {
+            return;
+        }
+        let _ = self.own_input.sending(0.0, || {
+            self.with_x11(|x| held.iter().try_for_each(|button| x.release_button(*button)))
+        });
     }
 
     fn ensure_not_stopped(&self) -> HelperResult<()> {
@@ -154,7 +178,9 @@ impl LinuxBackend {
     }
 
     fn ensure_wayland_session(&self) -> HelperResult<bool> {
-        let created = self.with_wayland_input(|w| w.ensure_session())?;
+        let created = self
+            .own_input
+            .consenting(|| self.with_wayland_input(|w| w.ensure_session()))?;
         self.ensure_not_stopped()?;
         Ok(created)
     }
@@ -196,22 +222,96 @@ impl LinuxBackend {
     fn enforce_human_and_foreground(&self, target: &DesktopInputTarget) -> HelperResult<()> {
         self.ensure_not_stopped()?;
         self.enforce_human_first()?;
+        self.enforce_foreground(target)
+    }
+
+    /// Every fence but the idle time. Also run alone in two cases: after a newly
+    /// negotiated Wayland portal session returns from its OS consent dialog, which can
+    /// block up to 60s and shift focus, so the operator's own Allow click does not trip
+    /// the pause; and for the release of a button the helper holds.
+    fn enforce_foreground(&self, target: &DesktopInputTarget) -> HelperResult<()> {
+        self.ensure_not_stopped()?;
         let fg = self.frontmost()?;
         self.enforce_not_protected_surface(target.pid, &fg)?;
         check_foreground(target, &fg)?;
         Ok(())
     }
 
-    /// Re-verify non-idle fences immediately after a newly negotiated Wayland
-    /// portal session returns from its OS consent dialog (which can block up to
-    /// 60s and shift focus). G8 human-idle is checked prior to opening the
-    /// dialog so the operator's own Allow click does not trip an idle pause.
-    fn recheck_post_consent_foreground(&self, target: &DesktopInputTarget) -> HelperResult<()> {
+    /// Send one input event or text chunk. The checks before it can take a while, so the
+    /// idle time is read once more right before: it refuses when `check_person` is set,
+    /// and otherwise only keeps the person's last event, which this input would hide.
+    fn send<T>(
+        &self,
+        check_person: bool,
+        on_wayland: impl FnOnce(&mut WaylandPortalClient<ZbusPortalTransport>) -> HelperResult<T>,
+        on_x11: impl FnOnce(&X11Client) -> HelperResult<T>,
+    ) -> HelperResult<T> {
+        if check_person {
+            self.enforce_human_first()?;
+        } else if self.human_idle_pause_ms > 0 {
+            let _ = self.human_idle_ms();
+        }
+        if self.is_wayland() {
+            self.own_input
+                .sending(PORTAL_INPUT_LAG_MS, || self.with_wayland_input(on_wayland))
+        } else {
+            self.own_input.sending(0.0, || self.with_x11(on_x11))
+        }
+    }
+
+    /// `pointer` behind every fence. `releasing` is set for a button the helper holds,
+    /// which is released also while the person is active.
+    fn fenced_pointer(
+        &self,
+        target: &DesktopInputTarget,
+        event: &DesktopPointerEvent,
+        releasing: bool,
+    ) -> HelperResult<()> {
+        if releasing {
+            self.enforce_foreground(target)?;
+        } else {
+            self.enforce_human_and_foreground(target)?;
+        }
+        let hit = self.hit_test(event.at)?;
+        check_hit_test(target, &hit)?;
+        let mut check_person = !releasing;
+        if self.is_wayland() && self.ensure_wayland_session()? {
+            self.enforce_foreground(target)?;
+            let hit = self.hit_test(event.at)?;
+            check_hit_test(target, &hit)?;
+            check_person = false;
+        }
+        self.send(
+            check_person,
+            |w| w.send_pointer(event),
+            |x| x.send_pointer(event),
+        )
+    }
+
+    /// Check focus and the person, then type one chunk. `sent` is what went out before.
+    fn type_chunk(
+        &self,
+        target: &DesktopInputTarget,
+        chunk: &str,
+        sent: usize,
+        check_person: bool,
+    ) -> HelperResult<(usize, HelperResult<()>)> {
         self.ensure_not_stopped()?;
         let fg = self.frontmost()?;
         self.enforce_not_protected_surface(target.pid, &fg)?;
-        check_foreground(target, &fg)?;
-        Ok(())
+        if let Err(err) = check_foreground(target, &fg) {
+            return Err(if sent == 0 {
+                err
+            } else {
+                HelperError::focus_moved(sent)
+            });
+        }
+        self.enforce_not_secure_focus(target)?;
+        self.send(
+            check_person,
+            |w| Ok(w.send_text_chunk(chunk)),
+            |x| Ok(x.send_text_chunk(chunk)),
+        )
     }
 
     fn enforce_not_secure_focus(&self, target: &DesktopInputTarget) -> HelperResult<()> {
@@ -336,58 +436,65 @@ impl DesktopBackend for LinuxBackend {
         target: &DesktopInputTarget,
         event: &DesktopPointerEvent,
     ) -> HelperResult<()> {
-        self.enforce_human_and_foreground(target)?;
-        let hit = self.hit_test(event.at)?;
-        check_hit_test(target, &hit)?;
-        if self.is_wayland() {
-            if self.ensure_wayland_session()? {
-                self.recheck_post_consent_foreground(target)?;
-                let hit = self.hit_test(event.at)?;
-                check_hit_test(target, &hit)?;
+        let releasing = self.own_input.releases_own_button(event);
+        match self.fenced_pointer(target, event, releasing) {
+            Ok(()) => {
+                self.own_input.sent_pointer(event);
+                if self.wayland.is_stopped() {
+                    // Stop came while this was sent, so it did not see the button.
+                    self.release_held_buttons();
+                }
+                Ok(())
             }
-            self.with_wayland_input(|w| w.send_pointer(event))
-        } else {
-            self.with_x11(|x| x.send_pointer(event))
+            Err(mut err) => {
+                // Left down, the button would turn the person's next move into a drag.
+                let button = event.button;
+                if releasing
+                    && self
+                        .send(
+                            false,
+                            |w| w.release_button(button),
+                            |x| x.release_button(button),
+                        )
+                        .is_ok()
+                {
+                    self.own_input.released(button);
+                    err.message
+                        .push_str(" The held mouse button was released where the pointer is.");
+                }
+                Err(err)
+            }
         }
     }
 
     fn keys(&self, target: &DesktopInputTarget, chord: &DesktopKeyChord) -> HelperResult<()> {
         self.enforce_human_and_foreground(target)?;
         self.enforce_not_secure_focus(target)?;
-        if self.is_wayland() {
-            if self.ensure_wayland_session()? {
-                self.recheck_post_consent_foreground(target)?;
-                self.enforce_not_secure_focus(target)?;
-            }
-            self.with_wayland_input(|w| w.send_keys(chord))
-        } else {
-            self.with_x11(|x| x.send_keys(chord))
+        let mut check_person = true;
+        if self.is_wayland() && self.ensure_wayland_session()? {
+            self.enforce_foreground(target)?;
+            self.enforce_not_secure_focus(target)?;
+            check_person = false;
         }
+        self.send(check_person, |w| w.send_keys(chord), |x| x.send_keys(chord))
     }
 
+    /// Every refusal part way carries how many UTF-16 code units were typed before it.
     fn text(&self, target: &DesktopInputTarget, text: &str) -> HelperResult<TextResult> {
         self.enforce_human_and_foreground(target)?;
         self.enforce_not_secure_focus(target)?;
+        let mut check_person = true;
         if self.is_wayland() && !text.is_empty() {
-            let _ = self.ensure_wayland_session()?;
+            check_person = !self.ensure_wayland_session()?;
         }
         let mut sent = 0usize;
         for chunk in split_text_chunks(text, TEXT_CHUNK_SIZE) {
-            self.ensure_not_stopped()?;
-            let fg = self.frontmost()?;
-            self.enforce_not_protected_surface(target.pid, &fg)?;
-            if check_foreground(target, &fg).is_err() {
-                if sent == 0 {
-                    check_foreground(target, &fg)?;
-                }
-                return Err(HelperError::focus_moved(sent));
-            }
-            self.enforce_not_secure_focus(target)?;
-            sent += if self.is_wayland() {
-                self.with_wayland_input(|w| w.send_text_chunk(chunk))?
-            } else {
-                self.with_x11(|x| x.send_text_chunk(chunk))?
-            };
+            let (typed, outcome) = self
+                .type_chunk(target, chunk, sent, check_person)
+                .map_err(|err| err.with_sent(sent))?;
+            sent += typed;
+            outcome.map_err(|err| err.with_sent(sent))?;
+            check_person = true;
         }
         Ok(TextResult { sent })
     }
@@ -402,16 +509,18 @@ impl DesktopBackend for LinuxBackend {
         self.enforce_human_and_foreground(target)?;
         let hit = self.hit_test(at)?;
         check_hit_test(target, &hit)?;
-        if self.is_wayland() {
-            if self.ensure_wayland_session()? {
-                self.recheck_post_consent_foreground(target)?;
-                let hit = self.hit_test(at)?;
-                check_hit_test(target, &hit)?;
-            }
-            self.with_wayland_input(|w| w.send_scroll(at, dx, dy))
-        } else {
-            self.with_x11(|x| x.send_scroll(at, dx, dy))
+        let mut check_person = true;
+        if self.is_wayland() && self.ensure_wayland_session()? {
+            self.enforce_foreground(target)?;
+            let hit = self.hit_test(at)?;
+            check_hit_test(target, &hit)?;
+            check_person = false;
         }
+        self.send(
+            check_person,
+            |w| w.send_scroll(at, dx, dy),
+            |x| x.send_scroll(at, dx, dy),
+        )
     }
 
     fn frontmost(&self) -> HelperResult<DesktopForeground> {
@@ -444,11 +553,13 @@ impl DesktopBackend for LinuxBackend {
     }
 
     fn human_idle_ms(&self) -> HelperResult<u64> {
-        if self.is_wayland() {
-            self.with_wayland(|w| w.human_idle_ms())
-        } else {
-            self.with_x11(|x| x.human_idle_ms())
-        }
+        self.own_input.person_idle_ms(|| {
+            if self.is_wayland() {
+                self.with_wayland(|w| w.human_idle_ms())
+            } else {
+                self.with_x11(|x| x.human_idle_ms())
+            }
+        })
     }
 }
 

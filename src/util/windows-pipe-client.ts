@@ -57,6 +57,9 @@ export const WINDOWS_PIPE_CLIENT_UNAVAILABLE =
   "refusing to connect to Windows named pipe without verified server SID client connector";
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
+/** How long the helper may stay after this side ended its writes. A named pipe has
+ *  no half-close, so the server cannot see that end and may never close. */
+export const PIPE_CLOSE_GRACE_MS = 2_000;
 const MAX_TIMER_MS = 0x7fff_ffff;
 
 function normalizeTimeoutMs(raw: number | undefined): number {
@@ -95,6 +98,8 @@ class VerifiedHelperPipeStream extends Duplex {
   readonly #cleanup: (() => void) | undefined;
   #ended = false;
   #cleaned = false;
+  #exited = false;
+  #graceTimer: NodeJS.Timeout | undefined;
 
   constructor(child: ChildProcess, cleanup?: () => void) {
     super();
@@ -121,8 +126,10 @@ class VerifiedHelperPipeStream extends Duplex {
     // A helper that dies mid-write also emits EPIPE on its stdin. The write callback
     // carries the error; with no listener the event would end this process.
     child.stdin?.on("error", () => undefined);
+    // Output the helper wrote before it exited can still be in the pipe, so the read
+    // side ends with stdout.
     child.on("exit", () => {
-      finishRead();
+      this.#exited = true;
       if (!this.writableEnded) this.end();
     });
     child.on("close", () => {
@@ -160,11 +167,19 @@ class VerifiedHelperPipeStream extends Duplex {
 
   override _final(callback: (error?: Error | null) => void): void {
     const stdin = this.#child.stdin;
-    if (stdin && !stdin.destroyed) stdin.end(() => callback());
-    else callback();
+    const flushed = (): void => {
+      if (!this.#exited && !this.destroyed) {
+        this.#graceTimer = setTimeout(() => this.destroy(), PIPE_CLOSE_GRACE_MS);
+        this.#graceTimer.unref?.();
+      }
+      callback();
+    };
+    if (stdin && !stdin.destroyed) stdin.end(flushed);
+    else flushed();
   }
 
   override _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
+    clearTimeout(this.#graceTimer);
     const onceCleanup = (): void => {
       if (this.#cleaned) return;
       this.#cleaned = true;

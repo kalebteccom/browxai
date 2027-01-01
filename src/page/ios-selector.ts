@@ -24,6 +24,7 @@
 
 import type { NativeNode } from "../engine/native-types.js";
 import { IOS_SECURE_VALUE, isSecureIosNode, roleForType } from "./ios-hierarchy.js";
+import { unquoteSelectorValue } from "./native-query.js";
 
 /** A predicate over one hierarchy node, plus the human-readable form of the
  *  query that built it — the refusal text names the latter. */
@@ -44,12 +45,16 @@ export class UnparseableSelectorError extends Error {
   }
 }
 
-const ATTRIBUTE = /^\[\s*([A-Za-z][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))\s*\]$/;
-const ROLE_WITH_NAME = /^role=([\w-]+)\[name=(?:"([^"]*)"|'([^']*)')\]$/;
+const ATTRIBUTE = /^\[\s*([A-Za-z][\w-]*)\s*=\s*(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\]\s]+))\s*\]$/;
+const ROLE_WITH_NAME = /^role=([\w-]+)\[name=(?:"((?:\\.|[^"\\])*)"|'([^']*)')\]$/;
 const ROLE_ONLY = /^role=([\w-]+)$/;
 
 /** Attribute names that all mean "the accessibility identifier". */
 const IDENTIFIER_ATTRS = new Set(["accessibilityidentifier", "identifier", "testid"]);
+
+function quotedValue(body: string | undefined): string | undefined {
+  return body === undefined ? undefined : unquoteSelectorValue(body);
+}
 
 export function parseNativeSelector(selector: string): NativeMatcher {
   const raw = selector.trim();
@@ -61,7 +66,7 @@ export function parseNativeSelector(selector: string): NativeMatcher {
   if (attribute) {
     return attributeMatcher(
       attribute[1]!.toLowerCase(),
-      attribute[2] ?? attribute[3] ?? attribute[4] ?? "",
+      quotedValue(attribute[2]) ?? attribute[3] ?? attribute[4] ?? "",
       raw,
       selector,
     );
@@ -70,7 +75,7 @@ export function parseNativeSelector(selector: string): NativeMatcher {
   const roleName = ROLE_WITH_NAME.exec(raw);
   if (roleName) {
     const role = roleName[1]!;
-    const name = roleName[2] ?? roleName[3] ?? "";
+    const name = quotedValue(roleName[2]) ?? roleName[3] ?? "";
     return {
       describe: raw,
       matches: (n) => roleForType(n.type) === role && n.label === name,

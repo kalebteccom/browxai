@@ -140,8 +140,8 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             alwaysAllowOfferEnabled: false,
             highReachAlwaysAllowEnabled: OperatorPromptModel.DesktopHighReachAlwaysAllowEnabled,
             asyncDesktopFacts: true,
-            strings: _strings,
-            alwaysAllowOfferEnabledProvider: EvaluateAlwaysAllowOfferEnabled);
+            alwaysAllowOfferEnabledProvider: EvaluateAlwaysAllowOfferEnabled,
+            stringsProvider: () => _strings);
 
         _supervisor = new DaemonSupervisor(
             BuildSupervisorConfig(),
@@ -567,7 +567,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
 
     private async Task<bool> StartDaemonActionAsync()
     {
-        if (_supervisor is null)
+        if (_supervisor is not { } supervisor)
         {
             return false;
         }
@@ -579,12 +579,16 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             RefreshTrayUi();
         });
 
-        var outcome = await ClearPendingOnFaultAsync(_supervisor.StartDaemonAsync()).ConfigureAwait(false);
+        var outcome = await ClearPendingOnFaultAsync(supervisor.StartDaemonAsync()).ConfigureAwait(false);
         EnqueueUi(() =>
         {
-            _pendingAction = null;
-            _daemonState = outcome.RuntimeState;
-            _liveSealStoreHealth = _supervisor.LastSealStoreHealth;
+            if (_pendingAction == TrayPendingAction.StartDaemon)
+            {
+                _pendingAction = null;
+            }
+            // A stop can finish before this update runs, so show the state the service has now.
+            _daemonState = supervisor.DaemonState;
+            _liveSealStoreHealth = supervisor.LastSealStoreHealth;
             _sealKeyStrength = outcome.EffectiveRecord?.SettingsFile.SealKeyStrength?.RawValue();
             _sealFailureCode = outcome.EffectiveRecord?.SettingsFile.SealFailureCode;
             if (outcome.Ok)
@@ -592,11 +596,11 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
                 // Restarted daemon loads fresh verified lists from disk/TPM; clear any prior stale pending lists.
                 _desktopListsSyncTracker.Clear();
                 RefreshSettingsWriter();
-                BindOperatorPipeServer(_supervisor.OperatorServer);
+                BindOperatorPipeServer(supervisor.OperatorServer);
                 _feedback = null;
                 _settingsBridge?.NotifyDesktopListsOutOfSyncChanged(DesktopListsOutOfSync);
             }
-            else
+            else if (outcome.ErrorCode != DaemonSupervisor.StartCancelledCode)
             {
                 _feedback = new TrayActionFeedback(
                     LocalizedAppStrings.Render(_strings, "tray.feedback.service-start-failed"));
@@ -631,6 +635,11 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         {
             _pendingAction = null;
             _daemonState = _supervisor.DaemonState;
+            if (_supervisor.OperatorServer is null)
+            {
+                // A start that finished during the stop can have bound its server again.
+                UnbindOperatorPipeServer();
+            }
             RefreshTrayUi();
         });
     }
@@ -645,8 +654,10 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         EnqueueUi(() =>
         {
             _helperState = outcome.HelperState;
-            _feedback = new TrayActionFeedback(
-                LocalizedAppStrings.Render(_strings, "tray.feedback.helper-stopped"));
+            _feedback = outcome.Stopped
+                ? new TrayActionFeedback(
+                    LocalizedAppStrings.Render(_strings, "tray.feedback.helper-stopped"))
+                : null;
             RefreshTrayUi();
         });
     }
@@ -1343,6 +1354,7 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
         var normalized = string.Equals(languageCode, "es", StringComparison.OrdinalIgnoreCase) ? "es" : "en";
         _languageCode = normalized;
         _strings = LocalizedAppStrings.CreateForLanguage(normalized);
+        _flyoutWindow?.SetStrings(_strings);
         _wizardBridge?.NotifyLanguageChanged();
         RefreshTrayUi();
     }

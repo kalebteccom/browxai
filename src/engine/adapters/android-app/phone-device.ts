@@ -140,7 +140,9 @@ export class AndroidPhoneDevice extends AndroidDevice implements NativeAppGuard 
   }
 
   override async typeText(value: string): Promise<void> {
-    await this.runInput(() => typePhoneTextLines(this.phoneIo, this.serial, value));
+    await this.runInput(() =>
+      typePhoneTextLines(this.phoneIo, this.serial, value, () => this.assertForeground()),
+    );
   }
 
   /** Refuse an action needing `count` inputs before the first one is spent. */

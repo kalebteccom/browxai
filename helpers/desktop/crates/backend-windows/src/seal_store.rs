@@ -1152,6 +1152,49 @@ pub fn reset_seal_store_key_family_with_ops(
     }
 }
 
+/// Both files of one seal generation, signed and encoded, before either is written.
+pub struct SignedSealPair {
+    pub mirror_bytes: Vec<u8>,
+    pub envelope_bytes: Vec<u8>,
+    pub envelope: SealKeyStoreEnvelope,
+}
+
+/// The steps of writing one seal generation, for [`commit_seal_files`].
+pub trait SealCommitOps {
+    /// Sign and encode both records. Writes nothing.
+    fn sign_pair(&mut self) -> Result<SignedSealPair, SealStoreError>;
+    fn write_mirror(&mut self, bytes: &[u8]) -> Result<(), SealStoreError>;
+    /// False only when the mirror on disk is absent or known to be of another
+    /// generation. A replace can succeed and its read-back check still fail.
+    fn mirror_may_name_new_key(&mut self) -> bool;
+    fn write_envelope(&mut self, bytes: &[u8]) -> Result<(), SealStoreError>;
+    /// Delete the auth key created for this generation, and no other.
+    fn delete_new_key(&mut self);
+}
+
+/// Sign both records, then write the mirror and the envelope. A failure that
+/// leaves no file naming the new auth key deletes it: a key newer than the stored
+/// envelope makes every read of that envelope fail as stale.
+pub fn commit_seal_files(
+    ops: &mut impl SealCommitOps,
+) -> Result<SealKeyStoreEnvelope, SealStoreError> {
+    let signed = match ops.sign_pair() {
+        Ok(signed) => signed,
+        Err(err) => {
+            ops.delete_new_key();
+            return Err(err);
+        }
+    };
+    if let Err(err) = ops.write_mirror(&signed.mirror_bytes) {
+        if !ops.mirror_may_name_new_key() {
+            ops.delete_new_key();
+        }
+        return Err(err);
+    }
+    ops.write_envelope(&signed.envelope_bytes)?;
+    Ok(signed.envelope)
+}
+
 /// Sensitive key buffer that volatile-zeroizes its bytes on drop.
 pub struct ZeroizingKey(Vec<u8>);
 
@@ -1696,19 +1739,20 @@ pub mod win32_seal {
         canonical_seal_envelope_transcript, classify_key_acl_posture_from_key_dacl,
         classify_ncrypt_sign_error, classify_ncrypt_verify_error, classify_tpm_key_algorithm,
         classify_tpm_key_algorithm_from_blob, classify_ui_policy_get_error, cng_auth_key_name,
-        cng_wrap_key_name, compute_dpapi_recovery_generation, compute_key_check_value,
-        compute_next_generation, constant_time_eq, decode_cng_wrapped_payload,
-        encode_cng_wrapped_payload, is_tpm_absent_hresult, is_valid_package_sid,
-        parse_cng_auth_key_generation, partition_verified_and_unverified_permabans,
-        permaban_mirror_path, plausible_generation, reset_seal_store_key_family_with_ops,
-        seal_store_mutex_name, select_auth_key_algorithm, select_wrap_key_bit_length,
-        sorted_union_permabans, validate_transcript_digest_for_algorithm, validate_write_policy,
-        zeroize_bytes, KeyAclPosture, PackageIdentityInfo, PermabanMirrorRecord, ResetTpmProbe,
-        SealAuthAlgorithm, SealKeyStoreEnvelope, SealKeyStrength, SealResetFailure, SealResetOps,
+        cng_wrap_key_name, commit_seal_files, compute_dpapi_recovery_generation,
+        compute_key_check_value, compute_next_generation, constant_time_eq,
+        decode_cng_wrapped_payload, encode_cng_wrapped_payload, is_tpm_absent_hresult,
+        is_valid_package_sid, parse_cng_auth_key_generation,
+        partition_verified_and_unverified_permabans, permaban_mirror_path, plausible_generation,
+        reset_seal_store_key_family_with_ops, seal_store_mutex_name, select_auth_key_algorithm,
+        select_wrap_key_bit_length, sorted_union_permabans,
+        validate_transcript_digest_for_algorithm, validate_write_policy, zeroize_bytes,
+        KeyAclPosture, PackageIdentityInfo, PermabanMirrorRecord, ResetTpmProbe, SealAuthAlgorithm,
+        SealCommitOps, SealKeyStoreEnvelope, SealKeyStrength, SealResetFailure, SealResetOps,
         SealResetOutcome, SealStoreError, SealStoreReadWithMirror, SealStoreWriteOutcome,
-        UserPresencePolicy, ZeroizingKey, CNG_TPM_PROVIDER_NAME, MAX_PLAUSIBLE_GENERATION,
-        MAX_SEAL_STORE_BYTES, MAX_TPM_KEY_ENUM_COUNT, PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES,
-        SEAL_STORE_ENVELOPE_VERSION,
+        SignedSealPair, UserPresencePolicy, ZeroizingKey, CNG_TPM_PROVIDER_NAME,
+        MAX_PLAUSIBLE_GENERATION, MAX_SEAL_STORE_BYTES, MAX_TPM_KEY_ENUM_COUNT,
+        PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES, SEAL_STORE_ENVELOPE_VERSION,
     };
 
     /// Distinguished outcome of probing the hardware TPM CNG provider so writes
@@ -3341,16 +3385,126 @@ pub mod win32_seal {
         Failed(SealStoreError),
     }
 
+    /// One TPM write: the files of `generation` and the auth key made for it.
+    struct TpmSealCommit<'a> {
+        prov: &'a ProvGuard,
+        path: &'a Path,
+        owner_sid: &'a str,
+        pinned_cng_base_name: &'a str,
+        generation: u64,
+        key_bytes: &'a [u8],
+        key_check_value: String,
+        permaban: Vec<String>,
+        wrap_key: &'a KeyGuard,
+        /// Created by this write. `None` once it is deleted.
+        auth_key: Option<KeyGuard>,
+        auth_alg: SealAuthAlgorithm,
+        user_presence: UserPresencePolicy,
+    }
+
+    impl SealCommitOps for TpmSealCommit<'_> {
+        fn sign_pair(&mut self) -> Result<SignedSealPair, SealStoreError> {
+            let auth_key = self
+                .auth_key
+                .as_ref()
+                .ok_or(SealStoreError::ProviderUnavailable)?;
+            let base = self.pinned_cng_base_name;
+            let sign = |transcript: &[u8]| {
+                let digest = self.auth_alg.hash_message(transcript);
+                sign_digest_with_tpm_key(auth_key.0, self.auth_alg, &digest, self.user_presence)
+                    .map(|sig| BASE64.encode(sig))
+            };
+
+            // Bind generation + auth public-key SHA-256 hash + seal key inside `<base>.wrap`.
+            let auth_pubhash = export_public_key_sha256(auth_key.0, self.auth_alg)?;
+            let wrapped_payload =
+                encode_cng_wrapped_payload(self.generation, &auth_pubhash, self.key_bytes)?;
+            let wrapped = cng_ksp_wrap_with_key(self.wrap_key.0, wrapped_payload.as_bytes())?;
+
+            let mut mirror = PermabanMirrorRecord {
+                version: PERMABAN_MIRROR_VERSION,
+                generation: self.generation,
+                last_good_permaban: self.permaban.clone(),
+                cng_key_name: Some(base.to_string()),
+                auth_key_algorithm: Some(self.auth_alg),
+                auth_pubkey_sha256_b64: Some(BASE64.encode(auth_pubhash)),
+                mirror_signature_b64: None,
+            };
+            mirror.mirror_signature_b64 = Some(sign(&canonical_permaban_mirror_transcript(
+                &mirror,
+                Some(base),
+            ))?);
+
+            let mut envelope = SealKeyStoreEnvelope {
+                version: SEAL_STORE_ENVELOPE_VERSION,
+                wrapping_mode: SealKeyStrength::CngKsp,
+                generation: self.generation,
+                key_check_value: self.key_check_value.clone(),
+                last_good_permaban: self.permaban.clone(),
+                wrapped_key_b64: BASE64.encode(&wrapped),
+                cng_key_name: Some(base.to_string()),
+                auth_key_algorithm: Some(self.auth_alg),
+                envelope_signature_b64: None,
+                user_presence_policy: self.user_presence,
+            };
+            envelope.envelope_signature_b64 = Some(sign(&canonical_seal_envelope_transcript(
+                &envelope,
+                Some(base),
+            ))?);
+
+            Ok(SignedSealPair {
+                mirror_bytes: seal_file_bytes(&mirror)?,
+                envelope_bytes: seal_file_bytes(&envelope)?,
+                envelope,
+            })
+        }
+
+        fn write_mirror(&mut self, bytes: &[u8]) -> Result<(), SealStoreError> {
+            write_private_file_atomic(&permaban_mirror_path(self.path), bytes, self.owner_sid)
+                .map_err(|_| SealStoreError::UntrustedSealStore)
+        }
+
+        fn mirror_may_name_new_key(&mut self) -> bool {
+            let mirror_path = permaban_mirror_path(self.path);
+            if matches!(fs::symlink_metadata(&mirror_path), Err(err) if err.kind() == ErrorKind::NotFound)
+            {
+                return false;
+            }
+            read_private_file_bounded_no_reparse(&mirror_path, self.owner_sid)
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<PermabanMirrorRecord>(&raw).ok())
+                .is_none_or(|record| record.generation == self.generation)
+        }
+
+        fn write_envelope(&mut self, bytes: &[u8]) -> Result<(), SealStoreError> {
+            write_private_file_atomic(self.path, bytes, self.owner_sid)
+                .map_err(|_| SealStoreError::UntrustedSealStore)
+        }
+
+        fn delete_new_key(&mut self) {
+            // Close this process's handle first, then delete by name.
+            if self.auth_key.take().is_some() {
+                let name = cng_auth_key_name(self.pinned_cng_base_name, self.generation);
+                let _ = delete_tpm_key_in_prov(self.prov, &name);
+            }
+        }
+    }
+
+    fn seal_file_bytes<T: serde::Serialize>(record: &T) -> Result<Vec<u8>, SealStoreError> {
+        let bytes = serde_json::to_vec_pretty(record).map_err(|_| SealStoreError::CorruptRecord)?;
+        if bytes.len() > MAX_SEAL_STORE_BYTES {
+            return Err(SealStoreError::CorruptRecord);
+        }
+        Ok(bytes)
+    }
+
     fn write_permaban_mirror_record(
         seal_store_path: &Path,
         owner_sid: &str,
         record: &PermabanMirrorRecord,
     ) -> Result<(), SealStoreError> {
         let mirror_path = permaban_mirror_path(seal_store_path);
-        let bytes = serde_json::to_vec_pretty(record).map_err(|_| SealStoreError::CorruptRecord)?;
-        if bytes.len() > MAX_SEAL_STORE_BYTES {
-            return Err(SealStoreError::CorruptRecord);
-        }
+        let bytes = seal_file_bytes(record)?;
         write_private_file_atomic(&mirror_path, &bytes, owner_sid)
             .map_err(|_| SealStoreError::UntrustedSealStore)
     }
@@ -3562,6 +3716,9 @@ pub mod win32_seal {
     ///   (refuses silent ban reset).
     /// - Missing, truncated, emptied, tampered, or downgraded mirror alongside an
     ///   existing seal file fails closed instead of dropping bans.
+    /// - Both records are signed before either file is written. A failure before the
+    ///   first file is in place deletes the auth key made for this write, so the
+    ///   stored generation stays readable.
     /// - When TPM is available OR probing fails with a transient error
     ///   (including `NTE_DEVICE_NOT_READY` / `TPM_E_PCP_DEVICE_NOT_READY`),
     ///   NEVER falls back to DPAPI.
@@ -3654,56 +3811,20 @@ pub mod win32_seal {
                 let (auth_key, auth_alg, effective_up) =
                     create_tpm_auth_key(&prov, &auth_name, user_presence, Some(owner_sid))?;
 
-                // Bind generation + auth public-key SHA-256 hash + seal key inside `<base>.wrap`.
-                let auth_pubhash = export_public_key_sha256(auth_key.0, auth_alg)?;
-                let wrapped_payload =
-                    encode_cng_wrapped_payload(generation, &auth_pubhash, key_bytes)?;
-                let wrapped = cng_ksp_wrap_with_key(wrap_key.0, wrapped_payload.as_bytes())?;
-
-                // Sign and atomically persist the generation-bound permaban mirror FIRST.
-                let mut mirror = PermabanMirrorRecord {
-                    version: PERMABAN_MIRROR_VERSION,
+                let envelope = commit_seal_files(&mut TpmSealCommit {
+                    prov: &prov,
+                    path,
+                    owner_sid,
+                    pinned_cng_base_name,
                     generation,
-                    last_good_permaban: merged_permaban.clone(),
-                    cng_key_name: Some(pinned_cng_base_name.to_string()),
-                    auth_key_algorithm: Some(auth_alg),
-                    auth_pubkey_sha256_b64: Some(BASE64.encode(auth_pubhash)),
-                    mirror_signature_b64: None,
-                };
-                let mirror_transcript =
-                    canonical_permaban_mirror_transcript(&mirror, Some(pinned_cng_base_name));
-                let mirror_digest = auth_alg.hash_message(&mirror_transcript);
-                let mirror_sig =
-                    sign_digest_with_tpm_key(auth_key.0, auth_alg, &mirror_digest, effective_up)?;
-                mirror.mirror_signature_b64 = Some(BASE64.encode(&mirror_sig));
-                write_permaban_mirror_record(path, owner_sid, &mirror)?;
-
-                let mut envelope = SealKeyStoreEnvelope {
-                    version: SEAL_STORE_ENVELOPE_VERSION,
-                    wrapping_mode: SealKeyStrength::CngKsp,
-                    generation,
+                    key_bytes,
                     key_check_value: kcv,
-                    last_good_permaban: merged_permaban,
-                    wrapped_key_b64: BASE64.encode(&wrapped),
-                    cng_key_name: Some(pinned_cng_base_name.to_string()),
-                    auth_key_algorithm: Some(auth_alg),
-                    envelope_signature_b64: None,
-                    user_presence_policy: effective_up,
-                };
-
-                let transcript =
-                    canonical_seal_envelope_transcript(&envelope, Some(pinned_cng_base_name));
-                let digest = auth_alg.hash_message(&transcript);
-                let sig = sign_digest_with_tpm_key(auth_key.0, auth_alg, &digest, effective_up)?;
-                envelope.envelope_signature_b64 = Some(BASE64.encode(&sig));
-
-                let bytes = serde_json::to_vec_pretty(&envelope)
-                    .map_err(|_| SealStoreError::CorruptRecord)?;
-                if bytes.len() > MAX_SEAL_STORE_BYTES {
-                    return Err(SealStoreError::CorruptRecord);
-                }
-                write_private_file_atomic(path, &bytes, owner_sid)
-                    .map_err(|_| SealStoreError::UntrustedSealStore)?;
+                    permaban: merged_permaban,
+                    wrap_key: &wrap_key,
+                    auth_key: Some(auth_key),
+                    auth_alg,
+                    user_presence: effective_up,
+                })?;
 
                 // Retry deleting EVERY superseded `<base>.auth.g<k>` with `k < generation`
                 // (including any previously left-behind keys), surfacing any failure as a
@@ -3771,11 +3892,7 @@ pub mod win32_seal {
                     envelope_signature_b64: None,
                     user_presence_policy: UserPresencePolicy::None,
                 };
-                let bytes = serde_json::to_vec_pretty(&envelope)
-                    .map_err(|_| SealStoreError::CorruptRecord)?;
-                if bytes.len() > MAX_SEAL_STORE_BYTES {
-                    return Err(SealStoreError::CorruptRecord);
-                }
+                let bytes = seal_file_bytes(&envelope)?;
                 write_private_file_atomic(path, &bytes, owner_sid)
                     .map_err(|_| SealStoreError::UntrustedSealStore)?;
                 Ok(SealStoreWriteOutcome {
@@ -4024,6 +4141,82 @@ mod tests {
         let kcv = compute_key_check_value(&sample_key()).expect("kcv");
         assert_eq!(kcv, "b7gGU/j1HvS1YyqaxvFNzMMsDjkurKt+CsQDCjIbelc=");
         assert!(verify_key_check_value(&sample_key(), &kcv).is_ok());
+    }
+
+    /// A store at generation 1 while generation 2 is written. `fail_at` names the
+    /// step that fails; `mirror_lands` says a failing mirror write still replaced it.
+    struct FakeCommit {
+        fail_at: &'static str,
+        mirror_lands: bool,
+        newest_key: u64,
+        mirror: u64,
+        envelope: u64,
+    }
+
+    impl FakeCommit {
+        fn step(&self, name: &str) -> Result<(), SealStoreError> {
+            if self.fail_at == name {
+                return Err(SealStoreError::UserPresenceRequired);
+            }
+            Ok(())
+        }
+    }
+
+    impl SealCommitOps for FakeCommit {
+        fn sign_pair(&mut self) -> Result<SignedSealPair, SealStoreError> {
+            self.step("sign")?;
+            Ok(SignedSealPair {
+                mirror_bytes: Vec::new(),
+                envelope_bytes: Vec::new(),
+                envelope: sample_envelope(2, SealKeyStrength::CngKsp),
+            })
+        }
+        fn write_mirror(&mut self, _: &[u8]) -> Result<(), SealStoreError> {
+            let outcome = self.step("mirror");
+            if outcome.is_ok() || self.mirror_lands {
+                self.mirror = 2;
+            }
+            outcome
+        }
+        fn mirror_may_name_new_key(&mut self) -> bool {
+            self.mirror == 2
+        }
+        fn write_envelope(&mut self, _: &[u8]) -> Result<(), SealStoreError> {
+            self.step("envelope")?;
+            self.envelope = 2;
+            Ok(())
+        }
+        fn delete_new_key(&mut self) {
+            self.newest_key = 1;
+        }
+    }
+
+    #[test]
+    fn a_failed_seal_write_deletes_its_key_only_when_no_file_names_it() {
+        // (failing step, a failing mirror write lands, key, mirror, envelope)
+        let cases = [
+            ("sign", false, 1, 1, 1),
+            ("mirror", false, 1, 1, 1),
+            ("mirror", true, 2, 2, 1),
+            ("envelope", false, 2, 2, 1),
+            ("nothing", false, 2, 2, 2),
+        ];
+        for (fail_at, mirror_lands, key, mirror, envelope) in cases {
+            let mut store = FakeCommit {
+                fail_at,
+                mirror_lands,
+                newest_key: 2,
+                mirror: 1,
+                envelope: 1,
+            };
+            let outcome = commit_seal_files(&mut store);
+            assert_eq!(outcome.is_ok(), fail_at == "nothing", "{fail_at}");
+            assert_eq!(
+                (store.newest_key, store.mirror, store.envelope),
+                (key, mirror, envelope),
+                "{fail_at} {mirror_lands}"
+            );
+        }
     }
 
     #[test]

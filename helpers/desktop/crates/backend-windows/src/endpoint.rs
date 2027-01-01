@@ -567,6 +567,7 @@ pub mod win32_fs {
             expected_sid,
             expected_session: self_sec.session_id,
             min_integrity_rid: self_sec.integrity_rid.max(SECURITY_MANDATORY_MEDIUM_RID),
+            own_has_restrictions: self_sec.has_restrictions,
             expected_pid: Some(record.pid),
             expected_creation_time_100ns: Some(wanted_start),
         };

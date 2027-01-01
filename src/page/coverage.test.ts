@@ -297,3 +297,36 @@ describe("CoverageTrackerState: bounded map & report caps", () => {
     expect(out).not.toContain(SECRET.slice(0, 4));
   });
 });
+
+describe("CoverageTrackerState over stylesheets the page already has", () => {
+  it("names them in every run, since each run turns the CSS domain on again", async () => {
+    let cssOn = false;
+    const cdp = Object.assign(new EventEmitter(), {
+      // As Chromium: turning the domain on reports the sheets before it answers,
+      // and a second enable reports nothing.
+      send: async (method: string) => {
+        if (method === "CSS.enable" && !cssOn) {
+          cssOn = true;
+          cdp.emit("CSS.styleSheetAdded", {
+            header: { styleSheetId: "s1", sourceURL: "https://a.test/app.css", length: 400 },
+          });
+        }
+        if (method === "CSS.disable") cssOn = false;
+        if (method === "CSS.stopRuleUsageTracking") {
+          return {
+            ruleUsage: [{ styleSheetId: "s1", startOffset: 0, endOffset: 100, used: true }],
+          };
+        }
+        return {};
+      },
+    });
+    const state = new CoverageTrackerState();
+    for (let run = 0; run < 2; run++) {
+      await state.start(cdp as unknown as CDPSession);
+      const { cssCoverage } = await state.stop(cdp as unknown as CDPSession);
+      expect(cssCoverage).toMatchObject([
+        { url: "https://a.test/app.css", totalBytes: 400, usagePercent: 25 },
+      ]);
+    }
+  });
+});

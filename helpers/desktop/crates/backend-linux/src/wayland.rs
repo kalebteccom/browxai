@@ -30,7 +30,7 @@ use std::time::Duration;
 use zbus::message::Type as MessageType;
 use zbus::{MatchRule, OwnedObjectPath, OwnedVariant, Variant};
 
-use browxai_desktop_core::{HelperError, HelperResult};
+use browxai_desktop_core::{scroll_notches, HelperError, HelperResult};
 use browxai_desktop_protocol::{
     DesktopCaptureResult, DesktopKeyChord, DesktopMouseButton, DesktopPointerEvent,
     DesktopPointerKind, NativePoint, DESKTOP_KEY_INVALID, DESKTOP_POINT_NOT_IN_TARGET,
@@ -40,7 +40,7 @@ use browxai_desktop_protocol::{
 
 use crate::bus::{is_timeout, Connection, MessageIterator};
 use crate::capture::{validate_and_encode_png_bytes, MAX_CAPTURE_BYTES};
-use crate::keysym::{char_to_keysym, key_name_to_keysym, modifier_keysym};
+use crate::keysym::{char_to_keysym, chord_keysym, modifier_keysym};
 
 const PORTAL_BUS: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -181,6 +181,8 @@ pub trait PortalTransport {
 pub struct WaylandPortalClient<T: PortalTransport> {
     transport: T,
     session: Option<PortalSession>,
+    /// The evdev buttons the session holds down.
+    held: Vec<i32>,
 }
 
 impl<T: PortalTransport> WaylandPortalClient<T> {
@@ -188,12 +190,18 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
         Self {
             transport,
             session: None,
+            held: Vec::new(),
         }
     }
 
-    /// Close any open portal session cleanly when shutting down.
+    /// Close any open portal session cleanly when shutting down, its buttons released.
     pub fn close(&mut self) {
         if let Some(session) = self.session.take() {
+            for button in std::mem::take(&mut self.held) {
+                let _ =
+                    self.transport
+                        .notify_pointer_button(&session.session_handle, button, false);
+            }
             self.transport.close_session(&session.session_handle);
         }
     }
@@ -263,8 +271,8 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
             event.at.y,
         )?;
         let button = evdev_button(event.button);
-        match event.kind {
-            DesktopPointerKind::Move => Ok(()),
+        let sent = match event.kind {
+            DesktopPointerKind::Move => return Ok(()),
             DesktopPointerKind::Down => {
                 let press =
                     self.transport
@@ -285,10 +293,28 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
             }
             DesktopPointerKind::Click => self.tap_button(&session, button),
             DesktopPointerKind::DoubleClick => {
-                self.tap_button(&session, button)?;
-                self.tap_button(&session, button)
+                let first = self.tap_button(&session, button);
+                first.and_then(|()| self.tap_button(&session, button))
+            }
+        };
+        if sent.is_ok() {
+            self.held.retain(|held| *held != button);
+            if event.kind == DesktopPointerKind::Down {
+                self.held.push(button);
             }
         }
+        sent
+    }
+
+    /// Release `button` where the pointer is. A closed session has released it already.
+    pub fn release_button(&mut self, button: DesktopMouseButton) -> HelperResult<()> {
+        let button = evdev_button(button);
+        if let Some(session) = self.session.as_ref() {
+            self.transport
+                .notify_pointer_button(&session.session_handle, button, false)?;
+        }
+        self.held.retain(|held| *held != button);
+        Ok(())
     }
 
     /// Press and release. The release goes out even when the press reports an error: a portal
@@ -315,7 +341,7 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
     }
 
     pub fn send_keys(&mut self, chord: &DesktopKeyChord) -> HelperResult<()> {
-        let key_sym = key_name_to_keysym(&chord.key).ok_or_else(|| {
+        let key_sym = chord_keysym(chord).ok_or_else(|| {
             HelperError::refused(
                 DESKTOP_KEY_INVALID,
                 format!("unknown Wayland keysym for key {:?}.", chord.key),
@@ -368,7 +394,15 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
         result
     }
 
-    pub fn send_text_chunk(&mut self, chunk: &str) -> HelperResult<usize> {
+    /// Type `chunk`. Returns how many UTF-16 code units went out, and the error when
+    /// not all did. A character without a keysym refuses before the first one is typed.
+    pub fn send_text_chunk(&mut self, chunk: &str) -> (usize, HelperResult<()>) {
+        let mut typed = 0usize;
+        let result = self.type_chars(chunk, &mut typed);
+        (typed, result)
+    }
+
+    fn type_chars(&mut self, chunk: &str, typed: &mut usize) -> HelperResult<()> {
         let session = self.active_session()?;
         if (session.devices & PORTAL_DEVICE_KEYBOARD) == 0 {
             return Err(HelperError::refused(
@@ -376,7 +410,7 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
                 "RemoteDesktop portal session did not grant keyboard access.",
             ));
         }
-        let mut count = 0usize;
+        let mut keys = Vec::with_capacity(chunk.len());
         for ch in chunk.chars() {
             let sym = char_to_keysym(ch).ok_or_else(|| {
                 HelperError::refused(
@@ -390,10 +424,13 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
             let sym_i32 = i32::try_from(sym).map_err(|_| {
                 HelperError::refused(DESKTOP_KEY_INVALID, "character keysym out of i32 range.")
             })?;
-            self.tap_keysym(&session, sym_i32)?;
-            count += 1;
+            keys.push((sym_i32, ch.len_utf16()));
         }
-        Ok(count)
+        for (sym, units) in keys {
+            self.tap_keysym(&session, sym)?;
+            *typed += units;
+        }
+        Ok(())
     }
 
     pub fn send_scroll(&mut self, at: NativePoint, dx: f64, dy: f64) -> HelperResult<()> {
@@ -417,7 +454,7 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
             at.x,
             at.y,
         )?;
-        let v_steps = scroll_steps(dy);
+        let v_steps = scroll_notches(dy);
         if v_steps != 0 {
             self.transport.notify_pointer_axis_discrete(
                 &session.session_handle,
@@ -425,7 +462,7 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
                 v_steps,
             )?;
         }
-        let h_steps = scroll_steps(dx);
+        let h_steps = scroll_notches(dx);
         if h_steps != 0 {
             self.transport.notify_pointer_axis_discrete(
                 &session.session_handle,
@@ -455,18 +492,6 @@ pub fn evdev_button(button: DesktopMouseButton) -> i32 {
         DesktopMouseButton::Left => EVDEV_BTN_LEFT,
         DesktopMouseButton::Right => EVDEV_BTN_RIGHT,
         DesktopMouseButton::Middle => EVDEV_BTN_MIDDLE,
-    }
-}
-
-fn scroll_steps(delta: f64) -> i32 {
-    if !delta.is_finite() || delta.abs() < 1.0 {
-        return 0;
-    }
-    let count = ((delta.abs() / 120.0).ceil().min(20.0) as i32).clamp(1, 20);
-    if delta > 0.0 {
-        count
-    } else {
-        -count
     }
 }
 
@@ -1439,7 +1464,7 @@ mod tests {
             || unreachable!("the client is connected"),
             |client| {
                 slot.set_stopped(true);
-                client.send_text_chunk("a")
+                client.send_text_chunk("a").1
             },
         )
         .unwrap();
@@ -1456,7 +1481,7 @@ mod tests {
         let err = slot
             .with_input(
                 || unreachable!("the client is connected"),
-                |client| client.send_text_chunk("a"),
+                |client| client.send_text_chunk("a").1,
             )
             .unwrap_err();
         assert_eq!(err.code, DESKTOP_STOPPED_BY_OPERATOR);
@@ -1597,18 +1622,6 @@ mod tests {
     }
 
     #[test]
-    fn scroll_steps_rejects_non_finite_and_clamps() {
-        assert_eq!(scroll_steps(f64::NAN), 0);
-        assert_eq!(scroll_steps(f64::INFINITY), 0);
-        assert_eq!(scroll_steps(f64::NEG_INFINITY), 0);
-        assert_eq!(scroll_steps(0.5), 0);
-        assert_eq!(scroll_steps(1e20), 20);
-        assert_eq!(scroll_steps(-1e20), -20);
-        assert_eq!(scroll_steps(240.0), 2);
-        assert_eq!(scroll_steps(-120.0), -1);
-    }
-
-    #[test]
     fn keyboard_chord_deduplicates_modifiers() {
         let mut client = WaylandPortalClient::new(MockPortal::default_ok());
         client
@@ -1742,7 +1755,9 @@ mod tests {
     #[test]
     fn text_chunk_and_scroll_dispatch_through_portal() {
         let mut client = WaylandPortalClient::new(MockPortal::default_ok());
-        assert_eq!(client.send_text_chunk("hi").unwrap(), 2);
+        let (typed, result) = client.send_text_chunk("hi");
+        result.unwrap();
+        assert_eq!(typed, 2);
         client
             .send_scroll(NativePoint { x: 50.0, y: 60.0 }, 0.0, 240.0)
             .unwrap();
@@ -1751,6 +1766,23 @@ mod tests {
         assert!(ops.contains(&Op::Keysym(b'i' as i32, false)));
         assert!(ops.contains(&Op::MoveAbs(42, 50, 60)));
         assert!(ops.contains(&Op::Axis(PORTAL_AXIS_VERTICAL, 2)));
+    }
+
+    #[test]
+    fn a_text_chunk_reports_what_was_typed_before_an_error() {
+        // U+0001 has no keysym: nothing of the chunk is typed.
+        let mut client = WaylandPortalClient::new(MockPortal::default_ok());
+        let (typed, result) = client.send_text_chunk("ab\u{1}");
+        assert_eq!(result.unwrap_err().code, DESKTOP_KEY_INVALID);
+        assert_eq!(typed, 0);
+        assert_eq!(client.transport.ops.borrow().len(), 1);
+
+        let mut mock = MockPortal::default_ok();
+        mock.failing_press = Some(i32::from(b'b'));
+        let mut client = WaylandPortalClient::new(mock);
+        let (typed, result) = client.send_text_chunk("\u{1F600}b");
+        assert_eq!(result.unwrap_err().code, LINUX_APP_PORTAL_ERROR);
+        assert_eq!(typed, 2);
     }
 
     #[test]

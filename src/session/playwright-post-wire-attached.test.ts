@@ -11,6 +11,7 @@ import type { SessionEntry } from "./registry.js";
 import { DialogPolicyState } from "./dialog.js";
 import { FsPickerPolicyState } from "./fs-picker.js";
 
+const seedPopup = vi.fn(async (_page: unknown) => undefined);
 const reapply = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("./emulation.js", () => ({ reapplyAll: reapply }));
 
@@ -22,6 +23,7 @@ let root: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "bx-post-wire-"));
   reapply.mockClear();
+  seedPopup.mockClear();
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -60,6 +62,7 @@ async function wire(mode: "attached" | "incognito", answer?: unknown) {
     downloads: { isCapturing: () => false },
     webDeviceEmulation: skip,
     deviceEmulation: {},
+    seededRandom: { applyToPopup: seedPopup },
     wsInteractive: { install: async () => undefined },
     workers: { installPageWrapper: async () => undefined, scopeToTab: () => undefined },
     secrets: null,
@@ -125,11 +128,14 @@ describe("emulation reapplied to new tabs", () => {
     await vi.waitFor(() => expect(reapply).toHaveBeenCalledTimes(2));
     await new Promise((r) => setTimeout(r, 10));
     expect(context.newCDPSession.mock.calls).toEqual([[popup], [nested]]);
+    expect(seedPopup.mock.calls).toEqual([[popup], [nested]]);
   });
 
   it("managed: every new tab", async () => {
     const { context } = await wire("incognito");
     context.emit("page", tab(null));
     await vi.waitFor(() => expect(reapply).toHaveBeenCalledTimes(1));
+    // The init script on its own context covers a new tab.
+    expect(seedPopup).not.toHaveBeenCalled();
   });
 });

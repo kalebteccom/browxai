@@ -46,6 +46,24 @@ public static class SettingsDraftModel
     /// </summary>
     public static bool HasUnsaved(bool canMutate, bool hasPending, string? focusedText, string? textAtFocus) =>
         hasPending || CanApply(canMutate, hasPending: false, focusedText, textAtFocus);
+
+    /// <summary>
+    /// Whether a field that loses focus should stage its text. Text that still matches what the
+    /// field held at focus is the shown value, not an edit.
+    /// </summary>
+    public static bool ShouldStageOnBlur(string? text, string? textAtFocus) =>
+        textAtFocus is null || !string.Equals(text, textAtFocus, System.StringComparison.Ordinal);
+}
+
+/// <summary>What the Health pane shows beside the findings list.</summary>
+public static class HealthPaneModel
+{
+    public static bool ShowsServiceStopped(DaemonRuntimeStatus daemon) =>
+        daemon is DaemonRuntimeStatus.Stopped or DaemonRuntimeStatus.Error;
+
+    /// <summary>Everything looks good only with verified settings, no findings and a service that runs.</summary>
+    public static bool ShowsAllClear(int findingCount, bool isFallbackRead, DaemonRuntimeStatus daemon) =>
+        findingCount == 0 && !isFallbackRead && !ShowsServiceStopped(daemon);
 }
 
 /// <summary>Rebinding rule for a text field that is saved by its own button.</summary>

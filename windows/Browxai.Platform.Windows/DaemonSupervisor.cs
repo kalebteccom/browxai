@@ -108,6 +108,9 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     public const string ConfigReadOnlyEnvKey = "BROWX_CONFIG_READONLY";
     public const string DesktopHelperPipeEnvKey = "BROWX_DESKTOP_HELPER_PIPE";
     public const string DesktopStoppedByOperatorCode = "desktop-stopped-by-operator";
+    /// <summary>A stop was requested while the daemon was still starting. Nothing was launched.</summary>
+    public const string StartCancelledCode = "daemon-start-cancelled";
+    public const string DesktopHelperNotAttachedCode = "desktop-helper-not-attached";
 
     private static readonly HashSet<string> ExtraAllowedInheritedForHandoff = BuildAllowedInheritedEnvKeys();
 
@@ -129,6 +132,9 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     private readonly Action<string, byte[], string> _writePrivateFile;
     private readonly Func<string, string, (DaemonSettingsState State, string? LastWriteIso)> _readSettingsFile;
     private readonly AppStrings _strings;
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private readonly CancellationTokenSource _disposeCts = new();
+    private CancellationTokenSource _startsBeforeNextStop = new();
 
     private StagedHelperBinary? _stagedHelper;
     private JobObjectHandle? _jobObject;
@@ -170,7 +176,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         _readSettingsFile = readSettingsFile ?? ((p, sid) => ReadSettingsFileWithPlatform(p, sid, _effectiveWindowsSelf));
         _strings = strings ?? AppStrings.EnglishFallback;
 
-        var inherited = config.InheritedEnvironment ?? SnapshotProcessEnvironment();
+        var inherited = ResolveInheritedEnvironment();
         IsConfigReadOnly = inherited.TryGetValue(ConfigReadOnlyEnvKey, out var ro) && !string.IsNullOrWhiteSpace(ro);
     }
 
@@ -181,6 +187,35 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
     public async Task<DaemonLaunchOutcome> StartDaemonAsync(CancellationToken ct = default)
     {
         ThrowIfDisposed();
+        var stopRequested = Volatile.Read(ref _startsBeforeNextStop).Token;
+        using var startCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token, stopRequested);
+        try
+        {
+            await _lifecycleLock.WaitAsync(startCts.Token).ConfigureAwait(false);
+            try
+            {
+                ThrowIfDisposed();
+                return await StartDaemonCoreAsync(startCts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _lifecycleLock.Release();
+            }
+        }
+        catch (OperationCanceledException) when (stopRequested.IsCancellationRequested
+            && !ct.IsCancellationRequested
+            && !_disposeCts.IsCancellationRequested)
+        {
+            return new DaemonLaunchOutcome(
+                Ok: false,
+                RuntimeState: DaemonState,
+                ErrorCode: StartCancelledCode,
+                SanitizedUserMessage: HostStringRenderer.FormatInvalidSettingsProposal(_strings, StartCancelledCode));
+        }
+    }
+
+    private async Task<DaemonLaunchOutcome> StartDaemonCoreAsync(CancellationToken ct)
+    {
         if (_daemonProcess is not null && !_daemonProcess.HasExited)
         {
             return new DaemonLaunchOutcome(true, DaemonState, ActiveDaemonPipeName, ActiveOperatorPipeName);
@@ -222,7 +257,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         var settingsPath = Path.Combine(_config.StateDirectory, "daemon-settings.json");
         var (settingsState, settingsLastWriteIso) = _readSettingsFile(settingsPath, userSid);
 
-        var inheritedEnv = _config.InheritedEnvironment ?? SnapshotProcessEnvironment();
+        var inheritedEnv = ResolveInheritedEnvironment();
         var sealClient = new HelperSealClient(_stagedHelper, _sealRunnerOverride, inheritedEnv);
         var sealOutcome = await sealClient.ReadSealAsync(ct).ConfigureAwait(false);
         HelperSealStatusOutcome? sealStatus = null;
@@ -312,7 +347,8 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
                         Token: operatorToken,
                         RequireExpectedDaemonPidBeforeVerify: true,
                         WindowsSelfIdentity: _effectiveWindowsSelf,
-                        PipeNameOverride: operatorPipe));
+                        PipeNameOverride: operatorPipe,
+                        SupervisorJob: _jobObject));
                 }
             }
 
@@ -374,6 +410,19 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
             UpdateDaemonState(DaemonRuntimeState.Running(proc.Pid > 0 ? proc.Pid : null));
 
+            // The process can exit before its Exited handler is attached or while the record is written.
+            if (proc.HasExited)
+            {
+                var exitedCode = $"daemon-exited-{proc.ExitCode ?? 0}";
+                await StopDaemonCoreAsync().ConfigureAwait(false);
+                UpdateDaemonState(DaemonRuntimeState.Error(exitedCode));
+                return new DaemonLaunchOutcome(
+                    Ok: false,
+                    RuntimeState: DaemonState,
+                    ErrorCode: exitedCode,
+                    SanitizedUserMessage: HostStringRenderer.FormatInvalidSettingsProposal(_strings, exitedCode));
+            }
+
             return new DaemonLaunchOutcome(
                 Ok: true,
                 RuntimeState: DaemonState,
@@ -386,7 +435,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         catch (Exception)
         {
             const string errCode = "daemon-launch-failed";
-            await StopDaemonAsync().ConfigureAwait(false);
+            await StopDaemonCoreAsync().ConfigureAwait(false);
             UpdateDaemonState(DaemonRuntimeState.Error(errCode));
             return new DaemonLaunchOutcome(
                 Ok: false,
@@ -402,9 +451,23 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
 
     /// <summary>
     /// Stop the managed daemon, close the operator pipe, and release the Job Object
-    /// so zero orphan child processes remain (S12).
+    /// so zero orphan child processes remain (S12). Cancels every start requested before it.
     /// </summary>
     public async Task StopDaemonAsync()
+    {
+        Interlocked.Exchange(ref _startsBeforeNextStop, new CancellationTokenSource()).Cancel();
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StopDaemonCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    private async Task StopDaemonCoreAsync()
     {
         if (_daemonProcess is { } proc)
         {
@@ -483,7 +546,9 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
             proc.Dispose();
         }
         UpdateHelperState(DesktopHelperRuntimeState.Off);
-        return new HelperStopOutcome(true, HelperState, DesktopStoppedByOperatorCode);
+        return proc is null
+            ? new HelperStopOutcome(false, HelperState, DesktopHelperNotAttachedCode)
+            : new HelperStopOutcome(true, HelperState, DesktopStoppedByOperatorCode);
     }
 
     /// <summary>
@@ -502,7 +567,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         {
             return null;
         }
-        var inheritedEnv = _config.InheritedEnvironment ?? SnapshotProcessEnvironment();
+        var inheritedEnv = ResolveInheritedEnvironment();
         return new HelperSealClient(_stagedHelper, _sealRunnerOverride, inheritedEnv);
     }
 
@@ -711,18 +776,10 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         }
     }
 
-    private static Dictionary<string, string> SnapshotProcessEnvironment()
-    {
-        var env = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
-        {
-            if (entry.Key is string k && entry.Value is string v)
-            {
-                env[k] = v;
-            }
-        }
-        return env;
-    }
+    private Dictionary<string, string> ResolveInheritedEnvironment() =>
+        _config.InheritedEnvironment is { } configured
+            ? InheritedBrowxEnvironment.Normalize(configured)
+            : InheritedBrowxEnvironment.Snapshot();
 
     private void ThrowIfDisposed()
     {
@@ -738,6 +795,8 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         {
             return;
         }
+        // A start in progress gives up here, so the stop below does not wait for it to finish.
+        _disposeCts.Cancel();
         StopDesktopHelper();
         await StopDaemonAsync().ConfigureAwait(false);
         var stagedHelper = Interlocked.Exchange(ref _stagedHelper, null);

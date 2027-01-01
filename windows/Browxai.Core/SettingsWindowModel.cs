@@ -302,6 +302,28 @@ public static class SettingsWindowModel
             ShowDeleteBothTpmReset: showReset);
     }
 
+    /// <summary>
+    /// Default desktop app for a set of lists. Keeps <paramref name="current"/> while it is allowed
+    /// and not blocked. Otherwise picks the first allowed, unblocked app when two or more remain,
+    /// and none when fewer do. The settings file refuses a default that is blocked or not allowed.
+    /// </summary>
+    public static string? ResolveDefaultDesktopApp(
+        IReadOnlyList<string> allowedIds,
+        IReadOnlyList<string> blockedIds,
+        string? current,
+        DoctorFindingPlatform platform = DoctorFindingPlatform.Windows)
+    {
+        var usable = allowedIds
+            .Where(id => !blockedIds.Any(b => DaemonSettingsParser.SameDesktopId(b, id, platform)))
+            .ToList();
+        if (!string.IsNullOrEmpty(current)
+            && usable.Any(id => DaemonSettingsParser.SameDesktopId(id, current, platform)))
+        {
+            return current;
+        }
+        return usable.Count >= 2 ? usable[0] : null;
+    }
+
     public static bool CanAdoptSetting(SettingSpec spec, bool isConfigReadOnly)
     {
         if (isConfigReadOnly) return false;
@@ -639,8 +661,9 @@ public sealed class SettingsEditSession
         }
         if (value is not null && spec.Validator is not null)
         {
-            var err = SettingsValidators.ValidateTypedValue(spec.Validator, value);
-            if (err is not null) return SettingsStageResult.Fail(err);
+            var checkedValue = SettingsValidators.ValidateAndNormalizeTypedValue(spec.Validator, value);
+            if (!checkedValue.IsValid) return SettingsStageResult.Fail(checkedValue.ErrorCode ?? "invalid-setting-value");
+            value = checkedValue.Value;
         }
         if (value is not null && string.Equals(settingId, "diagnostics.retentionDays", StringComparison.Ordinal)
             && value.Kind == SettingValueKind.Int

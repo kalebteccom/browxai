@@ -40,7 +40,7 @@
 
 import type { NativeNode, NativePoint } from "../engine/native-types.js";
 import type { A11yNode } from "./a11y-types.js";
-import { elementKey, type RefRegistry } from "./refs.js";
+import { elementKey, pathInGeneration, type NamedNode, type RefRegistry } from "./refs.js";
 
 /** Placeholder emitted for any iOS secure text field value so password contents
  *  never enter snapshots, diffs, probes, or selector matches. */
@@ -136,17 +136,19 @@ function childSegments(children: readonly NativeNode[]): string[] {
  *  identifier, so a node that moves keeps its ref, and a node with no identifier
  *  is keyed on where it sits and mints a new ref when it moves. Exported because
  *  the element substrate re-derives the same key over a FRESH dump to re-resolve
- *  a ref — no stored recipe, no cached handle. */
+ *  a ref, with no stored recipe or cached handle. `generation` is that of a label
+ *  several nodes share, so a ref also ends when one of them comes or goes. */
 export function nativeElementKey(
   node: Pick<NativeNode, "type" | "label" | "identifier">,
   path: string,
   frameId?: string,
+  generation?: number,
 ): string {
   const identifier = node.identifier;
   return elementKey({
     role: roleForType(node.type),
     ...(node.label !== undefined ? { name: node.label } : {}),
-    path: identifier ? "" : path,
+    path: identifier ? "" : pathInGeneration(path, generation),
     ...(identifier !== undefined ? { testId: identifier } : {}),
     ...(frameId !== undefined ? { frameId } : {}),
   });
@@ -161,17 +163,39 @@ export interface NativeWalkEntry {
   key: string;
 }
 
+function* everyNode(root: NativeNode): Generator<NativeNode, void, undefined> {
+  const stack = [root];
+  // cap: one pass per node of the parsed tree.
+  while (stack.length) {
+    const node = stack.pop()!;
+    yield node;
+    stack.push(...node.children);
+  }
+}
+
 /** Depth-first walk yielding every node with its structural path and stable key.
  *  One traversal serves both the snapshot build and ref re-resolution, so the two
- *  cannot drift on how a path is spelled. */
+ *  cannot drift on how a path is spelled. Pass `refs` whenever `key` is read: a key
+ *  depends on the shared labels the registry has seen. */
 export function* walkNative(
   root: NativeNode,
   frameId?: string,
+  refs?: RefRegistry,
 ): Generator<NativeWalkEntry, void, undefined> {
+  const named = (node: NativeNode): NamedNode => ({
+    role: roleForType(node.type),
+    name: node.label,
+    frameId,
+  });
+  const generationOf = refs?.nameGenerations([...everyNode(root)].map(named), {
+    frameId,
+    complete: true,
+  });
   const stack: Array<{ node: NativeNode; path: string }> = [{ node: root, path: root.type }];
   while (stack.length) {
     const next = stack.pop()!;
-    yield { ...next, key: nativeElementKey(next.node, next.path, frameId) };
+    const generation = generationOf?.(named(next.node));
+    yield { ...next, key: nativeElementKey(next.node, next.path, frameId, generation) };
     const children = next.node.children;
     if (children.length === 0) continue;
     const segs = childSegments(children);
@@ -203,7 +227,7 @@ export function toA11yTree(
 ): A11yNode {
   const byPath = new Map<string, A11yNode>();
   let out: A11yNode | undefined;
-  for (const entry of walkNative(root, frameId)) {
+  for (const entry of walkNative(root, frameId, refs)) {
     const node = a11yNodeFor(entry, refs, frameId);
     byPath.set(entry.path, node);
     const cut = entry.path.lastIndexOf("/");

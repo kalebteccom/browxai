@@ -247,36 +247,34 @@ export function iosServicesFor(specs: readonly NativePermissionSpec[]): string[]
   return out;
 }
 
-/** Per-session granted Android permission tracking (module-level WeakMap so
+/** Android permissions granted in each session, per app (module-level WeakMap so
  *  `NativeSessionHandle` carries no mutable state and memory frees on close). */
-const grantedAndroidPermissions = new WeakMap<NativeSessionHandle, Set<string>>();
+const grantedAndroidPermissions = new WeakMap<NativeSessionHandle, Map<string, Set<string>>>();
 
 export function recordGrantedAndroidPermissions(
   handle: NativeSessionHandle,
+  appId: string,
   perms: readonly string[],
 ): void {
-  let set = grantedAndroidPermissions.get(handle);
-  if (!set) {
-    set = new Set<string>();
-    grantedAndroidPermissions.set(handle, set);
-  }
-  for (const p of perms) set.add(p);
+  const byApp = grantedAndroidPermissions.get(handle) ?? new Map<string, Set<string>>();
+  grantedAndroidPermissions.set(handle, byApp);
+  byApp.set(appId, new Set([...(byApp.get(appId) ?? []), ...perms]));
 }
 
 export function dropGrantedAndroidPermissions(
   handle: NativeSessionHandle,
+  appId: string,
   perms: readonly string[],
 ): void {
-  const set = grantedAndroidPermissions.get(handle);
-  if (!set) return;
-  for (const p of perms) set.delete(p);
+  const set = grantedAndroidPermissions.get(handle)?.get(appId);
+  for (const p of perms) set?.delete(p);
 }
 
-export function trackedAndroidPermissions(handle: NativeSessionHandle): string[] {
-  const set = grantedAndroidPermissions.get(handle);
+export function trackedAndroidPermissions(handle: NativeSessionHandle, appId: string): string[] {
+  const set = grantedAndroidPermissions.get(handle)?.get(appId);
   return set && set.size > 0 ? [...set] : [...ALL_ALLOWLISTED_ANDROID_PERMISSIONS];
 }
 
-export function clearTrackedAndroidPermissions(handle: NativeSessionHandle): void {
-  grantedAndroidPermissions.delete(handle);
+export function clearTrackedAndroidPermissions(handle: NativeSessionHandle, appId: string): void {
+  grantedAndroidPermissions.get(handle)?.delete(appId);
 }

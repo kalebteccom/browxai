@@ -482,13 +482,13 @@ public sealed class WindowsAppW3cInvariantsTests
     [Fact]
     public void ReviewPolishSecurityAndUiInvariantsHoldAcrossSettingsAndHostCoordinator()
     {
-        // 1. DaemonSupervisor resets LastSealStoreHealth fail-closed at top of StartDaemonAsync.
+        // 1. DaemonSupervisor resets LastSealStoreHealth fail-closed at top of the start path.
         var supervisorPath = Path.Combine(RepoRoot, "windows", "Browxai.Platform.Windows", "DaemonSupervisor.cs");
         var supervisorCode = StripComments(File.ReadAllText(supervisorPath));
-        var startIdx = supervisorCode.IndexOf("StartDaemonAsync(", StringComparison.Ordinal);
+        var startIdx = supervisorCode.IndexOf("Task<DaemonLaunchOutcome> StartDaemonCoreAsync(", StringComparison.Ordinal);
         var resetIdx = supervisorCode.IndexOf("LastSealStoreHealth = SealStoreHealthState.MissingOrUnreadableFailClosed", startIdx, StringComparison.Ordinal);
         Assert.True(startIdx >= 0 && resetIdx > startIdx && resetIdx - startIdx < 600,
-            "DaemonSupervisor.StartDaemonAsync must reset LastSealStoreHealth fail-closed before any early return.");
+            "DaemonSupervisor.StartDaemonCoreAsync must reset LastSealStoreHealth fail-closed before any early return.");
 
         // 2. HostCoordinator probes live seal health on desktop prompts, enforces H5 in TPM reset, and guards shutdown.
         var coordCode = StripComments(File.ReadAllText(Path.Combine(AppDir, "Host", "HostCoordinator.cs")));

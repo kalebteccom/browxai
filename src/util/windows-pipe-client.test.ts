@@ -13,11 +13,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { pinFor } from "./helper-pins-data.js";
 import {
   connectVerifiedWindowsPipe,
   isValidWindowsPipeHelperPin,
+  PIPE_CLOSE_GRACE_MS,
   PACKAGED_WINDOWS_HELPER_REL_PATH,
   readVerifiedWindowsPipeEndpoint,
   readVerifiedWindowsPipeEndpointSync,
@@ -42,6 +43,7 @@ const DAEMON_PIPE = formatHardenedWindowsPipeName(
 
 const tempDirs: string[] = [];
 afterEach(() => {
+  vi.useRealTimers();
   while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
@@ -324,6 +326,45 @@ describe("connectVerifiedWindowsPipe", () => {
 
     expect(await closed).toBe(true);
     expect(stream.destroyed).toBe(true);
+  });
+
+  /** A verified stream over `fake`. */
+  const connectTo = (fake: ReturnType<typeof fakePipeChild>) => {
+    const { binPath, pin } = createPinnedHelperFixture();
+    return connectVerifiedWindowsPipe(DAEMON_PIPE, {
+      helperBinary: binPath,
+      expectedPin: pin,
+      spawn: () => {
+        queueMicrotask(() => fake.stderr.write(`${WINDOWS_PIPE_VERIFIED_MARKER}\n`));
+        return fake.child;
+      },
+    });
+  };
+
+  it("delivers output that arrives after the helper exited", async () => {
+    const fake = fakePipeChild();
+    const stream = await connectTo(fake);
+    const received: Buffer[] = [];
+    stream.on("data", (chunk: Buffer) => received.push(chunk));
+    const ended = new Promise<void>((resolve) => stream.once("end", resolve));
+    fake.child.emit("exit", 0, null);
+    fake.stdout.end("last line\n");
+    await ended;
+    expect(Buffer.concat(received).toString("utf8")).toBe("last line\n");
+    fake.child.emit("close", 0, null);
+  });
+
+  it("stops the helper a grace period after this side ended, once its writes are out", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const fake = fakePipeChild();
+    const stream = await connectTo(fake);
+    await new Promise<void>((resolve) => stream.end("bye\n", () => resolve()));
+    expect(String(fake.stdin.read())).toBe("bye\n");
+    vi.advanceTimersByTime(PIPE_CLOSE_GRACE_MS - 1);
+    expect(fake.killed()).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(stream.destroyed).toBe(true);
+    expect(fake.killed()).toBe(true);
   });
 
   it("reads and validates pipe-endpoint.json via staged pipe-read-endpoint with scrubbed env", async () => {

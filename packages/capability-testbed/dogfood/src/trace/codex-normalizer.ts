@@ -104,9 +104,25 @@ function isStructuredRefusal(
 ): boolean {
   if (failureKind === "capability-denied" || failureKind === "bad-arg") return false;
   const text = structuredErrorText(parsed, ["error", "message", "reason", "detail"]);
-  return /\b(no provider|not configured|unavailable|unsupported|not supported|headless|incognito|refus|denied|no adapter)\b/i.test(
-    text,
-  );
+  return REFUSAL_TEXT.test(text);
+}
+
+const UNAVAILABLE_TEXT =
+  /\b(unavailable|not configured|no (?:\w+ )?provider|no (?:\w+ )?adapter)\b/i;
+// A refused connection is a broken server, so it is left out.
+const REFUSAL_TEXT = new RegExp(
+  `${UNAVAILABLE_TEXT.source}|\\b(unsupported|not supported|headless|incognito|denied|(?<!connection )refus(?:ed|es|al))\\b`,
+  "i",
+);
+
+/** True when the result says, in its own fields, that no backend serves the call:
+ *  a canvas adapter that is not registered, or a credential or captcha provider
+ *  that answered with a hint on how to set it up. */
+function isUnavailableBackend(parsed: Record<string, unknown> | undefined): boolean {
+  if (parsed?.ok !== false) return false;
+  if (parsed.code === "no-adapter") return true;
+  const named = parsed.provider === null || typeof parsed.provider === "string";
+  return named && typeof parsed.hint === "string" && parsed.hint.length > 0;
 }
 
 function classifyCoverage(input: {
@@ -136,12 +152,11 @@ function classifyCoverage(input: {
   ) {
     return "success";
   }
+  if (isUnavailableBackend(parsed)) return "unavailable";
   if (hasSchemaFailure(parsed, failureKind)) return "schema_error";
   if (isStructuredRefusal(parsed, failureKind)) {
     const text = structuredErrorText(parsed, ["error", "message", "reason", "detail"]);
-    return /\bunavailable|not configured|no provider|no adapter\b/i.test(text)
-      ? "unavailable"
-      : "structured_refusal";
+    return UNAVAILABLE_TEXT.test(text) ? "unavailable" : "structured_refusal";
   }
   return "error";
 }

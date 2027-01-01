@@ -171,7 +171,7 @@ set_timezone({ timezoneId: null })   // null-clear locale / timezone / UA likewi
 ```
 
 `seed_random` has no unset: it lives until the context dies, which on BYOB is
-the human's browser lifetime. Don't seed randomness on a browser you don't own
+the life of the session's tab and its popups. Don't seed randomness on a browser you don't own
 unless the operator asked for it. Every emulation tool warns on attached
 sessions for exactly this reason; treat the warning as a checklist item, not
 noise.

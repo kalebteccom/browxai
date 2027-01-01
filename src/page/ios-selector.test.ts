@@ -54,6 +54,14 @@ describe("parseNativeSelector", () => {
     expect(parseNativeSelector('[name="checkout-submit"]').matches(SUBMIT)).toBe(false);
   });
 
+  it("reads the escapes in a quoted value", () => {
+    const label = 'Say "hi" in C:\\temp';
+    const quoted = JSON.stringify(label);
+    const button = node({ type: "Button", label, identifier: label });
+    expect(parseNativeSelector(`role=button[name=${quoted}]`).matches(button)).toBe(true);
+    expect(parseNativeSelector(`[accessibilityIdentifier=${quoted}]`).matches(button)).toBe(true);
+  });
+
   it("resolves the tier-5 role-only hint", () => {
     expect(parseNativeSelector("role=button").matches(SUBMIT)).toBe(true);
     expect(parseNativeSelector("role=button").matches(FIELD)).toBe(false);

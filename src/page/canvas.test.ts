@@ -3,7 +3,10 @@
 // pieces (`diffRgba`, `applyScreenToWorld`, `validateGestureChain`) test directly.
 
 import { describe, it, expect } from "vitest";
+import type { Page } from "playwright-core";
+import type { RefRegistry } from "./refs.js";
 import {
+  CANVAS_MAX_DIMENSION,
   GESTURE_CHAIN_MAX_STEPS,
   GESTURE_CHAIN_MAX_WAIT_MS,
   GESTURE_CHAIN_MIN_MOVE_MS,
@@ -16,7 +19,6 @@ import {
   runGestureChain,
   validateGestureChain,
   type CanvasDiscoverPage,
-  type CanvasCapturePage,
   type GestureChainPage,
 } from "./canvas.js";
 
@@ -304,38 +306,68 @@ describe("runGestureChain (executes against a stubbed mouse)", () => {
   });
 });
 
-describe("canvasCapture (stubbed page.evaluate)", () => {
-  function makePage(payload: unknown): CanvasCapturePage {
-    return {
-      evaluate: async <T, _Arg>() => payload as T,
-    };
-  }
+describe("canvasCapture", () => {
+  const el = (tagName: string, label: string, size = 1) => ({
+    tagName,
+    width: size,
+    height: size,
+    toDataURL: () => `data:image/png;base64,${Buffer.from(label).toString("base64")}`,
+  });
+  /** A page whose locators find the elements listed under their selector. */
+  const pageWith = (found: Record<string, unknown[]>) =>
+    ({
+      locator: (selector: string) => {
+        const list = found[selector] ?? [];
+        const loc = {
+          first: () => loc,
+          count: async () => list.length,
+          evaluate: async (fn: (e: unknown, arg: unknown) => unknown, arg: unknown) =>
+            fn(list[0], arg),
+        };
+        return loc;
+      },
+    }) as unknown as Page;
+  const refs = {
+    locatorOf: (ref: string) =>
+      ref === "e2" ? { role: "img", testId: "second", source: "dom" } : undefined,
+  } as unknown as RefRegistry;
+  const page = pageWith({
+    canvas: [el("CANVAS", "first")],
+    '[data-testid="second"]': [el("CANVAS", "second")],
+    "#third": [el("CANVAS", "third")],
+    "#box": [el("DIV", "box")],
+  });
+  const capture = async (args: { ref?: string; selector?: string }, on = page) => {
+    const r = await canvasCapture(on, refs, { format: "png", ...args });
+    if (!r.ok) return r.code;
+    return Buffer.from(r.contentBase64, "base64").toString();
+  };
 
-  it("returns the rgba envelope with isWebGL on webgl-framebuffer", async () => {
-    const stub = {
-      ok: true,
-      format: "webgl-framebuffer",
-      contentBase64: "CCCC",
-      width: 4,
-      height: 4,
-      channelCount: 4,
-      isWebGL: true,
-    };
-    const r = await canvasCapture(makePage(stub), { format: "webgl-framebuffer" });
-    expect(r.ok).toBe(true);
-    if (r.ok && r.format === "webgl-framebuffer") {
-      expect(r.isWebGL).toBe(true);
-    }
+  it.each([
+    { name: "takes the first canvas when given neither", args: {}, got: "first" },
+    { name: "takes the canvas a ref names", args: { ref: "e2" }, got: "second" },
+    { name: "takes the canvas a selector matches", args: { selector: "#third" }, got: "third" },
+    { name: "prefers the ref", args: { ref: "e2", selector: "#third" }, got: "second" },
+    {
+      name: "uses the selector when the ref finds nothing",
+      args: { ref: "e9", selector: "#third" },
+      got: "third",
+    },
+    { name: "refuses a ref that finds nothing", args: { ref: "e9" }, got: "no-canvas" },
+    {
+      name: "refuses a selector that matches nothing",
+      args: { selector: "#no" },
+      got: "no-canvas",
+    },
+    { name: "refuses an element that is no canvas", args: { selector: "#box" }, got: "no-canvas" },
+  ])("$name", async ({ args, got }) => {
+    expect(await capture(args)).toBe(got);
   });
 
-  it("surfaces the structured failure from the page", async () => {
-    const stub = { ok: false, error: "no canvas", code: "no-canvas" };
-    const r = await canvasCapture(makePage(stub), { format: "png" });
-    expect(r.ok).toBe(false);
-    if (!r.ok) {
-      expect(r.code).toBe("no-canvas");
-      expect(r.error).toContain("no canvas");
-    }
+  it("refuses a page with no canvas, and a canvas over the size cap", async () => {
+    expect(await capture({}, pageWith({}))).toBe("no-canvas");
+    const huge = pageWith({ canvas: [el("CANVAS", "huge", CANVAS_MAX_DIMENSION + 1)] });
+    expect(await capture({}, huge)).toBe("too-large");
   });
 });
 

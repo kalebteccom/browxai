@@ -242,6 +242,25 @@ describe("heap snapshot size limit", () => {
     expect(shared.current()).toBe(100);
   });
 
+  it("runs two snapshots of one session after each other, each with its own chunks", async () => {
+    const { cdp } = fakeCdp();
+    let n = 0;
+    cdp.send = vi.fn(async () => {
+      const id = ++n;
+      await cdp._emit("HeapProfiler.addHeapSnapshotChunk", { chunk: `<${id}` });
+      await new Promise((r) => setImmediate(r));
+      await cdp._emit("HeapProfiler.addHeapSnapshotChunk", { chunk: `${id}>` });
+      if (id === 1) throw new Error("first failed");
+      return {};
+    });
+    const taken = await Promise.allSettled([1, 2, 3].map(() => takeHeapSnapshot(cdp as never)));
+    expect(taken.map((t) => (t.status === "fulfilled" ? t.value : "failed"))).toEqual([
+      "failed",
+      "<22>",
+      "<33>",
+    ]);
+  });
+
   it("keeps a snapshot of exactly maxBytes", async () => {
     const { cdp } = fakeCdp();
     cdp.send = vi.fn(async () => {

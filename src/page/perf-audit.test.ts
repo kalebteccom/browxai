@@ -175,16 +175,60 @@ describe("category analysers — fixture traces", () => {
     expect(r.issues.every((i) => i.title.includes("Missing/short"))).toBe(true);
   });
 
-  it("font-loading flags fonts loaded >200ms after navigationStart", () => {
+  /** A request as Chromium traces it: the URL is on the send event only. */
+  const request = (
+    id: string,
+    url: string,
+    finishedAt: number,
+    didFail = false,
+    sent: { at: number; frame?: string } = { at: 1_010_000 },
+  ) => [
+    {
+      name: "ResourceSendRequest",
+      ts: sent.at,
+      args: { data: { requestId: id, url, frame: sent.frame } },
+    },
+    { name: "ResourceFinish", ts: finishedAt, args: { data: { requestId: id, didFail } } },
+  ];
+  const navigation = { name: "navigationStart", ts: 1_000_000 };
+
+  it("font-loading flags fonts that finish >200ms after navigationStart", () => {
     const trace = [
-      { name: "navigationStart", ts: 0 },
-      // ts in microseconds → 300ms
-      { name: "ResourceFinish", ts: 300_000, args: { data: { url: "https://x/font.woff2" } } },
-      { name: "ResourceFinish", ts: 100_000, args: { data: { url: "https://x/early.woff2" } } },
+      navigation,
+      ...request("1", "https://x/font.woff2?v=1", 1_300_000),
+      ...request("2", "https://x/early.woff2", 1_100_000),
+      ...request("3", "https://x/app.js", 1_900_000),
+      ...request("4", "https://x/missing.woff2", 1_900_000, true),
     ];
     const r = analyseFontLoading({ trace });
-    expect(r.issues).toHaveLength(1);
-    expect(r.issues[0]!.title).toContain("font.woff2");
+    expect(r.issues.map((i) => i.title)).toEqual([
+      expect.stringMatching(/^Font loaded 300ms .*font\.woff2/),
+    ]);
+  });
+
+  it("font-loading measures from the navigation the font belongs to", () => {
+    const started = (ts: number, frame: string) => ({
+      name: "navigationStart",
+      ts,
+      args: { frame },
+    });
+    const trace = [
+      started(1_000_000, "main"),
+      started(4_000_000, "main"),
+      started(4_250_000, "child"),
+      ...request("1", "https://x/quick.woff2", 4_050_000, false, { at: 4_010_000, frame: "main" }),
+      ...request("2", "https://x/late.woff2", 4_300_000, false, { at: 4_260_000, frame: "main" }),
+      ...request("3", "https://x/before.woff2", 4_100_000, false, { at: 1_010_000, frame: "main" }),
+    ];
+    expect(analyseFontLoading({ trace }).issues.map((i) => i.title)).toEqual([
+      expect.stringMatching(/^Font loaded 300ms .*late\.woff2/),
+      expect.stringMatching(/^Font loaded 3100ms .*before\.woff2/),
+    ]);
+  });
+
+  it("font-loading reports nothing for a trace with no navigation", () => {
+    const trace = request("1", "https://x/font.woff2", 1_300_000);
+    expect(analyseFontLoading({ trace }).issues).toEqual([]);
   });
 });
 
@@ -259,7 +303,13 @@ describe("report URLs", () => {
           ts: 100,
           args: { data: { url: url("a.css"), priority: "VeryHigh" } },
         },
-        { name: "ResourceFinish", ts: 900_000, args: { data: { url: url("f.woff2") } } },
+        { name: "navigationStart", ts: 50 },
+        {
+          name: "ResourceSendRequest",
+          ts: 100,
+          args: { data: { requestId: "f", url: url("f.woff2") } },
+        },
+        { name: "ResourceFinish", ts: 900_000, args: { data: { requestId: "f" } } },
       ],
       responses: [
         { url: url("hero.png"), status: 200, mimeType: "image/png", encodedDataLength: 900_000 },

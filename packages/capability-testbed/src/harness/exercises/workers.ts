@@ -1,4 +1,4 @@
-import type { Exercise, ExerciseCtx, ExerciseMap, ExerciseResult } from "../types.js";
+import type { BrowxaiResult, Exercise, ExerciseCtx, ExerciseMap, ExerciseResult } from "../types.js";
 import { fail, pass, skip } from "../types.js";
 
 type JsonRecord = Record<string, unknown>;
@@ -7,6 +7,7 @@ const WORKERS = {
   spawn: '[data-testid="spawn-worker"]',
   registerSw: '[data-testid="register-sw"]',
   swFetch: '[data-testid="sw-fetch"]',
+  swUpstream: '[data-testid="sw-upstream"]',
   out: '[data-testid="worker-out"]',
 } as const;
 
@@ -141,12 +142,36 @@ async function prepareServiceWorker(
 
   await ctx.goto("/workers");
   await verifyVisible(ctx, WORKERS.swFetch);
+  const controlled = payloadRecord(
+    await ctx.call("eval_js", { expr: "navigator.serviceWorker.controller !== null" }),
+    "eval_js",
+  );
+  if (controlled.value !== true) throw new Error("the service worker does not control the page");
   const listData = payloadRecord(await ctx.call("workers_list", { type: "service" }), "workers_list");
   requireOk(listData, "workers_list");
   const serviceWorkers = asRecords(listData.workers).filter(
     (entry) => stringAt(entry, "type") === "service",
   );
   return { listData, serviceWorkers };
+}
+
+/** Requested by the page itself, which no service worker answers, and by the
+ *  service worker while it answers the page's request for sw-ping. */
+const SW_UPSTREAM = "**/workers/sw-upstream";
+
+/** What the page prints when the worker answered, with its own request on the network. */
+const WORKER_ANSWER = `sw-ping:${JSON.stringify({ fromServiceWorker: true, upstream: { source: "network" } })}`;
+
+/** What the page prints when its own request for sw-upstream got `source`. */
+function pageAnswer(source: string): string {
+  return `sw-upstream:${JSON.stringify({ source })}`;
+}
+
+function armIntercept(ctx: ExerciseCtx, source: string): Promise<BrowxaiResult> {
+  return ctx.call("sw_intercept_fetch", {
+    pattern: SW_UPSTREAM,
+    response: { status: 200, contentType: "application/json", body: JSON.stringify({ source }) },
+  });
 }
 
 function messageDataIncludes(messages: JsonRecord[], text: string): boolean {
@@ -224,16 +249,8 @@ const sw_intercept_fetch = exercise(async (ctx) => {
     return skip("service worker target was not discoverable in this browser session");
   }
 
-  const pattern = "**/workers/sw-ping";
   const intercepted = payloadRecord(
-    await ctx.call("sw_intercept_fetch", {
-      pattern,
-      response: {
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ fromTool: "sw_intercept_fetch" }),
-      },
-    }),
+    await armIntercept(ctx, "sw_intercept_fetch"),
     "sw_intercept_fetch",
   );
   if (intercepted.ok !== true) {
@@ -243,20 +260,16 @@ const sw_intercept_fetch = exercise(async (ctx) => {
     return fail("sw_intercept_fetch did not arm the interceptor", intercepted);
   }
 
+  await ctx.call("click", { selector: WORKERS.swUpstream });
+  const own = await waitForOutput(ctx, pageAnswer("sw_intercept_fetch"));
   await ctx.call("click", { selector: WORKERS.swFetch });
-  const visible = await waitForOutput(ctx, "sw_intercept_fetch");
-  if (visible.ok === true) {
-    return pass("sw_intercept_fetch rewrote the service-worker-handled fetch response", {
-      setup: setup.listData,
-      intercepted,
-      visible,
-    });
+  const worker = await waitForOutput(ctx, WORKER_ANSWER);
+  const evidence = { setup: setup.listData, intercepted, own, worker };
+  if (own.ok !== true) return fail("the page's own request did not get the canned body", evidence);
+  if (worker.ok !== true) {
+    return fail("the service worker's own request did not stay on the network", evidence);
   }
-  return fail("service-worker fetch did not show the intercepted response", {
-    setup: setup.listData,
-    intercepted,
-    visible,
-  });
+  return pass("sw_intercept_fetch answered the page and left the worker's request alone", evidence);
 });
 
 const sw_unintercept_fetch = exercise(async (ctx) => {
@@ -265,16 +278,8 @@ const sw_unintercept_fetch = exercise(async (ctx) => {
     return skip("service worker target was not discoverable in this browser session");
   }
 
-  const pattern = "**/workers/sw-ping";
   const armed = payloadRecord(
-    await ctx.call("sw_intercept_fetch", {
-      pattern,
-      response: {
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ fromTool: "temporary-sw-intercept" }),
-      },
-    }),
+    await armIntercept(ctx, "temporary-sw-intercept"),
     "sw_intercept_fetch",
   );
   if (armed.ok !== true) {
@@ -284,8 +289,8 @@ const sw_unintercept_fetch = exercise(async (ctx) => {
     return fail("setup sw_intercept_fetch did not arm the interceptor", armed);
   }
 
-  await ctx.call("click", { selector: WORKERS.swFetch });
-  const firstFetch = await waitForOutput(ctx, "temporary-sw-intercept");
+  await ctx.call("click", { selector: WORKERS.swUpstream });
+  const firstFetch = await waitForOutput(ctx, pageAnswer("temporary-sw-intercept"));
   if (firstFetch.ok !== true) {
     return fail("setup fetch did not prove the temporary interceptor was active", {
       setup: setup.listData,
@@ -295,7 +300,7 @@ const sw_unintercept_fetch = exercise(async (ctx) => {
   }
 
   const removed = payloadRecord(
-    await ctx.call("sw_unintercept_fetch", { pattern }),
+    await ctx.call("sw_unintercept_fetch", { pattern: SW_UPSTREAM }),
     "sw_unintercept_fetch",
   );
   if (removed.ok !== true) {
@@ -306,18 +311,18 @@ const sw_unintercept_fetch = exercise(async (ctx) => {
   }
 
   await ctx.goto("/workers");
-  await verifyVisible(ctx, WORKERS.swFetch);
-  await ctx.call("click", { selector: WORKERS.swFetch });
-  const passThrough = await waitForOutput(ctx, '"fromServiceWorker":true');
+  await verifyVisible(ctx, WORKERS.swUpstream);
+  await ctx.call("click", { selector: WORKERS.swUpstream });
+  const passThrough = await waitForOutput(ctx, pageAnswer("network"));
   if (passThrough.ok === true) {
-    return pass("sw_unintercept_fetch restored the service worker's native response", {
+    return pass("sw_unintercept_fetch let the page's own request reach the network again", {
       setup: setup.listData,
       armed,
       removed,
       passThrough,
     });
   }
-  return fail("fetch still did not show the service worker's native response after removal", {
+  return fail("the page's own request did not reach the network after removal", {
     setup: setup.listData,
     armed,
     removed,

@@ -105,6 +105,20 @@ public sealed class JobObjectHandle : SafeHandleZeroOrMinusOneIsInvalid
         }
     }
 
+    /// <summary>True when <paramref name="process"/> runs in this job or in a job nested under it.</summary>
+    [SupportedOSPlatform("windows")]
+    internal bool ContainsProcess(SafeProcessHandle process)
+    {
+        try
+        {
+            return IsProcessInJob(process, this, out var inJob) && inJob;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+    }
+
     [SupportedOSPlatform("windows")]
     public void TerminateAll(uint exitCode = 1)
     {
@@ -167,6 +181,13 @@ public sealed class JobObjectHandle : SafeHandleZeroOrMinusOneIsInvalid
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsProcessInJob(
+        SafeProcessHandle ProcessHandle,
+        JobObjectHandle JobHandle,
+        [MarshalAs(UnmanagedType.Bool)] out bool Result);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

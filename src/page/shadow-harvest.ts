@@ -66,8 +66,8 @@ export async function harvestClosedShadowElements(
   if (!root) return { entries: [], ...(warning ? { warning } : {}) };
   const entries: ClosedShadowDomEntry[] = [];
   // Traverse: find every closed shadow root, then walk its descendants.
-  // We're explicit about NOT entering open shadow roots from CDP because
-  // the page-side walker has already covered them — entering twice would
+  // We're explicit about NOT harvesting open-root elements from CDP because
+  // the page-side walker has already covered them. Taking them twice would
   // produce duplicate entries that the registry's element-key would then
   // collapse, masking which path discovered what (the `[from-dom]` /
   // `[from-both]` evidence loses its meaning).
@@ -77,6 +77,10 @@ export async function harvestClosedShadowElements(
     for (const sr of n.shadowRoots ?? []) {
       if (sr.shadowRootType === "closed") {
         harvestSubtree(sr, testAttrs, entries, maxEntries);
+      } else if (sr.shadowRootType === "open") {
+        // Its own elements are the page-side walk's; only the closed roots
+        // below it are harvested.
+        for (const c of sr.children ?? []) stack.push(c);
       }
       // Don't descend further into closed shadow via `stack` here — the
       // recursive harvest already covered nested closed-in-closed cases.

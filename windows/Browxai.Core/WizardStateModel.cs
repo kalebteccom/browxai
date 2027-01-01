@@ -278,6 +278,22 @@ public static class WizardStateModel
     };
 
     /// <summary>
+    /// The language the app shows once <paramref name="effect"/> is saved, or null when the effect
+    /// does not change the language.
+    /// </summary>
+    public static WindowsWizardLanguageChoice? LanguageToApply(WindowsWizardRecordEffect effect)
+    {
+        ArgumentNullException.ThrowIfNull(effect);
+        return effect.RecordUpdate?.Language switch
+        {
+            { Kind: SetupLanguageChangeKind.Set, Value: SetupLanguage.En } => WindowsWizardLanguageChoice.English,
+            { Kind: SetupLanguageChangeKind.Set, Value: SetupLanguage.Es } => WindowsWizardLanguageChoice.Spanish,
+            { Kind: SetupLanguageChangeKind.Clear } => WindowsWizardLanguageChoice.System,
+            _ => null,
+        };
+    }
+
+    /// <summary>
     /// Whether the Windows app auto-opens the wizard at launch (default-on with zero opt-in flags).
     /// Suppresses auto-open when setup completed once, the person pressed "Finish later" / skipped
     /// the wizard in a prior run, an approval prompt is currently on screen, or an existing setup

@@ -848,6 +848,66 @@ mod live_seal_tests {
     }
 
     #[test]
+    fn live_tpm_failed_mirror_write_keeps_the_stored_generation() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        use browxai_desktop_backend_windows::seal_store::win32_seal::enumerate_tpm_auth_generations;
+
+        if !require_live_tpm_or_skip("live_tpm_failed_mirror_write_keeps_the_stored_generation") {
+            return;
+        }
+        let sid = current_user_sid().expect("current user SID");
+        let suffix = unique_suffix();
+        let dir = std::env::temp_dir().join(format!("browxai-seal-mirror-{suffix}"));
+        let key_base = format!("BrowxaiSealMirrorTest_{suffix}");
+        let _cleanup = Cleanup {
+            dir: dir.clone(),
+            key_base: key_base.clone(),
+        };
+        ensure_private_dir(&dir, &sid).expect("private dir");
+        let store_path = dir.join("desktop-lists.sealkey");
+        let bans = vec!["path:c:\\windows\\system32\\consent.exe".to_string()];
+        let key = generate_seal_key_bytes().expect("generate key");
+        let write = || {
+            write_seal_store_next_generation(
+                &store_path,
+                &sid,
+                key.as_bytes(),
+                bans.clone(),
+                &key_base,
+                UserPresencePolicy::None,
+            )
+        };
+        let generations = || -> Vec<u64> {
+            enumerate_tpm_auth_generations(&key_base)
+                .expect("enumerate auth keys")
+                .into_iter()
+                .map(|(generation, _)| generation)
+                .collect()
+        };
+        write().expect("write generation 1");
+        assert_eq!(generations(), [1]);
+
+        // Open without FILE_SHARE_DELETE: the mirror can be read and not replaced.
+        let blocker = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(permaban_mirror_path(&store_path))
+            .expect("hold the mirror open");
+        assert_eq!(write().err(), Some(SealStoreError::UntrustedSealStore));
+        assert_eq!(generations(), [1]);
+        let read = read_seal_store_verified_with_mirror(&store_path, &sid, &key_base);
+        let (envelope, read_key, _, _) = read.result.expect("generation 1 still reads");
+        assert_eq!(envelope.generation, 1);
+        assert_eq!(read_key.as_bytes(), key.as_bytes());
+
+        drop(blocker);
+        let second = write().expect("write generation 2");
+        assert_eq!(second.envelope.generation, 2);
+        assert_eq!(generations(), [2]);
+    }
+
+    #[test]
     fn live_seal_store_mutation_lock_serializes_concurrent_writers_and_reset() {
         use std::sync::{Arc, Barrier};
         use std::thread;

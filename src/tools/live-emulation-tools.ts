@@ -16,6 +16,7 @@ import type { ToolHost } from "./host.js";
 import { SESSION_ARG } from "./schemas.js";
 import { askHumanGrantGate } from "./ask-human-gate.js";
 import { handleNativeGrantPermissions } from "./native-file-tools.js";
+import { policyGrantsOf } from "../session/policy-grants.js";
 import { WRAPPED_PERMISSIONS } from "../session/permission-policy.js";
 import { jsonResult } from "./json-result.js";
 import {
@@ -26,6 +27,7 @@ import {
   emulationRefusal,
   emulationResult,
   emulationSchemas,
+  grantOrigin,
 } from "./live-emulation-helpers.js";
 
 /**
@@ -51,7 +53,7 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       batchable: true,
       deep: true,
       description:
-        "Override the session's browser locale (`navigator.language` and `languages`, `Intl.*` defaults, the `Accept-Language` header). It applies to the current page at once, persists across navigation and new tabs, and `locale: null` clears it. Playwright's context locale is fixed at creation, so this combines CDP `Emulation.setLocaleOverride` (Accept-Language and Intl) with an init script that patches the `navigator.language(s)` getters. On `attached` sessions both overrides stay on your Chrome until it navigates or restarts after detach.",
+        "Override the session's browser locale (`navigator.language` and `languages`, and the `Intl.*` defaults). The `Accept-Language` request header does not change, so a server that picks the language from it still sends the browser's own. It applies to the current page at once, persists across navigation and new tabs, and `locale: null` clears it. Playwright's context locale is fixed at creation, so this combines CDP `Emulation.setLocaleOverride` (Intl) with an init script that patches the `navigator.language(s)` getters. On `attached` sessions both cover the session's own tab and the popups opened from it.",
       inputSchema: {
         locale: schemas.locale.describe(
           'BCP-47 locale tag, e.g. "en-US", "de-DE", "ja-JP". Pass null (or omit) to clear the override and restore the browser default.',
@@ -67,14 +69,16 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       if (eg) return eg;
       try {
         const localePage = requirePlaywrightPage(e.session);
+        // The context of an attached session holds tabs it does not own.
+        const scope = e.mode === "attached" ? localePage : localePage.context();
         if (locale === null || locale === undefined) {
           await clearLocaleCdp(requireCdp(e.session));
-          await applyLocaleNavigator(localePage.context(), localePage, "");
+          await applyLocaleNavigator(scope, localePage, "");
           e.deviceEmulation.locale = undefined;
           return emulationResult(e, { locale: null });
         }
         await applyLocaleCdp(requireCdp(e.session), locale);
-        await applyLocaleNavigator(localePage.context(), localePage, locale);
+        await applyLocaleNavigator(scope, localePage, locale);
         e.deviceEmulation.locale = locale;
         return emulationResult(e, { locale });
       } catch (err) {
@@ -166,9 +170,7 @@ export function registerLiveEmulationTools(host: ToolHost): void {
         if (r.kind === "refusal") return emulationRefusal("set_geolocation", r);
         e.deviceEmulation.geolocation = coords;
         const warnings: string[] = [];
-        const grantedHere = e.deviceEmulation.permissions.get("") ?? [];
-        const grantedAll = [...e.deviceEmulation.permissions.values()].flat();
-        if (![...grantedHere, ...grantedAll].includes("geolocation")) {
+        if (![...e.deviceEmulation.permissions.values()].flat().includes("geolocation")) {
           warnings.push(
             'set_geolocation: pages need the `geolocation` permission for navigator.geolocation to deliver this. Call grant_permissions({ permissions: ["geolocation"] }) for the relevant origin.',
           );
@@ -286,7 +288,7 @@ export function registerLiveEmulationTools(host: ToolHost): void {
       batchable: true,
       byobPrecheck: (_args, e) => byobPermissionsRefusal(e),
       description:
-        "Grant (or revoke/reset) permissions for the active session. On browsers, grants Chromium permissions in bulk (`geolocation`, `notifications`, `clipboard-read`, `clipboard-write`, `camera`, `microphone`, `midi`, `background-sync`, sensors, `payment-handler`), scoped with `origin`, and an empty/omitted `permissions` list clears all grants for the context. On `android-app` emulator (`adb shell pm grant/revoke`) and `ios-app` Simulator (`xcrun simctl privacy grant|revoke|reset`), applies allowlisted runtime permissions ONLY to the app under test (`camera`, `microphone`, `geolocation`/`location`, `notifications` under `action`; `photos`/`media`, `photos-add`, `storage` additionally require `file-io`; personal data stores such as `contacts`, `calendar`, `phone`, `sms`, `reminders` are refused; `simctl privacy` omits `camera` and `notifications`). Physical Android devices and real iPhones refuse with `android-device-permissions-refused` / `ios-device-permissions-refused`. Permissions held on `ask-human` require `human-gate-override`.",
+        "Grant (or revoke/reset) permissions for the active session. On browsers, grants Chromium permissions in bulk (`geolocation`, `notifications`, `clipboard-read`, `clipboard-write`, `camera`, `microphone`, `midi`, `background-sync`, sensors, `payment-handler`), on `origin` or, without it, on the current page's origin. A grant replaces the earlier one for the same origin and leaves other origins as they are. An empty/omitted `permissions` list clears all grants for the context. On `android-app` emulator (`adb shell pm grant/revoke`) and `ios-app` Simulator (`xcrun simctl privacy grant|revoke|reset`), applies allowlisted runtime permissions ONLY to the app under test (`camera`, `microphone`, `geolocation`/`location`, `notifications` under `action`; `photos`/`media`, `photos-add`, `storage` additionally require `file-io`; personal data stores such as `contacts`, `calendar`, `phone`, `sms`, `reminders` are refused; `simctl privacy` omits `camera` and `notifications`). Physical Android devices and real iPhones refuse with `android-device-permissions-refused` / `ios-device-permissions-refused`. Permissions held on `ask-human` require `human-gate-override`.",
       inputSchema: {
         permissions: schemas.permissions.describe(
           "List of permission names. Pass empty array (or omit) to clear/reset grants (context-wide on browsers; scoped to the app under test on Android emulator and iOS Simulator).",
@@ -343,13 +345,23 @@ export function registerLiveEmulationTools(host: ToolHost): void {
           WRAPPED_PERMISSIONS,
         );
         if (refused) return refused;
+        const target = origin ?? grantOrigin(requirePlaywrightPage(e.session).url());
+        if (target === undefined) {
+          return emulationError(
+            "grant_permissions",
+            new Error(
+              "the current page has no http(s) origin to grant to. Navigate first, or pass `origin`.",
+            ),
+          );
+        }
         await applyPermissions(
           requirePlaywright(e.session).context,
           e.deviceEmulation,
           permissions,
-          origin,
+          target,
+          policyGrantsOf(e),
         );
-        return emulationResult(e, { permissions, origin: origin ?? null });
+        return emulationResult(e, { permissions, origin: target });
       } catch (err) {
         return emulationError("grant_permissions", err);
       }

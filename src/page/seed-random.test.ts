@@ -196,3 +196,20 @@ describe("SeededRandomRegistry: apply and navigation stability", () => {
     expect(state.seed).toBe(0);
   });
 });
+
+describe("SeededRandomRegistry: an attached session", () => {
+  it("seeds its own page and a popup, each with its own init script", async () => {
+    const own = { ...fakePage().page, ...fakeContext().ctx };
+    const popup = { ...fakePage().page, ...fakeContext().ctx };
+    const reg = new SeededRandomRegistry();
+    await reg.applyToPopup(popup as never);
+    expect(popup.addInitScript).not.toHaveBeenCalled();
+
+    await reg.apply(own as never, own as never, { seed: 5 });
+    await reg.applyToPopup(popup as never);
+    for (const page of [own, popup]) {
+      expect(page.addInitScript).toHaveBeenCalledWith({ content: _internal.buildInitScript(5) });
+      expect(page.evaluate).toHaveBeenCalledTimes(1);
+    }
+  });
+});

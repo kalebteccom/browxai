@@ -19,11 +19,12 @@
 // Scope notes:
 //   - `crypto.randomUUID` / `crypto.getRandomValues` are untouched.
 //   - Workers do not run document init scripts.
-//   - On attached sessions the init script stays on the attached context while
-//     it lives (surfaced as a `warning` on the tool result).
+//   - On attached sessions the init script goes on the session's own page and
+//     the popups opened from it, and stays there while the page lives (surfaced
+//     as a `warning` on the tool result).
 
-import type { BrowserContext, Page } from "playwright-core";
-import { contextBindingBudget } from "../session/context-binding-budget.js";
+import type { Page } from "playwright-core";
+import { contextBindingBudget, type BindingHost } from "../session/context-binding-budget.js";
 
 const SEED_RANDOM_INIT_SCRIPT_KEY = "seed-random:init";
 
@@ -116,9 +117,11 @@ function normalize(input: SeedRandomInput): SeedRandomState {
 export class SeededRandomRegistry {
   private state: SeedRandomState | undefined;
 
-  /** Apply a seed override and remember it. */
+  /** Apply a seed override and remember it. `target` is where the init script
+   *  goes: the context, or for an attached session its own page, because the
+   *  context holds tabs of other sessions and of the person. */
   async apply(
-    context: BrowserContext,
+    target: BindingHost,
     page: Page,
     input: SeedRandomInput,
   ): Promise<{ state: SeedRandomState }> {
@@ -127,7 +130,7 @@ export class SeededRandomRegistry {
 
     // Keyed init script via ContextBindingBudget: disposes the prior seed's
     // script when Playwright returns a Disposable and is a no-op when unchanged.
-    await contextBindingBudget.installInitScript(context, SEED_RANDOM_INIT_SCRIPT_KEY, script);
+    await contextBindingBudget.installInitScript(target, SEED_RANDOM_INIT_SCRIPT_KEY, script);
 
     // Apply to the current page immediately so callers do not need to navigate
     // first. An explicit call restarts the stream, also for an unchanged seed.
@@ -135,6 +138,15 @@ export class SeededRandomRegistry {
 
     this.state = state;
     return { state };
+  }
+
+  /** Seed a popup of an attached session, which the script on the session's own
+   *  page does not reach. Nothing happens when no seed was set. */
+  async applyToPopup(page: Page): Promise<void> {
+    if (!this.state) return;
+    const script = buildInitScript(this.state.seed);
+    await contextBindingBudget.installInitScript(page, SEED_RANDOM_INIT_SCRIPT_KEY, script);
+    await page.evaluate(script).catch(() => undefined);
   }
 
   /** Test introspection. */

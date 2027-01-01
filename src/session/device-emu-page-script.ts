@@ -129,12 +129,13 @@ export const DEVICE_EMU_PAGE_SCRIPT = `(() => {
     try { return toNullProto(origJsonParse(origJsonStringify(f))); } catch (_) { return null; }
   }
 
-  function check(api, filters) {
+  function check(api, filters, listing) {
     if (typeof origCheck !== "function") return pResolve(REFUSED_JSON_STR);
     try {
       var payload = origCreate(null);
       payload.api = api;
       payload.filters = filters == null ? null : safeFilters(filters);
+      if (listing) payload.listing = true;
       var res = origCheck(origJsonStringify(payload));
       if (typeof res === "string") return pResolve(res);
       return pThen(res, function (v) { return v; }, function () { return REFUSED_JSON_STR; });
@@ -294,7 +295,7 @@ export const DEVICE_EMU_PAGE_SCRIPT = `(() => {
     if (hasMethod(target, "getDevices")) {
       lockOnProtoAndInstance(target, "getDevices", function () {
         return pThen(
-          check(api, null),
+          check(api, null, true),
           function (raw) {
             var r = parseResponse(raw);
             return mapDevices(r.devices, factory);

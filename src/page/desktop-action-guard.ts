@@ -25,6 +25,7 @@ import {
   type DesktopKeyChord,
   type DesktopNode,
   type DesktopPlatform,
+  type DesktopPointerEvent,
   type DesktopSessionHandle,
   type DesktopWindow,
   type NativePoint,
@@ -44,6 +45,8 @@ import {
   matchNativeQuery,
   parseNativeQuery,
   resolveRecipe,
+  SHARED_REF_HINT,
+  storedRecipe,
   type NativeMatch,
 } from "./native-query.js";
 import type { RefRegistry } from "./refs.js";
@@ -94,18 +97,26 @@ const MODIFIER_ALIASES: Readonly<Record<string, DesktopModifier>> = {
   super: "meta",
 };
 
+/** Split a chord at each `+` that follows a token, so `Control++` ends in the
+ *  plus key. */
+function chordTokens(raw: string): string[] {
+  const tokens = [""];
+  for (const char of raw) {
+    if (char === "+" && tokens.at(-1)) tokens.push("");
+    else tokens[tokens.length - 1] += char;
+  }
+  return tokens;
+}
+
 /** Parse Playwright-style key or chord syntax ("Enter", "Control+A",
- *  "Meta+Shift+S", "a") into a `DesktopKeyChord`. */
+ *  "Meta+Shift+S", "Control++", " ", "a") into a `DesktopKeyChord`. */
 export function parseDesktopKeyChord(raw: string): DesktopKeyChord {
-  const trimmed = raw.trim();
-  if (!trimmed) {
+  if (raw !== " " && !raw.trim()) {
     throw new DesktopError("desktop-key-invalid", "press requires a non-empty key or chord.");
   }
-  if (trimmed === "+") {
-    return { key: "+", modifiers: [] };
-  }
-  const parts = trimmed.split("+");
-  const key = parts.pop()!;
+  const parts = chordTokens(raw);
+  const last = parts.pop()!;
+  const key = last === " " ? "Space" : last.trim();
   if (!key) {
     throw new DesktopError("desktop-key-invalid", `invalid key chord "${raw}".`);
   }
@@ -123,20 +134,29 @@ export function parseDesktopKeyChord(raw: string): DesktopKeyChord {
   return { key, modifiers };
 }
 
-/** Project a pixel of the window screenshot into screen coordinates and enforce
- *  that the point lies strictly inside the target window's frame (RFC 0016 §5.2).
- *  A scaled point keeps its fraction, so the last pixel row stays inside. */
-export function windowCoordsToScreen(
+/** Project a pixel of the window screenshot into screen coordinates. A scaled
+ *  point keeps its fraction, so the last pixel row stays inside the window. */
+export function projectWindowCoords(
   coords: NativePoint,
   window: DesktopWindow,
   scale: PixelScale = UNSCALED,
 ): NativePoint {
   const project = (origin: number, at: number, per: number): number =>
     per === 1 ? Math.round(origin + at) : origin + at / per;
-  const point: NativePoint = {
+  return {
     x: project(window.frame.x, coords.x, scale.x),
     y: project(window.frame.y, coords.y, scale.y),
   };
+}
+
+/** `projectWindowCoords`, and enforce that the point lies strictly inside the
+ *  target window's frame (RFC 0016 §5.2). */
+export function windowCoordsToScreen(
+  coords: NativePoint,
+  window: DesktopWindow,
+  scale: PixelScale = UNSCALED,
+): NativePoint {
+  const point = projectWindowCoords(coords, window, scale);
   const insideErr = insideWindowFence(point, window.frame);
   if (insideErr) throw insideErr;
   return point;
@@ -229,6 +249,42 @@ export async function preflightDesktopInput(
   return target;
 }
 
+/** The mouse buttons each session pressed and has not released. Kept by handle:
+ *  an action substrate lives for one tool call. */
+const heldButtons = new WeakMap<DesktopSessionHandle, Set<DesktopPointerEvent["button"]>>();
+
+/** Send one pointer event and record what it does to the session's held buttons. */
+export async function sendDesktopPointer(
+  handle: DesktopSessionHandle,
+  target: DesktopInputTarget,
+  event: DesktopPointerEvent,
+): Promise<void> {
+  await handle.driver.pointer(target, event);
+  if (event.kind === "move") return;
+  const held = heldButtons.get(handle) ?? new Set<DesktopPointerEvent["button"]>();
+  heldButtons.set(handle, held);
+  if (event.kind === "down") held.add(event.button);
+  else held.delete(event.button);
+}
+
+export function holdsMouseButton(
+  handle: DesktopSessionHandle,
+  button: DesktopPointerEvent["button"],
+): boolean {
+  return heldButtons.get(handle)?.has(button) ?? false;
+}
+
+/** The input target for the release of a button this session holds. The window lock
+ *  applies. The idle, focus and point checks are left to the helper, and the input
+ *  limit does not count it: refused here, the release would not reach the helper
+ *  and the button would stay down. */
+export function releaseInputTarget(
+  handle: DesktopSessionHandle,
+  window: DesktopWindow,
+): DesktopInputTarget {
+  return lockedInputTarget(handle, window);
+}
+
 /** Check G2/G7 (inside-window + hit-test) immediately before a pointer fallback. */
 export async function verifyPointerPoint(
   handle: DesktopSessionHandle,
@@ -276,21 +332,8 @@ function queryMatchesIn(
 ): NativeMatch[] | ElementRefusal {
   if (query.kind === "ref") {
     const live = view.recipes.get(query.ref);
-    const stored = !live ? refs.locatorOf(query.ref) : undefined;
-    const recipe =
-      live ??
-      (stored
-        ? {
-            role: stored.role,
-            name: stored.name,
-            testId: stored.testId,
-            testIdAttr: stored.testIdAttr,
-            path: stored.nativePath ?? "",
-            frameId: stored.frameId,
-            bounds: null,
-            ...(stored.cut ? { cut: true as const } : {}),
-          }
-        : undefined);
+    const stored = refs.locatorOf(query.ref);
+    const recipe = live ?? (stored && storedRecipe(stored));
     if (!recipe) {
       return {
         kind: "refusal",
@@ -338,7 +381,10 @@ export async function resolveDesktopElement(
       kind: "refusal",
       reason: "unaddressable-target",
       error: `target matched ${list.length} elements in the target window`,
-      hint: 'Narrow the query with `[identifier="..."]` or `role=<role>[name="<label>"]`.',
+      hint:
+        query.kind === "ref"
+          ? SHARED_REF_HINT
+          : 'Narrow the query with `[identifier="..."]` or `role=<role>[name="<label>"]`.',
     };
   }
   const only = list[0]!;

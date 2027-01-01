@@ -21,7 +21,11 @@ import type * as actions from "./actions-types.js";
 import {
   isActionFallbackError,
   isDesktopElementRefusal,
+  holdsMouseButton,
   preflightDesktopInput,
+  projectWindowCoords,
+  releaseInputTarget,
+  sendDesktopPointer,
   rectCenter,
   resolveDesktopElement,
   screenToWindowCoords,
@@ -205,7 +209,11 @@ export async function runDesktopMenuPick(
     if (!isActionFallbackError(err, deps.handle.platform)) throw err;
     const center = rectCenter(rawOpt);
     const inputTarget = await verifyPointerPoint(deps.handle, opened.window, center);
-    await deps.handle.driver.pointer(inputTarget, { kind: "click", at: center, button: "left" });
+    await sendDesktopPointer(deps.handle, inputTarget, {
+      kind: "click",
+      at: center,
+      button: "left",
+    });
   }
   return desktopResult(action, true, {
     element: { ref: resolved.match.ref, stillAttached: true, valueRequested: option },
@@ -285,12 +293,20 @@ export async function runDesktopDrag(
     point: start.point,
   });
   await verifyPointerPoint(deps.handle, start.window, end.point);
-  await deps.handle.driver.pointer(inputTarget, { kind: "down", at: start.point, button: "left" });
+  await sendDesktopPointer(deps.handle, inputTarget, {
+    kind: "down",
+    at: start.point,
+    button: "left",
+  });
   let reached = start.point;
   const release = () => {
     // Remembered first, so a `mouse_up` without coords releases at this point.
     setLastPointer(reached);
-    return deps.handle.driver.pointer(inputTarget, { kind: "up", at: reached, button: "left" });
+    return sendDesktopPointer(deps.handle, inputTarget, {
+      kind: "up",
+      at: reached,
+      button: "left",
+    });
   };
   try {
     for (let i = 1; i <= steps; i += 1) {
@@ -302,7 +318,7 @@ export async function runDesktopDrag(
               x: Math.round(start.point.x + (end.point.x - start.point.x) * t),
               y: Math.round(start.point.y + (end.point.y - start.point.y) * t),
             };
-      await deps.handle.driver.pointer(inputTarget, { kind: "move", at: pt, button: "left" });
+      await sendDesktopPointer(deps.handle, inputTarget, { kind: "move", at: pt, button: "left" });
       reached = pt;
     }
   } catch (err) {
@@ -322,9 +338,11 @@ export async function runDesktopMouse(
   setLastPointer: (pt: NativePoint) => void,
 ): Promise<SubstrateMouseResult> {
   const window = await deps.screen.targetWindow();
+  const releasing = phase === "up" && holdsMouseButton(deps.handle, "left");
   let point: NativePoint;
   if (coords) {
-    point = windowCoordsToScreen(coords, window, await deps.screen.pixelScale(window));
+    const toScreen = releasing ? projectWindowCoords : windowCoordsToScreen;
+    point = toScreen(coords, window, await deps.screen.pixelScale(window));
   } else if (phase !== "move" && lastPointer) {
     point = lastPointer;
   } else {
@@ -333,8 +351,10 @@ export async function runDesktopMouse(
       `mouse_${phase} requires window-relative \`coords\` on desktop sessions.`,
     );
   }
-  const inputTarget = await preflightDesktopInput(deps.handle, window, deps.env, { point });
-  await deps.handle.driver.pointer(inputTarget, { kind: phase, at: point, button: "left" });
+  const inputTarget = releasing
+    ? releaseInputTarget(deps.handle, window)
+    : await preflightDesktopInput(deps.handle, window, deps.env, { point });
+  await sendDesktopPointer(deps.handle, inputTarget, { kind: phase, at: point, button: "left" });
   setLastPointer(point);
   return { ok: true, action: phase, ...(coords ? { coords } : {}) };
 }

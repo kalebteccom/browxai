@@ -21,6 +21,7 @@ import type { A11yNode } from "./a11y-types.js";
 import { walk } from "./a11y-types.js";
 import type { NativeRefRecipe } from "./native-hierarchy.js";
 import type { NativeScreenView } from "./native-screen.js";
+import type { RefLocatorInputs } from "./refs.js";
 
 /** Minimum view shape the matcher reads. Both phone and desktop screens satisfy it. */
 export type NativeRecipeView = Pick<NativeScreenView, "root" | "recipes">;
@@ -45,11 +46,23 @@ export interface NativeQuery {
   role?: string;
 }
 
+/** The text a double-quoted selector value stands for. `find` writes the value as
+ *  a JSON string. */
+export function unquoteSelectorValue(body: string): string {
+  try {
+    return JSON.parse(`"${body}"`) as string;
+  } catch {
+    return body.replace(/\\(["\\])/g, "$1");
+  }
+}
+
 /** Parse the agent-facing native selector vocabulary.
  *
  *  - `~value` / `testID=value` / `id=value` — the testID tier. `~` is Appium's
  *    accessibility-id prefix and is carried because it is what a mobile-QA agent
  *    already types.
+ *  - `[resource-id="x"]` / `[identifier="x"]` is the same tier, in the form `find`
+ *    returns as a selector hint.
  *  - `label=value` — the accessibility label.
  *  - `text=value` — the rendered string.
  *  - `role=button[name="Save"]` — role plus label, the shape the web selector
@@ -60,12 +73,12 @@ export interface NativeQuery {
 export function parseNativeQuery(raw: string): NativeQuery {
   const s = raw.trim();
   if (s.startsWith("~")) return { tier: "testid", value: s.slice(1) };
-  const attrForm = /^\[identifier="((?:\\.|[^"\\])*)"\]$/.exec(s);
-  if (attrForm) {
-    return { tier: "testid", value: attrForm[1]!.replace(/\\(["\\])/g, "$1") };
+  const attrForm = /^\[(?:identifier|resource-id)="((?:\\.|[^"\\])*)"\]$/.exec(s);
+  if (attrForm) return { tier: "testid", value: unquoteSelectorValue(attrForm[1]!) };
+  const roleForm = /^role=([\w-]+)(?:\[name="((?:\\.|[^"\\])*)"])?$/.exec(s);
+  if (roleForm) {
+    return { tier: "role", value: unquoteSelectorValue(roleForm[2] ?? ""), role: roleForm[1] };
   }
-  const roleForm = /^role=([\w-]+)(?:\[name="([^"]*)"])?$/.exec(s);
-  if (roleForm) return { tier: "role", value: roleForm[2] ?? "", role: roleForm[1] };
   const prefixed = /^(testID|testid|id|identifier|label|text)=(.*)$/s.exec(s);
   if (prefixed) {
     const key = prefixed[1]!.toLowerCase();
@@ -127,6 +140,34 @@ function firstNonEmpty(all: NativeMatch[], value: string): NativeMatch[] {
   return all.filter((m) => eq(m.node.text, value));
 }
 
+/** The elements that carry `ref` in this view itself, for a read of something the
+ *  caller just listed. An action resolves through `resolveRecipe`. */
+export function matchShownRef(view: NativeRecipeView, ref: string): NativeMatch[] {
+  return entries(view).filter((m) => m.ref === ref);
+}
+
+/** What to do about a ref that fits several elements. */
+export const SHARED_REF_HINT =
+  "Several elements have the same role and name, so this ref does not say which one is meant. " +
+  "Act on `coords` instead (`find` gives each one's `bbox`), or give each element a testID of " +
+  "its own in the app.";
+
+/** The recipe of a ref whose screen is gone, rebuilt from the registry. */
+export function storedRecipe(stored: RefLocatorInputs): NativeRefRecipe {
+  return {
+    role: stored.role,
+    name: stored.name,
+    testId: stored.testId,
+    testIdAttr: stored.testIdAttr,
+    path: stored.nativePath ?? "",
+    frameId: stored.frameId,
+    bounds: null,
+    ...(stored.cut && { cut: true }),
+    ...(stored.sharedId && { sharedId: true }),
+    ...(stored.sharedName !== undefined && { sharedName: stored.sharedName }),
+  };
+}
+
 /** Re-resolve a ref against a FRESH view, using the recipe it was minted with.
  *
  *  A testID-bearing ref re-resolves by testID and never by its path, which is the
@@ -134,28 +175,51 @@ function firstNonEmpty(all: NativeMatch[], value: string): NativeMatch[] {
  *  ref without a testID falls back to label plus role, and then to the structural
  *  path it was minted at — that last tier is the snapshot-local case and it is
  *  honestly the weakest, which is why `snapshot` warns when an app is thin on
- *  testIDs. */
+ *  testIDs.
+ *
+ *  A name that several elements have returns all of them, and the substrate refuses:
+ *  a list that removes one row and loads another looks the same, so the place does
+ *  not tell which was meant. Once a name has been shared, a single element with it
+ *  fits only at the recipe's place, while the number of them has not changed since
+ *  (`sharedName`). A name of its own is followed to another place. A control renamed
+ *  in place no longer fits, except a text field, whose name on Android is often the
+ *  text typed into it. */
 export function resolveRecipe(view: NativeRecipeView, recipe: NativeRefRecipe): NativeMatch[] {
   const all = entries(view);
-  if (recipe.testId) {
-    const byTestId = all.filter((m) => eq(m.node.testId, recipe.testId!));
-    // Role is a tie-breaker only. A testID that now matches two nodes of
-    // different roles is still ambiguous, and the substrate refuses on the count.
-    const narrowed = byTestId.filter((m) => m.node.role === recipe.role);
-    const named = narrowed.filter((m) =>
-      recipe.cut ? fitsCutRecipe(m.node, recipe) : eq(m.node.name, recipe.name ?? ""),
-    );
-    if (named.length) return named;
-    // Rows often share one id, so whatever is left under it may be another row.
-    if (recipe.sharedId) return [];
-    return narrowed.length === 1 ? narrowed : byTestId;
-  }
+  if (recipe.testId) return matchTestId(all, recipe);
+  const sameShare = (m: NativeMatch): boolean => m.recipe.sharedName === recipe.sharedName;
   // Every element that shares the head comes back, and the substrate refuses on
   // the count. The path is no fallback: it would pick whatever stands there now.
-  if (recipe.cut) return all.filter((m) => fitsCutRecipe(m.node, recipe));
-  if (recipe.name) {
-    const byName = all.filter((m) => eq(m.node.name, recipe.name!) && m.node.role === recipe.role);
-    if (byName.length) return byName;
+  if (recipe.cut) {
+    const fits = all.filter((m) => fitsCutRecipe(m.node, recipe));
+    return fits.length === 1 && !sameShare(fits[0]!) ? [] : fits;
   }
-  return all.filter((m) => m.recipe.path === recipe.path && m.node.role === recipe.role);
+  const sameName = (m: NativeMatch): boolean => eq(m.node.name, recipe.name ?? "");
+  const sameRole = all.filter((m) => m.node.role === recipe.role);
+  const atPlace = sameRole.filter((m) => m.recipe.path === recipe.path);
+  const isField = recipe.role === "textbox";
+  if (!recipe.name) return atPlace.filter((m) => isField || sameName(m));
+
+  const byName = sameRole.filter(sameName);
+  if (byName.length === 1 && sameShare(byName[0]!)) {
+    if (recipe.sharedName === undefined || byName[0]!.recipe.path === recipe.path) return byName;
+  }
+  if (byName.length > 1) return byName;
+  const retyped = isField ? atPlace.filter((m) => !sameName(m)) : [];
+  // A single one left by name may be any of the earlier namesakes.
+  return retyped;
+}
+
+function matchTestId(all: NativeMatch[], recipe: NativeRefRecipe): NativeMatch[] {
+  const byTestId = all.filter((m) => eq(m.node.testId, recipe.testId!));
+  // Role is a tie-breaker only. A testID that now matches two nodes of
+  // different roles is still ambiguous, and the substrate refuses on the count.
+  const narrowed = byTestId.filter((m) => m.node.role === recipe.role);
+  const named = narrowed.filter((m) =>
+    recipe.cut ? fitsCutRecipe(m.node, recipe) : eq(m.node.name, recipe.name ?? ""),
+  );
+  if (named.length) return named;
+  // Rows often share one id, so whatever is left under it may be another row.
+  if (recipe.sharedId) return [];
+  return narrowed.length === 1 ? narrowed : byTestId;
 }

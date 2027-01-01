@@ -310,4 +310,50 @@ describePool("attached-target pool — two sessions, one Chrome", () => {
     },
     KEYSTONE_TIMEOUT,
   );
+
+  it(
+    "keeps set_locale and seed_random on the tab of the session that called them",
+    async () => {
+      const server = await createServer({ attachCdp: endpoint, headless: true });
+      const call = async <T>(name: string, args: Record<string, unknown>): Promise<T> => {
+        const res = await server.handlers[name]!(args);
+        return JSON.parse((res.content[0] as { text: string }).text) as T;
+      };
+      const html =
+        "<p></p><script>document.querySelector('p').textContent=" +
+        "'seen '+navigator.language+' '+Math.random()</script>";
+      const url = `data:text/html,${encodeURIComponent(html)}`;
+      /** Load the page in `session` and read back what its script saw. */
+      const seen = async (session: string): Promise<string> => {
+        await call("navigate", { session, url });
+        const r = await call<{ matches: Array<{ text: string }> }>("text_search", {
+          session,
+          text: "seen ",
+        });
+        return r.matches[0]?.text ?? "";
+      };
+      try {
+        await call("approve_actions", { scopes: ["byob_action"], ttlSeconds: 600 });
+        for (const session of ["loc-a", "loc-b", "loc-c"]) {
+          await call("open_session", { session, mode: "attached" });
+        }
+        const untouched = (await seen("loc-c")).split(" ")[1];
+        await call("set_locale", { session: "loc-a", locale: "fr-FR" });
+        await call("seed_random", { session: "loc-a", seed: 1 });
+        const a = await seen("loc-a");
+        expect(a).toContain("fr-FR");
+
+        await call("set_locale", { session: "loc-b", locale: "ja-JP" });
+        await call("seed_random", { session: "loc-b", seed: 2 });
+        expect(await seen("loc-b")).toContain("ja-JP");
+        expect(await seen("loc-a")).toBe(a);
+        const c = await seen("loc-c");
+        expect(c.split(" ")[1]).toBe(untouched);
+        expect(await seen("loc-c")).not.toBe(c);
+      } finally {
+        await server.shutdown();
+      }
+    },
+    KEYSTONE_TIMEOUT,
+  );
 });

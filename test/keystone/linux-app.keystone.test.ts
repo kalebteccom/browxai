@@ -30,9 +30,12 @@ const gate = hostGate(
   "requires Linux, X11 DISPLAY, and BROWX_KEYSTONE_DESKTOP_HELPER pointing to browxai-desktop-helper",
 );
 
-async function spawnFixture(scriptName: string): Promise<{ child: ChildProcess; pid: number }> {
+async function spawnFixture(
+  scriptName: string,
+  args: string[] = [],
+): Promise<{ child: ChildProcess; pid: number }> {
   const script = join(FIXTURE_DIR, scriptName);
-  const child = spawn("python3", [script], {
+  const child = spawn("python3", [script, ...args], {
     env: { ...process.env, GTK_MODULES: "gail:atk-bridge", NO_AT_BRIDGE: "0" },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -326,6 +329,77 @@ gatedDescribe(gate)("linux-app X11 + AT-SPI2 helper keystone", () => {
     );
   }, 30_000);
 
+  it("sends input after input with the human-first pause on", async () => {
+    await withDesktopServerEnv(
+      {
+        BROWX_CAPABILITIES: "read,navigation,action,human,native-desktop",
+        BROWX_DESKTOP_APPS: appIdentity,
+        BROWX_DESKTOP_APP: appIdentity,
+        BROWX_DESKTOP_HUMAN_IDLE_MS: "1000",
+        [HELPER_PATH_ENV]: HELPER_BIN,
+      },
+      async () => {
+        const server = await createServer({ headless: true });
+        const session = "linux-pause";
+        try {
+          const opened = parseJson(
+            await server.handlers.open_session!({ session, engine: "linux-app" }),
+          );
+          expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
+          // Input of the earlier tests came from another helper, so it reads as a person's.
+          await new Promise((done) => setTimeout(done, 1_500));
+
+          const dragged = parseJson(
+            await server.handlers.drag!({
+              session,
+              from: { coords: { x: 40, y: 40 } },
+              to: { coords: { x: 80, y: 60 } },
+            }),
+          );
+          expect(dragged, JSON.stringify(dragged)).toMatchObject({ ok: true });
+          const keys = parseJson(
+            await server.handlers.shortcut!({ session, keys: ["Control+A", "Control+C"] }),
+          );
+          expect(keys, JSON.stringify(keys)).toMatchObject({ ok: true, sent: 2 });
+        } finally {
+          await server.shutdown().catch(() => undefined);
+        }
+      },
+    );
+  }, 30_000);
+
+  it("types several chunks with the human-first pause on", async () => {
+    const paused = await connectLinuxHelper({
+      ctx: {
+        env: {
+          ...process.env,
+          [HELPER_PATH_ENV]: HELPER_BIN,
+          BROWX_DESKTOP_HUMAN_IDLE_MS: "1000",
+        },
+        home: process.env.HOME ?? "/tmp",
+        platform: "linux",
+        uid: typeof process.getuid === "function" ? process.getuid() : undefined,
+      },
+    });
+    try {
+      const note = { pid: fixture!.pid, windowId, role: "text", label: "Note Input" };
+      const { rect } = (await paused.find(note))[0]!.node;
+      const at = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      const target = { pid: fixture!.pid, windowId };
+      // Input of the earlier tests came from another helper, so it reads as a person's.
+      await new Promise((done) => setTimeout(done, 1_500));
+
+      await paused.pointer(target, { kind: "click", at, button: "left" });
+      const text = "0123456789".repeat(7);
+      expect((await paused.text(target, text)).sent).toBe(text.length);
+      await expect
+        .poll(async () => (await paused.find(note))[0]?.node.value, { timeout: 2_000 })
+        .toContain(text);
+    } finally {
+      await paused.close().catch(() => undefined);
+    }
+  }, 20_000);
+
   it("enforces BROWX_DESKTOP_MAX_INPUTS rate limit on linux-app MCP session", async () => {
     await withDesktopServerEnv(
       {
@@ -391,6 +465,19 @@ gatedDescribe(gate)("linux-app X11 + AT-SPI2 helper keystone", () => {
 
     const idle = await driver!.humanIdleMs();
     expect(idle).toBeGreaterThanOrEqual(0);
+
+    // A popup the window manager does not list takes the click, so the point is not the fixture's.
+    const popup = await spawnFixture("blocker_app.py", ["--popup"]);
+    try {
+      expect((await driver!.hitTest(center)).pid).toBe(popup.pid);
+      await expect(
+        driver!.pointer(target, { kind: "click", at: center, button: "left" }),
+      ).rejects.toThrow(/^desktop-point-not-in-target: /);
+    } finally {
+      const exited = new Promise((done) => popup.child.once("exit", done));
+      popup.child.kill("SIGTERM");
+      await exited;
+    }
 
     // Spawn a second window directly over the fixture to verify foreground fence + hit test.
     blocker = await spawnFixture("blocker_app.py");

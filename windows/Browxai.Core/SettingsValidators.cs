@@ -1053,12 +1053,18 @@ public static class SettingsValidators
         }
     }
 
-    public static string? ValidateTypedValue(string validator, SettingValue value)
+    public static string? ValidateTypedValue(string validator, SettingValue value) =>
+        ValidateAndNormalizeTypedValue(validator, value).ErrorCode;
+
+    /// <summary>
+    /// Validate a typed value and return it in the form the settings file stores. A directory
+    /// path, for one, comes back without repeated or trailing separators.
+    /// </summary>
+    public static SettingValidationResult ValidateAndNormalizeTypedValue(string validator, SettingValue value)
     {
         var json = JsonEncodeSettingValue(value);
         using var doc = JsonDocument.Parse(json);
-        var res = ValidateJsonValue(validator, doc.RootElement);
-        return res.ErrorCode;
+        return ValidateJsonValue(validator, doc.RootElement);
     }
 
     public static string SerializeSettingValueForEnv(SettingValue value) => value.Kind switch

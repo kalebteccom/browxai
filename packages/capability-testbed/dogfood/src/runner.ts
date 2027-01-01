@@ -5,17 +5,28 @@ import { promisify } from "node:util";
 import type { DogfoodRunConfig } from "./config.js";
 import { CATALOG } from "./missions/catalog.js";
 import { buildMissionPrompt } from "./missions/prompt.js";
-import { selectMissions, validateCatalog, type DogfoodMission } from "./missions/schema.js";
+import {
+  missionStartPath,
+  missionToolBudget,
+  selectMissions,
+  validateCatalog,
+  type DogfoodMission,
+} from "./missions/schema.js";
 import { InlineCodexAppServerOwn, codexMcpConfigArgs } from "./runtime/codex-app-server-own.js";
 import {
   preflightLiveRun,
   startBrowxaiServe,
   startTestbedServer,
+  stopLiveProcesses,
   type ManagedProcess,
-  type TestbedServerProcess,
 } from "./runtime/processes.js";
+import { onInterrupt } from "./runtime/interrupt.js";
 import { mockCodexFramesForMission } from "./mock/fixtures.js";
-import { runMissionOracle } from "./oracle/exercise-oracle.js";
+import {
+  closeAllSessions,
+  openMissionSession,
+  runMissionOracle,
+} from "./oracle/exercise-oracle.js";
 import type { OracleToolOutcome } from "./report/schema.js";
 import {
   generateDogfoodReport,
@@ -71,10 +82,14 @@ function tracePath(config: DogfoodRunConfig, mission: DogfoodMission, runIndex: 
   return join(config.tracesDir, mission.id, `run-${String(runIndex)}.jsonl`);
 }
 
-function budgetReason(builder: TraceBuilder, config: DogfoodRunConfig): string | undefined {
+function budgetReason(
+  builder: TraceBuilder,
+  config: DogfoodRunConfig,
+  mission: DogfoodMission,
+): string | undefined {
   const toolCalls = builder.toolCallCount();
   const turns = builder.turnCountSoFar();
-  if (toolCalls > config.maxToolCalls || turns > config.maxTurns) {
+  if (toolCalls > missionToolBudget(mission, config.maxToolCalls) || turns > config.maxTurns) {
     return `budget-exhausted: ${String(toolCalls)} tool calls / ${String(turns)} turns`;
   }
   return undefined;
@@ -119,7 +134,7 @@ async function runMockMission(input: {
     mission: input.mission,
     baseUrl: input.baseUrl,
     sessionId,
-    maxToolCalls: input.config.maxToolCalls,
+    maxToolCalls: missionToolBudget(input.mission, input.config.maxToolCalls),
     maxTurns: input.config.maxTurns,
   });
   const builder = new TraceBuilder({
@@ -148,7 +163,7 @@ async function runMockMission(input: {
   })) {
     builder.addRaw("in", frame, atMs);
     atMs += 5;
-    const reason = budgetReason(builder, input.config);
+    const reason = budgetReason(builder, input.config, input.mission);
     if (reason !== undefined) {
       builder.markTermination("budget_exhausted", reason);
       break;
@@ -172,7 +187,7 @@ async function runMockMission(input: {
   };
 }
 
-async function runLiveMission(input: {
+export async function runLiveMission(input: {
   readonly config: DogfoodRunConfig;
   readonly mission: DogfoodMission;
   readonly runIndex: number;
@@ -203,7 +218,7 @@ async function runLiveMission(input: {
       mission: input.mission,
       baseUrl: input.baseUrl,
       sessionId,
-      maxToolCalls: input.config.maxToolCalls,
+      maxToolCalls: missionToolBudget(input.mission, input.config.maxToolCalls),
       maxTurns: input.config.maxTurns,
     });
     builder = new TraceBuilder({
@@ -235,9 +250,15 @@ async function runLiveMission(input: {
         `timed out after ${String(input.config.timeoutMs)}ms`,
       );
     } else {
+      await openMissionSession({
+        socketPath: input.config.browxaiSocket,
+        session: sessionId,
+        url: `${input.baseUrl}${missionStartPath(input.mission)}`,
+        timeoutMs: input.config.oracleTimeoutMs,
+      });
       await codex.startTurn(prompt, Math.max(1, deadline - Date.now()));
       while (Date.now() < deadline) {
-        const reason = budgetReason(builder, input.config);
+        const reason = budgetReason(builder, input.config, input.mission);
         if (reason !== undefined) {
           builder.markTermination("budget_exhausted", reason);
           await codex.interrupt();
@@ -258,7 +279,7 @@ async function runLiveMission(input: {
         }
         await delay(250);
       }
-      if (!builder.hasCompletedTurn() && budgetReason(builder, input.config) === undefined) {
+      if (!builder.hasCompletedTurn() && budgetReason(builder, input.config, input.mission) === undefined) {
         if (codex.pid() === null) {
           builder.markTermination("errored", "codex app-server exited before turn completed");
         } else {
@@ -277,6 +298,15 @@ async function runLiveMission(input: {
     }
   } finally {
     await codex.stop();
+    // The next run and the oracle start with no session left open. The profile
+    // tools refuse to copy a profile while any session is.
+    await closeAllSessions(input.config.browxaiSocket, input.config.oracleTimeoutMs).catch(
+      (err: unknown) => {
+        process.stderr.write(
+          `could not close the sessions of ${input.mission.id}: ${err instanceof Error ? err.message : String(err)}\n`,
+        );
+      },
+    );
   }
 
   const diagnostics = await readDiagnosticsRecords(input.config.workspace, sessionId);
@@ -318,7 +348,7 @@ async function runErroredMission(input: {
     mission: input.mission,
     baseUrl: input.baseUrl,
     sessionId,
-    maxToolCalls: input.config.maxToolCalls,
+    maxToolCalls: missionToolBudget(input.mission, input.config.maxToolCalls),
     maxTurns: input.config.maxTurns,
   });
   const builder = new TraceBuilder({
@@ -359,13 +389,15 @@ export async function runDogfood(config: DogfoodRunConfig): Promise<DogfoodRunRe
   const git = await gitMetadata(config.repoRoot);
   const reportInputs: ReportTraceInput[] = [];
   const processes: ManagedProcess[] = [];
-  let testbed: TestbedServerProcess | undefined;
   let baseUrl = config.testbedBaseUrl ?? "mock://capability-testbed";
+
+  // The children run in their own process groups, so Ctrl-C does not reach them.
+  const forgetInterrupt = onInterrupt(config.keepOpen ? async () => undefined : stopLiveProcesses);
 
   try {
     if (config.mode === "live") {
       await preflightLiveRun(config);
-      testbed = await startTestbedServer(config);
+      const testbed = await startTestbedServer(config);
       processes.push(testbed);
       baseUrl = testbed.baseUrl;
       processes.push(await startBrowxaiServe(config));
@@ -401,5 +433,6 @@ export async function runDogfood(config: DogfoodRunConfig): Promise<DogfoodRunRe
     };
   } finally {
     if (!config.keepOpen) await stopProcesses(processes);
+    forgetInterrupt();
   }
 }

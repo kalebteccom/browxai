@@ -196,4 +196,66 @@ describe("live-emulation-tools", () => {
       tokensEstimate: 0,
     });
   });
+
+  describe("with a page", () => {
+    function withPage(url: string, mode = "incognito") {
+      const grantPermissions = vi.fn(async () => undefined);
+      const contextScript = vi.fn(async () => undefined);
+      const pageScript = vi.fn(async () => undefined);
+      const context = {
+        grantPermissions,
+        clearPermissions: vi.fn(async () => undefined),
+        addInitScript: contextScript,
+      };
+      const page = {
+        url: () => url,
+        context: () => context,
+        addInitScript: pageScript,
+        evaluate: vi.fn(async () => undefined),
+      };
+      const cdp = { send: vi.fn(async () => undefined) };
+      const { handlers, entry } = setup({
+        mode,
+        permission: { modeFor: () => "raise" },
+        session: { engine: "chromium", playwright: () => ({ context, page }), cdp: () => cdp },
+      });
+      return { handlers, entry, grantPermissions, contextScript, pageScript };
+    }
+
+    it("grant_permissions without origin covers the current page's origin", async () => {
+      const t = withPage("https://app.example/path?q=1");
+      const body = bodyOf(await t.handlers.grant_permissions!({ permissions: ["geolocation"] }));
+      expect(body).toMatchObject({
+        ok: true,
+        applied: { permissions: ["geolocation"], origin: "https://app.example" },
+        state: { permissions: { "https://app.example": ["geolocation"] } },
+      });
+      expect(t.grantPermissions).toHaveBeenCalledWith(["geolocation"], {
+        origin: "https://app.example",
+      });
+    });
+
+    it.each(["about:blank", "data:text/html,x", "file:///tmp/x.html"])(
+      "grant_permissions without origin refuses on %s",
+      async (url) => {
+        const t = withPage(url);
+        const body = bodyOf(await t.handlers.grant_permissions!({ permissions: ["geolocation"] }));
+        expect(body.ok).toBe(false);
+        expect(String(body.error)).toMatch(/pass `origin`/);
+        expect(t.grantPermissions).not.toHaveBeenCalled();
+      },
+    );
+
+    it("set_locale goes on the context, or on the session's own page when attached", async () => {
+      const own = withPage("https://app.example/");
+      await own.handlers.set_locale!({ locale: "fr-FR" });
+      expect(own.contextScript).toHaveBeenCalledTimes(1);
+      expect(own.pageScript).not.toHaveBeenCalled();
+
+      const attached = withPage("https://app.example/", "attached");
+      await attached.handlers.set_locale!({ locale: "fr-FR" });
+      expect(attached.pageScript).toHaveBeenCalledTimes(1);
+      expect(attached.contextScript).not.toHaveBeenCalled();
+    });
+  });
 });

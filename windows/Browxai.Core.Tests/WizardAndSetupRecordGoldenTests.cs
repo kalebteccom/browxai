@@ -854,4 +854,23 @@ public sealed class WizardAndSetupRecordGoldenTests
         Assert.False(changedNone);
         Assert.Equal(noMatch, untouched);
     }
+
+    [Fact]
+    public void LanguageToApplyFollowsTheSavedLanguageChange()
+    {
+        const string at = "2026-12-11T15:00:00Z";
+        foreach (var choice in new[]
+        {
+            WindowsWizardLanguageChoice.English,
+            WindowsWizardLanguageChoice.Spanish,
+            WindowsWizardLanguageChoice.System,
+        })
+        {
+            var transition = WizardStateModel.SelectLanguage(WindowsWizardSessionState.Initial, choice, at);
+            Assert.Equal(choice, WizardStateModel.LanguageToApply(transition.Effect));
+        }
+        Assert.Null(WizardStateModel.LanguageToApply(WindowsWizardRecordEffect.None));
+        Assert.Null(WizardStateModel.LanguageToApply(
+            WizardStateModel.FinishLater(WindowsWizardSessionState.Initial, at).Effect));
+    }
 }

@@ -672,4 +672,88 @@ public sealed class TpmResetAndSettingsWindowModelTests
             }
         }
     }
+
+    [Fact]
+    public void DefaultDesktopAppSkipsBlockedAppsSoTheProposedFileEncodes()
+    {
+        const string stamp = "2026-12-11T15:00:00Z";
+        const string a = @"path:C:\Apps\A.exe";
+        const string b = @"path:C:\Apps\B.exe";
+        const string c = @"path:C:\Apps\C.exe";
+
+        Assert.Equal(a, SettingsWindowModel.ResolveDefaultDesktopApp([a, b], [], a));
+        Assert.Equal(b, SettingsWindowModel.ResolveDefaultDesktopApp([a, b, c], [@"path:c:\apps\a.exe"], a));
+        Assert.Null(SettingsWindowModel.ResolveDefaultDesktopApp([a, b], [a], a));
+        Assert.Null(SettingsWindowModel.ResolveDefaultDesktopApp([a, b], [a], null));
+        Assert.Equal(a, SettingsWindowModel.ResolveDefaultDesktopApp([a, b], [], null));
+        Assert.Null(SettingsWindowModel.ResolveDefaultDesktopApp([], [], a));
+
+        var baseline = new DaemonSettings
+        {
+            Version = DaemonSettings.VersionV2,
+            DesktopAlwaysAllow = [new DesktopAlwaysAllowEntry(a, stamp, DesktopAllowVia.Settings)],
+            DesktopApp = a,
+        };
+        var session = new SettingsEditSession(baseline, DesktopSealVerification.Verified, isConfigReadOnly: false);
+        session.StageDesktopPermaban([new DesktopPermabanEntry(a, stamp)]);
+        session.StageDesktopDefaultApp(SettingsWindowModel.ResolveDefaultDesktopApp([a], [a], a));
+        var encoded = DaemonSettingsWriteModel.EncodeDaemonSettingsV2Only(
+            session.BuildProposedSettings(), DoctorFindingPlatform.Windows);
+        Assert.True(encoded.IsSuccess, encoded.Error?.Code);
+    }
+
+    [Theory]
+    [InlineData(@"C:\profiles\work\")]
+    [InlineData(@"C:/profiles/work")]
+    [InlineData(@"C:\profiles\.\\work")]
+    public void StagedDirectoryPathIsStoredInTheFormTheFileKeeps(string typed)
+    {
+        var session = new SettingsEditSession(
+            new DaemonSettings { Version = DaemonSettings.VersionV2 },
+            DesktopSealVerification.NoAllowsToSeal,
+            isConfigReadOnly: false);
+
+        Assert.True(session.StageSetting("storage.defaultProfile", SettingValue.FromString(typed)).Accepted);
+
+        var proposed = session.BuildProposedSettings();
+        Assert.Equal(@"C:\profiles\work", proposed.Settings["storage.defaultProfile"].StringValue);
+        Assert.True(DaemonSettingsWriteModel.EncodeDaemonSettingsV2Only(proposed, DoctorFindingPlatform.Windows).IsSuccess);
+    }
+
+    [Fact]
+    public void CodexTomlKeepsMultiLineValuesInOtherSections()
+    {
+        const string validExe = "C:\\Program Files\\Browxai\\browxai.exe";
+        const string existing =
+            "notify = [\n  \"a\", # first\n  \"b ] = [\",\n]\n" +
+            "note = \"\"\"\n[mcp_servers.browxai]\nnot a table # kept\n\"\"\"\n\n" +
+            "[mcp_servers.other]\ncommand = 'C:\\Other\\srv.exe'\nargs = [\n  [\"x\"],\n]\n";
+
+        var added = McpClientsWindowsModel.TransformCodexTomlConfig(
+            Encoding.UTF8.GetBytes(existing), McpConfigOperation.Add, validExe, isConfigReadOnly: false);
+        Assert.True(added.IsSuccess && added.Changed, added.ErrorCode);
+        Assert.StartsWith(existing, added.OutputText, StringComparison.Ordinal);
+        Assert.Equal(
+            McpClientConfigStatusKind.Connected,
+            McpClientsWindowsModel.InspectCodexTomlConfig(added.OutputBytes, true, validExe).Kind);
+
+        var removed = McpClientsWindowsModel.TransformCodexTomlConfig(
+            added.OutputBytes, McpConfigOperation.Remove, validExe, isConfigReadOnly: false);
+        Assert.Equal(existing, removed.OutputText);
+
+        // The entry's own args may span lines too.
+        const string ownMultiLine =
+            "[mcp_servers.browxai]\ncommand = 'C:\\Program Files\\Browxai\\browxai.exe'\nargs = [\n  \"bridge\",\n]\n";
+        Assert.Equal(
+            McpClientConfigStatusKind.Connected,
+            McpClientsWindowsModel.InspectCodexTomlConfig(Encoding.UTF8.GetBytes(ownMultiLine), true, validExe).Kind);
+
+        foreach (var unclosed in new[] { "notify = [\n  \"a\",\n", "note = \"\"\"\nopen\n", "note = \"open\n", "n = ]\n" })
+        {
+            Assert.Equal(
+                "invalid-toml",
+                McpClientsWindowsModel.TransformCodexTomlConfig(
+                    Encoding.UTF8.GetBytes(unclosed), McpConfigOperation.Add, validExe, isConfigReadOnly: false).ErrorCode);
+        }
+    }
 }

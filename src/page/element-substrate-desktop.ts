@@ -26,8 +26,11 @@ import {
 import type { NativeRefRecipe } from "./native-hierarchy.js";
 import {
   matchNativeQuery,
+  matchShownRef,
   parseNativeQuery,
   resolveRecipe,
+  SHARED_REF_HINT,
+  storedRecipe,
   type NativeMatch,
 } from "./native-query.js";
 import type { RefRegistry } from "./refs.js";
@@ -223,13 +226,16 @@ export class DesktopElementSubstrate implements ElementSubstrate {
     return refuse(
       "unaddressable-target",
       `${describeQuery(query)} matched ${list.length} elements in the target window`,
-      'Narrow the query with `[identifier="..."]` or `role=<role>[name="<label>"]`, then re-run `snapshot`.',
+      query.kind === "ref"
+        ? SHARED_REF_HINT
+        : 'Narrow the query with `[identifier="..."]` or `role=<role>[name="<label>"]`, then re-run `snapshot`.',
       query.kind === "ref" ? query.ref : undefined,
     );
   }
 
   private matchesIn(view: DesktopScreenView, query: ElementQuery): NativeMatch[] | ElementRefusal {
     if (query.kind === "ref") {
+      if (query.shown) return matchShownRef(view, query.ref);
       const recipe = this.recipeFor(query.ref, view);
       if (!recipe) {
         return refuse(
@@ -249,16 +255,6 @@ export class DesktopElementSubstrate implements ElementSubstrate {
     const live = view.recipes.get(ref);
     if (live) return live;
     const stored = this.refs.locatorOf(ref);
-    if (!stored) return undefined;
-    return {
-      role: stored.role,
-      name: stored.name,
-      testId: stored.testId,
-      testIdAttr: stored.testIdAttr,
-      path: stored.nativePath ?? "",
-      frameId: stored.frameId,
-      bounds: null,
-      ...(stored.cut ? { cut: true } : {}),
-    };
+    return stored && storedRecipe(stored);
   }
 }

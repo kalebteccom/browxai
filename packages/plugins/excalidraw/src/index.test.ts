@@ -1,5 +1,6 @@
 // Unit-test the excalidraw plugin handlers against a mocked `api.callTool`.
 
+import { runInNewContext } from "node:vm";
 import { describe, it, expect } from "vitest";
 import registerDefault, { handlers, register } from "./index.js";
 
@@ -132,6 +133,99 @@ describe("@browxai/plugin-excalidraw handlers", () => {
     expect(parseFirst(res)).toEqual({ ok: true, elementId: "custom-1" });
     expect(seen.at(-1)).toContain('"id":"custom-1"');
     expect(seen.at(-1)).toContain('"strokeColor":"#1e1e1e"');
+  });
+
+  // Runs the tool's expression against a scene, and returns the element it stored.
+  async function stored(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    let scene: unknown[] = [{ id: "first" }];
+    const window = {
+      excalidrawAPI: {
+        getSceneElements: () => scene,
+        updateScene: (next: { elements: unknown[] }) => {
+          scene = next.elements;
+        },
+      },
+    };
+    const api = makeApi(async (_name, a) =>
+      evalEnvelope(runInNewContext((a as { expr: string }).expr, { window })),
+    );
+    expect(parseFirst(await handlers.add_element(api, args)).ok).toBe(true);
+    expect(scene).toHaveLength(2);
+    return JSON.parse(JSON.stringify(scene[1])) as Record<string, unknown>;
+  }
+
+  it("add_element stores every field the renderer reads, with the caller's values on top", async () => {
+    const box = { type: "rectangle", x: 1, y: 2, width: 30, height: 40 };
+    const plain = await stored(box);
+    expect(plain).toMatchObject({
+      ...box,
+      angle: 0,
+      strokeColor: "#1e1e1e",
+      backgroundColor: "transparent",
+      fillStyle: "solid",
+      strokeWidth: 2,
+      strokeStyle: "solid",
+      roughness: 1,
+      opacity: 100,
+      groupIds: [],
+      frameId: null,
+      roundness: null,
+      version: 1,
+      versionNonce: 0,
+      isDeleted: false,
+      boundElements: null,
+      link: null,
+      locked: false,
+    });
+    expect(plain.seed).toBeGreaterThan(0);
+    expect(typeof plain.id).toBe("string");
+    expect(await stored({ ...box, opacity: 40, groupIds: ["g"] })).toMatchObject({
+      opacity: 40,
+      groupIds: ["g"],
+    });
+  });
+
+  it.each([
+    ["text", { text: "hi" }, { text: "hi", originalText: "hi", fontSize: 20, lineHeight: 1.25 }],
+    [
+      "line",
+      {},
+      {
+        points: [
+          [0, 0],
+          [30, 40],
+        ],
+        endArrowhead: null,
+      },
+    ],
+    [
+      "arrow",
+      {},
+      {
+        points: [
+          [0, 0],
+          [30, 40],
+        ],
+        endArrowhead: "arrow",
+        elbowed: false,
+      },
+    ],
+    [
+      "freedraw",
+      {},
+      {
+        points: [
+          [0, 0],
+          [30, 40],
+        ],
+        pressures: [],
+        simulatePressure: true,
+      },
+    ],
+    ["image", {}, { status: "pending", fileId: null, scale: [1, 1] }],
+  ])("add_element gives a %s element its own fields", async (type, extra, expected) => {
+    const element = await stored({ type, x: 0, y: 0, width: 30, height: 40, ...extra });
+    expect(element).toMatchObject(expected);
   });
 
   it("delete_element quotes elementId via JSON.stringify", async () => {

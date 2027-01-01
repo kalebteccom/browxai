@@ -136,7 +136,7 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
       capability: "action",
       batchable: true,
       description:
-        "Replace the page's `Math.random` with a deterministic Mulberry32 generator seeded from `seed`, to reproduce flakes caused by unseeded randomness (ids, dice, A/B picks, retry jitter). It is installed with `addInitScript`, so every new document in the session gets it, and the current page is re-seeded at once. Per session; persists across navigation. Only `Math.random` changes: `crypto.randomUUID` and `crypto.getRandomValues` are untouched, and workers are not covered. On `attached` sessions the override stays on your Chrome's context while it lives (a `warning` says so).",
+        "Replace the page's `Math.random` with a deterministic Mulberry32 generator seeded from `seed`, to reproduce flakes caused by unseeded randomness (ids, dice, A/B picks, retry jitter). It is installed with `addInitScript`, so every new document in the session gets it, and the current page is re-seeded at once. Per session; persists across navigation. Only `Math.random` changes: `crypto.randomUUID` and `crypto.getRandomValues` are untouched, and workers are not covered. On `attached` sessions it covers the session's own tab and the popups opened from it, while the tab lives (a `warning` says so).",
       inputSchema: {
         seed: z
           .number()
@@ -154,17 +154,13 @@ export function registerDeepDeterminismTools(host: ToolHost): void {
       if (g) return g;
       const e = await entryFor(session);
       try {
-        const { state } = await e.seededRandom.apply(
-          requirePlaywright(e.session).context,
-          requirePlaywrightPage(e.session),
-          {
-            seed,
-          },
-        );
+        const page = requirePlaywrightPage(e.session);
+        const scope = e.mode === "attached" ? page : requirePlaywright(e.session).context;
+        const { state } = await e.seededRandom.apply(scope, page, { seed });
         const body: Record<string, unknown> = { ok: true, applied: state };
         if (e.mode === "attached") {
           body.warning =
-            "BYOB / attached Chrome: this Math.random override is installed on the attached browser's context and stays in effect for as long as the context lives. Close the tab or context when you're done to drop it.";
+            "BYOB / attached Chrome: this Math.random override is installed on the session's own tab and the popups opened from it, and stays in effect for as long as the tab lives. Close the tab when you're done to drop it.";
         }
         const tokensEstimate = estimateTokens(JSON.stringify(body));
         return jsonResult({ ...body, tokensEstimate });

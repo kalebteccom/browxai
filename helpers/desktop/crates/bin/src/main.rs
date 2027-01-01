@@ -355,6 +355,7 @@ fn run_with_backend(socket_path: &str) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn run_with_backend(socket_path: &str) -> Result<(), String> {
+    browxai_desktop_backend_windows::win32::enable_per_monitor_dpi()?;
     let backend = browxai_desktop_backend_windows::WindowsBackend::new();
     browxai_desktop_backend_windows::pipe::server::serve_named_pipe(socket_path, &backend)
 }

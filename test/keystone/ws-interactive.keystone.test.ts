@@ -207,4 +207,41 @@ describe("ws_send / ws_intercept keystone", () => {
     },
     KEYSTONE_TIMEOUT,
   );
+
+  it(
+    "ws_intercept and ws_unintercept reach a socket in an iframe the page already has",
+    async () => {
+      const session = "ks-ws-frame";
+      await callJson("open_session", { session, mode: "incognito" });
+      await callJson("navigate", { session, url: `${fixture.url}/` });
+      const inFrame = async (expr: string): Promise<string> =>
+        (
+          await callJson<{ value: string }>("eval_js", {
+            session,
+            expr: `(() => { const d = document.querySelector("iframe#ws").contentDocument; return String(${expr}); })()`,
+          })
+        ).value;
+      const log = () => inFrame(`d.getElementById("ws-log")?.textContent ?? ""`);
+      await callJson("eval_js", {
+        session,
+        expr: `(() => { const f = document.createElement("iframe"); f.id = "ws"; f.src = "/ws-page"; document.body.append(f); return true; })()`,
+      });
+      await pollUntil(log, (text) => text.includes("echo:hello"));
+
+      const pattern = `ws://${new URL(fixture.url).host}/**`;
+      await callJson("ws_intercept", { session, pattern, response: { data: "REPLACED" } });
+      await inFrame(`d.getElementById("ws-trigger").click()`);
+      const replaced = await pollUntil(log, (text) => text.includes("REPLACED"));
+      expect(replaced).toContain("REPLACED");
+      expect(replaced).not.toContain("echo:INTERCEPT_ME");
+
+      await callJson("ws_unintercept", { session });
+      await inFrame(`d.getElementById("ws-trigger").click()`);
+      expect(await pollUntil(log, (text) => text.includes("echo:INTERCEPT_ME"))).toContain(
+        "echo:INTERCEPT_ME",
+      );
+      await callJson("close_session", { session });
+    },
+    KEYSTONE_TIMEOUT,
+  );
 });

@@ -7,7 +7,7 @@ import { walk, type A11yNode, type StructuralContext } from "./a11y.js";
 import type { RefRegistry } from "./refs.js";
 import { composeSnapshotForFrame } from "./compose.js";
 import type { SnapshotSubstrate } from "./snapshot-substrate.js";
-import type { ElementScope, ElementSubstrate } from "./element-substrate-types.js";
+import type { ElementQuery, ElementScope, ElementSubstrate } from "./element-substrate-types.js";
 import { visibleRect, type VisibleRect } from "./bbox.js";
 import { findByRef } from "./snapshot.js";
 import { withMaskedContexts } from "./structural.js";
@@ -23,6 +23,7 @@ import {
   probeActionable,
   resolveHint,
   scoreNode,
+  type BuiltHint,
 } from "./find-helpers.js";
 
 export { buildSelectorHint, isCandidateRole, isLikelyStableId, scoreNode } from "./find-helpers.js";
@@ -197,9 +198,13 @@ async function probeCandidate(
   const built = buildSelectorHint(node);
   // needs an element port to check the hint against the live DOM; on safari there
   // is none, so use the bare hint as-is.
-  const { hint, tier, stability } = elements
+  const resolved: BuiltHint = elements
     ? await resolveHint(elements, scope, built, node.cssPath)
     : built;
+  const { hint, tier, stability } = resolved;
+  const query: ElementQuery = resolved.ambiguous
+    ? { kind: "ref", ref: node.ref, shown: true }
+    : { kind: "expression", expression: hint };
   // Frame-scoped finds skip the CDP visible-rect path (its backendDOMNodeIds are
   // rooted at the top target and don't resolve into OOPIFs); the portable
   // locator-bounding-box path is identical-behaviour.
@@ -210,12 +215,12 @@ async function probeCandidate(
   // attached/BYOB: the CDP rect path can spuriously null out a rendered DOM-walk
   // node → fall back to Playwright's locator box before a bad signal classifies a
   // visible element off-screen (which `visibleOnly` would then drop entirely).
-  if (bbox === null && elements) bbox = await hintBoundingBox(elements, scope, hint);
+  if (bbox === null && elements) bbox = await hintBoundingBox(elements, scope, query);
   // No locator root (safari) → actionability can't be locator-probed, but the
   // DOM-walk PAGE_SCRIPT already filtered to VISIBLE interactive elements, so the
   // node is known-visible. Report `true` rather than fabricate a signal we can't
   // measure. bbox stays null (no protocol rect on safari).
-  const actionable = elements ? await probeActionable(elements, scope, hint, bbox) : true;
+  const actionable = elements ? await probeActionable(elements, scope, query, bbox) : true;
   return {
     ref: node.ref,
     role: node.role,

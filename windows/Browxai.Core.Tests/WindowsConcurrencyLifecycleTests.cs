@@ -128,6 +128,19 @@ public sealed class WindowsConcurrencyLifecycleTests
     }
 
     [Fact]
+    public void HostCoordinatorShowsTheServiceStateAtTheTimeOfTheUiUpdate()
+    {
+        var code = ReadNormalizedCode("windows", "Browxai.App", "Host", "HostCoordinator.cs");
+        var startIdx = code.IndexOf("private async Task<bool> StartDaemonActionAsync()", StringComparison.Ordinal);
+        Assert.True(startIdx >= 0);
+        var body = ExtractBraceBalancedBody(code, startIdx);
+
+        Assert.Contains("_daemonState = supervisor.DaemonState;", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("outcome.RuntimeState", body, StringComparison.Ordinal);
+        Assert.Contains("DaemonSupervisor.StartCancelledCode", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void OperatorPipeServerGuardsDisposalAtomicallyAndAvoidsWriterAndUiDeadlockRaces()
     {
         var code = ReadNormalizedCode("windows", "Browxai.Platform.Windows", "OperatorPipeServer.cs");

@@ -3,10 +3,10 @@
 //! and tree query matching. Tested on Linux CI without UIA.
 
 use browxai_desktop_core::budget::should_prune;
-use browxai_desktop_core::WalkBudget;
+use browxai_desktop_core::{HelperError, HelperResult, WalkBudget};
 use browxai_desktop_protocol::{
     DesktopElementPath, DesktopMatch, DesktopNode, DesktopQuery, DesktopTree, DesktopTreeBudget,
-    NativeRect,
+    DesktopTruncation, NativeRect,
 };
 
 /// Hard ceiling on UIA tree recursion depth enforced across walk, materialize,
@@ -36,6 +36,12 @@ pub struct RawUiaNode {
     pub children: Vec<RawUiaNode>,
 }
 
+/// True when the walk keeps a node at `depth`. The root is kept with any budget,
+/// so a window whose elements took too long to fetch is a truncated tree.
+pub(crate) fn admit_node(budget: &mut WalkBudget, depth: u32) -> bool {
+    budget.try_visit(depth) || depth == 0
+}
+
 /// Convert a `RawUiaNode` tree into a `DesktopTree` under `budget`.
 /// Enforces node/depth/time limits, hidden pruning, and `<secure>` password masking.
 pub fn build_tree_from_raw(raw: &RawUiaNode, budget: &DesktopTreeBudget) -> DesktopTree {
@@ -58,7 +64,10 @@ pub fn materialize_tree_from_walk(raw: &RawUiaNode, walk: &WalkBudget) -> Deskto
         root,
         nodes,
         ms: walk.elapsed_ms(),
-        truncated: walk.truncation(),
+        truncated: walk.truncation().map(|truncation| DesktopTruncation {
+            nodes,
+            ..truncation
+        }),
     }
 }
 
@@ -136,7 +145,7 @@ fn convert_node(raw: &RawUiaNode, depth: u32, walk: &mut WalkBudget) -> Option<D
     if depth > 0 && should_prune(visible, raw.rect, walk.include_hidden()) {
         return None;
     }
-    if !walk.try_visit(depth) {
+    if !admit_node(walk, depth) {
         return None;
     }
     let mut children = Vec::new();
@@ -151,6 +160,85 @@ fn convert_node(raw: &RawUiaNode, depth: u32, walk: &mut WalkBudget) -> Option<D
         }
     }
     Some(to_desktop_node(raw, children))
+}
+
+/// Find the node `path` names in a fresh walk of its window, and return its place
+/// in pre-order. The index path counts the nodes a snapshot shows, so `tree` must
+/// come from the walk that builds one. Refuses as stale unless exactly one node
+/// fits, role and label included.
+pub fn locate_in_tree(tree: &DesktopTree, path: &DesktopElementPath) -> HelperResult<usize> {
+    let wanted_id = path.identifier.as_deref().filter(|id| !id.is_empty());
+    let mut at_path = None;
+    let mut by_id = Vec::new();
+    visit_in_order(
+        &tree.root,
+        &mut Vec::new(),
+        &mut 0,
+        &mut |order, node, index_path| {
+            let named = fits_role_and_label(node, path);
+            if index_path == path.index_path {
+                at_path = Some((order, named));
+            }
+            if named && wanted_id.is_some() && node.identifier.as_deref() == wanted_id {
+                by_id.push(order);
+            }
+        },
+    );
+    let Some(id) = wanted_id else {
+        return match at_path {
+            Some((order, true)) => Ok(order),
+            Some(_) => Err(stale(path, "holds another element now")),
+            None => Err(stale(path, "is gone")),
+        };
+    };
+    match by_id[..] {
+        // A walk cut short can't rule out a second one, unless it is where it was.
+        [order] if tree.truncated.is_none() || at_path.is_some_and(|(place, _)| place == order) => {
+            Ok(order)
+        }
+        [_] => Err(HelperError::stale_element(format!(
+            "the window is too large to confirm that '{id}' names one element in it."
+        ))),
+        [] => Err(HelperError::stale_element(format!(
+            "no element with identifier '{id}' has the role and label it had."
+        ))),
+        _ => Err(HelperError::stale_element(format!(
+            "{} elements share identifier '{id}', role and label.",
+            by_id.len()
+        ))),
+    }
+}
+
+fn stale(path: &DesktopElementPath, what: &str) -> HelperError {
+    HelperError::stale_element(format!(
+        "element index path {:?} in window '{}' {what}.",
+        path.index_path, path.window_id
+    ))
+}
+
+/// A path with a role names an element that had exactly `label`, or none. A path
+/// without one comes from a client that sends neither.
+fn fits_role_and_label(node: &DesktopNode, path: &DesktopElementPath) -> bool {
+    match path.role.as_deref() {
+        Some(role) => node.role == role && node.label == path.label,
+        None => path.label.is_none() || node.label == path.label,
+    }
+}
+
+/// Visit every node in pre-order with its place and its index path.
+fn visit_in_order(
+    node: &DesktopNode,
+    index_path: &mut Vec<u32>,
+    next: &mut usize,
+    visit: &mut impl FnMut(usize, &DesktopNode, &[u32]),
+) {
+    visit(*next, node, index_path);
+    *next += 1;
+    for (idx, child) in (0u32..).zip(&node.children) {
+        index_path.push(idx);
+        visit_in_order(child, index_path, next, visit);
+        index_path.pop();
+    }
 }
 
 /// Match every node in `root` satisfying all set fields of `query`.
@@ -192,6 +280,8 @@ fn visit_matches(
                 window_id: node.window_id.clone(),
                 index_path: path.clone(),
                 identifier: node.identifier.clone(),
+                role: Some(node.role.clone()),
+                label: node.label.clone(),
             },
             node: node.clone(),
         });
@@ -374,6 +464,128 @@ mod tests {
         );
         assert!(tree.root.children[0].secure);
         assert_eq!(tree.root.children[0].value.as_deref(), Some("<secure>"));
+    }
+
+    /// `sample_raw` as a snapshot shows it. The offscreen button between the
+    /// password field and "Save" is not in it.
+    fn sample_tree(children: Vec<RawUiaNode>) -> DesktopTree {
+        let raw = RawUiaNode {
+            children,
+            ..sample_raw()
+        };
+        let budget = DesktopTreeBudget {
+            max_nodes: 100,
+            max_depth: 10,
+            max_ms: 5_000,
+            include_hidden: false,
+            scope: TreeScope::Window,
+        };
+        build_tree_from_raw(&raw, &budget)
+    }
+
+    fn element_path(index_path: &[u32], id: Option<&str>, label: &str) -> DesktopElementPath {
+        DesktopElementPath {
+            pid: 42,
+            window_id: "9001".to_string(),
+            index_path: index_path.to_vec(),
+            identifier: id.map(ToOwned::to_owned),
+            role: Some("Button".to_string()),
+            label: Some(label.to_string()),
+        }
+    }
+
+    fn located_label(tree: &DesktopTree, path: &DesktopElementPath) -> HelperResult<String> {
+        let order = locate_in_tree(tree, path)?;
+        let mut label = None;
+        visit_in_order(&tree.root, &mut Vec::new(), &mut 0, &mut |at, node, _| {
+            if at == order {
+                label.clone_from(&node.label);
+            }
+        });
+        Ok(label.unwrap())
+    }
+
+    #[test]
+    fn an_index_path_counts_the_nodes_a_snapshot_shows() {
+        let mut children = sample_raw().children;
+        for child in &mut children {
+            child.automation_id = None;
+        }
+        let tree = sample_tree(children);
+        let save = element_path(&[1], None, "Save");
+        assert_eq!(located_label(&tree, &save).unwrap(), "Save");
+        // Every path `find` returns leads back to its own node.
+        let any = DesktopQuery {
+            pid: 42,
+            window_id: None,
+            identifier: None,
+            role: None,
+            label: None,
+        };
+        for (order, found) in match_query_in_tree(&tree.root, &any).iter().enumerate() {
+            assert_eq!(locate_in_tree(&tree, &found.path).unwrap(), order);
+        }
+        for stale in [
+            element_path(&[1], None, "Delete"),
+            element_path(&[0], None, "Save"),
+            element_path(&[2], None, "Save"),
+        ] {
+            let err = locate_in_tree(&tree, &stale).unwrap_err();
+            assert_eq!(err.code, HelperError::stale_element("").code);
+        }
+    }
+
+    #[test]
+    fn a_shared_identifier_needs_role_and_label_to_name_one_element() {
+        let button = |name: &str| RawUiaNode {
+            automation_id: Some("DeleteButton".to_string()),
+            name: Some(name.to_string()),
+            ..sample_raw().children[2].clone()
+        };
+        let mut tree = sample_tree(vec![button("Delete A"), button("Delete B")]);
+        // The element moved since the snapshot. Its identifier still finds it.
+        let b = element_path(&[5], Some("DeleteButton"), "Delete B");
+        assert_eq!(located_label(&tree, &b).unwrap(), "Delete B");
+        let c = element_path(&[1], Some("DeleteButton"), "Delete C");
+        assert!(locate_in_tree(&tree, &c).is_err());
+
+        // A walk cut short vouches for it only where the snapshot had it.
+        tree.truncated = Some(DesktopTruncation {
+            reason: TruncationReason::Nodes,
+            nodes: 3,
+            ms: 1,
+        });
+        assert!(locate_in_tree(&tree, &b).is_err());
+        let b = element_path(&[1], Some("DeleteButton"), "Delete B");
+        assert_eq!(located_label(&tree, &b).unwrap(), "Delete B");
+
+        let twins = sample_tree(vec![button("Delete"), button("Delete")]);
+        let twin = element_path(&[1], Some("DeleteButton"), "Delete");
+        assert!(locate_in_tree(&twins, &twin).is_err());
+    }
+
+    #[test]
+    fn a_spent_time_budget_keeps_the_root_and_says_so() {
+        let budget = DesktopTreeBudget {
+            max_nodes: 100,
+            max_depth: 10,
+            max_ms: 1,
+            include_hidden: false,
+            scope: TreeScope::Window,
+        };
+        let mut walk = WalkBudget::new(&budget);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(admit_node(&mut walk, 0));
+        assert!(!walk.can_descend(1));
+        assert!(!admit_node(&mut walk, 1));
+
+        let mut root = sample_raw();
+        root.children.clear();
+        let tree = materialize_tree_from_walk(&root, &walk);
+        assert_eq!(tree.root.identifier.as_deref(), Some("MainForm"));
+        let truncated = tree.truncated.unwrap();
+        assert_eq!(truncated.reason, TruncationReason::Time);
+        assert_eq!(truncated.nodes, 1);
     }
 
     #[test]

@@ -11,7 +11,8 @@
 //   - editor.getViewportPageBounds() → {x,y,w,h}
 //   - editor.getZoomLevel()          → number
 //   - editor.createShapes([...])     → void (assigns shape ids)
-//   - editor.deleteShapes([ids])     → void
+//   - editor.getShape(id)            → Shape | undefined
+//   - editor.deleteShapes([ids])     → void (skips locked shapes and read-only editors)
 //   - editor.setSelectedShapes(ids)  → void
 //
 // When `window.editor` is undefined (Tldraw not mounted / not on the
@@ -218,11 +219,21 @@ export const handlers = {
     const id = JSON.stringify(a.shapeId);
     const expr = `(() => {
       const e = window.editor;
+      if (!e.getShape(${id})) return { found: false, deleted: false };
       e.deleteShapes([${id}]);
-      return { deleted: ${id} };
+      return { found: true, deleted: !e.getShape(${id}) };
     })()`;
     const r = await runEval(api, expr);
     if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
+    if (!isRecord(r.value) || typeof r.value.found !== "boolean") return json(UNEXPECTED_VALUE);
+    if (!r.value.found)
+      return json({ ok: false, error: `shape not found: ${a.shapeId}`, code: "shape-not-found" });
+    if (r.value.deleted !== true)
+      return json({
+        ok: false,
+        error: `tldraw kept the shape ${a.shapeId}: it is locked or the editor is read-only`,
+        code: "delete-failed",
+      });
     return json({ ok: true, shapeId: a.shapeId });
   },
 
@@ -292,7 +303,7 @@ export function register(api: PluginApi): void {
     `${api.namespace}.delete_shape`,
     {
       description:
-        "Delete one shape via `editor.deleteShapes([shapeId])`. Returns `{ok, shapeId}` on success.",
+        "Delete one shape via `editor.deleteShapes([shapeId])`. Returns `{ok, shapeId}` on success, `{code:'shape-not-found'}` for an unknown id, and `{code:'delete-failed'}` when Tldraw keeps the shape (locked, or a read-only editor).",
       inputSchema: {
         type: "object",
         properties: { shapeId: { type: "string", description: "Id of the shape to delete." } },

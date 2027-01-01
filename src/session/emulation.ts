@@ -21,7 +21,7 @@
 // and use those. See per-applier comments for the exact mechanism.
 
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
-import { contextBindingBudget } from "./context-binding-budget.js";
+import { contextBindingBudget, type BindingHost } from "./context-binding-budget.js";
 
 const LOCALE_NAVIGATOR_INIT_KEY = "emulation:locale-navigator";
 
@@ -33,7 +33,6 @@ export type {
   ColorScheme,
   ReducedMotion,
   GeolocationCoords,
-  PermissionGrant,
   EmulationState,
 } from "./emulation-types.js";
 export { newEmulationState } from "./emulation-types.js";
@@ -46,9 +45,22 @@ import type {
 
 export interface ReapplyEmulationOptions {
   /** When true (attached session sharing a browser context), apply
-   *  geolocation per page via CDP and skip context-wide `grantPermissions`. */
+   *  geolocation per page via CDP, patch `navigator.language(s)` on this page
+   *  only, and skip context-wide `grantPermissions`. */
   attached?: boolean;
+  /** What the permission policy grants, kept in every per-origin grant. */
+  policyGrants?: PolicyGrants;
 }
+
+/** The names the permission policy allows, as the browser has to be given them.
+ *  A Chromium browser reads a grant for one origin as that origin's whole set,
+ *  so there the names go with it too. */
+export interface PolicyGrants {
+  everywhere: readonly string[];
+  perOrigin: readonly string[];
+}
+
+const NO_POLICY_GRANTS: PolicyGrants = { everywhere: [], perOrigin: [] };
 
 /** Re-apply every set knob to a freshly attached page/context. Used on
  *  `BrowserContext.on("page")` and on session re-attach. Best-effort: each
@@ -64,7 +76,11 @@ export async function reapplyAll(
   state: EmulationState,
   opts: ReapplyEmulationOptions = {},
 ): Promise<void> {
-  if (state.locale !== undefined) await applyLocaleCdp(cdp, state.locale).catch(() => undefined);
+  if (state.locale !== undefined) {
+    await applyLocaleCdp(cdp, state.locale).catch(() => undefined);
+    // Elsewhere the context-wide init script already covers a new page.
+    if (opts.attached) await applyLocaleNavigator(page, page, state.locale).catch(() => undefined);
+  }
   if (state.timezoneId !== undefined)
     await applyTimezoneCdp(cdp, state.timezoneId).catch(() => undefined);
   if (state.userAgent !== undefined)
@@ -81,17 +97,19 @@ export async function reapplyAll(
     await applyReducedMotion(page, state.reducedMotion).catch(() => undefined);
   if (opts.attached) return;
   for (const [origin, perms] of state.permissions) {
-    const permOpts = origin ? { origin } : undefined;
-    await context.grantPermissions(perms, permOpts).catch(() => undefined);
+    await grantFor(context, origin, perms, opts.policyGrants ?? NO_POLICY_GRANTS).catch(
+      () => undefined,
+    );
   }
 }
 
 // ---------------- locale (CDP override + navigator patch) ----------------
 
-/** `Emulation.setLocaleOverride` — moves the `Accept-Language` header AND the
- *  ICU/`Intl` default locale. It does NOT change `navigator.language` /
- *  `navigator.languages` (those are JS getters fixed at document creation), so a
- *  full locale emulation pairs this with `applyLocaleNavigator`. Passing empty
+/** `Emulation.setLocaleOverride` moves the ICU/`Intl` default locale only. It
+ *  does NOT change the `Accept-Language` request header, which keeps the
+ *  browser's own languages, nor `navigator.language` / `navigator.languages`
+ *  (JS getters fixed at document creation), so the tool pairs this with
+ *  `applyLocaleNavigator`. Passing empty
  *  string clears the override (CDP semantics). */
 export async function applyLocaleCdp(cdp: CDPSession, locale: string): Promise<void> {
   await cdp.send("Emulation.setLocaleOverride", { locale });
@@ -140,16 +158,18 @@ function localeNavigatorScript(locale: string): string {
 }
 
 /** Companion to `applyLocaleCdp`: patch the JS `navigator.language(s)` signal.
- *  Registers a context-level init script (future documents + new tabs inherit
- *  it) AND re-runs it in the current document for immediate effect. Pass an empty
- *  locale to restore the captured originals. */
+ *  Registers an init script on `target` (future documents inherit it, and new
+ *  tabs too when it is the context) AND re-runs it in the current document for
+ *  immediate effect. An attached session passes its page: the context holds
+ *  tabs of other sessions and of the person. Pass an empty locale to restore
+ *  the captured originals. */
 export async function applyLocaleNavigator(
-  context: BrowserContext,
+  target: BindingHost,
   page: Page,
   locale: string,
 ): Promise<void> {
   const script = localeNavigatorScript(locale);
-  await contextBindingBudget.installInitScript(context, LOCALE_NAVIGATOR_INIT_KEY, script);
+  await contextBindingBudget.installInitScript(target, LOCALE_NAVIGATOR_INIT_KEY, script);
   await page.evaluate(script).catch(() => undefined);
 }
 
@@ -222,19 +242,52 @@ export async function clearUserAgentCdp(cdp: CDPSession): Promise<void> {
 
 // ---------------- permissions ----------------
 
-/** Replace the grant for a single origin (or "" = current page origin).
- *  Issues the Playwright call first, then updates the state bag only on success. */
+/** Grant `permissions` to `origin`, with what the policy gives every origin. */
+async function grantFor(
+  context: BrowserContext,
+  origin: string,
+  permissions: readonly string[],
+  policy: PolicyGrants,
+): Promise<void> {
+  const names = [...new Set([...policy.perOrigin, ...permissions])];
+  await context.grantPermissions(names, { origin });
+}
+
+/** Clear the context's grants, then give back the policy's and every recorded one. */
+async function regrant(
+  context: BrowserContext,
+  grants: ReadonlyMap<string, string[]>,
+  policy: PolicyGrants,
+): Promise<void> {
+  await context.clearPermissions();
+  if (policy.everywhere.length > 0) {
+    // Best effort, as when the policy was applied: an engine can lack a name.
+    await context.grantPermissions([...policy.everywhere]).catch(() => undefined);
+  }
+  for (const [origin, perms] of grants) await grantFor(context, origin, perms, policy);
+}
+
+/** Replace the grant for one origin and leave the other origins' as they are.
+ *  Playwright only adds to an origin's grants and can only clear all of them, so
+ *  a set that drops a name clears and gives back the rest. The state bag changes only on success; a
+ *  refused set is undone, because Playwright would repeat it on the next grant. */
 export async function applyPermissions(
   context: BrowserContext,
   state: EmulationState,
   permissions: string[],
-  origin?: string,
+  origin: string,
+  policy: PolicyGrants = NO_POLICY_GRANTS,
 ): Promise<void> {
-  const key = origin ?? "";
-  const copy = [...permissions];
-  const opts = origin ? { origin } : undefined;
-  await context.grantPermissions(copy, opts);
-  state.permissions.set(key, copy);
+  const next = new Map(state.permissions).set(origin, [...permissions]);
+  const dropped = (state.permissions.get(origin) ?? []).some((p) => !permissions.includes(p));
+  try {
+    if (dropped) await regrant(context, next, policy);
+    else await grantFor(context, origin, permissions, policy);
+  } catch (err) {
+    await regrant(context, state.permissions, policy).catch(() => undefined);
+    throw err;
+  }
+  state.permissions.set(origin, [...permissions]);
 }
 
 export async function clearPermissions(

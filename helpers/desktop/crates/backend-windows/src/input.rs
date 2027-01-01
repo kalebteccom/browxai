@@ -3,12 +3,13 @@
 //! coordinate projection (RFC 0016). Compiles and runs unit tests on every OS.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use browxai_desktop_core::fence::{check_human_first, parse_human_idle_env, HUMAN_IDLE_ENV};
 use browxai_desktop_core::{HelperError, HelperResult};
 use browxai_desktop_protocol::{
-    DesktopModifier, NativePoint, NativeRect, TextResult, DESKTOP_APP_HIGH_REACH,
-    DESKTOP_STOPPED_BY_OPERATOR,
+    DesktopModifier, DesktopMouseButton, DesktopPointerKind, NativePoint, NativeRect, TextResult,
+    DESKTOP_APP_HIGH_REACH, DESKTOP_KEY_INVALID, DESKTOP_STOPPED_BY_OPERATOR,
 };
 
 /// Maximum UTF-16 code units sent per `SendInput` text chunk before re-checking
@@ -55,11 +56,14 @@ const DENIED_LAUNCH_BINARIES: &[&str] = &[
 static OPERATOR_STOPPED: AtomicBool = AtomicBool::new(false);
 
 pub fn is_operator_stopped() -> bool {
-    OPERATOR_STOPPED.load(Ordering::Acquire)
+    OPERATOR_STOPPED.load(Ordering::SeqCst)
 }
 
+/// Set the operator Stop, and let go of a mouse button the helper holds.
 pub fn trigger_operator_stop() {
-    OPERATOR_STOPPED.store(true, Ordering::Release);
+    OPERATOR_STOPPED.store(true, Ordering::SeqCst);
+    #[cfg(windows)]
+    crate::win32_input::release_held_button();
 }
 
 pub fn check_not_stopped(stopped: bool) -> HelperResult<()> {
@@ -74,6 +78,88 @@ pub fn check_not_stopped(stopped: bool) -> HelperResult<()> {
 
 pub fn require_not_stopped() -> HelperResult<()> {
     check_not_stopped(is_operator_stopped())
+}
+
+/// Tells the person's input from this helper's. `GetLastInputInfo` reports one tick
+/// for both, and `SendInput` moves it, so the helper keeps the tick it left behind.
+#[derive(Debug, Default)]
+pub struct OwnInput {
+    /// The tick read right after the helper's last send.
+    own_tick: Option<u32>,
+    /// The person's last tick, as read before the helper's last send.
+    person_tick: u32,
+    held: Option<DesktopMouseButton>,
+}
+
+static OWN_INPUT: Mutex<OwnInput> = Mutex::new(OwnInput {
+    own_tick: None,
+    person_tick: 0,
+    held: None,
+});
+
+/// The record of this process's input.
+pub fn own_input() -> MutexGuard<'static, OwnInput> {
+    OWN_INPUT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl OwnInput {
+    /// The tick of the person's last input when the system reports `current`. Any
+    /// tick but the one the helper left is the person's.
+    pub fn person_tick(&self, current: u32) -> u32 {
+        if self.own_tick == Some(current) {
+            self.person_tick
+        } else {
+            current
+        }
+    }
+
+    /// Record one send, with the ticks read right before and right after it.
+    pub fn record_send(&mut self, before: Option<u32>, after: Option<u32>) {
+        if let (Some(before), Some(after)) = (before, after) {
+            self.person_tick = self.person_tick(before);
+            self.own_tick = Some(after);
+        }
+    }
+
+    /// Record a pointer event that went out whole.
+    pub fn record_pointer(&mut self, kind: DesktopPointerKind, button: DesktopMouseButton) {
+        match kind {
+            DesktopPointerKind::Down => self.held = Some(button),
+            DesktopPointerKind::Move => {}
+            DesktopPointerKind::Up
+            | DesktopPointerKind::Click
+            | DesktopPointerKind::DoubleClick => {
+                if self.held == Some(button) {
+                    self.held = None;
+                }
+            }
+        }
+    }
+
+    /// The mouse button the helper pressed and has not let go of.
+    pub fn held(&self) -> Option<DesktopMouseButton> {
+        self.held
+    }
+
+    /// True for the release of the button the helper holds. It goes out while the
+    /// person is active, because a button left down would drag under their pointer.
+    pub fn releases_held(&self, kind: DesktopPointerKind, button: DesktopMouseButton) -> bool {
+        kind == DesktopPointerKind::Up && self.held == Some(button)
+    }
+}
+
+/// The outcome of the checks before a pointer event. When they refuse the release
+/// of the held button, `let_go` runs first: the button must not stay down because
+/// its release was refused.
+pub fn let_go_if_refused<T>(
+    checks: HelperResult<T>,
+    releases_held: bool,
+    let_go: impl FnOnce(),
+) -> HelperResult<T> {
+    if checks.is_err() && releases_held {
+        let_go();
+    }
+    checks
 }
 
 /// Read the human-first idle pause threshold from `BROWX_DESKTOP_HUMAN_IDLE_MS`
@@ -330,9 +416,120 @@ pub fn modifier_vk(modifier: DesktopModifier) -> u16 {
     }
 }
 
-/// Map a Playwright/DOM key name to a Win32 virtual-key code (`VK_*`).
-/// Returns `None` for non-ASCII / Unicode characters that should be sent via
-/// `KEYEVENTF_UNICODE`.
+/// How one key of a chord goes out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyPlan {
+    /// A virtual key, with Shift added when the character needs it.
+    Virtual { vk: u16, add_shift: bool },
+    /// UTF-16 code units sent with `KEYEVENTF_UNICODE`.
+    Unicode(Vec<u16>),
+}
+
+/// Shift state bits of `VkKeyScanExW`.
+const SCAN_SHIFT: u8 = 1;
+const SCAN_CONTROL: u8 = 2;
+const SCAN_ALT: u8 = 4;
+
+/// Plan `key` with `modifiers`. `layout` gives the virtual key and the shift
+/// state that produce a UTF-16 unit on the target's keyboard layout.
+///
+/// A character without modifiers arrives as that character on every layout. In a
+/// chord, letters and digits are their own virtual keys, which shortcuts are
+/// matched by, and any other character takes the key the layout has it on. A
+/// character that needs a modifier the chord doesn't hold refuses.
+pub fn plan_key(
+    key: &str,
+    modifiers: &[DesktopModifier],
+    layout: impl Fn(u16) -> Option<(u16, u8)>,
+) -> HelperResult<KeyPlan> {
+    let plain = |vk| KeyPlan::Virtual {
+        vk,
+        add_shift: false,
+    };
+    let mut units = key.encode_utf16();
+    let (Some(unit), None) = (units.next(), units.next()) else {
+        // A key name, or a character outside the Basic Multilingual Plane.
+        if let Some(vk) = virtual_key_for(key) {
+            return Ok(plain(vk));
+        }
+        let units: Vec<u16> = key.encode_utf16().collect();
+        if units.len() != 2 || !modifiers.is_empty() {
+            return Err(key_invalid(key));
+        }
+        return Ok(KeyPlan::Unicode(units));
+    };
+    if key == " " {
+        return Ok(plain(0x20));
+    }
+    let alphanumeric = key.bytes().all(|b| b.is_ascii_alphanumeric());
+    if modifiers.is_empty() {
+        return Ok(match layout(unit) {
+            Some((vk, state)) if alphanumeric && state & !SCAN_SHIFT == 0 => KeyPlan::Virtual {
+                vk,
+                add_shift: state == SCAN_SHIFT,
+            },
+            _ => KeyPlan::Unicode(vec![unit]),
+        });
+    }
+    if alphanumeric {
+        return virtual_key_for(key)
+            .map(plain)
+            .ok_or_else(|| key_invalid(key));
+    }
+    let held = modifiers.iter().fold(0, |bits, m| {
+        bits | match m {
+            DesktopModifier::Shift => SCAN_SHIFT,
+            DesktopModifier::Control => SCAN_CONTROL,
+            DesktopModifier::Alt => SCAN_ALT,
+            DesktopModifier::Meta => 0,
+        }
+    });
+    match layout(unit) {
+        Some((vk, state)) if state & !held == 0 => Ok(plain(vk)),
+        Some((_, state)) => Err(missing_modifier(key, state & !held)),
+        None => Err(key_invalid(key)),
+    }
+}
+
+fn key_invalid(key: &str) -> HelperError {
+    HelperError::refused(
+        DESKTOP_KEY_INVALID,
+        format!("'{key}' is not a key this chord can send on the current Windows keyboard layout."),
+    )
+}
+
+/// `missing` holds the shift state bits the key needs and the chord lacks.
+fn missing_modifier(key: &str, missing: u8) -> HelperError {
+    let names: Vec<&str> = [
+        (SCAN_SHIFT, "Shift"),
+        (SCAN_CONTROL, "Control"),
+        (SCAN_ALT, "Alt"),
+    ]
+    .into_iter()
+    .filter_map(|(bit, name)| (missing & bit != 0).then_some(name))
+    .collect();
+    if names.is_empty() {
+        // A state bit only some keyboard drivers define.
+        return key_invalid(key);
+    }
+    HelperError::refused(
+        DESKTOP_KEY_INVALID,
+        format!(
+            "'{key}' needs {} on the current Windows keyboard layout, and the chord doesn't hold it.",
+            names.join("+")
+        ),
+    )
+}
+
+/// Keys that carry `KEYEVENTF_EXTENDEDKEY`. Without it Windows reads them as the
+/// numeric keypad's, and NumLock then cancels a held Shift.
+pub fn is_extended_key(vk: u16) -> bool {
+    // PageUp, PageDown, End, Home, the arrows, Insert and Delete.
+    matches!(vk, 0x21..=0x28 | 0x2D | 0x2E)
+}
+
+/// Map a Playwright/DOM key name, an ASCII letter or a digit to a Win32
+/// virtual-key code (`VK_*`). Returns `None` for any other key.
 pub fn virtual_key_for(key: &str) -> Option<u16> {
     if key == " " {
         return Some(0x20);
@@ -366,17 +563,6 @@ pub fn virtual_key_for(key: &str) -> Option<u16> {
         "f10" => 0x79,
         "f11" => 0x7A,
         "f12" => 0x7B,
-        ";" => 0xBA,
-        "=" => 0xBB,
-        "," => 0xBC,
-        "-" => 0xBD,
-        "." => 0xBE,
-        "/" => 0xBF,
-        "`" => 0xC0,
-        "[" => 0xDB,
-        "\\" => 0xDC,
-        "]" => 0xDD,
-        "'" => 0xDE,
         _ => {
             let bytes = lower.as_bytes();
             if bytes.len() == 1 {
@@ -494,6 +680,57 @@ mod tests {
             check_not_stopped(true).unwrap_err().code,
             DESKTOP_STOPPED_BY_OPERATOR
         );
+    }
+
+    #[test]
+    fn the_helpers_own_input_is_not_the_persons() {
+        let mut own = OwnInput::default();
+        assert_eq!(own.person_tick(1_000), 1_000);
+        // A click, then a chord. The person's last input stays at 1,000.
+        own.record_send(Some(1_000), Some(9_000));
+        assert_eq!(own.person_tick(9_000), 1_000);
+        own.record_send(Some(9_000), Some(9_050));
+        assert_eq!(own.person_tick(9_050), 1_000);
+        // The person types between two of the helper's events.
+        assert_eq!(own.person_tick(9_060), 9_060);
+        own.record_send(Some(9_060), Some(9_100));
+        assert_eq!(own.person_tick(9_100), 9_060);
+        // With no tick to read, nothing is claimed as the helper's.
+        own.record_send(None, None);
+        assert_eq!(own.person_tick(9_100), 9_060);
+        assert_eq!(own.person_tick(9_200), 9_200);
+    }
+
+    #[test]
+    fn only_the_release_of_the_held_button_passes_the_pause() {
+        use DesktopMouseButton::{Left, Right};
+        use DesktopPointerKind::{Click, Down, Move, Up};
+        let mut own = OwnInput::default();
+        assert!(!own.releases_held(Up, Left));
+        own.record_pointer(Down, Left);
+        own.record_pointer(Move, Left);
+        assert!(own.releases_held(Up, Left));
+        assert!(!own.releases_held(Up, Right));
+        for kind in [Move, Down, Click] {
+            assert!(!own.releases_held(kind, Left));
+        }
+        own.record_pointer(Up, Left);
+        assert!(!own.releases_held(Up, Left));
+    }
+
+    #[test]
+    fn a_refused_release_still_lets_the_held_button_go() {
+        for (refused, releases_held, lets_go) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let mut let_go = false;
+            let checks = check_not_stopped(refused);
+            let outcome = let_go_if_refused(checks, releases_held, || let_go = true);
+            assert_eq!(outcome.is_err(), refused);
+            assert_eq!(let_go, lets_go, "{refused} {releases_held}");
+        }
     }
 
     #[test]
@@ -629,6 +866,94 @@ mod tests {
         assert_eq!(virtual_key_for("é"), None);
         assert_eq!(modifier_vk(DesktopModifier::Control), 0x11);
         assert_eq!(modifier_vk(DesktopModifier::Meta), 0x5B);
+    }
+
+    /// The keys a few characters sit on: `;` is Shift+comma on this Spanish
+    /// layout, `@` is AltGr+2, and it has no `ж`.
+    fn spanish(unit: u16) -> Option<(u16, u8)> {
+        match char::from_u32(u32::from(unit))? {
+            c @ 'a'..='z' => Some((c.to_ascii_uppercase() as u16, 0)),
+            c @ 'A'..='Z' => Some((c as u16, SCAN_SHIFT)),
+            c @ '0'..='9' => Some((c as u16, 0)),
+            ',' => Some((0xBC, 0)),
+            ';' => Some((0xBC, SCAN_SHIFT)),
+            '@' => Some((0x32, SCAN_CONTROL | SCAN_ALT)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_key_without_modifiers_arrives_as_its_character() {
+        let plan = |key| plan_key(key, &[], spanish).unwrap();
+        let virtual_key = |vk, add_shift| KeyPlan::Virtual { vk, add_shift };
+        assert_eq!(plan("a"), virtual_key(0x41, false));
+        assert_eq!(plan("A"), virtual_key(0x41, true));
+        assert_eq!(plan("7"), virtual_key(0x37, false));
+        assert_eq!(plan(" "), virtual_key(0x20, false));
+        assert_eq!(plan("Enter"), virtual_key(0x0D, false));
+        for key in [";", "@", "é", "ж", "🚀"] {
+            assert_eq!(plan(key), KeyPlan::Unicode(key.encode_utf16().collect()));
+        }
+        // A layout without Latin letters still types one.
+        assert_eq!(
+            plan_key("a", &[], |_| None).unwrap(),
+            KeyPlan::Unicode(vec![0x61])
+        );
+        // Digits behind Shift, as on a French layout.
+        assert_eq!(
+            plan_key("1", &[], |_| Some((0x31, SCAN_SHIFT))).unwrap(),
+            virtual_key(0x31, true)
+        );
+        assert!(plan_key("NoSuchKey", &[], spanish).is_err());
+    }
+
+    #[test]
+    fn a_chord_takes_the_key_the_layout_has_the_character_on() {
+        use DesktopModifier::{Alt, Control, Shift};
+        let plan = |key, mods: &[DesktopModifier]| plan_key(key, mods, spanish);
+        let vk = |vk| KeyPlan::Virtual {
+            vk,
+            add_shift: false,
+        };
+        assert_eq!(plan("A", &[Control]).unwrap(), vk(0x41));
+        assert_eq!(plan_key("a", &[Control], |_| None).unwrap(), vk(0x41));
+        assert_eq!(plan(",", &[Control]).unwrap(), vk(0xBC));
+        assert_eq!(plan(";", &[Shift]).unwrap(), vk(0xBC));
+        assert_eq!(plan("@", &[Control, Alt]).unwrap(), vk(0x32));
+        assert_eq!(plan("ArrowLeft", &[Shift]).unwrap(), vk(0x25));
+        for key in [";", "ж", "🚀"] {
+            assert_eq!(plan(key, &[Control]).unwrap_err().code, DESKTOP_KEY_INVALID);
+        }
+        // A refusal names what the chord lacks, and nothing it holds.
+        for (key, held, needs) in [
+            (";", Control, "needs Shift on"),
+            ("@", Alt, "needs Control on"),
+            ("@", Shift, "needs Control+Alt on"),
+        ] {
+            let message = plan(key, &[held]).unwrap_err().message;
+            assert!(message.contains(needs), "{message}");
+        }
+    }
+
+    #[test]
+    fn navigation_keys_are_extended() {
+        for key in [
+            "ArrowLeft",
+            "ArrowUp",
+            "ArrowRight",
+            "ArrowDown",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+            "Insert",
+            "Delete",
+        ] {
+            assert!(is_extended_key(virtual_key_for(key).unwrap()), "{key}");
+        }
+        for key in ["Enter", "Tab", "Space", "Backspace", "a", "5", "F5"] {
+            assert!(!is_extended_key(virtual_key_for(key).unwrap()), "{key}");
+        }
     }
 
     #[test]

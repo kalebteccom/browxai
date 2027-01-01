@@ -88,6 +88,12 @@ function boxAt(value: unknown): Box | undefined {
   return { x, y, width, height };
 }
 
+function sameBox(a: Box | undefined, b: Box): boolean {
+  return (
+    a !== undefined && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+  );
+}
+
 function unique(prefix: string, ctx: ExerciseCtx): string {
   return `${prefix}-${ctx.session.replace(/[^A-Za-z0-9._-]/g, "-")}`;
 }
@@ -144,7 +150,7 @@ const name_region = exercise(async (ctx) => {
   const name = unique("ping-region", ctx);
   const named = dataRecord(await ctx.call("name_region", { name, box }));
   const resolved = dataRecord(await ctx.call("region", { name }));
-  if (named?.ok === true && resolved?.ok === true && boxAt(resolved.box)) {
+  if (named?.ok === true && resolved?.ok === true && sameBox(boxAt(resolved.box), box)) {
     return pass("name_region stored a bbox that region resolved by name", { named, resolved });
   }
   return fail("name_region did not resolve through region", { named, resolved });
@@ -161,7 +167,12 @@ const region = exercise(async (ctx) => {
   const data = dataRecord(result);
   const resolvedBox = boxAt(data?.box);
   const resolvedCenter = isRecord(data?.center) ? data.center : undefined;
-  if (data?.ok === true && resolvedBox && numberAt(resolvedCenter, "x") !== undefined) {
+  if (
+    data?.ok === true &&
+    sameBox(resolvedBox, box) &&
+    numberAt(resolvedCenter, "x") === box.x + box.width / 2 &&
+    numberAt(resolvedCenter, "y") === box.y + box.height / 2
+  ) {
     return pass("region returned the stored bbox and computed center", data);
   }
   return fail("region did not return a well-formed named region", data ?? result);
@@ -265,6 +276,7 @@ async function openAndClosePersistentProfile(
   ctx: ExerciseCtx,
   session: string,
   profile: string,
+  visit?: (session: string) => Promise<void>,
 ): Promise<JsonRecord | undefined> {
   try {
     const opened = dataRecord(
@@ -272,6 +284,7 @@ async function openAndClosePersistentProfile(
     );
     if (opened?.ok === true) {
       await ctx.client.callTool("navigate", { session, url: `${ctx.baseUrl}/core` });
+      await visit?.(session);
     }
     return opened;
   } finally {
@@ -300,34 +313,33 @@ const profile_snapshot = exercise(async (ctx) => {
 const profile_restore = exercise(async (ctx) => {
   const profile = unique("profile-restore-profile", ctx);
   const snapshot = unique("profile-restore", ctx);
-  const seedSession = unique("profile-restore-seed", ctx);
+  const session = unique("profile-restore-seed", ctx);
+  const key = "profile-restore-marker";
+  const write = (value: string) => async (target: string) => {
+    await ctx.client.callTool("localstorage_set", { session: target, key, value });
+  };
   await ctx.client.callTool("close_session", { session: ctx.session });
-  const opened = await openAndClosePersistentProfile(ctx, seedSession, profile);
+  const opened = await openAndClosePersistentProfile(ctx, session, profile, write("saved"));
   const snap = dataRecord(await ctx.client.callTool("profile_snapshot", { profile, snapshot }));
+  // The profile moves on after the snapshot, so a restore that copies nothing shows.
+  await openAndClosePersistentProfile(ctx, session, profile, write("changed"));
   const restored = dataRecord(await ctx.client.callTool("profile_restore", { profile, snapshot }));
-  const reopened = dataRecord(
-    await ctx.client.callTool("open_session", { session: seedSession, mode: "persistent", profile }),
-  );
-  await ctx.client.callTool("close_session", { session: seedSession });
+  let marker: JsonRecord | undefined;
+  const reopened = await openAndClosePersistentProfile(ctx, session, profile, async (target) => {
+    marker = dataRecord(await ctx.client.callTool("localstorage_get", { session: target, key }));
+  });
+  const evidence = { opened, snap, restored, reopened, marker };
   if (
     opened?.ok === true &&
     snap?.ok === true &&
     restored?.ok === true &&
     restored.action === "restore" &&
-    reopened?.ok === true
+    reopened?.ok === true &&
+    marker?.value === "saved"
   ) {
-    return pass("profile_restore restored a snapshot and the profile reopened", {
-      snap,
-      restored,
-      reopened,
-    });
+    return pass("profile_restore brought back the state the snapshot held", evidence);
   }
-  return fail("profile_restore did not restore and reopen the persistent profile", {
-    opened,
-    snap,
-    restored,
-    reopened,
-  });
+  return fail("profile_restore did not bring back the state the snapshot held", evidence);
 });
 
 const profile_status = exercise(async (ctx) => {

@@ -406,7 +406,8 @@ export async function connectLinuxHelper(deps: ConnectLinuxDeps = {}): Promise<D
         cleanup();
       },
     };
-    return new DesktopHelperClient(wrappedTransport);
+    // The helper takes the portal path on every Wayland session, XWayland included.
+    return new DesktopHelperClient(wrappedTransport, { usesPortal: display.session !== "x11" });
   } catch (err) {
     cleanup();
     throw err;

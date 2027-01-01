@@ -1146,6 +1146,20 @@ describe("DEVICE_EMU_PAGE_SCRIPT", () => {
     }
   });
 
+  it("marks a getDevices call as a listing", async () => {
+    const seen: unknown[] = [];
+    const { ctx } = runDeviceScript((raw) => {
+      seen.push(JSON.parse(raw));
+      return JSON.stringify({ decision: "resolved", devices: [] });
+    });
+    await vm.runInContext("navigator.usb.getDevices()", ctx);
+    await vm.runInContext("navigator.hid.requestDevice({ filters: [] })", ctx);
+    expect(seen).toEqual([
+      { api: "usb", filters: null, listing: true },
+      { api: "hid", filters: { filters: [] } },
+    ]);
+  });
+
   it("fails closed under standalone Promise[Symbol.species] mutation", async () => {
     const { ctx } = runDeviceScript(() =>
       JSON.stringify({ decision: "resolved", devices: [{ name: "should-not-return" }] }),

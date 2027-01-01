@@ -40,6 +40,15 @@ export interface AndroidDeviceListing {
   androidDevicesNotAllowed: number;
 }
 
+/** A started emulator process. */
+export interface EmulatorProcess {
+  /** How the process failed, e.g. `exit code 1`. Undefined while it runs, and after
+   *  a clean exit, which a wrapper script makes once the emulator is up. */
+  failure(): string | undefined;
+}
+
+type StartEmulator = (args: readonly string[]) => Promise<EmulatorProcess>;
+
 /** The injected lifecycle seams. */
 export interface AndroidEmulatorDeps {
   /** The adb transport every device read goes through. */
@@ -49,7 +58,7 @@ export interface AndroidEmulatorDeps {
    *  because a booting emulator never exits. */
   runEmulator?: (args: readonly string[]) => Promise<string>;
   /** Start an emulator process detached and return immediately. */
-  startEmulator?: (args: readonly string[]) => void | Promise<void>;
+  startEmulator?: StartEmulator;
   /** Injected so the readiness poll is testable without real time. */
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -82,7 +91,7 @@ export function emulatorCandidates(
 export class AndroidEmulatorAdapter {
   private readonly io: AndroidDeviceIO;
   private readonly runEmulator: (args: readonly string[]) => Promise<string>;
-  private readonly startEmulator: (args: readonly string[]) => void | Promise<void>;
+  private readonly startEmulator: StartEmulator;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
 
@@ -163,7 +172,7 @@ export class AndroidEmulatorAdapter {
       );
     }
     const before = new Set((await this.devices({})).map((d) => d.serial));
-    await this.startEmulator([
+    const started = await this.startEmulator([
       "-avd",
       avd,
       ...(opts.headless === false ? [] : ["-no-window"]),
@@ -172,10 +181,14 @@ export class AndroidEmulatorAdapter {
       // permissions would otherwise persist that into the operator's AVD.
       "-no-snapshot-save",
     ]);
-    return this.waitForNewDevice(before, avd);
+    return this.waitForNewDevice(before, avd, started);
   }
 
-  private async waitForNewDevice(before: Set<string>, avd: string): Promise<AndroidDeviceInfo> {
+  private async waitForNewDevice(
+    before: Set<string>,
+    avd: string,
+    started: EmulatorProcess,
+  ): Promise<AndroidDeviceInfo> {
     const deadline = this.now() + BOOT_TIMEOUT_MS;
     while (this.now() < deadline) {
       await this.sleep(BOOT_POLL_MS);
@@ -184,6 +197,15 @@ export class AndroidEmulatorAdapter {
       );
       for (const candidate of fresh) {
         if (await this.isBooted(candidate.serial)) return candidate;
+      }
+      const failure = started.failure();
+      if (failure) {
+        throw new NativeDeviceError(
+          "native-boot-failed",
+          `the emulator for "${avd}" stopped before it finished booting (${failure}). Run ` +
+            `\`emulator -avd ${avd}\` by hand to see what it reports. An AVD that is already ` +
+            "running and a missing KVM or HAXM accelerator are the usual causes.",
+        );
       }
     }
     throw new NativeDeviceError(
@@ -266,8 +288,9 @@ export async function startEmulatorDetached(
   args: readonly string[],
   spawnFn: typeof spawn = spawn,
   env: NodeJS.ProcessEnv = process.env,
-): Promise<void> {
+): Promise<EmulatorProcess> {
   for (const bin of emulatorCandidates(env)) {
+    let failure: string | undefined;
     const started = await new Promise<boolean>((resolve) => {
       try {
         const child = spawnFn(hostToolCommand(bin), [...args], {
@@ -276,6 +299,9 @@ export async function startEmulatorDetached(
           ...(process.platform === "win32" ? { windowsHide: true } : {}),
         });
         child.on("error", () => resolve(false));
+        child.once("exit", (code, signal) => {
+          if (code !== 0) failure = code === null ? `signal ${signal}` : `exit code ${code}`;
+        });
         child.once("spawn", () => {
           child.unref();
           resolve(true);
@@ -284,7 +310,7 @@ export async function startEmulatorDetached(
         resolve(false);
       }
     });
-    if (started) return;
+    if (started) return { failure: () => failure };
   }
   throw new NativeDeviceError(
     "emulator-missing",

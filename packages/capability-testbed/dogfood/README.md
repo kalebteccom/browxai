@@ -4,7 +4,7 @@ This directory contains the agent-driven dogfood harness for the capability
 testbed. It measures how a real Codex session experiences the browxai MCP tool
 surface while completing fixed goal-based missions.
 
-The deterministic 199-tool harness remains under `src/harness`. Dogfood reuses
+The deterministic 202-tool harness remains under `src/harness`. Dogfood reuses
 that manifest and those exercises, but it does not script tool calls for the
 agent. Codex receives only the app URL, a browxai session id, the mission goal,
 and the final `DOGFOOD_MISSION_DONE` marker requirement.
@@ -67,7 +67,7 @@ auto-accepted; under wider sandboxes (`workspace-write` /
 elicitation requests are declined so runs do not stall waiting on interactive
 input.
 
-The catalog currently defines 18 missions covering all 199 manifest tools and
+The catalog currently defines 18 missions covering all 202 manifest tools and
 all 16 registered surfaces.
 
 The wrapper invokes the compiled socket proxy at:
@@ -102,6 +102,13 @@ via `pnpm run dogfood:build && node dogfood/dist/dogfood/src/haiku.js`.
 --keep-open
 --json
 ```
+
+Without `--max-tool-calls`, each mission has a budget of 1.5 calls per expected
+tool, and at least 40.
+
+Each run opens the mission's session on its surface before the agent starts, and
+closes every session when the agent is done. Ctrl-C stops the test app and the
+browxai server.
 
 ## Coverage and pass criteria
 

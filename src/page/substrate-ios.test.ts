@@ -19,6 +19,7 @@ import type {
   NativePoint,
   IosNativeHandle,
 } from "../engine/native-types.js";
+import { find } from "./find.js";
 import { RefRegistry } from "./refs.js";
 import { IosSnapshotSubstrate } from "./snapshot-substrate-ios.js";
 import { IosElementSubstrate } from "./element-substrate-ios.js";
@@ -286,6 +287,66 @@ describe("IosElementSubstrate re-resolves against a FRESH hierarchy", () => {
     });
     expect(bounds).toMatchObject({ kind: "refusal", reason: "stale-element" });
     expect((bounds as { hint: string }).hint).toMatch(/testID/);
+  });
+
+  it("refuses a ref whose element was renamed or whose namesake is left", async () => {
+    const list = (...labels: string[]) =>
+      node({
+        type: "Application",
+        children: labels.map((label) => node({ type: "Button", label })),
+      });
+    for (const [before, now] of [
+      [list("Archive"), list("Delete")],
+      [list("Delete", "Delete"), list("Delete")],
+      [list("Delete", "Delete", "Keep"), list("Delete", "Keep")],
+    ] as const) {
+      const r = rig(before, now);
+      const { tree } = await new IosSnapshotSubstrate(r.handle).compose(r.refs, []);
+      const first = tree!.children[0]!.ref;
+      const bounds = await r.elements.bounds({
+        __brand: "element",
+        query: { kind: "ref", ref: first },
+      });
+      expect(bounds).toMatchObject({ kind: "refusal", reason: "stale-element" });
+    }
+  });
+
+  it("drops the refs of a shared label that was gone from the hierarchy in between", async () => {
+    const list = (...labels: string[]) =>
+      node({
+        type: "Application",
+        children: labels.map((label) => node({ type: "Button", label })),
+      });
+    const r = rig(list("Delete", "Delete"), list("Keep"), list("Delete", "Delete"));
+    const snapshot = new IosSnapshotSubstrate(r.handle);
+    const before = (await snapshot.compose(r.refs, [])).tree!.children[0]!.ref;
+    await snapshot.compose(r.refs, []);
+    const bounds = await r.elements.bounds({
+      __brand: "element",
+      query: { kind: "ref", ref: before },
+    });
+    expect(bounds).toMatchObject({ kind: "refusal", reason: "stale-element" });
+  });
+
+  it("gives find a box and a readable hint for each of two elements of one name", async () => {
+    const r = rig(
+      node({
+        type: "Application",
+        rect: { x: 0, y: 0, width: 400, height: 800 },
+        children: [10, 90].map((y) =>
+          node({ type: "Button", label: "Delete", rect: { x: 0, y, width: 40, height: 40 } }),
+        ),
+      }),
+    );
+    const { candidates } = await find(r.elements, new IosSnapshotSubstrate(r.handle), r.refs, {
+      query: "delete",
+      testAttributes: [],
+    });
+    expect(candidates.map((c) => c.bbox?.y)).toEqual([10, 90]);
+    expect(candidates.map((c) => c.selectorHint)).toEqual([
+      'role=button[name="Delete"]',
+      'role=button[name="Delete"]',
+    ]);
   });
 
   it("refuses an ambiguous query, naming the count", async () => {

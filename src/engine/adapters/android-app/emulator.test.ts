@@ -141,3 +141,27 @@ describe("startEmulatorDetached", () => {
     await expect(startEmulatorDetached([], spawnFn, {})).rejects.toThrow(/emulator-missing/);
   });
 });
+
+describe("AndroidEmulatorAdapter.boot", () => {
+  it("stops waiting when the emulator process fails", async () => {
+    const { io } = fakeIO("List of devices attached\n");
+    const child = Object.assign(new EventEmitter(), { unref: () => undefined });
+    const spawnFn = (() => {
+      queueMicrotask(() => child.emit("spawn"));
+      return child;
+    }) as unknown as typeof spawn;
+    let polls = 0;
+    const adapter = new AndroidEmulatorAdapter({
+      io,
+      runEmulator: async () => "pixel\n",
+      startEmulator: (args) => startEmulatorDetached(args, spawnFn, {}),
+      sleep: async () => {
+        polls += 1;
+        if (polls === 2) child.emit("exit", 1, null);
+      },
+      now: () => polls * 2_000,
+    });
+    await expect(adapter.boot("pixel")).rejects.toThrow(/^native-boot-failed: .*exit code 1/);
+    expect(polls).toBe(2);
+  });
+});

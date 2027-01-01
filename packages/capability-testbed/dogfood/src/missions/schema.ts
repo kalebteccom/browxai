@@ -3,6 +3,7 @@ import { EXERCISES } from "../../../src/harness/exercises/index.js";
 import type { Capability } from "../../../src/harness/types.js";
 import "../../../src/server/pages/index.js";
 import { surfaces } from "../../../src/server/registry.js";
+import { DEFAULT_MAX_TOOL_CALLS } from "../config.js";
 
 export interface DogfoodMission {
   readonly id: string;
@@ -128,4 +129,22 @@ export function selectMissions(
     );
   }
   return [mission];
+}
+
+/** Tool calls one mission run may make. Every expected tool needs a call of its
+ *  own, and half as many again pays for navigation, readback and retries. */
+export function missionToolBudget(
+  mission: Pick<DogfoodMission, "expectedTools">,
+  override?: number,
+): number {
+  return (
+    override ?? Math.max(DEFAULT_MAX_TOOL_CALLS, Math.ceil(mission.expectedTools.length * 1.5))
+  );
+}
+
+/** Pathname of the first surface a mission works on, where its session starts. */
+export function missionStartPath(mission: Pick<DogfoodMission, "id" | "surfaces">): string {
+  const surface = surfaces().find((entry) => entry.id === mission.surfaces[0]);
+  if (!surface) throw new Error(`mission ${mission.id} names no registered surface`);
+  return surface.path;
 }

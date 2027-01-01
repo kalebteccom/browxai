@@ -121,6 +121,8 @@ export function startServer(port = parsePort(process.env.TESTBED_PORT)): Promise
   const server = createServer((req, res) => {
     void handle(req, res);
   });
+  // `closeAllConnections` leaves upgraded sockets open, and `close` waits for them.
+  const upgraded = new Set<Duplex>();
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
@@ -195,6 +197,8 @@ export function startServer(port = parsePort(process.env.TESTBED_PORT)): Promise
 
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     socket.on("error", () => {});
+    upgraded.add(socket);
+    socket.once("close", () => upgraded.delete(socket));
     let sock: ReturnType<typeof socketFor>;
     let url: URL;
     try {
@@ -243,6 +247,7 @@ export function startServer(port = parsePort(process.env.TESTBED_PORT)): Promise
         close: () =>
           new Promise<void>((res) => {
             server.closeAllConnections?.();
+            for (const socket of upgraded) socket.destroy();
             server.close(() => res());
           }),
       });

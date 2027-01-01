@@ -143,7 +143,9 @@ export class IosElementSubstrate implements ElementSubstrate {
           ref: query.ref,
         };
       }
-      return [...walkNative(tree)].filter((e) => e.key === key).map((e) => e.node);
+      return [...walkNative(tree, undefined, this.refs)]
+        .filter((e) => e.key === key)
+        .map((e) => e.node);
     }
     const text = query.kind === "selector" ? query.selector : query.expression;
     try {

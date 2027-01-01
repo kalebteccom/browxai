@@ -586,6 +586,35 @@ const SW_SCRIPT = `self.addEventListener("message", function (ev) {
 });
 `;
 
+// sw_intercept_fetch keystone. `/sw-fetch.js` answers `/sw-answer` from its own
+// request for `/sw-upstream`, and leaves every other request alone. The page says
+// "controlled" once that worker controls it.
+const SW_FETCH_PAGE = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>service worker fetch keystone</title></head>
+<body>
+<output data-testid="sw-state" id="sw-state">idle</output>
+<script>
+  function show() {
+    if (navigator.serviceWorker.controller)
+      document.getElementById("sw-state").textContent = "controlled";
+  }
+  navigator.serviceWorker.addEventListener("controllerchange", show);
+  navigator.serviceWorker.register("/sw-fetch.js").then(show);
+</script>
+</body>
+</html>`;
+
+const SW_FETCH_SCRIPT = `self.addEventListener("install", function () { self.skipWaiting(); });
+self.addEventListener("activate", function (ev) { ev.waitUntil(self.clients.claim()); });
+self.addEventListener("fetch", function (ev) {
+  if (new URL(ev.request.url).pathname !== "/sw-answer") return;
+  ev.respondWith(fetch("/sw-upstream").then(function (r) { return r.json(); }).then(function (upstream) {
+    return Response.json({ fromServiceWorker: true, upstream: upstream });
+  }));
+});
+`;
+
 //  overflow_detect keystone — a page deliberately constructed to
 // trip each of the four overflow detectors exactly once:
 //
@@ -1010,6 +1039,27 @@ function deadFn7(a, b) { return [...a, ...b].sort(); }
 usedFn();
 `;
 
+// Forces ten layouts on load, then asks for a font 400 ms later.
+const LATE_FONT_PAGE = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>late-font keystone</title></head>
+<body>
+  <p id="p">loading</p>
+  <script>
+    const p = document.getElementById("p");
+    for (let i = 0; i < 10; i++) {
+      p.style.padding = i + "px";
+      void p.offsetHeight;
+    }
+    setTimeout(() => {
+      new FontFace("Late", "url(/late.woff2)").load().catch(() => undefined).then(() => {
+        p.textContent = "font asked for";
+      });
+    }, 400);
+  </script>
+</body>
+</html>`;
+
 const PERF_AUDIT_PAGE = `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>perf-audit keystone</title>
@@ -1364,6 +1414,9 @@ function handleUpgrade(
  *   GET /ws-page          → page that opens a WebSocket against /ws
  *   GET /sw-page          → page that registers /sw.js and pings it
  *   GET /sw.js            → service worker that answers a message with "pong:<data>"
+ *   GET /sw-fetch-page    → page controlled by /sw-fetch.js
+ *   GET /sw-fetch.js      → service worker that answers /sw-answer from /sw-upstream
+ *   GET /sw-upstream      → `{"source":"network"}`
  *   GET /thin-a11y-page   → table-shaped markup with a thin a11y tree
  *   GET /ignored-wrapper-page → interactive content under CDP-ignored wrappers
  *   GET /example-domain-page → example.com's markup, one link in a paragraph
@@ -1446,6 +1499,21 @@ export async function startFixture(): Promise<Fixture> {
       res.end(SW_SCRIPT);
       return;
     }
+    if (u.pathname === "/sw-fetch-page") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(SW_FETCH_PAGE);
+      return;
+    }
+    if (u.pathname === "/sw-fetch.js") {
+      res.writeHead(200, { "content-type": "application/javascript; charset=utf-8" });
+      res.end(SW_FETCH_SCRIPT);
+      return;
+    }
+    if (u.pathname === "/sw-upstream") {
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify({ source: "network" }));
+      return;
+    }
     if (u.pathname === "/thin-a11y-page") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(THIN_A11Y_PAGE);
@@ -1494,6 +1562,17 @@ export async function startFixture(): Promise<Fixture> {
     if (u.pathname === "/perf-audit-page") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(PERF_AUDIT_PAGE);
+      return;
+    }
+    if (u.pathname === "/late-font-page") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(LATE_FONT_PAGE);
+      return;
+    }
+    if (u.pathname === "/late.woff2") {
+      // Not a usable font: the audit reads the request, not the glyphs.
+      res.writeHead(200, { "content-type": "font/woff2", "cache-control": "no-store" });
+      res.end("late");
       return;
     }
     if (u.pathname === "/perf-dead.css") {
