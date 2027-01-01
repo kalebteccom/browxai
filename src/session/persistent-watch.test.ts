@@ -253,6 +253,42 @@ describe("PersistentWatchManager", () => {
     expect(fakeCdp.cdp.detach).toHaveBeenCalledTimes(1);
   });
 
+  it("replaces a built-in token before the text and attribute cuts", async () => {
+    const fakeCdp = makeFakeCdp();
+    const mgr = new PersistentWatchManager({
+      getPage: () => makeFakePage("https://app.example/").page,
+      secrets: null,
+      openCdpSession: async () => fakeCdp.cdp,
+    });
+    const started = await mgr.start({
+      selector: ".m",
+      events: ["attribute"],
+      maxTextChars: 20,
+      originPolicy: resolveOriginPolicy({}),
+    });
+    if (!started.ok) throw new Error("expected start ok");
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    fakeCdp.emitter.emit("Runtime.bindingCalled", {
+      name: fakeCdp.getBindingName(),
+      payload: JSON.stringify({
+        watchId: started.watchId,
+        token: extractToken(fakeCdp.getLastScript(), started.watchId),
+        kind: "attribute",
+        target: "div",
+        text: `key: ${token}`,
+        attrName: `${"x".repeat(50)}:${token}`,
+        attrValue: `${"v".repeat(500)} ${token}`,
+      }),
+      executionContextId: 42,
+    });
+    const read = await mgr.read({ watchId: started.watchId });
+    if (!read.ok) throw new Error("expected read ok");
+    expect(read.events).toHaveLength(1);
+    expect(JSON.stringify(read.events)).not.toContain("ghp_");
+    expect(read.events[0]?.text).toBe("key: [REDACTED:githu…");
+    await mgr.dispose();
+  });
+
   it("rolls back and detaches CDP if selector validation fails on first watch", async () => {
     const fakePage = makeFakePage("https://app.example/");
     const fakeCdp = makeFakeCdp();

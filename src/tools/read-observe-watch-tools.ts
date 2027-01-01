@@ -26,6 +26,7 @@ import {
 import type { ToolHost } from "./host.js";
 import { SESSION_ARG } from "./schemas.js";
 import { jsonResult } from "./json-result.js";
+import { maskReadOutput } from "./read-observe-mask.js";
 
 const EVENT_KIND_VALUES = PERSISTENT_WATCH_EVENT_KINDS as [
   (typeof PERSISTENT_WATCH_EVENT_KINDS)[number],
@@ -147,7 +148,7 @@ export function registerReadObserveWatchTools(host: ToolHost): void {
         sameOriginOnly: args.sameOriginOnly,
         originPolicy: confirmCtxFor(e).policy,
       });
-      return jsonResult(egressFor(e).maskDeep(res));
+      return jsonResult(maskReadOutput(egressFor(e), res));
     },
   );
 
@@ -212,7 +213,7 @@ export function registerReadObserveWatchTools(host: ToolHost): void {
       }
       if (!args.watchId) {
         const watches = e.persistentWatch.listSummaries(args.includeStopped ?? true);
-        return jsonResult(egressFor(e).maskDeep({ ok: true, watches }));
+        return jsonResult(maskReadOutput(egressFor(e), { ok: true, watches }));
       }
       const res = await e.persistentWatch.read({
         watchId: args.watchId,
@@ -223,7 +224,7 @@ export function registerReadObserveWatchTools(host: ToolHost): void {
         originPolicy: confirmCtxFor(e).policy,
         signal: ctx?.signal,
       });
-      return jsonResult(egressFor(e).maskDeep(res));
+      return jsonResult(maskReadOutput(egressFor(e), res));
     },
   );
 
@@ -259,7 +260,7 @@ export function registerReadObserveWatchTools(host: ToolHost): void {
         });
       }
       const res = await e.persistentWatch.stop(args.watchId);
-      return jsonResult(egressFor(e).maskDeep({ ok: true, ...res }));
+      return jsonResult(maskReadOutput(egressFor(e), { ok: true, ...res }));
     },
   );
 }

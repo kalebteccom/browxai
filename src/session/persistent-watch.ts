@@ -25,6 +25,7 @@ import {
   sanitizeWatchUrl,
   watchOriginMatches,
   watchTokenMatches,
+  withKnownTokens,
   type WatchRingBuffer,
 } from "../page/persistent-watch-ring.js";
 import {
@@ -77,7 +78,7 @@ export class PersistentWatchManager {
   }
 
   private cut(): TextCut {
-    return textCutFor(this.deps.secrets);
+    return withKnownTokens(textCutFor(this.deps.secrets));
   }
 
   private enqueueWire<T>(fn: () => Promise<T>): Promise<T> {

@@ -100,6 +100,19 @@ describe("watch_start / watch_read / watch_stop tools", () => {
     expect(maskDeep).toHaveBeenCalledTimes(4);
   });
 
+  it("replaces built-in token patterns in events and summaries", async () => {
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    const { handlers } = setup({
+      persistentWatch: {
+        listSummaries: () => [{ watchId: "w-1", selector: `[data-k="${token}"]` }],
+        read: async () => ({ ok: true, events: [{ seq: 1, text: `key ${token} end` }] }),
+      },
+    });
+    const read = bodyOf(await handlers.watch_read({ watchId: "w-1" }));
+    expect(read.events).toEqual([{ seq: 1, text: "key [REDACTED:github-token] end" }]);
+    expect(JSON.stringify(bodyOf(await handlers.watch_read({})))).not.toContain(token);
+  });
+
   it("refuses cleanly when engineGate denies or persistentWatch is absent", async () => {
     const refusal: ToolResponse = {
       content: [{ type: "text", text: JSON.stringify({ ok: false, error: "not supported" }) }],

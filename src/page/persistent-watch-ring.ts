@@ -7,6 +7,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { capMasked, clipMasked, PLAIN_CUT, type TextCut } from "../util/frame-cap.js";
 import { safeUrl, unwrapOrigin } from "../util/origin-unwrap.js";
+import { redactKnownSecrets } from "../util/secret-patterns.js";
 import {
   redactUrlForLog,
   sanitizeUrlsInText,
@@ -293,6 +294,20 @@ export function watchTokenMatches(expected: string, actual: string): boolean {
   const b = Buffer.from(actual, "utf8");
   if (a.length !== b.length) return false;
   return timingSafeEqual(a, b);
+}
+
+/** Longest head of a built-in token that is too short for its pattern to match,
+ *  rounded up. A cut that drops this many characters drops such a head whole. */
+const KNOWN_TOKEN_SLACK = 64;
+
+/** `cut` with the built-in token patterns applied after the session mask, so a
+ *  token that crosses a cut is replaced before the text is shortened. */
+export function withKnownTokens(cut: TextCut): TextCut {
+  const { mask } = cut;
+  return {
+    mask: (s) => redactKnownSecrets(mask ? mask(s) : s),
+    slack: Math.max(cut.slack, KNOWN_TOKEN_SLACK),
+  };
 }
 
 function commonPrefixLength(a: string, b: string): number {
