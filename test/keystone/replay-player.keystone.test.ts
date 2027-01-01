@@ -1050,6 +1050,9 @@ const NAVIGATION_FORMS = [
   ["anchor", "an anchor with an http href, clicked"],
 ] as const;
 
+/** What a navigation panel prints right before it tries to move its frame. */
+const NAV_ATTEMPT = "nav-attempt";
+
 /** The forms whose refused navigation still opens a connection to the host. */
 const HOST_NAME_LEAK_FORMS: ReadonlySet<string> = new Set(["http-href", "http-replace"]);
 
@@ -1085,7 +1088,10 @@ function navigationPanel(
       b.click();
     } catch (e) {}`,
   };
-  return panelFrom(`nav-${id}`, `registerPanel({ mount() { ${target} ${body[id]} } });`);
+  return panelFrom(
+    `nav-${id}`,
+    `registerPanel({ mount() { ${target} console.log("${NAV_ATTEMPT}"); ${body[id]} } });`,
+  );
 }
 
 /** One script run in two places. In the sandboxed panel frame every step must be
@@ -2208,7 +2214,9 @@ describePlayer("replay player keystone — capture with browxai, review with bro
       const context = await reviewer.newContext();
       try {
         const page = await context.newPage();
-        await page.goto(url);
+        // Not the load event: the probe rewrites the document on a timer, and on
+        // a slow box that can come before it.
+        await page.goto(url, { waitUntil: "commit" });
         const seen = (): string[] => leak.log.map((e) => e.path ?? e.kind);
         const has = (prefix: string): boolean => seen().some((x) => x.startsWith(prefix));
         await waitFor(() => has("/probe-fetch") && has("/probe-script-create"), {
@@ -2462,16 +2470,18 @@ describePlayer("replay player keystone — capture with browxai, review with bro
         ]);
         const { page, done } = await openPlayerPage(url);
         try {
+          const attempted = page.waitForEvent("console", {
+            predicate: (m) => m.text() === NAV_ATTEMPT,
+            timeout: 30_000,
+          });
+          attempted.catch(() => undefined);
           await approvePanels(page, 1);
           await page.waitForSelector(`.panel-tab[data-panel-id="nav-${id}"]`, {
             state: "attached",
             timeout: 20_000,
           });
-          // The window below starts once the panel's frame exists.
-          await page.waitForSelector(`iframe[data-panel-frame="nav-${id}"]`, {
-            state: "attached",
-            timeout: 20_000,
-          });
+          // The window below starts once the panel's script got to its attempt.
+          await attempted;
           if (HOST_NAME_LEAK_FORMS.has(id)) {
             await leakWindow(leak, NAV_SETTLE_MS);
             // A second connection for the same attempt would follow the first

@@ -85,7 +85,7 @@ const ROUTES: Record<string, (res: ServerResponse) => void> = {
       ),
     ),
   "GET /plain-nav": (r) =>
-    html(r, later(800, `location.href = "/home";`, "<p>Pick an account</p>")),
+    html(r, later(CHANGE_MS, `location.href = "/home";`, "<p>Pick an account</p>")),
   "GET /cookie-later": (r) =>
     html(r, later(CHANGE_MS, `document.cookie = "sid=${COOKIE_VALUE}; path=/";`, "<p>waiting</p>")),
   // The cookie exists in the context but a request to this page would not carry it.
@@ -405,7 +405,7 @@ describeChromium("await_human until: the MCP handlers", () => {
       const notArmed = await call("await_human", {
         session: plain,
         prompt: "Pick the right account, then press Done",
-        timeoutMs: 9_000,
+        timeoutMs: 11_000,
       });
       expect(notArmed).toMatchObject({ timedOut: true });
       expect(notArmed.completedBy).toBeUndefined();
