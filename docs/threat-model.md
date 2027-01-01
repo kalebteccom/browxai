@@ -52,9 +52,9 @@ before they execute.
     <text class="tb-sub" x="416" y="244">trusted, OS sandbox when supported</text>
   </g>
   <g class="tb-untrusted">
-    <rect x="416" y="258" width="228" height="44" rx="9" />
-    <text class="tb-untrusted-title" x="432" y="280">Page content (web)</text>
-    <text class="tb-untrusted-tag" x="432" y="296">UNTRUSTED, the attack surface</text>
+    <rect x="404" y="256" width="252" height="52" rx="4" />
+    <text class="tb-untrusted-title" x="420" y="278">Page content (web)</text>
+    <text class="tb-untrusted-tag" x="420" y="296">Untrusted, the attack surface</text>
   </g>
 </svg>
 

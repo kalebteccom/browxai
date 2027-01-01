@@ -44,14 +44,15 @@ Al abrirlo por primera vez, Browxai aparece en la barra de menús y te guía par
 iniciar el servicio en segundo plano, conceder los permisos de escritorio que
 actives y conectar Claude Code, Codex, Cursor o Claude Desktop.
 
-Cuando activas el control de apps de escritorio, los agentes pueden pedir usar
-cualquier app de tu Mac que no hayas bloqueado. Cada app que aún no está en la
-lista te pregunta con Touch ID o tu contraseña; si marcas **No preguntar por
-`<app>`** (o añades una app en **Apps que se abren sin preguntar**), los
-agentes la abren sin preguntar hasta que la quites, con un aviso y una línea de
-registro en cada uso para navegadores, terminales y gestores de contraseñas. Las
-apps en **Apps bloqueadas**, las ventanas de Browxai, Ajustes del Sistema y las
-pantallas de seguridad de macOS nunca se abren para un agente. Consulta
+Cuando activas el control de apps de escritorio (requiere macOS 14 o posterior),
+los agentes pueden pedir usar cualquier app de tu Mac que no hayas bloqueado.
+Cada app que aún no está en la lista te pregunta con Touch ID o tu contraseña;
+si marcas **No preguntar por `<app>`** (o añades una app en **Apps que se abren
+sin preguntar**), los agentes la abren sin preguntar hasta que la quites, con un
+aviso y una línea de registro en cada uso para navegadores, terminales y
+gestores de contraseñas. Las apps en **Apps bloqueadas**, las ventanas de
+Browxai, Ajustes del Sistema y las pantallas de seguridad de macOS nunca se
+abren para un agente. Consulta
 [Desktop app permissions in Browxai.app](/concepts/capabilities-and-safety/#desktop-app-permissions-in-browxaiapp).
 
 Para actualizar una instalación de Homebrew, ejecuta
@@ -97,7 +98,7 @@ también puedes instalar un runtime gestionado con
 siguiente paso debajo de lo que falle. Devuelve 0 cuando todo está en orden.
 `browxai doctor --verbose` muestra todas las comprobaciones.
 
-En un equipo sin Google Chrome, doctor avisa hasta que añadas un navegador:
+En un equipo sin Google Chrome, doctor falla hasta que añadas un navegador:
 instala Chrome o descarga el Chromium empaquetado y actívalo con
 `BROWX_CHANNEL=chromium`. La descarga pesa unos 300 MB y ocupa unos 700 MB en
 disco (Chromium más su shell headless).
@@ -200,12 +201,17 @@ Codex y Claude Desktop cuando las encuentra, por ejemplo `~/.cursor/mcp.json`.
 Muestra el cambio antes de escribirlo, combina con el archivo existente y
 guarda una copia como `<config>.browxai-bak`. Pasa `--no-write-user-config`
 para no tocar esos archivos, o `--no-write` para imprimir todo sin escribir
-nada.
+nada. Un antiguo `--write-user-config` sigue funcionando y no hace nada
+adicional.
+
+Un archivo que init no vaya a editar (no es JSON válido o ya tiene una entrada
+browxai) se deja como está. Un error de lectura o escritura en una configuración
+hace que init termine con código 1, después de probar cada cliente.
 
 Por último, init abre una sesión privada headless en una página en blanco, toma
 un snapshot y la cierra, e imprime `✓ first snapshot in N ms`. Si falla, te
 indica qué corregir y sale con código 1. Pasa `--no-smoke` para omitir esa
-comprobación.
+comprobación. `--no-write` también la omite.
 
 Para hacerlo a mano, añade browxai a la configuración MCP de tu cliente. En
 Claude Code basta un comando:
@@ -217,9 +223,11 @@ claude mcp add browxai -- browxai
 Reinicia el cliente después de cualquier cambio y comprueba que `browxai`
 aparece conectado (en Claude Code, ejecuta `/mcp`).
 
-Todos los clientes de abajo ejecutan el mismo comando, `browxai`. Sin
-instalación global, usa `npx -y browxai`
-(`claude mcp add browxai -- npx -y browxai`).
+En macOS y Linux, todos los clientes de abajo ejecutan el mismo comando,
+`browxai` (sin instalación global, usa `npx -y browxai`, por ejemplo
+`claude mcp add browxai -- npx -y browxai`). En Windows, Node 22+ rechaza
+ejecutar scripts `.cmd` sin shell, así que usa `browxai init .` o las entradas
+con `node.exe` de [Windows](/guides/windows/#connect-an-mcp-client) (en inglés).
 
 ### Codex
 

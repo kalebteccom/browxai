@@ -244,21 +244,385 @@ impl SealKeyStrength {
 }
 
 /// Signing algorithm recorded for CNG KSP envelope authentication.
+///
+/// Newly created TPM/CNG auth keys prefer [`SealAuthAlgorithm::EcdsaP384`]
+/// (NIST P-384 paired with SHA-384) and fall back to
+/// [`SealAuthAlgorithm::Rsa3072Pkcs1Sha256`] (RSA-3072 PKCS#1 v1.5 paired with
+/// SHA-256), ahead of the Dec 31, 2027 P-256 / RSA-2048 disallow cutoff.
+/// Legacy [`SealAuthAlgorithm::EcdsaP256`] and
+/// [`SealAuthAlgorithm::RsaPkcs1Sha256`] (RSA-2048) remain accepted strictly
+/// for backward-compatible verification and unsealing of existing sealed stores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SealAuthAlgorithm {
+    #[serde(rename = "ecdsa-p384")]
+    EcdsaP384,
+    #[serde(rename = "rsa-3072-pkcs1-sha256")]
+    Rsa3072Pkcs1Sha256,
     #[serde(rename = "ecdsa-p256")]
     EcdsaP256,
     #[serde(rename = "rsa-pkcs1-sha256")]
     RsaPkcs1Sha256,
 }
 
+/// Ordered preference for newly generated TPM/CNG signing keys.
+/// Legacy P-256 and RSA-2048 are intentionally excluded from new keygen.
+pub const DEFAULT_NEW_AUTH_ALGORITHMS: &[SealAuthAlgorithm] = &[
+    SealAuthAlgorithm::EcdsaP384,
+    SealAuthAlgorithm::Rsa3072Pkcs1Sha256,
+];
+
+/// Ordered preference for newly generated TPM/CNG `<base>.wrap` RSA key sizes.
+/// Prefers RSA-3072 and falls back to RSA-2048 when older TPM 2.0 hardware
+/// rejects 3072-bit RSA key creation (TPM 2.0 mandatory RSA size is 2048).
+pub const WRAP_KEY_BIT_LENGTH_PREFERENCE: &[u32] = &[3072, 2048];
+
+/// `BCRYPT_ECDSA_PUBLIC_P256_MAGIC` ("ECS1" little-endian).
+const BCRYPT_ECDSA_PUBLIC_P256_MAGIC_VALUE: u32 = 0x3153_4345;
+/// `BCRYPT_ECDSA_PUBLIC_P384_MAGIC` ("ECS3" little-endian).
+const BCRYPT_ECDSA_PUBLIC_P384_MAGIC_VALUE: u32 = 0x3353_4345;
+/// `BCRYPT_RSAPUBLIC_MAGIC` ("RSA1" little-endian).
+const BCRYPT_RSAPUBLIC_MAGIC_VALUE: u32 = 0x3141_5352;
+
 impl SealAuthAlgorithm {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::EcdsaP384 => "ecdsa-p384",
+            Self::Rsa3072Pkcs1Sha256 => "rsa-3072-pkcs1-sha256",
             Self::EcdsaP256 => "ecdsa-p256",
             Self::RsaPkcs1Sha256 => "rsa-pkcs1-sha256",
         }
     }
+
+    /// Strict parser rejecting unknown algorithm strings fail-closed.
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "ecdsa-p384" => Some(Self::EcdsaP384),
+            "rsa-3072-pkcs1-sha256" => Some(Self::Rsa3072Pkcs1Sha256),
+            "ecdsa-p256" => Some(Self::EcdsaP256),
+            "rsa-pkcs1-sha256" => Some(Self::RsaPkcs1Sha256),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` for legacy pre-P384/RSA-3072 algorithms retained strictly
+    /// for backward-compatible verification of existing sealed blobs.
+    pub const fn is_legacy(self) -> bool {
+        matches!(self, Self::EcdsaP256 | Self::RsaPkcs1Sha256)
+    }
+
+    /// Required transcript digest length in bytes for this signing algorithm.
+    pub const fn digest_len(self) -> usize {
+        match self {
+            Self::EcdsaP384 => 48,
+            Self::Rsa3072Pkcs1Sha256 | Self::EcdsaP256 | Self::RsaPkcs1Sha256 => 32,
+        }
+    }
+
+    /// Paired hash algorithm identifier (`"SHA384"` for P-384, `"SHA256"` otherwise).
+    pub const fn hash_algorithm_name(self) -> &'static str {
+        match self {
+            Self::EcdsaP384 => "SHA384",
+            Self::Rsa3072Pkcs1Sha256 | Self::EcdsaP256 | Self::RsaPkcs1Sha256 => "SHA256",
+        }
+    }
+
+    /// Hash `message` with the exact digest algorithm paired with `self`
+    /// (SHA-384 for ECDSA P-384, SHA-256 for RSA-3072 and legacy algorithms).
+    pub fn hash_message(self, message: &[u8]) -> Vec<u8> {
+        match self {
+            Self::EcdsaP384 => sha384_bytes(message).to_vec(),
+            Self::Rsa3072Pkcs1Sha256 | Self::EcdsaP256 | Self::RsaPkcs1Sha256 => {
+                sha256_bytes(message).to_vec()
+            }
+        }
+    }
+}
+
+/// Fail-closed check ensuring a precomputed digest matches the exact digest
+/// length paired with `alg` (48 bytes for ECDSA P-384, 32 bytes for others).
+pub const fn validate_transcript_digest_for_algorithm(
+    alg: SealAuthAlgorithm,
+    digest: &[u8],
+) -> Result<(), SealStoreError> {
+    if digest.len() == alg.digest_len() {
+        Ok(())
+    } else {
+        Err(SealStoreError::AuthenticationFailed)
+    }
+}
+
+/// Select the first supported algorithm from [`DEFAULT_NEW_AUTH_ALGORITHMS`]
+/// (`EcdsaP384` first, then `Rsa3072Pkcs1Sha256` fallback).
+/// Aborts immediately on `UntrustedSealStore` without retrying.
+pub fn select_auth_key_algorithm<T, F>(
+    mut try_create: F,
+) -> Result<(T, SealAuthAlgorithm), SealStoreError>
+where
+    F: FnMut(SealAuthAlgorithm) -> Result<T, SealStoreError>,
+{
+    let mut last_err = SealStoreError::ProviderUnavailable;
+    for &alg in DEFAULT_NEW_AUTH_ALGORITHMS {
+        match try_create(alg) {
+            Ok(value) => return Ok((value, alg)),
+            Err(SealStoreError::UntrustedSealStore) => {
+                return Err(SealStoreError::UntrustedSealStore);
+            }
+            Err(err) => {
+                last_err = err;
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// Select the first supported RSA bit length for a newly created `<base>.wrap`
+/// key from [`WRAP_KEY_BIT_LENGTH_PREFERENCE`] (`3072` first, then `2048`
+/// fallback for TPM 2.0 compatibility). Aborts immediately on `UntrustedSealStore`.
+pub fn select_wrap_key_bit_length<T, F>(mut try_create: F) -> Result<(T, u32), SealStoreError>
+where
+    F: FnMut(u32) -> Result<T, SealStoreError>,
+{
+    let mut last_err = SealStoreError::ProviderUnavailable;
+    for &bits in WRAP_KEY_BIT_LENGTH_PREFERENCE {
+        match try_create(bits) {
+            Ok(value) => return Ok((value, bits)),
+            Err(SealStoreError::UntrustedSealStore) => {
+                return Err(SealStoreError::UntrustedSealStore);
+            }
+            Err(err) => {
+                last_err = err;
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// Classify a persisted CNG key's exact [`SealAuthAlgorithm`] from its
+/// `NCRYPT_ALGORITHM_PROPERTY` string and optional `NCRYPT_LENGTH_PROPERTY`
+/// bit length. Never guesses an ambiguous `"ECDSA"` or `"RSA"` algorithm
+/// without a matching bit length.
+pub fn classify_tpm_key_algorithm(
+    alg_name: Option<&str>,
+    key_bits: Option<u32>,
+) -> Option<SealAuthAlgorithm> {
+    match alg_name? {
+        "ECDSA_P384" => match key_bits {
+            None | Some(384) => Some(SealAuthAlgorithm::EcdsaP384),
+            Some(_) => None,
+        },
+        "ECDSA_P256" => match key_bits {
+            None | Some(256) => Some(SealAuthAlgorithm::EcdsaP256),
+            Some(_) => None,
+        },
+        "ECDSA" => match key_bits {
+            Some(384) => Some(SealAuthAlgorithm::EcdsaP384),
+            Some(256) => Some(SealAuthAlgorithm::EcdsaP256),
+            _ => None,
+        },
+        "RSA" => match key_bits {
+            Some(3072) => Some(SealAuthAlgorithm::Rsa3072Pkcs1Sha256),
+            Some(2048) => Some(SealAuthAlgorithm::RsaPkcs1Sha256),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Classify a persisted CNG key's exact [`SealAuthAlgorithm`] from its exported
+/// `BCRYPT_ECCKEY_BLOB` or `BCRYPT_RSAKEY_BLOB` header magic and size field.
+pub fn classify_tpm_key_algorithm_from_blob(
+    ecc_blob: Option<&[u8]>,
+    rsa_blob: Option<&[u8]>,
+) -> Option<SealAuthAlgorithm> {
+    if let Some(blob) = ecc_blob {
+        if blob.len() >= 8 {
+            let magic = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]);
+            let cb_key = u32::from_le_bytes([blob[4], blob[5], blob[6], blob[7]]);
+            if magic == BCRYPT_ECDSA_PUBLIC_P384_MAGIC_VALUE && cb_key == 48 {
+                return Some(SealAuthAlgorithm::EcdsaP384);
+            }
+            if magic == BCRYPT_ECDSA_PUBLIC_P256_MAGIC_VALUE && cb_key == 32 {
+                return Some(SealAuthAlgorithm::EcdsaP256);
+            }
+        }
+    }
+    if let Some(blob) = rsa_blob {
+        if blob.len() >= 8 {
+            let magic = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]);
+            let bit_len = u32::from_le_bytes([blob[4], blob[5], blob[6], blob[7]]);
+            if magic == BCRYPT_RSAPUBLIC_MAGIC_VALUE {
+                return match bit_len {
+                    3072 => Some(SealAuthAlgorithm::Rsa3072Pkcs1Sha256),
+                    2048 => Some(SealAuthAlgorithm::RsaPkcs1Sha256),
+                    _ => None,
+                };
+            }
+        }
+    }
+    None
+}
+
+/// Minimal FIPS 180-4 SHA-384 digest helper (zero external dependencies),
+/// paired strictly with ECDSA P-384 transcript signing and verification.
+pub fn sha384_bytes(data: &[u8]) -> [u8; 48] {
+    const K: [u64; 80] = [
+        0x428a_2f98_d728_ae22,
+        0x7137_4491_23ef_65cd,
+        0xb5c0_fbcf_ec4d_3b2f,
+        0xe9b5_dba5_8189_dbbc,
+        0x3956_c25b_f348_b538,
+        0x59f1_11f1_b605_d019,
+        0x923f_82a4_af19_4f9b,
+        0xab1c_5ed5_da6d_8118,
+        0xd807_aa98_a303_0242,
+        0x1283_5b01_4570_6fbe,
+        0x2431_85be_4ee4_b28c,
+        0x550c_7dc3_d5ff_b4e2,
+        0x72be_5d74_f27b_896f,
+        0x80de_b1fe_3b16_96b1,
+        0x9bdc_06a7_25c7_1235,
+        0xc19b_f174_cf69_2694,
+        0xe49b_69c1_9ef1_4ad2,
+        0xefbe_4786_384f_25e3,
+        0x0fc1_9dc6_8b8c_d5b5,
+        0x240c_a1cc_77ac_9c65,
+        0x2de9_2c6f_592b_0275,
+        0x4a74_84aa_6ea6_e483,
+        0x5cb0_a9dc_bd41_fbd4,
+        0x76f9_88da_8311_53b5,
+        0x983e_5152_ee66_dfab,
+        0xa831_c66d_2db4_3210,
+        0xb003_27c8_98fb_213f,
+        0xbf59_7fc7_beef_0ee4,
+        0xc6e0_0bf3_3da8_8fc2,
+        0xd5a7_9147_930a_a725,
+        0x06ca_6351_e003_826f,
+        0x1429_2967_0a0e_6e70,
+        0x27b7_0a85_46d2_2ffc,
+        0x2e1b_2138_5c26_c926,
+        0x4d2c_6dfc_5ac4_2aed,
+        0x5338_0d13_9d95_b3df,
+        0x650a_7354_8baf_63de,
+        0x766a_0abb_3c77_b2a8,
+        0x81c2_c92e_47ed_aee6,
+        0x9272_2c85_1482_353b,
+        0xa2bf_e8a1_4cf1_0364,
+        0xa81a_664b_bc42_3001,
+        0xc24b_8b70_d0f8_9791,
+        0xc76c_51a3_0654_be30,
+        0xd192_e819_d6ef_5218,
+        0xd699_0624_5565_a910,
+        0xf40e_3585_5771_202a,
+        0x106a_a070_32bb_d1b8,
+        0x19a4_c116_b8d2_d0c8,
+        0x1e37_6c08_5141_ab53,
+        0x2748_774c_df8e_eb99,
+        0x34b0_bcb5_e19b_48a8,
+        0x391c_0cb3_c5c9_5a63,
+        0x4ed8_aa4a_e341_8acb,
+        0x5b9c_ca4f_7763_e373,
+        0x682e_6ff3_d6b2_b8a3,
+        0x748f_82ee_5def_b2fc,
+        0x78a5_636f_4317_2f60,
+        0x84c8_7814_a1f0_ab72,
+        0x8cc7_0208_1a64_39ec,
+        0x90be_fffa_2363_1e28,
+        0xa450_6ceb_de82_bde9,
+        0xbef9_a3f7_b2c6_7915,
+        0xc671_78f2_e372_532b,
+        0xca27_3ece_ea26_619c,
+        0xd186_b8c7_21c0_c207,
+        0xeada_7dd6_cde0_eb1e,
+        0xf57d_4f7f_ee6e_d178,
+        0x06f0_67aa_7217_6fba,
+        0x0a63_7dc5_a2c8_98a6,
+        0x113f_9804_bef9_0dae,
+        0x1b71_0b35_131c_471b,
+        0x28db_77f5_2304_7d84,
+        0x32ca_ab7b_40c7_2493,
+        0x3c9e_be0a_15c9_bebc,
+        0x431d_67c4_9c10_0d4c,
+        0x4cc5_d4be_cb3e_42b6,
+        0x597f_299c_fc65_7e2a,
+        0x5fcb_6fab_3ad6_faec,
+        0x6c44_198c_4a47_5817,
+    ];
+    let mut state: [u64; 8] = [
+        0xcbbb_9d5d_c105_9ed8,
+        0x629a_292a_367c_d507,
+        0x9159_015a_3070_dd17,
+        0x152f_ecd8_f70e_5939,
+        0x6733_2667_ffc0_0b31,
+        0x8eb4_4a87_6858_1511,
+        0xdb0c_2e0d_64f9_8fa7,
+        0x47b5_481d_befa_4fa4,
+    ];
+    let compress = |st: &mut [u64; 8], block: &[u8; 128]| {
+        let mut w = [0u64; 80];
+        for (i, chunk) in block.as_chunks::<8>().0.iter().enumerate() {
+            w[i] = u64::from_be_bytes(*chunk);
+        }
+        for i in 16..80 {
+            let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
+            let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *st;
+        for i in 0..80 {
+            let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        st[0] = st[0].wrapping_add(a);
+        st[1] = st[1].wrapping_add(b);
+        st[2] = st[2].wrapping_add(c);
+        st[3] = st[3].wrapping_add(d);
+        st[4] = st[4].wrapping_add(e);
+        st[5] = st[5].wrapping_add(f);
+        st[6] = st[6].wrapping_add(g);
+        st[7] = st[7].wrapping_add(h);
+    };
+
+    let bit_len = (data.len() as u128).wrapping_mul(8);
+    let (blocks, rem) = data.as_chunks::<128>();
+    for block in blocks {
+        compress(&mut state, block);
+    }
+    let mut pad = [0u8; 256];
+    pad[..rem.len()].copy_from_slice(rem);
+    pad[rem.len()] = 0x80;
+    let padded_len = if rem.len() < 112 { 128 } else { 256 };
+    pad[padded_len - 16..padded_len].copy_from_slice(&bit_len.to_be_bytes());
+    let first: [u8; 128] = pad[..128].try_into().expect("first padded block");
+    compress(&mut state, &first);
+    if padded_len == 256 {
+        let second: [u8; 128] = pad[128..256].try_into().expect("second padded block");
+        compress(&mut state, &second);
+    }
+    let mut out = [0u8; 48];
+    for (i, word) in state.iter().take(6).enumerate() {
+        out[i * 8..i * 8 + 8].copy_from_slice(&word.to_be_bytes());
+    }
+    out
 }
 
 /// User-presence policy applied to the CNG KSP signing key used at write/rotate time.
@@ -1279,7 +1643,7 @@ pub mod win32_seal {
         NCryptDecrypt, NCryptDeleteKey, NCryptEncrypt, NCryptEnumKeys, NCryptExportKey,
         NCryptFinalizeKey, NCryptFreeBuffer, NCryptFreeObject, NCryptGetProperty, NCryptKeyName,
         NCryptOpenKey, NCryptOpenStorageProvider, NCryptSetProperty, NCryptSignHash,
-        NCryptVerifySignature, BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALGORITHM,
+        NCryptVerifySignature, BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P384_ALGORITHM,
         BCRYPT_OAEP_PADDING_INFO, BCRYPT_PKCS1_PADDING_INFO, BCRYPT_RSAPUBLIC_BLOB,
         BCRYPT_RSA_ALGORITHM, BCRYPT_SHA256_ALGORITHM, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
         CERT_KEY_SPEC, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB, NCRYPT_ALGORITHM_PROPERTY,
@@ -1318,19 +1682,20 @@ pub mod win32_seal {
     use super::{
         apply_cng_key_acl_with_setter, canonical_permaban_mirror_transcript,
         canonical_seal_envelope_transcript, classify_key_acl_posture_from_key_dacl,
-        classify_ncrypt_sign_error, classify_ncrypt_verify_error, classify_ui_policy_get_error,
-        cng_auth_key_name, cng_wrap_key_name, compute_dpapi_recovery_generation,
-        compute_key_check_value, compute_next_generation, constant_time_eq,
-        decode_cng_wrapped_payload, encode_cng_wrapped_payload, is_tpm_absent_hresult,
-        is_valid_package_sid, parse_cng_auth_key_generation,
-        partition_verified_and_unverified_permabans, permaban_mirror_path, plausible_generation,
-        reset_seal_store_key_family_with_ops, seal_store_mutex_name, sorted_union_permabans,
-        validate_write_policy, zeroize_bytes, KeyAclPosture, PackageIdentityInfo,
-        PermabanMirrorRecord, ResetTpmProbe, SealAuthAlgorithm, SealKeyStoreEnvelope,
-        SealKeyStrength, SealResetFailure, SealResetOps, SealResetOutcome, SealStoreError,
-        SealStoreReadWithMirror, SealStoreWriteOutcome, UserPresencePolicy, ZeroizingKey,
-        CNG_TPM_PROVIDER_NAME, MAX_PLAUSIBLE_GENERATION, MAX_SEAL_STORE_BYTES,
-        MAX_TPM_KEY_ENUM_COUNT, PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES,
+        classify_ncrypt_sign_error, classify_ncrypt_verify_error, classify_tpm_key_algorithm,
+        classify_tpm_key_algorithm_from_blob, classify_ui_policy_get_error, cng_auth_key_name,
+        cng_wrap_key_name, compute_dpapi_recovery_generation, compute_key_check_value,
+        compute_next_generation, constant_time_eq, decode_cng_wrapped_payload,
+        encode_cng_wrapped_payload, is_tpm_absent_hresult, is_valid_package_sid,
+        parse_cng_auth_key_generation, partition_verified_and_unverified_permabans,
+        permaban_mirror_path, plausible_generation, reset_seal_store_key_family_with_ops,
+        seal_store_mutex_name, select_auth_key_algorithm, select_wrap_key_bit_length,
+        sorted_union_permabans, validate_transcript_digest_for_algorithm, validate_write_policy,
+        zeroize_bytes, KeyAclPosture, PackageIdentityInfo, PermabanMirrorRecord, ResetTpmProbe,
+        SealAuthAlgorithm, SealKeyStoreEnvelope, SealKeyStrength, SealResetFailure, SealResetOps,
+        SealResetOutcome, SealStoreError, SealStoreReadWithMirror, SealStoreWriteOutcome,
+        UserPresencePolicy, ZeroizingKey, CNG_TPM_PROVIDER_NAME, MAX_PLAUSIBLE_GENERATION,
+        MAX_SEAL_STORE_BYTES, MAX_TPM_KEY_ENUM_COUNT, PERMABAN_MIRROR_VERSION, SEAL_KEY_LEN_BYTES,
         SEAL_STORE_ENVELOPE_VERSION,
     };
 
@@ -1484,14 +1849,10 @@ pub mod win32_seal {
         }
     }
 
-    fn export_public_key_sha256(
+    fn export_public_key_blob(
         key: NCRYPT_KEY_HANDLE,
-        alg: SealAuthAlgorithm,
-    ) -> Result<[u8; 32], SealStoreError> {
-        let blob_type = match alg {
-            SealAuthAlgorithm::EcdsaP256 => BCRYPT_ECCPUBLIC_BLOB,
-            SealAuthAlgorithm::RsaPkcs1Sha256 => BCRYPT_RSAPUBLIC_BLOB,
-        };
+        blob_type: windows::core::PCWSTR,
+    ) -> Result<Vec<u8>, SealStoreError> {
         let mut needed: u32 = 0;
         // SAFETY: queries public key blob size (public material only).
         unsafe {
@@ -1524,6 +1885,20 @@ pub mod win32_seal {
         }
         .map_err(|_| SealStoreError::AuthenticationFailed)?;
         blob.truncate(needed as usize);
+        Ok(blob)
+    }
+
+    fn export_public_key_sha256(
+        key: NCRYPT_KEY_HANDLE,
+        alg: SealAuthAlgorithm,
+    ) -> Result<[u8; 32], SealStoreError> {
+        let blob_type = match alg {
+            SealAuthAlgorithm::EcdsaP384 | SealAuthAlgorithm::EcdsaP256 => BCRYPT_ECCPUBLIC_BLOB,
+            SealAuthAlgorithm::Rsa3072Pkcs1Sha256 | SealAuthAlgorithm::RsaPkcs1Sha256 => {
+                BCRYPT_RSAPUBLIC_BLOB
+            }
+        };
+        let blob = export_public_key_blob(key, blob_type)?;
         Ok(sha256_bytes(&blob))
     }
 
@@ -1534,7 +1909,7 @@ pub mod win32_seal {
     ) -> Result<KeyGuard, SealStoreError> {
         let key_wide = to_wide_nul(wrap_name);
         let mut key = NCRYPT_KEY_HANDLE::default();
-        // SAFETY: attempts to open existing persisted wrapping key.
+        // SAFETY: attempts to open existing persisted wrapping key (2048-bit or 3072-bit).
         let opened = unsafe {
             NCryptOpenKey(
                 prov.0,
@@ -1548,42 +1923,46 @@ pub mod win32_seal {
             return Ok(KeyGuard(key));
         }
 
-        // SAFETY: creates a new non-exportable RSA-2048 OAEP wrapping key in TPM PCP.
-        unsafe {
-            NCryptCreatePersistedKey(
-                prov.0,
-                &mut key,
-                BCRYPT_RSA_ALGORITHM,
-                PCWSTR(key_wide.as_ptr()),
-                CERT_KEY_SPEC(0),
-                NCRYPT_FLAGS(0),
-            )
-        }
-        .map_err(|_| SealStoreError::ProviderUnavailable)?;
-        let guard = KeyGuard(key);
-
-        let key_bits: u32 = 2048;
-        // SAFETY: sets RSA modulus bit length to 2048.
-        unsafe {
-            NCryptSetProperty(
-                guard.0.into(),
-                NCRYPT_LENGTH_PROPERTY,
-                &key_bits.to_ne_bytes(),
-                NCRYPT_FLAGS(0),
-            )
-        }
-        .map_err(|_| SealStoreError::ProviderUnavailable)?;
-
-        // Propagate key usage and non-exportable errors; fail creation if either fails.
-        set_key_usage(guard.0, NCRYPT_ALLOW_DECRYPT_FLAG)?;
-        set_non_exportable(guard.0)?;
-        if let Some(sid) = owner_sid {
-            let _ = apply_msix_key_acl_if_packaged(guard.0, sid)?;
-        }
-
-        // SAFETY: finalizes the TPM-resident wrapping key.
-        unsafe { NCryptFinalizeKey(guard.0, NCRYPT_FLAGS(0)) }
+        // Prefer RSA-3072 OAEP wrapping key; fall back to RSA-2048 if older TPM 2.0
+        // hardware rejects 3072-bit key creation.
+        let (guard, _bits) = select_wrap_key_bit_length(|key_bits| {
+            let mut candidate = NCRYPT_KEY_HANDLE::default();
+            // SAFETY: creates a new non-exportable RSA OAEP wrapping key in TPM PCP.
+            unsafe {
+                NCryptCreatePersistedKey(
+                    prov.0,
+                    &mut candidate,
+                    BCRYPT_RSA_ALGORITHM,
+                    PCWSTR(key_wide.as_ptr()),
+                    CERT_KEY_SPEC(0),
+                    NCRYPT_FLAGS(0),
+                )
+            }
             .map_err(|_| SealStoreError::ProviderUnavailable)?;
+            let guard = KeyGuard(candidate);
+
+            // SAFETY: sets RSA modulus bit length prior to finalization.
+            unsafe {
+                NCryptSetProperty(
+                    guard.0.into(),
+                    NCRYPT_LENGTH_PROPERTY,
+                    &key_bits.to_ne_bytes(),
+                    NCRYPT_FLAGS(0),
+                )
+            }
+            .map_err(|_| SealStoreError::ProviderUnavailable)?;
+
+            set_key_usage(guard.0, NCRYPT_ALLOW_DECRYPT_FLAG)?;
+            set_non_exportable(guard.0)?;
+            if let Some(sid) = owner_sid {
+                let _ = apply_msix_key_acl_if_packaged(guard.0, sid)?;
+            }
+
+            // SAFETY: finalizes the TPM-resident wrapping key.
+            unsafe { NCryptFinalizeKey(guard.0, NCRYPT_FLAGS(0)) }
+                .map_err(|_| SealStoreError::ProviderUnavailable)?;
+            Ok(guard)
+        })?;
         Ok(guard)
     }
 
@@ -1595,21 +1974,46 @@ pub mod win32_seal {
     ) -> Result<(KeyGuard, SealAuthAlgorithm, UserPresencePolicy), SealStoreError> {
         let key_wide = to_wide_nul(auth_name);
 
-        // Prefer fast TPM-native ECDSA-P256 signing key inside PCP.
-        let mut ecdsa_key = NCRYPT_KEY_HANDLE::default();
-        // SAFETY: creates a non-exportable ECDSA-P256 signing key inside TPM PCP.
-        let ecdsa_created = unsafe {
-            NCryptCreatePersistedKey(
-                prov.0,
-                &mut ecdsa_key,
-                BCRYPT_ECDSA_P256_ALGORITHM,
-                PCWSTR(key_wide.as_ptr()),
-                CERT_KEY_SPEC(0),
-                NCRYPT_FLAGS(0),
-            )
-        };
-        if ecdsa_created.is_ok() {
-            let guard = KeyGuard(ecdsa_key);
+        // Prefer TPM-native ECDSA-P384 (paired with SHA-384), falling back to
+        // RSA-3072 (paired with SHA-256). Legacy P-256 and RSA-2048 are never
+        // selected for newly generated auth keys.
+        let ((guard, effective_up), alg) = select_auth_key_algorithm(|candidate_alg| {
+            let mut handle = NCRYPT_KEY_HANDLE::default();
+            let cng_alg = match candidate_alg {
+                SealAuthAlgorithm::EcdsaP384 => BCRYPT_ECDSA_P384_ALGORITHM,
+                SealAuthAlgorithm::Rsa3072Pkcs1Sha256 => BCRYPT_RSA_ALGORITHM,
+                SealAuthAlgorithm::EcdsaP256 | SealAuthAlgorithm::RsaPkcs1Sha256 => {
+                    return Err(SealStoreError::ProviderUnavailable);
+                }
+            };
+            // SAFETY: creates a non-exportable signing key inside TPM PCP.
+            unsafe {
+                NCryptCreatePersistedKey(
+                    prov.0,
+                    &mut handle,
+                    cng_alg,
+                    PCWSTR(key_wide.as_ptr()),
+                    CERT_KEY_SPEC(0),
+                    NCRYPT_FLAGS(0),
+                )
+            }
+            .map_err(|_| SealStoreError::ProviderUnavailable)?;
+            let guard = KeyGuard(handle);
+
+            if candidate_alg == SealAuthAlgorithm::Rsa3072Pkcs1Sha256 {
+                let key_bits: u32 = 3072;
+                // SAFETY: sets RSA modulus bit length to 3072 prior to finalization.
+                unsafe {
+                    NCryptSetProperty(
+                        guard.0.into(),
+                        NCRYPT_LENGTH_PROPERTY,
+                        &key_bits.to_ne_bytes(),
+                        NCRYPT_FLAGS(0),
+                    )
+                }
+                .map_err(|_| SealStoreError::ProviderUnavailable)?;
+            }
+
             set_key_usage(guard.0, NCRYPT_ALLOW_SIGNING_FLAG)?;
             set_non_exportable(guard.0)?;
             if let Some(sid) = owner_sid {
@@ -1621,62 +2025,21 @@ pub mod win32_seal {
             } else {
                 NCRYPT_SILENT_FLAG
             };
-            // SAFETY: finalizes TPM-resident ECDSA-P256 signing key.
-            if unsafe { NCryptFinalizeKey(guard.0, finalize_flags) }.is_ok() {
-                return Ok((guard, SealAuthAlgorithm::EcdsaP256, effective_up));
-            }
-        }
-
-        // Fallback inside the same hardware TPM PCP: RSA-2048 signing key.
-        let mut rsa_key = NCRYPT_KEY_HANDLE::default();
-        // SAFETY: creates a non-exportable RSA-2048 signing key inside TPM PCP.
-        unsafe {
-            NCryptCreatePersistedKey(
-                prov.0,
-                &mut rsa_key,
-                BCRYPT_RSA_ALGORITHM,
-                PCWSTR(key_wide.as_ptr()),
-                CERT_KEY_SPEC(0),
-                NCRYPT_FLAGS(0),
-            )
-        }
-        .map_err(|_| SealStoreError::ProviderUnavailable)?;
-        let guard = KeyGuard(rsa_key);
-
-        let key_bits: u32 = 2048;
-        // SAFETY: sets RSA modulus bit length to 2048.
-        unsafe {
-            NCryptSetProperty(
-                guard.0.into(),
-                NCRYPT_LENGTH_PROPERTY,
-                &key_bits.to_ne_bytes(),
-                NCRYPT_FLAGS(0),
-            )
-        }
-        .map_err(|_| SealStoreError::ProviderUnavailable)?;
-        set_key_usage(guard.0, NCRYPT_ALLOW_SIGNING_FLAG)?;
-        set_non_exportable(guard.0)?;
-        if let Some(sid) = owner_sid {
-            let _ = apply_msix_key_acl_if_packaged(guard.0, sid)?;
-        }
-        let effective_up = apply_user_presence_policy(guard.0, user_presence)?;
-        let finalize_flags = if effective_up == UserPresencePolicy::Required {
-            NCRYPT_FLAGS(0)
-        } else {
-            NCRYPT_SILENT_FLAG
-        };
-        // SAFETY: finalizes TPM-resident RSA-2048 signing key.
-        unsafe { NCryptFinalizeKey(guard.0, finalize_flags) }
-            .map_err(|_| SealStoreError::ProviderUnavailable)?;
-        Ok((guard, SealAuthAlgorithm::RsaPkcs1Sha256, effective_up))
+            // SAFETY: finalizes TPM-resident signing key.
+            unsafe { NCryptFinalizeKey(guard.0, finalize_flags) }
+                .map_err(|_| SealStoreError::ProviderUnavailable)?;
+            Ok((guard, effective_up))
+        })?;
+        Ok((guard, alg, effective_up))
     }
 
     fn sign_digest_with_tpm_key(
         key: NCRYPT_KEY_HANDLE,
         alg: SealAuthAlgorithm,
-        digest: &[u8; 32],
+        digest: &[u8],
         effective_user_presence: UserPresencePolicy,
     ) -> Result<Vec<u8>, SealStoreError> {
+        validate_transcript_digest_for_algorithm(alg, digest)?;
         let base_flags = if effective_user_presence == UserPresencePolicy::Required {
             NCRYPT_FLAGS(0)
         } else {
@@ -1687,8 +2050,8 @@ pub mod win32_seal {
             pszAlgId: BCRYPT_SHA256_ALGORITHM,
         };
         let (pad_ptr, flags) = match alg {
-            SealAuthAlgorithm::EcdsaP256 => (None, base_flags),
-            SealAuthAlgorithm::RsaPkcs1Sha256 => (
+            SealAuthAlgorithm::EcdsaP384 | SealAuthAlgorithm::EcdsaP256 => (None, base_flags),
+            SealAuthAlgorithm::Rsa3072Pkcs1Sha256 | SealAuthAlgorithm::RsaPkcs1Sha256 => (
                 Some((&pkcs1 as *const BCRYPT_PKCS1_PADDING_INFO).cast::<c_void>()),
                 NCRYPT_FLAGS(base_flags.0 | NCRYPT_PAD_PKCS1_FLAG.0),
             ),
@@ -2062,6 +2425,26 @@ pub mod win32_seal {
         )
     }
 
+    fn query_tpm_key_bits(key: NCRYPT_KEY_HANDLE) -> Option<u32> {
+        let mut bits_buf = [0u8; 4];
+        let mut written: u32 = 0;
+        // SAFETY: reads 4-byte NCRYPT_LENGTH_PROPERTY into `bits_buf`.
+        let res = unsafe {
+            NCryptGetProperty(
+                key.into(),
+                NCRYPT_LENGTH_PROPERTY,
+                Some(&mut bits_buf),
+                &mut written,
+                OBJECT_SECURITY_INFORMATION(0),
+            )
+        };
+        if res.is_ok() && written == 4 {
+            Some(u32::from_ne_bytes(bits_buf))
+        } else {
+            None
+        }
+    }
+
     fn query_tpm_key_algorithm(
         key: NCRYPT_KEY_HANDLE,
     ) -> Result<SealAuthAlgorithm, SealStoreError> {
@@ -2077,6 +2460,7 @@ pub mod win32_seal {
                 OBJECT_SECURITY_INFORMATION(0),
             )
         };
+        let key_bits = query_tpm_key_bits(key);
         if prop_res.is_ok() {
             let byte_len = (written as usize).min(buf.len());
             if byte_len >= 2 && byte_len.is_multiple_of(2) {
@@ -2088,23 +2472,23 @@ pub mod win32_seal {
                     .collect();
                 let nul_pos = u16s.iter().position(|&c| c == 0).unwrap_or(u16s.len());
                 if let Ok(alg) = String::from_utf16(&u16s[..nul_pos]) {
-                    match alg.as_str() {
-                        "ECDSA_P256" | "ECDSA" => return Ok(SealAuthAlgorithm::EcdsaP256),
-                        "RSA" => return Ok(SealAuthAlgorithm::RsaPkcs1Sha256),
-                        _ => {}
+                    if let Some(resolved) = classify_tpm_key_algorithm(Some(alg.as_str()), key_bits)
+                    {
+                        return Ok(resolved);
                     }
                 }
             }
         }
-        // Fallback: probe public-key blob export directly (handles PCP drivers that
-        // report provider-specific algorithm names or omit NCRYPT_ALGORITHM_PROPERTY).
-        if export_public_key_sha256(key, SealAuthAlgorithm::EcdsaP256).is_ok() {
-            return Ok(SealAuthAlgorithm::EcdsaP256);
-        }
-        if export_public_key_sha256(key, SealAuthAlgorithm::RsaPkcs1Sha256).is_ok() {
-            return Ok(SealAuthAlgorithm::RsaPkcs1Sha256);
-        }
-        Err(SealStoreError::AuthenticationFailed)
+        // Fallback: inspect exported public-key blob header magic and exact curve/modulus size
+        // (handles PCP drivers that omit NCRYPT_ALGORITHM_PROPERTY or NCRYPT_LENGTH_PROPERTY).
+        let ecc_blob = export_public_key_blob(key, BCRYPT_ECCPUBLIC_BLOB).ok();
+        let rsa_blob = if ecc_blob.is_none() {
+            export_public_key_blob(key, BCRYPT_RSAPUBLIC_BLOB).ok()
+        } else {
+            None
+        };
+        classify_tpm_key_algorithm_from_blob(ecc_blob.as_deref(), rsa_blob.as_deref())
+            .ok_or(SealStoreError::AuthenticationFailed)
     }
 
     /// Default bounded wait timeout when acquiring the per-state-directory
@@ -2238,21 +2622,37 @@ pub mod win32_seal {
         // never silently sign/delete without an OS user-presence consent prompt!
         verify_ui_protect_policy_on_key(guard.0)?;
 
-        let sig = sign_digest_with_tpm_key(guard.0, alg, challenge, UserPresencePolicy::Required)?;
+        let mut challenge_digest = alg.hash_message(challenge);
+        let sig = sign_digest_with_tpm_key(
+            guard.0,
+            alg,
+            &challenge_digest,
+            UserPresencePolicy::Required,
+        );
+        let sig = match sig {
+            Ok(s) => s,
+            Err(err) => {
+                zeroize_bytes(&mut challenge_digest);
+                return Err(err);
+            }
+        };
 
         let pkcs1 = BCRYPT_PKCS1_PADDING_INFO {
             pszAlgId: BCRYPT_SHA256_ALGORITHM,
         };
         let (pad_ptr, verify_flags) = match alg {
-            SealAuthAlgorithm::EcdsaP256 => (None, NCRYPT_FLAGS(0)),
-            SealAuthAlgorithm::RsaPkcs1Sha256 => (
+            SealAuthAlgorithm::EcdsaP384 | SealAuthAlgorithm::EcdsaP256 => (None, NCRYPT_FLAGS(0)),
+            SealAuthAlgorithm::Rsa3072Pkcs1Sha256 | SealAuthAlgorithm::RsaPkcs1Sha256 => (
                 Some((&pkcs1 as *const BCRYPT_PKCS1_PADDING_INFO).cast::<c_void>()),
                 NCRYPT_PAD_PKCS1_FLAG,
             ),
         };
-        // SAFETY: verifies that the TPM-resident auth key genuinely signed the fresh challenge.
-        unsafe { NCryptVerifySignature(guard.0, pad_ptr, challenge, &sig, verify_flags) }
-            .map_err(|err| classify_ncrypt_verify_error(err.code().0 as u32))?;
+        // SAFETY: verifies that the TPM-resident auth key genuinely signed the fresh challenge digest.
+        let verify_res = unsafe {
+            NCryptVerifySignature(guard.0, pad_ptr, &challenge_digest, &sig, verify_flags)
+        };
+        zeroize_bytes(&mut challenge_digest);
+        verify_res.map_err(|err| classify_ncrypt_verify_error(err.code().0 as u32))?;
         Ok(true)
     }
 
@@ -2302,9 +2702,10 @@ pub mod win32_seal {
     fn verify_digest_with_pinned_tpm_key(
         prov: &ProvGuard,
         spec: &PinnedAuthKeySpec<'_>,
-        digest: &[u8; 32],
+        digest: &[u8],
         signature: &[u8],
     ) -> Result<(), SealStoreError> {
+        validate_transcript_digest_for_algorithm(spec.alg, digest)?;
         let auth_name = cng_auth_key_name(spec.base_name, spec.generation);
         let key_wide = to_wide_nul(&auth_name);
         let mut key = NCRYPT_KEY_HANDLE::default();
@@ -2321,6 +2722,12 @@ pub mod win32_seal {
         .map_err(|err| classify_ncrypt_verify_error(err.code().0 as u32))?;
         let guard = KeyGuard(key);
 
+        // Enforce exact algorithm match (prevents algorithm-confusion across key sizes).
+        let actual_alg = query_tpm_key_algorithm(guard.0)?;
+        if actual_alg != spec.alg {
+            return Err(SealStoreError::AuthenticationFailed);
+        }
+
         // Verify the signing key's public key hash matches the pin bound inside `<base>.wrap`.
         let actual_pubhash = export_public_key_sha256(guard.0, spec.alg)?;
         if !constant_time_eq(&actual_pubhash, spec.pubhash) {
@@ -2335,8 +2742,8 @@ pub mod win32_seal {
             pszAlgId: BCRYPT_SHA256_ALGORITHM,
         };
         let (pad_ptr, flags) = match spec.alg {
-            SealAuthAlgorithm::EcdsaP256 => (None, NCRYPT_FLAGS(0)),
-            SealAuthAlgorithm::RsaPkcs1Sha256 => (
+            SealAuthAlgorithm::EcdsaP384 | SealAuthAlgorithm::EcdsaP256 => (None, NCRYPT_FLAGS(0)),
+            SealAuthAlgorithm::Rsa3072Pkcs1Sha256 | SealAuthAlgorithm::RsaPkcs1Sha256 => (
                 Some((&pkcs1 as *const BCRYPT_PKCS1_PADDING_INFO).cast::<c_void>()),
                 NCRYPT_PAD_PKCS1_FLAG,
             ),
@@ -2537,7 +2944,8 @@ pub mod win32_seal {
         }
     }
 
-    /// Wrap `plaintext` using the TPM-backed RSA-2048 OAEP-SHA256 key `<base>.wrap`.
+    /// Wrap `plaintext` using the TPM-backed RSA-3072 OAEP-SHA256 key `<base>.wrap`
+    /// (falling back to RSA-2048 on older TPM 2.0 hardware that rejects 3072-bit creation).
     pub fn cng_ksp_wrap_key(base_name: &str, plaintext: &[u8]) -> Result<Vec<u8>, SealStoreError> {
         let prov = open_tpm_provider()?;
         let wrap_name = cng_wrap_key_name(base_name);
@@ -2584,7 +2992,8 @@ pub mod win32_seal {
         Ok(out)
     }
 
-    /// Unwrap `ciphertext` using the TPM-backed RSA-2048 OAEP-SHA256 key `<base>.wrap`.
+    /// Unwrap `ciphertext` using the TPM-backed RSA-3072 (or legacy RSA-2048) OAEP-SHA256
+    /// key `<base>.wrap`.
     pub fn cng_ksp_unwrap_key(
         base_name: &str,
         ciphertext: &[u8],
@@ -3022,7 +3431,7 @@ pub mod win32_seal {
 
                 let transcript =
                     canonical_permaban_mirror_transcript(&record, Some(pinned_cng_base_name));
-                let digest = sha256_bytes(&transcript);
+                let digest = alg.hash_message(&transcript);
                 let verify_res = verify_digest_with_pinned_tpm_key(
                     &prov,
                     &PinnedAuthKeySpec {
@@ -3112,7 +3521,7 @@ pub mod win32_seal {
         let unwrapped = cng_ksp_unwrap_key(pinned_cng_base_name, &wrapped)?;
         let (pinned_pubhash, _) = decode_cng_wrapped_payload(unwrapped.as_bytes(), expected_gen)?;
         let transcript = canonical_seal_envelope_transcript(&envelope, Some(pinned_cng_base_name));
-        let digest = sha256_bytes(&transcript);
+        let digest = alg.hash_message(&transcript);
         verify_digest_with_pinned_tpm_key(
             prov,
             &PinnedAuthKeySpec {
@@ -3248,7 +3657,7 @@ pub mod win32_seal {
                 };
                 let mirror_transcript =
                     canonical_permaban_mirror_transcript(&mirror, Some(pinned_cng_base_name));
-                let mirror_digest = sha256_bytes(&mirror_transcript);
+                let mirror_digest = auth_alg.hash_message(&mirror_transcript);
                 let mirror_sig =
                     sign_digest_with_tpm_key(auth_key.0, auth_alg, &mirror_digest, effective_up)?;
                 mirror.mirror_signature_b64 = Some(BASE64.encode(&mirror_sig));
@@ -3269,7 +3678,7 @@ pub mod win32_seal {
 
                 let transcript =
                     canonical_seal_envelope_transcript(&envelope, Some(pinned_cng_base_name));
-                let digest = sha256_bytes(&transcript);
+                let digest = auth_alg.hash_message(&transcript);
                 let sig = sign_digest_with_tpm_key(auth_key.0, auth_alg, &digest, effective_up)?;
                 envelope.envelope_signature_b64 = Some(BASE64.encode(&sig));
 
@@ -3533,7 +3942,7 @@ pub mod win32_seal {
 
                 let transcript =
                     canonical_seal_envelope_transcript(&envelope, Some(pinned_cng_base_name));
-                let digest = sha256_bytes(&transcript);
+                let digest = alg.hash_message(&transcript);
                 verify_digest_with_pinned_tpm_key(
                     &prov,
                     &PinnedAuthKeySpec {
@@ -4487,5 +4896,278 @@ mod tests {
         assert_eq!(retry.deleted_key_count, 1);
         assert_eq!(retry.challenged_generation, 5);
         assert!(highest_fail.remaining_keys.is_empty());
+    }
+
+    #[test]
+    fn sha384_matches_nist_fips_180_4_vectors() {
+        let hex = |bytes: &[u8]| crate::sha256::encode_lower_hex(bytes);
+        assert_eq!(
+            hex(&sha384_bytes(b"")),
+            "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"
+        );
+        assert_eq!(
+            hex(&sha384_bytes(b"abc")),
+            "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+        );
+        assert_eq!(
+            hex(&sha384_bytes(
+                b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+            )),
+            "09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712fcc7c71a557e2db966c3e9fa91746039"
+        );
+    }
+
+    #[test]
+    fn new_auth_keygen_defaults_to_p384_with_rsa3072_fallback_and_never_legacy() {
+        // Default first attempt is EcdsaP384.
+        let mut attempts = Vec::new();
+        let (picked, alg) = select_auth_key_algorithm(|a| {
+            attempts.push(a);
+            Ok("p384-handle")
+        })
+        .expect("select p384");
+        assert_eq!(picked, "p384-handle");
+        assert_eq!(alg, SealAuthAlgorithm::EcdsaP384);
+        assert_eq!(attempts, vec![SealAuthAlgorithm::EcdsaP384]);
+        assert!(!alg.is_legacy());
+        assert_eq!(alg.hash_algorithm_name(), "SHA384");
+        assert_eq!(alg.digest_len(), 48);
+
+        // When P-384 fails, falls back strictly to RSA-3072 (never P-256 or RSA-2048).
+        let mut attempts = Vec::new();
+        let (picked, alg) = select_auth_key_algorithm(|a| {
+            attempts.push(a);
+            if a == SealAuthAlgorithm::EcdsaP384 {
+                Err(SealStoreError::ProviderUnavailable)
+            } else {
+                Ok("rsa3072-handle")
+            }
+        })
+        .expect("select rsa3072");
+        assert_eq!(picked, "rsa3072-handle");
+        assert_eq!(alg, SealAuthAlgorithm::Rsa3072Pkcs1Sha256);
+        assert_eq!(
+            attempts,
+            vec![
+                SealAuthAlgorithm::EcdsaP384,
+                SealAuthAlgorithm::Rsa3072Pkcs1Sha256
+            ]
+        );
+        assert!(!alg.is_legacy());
+        assert_eq!(alg.hash_algorithm_name(), "SHA256");
+        assert_eq!(alg.digest_len(), 32);
+
+        // When both P-384 and RSA-3072 fail, fails closed without downgrading to legacy.
+        let mut attempts = Vec::new();
+        let err = select_auth_key_algorithm::<(), _>(|a| {
+            attempts.push(a);
+            Err(SealStoreError::ProviderUnavailable)
+        })
+        .expect_err("must fail closed");
+        assert_eq!(err, SealStoreError::ProviderUnavailable);
+        assert!(!attempts.contains(&SealAuthAlgorithm::EcdsaP256));
+        assert!(!attempts.contains(&SealAuthAlgorithm::RsaPkcs1Sha256));
+
+        // UntrustedSealStore aborts immediately without retrying RSA-3072.
+        let mut attempts = Vec::new();
+        let err = select_auth_key_algorithm::<(), _>(|a| {
+            attempts.push(a);
+            Err(SealStoreError::UntrustedSealStore)
+        })
+        .expect_err("must abort");
+        assert_eq!(err, SealStoreError::UntrustedSealStore);
+        assert_eq!(attempts, vec![SealAuthAlgorithm::EcdsaP384]);
+    }
+
+    #[test]
+    fn wrap_key_keygen_prefers_rsa3072_with_rsa2048_tpm_fallback() {
+        let mut tried = Vec::new();
+        let (_, bits) = select_wrap_key_bit_length(|b| {
+            tried.push(b);
+            Ok(())
+        })
+        .expect("select 3072");
+        assert_eq!(bits, 3072);
+        assert_eq!(tried, vec![3072]);
+
+        let mut tried = Vec::new();
+        let (_, bits) = select_wrap_key_bit_length(|b| {
+            tried.push(b);
+            if b == 3072 {
+                Err(SealStoreError::ProviderUnavailable)
+            } else {
+                Ok(())
+            }
+        })
+        .expect("fallback 2048");
+        assert_eq!(bits, 2048);
+        assert_eq!(tried, vec![3072, 2048]);
+    }
+
+    #[test]
+    fn preserves_legacy_deserialization_binds_digest_length_and_rejects_unknown_algorithms() {
+        // Legacy envelope and permaban mirror still deserialize cleanly and pair with SHA-256.
+        for (wire, expected, expected_len, expected_legacy) in [
+            ("ecdsa-p384", SealAuthAlgorithm::EcdsaP384, 48, false),
+            (
+                "rsa-3072-pkcs1-sha256",
+                SealAuthAlgorithm::Rsa3072Pkcs1Sha256,
+                32,
+                false,
+            ),
+            ("ecdsa-p256", SealAuthAlgorithm::EcdsaP256, 32, true),
+            (
+                "rsa-pkcs1-sha256",
+                SealAuthAlgorithm::RsaPkcs1Sha256,
+                32,
+                true,
+            ),
+        ] {
+            assert_eq!(SealAuthAlgorithm::parse_str(wire), Some(expected));
+            assert_eq!(expected.as_str(), wire);
+            assert_eq!(expected.is_legacy(), expected_legacy);
+            assert_eq!(expected.digest_len(), expected_len);
+            assert_eq!(expected.hash_message(b"payload").len(), expected_len);
+
+            let mut env = sample_envelope(1, SealKeyStrength::CngKsp);
+            env.auth_key_algorithm = Some(expected);
+            let json = serde_json::to_string(&env).expect("serialize envelope");
+            assert!(json.contains(&format!("\"authKeyAlgorithm\":\"{wire}\"")));
+            let roundtrip: SealKeyStoreEnvelope =
+                serde_json::from_str(&json).expect("deserialize envelope");
+            assert_eq!(roundtrip.auth_key_algorithm, Some(expected));
+
+            let transcript =
+                canonical_seal_envelope_transcript(&roundtrip, Some(DEFAULT_CNG_KEY_BASE_NAME));
+            let text = String::from_utf8(transcript).expect("utf8 transcript");
+            assert!(text.contains(&format!("authAlg:{wire}\n")));
+
+            let mirror = PermabanMirrorRecord {
+                version: PERMABAN_MIRROR_VERSION,
+                generation: 1,
+                last_good_permaban: vec!["consent.exe".to_string()],
+                cng_key_name: Some(DEFAULT_CNG_KEY_BASE_NAME.to_string()),
+                auth_key_algorithm: Some(expected),
+                auth_pubkey_sha256_b64: Some("AAAA".to_string()),
+                mirror_signature_b64: Some("BBBB".to_string()),
+            };
+            let mirror_json = serde_json::to_string(&mirror).expect("serialize mirror");
+            let mirror_rt: PermabanMirrorRecord =
+                serde_json::from_str(&mirror_json).expect("deserialize mirror");
+            assert_eq!(mirror_rt.auth_key_algorithm, Some(expected));
+        }
+
+        // Mismatched algorithm / digest lengths fail closed.
+        assert_eq!(
+            validate_transcript_digest_for_algorithm(SealAuthAlgorithm::EcdsaP384, &[0u8; 32]),
+            Err(SealStoreError::AuthenticationFailed)
+        );
+        assert!(
+            validate_transcript_digest_for_algorithm(SealAuthAlgorithm::EcdsaP384, &[0u8; 48])
+                .is_ok()
+        );
+        assert_eq!(
+            validate_transcript_digest_for_algorithm(SealAuthAlgorithm::EcdsaP256, &[0u8; 48]),
+            Err(SealStoreError::AuthenticationFailed)
+        );
+        assert_eq!(
+            validate_transcript_digest_for_algorithm(
+                SealAuthAlgorithm::Rsa3072Pkcs1Sha256,
+                &[0u8; 48]
+            ),
+            Err(SealStoreError::AuthenticationFailed)
+        );
+
+        // Unknown algorithm strings fail closed in both parser and serde JSON.
+        for bad in ["ecdsa-p192", "rsa-1024", "sha1", "none", "ECDSA-P384"] {
+            assert_eq!(SealAuthAlgorithm::parse_str(bad), None);
+            let mut env = sample_envelope(1, SealKeyStrength::CngKsp);
+            env.auth_key_algorithm = Some(SealAuthAlgorithm::EcdsaP384);
+            let json = serde_json::to_string(&env)
+                .expect("serialize")
+                .replace("\"ecdsa-p384\"", &format!("\"{bad}\""));
+            assert!(serde_json::from_str::<SealKeyStoreEnvelope>(&json).is_err());
+        }
+    }
+
+    #[test]
+    fn classifies_tpm_key_algorithms_strictly_by_name_bits_and_public_blob() {
+        assert_eq!(
+            classify_tpm_key_algorithm(Some("ECDSA_P384"), None),
+            Some(SealAuthAlgorithm::EcdsaP384)
+        );
+        assert_eq!(
+            classify_tpm_key_algorithm(Some("ECDSA_P384"), Some(384)),
+            Some(SealAuthAlgorithm::EcdsaP384)
+        );
+        assert_eq!(
+            classify_tpm_key_algorithm(Some("ECDSA_P384"), Some(256)),
+            None
+        );
+        assert_eq!(
+            classify_tpm_key_algorithm(Some("ECDSA_P256"), Some(256)),
+            Some(SealAuthAlgorithm::EcdsaP256)
+        );
+        assert_eq!(
+            classify_tpm_key_algorithm(Some("ECDSA"), Some(384)),
+            Some(SealAuthAlgorithm::EcdsaP384)
+        );
+        assert_eq!(
+            classify_tpm_key_algorithm(Some("ECDSA"), Some(256)),
+            Some(SealAuthAlgorithm::EcdsaP256)
+        );
+        // Ambiguous "ECDSA" or "RSA" without bit length fails closed.
+        assert_eq!(classify_tpm_key_algorithm(Some("ECDSA"), None), None);
+        assert_eq!(classify_tpm_key_algorithm(Some("RSA"), None), None);
+        assert_eq!(
+            classify_tpm_key_algorithm(Some("RSA"), Some(3072)),
+            Some(SealAuthAlgorithm::Rsa3072Pkcs1Sha256)
+        );
+        assert_eq!(
+            classify_tpm_key_algorithm(Some("RSA"), Some(2048)),
+            Some(SealAuthAlgorithm::RsaPkcs1Sha256)
+        );
+        assert_eq!(classify_tpm_key_algorithm(Some("RSA"), Some(1024)), None);
+
+        let mut p384_blob = Vec::new();
+        p384_blob.extend_from_slice(&BCRYPT_ECDSA_PUBLIC_P384_MAGIC_VALUE.to_le_bytes());
+        p384_blob.extend_from_slice(&48u32.to_le_bytes());
+        assert_eq!(
+            classify_tpm_key_algorithm_from_blob(Some(&p384_blob), None),
+            Some(SealAuthAlgorithm::EcdsaP384)
+        );
+
+        let mut p256_blob = Vec::new();
+        p256_blob.extend_from_slice(&BCRYPT_ECDSA_PUBLIC_P256_MAGIC_VALUE.to_le_bytes());
+        p256_blob.extend_from_slice(&32u32.to_le_bytes());
+        assert_eq!(
+            classify_tpm_key_algorithm_from_blob(Some(&p256_blob), None),
+            Some(SealAuthAlgorithm::EcdsaP256)
+        );
+
+        let mut rsa3072_blob = Vec::new();
+        rsa3072_blob.extend_from_slice(&BCRYPT_RSAPUBLIC_MAGIC_VALUE.to_le_bytes());
+        rsa3072_blob.extend_from_slice(&3072u32.to_le_bytes());
+        assert_eq!(
+            classify_tpm_key_algorithm_from_blob(None, Some(&rsa3072_blob)),
+            Some(SealAuthAlgorithm::Rsa3072Pkcs1Sha256)
+        );
+
+        let mut rsa2048_blob = Vec::new();
+        rsa2048_blob.extend_from_slice(&BCRYPT_RSAPUBLIC_MAGIC_VALUE.to_le_bytes());
+        rsa2048_blob.extend_from_slice(&2048u32.to_le_bytes());
+        assert_eq!(
+            classify_tpm_key_algorithm_from_blob(None, Some(&rsa2048_blob)),
+            Some(SealAuthAlgorithm::RsaPkcs1Sha256)
+        );
+
+        // Mismatched magic/size fails closed.
+        let mut bad_blob = Vec::new();
+        bad_blob.extend_from_slice(&BCRYPT_ECDSA_PUBLIC_P384_MAGIC_VALUE.to_le_bytes());
+        bad_blob.extend_from_slice(&32u32.to_le_bytes());
+        assert_eq!(
+            classify_tpm_key_algorithm_from_blob(Some(&bad_blob), None),
+            None
+        );
     }
 }

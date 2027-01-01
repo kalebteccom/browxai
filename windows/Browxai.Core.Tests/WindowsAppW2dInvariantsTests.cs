@@ -320,6 +320,30 @@ public sealed class WindowsAppW2dInvariantsTests
             OperatorPromptModel.FormatSignerLine(DesktopAppSigner.SignatureNotChecked, DoctorFindingPlatform.Windows, esStrings));
     }
 
+    [Fact]
+    public void AuthenticodeCatalogVerificationEnforcesSha256PlusWithoutSha1Fallback()
+    {
+        Assert.True(WindowsAuthenticodeVerifier.IsAcceptedCatalogHashAlgorithm("SHA256"));
+        Assert.True(WindowsAuthenticodeVerifier.IsAcceptedCatalogHashAlgorithm("sha256"));
+        Assert.True(WindowsAuthenticodeVerifier.IsAcceptedCatalogHashAlgorithm("SHA384"));
+        Assert.True(WindowsAuthenticodeVerifier.IsAcceptedCatalogHashAlgorithm("SHA512"));
+
+        Assert.False(WindowsAuthenticodeVerifier.IsAcceptedCatalogHashAlgorithm(null));
+        Assert.False(WindowsAuthenticodeVerifier.IsAcceptedCatalogHashAlgorithm(""));
+        Assert.False(WindowsAuthenticodeVerifier.IsAcceptedCatalogHashAlgorithm("   "));
+        Assert.False(WindowsAuthenticodeVerifier.IsAcceptedCatalogHashAlgorithm("SHA1"));
+        Assert.False(WindowsAuthenticodeVerifier.IsAcceptedCatalogHashAlgorithm("SHA-1"));
+        Assert.False(WindowsAuthenticodeVerifier.IsAcceptedCatalogHashAlgorithm("MD5"));
+        Assert.False(WindowsAuthenticodeVerifier.IsAcceptedCatalogHashAlgorithm("SHA224"));
+
+        var verifierPath = Path.Combine(RepoRoot, "windows", "Browxai.Platform.Windows", "WindowsAuthenticodeVerifier.cs");
+        var code = StripComments(ReadNormalizedText(verifierPath));
+        Assert.Contains("CryptCATAdminAcquireContext2(", code, StringComparison.Ordinal);
+        Assert.DoesNotContain("CryptCATAdminAcquireContext(", code, StringComparison.Ordinal);
+        Assert.DoesNotContain("hashAlgorithm: null", code, StringComparison.Ordinal);
+        Assert.Contains("hashAlgorithm: \"SHA256\"", code, StringComparison.Ordinal);
+    }
+
     // --- Delta Item 2: Pure PE VS_VERSION_INFO parser bound to open handle ---
 
     [Fact]

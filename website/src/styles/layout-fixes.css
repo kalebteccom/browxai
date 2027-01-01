@@ -133,6 +133,10 @@ nav.sidebar > button {
     flex-shrink: 0;
     min-width: max-content;
   }
+  :is(starlight-theme-select, starlight-lang-select) select:not([data-x]) {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 /* List paragraphs break lines with the plain algorithm: text-wrap: pretty left a long inline

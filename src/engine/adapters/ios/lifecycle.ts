@@ -52,35 +52,36 @@ export class IosLifecycle implements NativeLifecycle {
     await this.sim.install(bundlePath);
   }
 
-  // `async` with no `await`, deliberately: a bare `throw` from a method typed
-  // `Promise<void>` fires synchronously at the call site, before the caller's
-  // `await` exists to catch it. `async` turns it into the rejection the port
-  // promises. Same reasoning the substrate-adapter-async rule encodes.
-  // eslint-disable-next-line @typescript-eslint/require-await
-  async uninstall(appId: string): Promise<void> {
-    throw new NativeUnsupportedError(
-      "ios-app",
-      "app_uninstall",
-      this.target === "device"
-        ? `browxai does not uninstall "${appId}" from a phone. ${PHONE_NOTE}`
-        : `browxai does not uninstall "${appId}" from a simulator. \`simctl uninstall\` would ` +
-            "remove an app the operator may have installed by hand, on a device this session " +
-            "leases rather than owns. Remove it with `xcrun simctl uninstall <udid> <bundle-id>` " +
-            "if you mean to.",
+  // Returns `Promise.reject(...)` rather than `async` + `throw` so the refusal
+  // rejects asynchronously without tripping `@typescript-eslint/require-await`
+  // (matches the Firefox/WebKit adapters).
+  uninstall(appId: string): Promise<void> {
+    return Promise.reject(
+      new NativeUnsupportedError(
+        "ios-app",
+        "app_uninstall",
+        this.target === "device"
+          ? `browxai does not uninstall "${appId}" from a phone. ${PHONE_NOTE}`
+          : `browxai does not uninstall "${appId}" from a simulator. \`simctl uninstall\` would ` +
+              "remove an app the operator may have installed by hand, on a device this session " +
+              "leases rather than owns. Remove it with `xcrun simctl uninstall <udid> <bundle-id>` " +
+              "if you mean to.",
+      ),
     );
   }
 
-  // eslint-disable-next-line @typescript-eslint/require-await
-  async reset(appId: string): Promise<void> {
-    throw new NativeUnsupportedError(
-      "ios-app",
-      "app_reset",
-      this.target === "device"
-        ? `iOS has no per-app data clear for "${appId}". ${PHONE_NOTE}`
-        : `iOS has no per-app data clear. The only primitive is \`xcrun simctl erase\`, which ` +
-            `wipes every app on the device, including "${appId}". Reinstalling the .app bundle, ` +
-            "or erasing the simulator yourself between runs, is the honest way to start from a " +
-            "known state.",
+  reset(appId: string): Promise<void> {
+    return Promise.reject(
+      new NativeUnsupportedError(
+        "ios-app",
+        "app_reset",
+        this.target === "device"
+          ? `iOS has no per-app data clear for "${appId}". ${PHONE_NOTE}`
+          : `iOS has no per-app data clear. The only primitive is \`xcrun simctl erase\`, which ` +
+              `wipes every app on the device, including "${appId}". Reinstalling the .app bundle, ` +
+              "or erasing the simulator yourself between runs, is the honest way to start from a " +
+              "known state.",
+      ),
     );
   }
 

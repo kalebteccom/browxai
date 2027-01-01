@@ -6,7 +6,7 @@
 // branch and can miss earlier commits in the same PR).
 //
 // Usage:
-//   node scripts/ci-affected.mjs needs <code|desktop|desktop-deps|android-helper|website-layout|github-workflows> [...]
+//   node scripts/ci-affected.mjs needs <code|desktop|desktop-deps|desktop-rust|android-helper|website-layout|github-workflows> [...]
 //     Exit 0: at least one requested bucket is needed (or fail-open triggered).
 //     Exit 1: none of the requested buckets are needed (safe to skip step).
 //     Exit 2: invalid CLI arguments (never treated as skip by callers).
@@ -15,13 +15,17 @@
 //
 // Buckets:
 //   code              unit tests, browser keystones, static-1, package-contents.
-//                     Any file that is not docs/website/markdown (isNonCodeFile)
-//                     and not a macOS app source (isMacosAppSource) sets it.
+//                     Any file that is not docs/website/markdown (isNonCodeFile),
+//                     not a macOS app source (isMacosAppSource), and not a desktop
+//                     Cargo lockfile (isDesktopCargoLock) sets it.
 //   desktop           desktop helper builds and keystones (isDesktopFile). macOS
 //                     app sources do not set it; other macos/ paths do.
 //   desktop-deps      Cargo dependency/audit/deny checks for helpers/desktop
 //                     (isDesktopDepsFile). Daily live RustSec checks stay in
 //                     advisory-check.yml.
+//   desktop-rust      Rust helper workspace files under helpers/desktop/ compiled
+//                     by helper-check-windows (isDesktopRustFile). TS-only desktop
+//                     changes leave it false.
 // macOS app sources (isMacosAppSource) set no bucket, so a PR touching only
 // them skips every `needs` check.
 //   android-helper    helpers/android build (isAndroidHelperFile).
@@ -38,12 +42,14 @@ export const VALID_BUCKETS = Object.freeze([
   "code",
   "desktop",
   "desktop-deps",
+  "desktop-rust",
   "android-helper",
   "website-layout",
   "github-workflows",
 ]);
 
 const GIT_TIMEOUT_MS = 15_000;
+const GIT_FETCH_TIMEOUT_MS = 60_000;
 const BASE_REF = "origin/main";
 const MAIN_REFSPEC = "+refs/heads/main:refs/remotes/origin/main";
 
@@ -164,6 +170,31 @@ export function isDesktopFile(rawFile) {
   return false;
 }
 
+/**
+ * Desktop helper Cargo lockfiles that no JS/TS unit test, browser keystone,
+ * static JS check, or package build reads. They still trigger `desktop`,
+ * `desktop-deps`, and `desktop-rust`, while leaving `code` false.
+ */
+export function isDesktopCargoLock(rawFile) {
+  const p = normalizePath(rawFile);
+  if (!p || /(?:^|\/)\.\.(?:\/|$)/.test(p)) return false;
+  return /^helpers\/desktop\/(?:.*\/)?Cargo\.lock$/.test(p);
+}
+
+/**
+ * Desktop helper Rust workspace files compiled by `helper-check-windows`
+ * (`cargo check` / `cargo clippy` for `x86_64-pc-windows-msvc`). TS-only
+ * desktop changes (adapters, CLI, fixtures, keystones, macos/ wrappers)
+ * leave this false so `helper-check-windows` can skip.
+ */
+export function isDesktopRustFile(rawFile) {
+  const p = normalizePath(rawFile);
+  if (!p) return false;
+  if (p.startsWith("helpers/desktop/")) return true;
+  if (p === ".woodpecker/desktop.yml") return true;
+  return false;
+}
+
 /** Desktop helper Cargo manifest, lockfile, audit/deny policy, and toolchain paths. */
 export function isDesktopDepsFile(rawFile) {
   const p = normalizePath(rawFile);
@@ -217,6 +248,7 @@ function makeFailOpen(reason, files = []) {
     code: true,
     desktop: true,
     desktopDeps: true,
+    desktopRust: true,
     androidHelper: true,
     websiteLayout: true,
     githubWorkflows: true,
@@ -246,14 +278,18 @@ export function classifyFiles(rawFiles) {
   let code = false;
   let desktop = false;
   let desktopDeps = false;
+  let desktopRust = false;
   let androidHelper = false;
   let websiteLayout = false;
   let githubWorkflows = false;
 
   for (const file of files) {
-    if (!isNonCodeFile(file) && !isMacosAppSource(file)) code = true;
+    if (!isNonCodeFile(file) && !isMacosAppSource(file) && !isDesktopCargoLock(file)) {
+      code = true;
+    }
     if (isDesktopFile(file)) desktop = true;
     if (isDesktopDepsFile(file)) desktopDeps = true;
+    if (isDesktopRustFile(file)) desktopRust = true;
     if (isAndroidHelperFile(file)) androidHelper = true;
     if (isWebsiteLayoutFile(file)) websiteLayout = true;
     if (isGithubWorkflowFile(file)) githubWorkflows = true;
@@ -265,6 +301,7 @@ export function classifyFiles(rawFiles) {
   if (code) buckets.push("code");
   if (desktop) buckets.push("desktop");
   if (desktopDeps) buckets.push("desktop-deps");
+  if (desktopRust) buckets.push("desktop-rust");
   if (androidHelper) buckets.push("android-helper");
   if (websiteLayout) buckets.push("website-layout");
   if (githubWorkflows) buckets.push("github-workflows");
@@ -275,6 +312,7 @@ export function classifyFiles(rawFiles) {
     code,
     desktop,
     desktopDeps,
+    desktopRust,
     androidHelper,
     websiteLayout,
     githubWorkflows,
@@ -285,13 +323,13 @@ export function classifyFiles(rawFiles) {
   };
 }
 
-function defaultRunGit(args, cwd) {
+function defaultRunGit(args, cwd, timeoutMs = GIT_TIMEOUT_MS) {
   try {
     const stdout = execFileSync("git", args, {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: GIT_TIMEOUT_MS,
+      timeout: timeoutMs,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     });
     return { ok: true, stdout };
@@ -305,20 +343,40 @@ function defaultRunGit(args, cwd) {
 
 /**
  * Resolve changed files against `origin/main...HEAD`, fetching or deepening a
- * shallow clone when needed. Returns `{ ok: false, reason }` on any git failure
- * so callers fail open.
+ * shallow clone when needed. In CI partial clones (e.g. Woodpecker's
+ * `--filter=tree:0`), clears `remote.origin.partialclonefilter` before fetching
+ * so deepened commits include trees and blobs for downstream `git clone file://`
+ * consumers such as TruffleHog. Returns `{ ok: false, reason }` on any git
+ * failure so callers fail open.
  */
 export function changedFilesFromGit(opts = {}) {
   const cwd = opts.cwd ?? process.cwd();
   const runGit = opts.runGit ?? defaultRunGit;
+  const runFetch =
+    runGit === defaultRunGit
+      ? (args) => defaultRunGit(args, cwd, GIT_FETCH_TIMEOUT_MS)
+      : (args) => runGit(args, cwd);
   const baseRef = opts.baseRef ?? BASE_REF;
+  const disablePartialCloneFilter = Boolean(
+    opts.disablePartialCloneFilter ?? (process.env.CI || process.env.WOODPECKER),
+  );
+  let partialFilterCleared = false;
+  const clearPartialCloneFilter = () => {
+    if (!disablePartialCloneFilter || partialFilterCleared) return;
+    partialFilterCleared = true;
+    const filter = runGit(["config", "--get", "remote.origin.partialclonefilter"], cwd);
+    if (filter.ok && filter.stdout.trim()) {
+      runGit(["config", "--unset-all", "remote.origin.partialclonefilter"], cwd);
+    }
+  };
 
   let baseCheck = runGit(["rev-parse", "--verify", "--quiet", baseRef], cwd);
   if (!baseCheck.ok) {
+    clearPartialCloneFilter();
     // Shallow Woodpecker clones often omit origin/main; fetch it with bounded depth.
-    const fetched = runGit(["fetch", "--no-tags", "--depth=50", "origin", MAIN_REFSPEC], cwd);
+    const fetched = runFetch(["fetch", "--no-tags", "--depth=50", "origin", MAIN_REFSPEC]);
     if (!fetched.ok) {
-      runGit(["fetch", "--no-tags", "origin", MAIN_REFSPEC], cwd);
+      runFetch(["fetch", "--no-tags", "origin", MAIN_REFSPEC]);
     }
     baseCheck = runGit(["rev-parse", "--verify", "--quiet", baseRef], cwd);
     if (!baseCheck.ok) {
@@ -328,14 +386,15 @@ export function changedFilesFromGit(opts = {}) {
 
   let mergeBase = runGit(["merge-base", baseRef, "HEAD"], cwd);
   if (!mergeBase.ok) {
+    clearPartialCloneFilter();
     // Deepen shallow histories to find the fork point.
-    runGit(["fetch", "--no-tags", "--deepen=200", "origin"], cwd);
-    runGit(["fetch", "--no-tags", "--deepen=200", "origin", MAIN_REFSPEC], cwd);
+    runFetch(["fetch", "--no-tags", "--deepen=200", "origin"]);
+    runFetch(["fetch", "--no-tags", "--deepen=200", "origin", MAIN_REFSPEC]);
     mergeBase = runGit(["merge-base", baseRef, "HEAD"], cwd);
     if (!mergeBase.ok) {
       const shallow = runGit(["rev-parse", "--is-shallow-repository"], cwd);
       if (shallow.ok && shallow.stdout.trim() === "true") {
-        runGit(["fetch", "--no-tags", "--unshallow", "origin"], cwd);
+        runFetch(["fetch", "--no-tags", "--unshallow", "origin"]);
         mergeBase = runGit(["merge-base", baseRef, "HEAD"], cwd);
       }
     }
@@ -344,7 +403,7 @@ export function changedFilesFromGit(opts = {}) {
     }
   }
 
-  const diff = runGit(["diff", "--name-only", `${baseRef}...HEAD`], cwd);
+  const diff = runGit(["diff", "--no-renames", "--name-only", `${baseRef}...HEAD`], cwd);
   if (!diff.ok) {
     return { ok: false, reason: `git diff --name-only ${baseRef}...HEAD failed` };
   }
@@ -377,6 +436,7 @@ export function needsAnyBucket(result, requested) {
     if (bucket === "code" && result.code) return true;
     if (bucket === "desktop" && result.desktop) return true;
     if (bucket === "desktop-deps" && result.desktopDeps) return true;
+    if (bucket === "desktop-rust" && result.desktopRust) return true;
     if (bucket === "android-helper" && result.androidHelper) return true;
     if (bucket === "website-layout" && result.websiteLayout) return true;
     if (bucket === "github-workflows" && result.githubWorkflows) return true;

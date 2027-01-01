@@ -5,7 +5,7 @@
 .browx-trust {
   display: block;
   width: 100%;
-  max-width: 600px;
+  max-width: 680px;
   height: auto;
   margin: var(--space-2) 0 var(--space-5h);
 }
@@ -28,7 +28,7 @@
 .browx-trust .tb-tag {
   fill: var(--sl-color-text-accent);
   font-family: var(--browx-font-body);
-  font-size: 11px;
+  font-size: 13px;
 }
 .browx-trust .tb-link {
   stroke: var(--sl-color-text-accent);
@@ -41,8 +41,8 @@
   font-size: 12px;
 }
 .browx-trust .tb-untrusted rect {
-  fill: color-mix(in srgb, #f87171 13%, transparent);
-  stroke: #f87171;
+  fill: var(--browx-danger-tint);
+  stroke: var(--browx-danger-stroke);
   stroke-width: 1.5;
   stroke-dasharray: 5 4;
 }
@@ -53,16 +53,9 @@
   font-size: 14px;
 }
 .browx-trust .tb-untrusted-tag {
-  fill: #f87171;
+  fill: var(--browx-danger);
   font-family: var(--browx-font-body);
-  font-size: 11px;
-}
-/* #f87171 is about 2.5:1 on the light canvas. */
-:root[data-theme="light"] .browx-trust .tb-untrusted-tag {
-  fill: #b91c1c;
-}
-:root[data-theme="light"] .browx-trust .tb-untrusted rect {
-  stroke: #dc2626;
+  font-size: 13px;
 }
 
 /* ---- Docs pages: copyable code, reading, small screens ------------------- */
@@ -93,8 +86,8 @@
   border-color: var(--sl-color-text-accent);
   background: var(--browx-tint);
 }
-/* The label covers the chip, so showing it never moves the text. */
-.browx-copyable[data-copy-state]::after {
+/* The label covers the chip on copied only, so failed never hides the selected text. */
+.browx-copyable[data-copy-state="copied"]::after {
   content: attr(data-copy-label);
   position: absolute;
   inset: 0;
@@ -106,9 +99,15 @@
   border-radius: 0.35rem;
   background: var(--sl-color-white);
   color: var(--sl-color-black);
-  font: 500 0.75rem/1.3 var(--browx-font-body);
+  font: 500 0.8125rem/1.3 var(--browx-font-body);
   white-space: nowrap;
   pointer-events: none;
+}
+.browx-copyable[data-copy-state="failed"] {
+  border-color: var(--browx-danger-stroke);
+}
+.browx-copyable[data-copy-state="failed"]:not(:focus-visible) {
+  outline: 1px solid var(--browx-danger-stroke);
 }
 /* Previous and next: flat like every other card. The title reads at heading scale,
    and the border takes the accent on hover, press and focus. */

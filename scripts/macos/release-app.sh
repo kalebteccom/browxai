@@ -59,6 +59,7 @@
 #   - no symlink points outside the bundle.
 
 set -euo pipefail
+umask 022
 
 # The one path that holds the bundled node binary. The signing step and the
 # entitlements check use this variable and no file-name match.
@@ -122,8 +123,18 @@ esac
 case "$KEYCHAIN_PROFILE" in
   *"<"* | *">"*) die "BROWXAI_NOTARY_KEYCHAIN_PROFILE still holds a placeholder" ;;
 esac
+case "$TEAM_ID" in
+  *$'\n'*) die "BROWXAI_APPLE_TEAM_ID must not contain a newline" ;;
+esac
+case "$VERSION" in
+  *$'\n'*) die "version must not contain a newline" ;;
+esac
+case "$HELPER_ID" in
+  *$'\n'*) die "BROWXAI_CLOUD_HELPER_IDENTIFIER must not contain a newline" ;;
+esac
 printf '%s' "$TEAM_ID" | grep -Eq '^[A-Z0-9]{10}$' || die "BROWXAI_APPLE_TEAM_ID must be 10 uppercase letters and digits"
 printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || die "version must look like 1.2.3"
+printf '%s' "$HELPER_ID" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' || die "BROWXAI_CLOUD_HELPER_IDENTIFIER has invalid characters"
 
 case "$APP_ARG" in
   *.app | *.app/) ;;
@@ -139,7 +150,7 @@ ENTITLEMENTS="${BROWXAI_ENTITLEMENTS:-$SCRIPT_DIR/entitlements.plist}"
 [ -f "$ENTITLEMENTS" ] || die "entitlements file not found: $ENTITLEMENTS"
 plutil -lint "$ENTITLEMENTS" >/dev/null || die "entitlements file is not a valid plist: $ENTITLEMENTS"
 
-for tool in codesign security ditto shasum plutil file lipo spctl perl xattr; do
+for tool in codesign security ditto shasum plutil file lipo spctl perl xattr unzip; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool not found on PATH"
 done
 xcrun --find notarytool >/dev/null 2>&1 || die "xcrun notarytool not found. Install Xcode or its command line tools."
@@ -160,15 +171,17 @@ esac
 
 # --- output directory: new or empty, and apart from the input ----------------
 
-OUT_REQ="${BROWXAI_OUT_DIR:-${TMPDIR:-/tmp}/browxai-macos-release-$VERSION}"
+TMP_BASE="${TMPDIR:-/tmp}"
+TMP_BASE="${TMP_BASE%/}"
+OUT_REQ="${BROWXAI_OUT_DIR:-$TMP_BASE/browxai-macos-release-$VERSION}"
 case "$OUT_REQ" in
-  *..*) die "BROWXAI_OUT_DIR must not contain '..'" ;;
+  .. | ../* | */.. | */../*) die "BROWXAI_OUT_DIR must not contain '..'" ;;
 esac
 # Work out the absolute path first, from the nearest directory that exists, and
 # decide about the input app before anything is created.
 probe="$OUT_REQ"
 rest=""
-while [ ! -e "$probe" ]; do
+while [ ! -e "$probe" ] && [ ! -L "$probe" ]; do
   rest="/$(basename "$probe")$rest"
   probe="$(dirname "$probe")"
 done
@@ -239,13 +252,13 @@ if [ -n "$HELPER_SRC" ] || [ -n "$HELPER_SHA" ]; then
   printf '%s' "$HELPER_SHA" | grep -Eq '^[0-9a-fA-F]{64}$' || die "BROWXAI_CLOUD_HELPER_SHA256 must be 64 hex characters"
   [ -f "$HELPER_SRC" ] && [ ! -L "$HELPER_SRC" ] || die "BROWXAI_CLOUD_HELPER must be a regular file, not a link: $HELPER_SRC"
   expected_sha="$(printf '%s' "$HELPER_SHA" | tr 'A-F' 'a-f')"
-  [ -f "$APP_IN/Contents/Resources/bin/browxai-cloud" ] || die "the input app has no Contents/Resources/bin/browxai-cloud wrapper, which puts the helper on PATH"
+  [ -f "$APP_IN/Contents/Resources/bin/browxai-cloud" ] && [ -x "$APP_IN/Contents/Resources/bin/browxai-cloud" ] || die "the input app has no executable Contents/Resources/bin/browxai-cloud wrapper, which puts the helper on PATH"
   [ ! -e "$APP_IN/Contents/Helpers/browxai-cloud" ] || die "the input app already has Contents/Helpers/browxai-cloud. The script adds the helper itself."
 fi
 
 # --- work directory, removed on exit -----------------------------------------
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/browxai-macos-work.XXXXXX")"
+WORK="$(mktemp -d "$TMP_BASE/browxai-macos-work.XXXXXX")"
 [ -n "$WORK" ] && [ -d "$WORK" ] || die "could not create a work directory"
 cleanup() {
   if [ -n "${BROWXAI_KEEP_WORK:-}" ]; then
@@ -296,7 +309,7 @@ if [ -n "${BROWXAI_APPLE_SIGNING_IDENTITY:-}" ]; then
     IDENTITY="$(printf '%s' "$want" | tr 'a-f' 'A-F')"
     printf '%s\n' "$matches" | grep -qx "$IDENTITY" || die "BROWXAI_APPLE_SIGNING_IDENTITY is not a Developer ID Application certificate for $TEAM_ID in the keychain"
   else
-    IDENTITY="$(printf '%s\n' "$ID_LIST" | awk -v n="\"$want\"" -v t="($TEAM_ID)" 'index($0, n) && index($0, t) { print $2 }')"
+    IDENTITY="$(printf '%s\n' "$ID_LIST" | WANT_ID="$want" awk -v t="($TEAM_ID)" 'index($0, "\"" ENVIRON["WANT_ID"] "\"") && index($0, t) { print $2 }')"
     [ "$(printf '%s\n' "$IDENTITY" | grep -c .)" -eq 1 ] || die "BROWXAI_APPLE_SIGNING_IDENTITY names no certificate, or several, for $TEAM_ID"
   fi
 elif [ "$count" -eq 0 ]; then
@@ -314,6 +327,7 @@ APP="$WORK/$APP_NAME"
 step "Copying the app to the work directory"
 ditto "$APP_IN" "$APP"
 rm -rf "${APP:?}/Contents/_CodeSignature"
+xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 main_exec="$APP/Contents/MacOS/$EXEC_NAME"
 NODE_BIN="$APP/$NODE_REL"
 DESKTOP_HELPER_BIN="$APP/$DESKTOP_HELPER_BIN_REL"
@@ -408,6 +422,7 @@ nested_bundles=0
 while IFS= read -r b; do
   [ "$b" = "$APP" ] && continue
   codesign --force --sign "$IDENTITY" --options runtime --timestamp "$b"
+  codesign --verify --strict --verbose=2 "$b"
   nested_bundles=$((nested_bundles + 1))
 done < <(find "$APP" -type d \( -name '*.app' -o -name '*.framework' -o -name '*.xpc' \) | awk -F/ '{ print NF "\t" $0 }' | sort -rn | cut -f2-)
 printf 'signed %d nested bundle(s)\n' "$nested_bundles"
@@ -422,10 +437,16 @@ step "Submitting to the notary service (this waits)"
 SUBMIT_ZIP="$WORK/submit.zip"
 ditto -c -k --keepParent "$APP" "$SUBMIT_ZIP"
 RESULT="$WORK/notary-result.json"
+NOTARY_ERR="$WORK/notary-stderr.log"
 # --wait blocks until Apple answers. The exit code is not trusted for the verdict,
 # so the status is read from the JSON.
-xcrun notarytool submit "$SUBMIT_ZIP" --keychain-profile "$KEYCHAIN_PROFILE" --wait --output-format json >"$RESULT" ||
-  printf 'release-app: notarytool exited non-zero, reading its result\n' >&2
+notary_rc=0
+xcrun notarytool submit "$SUBMIT_ZIP" --keychain-profile "$KEYCHAIN_PROFILE" --wait --timeout 15m --output-format json >"$RESULT" 2>"$NOTARY_ERR" || notary_rc=$?
+if [ "$notary_rc" -ne 0 ] || ! plutil -extract status raw -o - "$RESULT" >/dev/null 2>&1; then
+  printf 'release-app: notarytool exited %d\n' "$notary_rc" >&2
+  [ -s "$RESULT" ] && { printf '--- notarytool stdout ---\n' >&2; cat "$RESULT" >&2; }
+  [ -s "$NOTARY_ERR" ] && { printf '--- notarytool stderr ---\n' >&2; cat "$NOTARY_ERR" >&2; }
+fi
 SUB_ID="$(plutil -extract id raw -o - "$RESULT" 2>/dev/null || true)"
 STATUS="$(plutil -extract status raw -o - "$RESULT" 2>/dev/null || true)"
 printf 'submission id: %s\nstatus: %s\n' "${SUB_ID:-unknown}" "${STATUS:-unknown}"
@@ -458,6 +479,8 @@ FINAL_APP="$OUT_DIR/$APP_NAME"
 step "Writing $ZIP_NAME"
 ditto -c -k --keepParent "$APP" "$OUT_DIR/$ZIP_NAME"
 (cd "$OUT_DIR" && shasum -a 256 "$ZIP_NAME" >"$ZIP_NAME.sha256")
+unzip -tq "$OUT_DIR/$ZIP_NAME" >/dev/null || die "written zip archive failed integrity check: $OUT_DIR/$ZIP_NAME"
+(cd "$OUT_DIR" && shasum -a 256 -c "$ZIP_NAME.sha256") >/dev/null || die "written zip checksum verification failed: $OUT_DIR/$ZIP_NAME.sha256"
 
 # Keep the stapled app next to the zip so verify-app.sh can run on it. The output
 # directory was empty at the start, so nothing is removed here.

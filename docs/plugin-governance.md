@@ -105,7 +105,7 @@ Because plugins run with full Node access in the host process:
   constrain what the plugin's own code can do.
 - For a low trust budget, the containment that actually contains is
   infrastructure: run the server in a container or a VM with a non-root user.
-  See [best practices for adopters](/security-best-practices-for-adopters/).
+  See [best practices for adopters](./security-best-practices-for-adopters.md).
 
 ## Revocation
 

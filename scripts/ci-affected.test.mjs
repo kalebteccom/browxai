@@ -59,6 +59,7 @@ describe("classifyFiles", () => {
       expect(res.code).toBe(true);
       expect(res.desktop).toBe(true);
       expect(res.desktopDeps).toBe(true);
+      expect(res.desktopRust).toBe(true);
       expect(res.websiteLayout).toBe(true);
       expect(res.githubWorkflows).toBe(true);
       expect(res.docsOnly).toBe(false);
@@ -88,6 +89,7 @@ describe("classifyFiles", () => {
       expect(res.code, file).toBe(true);
       expect(res.desktop, file).toBe(true);
       expect(res.desktopDeps, file).toBe(true);
+      expect(res.desktopRust, file).toBe(true);
       expect(res.websiteLayout, file).toBe(true);
       expect(res.githubWorkflows, file).toBe(true);
     }
@@ -175,10 +177,27 @@ describe("classifyFiles", () => {
     expect(res.siteOnly).toBe(false);
   });
 
-  it("classifies desktop helper, adapter, CLI, fixture and keystone paths into desktop + code", () => {
-    const desktopSamples = [
+  it("classifies desktop helper, adapter, CLI, fixture and keystone paths into desktop + code, scoping desktop-rust to helpers/desktop", () => {
+    const rustDesktopSamples = [
       "helpers/desktop/crates/bin/src/main.rs",
+      "helpers/desktop/src/main.rs",
+      "helpers/desktop/build.rs",
+    ];
+    for (const file of rustDesktopSamples) {
+      const res = classifyFiles([file]);
+      expect(res.failOpen, file).toBe(false);
+      expect(res.code, file).toBe(true);
+      expect(res.desktop, file).toBe(true);
+      expect(res.desktopDeps, file).toBe(false);
+      expect(res.desktopRust, file).toBe(true);
+      expect(res.androidHelper, file).toBe(false);
+      expect(res.websiteLayout, file).toBe(false);
+      expect(res.githubWorkflows, file).toBe(false);
+    }
+
+    const nonRustDesktopSamples = [
       "src/engine/adapters/desktop/connect-linux.ts",
+      "src/page/desktop-bridge.ts",
       "src/cli/doctor-desktop-linux.ts",
       "macos/wrappers/browxai",
       "macos/node-version.txt",
@@ -186,16 +205,107 @@ describe("classifyFiles", () => {
       "test/keystone/native-desktop.keystone.test.ts",
       "test/fixtures/desktop/linux/fixture_app.py",
     ];
-    for (const file of desktopSamples) {
+    for (const file of nonRustDesktopSamples) {
       const res = classifyFiles([file]);
       expect(res.failOpen, file).toBe(false);
       expect(res.code, file).toBe(true);
       expect(res.desktop, file).toBe(true);
       expect(res.desktopDeps, file).toBe(false);
+      expect(res.desktopRust, file).toBe(false);
       expect(res.androidHelper, file).toBe(false);
       expect(res.websiteLayout, file).toBe(false);
       expect(res.githubWorkflows, file).toBe(false);
     }
+  });
+
+  it("skips code for helpers/desktop/Cargo.lock alone while keeping desktop, desktop-deps, and desktop-rust enabled", () => {
+    for (const file of [
+      "helpers/desktop/Cargo.lock",
+      "./helpers/desktop/Cargo.lock",
+      "helpers\\desktop\\Cargo.lock",
+      "helpers/desktop/crates/bin/Cargo.lock",
+    ]) {
+      const res = classifyFiles([file]);
+      expect(res.failOpen, file).toBe(false);
+      expect(res.code, file).toBe(false);
+      expect(res.desktop, file).toBe(true);
+      expect(res.desktopDeps, file).toBe(true);
+      expect(res.desktopRust, file).toBe(true);
+      expect(res.androidHelper, file).toBe(false);
+      expect(res.websiteLayout, file).toBe(false);
+      expect(res.githubWorkflows, file).toBe(false);
+      expect(res.docsOnly, file).toBe(false);
+      expect(res.siteOnly, file).toBe(false);
+      expect(res.buckets, file).toEqual(["desktop", "desktop-deps", "desktop-rust"]);
+    }
+
+    // Traversal segments and Cargo.toml manifests keep code enabled.
+    for (const file of [
+      "helpers/desktop/../Cargo.lock",
+      "Cargo.lock",
+      "helpers/android/Cargo.lock",
+      "helpers/desktop/Cargo.toml",
+      "helpers/desktop/crates/bin/Cargo.toml",
+    ]) {
+      const res = classifyFiles([file]);
+      expect(res.failOpen, file).toBe(false);
+      expect(res.code, file).toBe(true);
+    }
+
+    const manifest = classifyFiles(["helpers/desktop/Cargo.toml"]);
+    expect(manifest.desktop).toBe(true);
+    expect(manifest.desktopDeps).toBe(true);
+    expect(manifest.desktopRust).toBe(true);
+  });
+
+  it("takes the union of affected buckets for combined diffs involving Cargo.lock, docs, TS, Rust, and infra", () => {
+    const lockAndSrc = classifyFiles(["helpers/desktop/Cargo.lock", "src/index.ts"]);
+    expect(lockAndSrc.failOpen).toBe(false);
+    expect(lockAndSrc.code).toBe(true);
+    expect(lockAndSrc.desktop).toBe(true);
+    expect(lockAndSrc.desktopDeps).toBe(true);
+    expect(lockAndSrc.desktopRust).toBe(true);
+
+    const lockAndDesktopTs = classifyFiles([
+      "helpers/desktop/Cargo.lock",
+      "src/engine/adapters/desktop/connect-linux.ts",
+    ]);
+    expect(lockAndDesktopTs.failOpen).toBe(false);
+    expect(lockAndDesktopTs.code).toBe(true);
+    expect(lockAndDesktopTs.desktop).toBe(true);
+    expect(lockAndDesktopTs.desktopDeps).toBe(true);
+    expect(lockAndDesktopTs.desktopRust).toBe(true);
+
+    const lockAndDocs = classifyFiles(["helpers/desktop/Cargo.lock", "docs/roadmap.md"]);
+    expect(lockAndDocs.failOpen).toBe(false);
+    expect(lockAndDocs.code).toBe(false);
+    expect(lockAndDocs.desktop).toBe(true);
+    expect(lockAndDocs.desktopDeps).toBe(true);
+    expect(lockAndDocs.desktopRust).toBe(true);
+    expect(lockAndDocs.websiteLayout).toBe(true);
+    expect(lockAndDocs.docsOnly).toBe(false);
+    expect(lockAndDocs.siteOnly).toBe(false);
+
+    const docsAndRust = classifyFiles([
+      "docs/roadmap.md",
+      "helpers/desktop/crates/bin/src/main.rs",
+    ]);
+    expect(docsAndRust.failOpen).toBe(false);
+    expect(docsAndRust.code).toBe(true);
+    expect(docsAndRust.desktop).toBe(true);
+    expect(docsAndRust.desktopRust).toBe(true);
+    expect(docsAndRust.websiteLayout).toBe(true);
+    expect(docsAndRust.docsOnly).toBe(false);
+
+    const lockAndInfra = classifyFiles(["helpers/desktop/Cargo.lock", "package.json"]);
+    expect(lockAndInfra.failOpen).toBe(true);
+    expect(lockAndInfra.code).toBe(true);
+    expect(lockAndInfra.desktop).toBe(true);
+    expect(lockAndInfra.desktopDeps).toBe(true);
+    expect(lockAndInfra.desktopRust).toBe(true);
+    expect(lockAndInfra.androidHelper).toBe(true);
+    expect(lockAndInfra.websiteLayout).toBe(true);
+    expect(lockAndInfra.githubWorkflows).toBe(true);
   });
 
   it("classifies helpers/android paths into android-helper + code without triggering desktop", () => {
@@ -232,13 +342,21 @@ describe("classifyFiles", () => {
       expect(res.code, file).toBe(false);
       expect(res.desktop, file).toBe(false);
       expect(res.desktopDeps, file).toBe(false);
+      expect(res.desktopRust, file).toBe(false);
       expect(res.androidHelper, file).toBe(false);
       expect(res.websiteLayout, file).toBe(false);
       expect(res.githubWorkflows, file).toBe(false);
       expect(res.docsOnly, file).toBe(false);
       expect(res.buckets, file).toEqual([]);
       expect(
-        needsAnyBucket(res, ["code", "desktop", "android-helper", "website-layout"]),
+        needsAnyBucket(res, [
+          "code",
+          "desktop",
+          "desktop-deps",
+          "desktop-rust",
+          "android-helper",
+          "website-layout",
+        ]),
         file,
       ).toBe(false);
     }
@@ -375,6 +493,74 @@ describe("changedFilesFromGit and fail-open behavior", () => {
     expect(needsAnyBucket(res, ["code"])).toBe(true);
     expect(needsAnyBucket(res, ["website-layout"])).toBe(false);
   });
+
+  it("reports both old and new paths for renames so moving a code file to docs still runs code", () => {
+    const { dir, git, writeAndCommit } = makeTempRepo();
+    git("checkout", "main");
+    writeAndCommit("src/renamed.ts", "export const renamed = true;\n", "add source on main");
+    const mainHead = git("rev-parse", "HEAD").trim();
+    git("update-ref", "refs/remotes/origin/main", mainHead);
+    git("checkout", "-b", "rename-branch");
+    mkdirSync(join(dir, "docs"), { recursive: true });
+    git("mv", "src/renamed.ts", "docs/renamed.md");
+    git("commit", "-m", "rename source to docs");
+
+    const res = evaluateAffected({ cwd: dir });
+    expect(res.failOpen).toBe(false);
+    expect(res.files).toEqual(["docs/renamed.md", "src/renamed.ts"]);
+    expect(res.code).toBe(true);
+    expect(res.websiteLayout).toBe(true);
+  });
+
+  it("clears remote.origin.partialclonefilter before fetching so downstream file:// clones succeed", () => {
+    const originDir = mkdtempSync(join(tmpdir(), "browxai-ci-partial-origin-"));
+    const workDir = mkdtempSync(join(tmpdir(), "browxai-ci-partial-work-"));
+    const cloneDir = mkdtempSync(join(tmpdir(), "browxai-ci-partial-clone-"));
+    tempDirs.push(originDir, workDir, cloneDir);
+    const run = (cwd, ...args) =>
+      execFileSync("git", args, {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.invalid",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.invalid",
+        },
+      });
+    run(originDir, "init", "-b", "main");
+    run(originDir, "config", "uploadpack.allowfilter", "true");
+    run(originDir, "config", "uploadpack.allowanysha1inwant", "true");
+    mkdirSync(join(originDir, "a/b"), { recursive: true });
+    writeFileSync(join(originDir, "a/b/base.txt"), "base\n");
+    run(originDir, "add", ".");
+    run(originDir, "commit", "-m", "base");
+    run(originDir, "checkout", "-b", "feat");
+    writeFileSync(join(originDir, "a/b/feat1.txt"), "feat1\n");
+    run(originDir, "add", ".");
+    run(originDir, "commit", "-m", "feat1");
+    writeFileSync(join(originDir, "a/b/feat2.txt"), "feat2\n");
+    run(originDir, "add", ".");
+    run(originDir, "commit", "-m", "feat2");
+    const featHead = run(originDir, "rev-parse", "HEAD").trim();
+    run(originDir, "checkout", "main");
+
+    run(workDir, "init", "-b", "feat");
+    run(workDir, "remote", "add", "origin", `file://${originDir}`);
+    run(workDir, "fetch", "--no-tags", "--depth=1", "--filter=tree:0", "origin", `+${featHead}:`);
+    run(workDir, "reset", "--hard", featHead);
+
+    const res = changedFilesFromGit({ cwd: workDir, disablePartialCloneFilter: true });
+    expect(res.ok).toBe(true);
+    expect(res.files).toEqual(["a/b/feat1.txt", "a/b/feat2.txt"]);
+
+    rmSync(cloneDir, { recursive: true, force: true });
+    execFileSync("git", ["clone", "--no-local", `file://${workDir}`, cloneDir], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  });
 });
 
 describe("runCli", () => {
@@ -420,11 +606,55 @@ describe("runCli", () => {
 
   it("returns exit 1 for every bucket on a Swift-only change", () => {
     const runGit = makeStubGit(["macos/launcher/status-mcp-config.swift"]);
-    for (const bucket of ["code", "desktop", "android-helper", "website-layout"]) {
+    for (const bucket of [
+      "code",
+      "desktop",
+      "desktop-deps",
+      "desktop-rust",
+      "android-helper",
+      "website-layout",
+    ]) {
       const check = runCli(["needs", bucket], { runGit });
       expect(check.code, bucket).toBe(1);
       expect(check.stdout, bucket).toContain(`ci-affected: skip ${bucket} (scoped`);
       expect(check.stdout, bucket).toContain("buckets=[none]");
+    }
+  });
+
+  it("gates code off and desktop/desktop-deps/desktop-rust on for helpers/desktop/Cargo.lock alone", () => {
+    const runGit = makeStubGit(["helpers/desktop/Cargo.lock"]);
+    const codeCheck = runCli(["needs", "code"], { runGit });
+    expect(codeCheck.code).toBe(1);
+    expect(codeCheck.stdout).toContain("ci-affected: skip code");
+
+    for (const bucket of ["desktop", "desktop-deps", "desktop-rust"]) {
+      const check = runCli(["needs", bucket], { runGit });
+      expect(check.code, bucket).toBe(0);
+      expect(check.stdout, bucket).toContain(`ci-affected: run ${bucket}`);
+    }
+  });
+
+  it("gates desktop-rust on helpers/desktop files and skips it on TS-only desktop PRs", () => {
+    for (const file of [
+      "helpers/desktop/Cargo.lock",
+      "helpers/desktop/Cargo.toml",
+      "helpers/desktop/build.rs",
+      "helpers/desktop/crates/bin/src/main.rs",
+    ]) {
+      const res = runCli(["needs", "desktop-rust"], { runGit: makeStubGit([file]) });
+      expect(res.code, file).toBe(0);
+      expect(res.stdout, file).toContain("ci-affected: run desktop-rust");
+    }
+
+    for (const file of [
+      "src/engine/adapters/desktop/connect-linux.ts",
+      "src/cli/doctor-desktop-linux.ts",
+      "test/keystone/linux-app.keystone.test.ts",
+      "src/page/actions.ts",
+    ]) {
+      const res = runCli(["needs", "desktop-rust"], { runGit: makeStubGit([file]) });
+      expect(res.code, file).toBe(1);
+      expect(res.stdout, file).toContain("ci-affected: skip desktop-rust");
     }
   });
 

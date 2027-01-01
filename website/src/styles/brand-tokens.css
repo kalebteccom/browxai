@@ -84,6 +84,11 @@
   --browx-surface: var(--sl-color-bg-sidebar);
   --browx-border: #3a2d57;
   --browx-tint: color-mix(in srgb, var(--browx-accent) 14%, var(--sl-color-bg));
+
+  /* Semantic danger colours (trust-boundary diagram). */
+  --browx-danger: #f87171;
+  --browx-danger-stroke: #f87171;
+  --browx-danger-tint: color-mix(in srgb, #f87171 13%, transparent);
 }
 
 /* Light theme. */
@@ -101,4 +106,9 @@
   --browx-surface: var(--sl-color-bg-sidebar);
   --browx-border: #d6c8ee;
   --browx-tint: color-mix(in srgb, var(--browx-accent) 9%, var(--sl-color-bg));
+
+  /* Semantic danger colours: #b91c1c clears 6:1 on the light canvas. */
+  --browx-danger: #b91c1c;
+  --browx-danger-stroke: #dc2626;
+  --browx-danger-tint: color-mix(in srgb, #dc2626 10%, transparent);
 }

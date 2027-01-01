@@ -4,11 +4,11 @@ import { startServer } from "./http.js";
 import { surfaces } from "./registry.js";
 
 const running = await startServer();
-// eslint-disable-next-line no-console
-console.log(`capability-testbed serving at ${running.url} (${surfaces().length} surfaces)`);
+process.stdout.write(
+  `capability-testbed serving at ${running.url} (${surfaces().length} surfaces)\n`,
+);
 for (const s of surfaces().slice().sort((a, b) => a.id.localeCompare(b.id))) {
-  // eslint-disable-next-line no-console
-  console.log(`  ${running.url}${s.path}  —  ${s.id}`);
+  process.stdout.write(`  ${running.url}${s.path}  —  ${s.id}\n`);
 }
 
 process.on("SIGINT", () => {

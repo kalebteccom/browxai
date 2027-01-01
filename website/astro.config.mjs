@@ -184,6 +184,7 @@ export default defineConfig({
         },
         {
           label: "Security",
+          translations: { es: "Seguridad" },
           items: [
             { label: "Threat model", slug: "security/threat-model" },
             { label: "Best practices", slug: "security/best-practices" },
@@ -191,6 +192,7 @@ export default defineConfig({
         },
         {
           label: "Concepts",
+          translations: { es: "Conceptos" },
           items: [
             { label: "What browxai is", slug: "concepts/overview" },
             { label: "The agent loop", slug: "concepts/the-agent-loop" },
@@ -200,6 +202,7 @@ export default defineConfig({
         },
         {
           label: "Guides",
+          translations: { es: "Guías" },
           items: [
             { label: "Configuration", slug: "guides/configuration" },
             { label: "Recipes", slug: "guides/recipes" },
@@ -213,9 +216,11 @@ export default defineConfig({
         },
         {
           label: "Reference",
+          translations: { es: "Referencia" },
           items: [
             {
               label: "Tool reference",
+              translations: { es: "Referencia de herramientas" },
               items: [
                 { label: "Overview", slug: "reference/tool-reference" },
                 ...toolReferencePages.map((p) => ({
@@ -230,6 +235,7 @@ export default defineConfig({
         },
         {
           label: "Plugins",
+          translations: { es: "Plugins" },
           items: [
             { label: "Overview", slug: "plugins/overview" },
             { label: "First-party plugins", slug: "plugins/first-party" },

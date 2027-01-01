@@ -16,8 +16,6 @@
 // When `window.editor` is undefined (Tldraw not mounted / not on the
 // page), every tool returns `code:"tldraw-not-loaded"`.
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-
 interface ToolResponse {
   readonly content: ReadonlyArray<
     { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
@@ -29,7 +27,7 @@ interface PluginApi {
   readonly declaredCapabilities: ReadonlyArray<string>;
   registerTool(
     name: string,
-    def: { description: string; inputSchema?: Record<string, any> | undefined },
+    def: { description: string; inputSchema?: Record<string, unknown> | undefined },
     handler: (args: unknown) => Promise<ToolResponse>,
   ): void;
   callTool(name: string, args?: Record<string, unknown>): Promise<ToolResponse>;

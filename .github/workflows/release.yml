@@ -63,6 +63,19 @@ jobs:
             echo "${GITHUB_REF_NAME} points at $(git rev-parse HEAD), which is not on main" >&2
             exit 1
           fi
+      - name: Check the tag is strict semver
+        run: |
+          set -euo pipefail
+          case "${GITHUB_REF_NAME}" in
+            *$'\n'*)
+              echo "tag contains a newline" >&2
+              exit 1
+              ;;
+          esac
+          if ! printf '%s' "${GITHUB_REF_NAME}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "tag ${GITHUB_REF_NAME} is not strict semver (expected vX.Y.Z or vX.Y.Z-prerelease)" >&2
+            exit 1
+          fi
       - name: Check package.json matches the tag
         run: |
           set -euo pipefail
@@ -115,27 +128,70 @@ jobs:
       # test/keystone/duration-budget.ts. scripts/keystone-shard.mjs picks each
       # shard's files the same way as in .woodpecker/browser.yml, and
       # test/architecture/keystone-shards.test.ts fails when the shard count here
-      # differs from test/keystone/shards.json. The shards run one after another in
-      # this job: a job per shard would repeat the install, the browser install and
-      # the build four times. Every shard runs even when an earlier one fails, and
-      # the step fails if any did.
+      # differs from test/keystone/shards.json. The shards run two at a time in
+      # this job with isolated TMPDIRs and buffered logs: a job per shard would
+      # repeat the install, the browser install and the build four times. Every
+      # shard runs even when an earlier one fails, and the step fails if any did.
       - name: Keystone shards 1 to 4
         env:
           BROWX_REQUIRE_BROWSER: "1"
           BROWX_CHANNEL: chromium
         run: |
           set -euo pipefail
-          failed=""
+          log_dir="$(mktemp -d "${RUNNER_TEMP}/keystone-shards.XXXXXX")"
+          trap 'rm -rf "${log_dir}"' EXIT
+          declare -a all_shards=()
           for shard in 1 2 3 4; do
             list="$(node scripts/keystone-shard.mjs "${shard}" --count 4)"
             if [ -z "${list}" ]; then
               echo "keystone shard ${shard} has no files" >&2
               exit 1
             fi
-            mapfile -t files <<< "${list}"
-            echo "::group::keystone shard ${shard} (${#files[@]} files)"
-            BROWX_REQUIRE_BROWSER=1 pnpm test:keystone "${files[@]}" || failed="${failed} ${shard}"
+            printf '%s\n' "${list}" > "${log_dir}/shard-${shard}.list"
+            all_shards+=("${shard}")
+          done
+          MAX_PARALLEL=2
+          shard_pids=()
+          run_shard() {
+            local shard="$1"
+            local -a files=()
+            mapfile -t files < "${log_dir}/shard-${shard}.list"
+            mkdir -p "${log_dir}/tmp-${shard}"
+            local rc=0
+            TMPDIR="${log_dir}/tmp-${shard}" \
+              BROWX_REQUIRE_BROWSER=1 pnpm test:keystone "${files[@]}" > "${log_dir}/shard-${shard}.log" 2>&1 || rc=$?
+            printf '%s\n' "${rc}" > "${log_dir}/shard-${shard}.rc"
+          }
+          for shard in "${all_shards[@]}"; do
+            run_shard "${shard}" &
+            shard_pids+=("$!")
+            if (( ${#shard_pids[@]} >= MAX_PARALLEL )); then
+              for pid in "${shard_pids[@]}"; do
+                wait "${pid}" || true
+              done
+              shard_pids=()
+            fi
+          done
+          if (( ${#shard_pids[@]} > 0 )); then
+            for pid in "${shard_pids[@]}"; do
+              wait "${pid}" || true
+            done
+          fi
+          failed=""
+          for shard in "${all_shards[@]}"; do
+            count="$(wc -l < "${log_dir}/shard-${shard}.list" | tr -d ' ')"
+            echo "::group::keystone shard ${shard} (${count} files)"
+            if [ -f "${log_dir}/shard-${shard}.log" ]; then
+              cat "${log_dir}/shard-${shard}.log"
+            fi
             echo "::endgroup::"
+            rc=""
+            if [ -f "${log_dir}/shard-${shard}.rc" ]; then
+              rc="$(cat "${log_dir}/shard-${shard}.rc")"
+            fi
+            if [ "${rc}" != "0" ]; then
+              failed="${failed} ${shard}"
+            fi
           done
           if [ -n "${failed}" ]; then
             echo "keystone shards failed:${failed}" >&2
@@ -206,6 +262,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      sbom-manifest-sha256: ${{ steps.manifest.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -217,6 +275,11 @@ jobs:
           node-version: 26
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm sbom
+      - name: Record the SBOM digest
+        id: manifest
+        run: |
+          set -euo pipefail
+          echo "sha256=$(sha256sum sbom.cdx.json | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
       - name: Hand the SBOM to the release job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -247,9 +310,35 @@ jobs:
         with:
           name: sbom
           path: release-sbom/
+      - name: Check the SBOM is the one the sbom job recorded
+        env:
+          EXPECTED_SBOM_SHA256: ${{ needs.sbom.outputs.sbom-manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          actual="$(sha256sum release-sbom/sbom.cdx.json | cut -d' ' -f1)"
+          if [ -z "${EXPECTED_SBOM_SHA256}" ] || [ "${actual}" != "${EXPECTED_SBOM_SHA256}" ]; then
+            echo "the sbom.cdx.json artifact differs from the one the sbom job recorded" >&2
+            exit 1
+          fi
       # The Release body is the tag's CHANGELOG.md section. The script exits 1
       # when the section is missing or empty.
       - run: node scripts/changelog-section.mjs "$GITHUB_REF_NAME" > release-notes.md
+      - name: Refuse to overwrite existing release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if existing="$(gh release view "${GITHUB_REF_NAME}" --json assets --jq '.assets[].name' 2>&1)"; then
+            if printf '%s\n' "${existing}" | grep -qxF "sbom.cdx.json"; then
+              echo "release ${GITHUB_REF_NAME} already has sbom.cdx.json" >&2
+              exit 1
+            fi
+          elif ! printf '%s\n' "${existing}" | grep -qi "release not found"; then
+            echo "failed to inspect existing release ${GITHUB_REF_NAME}:" >&2
+            printf '%s\n' "${existing}" >&2
+            exit 1
+          fi
       # A prerelease tag (a "-" in the version, the rule the npm publish step
       # uses) creates a Release flagged as a prerelease, so GitHub's latest
       # release, which the Homebrew cask's livecheck follows, never points at it.
@@ -318,6 +407,10 @@ jobs:
             echo "the dist artifact differs from the one the reproducibility job recorded" >&2
             exit 1
           fi
+          if [ -n "$(find . -type l -print -quit)" ]; then
+            echo "the dist artifact contains unexpected symlinks" >&2
+            exit 1
+          fi
           cp -R . "${GITHUB_WORKSPACE}/"
       # upload/download-artifact zips entries without preserving the unix
       # mode bits, so the +x that `pnpm build` sets on the bin is lost in
@@ -329,9 +422,9 @@ jobs:
         # so `latest` never moves to a prerelease.
         run: |
           if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
-            npm publish --provenance --access public --tag next
+            npm publish --provenance --access public --tag next --ignore-scripts
           else
-            npm publish --provenance --access public
+            npm publish --provenance --access public --ignore-scripts
           fi
 
   # Plugins publish with `npm publish` (NOT `pnpm publish`): npm OIDC
@@ -389,26 +482,33 @@ jobs:
             echo "the dist artifact differs from the one the reproducibility job recorded" >&2
             exit 1
           fi
+          if [ -n "$(find . -type l -print -quit)" ]; then
+            echo "the dist artifact contains unexpected symlinks" >&2
+            exit 1
+          fi
           cp -R . "${GITHUB_WORKSPACE}/"
       - name: Publish @browxai/plugin-* with provenance (skip if published)
         run: |
           set -euo pipefail
           for dir in packages/plugins/*; do
-            name="$(node -p "require('./${dir}/package.json').name")"
-            version="$(node -p "require('./${dir}/package.json').version")"
+            [ -d "${dir}" ] && [ -f "${dir}/package.json" ] || continue
+            name="$(node -e 'process.stdout.write(require("./" + process.argv[1] + "/package.json").name)' "${dir}")"
+            version="$(node -e 'process.stdout.write(require("./" + process.argv[1] + "/package.json").version)' "${dir}")"
             # Registry existence check: E404 means "not published yet" →
             # publish. Any other failure (registry outage, auth hiccup) is
             # surfaced loudly rather than risking a duplicate-publish error.
-            if out="$(npm view "${name}@${version}" version 2>&1)" && [ -n "${out}" ]; then
+            view_rc=0
+            out="$(npm view "${name}@${version}" version 2>&1)" || view_rc=$?
+            if [ "${view_rc}" -eq 0 ] && printf '%s\n' "${out}" | grep -qxF "${version}"; then
               echo "skip ${name}@${version} — already on the registry"
               continue
-            elif ! printf '%s' "${out}" | grep -q "E404"; then
+            elif [ "${view_rc}" -ne 0 ] && ! printf '%s\n' "${out}" | grep -qE "(npm (error|ERR!) code E404|404 Not Found)"; then
               echo "registry existence check failed for ${name}@${version}:" >&2
               printf '%s\n' "${out}" >&2
               exit 1
             fi
             echo "publishing ${name}@${version}"
-            (cd "${dir}" && npm publish --provenance --access public)
+            (cd "${dir}" && npm publish --provenance --access public --ignore-scripts)
           done
 
   # Linux and server release files (RFC 0026). Three jobs, none of which touches
@@ -460,7 +560,24 @@ jobs:
             echo "the dist artifact differs from the one the reproducibility job recorded" >&2
             exit 1
           fi
+          if [ -n "$(find . -type l -print -quit)" ]; then
+            echo "the dist artifact contains unexpected symlinks" >&2
+            exit 1
+          fi
           cp -R . "${GITHUB_WORKSPACE}/"
+      - name: Check the tag is strict semver
+        run: |
+          set -euo pipefail
+          case "${GITHUB_REF_NAME}" in
+            *$'\n'*)
+              echo "tag contains a newline" >&2
+              exit 1
+              ;;
+          esac
+          if ! printf '%s' "${GITHUB_REF_NAME}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "tag ${GITHUB_REF_NAME} is not strict semver (expected vX.Y.Z or vX.Y.Z-prerelease)" >&2
+            exit 1
+          fi
       - name: Check package.json matches the tag
         run: |
           set -euo pipefail
@@ -556,19 +673,19 @@ jobs:
             "browxai-${v}-linux-x64.tar.gz.sha256" \
             "install.sh" \
             "install.sh.sha256")"
-          if [ "$(ls -1 | LC_ALL=C sort)" != "${expected}" ]; then
+          if [ "$(ls -1A | LC_ALL=C sort)" != "${expected}" ]; then
             echo "release-linux/ does not hold exactly the expected files:" >&2
-            ls -1 >&2
+            ls -1A >&2
             exit 1
           fi
           for f in "browxai-${v}-linux-x64.tar.gz" "browxai-${v}-linux-arm64.tar.gz" install.sh; do
             sha256sum -c "${f}.sha256"
           done
           # install.sh pins both tarballs: its embedded digests must be the ones just checked.
-          grep -q "^DEFAULT_VERSION=\"${v}\"\$" install.sh
+          grep -qxF "DEFAULT_VERSION=\"${v}\"" install.sh
           for arch in x64 arm64; do
             want="$(cut -d' ' -f1 "browxai-${v}-linux-${arch}.tar.gz.sha256")"
-            grep -q "^DEFAULT_SHA256_$(printf '%s' "${arch}" | tr a-z A-Z)=\"${want}\"\$" install.sh
+            grep -qxF "DEFAULT_SHA256_$(printf '%s' "${arch}" | tr a-z A-Z)=\"${want}\"" install.sh
           done
       - name: Attest SLSA build provenance for the Linux release files
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -583,7 +700,12 @@ jobs:
         id: manifest
         run: |
           set -euo pipefail
-          echo "sha256=$(cd release-linux && LC_ALL=C sha256sum -- * | sha256sum | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+          cd release-linux
+          if [ -n "$(find . -type l -print -quit)" ]; then
+            echo "release-linux/ contains unexpected symlinks" >&2
+            exit 1
+          fi
+          echo "sha256=$(find . -mindepth 1 ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
       - name: Hand the attested files to the upload job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -616,7 +738,11 @@ jobs:
         run: |
           set -euo pipefail
           cd release-linux
-          actual="$(LC_ALL=C sha256sum -- * | sha256sum | cut -d' ' -f1)"
+          if [ -n "$(find . -type l -print -quit)" ]; then
+            echo "the attested files contain unexpected symlinks" >&2
+            exit 1
+          fi
+          actual="$(find . -mindepth 1 ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
           if [ -z "${EXPECTED_MANIFEST}" ] || [ "${actual}" != "${EXPECTED_MANIFEST}" ]; then
             echo "the files differ from the ones the attest job recorded" >&2
             exit 1
