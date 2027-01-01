@@ -271,7 +271,9 @@ export class SecretRegistry {
     if (!hit) return text;
     let parsed: unknown;
     try {
-      parsed = JSON.parse(text, (_key, v: unknown) => this.maskJsonNode(v));
+      parsed = JSON.parse(text, (_key, v: unknown, ctx?: { source?: string }) =>
+        this.maskJsonNode(v, ctx?.source),
+      );
     } catch {
       return this.applyMaskInText(text);
     }
@@ -279,10 +281,11 @@ export class SecretRegistry {
   }
 
   /** One `JSON.parse` reviver step. Children are already masked when their
-   *  parent is visited, so each node only handles its own strings. */
-  private maskJsonNode(v: unknown): unknown {
+   *  parent is visited, so each node only handles its own strings. `source` is
+   *  the text a primitive was parsed from. */
+  private maskJsonNode(v: unknown, source?: string): unknown {
     if (typeof v === "string") return this.applyMaskInText(v);
-    if (typeof v === "number") return this.maskJsonNumber(v);
+    if (typeof v === "number") return this.maskJsonNumber(v, source);
     if (!v || typeof v !== "object" || Array.isArray(v)) return v;
     const obj = v as Record<string, unknown>;
     const keys = Object.keys(obj);
@@ -295,9 +298,19 @@ export class SecretRegistry {
    *  whole by the string `"<NAME>"` (the longest matching value's alias), so
    *  no digits beside the value are left to narrow it down. The field's type
    *  changes from number to string in that case only; every other number
-   *  stays a number. */
-  private maskJsonNumber(v: number): unknown {
-    return this.maskDeepNumber(v);
+   *  stays a number.
+   *
+   *  Every registered form counts, whatever its length and with a decimal
+   *  point or a sign in it. This is the last pass before the result leaves, so
+   *  it has no `DIGIT_VALUE_MIN_LENGTH`: an ordinary count that equals a short
+   *  value is masked too. The number is compared as JavaScript prints it and as
+   *  the document wrote it, which differ for `1.50` and past 2^53. */
+  private maskJsonNumber(v: number, source?: string): unknown {
+    const digits = String(v);
+    const hit = this.maskForms().find(
+      (f) => digits.includes(f.form) || (source !== undefined && source.includes(f.form)),
+    );
+    return hit ? `<${hit.name}>` : v;
   }
 
   /** Convenience: mask the string fields of an object/array, at any depth.

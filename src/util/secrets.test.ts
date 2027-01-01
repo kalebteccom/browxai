@@ -523,21 +523,36 @@ describe("SecretRegistry.applyMaskDeep — recursive object/array masking", () =
     r.register({ name: "MIXED", value: "a123456" });
     const input = { a: 12345, b: 123456, c: 1123456 };
     expect(r.applyMaskDeep(input)).toEqual(input);
-    expect(JSON.parse(r.applyMaskInResultText(JSON.stringify(input)))).toEqual(input);
   });
 
-  it("does not rewrite unrelated JSON status integers for short numeric secrets", () => {
+  it("masks a JSON number of a final result for every registered form", () => {
     const r = new SecretRegistry();
-    r.register({ name: "CODE", value: "200" });
+    r.register({ name: "PIN", value: "4821" });
     r.register({ name: "OTP", value: "123456" });
-    expect(JSON.parse(r.applyMaskInResultText('{"status":200,"otp":123456}'))).toEqual({
-      status: 200,
+    r.register({ name: "AMOUNT", value: "1234.56" });
+    r.register({ name: "OFFSET", value: "-7.25" });
+    const masked = r.applyMaskInResultText(
+      '{"pin":4821,"inside":948210,"otp":123456,"amount":1234.56,"offset":-7.25,"status":200,"ratio":0.5}',
+    );
+    expect(JSON.parse(masked)).toEqual({
+      pin: "<PIN>",
+      inside: "<PIN>",
       otp: "<OTP>",
-    });
-    expect(r.applyMaskDeep({ status: 200, otp: 123456 })).toEqual({
+      amount: "<AMOUNT>",
+      offset: "<OFFSET>",
       status: 200,
-      otp: "<OTP>",
+      ratio: 0.5,
     });
+    expect(r.applyMaskInResultText(masked)).toBe(masked);
+  });
+
+  it("masks a JSON number by the digits the document wrote", () => {
+    const r = new SecretRegistry();
+    r.register({ name: "PRICE", value: "1.50" });
+    r.register({ name: "LONG", value: "12345678901234567890" });
+    expect(
+      JSON.parse(r.applyMaskInResultText('{"price":1.50,"long":12345678901234567890,"n":3}')),
+    ).toEqual({ price: "<PRICE>", long: "<LONG>", n: 3 });
   });
 
   it("bypasses the fast path for \\uXXXX escapes and scientific-notation numbers", () => {
