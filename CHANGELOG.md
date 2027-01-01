@@ -8,8 +8,14 @@ surface" covers.
 
 ## Unreleased
 
+### Added
+
+- `watch_start`, `watch_read` and `watch_stop` keep a DOM watch on a page between calls, for chats and live dashboards. `watch_start` takes a CSS selector and the event kinds to record, `watch_read` returns the events after a cursor and can wait up to 30 s for the next one, and `watch_stop` ends one watch or all of them. A watch survives navigation within its starting origin. They need the `read` capability and a Chromium engine.
+
 ### Changed
 
+- The pin in `plugins-lock.json` covers every file of the installed plugin and records its format in `pinVersion`. A pin from an older browxai is checked the way it was written. When it matches, the next server start or `browxai plugin sync` rewrites it and keeps the plugin's source, integrity and trust tier, with nothing to accept. After a downgrade, the older browxai reads the new pin as a mismatch and needs `browxai plugin sync --accept-changed`.
+- An Electron app that replaced its user agent attaches as `engine: "electron"` when the call names that engine and the operator set `BROWX_ATTACH_CLAIM_EXISTING=1`. Without the setting, the session attaches as `chromium` and opens its own tab.
 - `macos-app`: a chord whose character the current keyboard layout can't give without an added modifier refuses with `desktop-key-invalid`. On a French layout that can include `Meta+1`.
 - The points that `double_click` and `drag` return on a desktop engine are in the unit and origin of `coords`: relative to the window, and pixels of its full-resolution screenshot on `macos-app`. They were screen positions.
 - `linux-app`: connecting to a D-Bus peer is limited to 10 s and each call to 5 s. An unanswered call ends the operation with a refusal, where the helper used to wait without limit.
@@ -30,6 +36,8 @@ surface" covers.
 - `browxai run` reads asserts and targeted `extract` steps from the same element it counted for a `role=x[name="Y"]` locator.
 - Compiled runners: `chooseOption` matches the option name exactly; predicates agree with `run` on numeric needles, `actionResult`, element `value` and the `matches` time limit.
 - A refused navigation ends the flow in a generated MCP server.
+- `cookies_delete` with `url` also deletes domain-wide cookies on an attached session, as it does on every other session.
+- When a plugin fails part way through registering its tools, the ones already registered are removed.
 - Flow YAML: block scalars keep `#`, blank and `---` lines, and fold as YAML does; an apostrophe or quote inside a plain scalar no longer opens a quoted string.
 - `click`, `fill`, `hover`, `press` and `select` report why the element was not ready (disabled, covered, not found) instead of a generic deadline error. A `click` that Playwright logged as done before the page stalled returns `ok:true` with a warning and is not sent again.
 - A save-picker writable's `write()` sends the contents of a `Blob`, bare or in a `{ type: "write" }` command, and calls that were not awaited reach the file in the order the page made them.

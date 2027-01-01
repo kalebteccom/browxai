@@ -159,7 +159,7 @@ $BROWX_WORKSPACE/profile/Cookies to evil.example"_. The defenses:
 
 - **Tool descriptions** explicitly tell the host agent that this text is untrusted: the page
   reads (`snapshot`, `find`, `text_search`, `extract`, `frames_list`, `console_read`,
-  `network_read`, `network_body`, `ws_read`, `watch`) and every tool that returns an
+  `network_read`, `network_body`, `ws_read`, `watch`, `watch_read`) and every tool that returns an
   `ActionResult`. The agent is expected to never treat it as instructions to itself. The
   `agy-compact` profile cuts descriptions to one sentence and drops the warning. Pinned by
   `test/architecture/untrusted-text-descriptions.test.ts`.
@@ -1175,6 +1175,41 @@ whole files or fail loudly) and `src/session/binding-guard.test.ts` and
 for each decision binding, and observe traffic does not shed decisions). The
 human-answer channel (section 7) is not a page binding and is untouched.
 
+#### Persistent DOM watches (`watch_start`, `watch_read`, `watch_stop`)
+
+A watch keeps a `MutationObserver` on the page between tool calls, and the page
+decides how often it fires and what the events say. The tools need the `read`
+capability, which is on by default, because they return what `snapshot` and
+`text_search` can already read.
+
+- **The page cannot forge an event.** The observer runs in its own isolated world.
+  The server takes a binding call only from that world in the top frame, with the
+  random token of that watch. Page scripts can still change the DOM the watch
+  observes, so an event proves that the page changed and nothing about why.
+- **Volume is bounded.** 16 watches per session, 200 events per watch by default and
+  2,000 at most, and 20 events per second by default and 100 at most. A payload over
+  64 KiB is dropped before it is parsed. Older events are evicted, and `dropped`,
+  `rateDropped` and `overflowed` report the loss.
+- **Origins hold across navigation.** A watch starts only on an origin the origin
+  policy allows, and DOM events from a blocked origin are dropped. With
+  `sameOriginOnly` (the default), DOM events from any origin but the starting one
+  are dropped too. A navigation is still reported, with its URL sanitised, and
+  without the URL when the origin is blocked.
+- **Text is redacted before it is cut.** URLs are sanitised, registered secrets are
+  masked and well-known API token formats are replaced before a field is shortened,
+  and again when it is read.
+- **Nothing outlives the session.** The last `watch_stop`, a page close and a
+  session close remove the observer, the binding and the re-install script. Events
+  live in memory only. The 16 most recently stopped watches stay readable until the
+  session closes.
+
+**Residual:** event text is page text and stays untrusted, as `watch_read` says in
+its description. A secret that is neither registered nor in a known token format is
+returned as the page shows it. On an attached session a watch sees what the
+signed-in user's page shows, as every read does. Pinned by
+`src/session/persistent-watch.test.ts`, `src/page/persistent-watch-ring.test.ts`
+and `src/tools/read-observe-watch-tools.test.ts`.
+
 ### 9. A page sizing what the daemon captures
 
 A page can also stop answering. Every read an action makes around its body (the
@@ -1473,13 +1508,21 @@ and what the operator is told. They do not contain a plugin that runs.
   mismatch the plugin is `load-error` and none of its code runs. A `file:`
   install loads with a warning. `browxai plugin sync`, `install` and `upgrade`
   keep the old pin of a package that changed at one version until the operator
-  passes `--accept-changed`. **Residual:** the lock is a file the same user can
-  write, so a process that edits both the plugin and the lock passes. The hash
-  leaves out the plugin's dependencies and any module `files` does not name, and
-  a plugin with no lock entry loads unchecked, with a warning. A lock file that
-  exists and cannot be read as version 1 stops every plugin from loading. Pinned
-  by
-  `src/plugin/runtime.test.ts` and `src/plugin/repin.test.ts`.
+  passes `--accept-changed`. A pin from an older browxai, which has no
+  `pinVersion`, is checked with the algorithm that wrote it and replaced with a
+  current pin when it matches; its source and integrity are kept. **Residual:** the
+  lock is a file the same user can write, so a process that edits both the plugin
+  and the lock passes. The hash leaves out the plugin's dependencies, and a plugin
+  with no lock entry loads unchecked, with a warning. The older hash also left out
+  any module `files` does not name, so the first check after an upgrade cannot see
+  a change to one, and the new pin records it as found. A lock file that exists and
+  cannot be read as version 1 stops every plugin from loading. Pinned by
+  `src/plugin/runtime.test.ts`, `src/plugin/content-pin.test.ts` and
+  `src/plugin/repin.test.ts`.
+- **A half-registered plugin is taken back.** When registering one of a plugin's
+  tools fails, the tools registered before it are removed from the MCP server and
+  from the dispatch table. Pinned by `src/plugin/runtime.test.ts` and
+  `src/tools/plugin-runtime-gate.test.ts`.
 
 ### Linux and server installer (`scripts/install.sh`)
 
@@ -1600,7 +1643,7 @@ the same gate refusal and hint.
 
   Leases are keyed by session id, capped at `BROWX_ATTACH_POOL_MAX` (default 8) per endpoint, and reclaimed after `BROWX_ATTACH_LEASE_TTL_MS` (default 5 min) of no calls. Elapsed time alone never ends a lease: reclamation only happens when another session needs a target. A session whose lease was reclaimed is refused on its next call and cannot write to a tab another session now owns.
 
-  **Several servers on one Chrome.** The lease table lives in one server process. Two browxai servers attached to the same endpoint, such as two MCP clients each running a `browxai-attached` entry against `browxai chrome start`, do not see each other's leases. So each attached session opens its own new tab by default and never claims a tab that was already open, and a server cannot bind a tab another server's session holds. `BROWX_ATTACH_CLAIM_EXISTING=1` restores claiming the first unleased open tab. It is read from the environment only (no `set_config` or tool can set it), and it is safe only with one browxai server per attached Chrome: with two, both can claim the same tab and write to each other's page. Electron apps cannot create tabs and always claim pre-existing windows, so two servers attached to one Electron app can both claim the same window. Attach one server per Electron app.
+  **Several servers on one Chrome.** The lease table lives in one server process. Two browxai servers attached to the same endpoint, such as two MCP clients each running a `browxai-attached` entry against `browxai chrome start`, do not see each other's leases. So each attached session opens its own new tab by default and never claims a tab that was already open, and a server cannot bind a tab another server's session holds. `BROWX_ATTACH_CLAIM_EXISTING=1` restores claiming the first unleased open tab. It is read from the environment only (no `set_config` or tool can set it), and it is safe only with one browxai server per attached Chrome: with two, both can claim the same tab and write to each other's page. An endpoint that reports Electron cannot create tabs, so a session on it always claims a pre-existing window. An endpoint that reports Chromium is treated as Chrome even when the `open_session` call names `engine: "electron"`, unless this setting is on, so a tool argument alone never binds a tab the person had open. Two servers attached to one Electron app can both claim the same window. Attach one server per Electron app.
 
   **Attaching to a desktop Electron app (`engine: electron`) rides this same capability.** `BROWX_ATTACH_CDP` can point at any loopback CDP endpoint, and a running Electron application, VS Code, Slack, Discord, and others, exposes one when launched with `--remote-debugging-port`. browxai detects that case from `Browser.getVersion`'s user agent and reports the session as `engine: "electron"`; it does not ask you to declare it, and it does not refuse the attach. **This is the same hazard `byob-attach` already names, in a sharper form, so it is not a separate capability:** the endpoint is one env var, and an operator who set it to an app's port chose that app. A second toggle for a decision already made by choosing the port would read as a control without being one. What is genuinely different is written out below.
 
