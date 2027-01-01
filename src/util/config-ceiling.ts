@@ -30,8 +30,8 @@ import { STRICTER_WHEN_ABSENT } from "./capabilities.js";
 const stricterWhenAbsent = (hook: string): boolean =>
   (STRICTER_WHEN_ABSENT as readonly string[]).includes(hook);
 
-/** Expand comma-delimited hook entries and trim whitespace so smuggling like
- *  `"byob_action, native_device_app"` cannot bypass stricter-when-absent checks. */
+/** One trimmed name per hook. An entry can hold several names separated by
+ *  commas, as the environment variable does. */
 function expandHooks(hooks: readonly string[]): string[] {
   return [
     ...new Set(
