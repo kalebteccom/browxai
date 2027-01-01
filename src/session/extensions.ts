@@ -36,6 +36,7 @@
 // helpers (manifest parsing, registry mutation, launch-arg construction) and
 // the rebuild seam.
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
@@ -223,10 +224,6 @@ export function readManifest(extPath: string, tool: string): ParsedManifest {
  * The hash uses Node's built-in `node:crypto` — no extra dep.
  */
 export function extensionIdFromPath(absPath: string): string {
-  // Avoid importing crypto at the module top; lazy-require keeps the module
-  // tree-shakeable and the helpers cheap to import in tests.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { createHash } = require("node:crypto") as typeof import("node:crypto");
   const digest = createHash("sha256").update(absPath).digest();
   const ALPHABET = "abcdefghijklmnop"; // matches Chrome's encoding alphabet
   let out = "";

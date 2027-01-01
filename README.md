@@ -111,7 +111,7 @@ browxai init .                                # one command: writes .mcp.json an
 
 `browxai init` creates `.browxai/` and writes a `.mcp.json` in the directory you give it, (its `browxai` and `browxai-attached` entries set `BROWX_WORKSPACE` to that `.browxai/` folder), and prints the exact command or snippet for each MCP client it finds on the machine: Claude Code, Cursor, Codex and Claude Desktop. It also adds browxai to the user-level config of each of Cursor, Codex and Claude Desktop it finds, such as `~/.cursor/mcp.json`. It prints the change first, merges into a file that exists and keeps the old copy as `<config>.browxai-bak`. Pass `--no-write-user-config` to leave those files alone, or `--no-write` to print everything and write nothing. A file it will not edit (not plain JSON, or one that already has a `browxai` entry) is left as it is and does not fail the run. A read or write error on a config does: init tries every client, then exits 1. (`--write-user-config` from earlier versions still works and does nothing extra.) It ends by opening a headless private session on `about:blank`, taking one snapshot and closing it, then prints `✓ first snapshot in N ms`, or says what to fix and exits 1. On a machine without Google Chrome the check runs on the bundled Chromium and prints a note that sessions with no channel need `BROWX_CHANNEL=chromium`. `--no-smoke` skips that check.
 
-`browxai setup` walks through first-run setup in an interactive terminal. `browxai doctor` checks the machine and prints one line per area, with the next step under anything that fails. `browxai doctor --verbose` prints every check.
+`browxai setup` walks through first-run setup in an interactive terminal. `browxai doctor` checks the machine and prints one line per area, with the next step under anything that fails (`--fix [<code>]` runs a finding's local fix, `--lang <en|es>` selects the output language, and `--verbose` prints every check).
 
 browxai launches the Google Chrome already installed on the machine (the default since 0.13.0), on one default profile per workspace (`<workspace>/profile`), so logins carry over between sessions. On a machine without Chrome, such as a container or a CI box, a session is refused with `chrome-not-installed`. Set `BROWX_CHANNEL=chromium` (or pass `channel: "chromium"` to `open_session`) to launch Playwright's bundled Chromium instead (`npx playwright-core@1.65.1 install chromium`). Loading extensions needs that opt-in too, because branded Chrome ignores `--load-extension`. `browxai doctor` says whether Chrome is installed and what a session with no channel will launch. Firefox and WebKit sessions use their own Playwright builds (`npx playwright-core@1.65.1 install firefox webkit`).
 
@@ -197,6 +197,13 @@ Every SDK call resolves to the tool's own result. A result that is one JSON text
 - **an `electron` session** is Chromium over CDP, with `navigate` refused and no second page target to open.
 
 The full per-tool reference, the security model, and the stability policy are on the **[documentation site](https://browxai.com/)**.
+
+## Troubleshooting and upgrades
+
+- [Troubleshooting guide](https://browxai.com/guides/troubleshooting/): common setup, browser launch, attach, and capability-gate issues.
+- [Configuration guide](https://browxai.com/guides/configuration/): `BROWX_*` environment variables, config layers, tool profiles, and capabilities.
+- `browxai runtime notes`: reads the `Upgrading from` notes generated from `CHANGELOG.md` for managed runtime installs (see [Keep browxai current with a runtime](https://browxai.com/guides/runtime-updates/)).
+- [`CHANGELOG.md`](https://github.com/kalebteccom/browxai/blob/main/CHANGELOG.md): every minor release starts with an `Upgrading from` paragraph listing behavior changes and migration steps.
 
 ## For contributors
 

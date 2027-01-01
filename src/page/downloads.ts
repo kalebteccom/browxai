@@ -29,6 +29,7 @@ import { assertWriteStaysInside } from "../util/workspace.js";
 import type { Mask } from "../util/frame-cap.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { toDiskName } from "../util/filename-chars.js";
+import { stripControlAndSeparators } from "./asset-export-naming.js";
 import {
   DOWNLOAD_MAX_MB_ENV,
   MAX_CAPTURE_LIMITS_MB,
@@ -201,8 +202,7 @@ export class DownloadsRegistry {
 export function sanitiseFilename(raw: string, form: "disk" | "caller" = "disk"): string {
   if (typeof raw !== "string") return "download";
   // strip NUL + control bytes (0x00-0x1f, 0x7f) and path separators.
-  // eslint-disable-next-line no-control-regex
-  let name = raw.replace(/[\x00-\x1f\x7f/\\]/g, "_");
+  let name = stripControlAndSeparators(raw);
   // collapse runs of dots ("../.." → ".") so the literal substring `..`
   // never survives — eliminates "looks-like-traversal" appearance even though
   // the lack of separators already makes traversal impossible.

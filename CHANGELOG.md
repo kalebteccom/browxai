@@ -5075,5 +5075,3 @@ First public release. The stable tool surface is frozen at this version.
 - **Harness adapters** (`harness/`) — ready-to-use setup for Claude Code, Codex,
   and Pi: MCP-server registration per harness plus a portable "driving browxai
   well" Agent Skill.
-
-[0.1.0]: https://github.com/kalebteccom/browxai/releases/tag/v0.1.0

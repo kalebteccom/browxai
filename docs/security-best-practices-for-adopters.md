@@ -1,6 +1,6 @@
 # Best practices for adopters
 
-Operational practices for teams integrating browxai. Each practice carries its rationale inline; the full analysis lives in [the threat model](/threat-model/).
+Operational practices for teams integrating browxai. Each practice carries its rationale inline; the full analysis lives in [the threat model](./threat-model.md).
 
 ## Install
 
@@ -35,7 +35,7 @@ Plugins are in-process JS modules with full Node access. Treat plugin adoption l
 
 - Prefer `@browxai/*` first-party plugins (and the bare `browxai` host package).
 - For a third-party plugin, read what it declares (`browxai plugin info <pkg>`) and audit the live set with `plugins_list`.
-- Read [plugin governance](/plugin-governance/) for what the trust tier does and does not tell you.
+- Read [plugin governance](./plugin-governance.md) for what the trust tier does and does not tell you.
 
 The trust tier is a label describing where code came from. It is not enforcement: the loader gates every tier identically, and nothing intercepts a plugin's calls to check it only touches what it declared. A plugin runs in the host process with the host's permissions.
 
@@ -77,6 +77,6 @@ Before a browxai process handles anything you would mind losing:
 - [ ] `$BROWX_WORKSPACE` on a mounted volume, not the container's writable layer.
 - [ ] Exact version pinned, lockfile committed, `--ignore-scripts` on install.
 - [ ] `npm audit signatures` clean after install.
-- [ ] Every enabled off-by-default capability has a reason someone can state out loud, checked against [the threat model](/threat-model/).
+- [ ] Every enabled off-by-default capability has a reason someone can state out loud, checked against [the threat model](./threat-model.md).
 - [ ] Every installed plugin's declared capabilities reviewed via `plugins_list`.
 - [ ] Any authenticated profile treated as a credential: not baked into an image, not committed, rotated when the container is.

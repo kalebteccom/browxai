@@ -74,11 +74,13 @@ function stripBanner(text: string): string {
 /**
  * Rewrite site-internal page links (trailing-slash routes) to their .md twin,
  * so links between agent-facing markdown files stay in the markdown surface.
- * Leaves anchors, asset paths (no trailing slash), and external links alone.
+ * Per-section tool-reference routes collapse to the single tool-reference.md
+ * file because getStaticPaths excludes those subpages. Leaves anchors, asset
+ * paths (no trailing slash), and external links alone.
  */
 function toMarkdownLinks(text: string): string {
-  return text.replace(
-    /\]\((\/[^)#\s]+?)\/(#[^)\s]*)?\)/g,
-    (_m, path, frag) => `](${path}.md${frag ?? ""})`,
-  );
+  return text.replace(/\]\((\/[^)#\s]+?)\/(#[^)\s]*)?\)/g, (_m, path, frag) => {
+    const target = path.startsWith(`/${TOOL_REFERENCE}/`) ? `/${TOOL_REFERENCE}` : path;
+    return `](${target}.md${frag ?? ""})`;
+  });
 }

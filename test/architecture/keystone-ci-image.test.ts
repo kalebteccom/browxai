@@ -1,10 +1,11 @@
-// The keystone shards run in a prebuilt image, browxai-ci:node26-pw<version>, built from
-// deploy/ci/keystone.Dockerfile on the CI box. This file fails when the three places that
-// name the Playwright version disagree: the playwright-core pin in package.json, the default of
-// the Dockerfile's PLAYWRIGHT_VERSION build argument, and the image tag in browser.yml. A bump of
-// the pin then cannot reach CI without a rebuilt image and a new tag in the same commit. The
-// Dockerfile's PNPM_VERSION default must equal packageManager in package.json. It also
-// keeps the per-shard install-deps out of the shard anchor.
+// The keystone shards, website-layout, and manual browser-runner audits run in a prebuilt
+// image, browxai-ci:node26-pw<version>, built from deploy/ci/keystone.Dockerfile on the CI box.
+// This file fails when the playwright-core pin in package.json, the default of the Dockerfile's
+// PLAYWRIGHT_VERSION build argument, and the image tags in browser.yml, design-audit.yml,
+// lighthouse.yml, and shots.yml disagree. A bump of the pin then cannot reach CI without a
+// rebuilt image and updated tags in the same commit. The Dockerfile's PNPM_VERSION default
+// must equal packageManager in package.json. It also keeps per-run install-deps/apt-get out
+// of those steps.
 //
 // Image docs: docs/ai-context/testing/keystone-ci-image.md
 
@@ -20,6 +21,18 @@ const pin = (JSON.parse(read("package.json")) as { dependencies: Record<string, 
   .dependencies["playwright-core"];
 const dockerfile = read("deploy/ci/keystone.Dockerfile");
 const workflow = read(".woodpecker/browser.yml");
+const auditWorkflows = [
+  ".woodpecker/design-audit.yml",
+  ".woodpecker/lighthouse.yml",
+  ".woodpecker/shots.yml",
+];
+
+function stripComments(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("#"))
+    .join("\n");
+}
 
 /** The text of the shared shard step: from `- &shard` to the next step that reuses it. */
 function shardAnchor(): string {
@@ -43,28 +56,32 @@ describe("keystone CI image", () => {
     expect(packageManager).toBe(`pnpm@${arg}`);
   });
 
-  it("uses that image tag, and only that tag, for the shard and website-layout steps", () => {
+  it("uses that image tag, and only that tag, across browser.yml and manual audit workflows", () => {
     const tags = [...workflow.matchAll(/^\s*image: browxai-ci:node26-pw(\S+)$/gm)].map((m) => m[1]);
     expect(tags).toEqual([pin, pin]);
     expect(shardAnchor()).toContain(`image: browxai-ci:node26-pw${pin}`);
+    for (const rel of auditWorkflows) {
+      const auditTags = [...read(rel).matchAll(/^\s*image: browxai-ci:node26-pw(\S+)$/gm)].map(
+        (m) => m[1],
+      );
+      expect(auditTags).toEqual([pin]);
+    }
   });
 
-  it("installs no OS libraries in the shard or website-layout steps", () => {
-    const commands = shardAnchor()
-      .split("\n")
-      .filter((line) => !line.trim().startsWith("#"))
-      .join("\n");
+  it("installs no OS libraries in browser.yml shard/website-layout or manual audit workflows", () => {
+    const commands = stripComments(shardAnchor());
     expect(commands).not.toContain("install-deps");
     expect(commands).not.toContain("apt-get");
     const layoutStart = workflow.indexOf("name: website-layout");
     expect(layoutStart).toBeGreaterThan(-1);
-    const layoutCommands = workflow
-      .slice(layoutStart)
-      .split("\n")
-      .filter((line) => !line.trim().startsWith("#"))
-      .join("\n");
+    const layoutCommands = stripComments(workflow.slice(layoutStart));
     expect(layoutCommands).not.toContain("install-deps");
     expect(layoutCommands).not.toContain("apt-get");
+    for (const rel of auditWorkflows) {
+      const body = stripComments(read(rel));
+      expect(body).not.toContain("install-deps");
+      expect(body).not.toContain("apt-get");
+    }
   });
 
   it("builds the image from a node 26 base with the three browsers' libraries", () => {

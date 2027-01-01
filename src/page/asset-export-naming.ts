@@ -15,6 +15,17 @@ import { toDiskName } from "../util/filename-chars.js";
  *  suffix room and 255-byte filesystem name limits. */
 const FILENAME_MAX_CHARS = 200;
 
+/** Replace NUL, ASCII control bytes (0x00-0x1f, 0x7f), and path separators
+ *  (`/`, `\`) with `_` using character codes rather than a control regex. */
+export function stripControlAndSeparators(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    out += code <= 0x1f || code === 0x7f || code === 0x2f || code === 0x5c ? "_" : raw.charAt(i);
+  }
+  return out;
+}
+
 /** Sanitise a URL-derived asset filename. Same posture as
  *  `downloads.sanitiseFilename`:
  *    - strip path separators (`/`, `\`) and NUL/control bytes — collapses any
@@ -32,8 +43,7 @@ const FILENAME_MAX_CHARS = 200;
 export function sanitiseAssetFilename(raw: string): string {
   if (typeof raw !== "string") return "asset";
   // strip NUL + control bytes (0x00-0x1f, 0x7f) and path separators.
-  // eslint-disable-next-line no-control-regex
-  let name = raw.replace(/[\x00-\x1f\x7f/\\]/g, "_");
+  let name = stripControlAndSeparators(raw);
   // collapse runs of dots ("../.." → ".") so the literal substring `..`
   // never survives — eliminates "looks-like-traversal" even though the
   // lack of separators already makes traversal impossible.

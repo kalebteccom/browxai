@@ -505,7 +505,7 @@ export async function dropFiles(
             // factory the `Function` constructor returns and the function it
             // yields precisely, so neither call is an unsafe `Function` call.
             type PageScript = (x: { el: Element | null; payload: DropPayload }) => DropEvalResult;
-            // eslint-disable-next-line @typescript-eslint/no-implied-eval
+            // eslint-disable-next-line @typescript-eslint/no-implied-eval -- evaluates serialized dropFilesPageScript inside browser realm (payload/src contract)
             const factory = new Function("return (" + a.src + ");") as () => PageScript;
             const fn: PageScript = factory();
             return fn({ el: null, payload: a.payload });
@@ -516,7 +516,7 @@ export async function dropFiles(
           // Locator.evaluate signature: (element, arg).
           (el: Element, a: { payload: DropPayload; src: string }) => {
             type PageScript = (x: { el: Element | null; payload: DropPayload }) => DropEvalResult;
-            // eslint-disable-next-line @typescript-eslint/no-implied-eval
+            // eslint-disable-next-line @typescript-eslint/no-implied-eval -- evaluates serialized dropFilesPageScript inside browser realm (payload/src contract)
             const factory = new Function("return (" + a.src + ");") as () => PageScript;
             const fn: PageScript = factory();
             return fn({ el, payload: a.payload });

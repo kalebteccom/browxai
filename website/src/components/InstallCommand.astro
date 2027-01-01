@@ -47,7 +47,7 @@ const labels = isEs
 </div>
 
 <script>
-  const RESET_MS = { copied: 1800, failed: 4000 } as const;
+  const COPIED_RESET_MS = 1800;
 
   document.querySelectorAll<HTMLButtonElement>("button[data-copy]").forEach((btn) => {
     const root = btn.closest(".browx-install");
@@ -67,7 +67,9 @@ const labels = isEs
               : "";
       }
       window.clearTimeout(timer);
-      if (state !== "idle") timer = window.setTimeout(() => show("idle"), RESET_MS[state]);
+      if (state === "copied") {
+        timer = window.setTimeout(() => show("idle"), COPIED_RESET_MS);
+      }
     };
 
     btn.addEventListener("click", async () => {

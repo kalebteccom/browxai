@@ -41,13 +41,14 @@ On first launch, Browxai opens in your menu bar and guides you through starting
 the background service, granting any desktop permissions you turn on, and
 connecting Claude Code, Codex, Cursor or Claude Desktop.
 
-When desktop app control is on, agents can ask to use any app on your Mac that
-you have not blocked. Each unremembered app asks with Touch ID or your login
-password; checking **Don't ask again** (or adding an app in **Apps that open
-without asking**) lets agents open it without prompting until you remove it,
-with a passive notice and log entry on each use for browsers, terminals, and
-password managers. Apps in **Blocked apps**, Browxai's own windows, System
-Settings, and Mac security screens never open for an agent. See
+When desktop app control is on (macOS 14 or newer), agents can ask to use any
+app on your Mac that you have not blocked. Each unremembered app asks with Touch
+ID or your login password; checking **Don't ask again for `<app>`** (or adding
+an app in **Apps that open without asking**) lets agents open it without
+prompting until you remove it, with a passive notice and log entry on each use
+for browsers, terminals, and password managers. Apps in **Blocked apps**,
+Browxai's own windows, System Settings, and Mac security screens never open for
+an agent. See
 [Desktop app permissions in Browxai.app](/concepts/capabilities-and-safety/#desktop-app-permissions-in-browxaiapp).
 
 To update a Homebrew install later, run `brew upgrade --cask browxai`. For a
@@ -208,8 +209,11 @@ claude mcp add browxai -- browxai
 Restart the client after any config change, then check that `browxai` shows as
 connected (in Claude Code, run `/mcp`).
 
-Every client below runs the same command, `browxai`. Without a global install,
-use `npx -y browxai` instead (`claude mcp add browxai -- npx -y browxai`).
+On macOS and Linux, every client below runs the same command, `browxai`
+(without a global install, use `npx -y browxai`, for example
+`claude mcp add browxai -- npx -y browxai`). On Windows, Node 22+ refuses to
+spawn `.cmd` shims without a shell, so use `browxai init .` or the `node.exe`
+entries in [Windows](/guides/windows/#connect-an-mcp-client).
 
 ### Codex
 

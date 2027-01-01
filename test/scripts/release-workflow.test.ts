@@ -51,7 +51,16 @@ describe("release workflow keystone gate", () => {
     const build = jobText(yaml, "build");
     expect(build).toMatch(/^ {10}for shard in 1 2 3 4; do$/m);
     expect(build).toContain('list="$(node scripts/keystone-shard.mjs "${shard}" --count 4)"');
-    expect(build).toContain('pnpm test:keystone "${files[@]}" || failed="${failed} ${shard}"');
+    expect(build).toContain("declare -a all_shards=()");
+    expect(build).toContain('all_shards+=("${shard}")');
+    expect(build).not.toContain("all_shards=(1 2 3 4)");
+    expect(build).toContain("MAX_PARALLEL=2");
+    expect(build).toContain('TMPDIR="${log_dir}/tmp-${shard}" BROWX_REQUIRE_BROWSER=1 \\');
+    expect(build).toContain(
+      'pnpm test:keystone "${files[@]}" > "${log_dir}/shard-${shard}.log" 2>&1 || rc=$?',
+    );
+    expect(build).toContain('if [ "${rc}" != "0" ]; then');
+    expect(build).toContain('failed="${failed} ${shard}"');
     expect(build).toContain('BROWX_REQUIRE_BROWSER: "1"');
     expect(build).toContain("BROWX_CHANNEL: chromium");
     expect(yaml).not.toMatch(/BROWX_KEYSTONE_(SHARD|FILE)_(TARGET|CEILING)_S/);
@@ -73,10 +82,12 @@ describe("release workflow keystone gate", () => {
 describe("release workflow tag check", () => {
   const yaml = readFileSync(RELEASE_WORKFLOW, "utf8");
 
-  it("checks the commit is on main and the tag matches package.json before the build", () => {
+  it("checks the commit is on main, the tag is strict semver, and matches package.json before the build", () => {
     const text = jobText(yaml, "check-tag");
     expect(text).toContain("fetch-depth: 0");
     expect(text).toContain("git merge-base --is-ancestor HEAD refs/remotes/origin/main");
+    expect(text).toContain("*$'\\n'*)");
+    expect(text).toContain("grep -Eq '^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$'");
     expect(text).toContain('if [ "${version}" != "${GITHUB_REF_NAME#v}" ]; then');
     expect(needs(yaml, "build")).toEqual(["check-tag"]);
   });
@@ -97,11 +108,13 @@ describe("release workflow dist handover", () => {
       const check = text.indexOf(
         "EXPECTED_MANIFEST: ${{ needs.reproducibility.outputs.dist-manifest-sha256 }}",
       );
+      const symlinkCheck = text.indexOf('find . -type l -print -quit');
       const copy = text.indexOf('cp -R . "${GITHUB_WORKSPACE}/"');
       expect(text, name).toContain("path: ${{ runner.temp }}/release-dist");
       expect(text, name).not.toMatch(/^ +path: \.\/$/m);
       expect(check, name).toBeGreaterThan(0);
-      expect(copy, name).toBeGreaterThan(check);
+      expect(symlinkCheck, name).toBeGreaterThan(check);
+      expect(copy, name).toBeGreaterThan(symlinkCheck);
     }
   });
 });
@@ -130,11 +143,23 @@ describe("release workflow SBOM", () => {
     const sbom = jobText(yaml, "sbom").replace(/^\s*#.*$/gm, "");
     expect(sbom).toMatch(/permissions:\n {6}contents: read\n/);
     expect(sbom).not.toContain("contents: write");
+    expect(sbom).toContain("sbom-manifest-sha256: ${{ steps.manifest.outputs.sha256 }}");
+    expect(sbom).toContain("sha256sum sbom.cdx.json | cut -d' ' -f1");
     const release = jobText(yaml, "create-release");
     expect(release).toContain("    environment: release\n");
     expect(release).toContain("contents: write");
     expect(release).not.toContain("id-token");
     expect(release).not.toContain("pnpm");
+    const sbomCheck = release.indexOf(
+      "EXPECTED_SBOM_SHA256: ${{ needs.sbom.outputs.sbom-manifest-sha256 }}",
+    );
+    const overwriteCheck = release.indexOf("Refuse to overwrite existing release asset");
+    const ghRelease = release.indexOf("softprops/action-gh-release");
+    expect(sbomCheck).toBeGreaterThan(0);
+    expect(overwriteCheck).toBeGreaterThan(sbomCheck);
+    expect(ghRelease).toBeGreaterThan(overwriteCheck);
+    expect(release).toContain('grep -qxF "sbom.cdx.json"');
+    expect(release).toContain('grep -qi "release not found"');
   });
 });
 
@@ -148,8 +173,19 @@ describe("release workflow prerelease rule", () => {
     expect(step.some((l) => l.startsWith("make_latest:"))).toBe(false);
   });
 
-  it("publishes a '-' tag to npm's next dist-tag", () => {
-    expect(yaml).toContain('if [[ "${GITHUB_REF_NAME}" == *-* ]]; then');
-    expect(yaml).toContain("npm publish --provenance --access public --tag next");
+  it("publishes a '-' tag to npm's next dist-tag with --ignore-scripts", () => {
+    const publish = jobText(yaml, "publish");
+    expect(publish).toContain('if [[ "${GITHUB_REF_NAME}" == *-* ]]; then');
+    expect(publish).toContain(
+      "npm publish --provenance --access public --tag next --ignore-scripts",
+    );
+    expect(publish).toContain("npm publish --provenance --access public --ignore-scripts");
+    const plugins = jobText(yaml, "publish-plugins");
+    expect(plugins).toContain("npm publish --provenance --access public --ignore-scripts");
+    expect(plugins).toContain('[ -d "${dir}" ] && [ -f "${dir}/package.json" ] || continue');
+    expect(plugins).toContain('process.argv[1] + "/package.json"');
+    expect(plugins).toContain("view_rc=0");
+    expect(plugins).toContain('grep -qxF "${version}"');
+    expect(plugins).toContain('grep -qE "(npm (error|ERR!) code E404|404 Not Found)"');
   });
 });

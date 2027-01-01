@@ -11,6 +11,7 @@ const text =
   document.documentElement.lang === "es"
     ? {
         hint: "Haz clic para copiar",
+        copyAria: "Copiar",
         copied: "Copiado",
         failed: "Error al copiar",
         failedStatus: "Error al copiar. El texto quedó seleccionado, pulsa Ctrl+C o Cmd+C.",
@@ -19,6 +20,7 @@ const text =
       }
     : {
         hint: "Click to copy",
+        copyAria: "Copy",
         copied: "Copied",
         failed: "Copy failed",
         failedStatus: "Copy failed. The text is selected, press Ctrl+C or Cmd+C.",
@@ -33,19 +35,47 @@ document.body.append(live);
 
 let active: HTMLElement | undefined;
 let timer = 0;
-const flash = (el: HTMLElement, state: "copied" | "failed") => {
+let detachFailed: (() => void) | undefined;
+
+const clearActive = (clearLive = true) => {
   window.clearTimeout(timer);
-  if (active && active !== el) delete active.dataset.copyState;
+  detachFailed?.();
+  detachFailed = undefined;
+  if (active) delete active.dataset.copyState;
+  active = undefined;
+  if (clearLive) live.textContent = "";
+};
+
+const flash = (el: HTMLElement, state: "copied" | "failed") => {
+  clearActive(false);
   active = el;
+  if (state === "copied") el.scrollLeft = 0;
   el.dataset.copyLabel = text[state];
   el.dataset.copyState = state;
   live.textContent =
     state === "copied" ? `${text.copied}: ${el.textContent?.trim()}` : text.failedStatus;
-  const ms = state === "copied" ? 1600 : 4000;
-  timer = window.setTimeout(() => {
-    delete el.dataset.copyState;
-    live.textContent = "";
-  }, ms);
+  if (state === "copied") {
+    timer = window.setTimeout(() => clearActive(true), 1600);
+    return;
+  }
+  const onCopy = () => clearActive(true);
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") clearActive(true);
+  };
+  const onBlur = () => clearActive(true);
+  const onPointerDown = (e: PointerEvent) => {
+    if (!el.contains(e.target as Node)) clearActive(true);
+  };
+  document.addEventListener("copy", onCopy, true);
+  document.addEventListener("keydown", onKey);
+  el.addEventListener("blur", onBlur);
+  document.addEventListener("pointerdown", onPointerDown, true);
+  detachFailed = () => {
+    document.removeEventListener("copy", onCopy, true);
+    document.removeEventListener("keydown", onKey);
+    el.removeEventListener("blur", onBlur);
+    document.removeEventListener("pointerdown", onPointerDown, true);
+  };
 };
 
 const copy = async (el: HTMLElement) => {
@@ -84,6 +114,7 @@ const enhance = () => {
     if (tabStops && focusable(el)) {
       el.tabIndex = 0;
       el.setAttribute("role", "button");
+      el.setAttribute("aria-label", `${text.copyAria}: ${el.textContent?.trim() ?? ""}`);
       el.addEventListener("keydown", (e) => {
         if (e.key !== "Enter" && e.key !== " ") return;
         e.preventDefault();

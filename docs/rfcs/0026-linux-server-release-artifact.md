@@ -11,7 +11,7 @@
 
 [RFC 0024](0024-first-run-experience.md) section 15 (slice S19) ships `scripts/install.sh` for people installing browxai on Linux (`x64` and `arm64`) at a terminal without `sudo`. That script expects versioned `.tar.gz` archives, matching `.sha256` files, a versioned `install.sh` asset, and GitHub SLSA provenance attestations published by `.github/workflows/release.yml`, plus a stable latest-asset entry URL.
 
-Today `.github/workflows/release.yml` builds and verifies `dist/`, checks reproducibility across two runners, generates `sbom.cdx.json`, creates the GitHub Release, and publishes the package and workspace plugins to the npm registry via OIDC trusted publishing. It builds no Linux tarball, attaches no `install.sh` asset, and runs no GitHub artifact provenance attestation.
+Today `.github/workflows/release.yml` builds and verifies `dist/`, checks reproducibility across two runners, generates `sbom.cdx.json`, creates the GitHub Release, publishes the package and workspace plugins to the npm registry via OIDC trusted publishing, builds the Linux `x64` and `arm64` release tarballs, stamps `install.sh`, attests provenance via `actions/attest-build-provenance`, and attaches the attested Linux assets to the GitHub Release.
 
 This RFC defines the Linux release tarball format, the Node runtime bundling decision, deterministic build and architecture matrix rules, exact asset names and URLs, the `browxai.com/install.sh` redirect, the `release.yml` job additions, per-artifact SBOMs, coordination with `browxai runtime` and `browxai doctor`, threat-model controls, a tag-less CI container test plan, and ordered implementation slices.
 
@@ -72,7 +72,7 @@ Using `exec` preserves stdin, stdout, stderr, PID, signals, and exit codes for M
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | Fresh Linux server / VM    | Works with `curl`, `tar`, and `sha256sum` alone; no Node pre-install needed.                                                    | Fails on stock Ubuntu 22.04/24.04, Debian 12, and RHEL 9 (default repos ship older or no Node).         |
 | Alignment with RFC 0024 Q1 | Satisfies Q1 directly ("needs Node 22 before the npm route works").                                                             | Leaves the main install barrier unresolved.                                                             |
-| Runtime consistency        | Exact version pinned with `macos/node-version.txt` (`26.13.1` today); zero `nvm`/`fnm` PATH drift in non-interactive MCP hosts. | Exposed to host Node upgrades, version managers, and missing `PATH` entries in systemd or SSH sessions. |
+| Runtime consistency        | Exact version pinned with `macos/node-version.txt` (`26.15.1` today); zero `nvm`/`fnm` PATH drift in non-interactive MCP hosts. | Exposed to host Node upgrades, version managers, and missing `PATH` entries in systemd or SSH sessions. |
 | Download size              | ~35 to 45 MB compressed `.tar.gz` per architecture.                                                                             | ~5 to 8 MB compressed `.tar.gz` (mostly `playwright-core` JS).                                          |
 | libc compatibility         | Requires glibc >= 2.28 (Debian 10+, Ubuntu 20.04+, RHEL 8+, Amazon Linux 2023). No musl.                                        | Depends on whatever Node the host provides (works on Alpine if user installs Node 22).                  |
 | Node security updates      | Ships on the next browxai release after bumping the shared Node pin file.                                                       | Follows the host OS or user Node manager cadence.                                                       |
@@ -86,35 +86,39 @@ With D1, official releases always populate `node/bin/node`, so fresh Linux serve
 
 ### 2.4 Shared Node version and SHA-256 pin file
 
-When this RFC was written, `scripts/macos/build-app.sh` read the Node version from `macos/node-version.txt` (`26.13.1`), downloaded `SHASUMS256.txt` from `https://nodejs.org/dist/v<NODE_VERSION>/`, and checked the downloaded darwin tarball against `SHASUMS256.txt` (with optional `gpgv` verification when `BROWXAI_NODE_KEYRING` is set). It now checks the tarball against `packaging/node-pins.json`.
+When this RFC was written, `scripts/macos/build-app.sh` read the Node version from `macos/node-version.txt` (`26.13.1` at the time; `26.15.1` today), downloaded `SHASUMS256.txt` from `https://nodejs.org/dist/v<NODE_VERSION>/`, and checked the downloaded darwin tarball against `SHASUMS256.txt` (with optional `gpgv` verification when `BROWXAI_NODE_KEYRING` is set). It now checks the tarball against `packaging/node-pins.json`.
 
 For CI builds of Linux release artifacts, relying solely on a live `SHASUMS256.txt` download leaves the build exposed if `nodejs.org` or its CDN is compromised during a release run. Slice N2 introduces a checked-in pin file, `packaging/node-pins.json`, reviewed through normal PR protection:
 
 ```json
 {
-  "version": "26.13.1",
+  "version": "26.15.1",
   "tarballs": {
     "linux-x64": {
-      "filename": "node-v26.13.1-linux-x64.tar.xz",
-      "sha256": "<64 lowercase hex>"
+      "filename": "node-v26.15.1-linux-x64.tar.xz",
+      "sha256": "382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae"
     },
     "linux-arm64": {
-      "filename": "node-v26.13.1-linux-arm64.tar.xz",
-      "sha256": "<64 lowercase hex>"
+      "filename": "node-v26.15.1-linux-arm64.tar.xz",
+      "sha256": "47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420"
     },
     "darwin-arm64": {
-      "filename": "node-v26.13.1-darwin-arm64.tar.gz",
-      "sha256": "<64 lowercase hex>"
+      "filename": "node-v26.15.1-darwin-arm64.tar.gz",
+      "sha256": "61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515"
     },
     "darwin-x64": {
-      "filename": "node-v26.13.1-darwin-x64.tar.gz",
-      "sha256": "<64 lowercase hex>"
+      "filename": "node-v26.15.1-darwin-x64.tar.gz",
+      "sha256": "e03baed9ebdf74d98987bff133984d3546458ace517fe6669c6e995ff0c61a32"
+    },
+    "win-x64": {
+      "filename": "node-v26.15.1-win-x64.zip",
+      "sha256": "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e"
     }
   }
 }
 ```
 
-`scripts/linux/build-tarball.sh` downloads the pinned tarball over HTTPS (`curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail`), verifies its SHA-256 against the committed `packaging/node-pins.json` entry AND against upstream `SHASUMS256.txt`, extracts only `<stem>/bin/node` and `<stem>/LICENSE` into an isolated temp directory, verifies `bin/node` is a regular file (not a symlink) whose `file -b` ELF header matches the target architecture, and copies it into `<stage>/node/bin/node`. A unit test asserts `macos/node-version.txt` equals `packaging/node-pins.json#version` until `build-app.sh` reads `packaging/node-pins.json` directly.
+`scripts/linux/build-tarball.sh` downloads the pinned tarball over HTTPS (`curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail`), verifies its SHA-256 against the committed `packaging/node-pins.json` entry AND against upstream `SHASUMS256.txt`, extracts only `<stem>/bin/node` and `<stem>/LICENSE` into an isolated temp directory, verifies `bin/node` is a regular file (not a symlink) whose `file -b` ELF header matches the target architecture, and copies it into `<stage>/node/bin/node`. `scripts/macos/build-app.sh` now checks each Node tarball against `packaging/node-pins.json` directly (guarded by `test/scripts/macos-release-guards.test.ts`), and `test/scripts/linux-release-workflow.test.ts` asserts `macos/node-version.txt` equals `packaging/node-pins.json#version`.
 
 ### 2.5 Production `node_modules` and zero-symlink invariant
 
@@ -178,7 +182,7 @@ Reproducibility covers two layers:
 Every filename, URL, checksum format, and attestation parameter matches the constants pinned in `scripts/install.sh`:
 
 ```sh
-DEFAULT_VERSION="0.28.0"
+DEFAULT_VERSION="0.28.0" # stamped to <VERSION> by stage-installer.sh
 RELEASE_ORIGIN="https://github.com/kalebteccom/browxai/releases/download"
 ARTIFACT_PREFIX="browxai"
 ARTIFACT_EXT="tar.gz"
@@ -194,8 +198,8 @@ ATTESTATION_WORKFLOW="kalebteccom/browxai/.github/workflows/release.yml"
 | `browxai-<VERSION>-linux-x64.tar.gz.sha256`   | `build-linux-artifact` | No (checksum)     | SHA-256 digest checked by `install.sh`                           |
 | `browxai-<VERSION>-linux-arm64.tar.gz`        | `build-linux-artifact` | Yes               | Self-contained Linux arm64 release archive                       |
 | `browxai-<VERSION>-linux-arm64.tar.gz.sha256` | `build-linux-artifact` | No (checksum)     | SHA-256 digest checked by `install.sh`                           |
-| `install.sh`                                  | `build-linux-artifact` | Yes               | Version-stamped installer script (`DEFAULT_VERSION="<VERSION>"`) |
-| `install.sh.sha256`                           | `build-linux-artifact` | No (checksum)     | SHA-256 digest for the inspect-first path in docs                |
+| `install.sh`                                  | `stage-linux-installer` | Yes               | Version-stamped installer script (`DEFAULT_VERSION="<VERSION>"`) |
+| `install.sh.sha256`                           | `stage-linux-installer` | No (checksum)     | SHA-256 digest for the inspect-first path in docs                |
 | `browxai-<VERSION>-linux-x64.sbom.cdx.json`   | `build-linux-artifact` | Yes               | Per-artifact CycloneDX SBOM (npm prod deps + bundled Node x64)   |
 | `browxai-<VERSION>-linux-arm64.sbom.cdx.json` | `build-linux-artifact` | Yes               | Per-artifact CycloneDX SBOM (npm prod deps + bundled Node arm64) |
 | `sbom.cdx.json`                               | `sbom` (existing)      | Existing flow     | Workspace CycloneDX SBOM (unchanged)                             |
@@ -226,7 +230,7 @@ ATTESTATION_WORKFLOW="kalebteccom/browxai/.github/workflows/release.yml"
 
 ## 5. Stable latest-asset URL (`browxai.com/install.sh`)
 
-Per the owner's decision (D4), the public stable entry URL for Linux and server installs is `https://browxai.com/install.sh`. The redirect is planned (slice N6) and is not built: the release jobs publish `install.sh` as a release asset, and the install docs do not point at `browxai.com/install.sh` until N6 ships.
+Per the owner's decision (D4), the public stable entry URL for Linux and server installs is `https://browxai.com/install.sh`. The Netlify `/install.sh` and `/install.sh.sha256` `302!` redirects are live in `website/public/_redirects` (with `Cache-Control: no-store` in `website/public/_headers` and getting-started docs pointing at `browxai.com/install.sh`). The repository `README.md` update and first live release verification remain open.
 
 ### 5.1 Netlify redirect configuration
 
@@ -267,14 +271,17 @@ Slice N5 implements these changes in `.github/workflows/release.yml`. Section 6.
 
 ```mermaid
 flowchart LR
-  build["build (test, keystone, upload dist)"] --> repro["reproducibility (diff dist)"]
-  build --> sbom["sbom (cdxgen, create GitHub Release)"]
+  checkTag["check-tag (on main, semver, matches package.json)"] --> build["build (test, keystone, upload dist)"]
+  build --> repro["reproducibility (diff dist)"]
+  build --> sbom["sbom (cdxgen, upload sbom)"]
+  repro --> createRel["create-release (GitHub Release + sbom.cdx.json)"]
+  sbom --> createRel
   repro --> pub["publish (registry OIDC, release env)"]
   repro --> pubPlug["publish-plugins (registry OIDC, release env)"]
   repro --> buildLinux["build-linux-artifact (matrix: x64, arm64)"]
   buildLinux --> stage["stage-linux-installer (stamp install.sh)"]
   pub --> attest["attest-linux-release (attest, release env)"]
-  sbom --> attest
+  createRel --> attest
   buildLinux --> attest
   stage --> attest
   attest --> pubLinux["publish-linux-release (upload, release env)"]
@@ -289,10 +296,12 @@ flowchart LR
 - **Steps:**
   1. Checkout the tag (`actions/checkout@11d5960a326750d5838078e36cf38b85af677262`).
   2. Set up `pnpm` (`pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320`) and Node 26 (`actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020`, no cache).
-  3. Download the verified `dist` artifact (`actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093`).
-  4. Verify `package.json#version` equals `${GITHUB_REF_NAME#v}`.
-  5. Run `scripts/linux/build-tarball.sh --arch "${{ matrix.arch }}" --verify-reproducible --out release-linux` (downloads pinned Node binary, verifies against `packaging/node-pins.json` and `SHASUMS256.txt`, stages hoisted zero-symlink prod `node_modules`, builds per-artifact CycloneDX SBOM, double-packs and checks `cmp -s`, runs native `bin/browxai --version` smoke test, writes `.tar.gz`, `.tar.gz.sha256`, and `.sbom.cdx.json`).
-  6. Upload `release-linux/` via `actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02` (`retention-days: 1`, `if-no-files-found: error`). Stamping `install.sh` is a separate job, `stage-linux-installer` (`contents: read`), which needs both matrix outputs and runs `scripts/linux/stage-installer.sh --version "${VERSION}" --release-dir release-linux --out linux-installer`. Both jobs run for stable tags only (`if: ${{ !contains(github.ref_name, '-') }}`).
+  3. Install workspace dependencies with `pnpm install --frozen-lockfile --ignore-scripts`.
+  4. Download the verified `dist` artifact (`actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093`) into `${{ runner.temp }}/release-dist`.
+  5. Verify the downloaded `dist` manifest SHA-256 matches `needs.reproducibility.outputs.dist-manifest-sha256` and assert zero symlinks before copying it into `${GITHUB_WORKSPACE}/`.
+  6. Verify `package.json#version` equals `${GITHUB_REF_NAME#v}`.
+  7. Run `scripts/linux/build-tarball.sh --arch "${{ matrix.arch }}" --verify-reproducible --out release-linux` (downloads pinned Node binary, verifies against `packaging/node-pins.json` and `SHASUMS256.txt`, stages hoisted zero-symlink prod `node_modules`, builds per-artifact CycloneDX SBOM, double-packs and checks `cmp -s`, runs native `bin/browxai --version` smoke test, writes `.tar.gz`, `.tar.gz.sha256`, and `.sbom.cdx.json`).
+  8. Upload `release-linux/` via `actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02` (`retention-days: 1`, `if-no-files-found: error`). Stamping `install.sh` is a separate job, `stage-linux-installer` (`contents: read`), which needs both matrix outputs and runs `scripts/linux/stage-installer.sh --version "${VERSION}" --release-dir release-linux --out linux-installer`. Both jobs run for stable tags only (`if: ${{ !contains(github.ref_name, '-') }}`).
 
 ### 6.3 Jobs 2 and 3: `attest-linux-release` and `publish-linux-release`
 
@@ -320,18 +329,19 @@ Today `pnpm sbom` runs `cdxgen -t pnpm -o sbom.cdx.json --no-recurse .` in the `
 
 Slice N2 adds a small deterministic Node script (`scripts/linux/gen-artifact-sbom.mjs`) invoked by `build-tarball.sh`:
 
-1. Starts from a production-only CycloneDX SBOM generated from the deployed `app/` production dependencies (or filters the workspace `cdxgen` output to production runtime packages present in `app/node_modules`).
+1. Walks `<app>/node_modules` directly (including nested `node_modules` and scoped `@org/pkg` directories) and records each production package's `name`, `version`, `purl`, and `licenses` (does not invoke `cdxgen`).
 2. Appends an explicit CycloneDX component for the bundled Node binary:
    - `type`: `"application"`
+   - `bom-ref`: `"pkg:generic/nodejs@<NODE_VERSION>?os=linux&arch=<arch>"`
    - `name`: `"node"`
    - `version`: `"<NODE_VERSION>"`
    - `purl`: `"pkg:generic/nodejs@<NODE_VERSION>?os=linux&arch=<arch>"`
    - `hashes`: `[{ "alg": "SHA-256", "content": "<sha256 of node/bin/node>" }]`
    - `licenses`: `[{ "license": { "id": "MIT" } }]`
-   - `externalReferences`: `[{ "type": "distribution", "url": "https://nodejs.org/dist/v<NODE_VERSION>/<tarball>" }]`
+   - `externalReferences`: `[{ "type": "distribution", "url": "https://nodejs.org/dist/v<NODE_VERSION>/<tarball>", "hashes": [{ "alg": "SHA-256", "content": "<sha256 of downloaded Node tarball>" }] }]`
 3. Normalizes non-deterministic fields so the SBOM never breaks tarball reproducibility:
    - Sets `metadata.timestamp` to the UTC ISO-8601 form of `SOURCE_DATE_EPOCH`.
-   - Omits random UUID `serialNumber` (optional in CycloneDX 1.5/1.6) and sorts `components` by `bom-ref` / `purl`.
+   - Emits `specVersion: "1.5"`, omits random UUID `serialNumber`, and sorts `components` by `purl`.
 4. Writes the normalized SBOM both:
    - Inside the tarball at `<root>/sbom.cdx.json` (for offline auditing, mirroring `scripts/macos/build-app.sh`), and
    - As a sibling release asset `browxai-<VERSION>-linux-<arch>.sbom.cdx.json` (for pre-download vulnerability scanning), attested alongside the tarball.
@@ -378,7 +388,7 @@ Built as described below. `src/cli/linux-tarball.ts` holds the detector (`linuxT
 | L3  | PR-reachable OIDC exposure or dependency cache poisoning in `release.yml`          | Tag-only trigger (`v*.*.*`), workflow-level `permissions: {}`, `id-token: write` only on the two registry jobs and `attest-linux-release`, all behind `environment: release` with zero repository secrets. The attest job holds `contents: read` and the upload job `contents: write` with no OIDC token, so no job has both. No `cache: pnpm`, `npm_config_ignore_scripts=true`, full-SHA action pins.                                                                                  | A compromised maintainer account that can push tags and approve `environment: release` can still cut a release (same trust boundary as `docs/threat-model.md`).                                                                                                    |
 | L4  | Non-deterministic archive build hiding injected files                              | `dist/` is diffed across two independent runners (`reproducibility` job). `build-tarball.sh --verify-reproducible` packs twice in one job with pinned `SOURCE_DATE_EPOCH`, normalized modes/uid/gid, and `gzip -n -9` and fails on any `cmp -s` mismatch.                                                                                                                                                                                                                                | The double pack catches tar and gzip nondeterminism within one job only. The cross-runner comparison covers `dist/` only; `node_modules`, the Node binary and the packing are not rebuilt on a second runner. Host kernel and libc are outside the tarball digest. |
 | L5  | Archive path traversal or symlink escape on extraction                             | `build-tarball.sh` uses hoisted `node_modules` and fails on any symlink in the staged tree, any native addon under `node_modules`, a sourcemap or test file in `dist/`, and any secret-shaped file (`.env`, `.npmrc`, key and certificate files) in `app/` outside `node_modules`. `install.sh` independently inspects `tar -tzf` and `tar -tvzf` and rejects `/`, `..`, or unsafe symlinks before unpacking.                                                                            | None within the archive extraction boundary. Files inside third-party packages are not scanned for secret-shaped names.                                                                                                                                            |
-| L6  | Redirect hijacking on `https://browxai.com/install.sh`                             | Planned (slice N6), not built: HTTPS-only `302!` redirects with `Cache-Control: no-store` to GitHub's `/releases/latest/download/install.sh`. Until it ships the install docs do not point at that address. `install.sh` enforces its fixed host allowlist on every artifact fetch.                                                                                                                                                                                                      | Once built, a compromised Netlify account or DNS could redirect the one-line `curl \| sh` path before `install.sh` runs. The inspect-first path and `gh attestation verify install.sh` detect it.                                                                  |
+| L6  | Redirect hijacking on `https://browxai.com/install.sh`                             | Live in `website/public/_redirects` and `website/public/_headers` (slice N6 partial): HTTPS-only `302!` redirects with `Cache-Control: no-store` to GitHub's `/releases/latest/download/install.sh`. `install.sh` enforces its fixed host allowlist on every artifact fetch.                                                                                                                                                                                                      | A compromised Netlify account or DNS could redirect the one-line `curl \| sh` path before `install.sh` runs. The inspect-first path and `gh attestation verify install.sh` detect it.                                                                  |
 | L7  | Prerelease leaking onto `latest` or silent overwrite of published assets           | The Linux jobs skip prerelease tags (`*-*`), so no Linux asset is attached to a prerelease and GitHub's `latest` pointer never moves for one. `publish-linux-release` refuses to overwrite existing Linux assets on a published release.                                                                                                                                                                                                                                                 | Deleting and re-creating a tag still requires tag-protection rules on GitHub.                                                                                                                                                                                      |
 
 ### Embedded hashes vs `.sha256` + SLSA attestation
@@ -405,8 +415,8 @@ Two distinct integrity layers serve two different boundaries:
 A dedicated CI job runs without creating any tag, minting any OIDC token, or touching GitHub Releases. As built (`.github/workflows/linux-artifact-dry-run.yml`) it runs on `main` pushes that touch the Linux artifact files and on `workflow_dispatch`, not on pull requests, because the Actions budget is limited. It builds x64 only; the arm64 build and the real-`gh` bundle check are not part of it. `test/scripts/linux-installer-container.sh` runs steps 4 to 6 with one named container (`debian:bookworm-slim`, no Node, npm or sudo, a non-root user), `python3` serving the files over loopback HTTPS, and the checks in `test/scripts/linux-installer-container/run-in-container.sh`. Its `doctor --json` check asserts the `runtime`, `node` and `build` rows and records the exit code, since rows that depend on the box (browsers, the Chromium sandbox) can fail in a bare container. It also runs the stamped installer from `stage-installer.sh` (with a stand-in arm64 digest) to check the embedded-digest path:
 
 1. Build `dist/` normally (`pnpm build`).
-2. Run `scripts/linux/build-tarball.sh --arch x64 --verify-reproducible --out out/` (and on `ubuntu-24.04-arm` when enabled) using the current `package.json` version (e.g. `0.28.0`) and `SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)`.
-3. Run `scripts/linux/stage-installer.sh --version <VERSION> --out out/`.
+2. Run `scripts/linux/build-tarball.sh --arch x64 --verify-reproducible --out out/` (and on `ubuntu-24.04-arm` when enabled) using the current `package.json` version (e.g. `0.37.0`) and `SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)`.
+3. Run `scripts/linux/stage-installer.sh --version <VERSION> --release-dir out/ --out out/`.
 4. Assert artifact invariants:
    - `cmp -s` double-pack reproducibility passed.
    - `tar -tvzf` contains zero `l` (symlink) entries and zero `..` or leading `/` paths.
@@ -436,7 +446,7 @@ Run once after the first `vX.Y.Z` tag completes `publish-linux-release`:
    ```bash
    gh attestation verify browxai-X.Y.Z-linux-x64.tar.gz \
      --repo kalebteccom/browxai \
-     --signer-workflow github.com/kalebteccom/browxai/.github/workflows/release.yml \
+     --signer-workflow kalebteccom/browxai/.github/workflows/release.yml \
      --source-ref refs/tags/vX.Y.Z
    ```
 3. Verify `curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLI https://browxai.com/install.sh` returns HTTP `302` to `https://github.com/kalebteccom/browxai/releases/latest/download/install.sh` and resolves cleanly to the release asset host.
@@ -467,8 +477,8 @@ Order: N2 and N3 can proceed in parallel as soon as N1 is accepted. N4 starts on
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | U1  | Does `gh attestation verify --signer-workflow` accept or reject the `https://` prefix currently in `scripts/install.sh` (`ATTESTATION_WORKFLOW`)? | Resolved in N4: `scripts/install.sh` already used `kalebteccom/browxai/.github/workflows/release.yml`, the documented form. `check-signer-workflow.sh` and the stub `gh` pin it. A run against a real Sigstore bundle waits for the first live release (section 10.3). |
 | U2  | Is `ubuntu-24.04-arm` enabled on `kalebteccom/browxai`?                                                                                           | Default: use `ubuntu-24.04-arm` for native arm64 smoke testing. If unavailable on the repo plan, assemble `arm64` on `ubuntu-24.04` with ELF verification and `qemu-aarch64-static` smoke test.                                                                        |
-| U3  | Does `pnpm --config.node-linker=hoisted deploy --prod` leave any symlinks in pnpm 9.0.0?                                                          | Verified in N2 by the hard `find "$STAGE" -type l` build gate. If pnpm 9 still emits any workspace or `.pnpm` symlink, `build-tarball.sh` dereferences with `cp -RL` and re-runs the zero-symlink gate.                                                                |
-| U4  | Should `scripts/macos/build-app.sh` switch from `macos/node-version.txt` to `packaging/node-pins.json`?                                           | Default: keep `macos/node-version.txt` in N2 with a unit test enforcing parity with `packaging/node-pins.json`, migrating `build-app.sh` in a separate macOS slice to avoid mixing scopes.                                                                             |
+| U3  | Does `pnpm --config.node-linker=hoisted deploy --prod` leave any symlinks in `pnpm@10.34.10`?                                                          | Verified in N2 by the hard `find "$STAGE" -type l` build gate. In `pnpm@10.34.10`, `build-tarball.sh` uses `pnpm deploy --legacy --prod`, trims the lockfile with `scripts/trim-deploy-lockfile.mjs`, runs a hoisted install from it, and enforces the zero-symlink gate.                                                                |
+| U4  | Should `scripts/macos/build-app.sh` switch from `macos/node-version.txt` to `packaging/node-pins.json`?                                           | Resolved: `scripts/macos/build-app.sh` reads `packaging/node-pins.json` directly (guarded by `test/scripts/macos-release-guards.test.ts`), and `test/scripts/linux-release-workflow.test.ts` keeps `macos/node-version.txt` equal to `packaging/node-pins.json#version`.                                                                             |
 | U5  | Compressed size of `browxai-<V>-linux-<arch>.tar.gz` with bundled Node 26 + hoisted `playwright-core`.                                            | Expected 35 to 50 MB (well below GitHub Release's 2 GB asset limit). Measured and recorded in N2 CI logs.                                                                                                                                                              |
 
 ---

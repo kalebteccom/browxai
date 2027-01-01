@@ -196,7 +196,7 @@ export async function runDomWalkOnFrame(
         // The page-side `Function` constructor produces an untyped callable;
         // annotate its precise call signature (the PAGE_SCRIPT IIFE returns
         // `DomWalkEntry[]`) so the invocation result is typed, not `any`.
-        // eslint-disable-next-line @typescript-eslint/no-implied-eval
+        // eslint-disable-next-line @typescript-eslint/no-implied-eval -- PAGE_SCRIPT is shared source across CDP, WebDriver execute/sync, and Frame.evaluate
         const run = new Function(
           "attrs",
           "cap",
