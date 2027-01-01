@@ -1,6 +1,7 @@
 // `browxai plugin install | upgrade | sync` against a package whose files changed.
 // The package manager is stubbed: it reports success and leaves the files alone, as
-// pnpm and npm do for a package that is already installed.
+// pnpm and npm do for a package that is already installed. A test that needs it to fetch
+// sets `manager.fetch`.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,9 +11,13 @@ import { runPlugin } from "./cli.js";
 import { legacySha256OfPackage } from "./legacy-pin.js";
 import { PIN_VERSION, sha256OfPackage, type LockFile } from "./lock-store.js";
 
+const manager = vi.hoisted(() => ({ fetch: undefined as (() => unknown) | undefined }));
 vi.mock("./pm-runner.js", async (original) => ({
   ...(await original<typeof import("./pm-runner.js")>()),
-  runPm: () => Promise.resolve(0),
+  runPm: () => {
+    manager.fetch?.();
+    return Promise.resolve(0);
+  },
 }));
 
 const NAME = "plugin-a";
@@ -34,6 +39,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  manager.fetch = undefined;
   vi.restoreAllMocks();
   if (savedWorkspace === undefined) delete process.env.BROWX_WORKSPACE;
   else process.env.BROWX_WORKSPACE = savedWorkspace;
@@ -70,8 +76,8 @@ function installed(source: string): string {
 
 const INTEGRITY = "sha512-QUJDREVGR0g=";
 
-/** The package manager's lockfile, naming the registry tarball of 1.0.0. */
-function writeManagerLock(): void {
+/** The package manager's lockfile, naming the registry tarball of `version`. */
+function writeManagerLock(version = "1.0.0"): void {
   mkdirSync(join(root, "plugins"), { recursive: true });
   writeFileSync(
     join(root, "plugins", "package-lock.json"),
@@ -79,13 +85,26 @@ function writeManagerLock(): void {
       lockfileVersion: 3,
       packages: {
         [`node_modules/${NAME}`]: {
-          version: "1.0.0",
-          resolved: `https://registry.npmjs.org/${NAME}/-/${NAME}-1.0.0.tgz`,
+          version,
+          resolved: `https://registry.npmjs.org/${NAME}/-/${NAME}-${version}.tgz`,
           integrity: INTEGRITY,
         },
       },
     }),
   );
+}
+
+/** Run a verb whose package manager fetches `version` from the registry. */
+async function fetching(version: string, ...args: string[]): Promise<number> {
+  manager.fetch = () => {
+    writePackage(version, `export function register(){ /* ${version} */ }`);
+    writeManagerLock(version);
+  };
+  try {
+    return await runPlugin(args);
+  } finally {
+    manager.fetch = undefined;
+  }
 }
 
 const pin = (): string | undefined =>
@@ -146,9 +165,7 @@ describe("the integrity of a pin whose contents did not change", () => {
     (JSON.parse(readFileSync(join(root, "plugins-lock.json"), "utf8")) as LockFile).entries[NAME];
 
   it("is recorded at the first install and kept by a plain sync", async () => {
-    writePackage("1.0.0", "export function register(){}");
-    writeManagerLock();
-    expect(await runPlugin(["install", NAME])).toBe(0);
+    expect(await fetching("1.0.0", "install", NAME)).toBe(0);
     expect(entry()?.integrity).toBe(INTEGRITY);
     expect(await runPlugin(["sync"])).toBe(0);
     expect(entry()?.integrity).toBe(INTEGRITY);
@@ -157,9 +174,7 @@ describe("the integrity of a pin whose contents did not change", () => {
   it.each([["sync"], ["upgrade"], ["install", NAME], ["install", `${NAME}@1.0.0`]])(
     "stays absent after --accept-changed, then %s %s",
     async (...args) => {
-      writePackage("1.0.0", "export function register(){}");
-      writeManagerLock();
-      expect(await runPlugin(["install", NAME])).toBe(0);
+      expect(await fetching("1.0.0", "install", NAME)).toBe(0);
       const changed = writePackage("1.0.0", "export function register(){ /* audited */ }");
       expect(await runPlugin(["sync", "--accept-changed"])).toBe(0);
       expect(entry()?.integrity).toBeUndefined();
@@ -168,6 +183,60 @@ describe("the integrity of a pin whose contents did not change", () => {
       expect(entry()?.integrity).toBeUndefined();
     },
   );
+});
+
+describe("the integrity of a package the manager did not write", () => {
+  const entry = () =>
+    (JSON.parse(readFileSync(join(root, "plugins-lock.json"), "utf8")) as LockFile).entries[NAME];
+
+  /** Install 1.0.0 from the registry, change a file and accept it. */
+  async function accepted(): Promise<void> {
+    expect(await fetching("1.0.0", "install", NAME)).toBe(0);
+    expect(entry()?.integrity).toBe(INTEGRITY);
+    writePackage("1.0.0", "export function register(){ /* audited */ }");
+    expect(await runPlugin(["sync", "--accept-changed"])).toBe(0);
+    expect(entry()?.integrity).toBeUndefined();
+  }
+
+  it.each([["sync"], ["sync", "--accept-changed"], ["install", NAME]])(
+    "stays absent when the lock was deleted, then %s %s",
+    async (...args) => {
+      await accepted();
+      rmSync(join(root, "plugins-lock.json"));
+      expect(await runPlugin(args.filter((a) => a !== undefined))).toBe(0);
+      expect(entry()?.contentSha256).toBe(sha256OfPackage(pkgRoot));
+      expect(entry()?.integrity).toBeUndefined();
+      expect(stderr).toContain("pinned without its registry integrity");
+    },
+  );
+
+  it.each([["sync"], ["upgrade"], ["install", NAME]])(
+    "stays absent when the version changed and came back, with %s %s",
+    async (...args) => {
+      const run = () => runPlugin(args.filter((a) => a !== undefined));
+      await accepted();
+      for (const version of ["1.0.1", "1.0.0"]) {
+        writePackage(version, "export function register(){ /* audited */ }");
+        expect(await run()).toBe(0);
+        expect(entry()?.version).toBe(version);
+        expect(entry()?.integrity).toBeUndefined();
+      }
+    },
+  );
+
+  it("is recorded when an upgrade fetches a new version", async () => {
+    await accepted();
+    expect(await fetching("1.1.0", "upgrade", NAME)).toBe(0);
+    expect(entry()).toMatchObject({ version: "1.1.0", integrity: INTEGRITY });
+  });
+
+  it("is recorded when sync fetches a package that was gone, with no lock", async () => {
+    await accepted();
+    rmSync(join(root, "plugins-lock.json"));
+    rmSync(pkgRoot, { recursive: true });
+    expect(await fetching("1.0.0", "sync")).toBe(0);
+    expect(entry()?.integrity).toBe(INTEGRITY);
+  });
 });
 
 describe("a pin in the older format", () => {

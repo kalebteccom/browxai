@@ -86,16 +86,16 @@ archs_of() {
 }
 
 # The top-level entitlement keys of one file (optionally for one Mach-O slice),
-# one per line. Empty when it has none. Fails non-zero if raw XML is present but
-# cannot be parsed by plutil.
+# one per line. Empty when it has none. Fails non-zero if codesign cannot read the
+# file, or if raw XML is present but cannot be parsed by plutil.
 entitlement_keys() {
   local f="$1"
   local arch="${2:-}"
   local xml parsed
   if [ -n "$arch" ]; then
-    xml="$(codesign -d --arch="$arch" --entitlements - --xml "$f" 2>/dev/null)" || xml=""
+    xml="$(codesign -d --arch="$arch" --entitlements - --xml "$f" 2>/dev/null)" || return 1
   else
-    xml="$(codesign -d --entitlements - --xml "$f" 2>/dev/null)" || xml=""
+    xml="$(codesign -d --entitlements - --xml "$f" 2>/dev/null)" || return 1
   fi
   [ -n "$xml" ] || return 0
   parsed="$(printf '%s' "$xml" | plutil -p - 2>/dev/null)" || return 1
@@ -208,7 +208,7 @@ else
 fi
 
 step "Signature details"
-details="$(codesign -dv --verbose=4 "$APP" 2>&1)"
+details="$(codesign -dv --verbose=4 "$APP" 2>&1)" || details=""
 printf '%s\n' "$details" | mask | grep -E '^(Identifier|Format|CodeDirectory|Authority|Timestamp|TeamIdentifier|Sealed Resources|Runtime Version)' || true
 printf '%s\n' "$details" | grep -q 'flags=.*runtime' && ok "hardened runtime flag is set" || fail "hardened runtime flag is missing on the app"
 printf '%s\n' "$details" | grep -q '^Timestamp=' && ok "secure timestamp present" || fail "no secure timestamp on the app"
@@ -263,7 +263,7 @@ else
 fi
 
 step "Designated requirement"
-dr="$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p')"
+dr="$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p')" || dr=""
 if [ -z "$dr" ]; then
   fail "could not read the designated requirement"
 else
@@ -296,7 +296,7 @@ while IFS= read -r f; do
   fi
   for arch in $f_archs; do
     if ! keys="$(entitlement_keys "$f" "$arch")"; then
-      fail "$rel ($arch): could not parse entitlements XML"
+      fail "$rel ($arch): could not read the entitlements"
       ent_bad=1
       continue
     fi
@@ -419,7 +419,7 @@ else
   else
     for arch in $dh_archs; do
       if ! dh_ents="$(entitlement_keys "$DH_BIN" "$arch")"; then
-        fail "desktop helper ($arch): could not parse entitlements XML"
+        fail "desktop helper ($arch): could not read the entitlements"
         dh_ent_bad=1
       elif [ -n "$dh_ents" ]; then
         fail "desktop helper ($arch) carries unexpected entitlements: $(printf '%s' "$dh_ents" | tr '\n' ' ')"
@@ -430,7 +430,7 @@ else
   [ "$dh_ent_bad" -eq 0 ] && ok "desktop helper carries no entitlements"
   codesign --verify --strict --verbose=2 "$DH_BIN" >/dev/null 2>&1 && ok "desktop helper binary verifies" || fail "desktop helper binary signature failed"
   codesign --verify --strict --verbose=2 "$DH_APP" >/dev/null 2>&1 && ok "desktop helper bundle verifies" || fail "desktop helper bundle signature failed"
-  dh_dr="$(codesign -d -r- "$DH_APP" 2>&1 | sed -n 's/^designated => //p')"
+  dh_dr="$(codesign -d -r- "$DH_APP" 2>&1 | sed -n 's/^designated => //p')" || dh_dr=""
   if [ -z "$dh_dr" ]; then
     fail "could not read the desktop helper's designated requirement"
   else

@@ -18,11 +18,11 @@ pub mod atspi;
 mod bus;
 pub mod capture;
 pub mod keysym;
+mod portal_slot;
 pub mod proc;
 pub mod wayland;
 pub mod x11;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use browxai_desktop_core::fence::HUMAN_IDLE_ENV;
@@ -35,12 +35,12 @@ use browxai_desktop_protocol::{
     DesktopHello, DesktopHit, DesktopInputTarget, DesktopKeyChord, DesktopMatch,
     DesktopPermissions, DesktopPlatform, DesktopPointerEvent, DesktopQuery, DesktopTree,
     DesktopTreeBudget, DesktopWindow, NativePoint, TextResult, DESKTOP_APP_HIGH_REACH,
-    DESKTOP_PROTOCOL_VERSION, DESKTOP_STOPPED_BY_OPERATOR, LINUX_APP_NO_ACCESSIBILITY,
-    LINUX_APP_NO_X11, LINUX_APP_PORTAL_ERROR, LINUX_APP_UNSUPPORTED_METHOD,
-    LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
+    DESKTOP_PROTOCOL_VERSION, LINUX_APP_NO_ACCESSIBILITY, LINUX_APP_NO_X11,
+    LINUX_APP_UNSUPPORTED_METHOD, LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
 };
 
 use crate::atspi::AtSpiClient;
+use crate::portal_slot::PortalSlot;
 use crate::proc::{check_protected_pid, is_protected_linux_system_surface, os_version};
 use crate::wayland::{
     current_session_mode, LinuxSessionMode, WaylandPortalClient, ZbusPortalTransport,
@@ -51,9 +51,9 @@ pub struct LinuxBackend {
     session_mode: LinuxSessionMode,
     x11: Mutex<Option<X11Client>>,
     atspi: Mutex<Option<AtSpiClient>>,
-    wayland: Mutex<Option<WaylandPortalClient<ZbusPortalTransport>>>,
+    /// Also holds the operator Stop flag, which X11 calls read as well.
+    wayland: PortalSlot<ZbusPortalTransport>,
     human_idle_pause_ms: u64,
-    stopped: AtomicBool,
 }
 
 impl Default for LinuxBackend {
@@ -73,9 +73,8 @@ impl LinuxBackend {
             session_mode,
             x11: Mutex::new(None),
             atspi: Mutex::new(None),
-            wayland: Mutex::new(None),
+            wayland: PortalSlot::new(),
             human_idle_pause_ms,
-            stopped: AtomicBool::new(false),
         }
     }
 
@@ -84,43 +83,14 @@ impl LinuxBackend {
     }
 
     /// Engage the operator Stop flag (G13), refusing further input on this helper.
-    /// Uses `try_lock` so setting Stop never blocks behind an in-flight portal
-    /// consent dialog; callers re-check `stopped` after waiting and close any
-    /// newly created session immediately.
+    /// Never blocks behind an in-flight portal consent dialog. An open portal
+    /// session is closed here, or by the call that is using it when that call ends.
     pub fn set_stopped(&self, stopped: bool) {
-        self.stopped.store(stopped, Ordering::Release);
-        if stopped {
-            if let Ok(mut guard) = self.wayland.try_lock() {
-                if let Some(client) = guard.as_mut() {
-                    client.close();
-                }
-            }
-        }
+        self.wayland.set_stopped(stopped);
     }
 
     fn ensure_not_stopped(&self) -> HelperResult<()> {
-        if self.stopped.load(Ordering::Acquire) {
-            return Err(HelperError::refused(
-                DESKTOP_STOPPED_BY_OPERATOR,
-                "operator stopped desktop helper input; restart the helper to resume.",
-            ));
-        }
-        Ok(())
-    }
-
-    fn close_wayland_if_stopped(&self) -> HelperResult<()> {
-        if self.stopped.load(Ordering::Acquire) {
-            if let Ok(mut guard) = self.wayland.lock() {
-                if let Some(client) = guard.as_mut() {
-                    client.close();
-                }
-            }
-            return Err(HelperError::refused(
-                DESKTOP_STOPPED_BY_OPERATOR,
-                "operator stopped desktop helper input; restart the helper to resume.",
-            ));
-        }
-        Ok(())
+        self.wayland.ensure_not_stopped()
     }
 
     fn is_wayland(&self) -> bool {
@@ -165,17 +135,14 @@ impl LinuxBackend {
         &self,
         f: impl FnOnce(&mut WaylandPortalClient<ZbusPortalTransport>) -> HelperResult<T>,
     ) -> HelperResult<T> {
-        let mut guard = self.wayland.lock().map_err(|_| {
-            HelperError::refused(
-                LINUX_APP_PORTAL_ERROR,
-                "Wayland portal client mutex poisoned; restart the helper.",
-            )
-        })?;
-        if guard.is_none() {
-            let transport = ZbusPortalTransport::connect()?;
-            *guard = Some(WaylandPortalClient::new(transport));
-        }
-        f(guard.as_mut().unwrap())
+        self.wayland.with(ZbusPortalTransport::connect, f)
+    }
+
+    fn with_wayland_input<T>(
+        &self,
+        f: impl FnOnce(&mut WaylandPortalClient<ZbusPortalTransport>) -> HelperResult<T>,
+    ) -> HelperResult<T> {
+        self.wayland.with_input(ZbusPortalTransport::connect, f)
     }
 
     fn windows_for_tree(&self, pid: u32) -> HelperResult<Vec<DesktopWindow>> {
@@ -187,9 +154,8 @@ impl LinuxBackend {
     }
 
     fn ensure_wayland_session(&self) -> HelperResult<bool> {
+        let created = self.with_wayland_input(|w| w.ensure_session())?;
         self.ensure_not_stopped()?;
-        let created = self.with_wayland(|w| w.ensure_session())?;
-        self.close_wayland_if_stopped()?;
         Ok(created)
     }
 
@@ -279,7 +245,7 @@ impl DesktopBackend for LinuxBackend {
             platform: DesktopPlatform::Linux,
             os_version: os_version(),
             permissions: DesktopPermissions::NOT_APPLICABLE,
-            stopped: self.stopped.load(Ordering::Acquire),
+            stopped: self.wayland.is_stopped(),
         })
     }
 
@@ -379,7 +345,7 @@ impl DesktopBackend for LinuxBackend {
                 let hit = self.hit_test(event.at)?;
                 check_hit_test(target, &hit)?;
             }
-            self.with_wayland(|w| w.send_pointer(event))
+            self.with_wayland_input(|w| w.send_pointer(event))
         } else {
             self.with_x11(|x| x.send_pointer(event))
         }
@@ -393,7 +359,7 @@ impl DesktopBackend for LinuxBackend {
                 self.recheck_post_consent_foreground(target)?;
                 self.enforce_not_secure_focus(target)?;
             }
-            self.with_wayland(|w| w.send_keys(chord))
+            self.with_wayland_input(|w| w.send_keys(chord))
         } else {
             self.with_x11(|x| x.send_keys(chord))
         }
@@ -418,7 +384,7 @@ impl DesktopBackend for LinuxBackend {
             }
             self.enforce_not_secure_focus(target)?;
             sent += if self.is_wayland() {
-                self.with_wayland(|w| w.send_text_chunk(chunk))?
+                self.with_wayland_input(|w| w.send_text_chunk(chunk))?
             } else {
                 self.with_x11(|x| x.send_text_chunk(chunk))?
             };
@@ -442,7 +408,7 @@ impl DesktopBackend for LinuxBackend {
                 let hit = self.hit_test(at)?;
                 check_hit_test(target, &hit)?;
             }
-            self.with_wayland(|w| w.send_scroll(at, dx, dy))
+            self.with_wayland_input(|w| w.send_scroll(at, dx, dy))
         } else {
             self.with_x11(|x| x.send_scroll(at, dx, dy))
         }
@@ -470,7 +436,7 @@ impl DesktopBackend for LinuxBackend {
             self.with_atspi(|a| a.verify_wayland_window_for_capture(window_id))?;
             self.ensure_not_stopped()?;
             let res = self.with_wayland(|w| w.capture_window_png());
-            self.close_wayland_if_stopped()?;
+            self.ensure_not_stopped()?;
             res
         } else {
             self.with_x11(|x| x.capture_window(window_id))
@@ -489,7 +455,9 @@ impl DesktopBackend for LinuxBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use browxai_desktop_protocol::DesktopMouseButton;
+    use browxai_desktop_protocol::{
+        DesktopMouseButton, DESKTOP_STOPPED_BY_OPERATOR, LINUX_APP_PORTAL_ERROR,
+    };
 
     #[test]
     fn stopped_flag_refuses_input_and_reports_in_hello() {
@@ -590,7 +558,7 @@ mod tests {
             panic!("poison atspi");
         }));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = backend.wayland.lock().unwrap();
+            let _guard = backend.wayland.client.lock().unwrap();
             panic!("poison wayland");
         }));
 

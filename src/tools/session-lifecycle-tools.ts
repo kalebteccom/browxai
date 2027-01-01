@@ -198,7 +198,7 @@ export function registerSessionLifecycleTools(
           })
           .optional()
           .describe(
-            "Record a HAR from the start of this session (Playwright `tracing.startHar`). The file is written by `stop_har` or when the session closes. It is then rewritten with `Cookie`, `Set-Cookie` and `Authorization` values emptied and registered secrets masked; without the `network-body` capability request bodies are emptied too. A file that cannot be scrubbed is deleted, with a warning. The recording stops itself after 50,000 requests or about 256 MiB recorded (`BROWX_HAR_RECORD_MAX_MB`). Needs the `file-io` capability (off by default). Honoured on `persistent` and `incognito`; ignored on `attached`.",
+            "Record a HAR from the start of this session (Playwright `tracing.startHar`). The file is written by `stop_har` or when the session closes. It is then rewritten with the values of cookie, authorization, API key and token headers emptied and registered secrets masked; without the `network-body` capability request bodies are emptied too. A file that cannot be scrubbed is deleted, with a warning. The recording stops itself after 50,000 requests or about 256 MiB recorded (`BROWX_HAR_RECORD_MAX_MB`). Needs the `file-io` capability (off by default). Honoured on `persistent` and `incognito`; ignored on `attached`.",
           ),
         hars: z
           .array(z.string())

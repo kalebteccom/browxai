@@ -35,7 +35,7 @@ import { installDirDependencies, installedPackageName, localPathSpec } from "./i
 import { inspectLock, type LockFile, readLock, writeLock } from "./lock-store.js";
 import { TRUST_TIERS, type TrustTier } from "./manifest.js";
 import { checkPmTarget, lastPmForInstallDir, type PackageManager, runPm } from "./pm-runner.js";
-import { ACCEPT_CHANGED_FLAG, repin } from "./repin.js";
+import { ACCEPT_CHANGED_FLAG, installedBefore, type InstalledBefore, repin } from "./repin.js";
 import { inferTrustFromInstallIdentity, isVerifiedFirstParty } from "./trust.js";
 
 const VALID_TRUST_TIERS: ReadonlySet<string> = new Set<TrustTier>(TRUST_TIERS);
@@ -107,6 +107,8 @@ async function cmdInstall(
   const spec = file ? file.spec : local;
   process.stderr.write(`browxai plugin: installing "${spec}" into ${paths.installDir}\n`);
   const before = installDirDependencies(paths);
+  const nameInSpec = resolveInstalledName(spec);
+  const onDisk = installedBefore(paths, [file ? file.name : nameInSpec]);
   const code = await runPm(paths, "add", spec);
   if (code !== 0) {
     process.stderr.write(`browxai plugin: install failed (exit ${code})\n`);
@@ -115,7 +117,6 @@ async function cmdInstall(
   // Persist into plugins-lock.json, then plugins.json. The trust tier reads
   // the pinned entry: the recorded spec and the registry integrity.
   const lock = readLock(paths);
-  const nameInSpec = resolveInstalledName(spec);
   const name = file ? file.name : installedPackageName(paths, { spec, nameInSpec, before, lock });
   if (name === null) {
     process.stderr.write(
@@ -129,6 +130,7 @@ async function cmdInstall(
     source: spec,
     acceptChanged,
     activePm: lastPmForInstallDir(paths.installDir),
+    before: onDisk,
   });
   if (held) return 1;
   if (pinned === null) {
@@ -277,7 +279,7 @@ function repinAll(
   lock: LockFile,
   names: readonly string[],
   acceptChanged: boolean,
-  opts: { readonly activePm?: PackageManager; readonly omitIntegrity?: boolean } = {},
+  opts: { readonly activePm?: PackageManager; readonly before: InstalledBefore },
 ): number {
   return names.filter((n) => {
     const prev = Object.hasOwn(lock.entries, n) ? lock.entries[n] : undefined;
@@ -285,7 +287,7 @@ function repinAll(
       source: typeof prev?.source === "string" ? prev.source : n,
       acceptChanged,
       activePm: opts.activePm,
-      omitIntegrity: opts.omitIntegrity,
+      before: opts.before,
     }).held;
   }).length;
 }
@@ -307,6 +309,8 @@ async function cmdUpgrade(name: string | undefined, acceptChanged: boolean): Pro
   const paths = pluginPaths(ws.root);
   if (!lockIsUsable(paths)) return 1;
   process.stderr.write(`browxai plugin: ${name ? `upgrading ${name}` : "upgrading all"}\n`);
+  const pinned = Object.keys(readLock(paths).entries).filter(isSafePackageName);
+  const before = installedBefore(paths, name ? [name] : pinned);
   const code = await runPm(paths, "update", name);
   if (code !== 0) {
     process.stderr.write(`browxai plugin: upgrade failed (exit ${code})\n`);
@@ -317,6 +321,7 @@ async function cmdUpgrade(name: string | undefined, acceptChanged: boolean): Pro
   const targets = name ? [name] : Object.keys(lock.entries).filter(isSafePackageName);
   const held = repinAll(paths, lock, targets, acceptChanged, {
     activePm: lastPmForInstallDir(paths.installDir),
+    before,
   });
   writeLock(paths, lock);
   process.stderr.write(`browxai plugin: ${RESTART_NOTICE}\n`);
@@ -332,26 +337,23 @@ async function cmdSync(acceptChanged: boolean): Promise<number> {
     process.stdout.write("browxai plugin: nothing to sync (no plugins declared)\n");
     return 0;
   }
-  const initialLock = inspectLock(paths);
-  const lockMissingOrUnusable = Boolean(initialLock.problem) || !existsSync(paths.lockFile);
   // With the flag the operator accepts what is installed, so a new lock is written.
   if (!acceptChanged && !lockIsUsable(paths)) return 1;
   process.stderr.write(`browxai plugin: syncing ${declared.length} declared plugin(s)\n`);
   // Run a single bare `install` so the package manager reconciles
   // everything against the install dir's package.json (covers file:
   // entries, whose original spec we don't know).
+  const before = installedBefore(paths, declared);
   const code = await runPm(paths, "install");
   if (code !== 0) {
     process.stderr.write(`browxai plugin: sync install failed (exit ${code})\n`);
     return code;
   }
-  // Refresh lock for everything. When rebuilding from a missing/unusable lock
-  // under --accept-changed, omit registry integrity so stale PM lockfile hashes
-  // cannot silently re-verify locally-modified code.
+  // Refresh lock for everything.
   const lock = readLock(paths);
   const held = repinAll(paths, lock, declared, acceptChanged, {
     activePm: lastPmForInstallDir(paths.installDir),
-    omitIntegrity: acceptChanged && lockMissingOrUnusable,
+    before,
   });
   writeLock(paths, lock);
   if (held > 0) {

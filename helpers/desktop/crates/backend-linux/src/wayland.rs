@@ -1275,10 +1275,11 @@ mod tests {
     use std::cell::RefCell;
 
     use base64::Engine;
-    use browxai_desktop_protocol::DesktopModifier;
+    use browxai_desktop_protocol::{DesktopModifier, DESKTOP_STOPPED_BY_OPERATOR};
 
     use super::*;
     use crate::capture::encode_x11_zpixmap_png;
+    use crate::portal_slot::PortalSlot;
 
     #[derive(Debug, PartialEq)]
     enum Op {
@@ -1401,6 +1402,83 @@ mod tests {
         fn query_idle_ms(&self) -> HelperResult<u64> {
             self.idle_result.borrow().clone()
         }
+    }
+
+    fn session_ops(slot: &PortalSlot<MockPortal>) -> Vec<&'static str> {
+        let guard = slot.client.lock().unwrap();
+        let ops = guard.as_ref().unwrap().transport.ops.borrow();
+        ops.iter()
+            .map(|op| match op {
+                Op::CreateSession(_) => "create",
+                Op::CloseSession(_) => "close",
+                _ => "input",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stop_closes_the_session_of_a_call_in_flight() {
+        let slot = PortalSlot::new();
+        // Stop arrives while the consent call holds the client.
+        let created = slot.with_input(
+            || Ok(MockPortal::default_ok()),
+            |client| {
+                let created = client.ensure_session();
+                slot.set_stopped(true);
+                created
+            },
+        );
+        assert!(created.unwrap());
+        assert_eq!(session_ops(&slot), ["create", "close"]);
+
+        // And while an input call uses a session that was already open.
+        let slot = PortalSlot::new();
+        slot.with_input(|| Ok(MockPortal::default_ok()), |c| c.ensure_session())
+            .unwrap();
+        slot.with_input(
+            || unreachable!("the client is connected"),
+            |client| {
+                slot.set_stopped(true);
+                client.send_text_chunk("a")
+            },
+        )
+        .unwrap();
+        assert_eq!(session_ops(&slot), ["create", "input", "input", "close"]);
+    }
+
+    #[test]
+    fn stop_closes_an_idle_session_and_no_input_opens_another() {
+        let slot = PortalSlot::new();
+        slot.with_input(|| Ok(MockPortal::default_ok()), |c| c.ensure_session())
+            .unwrap();
+        slot.set_stopped(true);
+        assert_eq!(session_ops(&slot), ["create", "close"]);
+        let err = slot
+            .with_input(
+                || unreachable!("the client is connected"),
+                |client| client.send_text_chunk("a"),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, DESKTOP_STOPPED_BY_OPERATOR);
+        assert_eq!(session_ops(&slot), ["create", "close"]);
+    }
+
+    #[test]
+    fn stop_closes_the_session_of_a_client_whose_call_panicked() {
+        let slot = PortalSlot::new();
+        slot.with_input(|| Ok(MockPortal::default_ok()), |c| c.ensure_session())
+            .unwrap();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = slot.client.lock().unwrap();
+            panic!("poison");
+        }));
+        slot.set_stopped(true);
+        let Err(poisoned) = slot.client.lock() else {
+            panic!("the lock is poisoned");
+        };
+        let guard = poisoned.into_inner();
+        let ops = guard.as_ref().unwrap().transport.ops.borrow();
+        assert!(matches!(ops.last(), Some(Op::CloseSession(_))));
     }
 
     #[test]

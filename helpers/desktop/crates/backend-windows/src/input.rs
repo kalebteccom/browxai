@@ -4,10 +4,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use browxai_desktop_core::fence::{parse_human_idle_env, HUMAN_IDLE_ENV};
+use browxai_desktop_core::fence::{check_human_first, parse_human_idle_env, HUMAN_IDLE_ENV};
 use browxai_desktop_core::{HelperError, HelperResult};
 use browxai_desktop_protocol::{
-    DesktopModifier, NativePoint, NativeRect, DESKTOP_APP_HIGH_REACH, DESKTOP_STOPPED_BY_OPERATOR,
+    DesktopModifier, NativePoint, NativeRect, TextResult, DESKTOP_APP_HIGH_REACH,
+    DESKTOP_STOPPED_BY_OPERATOR,
 };
 
 /// Maximum UTF-16 code units sent per `SendInput` text chunk before re-checking
@@ -256,6 +257,69 @@ pub fn split_utf16_chunks(text: &str, max_units: usize) -> Vec<Vec<u16>> {
     chunks
 }
 
+/// What `type_text` asks the desktop. `win32_input` answers with Win32 calls.
+pub trait TypingHost {
+    fn require_not_stopped(&mut self) -> HelperResult<()>;
+    /// Fails unless the focused element is known not to be a password field.
+    fn ensure_focus_not_secure(&mut self) -> HelperResult<()>;
+    fn human_idle_ms(&mut self) -> HelperResult<u64>;
+    fn last_input_tick(&mut self) -> HelperResult<Option<u32>>;
+    /// True when the target window has the focus.
+    fn target_has_focus(&mut self) -> bool;
+    /// Types `units`. Returns how many went out, and the error when not all did.
+    fn send_units(&mut self, units: &[u16]) -> (usize, HelperResult<()>);
+}
+
+/// Type `text` in chunks of at most `MAX_TEXT_CHUNK_UTF16` code units (RFC 0016
+/// section 5.2). Every refusal carries how many code units were typed before it.
+pub fn type_text(
+    host: &mut impl TypingHost,
+    text: &str,
+    pause_ms: u64,
+) -> HelperResult<TextResult> {
+    let mut sent = 0usize;
+    let mut own_tick: Option<u32> = None;
+    for (index, chunk) in split_utf16_chunks(text, MAX_TEXT_CHUNK_UTF16)
+        .iter()
+        .enumerate()
+    {
+        check_before_chunk(host, index == 0, own_tick, pause_ms, sent)
+            .map_err(|e| e.with_sent(sent))?;
+        let (typed, outcome) = host.send_units(chunk);
+        sent += typed;
+        outcome.map_err(|e| e.with_sent(sent))?;
+        own_tick = host.last_input_tick().map_err(|e| e.with_sent(sent))?;
+    }
+    Ok(TextResult { sent })
+}
+
+/// The checks before one chunk. The password field check asks another process and
+/// can take long, so it goes first: a Stop, a keystroke of the person or a focus
+/// change during it is seen by the checks that follow.
+fn check_before_chunk(
+    host: &mut impl TypingHost,
+    first: bool,
+    own_tick: Option<u32>,
+    pause_ms: u64,
+    sent: usize,
+) -> HelperResult<()> {
+    host.ensure_focus_not_secure()?;
+    host.require_not_stopped()?;
+    if first {
+        check_human_first(host.human_idle_ms()?, pause_ms)?;
+    } else if pause_ms > 0 {
+        // Typing moved the tick itself, so any other value is the person's input.
+        let tick = host.last_input_tick()?;
+        if tick.is_none() || tick != own_tick {
+            return Err(HelperError::human_active(host.human_idle_ms()?, pause_ms));
+        }
+    }
+    if !host.target_has_focus() {
+        return Err(HelperError::focus_moved(sent));
+    }
+    Ok(())
+}
+
 /// Map a `DesktopModifier` to its standard Win32 virtual-key code (`VK_*`).
 pub fn modifier_vk(modifier: DesktopModifier) -> u16 {
     match modifier {
@@ -377,7 +441,9 @@ pub fn scroll_wheel_delta(delta_px: f64, invert: bool) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use browxai_desktop_protocol::DESKTOP_SECURE_FIELD;
+    use browxai_desktop_protocol::{
+        DESKTOP_FOCUS_MOVED, DESKTOP_HUMAN_ACTIVE, DESKTOP_SECURE_FIELD,
+    };
 
     use super::*;
 
@@ -457,6 +523,98 @@ mod tests {
         assert_eq!(chunks[1].len(), 3);
         assert_eq!(String::from_utf16(&chunks[0]).unwrap(), "a".repeat(31));
         assert_eq!(String::from_utf16(&chunks[1]).unwrap(), "🚀z");
+    }
+
+    /// A desktop where one thing happens during the password field check of the
+    /// second chunk, or the second chunk is cut short.
+    #[derive(Default)]
+    struct FakeDesktop {
+        during_check: Option<fn(&mut FakeDesktop)>,
+        secure: bool,
+        stopped: bool,
+        focus_lost: bool,
+        tick: u32,
+        cut_to: Option<usize>,
+        checks: usize,
+        typed: Vec<u16>,
+    }
+
+    impl TypingHost for FakeDesktop {
+        fn require_not_stopped(&mut self) -> HelperResult<()> {
+            check_not_stopped(self.stopped)
+        }
+        fn ensure_focus_not_secure(&mut self) -> HelperResult<()> {
+            self.checks += 1;
+            if self.checks == 2 {
+                if let Some(event) = self.during_check {
+                    event(self);
+                }
+            }
+            check_not_password_field(Ok(self.secure))
+        }
+        fn human_idle_ms(&mut self) -> HelperResult<u64> {
+            Ok(5_000)
+        }
+        fn last_input_tick(&mut self) -> HelperResult<Option<u32>> {
+            Ok(Some(self.tick))
+        }
+        fn target_has_focus(&mut self) -> bool {
+            !self.focus_lost
+        }
+        fn send_units(&mut self, units: &[u16]) -> (usize, HelperResult<()>) {
+            self.tick += 1;
+            let cut = self.cut_to.filter(|_| !self.typed.is_empty());
+            let count = cut.unwrap_or(units.len());
+            self.typed.extend(&units[..count]);
+            let outcome = match cut {
+                Some(_) => Err(HelperError::refused("desktop-action-failed", "cut short.")),
+                None => Ok(()),
+            };
+            (count, outcome)
+        }
+    }
+
+    fn refusal_of(mut desktop: FakeDesktop) -> (String, u64, usize) {
+        let err = type_text(&mut desktop, &"a".repeat(70), 1500).unwrap_err();
+        let sent = err.extra.as_ref().unwrap()["sent"].as_u64().unwrap();
+        (err.code, sent, desktop.typed.len())
+    }
+
+    #[test]
+    fn typing_sends_every_chunk_when_nothing_happens() {
+        let mut desktop = FakeDesktop::default();
+        let text = "a".repeat(70);
+        assert_eq!(type_text(&mut desktop, &text, 1500).unwrap().sent, 70);
+        assert_eq!(String::from_utf16(&desktop.typed).unwrap(), text);
+    }
+
+    #[test]
+    fn typing_stops_on_what_happens_during_the_password_check() {
+        let cases: [(fn(&mut FakeDesktop), &str); 4] = [
+            (|d| d.stopped = true, DESKTOP_STOPPED_BY_OPERATOR),
+            (|d| d.tick += 1, DESKTOP_HUMAN_ACTIVE),
+            (|d| d.focus_lost = true, DESKTOP_FOCUS_MOVED),
+            (|d| d.secure = true, DESKTOP_SECURE_FIELD),
+        ];
+        for (event, code) in cases {
+            let desktop = FakeDesktop {
+                during_check: Some(event),
+                ..FakeDesktop::default()
+            };
+            assert_eq!(refusal_of(desktop), (code.to_string(), 32, 32));
+        }
+    }
+
+    #[test]
+    fn typing_counts_the_part_of_a_chunk_that_went_out() {
+        let desktop = FakeDesktop {
+            cut_to: Some(5),
+            ..FakeDesktop::default()
+        };
+        assert_eq!(
+            refusal_of(desktop),
+            ("desktop-action-failed".to_string(), 37, 37)
+        );
     }
 
     #[test]

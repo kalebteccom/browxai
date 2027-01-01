@@ -66,7 +66,7 @@ func mcpLauncherRefusal(_ launcher: McpLauncher) -> String? {
     switch launcher {
     case .ready: return nil
     case .notPackaged: return "This build has no packaged launcher to connect. Use the manual setup below."
-    case .notInstalled: return "Move Browxai to your Applications folder and open it from there, then try again."
+    case .notInstalled: return "Move Browxai to the Applications folder and open it from there, then try again."
     case .untrustedFolder:
         return "This copy of Browxai belongs to another user or is in a folder others can change. Put your own copy in the Applications folder inside your home folder and open it from there, then try again."
     }

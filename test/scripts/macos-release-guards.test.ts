@@ -1,9 +1,12 @@
 // Pins two properties of the macOS release build that no CI lane compiles: the
 // bundled Node is checked against the committed digest, and the desktop helper
-// that ships has no unsigned-peer override. It reads the sources as text.
+// that ships has no unsigned-peer override. It reads the sources as text. The entitlement
+// reader of verify-app.sh runs against a stub `codesign`.
 
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -132,5 +135,44 @@ describe("scripts/macos release hardening guards", () => {
     expect(makeCask).toContain('shasum -a 256 -- "$zip"');
     expect(makeCask).toContain("awk 'END { print NR }' <\"$zip.sha256\"");
     expect(makeCask).toContain('head -n 1 <"$zip.sha256"');
+  });
+});
+
+describe.skipIf(process.platform === "win32")("scripts/macos/verify-app.sh entitlements", () => {
+  const script = read("scripts/macos/verify-app.sh");
+  const reader = /^entitlement_keys\(\) \{\n[\s\S]*?^\}$/m.exec(script)?.[0];
+
+  /** Run the reader with a `codesign` that has this body. */
+  function keysWith(codesign: string, ...args: string[]): { status: number; out: string } {
+    const dir = mkdtempSync(join(tmpdir(), "browxai-verify-app-"));
+    try {
+      const stubs = { codesign, plutil: `printf '{\n  "a.key" => true\n}\n'` };
+      for (const [name, body] of Object.entries(stubs)) {
+        writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
+        chmodSync(join(dir, name), 0o755);
+      }
+      const out = execFileSync(
+        "bash",
+        ["-c", `set -uo pipefail\n${reader}\nentitlement_keys "$@"; echo "rc=$?"`, "sh", ...args],
+        {
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}` },
+        },
+      );
+      const status = Number(/rc=(\d+)\n$/.exec(out)?.[1]);
+      return { status, out: out.replace(/rc=\d+\n$/, "") };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it.each([[["app"]], [["app", "arm64"]]])("fails when codesign cannot read %j", (args) => {
+    expect(keysWith("exit 1", ...args).status).not.toBe(0);
+    expect(keysWith("echo '<plist/>'; exit 1", ...args).status).not.toBe(0);
+  });
+
+  it("lists the keys, and nothing for a file that has none", () => {
+    expect(keysWith("exit 0", "app")).toEqual({ status: 0, out: "" });
+    expect(keysWith("echo '<plist/>'", "app", "arm64")).toEqual({ status: 0, out: "a.key\n" });
   });
 });

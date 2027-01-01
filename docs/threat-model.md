@@ -1265,7 +1265,7 @@ The `BROWX_*_MAX_MB` limits are env-only whole MiB, read by the server, and
 `set_config` cannot change them. A value over its maximum is cut to it: the
 heap, trace and HAR maxima keep each capture below V8's longest string (about
 512 MiB), which the join, the trace write and the HAR scrub need. The HAR scrub fails closed: a HAR that is too
-large to parse still holds `Cookie`, `Set-Cookie` and `Authorization` values,
+large to parse still holds the values of its credential headers,
 so browxai deletes it and the agent loses that file.
 
 Residuals. The download limit is checked once the browser has finished the file,
@@ -1524,7 +1524,12 @@ and what the operator is told. They do not contain a plugin that runs.
   tier. Removing the plugin and installing it again replaces its files with the
   registry's. Accepting changed contents with `--accept-changed` drops the integrity,
   and a later `sync`, `upgrade` or `install` of the same contents does not bring it
-  back. A lock file that exists and cannot be read as version 1 stops every plugin
+  back. An integrity is recorded only when the package manager wrote the files in
+  that run, so a deleted lock or a version edited by hand does not bring it back
+  either. browxai 0.37.0 and older kept the integrity of contents accepted with
+  `--accept-changed`. Their lock does not say which those were, so such a plugin
+  keeps its `kalebtec` tier after an upgrade until it is removed and installed
+  again. A lock file that exists and cannot be read as version 1 stops every plugin
   from loading. Pinned by
   `src/plugin/runtime.test.ts`, `src/plugin/content-pin.test.ts` and
   `src/plugin/repin.test.ts`.
@@ -2037,7 +2042,8 @@ written by Playwright with the default umask. Windows has no POSIX mode bits, an
 writes there are unchanged. `set_config` also refuses an origin or confirm hook
 the next start could not parse. A `config.json` browxai cannot
 parse fails the server start, so corrupting the file cannot drop saved
-restrictions.
+restrictions. So does one owned by anyone but this user, root or the owner of
+the workspace folder. `set_config` writes only a file this user owns.
 
 **Saved logins can be encrypted at rest.** File modes keep other local users out,
 not a backup, a synced folder, a stolen disk or a support bundle. When the

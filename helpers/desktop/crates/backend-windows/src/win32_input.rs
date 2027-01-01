@@ -46,8 +46,8 @@ use crate::identity::{display_name_from_path, format_hwnd, parse_hwnd};
 use crate::input::{
     check_not_password_field, configured_human_idle_ms, is_denied_launch_binary,
     is_denied_system_surface, modifier_vk, normalize_canonical_windows_path, parse_launch_target,
-    point_in_rect, require_not_stopped, scroll_wheel_delta, split_utf16_chunks, to_sendinput_abs,
-    virtual_key_for, LaunchTarget, MAX_TEXT_CHUNK_UTF16,
+    point_in_rect, require_not_stopped, scroll_wheel_delta, to_sendinput_abs, type_text,
+    virtual_key_for, LaunchTarget, TypingHost,
 };
 use crate::win32::{
     app_identity_for_pid, collect_top_level_hwnds, ensure_not_elevated, human_idle_ms,
@@ -406,20 +406,28 @@ pub fn perform_set_value(path: &DesktopElementPath, text: &str) -> HelperResult<
     }
 }
 
-fn send_inputs(inputs: &[INPUT]) -> HelperResult<()> {
+/// Hands `inputs` to `SendInput` and returns how many it took.
+fn dispatch_inputs(inputs: &[INPUT]) -> usize {
     if inputs.is_empty() {
-        return Ok(());
+        return 0;
     }
     // SAFETY: `inputs` is a valid contiguous slice of Win32 `INPUT` structs.
-    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
-    if sent as usize != inputs.len() {
-        return Err(HelperError::refused(
-            DESKTOP_ACTION_FAILED,
-            format!(
-                "SendInput dispatched {sent} of {} events (possible UIPI or desktop lock block).",
-                inputs.len()
-            ),
-        ));
+    unsafe { SendInput(inputs, size_of::<INPUT>() as i32) as usize }
+}
+
+fn incomplete_dispatch(sent: usize, total: usize) -> HelperError {
+    HelperError::refused(
+        DESKTOP_ACTION_FAILED,
+        format!(
+            "SendInput dispatched {sent} of {total} events (possible UIPI or desktop lock block)."
+        ),
+    )
+}
+
+fn send_inputs(inputs: &[INPUT]) -> HelperResult<()> {
+    let sent = dispatch_inputs(inputs);
+    if sent != inputs.len() {
+        return Err(incomplete_dispatch(sent, inputs.len()));
     }
     Ok(())
 }
@@ -618,45 +626,63 @@ pub fn perform_text(target: &DesktopInputTarget, text: &str) -> HelperResult<Tex
     let uia = create_uia()?;
     ensure_focused_not_password(&uia)?;
 
-    let chunks = split_utf16_chunks(text, MAX_TEXT_CHUNK_UTF16);
-    let pause_ms = configured_human_idle_ms();
-    let mut sent = 0usize;
-    let mut last_synthetic_tick: Option<u32> = None;
+    type_text(
+        &mut Win32Typing { target, uia: &uia },
+        text,
+        configured_human_idle_ms(),
+    )
+}
 
-    for (chunk_idx, chunk) in chunks.into_iter().enumerate() {
-        require_not_stopped()?;
-        if chunk_idx == 0 {
-            check_human_first(human_idle_ms()?, pause_ms)?;
-        } else if pause_ms > 0 {
-            let current_tick = last_input_tick()?;
-            if current_tick.is_none() || current_tick != last_synthetic_tick {
-                return Err(HelperError::human_active(human_idle_ms()?, pause_ms));
-            }
-        }
-        ensure_focused_not_password(&uia)?;
+struct Win32Typing<'a> {
+    target: &'a DesktopInputTarget,
+    uia: &'a IUIAutomation,
+}
 
-        // Re-check foreground HWND before EVERY <=32 UTF-16 chunk (RFC 0016 §5.2).
+impl TypingHost for Win32Typing<'_> {
+    fn require_not_stopped(&mut self) -> HelperResult<()> {
+        require_not_stopped()
+    }
+
+    fn ensure_focus_not_secure(&mut self) -> HelperResult<()> {
+        ensure_focused_not_password(self.uia)
+    }
+
+    fn human_idle_ms(&mut self) -> HelperResult<u64> {
+        human_idle_ms()
+    }
+
+    fn last_input_tick(&mut self) -> HelperResult<Option<u32>> {
+        last_input_tick()
+    }
+
+    fn target_has_focus(&mut self) -> bool {
+        // SAFETY: queries current foreground top-level HWND.
         let fg_hwnd = unsafe { GetForegroundWindow() };
-        let fg_pid = if fg_hwnd.0.is_null() {
-            0
-        } else {
-            window_pid(fg_hwnd)
-        };
-        if fg_pid != target.pid || format_hwnd(fg_hwnd.0 as usize) != target.window_id {
-            return Err(HelperError::focus_moved(sent));
-        }
+        !fg_hwnd.0.is_null()
+            && window_pid(fg_hwnd) == self.target.pid
+            && format_hwnd(fg_hwnd.0 as usize) == self.target.window_id
+    }
 
-        let mut inputs = Vec::with_capacity(chunk.len() * 2);
-        for unit in &chunk {
+    fn send_units(&mut self, units: &[u16]) -> (usize, HelperResult<()>) {
+        let mut inputs = Vec::with_capacity(units.len() * 2);
+        for unit in units {
             inputs.push(key_unicode_input(*unit, false));
             inputs.push(key_unicode_input(*unit, true));
         }
-        send_inputs(&inputs)?;
-        last_synthetic_tick = last_input_tick()?;
-        sent += chunk.len();
+        let dispatched = dispatch_inputs(&inputs);
+        if dispatched == inputs.len() {
+            return (units.len(), Ok(()));
+        }
+        if dispatched % 2 == 1 {
+            let release = [key_unicode_input(units[dispatched / 2], true)];
+            // SAFETY: best-effort key-up for the unit whose key-down went out alone.
+            let _ = unsafe { SendInput(&release, size_of::<INPUT>() as i32) };
+        }
+        (
+            dispatched.div_ceil(2),
+            Err(incomplete_dispatch(dispatched, inputs.len())),
+        )
     }
-
-    Ok(TextResult { sent })
 }
 
 /// A new process of an app that was already running hands off to that instance,

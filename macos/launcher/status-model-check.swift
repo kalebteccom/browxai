@@ -1564,7 +1564,7 @@ enum StatusModelCheck {
         chmod(realMcpHome + "/Fake.app", 0o755)
         let argvBefore = (try? String(contentsOfFile: realMcpHome + "/argv.txt", encoding: .utf8)) ?? ""
         let outsideMsg = performMcpOperation(client: .claudeCode, operation: .add, confirmed: McpPlannedRun(tool: ClientTool(path: "/x", directory: "/"), steps: []), appContents: appContents, home: realMcpHome)
-        check(outsideMsg.contains("Applications folder"), "e2e: app outside Applications refused, got \(outsideMsg)")
+        check(outsideMsg.contains("to the Applications folder"), "e2e: app outside Applications refused, got \(outsideMsg)")
         // What runs is what the alert named, or nothing.
         let otherTool = McpPlannedRun(
             tool: ClientTool(path: "/opt/homebrew/bin/claude", directory: "/opt/homebrew/bin"),

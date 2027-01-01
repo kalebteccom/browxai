@@ -1,6 +1,6 @@
 // test/keystone/shards.json assigns each keystone file to one CI shard by its
 // measured time (scripts/keystone-shard.mjs). A file the map does not name still
-// runs through the sha1 fallback, so a stale map costs balance, never coverage.
+// runs through the sha256 fallback, so a stale map costs balance, never coverage.
 // This file fails when the map names a file that is gone or names a file twice,
 // when the lists are not the assignment of the times kept beside them, and when
 // the shard count differs from the keystone-N steps in .woodpecker/browser.yml,

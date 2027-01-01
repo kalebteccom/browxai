@@ -356,10 +356,11 @@ export class SecretRegistry {
 
   /** Convenience: mask the string fields of an object/array, at any depth.
    *  Object keys are masked like strings. A number is replaced by the string
-   *  `"<NAME>"` when its decimal digits contain a registered value of at least
-   *  `DIGIT_VALUE_MIN_LENGTH` characters made only of digits; shorter values
-   *  would match ordinary counts and sizes. Other leaves pass through. Returns
-   *  a new object — the input is not mutated.
+   *  `"<NAME>"` when its decimal digits contain a registered value made only of
+   *  digits, or when it equals a registered value read as a number (12345 for
+   *  `012345`). Both need a value of at least `DIGIT_VALUE_MIN_LENGTH` digits;
+   *  shorter ones would match ordinary counts and sizes. Other leaves pass
+   *  through. Returns a new object — the input is not mutated.
    *
    *  There is no depth cap, and there must not be one. A cap here is not a
    *  safety bound, it is a leak: the previous `depth > 8` guard returned the
@@ -510,27 +511,31 @@ export class SecretRegistry {
     return out;
   }
 
-  /** `applyMaskDeep`'s number/bigint rule: only an all-digit registered value
-   *  of at least `DIGIT_VALUE_MIN_LENGTH` characters is looked for in the
-   *  decimal form. */
-  private maskDigits(digits: string): Pick<SecretEntry, "name" | "value"> | undefined {
+  /** `applyMaskDeep`'s number/bigint rule: an all-digit registered value of at
+   *  least `DIGIT_VALUE_MIN_LENGTH` characters is looked for in the decimal
+   *  form. */
+  private maskDigits(digits: string): string | undefined {
     let hit: Pick<SecretEntry, "name" | "value"> | undefined;
     for (const entry of this.maskedValues()) {
       const { value } = entry;
       if (value.length < DIGIT_VALUE_MIN_LENGTH || !/^[0-9]+$/.test(value)) continue;
       if (digits.includes(value) && (!hit || value.length > hit.value.length)) hit = entry;
     }
-    return hit;
+    return hit?.name;
   }
 
   private maskDeepNumber(v: number): unknown {
-    const hit = this.maskDigits(String(v));
-    return hit ? `<${hit.name}>` : v;
+    const name =
+      this.maskDigits(String(v)) ??
+      this.numericValues().find((n) => n.long && n.number === v)?.name;
+    return name === undefined ? v : `<${name}>`;
   }
 
   private maskBigInt(v: bigint): unknown {
-    const hit = this.maskDigits(v.toString());
-    return hit ? `<${hit.name}>` : v;
+    const name =
+      this.maskDigits(v.toString()) ??
+      this.numericValues().find((n) => n.long && n.integer === v)?.name;
+    return name === undefined ? v : `<${name}>`;
   }
 
   /** Best-effort detection: does `text` contain any registered real-value?
@@ -563,8 +568,7 @@ export class SecretRegistry {
   }
 }
 
-/** Shortest all-digit registered value `applyMaskDeep` looks for inside a
- *  number. */
+/** Fewest digits of a registered value `applyMaskDeep` looks for in a number. */
 const DIGIT_VALUE_MIN_LENGTH = 6;
 
 /** Above this length, only the raw literal form is registered so a huge secret
@@ -575,6 +579,10 @@ const MAX_ENCODED_EXPAND_LEN = 64 * 1024;
 interface NumericValue {
   name: string;
   number: number;
+  /** The value as an exact integer, when it is written as one. */
+  integer?: bigint;
+  /** True with at least `DIGIT_VALUE_MIN_LENGTH` digits, leading zeros included. */
+  long: boolean;
   /** How a JSON document can write `number` without an exponent. */
   spellings: string[];
 }
@@ -594,7 +602,13 @@ function readAsNumber(value: string): Omit<NumericValue, "name"> | undefined {
   if (!TYPED_NUMBER.test(plain)) return undefined;
   const digits = plain.replaceAll(",", "");
   const number = Number(digits);
-  return Number.isFinite(number) ? { number, spellings: [String(number), digits] } : undefined;
+  if (!Number.isFinite(number)) return undefined;
+  return {
+    number,
+    ...(/^[+-]?\d+$/.test(digits) ? { integer: BigInt(digits) } : {}),
+    long: digits.replace(/e.*$/i, "").replace(/\D/g, "").length >= DIGIT_VALUE_MIN_LENGTH,
+    spellings: [String(number), digits],
+  };
 }
 
 /** One string the mask replaces with `<name>`. */
