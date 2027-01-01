@@ -12,9 +12,10 @@
  *  enough to turn up by chance in unrelated text. */
 export const ENCODED_FORM_MIN_LENGTH = 6;
 
-/** The most forms one value is masked in: 7 base forms, 8 JSON-escaped and
- *  10 HTML-escaped. The base forms come first, so the cap never drops one. */
-export const MAX_FORMS_PER_SECRET = 25;
+/** The most forms one value is masked in: 9 base forms (including lowercase
+ *  percent-encoded variants), 8 JSON-escaped and 10 HTML-escaped. The base
+ *  forms come first, so the cap never drops one. */
+export const MAX_FORMS_PER_SECRET = 27;
 
 /** Every form `value` is masked in. A value under `ENCODED_FORM_MIN_LENGTH`
  *  has one form, itself. Duplicates collapse, so a value made of letters and
@@ -34,18 +35,24 @@ function collapsedForm(value: string): string | undefined {
   return collapsed !== value && collapsed.length >= ENCODED_FORM_MIN_LENGTH ? collapsed : undefined;
 }
 
+function lowerPercentEncoding(s: string): string {
+  return s.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+}
+
 /** The value, its percent-encoded and base64 forms, and its collapsed form. */
 function baseForms(value: string): string[] {
   const bytes = Buffer.from(value, "utf8");
   const base64 = bytes.toString("base64");
-  const forms = [
-    value,
-    encodeURIComponent(value),
-    // application/x-www-form-urlencoded, as URLSearchParams and HTML forms write it.
-    new URLSearchParams([["", value]]).toString().slice(1),
-    base64,
-    bytes.toString("base64url"),
-  ];
+  const pct = encodeURIComponent(value);
+  const pctLower = lowerPercentEncoding(pct);
+  // application/x-www-form-urlencoded, as URLSearchParams and HTML forms write it.
+  const form = new URLSearchParams([["", value]]).toString().slice(1);
+  const formLower = lowerPercentEncoding(form);
+  const forms = [value, pct];
+  if (pctLower !== pct) forms.push(pctLower);
+  forms.push(form);
+  if (formLower !== form) forms.push(formLower);
+  forms.push(base64, bytes.toString("base64url"));
   // Unpadded base64 too, so a value whose padding was stripped is caught.
   if (base64.endsWith("=")) forms.push(base64.replace(/=+$/, ""));
   const collapsed = collapsedForm(value);

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   chmodSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -138,10 +139,52 @@ describe("editConfigFile", () => {
     expect(e.reason).toBe("it is not a regular file");
   });
 
+  it.runIf(posix)("refuses a hardlinked config file", () => {
+    const other = join(dir, "hardlink.json");
+    writeFileSync(file, "{}");
+    linkSync(file, other);
+    const e = refusal(() => editConfigFile(file, anyShape, () => undefined));
+    expect(e.refusal).toBe("not-regular");
+    expect(e.reason).toBe("it has multiple hard links");
+    expect(readFileSync(other, "utf8")).toBe("{}");
+  });
+
   it("refuses a file over the size cap", () => {
     writeFileSync(file, Buffer.alloc(MAX_CONFIG_FILE_BYTES + 1, 0x20));
     const e = refusal(() => editConfigFile(file, anyShape, () => undefined));
     expect(e.reason).toMatch(/larger than/);
+  });
+
+  it("refuses an edit whose serialized JSON exceeds MAX_CONFIG_FILE_BYTES", () => {
+    writeFileSync(file, "{}");
+    const e = refusal(() =>
+      editConfigFile(file, objectShape, (f) => {
+        f.blob = "x".repeat(MAX_CONFIG_FILE_BYTES);
+      }),
+    );
+    expect(e.refusal).toBe("too-large");
+    expect(e.reason).toMatch(/larger than/);
+    expect(readFileSync(file, "utf8")).toBe("{}");
+    expect(readdirSync(dir)).toEqual(["config.json"]);
+  });
+
+  it("uses a 32-hex-character (16-byte) temp suffix", () => {
+    let tmpName = "";
+    writeFileSync(file, "{}");
+    editConfigFile(
+      file,
+      objectShape,
+      (f) => {
+        f.ok = true;
+      },
+      {
+        rename: (from, to) => {
+          tmpName = from;
+          renameSync(from, to);
+        },
+      },
+    );
+    expect(tmpName).toMatch(/\.config\.json\.browxai-tmp-[0-9a-f]{32}$/);
   });
 
   it("applies the edit again when the file changes between the read and the rename", () => {

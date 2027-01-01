@@ -17,6 +17,9 @@ export const AWAIT_HUMAN_SECRETS_REQUIRED =
   "and masked as a secret, and without it the typed text would land in the transcript. Add " +
   "`secrets` to BROWX_CAPABILITIES, then restart.";
 
+const SECRET_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
+const MAX_SECRET_NAME_LEN = 64;
+
 /** Why a call's secret arguments are refused before anyone is asked, or null. */
 export function secretArgError(
   kind: string,
@@ -28,6 +31,15 @@ export function secretArgError(
   }
   if (secret && kind !== "input") {
     return `await_human: \`secret\` applies only to \`kind: "input"\`, not "${kind}".`;
+  }
+  if (
+    secret &&
+    secretName !== undefined &&
+    (secretName.length === 0 ||
+      secretName.length > MAX_SECRET_NAME_LEN ||
+      !SECRET_NAME_RE.test(secretName))
+  ) {
+    return "await_human: `secretName` must match /^[A-Z][A-Z0-9_]*$/ and be at most 64 characters.";
   }
   return null;
 }

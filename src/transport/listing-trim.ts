@@ -34,13 +34,15 @@ const DRAFT_07 = "http://json-schema.org/draft-07/schema#";
 const DIALECT_SENSITIVE_KEYS = ["definitions", "$ref", "additionalItems", "dependencies"];
 
 /** True when the schema (at any depth) uses a keyword that reads differently in 2020-12. */
-function isDialectSensitive(node: unknown): boolean {
-  if (Array.isArray(node)) return node.some(isDialectSensitive);
+function isDialectSensitive(node: unknown, seen = new WeakSet<object>()): boolean {
   if (node === null || typeof node !== "object") return false;
+  if (seen.has(node)) return false;
+  seen.add(node);
+  if (Array.isArray(node)) return node.some((item) => isDialectSensitive(item, seen));
   const obj = node as Record<string, unknown>;
-  if (DIALECT_SENSITIVE_KEYS.some((k) => k in obj)) return true;
-  if (Array.isArray(obj.items)) return true;
-  return Object.values(obj).some(isDialectSensitive);
+  if (DIALECT_SENSITIVE_KEYS.some((k) => Object.hasOwn(obj, k))) return true;
+  if (Object.hasOwn(obj, "items") && Array.isArray(obj.items)) return true;
+  return Object.values(obj).some((value) => isDialectSensitive(value, seen));
 }
 
 /** Decides whether a tool entry appears in the listing. */
@@ -54,6 +56,12 @@ export interface ToolListingTrimOptions {
   readonly stripMeta?: boolean;
 }
 
+const MAX_PENDING_LISTING_IDS = 1_024;
+
+function isRequestId(id: unknown): id is RequestId {
+  return typeof id === "string" || typeof id === "number";
+}
+
 function toolName(tool: unknown): string | undefined {
   if (tool === null || typeof tool !== "object") return undefined;
   const name = (tool as { name?: unknown }).name;
@@ -61,19 +69,23 @@ function toolName(tool: unknown): string | undefined {
 }
 
 function trimTool(tool: unknown): unknown {
-  if (tool === null || typeof tool !== "object") return tool;
+  if (tool === null || typeof tool !== "object" || Array.isArray(tool)) return tool;
   const { execution, inputSchema, ...rest } = tool as Record<string, unknown>;
   const out: Record<string, unknown> = { ...rest };
   const forbidden =
     execution !== null &&
     typeof execution === "object" &&
+    !Array.isArray(execution) &&
     Object.keys(execution).length === 1 &&
+    Object.hasOwn(execution, "taskSupport") &&
     (execution as { taskSupport?: unknown }).taskSupport === "forbidden";
   if (execution !== undefined && !forbidden) out.execution = execution;
   if (inputSchema !== undefined) {
     if (
       inputSchema !== null &&
       typeof inputSchema === "object" &&
+      !Array.isArray(inputSchema) &&
+      Object.hasOwn(inputSchema, "$schema") &&
       (inputSchema as { $schema?: unknown }).$schema === DRAFT_07 &&
       !isDialectSensitive(inputSchema)
     ) {
@@ -123,16 +135,37 @@ export class ListingTrimTransport implements Transport {
     private readonly _opts?: ToolListingTrimOptions,
   ) {
     _inner.onmessage = (message, extra) => {
-      if ("method" in message && message.method === "tools/list" && "id" in message) {
-        this._listingIds.add(message.id);
+      if (message !== null && typeof message === "object" && "method" in message) {
+        if (message.method === "notifications/cancelled") {
+          const cancelledId = (message.params as { requestId?: unknown } | undefined)?.requestId;
+          if (isRequestId(cancelledId)) this._listingIds.delete(cancelledId);
+        } else if ("id" in message && isRequestId(message.id)) {
+          if (message.method === "tools/list") {
+            this._trackListingId(message.id);
+          } else {
+            this._listingIds.delete(message.id);
+          }
+        }
       }
       this.onmessage?.(message, extra);
     };
-    _inner.onclose = () => this.onclose?.();
+    _inner.onclose = () => {
+      this._listingIds.clear();
+      this.onclose?.();
+    };
     _inner.onerror = (error) => this.onerror?.(error);
     if (_inner.setProtocolVersion) {
       this.setProtocolVersion = (version) => _inner.setProtocolVersion?.(version);
     }
+  }
+
+  private _trackListingId(id: RequestId): void {
+    this._listingIds.delete(id);
+    if (this._listingIds.size >= MAX_PENDING_LISTING_IDS) {
+      const oldest = this._listingIds.values().next();
+      if (!oldest.done) this._listingIds.delete(oldest.value);
+    }
+    this._listingIds.add(id);
   }
 
   get sessionId(): string | undefined {
@@ -149,7 +182,14 @@ export class ListingTrimTransport implements Transport {
   }
 
   public send(message: JSONRPCMessage, options?: TransportSendOptions): Promise<void> {
-    if ("id" in message && message.id !== undefined && this._listingIds.delete(message.id)) {
+    if (
+      message !== null &&
+      typeof message === "object" &&
+      !("method" in message) &&
+      "id" in message &&
+      isRequestId(message.id) &&
+      this._listingIds.delete(message.id)
+    ) {
       return this._inner.send(trimToolListing(message, this._isListed, this._opts), options);
     }
     return this._inner.send(message, options);

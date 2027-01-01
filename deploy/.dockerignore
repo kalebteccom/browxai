@@ -1,0 +1,35 @@
+# Build context ignore file for `docker build deploy/` (and deploy/compose.yaml).
+# Keeps secrets and unrelated deployment files out of the build context while
+# allowing Dockerfile and any adopter-supplied package.json / package-lock.json.
+
+# Environment files, secrets, keys, and local credentials
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.crt
+*.csr
+id_rsa*
+id_ed25519*
+.npmrc
+.pypirc
+.netrc
+credentials*
+secrets*
+
+# Browser session state, dependencies, VCS, and cruft
+.git
+node_modules
+*.storageState.json
+*.log
+.DS_Store
+
+# Non-build files inside deploy/
+compose*.yaml
+seccomp-chromium.json
+ci
+*.md

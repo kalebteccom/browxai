@@ -145,13 +145,25 @@ function loadReply(
   profile: ToolProfile,
   names: string[],
 ) {
-  // The schema caps the list on the wire; a direct in-process call gets the same answer.
+  // The schema enforces min/max/type on the wire; a direct in-process call gets the same answer.
+  if (!Array.isArray(names) || names.length === 0) {
+    throw new Error("tool_catalog: load requires at least one tool name.");
+  }
   if (names.length > MAX_LOAD) throw new Error(TOO_MANY);
-  const unknown = names.filter((name) => !Object.hasOwn(host.toolHandlers, name));
-  if (unknown.length > 0)
+  if (!names.every((n) => typeof n === "string" && n.length > 0)) {
+    throw new Error("tool_catalog: load tool names must be non-empty strings.");
+  }
+  const unknown = [...new Set(names.filter((name) => !Object.hasOwn(host.toolHandlers, name)))];
+  if (unknown.length > 0) {
+    const shown = unknown
+      .slice(0, 10)
+      .map((name) => (name.length > 64 ? `${name.slice(0, 64)}…` : name))
+      .join(", ");
+    const more = unknown.length > 10 ? ` (+${unknown.length - 10} more)` : "";
     throw new Error(
-      `tool_catalog: no tool named ${unknown.join(", ")}. Call tool_catalog without load to see the names.`,
+      `tool_catalog: no tool named ${shown}${more}. Call tool_catalog without load to see the names.`,
     );
+  }
   const blocked = names.filter((name) => !listing.isRunnable(name));
   if (blocked.length > 0) {
     const needs = blocked

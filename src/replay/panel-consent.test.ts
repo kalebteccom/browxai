@@ -112,14 +112,33 @@ describe("consentSummary", () => {
     ]);
   });
 
-  it("says plainly what the panel can see, that it has no network, and that data is passed to it", () => {
+  it("says plainly what the panel can see, when it receives events, and the sandbox limits", () => {
     const text = summary.paragraphs.join(" ");
     expect(text).toContain("not part of browxai");
     expect(text).toContain("every recorded event of those types");
     expect(text).toContain("secrets already masked");
-    expect(text).toContain("no network access");
-    expect(text).toContain("The recorded data is passed to it all the same");
+    expect(text).toContain("as soon as you select Run panel, for this replay only");
+    expect(text).toContain("blocks network requests");
+    expect(text).toContain("DNS lookups or WebRTC");
     expect(text).toContain("trust where it came from");
+  });
+
+  it("lists timeline capabilities when seek-on-select or playhead-marker are declared", () => {
+    const both = consentSummary(
+      manifest("both", { extensionPoints: ["list", "seek-on-select", "playhead-marker"] }),
+    );
+    expect(both.rows.at(-1)).toEqual([
+      "Timeline actions",
+      "Can jump the timeline playhead; Draws markers on the timeline",
+    ]);
+    const seekOnly = consentSummary(
+      manifest("seek", { extensionPoints: ["list", "seek-on-select"] }),
+    );
+    expect(seekOnly.rows.at(-1)).toEqual(["Timeline actions", "Can jump the timeline playhead"]);
+    const markerOnly = consentSummary(
+      manifest("marker", { extensionPoints: ["list", "playhead-marker"] }),
+    );
+    expect(markerOnly.rows.at(-1)).toEqual(["Timeline actions", "Draws markers on the timeline"]);
   });
 
   it("says so when the manifest names no author, and has no dash or tracker id in its wording", () => {
@@ -217,6 +236,12 @@ describe("askConsent", () => {
       expect(dialog.modal).toBe(true);
       expect(dialog.find("panel-consent-title")?.textContent).toBe('Run the panel "Panel probe"?');
       expect(dialog.attrs["aria-labelledby"]).toBe("panel-consent-title");
+      const describedBy = (dialog.attrs["aria-describedby"] ?? "").split(" ");
+      expect(describedBy).toHaveLength(3);
+      const paragraphIds = dialog.children
+        .filter((c) => c.className === "panel-consent-text")
+        .map((c) => c.id);
+      expect(describedBy).toEqual(paragraphIds);
       expect(focused).toBe(dialog.find("panel-consent-cancel")?.className);
       expect(dialog.find("panel-consent-cancel")?.textContent).toBe("Cancel");
       expect(dialog.find("panel-consent-run")?.textContent).toBe("Run panel");
@@ -407,6 +432,26 @@ describe("panel intake", () => {
     await r.intake.takeFile(file("no.json", JSON.stringify(manifest("refused-by-reviewer"))));
     expect(r.asked).toEqual(["dropped", "refused-by-reviewer"]);
     expect(r.added).toEqual(["dropped"]);
+  });
+
+  it("does not retain a declined dropped panel so it does not re-prompt or consume a slot", async () => {
+    const r = rig();
+    await r.intake.attach(r.host);
+    await r.intake.takeFile(file("no.json", JSON.stringify(manifest("declined-drop"))));
+    expect(r.asked).toEqual(["declined-drop"]);
+    expect(r.added).toEqual([]);
+
+    // Re-attaching a new host must not re-prompt for the declined dropped panel.
+    r.intake.detach();
+    r.asked.length = 0;
+    await r.intake.attach(r.host);
+    expect(r.asked).toEqual([]);
+
+    // Dropping the same panel again prompts cleanly (it was not retained).
+    r.answers.set("declined-drop", true);
+    await r.intake.takeFile(file("no.json", JSON.stringify(manifest("declined-drop"))));
+    expect(r.asked).toEqual(["declined-drop"]);
+    expect(r.added).toEqual(["declined-drop"]);
   });
 
   it("holds a panel dropped before any artifact is open, and asks when one opens", async () => {

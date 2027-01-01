@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { DesktopHelperClient } from "./desktop-client.js";
 import { connectMacosHelper, macosHelperSocketPath } from "./connect-macos.js";
 import { connectorFor } from "./desktop-connect.js";
+import { missingHelper } from "./desktop-launch.js";
 import { DESKTOP_PROTOCOL_VERSION, encodeFrame, LineDecoder } from "./desktop-protocol.js";
 import { checkPosixSocketSafety, connectDesktopSocket } from "./desktop-socket-transport.js";
 
@@ -79,9 +80,11 @@ afterEach(async () => {
 });
 
 describe("desktop-connect and connect-macos", () => {
-  it("connectorFor routes linux-app and windows-app to missingHelper", async () => {
+  it("connectorFor routes linux-app and windows-app to platform connectors", async () => {
+    expect(connectorFor("linux-app")).not.toBe(missingHelper);
+    expect(connectorFor("windows-app")).not.toBe(missingHelper);
     await expect(connectorFor("linux-app")("linux-app")).rejects.toThrow(
-      /^linux-app-helper-missing: /,
+      /^linux-app-(?:helper-missing|no-x11|wayland-unsupported|os-unsupported): /,
     );
     await expect(connectorFor("windows-app")("windows-app")).rejects.toThrow(
       /^windows-app-helper-missing: /,
@@ -154,5 +157,41 @@ describe.skipIf(process.platform === "win32")("desktop-socket-transport (POSIX)"
     expect(() => checkPosixSocketSafety(realSock)).toThrow(
       /^desktop-helper-socket-unsafe: .*socket parent.*group or world writable/,
     );
+  });
+
+  it("destroys the underlying socket even if a close listener throws", async () => {
+    const dir = makeTempDir(0o700);
+    const sock = join(dir, "throw.sock");
+    let serverClosed: () => void = () => undefined;
+    const closedPromise = new Promise<void>((resolve) => {
+      serverClosed = resolve;
+    });
+    const server = createServer((conn) => {
+      conn.on("close", () => serverClosed());
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(sock, () => {
+        chmodSync(sock, 0o600);
+        servers.push(server);
+        resolve();
+      });
+    });
+
+    const transport = await connectDesktopSocket(sock);
+    transport.onClose(() => {
+      throw new Error("close listener exploded");
+    });
+    expect(() => transport.close()).toThrow("close listener exploded");
+    await closedPromise;
+  });
+
+  it("ignores send() after the socket closes without throwing", async () => {
+    const dir = makeTempDir(0o700);
+    const sock = join(dir, "half.sock");
+    await listenHelper(sock);
+    const transport = await connectDesktopSocket(sock);
+    transport.close();
+    expect(() => transport.send('{"jsonrpc":"2.0"}\n')).not.toThrow();
   });
 });

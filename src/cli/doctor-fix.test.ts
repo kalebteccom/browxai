@@ -209,15 +209,47 @@ describe("doctor --fix <code> dispatch and validation", () => {
       { file: launcher, args: ["login-item", "start"] },
     ]);
 
-    // Fails closed without an app launcher
+    // Fails closed without an app launcher and surfaces the friendly reason even without --verbose
     const noApp = await runHarness({
       code: "service.not-running",
       facts: { platform: "macos", "service.registered": true, "service.running": false },
-      verbose: true,
+      verbose: false,
     });
     expect(noApp.status).toBe(1);
     expect(noApp.err).toContain("Couldn't fix it.");
     expect(noApp.err).toContain("requires the Browxai macOS app");
+  });
+
+  it("prints friendly reasons for open-download-page and client-use-bridge errors without --verbose", async () => {
+    const linuxFail = await runHarness({
+      code: "install.app-signature-invalid",
+      facts: { platform: "macos", "app.installed": true, "app.signatureValid": false },
+      platform: "linux",
+      verbose: false,
+      overrides: {
+        run: () => ({ status: 1, stdout: "", stderr: "xdg-open unavailable" }),
+      },
+    });
+    expect(linuxFail.status).toBe(1);
+    expect(linuxFail.err).toContain("xdg-open unavailable");
+
+    const winFallback = await runHarness({
+      code: "install.app-signature-invalid",
+      facts: { platform: "macos", "app.installed": true, "app.signatureValid": false },
+      platform: "win32",
+      verbose: false,
+    });
+    expect(winFallback.status).toBe(1);
+    expect(winFallback.err).toContain(`download at ${OFFICIAL_DOWNLOAD_URL}`);
+
+    const noMacAppBridge = await runHarness({
+      code: "client.entry-own-server",
+      facts: { platform: "macos", "app.installed": true, "clients.ownServer": ["cursor"] },
+      platform: "linux",
+      verbose: false,
+    });
+    expect(noMacAppBridge.status).toBe(1);
+    expect(noMacAppBridge.err).toContain("requires the Browxai macOS app");
   });
 
   it("opens pinned macOS System Settings panes and the official download URL", async () => {

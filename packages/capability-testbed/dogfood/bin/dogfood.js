@@ -11,6 +11,11 @@ const build = spawnSync("pnpm", ["run", "dogfood:build"], {
   stdio: "inherit",
 });
 
+if (build.error) {
+  process.stderr.write(`failed to run pnpm: ${build.error.message}\n`);
+  process.exit(1);
+}
+
 if (build.status !== 0) {
   process.exit(build.status ?? 1);
 }

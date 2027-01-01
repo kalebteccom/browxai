@@ -855,3 +855,135 @@ describe("cloneSchema — caller-supplied schema must not be mutated", () => {
     expect(orig.properties?.rank?.type).toBe("integer");
   });
 });
+
+describe("extract hardening — malformed schemas, non-finite numbers, empty fallbacks", () => {
+  it("rejects non-finite numeric values in coerceLeaf", () => {
+    expect(coerceLeaf(NaN, "number")).toBeNull();
+    expect(coerceLeaf(Infinity, "number")).toBeNull();
+    expect(coerceLeaf(-Infinity, "number")).toBeNull();
+  });
+
+  it("handles null/non-object/array/circular schemas without throwing", async () => {
+    const refs = noPage as unknown as Parameters<typeof extract>[2];
+    const circular: Record<string, unknown> = { type: "object" };
+    circular.properties = { self: circular };
+    for (const bad of [
+      null,
+      undefined,
+      [],
+      { type: "object", properties: [] },
+      { type: "object", properties: { a: null } },
+      { type: "object", properties: "bad" },
+      circular,
+    ]) {
+      const res = await extract(noPage, emptySubstrate, refs, {
+        schema: bad as Record<string, unknown>,
+        testAttributes: ["data-testid"],
+      });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.failure.kind).toBe("invalid-schema");
+    }
+  });
+
+  it("rejects excessively nested schemas", () => {
+    let cur: ExtractSchema = { type: "string" };
+    for (let i = 0; i < 80; i++) cur = { type: "array", items: cur };
+    expect(validateSchema(cur, "")).toMatch(/maximum depth/);
+  });
+
+  it("falls through to node.value / node.text when node.name is empty string", async () => {
+    seq = 0;
+    const tree = n("WebArea", undefined, [n("textbox", "", [], { testId: "amount", value: "42" })]);
+    const out = await resolveAgainstTree({
+      schema: { type: "object", properties: { amount: { type: "number" } } },
+      page: noPage,
+      scopeTree: tree,
+    });
+    expect(out.data).toEqual({ amount: 42 });
+  });
+
+  it("does not match '|' against synthetic delimiters in query collections", async () => {
+    seq = 0;
+    const tree = n("WebArea", undefined, [n("listitem", "one")]);
+    const out = await resolveAgainstTree({
+      schema: {
+        type: "array",
+        "x-browx-source": { collection: "|" },
+        items: { type: "string" },
+      },
+      page: noPage,
+      scopeTree: tree,
+    });
+    expect(out.data).toEqual([]);
+  });
+
+  it("returns undefined from scanTreeForBestMatch for empty or whitespace queries", () => {
+    seq = 0;
+    const tree = n("WebArea", undefined, [n("text", "")]);
+    expect(scanTreeForBestMatch(tree, "")).toBeUndefined();
+    expect(scanTreeForBestMatch(tree, "   ")).toBeUndefined();
+  });
+
+  it("does not pollute Object.prototype when schema has a __proto__ property", async () => {
+    seq = 0;
+    const tree = n("WebArea", undefined, [n("text", "__proto__")]);
+    const out = await resolveAgainstTree({
+      schema: JSON.parse('{"type":"object","properties":{"__proto__":{"type":"string"}}}'),
+      page: noPage,
+      scopeTree: tree,
+    });
+    expect(Object.getPrototypeOf(out.data)).toBe(Object.prototype);
+    expect(Object.hasOwn(out.data as object, "__proto__")).toBe(true);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it("caps oversized collections at 2000 items and reports the real totalCount", async () => {
+    seq = 0;
+    const total = 2_050;
+    const items = Array.from({ length: total }, (_, i) => n("listitem", `row-${i}`));
+    const tree = n("WebArea", undefined, [n("list", undefined, items)]);
+    const out = await resolveAgainstTree({
+      schema: {
+        type: "array",
+        "x-browx-source": { collection: "listitem" },
+        items: { type: "string" },
+      },
+      page: noPage,
+      scopeTree: tree,
+    });
+    expect(out.data as unknown[]).toHaveLength(2_000);
+    expect(out.evidence.partialMisses).toContain(
+      '(root): collection "listitem" matched 2050 elements; capped at 2000',
+    );
+  });
+
+  it("caps oversized CSS collections and reports the real locator count", async () => {
+    const total = 2_123;
+    const nthCalls: number[] = [];
+    const fakePage = {
+      locator: () => ({
+        count: async () => total,
+        nth: (i: number) => {
+          nthCalls.push(i);
+          return {
+            count: async () => 1,
+            innerText: async () => `cell-${i}`,
+          };
+        },
+      }),
+    } as unknown as Page;
+    const out = await resolveAgainstTree({
+      schema: {
+        type: "array",
+        "x-browx-source": { collection: "div.row" },
+        items: { type: "string" },
+      },
+      page: fakePage,
+    });
+    expect(out.data as unknown[]).toHaveLength(2_000);
+    expect(nthCalls).toHaveLength(2_000);
+    expect(out.evidence.partialMisses).toContain(
+      '(root): collection "div.row" matched 2123 elements; capped at 2000',
+    );
+  });
+});

@@ -18,6 +18,53 @@ describe("buildOverlayHideScript", () => {
     expect(s).toContain(JSON.stringify([payload]));
     expect(s).toContain('\\"];alert(1);//');
   });
+
+  it("filters invalid selectors at runtime and waits for DOMContentLoaded when root is missing", () => {
+    const listeners: Array<[string, () => void, unknown]> = [];
+    const appended: Array<{ id: string; textContent: string }> = [];
+    const doc = {
+      readyState: "loading",
+      head: null as null | { appendChild: (el: { id: string; textContent: string }) => void },
+      documentElement: null as null | {
+        appendChild: (el: { id: string; textContent: string }) => void;
+      },
+      getElementById: (id: string) => appended.find((el) => el.id === id) ?? null,
+      createElement: () => ({ id: "", textContent: "" }),
+      addEventListener: (name: string, fn: () => void, opts: unknown) => {
+        listeners.push([name, fn, opts]);
+      },
+    };
+    const script = buildOverlayHideScript([
+      "#good",
+      "",
+      "   ",
+      ".bad{color:red}",
+      ".bad;color:red",
+      "@import url(x)",
+      ".bad/*c*/",
+      ".bad\n.other",
+      ".also-good",
+    ]);
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const run = new Function("document", script);
+    run(doc);
+    expect(appended).toHaveLength(0);
+    expect(listeners).toHaveLength(1);
+    expect(listeners[0]![0]).toBe("DOMContentLoaded");
+    expect(listeners[0]![2]).toEqual({ once: true });
+
+    doc.head = { appendChild: (el) => void appended.push(el) };
+    listeners[0]![1]();
+    expect(appended).toHaveLength(1);
+    expect(appended[0]!.textContent).toContain(
+      "#good{pointer-events:none !important;display:none !important;}",
+    );
+    expect(appended[0]!.textContent).toContain(
+      ".also-good{pointer-events:none !important;display:none !important;}",
+    );
+    expect(appended[0]!.textContent).not.toContain(".bad");
+    expect(appended[0]!.textContent).not.toContain("@import");
+  });
 });
 
 describe("applyOverlayHide", () => {

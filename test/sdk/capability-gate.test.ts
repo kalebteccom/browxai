@@ -79,15 +79,17 @@ describe("SDK capability gate — default posture (no posture-broadening caps)",
     expect(calls.length).toBe(0); // gate fired BEFORE any dispatch
   });
 
-  it("REJECTS the (client as any).eval_js({...}) escape attempt — typed method is present but gated", async () => {
+  it("REJECTS callTool('eval_js', {...}) — no typed method, gated at runtime", async () => {
     const { transport, calls } = mockTransport();
     const client = buildClient({
       transport,
       capabilities: new Set(["read", "navigation", "action", "human"]),
     });
+    expect("eval_js" in client).toBe(false);
+    expect(Reflect.get(client, "eval_js")).toBeUndefined();
     let captured: unknown = null;
     try {
-      await (client as any).callTool("eval_js", { code: "1+1" });
+      await client.callTool("eval_js", { code: "1+1" });
     } catch (err) {
       captured = err;
     }
@@ -181,6 +183,80 @@ describe("SDK close() — idempotent", () => {
     }
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toContain("closed");
+  });
+
+  it("concurrent close() calls all await the single underlying transport close", async () => {
+    let closes = 0;
+    let release!: () => void;
+    let secondResolved = false;
+    const transport: SdkTransport = {
+      dispatch: async () => ({ ok: true }),
+      close: () => {
+        closes++;
+        return new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      },
+    };
+    const client = buildClient({ transport, capabilities: new Set(["read"]) });
+    const p1 = client.close();
+    const p2 = client.close().then(() => {
+      secondResolved = true;
+    });
+    await Promise.resolve();
+    expect(closes).toBe(1);
+    expect(secondResolved).toBe(false);
+    release();
+    await Promise.all([p1, p2]);
+    expect(secondResolved).toBe(true);
+    expect(closes).toBe(1);
+  });
+});
+
+describe("SDK client hardening — immutable caps, non-string tool names, plugin proxy", () => {
+  it("snapshots capabilities so mutating the caller's Set cannot widen the gate", async () => {
+    const { transport, calls } = mockTransport();
+    const caps = new Set<Capability>(["read"]);
+    const client = buildClient({ transport, capabilities: caps });
+    caps.add("eval");
+    expect(client.capabilities.has("eval")).toBe(false);
+    await expect(client.callTool("eval_js", { code: "1+1" })).rejects.toThrow(NOT_EXPOSED_ERROR);
+    expect(calls.length).toBe(0);
+  });
+
+  it("refuses a non-string tool name with UNKNOWN_TOOL_ERROR instead of TypeError", async () => {
+    const { transport, calls } = mockTransport();
+    const client = buildClient({ transport, capabilities: new Set(["read"]) });
+    await expect(client.callTool(undefined as unknown as string, {})).rejects.toThrow(
+      UNKNOWN_TOOL_ERROR,
+    );
+    expect(calls.length).toBe(0);
+  });
+
+  it("returns undefined for thenable, coercion, and prototype keys on client.plugins", async () => {
+    const { transport, calls } = mockTransport();
+    const client = buildClient({ transport, capabilities: new Set(["read"]) });
+    const reserved = [
+      "then",
+      "__proto__",
+      "constructor",
+      "prototype",
+      "toJSON",
+      "toString",
+      "valueOf",
+      "toLocaleString",
+      "hasOwnProperty",
+      "isPrototypeOf",
+      "propertyIsEnumerable",
+    ];
+    for (const key of reserved) {
+      expect((client.plugins as Record<string, unknown>)[key]).toBeUndefined();
+      expect((client.plugins.demo as Record<string, unknown>)[key]).toBeUndefined();
+    }
+    await Promise.resolve(client.plugins.demo);
+    expect(JSON.stringify(client.plugins.demo)).toBe("{}");
+    expect(() => String(client.plugins.demo)).toThrow(TypeError);
+    expect(calls.length).toBe(0);
   });
 });
 

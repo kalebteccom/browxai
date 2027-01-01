@@ -67,3 +67,16 @@ describe("plugin list without a plugins.json", () => {
     expect(existsSync(file)).toBe(false);
   });
 });
+
+describe("plugins.json prototype & non-object guards (SC-09)", () => {
+  it.each([
+    ["__proto__ object key", '{"plugins": {"__proto__": {"enabled": true}}}'],
+    ["null plugin entry", '{"plugins": {"plugin-a": null}}'],
+    ["primitive plugin entry", '{"plugins": {"plugin-a": true}}'],
+  ])("exits 1 and leaves %s untouched", async (_name, body) => {
+    writeFileSync(file, body);
+    expect(await runPlugin(["list"])).toBe(1);
+    expect(stderr).toMatch(/plugins\.json is unusable/);
+    expect(readFileSync(file, "utf8")).toBe(body);
+  });
+});

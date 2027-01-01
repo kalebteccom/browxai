@@ -101,6 +101,7 @@ export function readCheckedFile(path: string, maxBytes: number): CheckedFile | n
   }
   if (st.isSymbolicLink()) throw new ConfigWriteError(path, "it is a symbolic link", "symlink");
   if (!st.isFile()) throw new ConfigWriteError(path, "it is not a regular file", "not-regular");
+  if (st.nlink > 1) throw new ConfigWriteError(path, "it has multiple hard links", "not-regular");
   let fd: number;
   try {
     fd = openSync(path, fsConstants.O_RDONLY | NOFOLLOW | (fsConstants.O_NONBLOCK ?? 0));
@@ -112,8 +113,12 @@ export function readCheckedFile(path: string, maxBytes: number): CheckedFile | n
     new ConfigWriteError(path, `it is larger than ${maxBytes} bytes`, "too-large");
   try {
     const opened = fstatSync(fd);
+    if (NOFOLLOW === 0 && (opened.dev !== st.dev || opened.ino !== st.ino))
+      throw new ConfigWriteError(path, "it changed while it was being opened", "symlink");
     if (!opened.isFile())
       throw new ConfigWriteError(path, "it is not a regular file", "not-regular");
+    if (opened.nlink > 1)
+      throw new ConfigWriteError(path, "it has multiple hard links", "not-regular");
     if (ownedByOther(opened.uid))
       throw new ConfigWriteError(path, "another user owns it", "other-owner");
     if (opened.size > maxBytes) throw tooLarge();
@@ -172,7 +177,7 @@ function parseForWrite(
 export function writeTemp(path: string, data: Buffer): string {
   const tmp = join(
     dirname(path),
-    `.${basename(path)}${CONFIG_TEMP_INFIX}${randomBytes(4).toString("hex")}`,
+    `.${basename(path)}${CONFIG_TEMP_INFIX}${randomBytes(16).toString("hex")}`,
   );
   const fd = openSync(
     tmp,
@@ -193,12 +198,15 @@ export function writeTemp(path: string, data: Buffer): string {
   return tmp;
 }
 
+const DIR_OPEN_FLAGS =
+  fsConstants.O_RDONLY | (fsConstants.O_DIRECTORY ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+
 /** Flush the directory entry after a rename. Some platforms cannot open a
  *  directory for this; the rename itself already happened. */
 export function syncDirectory(dir: string): void {
   let fd: number | undefined;
   try {
-    fd = openSync(dir, fsConstants.O_RDONLY);
+    fd = openSync(dir, DIR_OPEN_FLAGS);
     fsyncSync(fd);
   } catch {
     /* best effort */
@@ -233,7 +241,15 @@ export function editConfigFile(
     const before = readConfigBytes(path);
     const file = parseForWrite(path, before, check);
     edit(file);
-    const data = Buffer.from(JSON.stringify(file, null, 2) + "\n", "utf8");
+    const serialized = JSON.stringify(file, null, 2) + "\n";
+    if (Buffer.byteLength(serialized, "utf8") > MAX_CONFIG_FILE_BYTES) {
+      throw new ConfigWriteError(
+        path,
+        `it is larger than ${MAX_CONFIG_FILE_BYTES} bytes`,
+        "too-large",
+      );
+    }
+    const data = Buffer.from(serialized, "utf8");
     let tmp: string;
     try {
       tmp = writeTemp(path, data);
@@ -243,6 +259,7 @@ export function editConfigFile(
         `the new contents could not be written (${errnoCode(e) ?? String(e)})`,
       );
     }
+    let renamed = false;
     try {
       // Another writer may have replaced the file since it was read. Its edit
       // wins the race; this one is applied again on top of it.
@@ -252,11 +269,12 @@ export function editConfigFile(
         rename: opts.rename ?? renameSync,
         sleepSync: opts.sleepSync,
       });
+      renamed = true;
     } catch (e) {
       if (e instanceof ConfigWriteError) throw e;
       throw new ConfigWriteError(path, `it could not be replaced (${errnoCode(e) ?? String(e)})`);
     } finally {
-      rmSync(tmp, { force: true });
+      if (!renamed) rmSync(tmp, { force: true });
     }
     syncDirectory(dirname(path));
     return;

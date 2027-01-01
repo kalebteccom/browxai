@@ -219,9 +219,16 @@ describe("SocketTransport close", () => {
     expect(t.errors).toHaveLength(0);
   });
 
-  it("rejects non-positive or non-finite maxMessageBytes", () => {
+  it("rejects non-positive, non-finite, or overflowing maxMessageBytes", () => {
     const socket = new FakeSocket();
-    for (const bad of [0, -10, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
+    for (const bad of [
+      0,
+      -10,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      1.5,
+      Number.MAX_SAFE_INTEGER,
+    ]) {
       expect(
         () => new SocketTransport(socket as unknown as Socket, { maxMessageBytes: bad }),
       ).toThrow(RangeError);
@@ -258,5 +265,83 @@ describe("SocketTransport close", () => {
     await transport.start();
     expect(() => socket.emit("data", Buffer.alloc(20, 0x61))).not.toThrow();
     expect(() => socket.emit("error", new Error("late ECONNRESET"))).not.toThrow();
+  });
+
+  it("reassembles trickled multibyte UTF-8 lines across chunk boundaries", async () => {
+    const t = await started(1024);
+    const payload = Buffer.from(
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", params: { text: "héllo 🚀" } }) +
+        "\n",
+    );
+    for (let i = 0; i < payload.length; i += 3) {
+      t.socket.emit("data", payload.subarray(i, i + 3));
+    }
+    expect(t.errors).toHaveLength(0);
+    expect(t.messages).toEqual([
+      { jsonrpc: "2.0", id: 1, method: "ping", params: { text: "héllo 🚀" } },
+    ]);
+  });
+
+  it("rejects start() after close() and shares one promise across concurrent close() calls", async () => {
+    const socket = new FakeSocket();
+    let finishEnd!: () => void;
+    socket.end = (cb?: () => void) => {
+      finishEnd = () => cb?.();
+      return socket;
+    };
+    const transport = new SocketTransport(socket as unknown as Socket);
+    let closed = 0;
+    transport.onclose = () => closed++;
+    await transport.start();
+    const p1 = transport.close();
+    const p2 = transport.close();
+    let p2Settled = false;
+    void p2.then(() => {
+      p2Settled = true;
+    });
+    await Promise.resolve();
+    expect(p2Settled).toBe(false);
+    finishEnd();
+    await Promise.all([p1, p2]);
+    expect(closed).toBe(1);
+    await expect(transport.start()).rejects.toThrow("SocketTransport already closed");
+  });
+
+  it("rejects send() when socket is destroyed or writableEnded", async () => {
+    const t = await started();
+    t.socket.destroyed = true;
+    await expect(t.transport.send({ jsonrpc: "2.0", id: 1, method: "ping" })).rejects.toThrow(
+      "SocketTransport: send after close",
+    );
+    const t2 = await started();
+    (t2.socket as unknown as { writableEnded: boolean }).writableEnded = true;
+    await expect(t2.transport.send({ jsonrpc: "2.0", id: 2, method: "ping" })).rejects.toThrow(
+      "SocketTransport: send after close",
+    );
+  });
+
+  it("swallows throwing onerror and onclose listeners on socket events", async () => {
+    const t = await started(1024);
+    t.transport.onerror = () => {
+      throw new Error("boom");
+    };
+    t.transport.onclose = () => {
+      throw new Error("close boom");
+    };
+    expect(() => t.socket.emit("data", Buffer.from("not-json\n"))).not.toThrow();
+    expect(() => t.socket.emit("error", new Error("net boom"))).not.toThrow();
+    expect(() => t.socket.emit("close")).not.toThrow();
+  });
+
+  it("clears the SDK read buffer after delivering each line", async () => {
+    const clearSpy = vi.spyOn(ReadBuffer.prototype, "clear");
+    try {
+      const t = await started(1024);
+      t.socket.emit("data", line(1));
+      expect(t.messages).toHaveLength(1);
+      expect(clearSpy).toHaveBeenCalled();
+    } finally {
+      clearSpy.mockRestore();
+    }
   });
 });

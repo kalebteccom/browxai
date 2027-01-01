@@ -37,7 +37,7 @@ import { it, expect, beforeAll, afterAll, vi } from "vitest";
 import { createServer as createHttp, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
-import { BrowxBridge, type BrowxSignal } from "../../src/helper/bridge.js";
+import { BrowxBridge, HUMAN_ABORTED, type BrowxSignal } from "../../src/helper/bridge.js";
 import type { OperatorChannel } from "../../src/helper/operator-channel.js";
 import type { HumanControlKind, HumanControlState } from "../../src/helper/human-control-types.js";
 import { withHumanControlHidden } from "../../src/helper/human-control.js";
@@ -133,10 +133,10 @@ interface Asked {
 function ask(
   r: Rig,
   kind: HumanControlKind,
-  opts: { choices?: string[]; secret?: boolean; signal?: string } = {},
+  opts: { choices?: string[]; secret?: boolean; abortable?: boolean } = {},
 ): Asked {
   const ticket = r.bridge.newTicket();
-  const name = opts.signal ?? (kind === "acknowledge" ? "proceed" : "respond");
+  const name = kind === "acknowledge" ? "proceed" : "respond";
   const answered = withHumanControl(
     r.bridge,
     {
@@ -146,7 +146,14 @@ function ask(
       secret: opts.secret ?? false,
       ticket,
     },
-    () => r.bridge.awaitSignal(name, 60_000, ticket),
+    () =>
+      r.bridge.awaitSignal(
+        name,
+        60_000,
+        ticket,
+        undefined,
+        opts.abortable ? { abortable: true } : undefined,
+      ),
   );
   answered.catch(() => undefined);
   return { ticket, answered };
@@ -281,7 +288,7 @@ describeChromium("in-page await_human control (real Chromium)", () => {
     async () => {
       const r = await rig();
       try {
-        const a = ask(r, "input", { secret: true, signal: "abort" });
+        const a = ask(r, "input", { secret: true, abortable: true });
         const s = await armedState(r);
         const host = await controlTree(r.page, s.tag);
         expect(
@@ -292,9 +299,8 @@ describeChromium("in-page await_human control (real Chromium)", () => {
         expect(text).toContain(r.bridge.world);
         expect(text).not.toContain("SECRET");
         await press(r, "Cancel");
-        const abort = await a.answered;
-        expect(abort.name).toBe("abort");
-        expect(abort.ticket).toBe(a.ticket);
+        await expect(a.answered).rejects.toThrow(`${HUMAN_ABORTED}: cancelled in the page control`);
+        expect(r.bridge.pendingWaiters()).toBe(0);
       } finally {
         await close(r);
       }

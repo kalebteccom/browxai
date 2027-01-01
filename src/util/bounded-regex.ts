@@ -21,9 +21,14 @@ export class RegexTimeoutError extends Error {
 const slot = createContext(Object.create(null) as { re?: RegExp; text?: string });
 const match = new Script("re.test(text)");
 
-/** `re.test(text)`, stopped after `REGEX_BUDGET_MS` with a `RegexTimeoutError`. */
+/** `re.test(text)`, stopped after `REGEX_BUDGET_MS` with a `RegexTimeoutError`.
+ *  Does not mutate the caller's `re.lastIndex` when `/g` or `/y` flags are set. */
 export function testBounded(re: RegExp, text: string): boolean {
-  slot.re = re;
+  const safeRe =
+    re.global || re.sticky
+      ? Object.assign(new RegExp(re.source, re.flags), { lastIndex: re.lastIndex })
+      : re;
+  slot.re = safeRe;
   slot.text = text;
   try {
     return match.runInContext(slot, { timeout: REGEX_BUDGET_MS }) === true;

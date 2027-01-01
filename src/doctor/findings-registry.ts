@@ -92,7 +92,7 @@ const isStr = (v: unknown): v is string => typeof v === "string";
 
 function keysExactly(o: Obj, keys: readonly string[], where: string, out: string[]): void {
   for (const k of Object.keys(o)) if (!keys.includes(k)) out.push(`${where}: unknown field "${k}"`);
-  for (const k of keys) if (!(k in o)) out.push(`${where}: missing field "${k}"`);
+  for (const k of keys) if (!Object.hasOwn(o, k)) out.push(`${where}: missing field "${k}"`);
 }
 
 /** A non-empty list of distinct members of `allowed`, in `allowed` order. */
@@ -124,10 +124,10 @@ function checkCliFix(v: unknown, cliActions: readonly string[], where: string, o
     out.push(`${where}: must be null or one of action, command, instruction`);
     return;
   }
-  if ("action" in v) {
+  if (Object.hasOwn(v, "action")) {
     if (!isStr(v.action) || !cliActions.includes(v.action))
       out.push(`${where}: action ${JSON.stringify(v.action)} is not in cliFixActions`);
-  } else if ("command" in v) {
+  } else if (Object.hasOwn(v, "command")) {
     const argv = v.command;
     if (
       !Array.isArray(argv) ||
@@ -136,7 +136,7 @@ function checkCliFix(v: unknown, cliActions: readonly string[], where: string, o
     )
       out.push(`${where}: command must be browxai arguments, plain words only`);
   } else if (
-    !("instruction" in v) ||
+    !Object.hasOwn(v, "instruction") ||
     !isStr(v.instruction) ||
     !INSTRUCTION_KEY.test(v.instruction)
   ) {
@@ -190,7 +190,7 @@ function checkFinding(f: unknown, i: number, ctx: Ctx, out: string[]): void {
   if (!CODE.test(code)) out.push(`${where}.code: "${code}" is not area.condition in kebab case`);
   if (f.area !== code.split(".")[0]) out.push(`${where}.area: must be the code's first part`);
   if (!SEVERITIES.includes(f.severity as Severity)) out.push(`${where}.severity: unknown`);
-  if (!isStr(f.detect) || !(f.detect in DETECTORS))
+  if (!isStr(f.detect) || !Object.hasOwn(DETECTORS, f.detect))
     out.push(`${where}.detect: ${JSON.stringify(f.detect)} names no detector`);
   if (f.step !== null && !SETUP_STEPS.includes(f.step as SetupStep))
     out.push(`${where}.step: ${JSON.stringify(f.step)} is not a wizard step`);
@@ -212,21 +212,35 @@ function checkCrossRefs(findings: Obj[], retired: unknown, ctx: Ctx, out: string
   const appUsed = new Set(findings.map((f) => (isObj(f.fix) ? f.fix.app : null)));
   for (const a of ctx.appActions) if (!appUsed.has(a)) out.push(`appFixActions: "${a}" is unused`);
   const cliUsed = new Set(
-    findings.map((f) => (isObj(f.fix) && isObj(f.fix.cli) ? f.fix.cli.action : null)),
+    findings.map((f) =>
+      isObj(f.fix) && isObj(f.fix.cli) && Object.hasOwn(f.fix.cli, "action")
+        ? f.fix.cli.action
+        : null,
+    ),
   );
   for (const a of ctx.cliActions) if (!cliUsed.has(a)) out.push(`cliFixActions: "${a}" is unused`);
   if (!Array.isArray(retired)) {
     out.push("retired: must be a list");
     return;
   }
+  const liveCodes = new Set(codes.filter(isStr));
+  const seenRetired = new Set<string>();
   for (const [i, r] of retired.entries()) {
-    const ok =
-      isObj(r) &&
-      isStr(r.code) &&
-      CODE.test(r.code) &&
-      !codes.includes(r.code) &&
-      (r.replacement === null || codes.includes(r.replacement));
-    if (!ok) out.push(`retired[${i}]: needs a code not in use and a live replacement or null`);
+    if (
+      !isObj(r) ||
+      Object.keys(r).length !== 2 ||
+      !Object.hasOwn(r, "code") ||
+      !Object.hasOwn(r, "replacement") ||
+      !isStr(r.code) ||
+      !CODE.test(r.code) ||
+      liveCodes.has(r.code) ||
+      seenRetired.has(r.code) ||
+      !(r.replacement === null || (isStr(r.replacement) && liveCodes.has(r.replacement)))
+    ) {
+      out.push(`retired[${i}]: needs a code not in use and a live replacement or null`);
+      continue;
+    }
+    seenRetired.add(r.code);
   }
 }
 
@@ -272,6 +286,14 @@ export function parseFindingsRegistry(text: string): FindingsRegistry {
 
 let cachedDefaultRegistry: FindingsRegistry | undefined;
 
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const v of Object.values(value as Record<string, unknown>)) deepFreeze(v);
+  }
+  return value;
+}
+
 /** Load and validate the checked-in `findings.json` registry. Looks beside the
  *  running module first (`src/doctor/` or `dist/doctor/`) and falls back to the
  *  repo's `src/doctor/findings.json` when running compiled output without assets. */
@@ -283,6 +305,6 @@ export function loadFindingsRegistry(path?: string): FindingsRegistry {
   const here = dirname(fileURLToPath(import.meta.url));
   const adjacent = join(here, "findings.json");
   const resolved = existsSync(adjacent) ? adjacent : join(here, "../../src/doctor/findings.json");
-  cachedDefaultRegistry = parseFindingsRegistry(readFileSync(resolved, "utf8"));
+  cachedDefaultRegistry = deepFreeze(parseFindingsRegistry(readFileSync(resolved, "utf8")));
   return cachedDefaultRegistry;
 }

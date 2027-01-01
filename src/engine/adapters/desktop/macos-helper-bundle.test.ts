@@ -112,6 +112,11 @@ describe("verifyMacosHelperBundle", () => {
   const refusals: [string, Fake, string][] = [
     ["a symlinked helper path", { realHelper: "/tmp/evil/Helper.app" }, "passes a symlink"],
     ["a missing helper bundle", { realHelper: new Error("ENOENT") }, "is missing"],
+    [
+      "a permission error resolving the helper bundle",
+      { realHelper: Object.assign(new Error("permission denied"), { code: "EACCES" }) },
+      "could not resolve Browxai Desktop Helper.app inside Browxai.app (EACCES)",
+    ],
     ["another app around the daemon", { appId: "com.example.other" }, "is not Browxai.app"],
     ["a wrong helper Info.plist id", { helperId: "com.example.helper" }, "helper bundle id"],
     ["a wrong signing identifier", { signingId: "com.example.helper" }, "signing identifier"],
@@ -122,7 +127,7 @@ describe("verifyMacosHelperBundle", () => {
     [
       "an app signed as something else",
       { appSigningId: "com.example.app" },
-      "Browxai.app is not signed",
+      'Browxai.app is not signed as com.kalebtec.browxai (got "com.example.app")',
     ],
     ["an ad hoc signed app", { appAdhoc: true }, "Browxai.app is not signed"],
     ["an app without the hardened runtime", { appRuntime: false }, "Browxai.app is not signed"],
@@ -131,6 +136,44 @@ describe("verifyMacosHelperBundle", () => {
     const res = await verifyMacosHelperBundle(fake(f).deps);
     expect(res.ok).toBe(false);
     expect(res.ok ? "" : res.reason).toContain(reason);
+  });
+
+  it("surfaces command timeout and spawn errors instead of saying the bundle is unsigned", async () => {
+    const timeoutDeps = fake().deps;
+    const origRun = timeoutDeps.run!;
+    const resTimeout = await verifyMacosHelperBundle({
+      ...timeoutDeps,
+      run: async (file, args) => {
+        if (file === "/usr/bin/codesign" && args[0] === "-dv" && args.at(-1) === HELPER) {
+          return {
+            status: null,
+            stdout: "",
+            stderr: "",
+            timedOut: true,
+            error: "Command timed out",
+          };
+        }
+        return origRun(file, args);
+      },
+    });
+    expect(resTimeout.ok).toBe(false);
+    expect(resTimeout.ok ? "" : resTimeout.reason).toContain(
+      "could not inspect the helper signature: timed out (Command timed out)",
+    );
+
+    const resSpawn = await verifyMacosHelperBundle({
+      ...timeoutDeps,
+      run: async (file, args) => {
+        if (file === "/usr/bin/plutil") {
+          return { status: null, stdout: "", stderr: "", error: "spawn /usr/bin/plutil ENOENT" };
+        }
+        return origRun(file, args);
+      },
+    });
+    expect(resSpawn.ok).toBe(false);
+    expect(resSpawn.ok ? "" : resSpawn.reason).toContain(
+      "could not read Browxai.app Info.plist: spawn /usr/bin/plutil ENOENT",
+    );
   });
 });
 
@@ -155,6 +198,22 @@ describe("launchVerifiedMacosHelper", () => {
     await expect(launchVerifiedMacosHelper(deps)).rejects.toThrow(
       "LaunchServices did not start the helper: LSOpen failed",
     );
+  });
+
+  it("reports a LaunchServices timeout or spawn error", async () => {
+    const { deps } = fake();
+    const origRun = deps.run!;
+    await expect(
+      launchVerifiedMacosHelper({
+        ...deps,
+        run: async (file, args) => {
+          if (file === "/usr/bin/open") {
+            return { status: null, stdout: "", stderr: "", timedOut: true, error: "killed" };
+          }
+          return origRun(file, args);
+        },
+      }),
+    ).rejects.toThrow("LaunchServices did not start the helper: timed out (killed)");
   });
 });
 

@@ -77,7 +77,16 @@ const ALLOWED_LOCALE_SATELLITE_DLL_RE = /^(en-US|es-ES)\/Browxai\.[A-Za-z0-9.]+\
 const ALLOWED_NATIVE_RUNTIME_DLL_PREFIX = "runtimes/win-x64/native/";
 
 const FORBIDDEN_SECRET_OR_SIGNING_FILE_RE =
-  /(\.(pfx|cer|p12|snk|key|pem|spc|pvk)$|^\.env(\..+)?$|^\.npmrc$|^\.netrc$|^id_rsa|^credentials\.json$|^secrets\.json$|\.storageState\.json$)/i;
+  /(\.(pfx|cer|p12|snk|key|pem|spc|pvk|crt|der|jks|keystore)$|^\.env(\..+)?$|^\.npmrc$|^\.netrc$|^id_rsa|^credentials\.json$|^secrets\.json$|\.storageState\.json$)/i;
+
+const FORBIDDEN_BINARY_OR_SCRIPT_EXT_RE =
+  /\.(com|scr|msi|msp|msu|sys|drv|cpl|ocx|hta|pif|vbs|vbe|wsf|wsh)$/i;
+
+const FORBIDDEN_SHELL_SCRIPT_EXT_RE = /\.(cmd|bat|ps1)$/i;
+
+const MAX_APPX_MANIFEST_BYTES = 256 * 1024;
+const MAX_PACKAGE_JSON_BYTES = 2 * 1024 * 1024;
+const MAX_PAYLOAD_MANIFEST_BYTES = 32 * 1024 * 1024;
 
 const FORBIDDEN_DIST_ENTRY_RE =
   /(\.map$|\.test\.|\.spec\.|^__tests__$|^__fixtures__$|^node_modules$)/i;
@@ -125,6 +134,8 @@ function walkStageTree(rootDir) {
         visit(full);
       } else if (stat.isFile()) {
         files.push({ relPath, full, size: stat.size });
+      } else {
+        throw new Error(`unsupported non-regular filesystem entry in staged tree: ${relPath}`);
       }
     }
   }
@@ -139,6 +150,17 @@ function walkStageTree(rootDir) {
 
 function sha256File(filePath) {
   return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+}
+
+function readRegularFileBounded(filePath, maxBytes, label) {
+  const stat = lstatSync(filePath);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`${label} must be a regular non-symlink file: ${filePath}`);
+  }
+  if (stat.size > maxBytes) {
+    throw new Error(`${label} exceeds maximum allowed size (${maxBytes} bytes): ${filePath}`);
+  }
+  return readFileSync(filePath, "utf8");
 }
 
 /**
@@ -201,10 +223,16 @@ export function auditStagedMsixTree(stageDir, opts = {}) {
       errors.push(`unexpected .dll binary not in allowlist: ${relPath}`);
     }
     if (FORBIDDEN_SECRET_OR_SIGNING_FILE_RE.test(name)) {
-      const insideNodeModules = relPath.startsWith("Resources/app/node_modules/");
-      if (!insideNodeModules || /\.(pfx|cer|p12|snk|spc|pvk)$/i.test(name)) {
-        errors.push(`signing or secret-shaped file forbidden in staged MSIX payload: ${relPath}`);
-      }
+      errors.push(`signing or secret-shaped file forbidden in staged MSIX payload: ${relPath}`);
+    }
+    if (FORBIDDEN_BINARY_OR_SCRIPT_EXT_RE.test(name)) {
+      errors.push(`forbidden executable or script extension in staged MSIX payload: ${relPath}`);
+    }
+    if (
+      FORBIDDEN_SHELL_SCRIPT_EXT_RE.test(name) &&
+      !relPath.startsWith("Resources/app/node_modules/")
+    ) {
+      errors.push(`unexpected shell script file in staged MSIX payload: ${relPath}`);
     }
     if (relPath.startsWith("Resources/app/dist/") && FORBIDDEN_DIST_ENTRY_RE.test(name)) {
       errors.push(`forbidden file in staged dist: ${relPath}`);
@@ -215,20 +243,37 @@ export function auditStagedMsixTree(stageDir, opts = {}) {
   }
 
   if (fileSet.has("AppxManifest.xml")) {
-    const manifestText = readFileSync(join(root, "AppxManifest.xml"), "utf8");
-    errors.push(...auditAppxManifestXml(manifestText, opts));
+    try {
+      const manifestText = readRegularFileBounded(
+        join(root, "AppxManifest.xml"),
+        MAX_APPX_MANIFEST_BYTES,
+        "AppxManifest.xml",
+      );
+      errors.push(...auditAppxManifestXml(manifestText, opts));
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
   }
 
   if (fileSet.has("Resources/app/package.json")) {
     try {
-      const pkg = JSON.parse(readFileSync(join(root, "Resources/app/package.json"), "utf8"));
+      const pkgText = readRegularFileBounded(
+        join(root, "Resources/app/package.json"),
+        MAX_PACKAGE_JSON_BYTES,
+        "Resources/app/package.json",
+      );
+      const pkg = JSON.parse(pkgText);
       const scripts = pkg?.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {};
       const banned = BANNED_LIFECYCLE_SCRIPTS.filter((k) => k in scripts);
       if (banned.length > 0) {
         errors.push(`lifecycle scripts forbidden in staged package.json: ${banned.join(", ")}`);
       }
-    } catch {
-      errors.push("Resources/app/package.json is not valid JSON");
+    } catch (err) {
+      if (err instanceof SyntaxError) {
+        errors.push("Resources/app/package.json is not valid JSON");
+      } else {
+        errors.push(err instanceof Error ? err.message : String(err));
+      }
     }
   }
 
@@ -262,6 +307,7 @@ export function generatePayloadManifest(stageDir) {
 export function verifyPayloadManifest(stageDir, manifestText) {
   const errors = [];
   const expected = new Map();
+  const expectedLower = new Set();
   const rawLines = manifestText.replace(/\r\n/g, "\n").split("\n");
   for (let i = 0; i < rawLines.length; i += 1) {
     const line = rawLines[i];
@@ -273,19 +319,27 @@ export function verifyPayloadManifest(stageDir, manifestText) {
     }
     const hash = m[1];
     const relPath = m[2];
+    const segments = relPath.split("/");
     if (
+      relPath.length === 0 ||
       relPath.startsWith("/") ||
+      relPath.endsWith("/") ||
       relPath.includes("\\") ||
-      relPath.split("/").includes("..") ||
-      relPath.split("/").includes(".")
+      relPath.includes(":") ||
+      // eslint-disable-next-line no-control-regex
+      /[\x00-\x1f\x7f]/.test(relPath) ||
+      relPath.endsWith(" ") ||
+      segments.some((s) => s === "" || s === "." || s === ".." || s.endsWith(" "))
     ) {
       errors.push(`unsafe relative path in manifest line ${i + 1}: ${relPath}`);
       continue;
     }
-    if (expected.has(relPath)) {
+    const lowerRel = relPath.toLowerCase();
+    if (expected.has(relPath) || expectedLower.has(lowerRel)) {
       errors.push(`duplicate manifest path: ${relPath}`);
       continue;
     }
+    expectedLower.add(lowerRel);
     expected.set(relPath, hash);
   }
   if (expected.size === 0) {
@@ -376,7 +430,17 @@ function main(argv) {
   }
 
   if (opts.verifyManifest) {
-    const manifestText = readFileSync(opts.verifyManifest, "utf8");
+    let manifestText;
+    try {
+      manifestText = readRegularFileBounded(
+        opts.verifyManifest,
+        MAX_PAYLOAD_MANIFEST_BYTES,
+        "--verify-manifest",
+      );
+    } catch (err) {
+      console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
     const verified = verifyPayloadManifest(opts.stage, manifestText);
     if (!verified.ok) {
       for (const e of verified.errors) console.error(`FAIL: ${e}`);

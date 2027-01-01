@@ -1,5 +1,6 @@
 import { requireCdp, requirePlaywrightPage } from "../engine/index.js";
 import { withDeadline } from "../util/deadline.js";
+import { sanitizeUrl, sanitizeUrlsInText } from "../util/url-sanitizer.js";
 import { assetExport } from "../page/asset-export.js";
 import { assertPdfSupported } from "../page/pdf.js";
 import { pageArchive } from "../page/archive.js";
@@ -95,8 +96,8 @@ export function registerCaptureReportExportTools(host: ToolHost): void {
       const g = gateCheck("asset_export");
       if (g) return g;
       const e = await entryFor(args.session);
-      return jsonToolResult(() =>
-        withDeadline(
+      return jsonToolResult(async () => {
+        const r = await withDeadline(
           assetExport(
             {
               cdp: requireCdp(e.session),
@@ -115,8 +116,13 @@ export function registerCaptureReportExportTools(host: ToolHost): void {
           ),
           cfgActionTimeout(),
           "asset_export",
-        ),
-      );
+        );
+        return {
+          ...r,
+          manifest: r.manifest.map((m) => ({ ...m, url: sanitizeUrl(m.url) })),
+          warnings: r.warnings.map(sanitizeUrlsInText),
+        };
+      });
     },
   );
 

@@ -14,6 +14,9 @@ import {
   chmodSync,
   closeSync,
   constants,
+  fchmodSync,
+  fstatSync,
+  ftruncateSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -39,6 +42,32 @@ function ownMode(p: string): number | null {
 /** Entries whose chmod failed and was warned about, so each is named once. */
 const warned = new Set<string>();
 
+function warnChmodFailure(p: string, mode: number, current: number, err: unknown): void {
+  if (warned.has(p)) return;
+  warned.add(p);
+  log.warn(
+    `could not make "${p}" owner-only (${(err as Error).message}). Its mode stays ` +
+      `${current.toString(8)}, so other users on this host may be able to read it. ` +
+      `Change its owner to the user browxai runs as, or run chmod ${mode.toString(8)} on it as its owner.`,
+  );
+}
+
+function assertNotSymlinkOrNonRegular(path: string): void {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw err;
+  }
+  if (st.isSymbolicLink()) {
+    throw new Error(`refusing to write "${path}": it is a symbolic link`);
+  }
+  if (!st.isFile()) {
+    throw new Error(`refusing to write "${path}": it is not a regular file`);
+  }
+}
+
 /** chmod `p` to `mode` when it is a real entry whose mode grants any bit `mode`
  *  does not. A chmod that fails logs one warning per entry and never throws.
  *  Returns false every time it fails, so a caller can tell the agent too. */
@@ -54,13 +83,7 @@ export function tightenMode(
     chmodSync(p, mode);
     return true;
   } catch (err) {
-    if (warned.has(p)) return false;
-    warned.add(p);
-    log.warn(
-      `could not make "${p}" owner-only (${(err as Error).message}). Its mode stays ` +
-        `${current.toString(8)}, so other users on this host may be able to read it. ` +
-        `Change its owner to the user browxai runs as, or run chmod ${mode.toString(8)} on it as its owner.`,
-    );
+    warnChmodFailure(p, mode, current, err);
     return false;
   }
 }
@@ -89,22 +112,42 @@ export function writePrivateFile(
   data: string | Uint8Array,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  tightenMode(path, PRIVATE_FILE_MODE, platform);
+  const hasNoFollow = (constants.O_NOFOLLOW ?? 0) > 0;
   if (platform === "win32") {
+    assertNotSymlinkOrNonRegular(path);
     writeFileSync(path, data, { mode: PRIVATE_FILE_MODE });
-  } else {
-    const fd = openSync(
-      path,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0),
-      PRIVATE_FILE_MODE,
-    );
-    try {
-      writeFileSync(fd, data);
-    } finally {
-      closeSync(fd);
-    }
+    return true;
   }
-  // `mode` applies only when the file is created; this covers a file another
-  // process created between the check and the write.
-  return tightenMode(path, PRIVATE_FILE_MODE, platform);
+  if (!hasNoFollow) {
+    assertNotSymlinkOrNonRegular(path);
+  }
+  const fd = openSync(
+    path,
+    constants.O_WRONLY |
+      constants.O_CREAT |
+      (constants.O_NONBLOCK ?? 0) |
+      (hasNoFollow ? constants.O_NOFOLLOW : 0),
+    PRIVATE_FILE_MODE,
+  );
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`refusing to write "${path}": it is not a regular file`);
+    }
+    const current = st.mode & 0o777;
+    let tightened = true;
+    if ((current & ~PRIVATE_FILE_MODE) !== 0) {
+      try {
+        fchmodSync(fd, PRIVATE_FILE_MODE);
+      } catch (err) {
+        tightened = false;
+        warnChmodFailure(path, PRIVATE_FILE_MODE, current, err);
+      }
+    }
+    ftruncateSync(fd, 0);
+    writeFileSync(fd, data);
+    return tightened;
+  } finally {
+    closeSync(fd);
+  }
 }

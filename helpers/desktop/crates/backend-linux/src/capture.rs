@@ -1,6 +1,6 @@
 //! Pure-Rust pixel conversion and PNG validation/encoding for `captureWindow`.
 
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -12,6 +12,63 @@ use browxai_desktop_protocol::{DesktopCaptureResult, LINUX_APP_CAPTURE_FAILED};
 pub const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 /// Upper bound on PNG dimensions (16,384 px per side).
 pub const MAX_CAPTURE_DIMENSION: u32 = 16_384;
+
+/// Validate capture dimensions against zero and [`MAX_CAPTURE_DIMENSION`].
+pub fn validate_capture_dimensions(width: u32, height: u32) -> HelperResult<()> {
+    if width == 0 || height == 0 {
+        return Err(HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            "target window has zero width or height.",
+        ));
+    }
+    if width > MAX_CAPTURE_DIMENSION || height > MAX_CAPTURE_DIMENSION {
+        return Err(HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            format!(
+                "captured dimensions {width}x{height} exceed {MAX_CAPTURE_DIMENSION}px ceiling."
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Write adapter that fails fast once an encoded payload would exceed `limit`.
+struct BoundedWriter {
+    buf: Vec<u8>,
+    limit: usize,
+}
+
+impl BoundedWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            limit,
+        }
+    }
+}
+
+impl Write for BoundedWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let next = self.buf.len().checked_add(data.len()).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "encoded PNG size overflowed",
+            )
+        })?;
+        if next > self.limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("encoded PNG exceeds {} byte ceiling", self.limit),
+            ));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// Validate an existing PNG byte buffer (for example from the Wayland
 /// Screenshot portal), extract its dimensions, and base64-encode it.
@@ -46,19 +103,7 @@ pub fn validate_and_encode_png_bytes(png_bytes: &[u8]) -> HelperResult<DesktopCa
         )
     })?;
     let info = reader.info();
-    if info.width == 0
-        || info.height == 0
-        || info.width > MAX_CAPTURE_DIMENSION
-        || info.height > MAX_CAPTURE_DIMENSION
-    {
-        return Err(HelperError::refused(
-            LINUX_APP_CAPTURE_FAILED,
-            format!(
-                "captured PNG dimensions {}x{} are out of bounds.",
-                info.width, info.height
-            ),
-        ));
-    }
+    validate_capture_dimensions(info.width, info.height)?;
     Ok(DesktopCaptureResult {
         png_base64: STANDARD.encode(png_bytes),
         width: info.width,
@@ -74,16 +119,11 @@ pub fn encode_x11_zpixmap_png(
     height: u32,
     depth: u8,
 ) -> HelperResult<DesktopCaptureResult> {
-    if width == 0 || height == 0 {
-        return Err(HelperError::refused(
-            LINUX_APP_CAPTURE_FAILED,
-            "target window has zero width or height.",
-        ));
-    }
+    validate_capture_dimensions(width, height)?;
     let rgba = x11_pixels_to_rgba(data, width, height, depth)?;
-    let mut png_bytes = Vec::new();
+    let mut bounded = BoundedWriter::new(MAX_CAPTURE_BYTES);
     {
-        let mut encoder = png::Encoder::new(&mut png_bytes, width, height);
+        let mut encoder = png::Encoder::new(&mut bounded, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().map_err(|e| {
@@ -94,7 +134,7 @@ pub fn encode_x11_zpixmap_png(
         })?;
     }
     Ok(DesktopCaptureResult {
-        png_base64: STANDARD.encode(&png_bytes),
+        png_base64: STANDARD.encode(&bounded.buf),
         width,
         height,
     })
@@ -107,16 +147,27 @@ pub fn x11_pixels_to_rgba(
     height: u32,
     depth: u8,
 ) -> HelperResult<Vec<u8>> {
+    validate_capture_dimensions(width, height)?;
     let pixels = (width as usize)
         .checked_mul(height as usize)
         .ok_or_else(|| {
             HelperError::refused(LINUX_APP_CAPTURE_FAILED, "window dimensions overflow")
         })?;
-    let expected_32 = pixels.saturating_mul(4);
-    let expected_24 = pixels.saturating_mul(3);
+    let expected_32 = pixels.checked_mul(4).ok_or_else(|| {
+        HelperError::refused(LINUX_APP_CAPTURE_FAILED, "window buffer size overflow")
+    })?;
+    let expected_24 = pixels.checked_mul(3).ok_or_else(|| {
+        HelperError::refused(LINUX_APP_CAPTURE_FAILED, "window buffer size overflow")
+    })?;
 
-    let mut rgba = Vec::with_capacity(expected_32);
     if data.len() >= expected_32 {
+        let mut rgba = Vec::new();
+        rgba.try_reserve_exact(expected_32).map_err(|_| {
+            HelperError::refused(
+                LINUX_APP_CAPTURE_FAILED,
+                "insufficient memory for capture buffer",
+            )
+        })?;
         // Standard 32bpp X11 ZPixmap (depth 24 or 32, LSBFirst): B, G, R, A/pad.
         for chunk in data[..expected_32].as_chunks::<4>().0 {
             let alpha = if depth == 32 { chunk[3] } else { 255 };
@@ -128,6 +179,13 @@ pub fn x11_pixels_to_rgba(
         return Ok(rgba);
     }
     if data.len() >= expected_24 {
+        let mut rgba = Vec::new();
+        rgba.try_reserve_exact(expected_32).map_err(|_| {
+            HelperError::refused(
+                LINUX_APP_CAPTURE_FAILED,
+                "insufficient memory for capture buffer",
+            )
+        })?;
         // Packed 24bpp BGR.
         for chunk in data[..expected_24].as_chunks::<3>().0 {
             rgba.push(chunk[2]);
@@ -188,5 +246,36 @@ mod tests {
             validate_and_encode_png_bytes(&[]).unwrap_err().code,
             LINUX_APP_CAPTURE_FAILED
         );
+    }
+
+    #[test]
+    fn rejects_oversized_dimensions_and_empty_huge_buffer_without_oom() {
+        let too_big = MAX_CAPTURE_DIMENSION + 1;
+        assert_eq!(
+            encode_x11_zpixmap_png(&[], too_big, 1, 24)
+                .unwrap_err()
+                .code,
+            LINUX_APP_CAPTURE_FAILED
+        );
+        assert_eq!(
+            x11_pixels_to_rgba(&[], 1, too_big, 24).unwrap_err().code,
+            LINUX_APP_CAPTURE_FAILED
+        );
+        // Valid maximum dimensions with empty data must fail on length check before allocating.
+        let err =
+            x11_pixels_to_rgba(&[], MAX_CAPTURE_DIMENSION, MAX_CAPTURE_DIMENSION, 24).unwrap_err();
+        assert_eq!(err.code, LINUX_APP_CAPTURE_FAILED);
+    }
+
+    #[test]
+    fn bounded_writer_enforces_byte_limit() {
+        let mut writer = BoundedWriter::new(4);
+        assert_eq!(writer.write(b"ab").unwrap(), 2);
+        assert_eq!(writer.write(b"cd").unwrap(), 2);
+        assert_eq!(
+            writer.write(b"e").unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert_eq!(writer.buf, b"abcd");
     }
 }

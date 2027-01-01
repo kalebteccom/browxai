@@ -225,7 +225,23 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         var inheritedEnv = _config.InheritedEnvironment ?? SnapshotProcessEnvironment();
         var sealClient = new HelperSealClient(_stagedHelper, _sealRunnerOverride, inheritedEnv);
         var sealOutcome = await sealClient.ReadSealAsync(ct).ConfigureAwait(false);
-        LastSealStoreHealth = DaemonSettingsWriter.ClassifySealStoreHealth(sealOutcome);
+        HelperSealStatusOutcome? sealStatus = null;
+        if (sealOutcome.StoreRead.Kind == SealKeyStoreReadKind.Missing)
+        {
+            try
+            {
+                sealStatus = await sealClient.GetStatusAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                sealStatus = null;
+            }
+        }
+        LastSealStoreHealth = DaemonSettingsWriter.ClassifySealStoreHealth(sealOutcome, sealStatus);
         LastEnforcedPermaban = sealOutcome.EnforcedPermaban;
 
         // 3. Evaluate handoff & build scrubbed child environment (S8, S10).
@@ -295,7 +311,7 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
                     _operatorServer = OperatorPipeServer.CreateAndListen(new OperatorPipeServerOptions(
                         Token: operatorToken,
                         RequireExpectedDaemonPidBeforeVerify: true,
-                        WindowsSelfIdentity: _config.WindowsSelfIdentity,
+                        WindowsSelfIdentity: _effectiveWindowsSelf,
                         PipeNameOverride: operatorPipe));
                 }
             }
@@ -638,26 +654,47 @@ public sealed class DaemonSupervisor : IAsyncDisposable, IDisposable
         string ownerSid,
         WindowsRuntimeSelfIdentity? windowsSelf)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                var (exists, ok, bytes, _) = WindowsSecurityPrimitives.ReadBoundedPrivateFile(
+                    path,
+                    ownerSid,
+                    DaemonSettingsWriter.MaxSettingsFileBytes,
+                    out var lastWriteUtc);
+                if (!ok)
+                {
+                    return (DaemonSettingsState.Unreadable, null);
+                }
+                if (!exists)
+                {
+                    return (DaemonSettingsState.Absent, null);
+                }
+                var parsed = DaemonSettingsParser.Parse(bytes ?? [], DoctorFindingPlatform.Windows, windowsSelf);
+                var lastWriteIso = lastWriteUtc.HasValue
+                    ? DesktopIdentity.FormatDesktopTimestamp(lastWriteUtc.Value)
+                    : null;
+                return parsed.IsSuccess
+                    ? (DaemonSettingsState.Valid(parsed.Settings!), lastWriteIso)
+                    : (DaemonSettingsState.Invalid(parsed.Error!), lastWriteIso);
+            }
+            catch
+            {
+                return (DaemonSettingsState.Unreadable, null);
+            }
+        }
+
         if (!File.Exists(path))
         {
             return (DaemonSettingsState.Absent, null);
         }
-        if (OperatingSystem.IsWindows())
-        {
-            var parent = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(parent) && !WindowsSecurityPrimitives.VerifyPathNoReparseAndOwnerDacl(parent, ownerSid))
-            {
-                return (DaemonSettingsState.Unreadable, null);
-            }
-            if (!WindowsSecurityPrimitives.VerifyPathNoReparseAndOwnerDacl(path, ownerSid))
-            {
-                return (DaemonSettingsState.Unreadable, null);
-            }
-        }
         try
         {
             var info = new FileInfo(path);
-            if (info.Length > 8 * 1024 * 1024)
+            if (info.LinkTarget is not null
+                || (info.Attributes & FileAttributes.ReparsePoint) != 0
+                || info.Length > DaemonSettingsWriter.MaxSettingsFileBytes)
             {
                 return (DaemonSettingsState.Unreadable, null);
             }

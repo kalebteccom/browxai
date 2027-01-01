@@ -4,10 +4,12 @@
 // has a tracker that fails the test if the handler gets as far as using it.
 
 import { afterAll, describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { SecretRegistry } from "../util/secrets.js";
 import { registerDeepCoverageTools } from "./deep-coverage-tools.js";
 import { registerDeepPerfTools } from "./deep-perf-tools.js";
 import type { ToolResponse } from "./host.js";
@@ -91,4 +93,61 @@ describe("deep tools that write a workspace file", () => {
       expect(existsSync(join(root, "perf"))).toBe(false);
     },
   );
+
+  it("layout_thrash_trace forwards session secrets and masks them in the written trace", async () => {
+    const traceRoot = mkdtempSync(join(tmpdir(), "browxai-thrash-secrets-"));
+    try {
+      const secrets = new SecretRegistry();
+      const sessionSecret = "super-secret-layout-thrash-token";
+      secrets.register({ name: "LAYOUT_TOKEN", value: sessionSecret });
+      const cdp = new EventEmitter();
+      Object.assign(cdp, {
+        send: async (method: string) => {
+          if (method === "Tracing.end") {
+            setImmediate(() => {
+              cdp.emit("Tracing.dataCollected", {
+                value: [
+                  {
+                    name: "LayoutShift",
+                    ph: "I",
+                    args: { note: `leak=${sessionSecret}` },
+                  },
+                ],
+              });
+              cdp.emit("Tracing.tracingComplete");
+            });
+          }
+          return {};
+        },
+      });
+
+      const h: Record<string, Handler> = {};
+      const host = {
+        z,
+        register: (name: string, _def: unknown, handler: Handler) => {
+          h[name] = handler;
+        },
+        gateCheck: () => null,
+        engineGate: () => null,
+        entryFor: async () => ({
+          id: "s-sec",
+          mode: "incognito",
+          secrets,
+          session: { engine: "chromium", cdp: () => cdp },
+          perf: { start: untouched, stop: untouched },
+          coverage: { start: untouched, stop: untouched },
+        }),
+        workspace: { root: traceRoot },
+      };
+      registerDeepCoverageTools(host as never);
+
+      const body = bodyOf(await h["layout_thrash_trace"]!({ durationMs: 1 }));
+      expect(body.ok).toBe(true);
+      const written = readFileSync(body.tracePath as string, "utf8");
+      expect(written).not.toContain(sessionSecret);
+      expect(written).toContain("<LAYOUT_TOKEN>");
+    } finally {
+      rmSync(traceRoot, { recursive: true, force: true });
+    }
+  });
 });

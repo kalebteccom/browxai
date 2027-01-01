@@ -6,7 +6,7 @@
     <ScrollViewer x:Name="PaneScrollViewer" IsTabStop="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="14" Padding="0,0,0,24">
             <TextBlock x:Name="PaneTitleText" Style="{ThemeResource TitleTextBlockStyle}" TextWrapping="Wrap" />
-            <TextBlock x:Name="FeedbackText" MinHeight="36" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+            <TextBlock x:Name="FeedbackText" MinHeight="36" AutomationProperties.LiveSetting="Polite" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
             <StackPanel x:Name="TopActionsPanel" Orientation="Horizontal" Spacing="10" />
             <StackPanel x:Name="ClientsPanel" Spacing="10" />
         </StackPanel>

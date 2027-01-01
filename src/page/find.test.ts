@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   buildSelectorHint,
+  find,
   scoreNode,
   noVisibleCandidateWarning,
   rankByVisibility,
@@ -8,6 +9,7 @@ import {
   type FindCandidate,
 } from "./find.js";
 import type { A11yNode } from "./a11y.js";
+import { RefRegistry } from "./refs.js";
 
 function cand(
   ref: string,
@@ -360,5 +362,64 @@ describe("scoreNode — phrase match across a tokenised query", () => {
     expect(scoreNode(node, tokens.join(" "), tokens)).toBe(first);
     expect(scoreNode(node, tokens.join(" "), [...tokens])).toBe(first);
     expect(first).toBeGreaterThan(scoreNode(node, "the next link", ["the", "next", "link"]));
+  });
+
+  it("scores 0 for empty or whitespace-only queries", () => {
+    const node: A11yNode = { ref: "e1", role: "button", name: "Save", children: [] };
+    expect(scoreNode(node, "", [])).toBe(0);
+    expect(scoreNode(node, "   ", [])).toBe(0);
+  });
+});
+
+describe("buildSelectorHint — cssEscape edge cases", () => {
+  it("escapes spaces, backslashes, control chars, and leading hyphen-digit in ids", () => {
+    expect(buildSelectorHint({ role: "div", id: "-1row" }).hint).toBe("#-\\31 row");
+    expect(buildSelectorHint({ role: "div", id: "a b\\c" }).hint).toBe("#a\\ b\\\\c");
+    expect(buildSelectorHint({ role: "div", id: "line\nbreak" }).hint).toBe("#line\\a break");
+  });
+
+  it("passes non-ASCII and astral surrogate pairs through unescaped (CSSOM §2.1)", () => {
+    expect(buildSelectorHint({ role: "div", id: "tab-\u{1F600}" }).hint).toBe("#tab-\u{1F600}");
+    expect(buildSelectorHint({ role: "div", id: "caf\u00e9" }).hint).toBe("#caf\u00e9");
+  });
+});
+
+describe("find — maxCandidates and non-finite feedback bonus", () => {
+  const tree: A11yNode = n("WebArea", "Page", undefined, {
+    children: [
+      n("button", "Save", "save-btn", { ref: "e2" }),
+      n("button", "Save Copy", "save-2", { ref: "e3" }),
+    ],
+  });
+  const substrate = {
+    engine: "test",
+    compose: async () => ({ tree, stats: {}, warnings: [] }),
+  } as unknown as Parameters<typeof find>[1];
+
+  it("returns no candidates when maxCandidates is negative or NaN", async () => {
+    const neg = await find(null, substrate, new RefRegistry(), {
+      query: "save",
+      maxCandidates: -1,
+      testAttributes: ["data-testid"],
+    });
+    const nan = await find(null, substrate, new RefRegistry(), {
+      query: "save",
+      maxCandidates: Number.NaN,
+      testAttributes: ["data-testid"],
+    });
+    expect(neg.candidates).toEqual([]);
+    expect(nan.candidates).toEqual([]);
+  });
+
+  it("ignores non-finite feedback.bonusFor values", async () => {
+    const res = await find(null, substrate, new RefRegistry(), {
+      query: "save",
+      testAttributes: ["data-testid"],
+      feedback: { bonusFor: () => Number.NaN } as unknown as NonNullable<
+        Parameters<typeof find>[3]["feedback"]
+      >,
+    });
+    expect(res.candidates.length).toBeGreaterThan(0);
+    for (const c of res.candidates) expect(Number.isFinite(c.score)).toBe(true);
   });
 });

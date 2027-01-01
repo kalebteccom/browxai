@@ -108,26 +108,34 @@ export const FACT_KEYS: readonly (keyof DoctorFacts)[] = [
 type Detector = (f: DoctorFacts) => boolean;
 
 const has = (f: DoctorFacts, capability: string): boolean =>
-  f["capabilities.effective"]?.includes(capability) ?? false;
+  Array.isArray(f["capabilities.effective"]) && f["capabilities.effective"].includes(capability);
 const desktopOn = (f: DoctorFacts): boolean => has(f, "native-desktop");
-const nonEmpty = (list: readonly string[] | undefined): boolean => (list?.length ?? 0) > 0;
+const nonEmpty = (list: readonly string[] | undefined): boolean =>
+  Array.isArray(list) && list.length > 0;
 
 /** Consent is pending when the running build's default set is newer than the answer
- *  on record, or there is none. Without the current version nothing was probed. */
+ *  on record, or there is none. Without a valid finite current version nothing was probed. */
 function consentPending(f: DoctorFacts): boolean {
   const current = f["consent.currentVersion"];
-  if (current === undefined) return false;
+  if (typeof current !== "number" || !Number.isFinite(current)) return false;
   const recorded = f["consent.recordedVersion"];
-  return recorded === undefined || recorded === null || recorded < current;
+  if (typeof recorded !== "number" || !Number.isFinite(recorded)) return true;
+  return recorded < current;
 }
 
 /** The closed set of detections. The registry names one per finding by id. */
 export const DETECTORS: Readonly<Record<string, Detector>> = {
-  "node-below-22": (f) =>
-    f["install.kind"] !== undefined &&
-    f["install.kind"] !== "app" &&
-    f["node.major"] !== undefined &&
-    f["node.major"] < 22,
+  "node-below-22": (f) => {
+    const kind = f["install.kind"];
+    const major = f["node.major"];
+    return (
+      typeof kind === "string" &&
+      kind !== "app" &&
+      typeof major === "number" &&
+      Number.isFinite(major) &&
+      major < 22
+    );
+  },
   "cli-build-missing": (f) => f["install.cliBuilt"] === false,
   "app-signature-invalid": (f) => f["app.installed"] === true && f["app.signatureValid"] === false,
   "app-outside-applications": (f) =>
@@ -149,7 +157,8 @@ export const DETECTORS: Readonly<Record<string, Detector>> = {
   "approvals-unsigned": (f) => f["approvals.channel"] === "off-unsigned",
   "approvals-token-invalid": (f) => f["approvals.tokenValid"] === false,
   "owner-auth-unavailable": (f) => f["ownerAuth.available"] === false,
-  "clients-none": (f) => f["clients.connected"] !== undefined && !nonEmpty(f["clients.connected"]),
+  "clients-none": (f) =>
+    Array.isArray(f["clients.connected"]) && f["clients.connected"].length === 0,
   "client-entry-stale": (f) => nonEmpty(f["clients.stale"]),
   "client-entry-own-server": (f) => f["app.installed"] === true && nonEmpty(f["clients.ownServer"]),
   "consent-missing-or-old": consentPending,
@@ -178,10 +187,12 @@ export function findingsFrom(
   facts: DoctorFacts,
   surface: Surface,
 ): FindingSpec[] {
+  if (typeof facts !== "object" || facts === null) return [];
   return registry.findings.filter(
     (spec) =>
       spec.surfaces.includes(surface) &&
       spec.platforms.includes(facts.platform) &&
-      (DETECTORS[spec.detect]?.(facts) ?? false),
+      Object.hasOwn(DETECTORS, spec.detect) &&
+      DETECTORS[spec.detect]!(facts),
   );
 }

@@ -23,9 +23,9 @@ const ENV_ONLY_CAPABILITIES: ReadonlySet<Capability> = new Set([
 ]);
 
 /** Plain-language display label for capabilities in app-aware hints. */
-const CAPABILITY_LABELS: Readonly<Partial<Record<Capability, string>>> = {
-  "native-desktop": "desktop apps",
-};
+const CAPABILITY_LABELS: ReadonlyMap<Capability, string> = new Map([
+  ["native-desktop", "desktop apps"],
+]);
 
 export interface CapabilityHintOptions {
   /** True when the server runs inside the macOS Browxai.app bundle. */
@@ -45,7 +45,7 @@ export function capabilityDisabledHint(
     requiredCapability !== null &&
     !ENV_ONLY_CAPABILITIES.has(requiredCapability)
   ) {
-    const label = CAPABILITY_LABELS[requiredCapability] ?? requiredCapability;
+    const label = CAPABILITY_LABELS.get(requiredCapability) ?? requiredCapability;
     if (narrowed) {
       return (
         `Turn on ${label} in Browxai, Capabilities, or add "${requiredCapability}" to your saved ` +

@@ -27,14 +27,26 @@ function errorEvidence(err: unknown): Record<string, unknown> {
   return { thrown: err };
 }
 
-function timeout(ms: number): Promise<never> {
-  return new Promise((_, reject) => {
-    setTimeout(() => reject(new Error(`exercise timed out after ${ms}ms`)), ms);
-  });
-}
-
-function resultWithTimeout(exercise: Promise<ExerciseResult>, timeoutMs: number): Promise<ExerciseResult> {
-  return Promise.race([exercise, timeout(timeoutMs)]);
+async function resultWithTimeout(
+  exercise: Promise<ExerciseResult>,
+  timeoutMs: number,
+): Promise<ExerciseResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      exercise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`exercise timed out after ${timeoutMs}ms`)),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 function joinedUrl(baseUrl: string, path: string): string {

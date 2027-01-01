@@ -371,8 +371,7 @@ const idb_put = exercise(async (ctx) => {
     "idb_put",
   );
   requireOk(put, "idb_put");
-  const stored = idbValue(ctx, key);
-  const storedValue = await stored;
+  const storedValue = await idbValue(ctx, key);
   if (isRecord(storedValue) && storedValue.value === "idb-action-value" && storedValue.count === 1) {
     return pass("idb_put wrote a structured value visible through idb_get", {
       put,

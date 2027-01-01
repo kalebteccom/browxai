@@ -1,9 +1,11 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { hostRunCommand, resolveDogfoodConfig } from "./config.js";
 import { runDogfood } from "./runner.js";
 
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
-  const config = resolveDogfoodConfig(argv);
   try {
+    const config = resolveDogfoodConfig(argv);
     const result = await runDogfood(config);
     if (config.json) {
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -22,6 +24,6 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   void main().then((code) => process.exit(code));
 }

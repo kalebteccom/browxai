@@ -10,7 +10,7 @@
 // browser or reset its storage — that's the consumer's Chrome, not ours.
 
 import { randomUUID } from "node:crypto";
-import type { CDPSession } from "playwright-core";
+import type { Browser, BrowserContext, CDPSession, Page } from "playwright-core";
 import { openPageCdp } from "../util/cdp-open.js";
 import {
   DeadlineError,
@@ -32,6 +32,7 @@ import {
   type AndroidCdpTargetSelector,
   type AttachedBrowserProfile,
 } from "../engine/index.js";
+import { declaredBrowserOverridesProfile } from "../engine/registry.js";
 import { acquireConnection, browserTargetSource } from "./attach-endpoint.js";
 import {
   acquireTarget,
@@ -153,6 +154,102 @@ function boundPlaywrightHandle(
   };
 }
 
+type DeathEmitter = {
+  on?: (event: string, listener: () => void) => unknown;
+  off?: (event: string, listener: () => void) => unknown;
+};
+
+/** Watch an attached BYOB session's browser, context, leased page, and eager CDP
+ *  session for unexpected disconnects/closes while `isClosed()` is false. Single-
+ *  tab `page.on("crash")` is excluded to match managed/incognito semantics. */
+function attachAttachedDeathWatch(
+  handles: { browser?: Browser; target: AcquiredTarget; cdp?: CDPSession },
+  isClosed: () => boolean,
+): { onDead: (listener: (reason: string) => void) => () => void; dispose: () => void } {
+  const listeners = new Set<(reason: string) => void>();
+  let deadReason: string | undefined;
+  const offs: Array<() => void> = [];
+  const clearEmitters = (): void => {
+    for (const off of offs.splice(0)) off();
+  };
+  const trigger = (reason: string): void => {
+    if (isClosed() || deadReason !== undefined) return;
+    deadReason = reason;
+    clearEmitters();
+    for (const fn of [...listeners]) {
+      try {
+        fn(reason);
+      } catch {
+        /* listener errors must not break event dispatch */
+      }
+    }
+  };
+  const watch = (emitter: DeathEmitter | null | undefined, event: string, reason: string): void => {
+    if (typeof emitter?.on !== "function") return;
+    const onEvent = (): void => trigger(reason);
+    emitter.on(event, onEvent);
+    offs.push(() => void emitter.off?.(event, onEvent));
+  };
+
+  const context =
+    typeof handles.target.page?.context === "function" ? handles.target.page.context() : null;
+  const rawBrowser =
+    handles.browser ?? (typeof context?.browser === "function" ? context.browser() : null);
+
+  watch(rawBrowser as (Browser & DeathEmitter) | null, "disconnected", "browser disconnected");
+  watch(context as (BrowserContext & DeathEmitter) | null, "close", "browser context closed");
+  watch(handles.target.page as Page & DeathEmitter, "close", "attached target closed");
+  const cdp = handles.cdp;
+  if (cdp && typeof cdp.on === "function") {
+    const onCdpClose = (): void => trigger("cdp session closed");
+    cdp.on("close", onCdpClose);
+    offs.push(() => void cdp.off?.("close", onCdpClose));
+  }
+
+  return {
+    onDead: (listener) => {
+      if (deadReason !== undefined) {
+        listener(deadReason);
+        return () => undefined;
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    dispose: () => {
+      listeners.clear();
+      clearEmitters();
+    },
+  };
+}
+
+function declaredElectronProfile(): AttachedBrowserProfile {
+  return {
+    engine: "electron",
+    canCreateTargets: false,
+    detail: { owner: "external", engine: "electron", declared: "electron" },
+    warning: [
+      "================================================================",
+      "  browxai is attaching to a declared Electron app over CDP (BYOB).",
+      "  Electron was selected via browserType/engine (the user agent did",
+      "  not carry an Electron/ token, e.g. custom app.userAgentFallback).",
+      "",
+      "  This is a live, signed-in desktop application, not a test browser.",
+      "  - Everything the signed-in user can reach in that app, the agent",
+      "    can reach. There is no URL bar and no second origin.",
+      "  - browxai does not own the app. On shutdown it detaches and leaves",
+      "    the app running.",
+      "  - `navigate` is refused on this session.",
+      "",
+      "  Managed mode (the default) avoids all of this. See " +
+        docsUrl.threatModelCapabilities +
+        ".",
+      "================================================================",
+    ].join("\n"),
+  };
+}
+
 /** Build the not-owned (BYOB) `BrowserSession` both attach lanes return. The
  *  android lane and the chromium lane leased their target differently (adb
  *  forward versus a loopback CDP endpoint), but the session object they hand back
@@ -170,8 +267,11 @@ export function finalizeAttachedSession(
   target: AcquiredTarget,
   cdp: CDPSession,
   release: () => Promise<void>,
+  browser?: Browser,
 ): BrowserSession {
   let closed = false;
+  let closePromise: Promise<void> | undefined;
+  const deathWatch = attachAttachedDeathWatch({ browser, target, cdp }, () => closed);
   return {
     mode: "byob",
     ownsBrowser: false,
@@ -181,15 +281,28 @@ export function finalizeAttachedSession(
     // chromium and Chrome-on-Android both speak full CDP; the eager session is
     // always present.
     cdp: () => cdp,
-    close: async () => {
-      if (closed) return;
-      closed = true;
-      log.info(
-        "session.byob: detaching, and the browser stays open because browxai does not own it",
-      );
-      await teardownCall(cdp.detach());
-      await releaseTarget(attachLeases, sessionId, target);
-      await release();
+    onDead: deathWatch.onDead,
+    close: () => {
+      if (!closePromise) {
+        closed = true;
+        deathWatch.dispose();
+        log.info(
+          "session.byob: detaching, and the browser stays open because browxai does not own it",
+        );
+        closePromise = (async () => {
+          try {
+            await teardownCall(cdp.detach());
+          } catch {
+            /* best-effort detach */
+          }
+          try {
+            await releaseTarget(attachLeases, sessionId, target);
+          } finally {
+            await release();
+          }
+        })();
+      }
+      return closePromise;
     },
   };
 }
@@ -244,7 +357,7 @@ export async function bindAndroidSessionHandles(
   });
   await ensureViewport(cdp);
 
-  return finalizeAttachedSession("android", spec.sessionId, target, cdp, teardown);
+  return finalizeAttachedSession("android", spec.sessionId, target, cdp, teardown, handles.browser);
 }
 
 /** Android BYOB: discover Chrome-on-Android or an allowlisted app's WebView
@@ -323,6 +436,9 @@ export async function attachByobDesktop(
   let profile: AttachedBrowserProfile;
   try {
     profile = await profileAttachedBrowser(connection.browser);
+    if (declaredBrowserOverridesProfile(opts.browserType, profile.engine)) {
+      profile = declaredElectronProfile();
+    }
     log.warn(profile.warning);
     log.info("session.byob: attaching", { endpoint: redactUrlForLog(endpoint), ...profile.detail });
     const source = browserTargetSource(connection.browser, {
@@ -348,7 +464,12 @@ export async function attachByobDesktop(
 
   await ensureViewport(cdp);
 
-  return finalizeAttachedSession(profile.engine, sessionId, target, cdp, () =>
-    connection.release(),
+  return finalizeAttachedSession(
+    profile.engine,
+    sessionId,
+    target,
+    cdp,
+    () => connection.release(),
+    connection.browser,
   );
 }

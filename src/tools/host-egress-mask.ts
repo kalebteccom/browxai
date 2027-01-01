@@ -14,7 +14,9 @@
 // when its text changed.
 
 import { addLogMask } from "../util/logging.js";
+import { redactKnownSecrets } from "../util/secret-patterns.js";
 import type { SecretRegistry } from "../util/secrets.js";
+import { sanitizeUrlsInText } from "../util/url-sanitizer.js";
 import type { ToolResponse } from "./host.js";
 
 /** The registries the wrapper masks with: every open session's that holds at
@@ -49,13 +51,148 @@ export function maskToolResponse<T extends ToolResponse>(
   return changed ? { ...res, content } : res;
 }
 
-/** Mask registered values in one log entry. The logger's mask hook calls this
- *  with the same registries a tool result is masked with. A log entry is plain
- *  text with a JSON tail, so it is scanned as text and never parsed. */
+/** Bound on candidate `" {"` positions probed when locating a `logging.ts` JSON
+ *  object tail, so a line containing many braces cannot trigger quadratic parsing. */
+const MAX_JSON_TAIL_PROBES = 8;
+
+/** Fast pre-check for URL schemes in raw or JSON-escaped text. */
+const URL_SCHEME_RE = /:(?:\/\/|\\\/\\\/|\\u002f\\u002f)/i;
+
+/** Fast pre-check for prefixes of built-in token patterns in `secret-patterns.ts`. */
+const BUILTIN_PREFIX_RE = /(?:cf[ua]t_|sk-|github_pat_|gh[pousr]_|xox[abprs]-|AKIA)/;
+
+function isValidJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hasUrlScheme(text: string): boolean {
+  return URL_SCHEME_RE.test(text);
+}
+
+/** Split `text` into `(head, tail)` when it is a JSON document or ends with a
+ *  `logging.ts` JSON object tail (` {...}`). Probes `" {"` right-to-left so
+ *  extra braces in `head` resolve on the first hit, with a bounded left-to-right
+ *  fallback if a JSON string inside `tail` exhausts the right-to-left budget. */
+function splitJsonTail(text: string): { head: string; tail: string } | null {
+  if (
+    ((text.startsWith("{") && text.endsWith("}")) ||
+      (text.startsWith("[") && text.endsWith("]"))) &&
+    isValidJson(text)
+  ) {
+    return { head: "", tail: text };
+  }
+  if (!text.endsWith("}")) return null;
+  let from = text.length;
+  let minRightIdx = text.length;
+  let exhausted = true;
+  for (let attempt = 0; attempt < MAX_JSON_TAIL_PROBES; attempt++) {
+    const idx = text.lastIndexOf(" {", from);
+    if (idx === -1) {
+      exhausted = false;
+      break;
+    }
+    minRightIdx = idx;
+    const start = idx + 1;
+    if (isValidJson(text.slice(start))) {
+      return { head: text.slice(0, start), tail: text.slice(start) };
+    }
+    if (idx === 0) {
+      exhausted = false;
+      break;
+    }
+    from = idx - 1;
+  }
+  if (!exhausted) return null;
+  from = 0;
+  for (let attempt = 0; attempt < MAX_JSON_TAIL_PROBES; attempt++) {
+    const idx = text.indexOf(" {", from);
+    if (idx === -1 || idx >= minRightIdx) return null;
+    const start = idx + 1;
+    if (isValidJson(text.slice(start))) {
+      return { head: text.slice(0, start), tail: text.slice(start) };
+    }
+    from = idx + 2;
+  }
+  return null;
+}
+
+/** Map `fn` over every decoded string value and object key inside a valid JSON
+ *  document (using `Object.fromEntries` so `__proto__` keys stay own data
+ *  properties). Preserves 2-space vs compact indentation, and returns `json`
+ *  itself when nothing changed. Falls back to `fn(json)` if parsing fails. */
+function mapJsonStrings(json: string, fn: (s: string) => string): string {
+  let changed = false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json, (_key, v: unknown) => {
+      if (typeof v === "string") {
+        const next = fn(v);
+        if (next !== v) changed = true;
+        return next;
+      }
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        const obj = v as Record<string, unknown>;
+        const keys = Object.keys(obj);
+        let keyChanged = false;
+        const mapped = keys.map((k): [string, unknown] => {
+          const next = fn(k);
+          if (next !== k) keyChanged = true;
+          return [next, obj[k]];
+        });
+        if (!keyChanged) return v;
+        changed = true;
+        return Object.fromEntries(mapped);
+      }
+      return v;
+    });
+  } catch {
+    return fn(json);
+  }
+  if (!changed) return json;
+  return JSON.stringify(parsed, null, /^[[{]\r?\n/.test(json) ? 2 : undefined);
+}
+
+/** Sanitise URLs inside a valid JSON value (strings and object keys) without
+ *  letting `sanitizeUrlsInText` consume a backslash escaping a closing quote
+ *  right after a URL query or fragment. Returns `json` itself when unchanged. */
+function sanitizeUrlsInJson(json: string): string {
+  if (!hasUrlScheme(json)) return json;
+  return mapJsonStrings(json, sanitizeUrlsInText);
+}
+
+/** Redact built-in high-confidence token patterns inside decoded JSON strings
+ *  and keys so JSON escapes (`\n`, `\r`, `\t`, `\b`, `\f`, `\uXXXX`) cannot
+ *  defeat word-boundary lookbehinds/lookaheads. */
+function redactKnownSecretsInJson(json: string): string {
+  if (!BUILTIN_PREFIX_RE.test(json)) return json;
+  return mapJsonStrings(json, redactKnownSecrets);
+}
+
+/** Mask URL credentials, registered secret values (including JSON-escaped
+ *  forms inside a JSON document or `logging.ts` JSON object tail), and built-in
+ *  high-confidence token patterns in one log entry. Built-in patterns run last
+ *  so registered `<NAME>` aliases win over generic placeholders. */
 export function maskLogText(text: string, registries: readonly SecretRegistry[]): string {
-  let out = text;
-  for (const r of registries) out = r.applyMaskInText(out);
-  return out;
+  if (!text) return text;
+  if (registries.length === 0 && !hasUrlScheme(text) && !BUILTIN_PREFIX_RE.test(text)) return text;
+  const split = splitJsonTail(text);
+  if (!split) {
+    let out = sanitizeUrlsInText(text);
+    for (const r of registries) out = r.applyMaskInText(out);
+    return redactKnownSecrets(out);
+  }
+  let head = split.head ? sanitizeUrlsInText(split.head) : "";
+  let tail = sanitizeUrlsInJson(split.tail);
+  for (const r of registries) {
+    if (head) head = r.applyMaskInText(head);
+    tail = r.applyMaskInResultText(tail);
+  }
+  return `${redactKnownSecrets(head)}${redactKnownSecretsInJson(tail)}`;
 }
 
 /** Make the stderr log mask with one server's registries: the same ones its
@@ -71,13 +208,31 @@ export function installLogMask(
   );
 }
 
+/** Written in place of an error message when masking itself throws, mirroring
+ *  `LOG_MASK_FAILED` so an error is withheld rather than sent unmasked. */
+export const TOOL_ERROR_MASK_FAILED = "(error withheld: the secret mask failed)";
+
+function safeErrorText(err: unknown): string {
+  try {
+    if (err instanceof Error && typeof err.message === "string") return err.message;
+    return String(err);
+  } catch {
+    return "[unserialisable error]";
+  }
+}
+
 /** The result the MCP SDK builds for a handler that throws: the error message
  *  as one text item, with `isError: true`. Built here so the message goes
- *  through the same masking pass as any other result before it is sent. */
+ *  through the same masking pass as any other result before it is sent.
+ *  Fails closed if converting `err` or running a secret mask throws. */
 export function maskedToolError(
   err: unknown,
   registries: readonly SecretRegistry[],
 ): ToolResponse & { isError: true } {
-  const text = err instanceof Error ? err.message : String(err);
-  return maskToolResponse({ content: [{ type: "text", text }], isError: true }, registries);
+  const text = safeErrorText(err);
+  try {
+    return maskToolResponse({ content: [{ type: "text", text }], isError: true }, registries);
+  } catch {
+    return { content: [{ type: "text", text: TOOL_ERROR_MASK_FAILED }], isError: true };
+  }
 }

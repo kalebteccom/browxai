@@ -18,7 +18,7 @@ export interface McpClientAdapter {
 
 export type Client = McpClientAdapter;
 
-/** The 16 real capabilities + a synthetic "control" bucket for the always-on
+/** The 21 real capabilities + a synthetic "control" bucket for the always-on
  *  control-plane tools (open_session, batch, config, approvals). */
 export type Capability =
   | "read"
@@ -38,6 +38,10 @@ export type Capability =
   | "device-emulation"
   | "diagnostics"
   | "canvas"
+  | "self-approval"
+  | "human-gate-override"
+  | "operator-channel"
+  | "live-view"
   | "control";
 
 export type Outcome = "pass" | "fail" | "error" | "skip" | "pending";

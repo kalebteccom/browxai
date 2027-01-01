@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   REF_MAX_NAME_CHARS,
+  REF_MAX_NAMES,
   REF_MAX_TEST_ID_CHARS,
   REFS_KEEP_TREES,
   REFS_SOFT_MAX,
@@ -95,6 +96,28 @@ describe("named refs", () => {
       { name: "a", ref: "e1" },
       { name: "b", ref: "e2" },
     ]);
+  });
+
+  it("caps refByName at REF_MAX_NAMES, evicting oldest and refreshing rebinds", () => {
+    const r = new RefRegistry();
+    const first = r.forKey("k-first");
+    const second = r.forKey("k-second");
+    r.nameRef("n0", first);
+    for (let i = 1; i < REF_MAX_NAMES; i++) {
+      r.nameRef(`n${i}`, r.forKey(`k-${i}`));
+    }
+    expect(r.listNames()).toHaveLength(REF_MAX_NAMES);
+    // Rebinding n0 refreshes its recency without evicting n1.
+    r.nameRef("n0", second);
+    expect(r.listNames()).toHaveLength(REF_MAX_NAMES);
+    expect(r.refByNameLookup("n1")).toBeDefined();
+    // Inserting one more evicts n1 (now oldest), keeping n0 and the new name.
+    const extra = r.forKey("k-extra");
+    r.nameRef("n-extra", extra);
+    expect(r.listNames()).toHaveLength(REF_MAX_NAMES);
+    expect(r.refByNameLookup("n1")).toBeUndefined();
+    expect(r.refByNameLookup("n0")).toBe(second);
+    expect(r.refByNameLookup("n-extra")).toBe(extra);
   });
 });
 
@@ -233,5 +256,31 @@ describe("bounds on what a page can make the registry keep", () => {
       testIdAttr: "data-testid",
     });
     expect(r.locatorOf(ref)).toMatchObject({ role: "button", name: "Save", testId: undefined });
+  });
+
+  it("does not leave a lone high surrogate when cutting a long name", () => {
+    const r = new RefRegistry();
+    const emoji = "\u{1F600}";
+    const name = "a".repeat(REF_MAX_NAME_CHARS - 1) + emoji + "tail";
+    const ref = r.forKey("k-surrogate", { role: "button", name });
+    const kept = r.locatorOf(ref)!.name!;
+    expect(kept.length).toBe(REF_MAX_NAME_CHARS - 1);
+    expect(kept).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
+  it("prevents field-boundary and cross-frame collisions in elementKey", () => {
+    const k1 = elementKey({ role: "a", name: "bc", path: "p" });
+    const k2 = elementKey({ role: "ab", name: "c", path: "p" });
+    expect(k1).not.toBe(k2);
+    const mainWithTestId = elementKey({ role: "button", path: "p", testId: "f1" });
+    const frameWithoutTestId = elementKey({ role: "button", path: "p", frameId: "f1" });
+    expect(mainWithTestId).not.toBe(frameWithoutTestId);
+  });
+
+  it("keeps testId and testIdAttr paired during augmentLocator", () => {
+    const r = new RefRegistry();
+    const ref = r.forKey("k-pair", { role: "button", testId: "first" });
+    r.augmentLocator(ref, { testId: "second", testIdAttr: "data-cy" });
+    expect(r.locatorOf(ref)).toMatchObject({ testId: "first", testIdAttr: undefined });
   });
 });

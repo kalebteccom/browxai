@@ -79,4 +79,17 @@ describe("human hold: pending prompts", () => {
     second();
     expect(holdForHuman("press", {}, peek)).toBeNull();
   });
+
+  it("double-releasing the same prompt object does not clear a second registration", () => {
+    const e = entry();
+    const peek = () => e;
+    const shared = { kind: "acknowledge" as const, ticket: "same" };
+    const first = beginHumanPrompt(e, shared);
+    const second = beginHumanPrompt(e, shared);
+    first();
+    first();
+    expect(parse(holdForHuman("press", {}, peek))).toMatchObject({ humanKind: "acknowledge" });
+    second();
+    expect(holdForHuman("press", {}, peek)).toBeNull();
+  });
 });

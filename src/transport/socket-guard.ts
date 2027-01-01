@@ -109,38 +109,49 @@ export async function connectOwnSocket(
   opts: ConnectOwnSocketOptions = {},
 ): Promise<Duplex> {
   const platform = opts.platform ?? process.platform;
-  assertOwnSocket(path, { ...realDeps, platform });
+  let initialStat: Stats | undefined;
+  const captureDeps: SocketGuardDeps = {
+    ...realDeps,
+    platform,
+    lstat: (p) => {
+      const stat = realDeps.lstat(p);
+      initialStat = stat;
+      return stat;
+    },
+  };
+  assertOwnSocket(path, captureDeps);
 
   if (isPipePath(path) || platform === "win32") {
-    let windowsPipe = opts.windowsPipe;
-    // Auto-pin server PID and creation time from the verified endpoint file
-    // whenever a caller dials a Windows daemon pipe without explicit pins.
-    // Match pipe paths case-insensitively on Windows, and fail closed if an
-    // active endpoint record names a different pipe.
-    if (isPipePath(path) && windowsPipe?.expectedServerPid === undefined) {
-      const readEp = opts.readEndpoint ?? readVerifiedWindowsPipeEndpointSync;
-      const ep = readEp({
-        helperBinary: windowsPipe?.helperBinary,
-        expectedPin: windowsPipe?.expectedPin,
-        alreadyStaged: windowsPipe?.alreadyStaged,
-        env: windowsPipe?.env,
-      });
-      if (ep) {
-        if (ep.pipe.toLowerCase() !== path.toLowerCase()) {
-          throw new SocketGuardError(
-            "refusing to connect: requested Windows pipe does not match the active verified endpoint record",
-          );
-        }
-        windowsPipe = {
-          ...windowsPipe,
-          expectedServerPid: ep.pid,
-          expectedServerStartTime: ep.processStartTime,
-        };
-      }
-    }
     try {
+      let windowsPipe = opts.windowsPipe;
+      // Auto-pin server PID and creation time from the verified endpoint file
+      // whenever a caller dials a Windows daemon pipe without explicit pins.
+      // Match pipe paths case-insensitively on Windows, and fail closed if an
+      // active endpoint record names a different pipe.
+      if (isPipePath(path) && windowsPipe?.expectedServerPid === undefined) {
+        const readEp = opts.readEndpoint ?? readVerifiedWindowsPipeEndpointSync;
+        const ep = readEp({
+          helperBinary: windowsPipe?.helperBinary,
+          expectedPin: windowsPipe?.expectedPin,
+          alreadyStaged: windowsPipe?.alreadyStaged,
+          env: windowsPipe?.env,
+        });
+        if (ep) {
+          if (ep.pipe.toLowerCase() !== path.toLowerCase()) {
+            throw new SocketGuardError(
+              "refusing to connect: requested Windows pipe does not match the active verified endpoint record",
+            );
+          }
+          windowsPipe = {
+            ...windowsPipe,
+            expectedServerPid: ep.pid,
+            expectedServerStartTime: ep.processStartTime,
+          };
+        }
+      }
       return await connectVerifiedWindowsPipe(path, windowsPipe);
     } catch (err) {
+      if (err instanceof SocketGuardError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       throw new SocketGuardError(msg);
     }
@@ -148,15 +159,57 @@ export async function connectOwnSocket(
 
   return new Promise<Duplex>((resolve, reject) => {
     const socket = createConnection({ path });
-    const onConnect = (): void => {
+    const cleanup = (): void => {
+      socket.removeListener("connect", onConnect);
       socket.removeListener("error", onError);
+      socket.removeListener("close", onClose);
+    };
+    const onConnect = (): void => {
+      cleanup();
+      const failAndDestroy = (err: SocketGuardError): void => {
+        socket.on("error", () => undefined);
+        socket.destroy();
+        reject(err);
+      };
+      if (initialStat !== undefined) {
+        const uid = captureDeps.uid();
+        if (uid !== undefined) {
+          try {
+            const after = realDeps.lstat(path);
+            const why = refusal(path, after, uid);
+            if (why !== undefined) {
+              failAndDestroy(new SocketGuardError(`refusing to connect: ${why}`));
+              return;
+            }
+            if (after.dev !== initialStat.dev || after.ino !== initialStat.ino) {
+              failAndDestroy(
+                new SocketGuardError(`refusing to connect: ${path} was replaced while connecting.`),
+              );
+              return;
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            failAndDestroy(
+              new SocketGuardError(
+                `refusing to connect: could not re-verify ${path} after connect (${msg})`,
+              ),
+            );
+            return;
+          }
+        }
+      }
       resolve(socket);
     };
     const onError = (err: Error): void => {
-      socket.removeListener("connect", onConnect);
+      cleanup();
       reject(err);
+    };
+    const onClose = (): void => {
+      cleanup();
+      reject(new Error(`socket closed before connect: ${path}`));
     };
     socket.once("connect", onConnect);
     socket.once("error", onError);
+    socket.once("close", onClose);
   });
 }

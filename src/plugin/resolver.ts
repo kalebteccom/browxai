@@ -9,7 +9,7 @@
 // write it. The runtime reads it for the trust tier and to check each
 // plugin's contents against the pin before it loads (`./content-pin.js`).
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import {
   isAbsolute as isAbsolutePath,
   join,
@@ -21,13 +21,22 @@ import { ZodError } from "zod";
 import { log } from "../util/logging.js";
 import { isValidNpmPackageName } from "../util/npm-package-name.js";
 import { readLock } from "./lock-store.js";
-import { parseManifestField, type ResolvedManifest, type TrustTier } from "./manifest.js";
+import {
+  parseManifestField,
+  TRUST_TIERS,
+  type ResolvedManifest,
+  type TrustTier,
+} from "./manifest.js";
 import { packagePathProblem } from "./package-paths.js";
 import {
   clampDeclaredTrust,
   inferTrustFromInstallIdentity,
   isVerifiedFirstParty,
 } from "./trust.js";
+
+const VALID_TRUST_TIERS: ReadonlySet<string> = new Set<TrustTier>(TRUST_TIERS);
+const isSafePackageName = (name: string): boolean =>
+  isValidNpmPackageName(name) && !name.startsWith("-");
 
 /** Per-entry overrides in the object form of `plugins.json`. */
 export interface PluginEntryOverride {
@@ -134,7 +143,7 @@ export function readDeclaration(paths: PluginPaths): ReadonlyArray<DeclaredPlugi
     const out: DeclaredPlugin[] = [];
     for (const entry of decl) {
       if (typeof entry !== "string" || entry.length === 0) continue;
-      if (!isValidNpmPackageName(entry)) {
+      if (!isSafePackageName(entry)) {
         log.warn("plugin runtime: ignoring invalid plugin package name in plugins.json", {
           name: entry,
         });
@@ -147,17 +156,28 @@ export function readDeclaration(paths: PluginPaths): ReadonlyArray<DeclaredPlugi
   if (typeof decl === "object") {
     const out: DeclaredPlugin[] = [];
     for (const [name, entry] of Object.entries(decl)) {
-      if (!entry || typeof entry !== "object") continue;
-      if (!isValidNpmPackageName(name)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      if (name === "__proto__" || !isSafePackageName(name)) {
         log.warn("plugin runtime: ignoring invalid plugin package name in plugins.json", {
           name,
         });
         continue;
       }
+      let trust: TrustTier | undefined;
+      if (entry.trust !== undefined) {
+        if (typeof entry.trust === "string" && VALID_TRUST_TIERS.has(entry.trust)) {
+          trust = entry.trust;
+        } else {
+          log.warn("plugin runtime: ignoring invalid trust tier in plugins.json", {
+            name,
+            trust: entry.trust,
+          });
+        }
+      }
       out.push({
         name,
         enabled: entry.enabled !== false,
-        ...(entry.trust ? { trust: entry.trust } : {}),
+        ...(trust !== undefined ? { trust } : {}),
       });
     }
     return out;
@@ -197,7 +217,7 @@ export type ResolveResult =
  * shows the name the operator installed.
  */
 export function resolveDeclaredPlugin(paths: PluginPaths, decl: DeclaredPlugin): ResolveResult {
-  if (decl.name.includes("\\") || !isValidNpmPackageName(decl.name)) {
+  if (decl.name.includes("\\") || !isSafePackageName(decl.name)) {
     return {
       kind: "invalid-manifest",
       name: decl.name,
@@ -225,9 +245,25 @@ export function resolveDeclaredPlugin(paths: PluginPaths, decl: DeclaredPlugin):
   if (!existsSync(pkgJsonPath)) {
     return { kind: "not-installed", name: decl.name };
   }
+  const pkgJsonProblem = packagePathProblem(pkgRoot, "package.json");
+  if (pkgJsonProblem) {
+    return {
+      kind: "invalid-manifest",
+      name: decl.name,
+      error: `package.json ${pkgJsonProblem}`,
+    };
+  }
   let raw: PackageJsonManifest;
   try {
-    raw = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as PackageJsonManifest;
+    const parsed = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+        kind: "invalid-manifest",
+        name: decl.name,
+        error: "package.json does not hold a JSON object",
+      };
+    }
+    raw = parsed;
   } catch (e) {
     return {
       kind: "invalid-manifest",
@@ -277,11 +313,29 @@ export function resolveDeclaredPlugin(paths: PluginPaths, decl: DeclaredPlugin):
     };
   }
   const entryPath = resolvePath(pkgRoot, manifest.register);
-  if (!existsSync(entryPath)) {
+  let entryIsFile = false;
+  try {
+    entryIsFile = statSync(entryPath).isFile();
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT") {
+      return {
+        kind: "invalid-manifest",
+        name: decl.name,
+        error: `browxai.register points at ${manifest.register} but resolved path ${entryPath} does not exist`,
+      };
+    }
     return {
       kind: "invalid-manifest",
       name: decl.name,
-      error: `browxai.register points at ${manifest.register} but resolved path ${entryPath} does not exist`,
+      error: `browxai.register points at ${manifest.register} which cannot be stat'd (${code ?? String(e)})`,
+    };
+  }
+  if (!entryIsFile) {
+    return {
+      kind: "invalid-manifest",
+      name: decl.name,
+      error: `browxai.register points at ${manifest.register} which is not a regular file`,
     };
   }
   const trust = resolveTrust(paths, decl, raw.name);
@@ -289,8 +343,10 @@ export function resolveDeclaredPlugin(paths: PluginPaths, decl: DeclaredPlugin):
     kind: "resolved",
     manifest: {
       name: decl.name,
-      version: raw.version ?? "0.0.0",
-      ...(raw.description ? { description: raw.description } : {}),
+      version: typeof raw.version === "string" && raw.version.length > 0 ? raw.version : "0.0.0",
+      ...(typeof raw.description === "string" && raw.description.length > 0
+        ? { description: raw.description }
+        : {}),
       path: pkgRoot,
       entryPath,
       trust,
@@ -307,7 +363,8 @@ function resolveTrust(
   decl: DeclaredPlugin,
   installedName: string | undefined,
 ): TrustTier {
-  const entry = readLock(paths).entries[decl.name];
+  const entries = readLock(paths).entries;
+  const entry = Object.hasOwn(entries, decl.name) ? entries[decl.name] : undefined;
   const firstParty = isVerifiedFirstParty(decl.name, entry, installedName ?? "");
   const override = clampDeclaredTrust(decl.trust, firstParty);
   if (override.rejected) {

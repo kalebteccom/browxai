@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidProfileName, PROFILE_NAME_RULE } from "../util/profile-name.js";
 
 // Shared input-schema fragments for the MCP tool surface. These live in a leaf
 // module — depended on by both the composition root (`createServer`) and the
@@ -21,6 +22,7 @@ const SNAPSHOT_MODE = z
 export const SESSION_ARG = {
   session: z
     .string()
+    .refine(isValidProfileName, `invalid-name: ${PROFILE_NAME_RULE}.`)
     .optional()
     .describe('Session id (default "default"), created on first use. See `open_session`.'),
 };
@@ -35,7 +37,7 @@ export const TIMEOUT_ARG = {
     .max(3_600_000)
     .optional()
     .describe(
-      "Hard deadline in ms (default 5000, max 3600000; above max is clamped with a warning). " +
+      "Hard deadline in ms (default 5000, max 3600000; values above max are rejected). " +
         "On timeout retry once, or if timeouts keep recurring `close_session` and `open_session` " +
         "afresh. A bigger value never unwedges a session; raise it only for one known-slow call.",
     ),
@@ -63,20 +65,32 @@ export const ACTION_OPTS = {
 export const REF_OR_SELECTOR = {
   ref: z
     .string()
+    .min(1)
+    .max(256)
     .optional()
     .describe(
       "Stable [eN] ref from snapshot or find. Resets when the page changes; a stale ref errors, so call snapshot or find again.",
     ),
-  selector: z.string().optional().describe("CSS / selectorHint fallback"),
-  named: z.string().optional().describe("Mnemonic name previously bound with name_ref"),
+  selector: z.string().min(1).max(16_384).optional().describe("CSS / selectorHint fallback"),
+  named: z
+    .string()
+    .min(1)
+    .max(256)
+    .optional()
+    .describe("Mnemonic name previously bound with name_ref"),
   contextRef: z
     .string()
+    .min(1)
+    .max(256)
     .optional()
     .describe(
       "Scope `selector` to this ref's subtree (from snapshot or find). Ignored when `ref` or `named` is set.",
     ),
   coords: z
-    .object({ x: z.number(), y: z.number() })
+    .object({
+      x: z.number().finite().min(-1_000_000).max(1_000_000),
+      y: z.number().finite().min(-1_000_000).max(1_000_000),
+    })
     .optional()
     .describe(
       "Viewport CSS px {x,y} for canvas and custom-painted UIs that ref and selector can't address. Check with `point_probe` first. Used by click, hover, double_click, wait_for, scroll, drop_files; other tools refuse or ignore it.",

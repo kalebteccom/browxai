@@ -116,6 +116,36 @@ describe("profileAttachedBrowser — which app is on the other end", () => {
     }
   });
 
+  it("falls back to chromium on non-string userAgent or null result", async () => {
+    const nonString = {
+      newBrowserCDPSession: async () => ({
+        send: async () => ({ userAgent: 12345 }),
+        detach: async () => undefined,
+      }),
+    } as unknown as Browser;
+    expect((await profileAttachedBrowser(nonString)).engine).toBe("chromium");
+
+    const nullResult = {
+      newBrowserCDPSession: async () => ({
+        send: async () => null,
+        detach: async () => undefined,
+      }),
+    } as unknown as Browser;
+    expect((await profileAttachedBrowser(nullResult)).engine).toBe("chromium");
+  });
+
+  it("logs a warning on non-DeadlineError probe failures and falls back", async () => {
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const profile = await profileAttachedBrowser(fakeBrowser({ fail: "send" }));
+      expect(profile.engine).toBe("chromium");
+      const output = spy.mock.calls.map((c) => String(c[0])).join("");
+      expect(output).toContain("electron-detect: Browser.getVersion probe failed");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("detaches the probe session so it never leaks onto the attached app", async () => {
     // The probe opens a browser-level CDP session on the operator's running app.
     // Leaving it attached would hold protocol state on something browxai does not

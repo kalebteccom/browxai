@@ -44,7 +44,7 @@ public interface IWindowsPathResolver
     /// <c>FILE_ATTRIBUTE_REPARSE_POINT</c>, OR if the final path differs from the
     /// canonical path.
     /// </summary>
-    PathResolutionResult ResolveStrictNoReparsePath(string rawPath, int ancestorCheckDepth = 3);
+    PathResolutionResult ResolveStrictNoReparsePath(string rawPath, int ancestorCheckDepth = 32);
 }
 
 /// <summary>
@@ -73,6 +73,9 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
 
     /// <summary><c>FOLDERID_ProgramFiles</c> ({905E63B6-C1BF-494E-B29C-65B732D3D21A}).</summary>
     internal static readonly Guid FolderIdProgramFiles = new("905E63B6-C1BF-494E-B29C-65B732D3D21A");
+
+    /// <summary><c>FOLDERID_ProgramFilesX86</c> ({7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}).</summary>
+    internal static readonly Guid FolderIdProgramFilesX86 = new("7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E");
 
     /// <summary><c>FOLDERID_Windows</c> ({F38BF404-1D43-42F2-9305-67DE0B28FC23}).</summary>
     internal static readonly Guid FolderIdWindows = new("F38BF404-1D43-42F2-9305-67DE0B28FC23");
@@ -256,10 +259,10 @@ public sealed class WindowsPathResolver : IWindowsPathResolver
             return PathResolutionResult.Failure("platform-not-supported");
         }
 
-        return ResolveFinalPathWin32(inputCheck.CanonicalPath, ancestorCheckDepth: 16);
+        return ResolveFinalPathWin32(inputCheck.CanonicalPath, ancestorCheckDepth: 32);
     }
 
-    public PathResolutionResult ResolveStrictNoReparsePath(string rawPath, int ancestorCheckDepth = 3)
+    public PathResolutionResult ResolveStrictNoReparsePath(string rawPath, int ancestorCheckDepth = 32)
     {
         var inputCheck = ValidateInputPath(rawPath);
         if (!inputCheck.Ok || inputCheck.CanonicalPath is null)

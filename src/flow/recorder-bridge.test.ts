@@ -89,4 +89,27 @@ describe("flowFromRecordedTrace", () => {
     expect(bridged.warnings).toHaveLength(1);
     expect(bridged.warnings[0]).toContain("without selectorHint");
   });
+
+  it("prefixes denied locator names and separates colliding names with different selectors", () => {
+    const r = new Recorder();
+    r.start("collision-test");
+    r.record({ type: "click", ref: "e1" }, "https://example.com", {
+      selectorHint: '[data-testid="constructor"]',
+      stability: "high",
+    });
+    r.record({ type: "click", ref: "e2" }, "https://example.com", {
+      selectorHint: '[data-testid="submit"]',
+      stability: "high",
+    });
+    r.record({ type: "click", ref: "e3" }, "https://example.com", {
+      selectorHint: '[data-cy="submit"]',
+      stability: "high",
+    });
+    const snap = r.inspect()!;
+    const bridged = flowFromRecordedTrace(snap.name, snap.steps);
+    expect(Object.keys(bridged.flow.locators)).toEqual(["loc_constructor", "submit", "submit_2"]);
+    expect(bridged.flow.locators.submit?.selector).toBe('[data-testid="submit"]');
+    expect(bridged.flow.locators.submit_2?.selector).toBe('[data-cy="submit"]');
+    expect(bridged.flow.steps[2]?.target).toBe("$submit_2");
+  });
 });

@@ -45,12 +45,19 @@ services:
       - workspace:/workspace
 
     # Limits. 512 processes leaves room for several Chromium sessions and stops a
-    # fork bomb. 2 GB is for one or two ordinary pages (not measured here, raise it
-    # for heavy ones). 1 GB of /dev/shm replaces Docker's 64 MB default. The local
-    # log driver with a 10 MB cap keeps a chatty page from filling the disk.
+    # fork bomb. 2 CPUs keeps a runaway page from starving the host. 2 GB (with swap
+    # disabled via memswap_limit) is for one or two ordinary pages (not measured
+    # here, raise it for heavy ones). 1 GB of /dev/shm replaces Docker's 64 MB
+    # default. Disabling core dumps keeps renderer memory (cookies, session tokens)
+    # off disk. The local log driver with a 10 MB cap keeps a chatty page from
+    # filling the disk.
     pids_limit: 512
+    cpus: 2
     mem_limit: 2g
+    memswap_limit: 2g
     shm_size: 1g
+    ulimits:
+      core: 0
     logging:
       driver: local
       options:
@@ -130,5 +137,6 @@ services:
       start_period: 10s
 
 volumes:
-  # Starts empty and takes its ownership from the image, so pwuser can write to it.
+  # Starts empty and takes its ownership and mode (0700) from the image, so only
+  # pwuser can read or write it.
   workspace:

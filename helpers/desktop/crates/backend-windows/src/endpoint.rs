@@ -157,14 +157,16 @@ pub fn serialize_pipe_endpoint_json(record: &PipeEndpointRecord) -> Result<Strin
 #[cfg(windows)]
 pub mod win32_fs {
     use std::ffi::c_void;
-    use std::fs;
+    use std::fs::{self, OpenOptions};
+    use std::io::{ErrorKind, Read as _};
+    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
     use std::path::{Path, PathBuf};
     use std::ptr;
 
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
-        GetLastError, ERROR_ALREADY_EXISTS, GENERIC_WRITE, HLOCAL, INVALID_HANDLE_VALUE,
-        STILL_ACTIVE,
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, GENERIC_WRITE, HLOCAL,
+        INVALID_HANDLE_VALUE, STILL_ACTIVE, WAIT_ABANDONED, WAIT_OBJECT_0,
     };
     use windows::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
@@ -177,11 +179,12 @@ pub mod win32_fs {
     use windows::Win32::Storage::FileSystem::{
         CreateDirectoryW, CreateFileW, FlushFileBuffers, GetFileAttributesW, MoveFileExW,
         WriteFile, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_SHARE_NONE, INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING,
-        MOVEFILE_WRITE_THROUGH,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_NONE, INVALID_FILE_ATTRIBUTES,
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
     };
     use windows::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        CreateMutexW, GetExitCodeProcess, OpenProcess, ReleaseMutex, WaitForSingleObject,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     use crate::pipe::server::{
@@ -192,6 +195,7 @@ pub mod win32_fs {
     use crate::pipe::{
         sid_hash, verify_peer_security, ExpectedPeerPolicy, SECURITY_MANDATORY_MEDIUM_RID,
     };
+    use crate::sha256::sha256_bytes;
 
     use super::{
         parse_pipe_endpoint_json, serialize_pipe_endpoint_json, PipeEndpointRecord,
@@ -337,6 +341,80 @@ pub mod win32_fs {
         verify_path_no_reparse_and_owner_sddl(dir, owner_sid)
     }
 
+    /// Distinguished failure mode for single-open, reparse-safe bounded file reads.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum BoundedReadError {
+        Untrusted,
+        NotFound,
+        Empty,
+        TooLarge,
+        Io,
+    }
+
+    /// Open a private file ONCE with `FILE_FLAG_OPEN_REPARSE_POINT`, verify
+    /// owner-only `D:P` NTFS ACL on parent and file, reject any reparse point on
+    /// the open handle, size-check the open handle, and read strictly with
+    /// `.take(max_bytes + 1)`.
+    pub(crate) fn read_private_file_bounded_no_reparse(
+        path: &Path,
+        owner_sid: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, BoundedReadError> {
+        if let Some(parent) = path.parent() {
+            match fs::symlink_metadata(parent) {
+                Ok(_) => verify_path_no_reparse_and_owner_sddl(parent, owner_sid)
+                    .map_err(|_| BoundedReadError::Untrusted)?,
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    return Err(BoundedReadError::NotFound);
+                }
+                Err(_) => return Err(BoundedReadError::Io),
+            }
+        }
+        match fs::symlink_metadata(path) {
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return Err(BoundedReadError::NotFound);
+            }
+            Err(_) => return Err(BoundedReadError::Io),
+        }
+        verify_path_no_reparse_and_owner_sddl(path, owner_sid)
+            .map_err(|_| BoundedReadError::Untrusted)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)
+            .map_err(|err| {
+                if err.kind() == ErrorKind::NotFound {
+                    BoundedReadError::NotFound
+                } else {
+                    BoundedReadError::Io
+                }
+            })?;
+        let meta = file.metadata().map_err(|_| BoundedReadError::Io)?;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+            return Err(BoundedReadError::Untrusted);
+        }
+        let file_len = meta.len();
+        if file_len == 0 {
+            return Err(BoundedReadError::Empty);
+        }
+        if file_len as usize > max_bytes {
+            return Err(BoundedReadError::TooLarge);
+        }
+        let mut buf = Vec::with_capacity(file_len as usize);
+        let limit = (max_bytes as u64).saturating_add(1);
+        file.take(limit)
+            .read_to_end(&mut buf)
+            .map_err(|_| BoundedReadError::Io)?;
+        if buf.is_empty() {
+            return Err(BoundedReadError::Empty);
+        }
+        if buf.len() > max_bytes {
+            return Err(BoundedReadError::TooLarge);
+        }
+        Ok(buf)
+    }
+
     /// Write `bytes` atomically to `path` with explicit owner-only `D:P` DACL,
     /// `FlushFileBuffers`, and `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
     pub fn write_private_file_atomic(
@@ -383,31 +461,41 @@ pub mod win32_fs {
             return Err("CreateFileW(tmp) returned invalid handle.".to_string());
         }
 
-        {
+        let write_res = {
             let guard = HandleGuard(handle);
             let mut written_total = 0usize;
+            let mut result = Ok(());
             while written_total < bytes.len() {
                 let mut written: u32 = 0;
                 // SAFETY: `guard.0` is an open writable handle; slice is valid for reads.
-                unsafe {
+                if let Err(e) = unsafe {
                     WriteFile(
                         guard.0,
                         Some(&bytes[written_total..]),
                         Some(&mut written),
                         None,
                     )
+                } {
+                    result = Err(format!("WriteFile(tmp) failed: {e}"));
+                    break;
                 }
-                .map_err(|e| {
-                    let _ = fs::remove_file(&tmp_path);
-                    format!("WriteFile(tmp) failed: {e}")
-                })?;
+                if written == 0 {
+                    result = Err("WriteFile(tmp) wrote 0 bytes.".to_string());
+                    break;
+                }
                 written_total += written as usize;
             }
-            // SAFETY: flush file data to storage before atomic rename.
-            unsafe { FlushFileBuffers(guard.0) }.map_err(|e| {
-                let _ = fs::remove_file(&tmp_path);
-                format!("FlushFileBuffers(tmp) failed: {e}")
-            })?;
+            if result.is_ok() {
+                // SAFETY: flush file data to storage before atomic rename.
+                if let Err(e) = unsafe { FlushFileBuffers(guard.0) } {
+                    result = Err(format!("FlushFileBuffers(tmp) failed: {e}"));
+                }
+            }
+            result
+        };
+        if let Err(msg) = write_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(msg);
         }
 
         let dst_wide = to_wide_nul(&path.to_string_lossy());
@@ -447,7 +535,6 @@ pub mod win32_fs {
                     );
                 }
             }
-            let _ = fs::remove_file(path);
         }
         write_private_file_atomic(path, json.as_bytes(), owner_sid)
     }
@@ -494,20 +581,75 @@ pub mod win32_fs {
         expected_sid: &str,
     ) -> Result<PipeEndpointRecord, String> {
         verify_endpoint_dir_chain(path, expected_sid)?;
-        verify_path_no_reparse_and_owner_sddl(path, expected_sid)?;
-        let meta =
-            fs::metadata(path).map_err(|e| format!("failed to stat pipe-endpoint.json: {e}"))?;
-        if meta.len() as usize > MAX_PIPE_ENDPOINT_BYTES {
-            return Err(format!(
-                "pipe-endpoint.json exceeds {MAX_PIPE_ENDPOINT_BYTES} bytes."
-            ));
-        }
         let bytes =
-            fs::read(path).map_err(|e| format!("failed to read pipe-endpoint.json: {e}"))?;
+            read_private_file_bounded_no_reparse(path, expected_sid, MAX_PIPE_ENDPOINT_BYTES)
+                .map_err(|err| match err {
+                    BoundedReadError::Untrusted => {
+                        "untrusted-path: pipe-endpoint.json failed ACL or reparse verification."
+                            .to_string()
+                    }
+                    BoundedReadError::NotFound => "pipe-endpoint.json does not exist.".to_string(),
+                    BoundedReadError::Empty => "pipe-endpoint.json is empty.".to_string(),
+                    BoundedReadError::TooLarge => {
+                        format!("pipe-endpoint.json exceeds {MAX_PIPE_ENDPOINT_BYTES} bytes.")
+                    }
+                    BoundedReadError::Io => "failed to read pipe-endpoint.json.".to_string(),
+                })?;
         let expected_hash = sid_hash(expected_sid)?;
         let record = parse_pipe_endpoint_json(&bytes, Some(&expected_hash))?;
         verify_endpoint_listener_alive(&record, expected_sid)?;
         Ok(record)
+    }
+
+    /// RAII guard for the per-user private-DACL named mutex serializing
+    /// endpoint stale checks and atomic rewrites during listener startup.
+    pub(crate) struct EndpointMutexGuard(windows::Win32::Foundation::HANDLE);
+
+    impl Drop for EndpointMutexGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: mutex handle was acquired by WaitForSingleObject.
+                let _ = unsafe { ReleaseMutex(self.0) };
+                let _ = unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    pub(crate) fn acquire_endpoint_mutex(
+        endpoint_path: &Path,
+        owner_sid: &str,
+    ) -> Result<EndpointMutexGuard, String> {
+        let normalized = endpoint_path.to_string_lossy().trim().to_ascii_lowercase();
+        let preimage = format!("browxai-endpoint-mutex-v1\0{owner_sid}\0{normalized}");
+        let digest = sha256_bytes(preimage.as_bytes());
+        let mut hex = String::with_capacity(16);
+        for byte in &digest[..8] {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        let mutex_name = format!("Local\\BrowxaiEndpoint_{hex}");
+        let sd_guard = build_owner_only_sd(owner_sid)?;
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd_guard.0 .0,
+            bInheritHandle: false.into(),
+        };
+        let wide = to_wide_nul(&mutex_name);
+        // SAFETY: creates or opens a session-local private-DACL named mutex.
+        let handle = unsafe { CreateMutexW(Some(&sa), false, PCWSTR(wide.as_ptr())) }
+            .map_err(|e| format!("CreateMutexW(endpoint) failed: {e}"))?;
+        drop(sd_guard);
+        if handle.is_invalid() {
+            return Err("CreateMutexW(endpoint) returned invalid handle.".to_string());
+        }
+        // SAFETY: bounded wait on valid mutex handle; WAIT_ABANDONED recovers after a crash.
+        let wait = unsafe { WaitForSingleObject(handle, 5_000) };
+        if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+            Ok(EndpointMutexGuard(handle))
+        } else {
+            let _ = unsafe { CloseHandle(handle) };
+            Err("windows-app-listener-lock-timeout: timed out acquiring endpoint lock.".to_string())
+        }
     }
 
     /// RAII cleanup guard that removes `pipe-endpoint.json` on daemon shutdown.

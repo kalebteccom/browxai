@@ -7,6 +7,7 @@
 
 import { locatorNameFor, type RecordedStep } from "../page/recording.js";
 import { invariant } from "../util/invariant.js";
+import { DENIED_IDENTIFIERS } from "./compile-primitives.js";
 import {
   FLOW_ACTION_TYPES,
   validateFlow,
@@ -68,7 +69,9 @@ export function flowFromRecordedTrace(
 
     let target: string | undefined;
     if (hasNamedTarget && step.selectorHint !== undefined) {
-      const locName = normalizeLocatorIdentifier(locatorNameFor(step));
+      const selector = step.selectorHint.trim();
+      const baseName = normalizeLocatorIdentifier(locatorNameFor(step));
+      const locName = assignLocatorName(locators, baseName, selector);
       if (!Object.prototype.hasOwnProperty.call(locators, locName)) {
         locators[locName] = {
           selector: step.selectorHint,
@@ -190,7 +193,28 @@ function convertStep(
   };
 }
 
+function assignLocatorName(
+  locators: Readonly<Record<string, FlowLocatorInput>>,
+  baseName: string,
+  selector: string,
+): string {
+  const selectorOf = (entry: FlowLocatorInput | undefined): string | undefined =>
+    entry === undefined
+      ? undefined
+      : typeof entry === "string"
+        ? entry.trim()
+        : entry.selector.trim();
+  let candidate = baseName;
+  // cap: bounded by existing locator count plus 1.
+  for (let n = 2; Object.prototype.hasOwnProperty.call(locators, candidate); n += 1) {
+    if (selectorOf(locators[candidate]) === selector) return candidate;
+    candidate = `${baseName}_${n}`;
+  }
+  return candidate;
+}
+
 function normalizeLocatorIdentifier(raw: string): string {
   const cleaned = raw.replace(/[^A-Za-z0-9_]/g, "_");
-  return /^[A-Za-z_]/.test(cleaned) ? cleaned : `loc_${cleaned}`;
+  const candidate = /^[A-Za-z_]/.test(cleaned) ? cleaned : `loc_${cleaned}`;
+  return DENIED_IDENTIFIERS.has(candidate) ? `loc_${candidate}` : candidate;
 }

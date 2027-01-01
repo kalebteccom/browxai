@@ -21,17 +21,47 @@ describe("buildStealthScript", () => {
     expect(s).not.toContain("configurable: false");
   });
 
-  it("evaluates without throwing in a node-like sandbox", () => {
-    // Sanity: the IIFE compiles and runs against a synthetic
-    // `window`/`navigator`. The actual patches operate on browser objects we
-    // can't construct here — best we can do without Chromium.
-    const navProto = Object.create(null);
-    const win: Record<string, unknown> = { __navigator: navProto };
-    const navigator: Record<string, unknown> = { languages: ["en-US"] };
-    const ctx = { window: win, navigator };
+  it("applies configurable, enumerable, frozen patches and tolerates locked window / primitive chrome", () => {
+    const win: Record<string, unknown> = { chrome: "not-an-object" };
+    const navigator: Record<string, unknown> = { webdriver: true, plugins: [], languages: [] };
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
     const fn = new Function("window", "navigator", buildStealthScript());
-    expect(() => fn(ctx.window, ctx.navigator)).not.toThrow();
+    expect(() => fn(win, navigator)).not.toThrow();
+
+    expect(navigator.webdriver).toBe(false);
+    expect(Object.getOwnPropertyDescriptor(navigator, "webdriver")).toMatchObject({
+      configurable: true,
+      enumerable: true,
+    });
+    expect(Object.getOwnPropertyDescriptor(navigator, "plugins")).toMatchObject({
+      configurable: true,
+      enumerable: true,
+    });
+    expect(Object.isFrozen(navigator.plugins)).toBe(true);
+    expect(Object.isFrozen((navigator.plugins as unknown[])[0])).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(navigator, "languages")).toMatchObject({
+      configurable: true,
+      enumerable: true,
+    });
+    expect(navigator.languages).toBe(navigator.languages);
+    expect(Object.isFrozen(navigator.languages)).toBe(true);
+    expect(win.chrome).toBe("not-an-object");
+
+    // Second run is a no-op because of the sentinel.
+    expect(() => fn(win, navigator)).not.toThrow();
+
+    // Locked window that rejects defineProperty does not throw.
+    const lockedWin = new Proxy(
+      {},
+      {
+        defineProperty() {
+          throw new TypeError("non-extensible");
+        },
+      },
+    );
+    const nav2: Record<string, unknown> = { languages: [] };
+    expect(() => fn(lockedWin, nav2)).not.toThrow();
+    expect(nav2.webdriver).toBe(false);
   });
 });
 

@@ -21,6 +21,16 @@ export interface FailureBody {
   failure: FailureClass;
 }
 
+/** Convert an unknown thrown value into a string without ever throwing (handles
+ *  null-prototype objects, symbols, and throwing `.message`/`toString` getters). */
+function safeErrorMessage(err: unknown): string {
+  try {
+    return err instanceof Error ? String(err.message) : String(err);
+  } catch {
+    return "[unstringifiable error]";
+  }
+}
+
 /** Build a structured `{ ok: false, error, failure: { source, hint } }` payload
  *  for non-ActionResult tool errors so every failing tool carries an origin
  *  classification and recovery hint. */
@@ -33,7 +43,7 @@ export function failureResult(
   err: unknown,
   extra?: Record<string, unknown>,
 ): FailureBody & Record<string, unknown> {
-  const error = err instanceof Error ? err.message : String(err);
+  const error = safeErrorMessage(err);
   return {
     ...(extra ?? {}),
     ok: false,
@@ -48,9 +58,11 @@ const BROWXAI_PATTERNS =
 const APP_PATTERNS =
   /(target crashed|target (page|context|browser).*crashed|page crashed|renderer (crash|process gone)|net::err_|err_(connection|name_not_resolved|aborted|timed_out)|navigation (failed|to .* was interrupted)|frame was detached due to navigation)/i;
 
+const MAX_CLASSIFY_CHARS = 4_096;
+
 /** Pure; exported for unit tests. */
 export function classifyFailure(message: string): FailureClass {
-  const m = message || "";
+  const m = (message || "").slice(0, MAX_CLASSIFY_CHARS);
   // browxai teardown is checked first: "target closed" mid-navigation is far
   // more often a session reap than a genuine app crash, and a false
   // app-crash defect is the expensive mistake we're preventing.

@@ -25,6 +25,7 @@ const PAGE_TEXT_TOOLS = [
   "network_body",
   "ws_read",
   "watch",
+  "watch_read",
   // Actions: the ActionResult carries names, titles, URLs, console lines and rows.
   "navigate",
   "go_back",

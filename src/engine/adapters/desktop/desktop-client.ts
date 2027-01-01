@@ -27,7 +27,7 @@ import type {
   DesktopTreeBudget,
   DesktopWindow,
 } from "../../desktop-types.js";
-import { DesktopError, DESKTOP_EXTRA_CODES } from "./desktop-errors.js";
+import { DesktopError, DESKTOP_EXTRA_CODES, refusalFrom } from "./desktop-errors.js";
 import {
   decodeResponse,
   DESKTOP_PROTOCOL_VERSION,
@@ -58,6 +58,7 @@ export class DesktopHelperClient implements DesktopDriver {
   private readonly pending = new Map<number, Pending>();
   private readonly decoder = new LineDecoder();
   private closed: Error | undefined;
+  private closingPromise: Promise<void> | undefined;
   private readonly timeoutMs: number;
 
   constructor(
@@ -97,7 +98,8 @@ export class DesktopHelperClient implements DesktopDriver {
       // The helper refuses a connection over its limit before any request,
       // with id 0, then closes. That refusal ends the connection.
       if ("error" in response && response.error.data?.code === DESKTOP_EXTRA_CODES.helperBusy) {
-        this.fail(new DesktopError(DESKTOP_EXTRA_CODES.helperBusy, response.error.message));
+        this.fail(refusalFrom(DESKTOP_EXTRA_CODES.helperBusy, response.error.message));
+        this.transport.close();
       }
       // Any other answer to nothing pending (a call that already timed out) is dropped.
       return;
@@ -106,7 +108,7 @@ export class DesktopHelperClient implements DesktopDriver {
     clearTimeout(call.timer);
     if ("error" in response) {
       const code = response.error.data?.code ?? DESKTOP_EXTRA_CODES.helperProtocol;
-      const err = new DesktopError(code, response.error.message);
+      const err = refusalFrom(code, response.error.message);
       Object.assign(err, { data: response.error.data });
       call.reject(err);
       return;
@@ -154,7 +156,13 @@ export class DesktopHelperClient implements DesktopDriver {
         reject,
         timer,
       });
-      this.transport.send(encodeFrame({ jsonrpc: "2.0", id, method, params }));
+      try {
+        this.transport.send(encodeFrame({ jsonrpc: "2.0", id, method, params }));
+      } catch (err) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -264,9 +272,18 @@ export class DesktopHelperClient implements DesktopDriver {
 
   /** Tell the helper this session is done, then drop the connection. A helper
    *  that is already gone is not an error here. */
-  async close(): Promise<void> {
-    if (!this.closed) await this.call("close", {}).catch(() => undefined);
-    this.fail();
-    this.transport.close();
+  close(): Promise<void> {
+    if (this.closingPromise) return this.closingPromise;
+    this.closingPromise = (async () => {
+      try {
+        if (!this.closed) {
+          await this.call("close", {}, Math.min(this.timeoutMs, 1_000)).catch(() => undefined);
+        }
+      } finally {
+        this.fail();
+        this.transport.close();
+      }
+    })();
+    return this.closingPromise;
   }
 }

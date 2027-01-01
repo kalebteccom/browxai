@@ -44,16 +44,33 @@ describe("navigation check in generated MCP servers", () => {
     "http://[fe80::1]/",
     "http://metadata.google.internal./",
     "http://rebound.example/",
+    "http://siit.example/",
+    "http://nat64-v4.example/",
+    "http://[::a9fe:a9fe]/",
+    "http://[::ffff:0:169.254.169.254]/",
+    "http://[64:ff9b::100.100.100.200]/",
+    "http://[64:ff9b:1::a9fe:a9fe]/",
+    "http://[64:ff9b:1:a9fe:a9:fe00::]/",
+    "http://[2002:6464:64c8::]/",
+    "http://[2001:0:a9fe:a9fe::]/",
+    "http://[2001:0::5601:5601]/",
   ])("refuses %s", async (url) => {
-    await expect(guard({ "rebound.example": "169.254.169.254" })(url)).rejects.toThrow(
-      "navigation refused",
-    );
+    await expect(
+      guard({
+        "rebound.example": "169.254.169.254",
+        "siit.example": "::ffff:0:169.254.169.254",
+        "nat64-v4.example": "64:ff9b::100.100.100.200",
+      })(url),
+    ).rejects.toThrow("navigation refused");
   });
 
-  it.each(["https://example.com/a", "http://127.0.0.1:3000/", "http://10.0.0.1/"])(
-    "opens %s",
-    async (url) => {
-      await expect(guard({})(url)).resolves.toBeUndefined();
-    },
-  );
+  it.each([
+    "https://example.com/a",
+    "http://127.0.0.1:3000/",
+    "http://10.0.0.1/",
+    "http://[64:ff9b::10.0.0.1]/",
+    "http://[64:ff9b:1::1]/",
+  ])("opens %s", async (url) => {
+    await expect(guard({})(url)).resolves.toBeUndefined();
+  });
 });

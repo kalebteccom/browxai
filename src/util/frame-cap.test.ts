@@ -142,4 +142,25 @@ describe("clipMasked and clipPageText", () => {
   it("keeps a requested length before the marker", () => {
     expect(clipMasked("abcdefgh", 4, null, { marker: "…", keep: 4 })).toBe("abcd…");
   });
+
+  it("clamps negative/NaN keep and max so negative slice indices never leak trailing secrets", () => {
+    expect(clipMasked("prefix-SECRET", 2, null, { marker: "…[truncated]" })).toBe("…[truncated]");
+    expect(clipMasked("prefix-SECRET", 5, null, { keep: -4, marker: "…" })).toBe("…");
+    expect(clipMasked("prefix-SECRET", Number.NaN, null, { marker: "…" })).toBe("…");
+    expect(capMasked("prefix-SECRET", -5, null)).toEqual({ payload: "", truncated: true });
+    expect(capMasked("prefix-SECRET", Number.NaN, null)).toEqual({ payload: "", truncated: true });
+  });
+
+  it("bounds masking passes with exponential growth on repeated long secrets", () => {
+    const reg = new SecretRegistry();
+    reg.register({ name: "A", value: "A".repeat(80) });
+    let calls = 0;
+    const mask = (s: string): string => {
+      calls++;
+      return reg.applyMaskInText(s);
+    };
+    const out = capMasked("A".repeat(80 * 200), 100, mask, reg.maskSlack());
+    expect(out.truncated).toBe(true);
+    expect(calls).toBeLessThanOrEqual(17);
+  });
 });

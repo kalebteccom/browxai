@@ -61,6 +61,21 @@
 set -euo pipefail
 umask 022
 
+die() {
+  printf 'release-app: %s\n' "$1" >&2
+  exit 1
+}
+step() { printf '\n==> %s\n' "$1"; }
+
+# Match a value against an ERE on a single line (rejects embedded newlines, which
+# grep -Eq would otherwise match line-by-line).
+single_line_matches() {
+  case "$1" in
+    *$'\n'*) return 1 ;;
+  esac
+  LC_ALL=C printf '%s' "$1" | LC_ALL=C grep -Eq -- "$2"
+}
+
 # The one path that holds the bundled node binary. The signing step and the
 # entitlements check use this variable and no file-name match.
 NODE_REL="Contents/Resources/node/bin/node"
@@ -68,17 +83,13 @@ NODE_REL="Contents/Resources/node/bin/node"
 # The helper's signing identifier. It is the one the cloud release signs with, so it is
 # not derived from the bundle id. Override only to match a different helper release.
 HELPER_ID="${BROWXAI_CLOUD_HELPER_IDENTIFIER:-com.kalebtec.browxai-cloud}"
+single_line_matches "$HELPER_ID" '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' ||
+  die "BROWXAI_CLOUD_HELPER_IDENTIFIER contains invalid characters"
 
 # The macOS desktop helper (RFC 0016): nested app under Contents/Library/LoginItems.
 DESKTOP_HELPER_ID="com.kalebtec.browxai.desktop-helper"
 DESKTOP_HELPER_APP_REL="Contents/Library/LoginItems/Browxai Desktop Helper.app"
 DESKTOP_HELPER_BIN_REL="$DESKTOP_HELPER_APP_REL/Contents/MacOS/browxai-desktop-helper"
-
-die() {
-  printf 'release-app: %s\n' "$1" >&2
-  exit 1
-}
-step() { printf '\n==> %s\n' "$1"; }
 
 # Hide the organization name that sits in a certificate name: Gatekeeper's
 # `origin=` line and codesign's `Authority=` line both carry it.
@@ -123,18 +134,8 @@ esac
 case "$KEYCHAIN_PROFILE" in
   *"<"* | *">"*) die "BROWXAI_NOTARY_KEYCHAIN_PROFILE still holds a placeholder" ;;
 esac
-case "$TEAM_ID" in
-  *$'\n'*) die "BROWXAI_APPLE_TEAM_ID must not contain a newline" ;;
-esac
-case "$VERSION" in
-  *$'\n'*) die "version must not contain a newline" ;;
-esac
-case "$HELPER_ID" in
-  *$'\n'*) die "BROWXAI_CLOUD_HELPER_IDENTIFIER must not contain a newline" ;;
-esac
-printf '%s' "$TEAM_ID" | grep -Eq '^[A-Z0-9]{10}$' || die "BROWXAI_APPLE_TEAM_ID must be 10 uppercase letters and digits"
-printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || die "version must look like 1.2.3"
-printf '%s' "$HELPER_ID" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' || die "BROWXAI_CLOUD_HELPER_IDENTIFIER has invalid characters"
+single_line_matches "$TEAM_ID" '^[A-Z0-9]{10}$' || die "BROWXAI_APPLE_TEAM_ID must be 10 uppercase letters and digits"
+single_line_matches "$VERSION" '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || die "version must look like 1.2.3"
 
 case "$APP_ARG" in
   *.app | *.app/) ;;
@@ -145,7 +146,7 @@ APP_IN="$(abs_dir "${APP_ARG%/}")" || die "cannot resolve $APP_ARG"
 [ -n "$APP_IN" ] && [ "$APP_IN" != "/" ] || die "refusing to use '$APP_IN' as the app"
 APP_NAME="$(basename "$APP_IN")"
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 ENTITLEMENTS="${BROWXAI_ENTITLEMENTS:-$SCRIPT_DIR/entitlements.plist}"
 [ -f "$ENTITLEMENTS" ] || die "entitlements file not found: $ENTITLEMENTS"
 plutil -lint "$ENTITLEMENTS" >/dev/null || die "entitlements file is not a valid plist: $ENTITLEMENTS"
@@ -173,6 +174,7 @@ esac
 
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
+[ -n "$TMP_BASE" ] || TMP_BASE="/tmp"
 OUT_REQ="${BROWXAI_OUT_DIR:-$TMP_BASE/browxai-macos-release-$VERSION}"
 case "$OUT_REQ" in
   .. | ../* | */.. | */../*) die "BROWXAI_OUT_DIR must not contain '..'" ;;
@@ -249,7 +251,7 @@ expected_sha=""
 if [ -n "$HELPER_SRC" ] || [ -n "$HELPER_SHA" ]; then
   [ -n "$HELPER_SRC" ] || die "BROWXAI_CLOUD_HELPER_SHA256 is set and BROWXAI_CLOUD_HELPER is not. Set both or neither."
   [ -n "$HELPER_SHA" ] || die "BROWXAI_CLOUD_HELPER is set and BROWXAI_CLOUD_HELPER_SHA256 is not. Set both or neither."
-  printf '%s' "$HELPER_SHA" | grep -Eq '^[0-9a-fA-F]{64}$' || die "BROWXAI_CLOUD_HELPER_SHA256 must be 64 hex characters"
+  single_line_matches "$HELPER_SHA" '^[0-9a-fA-F]{64}$' || die "BROWXAI_CLOUD_HELPER_SHA256 must be 64 hex characters"
   [ -f "$HELPER_SRC" ] && [ ! -L "$HELPER_SRC" ] || die "BROWXAI_CLOUD_HELPER must be a regular file, not a link: $HELPER_SRC"
   expected_sha="$(printf '%s' "$HELPER_SHA" | tr 'A-F' 'a-f')"
   [ -f "$APP_IN/Contents/Resources/bin/browxai-cloud" ] && [ -x "$APP_IN/Contents/Resources/bin/browxai-cloud" ] || die "the input app has no executable Contents/Resources/bin/browxai-cloud wrapper, which puts the helper on PATH"
@@ -259,6 +261,10 @@ fi
 # --- work directory, removed on exit -----------------------------------------
 
 WORK="$(mktemp -d "$TMP_BASE/browxai-macos-work.XXXXXX")"
+case "$WORK" in
+  "$TMP_BASE"/browxai-macos-work.*) ;;
+  *) die "unexpected work directory '$WORK'" ;;
+esac
 [ -n "$WORK" ] && [ -d "$WORK" ] || die "could not create a work directory"
 cleanup() {
   if [ -n "${BROWXAI_KEEP_WORK:-}" ]; then
@@ -293,7 +299,7 @@ if [ -n "$HELPER_SRC" ]; then
   [ "$rc" -eq 0 ] || die "the helper's --version exited with status $rc (142 means it timed out after 10 seconds)"
   [ "$(printf '%s\n' "$version_out" | grep -c .)" -eq 1 ] || die "the helper's --version must print exactly one line"
   HELPER_VERSION="$(printf '%s\n' "$version_out" | grep .)"
-  printf '%s' "$HELPER_VERSION" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z .+_-]{0,63}$' || die "the helper's version line has characters this script will not record"
+  single_line_matches "$HELPER_VERSION" '^[0-9A-Za-z][0-9A-Za-z .+_-]{0,63}$' || die "the helper's version line has characters this script will not record"
   printf 'helper version: %s\n' "$HELPER_VERSION"
 fi
 
@@ -301,16 +307,21 @@ fi
 
 step "Finding the Developer ID Application certificate for $TEAM_ID"
 ID_LIST="$(security find-identity -v -p codesigning)"
-matches="$(printf '%s\n' "$ID_LIST" | awk -v t="($TEAM_ID)" '/Developer ID Application:/ && index($0, t) { print $2 }')"
+matches="$(printf '%s\n' "$ID_LIST" | awk -v t="($TEAM_ID)" '/"Developer ID Application:/ && index($0, t) { print $2 }')"
 count="$(printf '%s\n' "$matches" | grep -c . || true)"
 if [ -n "${BROWXAI_APPLE_SIGNING_IDENTITY:-}" ]; then
   want="$BROWXAI_APPLE_SIGNING_IDENTITY"
-  if printf '%s' "$want" | grep -Eq '^[0-9A-Fa-f]{40}$'; then
+  if single_line_matches "$want" '^[0-9A-Fa-f]{40}$'; then
     IDENTITY="$(printf '%s' "$want" | tr 'a-f' 'A-F')"
     printf '%s\n' "$matches" | grep -qx "$IDENTITY" || die "BROWXAI_APPLE_SIGNING_IDENTITY is not a Developer ID Application certificate for $TEAM_ID in the keychain"
   else
-    IDENTITY="$(printf '%s\n' "$ID_LIST" | WANT_ID="$want" awk -v t="($TEAM_ID)" 'index($0, "\"" ENVIRON["WANT_ID"] "\"") && index($0, t) { print $2 }')"
-    [ "$(printf '%s\n' "$IDENTITY" | grep -c .)" -eq 1 ] || die "BROWXAI_APPLE_SIGNING_IDENTITY names no certificate, or several, for $TEAM_ID"
+    IDENTITY="$(
+      WANT_NAME="\"$want\"" TEAM_PAR="($TEAM_ID)" awk '
+        /"Developer ID Application:/ && index($0, ENVIRON["WANT_NAME"]) && index($0, ENVIRON["TEAM_PAR"]) { print $2 }
+      ' <<<"$ID_LIST"
+    )"
+    want_count="$(printf '%s\n' "$IDENTITY" | grep -c . || true)"
+    [ "$want_count" -eq 1 ] || die "BROWXAI_APPLE_SIGNING_IDENTITY names no Developer ID Application certificate, or several, for $TEAM_ID"
   fi
 elif [ "$count" -eq 0 ]; then
   die "no valid Developer ID Application certificate for $TEAM_ID. Check with: security find-identity -v -p codesigning"
@@ -327,7 +338,7 @@ APP="$WORK/$APP_NAME"
 step "Copying the app to the work directory"
 ditto "$APP_IN" "$APP"
 rm -rf "${APP:?}/Contents/_CodeSignature"
-xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+xattr -cr "$APP"
 main_exec="$APP/Contents/MacOS/$EXEC_NAME"
 NODE_BIN="$APP/$NODE_REL"
 DESKTOP_HELPER_BIN="$APP/$DESKTOP_HELPER_BIN_REL"
@@ -391,6 +402,10 @@ sign_file() {
 }
 
 if [ -f "$DESKTOP_HELPER_BIN" ]; then
+  dh_info="$APP/$DESKTOP_HELPER_APP_REL/Contents/Info.plist"
+  [ -f "$dh_info" ] || die "desktop helper Info.plist is missing: $DESKTOP_HELPER_APP_REL/Contents/Info.plist"
+  dh_plist_id="$(plutil -extract CFBundleIdentifier raw -o - "$dh_info" 2>/dev/null || true)"
+  [ "$dh_plist_id" = "$DESKTOP_HELPER_ID" ] || die "desktop helper Info.plist CFBundleIdentifier is '$dh_plist_id', expected '$DESKTOP_HELPER_ID'"
   step "Signing the desktop helper binary first, with a fixed identifier and no entitlements"
   codesign --force --sign "$IDENTITY" --options runtime --timestamp \
     --identifier "$DESKTOP_HELPER_ID" "$DESKTOP_HELPER_BIN"
@@ -451,7 +466,9 @@ SUB_ID="$(plutil -extract id raw -o - "$RESULT" 2>/dev/null || true)"
 STATUS="$(plutil -extract status raw -o - "$RESULT" 2>/dev/null || true)"
 printf 'submission id: %s\nstatus: %s\n' "${SUB_ID:-unknown}" "${STATUS:-unknown}"
 if [ "$STATUS" != "Accepted" ]; then
-  if [ -n "$SUB_ID" ]; then
+  NOTARY_MSG="$(plutil -extract message raw -o - "$RESULT" 2>/dev/null || true)"
+  [ -n "$NOTARY_MSG" ] && printf 'notary message: %s\n' "$(printf '%s' "$NOTARY_MSG" | mask)" >&2
+  if [ -n "$SUB_ID" ] && single_line_matches "$SUB_ID" '^[0-9A-Za-z][0-9A-Za-z-]{0,127}$'; then
     # The log goes to the output directory, because the work directory is removed.
     xcrun notarytool log "$SUB_ID" --keychain-profile "$KEYCHAIN_PROFILE" "$OUT_DIR/notary-log.json" >/dev/null 2>&1 || true
     [ -f "$OUT_DIR/notary-log.json" ] && printf 'notary log written to %s\n' "$OUT_DIR/notary-log.json" >&2

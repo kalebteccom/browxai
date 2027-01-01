@@ -399,4 +399,44 @@ describe("connectVerifiedWindowsPipe", () => {
       }),
     ).rejects.toThrow(/Windows pipe server verification failed/);
   });
+
+  it("rejects invalid expectedServerPid values outside 1..0xffffffff", async () => {
+    const { binPath, pin } = createPinnedHelperFixture();
+    for (const badPid of [0, -1, 1.5, 0x1_0000_0000, Number.NaN]) {
+      await expect(
+        connectVerifiedWindowsPipe(DAEMON_PIPE, {
+          helperBinary: binPath,
+          expectedPin: pin,
+          expectedServerPid: badPid,
+          spawn: () => fakePipeChild().child,
+        }),
+      ).rejects.toThrow(/expectedServerPid/);
+    }
+  });
+
+  it("drains stderr after verification and forwards synchronous stdin.write errors to callback", async () => {
+    const { binPath, pin } = createPinnedHelperFixture();
+    const fake = fakePipeChild();
+    const stream = await connectVerifiedWindowsPipe(DAEMON_PIPE, {
+      helperBinary: binPath,
+      expectedPin: pin,
+      timeoutMs: Number.NaN,
+      spawn: () => {
+        queueMicrotask(() => {
+          fake.stderr.write(`${WINDOWS_PIPE_VERIFIED_MARKER}\n`);
+        });
+        return fake.child;
+      },
+    });
+    expect(fake.stderr.readableFlowing).toBe(true);
+    stream.on("error", () => undefined);
+    fake.stdin.write = (() => {
+      throw new Error("sync write boom");
+    }) as typeof fake.stdin.write;
+    const writeErr = await new Promise<Error | null>((resolveErr) => {
+      stream.write("hello", (err) => resolveErr(err ?? null));
+    });
+    expect(writeErr?.message).toContain("sync write boom");
+    stream.destroy();
+  });
 });

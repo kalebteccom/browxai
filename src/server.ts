@@ -40,6 +40,7 @@ import { registerReadObserveExtractTools } from "./tools/read-observe-extract-to
 import { registerReadObserveVerifyTools } from "./tools/read-observe-verify-tools.js";
 import { registerReadObserveCaptureTools } from "./tools/read-observe-capture-tools.js";
 import { registerReadObserveBufferTools } from "./tools/read-observe-buffer-tools.js";
+import { registerReadObserveWatchTools } from "./tools/read-observe-watch-tools.js";
 import { registerReadObserveNetworkTools } from "./tools/read-observe-network-tools.js";
 import { registerGestureNetworkTools } from "./tools/gesture-network-tools.js";
 import { registerDeepPerfTools } from "./tools/deep-perf-tools.js";
@@ -328,6 +329,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
   registerReadObserveVerifyTools(host);
   registerReadObserveCaptureTools(host);
   registerReadObserveBufferTools(host);
+  registerReadObserveWatchTools(host);
   registerReadObserveNetworkTools(host);
   registerActionTools(host);
   registerGestureNetworkTools(host);

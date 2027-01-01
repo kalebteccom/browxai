@@ -17,7 +17,7 @@ function rows(
 }
 
 export const MANIFEST: readonly ManifestRow[] = [
-  // ---- read (62) ----
+  // ---- read (61) ----
   ...rows("read", "/core", [
     ["snapshot", "capture an a11y/DOM snapshot of the core page; assert it contains the greeting"],
     ["find", "find the 'Ping' button by description; assert a ref resolves"],
@@ -247,7 +247,7 @@ export const MANIFEST: readonly ManifestRow[] = [
     ["register_secret", "register the token value; assert it is masked in subsequent egress (network_body/console)"],
   ]),
 
-  // ---- canvas (5) ----
+  // ---- canvas (6) ----
   ...rows("canvas", "/canvas", [
     ["canvas_capture", "capture the canvas framebuffer; assert PNG bytes"],
     ["canvas_diff", "capture, recolor, capture again, diff; assert a non-zero delta"],

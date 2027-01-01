@@ -91,7 +91,18 @@ function unsupportedEngine(record: JsonRecord): boolean {
 }
 
 function structuredRefusal(record: JsonRecord): boolean {
-  return record.ok === false && typeof record.error === "string";
+  if (record.ok !== false) return false;
+  if (typeof record.engine === "string" && record.engine.length > 0) return true;
+  const code = stringAt(record, "code")?.toLowerCase() ?? "";
+  if (code.includes("unsupported") || code.includes("refused")) return true;
+  const error = stringAt(record, "error")?.toLowerCase() ?? "";
+  return (
+    error.includes("not supported") ||
+    error.includes("unsupported") ||
+    error.includes("refused") ||
+    error.includes("has no cdp connection") ||
+    error.includes("only works on chromium")
+  );
 }
 
 function safeSession(ctx: ExerciseCtx): string {
@@ -267,10 +278,10 @@ const pdf_save = exercise(async (ctx) => {
     await ctx.call("pdf_save", { path, format: "A4", printBackground: true }),
     "pdf_save",
   );
+  if (unsupportedEngine(result)) return skip(`pdf_save unsupported on engine: ${String(result.engine)}`);
   if (structuredRefusal(result)) {
     return skip(`pdf_save refused in this session: ${String(result.error)}`);
   }
-  if (unsupportedEngine(result)) return skip(`pdf_save unsupported on engine: ${String(result.engine)}`);
   requireOk(result, "pdf_save");
   const visible = await verifyVisible(ctx, MEDIA.download);
   if (numberAt(result, "bytes") !== undefined && Number(result.bytes) > 0 && stringAt(result, "path")) {

@@ -12,6 +12,11 @@ pub const DEFAULT_MAX_NODES: u32 = 1500;
 pub const DEFAULT_MAX_DEPTH: u32 = 40;
 pub const DEFAULT_MAX_MS: u64 = 2000;
 
+/// Hard walk ceilings enforced regardless of caller-supplied budgets.
+pub const HARD_MAX_NODES: u32 = 10_000;
+pub const HARD_MAX_DEPTH: u32 = 64;
+pub const HARD_MAX_MS: u64 = 15_000;
+
 /// Tracks node count, depth ceiling, and elapsed milliseconds for one tree walk.
 #[derive(Debug)]
 pub struct WalkBudget {
@@ -28,9 +33,9 @@ impl WalkBudget {
     pub fn new(budget: &DesktopTreeBudget) -> Self {
         Self {
             started: Instant::now(),
-            max_nodes: budget.max_nodes.max(1),
-            max_depth: budget.max_depth,
-            max_ms: budget.max_ms.max(1),
+            max_nodes: budget.max_nodes.clamp(1, HARD_MAX_NODES),
+            max_depth: budget.max_depth.min(HARD_MAX_DEPTH),
+            max_ms: budget.max_ms.clamp(1, HARD_MAX_MS),
             include_hidden: budget.include_hidden,
             nodes: 0,
             truncated: None,
@@ -102,17 +107,29 @@ impl WalkBudget {
 
 /// Returns true when a node should be pruned from the tree.
 /// The root window node is never pruned by callers.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 pub fn should_prune(visible: bool, rect: NativeRect, include_hidden: bool) -> bool {
     if include_hidden {
         return false;
     }
-    !visible || rect.width <= 0.0 || rect.height <= 0.0
+    // Negated comparisons are intentional so NaN dimensions are pruned.
+    !visible || !(rect.width > 0.0) || !(rect.height > 0.0)
 }
 
 /// Returns true when a raw platform role represents a secure password field
 /// whose value must never be read or returned.
+///
+/// This is a secondary heuristic behind native platform password flags
+/// (for example UIA `IsPassword` or AT-SPI2 password role/state flags).
 pub fn is_secure_role(role: &str) -> bool {
-    role.eq_ignore_ascii_case("password text")
+    const SECURE_ROLES: &[&str] = &[
+        "password text",
+        "password",
+        "password entry",
+        "passwordfield",
+        "axsecuretextfield",
+    ];
+    SECURE_ROLES.iter().any(|r| role.eq_ignore_ascii_case(r))
 }
 
 #[cfg(test)]
@@ -172,9 +189,63 @@ mod tests {
     }
 
     #[test]
+    fn clamps_budget_to_hard_ceilings() {
+        let zero = WalkBudget::new(&test_budget(0, 0, 0));
+        assert_eq!(zero.max_nodes, 1);
+        assert_eq!(zero.max_depth, 0);
+        assert_eq!(zero.max_ms, 1);
+
+        let huge = WalkBudget::new(&test_budget(u32::MAX, u32::MAX, u64::MAX));
+        assert_eq!(huge.max_nodes, HARD_MAX_NODES);
+        assert_eq!(huge.max_depth, HARD_MAX_DEPTH);
+        assert_eq!(huge.max_ms, HARD_MAX_MS);
+    }
+
+    #[test]
+    fn prunes_nan_and_negative_dimensions_when_include_hidden_false() {
+        let nan_w = NativeRect {
+            x: 0.0,
+            y: 0.0,
+            width: f64::NAN,
+            height: 10.0,
+        };
+        let nan_h = NativeRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: f64::NAN,
+        };
+        let neg = NativeRect {
+            x: 0.0,
+            y: 0.0,
+            width: -5.0,
+            height: 10.0,
+        };
+        assert!(should_prune(true, nan_w, false));
+        assert!(should_prune(true, nan_h, false));
+        assert!(should_prune(true, neg, false));
+        assert!(!should_prune(true, nan_w, true));
+        assert!(!should_prune(true, nan_h, true));
+    }
+
+    #[test]
     fn detects_password_text_role() {
-        assert!(is_secure_role("password text"));
-        assert!(is_secure_role("Password Text"));
-        assert!(!is_secure_role("text"));
+        for role in [
+            "password text",
+            "Password Text",
+            "password",
+            "PASSWORD",
+            "password entry",
+            "Password Entry",
+            "passwordfield",
+            "PasswordField",
+            "axsecuretextfield",
+            "AXSecureTextField",
+        ] {
+            assert!(is_secure_role(role), "expected secure role: {role}");
+        }
+        for safe in ["text", "password_hint", ""] {
+            assert!(!is_secure_role(safe), "unexpected secure role: {safe}");
+        }
     }
 }

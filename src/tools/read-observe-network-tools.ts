@@ -20,9 +20,11 @@
 // instead — `{ok:false, error, engine, hint}`, no `requests` key to misread.
 // (RFC 0004 D5; RFC 0009.)
 
+import { redactKnownSecrets } from "../util/secret-patterns.js";
 import { SESSION_ARG } from "./schemas.js";
 import type { ToolHost } from "./host.js";
 import { jsonResult } from "./json-result.js";
+import { redactKnownSecretsDeep } from "./read-observe-mask.js";
 
 /** Register the three network-observation tools. */
 export function registerReadObserveNetworkTools(host: ToolHost): void {
@@ -53,7 +55,7 @@ export function registerReadObserveNetworkTools(host: ToolHost): void {
       const sg = subInterfaceGate("network_read", "network", e);
       if (sg) return sg;
       const result = e.network.recent(limit ?? 50);
-      return jsonResult(result);
+      return jsonResult(redactKnownSecretsDeep(result));
     },
   );
 
@@ -91,7 +93,12 @@ export function registerReadObserveNetworkTools(host: ToolHost): void {
         requestId,
         caps.enabled.has("secrets") ? e.secrets : null,
       );
-      return jsonResult(r);
+      const masked = {
+        ...r,
+        ...(r.body !== undefined && !r.base64Encoded ? { body: redactKnownSecrets(r.body) } : {}),
+        ...(r.error !== undefined ? { error: redactKnownSecrets(r.error) } : {}),
+      };
+      return jsonResult(masked);
     },
   );
 
@@ -121,7 +128,7 @@ export function registerReadObserveNetworkTools(host: ToolHost): void {
       const sg = subInterfaceGate("ws_read", "network", e);
       if (sg) return sg;
       const result = e.ws.recent(limit ?? 50, urlPattern);
-      return jsonResult(result);
+      return jsonResult(redactKnownSecretsDeep(result));
     },
   );
 }

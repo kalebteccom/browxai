@@ -1310,16 +1310,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             capabilities: capabilityFiles.map {
                 buildCapabilityPane($0, busy: pendingAction != nil, report: lastCapabilityReport)
             },
-            desktopLists: desktopListsInput.map { input in
-                var current = input
-                current.allowSearch = allowSearchQuery
-                current.banSearch = banSearchQuery
-                current.busy = pendingAction != nil
-                current.liveChannelConnected = (approvalsState == .ready)
-                current.liveOutOfSync = operatorHost?.desktopListsOutOfSync ?? false
-                current.lastNotice = lastDesktopListsNotice
-                return buildDesktopListsPane(current)
-            },
+            desktopLists: currentDesktopListsPaneInput().map { buildDesktopListsPane($0) },
             approvals: settingsPaneInput.map { input in
                 var current = input
                 current.busy = pendingAction != nil
@@ -1652,6 +1643,21 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         refreshPane(capabilitiesRead()) { [weak self] in self?.isReadingCapabilities = false }
     }
 
+    private func currentDesktopListsPaneInput() -> DesktopListsPaneInput? {
+        guard let input = desktopListsInput else { return nil }
+        var current = input
+        current.allowSearch = allowSearchQuery
+        current.banSearch = banSearchQuery
+        current.busy = pendingAction != nil
+        current.liveChannelConnected = (approvalsState == .ready)
+        current.liveOutOfSync = operatorHost?.desktopListsOutOfSync ?? false
+        current.lastNotice = lastDesktopListsNotice
+        current.helper = lastSnapshot?.helper ?? .notRunning
+        current.axTreeSwitchEnabled = UserDefaults.standard.bool(
+            forKey: webAccessibilityTreeSwitchPreferenceKey)
+        return current
+    }
+
     /// `afterRestart` asks again while a daemon that just restarted does not answer yet.
     private func capabilitiesRead(afterRestart: Bool = false) -> PaneRead {
         let node = layout.node
@@ -1662,6 +1668,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let allowSearch = allowSearchQuery
         let banSearch = banSearchQuery
         let lastNotice = lastDesktopListsNotice
+        let helper = lastSnapshot?.helper ?? .notRunning
+        let axTreeSwitch = UserDefaults.standard.bool(
+            forKey: webAccessibilityTreeSwitchPreferenceKey)
         return { [weak self] daemon, socket in
             let live = afterRestart
                 ? probeLiveCapabilitiesAfterRestart(daemon: daemon, nodePath: node, cliPath: cli, socketPath: socket)
@@ -1675,7 +1684,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 liveOutOfSync: liveOutOfSync,
                 allowSearch: allowSearch,
                 banSearch: banSearch,
-                lastNotice: lastNotice)
+                lastNotice: lastNotice,
+                helper: helper,
+                axTreeSwitchEnabled: axTreeSwitch)
             return {
                 self?.capabilityFiles = files
                 self?.desktopListsInput = listsInput
@@ -1704,9 +1715,12 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             pickAndRunDesktopListsAdd(isAllow: true)
         case .removeAlwaysAllowApp(let id):
             let facts = desktopListsInput?.appFacts[id.lowercased()]
-            confirmAndRunDesktopListsMutation(.removeAllow(bundleId: id, facts: facts))
+            let restarts = lastSnapshot?.daemon != .stopped
+            confirmAndRunDesktopListsMutation(
+                .removeAllow(bundleId: id, facts: facts, restartsService: restarts))
         case .revokeAllAlwaysAllowApps:
-            confirmAndRunDesktopListsMutation(.revokeAllAllows)
+            let restarts = lastSnapshot?.daemon != .stopped
+            confirmAndRunDesktopListsMutation(.revokeAllAllows(restartsService: restarts))
         case .addPermabanApp:
             pickAndRunDesktopListsAdd(isAllow: false)
         case .removePermabanApp(let id):
@@ -1715,6 +1729,14 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .reviewSealState:
             lastDesktopListsNotice = nil
             reloadPane(capabilitiesRead())
+        case .setAxTreeApp(let id, let on):
+            let restarts = lastSnapshot?.daemon != .stopped
+            confirmAndRunDesktopListsMutation(
+                .setAxTree(
+                    bundleId: id,
+                    on: on,
+                    facts: desktopListsInput?.appFacts[id.lowercased()],
+                    restartsService: restarts))
         }
     }
 
@@ -1780,7 +1802,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func confirmAndRunDesktopListsMutation(_ mutation: DesktopListsMutation) {
         guard pendingAction == nil else { return }
         let strings = AppStrings.mainBundle
-        guard let input = desktopListsInput else {
+        guard let input = currentDesktopListsPaneInput() else {
             lastFeedback = ActionFeedback(message: strings.text("settings.desktopApps.reading"))
             renderCurrentState()
             return
@@ -1792,7 +1814,13 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         case .success(let prepared):
             runDesktopListsChangeGate(
                 prepared,
-                confirm: { runChangeConfirmation($0.confirmation, warns: $0.warns) },
+                confirm: {
+                    runChangeConfirmation(
+                        $0.confirmation,
+                        warns: $0.warns,
+                        learnMoreTitle: $0.learnMoreTitle,
+                        learnMoreURL: $0.learnMoreURL)
+                },
                 authenticator: ownerAuthenticator,
                 strings: strings,
                 authenticating: { [weak self] in
@@ -1830,7 +1858,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
         let strings = AppStrings.mainBundle
         var savedNotice: String? = nil
         runAsyncAction(
-            .capabilityWrite, rereads: [capabilitiesRead()],
+            .capabilityWrite, rereads: [capabilitiesRead(afterRestart: prepared.restartsService)],
             then: { [weak self] in self?.lastDesktopListsNotice = savedNotice }
         ) {
             let outcome = performDesktopListsWrite(

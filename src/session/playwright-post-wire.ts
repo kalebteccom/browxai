@@ -36,6 +36,7 @@ import { attachDeviceEmulation } from "./device-emu.js";
 import { reapplyAll as reapplyEmulation } from "./emulation.js";
 import { attachDownloadCapture } from "../page/downloads.js";
 import { startUntilWatch } from "../page/until-watch.js";
+import { PersistentWatchManager } from "./persistent-watch.js";
 import { applyOverlayHide } from "../helper/overlay-hide.js";
 import { applyStealth } from "../helper/stealth.js";
 import { notificationPrompt, permissionPrompt } from "../helper/operator-prompts.js";
@@ -109,6 +110,7 @@ export async function playwrightPostWire(entry: SessionEntry, deps: PostWireDeps
     // on until then, as in `closeGuarded`: its page can still send requests.
     if (entry.mode === "attached") {
       entry.unwire();
+      await entry.persistentWatch?.dispose().catch(() => undefined);
       await entry.bridge.detach().catch(() => undefined);
       await entry.egressGuard?.dispose().catch(() => undefined);
       entry.egressGuard = undefined;
@@ -151,6 +153,18 @@ export async function wireContext(
   await br.attach(ctx, entry.mode === "attached" ? { root: page } : {});
   // `await_human` detection (`until`) runs on the session's current page.
   entry.humanWatch = (until) => startUntilWatch(requirePlaywrightPage(entry.session), until);
+  // Persistent background DOM event watcher (`watch_start` / `watch_read` /
+  // `watch_stop`). Zero-overhead until the first `watch_start` call; scoped to
+  // the session's own tab so attached sessions never touch other tabs.
+  if (typeof sess.cdp === "function") {
+    entry.persistentWatch = new PersistentWatchManager({
+      getPage: () => page,
+      secrets: caps.enabled.has("secrets") ? entry.secrets : null,
+      getCloseSignal: () => entry.closeSignal,
+    });
+  } else {
+    entry.persistentWatch = undefined;
+  }
 
   // dialog policy - install per-page on current + future pages. An attached
   // session shares its browser context with other tabs, so scope it to its

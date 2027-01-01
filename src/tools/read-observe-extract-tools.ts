@@ -7,6 +7,7 @@ import type { TextCut } from "../util/frame-cap.js";
 import { SESSION_ARG } from "./schemas.js";
 import type { ToolHost } from "./host.js";
 import { jsonResult, jsonResultWithEstimate } from "./json-result.js";
+import { maskReadOutput, maskReadText } from "./read-observe-mask.js";
 
 type SessionEntry = Awaited<ReturnType<ToolHost["entryFor"]>>;
 type Session = SessionEntry["session"];
@@ -221,7 +222,7 @@ export function registerReadObserveExtractTools(host: ToolHost): void {
         warnings,
       };
       if (cappedAt !== undefined) body.cappedAt = cappedAt;
-      return jsonResultWithEstimate(body);
+      return jsonResultWithEstimate(maskReadOutput(egressFor(e), body));
     },
   );
 
@@ -292,15 +293,16 @@ export function registerReadObserveExtractTools(host: ToolHost): void {
               .catch(() => ""),
           );
         }
-        return jsonResult(result);
+        return jsonResult(maskReadOutput(egressFor(e), result));
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
         return jsonResult({
           ok: false,
           failure: {
             source: "browxai",
             kind: "internal",
             expected: "extract to complete",
-            actual: err instanceof Error ? err.message : String(err),
+            actual: maskReadText(typeof egressFor === "function" ? egressFor(e) : undefined, msg),
           },
         });
       }

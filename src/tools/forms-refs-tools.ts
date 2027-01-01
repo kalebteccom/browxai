@@ -1,6 +1,6 @@
 import { SESSION_ARG } from "./schemas.js";
 import type { RegisterHost, GateHost, SessionHost, ServerServicesHost } from "./host.js";
-import { jsonResult } from "./json-result.js";
+import { errorResult, jsonResult } from "./json-result.js";
 
 /**
  * Named-ref + learned-find-ranking tools: `name_ref` / `list_named_refs` /
@@ -23,15 +23,19 @@ export function registerFormsRefsTools(
       description:
         'Bind a name you choose to a ref, so later calls can pass `named: "<name>"` in place of `ref` or `selector`. Refs are keyed by element, so the binding survives snapshots and navigation while the element exists. If the element is gone the name stops resolving: call `find` or `snapshot` and bind it again. List bindings with `list_named_refs`. Per-session.',
       inputSchema: {
-        name: z.string().describe('Mnemonic (e.g. "main_tab", "library_tab")'),
-        ref: z.string().describe("The ref to bind to this name"),
+        name: z.string().min(1).max(128).describe('Mnemonic (e.g. "main_tab", "library_tab")'),
+        ref: z.string().min(1).max(128).describe("The ref to bind to this name"),
         ...SESSION_ARG,
       },
     },
     async ({ name, ref, session }) => {
       const g = gateCheck("name_ref");
       if (g) return g;
-      (await entryFor(session)).refs.nameRef(name, ref);
+      try {
+        (await entryFor(session)).refs.nameRef(name, ref);
+      } catch (err) {
+        return errorResult(err);
+      }
       return jsonResult({ ok: true, name, ref });
     },
   );

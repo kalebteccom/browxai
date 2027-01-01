@@ -18,7 +18,7 @@ import type {
 } from "playwright-core";
 import { teardownCall } from "../util/deadline.js";
 import { log } from "../util/logging.js";
-import { orClose } from "../util/or-close.js";
+import { boundedClose, OR_CLOSE_TIMEOUT_MS, orClose } from "../util/or-close.js";
 import { resolveWorkspace } from "../util/workspace.js";
 import type { EngineKind } from "../engine/index.js";
 import type { BrowserSession, SessionOptions } from "./types.js";
@@ -133,9 +133,14 @@ function attachBrowserDeathWatch(
 ): { onDead: (listener: (reason: string) => void) => () => void; dispose: () => void } {
   const listeners = new Set<(reason: string) => void>();
   let deadReason: string | undefined;
+  const offs: Array<() => void> = [];
+  const clearEmitters = (): void => {
+    for (const off of offs.splice(0)) off();
+  };
   const trigger = (reason: string): void => {
     if (isClosed() || deadReason !== undefined) return;
     deadReason = reason;
+    clearEmitters();
     for (const fn of [...listeners]) {
       try {
         fn(reason);
@@ -153,7 +158,6 @@ function attachBrowserDeathWatch(
   const browser = rawBrowser as (Browser & DeathEmitter) | null;
   const context = handles.context as BrowserContext & DeathEmitter;
 
-  const offs: Array<() => void> = [];
   if (typeof browser?.on === "function") {
     browser.on("disconnected", onDisconnected);
     offs.push(() => void browser.off?.("disconnected", onDisconnected));
@@ -176,7 +180,7 @@ function attachBrowserDeathWatch(
     },
     dispose: () => {
       listeners.clear();
-      for (const off of offs.splice(0)) off();
+      clearEmitters();
     },
   };
 }
@@ -208,6 +212,7 @@ export async function finalizeManagedSession(
     await orClose(context, () => context.setStorageState(storageState));
   }
   let closed = false;
+  let closePromise: Promise<void> | undefined;
   const deathWatch = attachBrowserDeathWatch({ context }, () => closed);
   return {
     mode: "managed",
@@ -219,13 +224,23 @@ export async function finalizeManagedSession(
     // absent — consumers route through `requireCdp`, which refuses cleanly).
     ...(cdpHandle ? { cdp: () => cdpHandle } : {}),
     onDead: deathWatch.onDead,
-    close: async () => {
-      if (closed) return;
-      closed = true;
-      deathWatch.dispose();
-      log.info("session.managed: closing");
-      if (cdpHandle) await teardownCall(cdpHandle.detach());
-      await context.close().catch(() => undefined);
+    close: () => {
+      if (!closePromise) {
+        closed = true;
+        deathWatch.dispose();
+        log.info("session.managed: closing");
+        closePromise = (async () => {
+          if (cdpHandle) {
+            try {
+              await teardownCall(cdpHandle.detach());
+            } catch {
+              /* best-effort detach */
+            }
+          }
+          await boundedClose(context, OR_CLOSE_TIMEOUT_MS);
+        })();
+      }
+      return closePromise;
     },
   };
 }
@@ -305,6 +320,7 @@ export function finalizeIncognitoSession(
   const { browser, context, page } = handles;
   const cdpHandle = handles.cdp;
   let closed = false;
+  let closePromise: Promise<void> | undefined;
   const deathWatch = attachBrowserDeathWatch({ browser, context }, () => closed);
   return {
     mode: "managed", // BrowserSession.mode is the coarse owned/not-owned axis;
@@ -315,14 +331,24 @@ export function finalizeIncognitoSession(
     // chromium mints a CDP session; firefox has none (`cdp` stays absent).
     ...(cdpHandle ? { cdp: () => cdpHandle } : {}),
     onDead: deathWatch.onDead,
-    close: async () => {
-      if (closed) return;
-      closed = true;
-      deathWatch.dispose();
-      log.info("session.incognito: closing (ephemeral context + browser discarded)");
-      if (cdpHandle) await teardownCall(cdpHandle.detach());
-      await context.close().catch(() => undefined);
-      await browser?.close().catch(() => undefined);
+    close: () => {
+      if (!closePromise) {
+        closed = true;
+        deathWatch.dispose();
+        log.info("session.incognito: closing (ephemeral context + browser discarded)");
+        closePromise = (async () => {
+          if (cdpHandle) {
+            try {
+              await teardownCall(cdpHandle.detach());
+            } catch {
+              /* best-effort detach */
+            }
+          }
+          await boundedClose(context, OR_CLOSE_TIMEOUT_MS);
+          if (browser) await boundedClose(browser, OR_CLOSE_TIMEOUT_MS);
+        })();
+      }
+      return closePromise;
     },
   };
 }

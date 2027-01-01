@@ -172,6 +172,7 @@ export function planSettingsImport(
     currentFileText,
     candidate,
     options.isHighReachDesktopApp,
+    options.platform,
   );
   if (!outcome.ok) return outcome;
   return {
@@ -316,6 +317,7 @@ export function planSettingsAdoption(
     currentFileText,
     candidate,
     options.isHighReachDesktopApp,
+    options.platform,
   );
   if (!outcome.ok) return outcome;
   return {

@@ -7,9 +7,11 @@
 // dropped, as the SDK drops them.
 
 import { z } from "zod";
-import { errorResult, type TextResponse } from "./json-result.js";
+import { errorResult, safeErrorMessage, type TextResponse } from "./json-result.js";
 
 const EMPTY_SHAPE: z.ZodRawShape = {};
+const MAX_PARSE_ERROR_CHARS = 8_192;
+const TRUNCATED_SUFFIX = "\n… [truncated]";
 
 /** One compiled object schema per declared shape. */
 const compiled = new WeakMap<z.ZodRawShape, z.ZodObject<z.ZodRawShape>>();
@@ -29,12 +31,25 @@ export function parseToolArgs(
   shape: z.ZodRawShape | undefined,
   raw: unknown,
 ): { ok: true; args: unknown } | { ok: false; response: TextResponse } {
-  const parsed = objectSchemaFor(shape ?? EMPTY_SHAPE).safeParse(raw ?? {});
+  let parsed: ReturnType<z.ZodObject<z.ZodRawShape>["safeParse"]>;
+  try {
+    parsed = objectSchemaFor(shape ?? EMPTY_SHAPE).safeParse(raw === undefined ? {} : raw);
+  } catch (err) {
+    return {
+      ok: false,
+      response: errorResult(`${tool}: failed to parse arguments: ${safeErrorMessage(err)}`),
+    };
+  }
   if (parsed.success) return { ok: true, args: parsed.data };
+  const pretty = z.prettifyError(parsed.error);
+  const details =
+    pretty.length > MAX_PARSE_ERROR_CHARS
+      ? `${pretty.slice(0, MAX_PARSE_ERROR_CHARS)}${TRUNCATED_SUFFIX}`
+      : pretty;
   return {
     ok: false,
     response: errorResult(
-      `${tool}: the arguments do not match the tool's input schema.\n${z.prettifyError(parsed.error)}`,
+      `${tool}: the arguments do not match the tool's input schema.\n${details}`,
     ),
   };
 }

@@ -523,6 +523,91 @@ describe("SecretRegistry.applyMaskDeep — recursive object/array masking", () =
     r.register({ name: "MIXED", value: "a123456" });
     const input = { a: 12345, b: 123456, c: 1123456 };
     expect(r.applyMaskDeep(input)).toEqual(input);
+    expect(JSON.parse(r.applyMaskInResultText(JSON.stringify(input)))).toEqual(input);
+  });
+
+  it("does not rewrite unrelated JSON status integers for short numeric secrets", () => {
+    const r = new SecretRegistry();
+    r.register({ name: "CODE", value: "200" });
+    r.register({ name: "OTP", value: "123456" });
+    expect(JSON.parse(r.applyMaskInResultText('{"status":200,"otp":123456}'))).toEqual({
+      status: 200,
+      otp: "<OTP>",
+    });
+    expect(r.applyMaskDeep({ status: 200, otp: 123456 })).toEqual({
+      status: 200,
+      otp: "<OTP>",
+    });
+  });
+
+  it("bypasses the fast path for \\uXXXX escapes and scientific-notation numbers", () => {
+    const r = new SecretRegistry();
+    r.register({ name: "PW", value: "hunter2" });
+    r.register({ name: "NUM", value: "1000000" });
+    expect(JSON.parse(r.applyMaskInResultText('{"v":"\\u0068unter2"}'))).toEqual({ v: "<PW>" });
+    expect(JSON.parse(r.applyMaskInResultText('{"n":1e+6}'))).toEqual({ n: "<NUM>" });
+    expect(JSON.parse(r.applyMaskInResultText('{"a":1e6,"b":1E6,"c":1.0e6}'))).toEqual({
+      a: "<NUM>",
+      b: "<NUM>",
+      c: "<NUM>",
+    });
+  });
+
+  it("masks Buffer, Uint8Array, Error, URL, Map, Set, and bigint safely", () => {
+    const r = new SecretRegistry();
+    r.register({ name: "PW", value: "hunter2" });
+    r.register({ name: "PIN", value: "987654" });
+    const out = r.applyMaskDeep({
+      buf: Buffer.from("token=hunter2"),
+      bytes: new Uint8Array(Buffer.from("pw=hunter2")),
+      err: new Error("failed for hunter2", { cause: { pw: "hunter2" } }),
+      url: new URL("https://example.com/?p=hunter2"),
+      map: new Map([["hunter2", "val hunter2"]]),
+      set: new Set(["hunter2"]),
+      big: 987654123n,
+    });
+    expect(Buffer.isBuffer(out.buf)).toBe(true);
+    expect(out.buf.toString("utf8")).toBe("token=<PW>");
+    expect(out.bytes).toBeInstanceOf(Uint8Array);
+    expect(Buffer.from(out.bytes).toString("utf8")).toBe("pw=<PW>");
+    expect(out.err.message).toBe("failed for <PW>");
+    expect((out.err.cause as { pw: string }).pw).toBe("<PW>");
+    expect(String(out.url)).not.toContain("hunter2");
+    expect([...out.map.entries()]).toEqual([["<PW>", "val <PW>"]]);
+    expect([...out.set.values()]).toEqual(["<PW>"]);
+    expect(out.big).toBe("<PIN>");
+  });
+
+  it("caps encoded-form expansion above 64 KiB while still masking the raw literal", () => {
+    const r = new SecretRegistry();
+    const huge = "x".repeat(70_000) + "&secret";
+    r.register({ name: "HUGE", value: huge });
+    expect(r.applyMaskInText(`val=${huge}`)).toBe("val=<HUGE>");
+    expect(r.maskSlack()).toBe(huge.length - 1);
+  });
+
+  it("masks JSON-escaped secrets above 64 KiB in result text", () => {
+    const r = new SecretRegistry();
+    const huge = "x".repeat(70_000) + '\n"secret\\';
+    r.register({ name: "HUGE", value: huge });
+    const masked = r.applyMaskInResultText(JSON.stringify({ v: huge }));
+    expect(JSON.parse(masked)).toEqual({ v: "<HUGE>" });
+  });
+
+  it("bypasses the fast path for \\/-escaped short, partial, and >64 KiB secrets", () => {
+    const r = new SecretRegistry();
+    const short = "a/b/c";
+    const partial = "abc</def/ghi";
+    const huge = "x".repeat(70_000) + "/secret";
+    r.register({ name: "SHORT", value: short });
+    r.register({ name: "PARTIAL", value: partial });
+    r.register({ name: "HUGE", value: huge });
+    expect(JSON.parse(r.applyMaskInResultText('{"v":"a\\/b\\/c"}'))).toEqual({ v: "<SHORT>" });
+    expect(JSON.parse(r.applyMaskInResultText('{"v":"abc<\\/def/ghi"}'))).toEqual({
+      v: "<PARTIAL>",
+    });
+    const hugeJson = JSON.stringify({ v: huge }).replaceAll("/", "\\/");
+    expect(JSON.parse(r.applyMaskInResultText(hugeJson))).toEqual({ v: "<HUGE>" });
   });
 });
 

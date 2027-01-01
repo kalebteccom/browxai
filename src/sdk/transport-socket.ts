@@ -14,6 +14,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { NAME, VERSION } from "../server.js";
 import { connectOwnSocket } from "../transport/socket-guard.js";
 import { SocketTransport } from "../transport/socket-transport.js";
+import { validateWindowsPipePathStrict } from "../util/windows-pipe.js";
 import type { WindowsPipeClientOptions } from "../util/windows-pipe-client.js";
 import { TOOL_OWNS_DEADLINE, unwrapResult, type SdkTransport } from "./transport.js";
 import { registerTransport } from "./transport-registry.js";
@@ -25,6 +26,9 @@ import type { BrowxaiContentItem } from "./types.js";
  * loudly rather than silently mis-routing.
  */
 export function resolveEndpointPath(endpoint: string): string {
+  if (endpoint.includes("\0")) {
+    throw new Error("browxai-sdk: invalid endpoint — contains NUL byte");
+  }
   if (endpoint.startsWith("unix://")) {
     const path = endpoint.slice("unix://".length);
     if (!path) throw new Error(`browxai-sdk: invalid endpoint "${endpoint}" — empty unix:// path`);
@@ -34,7 +38,12 @@ export function resolveEndpointPath(endpoint: string): string {
     // pipe://./pipe/foo  →  \\.\pipe\foo  (Windows named-pipe convention)
     const tail = endpoint.slice("pipe://".length).replace(/^\.\//, "");
     if (!tail) throw new Error(`browxai-sdk: invalid endpoint "${endpoint}" — empty pipe:// path`);
-    return `\\\\.\\${tail.replace(/\//g, "\\")}`;
+    const pipePath = `\\\\.\\${tail.replace(/\//g, "\\")}`;
+    const check = validateWindowsPipePathStrict(pipePath);
+    if (!check.ok) {
+      throw new Error(`browxai-sdk: invalid pipe:// endpoint — ${check.reason}`);
+    }
+    return pipePath;
   }
   throw new Error(
     `browxai-sdk: unsupported endpoint scheme in "${endpoint}". ` +
@@ -74,26 +83,30 @@ export async function connectSocketClient(
   opts: ConnectOptions = {},
 ): Promise<Client> {
   const socket = await connectOwnSocket(path, { windowsPipe: opts.windowsPipe });
-  const transport = new SocketTransport(socket);
-  const client = new Client(
-    { name: opts.clientName ?? `${NAME}-sdk`, version: VERSION },
-    { capabilities: {} },
-  );
+  let client: Client | undefined;
   try {
+    const transport = new SocketTransport(socket);
+    client = new Client(
+      { name: opts.clientName ?? `${NAME}-sdk`, version: VERSION },
+      { capabilities: {} },
+    );
     await client.connect(
       transport,
       opts.handshakeTimeoutMs === undefined ? undefined : { timeout: opts.handshakeTimeoutMs },
     );
+    return client;
   } catch (err) {
+    if (typeof socket.on === "function") socket.on("error", () => undefined);
     socket.destroy();
+    await client?.close().catch(() => undefined);
     throw err;
   }
-  return client;
 }
 
 export async function openSocketTransport(opts: SocketTransportOptions): Promise<SdkTransport> {
   const client = await connectSocketClient(resolveEndpointPath(opts.endpoint));
   let closed = false;
+  let closePromise: Promise<void> | undefined;
 
   const dispatch = async (toolName: string, args: Record<string, unknown>): Promise<unknown> => {
     if (closed)
@@ -105,14 +118,16 @@ export async function openSocketTransport(opts: SocketTransportOptions): Promise
       undefined,
       TOOL_OWNS_DEADLINE,
     );
-    const content = (res.content as BrowxaiContentItem[]) ?? [];
+    const content = Array.isArray(res?.content) ? (res.content as BrowxaiContentItem[]) : [];
     return unwrapResult(content);
   };
 
-  const close = async (): Promise<void> => {
-    if (closed) return;
+  const close = (): Promise<void> => {
     closed = true;
-    await client.close().catch(() => undefined);
+    closePromise ??= (async () => {
+      await client.close().catch(() => undefined);
+    })();
+    return closePromise;
   };
 
   return { dispatch, close };

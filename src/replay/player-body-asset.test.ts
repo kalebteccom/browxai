@@ -3,8 +3,16 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AssetStore, writeArtifact } from "./artifact.js";
-import { openArtifact } from "./player/artifact-open.js";
+import { gzipSync } from "node:zlib";
+import {
+  AssetStore,
+  EVENTS_ENTRY,
+  MANIFEST_ENTRY,
+  sha256,
+  writeArtifact,
+  zipBuild,
+} from "./artifact.js";
+import { ArtifactOpenError, openArtifact } from "./player/artifact-open.js";
 import { indexEvents } from "./player/panels/event-index.js";
 import { buildNetworkRows, networkDetail } from "./player/panels/network-panel.js";
 import { mountPanels, type PanelDef } from "./player/panels/panel-host.js";
@@ -213,6 +221,104 @@ describe("offline player bodyAsset fallback", () => {
     expect(truncated.assets.get(emojiDigest)).toBe("ab");
     expect(truncated.assets.get(emojiDigest)).not.toContain("\ufffd");
     expect(truncated.assets.get(validDigest)).toBe('{"ok');
+  });
+
+  it("verifies truncated content-addressed assets and rejects tampered tails", async () => {
+    const eventsText = `${JSON.stringify(ev(1, "console/message", { type: "log", text: "ok" }))}\n`;
+    const eventsDigest = sha256(Buffer.from(eventsText, "utf8"));
+    const authenticBody = "A".repeat(256) + "AUTHENTIC-TAIL".repeat(20);
+    const tamperedBody = "A".repeat(256) + "FORGED-PAYLOAD".repeat(20);
+    const digest = sha256(Buffer.from(authenticBody, "utf8"));
+    const manifestBytes = Buffer.from(
+      JSON.stringify({
+        schemaVersion: REPLAY_SCHEMA_VERSION,
+        sessionId: "sess-truncated-verify",
+        clockOrigin: CLOCK_ORIGIN,
+        tier: "reexecutable",
+        browxaiVersion: "0.35.0",
+        engine: "chromium",
+        counts: {},
+        eventsDigest,
+      }),
+    );
+
+    const tamperedZip = zipBuild([
+      { name: MANIFEST_ENTRY, data: manifestBytes },
+      { name: EVENTS_ENTRY, data: gzipSync(Buffer.from(eventsText, "utf8")), store: true },
+      { name: `assets/${digest}`, data: Buffer.from(tamperedBody, "utf8") },
+    ]);
+    const openedTampered = await openArtifact(tamperedZip, { maxAssetBytes: 64 });
+    expect(openedTampered.assets.has(digest)).toBe(false);
+    expect(openedTampered.digestVerified).toBe(false);
+
+    const validZip = zipBuild([
+      { name: MANIFEST_ENTRY, data: manifestBytes },
+      { name: EVENTS_ENTRY, data: gzipSync(Buffer.from(eventsText, "utf8")), store: true },
+      { name: `assets/${digest}`, data: Buffer.from(authenticBody, "utf8") },
+    ]);
+    const openedValid = await openArtifact(validZip, { maxAssetBytes: 64 });
+    expect(openedValid.assets.get(digest)).toBe("A".repeat(64));
+    expect(openedValid.digestVerified).toBe(true);
+  });
+
+  it("rejects tampered assets/<sha256> entries on openArtifact and asset(digest)", async () => {
+    const eventsText = `${JSON.stringify(ev(1, "console/message", { type: "log", text: "ok" }))}\n`;
+    const digest = sha256(Buffer.from("authentic-body", "utf8"));
+    const tamperedZip = zipBuild([
+      {
+        name: MANIFEST_ENTRY,
+        data: Buffer.from(
+          JSON.stringify({
+            schemaVersion: REPLAY_SCHEMA_VERSION,
+            sessionId: "sess-tampered-asset",
+            clockOrigin: CLOCK_ORIGIN,
+            tier: "reexecutable",
+            browxaiVersion: "0.35.0",
+            engine: "chromium",
+            counts: {},
+            eventsDigest: sha256(Buffer.from(eventsText, "utf8")),
+          }),
+        ),
+      },
+      { name: EVENTS_ENTRY, data: gzipSync(Buffer.from(eventsText, "utf8")), store: true },
+      { name: `assets/${digest}`, data: Buffer.from("forged-body-xx", "utf8") },
+    ]);
+
+    const opened = await openArtifact(tamperedZip);
+    expect(opened.assets.has(digest)).toBe(false);
+    expect(opened.digestVerified).toBe(false);
+    await expect(opened.asset(digest)).rejects.toThrow(ArtifactOpenError);
+    await expect(opened.asset(digest)).rejects.toThrow(/asset digest mismatch/);
+  });
+
+  it("caps total inflated bytes across skipped binary assets in decodeTextAssets", async () => {
+    const store = new AssetStore();
+    for (let i = 0; i < 6; i++) {
+      const bin = Buffer.alloc(64, i + 1);
+      bin[0] = 0;
+      store.add(bin);
+    }
+    const textDigest = store.add("should-not-decode-after-budget");
+    const written = await writeArtifact({
+      workspaceRoot: workspace,
+      path: "binary-amp.browx",
+      manifest: {
+        schemaVersion: REPLAY_SCHEMA_VERSION,
+        sessionId: "sess-bin-amp",
+        clockOrigin: CLOCK_ORIGIN,
+        tier: "reexecutable",
+        browxaiVersion: "0.35.0",
+        engine: "chromium",
+        counts: {},
+      },
+      events: `${JSON.stringify(ev(1, "console/message", { type: "log", text: "ok" }))}\n`,
+      assets: store,
+    });
+    const opened = await openArtifact(await readFile(written.path), {
+      maxAssetBytes: 64,
+      maxAssetsTotalBytes: 64,
+    });
+    expect(opened.assets.has(textDigest)).toBe(false);
   });
 
   it("keeps PanelApi narrow so unrelated panels never receive archive assets", () => {

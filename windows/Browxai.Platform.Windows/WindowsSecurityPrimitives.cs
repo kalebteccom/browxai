@@ -927,10 +927,55 @@ public static class WindowsSecurityPrimitives
             {
                 throw new IOException($"CreateDirectoryW failed (err={err}).");
             }
+            EnsureExistingDirectoryNonReparseAndDpDacl(directoryPath, ownerSid, sd);
+            return;
         }
-        if (!VerifyPathNoReparseAndOwnerDacl(directoryPath, ownerSid))
+        EnsureExistingDirectoryNonReparseAndDpDacl(directoryPath, ownerSid, sd);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void EnsureExistingDirectoryNonReparseAndDpDacl(
+        string directoryPath,
+        string ownerSid,
+        SafeLocalAllocHandle dpSecurityDescriptor)
+    {
+        var rawHandle = NativeMethods.CreateFileWNoSec(
+            directoryPath,
+            NativeMethods.ReadControl | NativeMethods.WriteDac,
+            NativeMethods.FileShareRead | NativeMethods.FileShareWrite | NativeMethods.FileShareDelete,
+            IntPtr.Zero,
+            NativeMethods.OpenExisting,
+            NativeMethods.FileFlagBackupSemantics | NativeMethods.FileFlagOpenReparsePoint,
+            IntPtr.Zero);
+        if (rawHandle == NativeMethods.InvalidHandleValue || rawHandle == IntPtr.Zero)
         {
-            throw new UnauthorizedAccessException("Private directory failed no-reparse or owner-only D:P ACL verification.");
+            throw new UnauthorizedAccessException($"Failed to open private directory for ACL verification (err={Marshal.GetLastWin32Error()}).");
+        }
+        using var safeDir = new SafeFileHandle(rawHandle, ownsHandle: true);
+        if (!NativeMethods.GetFileInformationByHandle(safeDir.DangerousGetHandle(), out var info)
+            || (info.dwFileAttributes & NativeMethods.FileAttributeReparsePoint) != 0
+            || (info.dwFileAttributes & NativeMethods.FileAttributeDirectory) == 0)
+        {
+            throw new UnauthorizedAccessException("Private directory failed handle reparse or directory verification.");
+        }
+        if (!VerifyHandleOwnerOnlyEqualSid(safeDir, NativeMethods.SeFileObject, ownerSid))
+        {
+            throw new UnauthorizedAccessException("Private directory is owned by another user.");
+        }
+        if (VerifyHandleOwnerAndFsDacl(safeDir, ownerSid))
+        {
+            return;
+        }
+        if (!NativeMethods.SetKernelObjectSecurity(
+                safeDir.DangerousGetHandle(),
+                NativeMethods.DaclSecurityInformation,
+                dpSecurityDescriptor.DangerousGetHandle()))
+        {
+            throw new UnauthorizedAccessException($"Failed to tighten private directory DACL to owner-only D:P (err={Marshal.GetLastWin32Error()}).");
+        }
+        if (!VerifyHandleOwnerAndFsDacl(safeDir, ownerSid))
+        {
+            throw new UnauthorizedAccessException("Private directory failed owner-only D:P ACL verification after tightening.");
         }
     }
 
@@ -1100,8 +1145,17 @@ public static class WindowsSecurityPrimitives
     public static (bool Exists, bool Ok, byte[]? Bytes, string? ErrorCode) ReadBoundedPrivateFile(
         string filePath,
         string expectedOwnerSid,
-        int maxBytes)
+        int maxBytes) =>
+        ReadBoundedPrivateFile(filePath, expectedOwnerSid, maxBytes, out _);
+
+    [SupportedOSPlatform("windows")]
+    internal static (bool Exists, bool Ok, byte[]? Bytes, string? ErrorCode) ReadBoundedPrivateFile(
+        string filePath,
+        string expectedOwnerSid,
+        int maxBytes,
+        out DateTimeOffset? lastWriteTimeUtc)
     {
+        lastWriteTimeUtc = null;
         if (!OperatingSystem.IsWindows())
         {
             throw new PlatformNotSupportedException("ReadBoundedPrivateFile requires Windows.");
@@ -1181,6 +1235,19 @@ public static class WindowsSecurityPrimitives
         if (reportedSize > (ulong)maxBytes)
         {
             return (true, false, null, "file-too-large");
+        }
+
+        var ft = ((long)fileInfo.ftLastWriteTime.dwHighDateTime << 32) | fileInfo.ftLastWriteTime.dwLowDateTime;
+        if (ft > 0)
+        {
+            try
+            {
+                lastWriteTimeUtc = DateTimeOffset.FromFileTime(ft).ToUniversalTime();
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                lastWriteTimeUtc = null;
+            }
         }
 
         using var ms = new MemoryStream((int)Math.Min(reportedSize, 64 * 1024));
@@ -1552,8 +1619,10 @@ public static class WindowsSecurityPrimitives
     }
 
     /// <summary>
-    /// Delete a regular file strictly if it is NOT a reparse point, NOT a directory,
-    /// has <c>nNumberOfLinks == 1</c>, and is owned by <paramref name="ownerSid"/> via binary <c>EqualSid</c>.
+    /// Delete a regular file strictly if its parent chain is reparse-free and the open handle
+    /// is NOT a reparse point, NOT a directory, has <c>nNumberOfLinks == 1</c>, and is owned by
+    /// <paramref name="ownerSid"/> via binary <c>EqualSid</c>. Deletes directly through that
+    /// verified open handle via <c>SetFileInformationByHandle(FileDispositionInfo)</c>.
     /// </summary>
     [SupportedOSPlatform("windows")]
     public static bool TryDeleteOwnedNonReparseFile(string filePath, string ownerSid)
@@ -1562,9 +1631,14 @@ public static class WindowsSecurityPrimitives
         {
             return false;
         }
+        var parent = Path.GetDirectoryName(filePath);
+        if (string.IsNullOrEmpty(parent) || !VerifyDirectoryChainNoReparse(parent))
+        {
+            return false;
+        }
         var rawHandle = NativeMethods.CreateFileWNoSec(
             filePath,
-            NativeMethods.ReadControl,
+            NativeMethods.Delete | NativeMethods.ReadControl,
             NativeMethods.FileShareRead | NativeMethods.FileShareWrite | NativeMethods.FileShareDelete,
             IntPtr.Zero,
             NativeMethods.OpenExisting,
@@ -1574,26 +1648,21 @@ public static class WindowsSecurityPrimitives
         {
             return false;
         }
-        using (var safeFile = new SafeFileHandle(rawHandle, ownsHandle: true))
-        {
-            if (!NativeMethods.GetFileInformationByHandle(safeFile.DangerousGetHandle(), out var info)
-                || (info.dwFileAttributes & NativeMethods.FileAttributeReparsePoint) != 0
-                || (info.dwFileAttributes & NativeMethods.FileAttributeDirectory) != 0
-                || info.nNumberOfLinks != 1
-                || !VerifyHandleOwnerOnlyEqualSid(safeFile, NativeMethods.SeFileObject, ownerSid))
-            {
-                return false;
-            }
-        }
-        try
-        {
-            File.Delete(filePath);
-            return true;
-        }
-        catch
+        using var safeFile = new SafeFileHandle(rawHandle, ownsHandle: true);
+        if (!NativeMethods.GetFileInformationByHandle(safeFile.DangerousGetHandle(), out var info)
+            || (info.dwFileAttributes & NativeMethods.FileAttributeReparsePoint) != 0
+            || (info.dwFileAttributes & NativeMethods.FileAttributeDirectory) != 0
+            || info.nNumberOfLinks != 1
+            || !VerifyHandleOwnerOnlyEqualSid(safeFile, NativeMethods.SeFileObject, ownerSid))
         {
             return false;
         }
+        var disp = new NativeMethods.FILE_DISPOSITION_INFO { DeleteFile = 1 };
+        return NativeMethods.SetFileInformationByHandle(
+            safeFile.DangerousGetHandle(),
+            NativeMethods.FileDispositionInfo,
+            ref disp,
+            (uint)Marshal.SizeOf<NativeMethods.FILE_DISPOSITION_INFO>());
     }
 
     private static void TryDeleteFileQuietly(string filePath)
@@ -1625,42 +1694,173 @@ public static class WindowsSecurityPrimitives
         }
         try
         {
-            VerifyExistingFileNonReparseSingleLinkAndOwner(backupPath, ownerSid);
             if (preserveTargetDacl)
             {
-                return NativeMethods.ReplaceFileW(
-                    targetPath,
-                    backupPath,
-                    null,
-                    NativeMethods.ReplacefileWriteThrough | NativeMethods.ReplacefileIgnoreMergeErrors,
-                    IntPtr.Zero,
-                    IntPtr.Zero);
+                VerifyExistingFileNonReparseSingleLinkAndOwner(backupPath, ownerSid);
+                if (!NativeMethods.ReplaceFileW(
+                        targetPath,
+                        backupPath,
+                        null,
+                        NativeMethods.ReplacefileWriteThrough | NativeMethods.ReplacefileIgnoreMergeErrors,
+                        IntPtr.Zero,
+                        IntPtr.Zero))
+                {
+                    return false;
+                }
+                VerifyExistingFileNonReparseSingleLinkAndOwner(targetPath, ownerSid);
+                return true;
             }
-            if (!NativeMethods.MoveFileExW(
-                    backupPath,
-                    targetPath,
-                    NativeMethods.MovefileReplaceExisting | NativeMethods.MovefileWriteThrough))
+
+            // Tighten & verify D:P on backupPath BEFORE touching targetPath, then copy backupPath
+            // to a same-directory D:P temp file and swap while retaining backupPath until
+            // post-restore verification succeeds. NEVER delete targetPath inside rollback!
+            EnsureExistingFileNonReparseAndDpDacl(backupPath, ownerSid, dpSecurityDescriptor);
+            if (!VerifyPathNoReparseAndOwnerDacl(backupPath, ownerSid))
             {
                 return false;
             }
-            // Enforce strict D:P on the restored file; never swallow DACL failure or leave a non-D:P file on disk.
+
+            var parent = Path.GetDirectoryName(targetPath);
+            if (string.IsNullOrEmpty(parent) || !VerifyDirectoryChainNoReparse(parent))
+            {
+                return false;
+            }
+
+            var restoreTmpPath = Path.Combine(parent, $"{Path.GetFileName(targetPath)}.rollback-{Guid.NewGuid():N}");
+            var sa = new NativeMethods.SECURITY_ATTRIBUTES
+            {
+                nLength = Marshal.SizeOf<NativeMethods.SECURITY_ATTRIBUTES>(),
+                lpSecurityDescriptor = dpSecurityDescriptor.DangerousGetHandle(),
+                bInheritHandle = false,
+            };
+
+            var swapped = false;
             try
             {
-                EnsureExistingFileNonReparseAndDpDacl(targetPath, ownerSid, dpSecurityDescriptor);
-                if (VerifyPathNoReparseAndOwnerDacl(targetPath, ownerSid))
+                CopyProtectedBackupToTempWin32(backupPath, restoreTmpPath, ownerSid, dpSecurityDescriptor, ref sa);
+
+                if (!NativeMethods.MoveFileExW(
+                        restoreTmpPath,
+                        targetPath,
+                        NativeMethods.MovefileReplaceExisting | NativeMethods.MovefileWriteThrough))
                 {
-                    return true;
+                    return false;
+                }
+                swapped = true;
+
+                // Post-restore D:P verification: if this fails, leave files intact and return false
+                // (never delete targetPath or backupPath and never falsely report RolledBack).
+                EnsureExistingFileNonReparseAndDpDacl(targetPath, ownerSid, dpSecurityDescriptor);
+                if (!VerifyPathNoReparseAndOwnerDacl(targetPath, ownerSid))
+                {
+                    return false;
+                }
+
+                // Post-restore verification succeeded; best-effort cleanup of the now-redundant .bak copy.
+                _ = TryDeleteOwnedNonReparseFile(backupPath, ownerSid);
+                return true;
+            }
+            finally
+            {
+                if (!swapped)
+                {
+                    TryDeleteFileQuietly(restoreTmpPath);
                 }
             }
-            catch
-            {
-                // Fall through to fail-closed removal below.
-            }
-            return TryRemoveNewlyCreatedTargetWin32(targetPath);
         }
         catch
         {
             return false;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void CopyProtectedBackupToTempWin32(
+        string backupPath,
+        string tempPath,
+        string ownerSid,
+        SafeLocalAllocHandle dpSecurityDescriptor,
+        ref NativeMethods.SECURITY_ATTRIBUTES sa)
+    {
+        var srcRaw = NativeMethods.CreateFileWNoSec(
+            backupPath,
+            NativeMethods.GenericRead | NativeMethods.ReadControl,
+            NativeMethods.FileShareRead,
+            IntPtr.Zero,
+            NativeMethods.OpenExisting,
+            NativeMethods.FileFlagOpenReparsePoint,
+            IntPtr.Zero);
+        if (srcRaw == NativeMethods.InvalidHandleValue || srcRaw == IntPtr.Zero)
+        {
+            throw new IOException($"Failed to open backup file for rollback copy (err={Marshal.GetLastWin32Error()}).");
+        }
+        using var srcHandle = new SafeFileHandle(srcRaw, ownsHandle: true);
+        if (!NativeMethods.GetFileInformationByHandle(srcHandle.DangerousGetHandle(), out var srcInfo)
+            || (srcInfo.dwFileAttributes & NativeMethods.FileAttributeReparsePoint) != 0
+            || (srcInfo.dwFileAttributes & NativeMethods.FileAttributeDirectory) != 0
+            || srcInfo.nNumberOfLinks != 1
+            || !VerifyHandleOwnerAndFsDacl(srcHandle, ownerSid))
+        {
+            throw new UnauthorizedAccessException("Backup file failed handle non-reparse/single-link/D:P verification before rollback.");
+        }
+
+        var dstRaw = NativeMethods.CreateFileW(
+            tempPath,
+            NativeMethods.GenericWrite | NativeMethods.ReadControl | NativeMethods.WriteDac,
+            0,
+            ref sa,
+            NativeMethods.CreateNew,
+            NativeMethods.FileAttributeNormal | NativeMethods.FileFlagWriteThrough,
+            IntPtr.Zero);
+        if (dstRaw == NativeMethods.InvalidHandleValue || dstRaw == IntPtr.Zero)
+        {
+            throw new IOException($"Failed to create rollback temp file (err={Marshal.GetLastWin32Error()}).");
+        }
+        using var dstHandle = new SafeFileHandle(dstRaw, ownsHandle: true);
+        if (!VerifyHandleOwnerAndFsDacl(dstHandle, ownerSid))
+        {
+            if (!NativeMethods.SetKernelObjectSecurity(
+                    dstHandle.DangerousGetHandle(),
+                    NativeMethods.DaclSecurityInformation,
+                    dpSecurityDescriptor.DangerousGetHandle())
+                || !VerifyHandleOwnerAndFsDacl(dstHandle, ownerSid))
+            {
+                throw new UnauthorizedAccessException("Rollback temp file failed owner-only D:P ACL verification.");
+            }
+        }
+
+        var buffer = new byte[8192];
+        while (true)
+        {
+            if (!NativeMethods.ReadFile(srcHandle.DangerousGetHandle(), buffer, (uint)buffer.Length, out var read, IntPtr.Zero))
+            {
+                throw new IOException($"ReadFile on backup failed during rollback (err={Marshal.GetLastWin32Error()}).");
+            }
+            if (read == 0)
+            {
+                break;
+            }
+            var offset = 0;
+            while (offset < (int)read)
+            {
+                var toWrite = offset == 0 && (int)read == buffer.Length
+                    ? buffer
+                    : buffer.AsSpan(offset, (int)read - offset).ToArray();
+                if (!NativeMethods.WriteFile(
+                        dstHandle.DangerousGetHandle(),
+                        toWrite,
+                        (uint)toWrite.Length,
+                        out var written,
+                        IntPtr.Zero) || written == 0)
+                {
+                    throw new IOException($"WriteFile on rollback temp failed (err={Marshal.GetLastWin32Error()}).");
+                }
+                offset += (int)written;
+            }
+        }
+        if (!NativeMethods.FlushFileBuffers(dstHandle.DangerousGetHandle()))
+        {
+            throw new IOException($"FlushFileBuffers on rollback temp failed (err={Marshal.GetLastWin32Error()}).");
         }
     }
 
@@ -1905,11 +2105,14 @@ public static class WindowsSecurityPrimitives
         internal const uint FileAttributeReparsePoint = 0x00000400;
         internal const uint FileAttributeNormal = 0x00000080;
         internal const uint FileFlagOpenReparsePoint = 0x00200000;
+        internal const uint FileFlagBackupSemantics = 0x02000000;
         internal const uint FileFlagWriteThrough = 0x80000000;
         internal const uint GenericRead = 0x80000000;
         internal const uint GenericWrite = 0x40000000;
+        internal const uint Delete = 0x00010000;
         internal const uint ReadControl = 0x00020000;
         internal const uint WriteDac = 0x00040000;
+        internal const int FileDispositionInfo = 4;
         internal const uint FileShareRead = 0x00000001;
         internal const uint FileShareWrite = 0x00000002;
         internal const uint FileShareDelete = 0x00000004;
@@ -1924,6 +2127,12 @@ public static class WindowsSecurityPrimitives
         internal const int ErrorFileExists = 80;
         internal const int ErrorAlreadyExists = 183;
         internal static readonly IntPtr InvalidHandleValue = new(-1);
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct FILE_DISPOSITION_INFO
+        {
+            public byte DeleteFile;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         internal struct BY_HANDLE_FILE_INFORMATION
@@ -2171,6 +2380,14 @@ public static class WindowsSecurityPrimitives
         internal static extern bool GetFileInformationByHandle(
             IntPtr hFile,
             out BY_HANDLE_FILE_INFORMATION lpFileInformation);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool SetFileInformationByHandle(
+            IntPtr hFile,
+            int FileInformationClass,
+            ref FILE_DISPOSITION_INFO lpFileInformation,
+            uint dwBufferSize);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]

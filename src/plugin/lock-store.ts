@@ -11,9 +11,19 @@
 // import from `./cli.js` (the barrel that re-exports it) — that would be an
 // import cycle.
 
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes, type Hash } from "node:crypto";
+import {
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, relative, sep } from "node:path";
+import { isSameOrWithinPath, renameSyncWithRetry } from "../util/win32-fs.js";
 import { packagePathProblem } from "./package-paths.js";
 import type { PluginPaths } from "./resolver.js";
 
@@ -57,9 +67,13 @@ function parseLock(text: string): Record<string, LockEntry> | string {
     return `its lockfileVersion is ${JSON.stringify(raw.lockfileVersion) ?? "missing"}, and this browxai reads version 1`;
   }
   if (!isObject(raw.entries)) return "it has no `entries` object";
-  const bad = Object.entries(raw.entries).find(([, entry]) => !isObject(entry));
-  if (bad) return `its entry for ${JSON.stringify(bad[0])} is not an object`;
-  return raw.entries as Record<string, LockEntry>;
+  const entries = Object.create(null) as Record<string, LockEntry>;
+  for (const [name, entry] of Object.entries(raw.entries)) {
+    if (name === "__proto__") return 'it contains an invalid "__proto__" entry';
+    if (!isObject(entry)) return `its entry for ${JSON.stringify(name)} is not an object`;
+    entries[name] = entry as unknown as LockEntry;
+  }
+  return entries;
 }
 
 export interface LockState {
@@ -73,7 +87,10 @@ export interface LockState {
 /** Read the lock and say when the file is there but unusable, so a caller that relies
  *  on the pins can refuse to treat it as "nothing is pinned". */
 export function inspectLock(paths: PluginPaths): LockState {
-  const empty: LockFile = { lockfileVersion: 1, entries: {} };
+  const empty: LockFile = {
+    lockfileVersion: 1,
+    entries: Object.create(null) as Record<string, LockEntry>,
+  };
   let text: string;
   try {
     text = readFileSync(paths.lockFile, "utf8");
@@ -94,61 +111,100 @@ export function readLock(paths: PluginPaths): LockFile {
 
 export function writeLock(paths: PluginPaths, data: LockFile): void {
   mkdirSync(paths.root, { recursive: true });
-  writeFileSync(paths.lockFile, JSON.stringify(data, null, 2) + "\n", "utf8");
+  try {
+    const st = lstatSync(paths.lockFile);
+    if (st.isSymbolicLink()) {
+      throw new Error(`refusing to write ${paths.lockFile}: target is a symbolic link`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw err;
+  }
+  const tmpPath = join(paths.root, `.plugins-lock.json.${randomBytes(8).toString("hex")}.tmp`);
+  writeFileSync(tmpPath, JSON.stringify(data, null, 2) + "\n", {
+    encoding: "utf8",
+    flag: "wx",
+    mode: 0o644,
+  });
+  try {
+    renameSyncWithRetry(tmpPath, paths.lockFile);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      /* best-effort cleanup */
+    }
+    throw err;
+  }
+}
+
+function updateFramed(hash: Hash, tag: "F" | "L", relPosix: string, payload: Buffer): void {
+  const pathBuf = Buffer.from(relPosix, "utf8");
+  const pathLen = Buffer.allocUnsafe(4);
+  pathLen.writeUInt32BE(pathBuf.byteLength, 0);
+  const payloadLen = Buffer.allocUnsafe(8);
+  payloadLen.writeBigUInt64BE(BigInt(payload.byteLength), 0);
+  hash.update(tag, "utf8");
+  hash.update(pathLen);
+  hash.update(pathBuf);
+  hash.update(payloadLen);
+  hash.update(payload);
 }
 
 /** Content pin over an installed package — the same hash `plugins-lock.json`
  *  stores as `contentSha256`. Exported so `browxai doctor` can recompute it
- *  and detect drift against the pinned value. */
+ *  and detect drift against the pinned value. Returns `""` on any path,
+ *  symlink-escape, or I/O error (fail-closed sentinel). */
 export function sha256OfPackage(pkgRoot: string): string {
-  const hash = createHash("sha256");
-  // Hash package.json verbatim + every file referenced by `files`/`main`/
-  // `browxai.register`. Falls back to walking package.json + main entry
-  // when the field isn't there. Keep small + deterministic.
-  const pkgJsonPath = join(pkgRoot, "package.json");
-  if (!existsSync(pkgJsonPath)) return "";
-  const pkgJson = readFileSync(pkgJsonPath);
-  hash.update(pkgJson);
+  if (packagePathProblem(pkgRoot, "package.json") !== null) return "";
+  let rootReal: string;
   try {
-    const parsed = JSON.parse(pkgJson.toString("utf8")) as {
-      browxai?: { register?: string };
-      main?: string;
-      files?: string[];
-    };
-    const targets = new Set<string>();
-    if (parsed.browxai?.register) targets.add(parsed.browxai.register);
-    if (parsed.main) targets.add(parsed.main);
-    for (const f of parsed.files ?? []) targets.add(f);
-    for (const rel of [...targets].sort()) {
-      // A path outside the package is not part of the package.
-      if (packagePathProblem(pkgRoot, rel)) continue;
-      const abs = join(pkgRoot, rel);
-      if (!existsSync(abs)) continue;
-      const st = statSync(abs);
-      if (st.isFile()) {
-        hash.update(rel);
-        hash.update(readFileSync(abs));
-      } else if (st.isDirectory()) {
-        for (const sub of walkDir(abs)) {
-          const subRel = relative(pkgRoot, sub).split(sep).join("/");
-          hash.update(subRel);
-          hash.update(readFileSync(sub));
-        }
+    rootReal = realpathSync(pkgRoot);
+  } catch {
+    return "";
+  }
+  const hash = createHash("sha256");
+  hash.update("browxai-pin-v2\0", "utf8");
+  let sawPkgJson = false;
+
+  const visit = (dir: string): boolean => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+    for (const entry of entries) {
+      const abs = join(dir, entry.name);
+      const relPosix = relative(rootReal, abs).split(sep).join("/");
+      if (entry.isSymbolicLink()) {
+        // Resolve symlinks strictly: escaping links or broken/cyclic links fail closed.
+        const targetReal = realpathSync(abs);
+        if (!isSameOrWithinPath(targetReal, rootReal)) return false;
+        if (
+          relative(rootReal, targetReal)
+            .split(/[\\/]/)
+            .some((seg) => seg.toLowerCase() === "node_modules")
+        )
+          return false;
+        const linkTarget = readlinkSync(abs);
+        updateFramed(hash, "L", relPosix, Buffer.from(linkTarget, "utf8"));
+        if (relPosix === "package.json") sawPkgJson = true;
+      } else if (entry.isDirectory()) {
+        if (entry.name === "node_modules") continue;
+        if (!visit(abs)) return false;
+      } else if (entry.isFile()) {
+        const content = readFileSync(abs);
+        updateFramed(hash, "F", relPosix, content);
+        if (relPosix === "package.json") sawPkgJson = true;
+      } else {
+        // Refuse special filesystem entries (FIFOs, sockets, device nodes).
+        return false;
       }
     }
+    return true;
+  };
+
+  try {
+    if (!visit(rootReal) || !sawPkgJson) return "";
   } catch {
-    /* fall through — partial hash is still meaningful for drift detection */
+    return "";
   }
   return hash.digest("hex");
-}
-
-/** Entries come in `readdirSync` order: sorted by byte on macOS and Linux, as the
- *  filesystem gives them on Windows. Sorting here would change the hash of plugins
- *  already pinned on Windows, so the order stays as it is. */
-function* walkDir(dir: string): Generator<string> {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, entry.name);
-    if (entry.isFile()) yield p;
-    else if (entry.isDirectory()) yield* walkDir(p);
-  }
 }

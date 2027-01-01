@@ -1,6 +1,9 @@
 import { captureDomMap, diffDomMaps } from "../page/dom_diff.js";
 import { sampleMetric, ELEMENT_METRICS } from "../page/sample.js";
+import { stripProtoReviver } from "../util/bounded-file-read.js";
+import { withDeadline } from "../util/deadline.js";
 import { runFlakeCheck } from "../util/flake-check.js";
+import type { SessionEntry } from "../session/registry.js";
 import { SESSION_ARG, REF_OR_SELECTOR } from "./schemas.js";
 import type {
   RegisterHost,
@@ -19,6 +22,36 @@ function batchJsonError(error: string): ToolResponse {
   return jsonResult({ ok: false, error });
 }
 
+function abortedResult(): ToolResponse {
+  return jsonResult({ ok: false, aborted: true, error: "aborted: request cancelled" });
+}
+
+function resolveInnerHandler(
+  toolHandlers: ServerServicesHost["toolHandlers"],
+  innerTool: string,
+): ((args: unknown) => Promise<ToolResponse>) | undefined {
+  const fn = Object.hasOwn(toolHandlers, innerTool) ? toolHandlers[innerTool] : undefined;
+  return typeof fn === "function" ? fn : undefined;
+}
+
+function guardHandlersForCalls(
+  toolHandlers: ServerServicesHost["toolHandlers"],
+  calls: ReadonlyArray<{ tool: string }>,
+  signal: AbortSignal | undefined,
+): Record<string, (args: unknown) => Promise<ToolResponse>> {
+  const guarded = Object.create(null) as Record<string, (args: unknown) => Promise<ToolResponse>>;
+  for (const c of calls) {
+    if (Object.hasOwn(guarded, c.tool)) continue;
+    const inner = resolveInnerHandler(toolHandlers, c.tool);
+    if (!inner) continue;
+    guarded[c.tool] = async (innerArgs) => {
+      if (signal?.aborted) return abortedResult();
+      return inner(innerArgs);
+    };
+  }
+  return guarded;
+}
+
 /** Parse a tool response's first text item as JSON when possible. */
 function parseInnerToolResponse(resp: {
   content: Array<{ type: string; text?: string }>;
@@ -26,7 +59,7 @@ function parseInnerToolResponse(resp: {
   const first = resp.content[0];
   if (!first || first.type !== "text" || first.text === undefined) return first ?? null;
   try {
-    return JSON.parse(first.text);
+    return JSON.parse(first.text, stripProtoReviver);
   } catch {
     return first.text;
   }
@@ -50,6 +83,116 @@ function settledActAndSample(
   return { action, sample };
 }
 
+function resolveSampleTarget(
+  args: { ref?: string; selector?: string; named?: string; coords?: { x: number; y: number } },
+  e: SessionEntry,
+  asTarget: ActionHost["asTarget"],
+):
+  | { ok: true; target: ReturnType<ActionHost["asTarget"]> | undefined }
+  | { ok: false; res: ToolResponse } {
+  if (!args.ref && !args.selector && !args.named && !args.coords) {
+    return { ok: true, target: undefined };
+  }
+  try {
+    const t = asTarget(args, "act_and_sample", e.refs);
+    if ("coords" in t) {
+      return {
+        ok: false,
+        res: batchJsonError(
+          "act_and_sample: the sample target can't be coords. Use ref, selector or named, or omit it to sample the window.",
+        ),
+      };
+    }
+    return { ok: true, target: t };
+  } catch (err) {
+    return { ok: false, res: batchJsonError(reasonMessage(err)) };
+  }
+}
+
+async function runActAndSample(opts: {
+  page: ReturnType<typeof requirePlaywrightPage>;
+  refs: SessionEntry["refs"];
+  sampleTarget: ReturnType<ActionHost["asTarget"]> | undefined;
+  args: {
+    metric: (typeof ELEMENT_METRICS)[number];
+    durationMs: number;
+    everyFrame?: boolean;
+    intervalMs?: number;
+    summary?: boolean;
+    action: { args?: Record<string, unknown> };
+    session?: string;
+  };
+  timeoutMs: number;
+  innerHandler: (args: unknown) => Promise<ToolResponse>;
+  signal: AbortSignal | undefined;
+}): Promise<ToolResponse> {
+  if (opts.signal?.aborted) return abortedResult();
+  // Start the sampler, then dispatch the inner action concurrently so the
+  // trace spans the transition. Both are bounded via withDeadline / inner action deadline.
+  const samplePromise = withDeadline(
+    sampleMetric(opts.page, opts.refs, {
+      target: opts.sampleTarget,
+      metric: opts.args.metric,
+      durationMs: opts.args.durationMs,
+      everyFrame: opts.args.everyFrame,
+      intervalMs: opts.args.intervalMs,
+      summary: opts.args.summary,
+    }),
+    opts.args.durationMs + opts.timeoutMs,
+    "act_and_sample",
+  );
+  // Prevent unhandled rejection if aborted or innerHandler throws synchronously
+  // before Promise.allSettled attaches its handlers.
+  samplePromise.catch(() => {});
+  if (opts.signal?.aborted) return abortedResult();
+  const innerArgs = { ...(opts.args.action.args ?? {}), session: opts.args.session };
+  let innerPromise: Promise<ToolResponse>;
+  try {
+    innerPromise = opts.innerHandler(innerArgs);
+  } catch (err) {
+    innerPromise = Promise.reject(err instanceof Error ? err : new Error(reasonMessage(err)));
+  }
+  const [sRes, aRes] = await Promise.allSettled([samplePromise, innerPromise]);
+  return jsonResult(settledActAndSample(sRes, aRes));
+}
+
+async function runActAndDiff(opts: {
+  page: ReturnType<typeof requirePlaywrightPage>;
+  scope: string | undefined;
+  innerArgs: Record<string, unknown>;
+  innerHandler: (args: unknown) => Promise<ToolResponse>;
+  timeoutMs: number;
+  maskDeep: <T>(x: T) => T;
+  signal: AbortSignal | undefined;
+}): Promise<ToolResponse> {
+  if (opts.signal?.aborted) return abortedResult();
+  try {
+    const before = await withDeadline(
+      captureDomMap(opts.page, opts.scope),
+      opts.timeoutMs,
+      "act_and_diff",
+    );
+    if (opts.signal?.aborted) return abortedResult();
+    const actionResp = await opts.innerHandler(opts.innerArgs);
+    if (opts.signal?.aborted) return abortedResult();
+    const after = await withDeadline(
+      captureDomMap(opts.page, opts.scope),
+      opts.timeoutMs,
+      "act_and_diff",
+    );
+    const diff = diffDomMaps(before, after);
+    // Egress sink — `diff.changed[].classDelta` / `styleDelta` / `attrDelta`
+    // surface raw attribute / inline-style values (e.g. `aria-label="hunter2"`
+    // or `style="background-image: url(?token=hunter2)"`). The inner-action
+    // response was already masked by its own handler; the diff is the
+    // remaining literal-value channel and is masked here.
+    const maskedDiff = opts.maskDeep(diff);
+    return jsonResult({ action: parseInnerToolResponse(actionResp), diff: maskedDiff });
+  } catch (err) {
+    return errorResult(err);
+  }
+}
+
 /**
  * Act-then-trace + flake-check compound primitives: act_and_sample / act_and_diff
  * / flake_check. Each dispatches an inner batch-allowed action and reports a
@@ -68,6 +211,7 @@ export function registerBatchActTools(
     subInterfaceGate,
     entryFor,
     asTarget,
+    cfgActionTimeout,
     toolHandlers,
     egressFor,
     batchAllowedTools: BATCH_ALLOWED_TOOLS,
@@ -126,7 +270,8 @@ export function registerBatchActTools(
         ...SESSION_ARG,
       },
     },
-    async (args) => {
+    async (args, { signal } = {}) => {
+      if (signal?.aborted) return abortedResult();
       const g = gateCheck("act_and_sample");
       if (g) return g;
       const innerTool = args.action.tool;
@@ -137,36 +282,26 @@ export function registerBatchActTools(
       }
       const ig = gateCheck(innerTool);
       if (ig) return ig; // enforce the inner tool's own capability gate
+      const innerHandler = resolveInnerHandler(toolHandlers, innerTool);
+      if (!innerHandler) {
+        return batchJsonError(`act_and_sample: unknown inner tool "${innerTool}"`);
+      }
       const e = await entryFor(args.session);
+      const eg = host.engineGate("act_and_sample", e);
+      if (eg) return eg;
       const pg = subInterfaceGate("act_and_sample", "page", e);
       if (pg) return pg;
-      let sampleTarget;
-      if (args.ref || args.selector || args.named || args.coords) {
-        const t = asTarget(args, "act_and_sample", e.refs);
-        if ("coords" in t) {
-          return batchJsonError(
-            "act_and_sample: the sample target can't be coords. Use ref, selector or named, or omit it to sample the window.",
-          );
-        }
-        sampleTarget = t;
-      }
-      // Start the sampler, then dispatch the inner action concurrently so the
-      // trace spans the transition. Sampler self-bounds via durationMs; the
-      // inner action self-bounds via the anti-wedge deadline. Both await.
-      const samplePromise = sampleMetric(requirePlaywrightPage(e.session), e.refs, {
-        target: sampleTarget,
-        metric: args.metric,
-        durationMs: args.durationMs,
-        everyFrame: args.everyFrame,
-        intervalMs: args.intervalMs,
-        summary: args.summary,
+      const targetRes = resolveSampleTarget(args, e, asTarget);
+      if (!targetRes.ok) return targetRes.res;
+      return runActAndSample({
+        page: requirePlaywrightPage(e.session),
+        refs: e.refs,
+        sampleTarget: targetRes.target,
+        args,
+        timeoutMs: cfgActionTimeout(),
+        innerHandler,
+        signal,
       });
-      const innerArgs = { ...(args.action.args ?? {}), session: args.session };
-      const [sRes, aRes] = await Promise.allSettled([
-        samplePromise,
-        toolHandlers[innerTool]!(innerArgs),
-      ]);
-      return jsonResult(settledActAndSample(sRes, aRes));
     },
   );
 
@@ -190,6 +325,8 @@ export function registerBatchActTools(
           ),
         scope: z
           .string()
+          .min(1)
+          .max(16_384)
           .optional()
           .describe(
             "CSS selector to bound the diff (default: document.body). Must exist before AND after the action.",
@@ -197,7 +334,8 @@ export function registerBatchActTools(
         ...SESSION_ARG,
       },
     },
-    async (args) => {
+    async (args, { signal } = {}) => {
+      if (signal?.aborted) return abortedResult();
       const g = gateCheck("act_and_diff");
       if (g) return g;
       const innerTool = args.action.tool;
@@ -209,6 +347,10 @@ export function registerBatchActTools(
       }
       const ig = gateCheck(innerTool);
       if (ig) return ig;
+      const innerHandler = resolveInnerHandler(toolHandlers, innerTool);
+      if (!innerHandler) {
+        return batchJsonError(`act_and_diff: unknown inner tool "${innerTool}"`);
+      }
       const e = await entryFor(args.session);
       // An engine may refuse this tool by name: the phone and desktop engines
       // have no DOM to diff (`refusedTools`).
@@ -218,31 +360,15 @@ export function registerBatchActTools(
       // `captureDomMap` needs a Playwright `Page` and must not reach `requirePage`.
       const sg = subInterfaceGate("act_and_diff", "page", e);
       if (sg) return sg;
-      const parseInner = (resp: { content: Array<{ type: string; text?: string }> }): unknown => {
-        const first = resp.content[0];
-        if (!first || first.type !== "text" || first.text === undefined) return first ?? null;
-        try {
-          return JSON.parse(first.text);
-        } catch {
-          return first.text;
-        }
-      };
-      try {
-        const before = await captureDomMap(requirePlaywrightPage(e.session), args.scope);
-        const innerArgs = { ...(args.action.args ?? {}), session: args.session };
-        const actionResp = await toolHandlers[innerTool]!(innerArgs);
-        const after = await captureDomMap(requirePlaywrightPage(e.session), args.scope);
-        const diff = diffDomMaps(before, after);
-        // Egress sink — `diff.changed[].classDelta` / `styleDelta` / `attrDelta`
-        // surface raw attribute / inline-style values (e.g. `aria-label="hunter2"`
-        // or `style="background-image: url(?token=hunter2)"`). The inner-action
-        // response was already masked by its own handler; the diff is the
-        // remaining literal-value channel and is masked here.
-        const maskedDiff = egressFor(e).maskDeep(diff);
-        return jsonResult({ action: parseInner(actionResp), diff: maskedDiff });
-      } catch (err) {
-        return errorResult(err);
-      }
+      return runActAndDiff({
+        page: requirePlaywrightPage(e.session),
+        scope: args.scope,
+        innerArgs: { ...(args.action.args ?? {}), session: args.session },
+        innerHandler,
+        timeoutMs: cfgActionTimeout(),
+        maskDeep: (x) => egressFor(e).maskDeep(x),
+        signal,
+      });
     },
   );
 
@@ -267,14 +393,15 @@ export function registerBatchActTools(
                 .describe("Args for the inner tool, same shape as a top-level call"),
               label: z
                 .string()
+                .max(256)
                 .optional()
                 .describe("opaque label echoed in the result entry for cross-referencing"),
               expect: z
                 .object({
-                  valueEquals: z.string().optional(),
-                  displayTextIncludes: z.string().optional(),
-                  controlDisplayTextIncludes: z.string().optional(),
-                  containerTextIncludes: z.string().optional(),
+                  valueEquals: z.string().max(4_096).optional(),
+                  displayTextIncludes: z.string().max(4_096).optional(),
+                  controlDisplayTextIncludes: z.string().max(4_096).optional(),
+                  containerTextIncludes: z.string().max(4_096).optional(),
                   controlChanged: z.boolean().optional(),
                 })
                 .optional()
@@ -303,20 +430,24 @@ export function registerBatchActTools(
           .describe("Short-circuit when this many consecutive runs all-pass. Off by default."),
       },
     },
-    async ({
-      calls,
-      n,
-      stopOnAllGreen,
-    }: {
-      calls: Array<{
-        tool: string;
-        args?: Record<string, unknown>;
-        label?: string;
-        expect?: import("../util/batch.js").BatchExpect;
-      }>;
-      n: number;
-      stopOnAllGreen?: number;
-    }) => {
+    async (
+      {
+        calls,
+        n,
+        stopOnAllGreen,
+      }: {
+        calls: Array<{
+          tool: string;
+          args?: Record<string, unknown>;
+          label?: string;
+          expect?: import("../util/batch.js").BatchExpect;
+        }>;
+        n: number;
+        stopOnAllGreen?: number;
+      },
+      { signal } = {},
+    ) => {
+      if (signal?.aborted) return abortedResult();
       const g = gateCheck("flake_check");
       if (g) return g;
       // Reject self-nesting + the same human-blocking / recording tools `batch`
@@ -329,11 +460,12 @@ export function registerBatchActTools(
           });
         }
       }
+      const guardedHandlers = guardHandlersForCalls(toolHandlers, calls, signal);
       const report = await runFlakeCheck(calls, {
         n,
         ...(stopOnAllGreen !== undefined ? { stopOnAllGreen } : {}),
         allowed: BATCH_ALLOWED_TOOLS,
-        handlers: toolHandlers,
+        handlers: guardedHandlers,
       });
       return jsonResult(report);
     },

@@ -93,6 +93,25 @@ function closedDuringStart(id: string): Error {
   return new Error(`session-closed-during-start: session "${id}" was closed while opening.`);
 }
 
+function validateCloseMatching(sel: { prefix?: string; all?: boolean; idleMs?: number }): void {
+  if (sel.prefix !== undefined && sel.prefix.length === 0) {
+    throw new Error(
+      'closeMatching: "prefix" must be non-empty; pass { all: true } to close every session.',
+    );
+  }
+  if (
+    sel.idleMs !== undefined &&
+    (typeof sel.idleMs !== "number" || !Number.isFinite(sel.idleMs) || sel.idleMs <= 0)
+  ) {
+    throw new Error('closeMatching: "idleMs" must be a finite positive number.');
+  }
+  if (sel.prefix === undefined && sel.idleMs === undefined && sel.all !== true) {
+    throw new Error(
+      'closeMatching: pass "prefix", "idleMs", and/or { all: true } to select sessions to close.',
+    );
+  }
+}
+
 /** Structured error thrown when a caller accesses a session whose underlying
  *  browser died unexpectedly (disconnect, context close, or failed extension
  *  relaunch). */
@@ -456,11 +475,7 @@ export class SessionRegistry {
    * multi-agent scale a wedged/killed agent strands sessions.
    */
   async closeMatching(sel: { prefix?: string; all?: boolean; idleMs?: number }): Promise<string[]> {
-    if (sel.prefix !== undefined && sel.prefix.length === 0) {
-      throw new Error(
-        'closeMatching: "prefix" must be non-empty; pass { all: true } to close every session.',
-      );
-    }
+    validateCloseMatching(sel);
     const now = Date.now();
     const victims = [...this.entries.values()].filter((e) => {
       if (sel.prefix !== undefined && !e.id.startsWith(sel.prefix)) return false;
@@ -468,8 +483,6 @@ export class SessionRegistry {
         if (this.inflightCount(e.id) > 0) return false;
         if (now - e.lastActivityAt < sel.idleMs) return false;
       }
-      // `all` (or prefix/idle match with all unset) — if no positive selector
-      // was given the caller must pass `all`, enforced at the tool layer.
       return true;
     });
     const toClose: SessionEntry[] = [];
@@ -495,20 +508,25 @@ export class SessionRegistry {
    *  it. Never rejects. */
   async closeAll(): Promise<void> {
     this.stopped = true;
-    const inflights = [...this.creating.values()];
-    for (const inflight of inflights) inflight.cancel();
+    const inflights = [...this.creating.entries()];
+    for (const [, inflight] of inflights) inflight.cancel();
     const all = [...this.entries.values()];
     this.entries.clear();
     await Promise.allSettled([
       ...this.closing,
       ...all.map((e) => this.runTeardown(e)),
-      ...inflights.map((inflight) =>
-        withDeadline(
+      ...inflights.map(async ([id, inflight]) => {
+        let timedOut = false;
+        await withDeadline(
           inflight.promise.catch(() => undefined),
           this.closeInflightMs,
           "session-close-inflight",
-        ).catch(() => undefined),
-      ),
+        ).catch((err: unknown) => {
+          if (err instanceof DeadlineError) timedOut = true;
+        });
+        if (timedOut) inflight.abandon();
+        if (this.creating.get(id) === inflight) this.creating.delete(id);
+      }),
     ]);
   }
 }

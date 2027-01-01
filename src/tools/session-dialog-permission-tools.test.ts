@@ -290,4 +290,92 @@ describe("fs_picker_respond bounded reads and directory handling", () => {
     // Independent API queue still accepts entries.
     expect(() => state.pushResponse("showSaveFilePicker", [{ path: "out.txt" }])).not.toThrow();
   });
+
+  it("allows a trailing 0-byte regular file when remainingBytes is 0 and rejects whitespace-padded contents", () => {
+    const ws = mkdtempSync(join(tmpdir(), "browx-fsp-edge-"));
+    try {
+      writeFileSync(join(ws, "exact.bin"), "12345");
+      writeFileSync(join(ws, "empty.bin"), "");
+      const out = prepareFsPickerRespondFiles(
+        ws,
+        "showOpenFilePicker",
+        [{ path: "exact.bin" }, { path: "empty.bin" }],
+        5,
+      );
+      expect(out).toHaveLength(2);
+      expect(out[1]?.contents).toBe("");
+
+      expect(() =>
+        prepareFsPickerRespondFiles(
+          ws,
+          "showOpenFilePicker",
+          [{ contents: " ".repeat(2048), name: "pad.bin" }],
+          5,
+        ),
+      ).toThrow(/per-file limit/);
+
+      expect(() =>
+        prepareFsPickerRespondFiles(
+          ws,
+          "showOpenFilePicker",
+          [
+            { contents: " ".repeat(600), name: "pad1.bin" },
+            { contents: " ".repeat(600), name: "pad2.bin" },
+          ],
+          500,
+        ),
+      ).toThrow(/total files size exceeds/);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("policy setters — atomic against unavailable Playwright context and invalid dialog text", () => {
+  it("set_permission_policy does not mutate state when requirePlaywright throws", async () => {
+    const handlers: Record<string, Handler> = {};
+    const permission = new PermissionPolicyState({ mode: "deny" });
+    const entry = {
+      id: "no-pw",
+      mode: "incognito",
+      permission,
+      fsPicker: new FsPickerPolicyState({ mode: "deny" }),
+      session: { engine: "safari" },
+    } as unknown as SessionEntry;
+    const host = {
+      z,
+      register: (name: string, _def: unknown, handler: Handler) => {
+        handlers[name] = handler;
+      },
+      gateCheck: () => null,
+      entryFor: async () => entry,
+      workspace: { root: "/nonexistent" },
+    } as unknown as Parameters<typeof registerSessionDialogPermissionTools>[0];
+    registerSessionDialogPermissionTools(host);
+    const res = body(await handlers.set_permission_policy!({ mode: "allow" }));
+    expect(res.ok).toBe(false);
+    expect(permission.current().mode).toBe("deny");
+  });
+
+  it("set_dialog_policy rejects non-string text for accept-prompt-with", async () => {
+    const handlers: Record<string, Handler> = {};
+    const entry = {
+      id: "dlg",
+      mode: "incognito",
+      dialog: { set: () => ({ mode: "accept-prompt-with", text: "" }) },
+    } as unknown as SessionEntry;
+    const host = {
+      z,
+      register: (name: string, _def: unknown, handler: Handler) => {
+        handlers[name] = handler;
+      },
+      gateCheck: () => null,
+      entryFor: async () => entry,
+      workspace: { root: "/nonexistent" },
+    } as unknown as Parameters<typeof registerSessionDialogPermissionTools>[0];
+    registerSessionDialogPermissionTools(host);
+    const res = body(await handlers.set_dialog_policy!({ mode: "accept-prompt-with", text: null }));
+    expect(res.ok).toBe(false);
+    expect(String(res.error)).toMatch(/requires `text`/);
+  });
 });

@@ -50,7 +50,8 @@
   --space-8: 3rem;
   --space-10: 4rem;
 
-  /* Two corner sizes: one for controls, one for cards and figures. */
+  /* Corner sizes: inline code chip, controls, and cards/figures. */
+  --browx-radius-chip: 0.35rem;
   --browx-radius-control: 0.5rem;
   --browx-radius-card: 0.75rem;
 

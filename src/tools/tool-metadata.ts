@@ -23,17 +23,11 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-import {
-  installToolMetadataCollector,
-  resolveCapabilities,
-  type CapabilityConfig,
-  resolveConfirmHooks,
-} from "../util/capabilities.js";
+import { installToolMetadataCollector, resolveCapabilities } from "../util/capabilities.js";
 import { installDeepToolsCollector } from "../engine/tool-gate.js";
 import { resolveConfig } from "../util/config.js";
-import { resolveWorkspace } from "../util/workspace.js";
-import { ConfigStore, resolvedToEnv } from "../util/config-store.js";
-import { resolveOriginPolicy } from "../policy/origin.js";
+import type { Workspace } from "../util/workspace.js";
+import { BUILTIN_DEFAULTS, ConfigStore, type ResolvedConfig } from "../util/config-store.js";
 import { ApprovalStore } from "../policy/confirm.js";
 import { resolveCredentialsProvider } from "../util/credentials.js";
 import { DiagnosticsRecorder } from "../util/diagnostics.js";
@@ -48,6 +42,7 @@ import { registerReadObserveExtractTools } from "./read-observe-extract-tools.js
 import { registerReadObserveVerifyTools } from "./read-observe-verify-tools.js";
 import { registerReadObserveCaptureTools } from "./read-observe-capture-tools.js";
 import { registerReadObserveBufferTools } from "./read-observe-buffer-tools.js";
+import { registerReadObserveWatchTools } from "./read-observe-watch-tools.js";
 import { registerReadObserveNetworkTools } from "./read-observe-network-tools.js";
 import { registerGestureNetworkTools } from "./gesture-network-tools.js";
 import { registerDeepPerfTools } from "./deep-perf-tools.js";
@@ -78,46 +73,54 @@ import { PLUGIN_INFO_TOOL_CAPABILITY } from "./plugin-runtime.js";
  *  resolvers; the session-registry factory is lazy (no session opens), and the
  *  two per-handler closures (`describeTarget` / `asTarget`) are stubs `buildHost`
  *  only stores and never invokes at construction. */
-function resolveCapabilitiesOrDefaults(env: NodeJS.ProcessEnv): CapabilityConfig {
-  try {
-    return resolveCapabilities(env);
-  } catch {
-    return resolveCapabilities({ ...env, BROWX_CAPABILITIES: undefined });
-  }
-}
+const METADATA_WORKSPACE_ROOT = "/nonexistent/browxai-metadata";
 
 function makeMetadataHostDeps(): HostDeps {
-  const workspace = resolveWorkspace();
-  // The metadata table is the full surface, whatever this process's env says:
-  // BROWX_CONFIG_READONLY drops tools from a served registry, not from the
-  // capability and batch rows they declare. It reads no policy from the file,
-  // so a malformed config.json is the server start's error to report, not this.
-  // `BROWX_TOOL_LIST` and `BROWX_TOOL_PROFILE` only filter `tools/list`, and
-  // `BROWX_CHROMIUM_SANDBOX` only matters when a browser launches. A mistyped value
-  // is the server start's and `doctor`'s error to report, so all three are cleared
-  // here too.
-  const configStore = new ConfigStore(
-    workspace.root,
-    {
-      ...process.env,
-      BROWX_CONFIG_READONLY: "",
-      BROWX_TOOL_LIST: "",
-      BROWX_TOOL_PROFILE: "",
-      BROWX_CHROMIUM_SANDBOX: "",
+  // The metadata table is strictly in-memory and independent of the process
+  // environment or any workspace config file on disk. Using a non-mutating stub
+  // workspace and an empty ConfigStore (readonly: false so set_config /
+  // reset_config / approve_actions still register their metadata) avoids both
+  // filesystem side effects and import-time throws on mistyped env vars.
+  const workspace: Workspace = {
+    root: METADATA_WORKSPACE_ROOT,
+    sub: () => {
+      throw new Error("workspace.sub is a metadata-collection stub — no handler runs here");
     },
-    { onMalformed: "ignore" },
-  );
+    defaultProfile: () => {
+      throw new Error(
+        "workspace.defaultProfile is a metadata-collection stub — no handler runs here",
+      );
+    },
+  };
+  const configStore = Object.assign(Object.create(ConfigStore.prototype) as ConfigStore, {
+    readonly: false,
+    resolve: (): ResolvedConfig => ({ ...BUILTIN_DEFAULTS, unstable: {} }),
+    ceiling: () => ({
+      capabilities: BUILTIN_DEFAULTS.capabilities,
+      confirmRequired: BUILTIN_DEFAULTS.confirmRequired,
+      allowedOrigins: BUILTIN_DEFAULTS.allowedOrigins,
+      blockedOrigins: BUILTIN_DEFAULTS.blockedOrigins,
+      disableWebSecurity: false,
+      plugins: BUILTIN_DEFAULTS.plugins,
+      chromiumSandbox: BUILTIN_DEFAULTS.chromiumSandbox ?? "auto",
+    }),
+    getLayer: () => ({}),
+    setLayer: () => {
+      throw new Error("configStore.setLayer is a metadata-collection stub — no handler runs here");
+    },
+    resetLayer: () => {
+      throw new Error(
+        "configStore.resetLayer is a metadata-collection stub — no handler runs here",
+      );
+    },
+  });
   const resolvedConfig = configStore.resolve();
-  const cfgEnv = resolvedToEnv(resolvedConfig);
-  const config = resolveConfig(cfgEnv);
-  // A mistyped capability name is `createServer`'s and `doctor`'s error to
-  // report. It must not throw from the import-time collection, which would hit
-  // every subcommand with a raw stack trace.
-  const caps = resolveCapabilitiesOrDefaults(cfgEnv);
-  const confirmHooks = resolveConfirmHooks(cfgEnv);
-  const originPolicy = resolveOriginPolicy(cfgEnv);
+  const config = resolveConfig({});
+  const caps = resolveCapabilities({});
+  const confirmHooks = new Set<never>();
+  const originPolicy = { allowed: [], blocked: [] };
   const approvals = new ApprovalStore();
-  const credentialsResolved = resolveCredentialsProvider(cfgEnv);
+  const credentialsResolved = resolveCredentialsProvider({});
   const diagnostics = new DiagnosticsRecorder({ enabled: false, workspaceRoot: workspace.root });
   const registry = buildSessionRegistry({
     opts: { headless: true },
@@ -175,6 +178,7 @@ export function collectToolMetadata(): ReadonlyMap<string, ToolRegistration> {
   registerReadObserveVerifyTools(host);
   registerReadObserveCaptureTools(host);
   registerReadObserveBufferTools(host);
+  registerReadObserveWatchTools(host);
   registerReadObserveNetworkTools(host);
   registerActionTools(host);
   registerGestureNetworkTools(host);

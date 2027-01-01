@@ -32,7 +32,14 @@ export const network: Surface = {
         surfaceId: "network",
         script: `
 const out = document.getElementById('net-out');
-async function show(p) { out.textContent = await (await p).text(); }
+async function show(p) {
+  try {
+    const r = await p;
+    out.textContent = await r.text();
+  } catch (err) {
+    out.textContent = 'error:' + err;
+  }
+}
 document.getElementById('do-json').addEventListener('click', () => show(fetch('/api/json')));
 document.getElementById('do-slow').addEventListener('click', () => show(fetch('/api/slow')));
 document.getElementById('do-post').addEventListener('click', () =>
@@ -41,11 +48,17 @@ document.getElementById('do-post').addEventListener('click', () =>
 let sock;
 const wsOut = document.getElementById('ws-out');
 document.getElementById('ws-connect').addEventListener('click', () => {
-  sock = new WebSocket('ws://' + location.host + '/ws/echo');
+  if (sock && sock.readyState <= WebSocket.OPEN) sock.close();
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  sock = new WebSocket(proto + location.host + '/ws/echo');
   sock.addEventListener('open', () => { wsOut.textContent += 'open\\n'; });
   sock.addEventListener('message', (e) => { wsOut.textContent += 'recv:' + e.data + '\\n'; });
+  sock.addEventListener('close', (e) => { wsOut.textContent += 'close:' + e.code + '\\n'; });
+  sock.addEventListener('error', () => { wsOut.textContent += 'error\\n'; });
 });
-document.getElementById('ws-send').addEventListener('click', () => { sock && sock.send('hello'); });
+document.getElementById('ws-send').addEventListener('click', () => {
+  if (sock && sock.readyState === WebSocket.OPEN) sock.send('hello');
+});
 `,
       },
     ),
@@ -55,7 +68,11 @@ document.getElementById('ws-send').addEventListener('click', () => { sock && soc
       path: "/api/json",
       handle: ({ res }) => {
         const { type, body } = json({ ok: true, items: [1, 2, 3], message: "json-payload" });
-        res.writeHead(200, { "content-type": type });
+        res.writeHead(200, {
+          "content-type": type,
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
         res.end(body);
       },
     },
@@ -64,19 +81,35 @@ document.getElementById('ws-send').addEventListener('click', () => { sock && soc
       path: "/api/slow",
       handle: ({ res }) =>
         new Promise<void>((resolve) => {
-          setTimeout(() => {
+          const t = setTimeout(() => {
+            if (res.writableEnded || res.destroyed) {
+              resolve();
+              return;
+            }
             const { type, body } = json({ ok: true, slow: true });
-            res.writeHead(200, { "content-type": type });
+            res.writeHead(200, {
+              "content-type": type,
+              "cache-control": "no-store",
+              "x-content-type-options": "nosniff",
+            });
             res.end(body);
             resolve();
           }, 1000);
+          res.once("close", () => {
+            clearTimeout(t);
+            resolve();
+          });
         }),
     },
     {
       method: "POST",
       path: "/api/echo",
       handle: ({ res, body }) => {
-        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
         res.end(JSON.stringify({ echo: body }));
       },
     },
@@ -86,7 +119,11 @@ document.getElementById('ws-send').addEventListener('click', () => { sock && soc
       handle: ({ res }) => {
         // A response body carrying a sensitive-looking token, for register_secret
         // egress-masking verification.
-        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
         res.end(JSON.stringify({ token: "sk-test-DEADBEEF-secret-value", user: "demo" }));
       },
     },
@@ -95,16 +132,29 @@ document.getElementById('ws-send').addEventListener('click', () => { sock && soc
       path: "/api/stream",
       handle: ({ res }) =>
         new Promise<void>((resolve) => {
-          res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+          res.writeHead(200, {
+            "content-type": "text/plain; charset=utf-8",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+          });
           let n = 0;
           const t = setInterval(() => {
+            if (res.writableEnded || res.destroyed) {
+              clearInterval(t);
+              resolve();
+              return;
+            }
             res.write(`chunk-${n}\n`);
             if (++n >= 5) {
               clearInterval(t);
-              res.end("done\n");
+              if (!res.writableEnded && !res.destroyed) res.end("done\n");
               resolve();
             }
           }, 100);
+          res.once("close", () => {
+            clearInterval(t);
+            resolve();
+          });
         }),
     },
   ],

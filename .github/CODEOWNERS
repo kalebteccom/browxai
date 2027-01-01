@@ -34,7 +34,7 @@
 /.prettierrc.json                   @rowinbot
 /.prettierignore                    @rowinbot
 /.editorconfig                      @rowinbot
-/.lockfile-lintrc.json              @rowinbot
+/scripts/lockfile-lint.mjs          @rowinbot
 /.depcheckrc.json                   @rowinbot
 /.githooks/                         @rowinbot
 /scripts/                           @rowinbot

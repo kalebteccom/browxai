@@ -42,7 +42,29 @@ describe("parseToolArgs", () => {
     });
   });
 
-  it("refuses arguments that are not an object", () => {
+  it("refuses arguments that are not an object, including null", () => {
     expect(errorOf(parseToolArgs("probe", SHAPE, "name"))).toContain("expected object");
+    expect(errorOf(parseToolArgs("probe", SHAPE, null))).toContain("expected object");
+  });
+
+  it("caps oversized prettified schema error output", () => {
+    const bigShape = Object.fromEntries(
+      Array.from({ length: 400 }, (_, i) => [`field_${i}_with_a_long_name`, z.number()]),
+    );
+    const error = errorOf(parseToolArgs("probe", bigShape, {}));
+    expect(error).toContain("\n… [truncated]");
+    expect(error.length).toBeLessThan(8_400);
+  });
+
+  it("returns an error envelope when a getter or Proxy throws during safeParse", () => {
+    const evil: Record<string, unknown> = {};
+    Object.defineProperty(evil, "name", {
+      enumerable: true,
+      get() {
+        throw new Error("getter exploded");
+      },
+    });
+    const error = errorOf(parseToolArgs("probe", SHAPE, evil));
+    expect(error).toContain("probe: failed to parse arguments: getter exploded");
   });
 });

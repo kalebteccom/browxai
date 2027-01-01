@@ -16,6 +16,7 @@ import type { SetupRecordRead } from "../setup/setup-record-file.js";
 import type { Capability } from "../util/capabilities.js";
 import { confirmHookRows } from "./doctor-confirm-hooks.js";
 import { resolveConfig } from "../util/config.js";
+import { sanitizeUrlsInText } from "../util/url-sanitizer.js";
 import { resolveOriginPolicy, describePolicy } from "../policy/origin.js";
 import { resolveWorkspace } from "../util/workspace.js";
 import { ConfigStore } from "../util/config-store.js";
@@ -245,7 +246,7 @@ export async function runDoctor(
     checks.push({
       name: "workspace",
       ok: false,
-      detail: e instanceof Error ? e.message : String(e),
+      detail: sanitizeUrlsInText(e instanceof Error ? e.message : String(e)),
       fix: "set BROWX_WORKSPACE to an absolute path you own",
     });
   }
@@ -323,7 +324,7 @@ export async function runDoctor(
     checks.push({
       name: "origins",
       ok: false,
-      detail: e instanceof Error ? e.message : String(e),
+      detail: sanitizeUrlsInText(e instanceof Error ? e.message : String(e)),
       fix:
         "BROWX_ALLOWED_ORIGINS / BROWX_BLOCKED_ORIGINS: comma-separated absolute URLs (https://app.example.com or https://*.example.com), see " +
         docsUrl.threatModelOrigins,
@@ -388,8 +389,9 @@ export async function runDoctor(
   try {
     selectedEngine = resolveEngineSelection([]) ?? "chromium";
   } catch (e) {
-    engineSelectionError =
-      e instanceof UnknownEngineError ? e.message : e instanceof Error ? e.message : String(e);
+    engineSelectionError = sanitizeUrlsInText(
+      e instanceof UnknownEngineError ? e.message : e instanceof Error ? e.message : String(e),
+    );
   }
   if (engineSelectionError) {
     checks.push({
@@ -476,7 +478,7 @@ export async function runDoctor(
     checks.push({
       name: "plugins",
       ok: false,
-      detail: e instanceof Error ? e.message : String(e),
+      detail: sanitizeUrlsInText(e instanceof Error ? e.message : String(e)),
       fix: "inspect <workspace>/plugins.json, plugins-lock.json and plugins/node_modules/ by hand",
     });
   }

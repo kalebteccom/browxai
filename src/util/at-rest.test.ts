@@ -11,8 +11,12 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +34,7 @@ import {
   readAtRestKeyFile,
   sealForWrite,
   type AtRestKeyring,
+  type KeyFileDeps,
 } from "./at-rest.js";
 
 let dir: string;
@@ -278,6 +283,39 @@ describe("streamed files", () => {
     expect(e.code).toBe("truncated");
     expect(existsSync(join(dir, "out"))).toBe(false);
   });
+
+  it("decrypts via sibling temp file and refuses to clobber an existing dest", () => {
+    const k = ring(makeKey("k").path);
+    writeFileSync(join(dir, "plain"), SECRET);
+    encryptFileTo(k.current!, join(dir, "plain"), join(dir, "enc"), "p", 0o600);
+    writeFileSync(join(dir, "out"), "existing");
+    expect(() =>
+      decryptFileTo(k, join(dir, "enc"), join(dir, "out"), "p", { label: "f", mode: 0o600 }),
+    ).toThrow(/EEXIST/);
+    expect(readFileSync(join(dir, "out"), "utf8")).toBe("existing");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses symlinks and non-regular files in encryptFileTo and decryptFileTo",
+    () => {
+      const k = ring(makeKey("k").path);
+      writeFileSync(join(dir, "plain"), SECRET);
+      symlinkSync(join(dir, "plain"), join(dir, "plain.link"));
+      expect(() =>
+        encryptFileTo(k.current!, join(dir, "plain.link"), join(dir, "enc"), "p", 0o600),
+      ).toThrow();
+      expect(existsSync(join(dir, "enc"))).toBe(false);
+
+      const fifo = join(dir, "src.fifo");
+      execFileSync("mkfifo", ["-m", "600", fifo]);
+      expect(() => encryptFileTo(k.current!, fifo, join(dir, "enc"), "p", 0o600)).toThrow();
+      expect(existsSync(join(dir, "enc"))).toBe(false);
+      expect(() =>
+        decryptFileTo(k, fifo, join(dir, "out"), "p", { label: "fifo", mode: 0o600 }),
+      ).toThrow();
+      expect(existsSync(join(dir, "out"))).toBe(false);
+    },
+  );
 });
 
 describe.skipIf(process.platform === "win32")("key file checks (POSIX)", () => {
@@ -338,6 +376,55 @@ describe.skipIf(process.platform === "win32")("key file checks (POSIX)", () => {
     );
     chmodSync(open, 0o1777);
     expect(readAtRestKeyFile(path).id).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it("refuses a key file in a non-sticky group-writable dir owned by another user", () => {
+    const grp = join(dir, "grp");
+    mkdirSync(grp, { mode: 0o770 });
+    chmodSync(grp, 0o770);
+    const path = join(grp, "k");
+    writeFileSync(path, randomBytes(32).toString("base64"), { mode: 0o600 });
+    const realGrp = realpathSync(grp);
+    const otherUid = (process.getuid?.() ?? 0) + 1;
+    // Keep the key file owned by the current user so checkKeyStat passes and
+    // checkOneKeyDir actually exercises the dir-owner mismatch branch.
+    const stat: NonNullable<KeyFileDeps["statSync"]> = (p) => {
+      const st = statSync(p);
+      if (p === grp || p === realGrp) {
+        return Object.assign(Object.create(Object.getPrototypeOf(st)) as Stats, st, {
+          uid: otherUid,
+        });
+      }
+      return st;
+    };
+    expect(errorOf(() => readAtRestKeyFile(path, { statSync: stat })).message).toMatch(
+      /group-writable and owned by another user/,
+    );
+    chmodSync(grp, 0o1770);
+    expect(readAtRestKeyFile(path, { statSync: stat }).id).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it("refuses a symlinked key file whose real target lives in a world-writable dir", () => {
+    const open = join(dir, "open");
+    const safe = join(dir, "safe");
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    mkdirSync(safe, { mode: 0o700 });
+    const target = join(open, "k");
+    writeFileSync(target, randomBytes(32).toString("base64"), { mode: 0o600 });
+    const link = join(safe, "k");
+    symlinkSync(target, link);
+    expect(errorOf(() => readAtRestKeyFile(link)).message).toMatch(
+      /writable by every user \(mode 0777\)/,
+    );
+  });
+
+  it("refuses a non-canonical 32-byte base64 key with non-zero trailing padding bits", () => {
+    const canonical = randomBytes(32).toString("base64");
+    const nonCanonical = canonical.slice(0, 42) + "B=";
+    const path = join(dir, "noncanon.key");
+    writeFileSync(path, `${nonCanonical}\n`, { mode: 0o600 });
+    expect(errorOf(() => readAtRestKeyFile(path)).message).toMatch(/base64 32-byte key/);
   });
 
   it("a bad old key file refuses the whole keyring", () => {

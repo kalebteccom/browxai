@@ -164,8 +164,12 @@ export class PermissionPolicyState {
    *  top-level. Unknown permissions fall through to top-level (we still want
    *  a deterministic answer for whatever the page asked for). */
   modeFor(name: string): PolicyMode {
-    const override = this.policy.perPermission?.[name as SupportedPermission];
-    return override ?? this.policy.mode;
+    const perPermission = this.policy.perPermission;
+    if (perPermission && Object.hasOwn(perPermission, name)) {
+      const override = perPermission[name as SupportedPermission];
+      if (override !== undefined) return override;
+    }
+    return this.policy.mode;
   }
 
   set(next: PermissionPolicy): PermissionPolicy {

@@ -60,6 +60,17 @@ export function toolDescriptorBytes(tool: {
   );
 }
 
+/** Define an own enumerable writable configurable data property so a literal
+ *  `"__proto__"` key is preserved without mutating the object's prototype. */
+function setOwn(obj: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 /** Return a copy of `schema` with only JSON Schema `description` prose removed.
  *  All structural and validation keywords remain intact. */
 export function compactInputSchema(schema: unknown): unknown {
@@ -69,7 +80,7 @@ export function compactInputSchema(schema: unknown): unknown {
   for (const [key, value] of Object.entries(schema as Record<string, unknown>)) {
     if (key === "description" && typeof value === "string") continue;
     if (LITERAL_VALUE_KEYS.has(key)) {
-      out[key] = structuredClone(value);
+      setOwn(out, key, structuredClone(value));
     } else if (
       SCHEMA_MAP_KEYS.has(key) &&
       value !== null &&
@@ -78,11 +89,11 @@ export function compactInputSchema(schema: unknown): unknown {
     ) {
       const mapOut: Record<string, unknown> = {};
       for (const [propName, propSchema] of Object.entries(value as Record<string, unknown>)) {
-        mapOut[propName] = compactInputSchema(propSchema);
+        setOwn(mapOut, propName, compactInputSchema(propSchema));
       }
-      out[key] = mapOut;
+      setOwn(out, key, mapOut);
     } else {
-      out[key] = compactInputSchema(value);
+      setOwn(out, key, compactInputSchema(value));
     }
   }
   return out;
@@ -136,7 +147,7 @@ export function compactToolDescriptor(tool: unknown, opts: CompactToolOptions = 
     if (name !== undefined) out.name = name;
     if (desc !== undefined) out.description = desc;
     if (compactSchema !== undefined) out.inputSchema = compactSchema;
-    for (const [key, value] of Object.entries(rest)) out[key] = value;
+    for (const [key, value] of Object.entries(rest)) setOwn(out, key, value);
     if (!opts.stripMeta && _meta !== undefined) out._meta = _meta;
     return out;
   };

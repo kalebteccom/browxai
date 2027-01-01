@@ -31,10 +31,17 @@ Apply at: GitHub repo → Settings → Rules → Rulesets → New ruleset → "m
 | Require status checks to pass            | the checks listed below, with "require branches to be up to date before merging" on                                                                                          |
 | Allowed merge methods                    | squash only, which is what "require linear history" above implies                                                                                                            |
 
-For the status checks, use the exact names GitHub reports. Those are bare job
-names; a `<workflow> / <job>` string never matches, and requiring a name that
-no job produces blocks every PR forever. Verify against a real run
-(`gh pr view <n> --json statusCheckRollup`) before adding one.
+Live CI on `main` uses the single Woodpecker status check
+`ci/woodpecker/push/woodpecker` (plus `CodeQL` once default setup is enabled).
+The legacy GitHub Actions job names below are kept for reference only; do not
+require a name that no active workflow produces, or every PR will be blocked.
+Verify against a real run (`gh pr view <n> --json statusCheckRollup`) before
+adding any check name.
+
+- `ci/woodpecker/push/woodpecker` (active required check)
+- `CodeQL` (add once default setup is enabled)
+
+Legacy GitHub Actions check names (not currently required):
 
 - `build (22)`: the declared `engines` floor
 - `build (26)`: the current development version
@@ -44,7 +51,6 @@ no job produces blocks every PR forever. Verify against a real run
 - `secret-scan`
 - `zizmor`
 - `package-contents`
-- `CodeQL` (added once default setup is enabled; sibling task)
 
 ### Applied vs pending
 
@@ -160,16 +166,18 @@ legitimate non-deterministic step surfaces during the v1.0 rollout, say a
 timestamp embedded in a banner, the gap promotes to a `SECURITY.md`
 aspiration entry and the gate stays where it is.
 
-First-publish bootstrap is the other gap. The OIDC trusted-publisher binding
-cannot be created until the package exists on npm. The first publish goes via
-an interactive `npm publish` from a maintainer with 2FA hardware key, with a
-`0.0.1-rc.0` tag to validate the workflow shape without burning `latest`.
-Subsequent publishes are OIDC-only.
+First-publish bootstrap is the other gap to track: `RELEASING.md` and
+`AGENTS.md` forbid local `npm publish` / `pnpm publish`, and releases go
+through OIDC trusted publishing in `release.yml`. For packages that do not yet
+exist on npm, use npm's pending trusted-publisher flow (see
+[`./public-flip-checklist.md`](./public-flip-checklist.md)) rather than storing or using long-lived tokens.
+Verify that flow against the live npm UI before the first publish; subsequent
+publishes are strictly OIDC-only.
 
 See also:
 
 - `.github/workflows/release.yml`
 - `.github/CODEOWNERS`
 - `.github/BOT_ALLOWLIST.md`
-- `SECURITY.md` (sibling-owned)
-- `RELEASING.md` (sibling-owned)
+- `SECURITY.md`
+- `RELEASING.md`

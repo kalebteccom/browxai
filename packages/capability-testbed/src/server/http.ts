@@ -3,11 +3,51 @@
 // socket paths. Built on Node's `http` module only.
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
-import { surfaces, pageFor, routeFor, socketFor } from "./registry.js";
+import { surfaces, pageFor, routeFor, allowedMethodsFor, socketFor } from "./registry.js";
 import { acceptUpgrade } from "./ws.js";
 import { doc, esc } from "./html.js";
 import "./pages/index.js"; // side-effect: registers every surface
+
+const DEFAULT_PORT = 5187;
+const MAX_BODY_BYTES = 1024 * 1024;
+
+class PayloadTooLargeError extends Error {
+  readonly statusCode = 413;
+  constructor(limit: number) {
+    super(`request body exceeds ${limit} bytes`);
+    this.name = "PayloadTooLargeError";
+  }
+}
+
+function parsePort(raw: string | undefined): number {
+  if (raw === undefined) return DEFAULT_PORT;
+  const trimmed = raw.trim();
+  if (trimmed === "" || !/^\d+$/.test(trimmed)) return DEFAULT_PORT;
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || n < 0 || n > 65535) return DEFAULT_PORT;
+  return n;
+}
+
+function writeUpgradeError(socket: Duplex, status: number, reason: string): void {
+  if (socket.writable && !socket.destroyed) {
+    try {
+      const body = `${status} ${reason}\n`;
+      socket.end(
+        `HTTP/1.1 ${status} ${reason}\r\n` +
+          "Content-Type: text/plain; charset=utf-8\r\n" +
+          `Content-Length: ${Buffer.byteLength(body)}\r\n` +
+          "Connection: close\r\n\r\n" +
+          body,
+      );
+    } catch {
+      socket.destroy();
+    }
+  } else if (!socket.destroyed) {
+    socket.destroy();
+  }
+}
 
 export interface RunningServer {
   readonly url: string;
@@ -36,36 +76,80 @@ ${rows}
 
 async function readBody(req: IncomingMessage): Promise<string> {
   if (req.method === "GET" || req.method === "HEAD") return "";
+  const contentLength = Number(req.headers["content-length"]);
+  if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+    throw new PayloadTooLargeError(MAX_BODY_BYTES);
+  }
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+    total += buf.length;
+    if (total > MAX_BODY_BYTES) {
+      throw new PayloadTooLargeError(MAX_BODY_BYTES);
+    }
+    chunks.push(buf);
+  }
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function send(res: ServerResponse, status: number, type: string, body: string): void {
-  res.writeHead(status, {
-    "content-type": type,
-    "content-length": Buffer.byteLength(body),
+function send(
+  res: ServerResponse,
+  status: number,
+  type: string,
+  body: string,
+  extraHeaders?: Record<string, string>,
+): void {
+  const headers: Record<string, string | number> = {
     // Permit COOP/COEP-sensitive features and let pages set their own headers.
     "cache-control": "no-store",
-  });
-  res.end(body);
+    ...extraHeaders,
+    "content-type": type,
+    "content-length": Buffer.byteLength(body),
+    "x-content-type-options": "nosniff",
+  };
+  res.writeHead(status, headers);
+  if (res.req?.method === "HEAD") {
+    res.end();
+  } else {
+    res.end(body);
+  }
 }
 
-export function startServer(port = Number(process.env.TESTBED_PORT ?? 5187)): Promise<RunningServer> {
+export function startServer(port = parsePort(process.env.TESTBED_PORT)): Promise<RunningServer> {
+  let boundPort = port;
   const server = createServer((req, res) => {
     void handle(req, res);
   });
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
-      const url = new URL(req.url ?? "/", `http://localhost:${port}`);
+      let url: URL;
+      try {
+        url = new URL(req.url ?? "/", `http://localhost:${boundPort}`);
+      } catch {
+        send(res, 400, "text/plain; charset=utf-8", "bad request");
+        return;
+      }
       const method = req.method ?? "GET";
 
       if (url.pathname === "/" || url.pathname === "/index.html") {
+        if (method !== "GET" && method !== "HEAD") {
+          send(res, 405, "text/plain; charset=utf-8", "method not allowed", {
+            allow: "GET, HEAD",
+          });
+          return;
+        }
         send(res, 200, "text/html; charset=utf-8", indexHtml());
         return;
       }
       if (url.pathname === "/healthz") {
+        if (method !== "GET" && method !== "HEAD") {
+          send(res, 405, "text/plain; charset=utf-8", "method not allowed", {
+            allow: "GET, HEAD",
+          });
+          return;
+        }
         send(res, 200, "application/json", JSON.stringify({ ok: true }));
         return;
       }
@@ -84,39 +168,78 @@ export function startServer(port = Number(process.env.TESTBED_PORT ?? 5187)): Pr
         return;
       }
 
+      const allowed = allowedMethodsFor(url.pathname);
+      if (allowed.length > 0) {
+        send(res, 405, "text/plain; charset=utf-8", "method not allowed", {
+          allow: allowed.join(", "),
+        });
+        return;
+      }
+
       send(res, 404, "text/plain; charset=utf-8", `not found: ${url.pathname}`);
     } catch (err) {
       if (!res.headersSent) {
-        send(res, 500, "text/plain; charset=utf-8", `error: ${(err as Error).message}`);
+        if (err instanceof PayloadTooLargeError) {
+          send(res, err.statusCode, "text/plain; charset=utf-8", err.message, {
+            connection: "close",
+          });
+        } else {
+          const message = err instanceof Error ? err.message : String(err);
+          send(res, 500, "text/plain; charset=utf-8", `error: ${message}`);
+        }
       } else if (!res.writableEnded) {
         res.end();
       }
     }
   }
 
-  server.on("upgrade", (req: IncomingMessage, socket: Duplex) => {
-    const url = new URL(req.url ?? "/", `http://localhost:${port}`);
-    const sock = socketFor(url.pathname);
-    if (!sock) {
-      socket.destroy();
+  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    socket.on("error", () => {});
+    let sock: ReturnType<typeof socketFor>;
+    let url: URL;
+    try {
+      try {
+        url = new URL(req.url ?? "/", `http://localhost:${boundPort}`);
+      } catch {
+        writeUpgradeError(socket, 400, "Bad Request");
+        return;
+      }
+      sock = socketFor(url.pathname);
+      if (!sock) {
+        writeUpgradeError(socket, 404, "Not Found");
+        return;
+      }
+    } catch {
+      writeUpgradeError(socket, 400, "Bad Request");
       return;
     }
-    const ms = acceptUpgrade(req, socket);
-    if (!ms) {
-      socket.destroy();
+    let ms: ReturnType<typeof acceptUpgrade>;
+    try {
+      if (head && head.length > 0) socket.unshift(head);
+      ms = acceptUpgrade(req, socket);
+    } catch {
+      writeUpgradeError(socket, 400, "Bad Request");
       return;
     }
-    sock.onConnect(ms, url);
+    if (!ms) return;
+    try {
+      sock.onConnect(ms, url);
+    } catch {
+      ms.close(1011);
+    }
   });
 
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     // Loopback only: the harness and its browsers run on this machine.
     server.listen(port, "127.0.0.1", () => {
-      const url = `http://localhost:${port}`;
+      server.off("error", reject);
+      const addr = server.address() as AddressInfo;
+      boundPort = addr.port;
+      const url = `http://localhost:${boundPort}`;
       resolve({
         url,
-        port,
+        port: boundPort,
         close: () =>
           new Promise<void>((res) => {
             server.closeAllConnections?.();

@@ -11,38 +11,70 @@ interface RpcFrame {
   readonly error?: unknown;
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
 class SocketMcpClient implements Client {
   private readonly socket: Socket;
+  private readonly requestTimeoutMs: number;
   private buffer = "";
   private nextId = 1;
+  private closed = false;
   private readonly waiters = new Map<
     number,
-    { resolve: (value: RpcFrame) => void; reject: (err: Error) => void }
+    {
+      resolve: (value: RpcFrame) => void;
+      reject: (err: Error) => void;
+      timer: NodeJS.Timeout;
+    }
   >();
 
-  private constructor(socket: Socket) {
+  private constructor(socket: Socket, requestTimeoutMs: number) {
     this.socket = socket;
-    socket.on("data", (chunk: Buffer) => this.onData(chunk));
+    this.requestTimeoutMs = requestTimeoutMs;
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk: string) => this.onData(chunk));
     socket.on("error", (err) => {
-      for (const waiter of this.waiters.values()) waiter.reject(err);
-      this.waiters.clear();
+      this.closed = true;
+      this.rejectAll(err instanceof Error ? err : new Error(String(err)));
+    });
+    socket.on("close", () => {
+      this.closed = true;
+      this.rejectAll(new Error("browxai oracle socket closed"));
     });
   }
 
-  static async connect(socketPath: string): Promise<SocketMcpClient> {
+  static async connect(
+    socketPath: string,
+    requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  ): Promise<SocketMcpClient> {
     const socket = await new Promise<Socket>((resolve, reject) => {
       const sock = createConnection(socketPath);
-      sock.once("connect", () => resolve(sock));
-      sock.once("error", reject);
+      const timer = setTimeout(() => {
+        sock.destroy();
+        reject(new Error(`timeout connecting to oracle socket ${socketPath}`));
+      }, requestTimeoutMs);
+      sock.once("connect", () => {
+        clearTimeout(timer);
+        resolve(sock);
+      });
+      sock.once("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
     });
-    const client = new SocketMcpClient(socket);
-    await client.request("initialize", {
-      protocolVersion: "2024-11-05",
-      capabilities: {},
-      clientInfo: { name: "browxai-dogfood-oracle", version: "0.0.0" },
-    });
-    client.notify("notifications/initialized", {});
-    return client;
+    const client = new SocketMcpClient(socket, requestTimeoutMs);
+    try {
+      await client.request("initialize", {
+        protocolVersion: "2024-11-05",
+        capabilities: {},
+        clientInfo: { name: "browxai-dogfood-oracle", version: "0.0.0" },
+      });
+      client.notify("notifications/initialized", {});
+      return client;
+    } catch (err) {
+      await client.close().catch(() => undefined);
+      throw err;
+    }
   }
 
   async callTool(name: string, args: Record<string, unknown> = {}): Promise<BrowxaiResult> {
@@ -50,8 +82,7 @@ class SocketMcpClient implements Client {
     if (response.error !== undefined) {
       return { content: [], data: response.error, isError: true };
     }
-    const result = response.result as BrowxaiResult;
-    return result;
+    return response.result as BrowxaiResult;
   }
 
   open_session(args?: Record<string, unknown>): Promise<BrowxaiResult> {
@@ -71,36 +102,71 @@ class SocketMcpClient implements Client {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    this.rejectAll(new Error("browxai oracle client closed"));
+    if (this.socket.destroyed) return;
     await new Promise<void>((resolve) => {
       this.socket.end(() => resolve());
     });
   }
 
+  private rejectAll(err: Error): void {
+    for (const waiter of this.waiters.values()) {
+      clearTimeout(waiter.timer);
+      waiter.reject(err);
+    }
+    this.waiters.clear();
+  }
+
   private request(method: string, params: unknown): Promise<RpcFrame> {
+    if (this.closed || this.socket.destroyed) {
+      return Promise.reject(new Error(`browxai oracle socket is closed (method=${method})`));
+    }
     const id = this.nextId;
     this.nextId += 1;
-    this.socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     return new Promise<RpcFrame>((resolve, reject) => {
-      this.waiters.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        this.waiters.delete(id);
+        reject(new Error(`oracle MCP request timed out after ${String(this.requestTimeoutMs)}ms: ${method}`));
+      }, this.requestTimeoutMs);
+      this.waiters.set(id, { resolve, reject, timer });
+      try {
+        this.socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      } catch (err) {
+        clearTimeout(timer);
+        this.waiters.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
   private notify(method: string, params: unknown): void {
-    this.socket.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+    if (this.closed || this.socket.destroyed) return;
+    try {
+      this.socket.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+    } catch {
+      /* ignore write errors on closing socket */
+    }
   }
 
-  private onData(chunk: Buffer): void {
-    this.buffer += chunk.toString("utf8");
+  private onData(chunk: string): void {
+    this.buffer += chunk;
     for (;;) {
       const nl = this.buffer.indexOf("\n");
       if (nl < 0) return;
       const line = this.buffer.slice(0, nl).trim();
       this.buffer = this.buffer.slice(nl + 1);
       if (!line) continue;
-      const frame = JSON.parse(line) as RpcFrame;
+      let frame: RpcFrame;
+      try {
+        frame = JSON.parse(line) as RpcFrame;
+      } catch {
+        continue;
+      }
       if (typeof frame.id !== "number") continue;
       const waiter = this.waiters.get(frame.id);
       if (!waiter) continue;
+      clearTimeout(waiter.timer);
       this.waiters.delete(frame.id);
       waiter.resolve(frame);
     }
@@ -121,18 +187,41 @@ export async function runMissionOracle(input: {
   readonly workspace: string;
   readonly timeoutMs: number;
 }): Promise<OracleToolOutcome[]> {
-  const client = await SocketMcpClient.connect(input.socketPath);
+  const client = await SocketMcpClient.connect(input.socketPath, input.timeoutMs);
   try {
     const results: OracleToolOutcome[] = [];
     for (const tool of input.mission.oracle.exerciseTools) {
       const session = `oracle-${input.mission.id}-r${String(input.runIndex)}-${tool}`;
-      const ctx = await buildContext(client, session, input.baseUrl, input.workspace);
-      const report = await runExercise(manifestRow(tool), ctx, input.timeoutMs);
-      results.push({
-        tool,
-        outcome: report.outcome,
-        ...(report.detail !== undefined ? { detail: report.detail } : {}),
-      });
+      let opened = false;
+      try {
+        const openResult = await client.open_session({ session, mode: "incognito" });
+        if (openResult.isError === true) {
+          results.push({
+            tool,
+            outcome: "error",
+            detail: `open_session failed: ${JSON.stringify(openResult.data ?? openResult.content)}`,
+          });
+          continue;
+        }
+        opened = true;
+        const ctx = await buildContext(client, session, input.baseUrl, input.workspace);
+        const report = await runExercise(manifestRow(tool), ctx, input.timeoutMs);
+        results.push({
+          tool,
+          outcome: report.outcome,
+          ...(report.detail !== undefined ? { detail: report.detail } : {}),
+        });
+      } catch (err) {
+        results.push({
+          tool,
+          outcome: "error",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        if (opened) {
+          await client.close_session({ session }).catch(() => undefined);
+        }
+      }
     }
     return results;
   } finally {

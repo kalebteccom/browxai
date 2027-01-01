@@ -31,6 +31,52 @@ import {
 } from "./json-result.js";
 import { SESSION_ARG } from "./schemas.js";
 
+const PROTOTYPE_KEYS = new Set([
+  "prototype",
+  ...Object.getOwnPropertyNames(Object.prototype).map((k) => k.toLowerCase()),
+]);
+
+function enforceNativeGrantPolicy(
+  gateCheck: GateCheck,
+  entry: SessionEntry,
+  list: readonly string[],
+  effectiveAction: NativePermissionAction,
+): ToolResponse | null {
+  for (const raw of list) {
+    const trimmed = raw.trim();
+    if (PROTOTYPE_KEYS.has(trimmed.toLowerCase())) {
+      return failure(
+        new Error(
+          `native-permission-not-allowed: "${trimmed}" is not on the native runtime-permission allowlist.`,
+        ),
+      );
+    }
+  }
+  const specs = resolveNativePermissions(list);
+  if (!specs.every(Boolean)) {
+    return failure(new Error("native-permission-not-allowed: invalid permission specification."));
+  }
+  if (effectiveAction !== "grant") return null;
+  const extraCaps = extraCapabilitiesForNativePermissions(specs);
+  if (extraCaps.length > 0) {
+    const capRefused = gateCheck(
+      "grant_permissions",
+      extraCaps,
+      `grant_permissions for storage/media permissions (${specs.map((s) => s.canonical).join(", ")}) requires ${extraCaps.join(", ")}.`,
+    );
+    if (capRefused) return capRefused;
+  }
+  // Native apps have no page-side JS wrappers, so every permission (canonical,
+  // raw requested name, or alias) held on `ask-human` requires `human-gate-override`.
+  return askHumanGrantGate(
+    gateCheck,
+    "grant_permissions",
+    permissionPolicyNamesFor(specs, list),
+    (name) => entry.permission.modeFor(name),
+    [],
+  );
+}
+
 /** Handle `grant_permissions` on a native mobile session (`android-app` or `ios-app`). */
 export async function handleNativeGrantPermissions(
   gateCheck: GateCheck,
@@ -70,28 +116,8 @@ export async function handleNativeGrantPermissions(
   }
 
   if (effectiveAction !== "reset") {
-    const specs = resolveNativePermissions(list);
-    if (effectiveAction === "grant") {
-      const extraCaps = extraCapabilitiesForNativePermissions(specs);
-      if (extraCaps.length > 0) {
-        const capRefused = gateCheck(
-          "grant_permissions",
-          extraCaps,
-          `grant_permissions for storage/media permissions (${specs.map((s) => s.canonical).join(", ")}) requires ${extraCaps.join(", ")}.`,
-        );
-        if (capRefused) return capRefused;
-      }
-      // Native apps have no page-side JS wrappers, so every permission (canonical,
-      // raw requested name, or alias) held on `ask-human` requires `human-gate-override`.
-      const heldRefused = askHumanGrantGate(
-        gateCheck,
-        "grant_permissions",
-        permissionPolicyNamesFor(specs, list),
-        (name) => entry.permission.modeFor(name),
-        [],
-      );
-      if (heldRefused) return heldRefused;
-    }
+    const refused = enforceNativeGrantPolicy(gateCheck, entry, list, effectiveAction);
+    if (refused) return refused;
   }
 
   const result = await handle.permissions.apply({
@@ -150,7 +176,7 @@ export function registerNativeFileTools(
       );
       if (fileGate) return fileGate;
       try {
-        const src = resolveNativePushSourcePath(workspace.root, path, NATIVE_FILE_MAX_BYTES);
+        resolveNativePushSourcePath(workspace.root, path, NATIVE_FILE_MAX_BYTES);
         const e = await entryFor(session);
         const handle = requireNative(e.session);
         if (!handle.fileTransfer) {
@@ -159,6 +185,9 @@ export function registerNativeFileTools(
           );
         }
         const effectiveScope = scope ?? "scratch";
+        // Re-validate immediately before transfer to close the TOCTOU window
+        // between the pre-session check and the push call.
+        const src = resolveNativePushSourcePath(workspace.root, path, NATIVE_FILE_MAX_BYTES);
         const pushed = await handle.fileTransfer.push({
           localPath: src.absPath,
           name: name ?? src.defaultName,

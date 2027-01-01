@@ -178,3 +178,39 @@ describe("find with a target", () => {
     expect(JSON.stringify(result)).toContain("takes no `target`");
   });
 });
+
+describe("compiled predicate, locator, and extract hardening", () => {
+  it("does not leak prototype properties through resolveFlowPredicateKey", async () => {
+    const run = load(flow([assertion({ kind: "exists", key: "element.toString" })]));
+    await expect(run(page(locator()))).rejects.toThrow("predicate did not hold");
+  });
+
+  it("unescapes role names in a single pass and avoids extract/find var collisions", () => {
+    const doc: FlowDocument = {
+      name: "hardened-flow",
+      locators: {
+        weird_btn: 'role=button[name="a\\\\\\"b"]',
+        root_box: '[data-testid="root"]',
+      },
+      steps: [
+        { id: "c1", action: "click", target: "$weird_btn" },
+        {
+          id: "foo",
+          read: "extract",
+          target: "$root_box",
+          schema: {
+            type: "object",
+            properties: {
+              ["__proto__"]: { type: "string", "x-browx-source": { selector: "span" } },
+            },
+          },
+        },
+        { id: "foo_root", read: "eval_js", expr: "1" },
+      ],
+    };
+    const { code } = compileFlowToTs(doc);
+    expect(code).toContain('page.getByRole("button", { name: "a\\\\\\"b" })');
+    expect(code).toContain('["__proto__"]:');
+    expect(code).toContain("const step_foo_root_2: unknown =");
+  });
+});

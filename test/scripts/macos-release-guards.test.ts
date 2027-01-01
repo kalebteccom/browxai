@@ -43,17 +43,18 @@ describe("scripts/macos/release-app.sh", () => {
 
   it("hardens umask, input validation, symlink probes, signing verification, notarization, and zip checks", () => {
     expect(script).toMatch(/^umask 022$/m);
-    expect(script).toContain("case \"$TEAM_ID\" in\n  *$'\\n'*)");
-    expect(script).toContain("case \"$VERSION\" in\n  *$'\\n'*)");
-    expect(script).toContain("case \"$HELPER_ID\" in\n  *$'\\n'*)");
-    expect(script).toContain("grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'");
+    expect(script).toContain(
+      "single_line_matches \"$HELPER_ID\" '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'",
+    );
     expect(script).toContain(
       '[ -f "$APP_IN/Contents/Resources/bin/browxai-cloud" ] && [ -x "$APP_IN/Contents/Resources/bin/browxai-cloud" ]',
     );
+    expect(script).toContain('case "$WORK" in\n  "$TMP_BASE"/browxai-macos-work.*) ;;');
     expect(script).toContain('while [ ! -e "$probe" ] && [ ! -L "$probe" ]; do');
-    expect(script).toContain('WANT_ID="$want" awk');
-    expect(script).toContain('ENVIRON["WANT_ID"]');
+    expect(script).toContain('WANT_NAME="\\"$want\\"" TEAM_PAR="($TEAM_ID)" awk');
+    expect(script).toContain('ENVIRON["WANT_NAME"]');
     expect(script).not.toContain('awk -v n="\\"$want\\""');
+    expect(script).toContain('xattr -cr "$APP"');
     expect(script).toContain("--wait --timeout 15m");
     const nestedStart = script.indexOf("Signing nested bundles, deepest first");
     const nestedEnd = script.indexOf("Signing the app");
@@ -81,5 +82,55 @@ describe("macos/desktop-helper", () => {
 
   it("captures no other window of the app when a synthetic window id has no match", () => {
     expect(read("macos/desktop-helper/capture.swift")).not.toContain("isOnScreen");
+  });
+});
+
+describe("scripts/macos release hardening guards", () => {
+  it("guards helper id, cert type, desktop helper bundle id, and notary SUB_ID in release-app.sh", () => {
+    const release = shellCode(read("scripts/macos/release-app.sh"));
+    const dieDef = release.indexOf("die() {");
+    const firstDieCall = release.search(/\bdie "/);
+    expect(dieDef).toBeGreaterThanOrEqual(0);
+    expect(firstDieCall).toBeGreaterThan(dieDef);
+    expect(release).toContain('HELPER_ID="${BROWXAI_CLOUD_HELPER_IDENTIFIER:-');
+    expect(release).toContain("BROWXAI_CLOUD_HELPER_IDENTIFIER contains invalid characters");
+    expect(release).toContain("single_line_matches()");
+    expect(release).toContain('single_line_matches "$SUB_ID"');
+    expect(release).toContain('single_line_matches "$TEAM_ID"');
+    expect(release).toContain('single_line_matches "$VERSION"');
+    expect(release).toContain('single_line_matches "$HELPER_SHA"');
+    expect(release).toContain(
+      '/"Developer ID Application:/ && index($0, ENVIRON["WANT_NAME"]) && index($0, ENVIRON["TEAM_PAR"])',
+    );
+    expect(release).toContain('[ "$dh_plist_id" = "$DESKTOP_HELPER_ID" ] || die');
+  });
+
+  it("enforces spctl exit status, DR stability, and entitlement parsing in verify-app.sh", () => {
+    const verify = shellCode(read("scripts/macos/verify-app.sh"));
+    expect(verify).toContain('[ "$spctl_rc" -eq 0 ]');
+    expect(verify).toContain('check_dr_stability "app" "$dr" "$BUNDLE_ID" "$team"');
+    expect(verify).toContain(
+      'check_dr_stability "desktop helper" "$dh_dr" "$DESKTOP_HELPER_ID" "$team"',
+    );
+    expect(verify).toContain('grep -Fq -- "identifier \\"$expected_id\\""');
+    expect(verify).toContain('JIT_KEY_ESC="${JIT_KEY//./\\\\.}"');
+    expect(verify).toContain('plutil -type "$JIT_KEY_ESC" -');
+    expect(verify).toContain('[ "$jit_type" != "bool" ] || [ "$jit_val" != "true" ]');
+    expect(verify).toContain('[ "$hteam" != "not set" ] && [ "$hteam" = "$team" ]');
+    expect(verify).toContain('[ "$dhteam" != "not set" ] && [ "$dhteam" = "$team" ]');
+    expect(verify).toContain("lipo cannot read desktop helper architectures for entitlement check");
+    expect(verify).toContain("plutil -extract helpers.0.version raw -o -");
+    expect(verify).toContain("plutil -extract helpers.0.sourceSha256 raw -o -");
+  });
+
+  it("rejects duplicated dual-arch zips and leftover markers in make-cask.sh", () => {
+    const makeCask = shellCode(read("scripts/macos/make-cask.sh"));
+    expect(makeCask).toContain('[ "$SHA256_ARM64" != "$SHA256_X64" ] || die');
+    expect(makeCask).toContain("# (dual|single)-arch-(only|blank)|# helper-only");
+    expect(makeCask).toContain('[ "$recorded_name" = "$zip_base" ] || die');
+    expect(makeCask).toContain('basename -- "$zip"');
+    expect(makeCask).toContain('shasum -a 256 -- "$zip"');
+    expect(makeCask).toContain("awk 'END { print NR }' <\"$zip.sha256\"");
+    expect(makeCask).toContain('head -n 1 <"$zip.sha256"');
   });
 });

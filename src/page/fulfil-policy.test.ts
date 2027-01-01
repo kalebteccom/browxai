@@ -47,6 +47,17 @@ describe("isExecutableContentType", () => {
     "  text/html  ",
     "application/xhtml+xml",
     "image/svg+xml",
+    "text/xml",
+    "application/xml",
+    "text/xsl",
+    "text/xml-external-parsed-entity",
+    "application/xml-external-parsed-entity",
+    "application/rss+xml",
+    "application/xslt+xml",
+    "application/x_custom+xml",
+    "text/foo+xml",
+    "TEXT/FOO+XML; charset=utf-8",
+    "  application/atom+xml ; charset=UTF-8  ",
     "text/javascript",
     "application/javascript",
     "application/x-javascript",
@@ -61,6 +72,7 @@ describe("isExecutableContentType", () => {
     "application/json, text/javascript",
     "text/javascript, application/json",
     "application/json,TEXT/HTML; charset=utf-8",
+    "application/json, application/xslt+xml; charset=utf-8",
     "  application/json ;q=1 ,  Application/X-JavaScript  ",
   ])("is true for %s", (ct) => {
     expect(isExecutableContentType(ct)).toBe(true);
@@ -69,6 +81,7 @@ describe("isExecutableContentType", () => {
   it.each([
     "application/json",
     "application/ld+json",
+    "application/foo bar+xml",
     "text/plain",
     "text/css",
     "image/png",

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   mkdirSync,
@@ -88,9 +89,13 @@ function createValidStagedTree(): string {
   writeFileSync(join(dir, "Resources", "app", "dist", "cli.js"), "console.log('ok');\n");
   writeFileSync(join(dir, "Resources", "app", "node_modules", "zod", "index.js"), "export {};\n");
   writeFileSync(join(dir, "Resources", "bin", "browxai.exe"), "MZ-cli-shim");
+  const helperBytes = Buffer.from("MZ-desktop-helper-binary");
+  const helperSha256 = createHash("sha256").update(helperBytes).digest("hex");
+  writeFileSync(join(dir, ...STAGED_DESKTOP_HELPER_REL_PATH.split("/")), helperBytes);
   writeFileSync(
-    join(dir, ...STAGED_DESKTOP_HELPER_REL_PATH.split("/")),
-    "MZ-desktop-helper-binary",
+    join(dir, "Resources", "helpers", "helper-pin.txt"),
+    `${helperSha256}\n${helperBytes.byteLength}\n`,
+    "ascii",
   );
   writeFileSync(join(dir, "Resources", "THIRD_PARTY_NOTICES.md"), "# Notices\n");
   writeFileSync(join(dir, "Resources", "sbom.cdx.json"), '{"bomFormat":"CycloneDX"}\n');

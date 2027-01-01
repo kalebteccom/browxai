@@ -58,7 +58,10 @@ export function pluginHumanHeld(capabilities: readonly string[]): boolean {
 export function beginHumanPrompt(entry: SessionEntry, prompt: PendingHumanPrompt): () => void {
   const pending = (entry.humanPending ??= []);
   pending.push(prompt);
+  let released = false;
   return () => {
+    if (released) return;
+    released = true;
     const i = pending.indexOf(prompt);
     if (i >= 0) pending.splice(i, 1);
   };

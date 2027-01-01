@@ -8,9 +8,10 @@
 // (what a CI job hands a reviewer to double-click), or it is dropped onto the
 // page. Both land in the same `load()`.
 
+import { ARTIFACT_LIMITS } from "../limits.js";
 import { PANELS_SLOT_ID } from "../panel-loader.js";
 import { openArtifact, type OpenProgress } from "./artifact-open.js";
-import { arrowKeysBetween } from "./dom.js";
+import { arrowKeysBetween, plural } from "./dom.js";
 import {
   buildTimeline,
   findFirstFailure,
@@ -28,6 +29,7 @@ import { networkPanel } from "./panels/network-panel.js";
 import { createPanelIntake, type PanelIntake } from "./panel-intake.js";
 import { askConsent } from "./panels/panel-consent.js";
 import { mountPanels, type PanelHost } from "./panels/panel-host.js";
+import { formatBytes } from "./panels/panel-ui.js";
 import { sandboxedPanel } from "./panels/sandbox-panel.js";
 import { wsPanel } from "./panels/ws-panel.js";
 import { ReplayStage } from "./replay-stage.js";
@@ -52,6 +54,16 @@ import {
 import { createViewState, type ViewState } from "./view-state.js";
 
 export const EMBEDDED_ARTIFACT_ID = "browx-embedded-artifact";
+
+/** Reject oversized files before reading the whole archive into memory. */
+const MAX_FILE_BYTES = ARTIFACT_LIMITS.archiveBytes + 4 * 1024 * 1024;
+
+const PHASE_LABELS: Record<Exclude<OpenProgress["phase"], "events">, string> = {
+  directory: "Reading archive index…",
+  manifest: "Reading metadata…",
+  verify: "Checking integrity…",
+  done: "Opening replay…",
+};
 
 interface Session {
   model: TimelineModel;
@@ -135,9 +147,9 @@ function pageLoaded(): Promise<void> {
 
 function progressText(p: OpenProgress): string {
   if (p.phase === "events") {
-    return `Reading log: ${p.events.toLocaleString()} events, ${Math.round(p.bytes / 1024)} KB`;
+    return `Reading log: ${plural(p.events, "event")}, ${formatBytes(p.bytes)}`;
   }
-  return `Opening artifact: ${p.phase}`;
+  return PHASE_LABELS[p.phase];
 }
 
 /** Move the playhead to `t` and pause there. `step` names the step to show when
@@ -169,18 +181,51 @@ function stepOf(session: Session, node: HTMLElement | null): Step | undefined {
 // whatever session is open.
 
 function wireStrip(shell: Shell): void {
+  const seekAtClientX = (clientX: number): void => {
+    if (!current) return;
+    const rect = shell.strip.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const t = ((clientX - rect.left) / rect.width) * current.model.duration;
+    const idle = shell.skipIdle.checked ? idleAt(current.model, t) : undefined;
+    seek(shell, current, idle ? idle.to : t);
+  };
+  let dragPointerId: number | undefined;
+  let suppressClick = false;
+  shell.strip.addEventListener("pointerdown", (ev) => {
+    suppressClick = false;
+    if (!current || ev.button !== 0) return;
+    if ((ev.target as HTMLElement).closest(".mark")) return;
+    dragPointerId = ev.pointerId;
+    suppressClick = true;
+    shell.strip.setPointerCapture?.(ev.pointerId);
+    seekAtClientX(ev.clientX);
+  });
+  shell.strip.addEventListener("pointermove", (ev) => {
+    if (dragPointerId !== ev.pointerId) return;
+    seekAtClientX(ev.clientX);
+  });
+  const endDrag = (ev: PointerEvent): void => {
+    if (dragPointerId !== ev.pointerId) return;
+    dragPointerId = undefined;
+    shell.strip.releasePointerCapture?.(ev.pointerId);
+  };
+  shell.strip.addEventListener("pointerup", endDrag);
+  shell.strip.addEventListener("pointercancel", (ev) => {
+    suppressClick = false;
+    endDrag(ev);
+  });
   shell.strip.addEventListener("click", (ev) => {
     if (!current) return;
+    if (suppressClick) {
+      suppressClick = false;
+      return;
+    }
     const step = stepOf(current, (ev.target as HTMLElement).closest<HTMLElement>(".mark"));
     if (step) {
       selectStep(shell, current, step, "after");
       return;
     }
-    const rect = shell.strip.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const t = ((ev.clientX - rect.left) / rect.width) * current.model.duration;
-    const idle = shell.skipIdle.checked ? idleAt(current.model, t) : undefined;
-    seek(shell, current, idle ? idle.to : t);
+    seekAtClientX(ev.clientX);
   });
   shell.strip.addEventListener("keydown", (ev) => {
     if (!current || ev.altKey || ev.ctrlKey || ev.metaKey) return;
@@ -255,14 +300,14 @@ function markFailurePresence(shell: Shell, session: Session): void {
 }
 
 /** Read and open one artifact, numbered as described at `latestOpen`. */
-function open(shell: Shell, bytes: Promise<Uint8Array>): void {
+function open(shell: Shell, bytes: Promise<Uint8Array>, fileName?: string): void {
   const request = ++latestOpen;
   reading.add(request);
   void bytes
     .then((b) => load(shell, b, request))
     .catch((err: unknown) => {
       reading.delete(request);
-      if (request > shownOpen) failedToOpen(shell, err);
+      if (request > shownOpen) failedToOpen(shell, err, fileName);
     })
     .finally(() => reading.delete(request));
 }
@@ -292,7 +337,10 @@ async function load(shell: Shell, bytes: Uint8Array, request: number): Promise<v
   const session: Session = { model, stage: undefined, panels: undefined, t: 0, finished: false };
 
   renderMeta(shell, artifact.manifest);
-  renderBanners(shell, healthOf(artifact.manifest, model, artifact.digestVerified));
+  renderBanners(
+    shell,
+    healthOf(artifact.manifest, model, artifact.digestVerified, artifact.digestSkippedReason),
+  );
   renderSteps(shell, model);
   renderStrip(shell, model);
   markFailurePresence(shell, session);
@@ -346,20 +394,21 @@ async function load(shell: Shell, bytes: Uint8Array, request: number): Promise<v
 }
 
 /** A file that does not open leaves an open replay as it was. */
-function failedToOpen(shell: Shell, err: unknown): void {
+function failedToOpen(shell: Shell, err: unknown, fileName?: string): void {
   const message = err instanceof Error ? err.message : String(err);
+  const what = fileName ? `Could not open ${fileName}.` : "Could not open that file.";
   renderProgress(shell, "");
   // Another file is still reading: it opens, and this one gets a notice.
   if (!current && reading.size > 0) {
-    renderNotice(shell, "Could not open that file. Another one is still opening.", message);
+    renderNotice(shell, `${what} Another one is still opening.`, message);
     return;
   }
   if (!current) {
-    renderError(shell, message);
+    renderError(shell, fileName ? `${what} ${message}` : message);
     return;
   }
   setState(shell, "ready");
-  renderNotice(shell, "Could not open that file. The open replay is unchanged.", message);
+  renderNotice(shell, `${what} The open replay is unchanged.`, message);
 }
 
 function wireInput(shell: Shell): void {
@@ -371,15 +420,26 @@ function wireInput(shell: Shell): void {
         .catch((err: unknown) =>
           renderNotice(
             shell,
-            "Could not read that panel.",
+            `Could not read panel ${file.name}.`,
             err instanceof Error ? err.message : String(err),
           ),
         );
       return;
     }
+    if (file.size > MAX_FILE_BYTES) {
+      failedToOpen(
+        shell,
+        new Error(
+          `File is ${formatBytes(file.size)}, which exceeds the ${formatBytes(MAX_FILE_BYTES)} limit.`,
+        ),
+        file.name,
+      );
+      return;
+    }
     open(
       shell,
       file.arrayBuffer().then((buf) => new Uint8Array(buf)),
+      file.name,
     );
   };
   shell.filePicker.addEventListener("change", () => {
@@ -426,7 +486,16 @@ export function start(): void {
     seek(shell, current, keptTime());
   });
   panelIntake(shell).loadEmbedded(document.getElementById(PANELS_SLOT_ID)?.textContent ?? "");
-  const embedded = embeddedArtifact();
+  let embedded: Uint8Array | undefined;
+  try {
+    embedded = embeddedArtifact();
+  } catch (err: unknown) {
+    renderError(
+      shell,
+      `The embedded replay data is corrupt (${err instanceof Error ? err.message : String(err)}).`,
+    );
+    return;
+  }
   if (!embedded) {
     setState(shell, "empty");
     return;

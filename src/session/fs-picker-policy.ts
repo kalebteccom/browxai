@@ -162,7 +162,12 @@ export class FsPickerPolicyState {
 
   /** Effective mode for one API — per-API map wins, else top-level. */
   modeFor(api: FsPickerApi): FsPickerMode {
-    return this.policy.perAPI?.[api] ?? this.policy.mode;
+    const perAPI = this.policy.perAPI;
+    if (perAPI && Object.hasOwn(perAPI, api)) {
+      const override = perAPI[api];
+      if (override !== undefined) return override;
+    }
+    return this.policy.mode;
   }
 
   set(next: FsPickerPolicy): FsPickerPolicy {

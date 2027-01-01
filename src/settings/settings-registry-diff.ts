@@ -58,8 +58,8 @@ function asStringArray(v: unknown): string[] {
 }
 
 function asOriginMap(v: unknown): Record<string, string[]> {
-  if (!isObj(v)) return {};
-  const out: Record<string, string[]> = {};
+  const out = Object.create(null) as Record<string, string[]>;
+  if (!isObj(v)) return out;
   for (const [k, list] of Object.entries(v)) out[k] = asStringArray(list);
   return out;
 }
@@ -177,7 +177,7 @@ export function evaluateSettingChange(
     return { widens: true, gate: upgradeGate(spec.gate, hitsOwner), ownerItems: [] };
   }
 
-  if (typeof widens === "object") {
+  if (widens !== null && typeof widens === "object") {
     if (!isStr(before) || !isStr(after)) return { widens: false, gate: "none", ownerItems: [] };
     const fromIdx = widens.order.indexOf(before);
     const toIdx = widens.order.indexOf(after);

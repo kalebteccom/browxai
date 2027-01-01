@@ -93,6 +93,7 @@ function mountFrame(
   frame.title = manifest.title;
   frame.setAttribute("sandbox", PANEL_SANDBOX);
   frame.setAttribute("referrerpolicy", "no-referrer");
+  frame.setAttribute("allow", "");
   frame.dataset.panelFrame = manifest.id;
   frame.srcdoc = buildPanelDocument({ manifest });
 
@@ -116,7 +117,14 @@ function mountFrame(
   };
 
   const onMessage = (ev: MessageEvent): void => {
-    if (failed || ev.source !== frame.contentWindow) return;
+    if (
+      failed ||
+      frame.contentWindow === null ||
+      ev.source !== frame.contentWindow ||
+      ev.origin !== "null"
+    ) {
+      return;
+    }
     const msg = asFrameMessage(ev.data);
     if (!msg) return;
     if (msg.kind === "ready") {
@@ -134,8 +142,14 @@ function mountFrame(
       });
       send({ kind: "seek", t: api.playhead() });
     } else if (msg.kind === "seek-to") {
-      const t = Number(msg.t);
-      if (points.has("seek-on-select") && Number.isFinite(t) && allowSeek()) api.seekTo(t);
+      if (
+        points.has("seek-on-select") &&
+        typeof msg.t === "number" &&
+        Number.isFinite(msg.t) &&
+        allowSeek()
+      ) {
+        api.seekTo(msg.t);
+      }
     } else if (msg.kind === "error") {
       const what = typeof msg.what === "string" && ERROR_VERBS.has(msg.what) ? msg.what : "run";
       fail(`This panel could not ${what}.`, trimmed(msg.message));

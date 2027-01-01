@@ -160,17 +160,19 @@ function scoreCandidates(
   qTokens: string[],
   opts: FindOptions,
 ): Array<{ node: A11yNode; score: number }> {
+  if (!q.trim()) return [];
   const scored: Array<{ node: A11yNode; score: number }> = [];
   for (const { node } of walk(walkRoot)) {
     if (!isCandidateRole(node)) continue;
     let score = scoreNode(node, q, qTokens);
     if (score > 0 && opts.feedback) {
-      score += opts.feedback.bonusFor(opts.query, {
+      const bonus = opts.feedback.bonusFor(opts.query, {
         testId: node.testId,
         testIdAttr: node.testIdAttr,
         role: node.role,
         name: node.name,
       });
+      if (Number.isFinite(bonus)) score += bonus;
     }
     if (score > 0) scored.push({ node, score });
   }
@@ -277,7 +279,8 @@ export async function find(
     opts.frame && opts.frameId ? { frameId: opts.frameId } : undefined;
   const q = opts.query.toLowerCase();
   const qTokens = q.split(/\s+/).filter(Boolean);
-  const max = opts.maxCandidates ?? 5;
+  const rawMax = opts.maxCandidates ?? 5;
+  const max = Number.isNaN(rawMax) ? 0 : Math.max(0, rawMax);
   const warnings: string[] = [...pierceWarnings(composed.warnings, opts.pierce)];
 
   // limit walk to subtree rooted at contextRef.

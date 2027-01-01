@@ -180,3 +180,27 @@ describe("teardown with a HAR recording running", () => {
     ]);
   });
 });
+
+describe("teardown fault isolation", () => {
+  it("still scrubs HAR, closes browser, and disposes guard when cdp() throws and prepareVideoSave fails", async () => {
+    const entry = await registry.get("s", { mode: "persistent" });
+    await recordHar(entry);
+    entry.session.cdp = () => {
+      throw new Error("cdp gone");
+    };
+    entry.video.active = true;
+    entry.egressGuard = {
+      dispose: async () => {
+        steps.push("guard");
+      },
+    };
+    const origReplay = entry.replay.abort.bind(entry.replay);
+    entry.replay.abort = async () => {
+      steps.push("replay");
+      await origReplay();
+    };
+    await registry.close("s");
+    expect(entry.egressGuard).toBeUndefined();
+    expect(steps).toEqual(["replay", "stop-har", "scrub-har", "close", "guard"]);
+  });
+});

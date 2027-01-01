@@ -18,8 +18,18 @@
  *  unit tests pass a mock and the orchestration is exercised driver-free. */
 export type FetchLike = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body?: string },
-) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+  init: {
+    method: string;
+    headers: Record<string, string>;
+    body?: string;
+    signal?: AbortSignal;
+  },
+) => Promise<{
+  ok: boolean;
+  status: number;
+  json(): Promise<unknown>;
+  text?(): Promise<string>;
+}>;
 
 /** The W3C element-reference key — the property name a WebDriver server uses to
  *  carry an element handle in JSON. safaridriver returns this key (and also the
@@ -74,25 +84,37 @@ export interface SessionCapabilities {
   experimentalWebSocketUrl?: boolean;
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+const STATUS_TIMEOUT_MS = 3_000;
+
 export class SafariWebDriverClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: FetchLike;
+  private readonly requestTimeoutMs: number;
 
-  constructor(opts: { baseUrl: string; fetchImpl?: FetchLike }) {
+  constructor(opts: { baseUrl: string; fetchImpl?: FetchLike; requestTimeoutMs?: number }) {
     // Trim a trailing slash so path joins are unambiguous.
     this.baseUrl = opts.baseUrl.replace(/\/$/, "");
     // globalThis.fetch is structurally assignable to FetchLike (a looser shape).
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+    this.requestTimeoutMs = opts.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   }
 
   /** `GET /status` — readiness probe (used by the launch poll). Never throws on a
-   *  protocol error; returns `{ready:false}` so the poll can retry. */
+   *  protocol error; returns `{ready:false}` with the underlying error message so
+   *  the poll can retry. */
   async status(): Promise<{ ready: boolean; message: string }> {
     try {
-      const value = (await this.send("GET", "/status")) as { ready?: boolean; message?: string };
-      return { ready: value?.ready ?? false, message: value?.message ?? "" };
-    } catch {
-      return { ready: false, message: "unreachable" };
+      const value = (await this.send(
+        "GET",
+        "/status",
+        undefined,
+        Math.min(this.requestTimeoutMs, STATUS_TIMEOUT_MS),
+      )) as { ready?: boolean; message?: string } | null;
+      return { ready: Boolean(value?.ready), message: value?.message ?? "" };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { ready: false, message: message || "unreachable" };
     }
   }
 
@@ -104,14 +126,33 @@ export class SafariWebDriverClient {
     const alwaysMatch: Record<string, unknown> = { browserName: "safari" };
     if (caps.webSocketUrl) alwaysMatch["webSocketUrl"] = true;
     if (caps.experimentalWebSocketUrl) alwaysMatch["safari:experimentalWebSocketUrl"] = true;
-    const value = (await this.send("POST", "/session", { capabilities: { alwaysMatch } })) as {
-      sessionId: string;
-      capabilities: Record<string, unknown>;
-    };
-    const granted = value.capabilities ?? {};
+    const value = await this.send("POST", "/session", { capabilities: { alwaysMatch } });
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new WebDriverError(
+        "invalid session response",
+        `expected session object, got ${describeValueType(value)}`,
+        200,
+      );
+    }
+    const raw = value as Record<string, unknown>;
+    if (typeof raw["sessionId"] !== "string" || raw["sessionId"].length === 0) {
+      throw new WebDriverError("invalid session response", "missing or non-string sessionId", 200);
+    }
+    const rawCaps = raw["capabilities"];
+    if (
+      rawCaps !== undefined &&
+      (!rawCaps || typeof rawCaps !== "object" || Array.isArray(rawCaps))
+    ) {
+      throw new WebDriverError(
+        "invalid session response",
+        `expected capabilities object, got ${describeValueType(rawCaps)}`,
+        200,
+      );
+    }
+    const granted = (rawCaps ?? {}) as Record<string, unknown>;
     const ws = granted["webSocketUrl"];
     return {
-      sessionId: value.sessionId,
+      sessionId: raw["sessionId"],
       capabilities: granted,
       // ONLY a string ws:// URL counts as a live BiDi socket; the boolean
       // placeholder (experimental cap off) means Classic-only.
@@ -143,11 +184,20 @@ export class SafariWebDriverClient {
    *  "not found", not a protocol failure, so it is mapped to null). */
   async findElement(sessionId: string, using: string, value: string): Promise<string | null> {
     try {
-      const v = (await this.send("POST", `/session/${sessionId}/element`, {
+      const v = await this.send("POST", `/session/${sessionId}/element`, {
         using,
         value,
-      })) as Record<string, string>;
-      return v[ELEMENT_KEY] ?? v["ELEMENT"] ?? null;
+      });
+      if (!v || typeof v !== "object" || Array.isArray(v)) {
+        throw new WebDriverError(
+          "invalid element response",
+          `expected element object, got ${describeValueType(v)}`,
+          200,
+        );
+      }
+      const rec = v as Record<string, unknown>;
+      const id = rec[ELEMENT_KEY] ?? rec["ELEMENT"];
+      return typeof id === "string" ? id : null;
     } catch (err) {
       if (err instanceof WebDriverError && err.code === "no such element") return null;
       throw err;
@@ -155,11 +205,25 @@ export class SafariWebDriverClient {
   }
 
   async findElements(sessionId: string, using: string, value: string): Promise<string[]> {
-    const v = (await this.send("POST", `/session/${sessionId}/elements`, {
+    const v = await this.send("POST", `/session/${sessionId}/elements`, {
       using,
       value,
-    })) as Record<string, string>[];
-    return v.map((e) => e[ELEMENT_KEY] ?? e["ELEMENT"]).filter((id): id is string => Boolean(id));
+    });
+    if (!Array.isArray(v)) {
+      throw new WebDriverError(
+        "invalid elements response",
+        `expected element array, got ${describeValueType(v)}`,
+        200,
+      );
+    }
+    return v
+      .map((e) => {
+        if (!e || typeof e !== "object" || Array.isArray(e)) return undefined;
+        const rec = e as Record<string, unknown>;
+        const id = rec[ELEMENT_KEY] ?? rec["ELEMENT"];
+        return typeof id === "string" ? id : undefined;
+      })
+      .filter((id): id is string => Boolean(id));
   }
 
   // Click the element via execute/sync rather than the W3C `/element/{id}/click`
@@ -198,7 +262,10 @@ export class SafariWebDriverClient {
     elementId: string,
     name: string,
   ): Promise<string | null> {
-    const v = await this.send("GET", `/session/${sessionId}/element/${elementId}/property/${name}`);
+    const v = await this.send(
+      "GET",
+      `/session/${sessionId}/element/${elementId}/property/${encodeURIComponent(name)}`,
+    );
     return typeof v === "string" ? v : null;
   }
 
@@ -230,13 +297,40 @@ export class SafariWebDriverClient {
   /** The single request primitive: POST/GET/DELETE a WebDriver endpoint, unwrap
    *  the `{value}` envelope, and turn an error envelope into a structured
    *  `WebDriverError`. */
-  private async send(method: string, path: string, body?: unknown): Promise<unknown> {
+  private async send(
+    method: string,
+    path: string,
+    body?: unknown,
+    timeoutMs: number = this.requestTimeoutMs,
+  ): Promise<unknown> {
+    const headers: Record<string, string> = {};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
     const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
       method,
-      headers: { "Content-Type": "application/json" },
+      headers,
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(timeoutMs),
     });
-    const payload = (await res.json()) as { value?: unknown };
+    let payload: { value?: unknown } | undefined;
+    if (typeof res.text === "function") {
+      const text = await res.text();
+      if (text.trim().length > 0) {
+        try {
+          payload = JSON.parse(text) as { value?: unknown };
+        } catch {
+          throw new WebDriverError(`http ${res.status}`, text, res.status);
+        }
+      } else if (!res.ok) {
+        throw new WebDriverError(`http ${res.status}`, "", res.status);
+      }
+    } else {
+      try {
+        payload = (await res.json()) as { value?: unknown };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new WebDriverError(`http ${res.status}`, msg, res.status);
+      }
+    }
     const value = payload?.value;
     // WebDriver signals errors with HTTP 4xx/5xx AND a `value.error` code.
     if (!res.ok || (value && typeof value === "object" && "error" in value)) {
@@ -245,4 +339,10 @@ export class SafariWebDriverClient {
     }
     return value;
   }
+}
+
+function describeValueType(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value;
 }

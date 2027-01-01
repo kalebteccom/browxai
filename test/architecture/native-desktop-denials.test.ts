@@ -160,12 +160,25 @@ describe("native-desktop on: open_session still refuses in this build", () => {
   it.runIf(HOST_KIND !== undefined)(
     "this OS's kind with an allowlist refuses with <kind>-helper-missing",
     async () => {
-      setEnv({ BROWX_DESKTOP_APPS: HOST_APP[HOST_KIND!] });
-      const body = await openOn(server, HOST_KIND!);
-      expect(body.ok).toBe(false);
-      expect(String(body.error)).toMatch(new RegExp(`^${HOST_KIND}-helper-missing: `));
-      const listed = parse(await server.handlers.list_sessions!({}));
-      expect(JSON.stringify(listed)).not.toContain('"desk"');
+      const prevDisplay = process.env.DISPLAY;
+      const stubDisplay =
+        HOST_KIND === "linux-app" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+      try {
+        setEnv({ BROWX_DESKTOP_APPS: HOST_APP[HOST_KIND!] });
+        // Headless Linux CI has no display session, so connectLinuxHelper fails
+        // fast with linux-app-no-x11 before checking for the helper binary.
+        if (stubDisplay) process.env.DISPLAY = ":99";
+        const body = await openOn(server, HOST_KIND!);
+        expect(body.ok).toBe(false);
+        expect(String(body.error)).toMatch(new RegExp(`^${HOST_KIND}-helper-missing: `));
+        const listed = parse(await server.handlers.list_sessions!({}));
+        expect(JSON.stringify(listed)).not.toContain('"desk"');
+      } finally {
+        if (stubDisplay) {
+          if (prevDisplay === undefined) delete process.env.DISPLAY;
+          else process.env.DISPLAY = prevDisplay;
+        }
+      }
     },
   );
 });

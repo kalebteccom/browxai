@@ -18,6 +18,7 @@ import {
   findOnWin32Path,
   getEnvValue,
   isWin32DriveAbsoluteDir,
+  unwrapNpmCmdShim,
   type Win32SpawnSpec,
 } from "../util/win32-fs.js";
 import { type PluginPaths } from "./resolver.js";
@@ -45,15 +46,17 @@ export interface PmResolveDeps {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly execPath?: string;
   readonly exists?: (path: string) => boolean;
+  readonly readFile?: (path: string) => string;
 }
 
 /**
  * Resolve how to invoke a package manager (`pnpm` or `npm`) with fixed argv.
  * On macOS and Linux, spawns `pm` directly. On Windows (Node 22+ CVE-2024-27980),
  * prefers spawning `node.exe` directly on the JS entrypoint (`npm-cli.js` /
- * `pnpm.cjs`) or a native `.exe`, falling back to `%SystemRoot%\System32\cmd.exe
- * /d /s /c` only for `.cmd`/`.bat` shims after rejecting shell metacharacters.
- * Returns null when no executable or shim is found on Windows.
+ * `pnpm.cjs`), a native `.exe`, or an unwrapped `.cmd` shim, falling back to
+ * `%SystemRoot%\System32\cmd.exe /d /s /c` only for non-unwrappable `.cmd`/`.bat`
+ * shims after rejecting shell metacharacters. Returns null when no executable or
+ * shim is found on Windows.
  */
 export function resolvePmCommand(
   pm: string,
@@ -67,7 +70,9 @@ export function resolvePmCommand(
   const execPath = deps.execPath ?? process.execPath;
   const exists = deps.exists ?? existsSync;
   const nodeDir = win32.dirname(execPath);
-  const npmExecPath = getEnvValue(env, "npm_execpath", "win32");
+  const rawNpmExecPath = getEnvValue(env, "npm_execpath", "win32");
+  const npmExecPath =
+    rawNpmExecPath && isWin32DriveAbsoluteDir(rawNpmExecPath) ? rawNpmExecPath : undefined;
 
   const pathVal = getEnvValue(env, "PATH", "win32") ?? "";
   const pathDirs = pathVal
@@ -79,10 +84,10 @@ export function resolvePmCommand(
     const jsCandidates: string[] = [
       win32.join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
     ];
-    if (npmExecPath && /npm-cli\.js$/i.test(npmExecPath)) jsCandidates.push(npmExecPath);
     for (const dir of pathDirs) {
       jsCandidates.push(win32.join(dir, "node_modules", "npm", "bin", "npm-cli.js"));
     }
+    if (npmExecPath && /npm-cli\.js$/i.test(npmExecPath)) jsCandidates.push(npmExecPath);
     const js = jsCandidates.find((p) => exists(p));
     if (js) return { command: execPath, args: [js, ...args] };
   }
@@ -91,7 +96,6 @@ export function resolvePmCommand(
     const exe = findOnWin32Path("pnpm", [".exe"], env, exists);
     if (exe) return { command: exe, args };
     const jsCandidates: string[] = [];
-    if (npmExecPath && /pnpm\.[cm]?js$/i.test(npmExecPath)) jsCandidates.push(npmExecPath);
     for (const dir of [nodeDir, ...pathDirs]) {
       jsCandidates.push(
         win32.join(dir, "node_modules", "pnpm", "bin", "pnpm.cjs"),
@@ -99,6 +103,7 @@ export function resolvePmCommand(
         win32.join(dir, "node_modules", "corepack", "dist", "pnpm.js"),
       );
     }
+    if (npmExecPath && /pnpm\.[cm]?js$/i.test(npmExecPath)) jsCandidates.push(npmExecPath);
     const js = jsCandidates.find((p) => exists(p));
     if (js) return { command: execPath, args: [js, ...args] };
   }
@@ -107,9 +112,19 @@ export function resolvePmCommand(
   if (exe) return { command: exe, args };
 
   const shim = findOnWin32Path(pm, [".cmd", ".bat"], env, exists);
-  if (shim) return buildSafeCmdShimSpawn(shim, args, env);
+  if (shim) {
+    const unwrapped = unwrapNpmCmdShim(shim, args, {
+      execPath,
+      exists,
+      ...(deps.readFile ? { readFile: deps.readFile } : {}),
+    });
+    if (unwrapped) return unwrapped;
+    return buildSafeCmdShimSpawn(shim, args, env);
+  }
   return null;
 }
+
+const CAN_SPAWN_TIMEOUT_MS = 10_000;
 
 function canSpawn(cmd: string): boolean {
   let spec: Win32SpawnSpec | null;
@@ -121,6 +136,7 @@ function canSpawn(cmd: string): boolean {
   if (!spec) return false;
   const r = spawnSync(spec.command, [...spec.args], {
     stdio: "ignore",
+    timeout: CAN_SPAWN_TIMEOUT_MS,
     ...(process.platform === "win32" ? { windowsHide: true } : {}),
     ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
@@ -144,19 +160,65 @@ export function detectPackageManager(
 }
 
 /** Operations that get `--ignore-scripts` on the command line. Every operation
- *  also runs with `npm_config_ignore_scripts=true` in its environment (see
- *  `runPm`). Lifecycle scripts stay off because a plugin ships built code
- *  (`browxai.register` points at it): nothing in the plugin contract needs an
- *  install-time script, and the first-party plugins publish their `dist/`. */
-const SCRIPT_FREE_FLAG_OPS: ReadonlySet<PmOperation> = new Set(["add", "install"]);
+ *  also runs with `npm_config_ignore_scripts=true` and `pnpm_config_ignore_scripts=true`
+ *  in a sanitized environment (see `sanitizedPmEnv` / `runPm`). Lifecycle scripts stay
+ *  off because a plugin ships built code (`browxai.register` points at it): nothing in
+ *  the plugin contract needs an install-time script, and the first-party plugins publish
+ *  their `dist/`. */
+const SCRIPT_FREE_FLAG_OPS: ReadonlySet<PmOperation> = new Set([
+  "add",
+  "install",
+  "update",
+  "remove",
+]);
 
-/** Refuse a spec or package name that the manager would read as an option. */
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+const IGNORE_SCRIPTS_ENV_RE = /^(?:npm|pnpm)_config_ignore_scripts$/i;
+const NODE_OPTIONS_ENV_RE = /^node_options$/i;
+
+/** Build a sanitized child env for package manager execution: strips case
+ *  variants of `npm_config_ignore_scripts` / `pnpm_config_ignore_scripts` and
+ *  `NODE_OPTIONS`, then forces both `ignore_scripts` vars to `"true"`. */
+export function sanitizedPmEnv(
+  baseEnv: Readonly<Record<string, string | undefined>> = process.env,
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (IGNORE_SCRIPTS_ENV_RE.test(k) || NODE_OPTIONS_ENV_RE.test(k)) continue;
+    env[k] = v;
+  }
+  env.npm_config_ignore_scripts = "true";
+  env.pnpm_config_ignore_scripts = "true";
+  return env;
+}
+
+/** Refuse a spec or package name that the manager would read as an option or
+ *  that contains control characters or only whitespace. */
 export function checkPmTarget(target: string): void {
-  if (target.length === 0 || target.startsWith("-")) {
+  if (
+    target.length === 0 ||
+    target.trim().length === 0 ||
+    hasControlChar(target) ||
+    target.trimStart().startsWith("-")
+  ) {
     throw new Error(
       `browxai plugin: "${target}" is not a package spec. A spec names a package (\`@browxai/plugin-figma\`, \`name@1.2.3\`) or a \`file:\` path and never starts with "-".`,
     );
   }
+}
+
+const lastPmByInstallDir = new Map<string, PackageManager>();
+
+/** Package manager last invoked by `runPm` in `installDir`, if known. */
+export function lastPmForInstallDir(installDir: string): PackageManager | undefined {
+  return lastPmByInstallDir.get(installDir);
 }
 
 /** Translate an operation (+ optional target spec) into manager argv. The
@@ -214,13 +276,14 @@ export async function runPm(paths: PluginPaths, op: PmOperation, target?: string
     process.stderr.write(`${NO_PACKAGE_MANAGER_ERROR}\n`);
     return 127;
   }
+  lastPmByInstallDir.set(paths.installDir, pm);
   return new Promise<number>((resolve) => {
     const child = spawn(spec.command, [...spec.args], {
       cwd: paths.installDir,
       stdio: "inherit",
-      // Lifecycle scripts stay off for every operation. `update` and `remove`
-      // get it from the environment, which both managers read.
-      env: { ...process.env, npm_config_ignore_scripts: "true" },
+      // Lifecycle scripts stay off for every operation via both `--ignore-scripts`
+      // and sanitized env vars that both npm and pnpm honour.
+      env: sanitizedPmEnv(process.env),
       ...(process.platform === "win32" ? { windowsHide: true } : {}),
       ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });

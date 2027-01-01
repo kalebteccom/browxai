@@ -232,7 +232,7 @@ function checkValue(
   if (rules.humanKind === "choose") {
     const n = rules.choiceCount ?? 0;
     return typeof value === "number" && Number.isInteger(value) && value >= 0 && value < n
-      ? { ok: true, value }
+      ? { ok: true, value: value === 0 ? 0 : value }
       : { ok: false };
   }
   return typeof value === "string" && value.length <= MAX_INPUT_CHARS
@@ -277,10 +277,28 @@ function checkRemember(
   return { ok: true, remember: raw };
 }
 
+/** True only when `checkAnswer` fails specifically due to an invalid
+ *  `remember` field (RFC 0025 section 3.6), and not due to a bad decision,
+ *  value, or grant on a frame that happens to include `remember`. */
+export function isInvalidRemember(rules: AnswerRules, frame: Record<string, unknown>): boolean {
+  const { decision } = frame;
+  if (
+    decision !== "approve" &&
+    decision !== "deny" &&
+    decision !== "done" &&
+    decision !== "abort"
+  ) {
+    return false;
+  }
+  if (!rules.answers.includes(decision)) return false;
+  if (!checkValue(decision, rules, frame.value).ok) return false;
+  return !checkRemember(decision, rules, frame.remember).ok;
+}
+
 /** Validate one `answer` frame against the request it names. A grant rides only
  *  on an `approve` of a request that declared a grantable scope, and `remember`
  *  rides only on an `approve` of a request that declared `rememberable`.
- *  `OperatorLink.#onAnswer` rejects an invalid `remember` frame with
+ *  `handleOperatorAnswer` rejects an invalid `remember` frame with
  *  `invalid-answer` and immediately resolves the request as a deny (RFC 0025
  *  section 3.6); other invalid frames leave the request pending. */
 export function checkAnswer(rules: AnswerRules, frame: Record<string, unknown>): AnswerCheck {

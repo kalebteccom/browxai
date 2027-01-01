@@ -103,3 +103,30 @@ describe("unwrapResult: a result one value cannot hold keeps the envelope", () =
     for (const content of cases) expect(unwrapResult(content)).toEqual(parseEnvelope(content));
   });
 });
+
+describe("unwrapResult / parseEnvelope: malformed envelopes and prototype safety", () => {
+  it("strips __proto__ keys at every nesting depth while preserving string values", () => {
+    const raw =
+      '{"ok":true,"tool":"__proto__","__proto__":{"polluted":true},"nested":{"__proto__":{"bad":1},"x":2}}';
+    const unwrapped = unwrapResult([text(raw)]) as Record<string, unknown>;
+    expect(Object.hasOwn(unwrapped, "__proto__")).toBe(false);
+    expect(unwrapped.tool).toBe("__proto__");
+    expect(Object.hasOwn(unwrapped.nested as object, "__proto__")).toBe(false);
+    expect((unwrapped.nested as Record<string, unknown>).x).toBe(2);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    const env = parseEnvelope([text(raw), image]);
+    expect(Object.hasOwn(env.data as object, "__proto__")).toBe(false);
+    expect(Object.hasOwn((env.data as Record<string, unknown>).nested as object, "__proto__")).toBe(
+      false,
+    );
+  });
+
+  it("handles non-array content and non-string text items without throwing", () => {
+    expect(unwrapResult(null as unknown as BrowxaiContentItem[])).toEqual({ content: [] });
+    expect(parseEnvelope(undefined as unknown as BrowxaiContentItem[])).toEqual({ content: [] });
+    const malformed = [{ type: "text", text: 123 } as unknown as BrowxaiContentItem];
+    expect(unwrapResult(malformed)).toEqual({ content: malformed });
+    expect(parseEnvelope(malformed)).toEqual({ content: malformed });
+  });
+});

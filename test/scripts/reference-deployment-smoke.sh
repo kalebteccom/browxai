@@ -21,6 +21,7 @@
 
 set -euo pipefail
 export LC_ALL=C
+umask 077
 
 HERE="$(cd -P -- "$(dirname -- "$0")" && pwd -P)"
 REPO="$(cd -P -- "$HERE/../.." && pwd -P)"
@@ -57,7 +58,7 @@ STARTED=0
 
 cleanup() {
   local rc=$?
-  trap - EXIT
+  trap - EXIT INT TERM
   if [ "$STARTED" = 1 ]; then
     docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   fi
@@ -65,11 +66,13 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # --- 1. the version is published, and the image matches its Playwright pin ---------
 
 note "checking that browxai@$VERSION is on the npm registry"
-curl -fsS --max-time 30 "https://registry.npmjs.org/browxai/$VERSION" -o "$WORK/registry.json" \
+curl -fsS --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 30 "https://registry.npmjs.org/browxai/$VERSION" -o "$WORK/registry.json" \
   || die "browxai@$VERSION is not served by the registry yet. It takes about 8 minutes after a release."
 
 # The pin is read from the parsed JSON, looking in dependencies, then devDependencies,
@@ -91,7 +94,7 @@ want="${found#* }"
 [[ $want =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
   || die "browxai@$VERSION lists playwright-core '$want' in $field, which is not an exact version"
 note "playwright-core $want comes from $field"
-have="$(sed -n 's#^FROM mcr\.microsoft\.com/playwright:v\([0-9][0-9.]*\)-noble@sha256:[0-9a-f]\{64\}$#\1#p' "$REPO/deploy/Dockerfile")"
+have="$(sed -n 's#^FROM mcr\.microsoft\.com/playwright:v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)-noble@sha256:[0-9a-f]\{64\}$#\1#p' "$REPO/deploy/Dockerfile")"
 [ -n "$have" ] || die "deploy/Dockerfile has no pinned mcr.microsoft.com/playwright FROM line"
 [ "$have" = "$want" ] \
   || die "browxai@$VERSION needs playwright-core $want but deploy/Dockerfile is on Playwright $have. Change its tag and digest together."
@@ -129,10 +132,13 @@ if ! docker run --name "$CONTAINER" \
   --cap-drop ALL \
   --security-opt no-new-privileges:true \
   --pids-limit 512 \
+  --cpus 2 \
   --memory 2g \
+  --memory-swap 2g \
   --shm-size 1g \
+  --ulimit core=0 \
   --tmpfs /tmp:noexec,nosuid,nodev,size=512m,mode=1777 \
-  --tmpfs /workspace:size=256m,mode=1777 \
+  --tmpfs /workspace:noexec,nosuid,nodev,size=256m,mode=1777 \
   -e HOME=/tmp \
   -e BROWX_CAPABILITIES=read,navigation,action,human \
   -e BROWX_CHROMIUM_SANDBOX=off \

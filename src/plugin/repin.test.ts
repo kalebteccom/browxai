@@ -137,8 +137,64 @@ describe("an unusable plugins-lock.json", () => {
     },
   );
 
-  it("sync --accept-changed writes a new one", async () => {
+  it("sync --accept-changed writes a new one without registry integrity (SC-04)", async () => {
+    mkdirSync(join(root, "plugins"), { recursive: true });
+    writeFileSync(
+      join(root, "plugins", "package-lock.json"),
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          [`node_modules/${NAME}`]: {
+            version: "1.0.0",
+            resolved: `https://registry.npmjs.org/${NAME}/-/${NAME}-1.0.0.tgz`,
+            integrity: "sha512-QUJDREVGR0g=",
+          },
+        },
+      }),
+    );
     expect(await runPlugin(["sync", "--accept-changed"])).toBe(0);
-    expect(pin()).toBe(sha256OfPackage(pkgRoot));
+    const entry = (JSON.parse(readFileSync(join(root, "plugins-lock.json"), "utf8")) as LockFile)
+      .entries[NAME];
+    expect(entry?.contentSha256).toBe(sha256OfPackage(pkgRoot));
+    expect(entry?.integrity).toBeUndefined();
+  });
+
+  it("drops integrity when accepting changed contents at the same version (SC-04)", async () => {
+    const old = installed(NAME);
+    writeFileSync(
+      join(root, "plugins-lock.json"),
+      JSON.stringify({
+        lockfileVersion: 1,
+        entries: {
+          [NAME]: {
+            name: NAME,
+            version: "1.0.0",
+            source: NAME,
+            contentSha256: old,
+            integrity: "sha512-QUJDREVGR0g=",
+          },
+        },
+      }),
+    );
+    mkdirSync(join(root, "plugins"), { recursive: true });
+    writeFileSync(
+      join(root, "plugins", "package-lock.json"),
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          [`node_modules/${NAME}`]: {
+            version: "1.0.0",
+            resolved: `https://registry.npmjs.org/${NAME}/-/${NAME}-1.0.0.tgz`,
+            integrity: "sha512-QUJDREVGR0g=",
+          },
+        },
+      }),
+    );
+    const changed = writePackage("1.0.0", "export function register(){ /* tampered */ }");
+    expect(await runPlugin(["sync", "--accept-changed"])).toBe(0);
+    const entry = (JSON.parse(readFileSync(join(root, "plugins-lock.json"), "utf8")) as LockFile)
+      .entries[NAME];
+    expect(entry?.contentSha256).toBe(changed);
+    expect(entry?.integrity).toBeUndefined();
   });
 });

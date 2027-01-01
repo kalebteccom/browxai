@@ -15,6 +15,7 @@ import type { ToolHost } from "./host.js";
 import { requirePlaywrightPage } from "../engine/index.js";
 import type { TargetSubstrate } from "../page/target-substrate.js";
 import { jsonResult, jsonResultWithEstimate } from "./json-result.js";
+import { maskReadOutput, maskReadText, redactKnownSecretsDeep } from "./read-observe-mask.js";
 
 export { EVAL_JS_MAX_RESULT_BYTES };
 
@@ -91,20 +92,20 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
           if (out.kind === "refusal") {
             return jsonResult({
               ok: false,
-              error: out.error,
-              ...(out.hint ? { hint: out.hint } : {}),
+              error: maskReadText(egressFor(e), out.error),
+              ...(out.hint ? { hint: maskReadText(egressFor(e), out.hint) } : {}),
             });
           }
-          return jsonResult(out.rows);
+          return jsonResult(redactKnownSecretsDeep(out.rows));
         } catch (err) {
           return jsonResult({
             ok: false,
-            error: err instanceof Error ? err.message : String(err),
+            error: maskReadText(egressFor(e), err instanceof Error ? err.message : String(err)),
           });
         }
       }
       const rows = e.console.recent(limit ?? 50);
-      return jsonResult(rows);
+      return jsonResult(redactKnownSecretsDeep(rows));
     },
   );
 
@@ -169,7 +170,10 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
         });
         return jsonResult(result);
       } catch (err) {
-        return jsonResult({ error: err instanceof Error ? err.message : String(err) });
+        const msg = err instanceof Error ? err.message : String(err);
+        return jsonResult({
+          error: maskReadText(typeof egressFor === "function" ? egressFor(e) : undefined, msg),
+        });
       }
     },
   );
@@ -213,7 +217,7 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
       // the whole result so any future string leaf is also covered. Routed
       // through the injected egress chokepoint (RFC 0004 P3 / D4) — byte-identical
       // to the prior `caps.enabled.has("secrets") ? e.secrets.applyMaskDeep(...) : ...`.
-      const masked = egressFor(e).maskDeep(result);
+      const masked = maskReadOutput(egressFor(e), result);
       return jsonResult(masked);
     },
   );
@@ -260,14 +264,14 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
       } catch (err) {
         return jsonResult({
           found: false,
-          error: err instanceof Error ? err.message : String(err),
+          error: maskReadText(egressFor(e), err instanceof Error ? err.message : String(err)),
         });
       }
       // Egress sink — `styles.content` / `background-image: url(...)` can echo
       // a registered real-value rendered into the computed-style stream.
       // Low-risk channel (the reviewer flagged as NIT) but the masking layer
       // is cheap; pin the invariant per-sink.
-      const maskedInspect = egressFor(e).maskDeep(result);
+      const maskedInspect = maskReadOutput(egressFor(e), result);
       return jsonResult(maskedInspect);
     },
   );
@@ -294,7 +298,7 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
       // secrets registry. Same exposure class as `find()`'s `selectorHint`
       // and `inspect`'s stringly outputs — mask through the per-session
       // registry on egress (the injected chokepoint — RFC 0004 P3 / D4).
-      const masked = egressFor(e).maskDeep(result);
+      const masked = maskReadOutput(egressFor(e), result);
       return jsonResultWithEstimate(masked);
     },
   );
@@ -331,7 +335,7 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
         // textContent of the element-under-point + nearest clickable ancestor.
         // Same exposure class as snapshot/find name fields; mask through the
         // session registry before serialising.
-        const maskedProbe = egressFor(e).maskDeep(result);
+        const maskedProbe = maskReadOutput(egressFor(e), result);
         return jsonResult(maskedProbe);
       } catch (err) {
         // structured failure — coordinate + target URL for triage.
@@ -341,8 +345,8 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
         return jsonResult({
           ok: false,
           point: coords,
-          url,
-          error: err instanceof Error ? err.message : String(err),
+          url: maskReadText(egressFor(e), url),
+          error: maskReadText(egressFor(e), err instanceof Error ? err.message : String(err)),
         });
       }
     },
@@ -406,11 +410,11 @@ export function registerReadObserveBufferTools(host: ToolHost): void {
             ...warnFields,
           });
         }
-        return jsonResult({ ok: true, value, ...warnFields });
+        return jsonResult({ ok: true, value: maskReadOutput(egressFor(e), value), ...warnFields });
       } catch (err) {
         return jsonResult({
           ok: false,
-          error: err instanceof Error ? err.message : String(err),
+          error: maskReadText(egressFor(e), err instanceof Error ? err.message : String(err)),
           ...warnFields,
         });
       }

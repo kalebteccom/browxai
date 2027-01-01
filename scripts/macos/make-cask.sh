@@ -53,9 +53,9 @@ compute_sha256() {
   local zip="$1"
   local sha=""
   if command -v shasum >/dev/null 2>&1; then
-    sha="$(shasum -a 256 "$zip" | cut -d' ' -f1)"
+    sha="$(shasum -a 256 -- "$zip" | cut -d' ' -f1)"
   elif command -v sha256sum >/dev/null 2>&1; then
-    sha="$(sha256sum "$zip" | cut -d' ' -f1)"
+    sha="$(sha256sum -- "$zip" | cut -d' ' -f1)"
   else
     die "neither shasum nor sha256sum is available"
   fi
@@ -65,21 +65,44 @@ compute_sha256() {
   [ "${#sha}" -eq 64 ] || die "the SHA-256 for $zip is not 64 hex digits"
   # release-app.sh writes "<hash>  <zip name>" next to the zip. Compare when it is there.
   if [ -f "$zip.sha256" ]; then
-    local recorded
-    recorded="$(cut -d' ' -f1 "$zip.sha256")"
+    local zip_base sidecar_lines sidecar_line recorded recorded_name
+    zip_base="$(basename -- "$zip")"
+    sidecar_lines="$(awk 'END { print NR }' <"$zip.sha256")"
+    [ "$sidecar_lines" -eq 1 ] || die "$zip.sha256 must contain a single checksum line"
+    sidecar_line="$(head -n 1 <"$zip.sha256")"
+    case "$sidecar_line" in
+      *"  "*)
+        recorded="${sidecar_line%%  *}"
+        recorded_name="${sidecar_line#*  }"
+        ;;
+      *)
+        die "$zip.sha256 is malformed (expected '<sha256>  $zip_base')"
+        ;;
+    esac
+    [ "$recorded_name" = "$zip_base" ] || die "$zip.sha256 names '$recorded_name', expected '$zip_base'"
     [ "$recorded" = "$sha" ] || die "$zip.sha256 says $recorded but the zip hashes to $sha"
   fi
   printf '%s' "$sha"
 }
 
 WITH_HELPER=0
+parse_opts=1
 args=()
 for a in "$@"; do
-  case "$a" in
-    --with-helper) WITH_HELPER=1 ;;
-    -*) usage ;;
-    *) args+=("$a") ;;
-  esac
+  if [ "$parse_opts" -eq 1 ]; then
+    case "$a" in
+      --with-helper)
+        WITH_HELPER=1
+        continue
+        ;;
+      --)
+        parse_opts=0
+        continue
+        ;;
+      -*) usage ;;
+    esac
+  fi
+  args+=("$a")
 done
 
 MODE=""
@@ -99,12 +122,10 @@ fi
 # The version goes into a sed replacement and into a URL, so accept only a plain
 # semver (with an optional pre-release part).
 case "$VERSION" in
-  [0-9]*.[0-9]*.[0-9]*) ;;
-  *) die "version must look like 1.2.3, got '$VERSION'" ;;
+  *$'\n'*) die "version must not contain a newline" ;;
 esac
-case "$VERSION" in
-  *[!0-9A-Za-z.-]*) die "version has a character outside 0-9, letters, '.' and '-': '$VERSION'" ;;
-esac
+LC_ALL=C printf '%s' "$VERSION" | LC_ALL=C grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$' ||
+  die "version must look like 1.2.3 (or 1.2.3-rc.1), got '$VERSION'"
 
 TEMPLATE="$(cd "$(dirname "$0")/../../packaging/homebrew" && pwd -P)/browxai.rb"
 [ -f "$TEMPLATE" ] || die "template not found: $TEMPLATE"
@@ -117,8 +138,8 @@ sed_args=(
 if [ "$MODE" = "dual" ]; then
   [ -f "$ZIP1" ] || die "no such file: $ZIP1"
   [ -f "$ZIP2" ] || die "no such file: $ZIP2"
-  NAME1="$(basename "$ZIP1")"
-  NAME2="$(basename "$ZIP2")"
+  NAME1="$(basename -- "$ZIP1")"
+  NAME2="$(basename -- "$ZIP2")"
   ARCH1="$(zip_arch "$NAME1")"
   ARCH2="$(zip_arch "$NAME2")"
   [ "$ARCH1" != "$ARCH2" ] || die "duplicate architecture '$ARCH1': pass one arm64 zip and one x64 zip"
@@ -134,6 +155,7 @@ if [ "$MODE" = "dual" ]; then
 
   SHA256_ARM64="$(compute_sha256 "$ARM_ZIP")"
   SHA256_X64="$(compute_sha256 "$X64_ZIP")"
+  [ "$SHA256_ARM64" != "$SHA256_X64" ] || die "arm64 and x64 zips have identical SHA-256 ($SHA256_ARM64); refusing to emit a dual-arch cask with duplicated archives"
 
   sed_args+=(
     -e '/ # single-arch-only$/d'
@@ -146,7 +168,7 @@ if [ "$MODE" = "dual" ]; then
   )
 else
   [ -f "$ZIP" ] || die "no such file: $ZIP"
-  NAME="$(basename "$ZIP")"
+  NAME="$(basename -- "$ZIP")"
   ARCH="$(zip_arch "$NAME")"
 
   case "$ARCH" in
@@ -181,15 +203,18 @@ fi
 
 CASK="$(sed "${sed_args[@]}" "$TEMPLATE")"
 
-# A placeholder that survives means the template and this script disagree.
+# A placeholder or template marker that survives means the template and this script disagree.
 if printf '%s\n' "$CASK" | grep -q '__[A-Z0-9_]*__'; then
   die "the template still holds a placeholder after filling it"
+fi
+if printf '%s\n' "$CASK" | grep -Eq '# (dual|single)-arch-(only|blank)|# helper-only'; then
+  die "the template still holds a marker comment after filling it"
 fi
 
 printf '%s\n' "$CASK"
 if [ "$MODE" = "dual" ]; then
   printf 'make-cask: %s (%s) + %s (%s), version %s\n' \
-    "$(basename "$ARM_ZIP")" "$SHA256_ARM64" "$(basename "$X64_ZIP")" "$SHA256_X64" "$VERSION" >&2
+    "$(basename -- "$ARM_ZIP")" "$SHA256_ARM64" "$(basename -- "$X64_ZIP")" "$SHA256_X64" "$VERSION" >&2
 else
   printf 'make-cask: %s, version %s, sha256 %s\n' "$NAME" "$VERSION" "$SHA256" >&2
 fi

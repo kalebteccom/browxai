@@ -274,7 +274,7 @@ public static class SettingsLocalizationModel
             "owner-auth-required" => strings.Text("settings-write.auth-required"),
             "owner-auth-invalid" => strings.Text("settings-write.auth.failed"),
             "seal-store-locked" => strings.Text("windows.settings.err.seal-locked"),
-            "seal-store-unreadable" or "seal-store-unhealthy" or "seal-client-unavailable" =>
+            "seal-store-unreadable" or "seal-unreadable" or "seal-store-unhealthy" or "seal-client-unavailable" =>
                 strings.Text("windows.settings.err.seal-unreadable"),
             "seal-dpapi-fallback-degraded" => strings.Text("windows.settings.err.seal-degraded"),
             "seal-delete-both-reset-required" => strings.Text("windows.settings.err.seal-needs-reset"),
@@ -288,7 +288,7 @@ public static class SettingsLocalizationModel
             "post-replace-dacl-warning" => strings.Text("windows.settings.desktop.persist-warning"),
             "reparse-point-refused" or "file-acl-or-reparse-refused" or "file-owner-mismatch" or "hardlink-refused" or "owner-mismatch" =>
                 strings.Text("windows.settings.err.file-safety"),
-            "file-too-large" or "invalid-json" or "invalid-file" or "unsupported-version" or "unknown-key" or "malformed" or "root-not-object" or "servers-not-object" or "duplicate-key" =>
+            "file-too-large" or "invalid-json" or "invalid-file" or "invalid-import" or "unsupported-version" or "unknown-key" or "malformed" or "root-not-object" or "servers-not-object" or "duplicate-key" =>
                 strings.Text("windows.settings.err.import-invalid"),
             "invalid-toml" or "unsupported-toml-layout" or "duplicate-section" =>
                 strings.Text("windows.settings.err.mcp-toml-invalid"),
@@ -298,7 +298,7 @@ public static class SettingsLocalizationModel
                 strings.Text("windows.settings.err.config-path-missing"),
             "nothing-to-repair" or "nothing-to-change" =>
                 strings.Text("windows.settings.err.nothing-to-repair"),
-            "unknown-ceiling-name" or "edit-failed" or "transform-failed" =>
+            "unknown-ceiling-name" or "edit-failed" or "transform-failed" or "repair-failed" =>
                 strings.Text("windows.settings.err.repair-failed"),
             "workspace-overlaps-browxai-state" =>
                 strings.Text("windows.settings.storage.err-overlap-state"),
@@ -338,7 +338,7 @@ public static class SettingsLocalizationModel
                 strings.Text("windows.settings.err.invalid-value"),
             "export-write-failed" or "export-failed" =>
                 strings.Text("windows.settings.err.export-failed"),
-            "file-replace-failed" or "file-read-failed" =>
+            "file-replace-failed" or "file-read-failed" or "write-failed" =>
                 strings.Text("windows.settings.err.file-io"),
             "rollback-incomplete" =>
                 strings.Text("windows.wizard.command.rollback-incomplete"),

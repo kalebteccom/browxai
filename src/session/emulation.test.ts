@@ -10,6 +10,7 @@ import {
   newEmulationState,
   reapplyAll,
   clearLocaleCdp,
+  applyLocaleNavigator,
   applyGeolocation,
   applyPermissions,
   clearPermissions,
@@ -26,9 +27,11 @@ interface FakeContext {
   grantPermissions: ReturnType<typeof vi.fn>;
   clearPermissions: ReturnType<typeof vi.fn>;
   newCDPSession: ReturnType<typeof vi.fn>;
+  addInitScript: ReturnType<typeof vi.fn>;
 }
 interface FakePage {
   emulateMedia: ReturnType<typeof vi.fn>;
+  evaluate: ReturnType<typeof vi.fn>;
 }
 
 function fakeCdp(): FakeCdp {
@@ -40,10 +43,14 @@ function fakeContext(): FakeContext {
     grantPermissions: vi.fn(async () => undefined),
     clearPermissions: vi.fn(async () => undefined),
     newCDPSession: vi.fn(async () => fakeCdp()),
+    addInitScript: vi.fn(async () => ({ dispose: vi.fn(async () => undefined) })),
   };
 }
 function fakePage(): FakePage {
-  return { emulateMedia: vi.fn(async () => undefined) };
+  return {
+    emulateMedia: vi.fn(async () => undefined),
+    evaluate: vi.fn(async () => undefined),
+  };
 }
 
 const asCdp = (c: FakeCdp) => c as unknown as CDPSession;
@@ -57,6 +64,30 @@ describe("locale (CDP-only mid-session)", () => {
     const cdp = fakeCdp();
     await clearLocaleCdp(asCdp(cdp));
     expect(cdp.send).toHaveBeenCalledWith("Emulation.setLocaleOverride", { locale: "" });
+  });
+
+  it("applyLocaleNavigator deduplicates identical init scripts and disposes prior on change", async () => {
+    const disposers: Array<ReturnType<typeof vi.fn>> = [];
+    const ctx = fakeContext();
+    ctx.addInitScript.mockImplementation(async () => {
+      const dispose = vi.fn(async () => undefined);
+      disposers.push(dispose);
+      return { dispose };
+    });
+    const page = fakePage();
+
+    await applyLocaleNavigator(asContext(ctx), asPage(page), "fr-FR");
+    await applyLocaleNavigator(asContext(ctx), asPage(page), "fr-FR");
+    expect(ctx.addInitScript).toHaveBeenCalledTimes(1);
+    expect(page.evaluate).toHaveBeenCalledTimes(2);
+
+    await applyLocaleNavigator(asContext(ctx), asPage(page), "de-DE");
+    expect(ctx.addInitScript).toHaveBeenCalledTimes(2);
+    expect(disposers[0]).toHaveBeenCalledTimes(1);
+
+    await applyLocaleNavigator(asContext(ctx), asPage(page), "fr-FR");
+    expect(ctx.addInitScript).toHaveBeenCalledTimes(3);
+    expect(disposers[1]).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -108,6 +139,22 @@ describe("permissions", () => {
     await clearPermissions(asContext(ctx), state);
     expect(ctx.clearPermissions).toHaveBeenCalled();
     expect(state.permissions.size).toBe(0);
+  });
+
+  it("does not mutate state.permissions when Playwright rejects grantPermissions or clearPermissions", async () => {
+    const ctx = fakeContext();
+    const state = newEmulationState();
+    state.permissions.set("https://a.com", ["geolocation"]);
+    ctx.grantPermissions.mockRejectedValueOnce(new Error("grant failed"));
+    await expect(
+      applyPermissions(asContext(ctx), state, ["notifications"], "https://b.com"),
+    ).rejects.toThrow("grant failed");
+    expect(state.permissions.has("https://b.com")).toBe(false);
+    expect(state.permissions.get("https://a.com")).toEqual(["geolocation"]);
+
+    ctx.clearPermissions.mockRejectedValueOnce(new Error("clear failed"));
+    await expect(clearPermissions(asContext(ctx), state)).rejects.toThrow("clear failed");
+    expect(state.permissions.get("https://a.com")).toEqual(["geolocation"]);
   });
 });
 

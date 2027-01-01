@@ -15,19 +15,31 @@
 #     --build-arg PLAYWRIGHT_VERSION=1.65.1 -t browxai-ci:node26-pw1.65.1 deploy/ci
 FROM node:26-bookworm
 
+LABEL org.opencontainers.image.title="browxai-ci" \
+      org.opencontainers.image.description="CI shard image with Node 26, pnpm, and Playwright OS dependencies" \
+      org.opencontainers.image.source="https://github.com/kalebteccom/browxai" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.vendor="Kalebtec"
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 ARG PLAYWRIGHT_VERSION=1.65.1
 ARG PNPM_VERSION=10.34.10
 
 # install-deps only needs the playwright-core CLI, not the browsers: no browser is downloaded here.
+# Runs as root intentionally: .woodpecker/browser.yml runs `corepack enable` (writes /usr/local/bin)
+# and mounts host cache volumes.
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-RUN npm install --global --prefix /tmp/pw "playwright-core@${PLAYWRIGHT_VERSION}" \
- && /tmp/pw/bin/playwright-core install-deps chromium firefox webkit \
- && rm -rf /tmp/pw /root/.npm /var/lib/apt/lists/*
+RUN [[ $PLAYWRIGHT_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+ && npm install --global --ignore-scripts --no-audit --no-fund --prefix /tmp/pw "playwright-core@${PLAYWRIGHT_VERSION}" \
+ && DEBIAN_FRONTEND=noninteractive /tmp/pw/bin/playwright-core install-deps chromium firefox webkit \
+ && rm -rf /tmp/pw /root/.npm /var/lib/apt/lists/* /var/cache/apt/archives/*
 
 # node:26 no longer ships corepack, so it is installed here (browser.yml used to do that on every shard). The steps run
 # `corepack enable` and then pnpm. The version prepared here is package.json's packageManager. The shards
 # do not read it: browser.yml points COREPACK_HOME at the host cache, which the `install` step fills.
-RUN (command -v corepack >/dev/null || npm install --global corepack) \
+RUN [[ $PNPM_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+ && (command -v corepack >/dev/null || npm install --global --ignore-scripts --no-audit --no-fund corepack) \
  && corepack enable \
- && corepack prepare "pnpm@${PNPM_VERSION}" --activate \
+ && COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack prepare "pnpm@${PNPM_VERSION}" --activate \
  && rm -rf /root/.npm

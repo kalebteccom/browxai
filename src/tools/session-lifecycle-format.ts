@@ -128,11 +128,16 @@ export async function formatListSessionRow(
   targetFor: (entry: SessionEntry) => TargetSubstrate,
 ): Promise<Record<string, unknown>> {
   const alive = !e.dead;
-  const url = alive
-    ? await targetFor(e)
+  let url: string | null = null;
+  if (alive) {
+    try {
+      url = await targetFor(e)
         .url()
-        .catch(() => null)
-    : null;
+        .catch(() => null);
+    } catch {
+      url = null;
+    }
+  }
   let pages: number | null = null;
   if (alive) {
     try {
@@ -160,11 +165,23 @@ export function validateCloseSessionsArgs(
   all: boolean | undefined,
   idleMs: number | undefined,
 ): ToolResponse | null {
-  if (prefix !== undefined && prefix.length === 0) {
+  if (prefix !== undefined && (typeof prefix !== "string" || prefix.length === 0)) {
     return jsonResult({
       ok: false,
       error:
         "close_sessions: `prefix` must be a non-empty string. Pass `all:true` to close every session.",
+    });
+  }
+  if (
+    idleMs !== undefined &&
+    (typeof idleMs !== "number" ||
+      !Number.isFinite(idleMs) ||
+      !Number.isInteger(idleMs) ||
+      idleMs <= 0)
+  ) {
+    return jsonResult({
+      ok: false,
+      error: "close_sessions: `idleMs` must be a positive integer.",
     });
   }
   if (prefix === undefined && idleMs === undefined && all !== true) {

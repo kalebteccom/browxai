@@ -23,8 +23,8 @@
 # Optional environment
 #   BROWXAI_SOURCE_DIR    the source, as above. Default: this checkout.
 #   BROWXAI_ARCHS         architectures to build, space separated: arm64, x86_64, or
-#                         both (or the word universal). Default: universal (arm64 and
-#                         x86_64). Set BROWXAI_ARCHS=arm64 for a faster local dev build.
+#                         "arm64 x86_64" (or the word universal). Default: universal
+#                         (arm64 and x86_64). Set BROWXAI_ARCHS=arm64 for a faster local dev build.
 #                         The launcher, node binary, and desktop helper always get the
 #                         same list, because release-app.sh requires it.
 #   BROWXAI_NODE_KEYRING  a GnuPG keyring file with the Node.js release keys. When set,
@@ -165,7 +165,7 @@ ARCH_LIST=""
 for a in $ARCH_REQ; do
   case "$a" in
     arm64 | x86_64) ;;
-    *) die "BROWXAI_ARCHS holds '$a'. Use arm64, x86_64, both, or universal." ;;
+    *) die "BROWXAI_ARCHS holds '$a'. Use arm64, x86_64, 'arm64 x86_64', or universal." ;;
   esac
   case " $ARCH_LIST " in
     *" $a "*) die "BROWXAI_ARCHS lists $a twice" ;;
@@ -186,7 +186,7 @@ case "$OUT_REQ" in
 esac
 probe="$OUT_REQ"
 rest=""
-while [ ! -e "$probe" ]; do
+while [ ! -e "$probe" ] && [ ! -L "$probe" ]; do
   rest="/$(basename "$probe")$rest"
   probe="$(dirname "$probe")"
 done
@@ -604,7 +604,7 @@ dh_program="$(plutil -extract BundleProgram raw -o - "$DESKTOP_HELPER_AGENT_PLIS
 main_archs="$(archs_of "$CONTENTS/MacOS/$EXECUTABLE")" || die "lipo cannot read the launcher"
 node_archs="$(archs_of "$APP/$NODE_REL")" || die "lipo cannot read the bundled node"
 dh_archs="$(archs_of "$DESKTOP_HELPER_CONTENTS/MacOS/$DESKTOP_HELPER_EXECUTABLE")" || die "lipo cannot read the desktop helper"
-want_archs="$(printf '%s\n' $ARCH_LIST | sort | tr '\n' ' ' | sed 's/ $//')"
+want_archs="$(printf '%s\n' "$ARCH_LIST" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')"
 [ "$main_archs" = "$want_archs" ] || die "the launcher has '$main_archs', expected '$want_archs'"
 [ "$node_archs" = "$want_archs" ] || die "node has '$node_archs', expected '$want_archs'"
 [ "$dh_archs" = "$want_archs" ] || die "the desktop helper has '$dh_archs', expected '$want_archs'"

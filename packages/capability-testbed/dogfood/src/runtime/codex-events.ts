@@ -71,6 +71,8 @@ function stringField(obj: Record<string, unknown>, keys: readonly string[]): str
   return undefined;
 }
 
+let syntheticItemSeq = 0;
+
 function itemIdOf(item: Record<string, unknown>, params: Record<string, unknown>): string {
   const raw = item.id ?? params.itemId ?? params.id;
   if (typeof raw === "string" && raw.length > 0) return raw;
@@ -78,7 +80,8 @@ function itemIdOf(item: Record<string, unknown>, params: Record<string, unknown>
   const sequence = params.sequence;
   if (typeof sequence === "string" && sequence.length > 0) return `item-${sequence}`;
   if (typeof sequence === "number") return `item-${String(sequence)}`;
-  return `item-${String(Date.now())}`;
+  syntheticItemSeq += 1;
+  return `item-seq-${String(syntheticItemSeq)}`;
 }
 
 function joinText(value: unknown): string | undefined {

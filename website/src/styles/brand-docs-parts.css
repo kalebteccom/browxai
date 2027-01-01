@@ -62,18 +62,23 @@
 
 /* Inline code that holds a command or a BROWX_* name. rehype-copyable-code adds the
    class at build time, so the chip has its final size in the first layout. A command
-   stays on one line and scrolls sideways inside its own chip, with a 44px target. */
+   stays on one line and scrolls sideways inside its own chip. Touch pointers keep a
+   44px tap target; fine pointers keep natural inline height inside prose. */
 .browx-copyable {
   position: relative;
   display: inline-flex;
   align-items: center;
   box-sizing: border-box;
   max-width: 100%;
-  min-height: var(--browx-tap);
   vertical-align: middle;
   white-space: nowrap;
   overflow-x: auto;
   overscroll-behavior-x: contain;
+}
+@media (pointer: coarse) {
+  .browx-copyable {
+    min-height: var(--browx-tap);
+  }
 }
 /* docs-enhance.ts sets the title when a click copies. */
 .browx-copyable[title] {
@@ -95,8 +100,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: var(--space-1) var(--space-2);
-  border-radius: 0.35rem;
+  padding: 0 var(--space-2);
+  border-radius: var(--browx-radius-chip);
   background: var(--sl-color-white);
   color: var(--sl-color-black);
   font: 500 0.8125rem/1.3 var(--browx-font-body);
@@ -150,7 +155,7 @@ site-search button[data-open-modal] {
 /* ---- Product shots (landing) ---------------------------------------------- */
 /* Shot.astro renders a <picture> per theme and width. Show the one that matches
    html[data-theme] (dark when unset) and the viewport: the 1280 capture above
-   52rem, the 390 capture at or below it. The captures are burned for display at
+   40rem, the 390 capture at or below it. The captures are burned for display at
    1100 px and 344 px, so the frame caps at those widths to keep captions
    readable. The narrow capture is 390 px wide. Lighthouse wants a file of at
    least 1.125 times the displayed width at a pixel ratio of 1.75, and 390 / 1.125
@@ -186,7 +191,7 @@ site-search button[data-open-modal] {
   font-size: 0.9rem;
   color: var(--sl-color-gray-3);
 }
-@media (min-width: 52.0625rem) {
+@media (min-width: 40.0625rem) {
   :root:not([data-theme="light"]) .browx-shot picture[data-t="dark"][data-w="wide"],
   :root[data-theme="light"] .browx-shot picture[data-t="light"][data-w="wide"] {
     display: block;
@@ -195,7 +200,7 @@ site-search button[data-open-modal] {
     display: inline;
   }
 }
-@media (max-width: 52rem) {
+@media (max-width: 40rem) {
   .browx-shot {
     max-width: 344px;
   }

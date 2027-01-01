@@ -17,6 +17,24 @@ export const NOT_EXPOSED_ERROR = "BROWXAI_SDK_NOT_EXPOSED";
  *  and one shared branch used to advise exactly that. Stable string. */
 export const UNKNOWN_TOOL_ERROR = "BROWXAI_SDK_UNKNOWN_TOOL";
 
+/** Keys the lazy `plugins` proxy refuses to expose as namespaces or tool names
+ *  so `await client.plugins.demo` does not invoke `"demo.then"`, serialization
+ *  and coercion do not invoke `"demo.toJSON"` / `"demo.toString"` / `"demo.valueOf"`,
+ *  and prototype accesses do not return callable tool dispatchers. */
+const RESERVED_PLUGIN_KEYS: ReadonlySet<string> = new Set([
+  "then",
+  "__proto__",
+  "constructor",
+  "prototype",
+  "toJSON",
+  "toString",
+  "valueOf",
+  "toLocaleString",
+  "hasOwnProperty",
+  "isPrototypeOf",
+  "propertyIsEnumerable",
+]);
+
 /** Plugin tools are `<namespace>.<tool>` and register in the SERVER's process,
  *  which for the socket / stdio-child transports is NOT this one — so this
  *  process cannot answer whether one exists. No core tool name contains a dot,
@@ -85,7 +103,9 @@ export interface BuildClientOptions {
  * equals the MCP server's with identical gating on both paths.
  */
 export function buildClient(opts: BuildClientOptions): BrowxaiClient {
-  const { transport, capabilities, session } = opts;
+  const { transport, session } = opts;
+  // Snapshot so mutating the caller's Set after construction cannot widen the gate.
+  const capabilities: ReadonlySet<Capability> = new Set<Capability>(opts.capabilities);
 
   // THE GATE. A tool is callable when its capability is active; `human` is
   // implicit (always on), matching the server. Curation of the typed surface
@@ -101,6 +121,7 @@ export function buildClient(opts: BuildClientOptions): BrowxaiClient {
   const exposed = registeredTools().filter(admits).sort();
 
   let closed = false;
+  let closePromise: Promise<void> | undefined;
 
   /** Apply the session default + dispatch. */
   const dispatch = async (toolName: string, args?: BrowxaiArgs): Promise<unknown> => {
@@ -122,6 +143,7 @@ export function buildClient(opts: BuildClientOptions): BrowxaiClient {
    *  typo can never land on the permissive `human` default. Inner tool names
    *  carried in the args are gated too — see {@link innerToolNames}. */
   const invoke = async (name: string, args?: BrowxaiArgs): Promise<unknown> => {
+    if (typeof name !== "string") throw new Error(unknownToolMessage(String(name)));
     if (!isRegisteredTool(name)) {
       if (!isPluginToolName(name)) throw new Error(unknownToolMessage(name));
       // A plugin tool this process cannot see. Defer: the server's own gate
@@ -184,12 +206,14 @@ export function buildClient(opts: BuildClientOptions): BrowxaiClient {
     {},
     {
       get(_target, namespace: string) {
-        if (typeof namespace !== "string") return undefined;
+        if (typeof namespace !== "string" || RESERVED_PLUGIN_KEYS.has(namespace)) return undefined;
         return new Proxy(
           {},
           {
             get(_t2, toolName: string) {
-              if (typeof toolName !== "string") return undefined;
+              if (typeof toolName !== "string" || RESERVED_PLUGIN_KEYS.has(toolName)) {
+                return undefined;
+              }
               return (args?: BrowxaiArgs): Promise<unknown> =>
                 // Mirror tool naming: `namespace.tool`. Convert camelCase
                 // tool name back to snake_case? No — the SDK uses the
@@ -259,10 +283,12 @@ export function buildClient(opts: BuildClientOptions): BrowxaiClient {
     session,
     // namespaced plugin caller (proxy-based; see comment above).
     plugins,
-    close: async () => {
-      if (closed) return;
+    close: () => {
       closed = true;
-      await transport.close();
+      closePromise ??= (async () => {
+        await transport.close();
+      })();
+      return closePromise;
     },
   };
 

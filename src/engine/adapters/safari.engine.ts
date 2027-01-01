@@ -17,37 +17,47 @@ import { buildSafariSession } from "../../session/safari-session.js";
 import { safariSubstrateBundle } from "../../page/substrate-bundle-safari.js";
 import { safariPostWire } from "../../session/safari-post-wire.js";
 
-async function makeSafariAdapter(opts: SessionOptions): Promise<BrowserSession> {
-  const mode = opts.launchMode ?? "managed";
-  if (mode === "incognito") {
-    // safari runs ISOLATED automation windows via the default managed session
-    // (safaridriver already isolates each session). Incognito (a separate
-    // in-browser context) is a Playwright concept safaridriver has no equivalent
-    // for, so refuse rather than silently launch a managed window.
-    throw new Error(
-      "safari-incognito-not-supported: the safari engine runs isolated automation windows via the " +
-        "default managed session (safaridriver isolates each session by construction). Incognito (a " +
-        "separate browser context) is a Playwright concept safaridriver has no equivalent for. Open a " +
-        "managed session instead.",
-    );
-  }
-  if (mode === "byob") {
-    // safari cannot attach to a live browser at all — safaridriver hard-isolates
-    // each session into a clean ephemeral automation window. Surface the adapter's
-    // structured `safari-attach-not-supported`.
-    await new SafaridriverHybridAdapter().attach();
-    throw new Error("unreachable: safari attach always refuses");
-  }
-  // managed IS the safari model (no headless Safari, no separate-context
-  // incognito) — an isolated automation window over safaridriver, whose page()
-  // throws; Safari-capable tools route through session.safari().
-  const handle = await new SafaridriverHybridAdapter().launchManaged();
-  log.info("session.managed: safari session ready", {
-    sessionId: handle.sessionId,
-    hasBidi: handle.hasBidi,
-  });
-  return buildSafariSession(handle);
+// Single shared adapter instance so single-session enforcement
+// (`SafariSessionBusyError`) holds across `open_session` calls.
+const sharedSafariAdapter = new SafaridriverHybridAdapter();
+
+export function createSafariAdapter(
+  adapter: SafaridriverHybridAdapter,
+): (opts: SessionOptions) => Promise<BrowserSession> {
+  return async (opts: SessionOptions): Promise<BrowserSession> => {
+    const mode = opts.launchMode ?? "managed";
+    if (mode === "incognito") {
+      // safari runs ISOLATED automation windows via the default managed session
+      // (safaridriver already isolates each session). Incognito (a separate
+      // in-browser context) is a Playwright concept safaridriver has no equivalent
+      // for, so refuse rather than silently launch a managed window.
+      throw new Error(
+        "safari-incognito-not-supported: the safari engine runs isolated automation windows via the " +
+          "default managed session (safaridriver isolates each session by construction). Incognito (a " +
+          "separate browser context) is a Playwright concept safaridriver has no equivalent for. Open a " +
+          "managed session instead.",
+      );
+    }
+    if (mode === "byob") {
+      // safari cannot attach to a live browser at all — safaridriver hard-isolates
+      // each session into a clean ephemeral automation window. Surface the adapter's
+      // structured `safari-attach-not-supported`.
+      await adapter.attach();
+      throw new Error("unreachable: safari attach always refuses");
+    }
+    // managed IS the safari model (no headless Safari, no separate-context
+    // incognito) — an isolated automation window over safaridriver, whose page()
+    // throws; Safari-capable tools route through session.safari().
+    const handle = await adapter.launchManaged();
+    log.info("session.managed: safari session ready", {
+      sessionId: handle.sessionId,
+      hasBidi: handle.hasBidi,
+    });
+    return buildSafariSession(handle);
+  };
 }
+
+const makeSafariAdapter = createSafariAdapter(sharedSafariAdapter);
 
 registerEngine({
   kind: "safari",

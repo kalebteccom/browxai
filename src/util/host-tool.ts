@@ -24,6 +24,7 @@ export function hostToolCommand(command: string, deps: HostToolDeps = {}): strin
   if ((deps.platform ?? process.platform) !== "win32" || !BARE_NAME.test(command)) return command;
   const env = deps.env ?? process.env;
   const base = command.replace(/\.exe$/i, "");
+  if (base === "" || base === "." || base === "..") return command;
   return (
     findOnWin32Path(base, [".exe"], env, deps.exists ?? existsSync) ??
     windowsSystemToolPath(`${base}.exe`, env)

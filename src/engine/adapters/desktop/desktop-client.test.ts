@@ -289,4 +289,83 @@ describe("DesktopHelperClient against the fake helper", () => {
     expect(helper.methods()).toEqual(["close"]);
     await expect(c.apps()).rejects.toThrow(/^desktop-helper-closed: /);
   });
+
+  it("coalesces concurrent close() calls and bounds the close RPC to 1000 ms", async () => {
+    vi.useFakeTimers();
+    const { helper, transport } = fakeHelper();
+    helper.never("close");
+    let closes = 0;
+    const wrapped = {
+      send: (line: string) => transport.send(line),
+      onData: (listener: (chunk: string) => void) => transport.onData(listener),
+      onClose: (listener: (reason?: Error) => void) => transport.onClose(listener),
+      close: () => {
+        closes += 1;
+        transport.close();
+      },
+    };
+    const c = new DesktopHelperClient(wrapped, { timeoutMs: 10_000 });
+    const p1 = c.close();
+    const p2 = c.close();
+    expect(p1).toBe(p2);
+    await vi.advanceTimersByTimeAsync(1_050);
+    await Promise.all([p1, p2]);
+    expect(closes).toBe(1);
+    expect(helper.methods()).toEqual(["close"]);
+    await expect(c.apps()).rejects.toThrow(/^desktop-helper-closed: /);
+  });
+
+  it("cleans up pending entry and timer if transport.send throws synchronously", async () => {
+    vi.useFakeTimers();
+    const { transport } = fakeHelper();
+    const throwing = {
+      send: () => {
+        throw new Error("broken pipe");
+      },
+      onData: (listener: (chunk: string) => void) => transport.onData(listener),
+      onClose: (listener: (reason?: Error) => void) => transport.onClose(listener),
+      close: () => transport.close(),
+    };
+    const c = new DesktopHelperClient(throwing, { timeoutMs: 1_000 });
+    await expect(c.apps()).rejects.toThrow("broken pipe");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("closes the transport when the helper responds with helperBusy", async () => {
+    const { helper, transport } = fakeHelper();
+    helper.never("apps");
+    let closed = false;
+    const wrapped = {
+      send: (line: string) => transport.send(line),
+      onData: (listener: (chunk: string) => void) => transport.onData(listener),
+      onClose: (listener: (reason?: Error) => void) => transport.onClose(listener),
+      close: () => {
+        closed = true;
+        transport.close();
+      },
+    };
+    const c = new DesktopHelperClient(wrapped);
+    const pending = c.apps();
+    helper.sendRaw(
+      encodeFrame({
+        jsonrpc: "2.0",
+        id: 0,
+        error: {
+          code: -32000,
+          message: "desktop-helper-busy: already serving 8 connections",
+          data: { code: "desktop-helper-busy" },
+        },
+      }),
+    );
+    await expect(pending).rejects.toThrow(/^desktop-helper-busy: already serving 8 connections$/);
+    expect(closed).toBe(true);
+  });
+
+  it("deduplicates repeated error code prefixes from helper refusals", async () => {
+    const { helper, transport } = fakeHelper();
+    helper.refuse("apps", "desktop-focus-moved", "focus left the target");
+    const c = new DesktopHelperClient(transport);
+    const err = await c.apps().catch((e) => e);
+    expect(String(err.message)).toBe("desktop-focus-moved: focus left the target");
+  });
 });

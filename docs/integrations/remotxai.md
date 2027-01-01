@@ -638,7 +638,7 @@ Node 26, so one Node serves both. Chromium is a separate one-time download
 
 ### Shared infrastructure with browxai-cloud
 
-Options only. Pricing and packaging are Rowin's call.
+Options only. Pricing and packaging are a maintainer decision.
 
 1. Separate products, separate accounts, no shared infrastructure.
 2. One Kalebtec account and billing identity across both; separate relays

@@ -29,6 +29,14 @@
 import CryptoKit
 import Foundation
 
+// MARK: - Web accessibility tree constants (RFC 0020 §10)
+
+/// Hidden default-off preference gating the "Read web pages" switch until
+/// RFC 0021 spike X1 is recorded on Arc and Chrome (RFC 0020 §10.4, §10.9 S10).
+let webAccessibilityTreeSwitchPreferenceKey = "webAccessibilityTreeSwitch"
+let axTreeThreatModelURLString =
+    "https://github.com/kalebteccom/browxai/blob/main/docs/threat-model.md#the-capability-set"
+
 // MARK: - Inputs & Picker candidates
 
 /// One installed macOS app discovered via Launch Services / NSWorkspace and
@@ -76,6 +84,12 @@ struct DesktopListsPaneInput: Equatable {
     /// Enables selecting signed high-reach apps for Permanent Allow with no
     /// expiry (RFC 0025 Slice P8, confirmed by owner ruling 2026-12-07).
     var allowHighReach: Bool = true
+    /// Inherited `BROWX_DESKTOP_AX_TREE_APPS` from the launch environment.
+    var inheritedAxTree: [String] = []
+    /// Last desktop helper probe state (checks `hello.features` for `"ax-tree"`).
+    var helper: HelperProbeState = .notRunning
+    /// True when the hidden `webAccessibilityTreeSwitch` preference is enabled.
+    var axTreeSwitchEnabled: Bool = false
 }
 
 // MARK: - View model
@@ -95,6 +109,15 @@ struct DesktopSealBanner: Equatable {
     let body: String
     let buttonTitle: String
     let action: MenuRow.Action
+}
+
+struct DesktopAxTreeToggle: Equatable {
+    let label: String
+    let isOn: Bool
+    let action: MenuRow.Action
+    let enabled: Bool
+    let detail: String?
+    let attention: Bool
 }
 
 struct DesktopListsAllowRow: Equatable {
@@ -122,6 +145,10 @@ struct DesktopListsAllowRow: Equatable {
     /// Nil on the default app, a blocked app, an environment entry and an only entry.
     let makeDefaultButton: CompanionButton?
     let removeButton: CompanionButton?
+    /// True when this file-listed app is also in `axTreeApps`.
+    let axTree: Bool
+    /// Nil on environment-only rows, or when the hidden preference is off and `axTree` is false.
+    let axTreeToggle: DesktopAxTreeToggle?
 }
 
 struct DesktopListsBanRow: Equatable {
@@ -137,6 +164,8 @@ struct DesktopListsBanRow: Equatable {
 struct DesktopListsPane: Equatable {
     let sealBanner: DesktopSealBanner?
     let liveNotice: String?
+    /// Notice for inherited `BROWX_DESKTOP_AX_TREE_APPS` (replaced vs passed through).
+    let inheritedAxTreeNotice: String?
     let allowTitle: String
     let allowSubtitle: String
     /// Says every other app is still allowed but asks first, and blocked apps stay blocked.
@@ -243,6 +272,13 @@ func filterDesktopBanRows(_ rows: [DesktopListsBanRow], query: String) -> [Deskt
     return rows.filter { $0.displayName.lowercased().contains(needle) }
 }
 
+private func localizedSpokenList(_ items: [String], locale: Locale) -> String {
+    guard items.count > 1 else { return items.first ?? "" }
+    let formatter = ListFormatter()
+    formatter.locale = locale
+    return formatter.string(from: items) ?? spokenList(items)
+}
+
 /// Build the pure two-list view model for Settings > Desktop Apps.
 func buildDesktopListsPane(
     _ input: DesktopListsPaneInput,
@@ -288,6 +324,32 @@ func buildDesktopListsPane(
         liveNotice = strings.text("settings.desktopApps.liveLater")
     } else {
         liveNotice = nil
+    }
+
+    // Matches `applyDaemonSettingsHandoff` in status-daemon-env-model.swift:
+    // the launcher replaces inherited `BROWX_DESKTOP_AX_TREE_APPS` only when
+    // the settings file has an explicit `axTreeApps` key (including `[]`) and
+    // the seal allows it; otherwise the inherited variable passes through verbatim.
+    var seenInheritedAxTree = Set<String>()
+    var inheritedAxTreeIds: [String] = []
+    for id in input.inheritedAxTree where isValidBundleId(id) && !isBuiltInPermabanned(id) {
+        if seenInheritedAxTree.insert(id.lowercased()).inserted {
+            inheritedAxTreeIds.append(id)
+        }
+    }
+    let inheritedAxTreeNotice: String?
+    if inheritedAxTreeIds.isEmpty {
+        inheritedAxTreeNotice = nil
+    } else if seal.allowsFileDesktopAllows && settings?.axTreeApps != nil {
+        inheritedAxTreeNotice = strings.text("settings.axTree.inherited.replaced")
+    } else {
+        let names = inheritedAxTreeIds.map { id in
+            settingsDesktopAppDisplayName(
+                bundleId: id, facts: input.appFacts[id.lowercased()], strings: strings)
+        }
+        inheritedAxTreeNotice = strings.text(
+            "settings.axTree.inherited.passedThrough",
+            ["apps": localizedSpokenList(names, locale: locale)])
     }
 
     let fileEntries: [DesktopAlwaysAllowEntry]
@@ -381,6 +443,57 @@ func buildDesktopListsPane(
         let isDefault = combinedAllowIds.count > 1
             && settings?.desktopApp.map { sameBundleId($0, id) } == true
         let canBeDefault = combinedAllowIds.count > 1 && !isDefault && fromFile && !isConflicted
+        let axTree = fromFile
+            && (settings?.axTreeApps?.contains(where: { sameBundleId($0, id) }) ?? false)
+        let axTreeToggle: DesktopAxTreeToggle?
+        if !fromFile {
+            axTreeToggle = nil
+        } else if axTree {
+            axTreeToggle = DesktopAxTreeToggle(
+                label: strings.text("settings.axTree.row.label"),
+                isOn: true,
+                action: .capabilitySetting(.setAxTreeApp(id, on: false)),
+                enabled: canWrite,
+                detail: strings.text("settings.axTree.row.onHint", ["appName": name]),
+                attention: false)
+        } else if !input.axTreeSwitchEnabled {
+            axTreeToggle = nil
+        } else if fileEntry?.teamId == nil {
+            axTreeToggle = DesktopAxTreeToggle(
+                label: strings.text("settings.axTree.row.label"),
+                isOn: false,
+                action: .capabilitySetting(.setAxTreeApp(id, on: true)),
+                enabled: false,
+                detail: strings.text("settings.desktopApps.refused.unsigned"),
+                attention: true)
+        } else {
+            let toggleEnabled: Bool
+            let detail: String?
+            let attention: Bool
+            switch input.helper {
+            case .notRunning, .unreachable:
+                toggleEnabled = false
+                detail = strings.text("settings.axTree.disabled.notRunning")
+                attention = true
+            case .reachable(let summary):
+                if summary.supportsAxTree {
+                    toggleEnabled = canWrite && !isConflicted
+                    detail = nil
+                    attention = false
+                } else {
+                    toggleEnabled = false
+                    detail = strings.text("settings.axTree.disabled.unsupported")
+                    attention = true
+                }
+            }
+            axTreeToggle = DesktopAxTreeToggle(
+                label: strings.text("settings.axTree.row.label"),
+                isOn: false,
+                action: .capabilitySetting(.setAxTreeApp(id, on: true)),
+                enabled: toggleEnabled,
+                detail: detail,
+                attention: attention)
+        }
         allAllowRows.append(DesktopListsAllowRow(
             bundleId: id,
             displayName: name,
@@ -403,7 +516,9 @@ func buildDesktopListsPane(
                     action: .capabilitySetting(.makeDefaultDesktopApp(id)),
                     enabled: canWrite)
                 : nil,
-            removeButton: removeBtn))
+            removeButton: removeBtn,
+            axTree: axTree,
+            axTreeToggle: axTreeToggle))
     }
 
     // Build Permaban rows (file + keychain mirror + env entries).
@@ -439,6 +554,7 @@ func buildDesktopListsPane(
     return DesktopListsPane(
         sealBanner: sealBanner,
         liveNotice: liveNotice,
+        inheritedAxTreeNotice: inheritedAxTreeNotice,
         allowTitle: strings.text("settings.desktopApps.allow.title"),
         allowSubtitle: strings.text("settings.desktopApps.allow.subtitle"),
         allowRuleText: strings.text("settings.desktopApps.allow.rule"),
@@ -543,13 +659,16 @@ func filterInstalledAppsForBanPicker(
 
 enum DesktopListsMutation: Equatable {
     case addAllow(InstalledAppCandidate)
-    case removeAllow(bundleId: String, facts: DesktopAppFacts?)
-    case revokeAllAllows
+    case removeAllow(bundleId: String, facts: DesktopAppFacts?, restartsService: Bool)
+    case revokeAllAllows(restartsService: Bool)
     case addBan(InstalledAppCandidate)
     case removeBan(bundleId: String, facts: DesktopAppFacts?)
     /// The service reads the default app only when it starts, so `restartsService` says
     /// whether saving restarts it.
     case makeDefault(bundleId: String, facts: DesktopAppFacts?, restartsService: Bool)
+    /// Per-app web accessibility tree switch (RFC 0020 §10). Turning on requires
+    /// owner authentication and a helper advertising `ax-tree`; turning off does not.
+    case setAxTree(bundleId: String, on: Bool, facts: DesktopAppFacts?, restartsService: Bool)
 }
 
 enum DesktopListsChangeRefusal: Error, Equatable {
@@ -563,6 +682,9 @@ enum DesktopListsChangeRefusal: Error, Equatable {
     case notListed
     case nothingToRevoke
     case tooManyEntries
+    case axTreeNotEnabled
+    case axTreeHelperNotRunning
+    case axTreeHelperUnsupported
     case encodeFailed(DaemonSettingsError)
 }
 
@@ -580,7 +702,9 @@ func desktopListsRefusalMessage(
     case .builtInBan: return strings.text("settings.desktopApps.refused.builtIn")
     case .tooManyEntries: return strings.text("settings.desktopApps.refused.full")
     case .fileUnusable: return strings.text("settings.desktopApps.refused.fileUnusable")
-    case .busy, .invalidBundleId, .notListed, .nothingToRevoke, .encodeFailed:
+    case .axTreeHelperNotRunning: return strings.text("settings.axTree.disabled.notRunning")
+    case .axTreeHelperUnsupported: return strings.text("settings.axTree.disabled.unsupported")
+    case .busy, .invalidBundleId, .notListed, .nothingToRevoke, .axTreeNotEnabled, .encodeFailed:
         return strings.text("settings.desktopApps.applyFailed")
     }
 }
@@ -605,6 +729,11 @@ struct PreparedDesktopListsChange: Equatable {
     /// The default app this change sets. The sealed writer keeps no other new default.
     var authorizedDesktopApp: String? = nil
     var restartsService: Bool = false
+    /// Explicitly authorized `axTreeApps` entries for `writeSealedDaemonSettings`.
+    var authorizedAxTreeApps: Set<String> = []
+    /// Optional non-dismissing "What this shares" link rendered on the confirmation alert.
+    var learnMoreTitle: String? = nil
+    var learnMoreURL: String? = nil
 }
 
 /// Canonical SHA-256 hex digest over a Settings > Desktop Apps change's
@@ -653,15 +782,39 @@ private func currentWritableSettings(
     }
 }
 
+/// True when removing `removedLower` alters a field the daemon reads only at
+/// process start (`desktopApp`, `axTreeApps`, or `desktop.axEnhancedApps`).
+private func removedAffectsRestartState(_ settings: DaemonSettings, removedLower: Set<String>) -> Bool {
+    if let def = settings.desktopApp, removedLower.contains(def.lowercased()) {
+        return true
+    }
+    if let tree = settings.axTreeApps, tree.contains(where: { removedLower.contains($0.lowercased()) }) {
+        return true
+    }
+    if case .stringList(let enhanced) = settings.settings["desktop.axEnhancedApps"],
+        enhanced.contains(where: { removedLower.contains($0.lowercased()) })
+    {
+        return true
+    }
+    return false
+}
+
 /// Remove references to `removedLower` from `desktopApp`, `axTreeApps`, and
 /// `desktop.axEnhancedApps` so the encoded settings file always remains valid.
-private func pruneDependentDesktopFields(_ settings: inout DaemonSettings, removedLower: Set<String>) {
+/// When `preserveEmptyAxTree` is true and an existing `axTreeApps` list becomes
+/// empty, writes `[]` so `applyDaemonSettingsHandoff` explicitly clears any
+/// inherited `BROWX_DESKTOP_AX_TREE_APPS`.
+private func pruneDependentDesktopFields(
+    _ settings: inout DaemonSettings,
+    removedLower: Set<String>,
+    preserveEmptyAxTree: Bool = false
+) {
     if let def = settings.desktopApp, removedLower.contains(def.lowercased()) {
         settings.desktopApp = nil
     }
     if let tree = settings.axTreeApps {
         let kept = tree.filter { !removedLower.contains($0.lowercased()) }
-        settings.axTreeApps = kept.isEmpty ? nil : kept
+        settings.axTreeApps = kept.isEmpty ? (preserveEmptyAxTree ? [] : nil) : kept
     }
     if case .stringList(let enhanced) = settings.settings["desktop.axEnhancedApps"] {
         let kept = enhanced.filter { !removedLower.contains($0.lowercased()) }
@@ -781,13 +934,16 @@ func prepareDesktopListsChange(
             authenticationReason: strings.text("settings.desktopApps.authReason.allowAdd", ["appName": name]),
             warns: highReach != nil || conflicted))
 
-    case .removeAllow(let bundleId, let facts):
+    case .removeAllow(let bundleId, let facts, let restartsService):
         guard currentAllows.contains(where: { sameBundleId($0.id, bundleId) }) else {
             return .failure(.notListed)
         }
+        let removedLower: Set<String> = [bundleId.lowercased()]
+        let shouldRestart = restartsService && removedAffectsRestartState(migrated, removedLower: removedLower)
         var next = migrated
         next.desktopAlwaysAllow = currentAllows.filter { !sameBundleId($0.id, bundleId) }
-        pruneDependentDesktopFields(&next, removedLower: [bundleId.lowercased()])
+        pruneDependentDesktopFields(
+            &next, removedLower: removedLower, preserveEmptyAxTree: !input.inheritedAxTree.isEmpty)
         if case .failure(let err) = encodeDaemonSettings(next) {
             return .failure(.encodeFailed(err))
         }
@@ -795,6 +951,9 @@ func prepareDesktopListsChange(
         var paragraphs = [strings.text("settings.desktopApps.allow.remove.body", ["appName": name])]
         if envAllowsLower.contains(bundleId.lowercased()) {
             paragraphs.append(strings.text("settings.desktopApps.allow.remove.envStillActive", ["appName": name]))
+        }
+        if shouldRestart {
+            paragraphs.append(strings.text("settings-write.sheet.restart-running"))
         }
         let sheet = CapabilityConfirmation(
             title: strings.text("settings.desktopApps.allow.remove.title", ["appName": name]),
@@ -810,24 +969,31 @@ func prepareDesktopListsChange(
             allowHighReach: false,
             needsOwnerAuthentication: false,
             authenticationReason: nil,
-            warns: false))
+            warns: false,
+            restartsService: shouldRestart))
 
-    case .revokeAllAllows:
+    case .revokeAllAllows(let restartsService):
         guard !currentAllows.isEmpty else { return .failure(.nothingToRevoke) }
         let count = currentAllows.count
         var next = migrated
         let removedLower = Set(currentAllows.map { $0.id.lowercased() })
+        let shouldRestart = restartsService && removedAffectsRestartState(migrated, removedLower: removedLower)
         next.desktopAlwaysAllow = []
-        pruneDependentDesktopFields(&next, removedLower: removedLower)
+        pruneDependentDesktopFields(
+            &next, removedLower: removedLower, preserveEmptyAxTree: !input.inheritedAxTree.isEmpty)
         if case .failure(let err) = encodeDaemonSettings(next) {
             return .failure(.encodeFailed(err))
         }
         let bodyKey = count == 1
             ? "settings.desktopApps.allow.revokeAll.body.one"
             : "settings.desktopApps.allow.revokeAll.body.other"
+        var paragraphs = [strings.text(bodyKey, ["count": String(count)])]
+        if shouldRestart {
+            paragraphs.append(strings.text("settings-write.sheet.restart-running"))
+        }
         let sheet = CapabilityConfirmation(
             title: strings.text("settings.desktopApps.allow.revokeAll.title"),
-            paragraphs: [strings.text(bodyKey, ["count": String(count)])],
+            paragraphs: paragraphs,
             confirmLabel: strings.text("settings.desktopApps.allow.revokeAll.confirm"),
             cancelLabel: strings.text("settings.desktopApps.allow.revokeAll.cancel"))
         return .success(PreparedDesktopListsChange(
@@ -840,7 +1006,8 @@ func prepareDesktopListsChange(
             allowHighReach: false,
             needsOwnerAuthentication: false,
             authenticationReason: nil,
-            warns: false))
+            warns: false,
+            restartsService: shouldRestart))
 
     case .addBan(let app):
         guard isValidBundleId(app.bundleId) else { return .failure(.invalidBundleId) }
@@ -948,6 +1115,117 @@ func prepareDesktopListsChange(
             warns: false,
             authorizedDesktopApp: listed,
             restartsService: restartsService))
+
+    case .setAxTree(let bundleId, let on, let facts, let restartsService):
+        guard current.map({
+            verifyDesktopListsSeal(settings: $0, keychain: input.keychain).allowsFileDesktopAllows
+        }) ?? true else {
+            return .failure(.fileUnusable)
+        }
+        guard let listedEntry = currentAllows.first(where: { sameBundleId($0.id, bundleId) }) else {
+            return .failure(.notListed)
+        }
+        let listed = listedEntry.id
+        let existingTree = migrated.axTreeApps ?? []
+        let name = settingsDesktopAppDisplayName(bundleId: listed, facts: facts, strings: strings)
+        var next = migrated
+        if on {
+            guard input.axTreeSwitchEnabled else {
+                return .failure(.axTreeNotEnabled)
+            }
+            guard let expectedTeam = listedEntry.teamId else {
+                return .failure(.unsignedNotAllowed)
+            }
+            guard !effectiveBansLower.contains(listed.lowercased()) else {
+                return .failure(.notListed)
+            }
+            switch input.helper {
+            case .notRunning, .unreachable:
+                return .failure(.axTreeHelperNotRunning)
+            case .reachable(let summary):
+                guard summary.supportsAxTree else {
+                    return .failure(.axTreeHelperUnsupported)
+                }
+            }
+            guard !existingTree.contains(where: { sameBundleId($0, listed) }) else {
+                return .failure(.duplicate)
+            }
+            next.axTreeApps = existingTree + [listed]
+            if case .failure(let err) = encodeDaemonSettings(next) {
+                return .failure(.encodeFailed(err))
+            }
+            let sheet = CapabilityConfirmation(
+                title: strings.text("settings.axTree.sheet.title", ["appName": name]),
+                paragraphs: [
+                    strings.text("settings.axTree.sheet.reach", ["appName": name]),
+                    strings.text("settings.axTree.sheet.caveat", ["appName": name]),
+                    strings.text("settings.axTree.sheet.passwordNote", ["appName": name]),
+                    strings.text("settings.capability.authNote"),
+                    restartsService
+                        ? strings.text("settings.desktopApps.default.restart")
+                        : strings.text("settings-write.sheet.restart-stopped"),
+                ],
+                confirmLabel: restartsService
+                    ? strings.text("settings.capability.button.turnOnRestart")
+                    : strings.text("settings.axTree.button.turnOn"),
+                cancelLabel: strings.text("settings.capability.button.cancel"))
+            return .success(PreparedDesktopListsChange(
+                confirmation: sheet,
+                nextSettings: next,
+                expected: expected,
+                authorizedAllowIds: [],
+                changeDigest: desktopListsChangeDigest(
+                    operation: "axTreeOn",
+                    targetIds: [listed],
+                    expectedTeams: [listed: expectedTeam]),
+                allowHighReach: false,
+                needsOwnerAuthentication: true,
+                authenticationReason: strings.text("settings.axTree.authReason", ["appName": name]),
+                warns: true,
+                restartsService: restartsService,
+                authorizedAxTreeApps: [listed],
+                learnMoreTitle: strings.text("settings.axTree.sheet.learnMore"),
+                learnMoreURL: axTreeThreatModelURLString))
+        } else {
+            guard existingTree.contains(where: { sameBundleId($0, listed) }) else {
+                return .failure(.notListed)
+            }
+            let remaining = existingTree.filter { !sameBundleId($0, listed) }
+            next.axTreeApps = remaining.isEmpty ? (input.inheritedAxTree.isEmpty ? nil : []) : remaining
+            if case .stringList(let enhanced) = next.settings["desktop.axEnhancedApps"] {
+                let kept = enhanced.filter { !sameBundleId($0, listed) }
+                if kept.isEmpty {
+                    next.settings.removeValue(forKey: "desktop.axEnhancedApps")
+                } else {
+                    next.settings["desktop.axEnhancedApps"] = .stringList(kept)
+                }
+            }
+            if case .failure(let err) = encodeDaemonSettings(next) {
+                return .failure(.encodeFailed(err))
+            }
+            let sheet = CapabilityConfirmation(
+                title: strings.text("settings.axTree.sheet.offTitle", ["appName": name]),
+                paragraphs: [
+                    restartsService
+                        ? strings.text("settings.desktopApps.default.restart")
+                        : strings.text("settings-write.sheet.restart-stopped"),
+                ],
+                confirmLabel: restartsService
+                    ? strings.text("settings.capability.button.turnOffRestart")
+                    : strings.text("settings.axTree.button.turnOff"),
+                cancelLabel: strings.text("settings.capability.button.cancel"))
+            return .success(PreparedDesktopListsChange(
+                confirmation: sheet,
+                nextSettings: next,
+                expected: expected,
+                authorizedAllowIds: [],
+                changeDigest: desktopListsChangeDigest(operation: "axTreeOff", targetIds: [listed]),
+                allowHighReach: false,
+                needsOwnerAuthentication: false,
+                authenticationReason: nil,
+                warns: false,
+                restartsService: restartsService))
+        }
     }
 }
 

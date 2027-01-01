@@ -204,7 +204,7 @@ public sealed partial class HealthPane : UserControl
             SettingsPaneHelpers.SetFeedback(
                 FeedbackText,
                 ok
-                    ? LocalizedAppStrings.Render(_strings, "tray.row.detail.running")
+                    ? LocalizedAppStrings.Render(_strings, "tray.status.running")
                     : LocalizedAppStrings.Render(_strings, "tray.feedback.service-start-failed"),
                 isWarningOrError: !ok);
             ReloadRequested?.Invoke();

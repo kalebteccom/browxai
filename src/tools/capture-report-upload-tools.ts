@@ -1,6 +1,12 @@
 import { withDeadline } from "../util/deadline.js";
+import { assertWriteStaysInside } from "../util/workspace.js";
 import { uploadFile } from "../page/upload.js";
-import { DROP_FILES_MAX_FILES, dropFiles, type DropFileInput } from "../page/drop-files.js";
+import {
+  DROP_FILES_MAX_BYTES,
+  DROP_FILES_MAX_FILES,
+  dropFiles,
+  type DropFileInput,
+} from "../page/drop-files.js";
 import { readCapturedBytes } from "../page/downloads.js";
 import { REF_OR_SELECTOR, SESSION_ARG } from "./schemas.js";
 import { jsonResult, jsonResultWithEstimate, errorResult, jsonToolResult } from "./json-result.js";
@@ -55,6 +61,15 @@ export function registerCaptureReportUploadTools(host: ToolHost): void {
           return jsonResult({
             ok: false,
             error: "upload_file: target must be a ref/selector for the file input, not coords",
+          });
+        }
+        if (
+          args.content !== undefined &&
+          Buffer.byteLength(args.content, "base64") > DROP_FILES_MAX_BYTES
+        ) {
+          return jsonResult({
+            ok: false,
+            error: `upload_file: \`content\` exceeds the ${DROP_FILES_MAX_BYTES}-byte decoded size limit`,
           });
         }
         const r = await withDeadline(
@@ -175,7 +190,9 @@ export function registerCaptureReportUploadTools(host: ToolHost): void {
           // by construction (see SessionEntry factory + page/downloads.ts).
           const { unlinkSync } = await import("node:fs");
           for (const d of e.downloads.list()) {
+            if (!d.path) continue;
             try {
+              assertWriteStaysInside(workspace.root, d.path, "downloads_capture");
               unlinkSync(d.path);
             } catch {
               /* best-effort */

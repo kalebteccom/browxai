@@ -77,13 +77,16 @@ export function resolveNavigateTimeout(
   return clampTimeout(requested, fallback);
 }
 
+/** Signed 32-bit int ceiling for Node's `setTimeout` (higher values overflow to 1 ms). */
+const MAX_TIMER_MS = 0x7fff_ffff;
+
 /**
  * Race `p` against `ms`. Rejects with `DeadlineError` on expiry. The timer is
  * always cleared (no leaked handles) whichever side wins.
  */
 export function withDeadline<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   const safeMs = Number.isFinite(ms)
-    ? Math.max(0, ms)
+    ? Math.min(Math.max(0, ms), MAX_TIMER_MS)
     : ms === Number.POSITIVE_INFINITY
       ? MAX_ACTION_TIMEOUT_MS
       : DEFAULT_ACTION_TIMEOUT_MS;

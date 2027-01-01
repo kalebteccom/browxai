@@ -14,9 +14,16 @@ import { registerTransport } from "./transport-registry.js";
 import { docsUrl } from "../util/docs-links.js";
 import type { BrowxaiContentItem } from "./types.js";
 
+const isArray = (v: unknown): boolean => Array.isArray(v);
+
 /** The message of an error result: its text items, joined. */
 function errorText(content: ReadonlyArray<BrowxaiContentItem>): string {
-  return content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n");
+  if (!isArray(content)) return "";
+  return content
+    .flatMap((item) =>
+      item && item.type === "text" && typeof item.text === "string" ? [item.text] : [],
+    )
+    .join("\n");
 }
 
 /**
@@ -29,6 +36,7 @@ export async function openInProcessTransport(opts: StartOptions = {}): Promise<S
   const server = await createServer(opts);
   const { handlers, wireHandlers } = server;
   let closed = false;
+  let closePromise: Promise<void> | undefined;
 
   const dispatch = async (toolName: string, args: Record<string, unknown>): Promise<unknown> => {
     if (closed)
@@ -50,17 +58,20 @@ export async function openInProcessTransport(opts: StartOptions = {}): Promise<S
           `Check the name against ${docsUrl.toolReference}. If it is listed there, this SDK build is older than the server's tool list.`,
       );
     }
-    const result: { content: BrowxaiContentItem[]; isError?: boolean } = await fn(args);
+    const result = (await fn(args)) as
+      { content?: BrowxaiContentItem[]; isError?: boolean } | null | undefined;
     // The wire entry turns a throw into an error result. Only that path sets
     // `isError`, so it is turned back into the rejection callers had before.
-    if (result.isError === true) throw new Error(errorText(result.content));
-    return unwrapResult(result.content);
+    if (result?.isError === true) throw new Error(errorText(result.content ?? []));
+    return unwrapResult(result?.content ?? []);
   };
 
-  const close = async (): Promise<void> => {
-    if (closed) return;
+  const close = (): Promise<void> => {
     closed = true;
-    await server.shutdown().catch(() => undefined);
+    closePromise ??= (async () => {
+      await server.shutdown().catch(() => undefined);
+    })();
+    return closePromise;
   };
 
   return { dispatch, close };

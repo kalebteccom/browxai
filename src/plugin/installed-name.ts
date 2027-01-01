@@ -5,12 +5,15 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import { isValidNpmPackageName } from "../util/npm-package-name.js";
+import { isSameOrWithinPath } from "../util/win32-fs.js";
 import type { LockFile } from "./lock-store.js";
 import type { PluginPaths } from "./resolver.js";
 
-const PACKAGE_NAME = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i;
-
 export type Dependencies = Readonly<Record<string, unknown>>;
+
+const isSafePackageName = (name: string): boolean =>
+  isValidNpmPackageName(name) && !name.startsWith("-");
 
 /** A bare path (`./x`, `../x`, an absolute path) as the spec to install. A
  *  directory, or a path that does not exist, becomes a `file:` spec. An existing
@@ -23,18 +26,31 @@ export function localPathSpec(spec: string, cwd?: string): string {
 
 /** `dependencies` of the install dir's package.json, empty when there is none. */
 export function installDirDependencies(paths: PluginPaths): Dependencies {
+  const empty = Object.create(null) as Record<string, unknown>;
   try {
-    const parsed = JSON.parse(readFileSync(join(paths.installDir, "package.json"), "utf8")) as {
-      dependencies?: Dependencies;
-    } | null;
-    return parsed?.dependencies ?? {};
+    const parsed = JSON.parse(
+      readFileSync(join(paths.installDir, "package.json"), "utf8"),
+    ) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return empty;
+    const deps = (parsed as { dependencies?: unknown }).dependencies;
+    if (!deps || typeof deps !== "object" || Array.isArray(deps)) return empty;
+    const out = Object.create(null) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(deps)) {
+      if (k === "__proto__") continue;
+      out[k] = v;
+    }
+    return out;
   } catch {
-    return {};
+    return empty;
   }
 }
 
 function isInstalled(paths: PluginPaths, name: string): boolean {
-  return PACKAGE_NAME.test(name) && existsSync(join(paths.nodeModulesDir, name, "package.json"));
+  if (!isSafePackageName(name)) return false;
+  const modulesRoot = resolve(paths.nodeModulesDir);
+  const pkgRoot = resolve(modulesRoot, name);
+  if (pkgRoot === modulesRoot || !isSameOrWithinPath(pkgRoot, modulesRoot)) return false;
+  return existsSync(join(pkgRoot, "package.json"));
 }
 
 /**
@@ -54,7 +70,9 @@ export function installedPackageName(
 ): string | null {
   const { spec, nameInSpec, before, lock } = opts;
   const after = installDirDependencies(paths);
-  const changed = Object.keys(after).filter((k) => after[k] !== before[k]);
+  const changed = Object.keys(after).filter(
+    (k) => isSafePackageName(k) && (!Object.hasOwn(before, k) || after[k] !== before[k]),
+  );
   let found: string | undefined;
   if (changed.length > 0) {
     found =
@@ -63,8 +81,13 @@ export function installedPackageName(
         : changed.find((k) => k === nameInSpec || after[k] === spec);
   } else {
     found =
-      Object.keys(after).find((k) => after[k] === spec) ??
-      Object.keys(after).find((k) => lock.entries[k]?.source === spec) ??
+      Object.keys(after).find((k) => isSafePackageName(k) && after[k] === spec) ??
+      Object.keys(after).find(
+        (k) =>
+          isSafePackageName(k) &&
+          Object.hasOwn(lock.entries, k) &&
+          lock.entries[k]?.source === spec,
+      ) ??
       nameInSpec;
   }
   return found !== undefined && isInstalled(paths, found) ? found : null;

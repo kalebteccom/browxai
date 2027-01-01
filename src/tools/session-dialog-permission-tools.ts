@@ -1,4 +1,4 @@
-import { statSync, type Stats } from "node:fs";
+import { lstatSync, type Stats } from "node:fs";
 import { basename as pathBasename } from "node:path";
 
 import { readBoundedRegularFile } from "../util/bounded-file-read.js";
@@ -32,22 +32,24 @@ import type {
 } from "./host.js";
 import { requirePlaywright } from "../engine/index.js";
 
-/** Validate a single `fs_picker_respond` entry and read its disk bytes when
- *  `api === "showOpenFilePicker"` and `path` is supplied. Enforces regular-file
- *  type + per-file and cumulative byte caps before reading. */
-function readOpenPickerPath(
-  workspaceRoot: string,
+/** Stat and validate type/size bounds for a `showOpenFilePicker` disk entry. */
+function statOpenPickerFile(
   f: FsPickerFile,
+  resolved: string,
   remainingBytes: number,
   maxBytes: number,
-): { file: FsPickerFile; bytes: number } {
-  const resolved = resolveWorkspaceFsPath(workspaceRoot, f.path!);
+): Stats {
   let st: Stats;
   try {
-    st = statSync(resolved);
+    st = lstatSync(resolved);
   } catch (err) {
     throw new Error(
       `fs_picker_respond: failed to read \`path\` ${JSON.stringify(f.path)}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (st.isSymbolicLink()) {
+    throw new Error(
+      `fs_picker_respond: failed to read \`path\` ${JSON.stringify(f.path)}: refusing to read "${resolved}": it is a symbolic link`,
     );
   }
   if (!st.isFile()) {
@@ -60,6 +62,53 @@ function readOpenPickerPath(
   }
   if (st.size > remainingBytes) {
     throw new Error(`fs_picker_respond: total files size exceeds the ${maxBytes}-byte limit`);
+  }
+  return st;
+}
+
+/** Verify a trailing `showOpenFilePicker` entry is still a 0-byte regular file
+ *  when previous entries consumed the full byte budget. */
+function readZeroBytePickerFile(
+  f: FsPickerFile,
+  resolved: string,
+  maxBytes: number,
+): { file: FsPickerFile; bytes: number } {
+  // Previous entries consumed the byte budget; verify a 0-byte regular file
+  // without passing maxBytes: 0 to readBoundedRegularFile (positive integer).
+  const totalLimitErr = () =>
+    new Error(`fs_picker_respond: total files size exceeds the ${maxBytes}-byte limit`);
+  const probe = readBoundedRegularFile(resolved, {
+    maxBytes: 1,
+    tool: "fs_picker_respond",
+    noFollow: true,
+    onTooLarge: totalLimitErr,
+  });
+  if (probe.length > 0) {
+    throw totalLimitErr();
+  }
+  return {
+    file: {
+      ...f,
+      contents: "",
+      name: f.name ?? pathBasename(resolved),
+    },
+    bytes: 0,
+  };
+}
+
+/** Validate a single `fs_picker_respond` entry and read its disk bytes when
+ *  `api === "showOpenFilePicker"` and `path` is supplied. Enforces regular-file
+ *  type + per-file and cumulative byte caps before reading. */
+function readOpenPickerPath(
+  workspaceRoot: string,
+  f: FsPickerFile,
+  remainingBytes: number,
+  maxBytes: number,
+): { file: FsPickerFile; bytes: number } {
+  const resolved = resolveWorkspaceFsPath(workspaceRoot, f.path!);
+  statOpenPickerFile(f, resolved, remainingBytes, maxBytes);
+  if (remainingBytes <= 0) {
+    return readZeroBytePickerFile(f, resolved, maxBytes);
   }
   let bytes: Buffer;
   try {
@@ -109,6 +158,40 @@ function validateFsPickerEntries(workspaceRoot: string, files: FsPickerFile[]): 
   }
 }
 
+/** Validate per-file and cumulative raw base64 + decoded sizes for an inline
+ *  `fs_picker_respond` entry. */
+function measureInlinePickerContents(
+  contents: unknown,
+  totalBytes: number,
+  totalRawLen: number,
+  maxBytes: number,
+  maxTotalRawLen: number,
+): { bytes: number; rawLen: number } {
+  if (typeof contents !== "string") {
+    throw new Error("fs_picker_respond: inline `contents` must be a base64 string");
+  }
+  // Reject excessively padded non-base64 input before Buffer.byteLength ignores it.
+  const maxRawLen = Math.max(maxBytes * 2 + 16, 1024);
+  if (contents.length > maxRawLen) {
+    throw new Error(
+      `fs_picker_respond: inline \`contents\` exceeds the ${maxBytes}-byte per-file limit`,
+    );
+  }
+  if (totalRawLen + contents.length > maxTotalRawLen) {
+    throw new Error(`fs_picker_respond: total files size exceeds the ${maxBytes}-byte limit`);
+  }
+  const size = Buffer.byteLength(contents, "base64");
+  if (size > maxBytes) {
+    throw new Error(
+      `fs_picker_respond: inline \`contents\` (${size} bytes) exceeds the ${maxBytes}-byte per-file limit`,
+    );
+  }
+  if (totalBytes + size > maxBytes) {
+    throw new Error(`fs_picker_respond: total files size exceeds the ${maxBytes}-byte limit`);
+  }
+  return { bytes: size, rawLen: contents.length };
+}
+
 /** Validate and prepare `fs_picker_respond` file entries. Skips `readFileSync`
  *  for `showSaveFilePicker` (write target) and `showDirectoryPicker` (only
  *  basename is exposed as `.name`). Exported for unit tests. */
@@ -120,19 +203,20 @@ export function prepareFsPickerRespondFiles(
 ): FsPickerFile[] {
   validateFsPickerEntries(workspaceRoot, files);
   const prepared: FsPickerFile[] = [];
+  const maxTotalRawLen = Math.max(maxBytes * 2 + files.length * 16, 1024);
   let totalBytes = 0;
+  let totalRawLen = 0;
   for (const f of files) {
     if (f.contents !== undefined) {
-      const size = Buffer.byteLength(f.contents, "base64");
-      if (size > maxBytes) {
-        throw new Error(
-          `fs_picker_respond: inline \`contents\` (${size} bytes) exceeds the ${maxBytes}-byte per-file limit`,
-        );
-      }
-      if (totalBytes + size > maxBytes) {
-        throw new Error(`fs_picker_respond: total files size exceeds the ${maxBytes}-byte limit`);
-      }
-      totalBytes += size;
+      const measured = measureInlinePickerContents(
+        f.contents,
+        totalBytes,
+        totalRawLen,
+        maxBytes,
+        maxTotalRawLen,
+      );
+      totalBytes += measured.bytes;
+      totalRawLen += measured.rawLen;
       prepared.push(f);
       continue;
     }
@@ -192,13 +276,13 @@ export function registerSessionDialogPermissionTools(
       if (g) return g;
       const e = await entryFor(args.session);
       try {
-        const next: DialogPolicy =
-          args.mode === "accept-prompt-with"
-            ? { mode: "accept-prompt-with", text: args.text ?? "" }
-            : { mode: args.mode };
-        if (next.mode === "accept-prompt-with" && args.text === undefined) {
+        if (args.mode === "accept-prompt-with" && typeof args.text !== "string") {
           throw new Error('set_dialog_policy: mode "accept-prompt-with" requires `text`');
         }
+        const next: DialogPolicy =
+          args.mode === "accept-prompt-with"
+            ? { mode: "accept-prompt-with", text: args.text }
+            : { mode: args.mode };
         const resolved = e.dialog.set(next);
         const tokensEstimate = estimateTokens(JSON.stringify(resolved));
         return jsonResult({ ok: true, session: e.id, policy: resolved, tokensEstimate });
@@ -248,14 +332,15 @@ export function registerSessionDialogPermissionTools(
           SUPPORTED_PERMISSIONS,
         );
         if (refused) return refused;
+        // Resolve the Playwright context before mutating policy state so a
+        // non-Playwright or closed session never leaves an ok:false call with
+        // modified state.
+        const pwContext = e.mode !== "attached" ? requirePlaywright(e.session).context : null;
         const resolved = e.permission.set(next);
         // Re-apply the CDP baseline on owned sessions only so attached
         // sessions keep unrelated browser tabs' existing permissions.
-        if (e.mode !== "attached") {
-          await applyPermissionCdpBaseline(
-            requirePlaywright(e.session).context,
-            e.permission,
-          ).catch(() => undefined);
+        if (pwContext) {
+          await applyPermissionCdpBaseline(pwContext, e.permission).catch(() => undefined);
         }
         const warnings: string[] = [];
         if (e.mode === "attached") warnings.push(BYOB_PERMISSION_WARNING);

@@ -278,6 +278,27 @@ public sealed class SettingsHostBridge : ISettingsHostBridge
             ?? new DaemonSettings { Version = DaemonSettings.VersionV2 };
         var sealVerification = readOutcome?.SealVerification ?? DesktopSealVerification.NoAllowsToSeal;
         var health = readOutcome?.SealStoreHealth ?? SealStoreHealthState.MissingOrUnreadableFailClosed;
+        // Reconcile clean first-run missing-store TPM 2.0 installs where ReadSettingsWithSealAsync
+        // classified the missing store without the status probe (mirrors DaemonSettingsWriter.ClassifySealStoreHealth).
+        if (health == SealStoreHealthState.MissingOrUnreadableFailClosed
+            && readOutcome is { Ok: true, StoreGeneration: null, SealKeyStrength: null, ErrorCode: null }
+            && readOutcome.SealVerification.Kind == DesktopSealVerificationKind.NoAllowsToSeal
+            && readOutcome.UnverifiedPermaban.Count == 0
+            && sealStatus is { Ok: true, StorePresent: false, MirrorPresent: false })
+        {
+            if (sealStatus.TpmAuthKeysPresent)
+            {
+                health = SealStoreHealthState.DeleteBothFailClosed;
+            }
+            else if (sealStatus.TpmAvailable && sealStatus.Strength == SealKeyStrength.CngKsp)
+            {
+                health = SealStoreHealthState.HealthyCngKsp;
+            }
+            else if (sealStatus.Strength == SealKeyStrength.DpapiFallback)
+            {
+                health = SealStoreHealthState.DpapiFallbackDegraded;
+            }
+        }
         var strength = sealStatus?.Strength ?? readOutcome?.SealKeyStrength ?? effective?.SettingsFile.SealKeyStrength;
         var aclPosture = sealStatus?.KeyAclPosture ?? effective?.SettingsFile.SealKeyAclPosture;
 

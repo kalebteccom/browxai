@@ -13,7 +13,11 @@ use std::process::ExitCode;
 #[cfg(unix)]
 use browxai_desktop_core::{dispatch_line, DesktopBackend};
 #[cfg(unix)]
-use browxai_desktop_protocol::MAX_FRAME_BYTES;
+use browxai_desktop_protocol::MAX_REQUEST_BYTES;
+
+#[cfg(unix)]
+#[allow(dead_code)]
+const MAX_RETAINED_BUF_BYTES: usize = 64 * 1024;
 
 fn usage() -> &'static str {
     "Usage: browxai-desktop-helper [--socket <path> | pipe-connect --pipe <path> [--expected-pid <pid>] [--expected-start-time <u64>] | pipe-listen --pipe <path> --daemon-pid <pid> [--endpoint-file <path>] [--started-at <iso>] [--daemon-accept-timeout-ms <ms>] | pipe-read-endpoint [--path <path>] | seal-read | seal-write | seal-rotate | seal-status | seal-reset-family | --version | --help]\n"
@@ -21,11 +25,12 @@ fn usage() -> &'static str {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    // `args` skips argv[0], so `args.first()` is `std::env::args().nth(1)`.
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
         print!("{}", usage());
         return ExitCode::SUCCESS;
     }
-    if args.iter().any(|a| a == "--version" || a == "-v") {
+    if matches!(args.first().map(String::as_str), Some("--version" | "-v")) {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
@@ -43,8 +48,12 @@ fn main() -> ExitCode {
     }
 
     let socket_path = match parse_flag_value(&args, "--socket") {
-        Some(p) => p,
-        None => {
+        Ok(Some(p)) => p,
+        Err(msg) => {
+            eprintln!("browxai-desktop-helper: {msg}");
+            return ExitCode::from(2);
+        }
+        Ok(None) => {
             #[cfg(target_os = "windows")]
             {
                 let derived = (|| -> Result<String, String> {
@@ -85,18 +94,30 @@ fn main() -> ExitCode {
     }
 }
 
-fn parse_flag_value(args: &[String], flag: &str) -> Option<String> {
+fn parse_flag_value(args: &[String], flag: &str) -> Result<Option<String>, String> {
     let prefix = format!("{flag}=");
+    let mut found: Option<String> = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        if arg == flag {
-            return iter.next().cloned();
-        }
-        if let Some(rest) = arg.strip_prefix(&prefix) {
-            return Some(rest.to_string());
+        let value = if arg == flag {
+            let Some(val) = iter.next() else {
+                return Err(format!("flag {flag} requires a value."));
+            };
+            Some(val.clone())
+        } else {
+            arg.strip_prefix(&prefix).map(str::to_string)
+        };
+        if let Some(val) = value {
+            if val.is_empty() {
+                return Err(format!("flag {flag} requires a non-empty value."));
+            }
+            if found.is_some() {
+                return Err(format!("flag {flag} must not be specified more than once."));
+            }
+            found = Some(val);
         }
     }
-    None
+    Ok(found)
 }
 
 #[cfg(target_os = "windows")]
@@ -105,24 +126,35 @@ fn run_pipe_subcommand(sub: &str, args: &[String]) -> ExitCode {
 
     let res = match sub {
         "pipe-connect" => {
-            let Some(pipe) = parse_flag_value(args, "--pipe") else {
-                eprintln!("browxai-desktop-helper: pipe-connect requires --pipe <path>.");
-                return ExitCode::from(2);
+            let pipe = match parse_flag_value(args, "--pipe") {
+                Ok(Some(pipe)) => pipe,
+                Ok(None) => {
+                    eprintln!("browxai-desktop-helper: pipe-connect requires --pipe <path>.");
+                    return ExitCode::from(2);
+                }
+                Err(msg) => {
+                    eprintln!("browxai-desktop-helper: {msg}");
+                    return ExitCode::from(2);
+                }
             };
             let expected_pid = match parse_flag_value(args, "--expected-pid") {
-                Some(raw) => {
-                    match raw.parse::<u32>() {
-                        Ok(pid) if pid > 0 => Some(pid),
-                        _ => {
-                            eprintln!("browxai-desktop-helper: --expected-pid must be a positive integer.");
-                            return ExitCode::from(2);
-                        }
+                Ok(Some(raw)) => match raw.parse::<u32>() {
+                    Ok(pid) if pid > 0 => Some(pid),
+                    _ => {
+                        eprintln!(
+                            "browxai-desktop-helper: --expected-pid must be a positive integer."
+                        );
+                        return ExitCode::from(2);
                     }
+                },
+                Ok(None) => None,
+                Err(msg) => {
+                    eprintln!("browxai-desktop-helper: {msg}");
+                    return ExitCode::from(2);
                 }
-                None => None,
             };
             let expected_start_time = match parse_flag_value(args, "--expected-start-time") {
-                Some(raw) => match raw.parse::<u64>() {
+                Ok(Some(raw)) => match raw.parse::<u64>() {
                     Ok(t) if t > 0 => Some(t),
                     _ => {
                         eprintln!(
@@ -131,7 +163,11 @@ fn run_pipe_subcommand(sub: &str, args: &[String]) -> ExitCode {
                         return ExitCode::from(2);
                     }
                 },
-                None => None,
+                Ok(None) => None,
+                Err(msg) => {
+                    eprintln!("browxai-desktop-helper: {msg}");
+                    return ExitCode::from(2);
+                }
             };
             browxai_desktop_backend_windows::pipe::client::relay_verified_pipe_stdio(
                 &pipe,
@@ -140,23 +176,51 @@ fn run_pipe_subcommand(sub: &str, args: &[String]) -> ExitCode {
             )
         }
         "pipe-listen" => {
-            let Some(pipe) = parse_flag_value(args, "--pipe") else {
-                eprintln!("browxai-desktop-helper: pipe-listen requires --pipe <path>.");
-                return ExitCode::from(2);
+            let pipe = match parse_flag_value(args, "--pipe") {
+                Ok(Some(pipe)) => pipe,
+                Ok(None) => {
+                    eprintln!("browxai-desktop-helper: pipe-listen requires --pipe <path>.");
+                    return ExitCode::from(2);
+                }
+                Err(msg) => {
+                    eprintln!("browxai-desktop-helper: {msg}");
+                    return ExitCode::from(2);
+                }
             };
-            let Some(pid_raw) = parse_flag_value(args, "--daemon-pid") else {
-                eprintln!("browxai-desktop-helper: pipe-listen requires --daemon-pid <pid>.");
-                return ExitCode::from(2);
+            let pid_raw = match parse_flag_value(args, "--daemon-pid") {
+                Ok(Some(pid_raw)) => pid_raw,
+                Ok(None) => {
+                    eprintln!("browxai-desktop-helper: pipe-listen requires --daemon-pid <pid>.");
+                    return ExitCode::from(2);
+                }
+                Err(msg) => {
+                    eprintln!("browxai-desktop-helper: {msg}");
+                    return ExitCode::from(2);
+                }
             };
-            let Ok(daemon_pid) = pid_raw.parse::<u32>() else {
-                eprintln!("browxai-desktop-helper: --daemon-pid must be a positive integer.");
-                return ExitCode::from(2);
+            let daemon_pid = match pid_raw.parse::<u32>() {
+                Ok(pid) if pid > 0 => pid,
+                _ => {
+                    eprintln!("browxai-desktop-helper: --daemon-pid must be a positive integer.");
+                    return ExitCode::from(2);
+                }
             };
-            let endpoint_path = parse_flag_value(args, "--endpoint-file").map(PathBuf::from);
-            let started_at = parse_flag_value(args, "--started-at")
-                .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string());
+            let endpoint_path = match parse_flag_value(args, "--endpoint-file") {
+                Ok(p) => p.map(PathBuf::from),
+                Err(msg) => {
+                    eprintln!("browxai-desktop-helper: {msg}");
+                    return ExitCode::from(2);
+                }
+            };
+            let started_at = match parse_flag_value(args, "--started-at") {
+                Ok(v) => v.unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string()),
+                Err(msg) => {
+                    eprintln!("browxai-desktop-helper: {msg}");
+                    return ExitCode::from(2);
+                }
+            };
             let accept_timeout_ms = match parse_flag_value(args, "--daemon-accept-timeout-ms") {
-                Some(raw) => match raw.parse::<u32>() {
+                Ok(Some(raw)) => match raw.parse::<u32>() {
                     Ok(ms) if (50..=60_000).contains(&ms) => ms,
                     _ => {
                         eprintln!(
@@ -165,8 +229,12 @@ fn run_pipe_subcommand(sub: &str, args: &[String]) -> ExitCode {
                         return ExitCode::from(2);
                     }
                 },
-                None => {
+                Ok(None) => {
                     browxai_desktop_backend_windows::pipe_listener::win32_listener::DEFAULT_DAEMON_ACCEPT_TIMEOUT_MS
+                }
+                Err(msg) => {
+                    eprintln!("browxai-desktop-helper: {msg}");
+                    return ExitCode::from(2);
                 }
             };
             browxai_desktop_backend_windows::pipe_listener::win32_listener::serve_hardened_daemon_pipe_with_timeout(
@@ -177,26 +245,35 @@ fn run_pipe_subcommand(sub: &str, args: &[String]) -> ExitCode {
                 accept_timeout_ms,
             )
         }
-        "pipe-read-endpoint" => (|| -> Result<(), String> {
-            let sid = browxai_desktop_backend_windows::pipe::server::current_user_sid()?;
-            let path = match parse_flag_value(args, "--path") {
-                Some(p) => PathBuf::from(p),
-                None => {
-                    let local_app_data = env::var("LOCALAPPDATA").unwrap_or_default();
-                    browxai_desktop_backend_windows::endpoint::default_endpoint_path(
-                        &local_app_data,
-                    )?
+        "pipe-read-endpoint" => {
+            let path_arg = match parse_flag_value(args, "--path") {
+                Ok(p) => p,
+                Err(msg) => {
+                    eprintln!("browxai-desktop-helper: {msg}");
+                    return ExitCode::from(2);
                 }
             };
-            let rec =
-                browxai_desktop_backend_windows::endpoint::win32_fs::read_endpoint_file_verified(
-                    &path, &sid,
-                )?;
-            let json =
-                browxai_desktop_backend_windows::endpoint::serialize_pipe_endpoint_json(&rec)?;
-            println!("{json}");
-            Ok(())
-        })(),
+            (|| -> Result<(), String> {
+                let sid = browxai_desktop_backend_windows::pipe::server::current_user_sid()?;
+                let path = match path_arg {
+                    Some(p) => PathBuf::from(p),
+                    None => {
+                        let local_app_data = env::var("LOCALAPPDATA").unwrap_or_default();
+                        browxai_desktop_backend_windows::endpoint::default_endpoint_path(
+                            &local_app_data,
+                        )?
+                    }
+                };
+                let rec =
+                    browxai_desktop_backend_windows::endpoint::win32_fs::read_endpoint_file_verified(
+                        &path, &sid,
+                    )?;
+                let json =
+                    browxai_desktop_backend_windows::endpoint::serialize_pipe_endpoint_json(&rec)?;
+                println!("{json}");
+                Ok(())
+            })()
+        }
         _ => Err(format!("unknown subcommand '{sub}'.")),
     };
     match res {
@@ -291,27 +368,69 @@ fn run_with_backend(_socket_path: &str) -> Result<(), String> {
 #[allow(dead_code)]
 fn serve_unix_socket<B: DesktopBackend>(socket_path: &str, backend: &B) -> Result<(), String> {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
 
     let path = Path::new(socket_path);
-    if path.exists() {
-        let _ = fs::remove_file(path);
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            let file_type = meta.file_type();
+            if file_type.is_symlink() {
+                return Err(format!(
+                    "refusing to use symlink at socket path {}",
+                    path.display()
+                ));
+            }
+            if !file_type.is_socket() {
+                return Err(format!(
+                    "refusing to replace non-socket at socket path {}",
+                    path.display()
+                ));
+            }
+            if UnixStream::connect(path).is_ok() {
+                return Err(format!(
+                    "socket {} is already in use by a live listener",
+                    path.display()
+                ));
+            }
+            fs::remove_file(path)
+                .map_err(|e| format!("failed to remove stale socket {}: {e}", path.display()))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "failed to inspect socket path {}: {e}",
+                path.display()
+            ));
+        }
     }
-    let listener = UnixListener::bind(path)
-        .map_err(|e| format!("failed to bind socket {}: {e}", path.display()))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|e| format!("failed to set 0600 permissions on {}: {e}", path.display()))?;
 
-    let _cleanup = SocketGuard(path.to_path_buf());
+    let listener = {
+        let _umask = UmaskGuard::restrict_private();
+        UnixListener::bind(path)
+            .map_err(|e| format!("failed to bind socket {}: {e}", path.display()))?
+    };
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("failed to stat bound socket {}: {e}", path.display()))?;
+    let _cleanup = SocketGuard {
+        path: path.to_path_buf(),
+        dev: meta.dev(),
+        ino: meta.ino(),
+    };
     // Signal readiness to the parent process without printing window content.
     eprintln!("browxai-desktop-helper: listening");
 
-    let (stream, _) = listener
-        .accept()
-        .map_err(|e| format!("failed to accept peer connection: {e}"))?;
-    verify_peer_uid(&stream)?;
+    let stream = loop {
+        let (stream, _) = listener
+            .accept()
+            .map_err(|e| format!("failed to accept peer connection: {e}"))?;
+        if verify_peer_uid(&stream).is_ok() {
+            break stream;
+        }
+        // Close rejected peer without logging sensitive details and keep accepting.
+        drop(stream);
+    };
 
     let mut writer = stream
         .try_clone()
@@ -321,12 +440,47 @@ fn serve_unix_socket<B: DesktopBackend>(socket_path: &str, backend: &B) -> Resul
 }
 
 #[cfg(unix)]
-struct SocketGuard(std::path::PathBuf);
+#[allow(dead_code)]
+struct UmaskGuard(libc::mode_t);
+
+#[cfg(unix)]
+#[allow(dead_code)]
+impl UmaskGuard {
+    fn restrict_private() -> Self {
+        // SAFETY: `umask` is safe to call and returns the previous mask.
+        let prev = unsafe { libc::umask(0o077) };
+        Self(prev)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for UmaskGuard {
+    fn drop(&mut self) {
+        // SAFETY: restores the process umask saved by `restrict_private`.
+        unsafe {
+            libc::umask(self.0);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+struct SocketGuard {
+    path: std::path::PathBuf,
+    dev: u64,
+    ino: u64,
+}
 
 #[cfg(unix)]
 impl Drop for SocketGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        use std::os::unix::fs::MetadataExt;
+
+        if let Ok(meta) = std::fs::symlink_metadata(&self.path) {
+            if meta.dev() == self.dev && meta.ino() == self.ino {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
     }
 }
 
@@ -350,7 +504,7 @@ fn verify_peer_uid(stream: &std::os::unix::net::UnixStream) -> Result<(), String
             &mut len,
         )
     };
-    if rc != 0 {
+    if rc != 0 || len as usize != std::mem::size_of::<libc::ucred>() {
         return Err("SO_PEERCRED failed; refusing peer connection.".to_string());
     }
     // SAFETY: `geteuid` has no preconditions.
@@ -391,7 +545,10 @@ fn serve_stream<B: DesktopBackend, R: BufRead, W: Write>(
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        let n = read_bounded_line(reader, &mut buf, MAX_FRAME_BYTES)?;
+        if buf.capacity() > MAX_RETAINED_BUF_BYTES {
+            buf.shrink_to(MAX_RETAINED_BUF_BYTES);
+        }
+        let n = read_bounded_line(reader, &mut buf, MAX_REQUEST_BYTES)?;
         if n == 0 {
             return Ok(());
         }
@@ -423,15 +580,17 @@ fn read_bounded_line<R: BufRead>(
 ) -> Result<usize, String> {
     let mut total = 0usize;
     loop {
-        let available = reader
-            .fill_buf()
-            .map_err(|e| format!("failed to read request: {e}"))?;
+        let available = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("failed to read request: {e}")),
+        };
         if available.is_empty() {
             return Ok(total);
         }
         if let Some(pos) = available.iter().position(|&b| b == b'\n') {
             let take = pos + 1;
-            if total + take > limit {
+            if take > limit - total {
                 return Err(format!("request frame exceeded {limit} bytes"));
             }
             out.extend_from_slice(&available[..take]);
@@ -439,11 +598,133 @@ fn read_bounded_line<R: BufRead>(
             return Ok(total + take);
         }
         let len = available.len();
-        if total + len > limit {
+        if len > limit - total {
             return Err(format!("request frame exceeded {limit} bytes"));
         }
         out.extend_from_slice(available);
         reader.consume(len);
         total += len;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_flag_value_accepts_valid_and_absent() {
+        assert_eq!(
+            parse_flag_value(&s(&["--socket", "/tmp/a.sock"]), "--socket"),
+            Ok(Some("/tmp/a.sock".to_string()))
+        );
+        assert_eq!(
+            parse_flag_value(&s(&["--socket=/tmp/b.sock"]), "--socket"),
+            Ok(Some("/tmp/b.sock".to_string()))
+        );
+        assert_eq!(
+            parse_flag_value(&s(&["--other", "x"]), "--socket"),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn parse_flag_value_rejects_missing_empty_and_duplicate() {
+        assert!(parse_flag_value(&s(&["--socket"]), "--socket").is_err());
+        assert!(parse_flag_value(&s(&["--socket="]), "--socket").is_err());
+        assert!(parse_flag_value(&s(&["--socket", ""]), "--socket").is_err());
+        assert!(parse_flag_value(&s(&["--socket", "a", "--socket", "b"]), "--socket").is_err());
+        assert!(parse_flag_value(&s(&["--socket=a", "--socket", "b"]), "--socket").is_err());
+        assert!(parse_flag_value(&s(&["--socket", "a", "--socket=b"]), "--socket").is_err());
+    }
+
+    #[cfg(unix)]
+    mod unix_tests {
+        use std::io::{Cursor, ErrorKind, Read};
+
+        use super::*;
+
+        struct InterruptOnceReader {
+            interrupted: bool,
+            inner: Cursor<Vec<u8>>,
+        }
+
+        impl Read for InterruptOnceReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(std::io::Error::new(ErrorKind::Interrupted, "retry"));
+                }
+                self.inner.read(buf)
+            }
+        }
+
+        struct FloodReader {
+            remaining: usize,
+            chunk: Vec<u8>,
+        }
+
+        impl Read for FloodReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = buf.len().min(self.remaining).min(self.chunk.len());
+                buf[..n].copy_from_slice(&self.chunk[..n]);
+                self.remaining -= n;
+                Ok(n)
+            }
+        }
+
+        #[test]
+        fn read_bounded_line_handles_within_exact_over_and_eof() {
+            let mut out = Vec::new();
+            let mut within = BufReader::new(Cursor::new(b"abc\n".to_vec()));
+            assert_eq!(read_bounded_line(&mut within, &mut out, 8), Ok(4));
+            assert_eq!(out, b"abc\n");
+
+            out.clear();
+            let mut exact = BufReader::new(Cursor::new(b"abcd\n".to_vec()));
+            assert_eq!(read_bounded_line(&mut exact, &mut out, 5), Ok(5));
+            assert_eq!(out, b"abcd\n");
+
+            out.clear();
+            let mut over = BufReader::new(Cursor::new(b"abcdef\n".to_vec()));
+            let err = read_bounded_line(&mut over, &mut out, 5).expect_err("must reject over");
+            assert!(err.contains("exceeded 5 bytes"), "got: {err}");
+
+            out.clear();
+            let mut no_nl = BufReader::new(Cursor::new(b"abc".to_vec()));
+            assert_eq!(read_bounded_line(&mut no_nl, &mut out, 5), Ok(3));
+            assert_eq!(out, b"abc");
+
+            out.clear();
+            let mut over_no_nl = BufReader::new(Cursor::new(b"abcdef".to_vec()));
+            let err = read_bounded_line(&mut over_no_nl, &mut out, 5).expect_err("must reject");
+            assert!(err.contains("exceeded 5 bytes"), "got: {err}");
+        }
+
+        #[test]
+        fn read_bounded_line_retries_interrupted_and_enforces_max_request_bytes() {
+            let mut out = Vec::new();
+            let mut interrupted = BufReader::new(InterruptOnceReader {
+                interrupted: false,
+                inner: Cursor::new(b"hi\n".to_vec()),
+            });
+            assert_eq!(read_bounded_line(&mut interrupted, &mut out, 16), Ok(3));
+            assert_eq!(out, b"hi\n");
+
+            out.clear();
+            let mut flood = BufReader::new(FloodReader {
+                remaining: MAX_REQUEST_BYTES + 1,
+                chunk: vec![b'a'; 8192],
+            });
+            let err = read_bounded_line(&mut flood, &mut out, MAX_REQUEST_BYTES)
+                .expect_err("must enforce MAX_REQUEST_BYTES");
+            assert!(
+                err.contains(&format!("exceeded {MAX_REQUEST_BYTES} bytes")),
+                "got: {err}"
+            );
+        }
     }
 }

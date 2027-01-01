@@ -506,6 +506,13 @@ public sealed class WindowsSchtasksBackend : IUnpackagedTaskSchedulerBackend
         return !result.TimedOut && result.ExitCode == 0;
     }
 
+    private const int MaxSchtasksOutputChars = 64 * 1024;
+
+    private sealed class SchtasksOutputOverflowException : Exception
+    {
+        public SchtasksOutputOverflowException(string message) : base(message) { }
+    }
+
     [SupportedOSPlatform("windows")]
     private static async Task<SchtasksRunResult> RunSchtasksAsync(IReadOnlyList<string> args, CancellationToken ct)
     {
@@ -532,28 +539,77 @@ public sealed class WindowsSchtasksBackend : IUnpackagedTaskSchedulerBackend
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
-            // Drain stdout and stderr concurrently before WaitForExitAsync to avoid pipe buffer deadlocks.
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
-            await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            // Drain stdout and stderr concurrently with a strict 64 KiB cap to prevent pipe deadlocks and OOM.
+            var stdoutTask = ReadBoundedTextAsync(proc.StandardOutput, MaxSchtasksOutputChars, timeoutCts.Token);
+            var stderrTask = ReadBoundedTextAsync(proc.StandardError, MaxSchtasksOutputChars, timeoutCts.Token);
+            _ = stdoutTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            _ = stderrTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+
+            var firstCompleted = await Task.WhenAny(stdoutTask, stderrTask).ConfigureAwait(false);
+            if (firstCompleted.IsFaulted && firstCompleted.Exception?.InnerException is SchtasksOutputOverflowException)
+            {
+                KillProcessTreeBestEffort(proc);
+                timeoutCts.Cancel();
+                return new SchtasksRunResult(-1, string.Empty, "schtasks-output-overflow", TimedOut: false);
+            }
+
             var stdout = await stdoutTask.ConfigureAwait(false);
             var stderr = await stderrTask.ConfigureAwait(false);
+            await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
             return new SchtasksRunResult(proc.ExitCode, stdout, stderr, TimedOut: false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (SchtasksOutputOverflowException)
         {
-            try
+            KillProcessTreeBestEffort(proc);
+            timeoutCts.Cancel();
+            return new SchtasksRunResult(-1, string.Empty, "schtasks-output-overflow", TimedOut: false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Kill schtasks.exe on ANY cancellation (caller ct OR internal timeout) so child processes never leak.
+            KillProcessTreeBestEffort(proc);
+            if (ct.IsCancellationRequested)
             {
-                if (!proc.HasExited)
-                {
-                    proc.Kill(entireProcessTree: true);
-                }
-            }
-            catch
-            {
-                // Ignore if already exited.
+                throw;
             }
             return new SchtasksRunResult(-1, string.Empty, "schtasks-timeout", TimedOut: true);
+        }
+    }
+
+    private static async Task<string> ReadBoundedTextAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    {
+        var sb = new StringBuilder();
+        var buf = new char[4096];
+        while (true)
+        {
+            var remaining = maxChars - sb.Length;
+            var toRead = Math.Min(buf.Length, remaining + 1);
+            var n = await reader.ReadAsync(buf.AsMemory(0, toRead), ct).ConfigureAwait(false);
+            if (n == 0)
+            {
+                break;
+            }
+            if (sb.Length + n > maxChars)
+            {
+                throw new SchtasksOutputOverflowException($"schtasks output exceeded {maxChars} char limit.");
+            }
+            sb.Append(buf, 0, n);
+        }
+        return sb.ToString();
+    }
+
+    private static void KillProcessTreeBestEffort(Process proc)
+    {
+        try
+        {
+            if (!proc.HasExited)
+            {
+                proc.Kill(entireProcessTree: true);
+            }
+        }
+        catch
+        {
+            // Ignore if already exited.
         }
     }
 }

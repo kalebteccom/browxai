@@ -45,6 +45,11 @@ export const SECRETS_REQUIRED_ERROR =
   "Returning a password without secrets-masking would leak it into transcripts. " +
   "Add `secrets` to BROWX_CAPABILITIES alongside `credentials`, then restart.";
 
+/** Tracks which vault account owns each derived alias on a registry, so two
+ *  distinct accounts that fold to the same alias (e.g. `foo-bar` and `foo_bar`)
+ *  cannot silently overwrite each other. */
+const aliasAccounts = new WeakMap<SecretRegistry, Map<string, string>>();
+
 /**
  * Apply a credential lookup to the per-session secrets registry:
  * registers the password under an account-derived alias, scoped to `origins`,
@@ -92,6 +97,17 @@ export function applyCredentialToRegistry(
     };
   }
   const aliasName = aliasFromAccount(account);
+  let bound = aliasAccounts.get(registry);
+  const existingAccount = bound?.get(aliasName);
+  if (existingAccount !== undefined && existingAccount !== account) {
+    return {
+      ok: false,
+      provider: result.provider,
+      error:
+        `credentials lookup refused: account "${account}" maps to alias "${aliasName}", ` +
+        `which is already bound to account "${existingAccount}". Use a distinct account name.`,
+    };
+  }
   try {
     registry.register({
       name: aliasName,
@@ -105,6 +121,11 @@ export function applyCredentialToRegistry(
       error: `could not register the password as a secret, which is needed to mask it: ${e instanceof Error ? e.message : String(e)}`,
     };
   }
+  if (!bound) {
+    bound = new Map<string, string>();
+    aliasAccounts.set(registry, bound);
+  }
+  bound.set(aliasName, account);
   return {
     ok: true,
     provider: result.provider,

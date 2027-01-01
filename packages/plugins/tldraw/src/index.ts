@@ -6,12 +6,13 @@
 // `editor.*` expression, dispatches it, and parses the value back.
 //
 // Targeted API surface (Tldraw v2.x, current as of 2026-06):
-//   - editor.getSelectedShapes()    → Shape[]
+//   - editor.getSelectedShapes()     → Shape[]
+//   - editor.getCurrentPageShapes()  → Shape[]
 //   - editor.getViewportPageBounds() → {x,y,w,h}
-//   - editor.getZoomLevel()         → number
-//   - editor.createShapes([...])    → void (assigns shape ids)
-//   - editor.deleteShapes([ids])    → void
-//   - editor.setSelectedShapes(ids) → void
+//   - editor.getZoomLevel()          → number
+//   - editor.createShapes([...])     → void (assigns shape ids)
+//   - editor.deleteShapes([ids])     → void
+//   - editor.setSelectedShapes(ids)  → void
 //
 // When `window.editor` is undefined (Tldraw not mounted / not on the
 // page), every tool returns `code:"tldraw-not-loaded"`.
@@ -55,40 +56,85 @@ const badArg = (which: string) => ({
   code: "bad-arg" as const,
 });
 
+const isFiniteNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const UNEXPECTED_VALUE = {
+  ok: false as const,
+  error: "eval_js returned unexpected value shape",
+  code: "eval-failed" as const,
+};
+
+const isArray = (v: unknown): boolean => Array.isArray(v);
+
 function parseEvalEnvelope(res: ToolResponse): { ok: boolean; value?: unknown; error?: string } {
-  const first = res.content[0];
-  if (!first || first.type !== "text") {
+  if (!isArray(res?.content)) {
     return { ok: false, error: "eval_js returned no text content" };
   }
+  const first = res.content[0];
+  if (!first || first.type !== "text" || typeof first.text !== "string") {
+    return { ok: false, error: "eval_js returned no text content" };
+  }
+  let parsed: unknown;
   try {
-    return JSON.parse(first.text) as { ok: boolean; value?: unknown; error?: string };
+    parsed = JSON.parse(first.text);
   } catch (e) {
     return { ok: false, error: `eval_js envelope parse failure: ${(e as Error).message}` };
   }
+  if (!isRecord(parsed)) {
+    return { ok: false, error: "eval_js returned non-object envelope" };
+  }
+  if (typeof parsed.ok !== "boolean") {
+    return { ok: false, error: "eval_js envelope missing boolean `ok`" };
+  }
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      error:
+        typeof parsed.error === "string" && parsed.error.length > 0
+          ? parsed.error
+          : "eval_js failed",
+    };
+  }
+  return { ok: true, value: parsed.value };
 }
 
 async function runEval(
   api: PluginApi,
   expr: string,
 ): Promise<{ ok: true; value: unknown } | { ok: false; error: string }> {
-  const res = await api.callTool("eval_js", { expr });
+  let res: ToolResponse;
+  try {
+    res = await api.callTool("eval_js", { expr });
+  } catch (e) {
+    return {
+      ok: false,
+      error: `eval_js call failed: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
   const env = parseEvalEnvelope(res);
   if (!env.ok) return { ok: false, error: env.error ?? "eval_js failed" };
   return { ok: true, value: env.value };
 }
 
-async function tldrawLoaded(api: PluginApi): Promise<boolean> {
+async function ensureTldrawLoaded(api: PluginApi): Promise<ToolResponse | null> {
   const r = await runEval(
     api,
     `(typeof window !== "undefined" && typeof window.editor !== "undefined" && window.editor !== null)`,
   );
-  return r.ok && r.value === true;
+  if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
+  if (typeof r.value !== "boolean") return json(UNEXPECTED_VALUE);
+  if (!r.value) return json(NOT_LOADED);
+  return null;
 }
 
 export const handlers = {
   /** `tldraw.get_selected_shapes()` → `{ok, shapes:[{id,type,x,y,props}]}`. */
   async get_selected_shapes(api: PluginApi, _args: unknown): Promise<ToolResponse> {
-    if (!(await tldrawLoaded(api))) return json(NOT_LOADED);
+    const notReady = await ensureTldrawLoaded(api);
+    if (notReady) return notReady;
     const expr = `(() => {
       const e = window.editor;
       const shapes = (e.getSelectedShapes ? e.getSelectedShapes() : []) || [];
@@ -104,12 +150,14 @@ export const handlers = {
     })()`;
     const r = await runEval(api, expr);
     if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
-    return json({ ok: true, ...(r.value as Record<string, unknown>) });
+    if (!isRecord(r.value)) return json(UNEXPECTED_VALUE);
+    return json({ ...r.value, ok: true });
   },
 
   /** `tldraw.get_viewport()` → `{ok, x, y, w, h, zoom}`. */
   async get_viewport(api: PluginApi, _args: unknown): Promise<ToolResponse> {
-    if (!(await tldrawLoaded(api))) return json(NOT_LOADED);
+    const notReady = await ensureTldrawLoaded(api);
+    if (notReady) return notReady;
     const expr = `(() => {
       const e = window.editor;
       const b = e.getViewportPageBounds ? e.getViewportPageBounds() : { x: 0, y: 0, w: 0, h: 0 };
@@ -118,19 +166,21 @@ export const handlers = {
     })()`;
     const r = await runEval(api, expr);
     if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
-    return json({ ok: true, ...(r.value as Record<string, unknown>) });
+    if (!isRecord(r.value)) return json(UNEXPECTED_VALUE);
+    return json({ ...r.value, ok: true });
   },
 
   /** `tldraw.create_shape({type, x, y, props?})` → `{ok, shapeId}`. */
   async create_shape(api: PluginApi, args: unknown): Promise<ToolResponse> {
     const a = (args ?? {}) as { type?: unknown; x?: unknown; y?: unknown; props?: unknown };
     if (typeof a.type !== "string" || a.type.length === 0) return json(badArg("type"));
-    if (typeof a.x !== "number") return json(badArg("x"));
-    if (typeof a.y !== "number") return json(badArg("y"));
-    if (a.props !== undefined && (typeof a.props !== "object" || a.props === null)) {
+    if (!isFiniteNumber(a.x)) return json(badArg("x"));
+    if (!isFiniteNumber(a.y)) return json(badArg("y"));
+    if (a.props !== undefined && !isRecord(a.props)) {
       return json(badArg("props"));
     }
-    if (!(await tldrawLoaded(api))) return json(NOT_LOADED);
+    const notReady = await ensureTldrawLoaded(api);
+    if (notReady) return notReady;
     const shape = {
       type: a.type,
       x: a.x,
@@ -149,21 +199,22 @@ export const handlers = {
     })()`;
     const r = await runEval(api, expr);
     if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
-    const v = r.value as { shapeId: string | null };
-    if (!v.shapeId)
+    if (!isRecord(r.value)) return json(UNEXPECTED_VALUE);
+    if (typeof r.value.shapeId !== "string" || r.value.shapeId.length === 0)
       return json({
         ok: false,
         error: "tldraw create_shape did not produce a new shape id",
         code: "create-failed",
       });
-    return json({ ok: true, shapeId: v.shapeId });
+    return json({ ok: true, shapeId: r.value.shapeId });
   },
 
   /** `tldraw.delete_shape({shapeId})` — `editor.deleteShapes([shapeId])`. */
   async delete_shape(api: PluginApi, args: unknown): Promise<ToolResponse> {
     const a = (args ?? {}) as { shapeId?: unknown };
     if (typeof a.shapeId !== "string" || a.shapeId.length === 0) return json(badArg("shapeId"));
-    if (!(await tldrawLoaded(api))) return json(NOT_LOADED);
+    const notReady = await ensureTldrawLoaded(api);
+    if (notReady) return notReady;
     const id = JSON.stringify(a.shapeId);
     const expr = `(() => {
       const e = window.editor;
@@ -181,7 +232,8 @@ export const handlers = {
     if (!Array.isArray(a.shapeIds) || a.shapeIds.some((id) => typeof id !== "string")) {
       return json(badArg("shapeIds"));
     }
-    if (!(await tldrawLoaded(api))) return json(NOT_LOADED);
+    const notReady = await ensureTldrawLoaded(api);
+    if (notReady) return notReady;
     const ids = JSON.stringify(a.shapeIds);
     const expr = `(() => {
       const e = window.editor;

@@ -4,6 +4,7 @@ import { toDiskName } from "./filename-chars.js";
 describe("toDiskName", () => {
   it("replaces Windows-illegal characters with underscores", () => {
     expect(toDiskName('a<b>c:d"e|f?g*h.txt')).toBe("a_b_c_d_e_f_g_h.txt");
+    expect(toDiskName("a/b\\c\x00d\x1fe\nf.txt")).toBe("a_b_c_d_e_f.txt");
     expect(toDiskName("<TOKEN>")).toBe("_TOKEN_");
     expect(toDiskName("report-<API_KEY>.csv")).toBe("report-_API_KEY_.csv");
   });

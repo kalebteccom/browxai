@@ -19,8 +19,8 @@
 // page-side `PlaywrightSnapshotSubstrate` walker (`snapshotSubstrateFor` keys on
 // CDP capability, not engine name), so `snapshot`/`find`/`navigate`/`click`/
 // `fill`/`text_search`/`extract`/`set_of_marks`/`plan` work on WebKit with no
-// substrate code change. The network slice rides P2b's Playwright-event tap when
-// it lands (same as Firefox); until then WebKit's network slice is empty.
+// substrate code change. The network slice rides the Playwright-event substrate
+// (selected by `networkSubstrateFor` on CDP absence, same as Firefox).
 //
 // Persistent mode: measured against the installed Playwright, WebKit DOES support
 // `launchPersistentContext` (unlike the "persistent-mode-on-WebKit is a
@@ -32,10 +32,15 @@
 import type { BrowserContextOptions, LaunchOptions } from "playwright-core";
 import { resolveBrowserType } from "../select.js";
 import { capabilitiesFor } from "../capabilities.js";
-import { withInstallHint, withNoDisplayHint } from "../../util/missing-browser-hint.js";
+import { withInstallHint } from "../../util/missing-browser-hint.js";
 import type { EngineCapabilities, EngineKind, EngineLaunchHandles } from "../types.js";
-import { orClose } from "../../util/or-close.js";
-import { freshPersistentPage, settlePage } from "./fresh-page.js";
+import {
+  awaitWithAbortCleanup,
+  openEphemeralHandles,
+  openPersistentHandles,
+  throwIfAborted,
+  withDiagnosticHints,
+} from "./playwright-launch-helpers.js";
 
 /** Persistent (managed) launch spec — the subset the managed factory passes to
  *  `launchPersistentContext`. Same shape as the chromium/firefox adapters' so the
@@ -69,32 +74,39 @@ export class PlaywrightWebKitAdapter {
    *  WebKit build lacks persistent-context support, `launchPersistentContext`
    *  throws and the failure surfaces through the session factory (the
    *  `webkit-persistent-not-supported` reason is reserved for a structured refusal). */
-  async launchPersistent(spec: WebKitPersistentLaunchSpec): Promise<EngineLaunchHandles> {
+  async launchPersistent(
+    spec: WebKitPersistentLaunchSpec,
+    signal?: AbortSignal,
+  ): Promise<EngineLaunchHandles> {
+    throwIfAborted(signal);
     const browserType = resolveBrowserType(this.engine);
-    const context = await browserType
-      .launchPersistentContext(spec.profileDir, spec.options)
-      .catch((err: unknown) => {
-        throw withNoDisplayHint(withInstallHint("webkit", err), spec.options?.headless);
-      });
-    return orClose(context, async () => {
-      const page = await freshPersistentPage(context, this.engine);
-      await settlePage(page);
-      return { context, page };
-    });
+    const context = await awaitWithAbortCleanup(
+      browserType.launchPersistentContext(spec.profileDir, spec.options).catch((err: unknown) => {
+        throw withDiagnosticHints(withInstallHint("webkit", err), spec.options?.headless, "webkit");
+      }),
+      signal,
+    );
+    return openPersistentHandles(context, this.engine, signal);
   }
 
   /** Ephemeral launch — wraps `launch` + `newContext`. No eager CDP session. */
-  async launchEphemeral(spec: WebKitEphemeralLaunchSpec): Promise<EngineLaunchHandles> {
+  async launchEphemeral(
+    spec: WebKitEphemeralLaunchSpec,
+    signal?: AbortSignal,
+  ): Promise<EngineLaunchHandles> {
+    throwIfAborted(signal);
     const browserType = resolveBrowserType(this.engine);
-    const browser = await browserType.launch(spec.launchOptions).catch((err: unknown) => {
-      throw withNoDisplayHint(withInstallHint("webkit", err), spec.launchOptions.headless);
-    });
-    return orClose(browser, async () => {
-      const context = await browser.newContext(spec.contextOptions);
-      const page = await context.newPage();
-      await settlePage(page);
-      return { browser, context, page };
-    });
+    const browser = await awaitWithAbortCleanup(
+      browserType.launch(spec.launchOptions).catch((err: unknown) => {
+        throw withDiagnosticHints(
+          withInstallHint("webkit", err),
+          spec.launchOptions.headless,
+          "webkit",
+        );
+      }),
+      signal,
+    );
+    return openEphemeralHandles(browser, spec.contextOptions, signal);
   }
 
   /** BYOB attach. WebKit has no CDP attach client and no BiDi attach client

@@ -282,6 +282,12 @@ export const DESKTOP_EN = {
   "settings.axTree.disabled.notRunning": "Desktop controls aren't running right now.",
   "settings.axTree.disabled.unsupported":
     "This version of Browxai doesn't support reading web pages inside desktop apps.",
+  "settings.axTree.button.turnOn": "Turn on",
+  "settings.axTree.button.turnOff": "Turn off",
+  "settings.axTree.inherited.replaced":
+    "Your settings file replaces the launch environment's web-reading list.",
+  "settings.axTree.inherited.passedThrough":
+    "Reading web pages is set by the launch environment for {apps} (read-only).",
 
   // 4. Passive Notices
   "prompt.desktop.persistFailed":

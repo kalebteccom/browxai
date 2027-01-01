@@ -75,12 +75,39 @@ function stripBanner(text: string): string {
  * Rewrite site-internal page links (trailing-slash routes) to their .md twin,
  * so links between agent-facing markdown files stay in the markdown surface.
  * Per-section tool-reference routes collapse to the single tool-reference.md
- * file because getStaticPaths excludes those subpages. Leaves anchors, asset
- * paths (no trailing slash), and external links alone.
+ * file because getStaticPaths excludes those subpages. Leaves fenced code
+ * blocks, anchors, asset paths (no trailing slash), and external links alone.
  */
 function toMarkdownLinks(text: string): string {
-  return text.replace(/\]\((\/[^)#\s]+?)\/(#[^)\s]*)?\)/g, (_m, path, frag) => {
-    const target = path.startsWith(`/${TOOL_REFERENCE}/`) ? `/${TOOL_REFERENCE}` : path;
-    return `](${target}.md${frag ?? ""})`;
-  });
+  let fenceChar = "";
+  let fenceLen = 0;
+  return text
+    .split(/(\r?\n)/)
+    .map((line, i) => {
+      if (i % 2 === 1) return line;
+      const m = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
+      if (m) {
+        const ch = m[1][0];
+        const len = m[1].length;
+        const rest = line.slice(m[0].length);
+        if (!fenceChar) {
+          // CommonMark 4.5: backtick info strings cannot contain backticks.
+          if (ch !== "`" || !rest.includes("`")) {
+            fenceChar = ch;
+            fenceLen = len;
+            return line;
+          }
+        } else if (ch === fenceChar && len >= fenceLen && /^[ \t]*$/.test(rest)) {
+          fenceChar = "";
+          fenceLen = 0;
+          return line;
+        }
+      }
+      if (fenceChar) return line;
+      return line.replace(/\]\((\/[^)#\s]+?)\/(#[^)\s]*)?\)/g, (_m, path, frag) => {
+        const target = path.startsWith(`/${TOOL_REFERENCE}/`) ? `/${TOOL_REFERENCE}` : path;
+        return `](${target}.md${frag ?? ""})`;
+      });
+    })
+    .join("");
 }

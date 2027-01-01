@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { BUILTIN_DEFAULTS, envLayer, type ResolvedConfig } from "./config-store.js";
-import { clampPolicy, policyCeiling, policyWidening } from "./config-ceiling.js";
+import { clampPolicy, policyAdjustments, policyCeiling, policyWidening } from "./config-ceiling.js";
 
 const ceil = (env: NodeJS.ProcessEnv) => policyCeiling(envLayer(env), BUILTIN_DEFAULTS);
 const cfg = (over: Partial<ResolvedConfig>): ResolvedConfig => ({ ...BUILTIN_DEFAULTS, ...over });
@@ -66,13 +66,65 @@ describe("clampPolicy", () => {
     ]);
   });
 
-  it("disableWebSecurity is true only when the env turned it on and config did not turn it off", () => {
+  it("blocks whitespace and comma smuggling of stricter-when-absent hooks", () => {
+    const without = ceil({ BROWX_CONFIRM_REQUIRED: "byob_action" });
+    expect(
+      clampPolicy(
+        cfg({ confirmRequired: ["byob_action", " native_device_app ", "native_desktop_app"] }),
+        without,
+      ).confirmRequired,
+    ).toEqual(["byob_action"]);
+    expect(
+      clampPolicy(
+        cfg({ confirmRequired: ["byob_action,native_device_app,native_desktop_app"] }),
+        without,
+      ).confirmRequired,
+    ).toEqual(["byob_action"]);
+    expect(
+      policyWidening(
+        { confirmRequired: ["byob_action, native_device_app", " native_desktop_app "] },
+        without,
+      ),
+    ).toEqual({ confirmRequired: ["native_device_app", "native_desktop_app"] });
+    // Removing a stricter-when-absent hook present in the ceiling is allowed;
+    // removing a normal ceiling hook is still flagged as widening.
+    const withAll = ceil({});
+    expect(
+      policyWidening({ confirmRequired: ["navigate_off_allowlist, byob_action"] }, withAll),
+    ).toEqual({});
+    expect(policyWidening({ confirmRequired: ["navigate_off_allowlist"] }, withAll)).toEqual({
+      confirmRequired: ["byob_action"],
+    });
+  });
+
+  it("disableWebSecurity is true only when the env turned it on and config is literally true", () => {
     expect(
       clampPolicy(cfg({ disableWebSecurity: true }), ceil({})).disableWebSecurity,
     ).toBeUndefined();
     const on = ceil({ BROWX_DISABLE_WEB_SECURITY: "1" });
     expect(clampPolicy(cfg({ disableWebSecurity: true }), on).disableWebSecurity).toBe(true);
     expect(clampPolicy(cfg({ disableWebSecurity: false }), on).disableWebSecurity).toBeUndefined();
+    expect(
+      clampPolicy(cfg({ disableWebSecurity: undefined }), on).disableWebSecurity,
+    ).toBeUndefined();
+    expect(
+      clampPolicy(cfg({ disableWebSecurity: "false" as unknown as boolean }), on)
+        .disableWebSecurity,
+    ).toBeUndefined();
+  });
+
+  it("policyAdjustments ignores explicit false disableWebSecurity and reordered or duplicate lists", () => {
+    const raw = cfg({
+      disableWebSecurity: false,
+      blockedOrigins: ["https://b.example", "https://a.example", "https://b.example"],
+      allowedOrigins: ["https://y.example", "https://x.example"],
+    });
+    const clamped = cfg({
+      disableWebSecurity: undefined,
+      blockedOrigins: ["https://a.example", "https://b.example"],
+      allowedOrigins: ["https://x.example", "https://y.example", "https://x.example"],
+    });
+    expect(policyAdjustments(raw, clamped)).toEqual([]);
   });
 
   it("plugins is a subset of BROWX_PLUGINS", () => {

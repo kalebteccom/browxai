@@ -60,18 +60,25 @@ export function registerSessionNotificationDeviceTools(
       if (g) return g;
       const e = await entryFor(session);
       try {
-        const supported = permissions.filter((p): p is SupportedPermission =>
-          (SUPPORTED_PERMISSIONS as readonly string[]).includes(p),
-        );
+        const supported = [
+          ...new Set(
+            permissions.filter((p): p is SupportedPermission =>
+              (SUPPORTED_PERMISSIONS as readonly string[]).includes(p),
+            ),
+          ),
+        ];
         const states = await readPermissionStates(
           requirePlaywright(e.session).context,
           requirePlaywrightPage(e.session),
           supported,
           origin,
         );
-        const out: Record<string, string> = { ...states };
+        const out: Record<string, string> = Object.assign(
+          Object.create(null) as Record<string, string>,
+          states,
+        );
         for (const p of permissions) {
-          if (!(p in out)) out[p] = "unknown";
+          if (!Object.hasOwn(out, p)) out[p] = "unknown";
         }
         // The current target's origin, read through the target port so the
         // fallback works on any engine. A target with no parseable URL (or none
@@ -123,13 +130,14 @@ export function registerSessionNotificationDeviceTools(
           ["notifications"],
         );
         if (refused) return refused;
+        // Resolve the Playwright context before mutating policy state so a
+        // non-Playwright or closed session never leaves an ok:false call with
+        // modified state.
+        const pwContext = requirePlaywright(e.session).context;
         const resolved = e.notification.set(next);
         // Push the new sync-decision hint to every live page so the
         // constructor's throw timing tracks the policy without a reload.
-        await propagateNotificationSyncDecision(
-          requirePlaywright(e.session).context,
-          e.notification,
-        ).catch(() => undefined);
+        await propagateNotificationSyncDecision(pwContext, e.notification).catch(() => undefined);
         const tokensEstimate = estimateTokens(JSON.stringify(resolved));
         const body = { ok: true, session: e.id, policy: resolved, tokensEstimate };
         return jsonResult(body);
@@ -162,7 +170,13 @@ export function registerSessionNotificationDeviceTools(
       if (g) return g;
       const e = await entryFor(session);
       try {
-        const records = e.webDeviceEmulation.since(typeof since === "number" ? since : 0);
+        if (
+          since !== undefined &&
+          (typeof since !== "number" || !Number.isFinite(since) || since < 0)
+        ) {
+          throw new Error("device_requests: `since` must be a non-negative finite number");
+        }
+        const records = e.webDeviceEmulation.since(since ?? 0);
         const body: Record<string, unknown> = {
           ok: true,
           session: e.id,

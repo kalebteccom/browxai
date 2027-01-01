@@ -47,7 +47,18 @@ const MARKUP_CONTENT_TYPES: ReadonlySet<string> = new Set([
   "text/html",
   "application/xhtml+xml",
   "image/svg+xml",
+  "text/xml",
+  "application/xml",
+  "text/xsl",
+  "text/xml-external-parsed-entity",
+  "application/xml-external-parsed-entity",
 ]);
+
+// RFC 7230 token-safe `*+xml` structured syntax suffix: mirrors
+// `storage-caches-tools.ts` so `route`, `route_queue`, and `sw_intercept_fetch`
+// reject every XML media type (`application/rss+xml`, `application/xslt+xml`,
+// `text/foo+xml`, etc.) without `eval`.
+const XML_CONTENT_TYPE = /^[!#$%&'*+.^_`|~a-z0-9-]+\/[!#$%&'*+.^_`|~a-z0-9-]*\+xml$/;
 
 // Every JavaScript MIME type a browser accepts for a script: `text/javascript`,
 // `application/javascript`, the `x-` forms, `ecmascript`, `jscript`,
@@ -55,8 +66,9 @@ const MARKUP_CONTENT_TYPES: ReadonlySet<string> = new Set([
 const SCRIPT_CONTENT_TYPE =
   /^(?:text|application)\/(?:x-)?(?:javascript|ecmascript|jscript|livescript)/;
 
-/** True when `contentType` names a document or script type: HTML, XHTML, SVG or
- *  any JavaScript type. Parameters (`; charset=utf-8`), case and surrounding
+/** True when `contentType` names a document, XML/XSLT, or script type: HTML,
+ *  XHTML, SVG, XML/XSLT (including any RFC 7230 `*+xml` type), or any
+ *  JavaScript type. Parameters (`; charset=utf-8`), case and surrounding
  *  whitespace are ignored. A comma-separated value (what a browser builds from
  *  repeated `Content-Type` headers) is executable when ANY of its parts is,
  *  because the browser takes the last valid type and the order is the
@@ -65,7 +77,11 @@ export function isExecutableContentType(contentType: string | undefined): boolea
   if (contentType === undefined) return false;
   return contentType.split(",").some((part) => {
     const essence = (part.split(";")[0] ?? "").trim().toLowerCase();
-    return MARKUP_CONTENT_TYPES.has(essence) || SCRIPT_CONTENT_TYPE.test(essence);
+    return (
+      MARKUP_CONTENT_TYPES.has(essence) ||
+      XML_CONTENT_TYPE.test(essence) ||
+      SCRIPT_CONTENT_TYPE.test(essence)
+    );
   });
 }
 

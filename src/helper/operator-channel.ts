@@ -121,6 +121,8 @@ export interface OperatorChannel {
   close(): void;
 }
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 type State = "down" | "hello" | "auth" | "ready" | "closed";
 
 class OperatorLink implements OperatorChannel {
@@ -137,6 +139,7 @@ class OperatorLink implements OperatorChannel {
   #features = new Set<string>();
   #desktopListsHandler: OperatorDesktopListsHandler | null = null;
   readonly #pending = new Map<string, PendingOperatorRequest>();
+  readonly #sentIds = new Set<string>();
   readonly #pageAsks = new Map<string, Promise<OperatorAnswer>>();
   readonly #views: ViewHub | null;
   readonly liveView?: LiveViewRegistry;
@@ -150,7 +153,9 @@ class OperatorLink implements OperatorChannel {
           this.#state === "ready" &&
           this.#sock !== null &&
           this.#sock.writableLength <= MAX_UNFLUSHED_BYTES,
-        send: (frame) => this.#send(frame),
+        send: (frame) => {
+          if (this.#state === "ready") this.#send(frame);
+        },
       };
       this.#views = new ViewHub(sink);
       this.liveView = this.#views;
@@ -189,6 +194,12 @@ class OperatorLink implements OperatorChannel {
     if (this.#state === "closed") {
       return Promise.reject(new Error(OPERATOR_CLOSED));
     }
+    if (signal?.aborted) {
+      return Promise.reject(new Error("bridge detached"));
+    }
+    if (detect?.aborted) {
+      return Promise.reject(new Error("operator-channel: ended as detected"));
+    }
     const built = buildOperatorRequest(req, Date.now());
     if (!built.ok) return Promise.reject(built.error);
     const { id, cls, key, frame, rules } = built;
@@ -197,11 +208,19 @@ class OperatorLink implements OperatorChannel {
     if (!hasPendingRoom(this.#pending, cls, String(frame.session))) {
       return Promise.reject(new Error(OPERATOR_FULL));
     }
-    const answer = this.#enqueue(id, cls, frame, rules, req, { signal, detect });
-    if (key !== null) {
+    let settled = false;
+    const ref: { answer?: Promise<OperatorAnswer> } = {};
+    const onSettle =
+      key === null
+        ? undefined
+        : (): void => {
+            settled = true;
+            if (ref.answer && this.#pageAsks.get(key) === ref.answer) this.#pageAsks.delete(key);
+          };
+    const answer = this.#enqueue(id, cls, frame, rules, req, { signal, detect }, onSettle);
+    ref.answer = answer;
+    if (key !== null && !settled) {
       this.#pageAsks.set(key, answer);
-      const drop = (): void => void this.#pageAsks.delete(key);
-      answer.then(drop, drop);
     }
     return answer;
   }
@@ -213,6 +232,7 @@ class OperatorLink implements OperatorChannel {
     rules: AnswerRules,
     req: OperatorAsk,
     ends: { signal?: AbortSignal | undefined; detect?: AbortSignal | undefined },
+    onSettle?: () => void,
   ): Promise<OperatorAnswer> {
     const { signal, detect } = ends;
     return new Promise<OperatorAnswer>((resolve, reject) => {
@@ -224,26 +244,40 @@ class OperatorLink implements OperatorChannel {
         detect?.removeEventListener("abort", onDetect);
         clearTimeout(timer);
         this.#pending.delete(id);
+        this.#sentIds.delete(id);
+        onSettle?.();
         if ("answer" in r) resolve(r.answer);
         else reject(r.error);
       };
       const finish = (outcome: OperatorOutcome, by: string, error: Error): void => {
-        this.#send({ type: "resolved", id, outcome, by });
+        if (this.#state === "ready" && this.#sentIds.has(id)) {
+          this.#send({ type: "resolved", id, outcome, by });
+        }
         settle({ error });
       };
       const onAbort = (): void => finish("aborted", "browxai", new Error("bridge detached"));
       const onDetect = (): void =>
         finish("detected", "browxai", new Error("operator-channel: ended as detected"));
+      const timeoutMs =
+        Number.isFinite(req.timeoutMs) && req.timeoutMs > 0
+          ? Math.min(Math.max(1, Math.trunc(req.timeoutMs)), MAX_TIMEOUT_MS)
+          : 1;
       const timer = setTimeout(
-        () => finish("timeout", "timeout", new Error(operatorTimedOut(req.timeoutMs))),
-        req.timeoutMs,
+        () => finish("timeout", "timeout", new Error(operatorTimedOut(timeoutMs))),
+        timeoutMs,
       );
       const session = String(frame.session);
       this.#pending.set(id, { id, cls, session, frame, rules, timer, settle });
-      if (signal?.aborted) return onAbort();
+      if (signal?.aborted) return settle({ error: new Error("bridge detached") });
+      if (detect?.aborted) {
+        return settle({ error: new Error("operator-channel: ended as detected") });
+      }
       signal?.addEventListener("abort", onAbort, { once: true });
       detect?.addEventListener("abort", onDetect, { once: true });
-      if (this.#state === "ready") this.#send(frame);
+      if (this.#state === "ready") {
+        this.#sentIds.add(id);
+        this.#send(frame);
+      }
     });
   }
 
@@ -251,6 +285,8 @@ class OperatorLink implements OperatorChannel {
     if (this.#state === "closed") return;
     this.#state = "closed";
     this.#features.clear();
+    this.#sentIds.clear();
+    this.#pageAsks.clear();
     this.#views?.stopAll("channel-closed");
     this.#clearTimers();
     this.#sock?.destroy();
@@ -281,6 +317,7 @@ class OperatorLink implements OperatorChannel {
     this.#rx = { buf: "" };
     this.#helloNonce = randomBytes(16).toString("hex");
     this.#handshake = setTimeout(() => sock.destroy(), HANDSHAKE_TIMEOUT_MS);
+    this.#handshake.unref();
     bindOperatorStream(sock, alreadyConnected, {
       onReadyToHello: () => this.#send(buildHelloFrame(this.#helloNonce)),
       onData: (chunk) => this.#onData(sock, chunk),
@@ -292,6 +329,7 @@ class OperatorLink implements OperatorChannel {
         this.#sock = null;
         this.#clearHandshake();
         this.#views?.stopAll("channel-down");
+        this.#sentIds.clear();
         if (this.#state === "closed") return;
         this.#features.clear();
         this.#state = "down";
@@ -378,7 +416,10 @@ class OperatorLink implements OperatorChannel {
     this.#state = "ready";
     this.#backoff = BACKOFF_START_MS;
     log.info("operator channel connected");
-    reconcilePendingOnReady(this.#pending, this.#features, (frame) => this.#send(frame));
+    reconcilePendingOnReady(this.#pending, this.#features, (frame) => {
+      if (frame.type === "request" && typeof frame.id === "string") this.#sentIds.add(frame.id);
+      this.#send(frame);
+    });
   }
 
   #onAnswer(f: Record<string, unknown>): void {

@@ -68,17 +68,17 @@ public sealed partial class OverviewPane : UserControl
     {
         _serviceValue.Text = snapshot.DaemonState.Status switch
         {
-            DaemonRuntimeStatus.Running => LocalizedAppStrings.Render(_strings, "tray.row.detail.running"),
-            DaemonRuntimeStatus.Error => LocalizedAppStrings.Render(_strings, "tray.row.detail.needs-attention"),
+            DaemonRuntimeStatus.Running => LocalizedAppStrings.Render(_strings, "tray.status.running"),
+            DaemonRuntimeStatus.Error => LocalizedAppStrings.Render(_strings, "first-run.status.needs-attention"),
             DaemonRuntimeStatus.Unknown => LocalizedAppStrings.Render(_strings, "tray.row.detail.unknown"),
-            _ => LocalizedAppStrings.Render(_strings, "tray.row.detail.stopped"),
+            _ => LocalizedAppStrings.Render(_strings, "tray.status.stopped"),
         };
 
         _helperValue.Text = snapshot.HelperState.Status switch
         {
-            DesktopHelperStatus.Running => LocalizedAppStrings.Render(_strings, "tray.row.detail.running"),
+            DesktopHelperStatus.Running => LocalizedAppStrings.Render(_strings, "tray.status.running"),
             DesktopHelperStatus.Paused => LocalizedAppStrings.Render(_strings, "tray.row.detail.off"),
-            DesktopHelperStatus.Unreachable => LocalizedAppStrings.Render(_strings, "tray.row.detail.needs-attention"),
+            DesktopHelperStatus.Unreachable => LocalizedAppStrings.Render(_strings, "first-run.status.needs-attention"),
             _ => LocalizedAppStrings.Render(_strings, "tray.row.detail.off"),
         };
 

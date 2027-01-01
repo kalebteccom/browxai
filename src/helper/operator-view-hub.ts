@@ -18,6 +18,7 @@
 import { log } from "../util/logging.js";
 import {
   ACK_TIMEOUT_MS,
+  MAX_SESSION_CHARS,
   MAX_STREAMS,
   STALL_STOP_MS,
   ViewAdapter,
@@ -77,21 +78,36 @@ export type ViewStopReason =
 
 /** Share of a frame interval a frame may arrive early without being dropped. */
 const RATE_SLACK = 0.25;
+/** Maximum intervals ahead a delayed CDP ack may be scheduled. */
+const MAX_ACK_AHEAD_INTERVALS = 2;
+/** Maximum pending delayed CDP ack timers per stream; excess frames ack immediately. */
+const MAX_PENDING_ACK_TIMERS = 4;
+/** Maximum queued start/stop operations per session before excess calls are dropped. */
+const MAX_QUEUED_OPS_PER_SESSION = 16;
+
+function isValidSessionId(raw: unknown): raw is string {
+  return typeof raw === "string" && raw.length > 0 && raw.length <= MAX_SESSION_CHARS;
+}
 
 class Stream {
   readonly adapter: ViewAdapter;
   seq = 0;
   stopped = false;
+  #started = false;
   #handle: ViewHandle | null = null;
+  #handleGen = 0;
+  #stopping: Promise<void> | null = null;
   #inflight: { seq: number; sentAt: number } | null = null;
-  /** When the oldest frame sent since the last ack went out, null once the daemon
-   *  has acked. An idle page sends nothing, so time alone is not a stall. */
+  /** Highest sequence number acked so replaying an older ack cannot reset stall tracking. */
+  #highestAckedSeq = 0;
+  /** When the oldest frame sent since the last ack went out (monotonic ms), null once the
+   *  daemon has acked. An idle page sends nothing, so time alone is not a stall. */
   #unackedSince: number | null = null;
-  #lastCdpAckAt = 0;
-  /** The earliest time the frame rate lets the next frame go, give or take the slack. */
-  #nextAt = 0;
+  #lastCdpAckAt = Number.NEGATIVE_INFINITY;
+  /** Earliest monotonic time the frame rate lets the next frame go, give or take the slack. */
+  #nextAt = Number.NEGATIVE_INFINITY;
   #width = 0;
-  #retuning = false;
+  #retuneOp: Promise<void> | null = null;
   readonly #timers = new Set<NodeJS.Timeout>();
   #tick: NodeJS.Timeout | null = null;
 
@@ -105,19 +121,31 @@ class Stream {
     this.adapter = new ViewAdapter(params);
   }
 
+  /** Allow frames to leave after `view.started` has been sent to the daemon. */
+  activate(): void {
+    if (!this.stopped) this.#started = true;
+  }
+
   async begin(): Promise<void> {
     this.#width = this.adapter.level.width;
-    this.#handle = await this.#open();
-    if (this.stopped) return void (await this.#handle.stop().catch(() => undefined));
+    const gen = ++this.#handleGen;
+    const handle = await this.#open(gen);
+    if (this.stopped || gen !== this.#handleGen) {
+      await handle.stop().catch(() => undefined);
+      return;
+    }
+    this.#handle = handle;
     this.#tick = setInterval(() => this.#onTick(), WINDOW_MS);
     this.#tick.unref();
   }
 
-  #open(): Promise<ViewHandle> {
+  #open(gen: number): Promise<ViewHandle> {
     return this.source.start(
       this.#picture(),
       (f) => this.#onFrame(f),
-      () => this.onEnd(this, "page-closed"),
+      () => {
+        if (gen === this.#handleGen && !this.stopped) this.onEnd(this, "page-closed");
+      },
     );
   }
 
@@ -125,14 +153,29 @@ class Stream {
     return { quality: this.params.quality, maxWidth: this.adapter.level.width };
   }
 
+  #stopHandle(h: ViewHandle): Promise<void> {
+    const p = h.stop().catch(() => undefined);
+    this.#stopping = p;
+    void p.finally(() => {
+      if (this.#stopping === p) this.#stopping = null;
+    });
+    return p;
+  }
+
   /** Release a screencast frame back to the browser no sooner than one frame
    *  interval after the last release. This is what holds the browser to the
    *  stream's rate: it sends the next frame only once it is acked. */
   #release(f: { ack(): void }): void {
-    const now = Date.now();
-    const at = Math.max(now, this.#lastCdpAckAt + 1000 / this.adapter.level.fps);
+    const now = performance.now();
+    const interval = 1000 / this.adapter.level.fps;
+    const scheduled = Math.max(now, this.#lastCdpAckAt + interval);
+    const maxAt = now + interval * MAX_ACK_AHEAD_INTERVALS;
+    const at = Math.min(scheduled, maxAt);
     this.#lastCdpAckAt = at;
-    if (at <= now) return f.ack();
+    if (at <= now || this.#timers.size >= MAX_PENDING_ACK_TIMERS) {
+      f.ack();
+      return;
+    }
     const t = setTimeout(() => {
       this.#timers.delete(t);
       if (!this.stopped) f.ack();
@@ -142,9 +185,10 @@ class Stream {
   }
 
   #onFrame(f: ViewFrame): void {
-    if (this.stopped || this.#retuning) return;
+    if (this.stopped) return;
     this.#release(f);
-    const now = Date.now();
+    if (!this.#started || this.#retuneOp) return;
+    const now = performance.now();
     const interval = 1000 / this.adapter.level.fps;
     // Ahead of the frame rate: not sent, and not slowness either. Chromium keeps
     // two frames in flight, so a stream just started or a page that paints in
@@ -155,24 +199,31 @@ class Stream {
     if (out && now - out.sentAt > ACK_TIMEOUT_MS) this.#inflight = null;
     if (this.#inflight || !this.sink.canWrite()) return this.adapter.noteDropped();
     const seq = this.seq + 1;
-    const parts = frameParts({ session: this.session, seq, at: now }, f.data);
+    const parts = frameParts({ session: this.session, seq, at: Date.now() }, f.data);
     if (!parts) return this.adapter.noteDropped();
     this.seq = seq;
     this.#nextAt = Math.max(this.#nextAt, now) + interval;
     this.#inflight = { seq, sentAt: now };
     this.#unackedSince ??= now;
-    for (const part of parts) this.sink.send(part);
+    try {
+      for (const part of parts) this.sink.send(part);
+    } catch {
+      return this.adapter.noteDropped();
+    }
     this.adapter.noteSent();
   }
 
   ack(seq: number): void {
+    if (!Number.isSafeInteger(seq) || seq <= 0 || seq > this.seq) return;
+    if (seq <= this.#highestAckedSeq) return;
+    this.#highestAckedSeq = seq;
     const out = this.#inflight;
     // A late ack for an earlier frame still shows the viewer is reading.
     if (!out || out.seq !== seq) {
-      if (seq > 0 && seq <= this.seq) this.#unackedSince = out ? out.sentAt : null;
+      this.#unackedSince = out ? out.sentAt : null;
       return;
     }
-    const now = Date.now();
+    const now = performance.now();
     this.adapter.noteAck(now - out.sentAt);
     this.#unackedSince = null;
     this.#inflight = null;
@@ -180,7 +231,7 @@ class Stream {
 
   #onTick(): void {
     if (this.stopped) return;
-    if (this.#unackedSince !== null && Date.now() - this.#unackedSince > STALL_STOP_MS) {
+    if (this.#unackedSince !== null && performance.now() - this.#unackedSince > STALL_STOP_MS) {
       return this.onEnd(this, "stalled");
     }
     if (this.adapter.closeWindow() === "same") return;
@@ -189,32 +240,53 @@ class Stream {
 
   /** A level change that moves the width restarts the screencast at it. A
    *  change in frame rate needs none: the release timing above follows it. */
-  async #retune(level: ViewLevel): Promise<void> {
-    if (level.width === this.#width) return;
-    this.#retuning = true;
+  #retune(level: ViewLevel): void {
+    if (this.#retuneOp || this.stopped || level.width === this.#width) return;
+    const op = this.#runRetune(level).finally(() => {
+      if (this.#retuneOp === op) this.#retuneOp = null;
+    });
+    this.#retuneOp = op;
+  }
+
+  async #runRetune(level: ViewLevel): Promise<void> {
     try {
-      await this.#handle?.stop();
+      const prev = this.#handle;
+      this.#handle = null;
+      this.#handleGen++;
+      if (prev) await this.#stopHandle(prev);
       if (this.stopped) return;
       this.#width = level.width;
-      this.#handle = await this.#open();
-      if (this.stopped) await this.#handle.stop().catch(() => undefined);
+      const gen = ++this.#handleGen;
+      const next = await this.#open(gen);
+      if (this.stopped || gen !== this.#handleGen) {
+        await next.stop().catch(() => undefined);
+        return;
+      }
+      this.#handle = next;
     } catch {
       this.#handle = null;
+      this.#handleGen++;
       this.onEnd(this, "source-error");
-    } finally {
-      this.#retuning = false;
     }
   }
 
   async end(): Promise<void> {
-    if (this.stopped) return;
-    this.stopped = true;
-    if (this.#tick) clearInterval(this.#tick);
-    for (const t of this.#timers) clearTimeout(t);
-    this.#timers.clear();
-    const h = this.#handle;
-    this.#handle = null;
-    await h?.stop().catch(() => undefined);
+    if (!this.stopped) {
+      this.stopped = true;
+      this.#handleGen++;
+      if (this.#tick) {
+        clearInterval(this.#tick);
+        this.#tick = null;
+      }
+      for (const t of this.#timers) clearTimeout(t);
+      this.#timers.clear();
+      const h = this.#handle;
+      this.#handle = null;
+      if (h) await this.#stopHandle(h);
+    }
+    while (this.#stopping || this.#retuneOp) {
+      await Promise.all([this.#stopping, this.#retuneOp]);
+    }
   }
 }
 
@@ -225,22 +297,47 @@ export class ViewHub implements LiveViewRegistry {
   /** Per session, the last queued start or stop. A session's starts and stops run
    *  one at a time, in the order they arrived. */
   readonly #chains = new Map<string, Promise<void>>();
+  readonly #chainDepth = new Map<string, number>();
+  /** Per session, bumped by `#stop` and `unregister` so stale queued starts bail out. */
+  readonly #cancelGen = new Map<string, number>();
+  /** Sessions that already have one overflow `view.stop` queued past the per-session cap. */
+  readonly #stopOverflow = new Set<string>();
+  /** Sessions whose active stream ended silently for a cancelled replacement start. */
+  readonly #pendingClose = new Map<string, number>();
   /** Bumped by `stopAll`, so a start queued before a disconnect does not run after it. */
   #epoch = 0;
 
   constructor(private readonly sink: ViewSink) {}
 
+  #bumpCancel(session: string): void {
+    this.#cancelGen.set(session, (this.#cancelGen.get(session) ?? 0) + 1);
+  }
+
   register(session: string, source: ViewSource | null): void {
+    if (!isValidSessionId(session)) return;
     this.#sources.set(session, source);
   }
 
   async unregister(session: string): Promise<void> {
     this.#sources.delete(session);
+    if (!isValidSessionId(session)) return;
+    this.#bumpCancel(session);
+    const epoch = this.#epoch;
     // A start in flight sees the source gone and ends its own stream.
-    await this.#serial(session, async () => {
-      const s = this.#streams.get(session);
-      if (s) await this.#finish(s, "session-closed");
-    });
+    await this.#serial(
+      session,
+      async () => {
+        const s = this.#streams.get(session);
+        if (s) {
+          this.#pendingClose.delete(session);
+          await this.#finish(s, "session-closed");
+        } else if (epoch === this.#epoch && this.#pendingClose.get(session) === epoch) {
+          this.#pendingClose.delete(session);
+          this.#emitStopped(session, "session-closed");
+        }
+      },
+      true,
+    );
   }
 
   /** One frame from the daemon: `view.start`, `view.stop` or `frame.ack`. */
@@ -252,15 +349,43 @@ export class ViewHub implements LiveViewRegistry {
 
   stopAll(reason: ViewStopReason): void {
     this.#epoch++;
+    this.#pendingClose.clear();
     for (const s of [...this.#streams.values()]) void this.#finish(s, reason);
   }
 
-  #serial(session: string, run: () => Promise<void>): Promise<void> {
+  #emitStopped(session: string, reason: ViewStopReason): void {
+    log.info("live view stopped", { reason });
+    this.#send({ type: "view.stopped", session, reason });
+  }
+
+  #send(frame: Record<string, unknown>): boolean {
+    try {
+      this.sink.send(frame);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  #serial(session: string, run: () => Promise<void>, allowOverflow = false): Promise<void> {
+    const depth = this.#chainDepth.get(session) ?? 0;
+    if (!allowOverflow && depth >= MAX_QUEUED_OPS_PER_SESSION) {
+      return Promise.resolve();
+    }
+    this.#chainDepth.set(session, depth + 1);
     const prev = this.#chains.get(session) ?? Promise.resolve();
     const next: Promise<void> = prev
       .then(run)
       .catch(() => undefined)
       .finally(() => {
+        const remaining = (this.#chainDepth.get(session) ?? 1) - 1;
+        if (remaining <= 0) {
+          this.#chainDepth.delete(session);
+          this.#cancelGen.delete(session);
+          this.#pendingClose.delete(session);
+        } else {
+          this.#chainDepth.set(session, remaining);
+        }
         if (this.#chains.get(session) === next) this.#chains.delete(session);
       });
     this.#chains.set(session, next);
@@ -268,10 +393,10 @@ export class ViewHub implements LiveViewRegistry {
   }
 
   #error(code: string, session?: unknown): void {
-    this.sink.send({
+    this.#send({
       type: "error",
       code,
-      ...(typeof session === "string" ? { session: session.slice(0, 128) } : {}),
+      ...(typeof session === "string" ? { session: session.slice(0, MAX_SESSION_CHARS) } : {}),
     });
   }
 
@@ -279,22 +404,33 @@ export class ViewHub implements LiveViewRegistry {
     const check = parseViewStart(f);
     if (!check.ok) return Promise.resolve(this.#error(check.code, f.session));
     const { session, params } = check;
+    if ((this.#chainDepth.get(session) ?? 0) >= MAX_QUEUED_OPS_PER_SESSION) {
+      return Promise.resolve(this.#error("view-busy", session));
+    }
     const epoch = this.#epoch;
-    return this.#serial(session, () => this.#run(session, params, epoch));
+    const cancelGen = this.#cancelGen.get(session) ?? 0;
+    return this.#serial(session, () => this.#run(session, params, epoch, cancelGen));
   }
 
   /** One start, run alone for its session. The source is read again after each
    *  await: the session may have closed or the channel dropped meanwhile. */
-  async #run(session: string, params: ViewParams, epoch: number): Promise<void> {
-    if (epoch !== this.#epoch) return;
+  async #run(session: string, params: ViewParams, epoch: number, cancelGen: number): Promise<void> {
+    if (epoch !== this.#epoch || cancelGen !== (this.#cancelGen.get(session) ?? 0)) return;
     if (!this.#sources.has(session)) return this.#error("unknown-session", session);
     const source = this.#sources.get(session);
     if (!source) return this.#error("view-unsupported", session);
     const old = this.#streams.get(session);
     if (!old && this.#streams.size >= MAX_STREAMS) return this.#error("view-limit", session);
+    const endedOld = old !== undefined && !old.stopped;
     if (old) await this.#finish(old, "daemon", false);
-    if (epoch !== this.#epoch || this.#sources.get(session) !== source) {
-      return this.#error("unknown-session", session);
+    if (epoch !== this.#epoch) return;
+    if (cancelGen !== (this.#cancelGen.get(session) ?? 0)) {
+      if (endedOld) this.#pendingClose.set(session, epoch);
+      return;
+    }
+    if (this.#sources.get(session) !== source) return this.#error("unknown-session", session);
+    if (!this.#streams.has(session) && this.#streams.size >= MAX_STREAMS) {
+      return this.#error("view-limit", session);
     }
     const stream = new Stream(
       session,
@@ -308,47 +444,89 @@ export class ViewHub implements LiveViewRegistry {
       await stream.begin();
     } catch {
       // The browser refused the screencast. No detail goes out: it can name the page.
+      const alreadyStopped = stream.stopped;
       if (this.#streams.get(session) === stream) this.#streams.delete(session);
       await stream.end();
+      if (alreadyStopped || epoch !== this.#epoch) return;
+      if (cancelGen !== (this.#cancelGen.get(session) ?? 0)) {
+        if (endedOld) this.#pendingClose.set(session, epoch);
+        return;
+      }
       return this.#error("view-failed", session);
     }
-    if (stream.stopped) return;
+    if (stream.stopped || epoch !== this.#epoch) return;
+    if (cancelGen !== (this.#cancelGen.get(session) ?? 0)) {
+      await this.#finish(stream, "daemon", false);
+      if (endedOld && epoch === this.#epoch) this.#pendingClose.set(session, epoch);
+      return;
+    }
     if (this.#sources.get(session) !== source) return this.#finish(stream, "session-closed");
     log.info("live view started");
-    this.sink.send({
-      type: "view.started",
-      session,
-      format: "jpeg",
-      maxFps: params.maxFps,
-      maxWidth: params.maxWidth,
-      quality: params.quality,
-    });
+    if (
+      !this.#send({
+        type: "view.started",
+        session,
+        format: "jpeg",
+        maxFps: params.maxFps,
+        maxWidth: params.maxWidth,
+        quality: params.quality,
+      })
+    ) {
+      return this.#finish(stream, "channel-down", false);
+    }
+    stream.activate();
   }
 
   #stop(f: Record<string, unknown>): Promise<void> {
-    if (typeof f.session !== "string") return Promise.resolve();
-    const session = f.session.slice(0, 128);
+    if (!isValidSessionId(f.session)) return Promise.resolve();
+    const session = f.session;
+    this.#bumpCancel(session);
+    const overflow = (this.#chainDepth.get(session) ?? 0) >= MAX_QUEUED_OPS_PER_SESSION;
+    if (overflow && this.#stopOverflow.has(session)) return Promise.resolve();
+    if (overflow) this.#stopOverflow.add(session);
+    const epoch = this.#epoch;
     // Queued behind any start in flight, so it stops the stream that start makes.
-    return this.#serial(session, async () => {
-      const s = this.#streams.get(session);
-      if (s) return this.#finish(s, "daemon");
-      // Stopping what is not running is answered like stopping what was.
-      this.sink.send({ type: "view.stopped", session, reason: "daemon" });
-    });
+    return this.#serial(
+      session,
+      async () => {
+        try {
+          if (epoch !== this.#epoch) return;
+          const s = this.#streams.get(session);
+          if (s) {
+            this.#pendingClose.delete(session);
+            return await this.#finish(s, "daemon");
+          }
+          if (this.#pendingClose.get(session) === epoch) {
+            this.#pendingClose.delete(session);
+            return this.#emitStopped(session, "daemon");
+          }
+          // Stopping what is not running is answered like stopping what was.
+          if (this.#sources.has(session)) {
+            this.#send({ type: "view.stopped", session, reason: "daemon" });
+          }
+        } finally {
+          if (overflow) this.#stopOverflow.delete(session);
+        }
+      },
+      overflow,
+    );
   }
 
   #onAck(f: Record<string, unknown>): void {
-    const s = typeof f.session === "string" ? this.#streams.get(f.session) : undefined;
-    if (s && typeof f.seq === "number") s.ack(f.seq);
+    if (!isValidSessionId(f.session)) return;
+    if (typeof f.seq !== "number" || !Number.isSafeInteger(f.seq) || f.seq <= 0) return;
+    const s = this.#streams.get(f.session);
+    if (s) s.ack(f.seq);
   }
 
   async #finish(s: Stream, reason: ViewStopReason, tell = true): Promise<void> {
     if (this.#streams.get(s.session) === s) this.#streams.delete(s.session);
     if (s.stopped) return;
+    const epoch = this.#epoch;
     await s.end();
     if (!tell) return;
-    log.info("live view stopped", { reason });
+    if (epoch !== this.#epoch || reason === "channel-down" || reason === "channel-closed") return;
     // Sent only while the connection is up; a dropped one carries no frame.
-    this.sink.send({ type: "view.stopped", session: s.session, reason });
+    this.#emitStopped(s.session, reason);
   }
 }

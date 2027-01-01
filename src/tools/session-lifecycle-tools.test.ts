@@ -493,4 +493,54 @@ describe("close_sessions - empty prefix refusal", () => {
     expect(body.ok).toBe(false);
     expect(String(body.error)).toMatch(/non-empty/i);
   });
+
+  it.each([Number.NaN, 0, -1, Number.POSITIVE_INFINITY, 1.5])(
+    "rejects invalid idleMs (%s) on direct handler calls",
+    async (idleMs) => {
+      const handlers: Record<string, CapturedHandler> = {};
+      const closeMatching = async () => {
+        throw new Error("closeMatching must not be called for invalid idleMs");
+      };
+      const host = {
+        z,
+        register: (name: string, _def: CapturedDef, handler: CapturedHandler) => {
+          handlers[name] = handler;
+        },
+        gateCheck: () => null,
+        registry: { list: () => [], closeMatching },
+      } as unknown as Parameters<typeof registerSessionLifecycleTools>[0];
+      registerSessionLifecycleTools(host);
+      const body = bodyOf(await handlers.close_sessions!({ idleMs }));
+      expect(body.ok).toBe(false);
+      expect(String(body.error)).toMatch(/positive integer/i);
+    },
+  );
+});
+
+describe("list_sessions — synchronous targetFor throw degrades per session", () => {
+  it("reports url:null for a session whose targetFor throws synchronously", async () => {
+    const handlers: Record<string, CapturedHandler> = {};
+    const good = entryWithPage("good", fakePage("https://good.test/"));
+    const bad = entryWithPage("bad", fakePage("https://bad.test/"));
+    const host = {
+      z,
+      register: (name: string, _def: CapturedDef, handler: CapturedHandler) => {
+        handlers[name] = handler;
+      },
+      registry: { list: () => [bad, good] },
+      targetFor: (e: { id: string; session: PlaywrightCapable }) => {
+        if (e.id === "bad") throw new Error("target-unavailable");
+        return new PlaywrightTargetSubstrate(
+          () => requirePlaywrightPage(e.session),
+          e.session.engine,
+        );
+      },
+    } as unknown as Parameters<typeof registerSessionLifecycleTools>[0];
+    registerSessionLifecycleTools(host);
+    const rows = bodyOf(await handlers.list_sessions!({})).sessions as Array<
+      Record<string, unknown>
+    >;
+    expect(rows[0]).toMatchObject({ id: "bad", url: null });
+    expect(rows[1]).toMatchObject({ id: "good", url: "https://good.test/" });
+  });
 });

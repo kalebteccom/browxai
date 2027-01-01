@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { HARNESS_CAPABILITIES } from "../../src/harness/manifest.js";
 
 export type DriverMode = "live" | "mock";
@@ -38,6 +39,7 @@ export interface DogfoodRunConfig {
   readonly mode: DriverMode;
   readonly runOracle: boolean;
   readonly browxaiCapabilities: readonly string[];
+  readonly browxaiServerNames: readonly string[];
   readonly proxyCommand: string;
   readonly proxyArgsPrefix: readonly string[];
 }
@@ -47,14 +49,20 @@ export interface DogfoodRunConfig {
 // account"); `gpt-5.5` is the account's configured model. Override with --model.
 export const DEFAULT_MODEL = "gpt-5.5";
 export const DEFAULT_EFFORT: CodexEffort = "xhigh";
-// "Yolo" for now (owner-authorized): full access + never-prompt so codex-cli
-// 0.140.0 does not gate every browxai MCP tool call behind an approval/
-// elicitation (read-only + the elicit gate rejected all calls as "user rejected
-// MCP tool call"). The mission prompt (browxai tools only, no shell) is the
-// behavioural guardrail; tighten the sandbox once the elicitation/trust path is
-// validated.
-export const DEFAULT_SANDBOX: CodexSandbox = "danger-full-access";
+// Default to the read-only sandbox so model-generated shell/file commands
+// remain constrained. Chromium is owned by the host-side `browxai serve
+// --socket` process, so browser launch does not require Codex subprocess
+// write access. Override explicitly with `--sandbox` / `DOGFOOD_CODEX_SANDBOX`
+// only when intentionally opting into a wider sandbox.
+export const DEFAULT_SANDBOX: CodexSandbox = "read-only";
 export const DEFAULT_APPROVAL_POLICY: CodexApprovalPolicy = "never";
+/** Default browxai-named MCP servers a driving Codex may already have in its
+ *  `~/.codex/config.toml`. The dogfood session must point ALL of them at the
+ *  harness's host-side socket proxy — otherwise the agent can pick the user's
+ *  real `browxai-attached` server, which tries to attach to a non-existent
+ *  Chrome and then HANGS the tool call on an elicitation request. Override via
+ *  DOGFOOD_BROWXAI_SERVER_NAMES (comma-separated). */
+export const DEFAULT_BROWXAI_SERVER_NAMES = ["browxai", "browxai-attached"] as const;
 export const DEFAULT_K = 5;
 export const DEFAULT_TIMEOUT_MS = 900_000;
 export const DEFAULT_ORACLE_TIMEOUT_MS = 30_000;
@@ -81,7 +89,16 @@ function findPackageRoot(start: string): string {
   }
 }
 
-export const PACKAGE_ROOT = findPackageRoot(process.cwd());
+function resolvePackageRoot(): string {
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
+  try {
+    return findPackageRoot(moduleDir);
+  } catch {
+    return findPackageRoot(process.cwd());
+  }
+}
+
+export const PACKAGE_ROOT = resolvePackageRoot();
 export const DOGFOOD_ROOT = resolve(PACKAGE_ROOT, "dogfood");
 export const REPO_ROOT = resolve(PACKAGE_ROOT, "../..");
 
@@ -91,13 +108,41 @@ function nowRunId(): string {
 }
 
 function valueAfter(args: readonly string[], flag: string): string | undefined {
-  const i = args.indexOf(flag);
-  if (i < 0) return undefined;
-  const v = args[i + 1];
-  if (!v || v.startsWith("--")) {
-    throw new Error(`missing value for ${flag}`);
+  const prefix = `${flag}=`;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === undefined) continue;
+    if (arg === flag) {
+      const v = args[i + 1];
+      if (!v || v.startsWith("--")) {
+        throw new Error(`missing value for ${flag}`);
+      }
+      return v;
+    }
+    if (arg.startsWith(prefix)) {
+      const v = arg.slice(prefix.length);
+      if (v.length === 0) {
+        throw new Error(`missing value for ${flag}`);
+      }
+      return v;
+    }
   }
-  return v;
+  return undefined;
+}
+
+function parseServerNames(raw: string | undefined): readonly string[] {
+  if (raw === undefined) return DEFAULT_BROWXAI_SERVER_NAMES;
+  const parsed = raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  return parsed.length > 0 ? [...new Set(parsed)] : DEFAULT_BROWXAI_SERVER_NAMES;
+}
+
+function parseBooleanEnv(raw: string | undefined): boolean {
+  if (raw === undefined) return false;
+  const normalized = raw.trim().toLowerCase();
+  return normalized === "1" || normalized === "true" || normalized === "yes";
 }
 
 function boolFlag(args: readonly string[], flag: string): boolean {
@@ -146,7 +191,7 @@ export function resolveDogfoodConfig(
     ? true
     : boolFlag(argv, "--headed")
       ? false
-      : rawHeadless === "1";
+      : parseBooleanEnv(rawHeadless);
 
   const mode: DriverMode = boolFlag(argv, "--mock") ? "mock" : "live";
   const runOracle = mode === "live" && !boolFlag(argv, "--skip-oracle");
@@ -200,7 +245,8 @@ export function resolveDogfoodConfig(
     mode,
     runOracle,
     browxaiCapabilities: HARNESS_CAPABILITIES,
-    proxyCommand: "node",
+    browxaiServerNames: parseServerNames(env.DOGFOOD_BROWXAI_SERVER_NAMES),
+    proxyCommand: process.execPath,
     proxyArgsPrefix: [
       resolve(PACKAGE_ROOT, "dogfood/dist/dogfood/src/runtime/browxai-socket-proxy.js"),
     ],

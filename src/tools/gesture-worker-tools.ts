@@ -183,11 +183,57 @@ export function registerGestureWorkerTools(
     },
   );
 
+  const swInterceptPrecheck = (response: {
+    contentType?: string;
+    headers?: Record<string, string>;
+  }) => {
+    const hasHeaderCtl = (s: string) => /[\r\n\0]/.test(s);
+    const isHttpToken = (s: string) => /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(s);
+    const headerEntries = Object.entries(response.headers ?? {});
+    if (
+      (response.contentType !== undefined && hasHeaderCtl(response.contentType)) ||
+      headerEntries.some(([name, value]) => hasHeaderCtl(name) || hasHeaderCtl(value))
+    ) {
+      const body = {
+        ok: false,
+        error:
+          "sw_intercept_fetch: contentType and header names/values must not contain CR, LF, or NUL characters",
+        tokensEstimate: 0,
+      };
+      body.tokensEstimate = estimateTokens(JSON.stringify(body));
+      return jsonResult(body);
+    }
+    const badHeaderName = headerEntries.find(([name]) => !isHttpToken(name));
+    if (badHeaderName) {
+      const body = {
+        ok: false,
+        error: `sw_intercept_fetch: invalid HTTP header name ${JSON.stringify(badHeaderName[0])}`,
+        tokensEstimate: 0,
+      };
+      body.tokensEstimate = estimateTokens(JSON.stringify(body));
+      return jsonResult(body);
+    }
+    // The same rule `route` applies: a canned response the page would run is
+    // `eval`'s to give. The content type can arrive as `contentType` or as a
+    // `content-type` header, so both are read.
+    const executable = [
+      response.contentType,
+      ...headerEntries
+        .filter(([name]) => name.trim().toLowerCase() === "content-type")
+        .map(([, value]) => value),
+    ].find(isExecutableContentType);
+    if (executable !== undefined) {
+      return gateCheck("sw_intercept_fetch", ["eval"], executableContentTypeReason(executable));
+    }
+    return null;
+  };
+
   register(
     "sw_intercept_fetch",
     {
       capability: "action",
       deep: true,
+      byobPrecheck: ({ response }) => swInterceptPrecheck(response),
       description:
         "Register a fetch interceptor for requests a Service Worker handles. `pattern` is a glob against the request URL (`*` is one path segment, `**` is any, as in `route` and `ws_intercept`). `response` is the canned reply `{status?, body?, contentType?, headers?}` (defaults: 200, empty body, `application/json`). It fires only when the worker's `fetch` handler runs, which separates worker-mediated traffic from page-direct traffic. Like `route`, it answers data and static requests (xhr, fetch, eventsource, image, media, font, stylesheet, texttrack, manifest); a matching document, script or worker request continues to the network unless the server has the `eval` capability, and an HTML, XHTML, SVG or JavaScript content type needs `eval` (the result's `fulfils` says which applies). Adding the same pattern again replaces the earlier entry. Per session; lost when the session closes.",
       inputSchema: {
@@ -212,23 +258,8 @@ export function registerGestureWorkerTools(
     async ({ pattern, response, session }) => {
       const g = gateCheck("sw_intercept_fetch");
       if (g) return g;
-      // The same rule `route` applies: a canned response the page would run is
-      // `eval`'s to give. The content type can arrive as `contentType` or as a
-      // `content-type` header, so both are read.
-      const executable = [
-        response.contentType,
-        ...Object.entries(response.headers ?? {})
-          .filter(([name]) => name.trim().toLowerCase() === "content-type")
-          .map(([, value]) => value),
-      ].find(isExecutableContentType);
-      if (executable !== undefined) {
-        const refused = gateCheck(
-          "sw_intercept_fetch",
-          ["eval"],
-          executableContentTypeReason(executable),
-        );
-        if (refused) return refused;
-      }
+      const refused = swInterceptPrecheck(response);
+      if (refused) return refused;
       const allowExecutable = gateCheck("sw_intercept_fetch", ["eval"]) === null;
       const e = await entryFor(session);
       const eg = engineGate("sw_intercept_fetch", e);

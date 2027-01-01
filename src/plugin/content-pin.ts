@@ -22,17 +22,31 @@ export interface PinMismatch {
   readonly blocks: boolean;
 }
 
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
 /** The mismatch between `entry` and the package at `pkgRoot`, or undefined when they
- *  match or nothing is pinned. An entry with no usable hash counts as a mismatch. */
+ *  match or nothing is pinned. An entry with no usable hash or an unreadable package
+ *  counts as a mismatch. */
 export function pinMismatch(
   entry: LockEntry | undefined,
   pkgRoot: string,
 ): PinMismatch | undefined {
   if (!entry) return undefined;
-  const onDisk = sha256OfPackage(pkgRoot);
-  if (entry.contentSha256 === onDisk) return undefined;
   const pinned = typeof entry.contentSha256 === "string" ? entry.contentSha256 : "";
-  return { pinned: pinned || "(no hash)", onDisk, blocks: !isFileInstall(entry) };
+  const onDisk = sha256OfPackage(pkgRoot);
+  if (
+    SHA256_HEX_RE.test(pinned) &&
+    SHA256_HEX_RE.test(onDisk) &&
+    onDisk.length > 0 &&
+    pinned === onDisk
+  ) {
+    return undefined;
+  }
+  return {
+    pinned: pinned || "(no hash)",
+    onDisk: onDisk || "(unreadable)",
+    blocks: !isFileInstall(entry),
+  };
 }
 
 /** Why the runtime must not load `name` from `pkgRoot`, or undefined when it may. An
@@ -45,7 +59,8 @@ export function pinRefusal(state: LockState, name: string, pkgRoot: string): str
       `Restore the file, or audit the installed plugins and run \`browxai plugin sync --accept-changed\` to write a new one.`
     );
   }
-  const drift = pinMismatch(state.lock.entries[name], pkgRoot);
+  const entry = Object.hasOwn(state.lock.entries, name) ? state.lock.entries[name] : undefined;
+  const drift = pinMismatch(entry, pkgRoot);
   if (!drift) return undefined;
   const what =
     `installed contents do not match the pin in plugins-lock.json ` +

@@ -2,7 +2,7 @@
 name: Feature request
 about: Propose a new primitive or an improvement
 title: ""
-labels: enhancement
+labels: "kind::feat"
 ---
 
 **The problem**

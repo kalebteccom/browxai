@@ -3,6 +3,7 @@
 //! synthetic pointer/keyboard input.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use x11rb::connection::Connection;
 use x11rb::cookie::Cookie;
@@ -17,15 +18,15 @@ use browxai_desktop_core::{HelperError, HelperResult};
 use browxai_desktop_protocol::{
     DesktopCaptureResult, DesktopForeground, DesktopHit, DesktopKeyChord, DesktopMouseButton,
     DesktopPointerEvent, DesktopPointerKind, DesktopWindow, NativePoint, NativeRect,
-    DESKTOP_APP_HIGH_REACH, DESKTOP_WINDOW_NOT_FOUND, LINUX_APP_CAPTURE_FAILED, LINUX_APP_NO_X11,
-    LINUX_APP_X11_IDLE_UNAVAILABLE,
+    DESKTOP_APP_HIGH_REACH, DESKTOP_POINT_NOT_IN_TARGET, DESKTOP_WINDOW_NOT_FOUND,
+    LINUX_APP_CAPTURE_FAILED, LINUX_APP_NO_X11, LINUX_APP_X11_IDLE_UNAVAILABLE,
 };
 
-use crate::capture::encode_x11_zpixmap_png;
+use crate::capture::{encode_x11_zpixmap_png, validate_capture_dimensions};
 use crate::keysym::{
     char_to_keysym, key_name_to_keysym, lookup_keycode, modifier_keysym, ResolvedKey, XK_SHIFT_L,
 };
-use crate::proc::{identity_for_pid, is_protected_pid};
+use crate::proc::{check_protected_pid, identity_for_pid};
 
 const KEY_PRESS: u8 = 2;
 const KEY_RELEASE: u8 = 3;
@@ -54,9 +55,25 @@ pub struct X11Client {
     conn: RustConnection,
     root: Window,
     atoms: Atoms,
+    broken: AtomicBool,
 }
 
 impl X11Client {
+    pub fn is_broken(&self) -> bool {
+        self.broken.load(Ordering::Acquire)
+    }
+
+    fn mark_if_io_error(&self, err: &ConnectionError) {
+        if matches!(err, ConnectionError::IoError(_)) {
+            self.broken.store(true, Ordering::Release);
+        }
+    }
+
+    fn mark_if_reply_io_error(&self, err: &ReplyError) {
+        if let ReplyError::ConnectionError(conn_err) = err {
+            self.mark_if_io_error(conn_err);
+        }
+    }
     pub fn connect() -> HelperResult<Self> {
         let (conn, screen_num) = RustConnection::connect(None).map_err(|err| {
             HelperError::refused(
@@ -89,7 +106,12 @@ impl X11Client {
             net_wm_state: intern(&conn, b"_NET_WM_STATE")?,
             net_wm_state_hidden: intern(&conn, b"_NET_WM_STATE_HIDDEN")?,
         };
-        Ok(Self { conn, root, atoms })
+        Ok(Self {
+            conn,
+            root,
+            atoms,
+            broken: AtomicBool::new(false),
+        })
     }
 
     pub fn frontmost(&self) -> HelperResult<DesktopForeground> {
@@ -172,20 +194,46 @@ impl X11Client {
 
     pub fn capture_window(&self, window_id: &str) -> HelperResult<DesktopCaptureResult> {
         let win = parse_window_id(window_id)?;
-        if let Ok(Some(pid)) = self.window_pid(win) {
-            if is_protected_pid(pid) {
+        if win == self.root {
+            return Err(HelperError::refused(
+                DESKTOP_APP_HIGH_REACH,
+                "refusing to capture the X11 root window.",
+            ));
+        }
+        let pid = match self.window_pid(win)? {
+            Some(pid) if pid > 0 => pid,
+            _ => {
+                return Err(HelperError::refused(
+                    DESKTOP_APP_HIGH_REACH,
+                    "cannot determine a valid PID for target X11 window; refusing capture (G9).",
+                ));
+            }
+        };
+        match check_protected_pid(pid) {
+            Ok(true) => {
                 return Err(HelperError::refused(
                     DESKTOP_APP_HIGH_REACH,
                     "refusing to capture a protected Linux system, lock-screen, polkit, or portal surface (G9).",
                 ));
             }
+            Ok(false) => {}
+            Err(kind) => {
+                return Err(HelperError::refused(
+                    DESKTOP_APP_HIGH_REACH,
+                    format!(
+                        "cannot verify executable identity for pid {pid} ({kind:?}); refusing capture (G9)."
+                    ),
+                ));
+            }
         }
         let geom = await_reply(self.conn.get_geometry(win)).map_err(|err| {
+            self.mark_if_reply_io_error(&err);
             HelperError::refused(
                 DESKTOP_WINDOW_NOT_FOUND,
                 format!("window {window_id} geometry unavailable: {err}"),
             )
         })?;
+        validate_capture_dimensions(u32::from(geom.width), u32::from(geom.height))?;
         let img = await_reply(self.conn.get_image(
             ImageFormat::Z_PIXMAP,
             win,
@@ -196,6 +244,7 @@ impl X11Client {
             u32::MAX,
         ))
         .map_err(|err| {
+            self.mark_if_reply_io_error(&err);
             HelperError::refused(
                 LINUX_APP_CAPTURE_FAILED,
                 format!("X11 GetImage failed for window {window_id}: {err}"),
@@ -210,50 +259,65 @@ impl X11Client {
     }
 
     pub fn send_pointer(&self, event: &DesktopPointerEvent) -> HelperResult<()> {
-        let x = event.at.x.round() as i16;
-        let y = event.at.y.round() as i16;
+        let (x, y) = point_to_i16(event.at)?;
         let btn = button_code(event.button);
-        match event.kind {
-            DesktopPointerKind::Move => {
-                self.fake_motion(x, y)?;
-            }
-            DesktopPointerKind::Down => {
-                self.fake_motion(x, y)?;
-                self.fake_button(btn, true)?;
-            }
-            DesktopPointerKind::Up => {
-                self.fake_motion(x, y)?;
-                self.fake_button(btn, false)?;
-            }
-            DesktopPointerKind::Click => {
-                self.fake_motion(x, y)?;
-                self.fake_button(btn, true)?;
-                self.fake_button(btn, false)?;
-            }
-            DesktopPointerKind::DoubleClick => {
-                self.fake_motion(x, y)?;
-                self.fake_button(btn, true)?;
-                self.fake_button(btn, false)?;
-                self.fake_button(btn, true)?;
-                self.fake_button(btn, false)?;
-            }
+        let mut result = self.fake_motion(x, y);
+        if result.is_ok() {
+            result = match event.kind {
+                DesktopPointerKind::Move => Ok(()),
+                DesktopPointerKind::Down => {
+                    let press = self.fake_button(btn, true);
+                    if press.is_err() {
+                        let _ = self.fake_button(btn, false);
+                    }
+                    press
+                }
+                DesktopPointerKind::Up => self.fake_button(btn, false),
+                DesktopPointerKind::Click => {
+                    let press = self.fake_button(btn, true);
+                    let release = self.fake_button(btn, false);
+                    press.and(release)
+                }
+                DesktopPointerKind::DoubleClick => {
+                    let p1 = self.fake_button(btn, true);
+                    let r1 = self.fake_button(btn, false);
+                    let first = p1.and(r1);
+                    if first.is_ok() {
+                        let p2 = self.fake_button(btn, true);
+                        let r2 = self.fake_button(btn, false);
+                        p2.and(r2)
+                    } else {
+                        first
+                    }
+                }
+            };
         }
-        self.flush()
+        let flush = self.flush();
+        result.and(flush)
     }
 
     pub fn send_scroll(&self, at: NativePoint, dx: f64, dy: f64) -> HelperResult<()> {
-        self.fake_motion(at.x.round() as i16, at.y.round() as i16)?;
+        let (x, y) = point_to_i16(at)?;
+        self.fake_motion(x, y)?;
         let v_steps = scroll_steps(dy);
         let v_btn = if dy < 0.0 { 4 } else { 5 };
         for _ in 0..v_steps {
-            self.fake_button(v_btn, true)?;
-            self.fake_button(v_btn, false)?;
+            let press = self.fake_button(v_btn, true);
+            let release = self.fake_button(v_btn, false);
+            if let Err(err) = press.and(release) {
+                let _ = self.flush();
+                return Err(err);
+            }
         }
         let h_steps = scroll_steps(dx);
         let h_btn = if dx < 0.0 { 6 } else { 7 };
         for _ in 0..h_steps {
-            self.fake_button(h_btn, true)?;
-            self.fake_button(h_btn, false)?;
+            let press = self.fake_button(h_btn, true);
+            let release = self.fake_button(h_btn, false);
+            if let Err(err) = press.and(release) {
+                let _ = self.flush();
+                return Err(err);
+            }
         }
         self.flush()
     }
@@ -274,28 +338,51 @@ impl X11Client {
         })?;
 
         let mut mod_codes = Vec::new();
-        for m in &chord.modifiers {
-            if let Some(rm) = map.resolve(modifier_keysym(*m)) {
+        for m in dedup_preserve_order(chord.modifiers.iter().copied()) {
+            let rm = map.resolve(modifier_keysym(m)).ok_or_else(|| {
+                HelperError::refused(
+                    LINUX_APP_NO_X11,
+                    format!("no X11 keycode mapped for modifier {m:?}"),
+                )
+            })?;
+            if !mod_codes.contains(&rm.keycode) {
                 mod_codes.push(rm.keycode);
             }
         }
         if resolved.needs_shift {
-            if let Some(shift) = map.resolve(XK_SHIFT_L) {
-                if !mod_codes.contains(&shift.keycode) {
-                    mod_codes.push(shift.keycode);
-                }
+            let shift = map.resolve(XK_SHIFT_L).ok_or_else(|| {
+                HelperError::refused(
+                    LINUX_APP_NO_X11,
+                    format!(
+                        "no X11 keycode mapped for Shift required by key {:?}",
+                        chord.key
+                    ),
+                )
+            })?;
+            if !mod_codes.contains(&shift.keycode) {
+                mod_codes.push(shift.keycode);
             }
         }
 
+        let mut attempted_mods = 0usize;
+        let mut result = Ok(());
         for &code in &mod_codes {
-            self.fake_key(code, true)?;
+            attempted_mods += 1;
+            result = self.fake_key(code, true);
+            if result.is_err() {
+                break;
+            }
         }
-        self.fake_key(resolved.keycode, true)?;
-        self.fake_key(resolved.keycode, false)?;
-        for &code in mod_codes.iter().rev() {
-            self.fake_key(code, false)?;
+        if result.is_ok() {
+            let press = self.fake_key(resolved.keycode, true);
+            let release = self.fake_key(resolved.keycode, false);
+            result = press.and(release);
         }
-        self.flush()
+        for &code in mod_codes[..attempted_mods].iter().rev() {
+            let _ = self.fake_key(code, false);
+        }
+        let flush = self.flush();
+        result.and(flush)
     }
 
     pub fn send_text_chunk(&self, chunk: &str) -> HelperResult<usize> {
@@ -322,15 +409,34 @@ impl X11Client {
                 )
             })?;
             if resolved.needs_shift {
-                if let Some(sc) = shift_code {
-                    self.fake_key(sc, true)?;
+                let sc = shift_code.ok_or_else(|| {
+                    HelperError::refused(
+                        LINUX_APP_NO_X11,
+                        format!(
+                            "character U+{:04X} requires Shift but Shift has no X11 keycode",
+                            ch as u32
+                        ),
+                    )
+                })?;
+                let shift_press = self.fake_key(sc, true);
+                let key_res = if shift_press.is_ok() {
+                    let press = self.fake_key(resolved.keycode, true);
+                    let release = self.fake_key(resolved.keycode, false);
+                    press.and(release)
+                } else {
+                    Ok(())
+                };
+                let shift_release = self.fake_key(sc, false);
+                if let Err(err) = shift_press.and(key_res).and(shift_release) {
+                    let _ = self.flush();
+                    return Err(err);
                 }
-            }
-            self.fake_key(resolved.keycode, true)?;
-            self.fake_key(resolved.keycode, false)?;
-            if resolved.needs_shift {
-                if let Some(sc) = shift_code {
-                    self.fake_key(sc, false)?;
+            } else {
+                let press = self.fake_key(resolved.keycode, true);
+                let release = self.fake_key(resolved.keycode, false);
+                if let Err(err) = press.and(release) {
+                    let _ = self.flush();
+                    return Err(err);
                 }
             }
             sent += 1;
@@ -364,6 +470,7 @@ impl X11Client {
         self.conn
             .xtest_fake_input(MOTION_NOTIFY, 0, x11rb::CURRENT_TIME, self.root, x, y, 0)
             .map_err(|err| {
+                self.mark_if_io_error(&err);
                 HelperError::refused(LINUX_APP_NO_X11, format!("XTest motion failed: {err}"))
             })?;
         Ok(())
@@ -374,6 +481,7 @@ impl X11Client {
         self.conn
             .xtest_fake_input(kind, button, x11rb::CURRENT_TIME, self.root, 0, 0, 0)
             .map_err(|err| {
+                self.mark_if_io_error(&err);
                 HelperError::refused(LINUX_APP_NO_X11, format!("XTest button failed: {err}"))
             })?;
         Ok(())
@@ -384,6 +492,7 @@ impl X11Client {
         self.conn
             .xtest_fake_input(kind, keycode, x11rb::CURRENT_TIME, self.root, 0, 0, 0)
             .map_err(|err| {
+                self.mark_if_io_error(&err);
                 HelperError::refused(LINUX_APP_NO_X11, format!("XTest key failed: {err}"))
             })?;
         Ok(())
@@ -391,9 +500,11 @@ impl X11Client {
 
     fn flush(&self) -> HelperResult<()> {
         self.conn.flush().map_err(|err| {
+            self.mark_if_io_error(&err);
             HelperError::refused(LINUX_APP_NO_X11, format!("X11 flush failed: {err}"))
         })?;
         let _ = await_reply(self.conn.get_input_focus()).map_err(|err| {
+            self.mark_if_reply_io_error(&err);
             HelperError::refused(LINUX_APP_NO_X11, format!("X11 sync failed: {err}"))
         })?;
         Ok(())
@@ -481,11 +592,19 @@ impl X11Client {
         property: Atom,
         prop_type: AtomEnum,
     ) -> HelperResult<Option<u32>> {
-        let Ok(reply) = await_reply(
+        let reply = match await_reply(
             self.conn
                 .get_property(false, win, property, prop_type, 0, 1),
-        ) else {
-            return Ok(None);
+        ) {
+            Ok(reply) => reply,
+            Err(ReplyError::ConnectionError(err)) => {
+                self.mark_if_io_error(&err);
+                return Err(HelperError::refused(
+                    LINUX_APP_NO_X11,
+                    format!("X11 GetProperty connection error: {err}"),
+                ));
+            }
+            Err(_) => return Ok(None),
         };
         Ok(reply.value32().and_then(|mut it| it.next()))
     }
@@ -602,11 +721,43 @@ fn button_code(button: DesktopMouseButton) -> u8 {
     }
 }
 
+fn dedup_preserve_order<T: PartialEq + Copy>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut out = Vec::new();
+    for item in items {
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+fn point_to_i16(point: NativePoint) -> HelperResult<(i16, i16)> {
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return Err(HelperError::refused(
+            DESKTOP_POINT_NOT_IN_TARGET,
+            "pointer coordinates must be finite.",
+        ));
+    }
+    let rx = point.x.round();
+    let ry = point.y.round();
+    if rx < f64::from(i16::MIN)
+        || rx > f64::from(i16::MAX)
+        || ry < f64::from(i16::MIN)
+        || ry > f64::from(i16::MAX)
+    {
+        return Err(HelperError::refused(
+            DESKTOP_POINT_NOT_IN_TARGET,
+            format!("pointer coordinates ({rx}, {ry}) exceed X11 i16 range."),
+        ));
+    }
+    Ok((rx as i16, ry as i16))
+}
+
 fn scroll_steps(delta: f64) -> u32 {
-    if delta.abs() < f64::EPSILON {
+    if !delta.is_finite() || delta.abs() < f64::EPSILON {
         return 0;
     }
-    let raw = delta.abs().round() as u32;
+    let raw = delta.abs().round().min(f64::from(MAX_SCROLL_STEPS)) as u32;
     raw.clamp(1, MAX_SCROLL_STEPS)
 }
 
@@ -624,4 +775,66 @@ pub fn point_in_rect(point: NativePoint, rect: NativeRect) -> bool {
         && point.y >= rect.y
         && point.x < rect.x + rect.width
         && point.y < rect.y + rect.height
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use browxai_desktop_protocol::DesktopModifier;
+
+    #[test]
+    fn scroll_steps_rejects_non_finite_and_clamps() {
+        assert_eq!(scroll_steps(f64::NAN), 0);
+        assert_eq!(scroll_steps(f64::INFINITY), 0);
+        assert_eq!(scroll_steps(f64::NEG_INFINITY), 0);
+        assert_eq!(scroll_steps(0.0), 0);
+        assert_eq!(scroll_steps(1e20), MAX_SCROLL_STEPS);
+        assert_eq!(scroll_steps(2.4), 2);
+        assert_eq!(scroll_steps(-0.2), 1);
+    }
+
+    #[test]
+    fn point_to_i16_rejects_non_finite_and_out_of_range() {
+        assert_eq!(
+            point_to_i16(NativePoint { x: 10.4, y: -20.6 }).unwrap(),
+            (10, -21)
+        );
+        assert_eq!(
+            point_to_i16(NativePoint {
+                x: f64::NAN,
+                y: 0.0
+            })
+            .unwrap_err()
+            .code,
+            DESKTOP_POINT_NOT_IN_TARGET
+        );
+        assert_eq!(
+            point_to_i16(NativePoint {
+                x: f64::from(i16::MAX) + 1.0,
+                y: 0.0
+            })
+            .unwrap_err()
+            .code,
+            DESKTOP_POINT_NOT_IN_TARGET
+        );
+    }
+
+    #[test]
+    fn dedup_preserve_order_removes_duplicate_modifiers() {
+        let deduped = dedup_preserve_order([
+            DesktopModifier::Control,
+            DesktopModifier::Shift,
+            DesktopModifier::Control,
+            DesktopModifier::Alt,
+            DesktopModifier::Shift,
+        ]);
+        assert_eq!(
+            deduped,
+            vec![
+                DesktopModifier::Control,
+                DesktopModifier::Shift,
+                DesktopModifier::Alt,
+            ]
+        );
+    }
 }

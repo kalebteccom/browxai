@@ -14,7 +14,7 @@ const text =
         copyAria: "Copiar",
         copied: "Copiado",
         failed: "Error al copiar",
-        failedStatus: "Error al copiar. El texto quedó seleccionado, pulsa Ctrl+C o Cmd+C.",
+        failedStatus: "No se pudo copiar. El texto quedó seleccionado. Pulsa Ctrl+C o Cmd+C.",
         table: "Tabla",
         of: "de",
       }
@@ -23,7 +23,7 @@ const text =
         copyAria: "Copy",
         copied: "Copied",
         failed: "Copy failed",
-        failedStatus: "Copy failed. The text is selected, press Ctrl+C or Cmd+C.",
+        failedStatus: "Copy failed. The text is selected. Press Ctrl+C or Cmd+C.",
         table: "Table",
         of: "of",
       };
@@ -35,10 +35,13 @@ document.body.append(live);
 
 let active: HTMLElement | undefined;
 let timer = 0;
+let liveRaf = 0;
 let detachFailed: (() => void) | undefined;
 
 const clearActive = (clearLive = true) => {
   window.clearTimeout(timer);
+  window.cancelAnimationFrame(liveRaf);
+  liveRaf = 0;
   detachFailed?.();
   detachFailed = undefined;
   if (active) delete active.dataset.copyState;
@@ -52,8 +55,17 @@ const flash = (el: HTMLElement, state: "copied" | "failed") => {
   if (state === "copied") el.scrollLeft = 0;
   el.dataset.copyLabel = text[state];
   el.dataset.copyState = state;
-  live.textContent =
+  const nextLive =
     state === "copied" ? `${text.copied}: ${el.textContent?.trim()}` : text.failedStatus;
+  if (live.textContent === nextLive) {
+    live.textContent = "";
+    liveRaf = window.requestAnimationFrame(() => {
+      liveRaf = 0;
+      if (active === el) live.textContent = nextLive;
+    });
+  } else {
+    live.textContent = nextLive;
+  }
   if (state === "copied") {
     timer = window.setTimeout(() => clearActive(true), 1600);
     return;
@@ -99,6 +111,22 @@ const FOCUS_LIMIT = 60;
 const FOCUS_MAX_CHARS = 80;
 const focusable = (el: HTMLElement) =>
   (el.textContent?.trim().length ?? 0) < FOCUS_MAX_CHARS && Boolean(el.closest("p, li, td, th"));
+
+// Keep the active sidebar link visible without scrolling the page or fighting
+// a user who has already scrolled the sidebar.
+const revealActiveNav = () => {
+  const sidebar = document.querySelector<HTMLElement>("#starlight__sidebar");
+  const currentNav = sidebar?.querySelector<HTMLElement>('a[aria-current="page"]');
+  if (!sidebar || !currentNav) return;
+  if (window.getComputedStyle(sidebar).visibility === "hidden" || sidebar.scrollTop > 0) return;
+  const sbRect = sidebar.getBoundingClientRect();
+  const navRect = currentNav.getBoundingClientRect();
+  if (navRect.top < sbRect.top) {
+    sidebar.scrollTop += navRect.top - sbRect.top;
+  } else if (navRect.bottom > sbRect.bottom) {
+    sidebar.scrollTop += navRect.bottom - sbRect.bottom;
+  }
+};
 
 const enhance = () => {
   // A page-outline entry is cut to one line in CSS; the title keeps the full text.
@@ -171,6 +199,8 @@ const enhance = () => {
     }).observe(table);
   });
 };
+
+revealActiveNav();
 
 // Idle, with a timeout so a busy page still gets the enhancements. Safari has no
 // requestIdleCallback.

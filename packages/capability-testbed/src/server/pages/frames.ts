@@ -2,10 +2,11 @@
 // embeds two same-origin children (served as extra routes); one child embeds a
 // grandchild, so the frame tree has depth.
 import type { Surface } from "../types.js";
-import { doc } from "../html.js";
+import { doc, esc } from "../html.js";
 
 function child(label: string, inner: string): string {
-  return doc(`Frame ${label}`, `<p data-frame="${label}" data-testid="frame-${label}">frame ${label} content</p>${inner}`, {
+  const safe = esc(label);
+  return doc(`Frame ${label}`, `<p data-frame="${safe}" data-testid="frame-${safe}">frame ${safe} content</p>${inner}`, {
     surfaceId: `frame-${label}`,
   });
 }
@@ -32,7 +33,11 @@ export const frames: Surface = {
       method: "GET",
       path: "/frames/child-a",
       handle: ({ res }) => {
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
         res.end(child("a", `<iframe src="/frames/grandchild" title="grandchild" data-testid="iframe-gc" width="300" height="80"></iframe>`));
       },
     },
@@ -40,7 +45,11 @@ export const frames: Surface = {
       method: "GET",
       path: "/frames/child-b",
       handle: ({ res }) => {
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
         res.end(child("b", ""));
       },
     },
@@ -48,7 +57,11 @@ export const frames: Surface = {
       method: "GET",
       path: "/frames/grandchild",
       handle: ({ res }) => {
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
         res.end(child("grandchild", ""));
       },
     },

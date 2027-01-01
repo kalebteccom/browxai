@@ -1,5 +1,5 @@
 import { readFile, readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 export interface DiagnosticsCallRecord {
   readonly kind: "call";
@@ -22,11 +22,21 @@ function isDiagnosticsCall(value: unknown, sessionId: string): value is Diagnost
   return obj.kind === "call" && obj.sessionId === sessionId && typeof obj.tool === "string";
 }
 
+function resolveDiagnosticsDir(workspace: string, sessionId: string): string | null {
+  if (sessionId.length === 0 || sessionId === "." || sessionId === "..") return null;
+  const baseDir = resolve(workspace, "diagnostics");
+  const candidate = resolve(baseDir, sessionId);
+  const rel = relative(baseDir, candidate);
+  if (rel.length === 0 || rel.startsWith("..") || isAbsolute(rel)) return null;
+  return candidate;
+}
+
 export async function readDiagnosticsRecords(
   workspace: string,
   sessionId: string,
 ): Promise<DiagnosticsCallRecord[]> {
-  const dir = join(workspace, "diagnostics", sessionId);
+  const dir = resolveDiagnosticsDir(workspace, sessionId);
+  if (dir === null) return [];
   let files: string[];
   try {
     files = await readdir(dir);

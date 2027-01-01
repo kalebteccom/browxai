@@ -3,12 +3,15 @@
 // wrapper with stub dependencies, so no browser and no keystone.
 
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { z } from "zod";
 import { buildHost, type HostDeps } from "./host-build.js";
 import {
   installLogMask,
   maskLogText,
+  maskedToolError,
   maskToolResponse,
   activeSecretRegistries,
+  TOOL_ERROR_MASK_FAILED,
 } from "./host-egress-mask.js";
 import type { ToolResponse } from "./host.js";
 import { SecretRegistry } from "../util/secrets.js";
@@ -18,9 +21,10 @@ type Handler = (args: unknown) => Promise<ToolResponse>;
 
 function hostWith(opts: { secretsOn: boolean; sessions: Array<{ secrets: SecretRegistry }> }): {
   register: (name: string, result: ToolResponse) => void;
+  registerSchema: (name: string, inputSchema: z.ZodRawShape, result: ToolResponse) => void;
   registerThrowing: (name: string, err: Error) => void;
-  call: (name: string) => Promise<ToolResponse>;
-  callOnWire: (name: string) => Promise<ToolResponse & { isError?: boolean }>;
+  call: (name: string, args?: unknown) => Promise<ToolResponse>;
+  callOnWire: (name: string, args?: unknown) => Promise<ToolResponse & { isError?: boolean }>;
 } {
   const toolHandlers: Record<string, Handler> = {};
   const wire: Record<string, Handler> = {};
@@ -41,10 +45,14 @@ function hostWith(opts: { secretsOn: boolean; sessions: Array<{ secrets: SecretR
   return {
     register: (name, result) =>
       host.register(name, { description: "wrapper probe" }, () => Promise.resolve(result)),
+    registerSchema: (name, inputSchema, result) =>
+      host.register(name, { description: "schema probe", inputSchema }, () =>
+        Promise.resolve(result),
+      ),
     registerThrowing: (name, err) =>
       host.register(name, { description: "wrapper probe" }, () => Promise.reject(err)),
-    call: (name) => toolHandlers[name]!({}),
-    callOnWire: (name) => wire[name]!({}),
+    call: (name, args = {}) => toolHandlers[name]!(args),
+    callOnWire: (name, args = {}) => wire[name]!(args),
   };
 }
 
@@ -113,6 +121,31 @@ describe("register wrapper — tool output masks registered secrets", () => {
     const result = text({ field: "<PASSWORD>" });
     h.register("probe_masked", result);
     expect(await h.call("probe_masked")).toBe(result);
+  });
+
+  it("masks secrets in parseToolArgs error responses on the early !input.ok return", async () => {
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "PASSWORD", value: "hunter2" });
+    const h = hostWith({ secretsOn: true, sessions: [{ secrets }] });
+    h.registerSchema("probe_bad_args", { token: z.string() }, text({ ok: true }));
+    const evil: Record<string, unknown> = {};
+    Object.defineProperty(evil, "token", {
+      enumerable: true,
+      get() {
+        throw new Error("rejected secret hunter2");
+      },
+    });
+    const inProc = await h.call("probe_bad_args", evil);
+    const onWire = await h.callOnWire("probe_bad_args", evil);
+    for (const res of [inProc, onWire]) {
+      const body = JSON.parse((res.content[0] as { text: string }).text) as {
+        ok: boolean;
+        error: string;
+      };
+      expect(body.ok).toBe(false);
+      expect(body.error).not.toContain("hunter2");
+      expect(body.error).toContain("<PASSWORD>");
+    }
   });
 });
 
@@ -276,5 +309,232 @@ describe("the stderr log masks registered secrets", () => {
     const b = registryWith("PIN", "48151623");
     expect(maskLogText("pw hunter2 pin 48151623", [a, b])).toBe("pw <PASSWORD> pin <PIN>");
     expect(maskLogText("pw hunter2", [])).toBe("pw hunter2");
+  });
+
+  it("redacts URL credentials and query strings in maskLogText and log.info", () => {
+    const raw = "https://user:pass@example.com/path?token=xyz";
+    expect(maskLogText(`fetch ${raw}`, [])).toBe("fetch https://example.com/path?…");
+    installLogMask(false, server([]));
+    log.info("fetch failed", { url: raw });
+    expect(written).toHaveLength(1);
+    expect(written[0]).not.toContain("user:pass");
+    expect(written[0]).not.toContain("token=xyz");
+    expect(written[0]).toContain("https://example.com/path?…");
+  });
+
+  it("redacts built-in token patterns when unregistered and preserves <NAME> when registered", () => {
+    const fakeAnthropic = ["sk", "ant", "a".repeat(24)].join("-");
+    const fakeGh = ["ghp", "b".repeat(24)].join("_");
+    expect(maskLogText(`keys ${fakeAnthropic} ${fakeGh}`, [])).toBe(
+      "keys [REDACTED:anthropic-key] [REDACTED:github-token]",
+    );
+    const reg = registryWith("ANTHROPIC_KEY", fakeAnthropic);
+    expect(maskLogText(`keys ${fakeAnthropic} ${fakeGh}`, [reg])).toBe(
+      "keys <ANTHROPIC_KEY> [REDACTED:github-token]",
+    );
+    expect(maskLogText("entry", [reg])).toBe("entry");
+    expect(maskLogText(`{"k":"${fakeAnthropic}","g":"${fakeGh}"}`, [reg])).toBe(
+      '{"k":"<ANTHROPIC_KEY>","g":"[REDACTED:github-token]"}',
+    );
+  });
+
+  it("masks short JSON-escaped registered secrets inside the logging.ts JSON tail", () => {
+    const a = registryWith("PW", 'a"b');
+    const b = registryWith("PATH_TOK", "p\\q");
+    installLogMask(true, server([{ secrets: a }, { secrets: b }]));
+    log.info("bad login", { pw: 'a"b', path: "p\\q" });
+    expect(written).toHaveLength(1);
+    expect(written[0]).toContain('info browxai: bad login {"pw":"<PW>","path":"<PATH_TOK>"}\n');
+    expect(written[0]).not.toContain('a\\"b');
+    expect(written[0]).not.toContain("p\\\\q");
+  });
+
+  it("masks whole JSON documents and arrays containing short JSON-escaped secrets", () => {
+    const reg = registryWith("PW", 'a"b');
+    expect(maskLogText(JSON.stringify({ pw: 'a"b' }), [reg])).toBe('{"pw":"<PW>"}');
+    expect(maskLogText(JSON.stringify(['a"b']), [reg])).toBe('["<PW>"]');
+  });
+
+  it("parses the real JSON tail when nested braces or invalid prefixes appear", () => {
+    const reg = registryWith("PW", 'a"b');
+    expect(maskLogText('msg {"note":"x {y}","pw":"a\\"b"}', [reg])).toBe(
+      'msg {"note":"x {y}","pw":"<PW>"}',
+    );
+    expect(maskLogText('msg {not json} {"pw":"a\\"b"}', [reg])).toBe(
+      'msg {not json} {"pw":"<PW>"}',
+    );
+    expect(maskLogText('msg {"a":"x {"} {"pw":"a\\"b"}', [reg])).toBe(
+      'msg {"a":"x {"} {"pw":"<PW>"}',
+    );
+  });
+
+  it("keeps JSON tails valid when a URL precedes an escaped quote or uses escaped slashes", () => {
+    const reg = registryWith("PW", 'a"b');
+    const line = JSON.stringify({
+      msg: 'see https://user:pass@example.com/a?k=v"quoted',
+      pw: 'a"b',
+    });
+    const masked = maskLogText(`err ${line}`, [reg]);
+    expect(masked).toBe('err {"msg":"see https://example.com/a?…\\"quoted","pw":"<PW>"}');
+    expect(JSON.parse(masked.slice(4))).toEqual({
+      msg: 'see https://example.com/a?…"quoted',
+      pw: "<PW>",
+    });
+
+    const escapedUrl = 'err {"url":"https:\\/\\/user:pass@example.com\\/path?tok=1"}';
+    expect(maskLogText(escapedUrl, [reg])).toBe('err {"url":"https://example.com/path?…"}');
+  });
+
+  it("redacts built-in tokens after JSON escapes in log.info fields with secrets off and on", () => {
+    const fakeGh = ["ghp", "b".repeat(24)].join("_");
+    const fakeAnthropic = ["sk", "ant", "a".repeat(24)].join("-");
+    const fakeAws = `AKIA${"0123456789ABCDEF"}`;
+    const other = registryWith("OTHER", "unrelated-secret");
+    const cases: Array<[string, string, string]> = [
+      [fakeGh, "[REDACTED:github-token]", "github-token"],
+      [fakeAnthropic, "[REDACTED:anthropic-key]", "anthropic-key"],
+      [fakeAws, "[REDACTED:aws-key]", "aws-key"],
+    ];
+    for (const secretsEnabled of [false, true]) {
+      written = [];
+      clearLogMasks();
+      installLogMask(secretsEnabled, server(secretsEnabled ? [{ secrets: other }] : []));
+      for (const [token, placeholder] of cases) {
+        for (const sep of ["\n", "\r\n", "\t"]) {
+          log.info("escaped", { tok: `${sep}${token}` });
+          const line = written.at(-1)!;
+          expect(line).not.toContain(token);
+          expect(line).toContain(placeholder);
+          const jsonPart = line.slice(line.indexOf(" {") + 1).trim();
+          expect(JSON.parse(jsonPart)).toEqual({ tok: `${sep}${placeholder}` });
+        }
+      }
+    }
+    // Unicode escapes decoded before word-boundary checks: non-alphanumeric
+    // (\u000a = "\n", \u0020 = " ") are redacted, while alphanumeric
+    // (\u0041 = "A") preserves the `(?<![A-Za-z0-9])` boundary contract.
+    for (const [token, placeholder] of cases) {
+      for (const [esc, decoded] of [
+        ["\\u000a", "\n"],
+        ["\\u0020", " "],
+      ] as const) {
+        const raw = `escaped {"tok":"${esc}${token}"}`;
+        const masked = maskLogText(raw, []);
+        expect(masked).not.toContain(token);
+        expect(JSON.parse(masked.slice(8))).toEqual({ tok: `${decoded}${placeholder}` });
+        expect(maskLogText(masked, [])).toBe(masked);
+      }
+      const alphaRaw = `escaped {"tok":"\\u0041${token}"}`;
+      expect(maskLogText(alphaRaw, [])).toBe(alphaRaw);
+    }
+  });
+
+  it("keeps <NAME> alias for a registered built-in token preceded by \\n in log.info", () => {
+    const fakeAnthropic = ["sk", "ant", "c".repeat(24)].join("-");
+    const reg = registryWith("ANTHROPIC_KEY", fakeAnthropic);
+    installLogMask(true, server([{ secrets: reg }]));
+    log.info("auth", { tok: `\n${fakeAnthropic}` });
+    expect(written).toHaveLength(1);
+    expect(written[0]).toContain('info browxai: auth {"tok":"\\n<ANTHROPIC_KEY>"}\n');
+    expect(written[0]).not.toContain(fakeAnthropic);
+    expect(written[0]).not.toContain("[REDACTED:anthropic-key]");
+  });
+
+  it("finds and masks the real JSON tail past 12 ' {' markers in msg or nested in tail", () => {
+    const reg = registryWith("PW", 'a"b');
+    const fakeGh = ["ghp", "d".repeat(24)].join("_");
+    const prefix = `msg${" {".repeat(12)}`;
+    const tail = JSON.stringify({
+      pw: 'a"b',
+      url: "line1\nhttps://user:pass@example.com/a?t=1",
+      tok: `\n${fakeGh}`,
+    });
+    const line = `${prefix} ${tail}`;
+    const masked = maskLogText(line, [reg]);
+    expect(masked).not.toContain('a\\"b');
+    expect(masked).not.toContain("user:pass");
+    expect(masked).not.toContain("t=1");
+    expect(masked).not.toContain(fakeGh);
+    const outTail = masked.slice(prefix.length + 1);
+    expect(outTail.startsWith('{"')).toBe(true);
+    expect(outTail.includes("\n")).toBe(false);
+    expect(JSON.parse(outTail)).toEqual({
+      pw: "<PW>",
+      url: "line1\nhttps://example.com/a?…",
+      tok: "\n[REDACTED:github-token]",
+    });
+    expect(maskLogText(masked, [reg])).toBe(masked);
+
+    // Bounded LTR fallback when 12 " {" markers sit inside the JSON tail itself.
+    const nestedTail = JSON.stringify({
+      note: " {".repeat(12),
+      pw: 'a"b',
+      tok: `\n${fakeGh}`,
+    });
+    const nestedLine = `nested ${nestedTail}`;
+    const nestedMasked = maskLogText(nestedLine, [reg]);
+    expect(JSON.parse(nestedMasked.slice(7))).toEqual({
+      note: " {".repeat(12),
+      pw: "<PW>",
+      tok: "\n[REDACTED:github-token]",
+    });
+    expect(maskLogText(nestedMasked, [reg])).toBe(nestedMasked);
+  });
+
+  it("sanitizes external JSON URLs with unicode-escaped slashes", () => {
+    const lower = '{"url":"https:\\u002f\\u002fuser:pass@example.com/a?t=1"}';
+    const upper = '{"url":"https:\\u002F\\u002Fuser:pass@example.com/a?t=1"}';
+    expect(maskLogText(lower, [])).toBe('{"url":"https://example.com/a?…"}');
+    expect(maskLogText(upper, [])).toBe('{"url":"https://example.com/a?…"}');
+    expect(maskLogText(maskLogText(lower, []), [])).toBe('{"url":"https://example.com/a?…"}');
+    expect(maskLogText(maskLogText(upper, []), [])).toBe('{"url":"https://example.com/a?…"}');
+  });
+
+  it("is idempotent across URL, built-in token, and JSON-tail secret masking", () => {
+    const fakeAnthropic = ["sk", "ant", "a".repeat(24)].join("-");
+    const fakeGh = ["ghp", "b".repeat(24)].join("_");
+    const fakeAws = `AKIA${"0123456789ABCDEF"}`;
+    const regs = [registryWith("PW", 'a"b'), registryWith("ANTHROPIC_KEY", fakeAnthropic)];
+    const samples = [
+      `fetch https://user:pass@example.com/path?token=xyz ${fakeAnthropic} ${fakeGh}`,
+      `bad login ${JSON.stringify({ url: "https://user:pass@example.com/a?t=1", pw: 'a"b', tok: fakeGh, key: fakeAnthropic })}`,
+      JSON.stringify({ note: "x {y}", pw: 'a"b' }),
+      `msg${" {".repeat(12)} ${JSON.stringify({ url: "line\nhttps://user:pass@example.com/a?t=1", pw: 'a"b', tok: `\n${fakeGh}`, aws: `\t${fakeAws}` })}`,
+      '{"url":"https:\\u002f\\u002fuser:pass@example.com/a?t=1"}',
+    ];
+    for (const s of samples) {
+      const once = maskLogText(s, regs);
+      expect(maskLogText(once, regs)).toBe(once);
+    }
+  });
+});
+
+describe("maskedToolError fails closed", () => {
+  it("handles null-prototype and throwing-toString thrown values", () => {
+    const nullProto = Object.create(null) as unknown;
+    const res1 = maskedToolError(nullProto, []);
+    expect(res1.isError).toBe(true);
+    expect(res1.content).toEqual([{ type: "text", text: "[unserialisable error]" }]);
+
+    const badToString = {
+      toString() {
+        throw new Error("boom");
+      },
+    };
+    const res2 = maskedToolError(badToString, []);
+    expect(res2.isError).toBe(true);
+    expect(res2.content).toEqual([{ type: "text", text: "[unserialisable error]" }]);
+  });
+
+  it("withholds error text when masking itself throws", () => {
+    const broken = {
+      applyMaskInResultText() {
+        throw new Error("mask exploded");
+      },
+    } as unknown as SecretRegistry;
+    const res = maskedToolError(new Error("raw secret hunter2"), [broken]);
+    expect(res.isError).toBe(true);
+    expect(res.content).toEqual([{ type: "text", text: TOOL_ERROR_MASK_FAILED }]);
+    expect(JSON.stringify(res)).not.toContain("hunter2");
   });
 });

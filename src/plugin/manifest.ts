@@ -48,6 +48,7 @@ export const dependsOnEntrySchema = z.object({
   plugin: z.string().min(1, "dependsOn[].plugin: must be a non-empty npm package name"),
   version: z
     .string()
+    .trim()
     .min(1, "dependsOn[].version: must be a non-empty semver range, e.g. '^1.0.0'"),
 });
 
@@ -97,6 +98,7 @@ export const browxaiManifestSchema = z.object({
   namespace: z
     .string()
     .min(1, "browxai.namespace: missing")
+    .max(64, "browxai.namespace: must be at most 64 characters")
     // Lowercase identifier — must not collide with reserved core
     // namespaces. `_` allowed; no `.`/`:` (those are tool-name separators).
     .regex(
@@ -104,7 +106,16 @@ export const browxaiManifestSchema = z.object({
       "browxai.namespace: must match /^[a-z][a-z0-9_]*$/ (lowercase, alphanumeric + underscore, starts with a letter)",
     ),
   register: z.string().min(1, "browxai.register: missing entry-point path"),
-  capabilities: z.array(z.string()).default([]),
+  capabilities: z
+    .array(
+      z
+        .string()
+        .regex(
+          /^[a-z][a-z0-9-]*$/,
+          "browxai.capabilities[]: must match /^[a-z][a-z0-9-]*$/ (lowercase, alphanumeric + hyphen, starts with a letter)",
+        ),
+    )
+    .default([]),
   trust: z.enum(TRUST_TIERS).optional(),
   dependsOn: z.array(dependsOnEntrySchema).default([]),
 });
@@ -192,62 +203,100 @@ export function isApiVersionCompatible(
   pluginApiVersion: string,
   runtimeApiVersion: string = RUNTIME_API_VERSION,
 ): boolean {
-  const a = parseVersion(pluginApiVersion);
-  const b = parseVersion(runtimeApiVersion);
+  const pluginTrimmed = pluginApiVersion.trim();
+  const runtimeTrimmed = runtimeApiVersion.trim();
+  if (!pluginTrimmed || !runtimeTrimmed) return false;
+  // Tolerate a single leading `^` / `~` / `>=` / `=` so adopters can paste a
+  // compatible semver-range string into apiVersion; reject `<`, `<=`, `>`,
+  // multiple operators, and any trailing garbage.
+  const opMatch = /^(\^|~|>=|=)?\s*(.+)$/.exec(pluginTrimmed);
+  if (!opMatch) return false;
+  const a = parseStrictVersion(opMatch[2]!);
+  const b = parseStrictVersion(runtimeTrimmed);
   if (!a || !b) return false;
   if (a.major !== b.major) return false;
   if (a.minor > b.minor) return false;
   return true;
 }
 
-function parseVersion(s: string): { major: number; minor: number; patch: number } | null {
-  // Tolerate leading `^` / `~` / `>=` / `=` so adopters can paste a
-  // semver-range string into apiVersion. The runtime ignores the operator
-  // and treats the rest as a concrete version.
-  const stripped = s.replace(/^(\^|~|>=|<=|=|>|<)/, "").trim();
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(stripped);
+interface ParsedVersion {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+}
+
+function parseStrictVersion(s: string): ParsedVersion | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(s);
   if (!m) return null;
-  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) };
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  const patch = Number(m[3]);
+  if (
+    !Number.isSafeInteger(major) ||
+    !Number.isSafeInteger(minor) ||
+    !Number.isSafeInteger(patch)
+  ) {
+    return null;
+  }
+  return { major, minor, patch };
+}
+
+function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  return a.patch - b.patch;
 }
 
 /**
  * Match a plugin's installed version against a semver range from a
  * `dependsOn[].version` entry. Kept dep-free; supports the common
- * shapes (`^x.y.z`, `~x.y.z`, exact, `>=x.y.z`, `*`).
+ * shapes (`^x.y.z`, `~x.y.z`, `=x.y.z`, exact, `>=x.y.z`, `<=x.y.z`,
+ * `>x.y.z`, `<x.y.z`, `*`). Empty/whitespace ranges never match.
  */
 export function satisfiesRange(version: string, range: string): boolean {
+  if (typeof version !== "string" || typeof range !== "string") return false;
   const trimmed = range.trim();
-  if (trimmed === "*" || trimmed === "") return true;
-  const v = parseVersion(version);
+  if (trimmed === "") return false;
+  if (trimmed === "*") return true;
+  const v = parseStrictVersion(version.trim());
   if (!v) return false;
   if (trimmed.startsWith("^")) {
-    const r = parseVersion(trimmed.slice(1));
+    const r = parseStrictVersion(trimmed.slice(1).trim());
     if (!r) return false;
     if (v.major !== r.major) return false;
     if (v.major === 0) {
-      // ^0.x.y locks minor too (npm convention).
+      // ^0.x.y locks minor; ^0.0.y locks patch too (npm convention).
       if (v.minor !== r.minor) return false;
-      return v.patch >= r.patch || (v.patch === r.patch && true);
+      if (v.minor === 0) return v.patch === r.patch;
+      return v.patch >= r.patch;
     }
-    return v.minor > r.minor || (v.minor === r.minor && v.patch >= r.patch);
+    return compareVersions(v, r) >= 0;
   }
   if (trimmed.startsWith("~")) {
-    const r = parseVersion(trimmed.slice(1));
+    const r = parseStrictVersion(trimmed.slice(1).trim());
     if (!r) return false;
-    if (v.major !== r.major || v.minor !== r.minor) return false;
-    return v.patch >= r.patch;
+    return v.major === r.major && v.minor === r.minor && v.patch >= r.patch;
+  }
+  if (trimmed.startsWith("<=")) {
+    const r = parseStrictVersion(trimmed.slice(2).trim());
+    return r !== null && compareVersions(v, r) <= 0;
   }
   if (trimmed.startsWith(">=")) {
-    const r = parseVersion(trimmed.slice(2).trim());
-    if (!r) return false;
-    return (
-      v.major > r.major ||
-      (v.major === r.major && v.minor > r.minor) ||
-      (v.major === r.major && v.minor === r.minor && v.patch >= r.patch)
-    );
+    const r = parseStrictVersion(trimmed.slice(2).trim());
+    return r !== null && compareVersions(v, r) >= 0;
   }
-  // Exact (with or without leading `=`).
-  const r = parseVersion(trimmed.replace(/^=/, ""));
-  if (!r) return false;
-  return v.major === r.major && v.minor === r.minor && v.patch === r.patch;
+  if (trimmed.startsWith("<")) {
+    const r = parseStrictVersion(trimmed.slice(1).trim());
+    return r !== null && compareVersions(v, r) < 0;
+  }
+  if (trimmed.startsWith(">")) {
+    const r = parseStrictVersion(trimmed.slice(1).trim());
+    return r !== null && compareVersions(v, r) > 0;
+  }
+  if (trimmed.startsWith("=")) {
+    const r = parseStrictVersion(trimmed.slice(1).trim());
+    return r !== null && compareVersions(v, r) === 0;
+  }
+  const r = parseStrictVersion(trimmed);
+  return r !== null && compareVersions(v, r) === 0;
 }

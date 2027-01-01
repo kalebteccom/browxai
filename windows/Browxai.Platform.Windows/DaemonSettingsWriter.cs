@@ -562,7 +562,23 @@ public sealed class DaemonSettingsWriter : IDisposable
         var sealRead = await _sealClient.ReadSealAsync(ct).ConfigureAwait(false);
         try
         {
-            var health = ClassifySealStoreHealth(sealRead);
+            HelperSealStatusOutcome? statusOutcome = null;
+            if (sealRead.StoreRead.Kind == SealKeyStoreReadKind.Missing)
+            {
+                try
+                {
+                    statusOutcome = await _sealClient.GetStatusAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    statusOutcome = null;
+                }
+            }
+            var health = ClassifySealStoreHealth(sealRead, statusOutcome);
             var storeGen = sealRead.StoreRead.Record?.Generation;
             var emptyBaseline = new DaemonSettings { Version = DaemonSettings.VersionV2 };
 
@@ -1090,6 +1106,10 @@ public sealed class DaemonSettingsWriter : IDisposable
                 try
                 {
                     writeOutcome = _fileStore.WriteAtomicWithBackup(SettingsPath, BackupPath, sealedBytes);
+                }
+                catch (ConcurrentFileCreateException)
+                {
+                    return AlwaysAllowPersistWriteResult.Failed("file-changed-concurrently");
                 }
                 catch (UnauthorizedAccessException)
                 {
@@ -1758,7 +1778,6 @@ public static class AlwaysAllowPersistenceCoordinator
             || string.IsNullOrWhiteSpace(requestId)
             || string.IsNullOrWhiteSpace(appIdentity))
         {
-            syncTracker?.Clear();
             return new AlwaysAllowCoordinationOutcome(
                 DesktopAlwaysAllowPersistResult.Failed,
                 SentDesktopLists: false,
@@ -1780,7 +1799,6 @@ public static class AlwaysAllowPersistenceCoordinator
         }
         catch (Exception ex)
         {
-            syncTracker?.Clear();
             return new AlwaysAllowCoordinationOutcome(
                 DesktopAlwaysAllowPersistResult.Failed,
                 SentDesktopLists: false,
@@ -1790,7 +1808,6 @@ public static class AlwaysAllowPersistenceCoordinator
 
         if (!writeOutcome.Ok || writeOutcome.Result != DesktopAlwaysAllowPersistResult.Saved)
         {
-            syncTracker?.Clear();
             var code = writeOutcome.ErrorCode ?? "persist-failed";
             return new AlwaysAllowCoordinationOutcome(
                 DesktopAlwaysAllowPersistResult.Failed,

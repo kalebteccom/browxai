@@ -3,6 +3,7 @@
 
 import {
   runArgv,
+  sanitizeCredentialHint,
   type CredentialProvider,
   type CredentialResult,
   type OathtoolConfig,
@@ -44,7 +45,10 @@ export class OathtoolProvider implements CredentialProvider {
         ok: false,
         provider: "oathtool",
         error: `oathtool --version failed (exit ${r.code ?? "?"})`,
-        hint: r.stderr.trim() || r.spawnError || "check that the oathtool binary runs",
+        hint:
+          sanitizeCredentialHint(r.stderr) ||
+          sanitizeCredentialHint(r.spawnError ?? "") ||
+          "check that the oathtool binary runs",
       };
     }
     const old = oldOathtoolVersion(r.stdout);
@@ -98,7 +102,10 @@ export class OathtoolProvider implements CredentialProvider {
         ok: false,
         provider: "oathtool",
         error: `oathtool failed (exit ${r.code ?? "?"})`,
-        hint: r.stderr.trim() || r.spawnError || "check the seed value is valid BASE32",
+        hint:
+          sanitizeCredentialHint(r.stderr) ||
+          sanitizeCredentialHint(r.spawnError ?? "") ||
+          "check the seed value is valid BASE32",
       };
     }
     const code = r.stdout.trim();

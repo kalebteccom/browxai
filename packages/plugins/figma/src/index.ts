@@ -62,17 +62,50 @@ const badArg = (which: string) => ({
   code: "bad-arg" as const,
 });
 
+const isFiniteNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const UNEXPECTED_VALUE = {
+  ok: false as const,
+  error: "eval_js returned unexpected value shape",
+  code: "eval-failed" as const,
+};
+
+const isArray = (v: unknown): boolean => Array.isArray(v);
+
 /** Parse the first text item of an eval_js MCP envelope as JSON. */
 function parseEvalEnvelope(res: ToolResponse): { ok: boolean; value?: unknown; error?: string } {
-  const first = res.content[0];
-  if (!first || first.type !== "text") {
+  if (!isArray(res?.content)) {
     return { ok: false, error: "eval_js returned no text content" };
   }
+  const first = res.content[0];
+  if (!first || first.type !== "text" || typeof first.text !== "string") {
+    return { ok: false, error: "eval_js returned no text content" };
+  }
+  let parsed: unknown;
   try {
-    return JSON.parse(first.text) as { ok: boolean; value?: unknown; error?: string };
+    parsed = JSON.parse(first.text);
   } catch (e) {
     return { ok: false, error: `eval_js envelope parse failure: ${(e as Error).message}` };
   }
+  if (!isRecord(parsed)) {
+    return { ok: false, error: "eval_js returned non-object envelope" };
+  }
+  if (typeof parsed.ok !== "boolean") {
+    return { ok: false, error: "eval_js envelope missing boolean `ok`" };
+  }
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      error:
+        typeof parsed.error === "string" && parsed.error.length > 0
+          ? parsed.error
+          : "eval_js failed",
+    };
+  }
+  return { ok: true, value: parsed.value };
 }
 
 /**
@@ -84,8 +117,16 @@ function parseEvalEnvelope(res: ToolResponse): { ok: boolean; value?: unknown; e
 async function runEval(
   api: PluginApi,
   expr: string,
-): Promise<{ ok: true; value: unknown } | { ok: false; error: string; code?: string }> {
-  const res = await api.callTool("eval_js", { expr });
+): Promise<{ ok: true; value: unknown } | { ok: false; error: string }> {
+  let res: ToolResponse;
+  try {
+    res = await api.callTool("eval_js", { expr });
+  } catch (e) {
+    return {
+      ok: false,
+      error: `eval_js call failed: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
   const env = parseEvalEnvelope(res);
   if (!env.ok) return { ok: false, error: env.error ?? "eval_js failed" };
   return { ok: true, value: env.value };
@@ -94,17 +135,22 @@ async function runEval(
 /**
  * Probe `typeof figma` in the page; if undefined, the editor isn't
  * loaded (or the surface isn't exposed for this build) and the caller
- * should return the canonical `figma-not-loaded` envelope.
+ * returns the canonical `figma-not-loaded` envelope. Eval errors surface
+ * as `eval-failed`.
  */
-async function figmaLoaded(api: PluginApi): Promise<boolean> {
+async function ensureFigmaLoaded(api: PluginApi): Promise<ToolResponse | null> {
   const r = await runEval(api, `(typeof figma !== "undefined")`);
-  return r.ok && r.value === true;
+  if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
+  if (typeof r.value !== "boolean") return json(UNEXPECTED_VALUE);
+  if (!r.value) return json(NOT_LOADED);
+  return null;
 }
 
 export const handlers = {
   /** `figma.get_selection()` → `{ok, nodes:[{id,name,type,x,y,width,height}]}`. */
   async get_selection(api: PluginApi, _args: unknown): Promise<ToolResponse> {
-    if (!(await figmaLoaded(api))) return json(NOT_LOADED);
+    const notReady = await ensureFigmaLoaded(api);
+    if (notReady) return notReady;
     const expr = `(() => {
       const sel = figma.currentPage.selection || [];
       return {
@@ -121,26 +167,30 @@ export const handlers = {
     })()`;
     const r = await runEval(api, expr);
     if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
-    return json({ ok: true, ...(r.value as Record<string, unknown>) });
+    if (!isRecord(r.value)) return json(UNEXPECTED_VALUE);
+    return json({ ...r.value, ok: true });
   },
 
   /** `figma.get_viewport()` → `{ok, center:{x,y}, zoom}`. */
   async get_viewport(api: PluginApi, _args: unknown): Promise<ToolResponse> {
-    if (!(await figmaLoaded(api))) return json(NOT_LOADED);
+    const notReady = await ensureFigmaLoaded(api);
+    if (notReady) return notReady;
     const expr = `(() => {
       const v = figma.viewport;
       return { center: { x: v.center.x, y: v.center.y }, zoom: v.zoom };
     })()`;
     const r = await runEval(api, expr);
     if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
-    return json({ ok: true, ...(r.value as Record<string, unknown>) });
+    if (!isRecord(r.value)) return json(UNEXPECTED_VALUE);
+    return json({ ...r.value, ok: true });
   },
 
   /** `figma.select_node({nodeId})` — sets `figma.currentPage.selection`. */
   async select_node(api: PluginApi, args: unknown): Promise<ToolResponse> {
     const a = (args ?? {}) as { nodeId?: unknown };
     if (typeof a.nodeId !== "string" || a.nodeId.length === 0) return json(badArg("nodeId"));
-    if (!(await figmaLoaded(api))) return json(NOT_LOADED);
+    const notReady = await ensureFigmaLoaded(api);
+    if (notReady) return notReady;
     const id = JSON.stringify(a.nodeId);
     const expr = `(() => {
       const n = figma.getNodeById(${id});
@@ -150,19 +200,23 @@ export const handlers = {
     })()`;
     const r = await runEval(api, expr);
     if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
-    const v = r.value as { found: boolean; nodeId?: string };
-    if (!v.found)
+    if (!isRecord(r.value) || typeof r.value.found !== "boolean") return json(UNEXPECTED_VALUE);
+    if (!r.value.found)
       return json({ ok: false, error: `node not found: ${a.nodeId}`, code: "node-not-found" });
-    return json({ ok: true, nodeId: v.nodeId });
+    if (typeof r.value.nodeId !== "string" || r.value.nodeId.length === 0) {
+      return json(UNEXPECTED_VALUE);
+    }
+    return json({ ok: true, nodeId: r.value.nodeId });
   },
 
   /** `figma.move_node({nodeId, dx, dy})` — mutates `node.x`/`node.y` in place. */
   async move_node(api: PluginApi, args: unknown): Promise<ToolResponse> {
     const a = (args ?? {}) as { nodeId?: unknown; dx?: unknown; dy?: unknown };
     if (typeof a.nodeId !== "string" || a.nodeId.length === 0) return json(badArg("nodeId"));
-    if (typeof a.dx !== "number") return json(badArg("dx"));
-    if (typeof a.dy !== "number") return json(badArg("dy"));
-    if (!(await figmaLoaded(api))) return json(NOT_LOADED);
+    if (!isFiniteNumber(a.dx)) return json(badArg("dx"));
+    if (!isFiniteNumber(a.dy)) return json(badArg("dy"));
+    const notReady = await ensureFigmaLoaded(api);
+    if (notReady) return notReady;
     const id = JSON.stringify(a.nodeId);
     const expr = `(() => {
       const n = figma.getNodeById(${id});
@@ -173,10 +227,18 @@ export const handlers = {
     })()`;
     const r = await runEval(api, expr);
     if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
-    const v = r.value as { found: boolean; nodeId?: string; x?: number; y?: number };
-    if (!v.found)
+    if (!isRecord(r.value) || typeof r.value.found !== "boolean") return json(UNEXPECTED_VALUE);
+    if (!r.value.found)
       return json({ ok: false, error: `node not found: ${a.nodeId}`, code: "node-not-found" });
-    return json({ ok: true, nodeId: v.nodeId, x: v.x, y: v.y });
+    if (
+      typeof r.value.nodeId !== "string" ||
+      r.value.nodeId.length === 0 ||
+      !isFiniteNumber(r.value.x) ||
+      !isFiniteNumber(r.value.y)
+    ) {
+      return json(UNEXPECTED_VALUE);
+    }
+    return json({ ok: true, nodeId: r.value.nodeId, x: r.value.x, y: r.value.y });
   },
 
   /** `figma.create_rectangle({x,y,width,height, fillColor?})` → `{ok, nodeId}`. */
@@ -188,21 +250,21 @@ export const handlers = {
       height?: unknown;
       fillColor?: unknown;
     };
-    if (typeof a.x !== "number") return json(badArg("x"));
-    if (typeof a.y !== "number") return json(badArg("y"));
-    if (typeof a.width !== "number" || a.width <= 0) return json(badArg("width"));
-    if (typeof a.height !== "number" || a.height <= 0) return json(badArg("height"));
-    const fill =
-      a.fillColor && typeof a.fillColor === "object"
-        ? (a.fillColor as { r?: number; g?: number; b?: number })
-        : undefined;
-    if (
-      fill &&
-      (typeof fill.r !== "number" || typeof fill.g !== "number" || typeof fill.b !== "number")
-    ) {
-      return json(badArg("fillColor"));
+    if (!isFiniteNumber(a.x)) return json(badArg("x"));
+    if (!isFiniteNumber(a.y)) return json(badArg("y"));
+    if (!isFiniteNumber(a.width) || a.width <= 0) return json(badArg("width"));
+    if (!isFiniteNumber(a.height) || a.height <= 0) return json(badArg("height"));
+    let fill: { r: number; g: number; b: number } | undefined;
+    if (a.fillColor !== undefined) {
+      if (!isRecord(a.fillColor)) return json(badArg("fillColor"));
+      const { r, g, b } = a.fillColor;
+      if (!isFiniteNumber(r) || !isFiniteNumber(g) || !isFiniteNumber(b)) {
+        return json(badArg("fillColor"));
+      }
+      fill = { r, g, b };
     }
-    if (!(await figmaLoaded(api))) return json(NOT_LOADED);
+    const notReady = await ensureFigmaLoaded(api);
+    if (notReady) return notReady;
     const fillExpr = fill
       ? `rect.fills = [{ type: "SOLID", color: { r: ${fill.r}, g: ${fill.g}, b: ${fill.b} } }];`
       : "";
@@ -216,8 +278,9 @@ export const handlers = {
     })()`;
     const r = await runEval(api, expr);
     if (!r.ok) return json({ ok: false, error: r.error, code: "eval-failed" });
-    const v = r.value as { nodeId: string };
-    return json({ ok: true, nodeId: v.nodeId });
+    if (!isRecord(r.value) || typeof r.value.nodeId !== "string" || r.value.nodeId.length === 0)
+      return json(UNEXPECTED_VALUE);
+    return json({ ok: true, nodeId: r.value.nodeId });
   },
 };
 

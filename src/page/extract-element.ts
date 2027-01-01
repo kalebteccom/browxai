@@ -5,8 +5,9 @@
 // element. It never widens to the page: a name that matches nothing inside the
 // element is a miss.
 
-import type { Locator, Page } from "playwright-core";
+import type { Frame, Locator, Page } from "playwright-core";
 import type { RefRegistry } from "./refs.js";
+import { refFrameOf } from "./ref-frames.js";
 
 /** The one DOM method the attribute read needs; this module compiles without the DOM lib. */
 interface HasAttributes {
@@ -54,19 +55,20 @@ export async function uniqueElementForRef(
 ): Promise<Locator | undefined> {
   const inputs = refs.locatorOf(ref);
   if (!inputs) return undefined;
+  const root: Page | Frame = refFrameOf(refs, ref) ?? page;
   const role = inputs.role as Parameters<Page["getByRole"]>[0];
   const candidates = [
-    ...(inputs.cssPath ? [page.locator(inputs.cssPath)] : []),
+    ...(inputs.cssPath ? [root.locator(inputs.cssPath)] : []),
     ...(inputs.testId
-      ? [page.locator(`[${inputs.testIdAttr ?? "data-testid"}=${JSON.stringify(inputs.testId)}]`)]
+      ? [root.locator(`[${inputs.testIdAttr ?? "data-testid"}=${JSON.stringify(inputs.testId)}]`)]
       : []),
     // A cut name is not the element's name, so it cannot identify it.
     ...(inputs.cut
       ? []
       : [
           inputs.name
-            ? page.getByRole(role, { name: inputs.name, exact: true })
-            : page.getByRole(role),
+            ? root.getByRole(role, { name: inputs.name, exact: true })
+            : root.getByRole(role),
         ]),
   ];
   const counts = await Promise.all(candidates.map((c) => c.count().catch(() => 0)));

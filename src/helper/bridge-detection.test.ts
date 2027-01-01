@@ -177,6 +177,62 @@ describe("the countdown hook", () => {
     await expect(waiting).resolves.toMatchObject({ detected: DETECTED });
     off();
   });
+
+  it("single-flights overlapping completeDetected calls so veto applies to both", async () => {
+    vi.useFakeTimers();
+    const b = devtoolsBridge();
+    const listener = vi.fn((p: PendingDetection) => {
+      setTimeout(() => p.veto(), 500);
+      return true;
+    });
+    b.onDetectionPending(listener);
+    const waiting = b.awaitSignal("proceed", 60_000, "ov1", ack(), { abortable: true });
+    const first = b.completeDetected("ov1", DETECTED);
+    const second = b.completeDetected("ov1", DETECTED);
+    await vi.advanceTimersByTimeAsync(600);
+    await expect(first).resolves.toBe("vetoed");
+    await expect(second).resolves.toBe("vetoed");
+    expect(listener).toHaveBeenCalledOnce();
+    expect(b.pendingWaiters()).toBe(1);
+    deliver(b, { name: "proceed", data: null, ticket: "ov1", via: "devtools" });
+    await expect(waiting).resolves.toMatchObject({ via: "devtools" });
+  });
+
+  it("honors synchronous veto() even when the listener returns false", async () => {
+    const b = devtoolsBridge();
+    let seen: PendingDetection | undefined;
+    b.onDetectionPending((p) => {
+      seen = p;
+      p.veto();
+      return false;
+    });
+    const waiting = b.awaitSignal("proceed", 5_000, "sv1", ack());
+    await expect(b.completeDetected("sv1", DETECTED)).resolves.toBe("vetoed");
+    await expect(seen!.outcome).resolves.toBe("vetoed");
+    expect(b.pendingWaiters()).toBe(1);
+    deliver(b, { name: "proceed", data: null, ticket: "sv1", via: "devtools" });
+    await expect(waiting).resolves.toMatchObject({ via: "devtools" });
+  });
+
+  it("treats a throwing stillHolds() as lapsed and settles outcome cleanly", async () => {
+    vi.useFakeTimers();
+    const b = devtoolsBridge();
+    const seen: PendingDetection[] = [];
+    b.onDetectionPending((p) => {
+      seen.push(p);
+      return true;
+    });
+    const waiting = b.awaitSignal("proceed", 60_000, "th1", ack());
+    const outcome = b.completeDetected("th1", DETECTED, () => {
+      throw new Error("probe failed");
+    });
+    await vi.advanceTimersByTimeAsync(DETECTION_COUNTDOWN_MS + 10);
+    await expect(outcome).resolves.toBe("lapsed");
+    await expect(seen[0]!.outcome).resolves.toBe("lapsed");
+    expect(b.pendingWaiters()).toBe(1);
+    deliver(b, { name: "proceed", data: null, ticket: "th1", via: "devtools" });
+    await expect(waiting).resolves.toMatchObject({ via: "devtools" });
+  });
 });
 
 describe("BrowxBridge.completeDetected on the operator channel", () => {

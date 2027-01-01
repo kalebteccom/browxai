@@ -34,6 +34,13 @@ describe("hostToolCommand", () => {
   it("gives an absolute path when PATH has no match", () => {
     expect(hostToolCommand("adb", win(["adb.exe"]))).toBe("C:\\Windows\\System32\\adb.exe");
   });
+
+  it("leaves dot and empty-stem names unchanged on Windows", () => {
+    const deps = win([".exe", "..exe", "C:\\sdk\\platform-tools\\.exe"]);
+    for (const cmd of [".", "..", ".exe", "..exe", "...exe"]) {
+      expect(hostToolCommand(cmd, deps)).toBe(cmd);
+    }
+  });
 });
 
 describe("spawnNativeVideoProcess on Windows", () => {

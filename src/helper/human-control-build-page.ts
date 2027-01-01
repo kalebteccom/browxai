@@ -51,6 +51,7 @@ export const HUMAN_CONTROL_BUILD_FN = function (): HumanControlBuild {
     b.setAttribute("type", "button");
     b.setAttribute("data-act", act);
     b.setAttribute("data-index", String(index));
+    if (act !== "choice") b.setAttribute("aria-label", label);
     return b;
   }
 
@@ -62,7 +63,8 @@ export const HUMAN_CONTROL_BUILD_FN = function (): HumanControlBuild {
       sheet.replaceSync(s.css);
       root.adoptedStyleSheets = [sheet];
     } catch {
-      // Unstyled still works: the buttons and the checks do not need the sheet.
+      // Without adoptedStyleSheets, `data-text` labels have no CSS `::before`
+      // rendering, though the controls and checks still exist.
     }
     const panel = el("section", "panel");
     panel.setAttribute("role", "region");
@@ -131,6 +133,7 @@ export const HUMAN_CONTROL_BUILD_FN = function (): HumanControlBuild {
   function chooser(nodes: HumanControlNodes, s: HumanControlSpec): HTMLElement {
     const label = el("label", "label", s.strings.choice);
     const select = document.createElement("select");
+    select.setAttribute("aria-label", s.strings.choice);
     // Nothing is chosen for the person: Send answer stays off until they pick.
     // The option has no value, and being disabled it cannot be picked again.
     const none = document.createElement("option");
@@ -156,6 +159,7 @@ export const HUMAN_CONTROL_BUILD_FN = function (): HumanControlBuild {
     input.type = "text";
     input.autocomplete = "off";
     input.spellcheck = false;
+    input.setAttribute("aria-label", text);
     label.append(input);
     nodes.field = input;
     return label;

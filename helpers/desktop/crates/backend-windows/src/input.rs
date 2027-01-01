@@ -82,7 +82,7 @@ pub fn configured_human_idle_ms() -> u64 {
     parse_human_idle_env(raw.as_deref())
 }
 
-fn normalized_exe_basename(identity_or_path: &str) -> String {
+pub(crate) fn normalized_exe_basename(identity_or_path: &str) -> String {
     let stripped = identity_or_path
         .trim()
         .strip_prefix("path:")
@@ -92,6 +92,7 @@ fn normalized_exe_basename(identity_or_path: &str) -> String {
         .rsplit(['\\', '/', '!'])
         .next()
         .unwrap_or(stripped)
+        .trim_end_matches(|c: char| c == '.' || c.is_ascii_whitespace())
         .trim();
     leaf.to_ascii_lowercase()
 }
@@ -107,6 +108,45 @@ pub fn is_denied_launch_binary(identity_or_path: &str) -> bool {
     let base = normalized_exe_basename(identity_or_path);
     DENIED_SYSTEM_SURFACES.iter().any(|&d| d == base)
         || DENIED_LAUNCH_BINARIES.iter().any(|&d| d == base)
+}
+
+/// Normalize a canonicalized Windows executable path returned by
+/// `std::fs::canonicalize` (`GetFinalPathNameByHandleW`).
+///
+/// Rejects remote/UNC/device paths (`\\?\UNC\...`, `\\server\...`,
+/// `\\?\Volume{...}`, etc.) and strips the local verbatim `\\?\` prefix for
+/// standard drive-letter paths (`\\?\C:\...` -> `C:\...`).
+pub fn normalize_canonical_windows_path(raw: &str) -> HelperResult<String> {
+    if raw
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+    {
+        return Err(HelperError::refused(
+            DESKTOP_APP_HIGH_REACH,
+            format!("refusing to launch remote UNC Windows binary '{raw}'."),
+        ));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            return Ok(rest.to_string());
+        }
+        return Err(HelperError::refused(
+            DESKTOP_APP_HIGH_REACH,
+            format!("refusing to launch non-drive verbatim Windows path '{raw}'."),
+        ));
+    }
+    if raw.starts_with(r"\\") {
+        return Err(HelperError::refused(
+            DESKTOP_APP_HIGH_REACH,
+            format!("refusing to launch remote or device Windows path '{raw}'."),
+        ));
+    }
+    Ok(raw.to_string())
 }
 
 /// Parsed, validated Windows launch target (never accepts shell metacharacters,
@@ -141,6 +181,10 @@ pub fn parse_launch_target(identity: &str) -> HelperResult<LaunchTarget> {
             || (bytes[2] != b'\\' && bytes[2] != b'/')
             || p.contains("..")
             || p.contains('"')
+            || p[2..].contains(':')
+            || p[3..]
+                .split(['\\', '/'])
+                .any(|seg| seg.ends_with('.') || seg.ends_with(|c: char| c.is_ascii_whitespace()))
         {
             return Err(HelperError::refused(
                 "desktop-app-id-invalid",
@@ -226,6 +270,9 @@ pub fn modifier_vk(modifier: DesktopModifier) -> u16 {
 /// Returns `None` for non-ASCII / Unicode characters that should be sent via
 /// `KEYEVENTF_UNICODE`.
 pub fn virtual_key_for(key: &str) -> Option<u16> {
+    if key == " " {
+        return Some(0x20);
+    }
     let lower = key.trim().to_ascii_lowercase();
     let vk = match lower.as_str() {
         "enter" | "return" => 0x0D,
@@ -307,7 +354,7 @@ pub fn to_sendinput_abs(
 /// `invert = true` is used for vertical `MOUSEEVENTF_WHEEL` where positive
 /// scroll-down corresponds to a negative wheel delta.
 pub fn scroll_wheel_delta(delta_px: f64, invert: bool) -> i32 {
-    if delta_px.abs() < 0.5 {
+    if !delta_px.is_finite() || delta_px.abs() < 0.5 {
         return 0;
     }
     let notches = (delta_px / 40.0).clamp(-30.0, 30.0);
@@ -448,8 +495,61 @@ mod tests {
     #[test]
     fn converts_scroll_deltas() {
         assert_eq!(scroll_wheel_delta(0.0, true), 0);
+        assert_eq!(scroll_wheel_delta(f64::NAN, false), 0);
+        assert_eq!(scroll_wheel_delta(f64::INFINITY, true), 0);
         assert!(scroll_wheel_delta(120.0, true) < 0);
         assert!(scroll_wheel_delta(-120.0, true) > 0);
         assert!(scroll_wheel_delta(120.0, false) > 0);
+    }
+
+    #[test]
+    fn strips_trailing_dots_and_spaces_from_exe_basename() {
+        assert_eq!(
+            normalized_exe_basename(r"path:C:\Windows\System32\cmd.exe. . "),
+            "cmd.exe"
+        );
+        assert!(is_denied_system_surface(
+            r"path:C:\Windows\System32\consent.exe... "
+        ));
+        assert!(is_denied_launch_binary(
+            r"path:C:\Windows\System32\cmd.exe. "
+        ));
+    }
+
+    #[test]
+    fn rejects_ntfs_ads_and_trailing_dots_or_spaces_in_launch_path() {
+        assert!(parse_launch_target(r"path:C:\Apps\app.exe::$DATA").is_err());
+        assert!(parse_launch_target(r"path:C:\Apps\app.exe:stream").is_err());
+        assert!(parse_launch_target(r"path:C:\Apps\app.exe.").is_err());
+        assert!(parse_launch_target(r"path:C:\Apps.\app.exe").is_err());
+        assert!(parse_launch_target(r"path:C:\Apps \app.exe").is_err());
+        assert_eq!(virtual_key_for(" "), Some(0x20));
+    }
+
+    #[test]
+    fn normalizes_canonical_windows_paths_and_rejects_unc() {
+        assert_eq!(
+            normalize_canonical_windows_path(r"\\?\C:\Program Files\Demo\demo.exe").unwrap(),
+            r"C:\Program Files\Demo\demo.exe"
+        );
+        assert_eq!(
+            normalize_canonical_windows_path(r"\\?\c:\Apps\demo.exe").unwrap(),
+            r"c:\Apps\demo.exe"
+        );
+        assert_eq!(
+            normalize_canonical_windows_path(r"C:\Apps\demo.exe").unwrap(),
+            r"C:\Apps\demo.exe"
+        );
+        for remote in [
+            r"\\?\UNC\server\share\demo.exe",
+            r"\\?\unc\server\share\demo.exe",
+            r"\\server\share\demo.exe",
+            r"\\.\C:\Apps\demo.exe",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\demo.exe",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\demo.exe",
+        ] {
+            let err = normalize_canonical_windows_path(remote).unwrap_err();
+            assert_eq!(err.code, DESKTOP_APP_HIGH_REACH, "failed for {remote}");
+        }
     }
 }

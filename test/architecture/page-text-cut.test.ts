@@ -278,6 +278,16 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
     why: "detection only: the handle id is read to find the handle, nothing is emitted",
   },
   {
+    file: "src/session/persistent-watch-script.ts",
+    line: "out.slice(0, readLen)",
+    why: SLACK_READ,
+  },
+  {
+    file: "src/session/persistent-watch-script.ts",
+    line: "raw.slice(0, readLen)",
+    why: SLACK_READ,
+  },
+  {
     file: "src/session/chromium-sandbox-launch.ts",
     line: "hit.slice(0, 197)",
     why: "a Chromium launch error line, written before the browser loads any page",
@@ -293,6 +303,16 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
     why: "an index cut: the authority",
   },
   {
+    file: "src/util/url-sanitizer.ts",
+    line: "body.slice(0, authEnd)",
+    why: "an index cut: the authority before path, query, or fragment in stripUnparseableUserinfo",
+  },
+  {
+    file: "src/util/url-sanitizer.ts",
+    line: "url.slice(0, bodyStart)",
+    why: "an index cut: the scheme prefix before userinfo@ in stripUnparseableUserinfo",
+  },
+  {
     file: "src/util/secret-forms.ts",
     line: "[...forms].slice(0, MAX_FORMS_PER_SECRET)",
     why: "an array of mask forms",
@@ -306,6 +326,21 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
     file: "src/util/credentials-contract.ts",
     line: "account.slice(0, 64)",
     why: "a refused account name echoed to the caller; `accountError` has no session registry to mask with",
+  },
+  {
+    file: "src/util/credentials-contract.ts",
+    line: "redacted.slice(0, MAX_HINT_CHARS)",
+    why: "a CLI stderr/error hint already passed through redactKnownSecrets and sanitizeUrlsInText; has no session registry to mask with",
+  },
+  {
+    file: "src/util/failure.ts",
+    line: '(message || "").slice(0, MAX_CLASSIFY_CHARS)',
+    why: "classification only: matched against static failure regexes to bound runtime, never emitted",
+  },
+  {
+    file: "src/util/windows-pipe-endpoint.ts",
+    line: 'key.replace(/[^\\x20-\\x7e]/g, "?").slice(0, 32)',
+    why: "an unexpected JSON field name from local pipe-endpoint.json echoed in a schema validation error; not page text and has no session registry",
   },
   {
     file: "src/util/trailing-dots.ts",
@@ -329,7 +364,7 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
   },
   {
     file: "src/util/frame-cap.ts",
-    line: "copyText(raw.slice(0, max)), truncated: true",
+    line: "copyText(raw.slice(0, safeMax)), truncated: true",
     why: "`capMasked` with no mask: nothing is registered",
   },
   {
@@ -339,7 +374,7 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string; why: string }> = [
   },
   {
     file: "src/util/frame-cap.ts",
-    line: "masked.slice(0, max)",
+    line: "masked.slice(0, safeMax)",
     why: "`capMasked`, the cut of the masked window",
   },
   {

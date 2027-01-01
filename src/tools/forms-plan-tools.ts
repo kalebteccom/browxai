@@ -79,6 +79,7 @@ export function registerFormsPlanTools(
           .describe("Limit ranking to descendants of this ref (same semantics as find())."),
         confidenceFloor: z
           .number()
+          .finite()
           .nonnegative()
           .optional()
           .describe("Returns ok:false when no candidate scored above this floor."),
@@ -149,7 +150,7 @@ export function registerFormsPlanTools(
             verb: z.enum(PLAN_VERBS),
             args: z.record(z.string(), z.unknown()).optional(),
             evidence: z.record(z.string(), z.unknown()).optional(),
-            expiresAt: z.number(),
+            expiresAt: z.number().finite(),
           })
           .passthrough()
           .describe("The `ActionDescriptor` returned by `plan` — pass it back verbatim."),
@@ -188,7 +189,7 @@ export function registerFormsPlanTools(
       } catch (err) {
         return errorResult(err);
       }
-      return jsonResult(outcome);
+      return jsonResult(egressFor(e).maskDeep(outcome));
     },
   );
 }

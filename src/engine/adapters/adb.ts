@@ -50,7 +50,7 @@ export interface AdbDevice {
 
 /** Runs an adb command and resolves its stdout. Injected so the pure command-
  *  construction + parsing logic is unit-testable without a device or a binary. */
-export type AdbRunner = (args: readonly string[]) => Promise<string>;
+export type AdbRunner = (args: readonly string[], signal?: AbortSignal) => Promise<string>;
 
 /** GETs a URL and resolves the parsed JSON body. Injected for the same reason —
  *  the /json/version → wsUrl extraction is testable with a mock. */
@@ -153,6 +153,7 @@ export function parseDevices(stdout: string): AdbDevice[] {
   for (const line of stdout.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
+    if (trimmed.startsWith("*")) continue;
     if (trimmed.toLowerCase().startsWith("list of devices")) continue;
     // serial and state are whitespace/tab separated; serial has no spaces.
     const parts = trimmed.split(/\s+/);
@@ -296,30 +297,55 @@ export function extractWsUrl(versionBody: unknown, localPort?: number): string {
 /** The default adb runner — `execFile("adb", args)`. Maps ENOENT to the
  *  structured `AdbNotInstalledError`, and a non-zero exit (with adb present) to a
  *  message carrying adb's own stderr. No shell → no injection. */
-export const defaultAdbRunner: AdbRunner = (args) =>
+export const defaultAdbRunner: AdbRunner = (args, signal) =>
   new Promise<string>((resolve, reject) => {
-    execFile(hostToolCommand("adb"), [...args], { timeout: 10_000 }, (err, stdout, stderr) => {
-      if (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === "ENOENT") {
-          reject(new AdbNotInstalledError());
+    execFile(
+      hostToolCommand("adb"),
+      [...args],
+      { timeout: 10_000, ...(signal ? { signal } : {}) },
+      (err, stdout, stderr) => {
+        if (err) {
+          const code = err.code;
+          if (code === "ENOENT") {
+            reject(new AdbNotInstalledError());
+            return;
+          }
+          if (
+            !signal?.aborted &&
+            code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" &&
+            (err.killed || code === "ETIMEDOUT")
+          ) {
+            reject(new Error(`adb ${args.join(" ")} timed out after 10000ms`));
+            return;
+          }
+          const detail = stderr.trim() || err.message;
+          reject(new Error(`adb ${args.join(" ")} failed: ${detail}`));
           return;
         }
-        reject(new Error(`adb ${args.join(" ")} failed: ${stderr || err.message}`));
-        return;
-      }
-      resolve(stdout);
-    });
+        resolve(stdout);
+      },
+    );
   });
 
-/** The default fetcher — a JSON GET with a short timeout. A non-OK status or a
- *  non-JSON body surfaces as `ChromeSocketUnreachableError` at the call site. */
+/** The default fetcher — a JSON GET with a short timeout. A non-OK status,
+ *  network error, timeout, or non-JSON body surfaces as
+ *  `ChromeSocketUnreachableError`. */
 export const defaultFetcher: Fetcher = async (url) => {
-  const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
-  if (!res.ok) {
-    throw new ChromeSocketUnreachableError(`HTTP ${res.status} from ${url}`);
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) {
+      throw new ChromeSocketUnreachableError(`HTTP ${res.status} from ${url}`);
+    }
+    return (await res.json()) as unknown;
+  } catch (err) {
+    if (err instanceof ChromeSocketUnreachableError) throw err;
+    const base = err instanceof Error ? err.message : String(err);
+    const cause = err instanceof Error ? err.cause : undefined;
+    const causeText =
+      cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "";
+    const detail = causeText && !base.includes(causeText) ? `${base} (${causeText})` : base;
+    throw new ChromeSocketUnreachableError(detail);
   }
-  return res.json();
 };
 
 /** Pick a free local TCP port (loopback) for the adb forward. Lets the OS choose

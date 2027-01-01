@@ -85,7 +85,7 @@ export function createPanelIntake(hooks: IntakeHooks): PanelIntake {
 
   /** Ask about each panel in turn for the host that is open now. A second call
    *  waits for the first, so the reviewer never sees two dialogs at once. */
-  const review = (panels: readonly PanelManifest[]): Promise<number> => {
+  const review = (panels: readonly PanelManifest[], dropDeclined = false): Promise<number> => {
     const target = host;
     const run = queue.then(async (): Promise<number> => {
       if (target === undefined || host !== target || panels.length === 0) return 0;
@@ -93,6 +93,10 @@ export function createPanelIntake(hooks: IntakeHooks): PanelIntake {
       // The artifact may have been replaced while the dialog was open.
       if (host !== target) return 0;
       for (const manifest of outcome.approved) target.add(hooks.toDef(manifest));
+      if (dropDeclined && outcome.declined.length > 0) {
+        const declinedIds = new Set(outcome.declined.map((m) => m.id));
+        known = known.filter((m) => !declinedIds.has(m.id));
+      }
       declined = [...declined, ...outcome.declined.map((m) => CONSENT_TEXT.declined(m.title))];
       report();
       return outcome.approved.length;
@@ -143,7 +147,8 @@ export function createPanelIntake(hooks: IntakeHooks): PanelIntake {
       }
       const asked = thirdParty(added);
       if (asked.length === 0) return;
-      if ((await review(asked)) > 0) hooks.progress(`Panel "${asked[0]?.title ?? ""}" added.`);
+      if ((await review(asked, true)) > 0)
+        hooks.progress(`Panel "${asked[0]?.title ?? ""}" added.`);
     },
   };
 }

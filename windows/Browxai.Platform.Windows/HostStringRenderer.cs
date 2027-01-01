@@ -82,7 +82,7 @@ public static class HostStringRenderer
         var safeApp = OperatorPromptModel.SanitizeOneLine(rawAppDisplayName, OperatorPromptModel.AppNameMaxChars);
         if (string.IsNullOrEmpty(safeApp))
         {
-            safeApp = "Desktop app";
+            safeApp = strings.Text("prompt.appNameFallback");
         }
         var body = RenderSanitized(
             strings,

@@ -13,7 +13,9 @@
 // diagnostics, no exec-via-shell paths.
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { redactKnownSecrets } from "./secret-patterns.js";
+import { sanitizeUrlsInText } from "./url-sanitizer.js";
 import {
   buildSafeCmdShimSpawn,
   findOnWin32Path,
@@ -154,10 +156,12 @@ export function resolveWin32Argv(
   const env = opts.env ?? process.env;
   const exists = opts.exists ?? existsSync;
   const execPath = opts.execPath ?? process.execPath;
-  const readFile = opts.readFile ?? ((p: string) => readFileSync(p, "utf8"));
   const resolveShim = (shimPath: string): Win32SpawnSpec =>
-    unwrapNpmCmdShim(shimPath, args, { execPath, exists, readFile }) ??
-    buildSafeCmdShimSpawn(shimPath, args, env);
+    unwrapNpmCmdShim(shimPath, args, {
+      execPath,
+      exists,
+      ...(opts.readFile ? { readFile: opts.readFile } : {}),
+    }) ?? buildSafeCmdShimSpawn(shimPath, args, env);
   const isShim = (p: string): boolean => /\.(cmd|bat)$/i.test(p);
 
   const normalized = command.replace(/\//g, "\\");
@@ -182,8 +186,21 @@ export function resolveWin32Argv(
   throw win32CommandNotFound(command);
 }
 
+const MAX_CLI_OUTPUT_BYTES = 1024 * 1024;
+const MAX_HINT_CHARS = 512;
+
+/** Sanitize CLI stderr (or error text) before returning it in a tool hint:
+ *  redact URL credentials/queries, redact known API-key patterns, and cap length. */
+export function sanitizeCredentialHint(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  const redacted = redactKnownSecrets(sanitizeUrlsInText(trimmed));
+  return redacted.length > MAX_HINT_CHARS ? `${redacted.slice(0, MAX_HINT_CHARS)}…` : redacted;
+}
+
 /** Spawn a process with fixed argv (no shell). Returns combined result.
- *  Bounded by a 5s wall-clock — a hung CLI shouldn't block tool dispatch. */
+ *  Bounded by a 5s wall-clock and 1 MiB per output stream — a hung or noisy
+ *  CLI shouldn't block tool dispatch or exhaust memory. */
 export async function runArgv(
   argv: readonly string[],
   opts: RunArgvOptions = {},
@@ -213,35 +230,99 @@ export async function runArgv(
         ...(platform === "win32" ? { windowsHide: true } : {}),
         ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
-      let stdout = "";
-      let stderr = "";
-      const timer = setTimeout(() => {
+      const stdoutChunks: Buffer[] = [];
+      const stderrChunks: Buffer[] = [];
+      let stdoutBytes = 0;
+      let stderrBytes = 0;
+      let outputTruncated = false;
+      const decode = (chunks: Buffer[]): string => Buffer.concat(chunks).toString("utf8");
+      const killQuietly = (): void => {
         try {
           cp.kill("SIGKILL");
         } catch {
           /* best-effort */
         }
+      };
+      const pushChunk = (chunks: Buffer[], current: number, chunk: Buffer): number => {
+        if (current >= MAX_CLI_OUTPUT_BYTES) {
+          outputTruncated = true;
+          return current;
+        }
+        const remaining = MAX_CLI_OUTPUT_BYTES - current;
+        if (chunk.length > remaining) {
+          chunks.push(chunk.subarray(0, remaining));
+          outputTruncated = true;
+          return MAX_CLI_OUTPUT_BYTES;
+        }
+        chunks.push(chunk);
+        return current + chunk.length;
+      };
+      const timer = setTimeout(() => {
+        killQuietly();
         finish({
           ok: false,
-          stdout,
-          stderr,
+          stdout: decode(stdoutChunks),
+          stderr: decode(stderrChunks),
           code: null,
           spawnError: `timed out after ${timeoutMs}ms`,
         });
       }, timeoutMs);
       cp.stdout.on("data", (d: Buffer) => {
-        stdout += d.toString("utf8");
+        stdoutBytes = pushChunk(stdoutChunks, stdoutBytes, d);
+        if (outputTruncated) {
+          clearTimeout(timer);
+          killQuietly();
+          finish({
+            ok: false,
+            stdout: decode(stdoutChunks),
+            stderr: decode(stderrChunks),
+            code: null,
+            spawnError: `output exceeded ${MAX_CLI_OUTPUT_BYTES} bytes`,
+          });
+        }
       });
       cp.stderr.on("data", (d: Buffer) => {
-        stderr += d.toString("utf8");
+        stderrBytes = pushChunk(stderrChunks, stderrBytes, d);
+        if (outputTruncated) {
+          clearTimeout(timer);
+          killQuietly();
+          finish({
+            ok: false,
+            stdout: decode(stdoutChunks),
+            stderr: decode(stderrChunks),
+            code: null,
+            spawnError: `output exceeded ${MAX_CLI_OUTPUT_BYTES} bytes`,
+          });
+        }
       });
       cp.on("error", (e) => {
         clearTimeout(timer);
-        finish({ ok: false, stdout, stderr, code: null, spawnError: e.message });
+        finish({
+          ok: false,
+          stdout: decode(stdoutChunks),
+          stderr: decode(stderrChunks),
+          code: null,
+          spawnError: e.message,
+        });
       });
       cp.on("close", (code) => {
         clearTimeout(timer);
-        finish({ ok: code === 0, stdout, stderr, code });
+        if (outputTruncated) {
+          finish({
+            ok: false,
+            stdout: decode(stdoutChunks),
+            stderr: decode(stderrChunks),
+            code,
+            spawnError: `output exceeded ${MAX_CLI_OUTPUT_BYTES} bytes`,
+          });
+          return;
+        }
+        finish({
+          ok: code === 0,
+          stdout: decode(stdoutChunks),
+          stderr: decode(stderrChunks),
+          code,
+        });
       });
       // A CLI that exits without reading its input makes the write fail with EPIPE. With no
       // listener that ends the daemon; `close` reports the exit code.

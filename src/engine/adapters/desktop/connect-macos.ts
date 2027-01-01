@@ -98,6 +98,11 @@ function isMissingSocketError(err: unknown): boolean {
   return code === "ENOENT" || code === "ECONNREFUSED" || code === "ENOTSOCK";
 }
 
+function isPermissionError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === "EACCES" || code === "EPERM";
+}
+
 function helperMissing(detail: string): DesktopError {
   return new DesktopError("macos-app-helper-missing", `${MISSING_HINT} ${detail}`.trimEnd());
 }
@@ -120,6 +125,15 @@ async function attempt(socketPath: string, opts: ConnectMacosOptions): Promise<A
   } catch (err) {
     if (err instanceof DesktopError) throw err;
     if (isMissingSocketError(err)) return { missing: true };
+    if (isPermissionError(err)) {
+      const code = (err as NodeJS.ErrnoException).code;
+      throw new DesktopError(
+        "macos-app-helper-missing",
+        `permission denied (${code}) connecting to the Browxai Desktop Helper socket at ${socketPath}. ` +
+          `Check socket and parent directory ownership and permissions (expected current user, mode 0600 on socket and 0700 on directory). ` +
+          `(${err instanceof Error ? err.message : String(err)})`,
+      );
+    }
     throw helperMissing(`(${err instanceof Error ? err.message : String(err)})`);
   }
 }
@@ -134,7 +148,7 @@ async function startAndConnect(
   const now = auto.now ?? Date.now;
   const sleep = auto.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const waitMs = auto.waitMs ?? MACOS_AUTOSTART_DEFAULTS.waitMs;
-  const pollMs = auto.pollMs ?? MACOS_AUTOSTART_DEFAULTS.pollMs;
+  const pollMs = Math.max(1, auto.pollMs ?? MACOS_AUTOSTART_DEFAULTS.pollMs);
   const cooldownMs = auto.cooldownMs ?? MACOS_AUTOSTART_DEFAULTS.cooldownMs;
   const state = auto.state ?? sharedAutoStartState;
 
@@ -170,7 +184,7 @@ async function startAndConnect(
   }
 
   // cap: waitMs / pollMs retries; each pass sleeps pollMs before it tries again.
-  const deadline = startedAt + waitMs;
+  const deadline = now() + waitMs;
   while (now() < deadline) {
     await sleep(pollMs);
     if (await auto.stopped(markerPath)) throw operatorStopped(markerPath);
@@ -185,11 +199,22 @@ async function startAndConnect(
 /** Connect to the macOS desktop helper socket and return a `DesktopDriver`. */
 export async function connectMacosHelper(opts: ConnectMacosOptions = {}): Promise<DesktopDriver> {
   const socketPath = opts.socketPath ?? macosHelperSocketPath(opts.env, opts.home);
+  const defaultSocket = defaultMacosHelperSocketPath(opts.home);
   const first = await attempt(socketPath, opts);
-  if ("driver" in first) return first.driver;
+  if ("driver" in first) {
+    if (opts.autoStart && socketPath === defaultSocket) {
+      const state = opts.autoStart.state ?? sharedAutoStartState;
+      state.lastFailureReason = undefined;
+    }
+    return first.driver;
+  }
   // A started helper binds only the default path, so an override never auto-starts.
-  if (opts.autoStart && socketPath === defaultMacosHelperSocketPath(opts.home)) {
+  if (opts.autoStart && socketPath === defaultSocket) {
     return startAndConnect(socketPath, opts, opts.autoStart);
   }
-  throw helperMissing(`(${socketPath})`);
+  const overrideNote =
+    Boolean(opts.autoStart) && opts.socketPath === undefined && socketPath !== defaultSocket
+      ? ` (${MACOS_HELPER_SOCKET_ENV} is set, so auto-start is disabled)`
+      : "";
+  throw helperMissing(`(${socketPath})${overrideNote}`);
 }

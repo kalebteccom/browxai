@@ -32,7 +32,13 @@ import {
   tightenMode,
   writePrivateFile,
 } from "../util/private-write.js";
-import { filenameFromUrl, resolveCollision, timestampForDir } from "./asset-export-naming.js";
+import {
+  filenameFromUrl,
+  opaqueSchemePrefix,
+  resolveCollision,
+  timestampForDir,
+} from "./asset-export-naming.js";
+import { sanitizeUrl } from "../util/url-sanitizer.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
 
 // Re-export the engine-blind naming helpers so the original import path stays
@@ -467,7 +473,13 @@ export async function assetExport(
   // construction — see `resolveAssetExportDir` above.
   try {
     const manifestPath = join(intoDir, "_manifest.json");
-    writePrivateFile(manifestPath, JSON.stringify({ intoDir, manifest }, null, 2));
+    const manifestForDisk = manifest.map((m) => {
+      const cleaned = sanitizeUrl(m.url);
+      const opaqueScheme = cleaned === m.url ? opaqueSchemePrefix(m.url) : undefined;
+      const redacted = opaqueScheme !== undefined ? `${opaqueScheme}…` : cleaned;
+      return { ...m, url: st.mask ? st.mask(redacted) : redacted };
+    });
+    writePrivateFile(manifestPath, JSON.stringify({ intoDir, manifest: manifestForDisk }, null, 2));
   } catch (err) {
     log.warn("asset_export: writing _manifest.json failed", {
       error: err instanceof Error ? err.message : String(err),

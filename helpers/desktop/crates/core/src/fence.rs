@@ -23,23 +23,36 @@ pub fn parse_human_idle_env(raw: Option<&str>) -> u64 {
 /// G5: check that the target process and window are currently frontmost.
 /// Never reveals the identity of an unrelated frontmost app.
 pub fn check_foreground(target: &DesktopInputTarget, fg: &DesktopForeground) -> HelperResult<()> {
+    if target.pid == 0 || fg.pid == 0 {
+        return Err(HelperError::not_frontmost(
+            "no active foreground process could be verified, so the input was not sent.",
+        ));
+    }
     if fg.pid != target.pid {
         return Err(HelperError::not_frontmost(
             "another app is frontmost, so the input was not sent.",
         ));
     }
-    if let Some(focused_id) = fg.focused_window_id.as_deref() {
-        if focused_id != target.window_id {
-            return Err(HelperError::not_frontmost(
-                "another window of the target app has the focus, so the input was not sent.",
-            ));
-        }
+    let Some(focused_id) = fg.focused_window_id.as_deref() else {
+        return Err(HelperError::not_frontmost(
+            "the focused window could not be verified, so the input was not sent.",
+        ));
+    };
+    if focused_id != target.window_id {
+        return Err(HelperError::not_frontmost(
+            "another window of the target app has the focus, so the input was not sent.",
+        ));
     }
     Ok(())
 }
 
 /// G7: check that the screen point hits a window belonging to the target pid.
 pub fn check_hit_test(target: &DesktopInputTarget, hit: &DesktopHit) -> HelperResult<()> {
+    if target.pid == 0 || hit.pid == 0 {
+        return Err(HelperError::point_not_in_target(
+            "the point did not resolve to a valid target process, so the pointer event was not sent.",
+        ));
+    }
     if hit.pid == target.pid {
         return Ok(());
     }
@@ -150,6 +163,86 @@ mod tests {
                     pid: 99,
                     window_id: Some("999".into()),
                     role: None
+                }
+            )
+            .unwrap_err()
+            .code,
+            DESKTOP_POINT_NOT_IN_TARGET
+        );
+    }
+
+    #[test]
+    fn foreground_rejects_zero_pid_and_missing_focused_window() {
+        let zero_target = DesktopInputTarget {
+            pid: 0,
+            window_id: "100".into(),
+        };
+        let zero_fg = DesktopForeground {
+            pid: 0,
+            identity: None,
+            focused_window_id: Some("100".into()),
+        };
+        assert_eq!(
+            check_foreground(&zero_target, &zero_fg).unwrap_err().code,
+            DESKTOP_TARGET_NOT_FRONTMOST
+        );
+
+        let target = DesktopInputTarget {
+            pid: 10,
+            window_id: "100".into(),
+        };
+        let fg_zero = DesktopForeground {
+            pid: 0,
+            identity: None,
+            focused_window_id: Some("100".into()),
+        };
+        assert_eq!(
+            check_foreground(&target, &fg_zero).unwrap_err().code,
+            DESKTOP_TARGET_NOT_FRONTMOST
+        );
+
+        let fg_no_window = DesktopForeground {
+            pid: 10,
+            identity: None,
+            focused_window_id: None,
+        };
+        assert_eq!(
+            check_foreground(&target, &fg_no_window).unwrap_err().code,
+            DESKTOP_TARGET_NOT_FRONTMOST
+        );
+    }
+
+    #[test]
+    fn hit_test_rejects_zero_pid() {
+        let target = DesktopInputTarget {
+            pid: 10,
+            window_id: "100".into(),
+        };
+        assert_eq!(
+            check_hit_test(
+                &target,
+                &DesktopHit {
+                    pid: 0,
+                    window_id: None,
+                    role: None,
+                }
+            )
+            .unwrap_err()
+            .code,
+            DESKTOP_POINT_NOT_IN_TARGET
+        );
+
+        let zero_target = DesktopInputTarget {
+            pid: 0,
+            window_id: "100".into(),
+        };
+        assert_eq!(
+            check_hit_test(
+                &zero_target,
+                &DesktopHit {
+                    pid: 0,
+                    window_id: None,
+                    role: None,
                 }
             )
             .unwrap_err()

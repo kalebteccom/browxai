@@ -107,7 +107,34 @@ function aliasArraySelectorToCollection(schema: ExtractSchema): void {
   delete h.selector;
 }
 
-export function applySchemaRelaxations(schema: ExtractSchema, path: string, notes: string[]): void {
+const MAX_SCHEMA_DEPTH = 64;
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+function walkSchemaChildren(
+  schema: ExtractSchema,
+  path: string,
+  depth: number,
+  visit: (child: ExtractSchema, childPath: string, nextDepth: number) => void,
+): void {
+  if (schema.type === "object" && isRecord(schema.properties)) {
+    for (const [k, v] of Object.entries(schema.properties)) {
+      visit(v, path ? `${path}.${k}` : k, depth + 1);
+    }
+  } else if (schema.type === "array" && isRecord(schema.items)) {
+    visit(schema.items, `${path}[]`, depth + 1);
+  }
+}
+
+export function applySchemaRelaxations(
+  schema: ExtractSchema,
+  path: string,
+  notes: string[],
+  depth = 0,
+): void {
+  if (!isRecord(schema) || depth > MAX_SCHEMA_DEPTH) return;
   // (A) integer → number — in place.
   if ((schema.type as unknown) === "integer") {
     schema.type = "number";
@@ -117,14 +144,9 @@ export function applySchemaRelaxations(schema: ExtractSchema, path: string, note
   }
   // (B) array `selector` aliased to `collection` — in place.
   if (schema.type === "array") aliasArraySelectorToCollection(schema);
-  // Recurse — into object properties and array items.
-  if (schema.type === "object" && schema.properties) {
-    for (const [k, v] of Object.entries(schema.properties)) {
-      applySchemaRelaxations(v, path ? `${path}.${k}` : k, notes);
-    }
-  } else if (schema.type === "array" && schema.items) {
-    applySchemaRelaxations(schema.items, `${path}[]`, notes);
-  }
+  walkSchemaChildren(schema, path, depth, (child, childPath, nextDepth) => {
+    applySchemaRelaxations(child, childPath, notes, nextDepth);
+  });
 }
 
 /** Deep clone the caller-supplied schema before in-place mutation, so we
@@ -146,12 +168,12 @@ function validateType(t: unknown, path: string): string | null {
 }
 
 /** Validate an object schema's `properties` map and recurse into each. */
-function validateObjectChildren(schema: ExtractSchema, path: string): string | null {
-  if (!schema.properties || typeof schema.properties !== "object") {
+function validateObjectChildren(schema: ExtractSchema, path: string, depth: number): string | null {
+  if (!isRecord(schema.properties)) {
     return `${path || "<root>"}: object schema requires \`properties\` (a map of property-name → sub-schema)`;
   }
   for (const [k, v] of Object.entries(schema.properties)) {
-    const e = validateSchema(v, path ? `${path}.${k}` : k);
+    const e = validateSchema(v, path ? `${path}.${k}` : k, depth + 1);
     if (e) return e;
   }
   return null;
@@ -159,16 +181,25 @@ function validateObjectChildren(schema: ExtractSchema, path: string): string | n
 
 /** Pure-tree validation. Returns a description of the first invariant
  *  violation, or null when the schema is well-formed enough to attempt. */
-export function validateSchema(schema: ExtractSchema | undefined, path: string): string | null {
-  if (!schema || typeof schema !== "object") return `${path || "<root>"}: schema must be an object`;
+export function validateSchema(
+  schema: ExtractSchema | undefined,
+  path: string,
+  depth = 0,
+): string | null {
+  if (depth > MAX_SCHEMA_DEPTH) {
+    return `${path || "<root>"}: schema nesting exceeds maximum depth of ${MAX_SCHEMA_DEPTH}`;
+  }
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) {
+    return `${path || "<root>"}: schema must be an object`;
+  }
   const typeError = validateType(schema.type, path);
   if (typeError) return typeError;
-  if (schema.type === "object") return validateObjectChildren(schema, path);
+  if (schema.type === "object") return validateObjectChildren(schema, path, depth);
   if (schema.type === "array") {
     if (!schema.items) {
       return `${path || "<root>"}: array schema requires \`items\` (the per-row sub-schema)`;
     }
-    return validateSchema(schema.items, `${path}[]`);
+    return validateSchema(schema.items, `${path}[]`, depth + 1);
   }
   return null;
 }
@@ -181,24 +212,31 @@ export function validateSchema(schema: ExtractSchema | undefined, path: string):
  *  was silently dropped). The diagnostic surfaces the typo in
  *  `evidence.partialMisses` so the agent can self-correct on the next
  *  turn without a third "what shape does this take?" probe. */
-export function collectUnknownHintKeys(schema: ExtractSchema, path: string, out: string[]): void {
+function pushUnknownHintDiagnostics(
+  hint: Record<string, unknown>,
+  path: string,
+  out: string[],
+): void {
+  for (const k of Object.keys(hint)) {
+    if ((KNOWN_HINT_KEYS as readonly string[]).includes(k)) continue;
+    const suggestion = suggestHintKey(k);
+    const hintTxt = suggestion
+      ? `; did you mean \`${suggestion}\`?`
+      : ` (known: ${KNOWN_HINT_KEYS.join(", ")})`;
+    out.push(`${path || "<root>"}: unknown \`x-browx-source\` key \`${k}\`${hintTxt}`);
+  }
+}
+
+export function collectUnknownHintKeys(
+  schema: ExtractSchema,
+  path: string,
+  out: string[],
+  depth = 0,
+): void {
+  if (!isRecord(schema) || depth > MAX_SCHEMA_DEPTH) return;
   const hint = schema["x-browx-source"];
-  if (hint && typeof hint === "object") {
-    for (const k of Object.keys(hint)) {
-      if (!(KNOWN_HINT_KEYS as readonly string[]).includes(k)) {
-        const suggestion = suggestHintKey(k);
-        const hintTxt = suggestion
-          ? `; did you mean \`${suggestion}\`?`
-          : ` (known: ${KNOWN_HINT_KEYS.join(", ")})`;
-        out.push(`${path || "<root>"}: unknown \`x-browx-source\` key \`${k}\`${hintTxt}`);
-      }
-    }
-  }
-  if (schema.type === "object" && schema.properties) {
-    for (const [k, v] of Object.entries(schema.properties)) {
-      collectUnknownHintKeys(v, path ? `${path}.${k}` : k, out);
-    }
-  } else if (schema.type === "array" && schema.items) {
-    collectUnknownHintKeys(schema.items, `${path}[]`, out);
-  }
+  if (isRecord(hint)) pushUnknownHintDiagnostics(hint, path, out);
+  walkSchemaChildren(schema, path, depth, (child, childPath, nextDepth) => {
+    collectUnknownHintKeys(child, childPath, out, nextDepth);
+  });
 }

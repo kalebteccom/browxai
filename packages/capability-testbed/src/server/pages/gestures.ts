@@ -50,6 +50,7 @@ let active = 0;
 // 'pointers:0'. Real mouse pointers (mouse_down/up) still report 'pointers:N'.
 tp.addEventListener('pointerdown', (e) => { active++; if (e.pointerType !== 'touch') tout.textContent = 'pointers:' + active; });
 tp.addEventListener('pointerup', (e) => { active = Math.max(0, active - 1); if (e.pointerType !== 'touch') tout.textContent = 'pointers:' + active; });
+tp.addEventListener('pointercancel', (e) => { active = Math.max(0, active - 1); if (e.pointerType !== 'touch') tout.textContent = 'pointers:' + active; });
 tp.addEventListener('touchstart', (e) => { tout.textContent = 'touches:' + e.touches.length; }, { passive: true });
 tp.addEventListener('touchmove', (e) => { tout.textContent = 'move-touches:' + e.touches.length; }, { passive: true });
 window.addEventListener('wheel', (e) => { if (e.ctrlKey) tout.textContent = 'pinch-zoom:' + e.deltaY; }, { passive: true });

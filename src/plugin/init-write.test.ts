@@ -19,7 +19,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { planScaffold, type ScaffoldPlan } from "./scaffold.js";
-import { REAL_WRITE_OPS, targetIdentity, writePlan, type WriteOps } from "./init-write.js";
+import {
+  REAL_WRITE_OPS,
+  resolveTarget,
+  targetIdentity,
+  writePlan,
+  type WriteOps,
+} from "./init-write.js";
 
 let root: string;
 let outside: string;
@@ -207,5 +213,25 @@ describe("writePlan: the target changed after the check", () => {
     writeFileSync(join(target, "late.txt"), "mine");
     expect(writePlan(plan, target, root, expected, REAL_WRITE_OPS)).toMatch(/not empty/);
     expect(readdirSync(target)).toEqual(["late.txt"]);
+  });
+
+  it("refuses a pre-existing target when expected is undefined (SC-15)", () => {
+    const target = join(root, "appeared");
+    mkdirSync(target);
+    expect(writePlan(plan, target, root, undefined, REAL_WRITE_OPS)).toMatch(/already exists/);
+    expect(readdirSync(target)).toEqual([]);
+  });
+
+  it("refuses backslash, forward-slash, and mixed-slash UNC paths in resolveTarget", () => {
+    for (const unc of [
+      "\\\\server\\share\\plugin",
+      "//server/share/plugin",
+      "\\/server\\share\\plugin",
+      "/\\server/share/plugin",
+    ]) {
+      const res = resolveTarget(unc, root);
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error).toMatch(/UNC or Windows device path/);
+    }
   });
 });

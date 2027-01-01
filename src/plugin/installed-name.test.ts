@@ -104,9 +104,40 @@ describe("browxai plugin install records the installed package name", () => {
     const dir = join(root, "my-plugin");
     mkdirSync(dir);
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "plugin-local" }));
+    pm.add = (installDir) => {
+      const pkgRoot = join(installDir, "node_modules", "plugin-local");
+      mkdirSync(pkgRoot, { recursive: true });
+      writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ name: "plugin-local" }));
+    };
     expect(await runPlugin(["install", "./my-plugin"], root)).toBe(0);
     expect(pm.targets).toEqual([`file:${dir}`]);
     expect(declared()).toEqual(["plugin-local"]);
+  });
+
+  it("fails and writes nothing when installed package.json name mismatches (SC-07)", async () => {
+    pm.add = (installDir) => {
+      const pkgRoot = join(installDir, "node_modules", "plugin-a");
+      mkdirSync(pkgRoot, { recursive: true });
+      writeFileSync(
+        join(pkgRoot, "package.json"),
+        JSON.stringify({ name: "other-pkg", version: "1.0.0" }),
+      );
+      writeFileSync(
+        join(installDir, "package.json"),
+        JSON.stringify({ name: "browxai-plugins", dependencies: { "plugin-a": "1.0.0" } }),
+      );
+    };
+    expect(await runPlugin(["install", "plugin-a"])).toBe(1);
+    expect(existsSync(join(root, "plugins.json"))).toBe(false);
+    expect(existsSync(join(root, "plugins-lock.json"))).toBe(false);
+  });
+
+  it("ignores invalid/uppercase/dash-prefixed dependency keys (SC-13)", async () => {
+    adds({ key: "UpperCase", recorded: "1.0.0" });
+    expect(await runPlugin(["install", "UpperCase"])).toBe(1);
+    expect(existsSync(join(root, "plugins.json"))).toBe(false);
+    adds({ key: "-dash", recorded: "1.0.0" });
+    expect(await runPlugin(["install", "-dash"])).toBe(2);
   });
 
   it("fails before the package manager runs for a bare path that is not there", async () => {

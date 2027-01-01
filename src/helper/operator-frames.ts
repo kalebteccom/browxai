@@ -2,6 +2,7 @@
 // how it is cut to fit, and how a page prompt is told apart from a repeat of it.
 // Pure, so the cuts are unit-testable without a socket.
 
+import { createHash } from "node:crypto";
 import { sanitizeUrlsInText } from "../util/url-sanitizer.js";
 import type { ConfirmHook } from "../util/capabilities.js";
 import {
@@ -85,8 +86,14 @@ const MAX_NAME_CHARS = 128;
 /** A Windows `path:` identity can be a long path. */
 const MAX_APP_CHARS = 512;
 
-function cut(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+export function cut(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = Math.max(0, max - 1);
+  if (end > 0) {
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  }
+  return `${text.slice(0, end)}…`;
 }
 
 export function requestFrame(
@@ -103,13 +110,14 @@ export function requestFrame(
   };
   // URL strip and secret mask first, then the length cap on what is left.
   const clean = (v: string, max: number): string => shorten(ask.mask(sanitizeUrlsInText(v)), max);
+  const timeoutMs = Number.isFinite(ask.timeoutMs) && ask.timeoutMs > 0 ? ask.timeoutMs : 0;
   const base = {
     v: OPERATOR_PROTOCOL_VERSION,
     type: "request",
     id,
     session: shorten(ask.session, MAX_NAME_CHARS),
     createdAt,
-    expiresAt: createdAt + ask.timeoutMs,
+    expiresAt: createdAt + timeoutMs,
   };
   const p = ask.prompt;
   const flags = (): Record<string, unknown> => ({
@@ -127,7 +135,10 @@ export function requestFrame(
       ...(p.app ? { app: shorten(ask.mask(p.app), MAX_APP_CHARS) } : {}),
       ...(p.category ? { category: shorten(p.category, MAX_NAME_CHARS) } : {}),
       ...(p.rememberable === true ? { rememberable: true } : {}),
-      ...(p.rememberable === true && p.expiryDays !== undefined
+      ...(p.rememberable === true &&
+      typeof p.expiryDays === "number" &&
+      Number.isFinite(p.expiryDays) &&
+      p.expiryDays > 0
         ? { expiryDays: p.expiryDays }
         : {}),
       ...(p.axTree === true ? { axTree: true } : {}),
@@ -171,8 +182,23 @@ export const classOf = (p: OperatorPrompt): PromptClass =>
   p.kind === "human" ? "human" : PAGE_SCOPES.has(p.scope) ? "page" : "hook";
 
 /** What a page prompt is, for collapsing repeats. Hooks and human prompts are
- *  never collapsed: each is a distinct decision. */
-export function dedupeKey(cls: PromptClass, frame: Record<string, unknown>): string | null {
+ *  never collapsed: each is a distinct decision. Hashes the un-truncated
+ *  identity values when `ask` is supplied so prompts sharing a long prefix
+ *  never collide. */
+export function dedupeKey(
+  cls: PromptClass,
+  frame: Record<string, unknown>,
+  ask?: OperatorAsk,
+): string | null {
   if (cls !== "page") return null;
-  return JSON.stringify([frame.session, frame.scope, frame.tool, frame.summary]);
+  const parts =
+    ask && ask.prompt.kind === "approval"
+      ? [
+          ask.session,
+          ask.prompt.scope,
+          ask.prompt.tool,
+          ask.mask(sanitizeUrlsInText(ask.prompt.summary)),
+        ]
+      : [frame.session, frame.scope, frame.tool, frame.summary];
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }

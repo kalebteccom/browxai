@@ -124,9 +124,11 @@ const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !
 const isStr = (v: unknown): v is string => typeof v === "string";
 const isBool = (v: unknown): v is boolean => typeof v === "boolean";
 
+const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
+
 function keysExactly(o: Obj, keys: readonly string[], where: string, out: string[]): void {
   for (const k of Object.keys(o)) if (!keys.includes(k)) out.push(`${where}: unknown field "${k}"`);
-  for (const k of keys) if (!(k in o)) out.push(`${where}: missing field "${k}"`);
+  for (const k of keys) if (!hasOwn(o, k)) out.push(`${where}: missing field "${k}"`);
 }
 
 function orderedSubset(v: unknown, allowed: readonly string[], where: string, out: string[]): void {
@@ -147,7 +149,7 @@ function checkWidens(v: unknown, where: string, out: string[]): void {
     }
     return;
   }
-  if (!isObj(v) || Object.keys(v).length !== 1 || !("order" in v)) {
+  if (!isObj(v) || Object.keys(v).length !== 1 || !hasOwn(v, "order")) {
     out.push(`${where}: must be a widens keyword or { order: [...] }`);
     return;
   }

@@ -803,4 +803,17 @@ describe("NativeActionSubstrate structure delta", () => {
     expect(navigated.structure.removed[0]?.role).toBe("alertdialog");
     expect(navSource.dumps).toBe(2);
   });
+
+  it("counts nodes with empty name and non-empty testId as addressable", async () => {
+    const screen = {
+      read: async () => ({
+        root: { ref: "e1", role: "button", name: "", testId: "icon_only", children: [] },
+        recipes: new Map(),
+        digest: "d",
+      }),
+    } as unknown as NativeScreen;
+    const composed = await new NativeSnapshotSubstrate(screen).compose(new RefRegistry(), []);
+    expect(composed.stats.tier).toBe("a11y");
+    expect(composed.stats.a11yInteractive).toBe(1);
+  });
 });

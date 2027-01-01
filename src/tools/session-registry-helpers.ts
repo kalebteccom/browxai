@@ -211,10 +211,11 @@ export async function openSessionForRegistry(
   let sess: BrowserSession;
   let openWarnings: string[] = [];
   if (mode === "attached") {
-    // android attach is endpoint-DISCOVERED over adb, so it does NOT need
-    // BROWX_ATTACH_CDP; the desktop CDP-attach lane still requires it. The
-    // android-specific fact lives in the engine layer (`byobAttachNeedsEndpoint`),
-    // so this precondition stays engine-agnostic (no `=== "android"` literal).
+    // Only desktop CDP-attach engines (`chromium`, `electron`) require
+    // BROWX_ATTACH_CDP; `android` discovers its endpoint over adb, and the
+    // remaining engines handle attached mode in their own adapters. The fact
+    // lives in the engine layer (`byobAttachNeedsEndpoint`) so this check
+    // stays engine-agnostic (no engine literal branch).
     if (byobAttachNeedsEndpoint(effectiveEngine) && !opts.attachCdp) {
       throw new Error(
         `byob-attach-endpoint-required: session "${id}": mode "attached" on engine ` +

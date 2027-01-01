@@ -1,7 +1,13 @@
 import { runBatch } from "../util/batch.js";
 import { log } from "../util/logging.js";
 import { SESSION_ARG } from "./schemas.js";
-import type { RegisterHost, GateHost, SessionHost, ServerServicesHost } from "./host.js";
+import type {
+  RegisterHost,
+  GateHost,
+  SessionHost,
+  ServerServicesHost,
+  ToolResponse,
+} from "./host.js";
 import { jsonResult } from "./json-result.js";
 import {
   HUMAN_ABORTED,
@@ -81,8 +87,8 @@ const ABORTED_PREFIXES = [`${HUMAN_ABORTED}:`, `${HUMAN_CANCELLED}:`, "operator-
  *  read it as a completed acknowledge. */
 function failedWait(kind: string, e: unknown): Record<string, unknown> {
   const message = e instanceof Error ? e.message : String(e);
-  const timedOut = e instanceof Error && message.includes("timed out");
   const aborted = ABORTED_PREFIXES.some((p) => message.startsWith(p));
+  const timedOut = !aborted && e instanceof Error && message.includes("timed out");
   return {
     kind,
     value: null,
@@ -90,6 +96,47 @@ function failedWait(kind: string, e: unknown): Record<string, unknown> {
     ...(aborted ? { aborted: true } : {}),
     error: timedOut ? undefined : message,
   };
+}
+
+const MAX_LOGGED_PROMPT_CHARS = 500;
+const MAX_LOGGED_CHOICE_CHARS = 100;
+const MAX_LOGGED_CHOICES = 20;
+
+/** Strip ANSI OSC/CSI escape sequences, format characters (bidi overrides,
+ *  zero-width marks), and line breaks / control chars so untrusted prompt text
+ *  cannot inject terminal escapes or spoof log lines in stderr. */
+function sanitizeForLog(text: string, max: number): string {
+  const clean = text
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    // eslint-disable-next-line no-control-regex
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\p{Cf}+/gu, "")
+    .replace(/[\r\n\u2028\u2029\p{Cc}]+/gu, " ")
+    .trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function abortedResult(): ToolResponse {
+  return jsonResult({ ok: false, aborted: true, error: "aborted: request cancelled" });
+}
+
+function guardHandlersForCalls(
+  toolHandlers: ServerServicesHost["toolHandlers"],
+  calls: ReadonlyArray<{ tool: string }>,
+  signal: AbortSignal | undefined,
+): Record<string, (args: unknown) => Promise<ToolResponse>> {
+  const guarded = Object.create(null) as Record<string, (args: unknown) => Promise<ToolResponse>>;
+  for (const c of calls) {
+    if (Object.hasOwn(guarded, c.tool)) continue;
+    const inner = Object.hasOwn(toolHandlers, c.tool) ? toolHandlers[c.tool] : undefined;
+    if (typeof inner !== "function") continue;
+    guarded[c.tool] = async (innerArgs) => {
+      if (signal?.aborted) return abortedResult();
+      return inner(innerArgs);
+    };
+  }
+  return guarded;
 }
 
 /** Build the DevTools-prompt body for an `await_human` call. Extracting the
@@ -103,14 +150,20 @@ function buildAwaitHumanPrompt(
   answerHint: (devtoolsCall: string) => string,
   ticket: string,
 ): string {
+  const safePrompt = sanitizeForLog(prompt, MAX_LOGGED_PROMPT_CHARS);
   if (kind === "choose" && choices) {
-    return `${prompt}\n${choices.map((c: string, i: number) => `    [${i}] ${c}`).join("\n")}\n→ ${answerHint(`__browx.choose(<index>, "${ticket}")`)}`;
+    const shown = choices
+      .slice(0, MAX_LOGGED_CHOICES)
+      .map((c: string, i: number) => `    [${i}] ${sanitizeForLog(c, MAX_LOGGED_CHOICE_CHARS)}`);
+    const extra = choices.length - MAX_LOGGED_CHOICES;
+    if (extra > 0) shown.push(`    (+${extra} more)`);
+    return `${safePrompt}\n${shown.join("\n")}\n→ ${answerHint(`__browx.choose(<index>, "${ticket}")`)}`;
   }
   if (kind === "confirm")
-    return `${prompt} → ${answerHint(`__browx.confirm(true|false, "${ticket}")`)}`;
+    return `${safePrompt} → ${answerHint(`__browx.confirm(true|false, "${ticket}")`)}`;
   if (kind === "input")
-    return `${prompt} → ${answerHint(`__browx.input('your text', "${ticket}")`)}`;
-  return `${prompt} → ${answerHint(`__browx.proceed("${ticket}")`)}`;
+    return `${safePrompt} → ${answerHint(`__browx.input('your text', "${ticket}")`)}`;
+  return `${safePrompt} → ${answerHint(`__browx.proceed("${ticket}")`)}`;
 }
 
 /** The stderr line for a prompt: its body and how to answer or cancel it. */
@@ -163,9 +216,12 @@ export function registerBatchHumanTools(
           ),
         prompt: z
           .string()
+          .min(1)
+          .max(4_000)
           .describe("Human-readable instruction shown to the operator (logged to stderr)."),
         choices: z
-          .array(z.string())
+          .array(z.string().max(500))
+          .max(256)
           .optional()
           .describe(
             'For `kind:"choose"` — labels shown in the prompt; the human responds with an index into this list.',
@@ -204,6 +260,9 @@ export function registerBatchHumanTools(
       const refuse = (error: string) => jsonResult({ kind, value: null, timedOut: false, error });
       const refused = awaitHumanPrecheck(gateCheck, refuse, { kind, secret, secretName });
       if (refused) return refused;
+      if (kind === "choose" && (!choices || choices.length === 0)) {
+        return refuse('await_human: `kind: "choose"` requires a non-empty `choices` array.');
+      }
       // `until` on a decision is refused here, before anyone is asked.
       const resolved = resolveUntil(kind, until);
       if ("error" in resolved) return refuse(resolved.error);
@@ -287,14 +346,15 @@ export function registerBatchHumanTools(
                 .describe("Args for the inner tool, same shape as a top-level call"),
               label: z
                 .string()
+                .max(256)
                 .optional()
                 .describe("opaque label echoed in the result entry for cross-referencing"),
               expect: z
                 .object({
-                  valueEquals: z.string().optional(),
-                  displayTextIncludes: z.string().optional(),
-                  controlDisplayTextIncludes: z.string().optional(),
-                  containerTextIncludes: z.string().optional(),
+                  valueEquals: z.string().max(4_096).optional(),
+                  displayTextIncludes: z.string().max(4_096).optional(),
+                  controlDisplayTextIncludes: z.string().max(4_096).optional(),
+                  containerTextIncludes: z.string().max(4_096).optional(),
                   controlChanged: z.boolean().optional(),
                 })
                 .optional()
@@ -314,23 +374,28 @@ export function registerBatchHumanTools(
           ),
       },
     },
-    async ({
-      calls,
-      stopOnError,
-    }: {
-      calls: Array<{
-        tool: string;
-        args?: Record<string, unknown>;
-        label?: string;
-        expect?: import("../util/batch.js").BatchExpect;
-      }>;
-      stopOnError?: boolean;
-    }) => {
+    async (
+      {
+        calls,
+        stopOnError,
+      }: {
+        calls: Array<{
+          tool: string;
+          args?: Record<string, unknown>;
+          label?: string;
+          expect?: import("../util/batch.js").BatchExpect;
+        }>;
+        stopOnError?: boolean;
+      },
+      { signal } = {},
+    ) => {
+      if (signal?.aborted) return abortedResult();
       const g = gateCheck("batch");
       if (g) return g;
+      const guardedHandlers = guardHandlersForCalls(toolHandlers, calls, signal);
       const report = await runBatch(calls, {
         allowed: BATCH_ALLOWED_TOOLS,
-        handlers: toolHandlers,
+        handlers: guardedHandlers,
         stopOnError,
       });
       return jsonResult(report);

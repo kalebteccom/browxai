@@ -1,7 +1,7 @@
 {
   "name": "@browxai/plugin-tldraw",
   "version": "0.1.2",
-  "description": "Tldraw canvas-app adapter plugin for browxai: shapes, viewport, create, delete and select over the `window.editor` page-side global.",
+  "description": "Tldraw canvas-app adapter plugin for browxai: shapes, viewport, create, delete and select over the window.editor page-side global.",
   "author": "Kalebtec",
   "license": "MIT",
   "type": "module",
@@ -58,7 +58,6 @@
       "eval",
       "canvas"
     ],
-    "trust": "kalebtec",
     "dependsOn": []
   },
   "engines": {

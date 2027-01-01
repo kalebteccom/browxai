@@ -20,9 +20,10 @@
 
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { browserAnswer, openCdp, targetInfoOf } from "../../util/cdp-open.js";
-import { DeadlineError, teardownCall } from "../../util/deadline.js";
+import { DeadlineError, teardownCall, withDeadline } from "../../util/deadline.js";
 import { log } from "../../util/logging.js";
 import {
+  ATTACH_TARGET_CALL_TIMEOUT_MS,
   attachPoolExhausted,
   attachPoolMax,
   attachTargetCreationUnavailable,
@@ -76,10 +77,13 @@ const androidAcquisitions = new Map<string, Promise<unknown>>();
 function serializeAndroidAcquire<T>(endpointKey: string, run: () => Promise<T>): Promise<T> {
   const prior = androidAcquisitions.get(endpointKey) ?? Promise.resolve();
   const next = prior.then(run, run);
-  androidAcquisitions.set(
-    endpointKey,
-    next.catch(() => undefined),
-  );
+  const tail = next.catch(() => undefined);
+  androidAcquisitions.set(endpointKey, tail);
+  void tail.finally(() => {
+    if (androidAcquisitions.get(endpointKey) === tail) {
+      androidAcquisitions.delete(endpointKey);
+    }
+  });
   return next;
 }
 
@@ -157,7 +161,7 @@ async function pageTargetInfo(page: Page): Promise<AndroidCdpTargetInfo | undefi
 
 /** The browser's answer, or null when it refuses the command. One that never answers
  *  fails the attach. */
-async function answerOrNull(answer: Promise<unknown>): Promise<unknown> {
+function answerOrNull(answer: Promise<unknown>): Promise<unknown> {
   return browserAnswer(answer).catch((err: unknown) => {
     if (err instanceof DeadlineError) throw err;
     return null;
@@ -223,7 +227,10 @@ export async function inspectAndroidBrowserTargets(
     let hasIncognito = false;
     for (const page of ctx.pages()) {
       if (page.isClosed()) continue;
-      const info = await pageTargetInfo(page).catch(() => undefined);
+      const info = await pageTargetInfo(page).catch((err: unknown) => {
+        if (err instanceof DeadlineError) throw err;
+        return undefined;
+      });
       if (!info) continue;
       pagesByTargetId.set(info.targetId, page);
       if (isIncognitoTarget(info, incognitoContextIds, incognitoOpts)) {
@@ -272,10 +279,28 @@ async function defaultCreateChromePage(
       "android-target-not-found: no default non-incognito Chrome context is available to open a new tab.",
     );
   }
-  const page = await ctx.newPage();
-  const info = await pageTargetInfo(page).catch(() => undefined);
+  const opening = ctx.newPage();
+  let page: Page;
+  try {
+    page = await withDeadline(opening, ATTACH_TARGET_CALL_TIMEOUT_MS, "android-cdp-new-page");
+  } catch (err) {
+    if (err instanceof DeadlineError) {
+      void opening.then(
+        (late) => teardownCall(late.close()),
+        () => undefined,
+      );
+    }
+    throw err;
+  }
+  let info: AndroidCdpTargetInfo | undefined;
+  try {
+    info = await pageTargetInfo(page);
+  } catch (err) {
+    await teardownCall(page.close());
+    if (err instanceof DeadlineError) throw err;
+    info = undefined;
+  }
   if (!info) {
-    await page.close().catch(() => undefined);
     throw new Error("android-target-not-found: could not read CDP target info for the new tab.");
   }
   return {
@@ -452,7 +477,7 @@ export function acquireAndroidTarget(
     const createPage = opts.createPage ?? defaultCreateChromePage;
     const created = await createPage(browser, snapshot);
     if (isIncognitoTarget(created, snapshot.incognitoContextIds, incognitoOpts)) {
-      await created.page.close().catch(() => undefined);
+      await teardownCall(created.page.close());
       throw new Error(
         "android-incognito-refused: newly created tab resolved into an incognito browser context " +
           "and was closed immediately.",

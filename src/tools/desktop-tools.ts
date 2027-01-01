@@ -36,7 +36,9 @@ const REQUIRES =
  *  A refusal whose text names no identity carries it in `detail`. */
 function failure(err: unknown) {
   const error = err instanceof Error ? err.message : String(err);
-  const { code, detail } = err as { code?: unknown; detail?: unknown };
+  const obj: { code?: unknown; detail?: unknown } =
+    err !== null && typeof err === "object" ? err : {};
+  const { code, detail } = obj;
   return json({
     ok: false,
     error,

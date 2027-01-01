@@ -1,9 +1,10 @@
 // Unit tests for the 5-step physical-device session open order (RFC 0017 section 3).
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { leaseAndroidSerial } from "../android-app.engine.js";
 import { NativeDeviceError, type AndroidDeviceIO } from "./device.js";
 import { launchAndroidDeviceSession } from "./device-session.js";
+import type { AndroidPhoneDevice } from "./phone-device.js";
 
 const SERIAL = "192.168.1.77:5555";
 const BASE_ENV: NodeJS.ProcessEnv = {
@@ -162,6 +163,53 @@ describe("launchAndroidDeviceSession (RFC 0017 section 3)", () => {
 
     await handle.close();
     expect(calls).toContainEqual(["-s", SERIAL, "shell", "am", "force-stop", "'com.acme.app'"]);
+    expect(held.size).toBe(0);
+    expect(released).toEqual([SERIAL]);
+  });
+
+  it("deduplicates concurrent close() calls", async () => {
+    let forceStops = 0;
+    const { io } = makeIO({});
+    const wrappedIO: AndroidDeviceIO = {
+      text: async (args) => {
+        if (args.includes("force-stop")) {
+          forceStops += 1;
+          await new Promise((r) => setTimeout(r, 10));
+          return "";
+        }
+        return io.text(args);
+      },
+      binary: io.binary,
+    };
+    const { lease, held, released } = makeLeaseTracker();
+    const handle = await launchAndroidDeviceSession({
+      env: BASE_ENV,
+      sessionId: "s-close-once",
+      lease,
+      io: wrappedIO,
+    });
+
+    await Promise.all([handle.close(), handle.close()]);
+    expect(forceStops).toBe(1);
+    expect(held.size).toBe(0);
+    expect(released).toEqual([SERIAL]);
+  });
+
+  it("still releases lease via finally when terminateOnClose rejects", async () => {
+    const { io } = makeIO({});
+    const { lease, held, released } = makeLeaseTracker();
+    const handle = await launchAndroidDeviceSession({
+      env: BASE_ENV,
+      sessionId: "s-close-throw",
+      lease,
+      io,
+    });
+    const spy = vi
+      .spyOn(handle.device as AndroidPhoneDevice, "terminateOnClose")
+      .mockRejectedValueOnce(new Error("terminate failed"));
+
+    await expect(Promise.all([handle.close(), handle.close()])).rejects.toThrow(/terminate failed/);
+    expect(spy).toHaveBeenCalledTimes(1);
     expect(held.size).toBe(0);
     expect(released).toEqual([SERIAL]);
   });

@@ -74,53 +74,75 @@ function unique(prefix: string, ctx: ExerciseCtx): string {
 
 const open_session = exercise(async (ctx) => {
   const session = unique("control-open", ctx);
-  const result = dataRecord(
-    await ctx.client.callTool("open_session", {
-      session,
-      mode: "incognito",
-      viewport: { width: 640, height: 480 },
-    }),
-  );
-  const listed = dataRecord(await ctx.call("list_sessions"));
-  await ctx.client.callTool("close_session", { session });
-  const found = records(listed?.sessions).find((entry) => entry.id === session);
-  if (result?.ok === true && result.session === session && found) {
-    return pass("open_session created a new incognito session visible to list_sessions", {
-      result,
-      found,
-    });
+  let opened = false;
+  try {
+    const result = dataRecord(
+      await ctx.client.callTool("open_session", {
+        session,
+        mode: "incognito",
+        viewport: { width: 640, height: 480 },
+      }),
+    );
+    opened = result?.ok === true;
+    const listed = dataRecord(await ctx.call("list_sessions"));
+    const found = records(listed?.sessions).find((entry) => entry.id === session);
+    if (result?.ok === true && result.session === session && found) {
+      return pass("open_session created a new incognito session visible to list_sessions", {
+        result,
+        found,
+      });
+    }
+    return fail("open_session did not create a visible session", { result, listed });
+  } finally {
+    if (opened) {
+      await ctx.client.callTool("close_session", { session }).catch(() => undefined);
+    }
   }
-  return fail("open_session did not create a visible session", { result, listed });
 });
 
 const close_session = exercise(async (ctx) => {
   const session = unique("control-close", ctx);
-  await ctx.client.callTool("open_session", { session, mode: "incognito" });
-  const closed = dataRecord(await ctx.client.callTool("close_session", { session }));
-  const listed = dataRecord(await ctx.call("list_sessions"));
-  const stillOpen = records(listed?.sessions).some((entry) => entry.id === session);
-  if (closed?.ok === true && closed.session === session && closed.wasOpen === true && !stillOpen) {
-    return pass("close_session closed a previously open session", { closed, listed });
+  let closed: JsonRecord | undefined;
+  try {
+    await ctx.client.callTool("open_session", { session, mode: "incognito" });
+    closed = dataRecord(await ctx.client.callTool("close_session", { session }));
+    const listed = dataRecord(await ctx.call("list_sessions"));
+    const stillOpen = records(listed?.sessions).some((entry) => entry.id === session);
+    if (closed?.ok === true && closed.session === session && closed.wasOpen === true && !stillOpen) {
+      return pass("close_session closed a previously open session", { closed, listed });
+    }
+    return fail("close_session did not close the target session", { closed, listed });
+  } finally {
+    if (closed?.ok !== true) {
+      await ctx.client.callTool("close_session", { session }).catch(() => undefined);
+    }
   }
-  return fail("close_session did not close the target session", { closed, listed });
 });
 
 const close_sessions = exercise(async (ctx) => {
   const prefix = unique("control-bulk", ctx);
   const first = `${prefix}-a`;
   const second = `${prefix}-b`;
-  await ctx.client.callTool("open_session", { session: first, mode: "incognito" });
-  await ctx.client.callTool("open_session", { session: second, mode: "incognito" });
-  const closed = dataRecord(await ctx.client.callTool("close_sessions", { prefix }));
-  const listed = dataRecord(await ctx.call("list_sessions"));
-  const remaining = records(listed?.sessions).filter((entry) => stringAt(entry, "id")?.startsWith(prefix));
-  if (closed?.ok === true && numberAt(closed, "count") === 2 && remaining.length === 0) {
-    return pass("close_sessions closed both sessions matching the prefix", { closed, listed });
+  let cleaned = false;
+  try {
+    await ctx.client.callTool("open_session", { session: first, mode: "incognito" });
+    await ctx.client.callTool("open_session", { session: second, mode: "incognito" });
+    const closed = dataRecord(await ctx.client.callTool("close_sessions", { prefix }));
+    const listed = dataRecord(await ctx.call("list_sessions"));
+    const remaining = records(listed?.sessions).filter((entry) => stringAt(entry, "id")?.startsWith(prefix));
+    cleaned = closed?.ok === true && numberAt(closed, "count") === 2 && remaining.length === 0;
+    if (cleaned) {
+      return pass("close_sessions closed both sessions matching the prefix", { closed, listed });
+    }
+    return fail("close_sessions did not close the expected prefixed sessions", {
+      closed,
+      remaining,
+    });
+  } finally {
+    if (!cleaned) {
+      await ctx.client.callTool("close_sessions", { prefix }).catch(() => undefined);
+    }
   }
-  return fail("close_sessions did not close the expected prefixed sessions", {
-    closed,
-    remaining,
-  });
 });
 
 const list_sessions = exercise(async (ctx) => {
@@ -176,16 +198,21 @@ const get_config = exercise(async (ctx) => {
 
 const set_config = exercise(async (ctx) => {
   const marker = unique("set-config", ctx);
-  const written = dataRecord(
-    await ctx.call("set_config", {
-      scope: "project",
-      patch: { unstable: { capabilityTestbedControl: marker } },
-    }),
-  );
-  const project = dataRecord(await ctx.call("get_config", { scope: "project" }));
+  let written: JsonRecord | undefined;
+  let project: JsonRecord | undefined;
+  try {
+    written = dataRecord(
+      await ctx.call("set_config", {
+        scope: "project",
+        patch: { unstable: { capabilityTestbedControl: marker } },
+      }),
+    );
+    project = dataRecord(await ctx.call("get_config", { scope: "project" }));
+  } finally {
+    await ctx.call("reset_config", { scope: "project" }).catch(() => undefined);
+  }
   const projectConfig = configAt(project);
   const unstable = isRecord(projectConfig?.unstable) ? projectConfig.unstable : undefined;
-  await ctx.call("reset_config", { scope: "project" });
   if (
     written?.ok === true &&
     Array.isArray(written.written) &&
@@ -199,29 +226,36 @@ const set_config = exercise(async (ctx) => {
 
 const reset_config = exercise(async (ctx) => {
   const marker = unique("reset-config", ctx);
-  await ctx.call("set_config", {
-    scope: "project",
-    patch: { unstable: { capabilityTestbedReset: marker } },
-  });
-  const before = dataRecord(await ctx.call("get_config", { scope: "project" }));
-  const reset = dataRecord(await ctx.call("reset_config", { scope: "project" }));
-  const after = dataRecord(await ctx.call("get_config", { scope: "project" }));
-  const beforeConfig = configAt(before);
-  const beforeUnstable = isRecord(beforeConfig?.unstable) ? beforeConfig.unstable : undefined;
-  const afterConfig = configAt(after);
-  if (
-    stringAt(beforeUnstable, "capabilityTestbedReset") === marker &&
-    reset?.ok === true &&
-    reset.cleared === "project" &&
-    Object.keys(afterConfig ?? {}).length === 0
-  ) {
-    return pass("reset_config cleared the project config layer after a test marker", {
-      before,
-      reset,
-      after,
+  let cleared = false;
+  try {
+    await ctx.call("set_config", {
+      scope: "project",
+      patch: { unstable: { capabilityTestbedReset: marker } },
     });
+    const before = dataRecord(await ctx.call("get_config", { scope: "project" }));
+    const reset = dataRecord(await ctx.call("reset_config", { scope: "project" }));
+    cleared = reset?.ok === true && reset.cleared === "project";
+    const after = dataRecord(await ctx.call("get_config", { scope: "project" }));
+    const beforeConfig = configAt(before);
+    const beforeUnstable = isRecord(beforeConfig?.unstable) ? beforeConfig.unstable : undefined;
+    const afterConfig = configAt(after);
+    if (
+      stringAt(beforeUnstable, "capabilityTestbedReset") === marker &&
+      cleared &&
+      Object.keys(afterConfig ?? {}).length === 0
+    ) {
+      return pass("reset_config cleared the project config layer after a test marker", {
+        before,
+        reset,
+        after,
+      });
+    }
+    return fail("reset_config did not clear the project config layer", { before, reset, after });
+  } finally {
+    if (!cleared) {
+      await ctx.call("reset_config", { scope: "project" }).catch(() => undefined);
+    }
   }
-  return fail("reset_config did not clear the project config layer", { before, reset, after });
 });
 
 const list_approvals = exercise(async (ctx) => {

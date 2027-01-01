@@ -141,11 +141,12 @@ export async function withHumanControl<T>(
   log.info(`await_human: the page shows a panel for this prompt; check it reads "${cue}"`);
   const spec = controlSpec(ask, bridge.world, cue, (text) => bridge.maskText(text));
   const shown = bridge.control.show(spec);
-  const unlisten = bridge.onDetectionPending((pending) => bridge.control.countdown(pending));
+  let unlisten: (() => void) | undefined;
   try {
+    unlisten = bridge.onDetectionPending((pending) => bridge.control.countdown(pending));
     return await wait();
   } finally {
-    unlisten();
+    unlisten?.();
     await shown.hide();
   }
 }

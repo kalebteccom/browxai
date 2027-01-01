@@ -283,7 +283,7 @@ export function closeText(view: WsConnectionView): string {
 /** A url that is not a readable string: the redaction marker if something was
  *  taken out, and only otherwise the "nothing was there" reading. */
 function urlText(view: WsConnectionView): string {
-  return view.url === undefined || view.url === "" ? "(no url)" : displayText(view.url);
+  return view.url === undefined || view.url === "" ? "(no URL)" : displayText(view.url);
 }
 
 function kindText(kind: string): string {
@@ -294,7 +294,11 @@ function headerNode(view: WsConnectionView, key: string): HTMLElement {
   const node = row(view.openT, "prow-ws-head", [
     cell(view.url, "pcell-url", view.urlKey === "" ? urlText(view) : view.urlKey),
     el("span", "pcell pcell-kind", kindText(view.kind)),
-    el("span", "pcell pcell-frames", `${view.sent} sent, ${view.received} received`),
+    el(
+      "span",
+      "pcell pcell-frames",
+      `${view.sent.toLocaleString()} sent, ${view.received.toLocaleString()} received`,
+    ),
     el("span", "pcell pcell-state", closeText(view)),
   ]);
   node.dataset.state = view.state;
@@ -305,7 +309,9 @@ function headerNode(view: WsConnectionView, key: string): HTMLElement {
 function frameNode(frame: WsFrameRow, key: string): HTMLElement {
   const direction = el("span", "pcell pcell-dir");
   direction.append(el("span", undefined, frame.dir === "sent" ? "Sent" : "Received"));
-  if (frame.event !== undefined) direction.append(el("span", "pcell-event", frame.event));
+  if (frame.event !== undefined) {
+    direction.append(el("span", "sr-only", " "), el("span", "pcell-event", frame.event));
+  }
   const cut = frame.truncated ? " (cut at capture)" : "";
   const node = row(frame.t, "prow-ws-frame", [
     el("span", "pcell pcell-t", formatMs(frame.t)),

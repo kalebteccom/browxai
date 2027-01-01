@@ -60,10 +60,31 @@ export function logThreshold(): LogLevel {
   return threshold;
 }
 
+function stringifyFields(fields: Record<string, unknown>): string {
+  const ancestors: object[] = [];
+  try {
+    return (
+      JSON.stringify(fields, function (this: unknown, _key: string, value: unknown) {
+        if (typeof value === "bigint") return value.toString();
+        if (value === null || typeof value !== "object") return value;
+        // Pop finished branches until `this` (the parent of `value`) is on top.
+        while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
+          ancestors.pop();
+        }
+        if (ancestors.includes(value)) return "[Circular]";
+        ancestors.push(value);
+        return value;
+      }) ?? "[unserializable fields]"
+    );
+  } catch {
+    return "[unserializable fields]";
+  }
+}
+
 function emit(level: LogLevel, msg: string, fields?: Record<string, unknown>): void {
   if (RANK[level] < RANK[threshold]) return;
   const ts = new Date().toISOString();
-  const tail = fields && Object.keys(fields).length ? " " + JSON.stringify(fields) : "";
+  const tail = fields && Object.keys(fields).length ? " " + stringifyFields(fields) : "";
   // Message and fields are masked as one text, and the timestamp and level
   // are left out of it so a short registered value cannot rewrite them.
   process.stderr.write(`[${ts}] ${level} browxai: ${masked(`${msg}${tail}`)}\n`);

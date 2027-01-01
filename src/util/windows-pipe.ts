@@ -30,15 +30,25 @@ export function isPipePath(path: string): boolean {
   return /^(\\\\|\/\/)[.?][\\/]pipe[\\/]/i.test(path);
 }
 
+const MAX_SID_LEN = 256;
+const MAX_SID_PARTS = 18;
+const MAX_SID_AUTHORITY = 0xffff_ffff_ffffn;
+const MAX_SID_SUBAUTH = 0xffff_ffffn;
+const CANONICAL_DECIMAL_RE = /^(?:0|[1-9][0-9]*)$/;
+
 /** Strict validation for string-form Windows SIDs (`S-1-<authority>-<subauth>...`). */
 export function isValidWindowsSid(sid: string): boolean {
+  if (sid.length > MAX_SID_LEN) return false;
   const parts = sid.split("-");
-  if (parts.length < 4) return false;
+  if (parts.length < 4 || parts.length > MAX_SID_PARTS) return false;
   if (parts[0] !== "S" && parts[0] !== "s") return false;
   if (parts[1] !== "1") return false;
   for (let i = 2; i < parts.length; i += 1) {
     const seg = parts[i] ?? "";
-    if (seg.length === 0 || seg.length > 15 || !/^[0-9]+$/.test(seg)) return false;
+    if (seg.length === 0 || seg.length > 15 || !CANONICAL_DECIMAL_RE.test(seg)) return false;
+    const val = BigInt(seg);
+    const max = i === 2 ? MAX_SID_AUTHORITY : MAX_SID_SUBAUTH;
+    if (val > max) return false;
   }
   return true;
 }
@@ -299,11 +309,14 @@ export function scrubWindowsHelperChildEnv(
   inheritedEnv: NodeJS.ProcessEnv,
 ): Record<string, string> {
   const out: Record<string, string> = {};
+  const seenUpper = new Set<string>();
   for (const [key, val] of Object.entries(inheritedEnv)) {
     if (val === undefined || val === "") continue;
     const upper = key.toUpperCase();
     if (HELPER_STRIPPED_ENV_UPPER.has(upper)) continue;
     if (!HELPER_SYSTEM_ENV_UPPER.has(upper)) continue;
+    if (seenUpper.has(upper)) continue;
+    seenUpper.add(upper);
     out[key] = val;
   }
   return out;

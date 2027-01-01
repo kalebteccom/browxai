@@ -598,4 +598,62 @@ describe("settings registry loader and validator", () => {
       validateSettingValue("workspace-path", "C:\\Users\\alice\\AppData\\Local\\OtherWork", win),
     ).toEqual({ ok: true });
   });
+
+  it("handles Object.prototype keys in credentials.origins without crashing or mutating prototypes", () => {
+    const loaded = loadSettingsRegistry();
+    const credOrigins = loaded.entries.find((e) => e.id === "credentials.origins")!;
+    for (const key of ["toString", "constructor", "valueOf", "hasOwnProperty", "prototype"]) {
+      expect(
+        evaluateSettingChange(credOrigins, {}, { [key]: ["https://evil.example.com"] }),
+        key,
+      ).toEqual({ widens: true, gate: "owner", ownerItems: [] });
+    }
+    const protoMap = Object.defineProperty({}, "__proto__", {
+      value: ["https://evil.example.com"],
+      enumerable: true,
+    });
+    expect(evaluateSettingChange(credOrigins, {}, protoMap)).toEqual({
+      widens: true,
+      gate: "owner",
+      ownerItems: [],
+    });
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+  });
+
+  it("rejects trailing-dot localhost in non-loopback-http-url and backslash in origin-list", () => {
+    for (const loopback of ["http://localhost.:8100", "https://sub.localhost.:8100"]) {
+      expect(validateSettingValue("non-loopback-http-url", loopback), loopback).toEqual({
+        ok: false,
+        code: "loopback-host",
+      });
+    }
+    expect(validateSettingValue("origin-list", ["https://app.example.com\\"])).toEqual({
+      ok: false,
+      code: "invalid-origin",
+    });
+  });
+
+  it("fails closed when a dir path exceeds the 256-segment ancestor walk cap", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "browxai-path-depth-"));
+    try {
+      const appSupportTarget = join(homedir(), "Library", "Application Support", "Browxai");
+      const link = join(tmp, "link");
+      symlinkSync(appSupportTarget, link);
+      const deepUnderLink = join(link, ...Array.from({ length: 270 }, () => "d"));
+      expect(validateSettingValue("workspace-path", deepUnderLink)).toEqual({
+        ok: false,
+        code: "path-not-normalized",
+      });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects inherited prototype properties when checking required registry fields", () => {
+    const inherited = Object.assign(Object.create({ version: 1 }), { entries: fresh().entries });
+    expect(validateSettingsRegistry(inherited).join("\n")).toMatch(/missing field "version"/);
+    const r = fresh();
+    r.entries[0]!.widens = Object.create({ order: ["a", "b"] });
+    expect(validateSettingsRegistry(r).join("\n")).toMatch(/must be a widens keyword/);
+  });
 });

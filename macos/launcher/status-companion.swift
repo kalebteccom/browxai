@@ -794,7 +794,7 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
                     width: inner)]
             })
         }
-        addNotices(stack, [lists.liveNotice, note].compactMap { $0 }, width: width)
+        addNotices(stack, [lists.liveNotice, lists.inheritedAxTreeNotice, note].compactMap { $0 }, width: width)
         stack.addArrangedSubview(makeGroupedCard(width: width) { inner in
             guard !lists.allowRows.isEmpty else {
                 let text = lists.totalAllowCount == 0 ? lists.allowEmptyText : lists.searchNoMatchesText
@@ -803,10 +803,51 @@ final class CompanionWindowController: NSWindowController, NSWindowDelegate {
             return lists.allowRows.map { row in
                 let plain = [row.defaultTag, row.signerLine, row.riskTag, row.envTag, row.lastUsedText]
                 let warnings = [row.stillAsksTag, row.conflictTag, row.needsVerifyTag]
-                return desktopAppRow(
+                let appRow = desktopAppRow(
                     iconPath: row.iconPath, name: row.displayName,
                     facts: warnings.compactMap { $0 }.map { fact($0, warns: true) } + plain.compactMap { $0 }.map { fact($0) },
                     controls: [row.makeDefaultButton, row.removeButton].compactMap { $0 }, width: inner)
+                guard let axTree = row.axTreeToggle else { return appRow }
+                let sw = toggle(
+                    "\(axTree.label): \(row.displayName)",
+                    isOn: axTree.isOn,
+                    action: axTree.action,
+                    enabled: axTree.enabled)
+                if let detail = axTree.detail, !detail.isEmpty {
+                    sw.setAccessibilityHelp(detail)
+                }
+                let labelView = makeLabel(
+                    axTree.label, font: .systemFont(ofSize: 12), color: .labelColor)
+                let labelGroup: NSView = axTree.attention
+                    ? makeHorizontalRow([labelView, makeAttentionDot()], spacing: 6)
+                    : labelView
+                let textViews: [NSView]
+                if let detail = axTree.detail, !detail.isEmpty {
+                    let detailWidth = max(120, inner - 34 - sw.fittingSize.width - 30)
+                    textViews = [
+                        labelGroup,
+                        makeWrappedLabel(
+                            detail, size: 11,
+                            color: axTree.attention ? .systemOrange : .secondaryLabelColor,
+                            width: detailWidth, lines: 3),
+                    ]
+                } else {
+                    textViews = [labelGroup]
+                }
+                let textStack = NSStackView(views: textViews)
+                textStack.orientation = .vertical
+                textStack.alignment = .leading
+                textStack.spacing = 2
+                let indent = NSView()
+                indent.translatesAutoresizingMaskIntoConstraints = false
+                indent.widthAnchor.constraint(equalToConstant: 34).isActive = true
+                let subRow = fixedWidth(
+                    makeHorizontalRow([indent, textStack, makeSpacer(), sw], spacing: 10), inner)
+                let container = NSStackView(views: [appRow, subRow])
+                container.orientation = .vertical
+                container.alignment = .leading
+                container.spacing = 6
+                return fixedWidth(container, inner)
             }
         })
         stack.addArrangedSubview(buttonRow([lists.addAllowButton, lists.revokeAllButton]))

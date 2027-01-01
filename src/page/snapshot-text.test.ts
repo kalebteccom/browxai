@@ -336,6 +336,11 @@ describe("cuts keep surrogate pairs whole", () => {
     expect(sliceUnits("ab" + EMOJI, 4)).toBe("ab" + EMOJI);
   });
 
+  it("returns empty string when n is 0 or negative", () => {
+    expect(sliceUnits("secret", 0)).toBe("");
+    expect(sliceUnits("secret", -1)).toBe("");
+  });
+
   it("never leaves a lone high surrogate on a clipped row", () => {
     const out = serialise(
       doc(node("paragraph", undefined, "e2", [text("x".repeat(118) + EMOJI + "tail")])),

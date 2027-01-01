@@ -134,6 +134,7 @@ export function declareToolCapability(tool: string, capability: Capability): voi
  *  read always sees the full derived rows. */
 let toolMetadataCollector: (() => void) | undefined;
 let toolMetadataLoaded = false;
+let toolMetadataComplete = false;
 /** True while the collector is mid-run. A re-entrant read during collection (the
  *  collector's own `resolveCapabilities`/`buildHost` path touches the gate) must
  *  tolerate the partially-populated map WITHOUT tripping the fail-safe; the
@@ -144,13 +145,25 @@ export function installToolMetadataCollector(collect: () => void): void {
   // A late install (after the first read already ran the empty map) still takes
   // effect: clear the loaded flag so the next read collects.
   toolMetadataLoaded = false;
+  toolMetadataComplete = false;
 }
 function ensureToolMetadataLoaded(): void {
   if (toolMetadataLoaded || toolMetadataCollector === undefined) return;
+  const snapshot = new Map(TOOL_CAPABILITY_MAP);
   toolMetadataLoaded = true; // set before running so re-entrant declares don't recurse
+  toolMetadataComplete = false;
   toolMetadataCollecting = true;
   try {
     toolMetadataCollector();
+    toolMetadataComplete = true;
+  } catch (e) {
+    toolMetadataLoaded = false;
+    toolMetadataComplete = false;
+    TOOL_CAPABILITY_MAP.clear();
+    for (const [tool, cap] of snapshot) {
+      TOOL_CAPABILITY_MAP.set(tool, cap);
+    }
+    throw e;
   } finally {
     toolMetadataCollecting = false;
   }
@@ -172,11 +185,16 @@ function ensureToolMetadataLoaded(): void {
  * installed and running, so the map is about to be complete.
  */
 function assertGateBootstrapped(): void {
-  if (TOOL_CAPABILITY_MAP.size > 0 || toolMetadataCollecting) return;
+  if (toolMetadataCollecting) return;
+  if (TOOL_CAPABILITY_MAP.size > 0 && (toolMetadataCollector === undefined || toolMetadataComplete))
+    return;
+  const reason =
+    toolMetadataCollector !== undefined && !toolMetadataComplete
+      ? "the tool-metadata collector did not complete"
+      : "the derived TOOL_CAPABILITY map is empty and no collector was installed";
   throw new Error(
-    "browxai capability gate read before the tool-metadata bootstrap ran: the derived " +
-      "TOOL_CAPABILITY map is empty and no collector was installed. Refusing to continue, " +
-      "because an empty map would leave eval_js / register_secret / network_body ungated. " +
+    `browxai capability gate read before the tool-metadata bootstrap ran: ${reason}. Refusing to continue, ` +
+      "because an empty or partial map would leave eval_js / register_secret / network_body ungated. " +
       'Import the package entry ("browxai") or call createServer before reading the capability gate.',
   );
 }

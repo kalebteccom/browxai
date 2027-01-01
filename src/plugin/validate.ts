@@ -71,7 +71,7 @@ export function validatePlugins(opts: RuntimeStartOptions): ValidatedPlan {
   const earlyDisabled: PluginRecord[] = [];
   const declaredAt = new Date().toISOString();
   for (const name of opts.extraDeclared ?? []) {
-    if (!isValidNpmPackageName(name)) {
+    if (!isValidNpmPackageName(name) || name.startsWith("-")) {
       log.warn("plugin runtime: rejecting invalid plugin package name from config/env", { name });
       if (!known.has(name)) {
         known.add(name);
@@ -200,7 +200,7 @@ export function validatePlugins(opts: RuntimeStartOptions): ValidatedPlan {
       });
       continue;
     }
-    if (!lockState.lock.entries[name]) unpinned.push(name);
+    if (!Object.hasOwn(lockState.lock.entries, name)) unpinned.push(name);
     validResolved.set(name, res.manifest);
   }
   if (unpinned.length > 0) {
@@ -269,36 +269,44 @@ export function validatePlugins(opts: RuntimeStartOptions): ValidatedPlan {
   }
   for (const n of namespaceConflicts) validResolved.delete(n);
 
-  // dependsOn target + version-range check.
-  const depFail = new Map<string, string>();
-  for (const [name, m] of validResolved) {
-    for (const dep of m.browxai.dependsOn) {
-      const target = validResolved.get(dep.plugin);
-      if (!target) {
-        depFail.set(name, `dependsOn["${dep.plugin}"] not loaded — install or enable it.`);
-        break;
-      }
-      if (!satisfiesRange(target.version, dep.version)) {
-        depFail.set(
-          name,
-          `dependsOn["${dep.plugin}"] installed version ${target.version} does not satisfy range "${dep.version}".`,
-        );
-        break;
+  // dependsOn target + version-range check (fixed-point so transitive
+  // broken/missing/disabled dependencies also disable dependents).
+  let pruned = true;
+  while (pruned) {
+    pruned = false;
+    const passFail = new Map<string, string>();
+    for (const [name, m] of validResolved) {
+      for (const dep of m.browxai.dependsOn) {
+        const target = validResolved.get(dep.plugin);
+        if (!target) {
+          passFail.set(name, `dependsOn["${dep.plugin}"] not loaded — install or enable it.`);
+          break;
+        }
+        if (!satisfiesRange(target.version, dep.version)) {
+          passFail.set(
+            name,
+            `dependsOn["${dep.plugin}"] installed version ${target.version} does not satisfy range "${dep.version}".`,
+          );
+          break;
+        }
       }
     }
-  }
-  for (const [name, reason] of depFail) {
-    const m = validResolved.get(name)!;
-    earlyDisabled.push({
-      manifest: m,
-      status: "disabled-by-dep-missing",
-      tools: [],
-      transitiveDeps: [],
-      statusReason: reason,
-      declaredCapabilities: m.browxai.capabilities,
-      declaredAt,
-    });
-    validResolved.delete(name);
+    if (passFail.size > 0) {
+      pruned = true;
+      for (const [name, reason] of passFail) {
+        const m = validResolved.get(name)!;
+        earlyDisabled.push({
+          manifest: m,
+          status: "disabled-by-dep-missing",
+          tools: [],
+          transitiveDeps: [],
+          statusReason: reason,
+          declaredCapabilities: m.browxai.capabilities,
+          declaredAt,
+        });
+        validResolved.delete(name);
+      }
+    }
   }
 
   // Stage 3: build dep graph. Cycles abort startup loudly.

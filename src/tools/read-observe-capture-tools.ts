@@ -16,6 +16,8 @@ import type {
 import type { CaptureResult } from "../page/capture-substrate.js";
 import { watchMutations } from "../page/mutation-watch.js";
 import type { SecretRegistry } from "../util/secrets.js";
+import { redactKnownSecrets } from "../util/secret-patterns.js";
+import { sanitizeUrlsInText } from "../util/url-sanitizer.js";
 import { errorResultWithEstimate, jsonResult } from "./json-result.js";
 import { withHumanControlHidden } from "../helper/human-control.js";
 
@@ -110,6 +112,19 @@ function jsonContentWithTokens(body: Record<string, unknown>): ToolResponse {
   return jsonResult({ ...body, tokensEstimate: estimateTokens(json) });
 }
 
+function activeCaptureSecrets(
+  entry: { secrets?: SecretRegistry } | undefined,
+  caps: ConfigHost["caps"] | undefined,
+): SecretRegistry | null {
+  return entry?.secrets && caps && !capabilityMissing("secrets", caps) ? entry.secrets : null;
+}
+
+function maskCaptureText(text: string, secrets: SecretRegistry | null): string {
+  const afterUrl = sanitizeUrlsInText(text);
+  const afterSession = secrets ? secrets.applyMaskInText(afterUrl) : afterUrl;
+  return redactKnownSecrets(afterSession);
+}
+
 /** Render the screenshot capture result: structured envelope for
  *  refusal/save-error/saved, else an image (+ optional caption + a best-effort
  *  secrets-in-visible-text warning). */
@@ -118,24 +133,24 @@ async function formatScreenshotResult(
   secrets: SecretRegistry | null,
 ): Promise<ToolResponse> {
   if (cap.kind === "refusal") {
-    const body: Record<string, unknown> = { ok: false, error: cap.error };
-    if (cap.hint) body.hint = cap.hint;
+    const body: Record<string, unknown> = { ok: false, error: maskCaptureText(cap.error, secrets) };
+    if (cap.hint) body.hint = maskCaptureText(cap.hint, secrets);
     return jsonResult(body);
   }
   if (cap.kind === "save-error") {
-    return jsonContentWithTokens({ ok: false, error: cap.error });
+    return jsonContentWithTokens({ ok: false, error: maskCaptureText(cap.error, secrets) });
   }
   // `path` mode: the bytes were written to disk → JSON envelope (with optional
   // describe caption) instead of inline base64.
   if (cap.kind === "saved") {
     const body: Record<string, unknown> = { ...cap.result };
-    if (cap.caption) body.caption = cap.caption;
+    if (cap.caption) body.caption = maskCaptureText(cap.caption, secrets);
     return jsonContentWithTokens(body);
   }
   const content: Array<
     { type: "image"; data: string; mimeType: string } | { type: "text"; text: string }
   > = [{ type: "image", data: cap.data, mimeType: cap.mimeType }];
-  if (cap.caption) content.unshift({ type: "text", text: cap.caption });
+  if (cap.caption) content.unshift({ type: "text", text: maskCaptureText(cap.caption, secrets) });
   // Secrets sink — best-effort. PNG/JPEG bytes aren't searched (no server-side
   // OCR); instead sweep the page's text for any registered real-value and prepend
   // a warning when one might be visible. `pageText` is present only on the
@@ -329,8 +344,10 @@ export function registerReadObserveCaptureTools(
     async (args, ctx) => {
       const g = gateCheck("screenshot_schedule");
       if (g) return g;
+      let entry: { secrets?: SecretRegistry } | undefined;
       try {
         const e = await entryFor(args.session);
+        entry = e;
         const page = requirePlaywrightPage(e.session);
         const fmt: "png" | "jpeg" = args.format ?? "png";
         const { MAX_DURATION_MS, defaultScheduleDir, runSchedule } =
@@ -367,14 +384,22 @@ export function registerReadObserveCaptureTools(
             outerMs,
             "screenshot_schedule",
           );
-          const body: Record<string, unknown> = { ok: true, ...result };
+          const secrets = activeCaptureSecrets(entry, caps);
+          const body: Record<string, unknown> = {
+            ok: true,
+            ...result,
+            warnings: result.warnings.map((w) => maskCaptureText(w, secrets)),
+          };
           const json = JSON.stringify(body);
           return jsonResult({ ...body, tokensEstimate: estimateTokens(json) });
         } finally {
           linked.unlink();
         }
       } catch (err) {
-        return errorResultWithEstimate(err);
+        const secrets = activeCaptureSecrets(entry, caps);
+        return errorResultWithEstimate(
+          new Error(maskCaptureText(err instanceof Error ? err.message : String(err), secrets)),
+        );
       }
     },
   );
@@ -415,8 +440,10 @@ export function registerReadObserveCaptureTools(
     async (args, ctx) => {
       const g = gateCheck("screenshot_on");
       if (g) return g;
+      let entry: { secrets?: SecretRegistry } | undefined;
       try {
         const e = await entryFor(args.session);
+        entry = e;
         const page = requirePlaywrightPage(e.session);
         const cdp = args.trigger === "network-mutation" ? requireCdp(e.session) : null;
         const fmt: "png" | "jpeg" = args.format ?? "png";
@@ -446,11 +473,19 @@ export function registerReadObserveCaptureTools(
         } finally {
           linked.unlink();
         }
-        const body: Record<string, unknown> = { ok: true, ...result };
+        const secrets = activeCaptureSecrets(entry, caps);
+        const body: Record<string, unknown> = {
+          ok: true,
+          ...result,
+          warnings: result.warnings.map((w) => maskCaptureText(w, secrets)),
+        };
         const json = JSON.stringify(body);
         return jsonResult({ ...body, tokensEstimate: estimateTokens(json) });
       } catch (err) {
-        return errorResultWithEstimate(err);
+        const secrets = activeCaptureSecrets(entry, caps);
+        return errorResultWithEstimate(
+          new Error(maskCaptureText(err instanceof Error ? err.message : String(err), secrets)),
+        );
       }
     },
   );

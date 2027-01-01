@@ -14,6 +14,7 @@ import {
   fstatSync,
   openSync,
   readSync,
+  realpathSync,
   statSync,
   type Stats,
 } from "node:fs";
@@ -28,7 +29,10 @@ export const AT_REST_OLD_KEY_FILES_ENV = "BROWX_AT_REST_OLD_KEY_FILES";
 export const KEY_ID_BYTES = 8;
 const KEY_BYTES = 32;
 const MAX_KEY_FILE_BYTES = 1024;
-const BASE64_KEY = /^[A-Za-z0-9+/]{43}=$/;
+// A canonical 32-byte (256-bit) base64 key has 42 full 6-bit chars (252 bits),
+// a 43rd char carrying the remaining 4 bits with 2 zero padding bits
+// ([AEIMQUYcgkosw048]), and a single `=` pad.
+const BASE64_KEY = /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/;
 const NONBLOCK = typeof fsConstants.O_NONBLOCK === "number" ? fsConstants.O_NONBLOCK : 0;
 
 export type AtRestErrorCode =
@@ -66,6 +70,7 @@ export interface KeyFileDeps {
   readonly platform?: NodeJS.Platform;
   readonly uid?: () => number | undefined;
   readonly home?: string;
+  readonly statSync?: (path: string) => Stats;
 }
 
 function keyIdOf(key: Buffer): string {
@@ -103,7 +108,7 @@ function checkKeyStat(st: Stats, path: string, deps: KeyFileDeps): void {
       throw configError(
         `the key file ${path} is open to other users (mode ${modeText(mode)}). Run chmod 600 on it`,
       );
-    const me = (deps.uid ?? (() => process.getuid?.()))();
+    const me = currentUid(deps);
     if (me !== undefined && st.uid !== me)
       throw configError(`the key file ${path} belongs to another user`);
   }
@@ -111,22 +116,47 @@ function checkKeyStat(st: Stats, path: string, deps: KeyFileDeps): void {
     throw configError(`the key file ${path} is larger than ${MAX_KEY_FILE_BYTES} bytes`);
 }
 
-/** Throws when the key file's directory lets other users replace the file:
- *  writable by others and not sticky. */
-function checkKeyDir(path: string, deps: KeyFileDeps): void {
-  if ((deps.platform ?? process.platform) === "win32") return;
-  let mode: number;
+function currentUid(deps: KeyFileDeps): number | undefined {
+  return (
+    deps.uid ?? (() => (typeof process.getuid === "function" ? process.getuid() : undefined))
+  )();
+}
+
+/** Throws unless `dir` cannot let another user replace the key file: not
+ *  world-writable (unless sticky), and not non-sticky group-writable when
+ *  owned by another user. */
+function checkOneKeyDir(dir: string, deps: KeyFileDeps): void {
+  let st: Stats;
   try {
-    mode = statSync(dirname(path)).mode & 0o7777;
+    st = (deps.statSync ?? statSync)(dir);
   } catch (e) {
-    throw configError(
-      `the key file's directory ${dirname(path)} could not be checked (${errno(e)})`,
-    );
+    throw configError(`the key file's directory ${dir} could not be checked (${errno(e)})`);
   }
+  const mode = st.mode & 0o7777;
   if ((mode & 0o002) !== 0 && (mode & 0o1000) === 0)
     throw configError(
-      `the key file's directory ${dirname(path)} is writable by every user (mode ${modeText(mode)}), so another user could replace the key. Move the key file`,
+      `the key file's directory ${dir} is writable by every user (mode ${modeText(mode)}), so another user could replace the key. Move the key file`,
     );
+  const me = currentUid(deps);
+  if ((mode & 0o020) !== 0 && (mode & 0o1000) === 0 && me !== undefined && st.uid !== me)
+    throw configError(
+      `the key file's directory ${dir} is group-writable and owned by another user (mode ${modeText(mode)}), so another user could replace the key. Move the key file`,
+    );
+}
+
+/** Throws when the key file's directory (or its resolved real directory, when
+ *  `path` traverses a symlink) lets other users replace the file. */
+function checkKeyDir(path: string, deps: KeyFileDeps): void {
+  if ((deps.platform ?? process.platform) === "win32") return;
+  const dir = dirname(path);
+  checkOneKeyDir(dir, deps);
+  let realDir: string;
+  try {
+    realDir = dirname(realpathSync(path));
+  } catch (e) {
+    throw configError(`the key file's directory ${dir} could not be checked (${errno(e)})`);
+  }
+  if (realDir !== dir) checkOneKeyDir(realDir, deps);
 }
 
 /** Open the key file only once it is known to be a regular file, and without
@@ -134,7 +164,7 @@ function checkKeyDir(path: string, deps: KeyFileDeps): void {
 function openKeyFile(path: string, deps: KeyFileDeps): number {
   let st: Stats;
   try {
-    st = statSync(path);
+    st = (deps.statSync ?? statSync)(path);
   } catch (e) {
     throw configError(`the key file ${path} could not be opened (${errno(e)})`);
   }
@@ -168,10 +198,12 @@ export function readAtRestKeyFile(path: string, deps: KeyFileDeps = {}): AtRestK
       total += n;
     const text = buf.subarray(0, total).toString("utf8").trim();
     const key = Buffer.from(text, "base64");
-    if (!BASE64_KEY.test(text) || key.length !== KEY_BYTES)
+    if (!BASE64_KEY.test(text) || key.length !== KEY_BYTES) {
+      key.fill(0);
       throw configError(
         `the key file ${path} does not hold a base64 32-byte key. Make one with: openssl rand -base64 32`,
       );
+    }
     return { id: keyIdOf(key), key };
   } finally {
     buf.fill(0);
@@ -230,12 +262,19 @@ export function loadAtRestKeyring(
 ): AtRestKeyring | null {
   const paths = atRestKeyFilePaths(env, deps);
   if (!paths.current && paths.old.length === 0) return null;
-  const current = paths.current ? readAtRestKeyFile(paths.current, deps) : null;
+  let current: AtRestKey | null = null;
   const byId = new Map<string, AtRestKey>();
-  for (const p of paths.old) {
-    const k = readAtRestKeyFile(p, deps);
-    byId.set(k.id, k);
+  try {
+    current = paths.current ? readAtRestKeyFile(paths.current, deps) : null;
+    for (const p of paths.old) {
+      const k = readAtRestKeyFile(p, deps);
+      byId.set(k.id, k);
+    }
+    if (current) byId.set(current.id, current);
+    return { current, byId };
+  } catch (e) {
+    current?.key.fill(0);
+    for (const k of byId.values()) k.key.fill(0);
+    throw e;
   }
-  if (current) byId.set(current.id, current);
-  return { current, byId };
 }

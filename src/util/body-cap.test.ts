@@ -45,4 +45,33 @@ describe("capBodyBytes", () => {
     const out = capBodyBytes(Buffer.from("ab😀cd"), 4, PLAIN_CUT);
     expect(out).toEqual({ body: "ab", base64Encoded: false, truncated: true });
   });
+
+  it("clamps negative/NaN maxBytes to 0 and bounds repeated-secret masking passes", () => {
+    expect(capBodyBytes(Buffer.from("secret"), -5, PLAIN_CUT)).toEqual({
+      body: "",
+      base64Encoded: false,
+      truncated: true,
+    });
+    expect(capBodyBytes(Buffer.from("secret"), Number.NaN, PLAIN_CUT)).toEqual({
+      body: "",
+      base64Encoded: false,
+      truncated: true,
+    });
+
+    const reg = new SecretRegistry();
+    reg.register({ name: "A", value: "A".repeat(80) });
+    let calls = 0;
+    const baseCut = textCutFor(reg);
+    const countingCut = {
+      slack: baseCut.slack,
+      mask: (s: string) => {
+        calls++;
+        return baseCut.mask!(s);
+      },
+    };
+    const out = capBodyBytes(Buffer.from("A".repeat(80 * 200)), 100, countingCut);
+    expect(out.base64Encoded).toBe(false);
+    expect(out.truncated).toBe(true);
+    expect(calls).toBeLessThanOrEqual(17);
+  });
 });

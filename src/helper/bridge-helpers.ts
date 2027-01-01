@@ -14,7 +14,7 @@ import type {
 import { CDP_OPEN_MS, openPageCdp } from "../util/cdp-open.js";
 import { teardownCall, withDeadline } from "../util/deadline.js";
 import { log } from "../util/logging.js";
-import type { HumanDetection } from "./human-detection.js";
+import type { DetectableHandle, HumanDetection } from "./human-detection.js";
 
 /** Error message prefix `awaitSignal` rejects with when the session has no
  *  human channel. Callers key refusals on it. */
@@ -27,6 +27,18 @@ export const HUMAN_ABORTED = "human-aborted";
 /** Error message prefix when the caller's own signal ends the wait (the MCP
  *  request was cancelled, or the agent was interrupted). */
 export const HUMAN_CANCELLED = "human-cancelled";
+
+/** Maximum accepted isolated-world binding payload size in UTF-8 bytes. */
+export const MAX_BRIDGE_PAYLOAD_BYTES = 64 * 1024;
+
+/** Maximum `setTimeout` delay accepted by Node without overflowing to 1 ms. */
+export const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/** Clamp a caller-supplied timeout to `[0, MAX_TIMEOUT_MS]`; non-finite or
+ *  non-positive values normalize to `0` (meaning default/unbounded). */
+export function normalizeTimeoutMs(timeoutMs: number): number {
+  return Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, MAX_TIMEOUT_MS) : 0;
+}
 
 /** Where a person's answer came from. Every path is a person. `control` is a
  *  click in the in-page control, set only when the answer carries the token
@@ -110,7 +122,24 @@ export interface WirePageContext {
   binding: string;
   isDetached: () => boolean;
   watchControl: (page: Page, cdp: CDPSession) => void;
+  unwatchControl?: (page: Page, cdp: CDPSession) => void;
   onPayload: (payload: string, page: Page) => void;
+}
+
+/** Unwatch any control listeners and detach a page's CDP session best-effort. */
+export async function dropWiredCdp(
+  page: Page,
+  cdp: CDPSession,
+  unwatchControl?: (page: Page, cdp: CDPSession) => void,
+): Promise<void> {
+  try {
+    unwatchControl?.(page, cdp);
+  } catch (e) {
+    log.warn("browx-bridge: failed to unwatch control during page cleanup", {
+      error: e instanceof Error ? e.message : String(e),
+    });
+  }
+  await teardownCall(cdp.detach());
 }
 
 export function cancelledError(): Error {
@@ -145,29 +174,103 @@ export function operatorSignal(
   return { name: "respond", data: { kind: prompt.humanKind, value: answer.value }, ts, via };
 }
 
+/** Send one prompt over the operator channel, wiring caller cancel, bridge
+ *  detach, and optional detection withdrawal with clamped timeout. */
+export async function runOperatorAsk(args: {
+  channel: OperatorChannel;
+  sessionId: string;
+  timeoutMs: number;
+  mask: <T>(value: T) => T;
+  prompt: OperatorPrompt;
+  operatorAbort: AbortSignal;
+  cancel?: AbortSignal;
+  registerDetect: (onDetected: (d: HumanDetection) => void) => DetectableHandle | null;
+}): Promise<BrowxSignal> {
+  const { channel, sessionId, timeoutMs, mask, prompt, operatorAbort, cancel, registerDetect } =
+    args;
+  const withdraw = cancel ? AbortSignal.any([operatorAbort, cancel]) : operatorAbort;
+  const detect = new AbortController();
+  const hit: { detected?: HumanDetection } = {};
+  let cancelled = false;
+  const onCancel = (): void => {
+    if (!operatorAbort.aborted) cancelled = true;
+  };
+  cancel?.addEventListener("abort", onCancel, { once: true });
+  const handle = registerDetect((d) => {
+    hit.detected = d;
+    detect.abort();
+  });
+  let ask: ReturnType<OperatorChannel["ask"]>;
+  try {
+    ask = channel.ask(
+      { session: sessionId, timeoutMs: normalizeTimeoutMs(timeoutMs) || 300_000, mask, prompt },
+      withdraw,
+      detect.signal,
+    );
+  } catch (e) {
+    cancel?.removeEventListener("abort", onCancel);
+    handle?.end();
+    throw e;
+  }
+  const answer = await ask
+    .catch((e: unknown) => {
+      if (hit.detected && !withdraw.aborted) return null;
+      if (cancelled) throw cancelledError();
+      throw e;
+    })
+    .finally(() => {
+      cancel?.removeEventListener("abort", onCancel);
+      handle?.end();
+    });
+  if (answer === null) {
+    // Only an acknowledge wait can get here: the desk refuses every other kind.
+    return { name: "proceed", data: null, ts: Date.now(), detected: hit.detected! };
+  }
+  if (answer.decision === "abort") {
+    throw new Error("operator-aborted: the operator aborted the request");
+  }
+  return operatorSignal(prompt, answer, Date.now());
+}
+
 /** Parse one isolated-world binding payload into a `BrowxSignal`, or return
- *  null when malformed or not a signal event. */
+ *  null when malformed, oversized, or not a signal event. */
 export function parseBridgePayload(
   payload: string,
   getPageUrl: () => string,
   vouches: (control: unknown, ticket: string | null) => boolean,
 ): BrowxSignal | null {
+  if (
+    typeof payload !== "string" ||
+    payload.length > MAX_BRIDGE_PAYLOAD_BYTES ||
+    Buffer.byteLength(payload, "utf8") > MAX_BRIDGE_PAYLOAD_BYTES
+  ) {
+    log.warn("browx-bridge: dropped oversized or non-string payload");
+    return null;
+  }
   try {
-    const o = JSON.parse(payload) as {
-      kind: string;
-      name: string;
-      data: unknown;
-      ticket?: string | null;
+    const raw: unknown = JSON.parse(payload);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const o = raw as {
+      kind?: unknown;
+      name?: unknown;
+      data?: unknown;
+      ticket?: unknown;
       control?: unknown;
     };
     const ticket = typeof o.ticket === "string" ? o.ticket : null;
     if (o.kind !== "signal" || typeof o.name !== "string") return null;
+    let url: string | undefined;
+    try {
+      url = getPageUrl();
+    } catch {
+      url = undefined;
+    }
     return {
       name: o.name,
       data: o.data,
       ticket,
       ts: Date.now(),
-      url: getPageUrl(),
+      url,
       via: vouches(o.control, ticket) ? "control" : "devtools",
     };
   } catch (e) {
@@ -249,12 +352,12 @@ export async function wireBridgePage(
     log.warn("browx-bridge: failed to install the human channel on a page", {
       error: e instanceof Error ? e.message : String(e),
     });
-    await teardownCall(cdp.detach());
+    await dropWiredCdp(page, cdp, ctx.unwatchControl);
     return null;
   }
   if (ctx.isDetached()) {
     // The session closed while this page was being wired, so `detach` did not see it.
-    await teardownCall(cdp.detach());
+    await dropWiredCdp(page, cdp, ctx.unwatchControl);
     return null;
   }
   return channel;

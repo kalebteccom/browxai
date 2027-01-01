@@ -50,22 +50,31 @@ function cutToBytes(text: string, maxBytes: number): { text: string; cut: boolea
  * to `maxBytes` bytes on a character boundary. A non-text body comes back as
  * the base64 of its first `maxBytes` bytes, as before.
  */
+const MAX_MASK_PASSES = 16;
+
 export function capBodyBytes(buf: Buffer, maxBytes: number, cut: TextCut): CappedBody {
+  const safeMaxBytes =
+    Number.isNaN(maxBytes) || maxBytes < 0
+      ? 0
+      : maxBytes === Infinity
+        ? buf.length
+        : Math.floor(maxBytes);
+  const safeSlack = Number.isFinite(cut.slack) ? Math.max(0, cut.slack) : 0;
   const mask = cut.mask ?? ((s: string): string => s);
-  if (buf.length <= maxBytes) {
+  if (buf.length <= safeMaxBytes) {
     const text = isUtf8Text(buf);
     if (text !== null) return { body: mask(text), base64Encoded: false };
     return { body: buf.toString("base64"), base64Encoded: true };
   }
-  const head = maskedHead(buf, maxBytes, mask, cut.slack);
+  const head = maskedHead(buf, safeMaxBytes, mask, safeSlack);
   if (head === null) {
     return {
-      body: buf.subarray(0, maxBytes).toString("base64"),
+      body: buf.subarray(0, safeMaxBytes).toString("base64"),
       base64Encoded: true,
       truncated: true,
     };
   }
-  const out = cutToBytes(head.text, maxBytes);
+  const out = cutToBytes(head.text, safeMaxBytes);
   return {
     body: out.text,
     base64Encoded: false,
@@ -76,7 +85,8 @@ export function capBodyBytes(buf: Buffer, maxBytes: number, cut: TextCut): Cappe
 /** The masked text of a window of `buf` that starts at `maxBytes + 4 * slack`
  *  bytes, or null when that window is not UTF-8 text. When the window cut the
  *  body, its last `slack` characters are dropped; if masking then leaves fewer
- *  than `maxBytes` bytes, the window grows and is masked again. */
+ *  than `maxBytes` bytes, the window grows exponentially (bounded) and is
+ *  masked again. */
 function maskedHead(
   buf: Buffer,
   maxBytes: number,
@@ -84,14 +94,24 @@ function maskedHead(
   slack: number,
 ): { text: string; windowCut: boolean } | null {
   const pad = MAX_UTF8_BYTES * slack;
+  const maxScanBytes = Math.max(maxBytes + pad, 1) * 64;
   let end = charBoundary(buf, Math.min(buf.length, maxBytes + pad));
   const first = isUtf8Text(buf.subarray(0, end));
   if (first === null) return null;
   let text = safeHead(mask(first), end < buf.length, slack);
-  // bound: `end` grows on every pass and stops at `buf.length`.
-  while (end < buf.length && Buffer.byteLength(text, "utf-8") < maxBytes) {
-    const grow = maxBytes - Buffer.byteLength(text, "utf-8") + pad;
-    const next = charBoundary(buf, Math.min(buf.length, end + grow));
+  let step = Math.max(pad, maxBytes, 64);
+  // bound: exponential growth capped by MAX_MASK_PASSES and maxScanBytes.
+  for (
+    let pass = 0;
+    pass < MAX_MASK_PASSES &&
+    end < buf.length &&
+    end < maxScanBytes &&
+    Buffer.byteLength(text, "utf-8") < maxBytes;
+    pass++
+  ) {
+    const deficit = maxBytes - Buffer.byteLength(text, "utf-8");
+    step = Math.max(step * 2, deficit + pad);
+    const next = charBoundary(buf, Math.min(buf.length, maxScanBytes, end + step));
     const wider = next > end ? isUtf8Text(buf.subarray(0, next)) : null;
     if (wider === null) break;
     end = next;

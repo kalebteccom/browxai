@@ -1,4 +1,6 @@
 import { createConnection, type Socket } from "node:net";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 function valueAfter(args: readonly string[], flag: string): string | undefined {
   const i = args.indexOf(flag);
@@ -8,8 +10,8 @@ function valueAfter(args: readonly string[], flag: string): string | undefined {
 }
 
 function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+  return new Promise((resolveDelay) => {
+    setTimeout(resolveDelay, ms);
   });
 }
 
@@ -18,9 +20,9 @@ async function connectWithRetry(socketPath: string, timeoutMs: number): Promise<
   let lastError: Error | null = null;
   while (Date.now() - started < timeoutMs) {
     try {
-      return await new Promise<Socket>((resolve, reject) => {
+      return await new Promise<Socket>((resolveConnect, reject) => {
         const socket = createConnection(socketPath);
-        socket.once("connect", () => resolve(socket));
+        socket.once("connect", () => resolveConnect(socket));
         socket.once("error", reject);
       });
     } catch (err) {
@@ -42,17 +44,27 @@ export async function runBrowxaiSocketProxy(
     return 2;
   }
   const socket = await connectWithRetry(socketPath, 30_000);
+  let socketFailed = false;
+  process.stdin.on("error", (err) => {
+    process.stderr.write(`browxai socket proxy stdin error: ${err.message}\n`);
+    socket.destroy();
+  });
+  process.stdout.on("error", (err) => {
+    process.stderr.write(`browxai socket proxy stdout error: ${err.message}\n`);
+    socket.destroy();
+  });
   process.stdin.pipe(socket);
   socket.pipe(process.stdout);
   socket.on("error", (err) => {
+    socketFailed = true;
     process.stderr.write(`browxai socket proxy error: ${err.message}\n`);
   });
-  return await new Promise<number>((resolve) => {
-    socket.on("close", () => resolve(0));
+  return await new Promise<number>((resolveExit) => {
+    socket.on("close", () => resolveExit(socketFailed ? 1 : 0));
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   runBrowxaiSocketProxy().then(
     (code) => process.exit(code),
     (err: unknown) => {

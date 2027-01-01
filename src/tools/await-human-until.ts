@@ -159,15 +159,22 @@ export async function withUntilWatch<R>(
  *  that is not an acknowledge. Rule names only reach the log. */
 export function endWhenDetected(bridge: BrowxBridge, ticket: string, watch: DetectionWatch): void {
   void (async () => {
-    let detected = await watch.settled;
-    for (;;) {
-      const outcome = await bridge.completeDetected(ticket, detected, () => watch.holds());
-      if (outcome === "completed")
-        log.info(`await_human: ended as detected (rule ${detected.rule})`);
-      if (outcome === "vetoed") await watch.stop();
-      if (outcome !== "lapsed") return;
-      log.info("await_human: the page moved on during the countdown, so the wait goes on");
-      detected = await watch.next();
+    try {
+      let detected = await watch.settled;
+      for (;;) {
+        const outcome = await bridge.completeDetected(ticket, detected, () => watch.holds());
+        if (outcome === "completed")
+          log.info(`await_human: ended as detected (rule ${detected.rule})`);
+        if (outcome === "vetoed") await watch.stop();
+        if (outcome !== "lapsed") return;
+        log.info("await_human: the page moved on during the countdown, so the wait goes on");
+        detected = await watch.next();
+      }
+    } catch (err) {
+      await watch.stop().catch(() => undefined);
+      log.warn("await_human: detection watch stopped after error", {
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   })();
 }

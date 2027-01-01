@@ -17,6 +17,7 @@ export class EngineCapabilityRefused extends Error {
     readonly capability: Capability,
   ) {
     super(message);
+    this.name = "EngineCapabilityRefused";
   }
 }
 

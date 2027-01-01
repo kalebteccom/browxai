@@ -109,9 +109,16 @@ export async function launchAndroidDeviceSession(
     log.info("session.native: android-app session ready on a physical device", {
       appId: settings.appId,
     });
-    const close = async (): Promise<void> => {
-      await device.terminateOnClose(settings.appId);
-      await release();
+    let closePromise: Promise<void> | undefined;
+    const close = (): Promise<void> => {
+      closePromise ??= (async () => {
+        try {
+          await device.terminateOnClose(settings.appId);
+        } finally {
+          await release();
+        }
+      })();
+      return closePromise;
     };
     return buildNativeHandle(device, { appId: settings.appId, activity }, close, device);
   } catch (err) {

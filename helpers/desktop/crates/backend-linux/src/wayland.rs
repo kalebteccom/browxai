@@ -23,6 +23,7 @@ use std::fs;
 use std::io::Read;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
+#[cfg(test)]
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -331,7 +332,9 @@ impl<T: PortalTransport> WaylandPortalClient<T> {
             let sym = i32::try_from(modifier_keysym(m)).map_err(|_| {
                 HelperError::refused(DESKTOP_KEY_INVALID, "modifier keysym out of range.")
             })?;
-            mod_syms.push(sym);
+            if !mod_syms.contains(&sym) {
+                mod_syms.push(sym);
+            }
         }
 
         let session = self.active_session()?;
@@ -456,10 +459,10 @@ pub fn evdev_button(button: DesktopMouseButton) -> i32 {
 }
 
 fn scroll_steps(delta: f64) -> i32 {
-    if delta.abs() < 1.0 {
+    if !delta.is_finite() || delta.abs() < 1.0 {
         return 0;
     }
-    let count = ((delta.abs() / 120.0).ceil() as i32).clamp(1, 20);
+    let count = ((delta.abs() / 120.0).ceil().min(20.0) as i32).clamp(1, 20);
     if delta > 0.0 {
         count
     } else {
@@ -529,7 +532,20 @@ pub fn parse_local_file_uri(uri: &str) -> HelperResult<PathBuf> {
             format!("Screenshot portal returned unsafe file path: {decoded:?}."),
         ));
     }
+    if is_pseudo_fs_path(&path) {
+        return Err(HelperError::refused(
+            LINUX_APP_CAPTURE_FAILED,
+            format!("Screenshot portal returned disallowed pseudo-filesystem path: {decoded:?}."),
+        ));
+    }
     Ok(path)
+}
+
+fn is_pseudo_fs_path(path: &Path) -> bool {
+    matches!(
+        path.components().nth(1),
+        Some(Component::Normal(top)) if top == "proc" || top == "sys" || top == "dev"
+    )
 }
 
 fn percent_decode_utf8(input: &str) -> HelperResult<String> {
@@ -610,7 +626,20 @@ fn read_safe_portal_file_with_limit(path: &Path, max_bytes: usize) -> HelperResu
             ),
         ));
     }
-    let file = fs::OpenOptions::new().read(true).open(path).map_err(|e| {
+    let mut open_opts = fs::OpenOptions::new();
+    open_opts.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Linux fcntl.h flags (avoiding adding `libc` to backend-linux/Cargo.toml).
+        const O_NONBLOCK: i32 = 0x800;
+        #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+        const O_NOFOLLOW: i32 = 0x8000;
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
+        const O_NOFOLLOW: i32 = 0x20000;
+        open_opts.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+    }
+    let file = open_opts.open(path).map_err(|e| {
         HelperError::refused(
             LINUX_APP_CAPTURE_FAILED,
             format!(
@@ -796,31 +825,18 @@ impl ZbusPortalTransport {
             ));
         }
 
-        let (tx, rx) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            let msg = iter.next();
-            let _ = tx.send(msg);
-        });
-
-        let signal_msg = match rx.recv_timeout(timeout) {
-            Ok(Some(Ok(msg))) => msg,
-            Ok(Some(Err(err))) => {
-                return Err(HelperError::refused(
-                    LINUX_APP_PORTAL_ERROR,
-                    format!("D-Bus error awaiting {interface}.{method} response: {err}"),
-                ));
-            }
+        let signal_msg = match iter.next_within(timeout) {
+            Ok(Some(msg)) => msg,
             Ok(None) => {
                 return Err(HelperError::refused(
                     LINUX_APP_PORTAL_ERROR,
                     format!("D-Bus stream closed awaiting {interface}.{method} response."),
                 ));
             }
-            Err(_) => {
-                // `Request.Close` cancels the portal dialog without emitting a
-                // `Response` signal, so the detached waiter thread stays parked
-                // on the match-rule iterator, which keeps the connection open, until
-                // the bus closes the socket or the helper process exits.
+            Err(err) if is_timeout(&err) => {
+                // Dropping `iter` releases the match-rule subscription and
+                // connection reference immediately without leaking a waiter thread.
+                drop(iter);
                 let _ = self.conn.call_method(
                     Some(PORTAL_BUS),
                     returned_path.as_str(),
@@ -834,6 +850,12 @@ impl ZbusPortalTransport {
                         "timed out after {} s awaiting {interface}.{method} portal response.",
                         timeout.as_secs()
                     ),
+                ));
+            }
+            Err(err) => {
+                return Err(HelperError::refused(
+                    LINUX_APP_PORTAL_ERROR,
+                    format!("D-Bus error awaiting {interface}.{method} response: {err}"),
                 ));
             }
         };
@@ -939,7 +961,7 @@ impl PortalTransport for ZbusPortalTransport {
         src_opts.insert("types", Variant::from(PORTAL_SOURCE_MONITOR_OR_WINDOW));
         src_opts.insert("multiple", Variant::from(false));
         src_opts.insert("persist_mode", Variant::from(persist_mode));
-        let _ = self.request_call(
+        if let Err(err) = self.request_call(
             IFACE_SCREENCAST,
             "SelectSources",
             &src_token,
@@ -953,7 +975,10 @@ impl PortalTransport for ZbusPortalTransport {
                     &(&session_path, src_opts),
                 )
             },
-        );
+        ) {
+            self.close_session(&session_handle);
+            return Err(err);
+        }
 
         let start_token = self.next_token("rd_start")?;
         let mut start_opts: HashMap<&str, Variant<'_>> = HashMap::new();
@@ -980,6 +1005,31 @@ impl PortalTransport for ZbusPortalTransport {
             }
         };
 
+        let granted_persist_mode = match start_res.get("persist_mode") {
+            None => PORTAL_PERSIST_MODE_NONE,
+            Some(v) => match u32::try_from(v) {
+                Ok(mode) => mode,
+                Err(_) => {
+                    self.close_session(&session_handle);
+                    return Err(HelperError::refused(
+                        LINUX_APP_PORTAL_ERROR,
+                        "RemoteDesktop.Start returned invalid persist_mode type; refusing.",
+                    ));
+                }
+            },
+        };
+        let has_restore_token = match start_res.get("restore_token") {
+            None => false,
+            Some(v) => String::try_from(v.clone()).map_or(true, |t| !t.is_empty()),
+        };
+        if granted_persist_mode != PORTAL_PERSIST_MODE_NONE || has_restore_token {
+            self.close_session(&session_handle);
+            return Err(HelperError::refused(
+                LINUX_APP_PORTAL_ERROR,
+                "RemoteDesktop.Start returned unexpected persistent consent or restore_token; refusing.",
+            ));
+        }
+
         let devices = start_res
             .get("devices")
             .and_then(|v| u32::try_from(v).ok())
@@ -989,7 +1039,7 @@ impl PortalTransport for ZbusPortalTransport {
         Ok(PortalSession {
             session_handle,
             devices,
-            persist_mode,
+            persist_mode: granted_persist_mode,
             stream,
         })
     }
@@ -1155,9 +1205,21 @@ impl PortalTransport for ZbusPortalTransport {
             &(),
         ) {
             Ok(reply) => {
-                if let Ok(ms) = reply.body().deserialize::<u64>() {
-                    return Ok(ms);
+                let ms = reply.body().deserialize::<u64>().map_err(|err| {
+                    HelperError::refused(
+                        LINUX_APP_WAYLAND_IDLE_UNAVAILABLE,
+                        format!(
+                            "Mutter GetIdletime returned an undecodable body ({err}); refusing input (G8)."
+                        ),
+                    )
+                })?;
+                if ms == u64::MAX {
+                    return Err(HelperError::refused(
+                        LINUX_APP_WAYLAND_IDLE_UNAVAILABLE,
+                        "Mutter GetIdletime reported unavailable idle sentinel; refusing input (G8).",
+                    ));
                 }
+                return Ok(ms);
             }
             // A monitor that does not answer is not an absent one.
             Err(err) if is_timeout(&err) => {
@@ -1177,7 +1239,9 @@ impl PortalTransport for ZbusPortalTransport {
             &(),
         ) {
             if let Ok(ms) = reply.body().deserialize::<u32>() {
-                return Ok(u64::from(ms));
+                if ms != u32::MAX {
+                    return Ok(u64::from(ms));
+                }
             }
         }
         Err(HelperError::refused(
@@ -1429,6 +1493,64 @@ mod tests {
                 .unwrap_err()
                 .code,
             LINUX_APP_CAPTURE_FAILED
+        );
+        for blocked in [
+            "file:///proc/self/mem",
+            "file:///sys/kernel/notes",
+            "file:///dev/zero",
+            "file:///proc",
+            "file:///sys",
+            "file:///dev",
+        ] {
+            assert_eq!(
+                parse_local_file_uri(blocked).unwrap_err().code,
+                LINUX_APP_CAPTURE_FAILED,
+                "{blocked}"
+            );
+        }
+        assert_eq!(
+            parse_local_file_uri("file:///tmp/proc-notes.png").unwrap(),
+            PathBuf::from("/tmp/proc-notes.png")
+        );
+    }
+
+    #[test]
+    fn scroll_steps_rejects_non_finite_and_clamps() {
+        assert_eq!(scroll_steps(f64::NAN), 0);
+        assert_eq!(scroll_steps(f64::INFINITY), 0);
+        assert_eq!(scroll_steps(f64::NEG_INFINITY), 0);
+        assert_eq!(scroll_steps(0.5), 0);
+        assert_eq!(scroll_steps(1e20), 20);
+        assert_eq!(scroll_steps(-1e20), -20);
+        assert_eq!(scroll_steps(240.0), 2);
+        assert_eq!(scroll_steps(-120.0), -1);
+    }
+
+    #[test]
+    fn keyboard_chord_deduplicates_modifiers() {
+        let mut client = WaylandPortalClient::new(MockPortal::default_ok());
+        client
+            .send_keys(&DesktopKeyChord {
+                key: "a".into(),
+                modifiers: vec![
+                    DesktopModifier::Control,
+                    DesktopModifier::Shift,
+                    DesktopModifier::Control,
+                    DesktopModifier::Shift,
+                ],
+            })
+            .unwrap();
+        let ops = client.transport.ops.borrow();
+        assert_eq!(
+            &ops[1..],
+            &[
+                Op::Keysym(0xFFE3, true),
+                Op::Keysym(0xFFE1, true),
+                Op::Keysym(b'a' as i32, true),
+                Op::Keysym(b'a' as i32, false),
+                Op::Keysym(0xFFE1, false),
+                Op::Keysym(0xFFE3, false),
+            ]
         );
     }
 

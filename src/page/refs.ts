@@ -29,7 +29,9 @@ export function elementKey(inputs: KeyInputs): string {
     inputs.path,
     inputs.testId ?? "",
     inputs.frameId ?? "",
-  ].join("");
+  ]
+    .map((s) => `${s.length}:${s}`)
+    .join("|");
   // Short hash — collision-resistant within a single page session.
   return createHash("sha256").update(raw).digest("hex").slice(0, 16);
 }
@@ -78,6 +80,9 @@ export interface RefLocatorInputs {
 export const REFS_SOFT_MAX = 20_000;
 /** A ref seen in any of this many latest trees is never forgotten. */
 export const REFS_KEEP_TREES = 8;
+/** Most mnemonic bindings held in `refByName`; older bindings are evicted
+ *  so named refs cannot grow without bound or pin arbitrary refs forever. */
+export const REF_MAX_NAMES = 1_000;
 /** The most characters of an accessible name a ref keeps. A cut name
  *  is matched by its head, and the record is marked `cut`: two elements can share
  *  a head. The key hashes the whole name, so they are still two refs. */
@@ -91,13 +96,22 @@ export const REF_MAX_CSS_PATH_CHARS = 8 * 1024;
  *  whole-value mask would miss the head of one in a later result. Undefined when
  *  no such head is left. */
 function headOf(raw: string, { mask, slack }: TextCut): string | undefined {
+  const safeSlack = Number.isFinite(slack) && slack >= 0 ? slack : 0;
   let end = REF_MAX_NAME_CHARS;
   // cap: `end` falls by at least 1 each pass and the loop stops at 0.
   while (end > 0) {
+    const code = raw.charCodeAt(end - 1);
+    if (end < raw.length && code >= 0xd800 && code <= 0xdbff) {
+      end -= 1;
+      if (end <= 0) return undefined;
+    }
     const head = raw.slice(0, end);
-    if (!mask || mask(raw.slice(0, end + slack)) === mask(head) + mask(raw.slice(end, end + slack)))
+    if (
+      !mask ||
+      mask(raw.slice(0, end + safeSlack)) === mask(head) + mask(raw.slice(end, end + safeSlack))
+    )
       return copyText(head).trimEnd() || undefined;
-    end -= slack + 1;
+    end -= safeSlack + 1;
   }
   return undefined;
 }
@@ -233,7 +247,7 @@ export class RefRegistry {
       role: existing.role,
       name: existing.name ?? partial.name,
       testId: existing.testId ?? partial.testId,
-      testIdAttr: existing.testIdAttr ?? partial.testIdAttr,
+      testIdAttr: existing.testId !== undefined ? existing.testIdAttr : partial.testIdAttr,
       cssPath: existing.cssPath ?? partial.cssPath,
       source: combineSource(existing.source, partial.source),
       frameId: existing.frameId ?? partial.frameId,
@@ -250,9 +264,16 @@ export class RefRegistry {
   // `refFrameOf`), a side table keyed on the registry instance. (RFC 0009 P1.)
 
   // --- named refs ---
-  /** Bind a mnemonic name to a ref. Overwrites any prior binding for that name. */
+  /** Bind a mnemonic name to a ref. Overwrites any prior binding for that name
+   *  and refreshes its recency; past `REF_MAX_NAMES` the oldest binding is evicted. */
   nameRef(name: string, ref: string): void {
     if (!this.keyByRef.has(ref)) throw new Error(`name_ref: ref "${ref}" not in registry`);
+    if (this.refByName.has(name)) {
+      this.refByName.delete(name);
+    } else if (this.refByName.size >= REF_MAX_NAMES) {
+      const oldest = this.refByName.keys().next().value;
+      if (oldest !== undefined) this.refByName.delete(oldest);
+    }
     this.refByName.set(name, ref);
   }
   /** Resolve a name back to a ref. */

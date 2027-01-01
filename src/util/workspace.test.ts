@@ -573,13 +573,68 @@ describe("protected workspace paths", () => {
     );
   });
 
-  it("refuses the BROWX_DEFAULT_PROFILE tree", () => {
+  it("refuses the BROWX_DEFAULT_PROFILE tree and its restore staging siblings under the workspace root", () => {
     const root = join(tmp, "ws3");
     mkdirSync(root);
     const env = { BROWX_DEFAULT_PROFILE: join(root, "my-profile") };
     expect(() =>
       assertWritableWorkspacePath(root, join(root, "my-profile", "Cookies"), "t", env),
     ).toThrow(/BROWX_DEFAULT_PROFILE/);
+    expect(() =>
+      assertWritableWorkspacePath(
+        root,
+        join(root, ".my-profile.restore-1-abc", "Cookies"),
+        "t",
+        env,
+      ),
+    ).toThrow(/profile_restore staging directory/);
+    expect(() =>
+      assertReadableWorkspacePath(root, join(root, ".my-profile.old-1-abc", "Cookies"), "t", env),
+    ).toThrow(/profile_restore staging directory/);
+  });
+
+  it("refuses nested BROWX_DEFAULT_PROFILE restore staging siblings inside the workspace", () => {
+    const root = join(tmp, "ws3-nested");
+    const sub = join(root, "sub");
+    mkdirSync(sub, { recursive: true });
+    const env = { BROWX_DEFAULT_PROFILE: join(sub, "my-profile") };
+    for (const staging of [".my-profile.restore-1-abc", ".my-profile.old-1-abc"]) {
+      const target = join(sub, staging, "Cookies");
+      expect(() => assertWritableWorkspacePath(root, target, "t", env), staging).toThrow(
+        /profile_restore staging directory/,
+      );
+      expect(() => assertReadableWorkspacePath(root, target, "t", env), staging).toThrow(
+        /profile_restore staging directory/,
+      );
+    }
+    expect(() =>
+      assertWritableWorkspacePath(
+        root,
+        join(root, ".my-profile.restore-1-abc", "Cookies"),
+        "t",
+        env,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertReadableWorkspacePath(
+        root,
+        join(root, "sub-other", ".my-profile.restore-1-abc", "Cookies"),
+        "t",
+        env,
+      ),
+    ).not.toThrow();
+  });
+
+  it("refuses a symlink whose target uses unsafe win32 workspace segments", () => {
+    const root = join(tmp, "ws-win-link");
+    mkdirSync(root);
+    symlinkSync(join(root, "config.json."), join(root, "safe-link"));
+    expect(() =>
+      assertWritableWorkspacePath(root, join(root, "safe-link"), "t", {}, "win32"),
+    ).toThrow(/refusing unsafe workspace path/);
+    expect(() =>
+      assertReadableWorkspacePath(root, join(root, "safe-link"), "t", {}, "win32"),
+    ).toThrow(/refusing unsafe workspace path/);
   });
 
   // The folder comes from XDG_CONFIG_HOME on Linux only; macOS and Windows

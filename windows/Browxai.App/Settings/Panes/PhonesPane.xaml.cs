@@ -51,11 +51,11 @@ public sealed partial class PhonesPane : UserControl
         {
             Text = iosBody,
             Style = SettingsUiHelpers.ResolveStyle("BodyTextBlockStyle"),
-            Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorDisabledBrush"),
+            Foreground = SettingsUiHelpers.ResolveBrush("TextFillColorSecondaryBrush"),
             TextWrapping = TextWrapping.Wrap,
         };
         AutomationProperties.SetName(iosNoteText, $"{iosTitle}: {iosBody}");
-        SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(null, null, iosNoteText));
+        SectionsPanel.Children.Add(SettingsPaneHelpers.MakeSectionCard(iosTitle, null, iosNoteText));
 
         // Android section with ONE concise widening InfoBar (not repeated across every card).
         var androidRisk = LocalizedAppStrings.Render(_strings, "windows.settings.phones.android-risk");

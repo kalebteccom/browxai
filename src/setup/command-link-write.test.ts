@@ -212,4 +212,34 @@ describe("writeCommandLink refuses unsafe directories", () => {
     const dir = binIn(root(), 0o555);
     expect(writeCommandLink({ dir, target })).toMatchObject({ ok: false, refusal: "not-writable" });
   });
+
+  it("refuses null bytes, unnormalised targets, ENOTDIR parents, and symlink loops", () => {
+    const base = root();
+    const dir = binIn(base);
+    expect(writeCommandLink({ dir: `${dir}\0`, target })).toMatchObject({
+      ok: false,
+      refusal: "relative-path",
+    });
+    expect(writeCommandLink({ dir, target: `${target}\0` })).toMatchObject({
+      ok: false,
+      refusal: "relative-path",
+    });
+    expect(
+      writeCommandLink({ dir, target: `${base}/a/../Browxai.app/Contents/Resources/bin/browxai` }),
+    ).toMatchObject({ ok: false, refusal: "relative-path" });
+    const fileParent = join(base, "file-parent");
+    writeFileSync(fileParent, "");
+    expect(writeCommandLink({ dir: join(fileParent, "bin"), target })).toMatchObject({
+      ok: false,
+      refusal: "not-directory",
+    });
+    const loopA = join(base, "loop-a");
+    const loopB = join(base, "loop-b");
+    symlinkSync(loopB, loopA);
+    symlinkSync(loopA, loopB);
+    expect(writeCommandLink({ dir: join(loopA, "bin"), target })).toMatchObject({
+      ok: false,
+      refusal: "symlink-in-path",
+    });
+  });
 });

@@ -267,13 +267,18 @@ function spendText(candidate: string, state: TextState): string | undefined {
 
 function matchesOmit(node: A11yNode, patterns: string[]): boolean {
   if (patterns.length === 0) return false;
-  const hay = `${node.role}|${node.name ?? ""}|${node.testId ?? ""}`.toLowerCase();
-  return patterns.some((p) => hay.includes(p));
+  const fields = [node.role, node.name ?? "", node.testId ?? ""].map((f) => f.toLowerCase());
+  return patterns.some((p) => fields.some((f) => f.includes(p)));
 }
 
 function countSubtree(node: A11yNode): number {
-  let n = 1;
-  for (const c of node.children) n += countSubtree(c);
+  let n = 0;
+  const stack: A11yNode[] = [node];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    n++;
+    for (let i = cur.children.length - 1; i >= 0; i--) stack.push(cur.children[i]!);
+  }
   return n;
 }
 
@@ -335,5 +340,6 @@ function identity(s: string): string {
 }
 
 function truncate(s: string, n: number): string {
+  if (n <= 0) return "";
   return s.length <= n ? s : sliceUnits(s, n - 1) + "…";
 }

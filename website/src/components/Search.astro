@@ -1,18 +1,37 @@
 ---
-// Wraps Starlight's search button. The visible text is "Search" plus the "Ctrl K"
-// shortcut hint, and the accessible name is "Search" alone, so the visible text is
-// not fully in the name (WCAG 2.5.3, the Lighthouse label-content-name-mismatch
-// audit; hiding the hint with aria-hidden did not satisfy it). The script sets the
-// name to the visible text once Starlight's own script has written the hint.
+// Wraps Starlight's search button. On desktop viewports the visible text is
+// "Search docs" plus the "Ctrl K" (or "⌘ K") shortcut hint, and Starlight's
+// default aria-label is "Search docs" alone, which fails WCAG 2.5.3
+// (label-content-name-mismatch). Collect only rendered text nodes joined by
+// single spaces so adjacent <kbd> elements never concatenate without a space
+// and hidden mobile shortcut text is excluded below 50rem.
 import Default from "@astrojs/starlight/components/Search.astro";
 ---
 
 <Default {...Astro.props}><slot /></Default>
 <script is:inline>
-  addEventListener("DOMContentLoaded", () => {
-    document.querySelectorAll("site-search button[data-open-modal]").forEach((button) => {
-      const visible = button.textContent.replace(/\s+/g, " ").trim();
-      if (visible) button.setAttribute("aria-label", visible);
-    });
-  });
+  (() => {
+    const syncSearchLabels = () => {
+      document.querySelectorAll("site-search button[data-open-modal]").forEach((button) => {
+        const base = button.dataset.baseLabel || button.getAttribute("aria-label") || "";
+        if (!button.dataset.baseLabel && base) button.dataset.baseLabel = base;
+        const parts = [];
+        const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const text = node.textContent ? node.textContent.replace(/\s+/g, " ").trim() : "";
+          if (!text) continue;
+          const parent = node.parentElement;
+          if (!parent || parent.closest("svg")) continue;
+          if (parent.getClientRects().length === 0) continue;
+          parts.push(text);
+        }
+        const visible = parts.join(" ").trim();
+        const next = visible || base;
+        if (next) button.setAttribute("aria-label", next);
+      });
+    };
+    if (document.readyState !== "loading") syncSearchLabels();
+    else addEventListener("DOMContentLoaded", syncSearchLabels);
+    matchMedia("(min-width: 50rem)").addEventListener("change", syncSearchLabels);
+  })();
 </script>

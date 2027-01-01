@@ -59,7 +59,7 @@ const USES_BROWSER_PROFILE: Readonly<Record<EngineKind, boolean>> = {
   webkit: true,
   android: true,
   safari: false,
-  electron: true,
+  electron: false,
   "ios-app": false,
   "android-app": false,
   "macos-app": false,

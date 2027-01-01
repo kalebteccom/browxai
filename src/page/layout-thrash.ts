@@ -13,10 +13,12 @@
 // aggregation — that's the function name + url:line:col the agent acts on.
 
 import type { CDPSession } from "playwright-core";
-import { writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { PerfTracingState, type TraceEvent } from "./perf.js";
 import { captureBytesInFlight, type CaptureBytesInFlight } from "../util/capture-limits.js";
+import { ensurePrivateParent, writePrivateFile } from "../util/private-write.js";
+import { redactKnownSecrets } from "../util/secret-patterns.js";
+import type { SecretRegistry } from "../util/secrets.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
 
 /** Default categories for the focused trace — same set DevTools uses when
@@ -50,11 +52,46 @@ export interface LayoutThrashResult {
 export interface LayoutThrashOptions {
   durationMs?: number;
   inFlight?: CaptureBytesInFlight;
+  /** Optional session secrets registry used to mask trace JSON before writing to disk. */
+  secrets?: SecretRegistry | null;
 }
 
 const DEFAULT_DURATION_MS = 5_000;
 const MAX_DURATION_MS = 30_000;
 const MAX_ORIGINS = 50;
+// Narrow `sk-` to avoid matching common trace words (`task-`, `mask-`, `disk-`,
+// `desk-`); no lookbehind so JSON-escaped prefixes like `foo\nsk-ant-...` match.
+// `sk-proj-` is covered by the `sk-[A-Za-z0-9_-]{32}` branch.
+const BUILTIN_TOKEN_PREFIX_RE =
+  /cf[ua]t_|sk-(?:ant-[A-Za-z0-9_-]{20}|[A-Za-z0-9_-]{32})|github_pat_|gh[pousr]_|xox[abprs]-|AKIA/;
+
+/** Redact built-in high-confidence token patterns inside decoded JSON strings
+ *  and object keys (using `Object.fromEntries` so `__proto__` stays an own data
+ *  property). Fast-paths unchanged JSON without parsing. */
+function redactTraceJson(json: string): string {
+  if (!BUILTIN_TOKEN_PREFIX_RE.test(json)) return json;
+  let changed = false;
+  const parsed: unknown = JSON.parse(json, (_key, v: unknown) => {
+    if (typeof v === "string") {
+      const next = redactKnownSecrets(v);
+      if (next !== v) changed = true;
+      return next;
+    }
+    if (!v || typeof v !== "object" || Array.isArray(v)) return v;
+    const obj = v as Record<string, unknown>;
+    const keys = Object.keys(obj);
+    let keyChanged = false;
+    const mapped = keys.map((k): [string, unknown] => {
+      const next = redactKnownSecrets(k);
+      if (next !== k) keyChanged = true;
+      return [next, obj[k]];
+    });
+    if (!keyChanged) return v;
+    changed = true;
+    return Object.fromEntries(mapped);
+  });
+  return changed ? JSON.stringify(parsed) : json;
+}
 
 /** Workspace-rooted path helper — same shape as `resolvePerfTracePath`. */
 function resolveLayoutThrashPath(workspaceRoot: string, p: string, tool: string): string {
@@ -96,31 +133,33 @@ export async function runLayoutThrashTrace(
     const tracePath = defaultLayoutThrashPath(workspaceRoot, sessionId);
     const resolved = resolveLayoutThrashPath(workspaceRoot, tracePath, "layout_thrash_trace");
     const parent = dirname(resolved);
-    // ws.sub-style: ensure parent exists under workspace.root.
-    if (parent && !existsSync(parent)) mkdirSync(parent, { recursive: true });
+    // ws.sub-style: ensure parent exists under workspace.root (mode 0700).
+    if (parent) ensurePrivateParent(parent);
+    const rawPayload = {
+      traceEvents: events,
+      metadata: {
+        source: "browxai",
+        sessionId,
+        categories: LAYOUT_THRASH_CATEGORIES,
+        durationMs,
+        eventCount: events.length,
+        capturedAt: new Date().toISOString(),
+        kind: "layout-thrash",
+      },
+    };
+    const maskedPayload = opts.secrets ? opts.secrets.applyMaskDeep(rawPayload) : rawPayload;
+    const traceJson = redactTraceJson(JSON.stringify(maskedPayload));
     // ws.root-rooted path: see resolveLayoutThrashPath above for the guard.
-    writeFileSync(
-      resolved,
-      JSON.stringify({
-        traceEvents: events,
-        metadata: {
-          source: "browxai",
-          sessionId,
-          categories: LAYOUT_THRASH_CATEGORIES,
-          durationMs,
-          eventCount: events.length,
-          capturedAt: new Date().toISOString(),
-          kind: "layout-thrash",
-        },
-      }),
-      "utf8",
-    );
+    writePrivateFile(resolved, traceJson);
 
-    const agg = aggregateLayoutThrash(events);
+    const agg = aggregateLayoutThrash(maskedPayload.traceEvents);
     return {
       forcedLayoutsCount: agg.forcedLayoutsCount,
       layoutShiftsCount: agg.layoutShiftsCount,
-      eventsByOrigin: agg.eventsByOrigin,
+      eventsByOrigin: agg.eventsByOrigin.map((o) => ({
+        ...o,
+        originatingStack: redactKnownSecrets(o.originatingStack),
+      })),
       tracePath: resolved,
       durationMs,
     };

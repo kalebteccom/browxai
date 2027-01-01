@@ -8,6 +8,36 @@
 import type { CDPSession } from "playwright-core";
 import type { ViewFrame, ViewHandle, ViewSource } from "./operator-view-hub.js";
 
+/** Upper bound on a single CDP start/stop call so a wedged page cannot hang the hub. */
+export const CDP_CALL_TIMEOUT_MS = 5_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  // Swallow late rejections if the timeout wins the race.
+  promise.catch(() => undefined);
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+      timer.unref?.();
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+// Built outside the frame listener so the ack closure cannot retain frame data.
+function makeFrameAck(cdp: CDPSession, sessionId: number, isStopped: () => boolean): () => void {
+  let acked = false;
+  return () => {
+    if (acked || isStopped()) return;
+    acked = true;
+    void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {
+      // The page closed between the frame and its ack.
+    });
+  };
+}
+
 /** `getCdp` is read at each start, so a stream restarted after the session's
  *  browser was rebuilt binds to the live handle. */
 export function cdpViewSource(getCdp: () => CDPSession | undefined): ViewSource {
@@ -15,40 +45,60 @@ export function cdpViewSource(getCdp: () => CDPSession | undefined): ViewSource 
     async start(picture, onFrame, onClosed): Promise<ViewHandle> {
       const cdp = getCdp();
       if (!cdp) throw new Error("no CDP handle");
-      const listener = (ev: { data: string; sessionId: number }): void => {
+      let stopped = false;
+      const detach = (): void => {
+        cdp.off("Page.screencastFrame", listener);
+        cdp.off("close", closed);
+      };
+      const listener = (ev: { data?: unknown; sessionId?: unknown }): void => {
+        if (stopped) return;
+        if (!ev || typeof ev.data !== "string" || ev.data.length === 0) return;
+        if (!Number.isInteger(ev.sessionId)) return;
+        const { data, sessionId } = ev as { data: string; sessionId: number };
         const frame: ViewFrame = {
-          data: ev.data,
-          ack: () =>
-            void cdp.send("Page.screencastFrameAck", { sessionId: ev.sessionId }).catch(() => {
-              // The page closed between the frame and its ack.
-            }),
+          data,
+          ack: makeFrameAck(cdp, sessionId, () => stopped),
         };
         onFrame(frame);
       };
-      cdp.on("Page.screencastFrame", listener);
       // The CDP session closes with its page. The stream ends then and does not
       // idle with no frames until the session closes.
-      const closed = (): void => onClosed();
-      cdp.on("close", closed);
+      const closed = (): void => {
+        if (stopped) return;
+        stopped = true;
+        detach();
+        onClosed();
+      };
+      cdp.on("Page.screencastFrame", listener);
+      cdp.once("close", closed);
       try {
-        await cdp.send("Page.startScreencast", {
-          format: "jpeg",
-          quality: picture.quality,
-          maxWidth: picture.maxWidth,
-          // A tall viewport would otherwise keep its full height at this width.
-          maxHeight: picture.maxWidth * 2,
-          everyNthFrame: 1,
-        });
+        await withTimeout(
+          cdp.send("Page.startScreencast", {
+            format: "jpeg",
+            quality: picture.quality,
+            maxWidth: picture.maxWidth,
+            // A tall viewport would otherwise keep its full height at this width.
+            maxHeight: picture.maxWidth * 2,
+            everyNthFrame: 1,
+          }),
+          CDP_CALL_TIMEOUT_MS,
+          "startScreencast",
+        );
       } catch (e) {
-        cdp.off("Page.screencastFrame", listener);
-        cdp.off("close", closed);
+        stopped = true;
+        detach();
         throw e;
       }
       return {
         async stop(): Promise<void> {
-          cdp.off("Page.screencastFrame", listener);
-          cdp.off("close", closed);
-          await cdp.send("Page.stopScreencast").catch(() => undefined);
+          if (stopped) return;
+          stopped = true;
+          detach();
+          await withTimeout(
+            cdp.send("Page.stopScreencast"),
+            CDP_CALL_TIMEOUT_MS,
+            "stopScreencast",
+          ).catch(() => undefined);
         },
       };
     },

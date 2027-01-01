@@ -17,9 +17,25 @@ export type PluginCommandHandler = (rest: string[], cwd?: string) => Promise<num
 
 const PLUGIN_COMMANDS = new Map<string, PluginCommandHandler>();
 
+const RESERVED_PLUGIN_COMMANDS: ReadonlySet<string> = new Set(["", "help", "--help", "-h"]);
+
 /** Register a plugin subcommand handler. Add-only: a new verb is one
- *  `registerPluginCommand(...)` call, never a new `case` in `runPlugin`. */
+ *  `registerPluginCommand(...)` call, never a new `case` in `runPlugin`.
+ *  Rejects empty, untrimmed, reserved, and duplicate command names. */
 export function registerPluginCommand(name: string, handler: PluginCommandHandler): void {
+  if (typeof name !== "string" || name.length === 0 || name.trim() !== name) {
+    throw new Error(
+      `registerPluginCommand: command name must be a non-empty, trimmed string (got ${JSON.stringify(name)}).`,
+    );
+  }
+  if (RESERVED_PLUGIN_COMMANDS.has(name)) {
+    throw new Error(`registerPluginCommand: command name "${name}" is reserved.`);
+  }
+  if (PLUGIN_COMMANDS.has(name)) {
+    throw new Error(
+      `registerPluginCommand: command "${name}" is already registered (add-only registry).`,
+    );
+  }
   PLUGIN_COMMANDS.set(name, handler);
 }
 

@@ -39,10 +39,10 @@ export function cacheEntryForCaps(entryIn: object, bodyAllowed: boolean): Record
  *  it refuse. A service worker can answer a page's request from CacheStorage,
  *  so a stored response reaches the page the way a `route` answer does. With
  *  `allowExecutable` (the server has `eval`) the caller's headers are stored as
- *  given. Without it an HTML, XHTML, SVG or JavaScript content type is refused,
- *  and every other response is stored with `X-Content-Type-Options: nosniff`,
- *  so the browser runs none of them as a script. Header names compare without
- *  case. */
+ *  given. Without it an HTML, XHTML, SVG, XML, XSLT or JavaScript content type
+ *  is refused, and every other response is stored with
+ *  `X-Content-Type-Options: nosniff`, so the browser runs none of them as a
+ *  script. Header names compare without case. */
 export function cachePutHeaders(
   headers: Readonly<Record<string, string>> | undefined,
   allowExecutable: boolean,
@@ -221,7 +221,13 @@ export function registerStorageCachesTools(
         url: z.string().describe("Entry URL key."),
         response: z
           .object({
-            status: z.number().optional().describe("HTTP status (default 200)."),
+            status: z
+              .number()
+              .int()
+              .min(100)
+              .max(599)
+              .optional()
+              .describe("HTTP status (default 200)."),
             headers: z.record(z.string(), z.string()).optional().describe("Response headers."),
             body: z
               .string()

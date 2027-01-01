@@ -1,6 +1,6 @@
 # @browxai/plugin-tldraw
 
-Adds five Tldraw tools to browxai: `tldraw.get_selected_shapes`, `tldraw.get_viewport`, `tldraw.create_shape`, `tldraw.delete_shape` and `tldraw.select_shapes`. Each one runs a short expression against the `window.editor` global (Tldraw v2 and later) through `eval_js`. When `window.editor` is undefined, every tool returns `code:"tldraw-not-loaded"`.
+Adds five Tldraw tools to browxai: `tldraw.get_selected_shapes`, `tldraw.get_viewport`, `tldraw.create_shape`, `tldraw.delete_shape` and `tldraw.select_shapes`. Each one runs a short expression against the `window.editor` global (Tldraw v2 and later) through `eval_js`. When `window.editor` is undefined or `null`, every tool returns `code:"tldraw-not-loaded"`; when the probe `eval_js` call itself fails, every tool returns `code:"eval-failed"`.
 
 ## Capabilities it needs
 
@@ -35,7 +35,7 @@ Restart the server after every install. Plugins load once, at server start. Then
 ## Notes
 
 - The tools act on the default session. Open the Tldraw page there first. The page has to expose the editor as `window.editor`. Check with `eval_js({expr: "typeof window.editor"})`.
-- They use these Editor methods: `getSelectedShapes()`, `getViewportPageBounds()`, `getZoomLevel()`, `createShapes()`, `deleteShapes()`, `setSelectedShapes()`. If Tldraw renames one, change the expression string in `src/index.ts`.
+- They use these Editor methods: `getSelectedShapes()`, `getCurrentPageShapes()`, `getViewportPageBounds()`, `getZoomLevel()`, `createShapes()`, `deleteShapes()`, `setSelectedShapes()`. If Tldraw renames one, change the expression string in `src/index.ts`.
 - Typed SDK access: `client.plugins.tldraw.get_viewport({})`, with the types from `@browxai/plugin-tldraw/schema`.
 
 ## Full reference

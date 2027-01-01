@@ -34,7 +34,7 @@ const chromePath = chromeGate.path;
 const describeHold = gatedDescribe(chromeGate);
 
 type Server_ = Awaited<ReturnType<typeof createServer>>;
-type Result = { ok?: boolean; error?: string; value?: unknown };
+type Result = { ok?: boolean; code?: string; error?: string; value?: unknown };
 
 let fixture: Fixture;
 let chrome: ChildProcess;
@@ -169,7 +169,6 @@ describeHold("attached-session hold — real Chrome, operator answers no", () =>
     ["drag", { from: { selector: "body" }, to: { selector: "body" } }],
     ["eval_js", { expr: "1 + 1" }],
     ["route", { urlPattern: "**/api/*", status: 200, body: "{}" }],
-    ["grant_permissions", { permissions: ["geolocation"] }],
     ["set_geolocation", { latitude: 1, longitude: 1 }],
     ["click", { selector: "body" }],
     ["cookies_get", { name: "ks-cookie" }],
@@ -217,6 +216,21 @@ describeHold("attached-session hold — real Chrome, operator answers no", () =>
       const r = await call("navigate", { session: "held", url: "chrome://version" });
       expect(r.ok).toBe(false);
       expect(r.error, JSON.stringify(r)).toMatch(/^navigation-scheme: /);
+      expect(asked.length).toBe(before);
+    },
+    KEYSTONE_TIMEOUT,
+  );
+
+  it(
+    "refuses grant_permissions on an attached session without asking",
+    async () => {
+      const before = asked.length;
+      const r = await call("grant_permissions", {
+        session: "held",
+        permissions: ["geolocation"],
+      });
+      expect(r.ok).toBe(false);
+      expect(r.code, JSON.stringify(r)).toBe("byob-permissions-unsupported");
       expect(asked.length).toBe(before);
     },
     KEYSTONE_TIMEOUT,

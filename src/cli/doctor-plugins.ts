@@ -35,6 +35,7 @@ import { installedPluginNames } from "./doctor-plugins-scan.js";
 import { docsUrl } from "../util/docs-links.js";
 
 const CHECK_NAME = "plugins";
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 export interface PluginChecksOptions {
   /** Workspace root (`resolveWorkspace().root`). */
@@ -268,7 +269,14 @@ export function pluginChecks(opts: PluginChecksOptions): Check[] {
         });
         continue;
       }
-      if (entry.contentSha256 !== sha256OfPackage(pkgRoot)) {
+      const pinned = entry.contentSha256;
+      const onDisk = sha256OfPackage(pkgRoot);
+      if (
+        typeof pinned !== "string" ||
+        !SHA256_HEX_RE.test(pinned) ||
+        !SHA256_HEX_RE.test(onDisk) ||
+        pinned !== onDisk
+      ) {
         note(decl.name, {
           detail: `${decl.name} contentSha256 MISMATCH vs plugins-lock.json. The installed contents are not what was pinned`,
           fix: "do not trust the install until audited; after verifying the package contents, re-pin with `browxai plugin sync --accept-changed`",

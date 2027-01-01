@@ -2,7 +2,7 @@
 name: Bug report
 about: Something in browxai behaves incorrectly
 title: ""
-labels: bug
+labels: "kind::bug"
 ---
 
 **What happened**

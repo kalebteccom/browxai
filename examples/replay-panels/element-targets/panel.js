@@ -32,11 +32,17 @@ registerPanel({
 
     const list = document.createElement("div");
     list.className = "list";
+    const detailsPane = document.createElement("section");
+    detailsPane.className = "details-pane";
+    detailsPane.tabIndex = 0;
+    detailsPane.setAttribute("aria-label", "Selected element");
+    const placeholder = document.createElement("p");
+    placeholder.className = "details-empty";
+    placeholder.textContent = "Select a row to see its details.";
     const details = document.createElement("dl");
     details.className = "details";
-    details.tabIndex = 0;
-    details.setAttribute("aria-label", "Selected element");
-    root.append(list, details);
+    detailsPane.append(placeholder);
+    root.append(list, detailsPane);
 
     const showDetails = (event) => {
       const target = event.payload.target;
@@ -54,6 +60,7 @@ registerPanel({
       add("Selector", typeof target.selector === "string" ? target.selector : "");
       add("Ref", typeof target.ref === "string" ? target.ref : "");
       add("Box (x, y, width, height)", box(target));
+      detailsPane.replaceChildren(details);
     };
 
     const rows = calls.map((event) => {
@@ -72,7 +79,9 @@ registerPanel({
       tool.textContent = String(event.payload.tool || "");
       const what = document.createElement("span");
       what.className = "target-what";
-      what.textContent = describe(target);
+      const label = describe(target);
+      what.textContent = label;
+      what.title = label;
       row.append(time, tool, what);
 
       row.addEventListener("click", () => {
@@ -82,6 +91,19 @@ registerPanel({
       });
       list.append(row);
       return row;
+    });
+
+    list.addEventListener("keydown", (ev) => {
+      const idx = rows.indexOf(ev.target);
+      if (idx < 0) return;
+      let next = -1;
+      if (ev.key === "ArrowUp") next = Math.max(0, idx - 1);
+      else if (ev.key === "ArrowDown") next = Math.min(rows.length - 1, idx + 1);
+      else if (ev.key === "Home") next = 0;
+      else if (ev.key === "End") next = rows.length - 1;
+      if (next < 0) return;
+      ev.preventDefault();
+      rows[next].focus();
     });
 
     // Called with the playhead on every seek.

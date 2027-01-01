@@ -57,6 +57,11 @@ describe("parseViewStart", () => {
     ["refuses a string fps", { session: "s", maxFps: "5" }, bad],
     ["refuses a NaN width", { session: "s", maxWidth: Number.NaN }, bad],
     ["refuses a format other than jpeg", { session: "s", format: "png" }, bad],
+    [
+      "rounds fractional quality to an integer",
+      { session: "s", maxWidth: 800.4, quality: 59.6 },
+      { params: { maxFps: 5, maxWidth: 800, quality: 60 } },
+    ],
   ])("%s", (_label, input, expected) => {
     // Rows that name `ok` pin the whole result; the clamp rows pin `params` only.
     if (expected.ok !== undefined) expect(parseViewStart(input)).toEqual(expected);
@@ -147,6 +152,16 @@ describe("ViewAdapter", () => {
     window(a, 5, 1);
     for (let i = 0; i < 4; i++) expect(window(a, 6, 0)).toBe("same");
   });
+
+  it("ignores non-finite RTT values and clamps negative RTT to zero", () => {
+    const a = new ViewAdapter(params);
+    window(a, 1, 9);
+    a.noteAck(Number.NaN);
+    a.noteAck(Number.POSITIVE_INFINITY);
+    a.noteAck(-50);
+    for (let i = 0; i < 4; i++) expect(window(a, 6, 0)).toBe("same");
+    expect(window(a, 6, 0)).toBe("up");
+  });
 });
 
 describe("jpegSize", () => {
@@ -155,6 +170,32 @@ describe("jpegSize", () => {
       "reads the frame size from the start-of-frame marker",
       jpegOf(960, 540),
       { width: 960, height: 540 },
+    ],
+    [
+      "skips standalone TEM/RST markers before SOF0",
+      Buffer.concat([
+        Buffer.from([0xff, 0xd8, 0xff, 0x01, 0xff, 0xd0, 0xff, 0xd7]),
+        Buffer.from([0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x20, 0x01, 0x01, 0x11, 0x00]),
+      ]).toString("base64"),
+      { width: 32, height: 16 },
+    ],
+    [
+      "returns null on EOI or SOS before any SOF",
+      Buffer.from([0xff, 0xd8, 0xff, 0xda, 0x00, 0x02, 0xff, 0xc0, 0x00, 0x0b]).toString("base64"),
+      null,
+    ],
+    [
+      "returns null when segment length is smaller than 2",
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x01, 0xff, 0xd9]).toString("base64"),
+      null,
+    ],
+    ["returns null when SOF reports zero width or height", jpegOf(0, 540), null],
+    [
+      "returns null when SOF segment length is below 8",
+      Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x07, 0x08, 0x00, 0x10, 0x00, 0x20]).toString(
+        "base64",
+      ),
+      null,
     ],
     [
       "answers null for text that is not a JPEG",
@@ -205,5 +246,14 @@ describe("frameParts", () => {
   it("drops a frame that would need more than the parts allowed", () => {
     expect(frameParts(meta, "A".repeat(PART_CHARS * MAX_PARTS))).not.toBeNull();
     expect(frameParts(meta, "A".repeat(PART_CHARS * MAX_PARTS + 4))).toBeNull();
+  });
+
+  it("rejects empty or non-base64 data and invalid metadata", () => {
+    expect(frameParts(meta, "")).toBeNull();
+    expect(frameParts(meta, "AB=CD")).toBeNull();
+    expect(frameParts(meta, "ABCD!")).toBeNull();
+    expect(frameParts({ ...meta, seq: 0 }, "AAAA")).toBeNull();
+    expect(frameParts({ ...meta, seq: 1.5 }, "AAAA")).toBeNull();
+    expect(frameParts({ ...meta, at: Number.NaN }, "AAAA")).toBeNull();
   });
 });

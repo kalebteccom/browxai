@@ -38,6 +38,7 @@ export interface ToolEvent {
   readonly changedArgumentRetry: boolean;
   readonly firstSuccessLatencyMs?: number;
   readonly coverageOutcome: CoverageOutcome;
+  readonly startedAtMs?: number;
   readonly precedingReasoning?: string;
   readonly precedingProse?: string;
 }
@@ -100,8 +101,12 @@ export function readTraceRecordFromJsonl(raw: string): TraceRecord | null {
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i];
     if (line === undefined) continue;
-    const entry = JSON.parse(line) as { kind?: unknown; record?: unknown };
-    if (entry.kind === "trace_record") return entry.record as TraceRecord;
+    try {
+      const entry = JSON.parse(line) as { kind?: unknown; record?: unknown };
+      if (entry.kind === "trace_record") return entry.record as TraceRecord;
+    } catch {
+      /* tolerate corrupt or partial trailing JSONL lines */
+    }
   }
   return null;
 }

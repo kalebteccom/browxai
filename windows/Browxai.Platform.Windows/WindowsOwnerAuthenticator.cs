@@ -324,13 +324,13 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
             var hr = WindowsCreateString(UserConsentVerifierClassName, (uint)UserConsentVerifierClassName.Length, out hString);
             if (hr < 0)
             {
-                return WindowsHelloAvailability.NotConfiguredForUser;
+                return WindowsHelloAvailability.UnknownError;
             }
             var iid = IidUserConsentVerifierStatics;
             hr = RoGetActivationFactory(hString, ref iid, out factoryPtr);
             if (hr < 0 || factoryPtr == IntPtr.Zero)
             {
-                return WindowsHelloAvailability.NotConfiguredForUser;
+                return WindowsHelloAvailability.UnknownError;
             }
 
             // Vtable slot 6 on IUserConsentVerifierStatics is CheckAvailabilityAsync(out IAsyncOperation<UserConsentVerifierAvailability>*)
@@ -400,7 +400,7 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
             hr = RoGetActivationFactory(classHString, ref iid, out interopPtr);
             if (hr < 0 || interopPtr == IntPtr.Zero)
             {
-                return WindowsHelloVerificationResult.NotConfiguredForUser;
+                return WindowsHelloVerificationResult.UnknownError;
             }
 
             // Vtable slot 6 on IUserConsentVerifierInterop is RequestVerificationForWindowAsync(HWND, HSTRING, REFIID, void**)
@@ -564,66 +564,54 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
     [SupportedOSPlatform("windows")]
     private static CredentialFallbackStatus PromptAndVerifyOsCredentialsWin32(nint parentHwnd, string reason)
     {
-        var currentSid = WindowsSecurityPrimitives.GetCurrentUserSid();
-        var uiInfo = new CREDUI_INFO
-        {
-            cbSize = Marshal.SizeOf<CREDUI_INFO>(),
-            hwndParent = parentHwnd,
-            pszCaptionText = "Browxai owner verification",
-            pszMessageText = $"Confirm your Windows password to {reason}.",
-            hbmBanner = IntPtr.Zero,
-        };
-
-        uint authPackage = 0;
-        var outAuthBuf = IntPtr.Zero;
-        uint outAuthBufSize = 0;
-        var save = false;
-
-        var promptRc = CredUIPromptForWindowsCredentialsW(
-            ref uiInfo,
-            0,
-            ref authPackage,
-            IntPtr.Zero,
-            0,
-            out outAuthBuf,
-            out outAuthBufSize,
-            ref save,
-            CredUiWinGeneric | CredUiWinEnumerateCurrentUser);
-
-        if (promptRc == ErrorCancelled)
-        {
-            return CredentialFallbackStatus.Cancelled;
-        }
-        if (promptRc != 0 || outAuthBuf == IntPtr.Zero || outAuthBufSize == 0)
-        {
-            return CredentialFallbackStatus.Unavailable;
-        }
-
-        var userBuf = new char[513];
-        var domainBuf = new char[257];
-        var passBuf = new char[513];
-        GCHandle passPin = default;
         try
         {
-            uint userLen = (uint)userBuf.Length;
-            uint domainLen = (uint)domainBuf.Length;
-            uint passLen = (uint)passBuf.Length;
-            if (!CredUnPackAuthenticationBufferW(
-                    CredPackProtectedCredentials,
-                    outAuthBuf,
-                    outAuthBufSize,
-                    userBuf,
-                    ref userLen,
-                    domainBuf,
-                    ref domainLen,
-                    passBuf,
-                    ref passLen))
+            var currentSid = WindowsSecurityPrimitives.GetCurrentUserSid();
+            var uiInfo = new CREDUI_INFO
             {
-                userLen = (uint)userBuf.Length;
-                domainLen = (uint)domainBuf.Length;
-                passLen = (uint)passBuf.Length;
+                cbSize = Marshal.SizeOf<CREDUI_INFO>(),
+                hwndParent = parentHwnd,
+                pszCaptionText = "Browxai owner verification",
+                pszMessageText = $"Confirm your Windows password to {reason}.",
+                hbmBanner = IntPtr.Zero,
+            };
+
+            uint authPackage = 0;
+            var outAuthBuf = IntPtr.Zero;
+            uint outAuthBufSize = 0;
+            var save = false;
+
+            var promptRc = CredUIPromptForWindowsCredentialsW(
+                ref uiInfo,
+                0,
+                ref authPackage,
+                IntPtr.Zero,
+                0,
+                out outAuthBuf,
+                out outAuthBufSize,
+                ref save,
+                CredUiWinGeneric | CredUiWinEnumerateCurrentUser);
+
+            if (promptRc == ErrorCancelled)
+            {
+                return CredentialFallbackStatus.Cancelled;
+            }
+            if (promptRc != 0 || outAuthBuf == IntPtr.Zero || outAuthBufSize == 0)
+            {
+                return CredentialFallbackStatus.Unavailable;
+            }
+
+            var userBuf = new char[513];
+            var domainBuf = new char[257];
+            var passBuf = new char[513];
+            GCHandle passPin = default;
+            try
+            {
+                uint userLen = (uint)userBuf.Length;
+                uint domainLen = (uint)domainBuf.Length;
+                uint passLen = (uint)passBuf.Length;
                 if (!CredUnPackAuthenticationBufferW(
-                        0,
+                        CredPackProtectedCredentials,
                         outAuthBuf,
                         outAuthBufSize,
                         userBuf,
@@ -633,100 +621,123 @@ public sealed class Win32OwnerAuthBackend : IWindowsOwnerAuthBackend
                         passBuf,
                         ref passLen))
                 {
-                    return CredentialFallbackStatus.Failed;
-                }
-            }
-
-            var rawUser = ExtractNulTerminated(userBuf);
-            var rawDomain = ExtractNulTerminated(domainBuf);
-            // Enforce NUL termination and check non-empty password WITHOUT materializing a managed string.
-            passBuf[^1] = '\0';
-            var passNulIdx = Array.IndexOf(passBuf, '\0');
-            if (string.IsNullOrEmpty(rawUser) || passNulIdx <= 0)
-            {
-                return CredentialFallbackStatus.PasswordlessOrEmpty;
-            }
-
-            var parsedUserBuf = new char[513];
-            var parsedDomainBuf = new char[257];
-            try
-            {
-                string userToLogon;
-                string? domainToLogon;
-                if (string.IsNullOrEmpty(rawDomain)
-                    && CredUIParseUserNameW(
-                        rawUser,
-                        parsedUserBuf,
-                        (uint)parsedUserBuf.Length,
-                        parsedDomainBuf,
-                        (uint)parsedDomainBuf.Length) == 0)
-                {
-                    userToLogon = ExtractNulTerminated(parsedUserBuf);
-                    var dom = ExtractNulTerminated(parsedDomainBuf);
-                    domainToLogon = string.IsNullOrEmpty(dom) ? "." : dom;
-                }
-                else
-                {
-                    userToLogon = rawUser;
-                    domainToLogon = string.IsNullOrEmpty(rawDomain) ? "." : rawDomain;
+                    userLen = (uint)userBuf.Length;
+                    domainLen = (uint)domainBuf.Length;
+                    passLen = (uint)passBuf.Length;
+                    if (!CredUnPackAuthenticationBufferW(
+                            0,
+                            outAuthBuf,
+                            outAuthBufSize,
+                            userBuf,
+                            ref userLen,
+                            domainBuf,
+                            ref domainLen,
+                            passBuf,
+                            ref passLen))
+                    {
+                        return CredentialFallbackStatus.Failed;
+                    }
                 }
 
-                // Pin the mutable char[] password buffer directly for LogonUserW (zero immutable string copy).
-                passPin = GCHandle.Alloc(passBuf, GCHandleType.Pinned);
-                var passPtr = passPin.AddrOfPinnedObject();
-
-                var loggedOn = LogonUserW(
-                    userToLogon,
-                    domainToLogon,
-                    passPtr,
-                    Logon32LogonInteractive,
-                    Logon32ProviderDefault,
-                    out var tokenPtr);
-                if (!loggedOn)
+                var rawUser = ExtractNulTerminated(userBuf);
+                var rawDomain = ExtractNulTerminated(domainBuf);
+                // Enforce NUL termination and check non-empty password WITHOUT materializing a managed string.
+                passBuf[^1] = '\0';
+                var passNulIdx = Array.IndexOf(passBuf, '\0');
+                if (string.IsNullOrEmpty(rawUser) || passNulIdx <= 0)
                 {
-                    loggedOn = LogonUserW(
+                    return CredentialFallbackStatus.PasswordlessOrEmpty;
+                }
+
+                var parsedUserBuf = new char[513];
+                var parsedDomainBuf = new char[257];
+                try
+                {
+                    string userToLogon;
+                    string? domainToLogon;
+                    if (string.IsNullOrEmpty(rawDomain)
+                        && CredUIParseUserNameW(
+                            rawUser,
+                            parsedUserBuf,
+                            (uint)parsedUserBuf.Length,
+                            parsedDomainBuf,
+                            (uint)parsedDomainBuf.Length) == 0)
+                    {
+                        userToLogon = ExtractNulTerminated(parsedUserBuf);
+                        var dom = ExtractNulTerminated(parsedDomainBuf);
+                        domainToLogon = string.IsNullOrEmpty(dom)
+                            ? (userToLogon.Contains('@') ? null : ".")
+                            : dom;
+                    }
+                    else
+                    {
+                        userToLogon = rawUser;
+                        domainToLogon = string.IsNullOrEmpty(rawDomain)
+                            ? (userToLogon.Contains('@') ? null : ".")
+                            : rawDomain;
+                    }
+
+                    // Pin the mutable char[] password buffer directly for LogonUserW (zero immutable string copy).
+                    passPin = GCHandle.Alloc(passBuf, GCHandleType.Pinned);
+                    var passPtr = passPin.AddrOfPinnedObject();
+
+                    var loggedOn = LogonUserW(
                         userToLogon,
                         domainToLogon,
                         passPtr,
-                        Logon32LogonNetwork,
+                        Logon32LogonInteractive,
                         Logon32ProviderDefault,
-                        out tokenPtr);
-                }
+                        out var tokenPtr);
+                    if (!loggedOn)
+                    {
+                        loggedOn = LogonUserW(
+                            userToLogon,
+                            domainToLogon,
+                            passPtr,
+                            Logon32LogonNetwork,
+                            Logon32ProviderDefault,
+                            out tokenPtr);
+                    }
 
-                if (!loggedOn || tokenPtr == IntPtr.Zero)
+                    if (!loggedOn || tokenPtr == IntPtr.Zero)
+                    {
+                        return CredentialFallbackStatus.Failed;
+                    }
+
+                    using var logonToken = new SafeAccessTokenHandle(tokenPtr);
+                    var verifiedSid = WindowsSecurityPrimitives.ReadTokenUserSid(logonToken);
+                    if (!string.Equals(verifiedSid, currentSid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return CredentialFallbackStatus.WrongUserSid;
+                    }
+
+                    return CredentialFallbackStatus.Verified;
+                }
+                finally
                 {
-                    return CredentialFallbackStatus.Failed;
+                    ZeroCharArray(parsedUserBuf);
+                    ZeroCharArray(parsedDomainBuf);
                 }
-
-                using var logonToken = new SafeAccessTokenHandle(tokenPtr);
-                var verifiedSid = WindowsSecurityPrimitives.ReadTokenUserSid(logonToken);
-                if (!string.Equals(verifiedSid, currentSid, StringComparison.OrdinalIgnoreCase))
-                {
-                    return CredentialFallbackStatus.WrongUserSid;
-                }
-
-                return CredentialFallbackStatus.Verified;
             }
             finally
             {
-                ZeroCharArray(parsedUserBuf);
-                ZeroCharArray(parsedDomainBuf);
+                if (passPin.IsAllocated)
+                {
+                    passPin.Free();
+                }
+                ZeroCharArray(userBuf);
+                ZeroCharArray(domainBuf);
+                ZeroCharArray(passBuf);
+                if (outAuthBuf != IntPtr.Zero)
+                {
+                    ZeroNativeMemory(outAuthBuf, outAuthBufSize);
+                    CoTaskMemFree(outAuthBuf);
+                }
             }
         }
-        finally
+        catch
         {
-            if (passPin.IsAllocated)
-            {
-                passPin.Free();
-            }
-            ZeroCharArray(userBuf);
-            ZeroCharArray(domainBuf);
-            ZeroCharArray(passBuf);
-            if (outAuthBuf != IntPtr.Zero)
-            {
-                ZeroNativeMemory(outAuthBuf, outAuthBufSize);
-                CoTaskMemFree(outAuthBuf);
-            }
+            return CredentialFallbackStatus.Failed;
         }
     }
 

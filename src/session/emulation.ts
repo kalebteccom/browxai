@@ -21,6 +21,9 @@
 // and use those. See per-applier comments for the exact mechanism.
 
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
+import { contextBindingBudget } from "./context-binding-budget.js";
+
+const LOCALE_NAVIGATOR_INIT_KEY = "emulation:locale-navigator";
 
 // The plain-data emulation vocabulary lives in `emulation-types.ts` so the
 // EmulationSubstrate port can name it without reaching playwright-core through
@@ -146,7 +149,7 @@ export async function applyLocaleNavigator(
   locale: string,
 ): Promise<void> {
   const script = localeNavigatorScript(locale);
-  await context.addInitScript({ content: script });
+  await contextBindingBudget.installInitScript(context, LOCALE_NAVIGATOR_INIT_KEY, script);
   await page.evaluate(script).catch(() => undefined);
 }
 
@@ -220,7 +223,7 @@ export async function clearUserAgentCdp(cdp: CDPSession): Promise<void> {
 // ---------------- permissions ----------------
 
 /** Replace the grant for a single origin (or "" = current page origin).
- *  Updates the state bag, then issues the Playwright call. */
+ *  Issues the Playwright call first, then updates the state bag only on success. */
 export async function applyPermissions(
   context: BrowserContext,
   state: EmulationState,
@@ -228,9 +231,10 @@ export async function applyPermissions(
   origin?: string,
 ): Promise<void> {
   const key = origin ?? "";
-  state.permissions.set(key, [...permissions]);
+  const copy = [...permissions];
   const opts = origin ? { origin } : undefined;
-  await context.grantPermissions(permissions, opts);
+  await context.grantPermissions(copy, opts);
+  state.permissions.set(key, copy);
 }
 
 export async function clearPermissions(
@@ -240,13 +244,13 @@ export async function clearPermissions(
 ): Promise<void> {
   // Playwright doesn't expose per-origin permission revocation — only the
   // context-wide `clearPermissions`. We mirror that semantics: clearing wipes
-  // every grant in the state bag and the context.
-  state.permissions.clear();
+  // the context first, then every grant in the state bag only on success.
   if (origin !== undefined) {
     // Caller asked to clear ONE origin; we issued a full clear because the
     // platform doesn't support partial — surface as a warning at the tool layer.
   }
   await context.clearPermissions();
+  state.permissions.clear();
 }
 
 /** Distinct-warning helper. BYOB / attached sessions push CDP overrides into

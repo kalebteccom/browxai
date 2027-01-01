@@ -36,7 +36,7 @@ step() {
 }
 
 abs_dir() {
-  (cd "$1" 2>/dev/null && pwd -P)
+  (cd -P "$1" 2>/dev/null && pwd -P)
 }
 
 usage() {
@@ -70,7 +70,7 @@ ARCH_LIST=""
 for a in $ARCH_REQ; do
   case "$a" in
     arm64 | x86_64) ;;
-    *) die "BROWXAI_ARCHS holds '$a'. Use arm64, x86_64, or both." ;;
+    *) die "BROWXAI_ARCHS holds '$a'. Use arm64, x86_64, 'arm64 x86_64', or universal." ;;
   esac
   case " $ARCH_LIST " in
     *" $a "*) die "BROWXAI_ARCHS lists $a twice" ;;
@@ -101,7 +101,7 @@ case "$OUT_REQ" in
 esac
 probe="$OUT_REQ"
 rest=""
-while [ ! -e "$probe" ]; do
+while [ ! -e "$probe" ] && [ ! -L "$probe" ]; do
   rest="/$(basename "$probe")$rest"
   probe="$(dirname "$probe")"
 done

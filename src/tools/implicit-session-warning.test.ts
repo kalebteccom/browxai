@@ -61,6 +61,23 @@ describe("attachToolWarning", () => {
     const res: ToolResponse = { content: [{ type: "text", text: "url: about:blank\n" }] };
     expect(attachToolWarning(res, "warn")).toBe(res);
   });
+
+  it("ignores inherited tokensEstimate when deciding trailing placement", () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.tokensEstimate = 999;
+    try {
+      const res: ToolResponse = { content: [{ type: "text", text: JSON.stringify({ ok: true }) }] };
+      const out = attachToolWarning(res, "warn");
+      const parsed = JSON.parse((out.content[0] as { text: string }).text) as Record<
+        string,
+        unknown
+      >;
+      expect(parsed).toEqual({ ok: true, warnings: ["warn"] });
+      expect(Object.hasOwn(parsed, "tokensEstimate")).toBe(false);
+    } finally {
+      delete proto.tokensEstimate;
+    }
+  });
 });
 
 describe("buildHost implicit non-default session warning and structured failure wrappers", () => {

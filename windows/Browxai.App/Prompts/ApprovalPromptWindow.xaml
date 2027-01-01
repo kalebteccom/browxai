@@ -49,6 +49,13 @@
                             Style="{ThemeResource BodyStrongTextBlockStyle}"
                             TextWrapping="Wrap" />
                         <TextBlock
+                            x:Name="CanonicalPathText"
+                            Style="{ThemeResource CaptionTextBlockStyle}"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            IsTextSelectionEnabled="True"
+                            TextWrapping="Wrap"
+                            Visibility="Collapsed" />
+                        <TextBlock
                             x:Name="SignerLineText"
                             Style="{ThemeResource CaptionTextBlockStyle}"
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
@@ -92,6 +99,7 @@
         <TextBlock
             x:Name="AuthStatusText"
             Grid.Row="3"
+            AutomationProperties.LiveSetting="Polite"
             Style="{ThemeResource CaptionTextBlockStyle}"
             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
             TextWrapping="Wrap"

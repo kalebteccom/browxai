@@ -79,6 +79,12 @@ async function releaseMouseAt(page: Page, at: Point): Promise<void> {
   await page.mouse.up();
 }
 
+function clampCount(raw: number | undefined, fallback: number, min: number, max: number): number {
+  const n = raw ?? fallback;
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(Math.max(Math.round(n), min), max);
+}
+
 /** Press at `from`, move to `to` over `steps` intermediate points, release.
  *  With `preflight: true`, instead probe the `from` point and report what's
  *  under it (top hit element + resize-handle risk) WITHOUT dragging — so the
@@ -95,7 +101,7 @@ export async function drag(
     const resizeRisk = hit.stack.some((el) => RESIZE_CURSOR.test(el.cursor || ""));
     return { ok: true, preflight: { point: from, hit, resizeRisk } };
   }
-  const steps = Math.min(Math.max(args.steps ?? 12, 1), 100);
+  const steps = clampCount(args.steps, 12, 1, 100);
   const to = await targetPoint(elements, args.to);
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
@@ -153,6 +159,9 @@ export async function mouseWheel(
 ): Promise<{ ok: boolean; coords: Point; deltaX: number; deltaY: number }> {
   const deltaX = args.deltaX ?? 0;
   const deltaY = args.deltaY ?? 0;
+  if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) {
+    throw new Error("mouse_wheel requires finite deltaX and deltaY");
+  }
   if (deltaX === 0 && deltaY === 0) {
     throw new Error("mouse_wheel requires non-zero deltaX or deltaY");
   }
@@ -282,8 +291,11 @@ export async function gesturePinch(
   if (!Number.isFinite(scale) || scale <= 0) {
     throw new Error("gesture_pinch requires a positive finite scale");
   }
-  const steps = Math.min(Math.max(args.steps ?? 12, 1), 100);
+  const steps = clampCount(args.steps, 12, 1, 100);
   const startOffset = args.startOffset ?? 40;
+  if (!Number.isFinite(startOffset) || startOffset <= 0) {
+    throw new Error("gesture_pinch requires a positive finite startOffset");
+  }
   const endOffset = startOffset * scale;
   const cx = args.coords.x;
   const cy = args.coords.y;
@@ -331,8 +343,8 @@ export async function gestureSwipe(
   args: { from: Point; to: Point; durationMs?: number; steps?: number; identifier?: number },
 ): Promise<GestureSwipeResult> {
   const identifier = args.identifier ?? 1;
-  const durationMs = Math.min(Math.max(args.durationMs ?? 200, 0), 60_000);
-  const steps = Math.min(Math.max(args.steps ?? 16, 1), 200);
+  const durationMs = clampCount(args.durationMs, 200, 0, 60_000);
+  const steps = clampCount(args.steps, 16, 1, 200);
 
   await cdp.send("Input.dispatchTouchEvent", {
     type: "touchStart",

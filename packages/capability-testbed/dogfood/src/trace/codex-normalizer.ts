@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { DEFAULT_BROWXAI_SERVER_NAMES } from "../config.js";
 import type { CodexEvent, RpcFrame } from "../runtime/codex-events.js";
 import { mapCodexNotification } from "../runtime/codex-events.js";
 import type {
@@ -23,12 +24,13 @@ interface ActiveTool {
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object"
+  return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
 }
 
 function stringValue(value: unknown): string {
+  if (value === undefined || value === null) return "";
   if (typeof value === "string") return value;
   try {
     return JSON.stringify(value);
@@ -39,19 +41,21 @@ function stringValue(value: unknown): string {
 
 function firstJsonObject(result: unknown): Record<string, unknown> | undefined {
   const direct = asRecord(result);
-  if (direct && ("ok" in direct || "isError" in direct || "error" in direct)) return direct;
   const content = direct?.content;
-  if (!Array.isArray(content)) return direct;
-  for (const item of content) {
-    const obj = asRecord(item);
-    const text = obj?.text;
-    if (typeof text !== "string") continue;
-    try {
-      const parsed = JSON.parse(text) as unknown;
-      const parsedObj = asRecord(parsed);
-      if (parsedObj) return parsedObj;
-    } catch {
-      /* keep scanning */
+  if (Array.isArray(content)) {
+    for (const item of content) {
+      const obj = asRecord(item);
+      const text = obj?.text;
+      if (typeof text !== "string") continue;
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        const parsedObj = asRecord(parsed);
+        if (parsedObj) {
+          return direct?.isError === true ? { ...parsedObj, isError: true } : parsedObj;
+        }
+      } catch {
+        /* keep scanning */
+      }
     }
   }
   return direct;
@@ -64,19 +68,42 @@ function diagnosticsFailureKind(result: unknown): string | undefined {
   return typeof kind === "string" ? kind : undefined;
 }
 
-function hasSchemaFailure(result: unknown): boolean {
-  const parsed = firstJsonObject(result);
-  const failureKind = diagnosticsFailureKind(result);
+function structuredErrorText(
+  parsed: Record<string, unknown> | undefined,
+  fields: readonly string[],
+): string {
+  if (!parsed) return "";
+  const direct = fields
+    .map((field) => stringValue(parsed[field]))
+    .filter((part) => part.length > 0)
+    .join(" ");
+  if (direct.length > 0) return direct;
+  const content = parsed.content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((item) => {
+      const obj = asRecord(item);
+      return typeof obj?.text === "string" ? obj.text : "";
+    })
+    .filter((part) => part.length > 0)
+    .join(" ");
+}
+
+function hasSchemaFailure(
+  parsed: Record<string, unknown> | undefined,
+  failureKind: string | undefined,
+): boolean {
   if (failureKind === "bad-arg") return true;
-  const text = `${stringValue(parsed?.error)} ${stringValue(parsed?.message)} ${stringValue(result)}`;
+  const text = structuredErrorText(parsed, ["error", "message", "reason", "detail"]);
   return /\b(schema|invalid|unknown|expected|required|must)\b/i.test(text);
 }
 
-function isStructuredRefusal(result: unknown): boolean {
-  const parsed = firstJsonObject(result);
-  const failureKind = diagnosticsFailureKind(result);
+function isStructuredRefusal(
+  parsed: Record<string, unknown> | undefined,
+  failureKind: string | undefined,
+): boolean {
   if (failureKind === "capability-denied" || failureKind === "bad-arg") return false;
-  const text = `${stringValue(parsed?.error)} ${stringValue(parsed?.reason)} ${stringValue(parsed?.detail)} ${stringValue(result)}`;
+  const text = structuredErrorText(parsed, ["error", "message", "reason", "detail"]);
   return /\b(no provider|not configured|unavailable|unsupported|not supported|headless|incognito|refus|denied|no adapter)\b/i.test(
     text,
   );
@@ -86,32 +113,83 @@ function classifyCoverage(input: {
   readonly result: unknown;
   readonly abandoned: boolean;
   readonly wrongToolAttempt: boolean;
+  readonly itemErrored?: boolean;
 }): CoverageOutcome {
   if (input.abandoned) return "abandoned";
   if (input.wrongToolAttempt) return "wrong_tool";
   const parsed = firstJsonObject(input.result);
+  const failureKind = diagnosticsFailureKind(input.result);
   const isError = parsed?.isError === true;
   const okFalse = parsed?.ok === false;
-  if (hasSchemaFailure(input.result)) return "schema_error";
-  if (isStructuredRefusal(input.result)) {
-    return /\bunavailable|not configured|no provider|no adapter\b/i.test(stringValue(input.result))
+  const hasParsedError =
+    parsed?.ok !== true &&
+    parsed?.error !== undefined &&
+    parsed?.error !== null &&
+    parsed?.error !== false &&
+    parsed?.error !== "";
+  if (
+    !isError &&
+    !okFalse &&
+    failureKind === undefined &&
+    !input.itemErrored &&
+    !hasParsedError
+  ) {
+    return "success";
+  }
+  if (hasSchemaFailure(parsed, failureKind)) return "schema_error";
+  if (isStructuredRefusal(parsed, failureKind)) {
+    const text = structuredErrorText(parsed, ["error", "message", "reason", "detail"]);
+    return /\bunavailable|not configured|no provider|no adapter\b/i.test(text)
       ? "unavailable"
       : "structured_refusal";
   }
-  if (isError || okFalse || diagnosticsFailureKind(input.result) !== undefined) return "error";
-  return "success";
+  return "error";
 }
 
 function isCoverageEligible(outcome: CoverageOutcome): boolean {
   return outcome === "success" || outcome === "structured_refusal" || outcome === "unavailable";
 }
 
+function extractJsonObjectAt(text: string, start: number): string | undefined {
+  if (text[start] !== "{") return undefined;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      depth += 1;
+      continue;
+    }
+    if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return undefined;
+}
+
 function extractMissionMarker(text: string, missionId: string): MissionMarker | undefined {
-  const marker = /DOGFOOD_MISSION_DONE\s+({[^\n]+})/g;
+  const marker = /DOGFOOD_MISSION_DONE\s+\{/g;
   let match: RegExpExecArray | null;
   let parsed: MissionMarker | undefined;
   while ((match = marker.exec(text)) !== null) {
-    const raw = match[1];
+    const braceIndex = match.index + match[0].length - 1;
+    const raw = extractJsonObjectAt(text, braceIndex);
     if (!raw) continue;
     try {
       const value = JSON.parse(raw) as Partial<MissionMarker>;
@@ -135,18 +213,26 @@ function extractMissionMarker(text: string, missionId: string): MissionMarker | 
 
 export class TraceBuilder {
   private readonly startedAtMs: number;
+  private readonly browxaiServerSet: ReadonlySet<string>;
   private readonly entries: TraceJsonlEntry[] = [];
   private readonly active = new Map<string, ActiveTool>();
   private readonly toolEvents: ToolEvent[] = [];
   private readonly reasoningItems: Array<{ text: string; atMs: number }> = [];
   private readonly planSnapshots: Array<TraceRecord["planSnapshots"][number]> = [];
   private readonly assistantToolRefs: TraceToolCallRef[] = [];
+  private readonly seenAssistantToolRefIds = new Set<string>();
   private assistantText = "";
   private lastReasoning: string | undefined;
   private lastProse: string | undefined;
   private tokenUsage = { input: 0, output: 0, total: 0 };
   private turnCompleted = false;
   private turnCount = 0;
+  private finalizedResult:
+    | {
+        record: TraceRecord;
+        entries: readonly TraceJsonlEntry[];
+      }
+    | undefined;
   private termination:
     | {
         readonly kind: "completed" | "timed_out" | "budget_exhausted" | "errored";
@@ -154,16 +240,26 @@ export class TraceBuilder {
       }
     | undefined;
 
-  constructor(
-    private readonly input: {
-      readonly sessionId: string;
-      readonly missionId: string;
-      readonly runIndex: number;
-      readonly prompt: string;
-      readonly startedAtMs?: number;
-    },
-  ) {
+  private readonly input: {
+    readonly sessionId: string;
+    readonly missionId: string;
+    readonly runIndex: number;
+    readonly prompt: string;
+    readonly startedAtMs?: number;
+    readonly browxaiServerNames?: readonly string[];
+  };
+
+  constructor(input: {
+    readonly sessionId: string;
+    readonly missionId: string;
+    readonly runIndex: number;
+    readonly prompt: string;
+    readonly startedAtMs?: number;
+    readonly browxaiServerNames?: readonly string[];
+  }) {
+    this.input = input;
     this.startedAtMs = input.startedAtMs ?? Date.now();
+    this.browxaiServerSet = new Set(input.browxaiServerNames ?? DEFAULT_BROWXAI_SERVER_NAMES);
   }
 
   addRaw(direction: "in" | "out", frame: RpcFrame, atMs = Date.now()): void {
@@ -200,7 +296,9 @@ export class TraceBuilder {
     }
     if (event.kind !== "tool_call") return;
 
-    const wrongToolAttempt = event.itemType !== "mcpToolCall" || event.server !== "browxai";
+    const wrongToolAttempt =
+      event.itemType !== "mcpToolCall" || !this.browxaiServerSet.has(event.server ?? "");
+    this.recordAssistantToolRef({ id: event.itemId, label: event.label, tool: event.tool });
     if (event.phase === "started") {
       this.active.set(event.itemId, {
         id: event.itemId,
@@ -213,7 +311,6 @@ export class TraceBuilder {
         ...(this.lastReasoning !== undefined ? { precedingReasoning: this.lastReasoning } : {}),
         ...(this.lastProse !== undefined ? { precedingProse: this.lastProse } : {}),
       });
-      this.assistantToolRefs.push({ id: event.itemId, label: event.label, tool: event.tool });
       return;
     }
 
@@ -229,7 +326,12 @@ export class TraceBuilder {
       ...(this.lastProse !== undefined ? { precedingProse: this.lastProse } : {}),
     };
     this.active.delete(event.itemId);
-    this.toolEvents.push(this.completeToolEvent(active, event.result, event.atMs, false));
+    const rawItem = asRecord(event.rawItem);
+    const itemErrored =
+      (rawItem?.error !== undefined && rawItem?.error !== null) || rawItem?.status === "failed";
+    this.toolEvents.push(
+      this.completeToolEvent(active, event.result, event.atMs, false, itemErrored),
+    );
   }
 
   addDiagnosticsRecord(record: unknown): void {
@@ -246,6 +348,7 @@ export class TraceBuilder {
     record: TraceRecord;
     entries: readonly TraceJsonlEntry[];
   } {
+    if (this.finalizedResult !== undefined) return this.finalizedResult;
     for (const active of this.active.values()) {
       this.toolEvents.push(this.completeToolEvent(active, undefined, completedAtMs, true));
     }
@@ -278,7 +381,8 @@ export class TraceBuilder {
         : {}),
     };
     this.entries.push({ kind: "trace_record", record });
-    return { record, entries: this.entries };
+    this.finalizedResult = { record, entries: this.entries };
+    return this.finalizedResult;
   }
 
   hasCompletedTurn(): boolean {
@@ -302,11 +406,18 @@ export class TraceBuilder {
     return this.turnCount;
   }
 
+  private recordAssistantToolRef(ref: TraceToolCallRef): void {
+    if (this.seenAssistantToolRefIds.has(ref.id)) return;
+    this.seenAssistantToolRefIds.add(ref.id);
+    this.assistantToolRefs.push(ref);
+  }
+
   private completeToolEvent(
     active: ActiveTool,
     result: unknown,
     completedAtMs: number,
     abandoned: boolean,
+    itemErrored = false,
   ): ToolEvent {
     const previousForTool = this.toolEvents.filter((event) => event.tool === active.tool);
     const previousFailure = previousForTool.find(
@@ -319,6 +430,7 @@ export class TraceBuilder {
       result,
       abandoned,
       wrongToolAttempt: active.wrongToolAttempt,
+      itemErrored,
     });
     const firstSuccessSeen = this.toolEvents.some(
       (event) => event.tool === active.tool && isCoverageEligible(event.coverageOutcome),
@@ -342,6 +454,7 @@ export class TraceBuilder {
       changedArgumentRetry,
       ...(firstSuccessLatencyMs !== undefined ? { firstSuccessLatencyMs } : {}),
       coverageOutcome: outcome,
+      startedAtMs: active.startedAtMs,
       ...(active.precedingReasoning !== undefined
         ? { precedingReasoning: active.precedingReasoning }
         : {}),

@@ -46,8 +46,19 @@ describe("resolveKey", () => {
     ["__proto__ segment is refused", "actionResult.__proto__", undefined],
     ["constructor segment is refused", "actionResult.constructor", undefined],
     ["prototype segment is refused", "actionResult.element.prototype", undefined],
+    ["inherited Object.prototype property is refused", "element.toString", undefined],
+    ["inherited valueOf is refused", "element.valueOf", undefined],
+    ["inherited hasOwnProperty is refused", "element.hasOwnProperty", undefined],
+    ["numeric array index still resolves as own property", "actionResult.console.errors.0", "one"],
   ])("resolveKey: %s", (_label, key, expected) => {
     expect(resolveKey(SAMPLE, key)).toBe(expected);
+  });
+
+  it("refuses inherited prototype-chain lookups in evaluatePredicate", () => {
+    expect(resolveKey({ element: {} }, "element.toString")).toBeUndefined();
+    expect(evaluatePredicate({ kind: "exists", key: "element.toString" }, { element: {} }).ok).toBe(
+      false,
+    );
   });
 });
 
@@ -221,5 +232,51 @@ describe("validatePredicate", () => {
       }),
     ).toMatch(/exactly one/);
     expect(validatePredicate({ kind: "and", predicates: [] })).toMatch(/≥1/);
+  });
+
+  it("enforces max depth, max nodes, and max regex length", () => {
+    let deep: Predicate = { kind: "exists", key: "actionResult.x" };
+    for (let i = 0; i < 18; i++) deep = { kind: "not", predicates: [deep] };
+    expect(validatePredicate(deep)).toMatch(/depth/);
+    expect(evaluatePredicate(deep, SAMPLE).ok).toBe(false);
+
+    const wide: Predicate = {
+      kind: "and",
+      predicates: Array.from({ length: 65 }, () => ({ kind: "exists", key: "actionResult.x" })),
+    };
+    expect(validatePredicate(wide)).toMatch(/node count/);
+    expect(evaluatePredicate(wide, SAMPLE).ok).toBe(false);
+
+    const longRegex: Predicate = {
+      kind: "matches",
+      key: "actionResult.element.value",
+      value: "a".repeat(1025),
+    };
+    expect(validatePredicate(longRegex)).toMatch(/length/);
+    expect(evaluatePredicate(longRegex, SAMPLE).ok).toBe(false);
+    // not(overlong regex) must fail closed instead of inverting the refusal to ok: true
+    expect(evaluatePredicate({ kind: "not", predicates: [longRegex] }, SAMPLE).ok).toBe(false);
+  });
+
+  it("aborts or immediately on regex timeout instead of blocking on remaining children", () => {
+    const slow: Predicate = {
+      kind: "matches",
+      key: "actionResult.element.value",
+      value: "^(a+)+$",
+    };
+    const start = Date.now();
+    const res = evaluatePredicate(
+      { kind: "or", predicates: [slow, slow, slow, slow, slow] },
+      { actionResult: { element: { value: `${"a".repeat(40)}!` } } },
+    );
+    expect(res.ok).toBe(false);
+    expect(Date.now() - start).toBeLessThan(1_000);
+    // not(ReDoS) must fail closed rather than turning a timeout into ok:true
+    expect(
+      evaluatePredicate(
+        { kind: "not", predicates: [slow] },
+        { actionResult: { element: { value: `${"a".repeat(40)}!` } } },
+      ).ok,
+    ).toBe(false);
   });
 });

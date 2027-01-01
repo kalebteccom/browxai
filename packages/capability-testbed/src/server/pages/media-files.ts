@@ -49,12 +49,14 @@ const drop = document.getElementById('drop');
 drop.addEventListener('dragover', (e) => e.preventDefault());
 drop.addEventListener('drop', (e) => {
   e.preventDefault();
-  fout.textContent = 'dropped:' + [...e.dataTransfer.files].map(f => f.name).join(',');
+  fout.textContent = 'dropped:' + [...(e.dataTransfer?.files ?? [])].map(f => f.name).join(',');
 });
 document.getElementById('dl-blob').addEventListener('click', () => {
   const blob = new Blob(['generated-content'], { type: 'text/plain' });
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob); a.download = 'generated.txt'; a.click();
+  a.href = url; a.download = 'generated.txt'; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 const fsaOut = document.getElementById('fsa-out');
 document.getElementById('open-picker').addEventListener('click', async () => {
@@ -62,8 +64,20 @@ document.getElementById('open-picker').addEventListener('click', async () => {
   catch (e) { fsaOut.textContent = 'open-error:' + e; }
 });
 document.getElementById('save-picker').addEventListener('click', async () => {
-  try { const h = await window.showSaveFilePicker(); const w = await h.createWritable(); await w.write('saved'); await w.close(); fsaOut.textContent = 'saved:' + h.name; }
-  catch (e) { fsaOut.textContent = 'save-error:' + e; }
+  try {
+    const h = await window.showSaveFilePicker();
+    const w = await h.createWritable();
+    try {
+      await w.write('saved');
+      await w.close();
+    } catch (e) {
+      try { await w.abort(); } catch {}
+      throw e;
+    }
+    fsaOut.textContent = 'saved:' + h.name;
+  } catch (e) {
+    fsaOut.textContent = 'save-error:' + e;
+  }
 });
 // A tiny animation so the canvas/video has motion to capture.
 const ctx = document.getElementById('paint').getContext('2d');
@@ -80,6 +94,8 @@ setInterval(() => { ctx.clearRect(0,0,160,90); ctx.fillStyle = '#0b6'; ctx.fillR
         res.writeHead(200, {
           "content-type": "text/plain; charset=utf-8",
           "content-disposition": 'attachment; filename="report.txt"',
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
         });
         res.end("download-file-contents");
       },

@@ -1,10 +1,11 @@
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CDPSession } from "playwright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CaptureBytesInFlight, PERF_TRACE_MAX_MB_ENV } from "../util/capture-limits.js";
+import { SecretRegistry } from "../util/secrets.js";
 import { runLayoutThrashTrace } from "./layout-thrash.js";
 
 let ws: string;
@@ -72,5 +73,53 @@ describe("runLayoutThrashTrace", () => {
     expect(releasedBytes).toBeGreaterThan(0);
     expect(filesAtRelease).toBe(1);
     expect(budget.current()).toBe(0);
+  });
+
+  it("writes the trace file owner-only (0o600 on POSIX)", async () => {
+    const cdp = tracing([{ name: "LayoutShift", ph: "I", args: {} }]);
+    const out = await runLayoutThrashTrace(cdp, ws, "s", { durationMs: 1 });
+    if (process.platform !== "win32") {
+      expect(statSync(out.tracePath).mode & 0o777).toBe(0o600);
+      expect(statSync(join(ws, "perf")).mode & 0o777).toBe(0o700);
+    }
+  });
+
+  it("redacts registered secrets and built-in token patterns in trace JSON and origins", async () => {
+    const secrets = new SecretRegistry();
+    const sessionSecret = "super-secret-session-value-99";
+    secrets.register({ name: "API_TOKEN", value: sessionSecret });
+    const builtInKey = `sk-ant-${"a".repeat(28)}`;
+    const cdp = tracing([
+      {
+        name: "LayoutShift",
+        ph: "I",
+        args: {
+          note: `leak=${sessionSecret}\n${builtInKey}`,
+          [builtInKey]: "keyed",
+          data: {
+            stackTrace: [
+              {
+                functionName: "tick",
+                url: `https://example.test/${sessionSecret}/${builtInKey}.js`,
+                lineNumber: 1,
+                columnNumber: 2,
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    const out = await runLayoutThrashTrace(cdp, ws, `sess-${sessionSecret}`, {
+      durationMs: 1,
+      secrets,
+    });
+    const raw = readFileSync(out.tracePath, "utf8");
+    expect(raw).not.toContain(sessionSecret);
+    expect(raw).not.toContain(builtInKey);
+    expect(raw).toContain("<API_TOKEN>");
+    expect(raw).toContain("[REDACTED:anthropic-key]");
+    expect(out.eventsByOrigin[0]?.originatingStack).toBe(
+      "tick@https://example.test/<API_TOKEN>/[REDACTED:anthropic-key].js:1:2",
+    );
   });
 });

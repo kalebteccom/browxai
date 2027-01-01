@@ -203,3 +203,27 @@ describe("log: threshold", () => {
     expect(written[0]).toContain(" info browxai: back\n");
   });
 });
+
+describe("log: field serialization safety", () => {
+  it("handles circular references, bigint values, and throwing toJSON without crashing", () => {
+    const cyclic: Record<string, unknown> = { ok: 1 };
+    cyclic.self = cyclic;
+    log.info("cycle", cyclic);
+    expect(written[0]).toContain('{"ok":1,"self":"[Circular]"}');
+
+    log.info("big", { n: 12345678901234567890n });
+    expect(written[1]).toContain('{"n":"12345678901234567890"}');
+
+    log.info("bad", {
+      toJSON() {
+        throw new Error("boom");
+      },
+    });
+    expect(written[2]).toContain("[unserializable fields]");
+
+    const shared = { k: "v" };
+    const sharedArr = [1, 2];
+    log.info("shared", { a: shared, b: shared, x: sharedArr, y: sharedArr });
+    expect(written[3]).toContain('{"a":{"k":"v"},"b":{"k":"v"},"x":[1,2],"y":[1,2]}');
+  });
+});

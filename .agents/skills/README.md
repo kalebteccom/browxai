@@ -2,7 +2,7 @@
 
 Cross-harness shared definitions. `AGENTS.md` (repo root) is the operating rules; this directory holds reusable per-domain skill / agent definitions that every harness adapter draws from.
 
-Today's scope: the eight expert agents listed below. Browxai does not yet have a corpus of additional shared skills — this is the substrate for future ones.
+Today's scope: the nine expert agents listed below. Browxai does not yet have a corpus of additional shared skills — this is the substrate for future ones.
 
 ## Convention
 

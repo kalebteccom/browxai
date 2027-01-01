@@ -12,19 +12,30 @@
 // sessions (the actual ws:// socket is allocated dynamically and reported in the
 // granted caps, NOT bound to the passed port value).
 
-import { execFile } from "node:child_process";
-import { statSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
 import { SafariWebDriverClient } from "./webdriver-client.js";
 
 /** Canonical safaridriver path (the symlink in /usr/bin resolves into the Safari
  *  cryptex). Overridable in tests via `SafariLaunchDeps.driverPath`. */
 export const SAFARIDRIVER_PATH = "/usr/bin/safaridriver";
 
+const MAX_PORT_ATTEMPTS = 5;
+const MAX_STDERR_TAIL = 2048;
+
 /** The minimal child-process surface the launcher owns. Satisfied by Node's
  *  `ChildProcess`; the test double records the kill. */
 export interface ProcessLike {
   readonly pid?: number;
   kill(): boolean;
+  readonly stderr?: {
+    on(event: "data", listener: (chunk: Buffer | string) => void): unknown;
+  } | null;
+  once?(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): unknown;
+  once?(event: "error", listener: (err: Error) => void): unknown;
 }
 
 export type SpawnLike = (cmd: string, args: string[]) => ProcessLike;
@@ -33,10 +44,10 @@ export type SpawnLike = (cmd: string, args: string[]) => ProcessLike;
  *  safaridriver is absent. Structured (no vague crash) per the doctrine, naming
  *  the fix. */
 export class SafariUnavailableError extends Error {
-  constructor(reason: string) {
+  constructor(reason: string, driverPath: string = SAFARIDRIVER_PATH) {
     super(
       `safari-unavailable: ${reason}. Real Safari automation needs macOS with safaridriver ` +
-        `(${SAFARIDRIVER_PATH}).`,
+        `(${driverPath}).`,
     );
     this.name = "SafariUnavailableError";
   }
@@ -44,8 +55,11 @@ export class SafariUnavailableError extends Error {
 
 /** Raised when safaridriver never reaches readiness within the poll window. */
 export class SafariLaunchTimeoutError extends Error {
-  constructor(ms: number) {
-    super(`safari-launch-timeout: safaridriver did not become ready within ${ms}ms`);
+  constructor(ms: number, detail?: string) {
+    super(
+      `safari-launch-timeout: safaridriver did not become ready within ${ms}ms` +
+        (detail ? `: ${detail}` : ""),
+    );
     this.name = "SafariLaunchTimeoutError";
   }
 }
@@ -58,7 +72,8 @@ export interface SafariLaunchDeps {
   /** Probe whether a driver at `baseUrl` is ready (defaults to a real GET
    *  /status). Injected so the poll loop tests without a driver. */
   probeReady?: (baseUrl: string) => Promise<boolean>;
-  /** Whether the safaridriver binary exists (defaults to a real `statSync`). */
+  /** Whether the safaridriver binary is an executable regular file (defaults to
+   *  `statSync(path).isFile()` + `accessSync(path, constants.X_OK)`). */
   binaryExists?: (path: string) => boolean;
   /** The host platform (defaults to `process.platform`). */
   platform?: NodeJS.Platform;
@@ -81,7 +96,8 @@ export interface SafariDriverProcess {
 
 function defaultBinaryExists(path: string): boolean {
   try {
-    statSync(path);
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, constants.X_OK);
     return true;
   } catch {
     return false;
@@ -89,9 +105,10 @@ function defaultBinaryExists(path: string): boolean {
 }
 
 function defaultSpawn(cmd: string, args: string[]): ProcessLike {
-  // detached:false — the driver dies with the parent; stdio ignored (we talk to
-  // it over HTTP, not its stdout).
-  return execFile(cmd, args, () => undefined);
+  // detached:false — the driver dies with the parent; pipe stderr only so
+  // early failures (port collision, unsupported --bidi) surface immediately
+  // with actionable diagnostics instead of waiting for the readiness timeout.
+  return spawn(cmd, args, { stdio: ["ignore", "ignore", "pipe"] });
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -103,18 +120,18 @@ function defaultSleep(ms: number): Promise<void> {
  *  spawning a doomed process. */
 export function assertSafariAvailable(deps: SafariLaunchDeps = {}): void {
   const platform = deps.platform ?? process.platform;
-  if (platform !== "darwin") {
-    throw new SafariUnavailableError(`host platform is "${platform}", not macOS`);
-  }
   const driverPath = deps.driverPath ?? SAFARIDRIVER_PATH;
+  if (platform !== "darwin") {
+    throw new SafariUnavailableError(`host platform is "${platform}", not macOS`, driverPath);
+  }
   const exists = deps.binaryExists ?? defaultBinaryExists;
   if (!exists(driverPath)) {
-    throw new SafariUnavailableError(`safaridriver not found at ${driverPath}`);
+    throw new SafariUnavailableError(`safaridriver not found at ${driverPath}`, driverPath);
   }
 }
 
 /** Spawn safaridriver and poll it to readiness. Pre-checks availability, picks a
- *  free HTTP port (+ a BiDi port), spawns `safaridriver -p <http> --bidi <bidi>`,
+ *  free HTTP port (+ a distinct BiDi port), spawns `safaridriver -p <http> --bidi <bidi>`,
  *  then polls GET /status until ready or the timeout — killing the process if it
  *  never comes up (no leaked driver). */
 export async function launchSafaridriver(
@@ -131,14 +148,49 @@ export async function launchSafaridriver(
   const driverPath = deps.driverPath ?? SAFARIDRIVER_PATH;
 
   const httpPort = await pickPort();
-  const bidiPort = await pickPort();
+  let bidiPort: number | undefined;
+  for (let i = 0; i < MAX_PORT_ATTEMPTS; i++) {
+    const candidate = await pickPort();
+    if (candidate !== httpPort) {
+      bidiPort = candidate;
+      break;
+    }
+  }
+  if (bidiPort === undefined) {
+    throw new Error(
+      `safari-launch-failed: could not pick a BiDi port distinct from HTTP port ${httpPort} ` +
+        `after ${MAX_PORT_ATTEMPTS} attempts`,
+    );
+  }
+
   const baseUrl = `http://127.0.0.1:${httpPort}`;
   const probeReady =
     deps.probeReady ??
     ((url: string) => new SafariWebDriverClient({ baseUrl: url }).status().then((s) => s.ready));
 
   const proc = spawnImpl(driverPath, ["-p", String(httpPort), "--bidi", String(bidiPort)]);
+  let stderrTail = "";
+  let exited = false;
+  let exitDetail: string | undefined;
+  let spawnError: Error | undefined;
+
+  proc.stderr?.on("data", (chunk) => {
+    const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    stderrTail = (stderrTail + text).slice(-MAX_STDERR_TAIL);
+  });
+  proc.once?.("error", (err) => {
+    spawnError = err;
+  });
+  proc.once?.("exit", (code, signal) => {
+    exited = true;
+    exitDetail =
+      code !== null ? `code ${code}` : signal !== null ? `signal ${signal}` : "unknown status";
+  });
+
+  let stopped = false;
   const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
     try {
       proc.kill();
     } catch {
@@ -146,13 +198,42 @@ export async function launchSafaridriver(
     }
   };
 
-  const deadline = timeoutMs / intervalMs;
-  for (let attempt = 0; attempt < deadline; attempt++) {
-    if (await probeReady(baseUrl)) {
-      return { baseUrl, httpPort, process: proc, stop };
+  const failWithTail = (headline: string): Error => {
+    const tail = stderrTail.trim();
+    return new Error(tail ? `${headline}: ${tail}` : headline);
+  };
+
+  const checkEarlyFailure = (): void => {
+    if (spawnError) {
+      throw failWithTail(
+        `safari-launch-failed: failed to spawn ${driverPath} (${spawnError.message})`,
+      );
     }
-    await sleep(intervalMs);
+    if (exited) {
+      throw failWithTail(
+        `safari-launch-failed: safaridriver exited prematurely (${exitDetail ?? "unknown status"})`,
+      );
+    }
+  };
+
+  const deadline = Date.now() + timeoutMs;
+  const maxAttempts = Math.max(1, Math.ceil(timeoutMs / Math.max(1, intervalMs)));
+  try {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      checkEarlyFailure();
+      const ready = await probeReady(baseUrl);
+      checkEarlyFailure();
+      if (ready) {
+        return { baseUrl, httpPort, process: proc, stop };
+      }
+      if (Date.now() >= deadline || attempt + 1 >= maxAttempts) break;
+      await sleep(intervalMs);
+    }
+  } catch (err) {
+    stop();
+    throw err;
   }
   stop();
-  throw new SafariLaunchTimeoutError(timeoutMs);
+  const tail = stderrTail.trim();
+  throw new SafariLaunchTimeoutError(timeoutMs, tail || undefined);
 }

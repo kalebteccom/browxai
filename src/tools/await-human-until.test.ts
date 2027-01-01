@@ -203,4 +203,55 @@ describe("endWhenDetected", () => {
     endWhenDetected(bridge, "t", watch);
     await vi.waitFor(() => expect(watch.stop).toHaveBeenCalled());
   });
+
+  it("swallows rejections from watch.settled, completeDetected, and watch.next without unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (err: unknown) => unhandled.push(err);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const settledFail = {
+        ...fakeWatch(true),
+        settled: Promise.reject(new Error("page crashed")),
+      };
+      const bridgeOk = {
+        completeDetected: vi.fn(async () => "completed"),
+      } as unknown as BrowxBridge;
+      endWhenDetected(bridgeOk, "t1", settledFail);
+
+      const completeFail = {
+        ...fakeWatch(true),
+        settled: Promise.resolve(D1),
+        stop: vi.fn(async () => {
+          throw new Error("stop failed");
+        }),
+      };
+      const bridgeFail = {
+        completeDetected: vi.fn(async () => {
+          throw new Error("bridge closed");
+        }),
+      } as unknown as BrowxBridge;
+      endWhenDetected(bridgeFail, "t2", completeFail);
+
+      const nextFail = {
+        ...fakeWatch(true),
+        settled: Promise.resolve(D1),
+        next: vi.fn(() => Promise.reject(new Error("watch torn down"))),
+      };
+      const bridgeLapsed = {
+        completeDetected: vi.fn(async () => "lapsed"),
+      } as unknown as BrowxBridge;
+      endWhenDetected(bridgeLapsed, "t3", nextFail);
+
+      await new Promise((r) => setTimeout(r, 25));
+      expect(bridgeOk.completeDetected).not.toHaveBeenCalled();
+      expect(bridgeFail.completeDetected).toHaveBeenCalledTimes(1);
+      expect(nextFail.next).toHaveBeenCalledTimes(1);
+      expect(settledFail.stop).toHaveBeenCalledTimes(1);
+      expect(completeFail.stop).toHaveBeenCalledTimes(1);
+      expect(nextFail.stop).toHaveBeenCalledTimes(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });

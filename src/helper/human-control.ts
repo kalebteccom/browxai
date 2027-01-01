@@ -30,7 +30,7 @@
 // the drawn prompt, the page shows a 3 s countdown with Not yet, and the Not
 // yet click (held to the same checks as every button) reaches `veto`.
 
-import { randomBytes } from "node:crypto";
+import { randomInt } from "node:crypto";
 import type { CDPSession, Page } from "playwright-core";
 import { HUMAN_CONTROL_BUILD_FN } from "./human-control-build-page.js";
 import { HUMAN_CONTROL_COUNTDOWN_FN } from "./human-control-countdown-page.js";
@@ -67,8 +67,9 @@ const CUE_MARKS = ["🦊", "🌵", "🍋", "🐙", "🌙", "🎈", "🧭", "🪁
  *  with each prompt and shown inside the closed root, so a person can tell the
  *  real control from a page's copy of it. */
 function sessionCue(): string {
-  const b = randomBytes(3);
-  return `${CUE_WORDS[b[0]! % CUE_WORDS.length]} ${CUE_MARKS[b[1]! % CUE_MARKS.length]} ${10 + (b[2]! % 90)}`;
+  const word = CUE_WORDS[randomInt(0, CUE_WORDS.length)]!;
+  const mark = CUE_MARKS[randomInt(0, CUE_MARKS.length)]!;
+  return `${word} ${mark} ${randomInt(10, 100)}`;
 }
 
 interface ContextCreated {
@@ -85,8 +86,15 @@ interface Watched {
   mainFrame?: string;
   /** Context id to frame id, for this world only. */
   contexts: Map<number, string | undefined>;
-  /** Context id to the backend node id of the host drawn there. */
-  hosts: Map<number, number>;
+  /** Context id to the backend node id and tag of the host drawn there. */
+  hosts: Map<number, { backendNodeId: number; tag: string }>;
+  scriptIdentifier?: string;
+  detached: boolean;
+  onContextCreated: (ev: ContextCreated) => void;
+  onContextDestroyed: (ev: { executionContextId: number }) => void;
+  onContextsCleared: () => void;
+  onFrameNavigated: (ev: { frame: { id: string; parentId?: string } }) => void;
+  onClose: () => void;
 }
 
 /** What `show` returns: the one way to take that prompt's control down. */
@@ -94,8 +102,23 @@ export interface ShownControl {
   hide(): Promise<void>;
 }
 
+interface EventRemover {
+  off?: (event: string, listener: (...args: never[]) => void) => unknown;
+  removeListener?: (event: string, listener: (...args: never[]) => void) => unknown;
+}
+
+function detachListener(
+  emitter: EventRemover,
+  event: string,
+  listener: (...args: never[]) => void,
+): void {
+  if (typeof emitter.off === "function") emitter.off(event, listener);
+  else if (typeof emitter.removeListener === "function") emitter.removeListener(event, listener);
+}
+
 const shownOn = new WeakMap<Page, HumanControl>();
 const hiddenFor = new WeakMap<Page, number>();
+const suspending = new WeakMap<Page, Promise<void>>();
 
 /** Run `capture` on `page` with the control hidden, when one is shown there.
  *  Overlapping captures share the hide; the last one to finish resumes it. */
@@ -107,13 +130,31 @@ export async function withHumanControlHidden<T>(
   if (!control) return capture(page);
   const holders = hiddenFor.get(page) ?? 0;
   hiddenFor.set(page, holders + 1);
-  if (holders === 0) await control.run(page, "suspend");
+  let suspendPromise: Promise<void>;
+  if (holders === 0) {
+    suspendPromise = control.run(page, "suspend");
+    suspending.set(page, suspendPromise);
+    suspendPromise.then(
+      () => {
+        if (suspending.get(page) === suspendPromise) suspending.delete(page);
+      },
+      () => {
+        if (suspending.get(page) === suspendPromise) suspending.delete(page);
+      },
+    );
+  } else {
+    suspendPromise = suspending.get(page) ?? Promise.resolve();
+  }
   try {
+    await suspendPromise;
     return await capture(page);
   } finally {
     const left = (hiddenFor.get(page) ?? 1) - 1;
-    hiddenFor.set(page, left);
-    if (left === 0) await control.run(page, "resume");
+    hiddenFor.set(page, Math.max(0, left));
+    if (left <= 0) {
+      if (suspending.get(page) === suspendPromise) suspending.delete(page);
+      await control.run(page, "resume");
+    }
   }
 }
 
@@ -130,6 +171,7 @@ export class HumanControl {
   private readonly stack: HumanControlSpec[] = [];
   private readonly gaveUp = new Set<string>();
   private poller: NodeJS.Timeout | null = null;
+  private polling = false;
   /** Each prompt whose detection countdown is showing: its Not yet, and when
    *  the countdown ends, so a document drawn mid-countdown shows the rest. */
   private readonly countdowns = new Map<string, { veto: () => void; endsAt: number }>();
@@ -145,29 +187,76 @@ export class HumanControl {
   /** Start tracking `page`. Call before `Runtime.enable` on `cdp`. */
   watch(page: Page, cdp: CDPSession): void {
     if (this.pages.has(page)) return;
-    const w: Watched = { cdp, contexts: new Map(), hosts: new Map() };
+    const w: Watched = {
+      cdp,
+      contexts: new Map(),
+      hosts: new Map(),
+      detached: false,
+      onContextCreated: (ev: ContextCreated) => this.onContext(w, ev),
+      onContextDestroyed: (ev: { executionContextId: number }) => {
+        w.contexts.delete(ev.executionContextId);
+        this.forgetHost(w, ev.executionContextId);
+      },
+      onContextsCleared: () => {
+        w.contexts.clear();
+        for (const id of [...w.hosts.keys()]) this.forgetHost(w, id);
+      },
+      onFrameNavigated: (ev: { frame: { id: string; parentId?: string } }) => {
+        if (!ev.frame.parentId) w.mainFrame = ev.frame.id;
+      },
+      onClose: () => this.detachWatched(page, w),
+    };
     this.pages.set(page, w);
-    cdp.on("Runtime.executionContextCreated", (ev: ContextCreated) => this.onContext(w, ev));
-    cdp.on("Runtime.executionContextDestroyed", (ev: { executionContextId: number }) => {
-      w.contexts.delete(ev.executionContextId);
-      this.forgetHost(w, ev.executionContextId);
-    });
-    cdp.on("Runtime.executionContextsCleared", () => {
-      w.contexts.clear();
-      for (const id of [...w.hosts.keys()]) this.forgetHost(w, id);
-    });
-    cdp.on("Page.frameNavigated", (ev: { frame: { id: string; parentId?: string } }) => {
-      if (!ev.frame.parentId) w.mainFrame = ev.frame.id;
-    });
-    page.on("close", () => {
-      for (const id of [...w.hosts.keys()]) this.forgetHost(w, id);
-      this.pages.delete(page);
-      shownOn.delete(page);
-    });
+    cdp.on("Runtime.executionContextCreated", w.onContextCreated);
+    cdp.on("Runtime.executionContextDestroyed", w.onContextDestroyed);
+    cdp.on("Runtime.executionContextsCleared", w.onContextsCleared);
+    cdp.on("Page.frameNavigated", w.onFrameNavigated);
+    page.on("close", w.onClose);
     cdp
       .send("Page.addScriptToEvaluateOnNewDocument", { source: BOOT, worldName: this.world })
+      .then((res) => {
+        const identifier = (res as { identifier?: string } | undefined)?.identifier;
+        if (!identifier) return;
+        if (w.detached) {
+          void cdp
+            .send("Page.removeScriptToEvaluateOnNewDocument", { identifier })
+            .catch(() => undefined);
+          return;
+        }
+        w.scriptIdentifier = identifier;
+      })
       .catch(() => undefined);
     if (this.spec) shownOn.set(page, this);
+  }
+
+  /** Stop tracking `page`. Idempotent; when `cdp` is given, cleans up only if
+   *  it matches the session currently watched for `page`. */
+  unwatch(page: Page, cdp?: CDPSession): void {
+    const w = this.pages.get(page);
+    if (!w || (cdp && w.cdp !== cdp)) return;
+    this.detachWatched(page, w);
+  }
+
+  private detachWatched(page: Page, w: Watched): void {
+    if (w.detached) return;
+    w.detached = true;
+    const cdp = w.cdp as unknown as EventRemover;
+    detachListener(cdp, "Runtime.executionContextCreated", w.onContextCreated);
+    detachListener(cdp, "Runtime.executionContextDestroyed", w.onContextDestroyed);
+    detachListener(cdp, "Runtime.executionContextsCleared", w.onContextsCleared);
+    detachListener(cdp, "Page.frameNavigated", w.onFrameNavigated);
+    detachListener(page as unknown as EventRemover, "close", w.onClose);
+    if (w.scriptIdentifier) {
+      const identifier = w.scriptIdentifier;
+      w.scriptIdentifier = undefined;
+      void w.cdp
+        .send("Page.removeScriptToEvaluateOnNewDocument", { identifier })
+        .catch(() => undefined);
+    }
+    for (const id of [...w.hosts.keys()]) this.forgetHost(w, id);
+    w.contexts.clear();
+    this.pages.delete(page);
+    if (shownOn.get(page) === this) shownOn.delete(page);
   }
 
   /** Draw `spec` on every watched page until the returned `hide` runs. */
@@ -182,10 +271,12 @@ export class HumanControl {
       hide: async () => {
         if (done) return;
         done = true;
+        const idx = this.stack.indexOf(spec);
+        if (idx < 0) return;
+        const wasTop = this.spec === spec;
+        this.stack.splice(idx, 1);
         noteTagHidden(spec.tag);
         this.gaveUp.delete(spec.ticket);
-        const wasTop = this.spec === spec;
-        this.stack.splice(this.stack.indexOf(spec), 1);
         if (!wasTop) return;
         const next = this.spec;
         if (next) this.drawAll(next);
@@ -210,10 +301,12 @@ export class HumanControl {
     if (![...this.pages.values()].some((w) => w.hosts.size > 0)) return false;
     const shown = { ...spec, countdownMs: pending.countdownMs };
     const endsAt = Date.now() + pending.countdownMs;
-    this.countdowns.set(spec.ticket, { veto: () => pending.veto(), endsAt });
+    const entry = { veto: () => pending.veto(), endsAt };
+    this.countdowns.set(spec.ticket, entry);
     this.runAll("countdown", shown);
     void pending.outcome.then(() => {
-      this.countdowns.delete(spec.ticket);
+      if (this.countdowns.get(pending.ticket) !== entry) return;
+      this.countdowns.delete(pending.ticket);
       this.runAll("countdown-end", shown);
     });
     return true;
@@ -250,8 +343,12 @@ export class HumanControl {
    *  calls this when it detaches, so a tab that outlives the session (an
    *  attached one) does not keep a panel. */
   async dispose(): Promise<void> {
+    for (const s of this.stack) noteTagHidden(s.tag);
     this.stack.length = 0;
+    this.gaveUp.clear();
+    this.countdowns.clear();
     await this.hideAll();
+    for (const [page, w] of [...this.pages]) this.detachWatched(page, w);
     this.pages.clear();
   }
 
@@ -285,28 +382,36 @@ export class HumanControl {
 
   /** Draw in one context, then register the host's node identity. */
   private async draw(w: Watched, id: number, spec: HumanControlSpec): Promise<void> {
+    const stillActive = () =>
+      !w.detached && this.spec === spec && !this.gaveUp.has(spec.ticket) && w.contexts.has(id);
+    if (!stillActive()) return;
     const state = await this.call(w, id, "show", spec);
-    if (!state?.shown) return;
+    if (!state?.shown || !stillActive()) return;
     this.replayCountdown(w, id, spec);
     const res = await bounded(
       w.cdp.send("Runtime.callFunctionOn", { functionDeclaration: HOST, executionContextId: id }),
     );
     const objectId = res?.result?.objectId;
     if (!objectId) return;
+    if (!stillActive()) {
+      void w.cdp.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+      return;
+    }
     const desc = await bounded(w.cdp.send("DOM.describeNode", { objectId }));
     void w.cdp.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+    if (!stillActive()) return;
     const node = desc?.node as { backendNodeId?: number; localName?: string } | undefined;
     if (node?.backendNodeId === undefined || node.localName !== spec.tag) return;
     this.forgetHost(w, id);
-    w.hosts.set(id, node.backendNodeId);
+    w.hosts.set(id, { backendNodeId: node.backendNodeId, tag: spec.tag });
     registerShownHost(node.backendNodeId, spec.tag);
   }
 
   private forgetHost(w: Watched, id: number): void {
-    const backendNodeId = w.hosts.get(id);
-    if (backendNodeId === undefined) return;
+    const host = w.hosts.get(id);
+    if (!host) return;
     w.hosts.delete(id);
-    unregisterShownHost(backendNodeId);
+    unregisterShownHost(host.backendNodeId, host.tag);
   }
 
   private async hideAll(): Promise<void> {
@@ -314,7 +419,7 @@ export class HumanControl {
     this.poller = null;
     const calls: Array<Promise<HumanControlState | undefined>> = [];
     for (const [page, w] of this.pages) {
-      shownOn.delete(page);
+      if (shownOn.get(page) === this) shownOn.delete(page);
       for (const id of [...w.hosts.keys()]) this.forgetHost(w, id);
       for (const id of this.topContexts(w)) calls.push(this.call(w, id, "hide"));
     }
@@ -324,18 +429,26 @@ export class HumanControl {
   /** Look for a control that gave up. Its prompt is not drawn again, and the
    *  person is told on stderr to answer from DevTools. */
   private async pollAll(): Promise<void> {
+    if (this.polling) return;
     const spec = this.spec;
     if (!spec || this.gaveUp.has(spec.ticket)) return;
-    for (const w of this.pages.values()) {
-      for (const id of this.topContexts(w)) {
-        const state = await this.call(w, id, "state");
-        if (!state?.gaveUp || this.gaveUp.has(spec.ticket)) continue;
-        this.gaveUp.add(spec.ticket);
-        log.warn(
-          `await_human: the page kept tampering with the in-page control, so it is down for ` +
-            `this prompt. Answer in DevTools: pick the "${this.world}" console context.`,
-        );
+    this.polling = true;
+    try {
+      for (const w of this.pages.values()) {
+        for (const id of this.topContexts(w)) {
+          const state = await this.call(w, id, "state");
+          if (this.spec !== spec) return;
+          if (!state?.gaveUp || this.gaveUp.has(spec.ticket)) continue;
+          if (w.hosts.get(id)?.tag === spec.tag) this.forgetHost(w, id);
+          this.gaveUp.add(spec.ticket);
+          log.warn(
+            `await_human: the page kept tampering with the in-page control, so it is hidden for ` +
+              `this prompt. Answer in DevTools: select "${this.world}" and call __browx with ticket "${spec.ticket}".`,
+          );
+        }
       }
+    } finally {
+      this.polling = false;
     }
   }
 

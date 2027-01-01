@@ -91,3 +91,51 @@ describe("perf_stop global capture budget hold", () => {
     expect(budget.current()).toBe(0);
   });
 });
+
+describe("perf_audit attached-session tracing refusal", () => {
+  it("refuses attached sessions with byob-tracing-unsupported before touching CDP or file-io", async () => {
+    const gateCalls: Array<[string, readonly string[] | undefined]> = [];
+    const handlers: Record<string, (args: Record<string, unknown>) => Promise<ToolResponse>> = {};
+    let cdpCalled = false;
+    const host = {
+      z,
+      register: (
+        name: string,
+        _meta: unknown,
+        fn: (args: Record<string, unknown>) => Promise<ToolResponse>,
+      ) => {
+        handlers[name] = fn;
+      },
+      gateCheck: (tool: string, extra?: readonly string[]) => {
+        gateCalls.push([tool, extra]);
+        return null;
+      },
+      engineGate: () => null,
+      entryFor: async () => ({
+        id: "attached-1",
+        mode: "attached",
+        session: {
+          engine: "chromium",
+          cdp: () => {
+            cdpCalled = true;
+            throw new Error("should not reach cdp");
+          },
+        },
+      }),
+      workspace: { root: ws, sub: (n: string) => join(ws, n), defaultProfile: () => join(ws, "p") },
+    } as unknown as ToolHost;
+
+    registerDeepPerfTools(host);
+    const res = await handlers.perf_audit!({});
+    const parsed = JSON.parse((res.content[0] as { text: string }).text) as {
+      ok: boolean;
+      code: string;
+      session: string;
+    };
+    expect(parsed.ok).toBe(false);
+    expect(parsed.code).toBe("byob-tracing-unsupported");
+    expect(parsed.session).toBe("attached-1");
+    expect(cdpCalled).toBe(false);
+    expect(gateCalls.some(([, extra]) => extra?.includes("file-io"))).toBe(false);
+  });
+});

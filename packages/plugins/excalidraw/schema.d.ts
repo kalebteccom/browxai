@@ -1,8 +1,18 @@
 // Typed SDK overlay for `@browxai/plugin-excalidraw` consumers.
+//
+// Compose this schema into the host's `BrowxaiClientWithPlugins` helper to
+// get autocomplete on every excalidraw.* tool:
+//
+//   import type { ExcalidrawPluginSchema } from "@browxai/plugin-excalidraw/schema";
+//   import type { BrowxaiClientWithPlugins } from "browxai";
+//
+//   const client = (await createBrowxai({...})) as BrowxaiClientWithPlugins<ExcalidrawPluginSchema>;
+//   await client.plugins.excalidraw.get_scene_state({});
 
 /** What an excalidraw tool resolves to: the tool's own result, a parsed JSON object. */
 type ExcalidrawToolResult = Record<string, unknown>;
 
+/** Helper type for parsed `elements` items returned by `get_scene_state`. */
 export interface ExcalidrawElement {
   readonly id: string;
   readonly type: string;
@@ -12,10 +22,11 @@ export interface ExcalidrawElement {
   readonly height: number;
 }
 
+/** Helper type for the parsed `appState` object returned by `get_scene_state`. */
 export interface ExcalidrawAppState {
-  readonly viewBackgroundColor: string;
+  readonly viewBackgroundColor?: string;
   readonly viewModeEnabled: boolean;
-  readonly zoom: { value: number };
+  readonly zoom?: { value: number } | number;
 }
 
 export interface ExcalidrawPluginSchema {
@@ -31,6 +42,7 @@ export interface ExcalidrawPluginSchema {
       y: number;
       width: number;
       height: number;
+      id?: string;
       [key: string]: unknown;
     }): Promise<ExcalidrawToolResult>;
     /** Remove an element by id via `excalidrawAPI.updateScene`. */

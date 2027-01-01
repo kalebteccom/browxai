@@ -4,7 +4,7 @@
 - **Base commit:** `400e0e8a4f40ae95422f84c99da0649565721be3` (Round 1 base: `8b714ac9d322058c3e4ed86bea095b2463b0afd7`)
 - **Branch:** `ci/browxai-30s-round2` (Round 2 on top of Round 1 `feat/ci-7-levels-opt`)
 - **Scope:** Round 2 updates `.woodpecker/{gate,desktop,design-audit,lighthouse,shots}.yml` (plus inspecting `tests.yml`), `.github/workflows/windows-native-tests.yml`, `scripts/ci-affected.mjs`, `scripts/ci-affected.test.mjs`, `test/keystone/shards.json`, `test/architecture/keystone-ci-image.test.ts`, `docs/ai-context/testing/keystone-ci-image.md`, and this audit doc. Round 1 covered all 11 `.woodpecker/*.yml` workflows, all 5 `.github/workflows/*.yml` workflows, `scripts/keystone-shard.mjs`, `vitest.config.ts`, `vitest.keystone.config.ts`, `deploy/Dockerfile`, `deploy/ci/keystone.Dockerfile`, `.github/dependabot.yml`, and test skip/stub/duplicate inventory.
-- **Measurement note (Order 46):** Heavy builds and test suites are not run locally on Mac. No laptop timing is extrapolated to CI. Every before/after wall-time, slot-minute, and billing delta must be measured directly in Woodpecker CI and GitHub Actions after this branch is pushed and merged.
+- **Measurement note:** Heavy builds and test suites are not run locally on laptops. No laptop timing is extrapolated to CI. Every before/after wall-time, slot-minute, and billing delta must be measured directly in Woodpecker CI and GitHub Actions after this branch is pushed and merged.
 
 ## Summary Across All 7 Levels
 

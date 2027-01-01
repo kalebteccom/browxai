@@ -37,6 +37,7 @@ export interface AndroidPinchSessionState {
   staged: boolean;
   stagedSha256: string | null;
   stagedBytes: number;
+  cleanupPending: boolean;
   inFlight: boolean;
   closed: boolean;
   cachedSdk: number | null;
@@ -68,6 +69,7 @@ export function stateFor(device: object): AndroidPinchSessionState {
       staged: false,
       stagedSha256: null,
       stagedBytes: 0,
+      cleanupPending: false,
       inFlight: false,
       closed: false,
       cachedSdk: null,
@@ -88,11 +90,16 @@ export async function removeStagedDirBestEffort(
   io: AndroidDeviceIO,
   serial: string,
 ): Promise<void> {
-  if (!state.staged) return;
-  state.staged = false;
-  state.stagedSha256 = null;
-  state.stagedBytes = 0;
-  await io.text(removePinchDirArgs(state.remoteDir, serial)).catch(() => undefined);
+  if (!state.staged && !state.cleanupPending) return;
+  try {
+    await io.text(removePinchDirArgs(state.remoteDir, serial));
+    state.staged = false;
+    state.stagedSha256 = null;
+    state.stagedBytes = 0;
+    state.cleanupPending = false;
+  } catch {
+    state.cleanupPending = true;
+  }
 }
 
 export function triggerAbort(
@@ -125,11 +132,14 @@ export function triggerAbort(
   return state.abortPromise;
 }
 
-export function assertNotClosed(state: AndroidPinchSessionState): void {
+export function assertNotClosed(
+  state: AndroidPinchSessionState,
+  operation = "gesture_pinch",
+): void {
   if (state.closed) {
     throw new NativeDeviceError(
       "android-pinch-session-closed",
-      "session closed while preparing or running android-app gesture_pinch.",
+      `session closed while preparing or running android-app ${operation}.`,
     );
   }
 }
@@ -139,25 +149,32 @@ export async function ensureDexStaged(
   io: AndroidDeviceIO,
   serial: string,
   dex: VerifiedPinchDex,
+  operation = "gesture_pinch",
 ): Promise<void> {
-  if (state.staged && state.stagedSha256 === dex.sha256 && state.stagedBytes === dex.bytes) {
+  if (
+    state.staged &&
+    !state.cleanupPending &&
+    state.stagedSha256 === dex.sha256 &&
+    state.stagedBytes === dex.bytes
+  ) {
     return;
   }
-  if (state.staged) {
+  if (state.staged || state.cleanupPending) {
     await removeStagedDirBestEffort(state, io, serial);
   }
-  assertNotClosed(state);
+  assertNotClosed(state, operation);
   await io.text(mkdirPinchDirArgs(state.remoteDir, serial));
   // Register staged ONLY after plain mkdir succeeds (RFC 0018 D10).
   state.staged = true;
   try {
-    assertNotClosed(state);
+    assertNotClosed(state, operation);
     await io.text(pushPinchDexArgs(dex.path, state.remoteDex, serial), PUSH_TIMEOUT_MS);
-    assertNotClosed(state);
+    assertNotClosed(state, operation);
     await io.text(chmodPinchDexArgs(state.remoteDex, serial));
-    assertNotClosed(state);
+    assertNotClosed(state, operation);
     state.stagedSha256 = dex.sha256;
     state.stagedBytes = dex.bytes;
+    state.cleanupPending = false;
   } catch (err) {
     await removeStagedDirBestEffort(state, io, serial);
     throw err;
@@ -219,18 +236,19 @@ export async function leaseStagedHelper(
   io: AndroidDeviceIO,
   dex: VerifiedPinchDex,
   busyCode: string,
+  operation = "secret_type",
 ): Promise<StagedHelperLease> {
   const state = stateFor(device);
   state.lastIo = io;
-  assertNotClosed(state);
+  assertNotClosed(state, operation);
   const release = acquireHelperLock(
     state,
     busyCode,
     "another helper call is already running on this android-app session; wait for it to finish.",
   );
   try {
-    await ensureDexStaged(state, io, device.serial, dex);
-    assertNotClosed(state);
+    await ensureDexStaged(state, io, device.serial, dex, operation);
+    assertNotClosed(state, operation);
   } catch (err) {
     release();
     throw err;
@@ -242,11 +260,63 @@ export async function leaseStagedHelper(
     track: (proc) => {
       state.activeProcess = proc;
       state.activeRemotePid = null;
+      let latePid: number | null = null;
+      const getLatePid = (): number | null => latePid;
+      proc.onStdoutLine((line) => {
+        const parsed = parsePinchPidLine(line);
+        if (parsed === null) return;
+        if (latePid === null) latePid = parsed;
+        if (state.activeRemotePid === null) state.activeRemotePid = parsed;
+      });
+      if (state.closed) {
+        if (state.abortPromise) {
+          const priorAbort = state.abortPromise;
+          const stopLate = (async (): Promise<void> => {
+            const pidAtStart = getLatePid();
+            if (pidAtStart !== null) {
+              await Promise.all([
+                proc.stop().catch(() => undefined),
+                stopRemotePinchPid(
+                  (args) => io.text(args),
+                  device.serial,
+                  pidAtStart,
+                  DEFAULT_REMOTE_TERM_GRACE_MS,
+                  defaultSleep,
+                ).catch(() => undefined),
+              ]);
+              return;
+            }
+            await proc.stop().catch(() => undefined);
+            const pidAfter = getLatePid();
+            if (pidAfter !== null) {
+              await stopRemotePinchPid(
+                (args) => io.text(args),
+                device.serial,
+                pidAfter,
+                DEFAULT_REMOTE_TERM_GRACE_MS,
+                defaultSleep,
+              ).catch(() => undefined);
+            }
+          })();
+          state.abortPromise = Promise.all([priorAbort.catch(() => undefined), stopLate]).then(
+            () => undefined,
+          );
+          return;
+        }
+        void triggerAbort(
+          state,
+          io,
+          device.serial,
+          {
+            code: "android-pinch-session-closed",
+            message: `session closed while starting ${operation}.`,
+          },
+          { graceMs: DEFAULT_REMOTE_TERM_GRACE_MS, sleep: defaultSleep },
+        ).catch(() => undefined);
+        return;
+      }
       state.abortReason = null;
       state.abortPromise = null;
-      proc.onStdoutLine((line) => {
-        if (state.activeRemotePid === null) state.activeRemotePid = parsePinchPidLine(line);
-      });
     },
     untrack: () => {
       state.activeProcess = null;
@@ -302,7 +372,11 @@ export async function disposeAndroidPinchSession(
     await state.inFlightDone.catch(() => undefined);
   }
 
-  if (state.staged && io) {
+  if (state.abortPromise) {
+    await state.abortPromise.catch(() => undefined);
+  }
+
+  if ((state.staged || state.cleanupPending) && io) {
     await removeStagedDirBestEffort(state, io, device.serial).catch(() => undefined);
   }
 }

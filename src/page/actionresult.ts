@@ -231,7 +231,7 @@ interface ShapeInput {
   frameNavigatedMain: boolean;
   pre: PageState;
   post: PageState;
-  tabsBefore: Set<string>;
+  tabsBefore: Set<object>;
   network: WindowNetwork;
   policy: ReturnType<typeof capturePolicy>;
   challenge: ChallengeBlock | undefined;
@@ -470,7 +470,9 @@ function computeSnapshotDelta(args: {
   }
   const scopeRefs: string[] = [];
   if (args.descriptor.ref) scopeRefs.push(args.descriptor.ref);
-  for (const r of args.structure.appeared) scopeRefs.push(r.ref);
+  for (const r of args.structure.appeared) {
+    if (!scopeRefs.includes(r.ref)) scopeRefs.push(r.ref);
+  }
   return buildSnapshotDelta(effectiveMode, args.post.tree, args.maxTokens, args.warnings, {
     refs: scopeRefs,
     maskText: args.maskText,

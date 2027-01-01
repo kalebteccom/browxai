@@ -26,7 +26,12 @@ import {
   setupRecordPath,
   writeSetupRecord,
 } from "./setup-record-file.js";
-import { SETUP_RECORD_MAX_BYTES } from "./setup-record-schema.js";
+import {
+  SETUP_RECORD_MAX_BYTES,
+  checkSetupRecord,
+  type SetupRecord,
+} from "./setup-record-schema.js";
+import { draftChoices, mergeSetupRecord, setupStepState } from "./setup-record-merge.js";
 
 const posix = process.platform !== "win32";
 const AT = "2026-12-06T10:00:00Z";
@@ -449,5 +454,124 @@ describe("directoryChainIsTrusted", () => {
     expect(attempts).toBe(2);
     expect(sleepSync).toHaveBeenCalledOnce();
     expect(readSetupRecord(file).state).toBe("ok");
+  });
+
+  it("reports untrusted-directory when a parent is a file or symlink loop", () => {
+    const fileParent = join(tmp, "not-a-dir");
+    writeFileSync(fileParent, "x");
+    expect(readSetupRecord(join(fileParent, "browxai", "setup-record.json"))).toMatchObject({
+      state: "ignored",
+      reason: "untrusted-directory",
+    });
+    if (posix) {
+      const loopA = join(tmp, "loop-a");
+      const loopB = join(tmp, "loop-b");
+      symlinkSync(loopB, loopA);
+      symlinkSync(loopA, loopB);
+      expect(readSetupRecord(join(loopA, "setup-record.json"))).toMatchObject({
+        state: "ignored",
+        reason: "untrusted-directory",
+      });
+    }
+  });
+
+  it.runIf(posix)(
+    "does not create a directory inside a world-writable parent or dangling symlink",
+    () => {
+      const open = join(tmp, "open-parent");
+      mkdirSync(open, { mode: 0o700 });
+      chmodSync(open, 0o777);
+      const insideOpen = join(open, "browxai");
+      expect(
+        refusal(() =>
+          writeSetupRecord(join(insideOpen, "setup-record.json"), { by: "cli", at: AT }),
+        ).reason,
+      ).toBe("untrusted-directory");
+      expect(() => lstatSync(insideOpen)).toThrow();
+      chmodSync(open, 0o700);
+
+      const dangling = join(tmp, "dangling");
+      symlinkSync(join(tmp, "nonexistent-target"), dangling);
+      expect(
+        refusal(() =>
+          writeSetupRecord(join(dangling, "browxai", "setup-record.json"), { by: "cli", at: AT }),
+        ).reason,
+      ).toBe("untrusted-directory");
+
+      const safeTarget = join(tmp, "safe-target");
+      mkdirSync(safeTarget, { mode: 0o700 });
+      chmodSync(open, 0o777);
+      const linkInOpen = join(open, "link-to-safe");
+      symlinkSync(safeTarget, linkInOpen);
+      const underLink = join(safeTarget, "browxai");
+      expect(
+        refusal(() =>
+          writeSetupRecord(join(linkInOpen, "browxai", "setup-record.json"), { by: "cli", at: AT }),
+        ).reason,
+      ).toBe("untrusted-directory");
+      expect(() => lstatSync(underLink)).toThrow();
+      chmodSync(open, 0o700);
+    },
+  );
+
+  it("enforces the 64 KB cap in decodeSetupRecord and escapes regex chars in backup names", () => {
+    const big = Buffer.alloc(SETUP_RECORD_MAX_BYTES + 1, 0x20);
+    expect(decodeSetupRecord({ bytes: big, mode: 0o600 })).toMatchObject({
+      state: "ignored",
+      reason: "too-large",
+    });
+    const names = [
+      "a+(b).json.browxai-bak-20261201-000000",
+      "a+(b).json.browxai-bak-20261202-000000",
+      "a+(b).json.browxai-bak-20261203-000000",
+      "a+(b).json.browxai-bak-20261204-000000",
+      "aaab.json.browxai-bak-20261200-000000",
+    ];
+    expect(setupBackupsToPrune(names, "a+(b).json")).toEqual([
+      "a+(b).json.browxai-bak-20261201-000000",
+    ]);
+  });
+
+  it("rejects non-plain objects, clones selectedClients, and guards prototype lookups", () => {
+    const inherited = Object.create({ version: 2 });
+    expect(checkSetupRecord(inherited)).toMatchObject({ ok: false, reason: "invalid" });
+    const clients = ["cursor"];
+    const checked = checkSetupRecord({
+      version: 1,
+      drafts: { cli: { step: "clients", selectedClients: clients } },
+    });
+    expect(checked.ok).toBe(true);
+    clients.push("claude-code");
+    if (checked.ok) {
+      expect(checked.record.drafts?.cli?.selectedClients).toEqual(["cursor"]);
+    }
+    const base: SetupRecord = { version: 1 };
+    const merged = mergeSetupRecord(base, {
+      by: "cli",
+      at: AT,
+      consent: { defaultsVersion: 1, desktopApps: true, extra: "leak" } as never,
+      skip: ["__proto__" as never, "constructor" as never],
+    });
+    expect(merged.consent).toEqual({ defaultsVersion: 1, desktopApps: true, by: "cli", at: AT });
+    expect(({} as Record<string, unknown>).at).toBeUndefined();
+    expect(checkSetupRecord(merged)).toMatchObject({ ok: false, reason: "invalid" });
+    expect(setupStepState("toString" as never, { record: base, defaultsVersion: 1 })).toEqual({
+      done: false,
+      skipped: false,
+    });
+    expect(draftChoices(base, "constructor" as never, 1)).toBeUndefined();
+  });
+
+  it("passes opts.platform when decoding an existing record before merge", () => {
+    plant(JSON.stringify({ version: 1, language: { value: "es", by: "app", at: AT } }), 0o666);
+    const written = writeSetupRecord(file, { by: "cli", at: LATER, deviceKind: "server" }, NOW, {
+      platform: "win32",
+    });
+    expect(written).toEqual({
+      version: 1,
+      deviceKind: { value: "server", by: "cli", at: LATER },
+      language: { value: "es", by: "app", at: AT },
+    });
+    expect(backups()).toEqual([]);
   });
 });

@@ -57,6 +57,13 @@ export interface RuntimeHostHooks {
    * `undefined` for core tools or unknown names.
    */
   ownerOf(toolName: string): string | undefined;
+
+  /**
+   * Optional rollback hook invoked when a plugin fails partway through
+   * committing its staged tools, so previously committed tools from the
+   * same plugin are removed from the host.
+   */
+  unregisterTool?(toolName: string): void;
 }
 
 export interface RuntimeStartOptions {
@@ -70,6 +77,8 @@ export interface RuntimeStartOptions {
    *  (`set_config({plugins})`). Unioned with the `plugins.json`
    *  declaration. */
   readonly extraDeclared?: ReadonlyArray<string>;
+  /** Optional timeout (ms) for a plugin's `register(api)` call. Defaults to 15000. */
+  readonly registerTimeoutMs?: number;
 }
 
 export interface RuntimeStartResult {

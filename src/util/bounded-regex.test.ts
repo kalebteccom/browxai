@@ -25,4 +25,16 @@ describe("testBounded", () => {
     );
     expect(r).toMatchObject({ ok: false, actual: expect.stringContaining("was stopped") });
   });
+
+  it("does not mutate caller's RegExp.lastIndex for /g and /y flags", () => {
+    const globalRe = /foo/g;
+    globalRe.lastIndex = 4;
+    expect(testBounded(globalRe, "foo bar foo")).toBe(true);
+    expect(globalRe.lastIndex).toBe(4);
+
+    const stickyRe = /bar/y;
+    stickyRe.lastIndex = 4;
+    expect(testBounded(stickyRe, "foo bar")).toBe(true);
+    expect(stickyRe.lastIndex).toBe(4);
+  });
 });

@@ -35,16 +35,39 @@ registerPanel({
 
       const url = document.createElement("span");
       url.className = "response-url";
-      url.textContent = typeof response.url === "string" ? response.url : "(no url)";
+      const urlLabel = typeof response.url === "string" ? response.url : "(no url)";
+      url.textContent = urlLabel;
+      url.title = urlLabel;
 
       row.append(time, status, url);
       root.append(row);
       return row;
     });
 
-    // Called with the playhead on every seek: dim the rows already played.
+    root.addEventListener("keydown", (ev) => {
+      const idx = rows.indexOf(ev.target);
+      if (idx < 0) return;
+      let next = -1;
+      if (ev.key === "ArrowUp") next = Math.max(0, idx - 1);
+      else if (ev.key === "ArrowDown") next = Math.min(rows.length - 1, idx + 1);
+      else if (ev.key === "Home") next = 0;
+      else if (ev.key === "End") next = rows.length - 1;
+      if (next < 0) return;
+      ev.preventDefault();
+      rows[next].focus();
+    });
+
+    // Called with the playhead on every seek: dim the rows already played and
+    // mark the latest one reached.
     api.onSeek((t) => {
-      for (const row of rows) row.toggleAttribute("data-past", Number(row.dataset.t) <= t);
+      let latest = null;
+      for (const row of rows) {
+        const past = Number(row.dataset.t) <= t;
+        row.toggleAttribute("data-past", past);
+        row.removeAttribute("aria-current");
+        if (past) latest = row;
+      }
+      if (latest) latest.setAttribute("aria-current", "true");
     });
   },
 });

@@ -38,6 +38,7 @@
 
 import { SESSION_ARG } from "./schemas.js";
 import { AndroidEmulatorAdapter } from "../engine/adapters/android-app/emulator.js";
+import { NativeDeviceError } from "../engine/adapters/android-app/device-error.js";
 import { listSimulators } from "../engine/adapters/ios/simulator.js";
 import { listIosDevices } from "../engine/adapters/ios/device-discovery.js";
 import { errorResult as failure, jsonResult as json } from "./json-result.js";
@@ -67,7 +68,7 @@ export function resolveAppBundlePath(workspaceRoot: string, apkPath: string): st
         "Copy the .apk or .app into the workspace and pass its workspace-relative path.",
     );
   };
-  if (apkPath.length === 0 || apkPath.startsWith("-")) return refuse();
+  if (apkPath.length === 0 || apkPath.startsWith("-") || apkPath.includes("\0")) return refuse();
   try {
     return resolveWorkspaceReadPath(workspaceRoot, apkPath, "app_install");
   } catch {
@@ -104,7 +105,12 @@ export function registerNativeDeviceTools(
       try {
         const adapter = emulator();
         const [android, avds, simulators, ios] = await Promise.all([
-          adapter.listDevices(process.env),
+          adapter.listDevices(process.env).catch((err: unknown) => {
+            if (err instanceof NativeDeviceError && err.code === "adb-missing") {
+              return { devices: [], androidDevicesNotAllowed: 0 };
+            }
+            throw err;
+          }),
           // A missing `emulator` binary is not a failure of `device_list`: a
           // machine with running emulators and no `emulator` CLI on PATH still
           // has emulators worth listing.

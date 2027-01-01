@@ -45,9 +45,11 @@ import {
   NO_HUMAN_CHANNEL,
   cancelledError,
   detachBridgeChannels,
-  operatorSignal,
+  dropWiredCdp,
+  normalizeTimeoutMs,
   parseBridgePayload,
   promptKind,
+  runOperatorAsk,
   wireBridgePage,
   type AwaitSignalOptions,
   type BrowxBridgeOptions,
@@ -77,6 +79,8 @@ export {
 export class BrowxBridge {
   private waiters: Waiter[] = [];
   private channels = new Map<Page, PageChannel>();
+  private wiring = new Set<Page>();
+  private closeListeners = new Map<Page, () => void>();
   private detached = false;
   /** Takes the new-page listener off the context, which outlives an attached session. */
   private offPages: () => void = () => undefined;
@@ -145,23 +149,29 @@ export class BrowxBridge {
    * page in it is wired.
    */
   async attach(context: BrowserContext, opts: { root?: Page } = {}): Promise<void> {
+    if (this.detached) return;
     const { root } = opts;
     const warnStub = (): void => log.warn("browx-bridge: timed out injecting stub; skipping");
     await context.addInitScript({ content: BROWX_PAGE_STUB });
+    if (this.detached) return;
     for (const page of root ? [root] : context.pages()) {
+      if (this.detached) return;
       await boundPageCall(page.evaluate(BROWX_PAGE_STUB), "browx-bridge-page-stub", warnStub);
       await this.wirePage(page);
     }
     const onPage = (page: Page): void => {
       void (async () => {
+        if (this.detached) return;
         if (root) {
           const opener = await page.opener().catch(() => null);
-          if (!opener || !this.channels.has(opener)) return;
+          if (this.detached || !opener || !this.channels.has(opener)) return;
         }
         await boundPageCall(page.evaluate(BROWX_PAGE_STUB), "browx-bridge-page-stub", warnStub);
         await this.wirePage(page);
       })();
     };
+    if (this.detached) return;
+    this.offPages();
     context.on("page", onPage);
     this.offPages = () => void context.off("page", onPage);
   }
@@ -169,19 +179,34 @@ export class BrowxBridge {
   /** Install the isolated-world channel on one page. Leaves the page without a
    *  channel when the engine has no CDP. */
   private async wirePage(page: Page): Promise<void> {
-    if (this.detached || this.channels.has(page)) return;
-    const channel = await wireBridgePage(page, {
-      world: this.world,
-      binding: this.binding,
-      isDetached: () => this.detached,
-      watchControl: (p, cdp) => this.control.watch(p, cdp),
-      onPayload: (payload, p) => this.onPayload(payload, p),
-    });
-    if (!channel) return;
-    this.channels.set(page, channel);
-    page.on("close", () => {
-      this.channels.delete(page);
-    });
+    if (this.detached || this.channels.has(page) || this.wiring.has(page)) return;
+    this.wiring.add(page);
+    try {
+      const unwatchControl = (p: Page, cdp: PageChannel["cdp"]): void =>
+        this.control.unwatch(p, cdp);
+      const channel = await wireBridgePage(page, {
+        world: this.world,
+        binding: this.binding,
+        isDetached: () => this.detached,
+        watchControl: (p, cdp) => this.control.watch(p, cdp),
+        unwatchControl,
+        onPayload: (payload, p) => this.onPayload(payload, p),
+      });
+      if (!channel) return;
+      if (this.detached || page.isClosed?.()) {
+        await dropWiredCdp(page, channel.cdp, unwatchControl);
+        return;
+      }
+      this.channels.set(page, channel);
+      const onClose = (): void => {
+        this.channels.delete(page);
+        this.closeListeners.delete(page);
+      };
+      page.on("close", onClose);
+      this.closeListeners.set(page, () => void page.off?.("close", onClose));
+    } finally {
+      this.wiring.delete(page);
+    }
   }
 
   private onPayload(payload: string, page: Page): void {
@@ -203,6 +228,8 @@ export class BrowxBridge {
   async detach(): Promise<void> {
     this.detached = true;
     this.offPages();
+    for (const off of this.closeListeners.values()) off();
+    this.closeListeners.clear();
     this.operatorAbort.abort();
     await teardownCall(this.control.dispose());
     for (const w of this.waiters.splice(0)) {
@@ -282,11 +309,12 @@ export class BrowxBridge {
           reject(err);
         },
       };
-      if (timeoutMs > 0) {
+      const boundedMs = normalizeTimeoutMs(timeoutMs);
+      if (boundedMs > 0) {
         w.timeout = setTimeout(() => {
           this.dropWaiter(w);
-          w.reject(new Error(`awaitHuman timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
+          w.reject(new Error(`awaitHuman timed out after ${boundedMs}ms`));
+        }, boundedMs);
       }
       signal?.addEventListener("abort", onCancel, { once: true });
       this.waiters.push(w);
@@ -334,59 +362,33 @@ export class BrowxBridge {
     return this.desk.onPending(listener);
   }
 
-  private async awaitOperator(
+  private awaitOperator(
     channel: OperatorChannel,
     timeoutMs: number,
     prompt: OperatorPrompt | undefined,
     cancel?: AbortSignal,
     ticket?: string,
   ): Promise<BrowxSignal> {
-    if (this.detached) throw new Error("bridge detached");
+    if (this.detached) return Promise.reject(new Error("bridge detached"));
     if (!prompt) {
-      throw new Error(
-        "operator-channel: this prompt has no operator form, so it is refused while the channel is on",
+      return Promise.reject(
+        new Error(
+          "operator-channel: this prompt has no operator form, so it is refused while the channel is on",
+        ),
       );
     }
-    if (cancel?.aborted) throw cancelledError();
-    // Either signal withdraws the request: the daemon gets `resolved` `aborted`
-    // and the app brings its alert down.
-    const withdraw = cancel
-      ? AbortSignal.any([this.operatorAbort.signal, cancel])
-      : this.operatorAbort.signal;
-    // Detection withdraws it with `resolved` `detected` instead.
-    const detect = new AbortController();
-    const hit: { detected?: HumanDetection } = {};
-    const handle = ticket
-      ? this.desk.register(ticket, promptKind(prompt), (d) => {
-          hit.detected = d;
-          detect.abort();
-        })
-      : null;
-    const ask = channel.ask(
-      {
-        session: this.sessionId,
-        timeoutMs: timeoutMs > 0 ? timeoutMs : 300_000,
-        mask: this.mask,
-        prompt,
-      },
-      withdraw,
-      detect.signal,
-    );
-    const answer = await ask
-      .catch((e: unknown) => {
-        if (hit.detected) return null;
-        if (cancel?.aborted && !this.operatorAbort.signal.aborted) throw cancelledError();
-        throw e;
-      })
-      .finally(() => handle?.end());
-    if (answer === null) {
-      // Only an acknowledge wait can get here: the desk refuses every other kind.
-      return { name: "proceed", data: null, ts: Date.now(), detected: hit.detected! };
-    }
-    if (answer.decision === "abort") {
-      throw new Error("operator-aborted: the operator aborted the request");
-    }
-    return operatorSignal(prompt, answer, Date.now());
+    if (cancel?.aborted) return Promise.reject(cancelledError());
+    return runOperatorAsk({
+      channel,
+      sessionId: this.sessionId,
+      timeoutMs,
+      mask: this.mask,
+      prompt,
+      operatorAbort: this.operatorAbort.signal,
+      cancel,
+      registerDetect: (onDetected) =>
+        ticket ? this.desk.register(ticket, promptKind(prompt), onDetected) : null,
+    });
   }
 
   private onSignal(sig: BrowxSignal): void {
@@ -394,7 +396,14 @@ export class BrowxBridge {
       name: sig.name,
       url: sig.url === undefined ? undefined : redactUrlForLog(sig.url),
     });
-    if (sig.name === "abort" && this.abortWaiter(sig)) return;
+    if (sig.name === "abort") {
+      if (!this.abortWaiter(sig)) {
+        log.warn("browx-bridge: dropped an abort that matches no abortable prompt", {
+          ticket: sig.ticket ?? null,
+        });
+      }
+      return;
+    }
     // Not yet answers nothing, and only the control's own click counts.
     if (sig.name === "veto") {
       if (sig.via === "control" && sig.ticket) this.control.veto(sig.ticket);

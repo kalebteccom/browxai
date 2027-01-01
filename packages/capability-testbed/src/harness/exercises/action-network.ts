@@ -410,23 +410,31 @@ const start_har = exercise(async (ctx) => {
     "start_har",
   );
   requireOk(started, "start_har");
-  const path = stringAt(started, "path");
-  if (!path || !isWorkspacePath(ctx.workspace, path)) {
-    return fail("start_har did not reserve a workspace-rooted HAR path", started);
-  }
+  let stopCalled = false;
+  try {
+    const path = stringAt(started, "path");
+    if (!path || !isWorkspacePath(ctx.workspace, path)) {
+      return fail("start_har did not reserve a workspace-rooted HAR path", started);
+    }
 
-  await clickJson(ctx);
-  await verifyText(ctx, NETWORK.netOut, "json-payload");
-  const stopped = payloadRecord(await ctx.call("stop_har"), "stop_har");
-  requireOk(stopped, "stop_har");
-  if (booleanAt(stopped, "wasActive") === true && stringAt(stopped, "path") === path) {
-    return pass("start_har armed recording for a real /api/json request", {
-      started,
-      stopped,
-      network: await networkRead(ctx),
-    });
+    await clickJson(ctx);
+    await verifyText(ctx, NETWORK.netOut, "json-payload");
+    stopCalled = true;
+    const stopped = payloadRecord(await ctx.call("stop_har"), "stop_har");
+    requireOk(stopped, "stop_har");
+    if (booleanAt(stopped, "wasActive") === true && stringAt(stopped, "path") === path) {
+      return pass("start_har armed recording for a real /api/json request", {
+        started,
+        stopped,
+        network: await networkRead(ctx),
+      });
+    }
+    return fail("start_har did not leave an active recorder for stop_har", { started, stopped });
+  } finally {
+    if (!stopCalled) {
+      await ctx.call("stop_har").catch(() => undefined);
+    }
   }
-  return fail("start_har did not leave an active recorder for stop_har", { started, stopped });
 });
 
 const stop_har = exercise(async (ctx) => {
@@ -437,11 +445,19 @@ const stop_har = exercise(async (ctx) => {
     "start_har",
   );
   requireOk(started, "start_har");
-  await clickJson(ctx);
-  await verifyText(ctx, NETWORK.netOut, "json-payload");
-
-  const stopped = payloadRecord(await ctx.call("stop_har"), "stop_har");
-  requireOk(stopped, "stop_har");
+  let stopCalled = false;
+  let stopped: JsonRecord;
+  try {
+    await clickJson(ctx);
+    await verifyText(ctx, NETWORK.netOut, "json-payload");
+    stopCalled = true;
+    stopped = payloadRecord(await ctx.call("stop_har"), "stop_har");
+    requireOk(stopped, "stop_har");
+  } finally {
+    if (!stopCalled) {
+      await ctx.call("stop_har").catch(() => undefined);
+    }
+  }
   const path = stringAt(stopped, "path");
   if (!path || !isWorkspacePath(ctx.workspace, path) || booleanAt(stopped, "wasActive") !== true) {
     return fail("stop_har did not report an active workspace-rooted HAR target", { started, stopped });

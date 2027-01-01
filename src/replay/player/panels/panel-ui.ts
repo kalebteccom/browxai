@@ -71,8 +71,10 @@ export function matchesText(needle: string, values: readonly unknown[]): boolean
  *  changing what it is: the redaction marking still comes off `value`. */
 export function cell(value: unknown, className = "", text = displayText(value)): HTMLElement {
   const node = el("span", `pcell ${className}`.trim(), text);
-  if (isRedacted(value)) node.dataset.redacted = value.reason;
-  else if (typeof value === "string" && value.length > MAX_CELL_CHARS) node.title = value;
+  if (isRedacted(value)) {
+    const reason: unknown = value.reason;
+    node.dataset.redacted = typeof reason === "string" ? reason : "";
+  } else if (typeof value === "string" && value.length > MAX_CELL_CHARS) node.title = value;
   return node;
 }
 
@@ -82,12 +84,16 @@ export function row(t: number, className: string, cells: readonly HTMLElement[])
   const node = el("button", `prow ${className}`.trim());
   (node as HTMLButtonElement).type = "button";
   node.dataset.t = String(Math.round(t));
-  node.append(...cells);
+  cells.forEach((item, i) => {
+    if (i > 0) node.append(el("span", "sr-only", ", "));
+    node.append(item);
+  });
   return node;
 }
 
 export function headRow(className: string, labels: readonly string[]): HTMLElement {
   const node = el("div", `prow prow-head ${className}`.trim());
+  node.setAttribute("aria-hidden", "true");
   node.append(...labels.map((label) => el("span", "pcell", label)));
   return node;
 }

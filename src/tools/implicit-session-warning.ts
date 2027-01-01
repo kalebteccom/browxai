@@ -47,7 +47,7 @@ export function attachToolWarning(res: ToolResponse, warning: string): ToolRespo
   if (existing.includes(warning)) return res;
   const warnings = [...existing, warning];
   let next: Record<string, unknown>;
-  if ("tokensEstimate" in obj) {
+  if (Object.hasOwn(obj, "tokensEstimate")) {
     const { tokensEstimate, ...rest } = obj;
     next = { ...rest, warnings, tokensEstimate };
   } else {

@@ -50,6 +50,22 @@ pub(crate) fn is_timeout(err: &zbus::Error) -> bool {
     matches!(err, zbus::Error::InputOutput(io) if io.kind() == ErrorKind::TimedOut)
 }
 
+/// Whether `err` indicates a fatal D-Bus transport loss (closed or broken connection).
+pub(crate) fn is_transport_closed(err: &zbus::Error) -> bool {
+    matches!(
+        err,
+        zbus::Error::InputOutput(io)
+            if matches!(
+                io.kind(),
+                ErrorKind::BrokenPipe
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::UnexpectedEof
+                    | ErrorKind::NotConnected
+            )
+    )
+}
+
 /// Await `future`, failing with an [`is_timeout`] error once `limit` has passed.
 async fn within<T>(
     limit: Duration,
@@ -151,12 +167,16 @@ impl MessageIterator {
         ))
         .map(Self)
     }
-}
 
-impl Iterator for MessageIterator {
-    type Item = zbus::Result<Message>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        zbus::block_on(poll_fn(|cx| Pin::new(&mut self.0).poll_next(cx)))
+    /// Wait for the next queued message, failing with an [`is_timeout`] error once
+    /// `limit` has passed. Returning `Ok(None)` means the connection closed.
+    pub(crate) fn next_within(&mut self, limit: Duration) -> zbus::Result<Option<Message>> {
+        zbus::block_on(within(limit, async {
+            match poll_fn(|cx| Pin::new(&mut self.0).poll_next(cx)).await {
+                Some(Ok(msg)) => Ok(Some(msg)),
+                Some(Err(err)) => Err(err),
+                None => Ok(None),
+            }
+        }))
     }
 }

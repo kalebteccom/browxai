@@ -24,6 +24,6 @@
         </ScrollViewer>
         <TextBlock x:Name="OwnerAuthNoticeText" Grid.Row="2" Visibility="Collapsed" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
         <TextBlock x:Name="RestartNoticeText" Grid.Row="3" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-        <TextBlock x:Name="StatusText" Grid.Row="4" MinHeight="20" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource BrowxaiStatusStoppedBrush}" TextWrapping="Wrap" />
+        <TextBlock x:Name="StatusText" Grid.Row="4" MinHeight="20" AutomationProperties.LiveSetting="Polite" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource BrowxaiStatusStoppedBrush}" TextWrapping="Wrap" />
     </Grid>
 </ContentDialog>

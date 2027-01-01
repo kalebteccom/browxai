@@ -9,11 +9,24 @@ import { parseFileSpec } from "./file-spec.js";
 const pmCalls = vi.hoisted(() => [] as Array<{ op: string; target: string | undefined }>);
 
 // The install path shells out to pnpm/npm; the stub records what the CLI hands
-// it and reports success, so the plugins.json write is what gets checked.
+// it, materializes the installed package under node_modules like a real PM,
+// and reports success, so the plugins.json + lock writes are what get checked.
 vi.mock("./pm-runner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./pm-runner.js")>()),
-  runPm: (_paths: unknown, op: string, target?: string) => {
+  runPm: (paths: { nodeModulesDir: string }, op: string, target?: string) => {
     pmCalls.push({ op, target });
+    if (op === "add" && target?.startsWith("file:")) {
+      const srcDir = target.slice("file:".length);
+      const srcPkg = JSON.parse(readFileSync(join(srcDir, "package.json"), "utf8")) as {
+        name?: string;
+        version?: string;
+      };
+      if (srcPkg.name) {
+        const dest = join(paths.nodeModulesDir, srcPkg.name);
+        mkdirSync(dest, { recursive: true });
+        writeFileSync(join(dest, "package.json"), JSON.stringify(srcPkg));
+      }
+    }
     return Promise.resolve(0);
   },
 }));
@@ -32,7 +45,7 @@ beforeEach(() => {
     JSON.stringify({ name: "@browxai/plugin-figma", version: "1.2.3" }),
   );
   workspaceRoot = join(root, "workspace");
-  mkdirSync(workspaceRoot);
+  mkdirSync(workspaceRoot, { mode: 0o700 });
   originalWorkspace = process.env.BROWX_WORKSPACE;
   process.env.BROWX_WORKSPACE = workspaceRoot;
   pmCalls.length = 0;
@@ -88,6 +101,20 @@ describe("parseFileSpec", () => {
       ok: false,
       error: expect.stringContaining('no "name"') as unknown,
     });
+  });
+
+  it("rejects invalid, leading-dash, and non-object package.json names (SC-07)", () => {
+    for (const [label, body] of [
+      ["traversal", JSON.stringify({ name: "../../evil" })],
+      ["dash", JSON.stringify({ name: "-bad" })],
+      ["uppercase", JSON.stringify({ name: "BadName" })],
+      ["array", "[]"],
+    ] as const) {
+      const dir = join(root, `invalid-${label}`);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "package.json"), body);
+      expect(parseFileSpec(`file:${dir}`, root), label).toMatchObject({ ok: false });
+    }
   });
 });
 

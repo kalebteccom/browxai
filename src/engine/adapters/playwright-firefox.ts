@@ -25,10 +25,16 @@
 import type { BrowserContextOptions, LaunchOptions } from "playwright-core";
 import { resolveBrowserType } from "../select.js";
 import { capabilitiesFor } from "../capabilities.js";
-import { withInstallHint, withNoDisplayHint } from "../../util/missing-browser-hint.js";
+import { log } from "../../util/logging.js";
+import { withInstallHint } from "../../util/missing-browser-hint.js";
 import type { EngineCapabilities, EngineKind, EngineLaunchHandles } from "../types.js";
-import { orClose } from "../../util/or-close.js";
-import { freshPersistentPage, settlePage } from "./fresh-page.js";
+import {
+  awaitWithAbortCleanup,
+  openEphemeralHandles,
+  openPersistentHandles,
+  throwIfAborted,
+  withDiagnosticHints,
+} from "./playwright-launch-helpers.js";
 
 /** Persistent (managed) launch spec — the subset the managed factory passes to
  *  `launchPersistentContext`. Same shape as the chromium adapter's so the
@@ -62,6 +68,11 @@ export function firefoxChannelFromEnv(env: NodeJS.ProcessEnv = process.env): str
         "Unset it for the default bundled-Juggler lane.",
     );
   }
+  log.warn(
+    `engine.firefox: BROWX_FIREFOX_CHANNEL=${MOZ_FIREFOX_CHANNEL} is experimental and currently ` +
+      "has known WebDriver BiDi gaps (such as `network.addDataCollector: unknown command`). " +
+      "Unset BROWX_FIREFOX_CHANNEL for the default bundled-Juggler lane.",
+  );
   return MOZ_FIREFOX_CHANNEL;
 }
 
@@ -82,62 +93,76 @@ export class PlaywrightFirefoxAdapter {
 
   /** Persistent-profile launch — wraps `launchPersistentContext`. No eager CDP
    *  session (Firefox has none). Mirrors the chromium adapter's shape. */
-  async launchPersistent(spec: FirefoxPersistentLaunchSpec): Promise<EngineLaunchHandles> {
+  async launchPersistent(
+    spec: FirefoxPersistentLaunchSpec,
+    signal?: AbortSignal,
+  ): Promise<EngineLaunchHandles> {
+    throwIfAborted(signal);
     const browserType = resolveBrowserType(this.engine);
     const options = this.withChannel(spec.options);
-    const context = await browserType
-      .launchPersistentContext(spec.profileDir, options)
-      .catch((err: unknown) => {
-        throw withNoDisplayHint(this.hint(err), options?.headless);
-      });
-    return orClose(context, async () => {
-      const page = await freshPersistentPage(context, this.engine);
-      await settlePage(page);
-      return { context, page };
-    });
+    const context = await awaitWithAbortCleanup(
+      browserType.launchPersistentContext(spec.profileDir, options).catch((err: unknown) => {
+        throw withDiagnosticHints(this.hint(err), options?.headless, "firefox");
+      }),
+      signal,
+    );
+    return openPersistentHandles(context, this.engine, signal);
   }
 
   /** Ephemeral launch — wraps `launch` + `newContext`. No eager CDP session. */
-  async launchEphemeral(spec: FirefoxEphemeralLaunchSpec): Promise<EngineLaunchHandles> {
+  async launchEphemeral(
+    spec: FirefoxEphemeralLaunchSpec,
+    signal?: AbortSignal,
+  ): Promise<EngineLaunchHandles> {
+    throwIfAborted(signal);
     const browserType = resolveBrowserType(this.engine);
-    const browser = await browserType
-      .launch(this.withChannel(spec.launchOptions))
-      .catch((err: unknown) => {
-        throw withNoDisplayHint(this.hint(err), spec.launchOptions.headless);
-      });
-    return orClose(browser, async () => {
-      const context = await browser.newContext(spec.contextOptions);
-      const page = await context.newPage();
-      await settlePage(page);
-      return { browser, context, page };
-    });
+    const launchOptions = this.withChannel(spec.launchOptions);
+    const browser = await awaitWithAbortCleanup(
+      browserType.launch(launchOptions).catch((err: unknown) => {
+        throw withDiagnosticHints(this.hint(err), launchOptions?.headless, "firefox");
+      }),
+      signal,
+    );
+    return openEphemeralHandles(browser, spec.contextOptions, signal);
   }
 
-  /** BYOB attach. The Firefox attach model is a glass-box LAUNCH of
-   *  the user's real profile with `--remote-debugging-port`, NOT a CDP-attach —
-   *  and Playwright has no public `connectOverBiDi` for a user's running
-   *  Firefox. Until a BiDi attach client exists this rejects with a structured,
-   *  explanatory error rather than silently failing (the doctrine's
+  /** BYOB attach. browxai does not support Firefox BYOB attach or glass-box
+   *  profile launch today: Firefox removed CDP in v141 and Playwright has no
+   *  public `connectOverBiDi` for a user's running Firefox. Rejects with a
+   *  structured, explanatory error rather than silently failing (the doctrine's
    *  no-silent-no-op rule). The `BROWX_ATTACH_BIDI` name is reserved for it.
    *  Promise-returning (not `async`) so the eslint require-await rule is honest:
    *  there is no awaited work — it is a structured refusal. */
   attach(_endpoint: string): Promise<EngineLaunchHandles> {
     return Promise.reject(
       new Error(
-        "firefox-attach-not-supported: browxai cannot attach to a running Firefox over CDP. " +
-          "Firefox removed CDP in v141; the forward path is WebDriver BiDi, and Playwright has no " +
-          "public `connectOverBiDi` for a user's running Firefox yet (the `BROWX_ATTACH_BIDI` name " +
-          "is reserved for it). The Firefox BYOB model is a glass-box LAUNCH of the " +
-          "real profile with `--remote-debugging-port`, subject to the profile lock. Use a managed " +
-          "Firefox session (the default), or a chromium session for CDP-attach BYOB.",
+        "firefox-attach-not-supported: browxai does not support Firefox BYOB attach or " +
+          "glass-box profile launch today. Firefox removed CDP in v141 and Playwright has no " +
+          "public `connectOverBiDi` for a user's running Firefox yet (the `BROWX_ATTACH_BIDI` " +
+          "name is reserved for future WebDriver BiDi support). Use a managed Firefox session " +
+          "(the default), or a chromium session for CDP-attach BYOB.",
       ),
     );
   }
 
-  /** Add the install hint, except on the stock-Firefox channel, whose missing
-   *  binary `playwright-core install` does not fetch. */
+  /** Add the install hint for the bundled Juggler lane, or a stock-Firefox
+   *  hint on the `moz-firefox` channel (which `playwright-core install` does
+   *  not fetch). */
   private hint(err: unknown): unknown {
-    return this.channel ? err : withInstallHint("firefox", err);
+    if (!this.channel) return withInstallHint("firefox", err);
+    if (
+      !(err instanceof Error) ||
+      (!err.message.includes("Executable doesn't exist") &&
+        !err.message.includes("Firefox distribution"))
+    ) {
+      return err;
+    }
+    return new Error(
+      `${err.message}\n\n` +
+        `browxai: stock Firefox for channel "${this.channel}" was not found. ` +
+        `Install stock Firefox or unset BROWX_FIREFOX_CHANNEL to use the bundled Juggler build.`,
+      { cause: err },
+    );
   }
 
   /** Splice the optional `moz-firefox` BiDi channel into a launch options bag.

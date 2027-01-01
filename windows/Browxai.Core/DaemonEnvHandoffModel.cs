@@ -83,13 +83,17 @@ public static class DaemonEnvHandoffModel
         return raw.Split(',').Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
     }
 
+    private static string DesktopIdComparisonKey(string rawId) =>
+        OperatorChannelProtocol.TryParseWindowsDesktopIdentity(rawId)?.ComparisonKey
+        ?? rawId.ToLowerInvariant();
+
     public static List<string> UnionDesktopLists(IEnumerable<string> primary, IEnumerable<string> secondary)
     {
         var outList = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in primary.Concat(secondary))
         {
-            if (seen.Add(entry))
+            if (seen.Add(DesktopIdComparisonKey(entry)))
             {
                 outList.Add(entry);
             }
@@ -246,8 +250,8 @@ public static class DaemonEnvHandoffModel
                 {
                     var treeIds = sanitized.AxTreeApps ?? [];
                     if (enh.StringListValue!.Any(e =>
-                        !allowedIds.Any(id => DesktopIdentity.SameId(id, e))
-                        || !treeIds.Any(id => DesktopIdentity.SameId(id, e))))
+                        !allowedIds.Any(id => DaemonSettingsParser.SameDesktopId(id, e, platform))
+                        || !treeIds.Any(id => DaemonSettingsParser.SameDesktopId(id, e, platform))))
                     {
                         return DaemonSettingsHandoff.FailClosed("ax-enhanced-app-not-listed", mirrored);
                     }
@@ -475,13 +479,13 @@ public static class DaemonEnvHandoffModel
                 {
                     outEnv[DesktopPermabanEnvKey] = string.Join(",", effectiveBans);
                 }
-                var bannedLower = new HashSet<string>(effectiveBans.Select(b => b.ToLowerInvariant()), StringComparer.Ordinal);
-                var effectiveAxTreeLower = new HashSet<string>(StringComparer.Ordinal);
+                var bannedKeys = new HashSet<string>(effectiveBans.Select(DesktopIdComparisonKey), StringComparer.Ordinal);
+                var effectiveAxTreeKeys = new HashSet<string>(StringComparer.Ordinal);
 
                 if (seal.AllowsFileDesktopAllows)
                 {
-                    var fileAllows = settings.AllowedDesktopIds.Where(id => !bannedLower.Contains(id.ToLowerInvariant())).ToList();
-                    var sourceAllows = FileSourceAllowIds(settings).Where(id => !bannedLower.Contains(id.ToLowerInvariant())).ToList();
+                    var fileAllows = settings.AllowedDesktopIds.Where(id => !bannedKeys.Contains(DesktopIdComparisonKey(id))).ToList();
+                    var sourceAllows = FileSourceAllowIds(settings).Where(id => !bannedKeys.Contains(DesktopIdComparisonKey(id))).ToList();
                     var unionApps = UnionDesktopLists(fileAllows, inheritedApps);
                     if (unionApps.Count == 0)
                     {
@@ -498,7 +502,7 @@ public static class DaemonEnvHandoffModel
                     if (includeSignerTeams)
                     {
                         var teamPairs = FileSourceAllowTeams(settings)
-                            .Where(p => !bannedLower.Contains(p.Id.ToLowerInvariant()))
+                            .Where(p => !bannedKeys.Contains(DesktopIdComparisonKey(p.Id)))
                             .Select(p => $"{p.Id}={p.TeamId}")
                             .ToList();
                         if (teamPairs.Count > 0)
@@ -506,21 +510,21 @@ public static class DaemonEnvHandoffModel
                             outEnv[DesktopAppsTeamsEnvKey] = string.Join(",", teamPairs);
                         }
                     }
-                    if (settings.DesktopApp is not null && !bannedLower.Contains(settings.DesktopApp.ToLowerInvariant()))
+                    if (settings.DesktopApp is not null && !bannedKeys.Contains(DesktopIdComparisonKey(settings.DesktopApp)))
                     {
                         outEnv[DesktopAppEnvKey] = settings.DesktopApp;
                     }
                     if (settings.AxTreeApps is not null)
                     {
-                        var unionLower = new HashSet<string>(unionApps.Select(a => a.ToLowerInvariant()), StringComparer.Ordinal);
+                        var unionKeys = new HashSet<string>(unionApps.Select(DesktopIdComparisonKey), StringComparer.Ordinal);
                         var allowedTree = settings.AxTreeApps
                             .Where(id =>
                             {
-                                var l = id.ToLowerInvariant();
-                                return unionLower.Contains(l) && !bannedLower.Contains(l);
+                                var k = DesktopIdComparisonKey(id);
+                                return unionKeys.Contains(k) && !bannedKeys.Contains(k);
                             })
                             .ToList();
-                        effectiveAxTreeLower = new HashSet<string>(allowedTree.Select(a => a.ToLowerInvariant()), StringComparer.Ordinal);
+                        effectiveAxTreeKeys = new HashSet<string>(allowedTree.Select(DesktopIdComparisonKey), StringComparer.Ordinal);
                         if (allowedTree.Count == 0)
                         {
                             outEnv.Remove(DesktopAxTreeAppsEnvKey);
@@ -559,8 +563,8 @@ public static class DaemonEnvHandoffModel
                             var allowedEnh = value.StringListValue!
                                 .Where(e =>
                                 {
-                                    var l = e.ToLowerInvariant();
-                                    return effectiveAxTreeLower.Contains(l) && !bannedLower.Contains(l);
+                                    var k = DesktopIdComparisonKey(e);
+                                    return effectiveAxTreeKeys.Contains(k) && !bannedKeys.Contains(k);
                                 })
                                 .ToList();
                             if (allowedEnh.Count == 0) outEnv.Remove(spec.Env);

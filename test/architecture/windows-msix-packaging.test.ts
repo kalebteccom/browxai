@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   auditAppxManifestXml,
+  parseXmlStrict,
   STAGED_DESKTOP_HELPER_REL_PATH,
 } from "../../scripts/windows/verify-msix-payload.mjs";
 import { PACKAGED_WINDOWS_HELPER_REL_PATH } from "../../src/util/windows-pipe-client.js";
@@ -61,6 +62,26 @@ describe("Windows MSIX manifest template and visual assets", () => {
     expect(manifestText).toContain('Version="0.0.0.0"');
     expect(manifestText).toContain(
       "<PublisherDisplayName>Kalebtec (Placeholder)</PublisherDisplayName>",
+    );
+  });
+
+  it("declares the Windows App Runtime 1.8 PackageDependency matching Browxai.App.csproj", () => {
+    const csproj = read("windows/Browxai.App/Browxai.App.csproj");
+    expect(csproj).toContain("<WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>");
+    expect(csproj).toMatch(/Microsoft\.WindowsAppSDK\.Runtime"\s+Version="\[1\.8\.\d+\]"/);
+
+    const root = parseXmlStrict(manifestText);
+    const depsBlock = root.children.find((c) => c.localName === "Dependencies");
+    expect(depsBlock).toBeDefined();
+    const runtimeDeps =
+      depsBlock?.children.filter(
+        (c) =>
+          c.localName === "PackageDependency" && c.attrs.Name === "Microsoft.WindowsAppRuntime.1.8",
+      ) ?? [];
+    expect(runtimeDeps).toHaveLength(1);
+    expect(runtimeDeps[0]?.attrs.MinVersion).toMatch(/^8000\.\d+\.\d+\.0$/);
+    expect(runtimeDeps[0]?.attrs.Publisher).toBe(
+      "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
     );
   });
 
@@ -153,12 +174,30 @@ describe("zero signing secrets, certificates, or Partner Center credentials", ()
   it("keeps winget templates strictly placeholder-only", () => {
     const installer = read("packaging/windows/winget/Kalebtec.Browxai.installer.yaml");
     const version = read("packaging/windows/winget/Kalebtec.Browxai.yaml");
+    const localeEn = read("packaging/windows/winget/Kalebtec.Browxai.locale.en-US.yaml");
+    const localeEs = read("packaging/windows/winget/Kalebtec.Browxai.locale.es-ES.yaml");
     expect(version).toContain("PackageIdentifier: Kalebtec.Browxai.Placeholder");
     expect(version).toContain("PackageVersion: 0.0.0-placeholder");
+    expect(version).toContain("DefaultLocale: en-US");
+    expect(version).toContain("ManifestVersion: 1.6.0");
+    expect(installer).toContain("InstallerType: msstore");
+    expect(installer).toContain('MSStoreProductIdentifier: "000000000000"');
     expect(installer).toContain("PackageFamilyName: Kalebtec.Browxai.Placeholder_0000000000000");
-    expect(installer).toContain(
-      'InstallerSha256: "0000000000000000000000000000000000000000000000000000000000000000"',
-    );
+    expect(installer).not.toContain("InstallerSha256");
+    expect(installer).toContain("ManifestVersion: 1.6.0");
+    expect(localeEn).toContain("PackageIdentifier: Kalebtec.Browxai.Placeholder");
+    expect(localeEn).toContain("PackageVersion: 0.0.0-placeholder");
+    expect(localeEn).toContain("PackageLocale: en-US");
+    expect(localeEn).toContain("ManifestType: defaultLocale");
+    expect(localeEn).toContain("ManifestVersion: 1.6.0");
+    expect(localeEs).toContain("PackageIdentifier: Kalebtec.Browxai.Placeholder");
+    expect(localeEs).toContain("PackageVersion: 0.0.0-placeholder");
+    expect(localeEs).toContain("PackageLocale: es-ES");
+    expect(localeEs).toContain("ManifestType: locale");
+    expect(localeEs).toContain("ManifestVersion: 1.6.0");
+    expect(localeEs).toContain("PackageName: Browxai");
+    expect(localeEs).toContain("PrivacyUrl: https://browxai.com/privacy");
+    expect(localeEs).toContain("License: MIT");
   });
 });
 

@@ -71,11 +71,25 @@ export function mergeSetupRecord(
 
   out.consent =
     update.consent !== undefined && wins(base.consent)
-      ? ({ ...update.consent, ...stamp } satisfies ConsentField)
+      ? ({
+          defaultsVersion: update.consent.defaultsVersion,
+          desktopApps: update.consent.desktopApps,
+          ...stamp,
+        } satisfies ConsentField)
       : base.consent;
 
   const skipped: Partial<Record<SetupStepId, Stamp>> = { ...base.skipped };
-  for (const step of update.skip ?? []) if (wins(skipped[step])) skipped[step] = stamp;
+  for (const step of update.skip ?? []) {
+    const stored = Object.hasOwn(skipped, step) ? skipped[step] : undefined;
+    if (wins(stored)) {
+      Object.defineProperty(skipped, step, {
+        value: stamp,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
   if (Object.keys(skipped).length > 0) out.skipped = skipped;
 
   out.completedOnce = base.completedOnce ?? (update.completedOnce ? stamp : undefined);
@@ -124,7 +138,10 @@ export interface StepState {
  *  for a person-only one. Drafts and `completedOnce` never decide it. */
 export function setupStepState(step: SetupStepId, input: StepInput): StepState {
   const { record } = input;
-  const skippedMark = record?.skipped?.[step] !== undefined;
+  const skippedMark =
+    record?.skipped !== undefined &&
+    Object.hasOwn(record.skipped, step) &&
+    record.skipped[step] !== undefined;
   if (step === "welcome") return { done: true, skipped: false };
   if (PERSON_STEPS.includes(step)) {
     const answer =
@@ -143,7 +160,10 @@ export function draftChoices(
   surface: SetupSurface,
   defaultsVersion: number,
 ): SetupDraft | undefined {
-  const draft = record?.drafts?.[surface];
+  const draft =
+    record?.drafts !== undefined && Object.hasOwn(record.drafts, surface)
+      ? record.drafts[surface]
+      : undefined;
   if (!draft) return undefined;
   const out: Mutable<SetupDraft> = { ...draft };
   if (record?.deviceKind) delete out.deviceKind;

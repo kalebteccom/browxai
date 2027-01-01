@@ -173,13 +173,13 @@ public static class HelperBinaryVerifier
         if (OperatingSystem.IsWindows())
         {
             var resolver = pathResolver ?? WindowsPathResolver.Default;
-            var resolved = resolver.ResolveStrictNoReparsePath(sourceBinaryPath, ancestorCheckDepth: 3);
+            var resolved = resolver.ResolveStrictNoReparsePath(sourceBinaryPath, ancestorCheckDepth: 32);
             if (!resolved.Ok)
             {
                 return false;
             }
         }
-        else if (HasSymlinkInChainCrossPlatform(sourceBinaryPath, depthLimit: 3))
+        else if (HasSymlinkInChainCrossPlatform(sourceBinaryPath, depthLimit: 32))
         {
             return false;
         }
@@ -228,13 +228,13 @@ public static class HelperBinaryVerifier
         if (OperatingSystem.IsWindows())
         {
             var resolver = pathResolver ?? WindowsPathResolver.Default;
-            var resolved = resolver.ResolveStrictNoReparsePath(sourceBinaryPath, ancestorCheckDepth: 3);
+            var resolved = resolver.ResolveStrictNoReparsePath(sourceBinaryPath, ancestorCheckDepth: 32);
             if (!resolved.Ok)
             {
                 return HelperVerificationResult.Failure("helper-reparse-point-refused");
             }
         }
-        else if (HasSymlinkInChainCrossPlatform(sourceBinaryPath, depthLimit: 3))
+        else if (HasSymlinkInChainCrossPlatform(sourceBinaryPath, depthLimit: 32))
         {
             return HelperVerificationResult.Failure("helper-reparse-point-refused");
         }

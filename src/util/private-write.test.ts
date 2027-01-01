@@ -22,12 +22,29 @@ import {
   writePrivateFile,
 } from "./private-write.js";
 
-/** A path whose chmod fails as it does for an entry another user owns. */
-const foreign = vi.hoisted(() => ({ path: "" }));
+/** A path whose chmod/fchmod fails as it does for an entry another user owns. */
+const foreign = vi.hoisted(() => ({ path: "", fds: new Set<number>() }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
+    openSync: (p: Parameters<typeof actual.openSync>[0], ...rest: unknown[]) => {
+      const fd = (actual.openSync as (...a: unknown[]) => number)(p, ...rest);
+      if (foreign.path && p === foreign.path) foreign.fds.add(fd);
+      return fd;
+    },
+    closeSync: (fd: number) => {
+      foreign.fds.delete(fd);
+      actual.closeSync(fd);
+    },
+    fchmodSync: (fd: number, mode: number) => {
+      if (foreign.fds.has(fd)) {
+        throw Object.assign(new Error(`EPERM: operation not permitted, fchmod`), {
+          code: "EPERM",
+        });
+      }
+      actual.fchmodSync(fd, mode);
+    },
     chmodSync: (p: string, mode: number) => {
       if (foreign.path && p === foreign.path) {
         throw Object.assign(new Error(`EPERM: operation not permitted, chmod '${p}'`), {
@@ -47,6 +64,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   foreign.path = "";
+  foreign.fds.clear();
   vi.restoreAllMocks();
   rmSync(tmp, { recursive: true, force: true });
 });

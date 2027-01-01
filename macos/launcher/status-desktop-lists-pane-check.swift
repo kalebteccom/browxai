@@ -15,6 +15,7 @@ extension StatusModelCheck {
         checkDesktopListsArcNoPromptEntry()
         checkDesktopListsNaming()
         checkDesktopListsDefaultApp()
+        checkDesktopListsAxTreeSwitch()
     }
 
     /// "Make default": which rows offer it, what the sheet says, and that the sealed file keeps it.
@@ -412,7 +413,7 @@ extension StatusModelCheck {
 
         // 2. Remove from Permanent Allow: NO owner auth, notes envStillActive, prunes dependent desktopApp/axTreeApps.
         if case .success(let prepRem) = prepareDesktopListsChange(
-            .removeAllow(bundleId: "com.apple.Notes", facts: DesktopAppFacts(displayName: "Notes", signer: .apple)),
+            .removeAllow(bundleId: "com.apple.Notes", facts: DesktopAppFacts(displayName: "Notes", signer: .apple), restartsService: false),
             input: input, strings: .englishFallback, now: now)
         {
             check(!prepRem.needsOwnerAuthentication, "mutation removeAllow: requires NO owner auth")
@@ -424,7 +425,7 @@ extension StatusModelCheck {
         }
 
         // 3. Revoke all: NO owner auth, clears file entries only.
-        if case .success(let prepRevoke) = prepareDesktopListsChange(.revokeAllAllows, input: input, strings: .englishFallback, now: now) {
+        if case .success(let prepRevoke) = prepareDesktopListsChange(.revokeAllAllows(restartsService: false), input: input, strings: .englishFallback, now: now) {
             check(!prepRevoke.needsOwnerAuthentication, "mutation revokeAll: requires NO owner auth")
             check(prepRevoke.nextSettings.desktopAlwaysAllow == [], "mutation revokeAll: clears file allows")
             check(prepRevoke.nextSettings.permabannedDesktopIds == ["com.example.Bank"], "mutation revokeAll: preserves bans")
@@ -685,7 +686,7 @@ extension StatusModelCheck {
         let input3 = readDesktopListsPaneInput(
             environment: [desktopAppsEnvKey: "com.example.EnvOnly"], keychain: kc, facts: fakeFacts,
             liveChannelConnected: true, home: basePath)
-        guard case .success(let prepRevoke) = prepareDesktopListsChange(.revokeAllAllows, input: input3, strings: .englishFallback, now: now) else {
+        guard case .success(let prepRevoke) = prepareDesktopListsChange(.revokeAllAllows(restartsService: false), input: input3, strings: .englishFallback, now: now) else {
             check(false, "lists IO: prepare revokeAll")
             return
         }
@@ -839,7 +840,7 @@ extension StatusModelCheck {
         var bannedInput = input1
         bannedInput.inheritedBans = [arcId]
         if case .success(let removal) = prepareDesktopListsChange(
-            .removeAllow(bundleId: arcId, facts: nil), input: bannedInput, strings: .englishFallback, now: now)
+            .removeAllow(bundleId: arcId, facts: nil, restartsService: false), input: bannedInput, strings: .englishFallback, now: now)
         {
             check(!removal.needsOwnerAuthentication, "arc: removing from the list narrows, no owner authentication")
         } else {
@@ -882,5 +883,586 @@ extension StatusModelCheck {
             desktopListsRefusalMessage(.busy, strings: .englishFallback)
                 == "Could not apply that desktop app change. Reload and try again.",
             "naming: stale-state refusal keeps the reload line")
+    }
+
+    /// RFC 0020 §10 (slices S7 & S8): per-app web accessibility tree switch,
+    /// preference gate, helper capability check, owner-auth gating, seal
+    /// integrity, inherited notice, and Spanish localization.
+    static func checkDesktopListsAxTreeSwitch() {
+        let fm = FileManager.default
+        guard let home = makeTempHome("lists-ax-tree") else {
+            check(false, "ax-tree: temp home")
+            return
+        }
+        defer { try? fm.removeItem(atPath: home) }
+        chmod(home, 0o700)
+        try? fm.createDirectory(
+            atPath: home + "/Library/Application Support/Browxai",
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+
+        let key = Data(repeating: 0x55, count: desktopSealKeyBytes)
+        let now = Date(timeIntervalSince1970: 1_796_724_120)
+        let ts = formatDesktopTimestamp(now)
+        let arcId = "company.thebrowser.Browser"
+        let notesId = "com.apple.Notes"
+        let envId = "com.example.EnvBrowser"
+        let helperWithAxTree: HelperProbeState = .reachable(
+            HelperHelloSummary(
+                helperVersion: "0.2.0", accessibility: true, screenRecording: true,
+                stopped: false, features: [helperFeatureAxTree]))
+        let helperWithoutAxTree: HelperProbeState = .reachable(
+            HelperHelloSummary(
+                helperVersion: "0.1.0", accessibility: true, screenRecording: true,
+                stopped: false, features: []))
+
+        let fakeFacts = FakeDesktopAppFactsProvider()
+        fakeFacts.factsByBundleID[arcId] = DesktopAppFacts(
+            displayName: "Arc",
+            signer: .identifiedDeveloper(name: "The Browser Company", teamID: "ARCDE12345"),
+            bundlePath: "/Applications/Arc.app")
+        fakeFacts.factsByBundleID[notesId] = DesktopAppFacts(
+            displayName: "Notes", signer: .apple, bundlePath: "/System/Applications/Notes.app")
+        fakeFacts.factsByBundleID[envId] = DesktopAppFacts(
+            displayName: "EnvBrowser",
+            signer: .identifiedDeveloper(name: "Env Co", teamID: "ENVDE12345"),
+            bundlePath: "/Applications/EnvBrowser.app")
+        let factsMap: [String: DesktopAppFacts] = [
+            arcId.lowercased(): fakeFacts.factsByBundleID[arcId]!,
+            notesId.lowercased(): fakeFacts.factsByBundleID[notesId]!,
+            envId.lowercased(): fakeFacts.factsByBundleID[envId]!,
+        ]
+
+        func sealedData(_ value: DaemonSettings, gen: UInt64 = 1) -> Data? {
+            guard case .success(let sealed) = sealDaemonSettings(value, key: key, generation: gen),
+                case .success(let data) = encodeDaemonSettings(sealed)
+            else { return nil }
+            return data
+        }
+
+        func makeKC(gen: UInt64 = 1, bans: [String] = []) -> InMemoryDesktopSealKeychainStore {
+            InMemoryDesktopSealKeychainStore(
+                .present(DesktopSealKeychainRecord(key: key, generation: gen, lastGoodPermaban: bans)))
+        }
+
+        let baseSettings = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            desktopAlwaysAllow: [
+                DesktopAlwaysAllowEntry(id: arcId, added: ts, via: .settings, teamId: "ARCDE12345"),
+                DesktopAlwaysAllowEntry(id: notesId, added: ts, via: .settings, teamId: desktopSignerApple),
+            ])
+        guard let baseBytes = sealedData(baseSettings) else {
+            check(false, "ax-tree: base fixture encodes")
+            return
+        }
+        let withTreeSettings = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            desktopAlwaysAllow: baseSettings.desktopAlwaysAllow,
+            axTreeApps: [arcId],
+            settings: ["desktop.axEnhancedApps": .stringList([arcId])])
+        guard let treeBytes = sealedData(withTreeSettings) else {
+            check(false, "ax-tree: tree fixture encodes")
+            return
+        }
+        let baseKC = makeKC()
+
+        // 1. Visibility & helper gating.
+        let prefOff = DesktopListsPaneInput(
+            settingsFile: .bytes(baseBytes), keychain: baseKC.read(), usage: nil,
+            inheritedAllows: [envId], inheritedBans: [], appFacts: factsMap,
+            liveChannelConnected: true, helper: helperWithAxTree, axTreeSwitchEnabled: false)
+        let prefOffPane = buildDesktopListsPane(prefOff, strings: .englishFallback)
+        check(
+            prefOffPane.allowRows.allSatisfy { !$0.axTree && $0.axTreeToggle == nil },
+            "ax-tree: switch is hidden when pref is off and entry is off")
+
+        let prefOffAlreadyOn = DesktopListsPaneInput(
+            settingsFile: .bytes(treeBytes), keychain: baseKC.read(), usage: nil,
+            inheritedAllows: [envId], inheritedBans: [], appFacts: factsMap,
+            liveChannelConnected: true, helper: .notRunning, axTreeSwitchEnabled: false)
+        let alreadyOnRows = buildDesktopListsPane(prefOffAlreadyOn, strings: .englishFallback).allowRows
+        let arcOnRow = alreadyOnRows.first { $0.bundleId == arcId }
+        check(
+            arcOnRow?.axTree == true
+                && arcOnRow?.axTreeToggle?.isOn == true
+                && arcOnRow?.axTreeToggle?.enabled == true
+                && arcOnRow?.axTreeToggle?.action == .capabilitySetting(.setAxTreeApp(arcId, on: false))
+                && arcOnRow?.axTreeToggle?.detail == "AI agents can read web pages shown inside Arc."
+                && arcOnRow?.axTreeToggle?.attention == false,
+            "ax-tree: already-on entry stays visible and enabled to turn off even when pref off and helper stopped")
+        check(
+            alreadyOnRows.first { $0.bundleId == envId }?.axTreeToggle == nil
+                && alreadyOnRows.first { $0.bundleId == envId }?.axTree == false,
+            "ax-tree: env-only row never shows ax-tree toggle")
+
+        var unsupportedOn = prefOffAlreadyOn
+        unsupportedOn.helper = helperWithoutAxTree
+        check(
+            buildDesktopListsPane(unsupportedOn, strings: .englishFallback)
+                .allowRows.first { $0.bundleId == arcId }?.axTreeToggle?.enabled == true,
+            "ax-tree: already-on entry stays enabled even when helper lacks ax-tree")
+
+        let prefOnNotRunning = DesktopListsPaneInput(
+            settingsFile: .bytes(baseBytes), keychain: baseKC.read(), usage: nil,
+            inheritedAllows: [envId], inheritedBans: [], appFacts: factsMap,
+            liveChannelConnected: true, helper: .notRunning, axTreeSwitchEnabled: true)
+        let notRunningArc = buildDesktopListsPane(prefOnNotRunning, strings: .englishFallback)
+            .allowRows.first { $0.bundleId == arcId }
+        check(
+            notRunningArc?.axTreeToggle?.enabled == false
+                && notRunningArc?.axTreeToggle?.attention == true
+                && notRunningArc?.axTreeToggle?.detail == "Desktop controls aren't running right now.",
+            "ax-tree: disabled with notRunning reason when helper is not running")
+        check(
+            buildDesktopListsPane(prefOnNotRunning, strings: .englishFallback)
+                .allowRows.first { $0.bundleId == envId }?.axTreeToggle == nil,
+            "ax-tree: env-only row hides toggle even when pref is on")
+
+        var prefOnUnreachable = prefOnNotRunning
+        prefOnUnreachable.helper = .unreachable("timeout")
+        check(
+            buildDesktopListsPane(prefOnUnreachable, strings: .englishFallback)
+                .allowRows.first { $0.bundleId == arcId }?.axTreeToggle?.detail
+                == "Desktop controls aren't running right now.",
+            "ax-tree: disabled with notRunning reason when helper is unreachable")
+
+        var prefOnUnsupported = prefOnNotRunning
+        prefOnUnsupported.helper = helperWithoutAxTree
+        let unsupportedArc = buildDesktopListsPane(prefOnUnsupported, strings: .englishFallback)
+            .allowRows.first { $0.bundleId == arcId }
+        check(
+            unsupportedArc?.axTreeToggle?.enabled == false
+                && unsupportedArc?.axTreeToggle?.attention == true
+                && unsupportedArc?.axTreeToggle?.detail
+                    == "This version of Browxai doesn't support reading web pages inside desktop apps.",
+            "ax-tree: disabled with unsupported reason when helper lacks ax-tree")
+
+        var prefOnReady = prefOnNotRunning
+        prefOnReady.helper = helperWithAxTree
+        let readyArc = buildDesktopListsPane(prefOnReady, strings: .englishFallback)
+            .allowRows.first { $0.bundleId == arcId }
+        check(
+            readyArc?.axTreeToggle?.enabled == true
+                && readyArc?.axTreeToggle?.isOn == false
+                && readyArc?.axTreeToggle?.detail == nil
+                && readyArc?.axTreeToggle?.attention == false
+                && readyArc?.axTreeToggle?.action == .capabilitySetting(.setAxTreeApp(arcId, on: true)),
+            "ax-tree: enabled when pref on and helper advertises ax-tree")
+
+        // 2. Inherited BROWX_DESKTOP_AX_TREE_APPS notice (never copied into file).
+        var withInheritedNoFileTree = prefOnReady
+        withInheritedNoFileTree.inheritedAxTree = [envId]
+        let passedNotice = buildDesktopListsPane(withInheritedNoFileTree, strings: .englishFallback).inheritedAxTreeNotice
+        check(
+            passedNotice == "Reading web pages is set by the launch environment for EnvBrowser (read-only).",
+            "ax-tree: inherited notice reports pass-through when file omits axTreeApps")
+
+        var withInheritedFileTree = prefOffAlreadyOn
+        withInheritedFileTree.inheritedAxTree = [envId]
+        let replacedNotice = buildDesktopListsPane(withInheritedFileTree, strings: .englishFallback).inheritedAxTreeNotice
+        check(
+            replacedNotice == "Your settings file replaces the launch environment's web-reading list.",
+            "ax-tree: inherited notice reports replaced when file sets axTreeApps")
+
+        // 3. Prepare turning ON: requires auth, sets authorizedAxTreeApps, learn-more link, sheet copy.
+        guard case .success(let turnOn) = prepareDesktopListsChange(
+            .setAxTree(bundleId: arcId, on: true, facts: factsMap[arcId.lowercased()], restartsService: true),
+            input: withInheritedNoFileTree, strings: .englishFallback, now: now)
+        else {
+            check(false, "ax-tree: prepare turn on")
+            return
+        }
+        check(
+            turnOn.needsOwnerAuthentication
+                && turnOn.warns
+                && turnOn.authorizedAxTreeApps == [arcId]
+                && turnOn.authenticationReason == "read pages in Arc"
+                && turnOn.learnMoreTitle == "What this shares"
+                && turnOn.learnMoreURL == axTreeThreatModelURLString
+                && turnOn.nextSettings.axTreeApps == [arcId]
+                && turnOn.restartsService,
+            "ax-tree: turn on requires auth, sets authorizedAxTreeApps and learnMore, and never copies inherited env")
+        check(
+            turnOn.confirmation.title == "Read pages in Arc?"
+                && turnOn.confirmation.confirmLabel == "Turn on and restart"
+                && turnOn.confirmation.paragraphs.contains("AI can read and act on any website open in Arc without extra site checks.")
+                && turnOn.confirmation.paragraphs.contains("While active, other Mac accessibility apps can also read pages in Arc.")
+                && turnOn.confirmation.paragraphs.contains("Password fields stay hidden only when Arc marks them as password fields.")
+                && turnOn.confirmation.paragraphs.contains("Next, macOS asks for Touch ID, your Apple Watch, or your Mac password."),
+            "ax-tree: turn on sheet carries app name, reach, caveat, passwordNote and authNote")
+
+        if case .success(let turnOnStopped) = prepareDesktopListsChange(
+            .setAxTree(bundleId: arcId, on: true, facts: factsMap[arcId.lowercased()], restartsService: false),
+            input: prefOnReady, strings: .englishFallback, now: now)
+        {
+            check(
+                turnOnStopped.confirmation.confirmLabel == "Turn on"
+                    && turnOnStopped.confirmation.paragraphs.last
+                        == "Saved changes apply the next time the Browxai service starts.",
+                "ax-tree: stopped service turn on uses non-restart copy")
+        } else {
+            check(false, "ax-tree: prepare turn on (stopped)")
+        }
+
+        // Cancelled / failed / unavailable auth writes nothing.
+        let authQueue = DispatchQueue(label: "test.axtree.auth")
+        for authResult in [OwnerAuthenticationResult.cancelled, .failed, .unavailable] {
+            let auth = FakeApprovalAuthenticator(queue: authQueue)
+            var outcome: DesktopListsChangeGateOutcome?
+            runDesktopListsChangeGate(turnOn, confirm: { _ in true }, authenticator: auth, strings: .englishFallback) {
+                outcome = $0
+            }
+            auth.finish(authResult)
+            if case .refused = outcome {
+                check(true, "ax-tree: \(authResult) auth refuses")
+            } else {
+                check(false, "ax-tree: \(authResult) auth must refuse, got \(String(describing: outcome))")
+            }
+        }
+
+        // 4. performDesktopListsWrite for turn ON (nil/wrong-digest/replayed refused, valid succeeds).
+        let settingsPath = daemonSettingsPath(home: home)
+        fm.createFile(atPath: settingsPath, contents: baseBytes, attributes: [.posixPermissions: 0o600])
+        let kc = makeKC()
+        func mintProof(_ prep: PreparedDesktopListsChange) -> OwnerAuthProof? {
+            let auth = FakeApprovalAuthenticator(queue: authQueue)
+            var out: DesktopListsChangeGateOutcome?
+            runDesktopListsChangeGate(prep, confirm: { _ in true }, authenticator: auth, strings: .englishFallback) {
+                out = $0
+            }
+            if prep.needsOwnerAuthentication { auth.finish(.authenticated) }
+            if case .proceed(let proof) = out { return proof }
+            return nil
+        }
+
+        check(
+            performDesktopListsWrite(
+                turnOn, authProof: nil, facts: fakeFacts, strings: .englishFallback,
+                keychain: kc, home: home, now: now, generateKey: { key }, sendLiveLists: { _ in true })
+                == .refused("Verification is required before saving this change."),
+            "ax-tree: turn on refuses nil auth proof")
+
+        if case .success(let wrongPrep) = prepareDesktopListsChange(
+            .setAxTree(bundleId: notesId, on: true, facts: factsMap[notesId.lowercased()], restartsService: true),
+            input: prefOnReady, strings: .englishFallback, now: now)
+        {
+            check(
+                performDesktopListsWrite(
+                    turnOn, authProof: mintProof(wrongPrep), facts: fakeFacts, strings: .englishFallback,
+                    keychain: kc, home: home, now: now, generateKey: { key }, sendLiveLists: { _ in true })
+                    == .refused("Verification is required before saving this change."),
+                "ax-tree: turn on refuses wrong-digest auth proof")
+        } else {
+            check(false, "ax-tree: prepare wrong digest target")
+        }
+
+        let validProof = mintProof(turnOn)
+        let saveOn = performDesktopListsWrite(
+            turnOn, authProof: validProof, facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: home, now: now, generateKey: { key }, sendLiveLists: { _ in true })
+        check(saveOn == .saved(liveSynced: true), "ax-tree: turn on saves with valid proof, got \(saveOn)")
+        check(
+            performDesktopListsWrite(
+                turnOn, authProof: validProof, facts: fakeFacts, strings: .englishFallback,
+                keychain: kc, home: home, now: now, generateKey: { key }, sendLiveLists: { _ in true })
+                == .refused("Verification is required before saving this change."),
+            "ax-tree: turn on refuses replayed proof")
+
+        if case .valid(let writtenOn) = readDaemonSettings(home: home) {
+            check(
+                writtenOn.axTreeApps == [arcId]
+                    && verifyDesktopListsSeal(settings: writtenOn, keychain: kc.read()) == .verified,
+                "ax-tree: persisted file holds axTreeApps and passes seal verification")
+        } else {
+            check(false, "ax-tree: persisted turn-on file reads back")
+        }
+
+        // 5. Turn OFF: NO owner auth, omits axTreeApps and drops desktop.axEnhancedApps, narrow sheet.
+        guard let onDiskBytes = fm.contents(atPath: settingsPath) else {
+            check(false, "ax-tree: read on-disk bytes after turn on")
+            return
+        }
+        let offInput = DesktopListsPaneInput(
+            settingsFile: .bytes(onDiskBytes), keychain: kc.read(), usage: nil,
+            inheritedAllows: [], inheritedBans: [], appFacts: factsMap,
+            liveChannelConnected: true, helper: .notRunning, axTreeSwitchEnabled: false)
+        guard case .success(let turnOff) = prepareDesktopListsChange(
+            .setAxTree(bundleId: arcId, on: false, facts: factsMap[arcId.lowercased()], restartsService: true),
+            input: offInput, strings: .englishFallback, now: now)
+        else {
+            check(false, "ax-tree: prepare turn off")
+            return
+        }
+        check(
+            !turnOff.needsOwnerAuthentication
+                && !turnOff.warns
+                && turnOff.authorizedAxTreeApps.isEmpty
+                && turnOff.learnMoreURL == nil
+                && turnOff.learnMoreTitle == nil
+                && turnOff.nextSettings.axTreeApps == nil
+                && turnOff.confirmation.title == "Stop reading Arc?"
+                && turnOff.confirmation.confirmLabel == "Turn off and restart"
+                && turnOff.confirmation.paragraphs.count == 1,
+            "ax-tree: turn off requires no auth, omits axTreeApps when empty, and strips warning copy")
+        let saveOff = performDesktopListsWrite(
+            turnOff, authProof: nil, facts: fakeFacts, strings: .englishFallback,
+            keychain: kc, home: home, now: now, generateKey: { key }, sendLiveLists: { _ in true })
+        check(saveOff == .saved(liveSynced: true), "ax-tree: turn off saves with nil proof")
+        if let offRaw = fm.contents(atPath: settingsPath),
+            let offText = String(data: offRaw, encoding: .utf8),
+            case .valid(let writtenOff) = readDaemonSettings(home: home)
+        {
+            check(
+                writtenOff.axTreeApps == nil
+                    && !offText.contains("\"axTreeApps\"")
+                    && verifyDesktopListsSeal(settings: writtenOff, keychain: kc.read()) == .verified,
+                "ax-tree: persisted turn-off file omits axTreeApps key and verifies seal")
+        } else {
+            check(false, "ax-tree: persisted turn-off file reads back")
+        }
+
+        // Turning off also prunes desktop.axEnhancedApps so the file stays valid.
+        if case .success(let enhancedOff) = prepareDesktopListsChange(
+            .setAxTree(bundleId: arcId, on: false, facts: factsMap[arcId.lowercased()], restartsService: false),
+            input: prefOffAlreadyOn, strings: .englishFallback, now: now)
+        {
+            check(
+                enhancedOff.nextSettings.axTreeApps == nil
+                    && enhancedOff.nextSettings.settings["desktop.axEnhancedApps"] == nil
+                    && enhancedOff.confirmation.confirmLabel == "Turn off",
+                "ax-tree: turn off prunes desktop.axEnhancedApps and uses stopped confirm label")
+        } else {
+            check(false, "ax-tree: prepare turn off with axEnhancedApps")
+        }
+
+        // 6. Other actions never ask for auth for axTreeApps; removeAllow/revokeAll restart only when affected and preserve [] over inherited env.
+        if case .success(let removeWithTree) = prepareDesktopListsChange(
+            .removeAllow(bundleId: arcId, facts: factsMap[arcId.lowercased()], restartsService: true),
+            input: prefOffAlreadyOn, strings: .englishFallback, now: now)
+        {
+            check(
+                !removeWithTree.needsOwnerAuthentication
+                    && removeWithTree.restartsService
+                    && removeWithTree.confirmation.paragraphs.contains("Saving restarts the Browxai service to apply this change.")
+                    && removeWithTree.nextSettings.axTreeApps == nil
+                    && removeWithTree.nextSettings.settings["desktop.axEnhancedApps"] == nil,
+                "ax-tree: removeAllow drops axTreeApps and axEnhancedApps, requests restart, and requires no auth")
+        } else {
+            check(false, "ax-tree: removeAllow with axTreeApps")
+        }
+        if case .success(let removeWithoutTree) = prepareDesktopListsChange(
+            .removeAllow(bundleId: notesId, facts: factsMap[notesId.lowercased()], restartsService: true),
+            input: prefOffAlreadyOn, strings: .englishFallback, now: now)
+        {
+            check(
+                !removeWithoutTree.needsOwnerAuthentication
+                    && !removeWithoutTree.restartsService
+                    && removeWithoutTree.nextSettings.axTreeApps == [arcId],
+                "ax-tree: removeAllow on unrelated app does not restart and preserves axTreeApps")
+        } else {
+            check(false, "ax-tree: removeAllow without axTreeApps")
+        }
+        func handoffEnvAfterSeal(_ settings: DaemonSettings) -> [String: String]? {
+            guard case .success(let sealed) = sealDaemonSettings(settings, key: key, generation: 2) else {
+                return nil
+            }
+            let kc2 = makeKC(gen: 2)
+            return applyDaemonSettingsHandoff(
+                daemonSettingsHandoff(.valid(sealed), keychain: kc2.read()),
+                to: [desktopAxTreeAppsEnvKey: envId])
+        }
+        var withInheritedOnTree = prefOffAlreadyOn
+        withInheritedOnTree.inheritedAxTree = [envId]
+        if case .success(let offWithEnv) = prepareDesktopListsChange(
+            .setAxTree(bundleId: arcId, on: false, facts: factsMap[arcId.lowercased()], restartsService: true),
+            input: withInheritedOnTree, strings: .englishFallback, now: now),
+            let envOut = handoffEnvAfterSeal(offWithEnv.nextSettings)
+        {
+            check(
+                offWithEnv.nextSettings.axTreeApps == [] && envOut[desktopAxTreeAppsEnvKey] == nil,
+                "ax-tree: turn off with inherited env writes empty axTreeApps and handoff clears inherited env")
+        } else {
+            check(false, "ax-tree: prepare turn off with inherited env")
+        }
+        if case .success(let removeWithEnv) = prepareDesktopListsChange(
+            .removeAllow(bundleId: arcId, facts: factsMap[arcId.lowercased()], restartsService: true),
+            input: withInheritedOnTree, strings: .englishFallback, now: now),
+            let envOut = handoffEnvAfterSeal(removeWithEnv.nextSettings)
+        {
+            check(
+                removeWithEnv.restartsService
+                    && removeWithEnv.nextSettings.axTreeApps == []
+                    && envOut[desktopAxTreeAppsEnvKey] == nil,
+                "ax-tree: removeAllow with inherited env writes empty axTreeApps, restarts, and clears inherited env")
+        } else {
+            check(false, "ax-tree: prepare removeAllow with inherited env")
+        }
+        if case .success(let revokeWithEnv) = prepareDesktopListsChange(
+            .revokeAllAllows(restartsService: true),
+            input: withInheritedOnTree, strings: .englishFallback, now: now),
+            let envOut = handoffEnvAfterSeal(revokeWithEnv.nextSettings)
+        {
+            check(
+                !revokeWithEnv.needsOwnerAuthentication
+                    && revokeWithEnv.restartsService
+                    && revokeWithEnv.nextSettings.axTreeApps == []
+                    && envOut[desktopAxTreeAppsEnvKey] == nil,
+                "ax-tree: revokeAll with inherited env writes empty axTreeApps, restarts, and clears inherited env")
+        } else {
+            check(false, "ax-tree: prepare revokeAll with inherited env")
+        }
+        if case .success(let revokeUnrelated) = prepareDesktopListsChange(
+            .revokeAllAllows(restartsService: true),
+            input: prefOnReady, strings: .englishFallback, now: now)
+        {
+            check(!revokeUnrelated.restartsService, "ax-tree: revokeAll without default/axTree/enhanced does not restart")
+        } else {
+            check(false, "ax-tree: prepare revokeAll without restart state")
+        }
+        if case .success(let makeDef) = prepareDesktopListsChange(
+            .makeDefault(bundleId: notesId, facts: factsMap[notesId.lowercased()], restartsService: true),
+            input: prefOffAlreadyOn, strings: .englishFallback, now: now)
+        {
+            check(
+                !makeDef.needsOwnerAuthentication && makeDef.nextSettings.axTreeApps == [arcId],
+                "ax-tree: makeDefault preserves axTreeApps without auth")
+        } else {
+            check(false, "ax-tree: makeDefault with axTreeApps")
+        }
+
+        // 7. Refusals: pref off, unbound entry, broken seal, permabanned, helper not running/unsupported, unlisted, duplicate.
+        check(
+            prepareDesktopListsChange(
+                .setAxTree(bundleId: arcId, on: true, facts: nil, restartsService: true),
+                input: prefOff, strings: .englishFallback, now: now) == .failure(.axTreeNotEnabled),
+            "ax-tree: refuses turning on when hidden pref is off")
+        let unboundSettings = DaemonSettings(
+            version: daemonSettingsVersionV2,
+            desktopAlwaysAllow: [DesktopAlwaysAllowEntry(id: notesId, added: ts, via: .migrated, teamId: nil)])
+        if let unboundBytes = sealedData(unboundSettings) {
+            let unboundInput = DesktopListsPaneInput(
+                settingsFile: .bytes(unboundBytes), keychain: baseKC.read(), usage: nil,
+                inheritedAllows: [], inheritedBans: [], appFacts: factsMap,
+                liveChannelConnected: true, helper: helperWithAxTree, axTreeSwitchEnabled: true)
+            let unboundRow = buildDesktopListsPane(unboundInput, strings: .englishFallback)
+                .allowRows.first { $0.bundleId == notesId }
+            check(
+                unboundRow?.axTreeToggle?.enabled == false
+                    && unboundRow?.axTreeToggle?.attention == true
+                    && unboundRow?.axTreeToggle?.detail == "Browxai can only add apps with a verified developer signature. Nothing was changed.",
+                "ax-tree: pane disables toggle for unbound entry without teamId")
+            check(
+                prepareDesktopListsChange(
+                    .setAxTree(bundleId: notesId, on: true, facts: nil, restartsService: true),
+                    input: unboundInput, strings: .englishFallback, now: now) == .failure(.unsignedNotAllowed),
+                "ax-tree: refuses turning on for unbound entry without teamId")
+        } else {
+            check(false, "ax-tree: unbound fixture encodes")
+        }
+        var lockedWithTree = withInheritedFileTree
+        lockedWithTree.keychain = .locked
+        check(
+            buildDesktopListsPane(lockedWithTree, strings: .englishFallback).inheritedAxTreeNotice
+                == "Reading web pages is set by the launch environment for EnvBrowser (read-only).",
+            "ax-tree: locked keychain with file axTreeApps falls back to passedThrough notice")
+        var brokenSealInput = prefOnReady
+        brokenSealInput.keychain = .locked
+        check(
+            prepareDesktopListsChange(
+                .setAxTree(bundleId: arcId, on: true, facts: nil, restartsService: true),
+                input: brokenSealInput, strings: .englishFallback, now: now) == .failure(.fileUnusable),
+            "ax-tree: refuses when seal is locked/broken")
+        var bannedInput = prefOnReady
+        bannedInput.inheritedBans = [arcId]
+        check(
+            prepareDesktopListsChange(
+                .setAxTree(bundleId: arcId, on: true, facts: nil, restartsService: true),
+                input: bannedInput, strings: .englishFallback, now: now) == .failure(.notListed),
+            "ax-tree: refuses permabanned app")
+        check(
+            prepareDesktopListsChange(
+                .setAxTree(bundleId: arcId, on: true, facts: nil, restartsService: true),
+                input: prefOnNotRunning, strings: .englishFallback, now: now) == .failure(.axTreeHelperNotRunning),
+            "ax-tree: refuses when helper not running")
+        check(
+            prepareDesktopListsChange(
+                .setAxTree(bundleId: arcId, on: true, facts: nil, restartsService: true),
+                input: prefOnUnsupported, strings: .englishFallback, now: now) == .failure(.axTreeHelperUnsupported),
+            "ax-tree: refuses when helper lacks ax-tree")
+        check(
+            prepareDesktopListsChange(
+                .setAxTree(bundleId: envId, on: true, facts: nil, restartsService: true),
+                input: prefOnReady, strings: .englishFallback, now: now) == .failure(.notListed),
+            "ax-tree: refuses env-only/unlisted app")
+        var dupInput = prefOffAlreadyOn
+        dupInput.helper = helperWithAxTree
+        dupInput.axTreeSwitchEnabled = true
+        check(
+            prepareDesktopListsChange(
+                .setAxTree(bundleId: arcId, on: true, facts: nil, restartsService: true),
+                input: dupInput, strings: .englishFallback, now: now) == .failure(.duplicate),
+            "ax-tree: refuses turning on twice")
+
+        // 7b. Write-time TOCTOU defense for authorizedAxTreeApps (unsigned, wrong team, structural dev-tool).
+        fm.createFile(atPath: settingsPath, contents: baseBytes, attributes: [.posixPermissions: 0o600])
+        let toctouKC = makeKC()
+        let badFactsCases: [(String, DesktopAppFacts)] = [
+            ("unsigned", DesktopAppFacts(displayName: "Arc", signer: .unsigned, bundlePath: "/Applications/Arc.app")),
+            ("wrong team", DesktopAppFacts(
+                displayName: "Arc",
+                signer: .identifiedDeveloper(name: "Impostor", teamID: "WRONG99999"),
+                bundlePath: "/Applications/Arc.app")),
+        ]
+        for (label, swappedFacts) in badFactsCases {
+            fakeFacts.factsByBundleID[arcId] = swappedFacts
+            let toctouOut = performDesktopListsWrite(
+                turnOn, authProof: mintProof(turnOn), facts: fakeFacts, strings: .englishFallback,
+                keychain: toctouKC, home: home, now: now, generateKey: { key }, sendLiveLists: { _ in true })
+            check(
+                toctouOut == .refused("Could not verify Arc's app signature. Nothing was saved.")
+                    && fm.contents(atPath: settingsPath) == baseBytes,
+                "ax-tree: TOCTOU refuses \(label) swap without writing")
+        }
+        fakeFacts.factsByBundleID[arcId] = factsMap[arcId.lowercased()]!
+        if case .success(let turnOnNotes) = prepareDesktopListsChange(
+            .setAxTree(bundleId: notesId, on: true, facts: factsMap[notesId.lowercased()], restartsService: true),
+            input: prefOnReady, strings: .englishFallback, now: now)
+        {
+            fakeFacts.factsByBundleID[notesId] = DesktopAppFacts(
+                displayName: "Notes", signer: .apple, bundlePath: "/System/Applications/Notes.app",
+                appCategoryType: "public.app-category.developer-tools")
+            let devToolOut = performDesktopListsWrite(
+                turnOnNotes, authProof: mintProof(turnOnNotes), facts: fakeFacts, strings: .englishFallback,
+                keychain: toctouKC, home: home, now: now, generateKey: { key }, sendLiveLists: { _ in true })
+            check(
+                devToolOut == .refused("Could not verify Notes's app signature. Nothing was saved.")
+                    && fm.contents(atPath: settingsPath) == baseBytes,
+                "ax-tree: TOCTOU refuses structural dev-tool swap without writing")
+            fakeFacts.factsByBundleID[notesId] = factsMap[notesId.lowercased()]!
+        } else {
+            check(false, "ax-tree: prepare turn on Notes for TOCTOU dev-tool check")
+        }
+
+        // 8. Spanish localization renders every settings.axTree.* key with no leftover placeholders,
+        // and inheritedAxTreeNotice filters invalid/banned IDs, dedupes case-insensitively, and uses Spanish ListFormatter.
+        let esTable = readStringsTable("macos/launcher/es.lproj/Localizable.strings")
+        let esStrings = AppStrings.fromTable(esTable)
+        let axKeys = esTable.keys.filter { $0.hasPrefix("settings.axTree.") }.sorted()
+        check(axKeys.count >= 15, "ax-tree: Spanish table holds all settings.axTree.* keys")
+        for k in axKeys {
+            let rendered = esStrings.text(k, ["appName": "Arc", "apps": "Arc"])
+            check(
+                !rendered.isEmpty && !rendered.contains("{") && !rendered.contains("}"),
+                "ax-tree: Spanish key \(k) renders cleanly")
+        }
+        var esInheritedInput = prefOnReady
+        esInheritedInput.inheritedAxTree = [arcId, "bad id", "com.kalebtec.browxai", envId, envId.uppercased()]
+        let esNotice = buildDesktopListsPane(
+            esInheritedInput, strings: esStrings, locale: Locale(identifier: "es")).inheritedAxTreeNotice
+        check(
+            esNotice?.contains("Arc y EnvBrowser") == true
+                && esNotice?.contains(arcId) == false
+                && esNotice?.contains(envId) == false,
+            "ax-tree: Spanish inherited notice uses localized list formatting and filters invalid/banned/duplicate IDs")
     }
 }

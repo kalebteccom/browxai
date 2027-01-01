@@ -17,6 +17,7 @@
 // on any session also waits for them.
 
 import { HUMAN_CANCELLED } from "../helper/bridge.js";
+import type { RefusalCode } from "../util/refusal-code.js";
 import type { SessionEntry, SessionRegistry } from "../session/registry.js";
 import type { Capability } from "../util/capabilities.js";
 import type { ToolResponse } from "./host.js";
@@ -104,6 +105,7 @@ export function enterHeldCall(
           ok: false,
           tool: toolName,
           error: `${HUMAN_PROMPT_PENDING}: a person is answering an await_human prompt on session "${pending.session}", and desktop input can reach that session's window`,
+          refusalCode: HUMAN_PROMPT_PENDING satisfies RefusalCode,
           humanKind: pending.kind,
           session: pending.session,
           hint: "Desktop input tools refuse while any await_human prompt is pending on this server. Wait for it to return, or cancel it.",

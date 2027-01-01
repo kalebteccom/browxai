@@ -12,6 +12,7 @@
 /** What a figma tool resolves to: the tool's own result, a parsed JSON object. */
 type FigmaToolResult = Record<string, unknown>;
 
+/** Helper type for parsed `nodes` elements returned by `get_selection`. */
 export interface FigmaSceneNode {
   readonly id: string;
   readonly name: string;
@@ -32,7 +33,7 @@ export interface FigmaPluginSchema {
     select_node(args: { nodeId: string }): Promise<FigmaToolResult>;
     /** Mutate `node.x += dx; node.y += dy` on the addressed node. */
     move_node(args: { nodeId: string; dx: number; dy: number }): Promise<FigmaToolResult>;
-    /** Create a rectangle via `figma.createRectangle()` — returns `{nodeId}`. */
+    /** Create a rectangle via `figma.createRectangle()` — returns `{ok, nodeId}`. */
     create_rectangle(args: {
       x: number;
       y: number;

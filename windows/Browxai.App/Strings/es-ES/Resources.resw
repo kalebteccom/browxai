@@ -1087,7 +1087,7 @@
     <value>Pregunta cuando un agente quiere usar una app de Mac que no está en tu lista de apps que se abren sin preguntar. Al desactivarlo, esas apps se rechazan sin preguntar.</value>
   </data>
   <data name="approvals.hook.native-desktop-app.on-risk" xml:space="preserve">
-    <value>Activar esto cambia las apps de Mac que no están en tu lista de rechazo automático a una solicitud de aprobación.</value>
+    <value>Activar esto hace que las apps de Mac que no están en tu lista pasen de rechazarse automáticamente a pedir aprobación.</value>
   </data>
   <data name="approvals.hook.native-secret-type.title" xml:space="preserve">
     <value>Escribir contraseñas guardadas</value>
@@ -1561,10 +1561,10 @@
     <value>Los permisos guardados de apps se pausaron</value>
   </data>
   <data name="tray.status.helper-unanswered" xml:space="preserve">
-    <value>El ayudante de escritorio no responde</value>
+    <value>El asistente de escritorio no responde</value>
   </data>
   <data name="tray.status.helper-paused" xml:space="preserve">
-    <value>El ayudante de escritorio está en pausa</value>
+    <value>El asistente de escritorio está en pausa</value>
   </data>
   <data name="tray.status.startup-disabled" xml:space="preserve">
     <value>Iniciar al entrar está desactivado en Configuración de Windows</value>
@@ -1588,7 +1588,7 @@
     <value>Detener servicio</value>
   </data>
   <data name="tray.action.stop-helper" xml:space="preserve">
-    <value>Detener ayudante de escritorio</value>
+    <value>Detener asistente de escritorio</value>
   </data>
   <data name="tray.action.quit-app" xml:space="preserve">
     <value>Salir de Browxai</value>
@@ -1603,7 +1603,7 @@
     <value>Servicio</value>
   </data>
   <data name="tray.row.helper" xml:space="preserve">
-    <value>Ayudante de escritorio</value>
+    <value>Asistente de escritorio</value>
   </data>
   <data name="tray.row.startup" xml:space="preserve">
     <value>Iniciar al entrar en Windows</value>
@@ -1669,7 +1669,7 @@
     <value>Vuelve a activar Browxai en Configuración de inicio de Windows.</value>
   </data>
   <data name="tray.feedback.helper-stopped" xml:space="preserve">
-    <value>Se detuvo el ayudante de escritorio.</value>
+    <value>Se detuvo el asistente de escritorio.</value>
   </data>
   <data name="tray.feedback.service-start-failed" xml:space="preserve">
     <value>No se pudo iniciar el servicio de Browxai. Inténtalo de nuevo.</value>
@@ -1912,10 +1912,10 @@
     <value>¿Restablecer la protección de apps guardadas?</value>
   </data>
   <data name="windows.settings.tpm-reset.body" xml:space="preserve">
-    <value>Faltan tus archivos de protección de seguridad mientras aún hay claves antiguas almacenadas en este equipo. Al restablecer se borran esas claves antiguas y se limpia tu lista de apps que se abren sin preguntar para que Browxai cree una protección nueva en tu próximo guardado.</value>
+    <value>Faltan tus archivos de protección mientras quedan claves antiguas en este equipo. Al restablecer se eliminan permanentemente esas claves y se borra tu lista de apps que se abren sin preguntar. Esas apps volverán a preguntar hasta que las añadas de nuevo, y tu próximo guardado creará una protección nueva.</value>
   </data>
   <data name="windows.settings.tpm-reset.bans-note" xml:space="preserve">
-    <value>Las apps bloqueadas en disco, del entorno de inicio o integradas en Browxai siguen bloqueadas hasta que las vuelvas a guardar.</value>
+    <value>Las apps bloqueadas en disco, del entorno de inicio o integradas en Browxai siguen bloqueadas tras el restablecimiento. Al volver a guardar se protegen los bloqueos en disco con las claves nuevas.</value>
   </data>
   <data name="windows.settings.tpm-reset.auth-note" xml:space="preserve">
     <value>Windows Hello o tu contraseña de Windows y el aviso de seguridad del sistema confirmarán este restablecimiento.</value>
@@ -1924,7 +1924,7 @@
     <value>restablecer la protección de apps guardadas de Browxai</value>
   </data>
   <data name="windows.settings.tpm-reset.confirm" xml:space="preserve">
-    <value>Restablecer protección</value>
+    <value>Eliminar claves y restablecer</value>
   </data>
   <data name="windows.settings.tpm-reset.wait-hint" xml:space="preserve">
     <value>Espera un momento antes de confirmar.</value>
@@ -1936,7 +1936,7 @@
     <value>Se restableció la protección de apps guardadas. Tu próximo guardado creará una protección nueva.</value>
   </data>
   <data name="windows.settings.tpm-reset.partial" xml:space="preserve">
-    <value>La protección solo se restableció parcialmente. Intenta restablecer de nuevo.</value>
+    <value>Se eliminaron algunas claves antiguas, pero al menos una sigue ahí. Las apps bloqueadas siguen bloqueadas. Restablece de nuevo para eliminar el resto.</value>
   </data>
   <data name="windows.settings.tpm-reset.indeterminate" xml:space="preserve">
     <value>El restablecimiento agotó el tiempo y pudo cambiar claves de protección. Recarga el estado e inténtalo de nuevo.</value>
@@ -2009,9 +2009,6 @@
   </data>
   <data name="windows.settings.picker.high-reach-warning" xml:space="preserve">
     <value>{appName} es {category}. Añadirla aquí permite que los agentes de IA la abran sin preguntar cada vez y da acceso amplio en tu equipo, con un aviso al usarla.</value>
-  </data>
-  <data name="windows.settings.picker.select-confirm" xml:space="preserve">
-    <value>Seleccionar app</value>
   </data>
   <data name="windows.settings.desktop.allow-subtitle" xml:space="preserve">
     <value>Los agentes de IA pueden abrir estas apps sin preguntar ni pedir Windows Hello. Cualquier otra app que no esté bloqueada sigue permitida y te pide permiso cada vez que un agente intenta abrirla.</value>
@@ -3154,22 +3151,22 @@
     <value>Secreto del canal de aprobación</value>
   </data>
   <data name="windows.settings.title.trust-desktop-helper-socket" xml:space="preserve">
-    <value>Anulación de socket del ayudante de escritorio</value>
+    <value>Anulación de socket del asistente de escritorio</value>
   </data>
   <data name="windows.settings.title.trust-desktop-helper-path" xml:space="preserve">
-    <value>Anulación de programa del ayudante de escritorio</value>
+    <value>Anulación de programa del asistente de escritorio</value>
   </data>
   <data name="windows.settings.title.trust-desktop-helper-dir" xml:space="preserve">
-    <value>Anulación de carpeta del ayudante de escritorio</value>
+    <value>Anulación de carpeta del asistente de escritorio</value>
   </data>
   <data name="windows.settings.title.trust-desktop-helper-pipe" xml:space="preserve">
-    <value>Anulación de canalización del ayudante de escritorio</value>
+    <value>Anulación de canalización del asistente de escritorio</value>
   </data>
   <data name="windows.settings.title.trust-desktop-helper-allow-unsigned-peer" xml:space="preserve">
-    <value>Permitir conexión de ayudante de escritorio sin firma</value>
+    <value>Permitir conexión de asistente de escritorio sin firma</value>
   </data>
   <data name="windows.settings.title.trust-android-pinch-dex-path" xml:space="preserve">
-    <value>Anulación del paquete ayudante de Android</value>
+    <value>Anulación del paquete asistente de Android</value>
   </data>
   <data name="windows.wizard.window-title-review" xml:space="preserve">
     <value>Configurar de nuevo</value>
@@ -3523,28 +3520,28 @@
     <value>Acción: abrir esta app.</value>
   </data>
   <data name="prompt.desktop.risk.browser" xml:space="preserve">
-    <value>{appName} es un navegador. La IA puede ver webs y tus cuentas.</value>
+    <value>{appName} es un navegador. La IA puede ver páginas y tus cuentas abiertas.</value>
   </data>
   <data name="prompt.desktop.risk.terminal" xml:space="preserve">
-    <value>{appName} es una terminal. La IA puede ejecutar comandos y ver archivos.</value>
+    <value>{appName} es una terminal. La IA puede ejecutar comandos y acceder a cualquier archivo.</value>
   </data>
   <data name="prompt.desktop.risk.scriptEditor" xml:space="preserve">
-    <value>{appName} corre automatizaciones. La IA puede crear y ejecutar scripts.</value>
+    <value>{appName} ejecuta automatizaciones. La IA puede escribir y ejecutar scripts como tú.</value>
   </data>
   <data name="prompt.desktop.risk.passwordManager" xml:space="preserve">
-    <value>{appName} guarda secretos. La IA podría ver contraseñas y claves.</value>
+    <value>{appName} guarda secretos. La IA podría ver tus contraseñas y claves privadas.</value>
   </data>
   <data name="prompt.desktop.risk.systemTool" xml:space="preserve">
-    <value>{appName} es una app del sistema. La IA puede ver datos o cambiar ajustes.</value>
+    <value>{appName} es una app del sistema. La IA puede ver actividad o cambiar ajustes del equipo.</value>
   </data>
   <data name="prompt.desktop.risk.installer" xml:space="preserve">
-    <value>{appName} gestiona software. La IA puede instalar o borrar apps.</value>
+    <value>{appName} gestiona software. La IA puede instalar, actualizar o quitar apps.</value>
   </data>
   <data name="prompt.desktop.risk.remoteAccess" xml:space="preserve">
     <value>{appName} conecta con otros equipos. La IA podría controlarlos.</value>
   </data>
   <data name="prompt.desktop.risk.security" xml:space="preserve">
-    <value>{appName} es una app de seguridad. La IA puede ver registros o cuentas.</value>
+    <value>{appName} es una app de seguridad. La IA puede ver registros o cambiar cuentas.</value>
   </data>
   <data name="prompt.desktop.risk.fileManager" xml:space="preserve">
     <value>{appName} accede a tus archivos. La IA puede abrir, mover o borrarlos.</value>
@@ -3553,7 +3550,7 @@
     <value>{appName} no está firmada. Permítela solo si confías en su fuente.</value>
   </data>
   <data name="prompt.desktop.risk.unknown" xml:space="preserve">
-    <value>{appName} tiene acceso amplio. La IA podría ver datos de otras apps.</value>
+    <value>{appName} tiene acceso amplio. La IA podría acceder a datos fuera de esta app.</value>
   </data>
   <data name="prompt.desktop.risk.axTree" xml:space="preserve">
     <value>También puede leer y usar páginas web en {appName}.</value>
@@ -3646,7 +3643,7 @@
     <value>Un agente de IA quiere abrir o instalar una app en tu teléfono conectado.</value>
   </data>
   <data name="prompt.scope.native_desktop_app.title" xml:space="preserve">
-    <value>¿Permitir una app del Mac?</value>
+    <value>¿Permitir una app de escritorio?</value>
   </data>
   <data name="prompt.scope.native_desktop_app.lead" xml:space="preserve">
     <value>Un agente de IA quiere usar una app en tu Mac.</value>
@@ -3676,7 +3673,7 @@
     <value>Browxai pausó esta acción hasta que elijas Permitir o Rechazar.</value>
   </data>
   <data name="prompt.scope.authReason.native_desktop_app" xml:space="preserve">
-    <value>dejar que una IA abra una app del Mac</value>
+    <value>dejar que una IA abra una app de escritorio</value>
   </data>
   <data name="prompt.scope.authReason.native_device_app" xml:space="preserve">
     <value>dejar que una IA abra una app en tu teléfono</value>
@@ -4096,7 +4093,7 @@
     <value>Activar y reiniciar</value>
   </data>
   <data name="settings.capability.button.turnOffRestart" xml:space="preserve">
-    <value>Apagar y reiniciar</value>
+    <value>Desactivar y reiniciar</value>
   </data>
   <data name="settings.axTree.row.label" xml:space="preserve">
     <value>Leer páginas web</value>
@@ -4126,10 +4123,22 @@
     <value>leer webs en {appName}</value>
   </data>
   <data name="settings.axTree.disabled.notRunning" xml:space="preserve">
-    <value>El control de apps del Mac no está en marcha ahora.</value>
+    <value>El control de apps de escritorio no está en marcha ahora.</value>
   </data>
   <data name="settings.axTree.disabled.unsupported" xml:space="preserve">
-    <value>Esta versión de Browxai no permite leer páginas web dentro de apps del Mac.</value>
+    <value>Esta versión de Browxai no permite leer páginas web dentro de apps de escritorio.</value>
+  </data>
+  <data name="settings.axTree.button.turnOn" xml:space="preserve">
+    <value>Activar</value>
+  </data>
+  <data name="settings.axTree.button.turnOff" xml:space="preserve">
+    <value>Desactivar</value>
+  </data>
+  <data name="settings.axTree.inherited.replaced" xml:space="preserve">
+    <value>Tu archivo de ajustes reemplaza la lista de lectura web del entorno de inicio.</value>
+  </data>
+  <data name="settings.axTree.inherited.passedThrough" xml:space="preserve">
+    <value>Leer páginas web está configurado por el entorno de inicio para {apps} (solo lectura).</value>
   </data>
   <data name="prompt.desktop.persistFailed" xml:space="preserve">
     <value>Se permitió {appName} una vez, pero no se guardó. Pedirá de nuevo.</value>

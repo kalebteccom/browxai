@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sha256OfPackage } from "./lock-store.js";
 import {
   pluginPaths,
   readDeclaration,
@@ -304,6 +305,41 @@ describe("resolveDeclaredPlugin entry containment", () => {
     writeFileSync(join(pkgRoot, "dist", "index.js"), "export function register(){}");
     expect(resolveDeclaredPlugin(paths, { name: "nested", enabled: true }).kind).toBe("resolved");
   });
+
+  it("refuses a register path inside node_modules or symlinked into node_modules", () => {
+    const paths = pluginPaths(workspaceRoot);
+    const nmRoot = installPackage(paths, "nm-direct", { register: "node_modules/entry.js" });
+    mkdirSync(join(nmRoot, "node_modules"));
+    writeFileSync(join(nmRoot, "node_modules", "entry.js"), "export function register(){}");
+    const rDirect = resolveDeclaredPlugin(paths, { name: "nm-direct", enabled: true });
+    expect(rDirect.kind).toBe("invalid-manifest");
+    if (rDirect.kind === "invalid-manifest") expect(rDirect.error).toMatch(/node_modules/);
+
+    const linkRoot = installPackage(paths, "nm-link", { register: "linked.js" });
+    mkdirSync(join(linkRoot, "node_modules"));
+    writeFileSync(join(linkRoot, "node_modules", "entry.js"), "export function register(){}");
+    symlinkSync(join(linkRoot, "node_modules", "entry.js"), join(linkRoot, "linked.js"));
+    const rLink = resolveDeclaredPlugin(paths, { name: "nm-link", enabled: true });
+    expect(rLink.kind).toBe("invalid-manifest");
+    if (rLink.kind === "invalid-manifest") expect(rLink.error).toMatch(/node_modules/);
+    expect(sha256OfPackage(linkRoot)).toBe("");
+
+    const caseRoot = installPackage(paths, "nm-case", { register: "Node_Modules/entry.js" });
+    mkdirSync(join(caseRoot, "Node_Modules"));
+    writeFileSync(join(caseRoot, "Node_Modules", "entry.js"), "export function register(){}");
+    const rCaseDirect = resolveDeclaredPlugin(paths, { name: "nm-case", enabled: true });
+    expect(rCaseDirect.kind).toBe("invalid-manifest");
+    if (rCaseDirect.kind === "invalid-manifest") expect(rCaseDirect.error).toMatch(/node_modules/);
+
+    const caseLinkRoot = installPackage(paths, "nm-case-link", { register: "linked.js" });
+    mkdirSync(join(caseLinkRoot, "Node_Modules"));
+    writeFileSync(join(caseLinkRoot, "Node_Modules", "entry.js"), "export function register(){}");
+    symlinkSync(join(caseLinkRoot, "Node_Modules", "entry.js"), join(caseLinkRoot, "linked.js"));
+    const rCaseLink = resolveDeclaredPlugin(paths, { name: "nm-case-link", enabled: true });
+    expect(rCaseLink.kind).toBe("invalid-manifest");
+    if (rCaseLink.kind === "invalid-manifest") expect(rCaseLink.error).toMatch(/node_modules/);
+    expect(sha256OfPackage(caseLinkRoot)).toBe("");
+  });
 });
 
 describe("resolveDeclaredPlugin", () => {
@@ -412,6 +448,76 @@ describe("resolveDeclaredPlugin", () => {
     expect(r.kind).toBe("invalid-manifest");
     if (r.kind === "invalid-manifest") {
       expect(r.error).toMatch(/does not exist/);
+    }
+  });
+
+  it("rejects when register points to a directory or package root (SC-11)", () => {
+    const paths = pluginPaths(workspaceRoot);
+    const pkgRoot = installPackage(paths, "dir-entry", { register: "subdir" });
+    mkdirSync(join(pkgRoot, "subdir"));
+    const rDir = resolveDeclaredPlugin(paths, { name: "dir-entry", enabled: true });
+    expect(rDir.kind).toBe("invalid-manifest");
+    if (rDir.kind === "invalid-manifest") {
+      expect(rDir.error).toMatch(/not a regular file/);
+    }
+
+    installPackage(paths, "root-entry", { register: "." });
+    const rRoot = resolveDeclaredPlugin(paths, { name: "root-entry", enabled: true });
+    expect(rRoot.kind).toBe("invalid-manifest");
+  });
+
+  it("drops invalid trust tier values from plugins.json (SC-11)", () => {
+    const paths = pluginPaths(workspaceRoot);
+    mkdirSync(paths.root, { recursive: true });
+    writeFileSync(
+      paths.declarationFile,
+      JSON.stringify({
+        plugins: {
+          "good-plugin": { enabled: true, trust: "superadmin" },
+          "valid-plugin": { enabled: true, trust: "community" },
+        },
+      }),
+    );
+    const decls = readDeclaration(paths);
+    expect(decls.find((d) => d.name === "good-plugin")?.trust).toBeUndefined();
+    expect(decls.find((d) => d.name === "valid-plugin")?.trust).toBe("community");
+  });
+
+  it("normalizes non-string or empty package version and description", () => {
+    const paths = pluginPaths(workspaceRoot);
+    const pkgRoot = join(paths.nodeModulesDir, "odd-meta");
+    mkdirSync(pkgRoot, { recursive: true });
+    writeFileSync(
+      join(pkgRoot, "package.json"),
+      JSON.stringify({
+        name: "odd-meta",
+        version: 123,
+        description: ["not", "a", "string"],
+        browxai: { apiVersion: "1.0.0", namespace: "oddmeta", register: "index.js" },
+      }),
+    );
+    writeFileSync(join(pkgRoot, "index.js"), "export function register(){}");
+    const r = resolveDeclaredPlugin(paths, { name: "odd-meta", enabled: true });
+    expect(r.kind).toBe("resolved");
+    if (r.kind === "resolved") {
+      expect(r.manifest.version).toBe("0.0.0");
+      expect(r.manifest.description).toBeUndefined();
+    }
+
+    writeFileSync(
+      join(pkgRoot, "package.json"),
+      JSON.stringify({
+        name: "odd-meta",
+        version: "",
+        description: "",
+        browxai: { apiVersion: "1.0.0", namespace: "oddmeta", register: "index.js" },
+      }),
+    );
+    const rEmpty = resolveDeclaredPlugin(paths, { name: "odd-meta", enabled: true });
+    expect(rEmpty.kind).toBe("resolved");
+    if (rEmpty.kind === "resolved") {
+      expect(rEmpty.manifest.version).toBe("0.0.0");
+      expect(rEmpty.manifest.description).toBeUndefined();
     }
   });
 });

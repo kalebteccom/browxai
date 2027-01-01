@@ -32,7 +32,17 @@ import {
   type CipherGCM,
   type DecipherGCM,
 } from "node:crypto";
-import { closeSync, fstatSync, openSync, readSync, rmSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  linkSync,
+  openSync,
+  readSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import {
   AT_REST_KEY_FILE_ENV,
   AT_REST_OLD_KEY_FILES_ENV,
@@ -68,6 +78,24 @@ export const AT_REST_HEADER_BYTES = NONCE_AT + NONCE_BYTES;
 /** Bytes an envelope adds to its plaintext. */
 export const AT_REST_OVERHEAD_BYTES = AT_REST_HEADER_BYTES + TAG_BYTES;
 const CHUNK = 1 << 20;
+const NONBLOCK = typeof fsConstants.O_NONBLOCK === "number" ? fsConstants.O_NONBLOCK : 0;
+const NOFOLLOW = typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
+
+function closeQuietly(fd: number): void {
+  try {
+    closeSync(fd);
+  } catch {
+    /* preserve original error */
+  }
+}
+
+function removeQuietly(path: string): void {
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    /* best-effort cleanup */
+  }
+}
 
 function headerFor(keyId: string, nonce: Buffer): Buffer {
   return Buffer.concat([MAGIC, Buffer.from([FORMAT_VERSION]), Buffer.from(keyId, "hex"), nonce]);
@@ -250,9 +278,13 @@ export function encryptFileTo(
   mode: number,
 ): void {
   const { head, c } = cipherFor(key, purpose);
-  const inFd = openSync(src, "r");
+  const inFd = openSync(src, fsConstants.O_RDONLY | NONBLOCK | NOFOLLOW);
   try {
+    if (!fstatSync(inFd).isFile()) {
+      throw new AtRestError("auth-failed", `${src} is not a regular file, so it was not encrypted`);
+    }
     const outFd = openSync(dest, "wx", mode);
+    let wrote = false;
     try {
       writeAll(outFd, head);
       const buf = Buffer.allocUnsafe(CHUNK);
@@ -262,11 +294,17 @@ export function encryptFileTo(
         writeAll(outFd, c.update(buf.subarray(0, n)));
       writeAll(outFd, c.final());
       writeAll(outFd, c.getAuthTag());
+      wrote = true;
     } finally {
-      closeSync(outFd);
+      if (wrote) {
+        closeSync(outFd);
+      } else {
+        closeQuietly(outFd);
+        removeQuietly(dest);
+      }
     }
   } finally {
-    closeSync(inFd);
+    closeQuietly(inFd);
   }
 }
 
@@ -306,24 +344,37 @@ export function decryptFileTo(
   purpose: string,
   opts: { label: string; mode: number },
 ): void {
-  const inFd = openSync(src, "r");
+  const inFd = openSync(src, fsConstants.O_RDONLY | NONBLOCK | NOFOLLOW);
   try {
-    const size = fstatSync(inFd).size;
+    const st = fstatSync(inFd);
+    if (!st.isFile()) {
+      throw new AtRestError(
+        "auth-failed",
+        `${opts.label} is not a regular file, so it was not read`,
+      );
+    }
+    const size = st.size;
     const head = Buffer.alloc(Math.min(size, AT_REST_HEADER_BYTES));
     readAt(inFd, head, 0, opts.label);
     if (!isAtRestEncrypted(head)) throw tampered(opts.label);
     const h = parseHeader(head, keyring, opts.label);
     if (size < AT_REST_OVERHEAD_BYTES) throw truncated(opts.label);
-    const outFd = openSync(dest, "wx", opts.mode);
+
+    const tmp = join(dirname(dest), `.browx-dec-${randomBytes(12).toString("hex")}.tmp`);
+    const outFd = openSync(tmp, "wx", opts.mode);
+    let closed = false;
     try {
       decryptBody(inFd, outFd, h, purpose, { size, label: opts.label });
-    } catch (e) {
       closeSync(outFd);
-      rmSync(dest, { force: true });
-      throw e;
+      closed = true;
+      // Publish without clobbering `dest`. Both live in `dirname(dest)`, so
+      // `linkSync` atomically creates `dest` only if it does not already exist.
+      linkSync(tmp, dest);
+    } finally {
+      if (!closed) closeQuietly(outFd);
+      removeQuietly(tmp);
     }
-    closeSync(outFd);
   } finally {
-    closeSync(inFd);
+    closeQuietly(inFd);
   }
 }

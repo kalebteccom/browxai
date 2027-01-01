@@ -24,7 +24,7 @@ Ordered checklist for the v1.0 public flip. Open a tracking issue for each item;
 - [ ] Breakglass npm account created with separate keys + email
 - [x] `@browxai` org scope claimed on npm (org registered; enforce "Require 2FA" before the first publish)
 - [ ] Old `@kalebtec/browxai-plugin-*` names retained defensively (never published; do not free them for squatting)
-- [ ] Typosquat package names pre-claimed and deprecated (see baseline doc)
+- [ ] Typosquat package names pre-claimed and deprecated
 - [ ] npm trusted-publisher configuration set per package (repo + workflow + `release` environment binding)
 - [ ] GitHub `release` environment configured (required reviewer, tag restriction). As of 2026-12-22 the tag restriction is set and the reviewer is not
 - [ ] Domain renewal calendar reminders set

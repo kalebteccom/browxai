@@ -75,15 +75,28 @@ pub fn is_protected_linux_system_surface(identity_or_path: &str) -> bool {
 
 /// Check `/proc/<pid>/exe` directly (including upgraded-in-place `" (deleted)"`
 /// targets) to determine whether `pid` is a G9 protected Linux system surface.
-pub fn is_protected_pid(pid: u32) -> bool {
+/// Returns `Err(ErrorKind)` when `pid == 0` or `/proc/<pid>/exe` cannot be read
+/// so security-critical callers can fail closed (for example on `PermissionDenied`).
+pub fn check_protected_pid(pid: u32) -> Result<bool, std::io::ErrorKind> {
+    check_protected_pid_with(pid, |path| fs::read_link(path))
+}
+
+fn check_protected_pid_with<F>(pid: u32, read_link: F) -> Result<bool, std::io::ErrorKind>
+where
+    F: FnOnce(&Path) -> std::io::Result<std::path::PathBuf>,
+{
     if pid == 0 {
-        return false;
+        return Err(std::io::ErrorKind::InvalidInput);
     }
     let link = format!("/proc/{pid}/exe");
-    let Ok(target) = fs::read_link(Path::new(&link)) else {
-        return false;
-    };
-    is_protected_linux_system_surface(&target.to_string_lossy())
+    let target = read_link(Path::new(&link)).map_err(|err| err.kind())?;
+    Ok(is_protected_linux_system_surface(&target.to_string_lossy()))
+}
+
+/// Check `/proc/<pid>/exe` directly (including upgraded-in-place `" (deleted)"`
+/// targets) to determine whether `pid` is a G9 protected Linux system surface.
+pub fn is_protected_pid(pid: u32) -> bool {
+    check_protected_pid(pid).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -117,5 +130,33 @@ mod tests {
         ));
         assert!(!is_protected_linux_system_surface("exe:/usr/bin/gedit"));
         assert!(!is_protected_linux_system_surface(""));
+    }
+
+    #[test]
+    fn check_protected_pid_rejects_zero_and_surfaces_io_errors() {
+        assert_eq!(
+            check_protected_pid_with(0, |_| Ok(std::path::PathBuf::from("/usr/bin/gedit"))),
+            Err(std::io::ErrorKind::InvalidInput)
+        );
+        assert_eq!(
+            check_protected_pid_with(42, |_| Err(std::io::Error::from(
+                std::io::ErrorKind::PermissionDenied
+            ))),
+            Err(std::io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(
+            check_protected_pid_with(42, |_| Err(std::io::Error::from(
+                std::io::ErrorKind::NotFound
+            ))),
+            Err(std::io::ErrorKind::NotFound)
+        );
+        assert_eq!(
+            check_protected_pid_with(42, |_| Ok(std::path::PathBuf::from("/usr/bin/swaylock"))),
+            Ok(true)
+        );
+        assert_eq!(
+            check_protected_pid_with(42, |_| Ok(std::path::PathBuf::from("/usr/bin/gedit"))),
+            Ok(false)
+        );
     }
 }

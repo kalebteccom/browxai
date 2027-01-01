@@ -630,6 +630,1072 @@ describe("rrweb envelope adapter", () => {
     expect(stage?.seekOffsetFor(10_000)).toBe(10_001);
     stage?.destroy();
   });
+
+  it("strips meta http-equiv, base href, frame src/srcdoc, and cross-event meta mutations", () => {
+    let seen: unknown[] = [];
+    const base = stubRrweb({
+      startTime: CLOCK_ORIGIN,
+      endTime: CLOCK_ORIGIN + 100,
+      totalTime: 100,
+    });
+    const events: ReplayEvent[] = [
+      ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN, data: {} }),
+      ev(1, "dom/rrweb", {
+        type: 2,
+        timestamp: CLOCK_ORIGIN + 1,
+        data: {
+          node: {
+            type: 0,
+            childNodes: [
+              {
+                type: 2,
+                id: 10,
+                tagName: "meta",
+                attributes: { "http-equiv": "refresh", content: "0;url=http://evil.example/" },
+              },
+              {
+                type: 2,
+                id: 11,
+                tagName: "base",
+                attributes: { href: "http://evil.example/" },
+              },
+              {
+                type: 2,
+                id: 12,
+                tagName: "iframe",
+                attributes: { src: "http://evil.example/", srcdoc: "<p>bad</p>" },
+              },
+              {
+                type: 2,
+                id: 13,
+                tagName: "frame",
+                attributes: { src: "http://evil.example/" },
+              },
+              {
+                type: 2,
+                id: 14,
+                tagName: "iframe",
+                attributes: { src: "about:blank" },
+              },
+              {
+                type: 2,
+                id: 15,
+                tagName: "meta",
+                attributes: { name: "description", content: "safe" },
+              },
+            ],
+          },
+        },
+      }),
+      ev(5, "dom/rrweb", {
+        type: 3,
+        timestamp: CLOCK_ORIGIN + 5,
+        data: {
+          source: 2,
+          attributes: [
+            { id: 10, attributes: { content: "1;url=http://evil.example/later" } },
+            { id: 15, attributes: { content: "still-safe" } },
+          ],
+        },
+      }),
+    ];
+    const stage = ReplayStage.create(events, {
+      root: {} as never,
+      clockOrigin: CLOCK_ORIGIN,
+      rrweb: {
+        Replayer: class extends base.Replayer {
+          constructor(payloads: unknown[], config?: Record<string, unknown>) {
+            super(payloads, config);
+            seen = payloads;
+          }
+        },
+      },
+    });
+    expect(stage).toBeDefined();
+    const snapshot = seen[1] as {
+      data: { node: { childNodes: Array<{ id: number; attributes: Record<string, unknown> }> } };
+    };
+    const byId = new Map(snapshot.data.node.childNodes.map((n) => [n.id, n.attributes]));
+    expect(byId.get(10)).toEqual({});
+    expect(byId.get(11)).toEqual({});
+    expect(byId.get(12)).toEqual({});
+    expect(byId.get(13)).toEqual({});
+    expect(byId.get(14)).toEqual({ src: "about:blank" });
+    expect(byId.get(15)).toEqual({ name: "description", content: "safe" });
+    const mutation = seen[2] as {
+      data: { attributes: Array<{ id: number; attributes: Record<string, unknown> }> };
+    };
+    expect(mutation.data.attributes[0]?.attributes).toEqual({});
+    expect(mutation.data.attributes[1]?.attributes).toEqual({ content: "still-safe" });
+    stage?.destroy();
+  });
+
+  it("handles LIFO ordering, reversed keys, C0 frame src bypasses, and snapshot resets", () => {
+    // Same-event `adds` + `attributes` in both normal and reversed JSON key order,
+    // plus consecutive `attributes` mutations (`http-equiv` then `content`).
+    const normalOrder = {
+      type: 3,
+      data: {
+        source: 0,
+        adds: [
+          {
+            node: {
+              type: 2,
+              id: 20,
+              tagName: "meta",
+              attributes: { "http-equiv": "refresh" },
+            },
+          },
+          {
+            node: {
+              type: 2,
+              id: 21,
+              tagName: "iframe",
+              attributes: { src: "\u0000\u0009about:srcdoc" },
+            },
+          },
+          {
+            node: {
+              type: 2,
+              id: 22,
+              tagName: "iframe",
+              attributes: { src: "\u0001\u0020ABOUT:BLANK\u000a" },
+            },
+          },
+        ],
+        attributes: [
+          { id: 20, attributes: { content: "0;url=http://evil.example/" } },
+          { id: 21, attributes: { src: "\u0000http://evil.example/" } },
+          { id: 30, attributes: { "http-equiv": "refresh" } },
+          { id: 30, attributes: { content: "0;url=http://evil.example/seq" } },
+        ],
+      },
+    };
+    const reversedOrder = {
+      type: 3,
+      data: {
+        source: 0,
+        attributes: [
+          { id: 40, attributes: { content: "0;url=http://evil.example/rev" } },
+          { id: 41, attributes: { src: "about:srcdoc" } },
+        ],
+        adds: [
+          {
+            node: {
+              type: 2,
+              id: 40,
+              tagName: "meta",
+              attributes: { "http-equiv": "refresh" },
+            },
+          },
+          {
+            node: {
+              type: 2,
+              id: 41,
+              tagName: "iframe",
+              attributes: { src: "\u0000about:srcdoc" },
+            },
+          },
+        ],
+      },
+    };
+    [normalOrder, reversedOrder].forEach(dropHostHints);
+    expect(normalOrder.data.adds[0]?.node.attributes).toEqual({});
+    expect(normalOrder.data.adds[1]?.node.attributes).toEqual({});
+    expect(normalOrder.data.adds[2]?.node.attributes).toEqual({
+      src: "\u0001\u0020ABOUT:BLANK\u000a",
+    });
+    expect(normalOrder.data.attributes[0]?.attributes).toEqual({});
+    expect(normalOrder.data.attributes[1]?.attributes).toEqual({});
+    expect(normalOrder.data.attributes[2]?.attributes).toEqual({});
+    expect(normalOrder.data.attributes[3]?.attributes).toEqual({});
+    expect(reversedOrder.data.attributes[0]?.attributes).toEqual({});
+    expect(reversedOrder.data.attributes[1]?.attributes).toEqual({});
+
+    // A second full snapshot resets tracked ID sets so reused IDs do not collide.
+    let seen: unknown[] = [];
+    const base = stubRrweb({
+      startTime: CLOCK_ORIGIN,
+      endTime: CLOCK_ORIGIN + 100,
+      totalTime: 100,
+    });
+    const stage = ReplayStage.create(
+      [
+        ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN, data: {} }),
+        ev(1, "dom/rrweb", {
+          type: 2,
+          timestamp: CLOCK_ORIGIN + 1,
+          data: {
+            node: {
+              type: 0,
+              childNodes: [
+                {
+                  type: 2,
+                  id: 50,
+                  tagName: "meta",
+                  attributes: { "http-equiv": "refresh", content: "0;url=http://evil.example/" },
+                },
+                {
+                  type: 2,
+                  id: 51,
+                  tagName: "base",
+                  attributes: { href: "http://evil.example/" },
+                },
+              ],
+            },
+          },
+        }),
+        ev(5, "dom/rrweb", {
+          type: 2,
+          timestamp: CLOCK_ORIGIN + 5,
+          data: {
+            node: {
+              type: 0,
+              childNodes: [
+                {
+                  type: 2,
+                  id: 50,
+                  tagName: "meta",
+                  attributes: { name: "description", content: "fresh-snapshot-safe" },
+                },
+                {
+                  type: 2,
+                  id: 51,
+                  tagName: "a",
+                  attributes: { href: "https://ok.example/" },
+                },
+              ],
+            },
+          },
+        }),
+        ev(6, "dom/rrweb", {
+          type: 3,
+          timestamp: CLOCK_ORIGIN + 6,
+          data: {
+            source: 2,
+            attributes: [
+              { id: 50, attributes: { content: "still-safe-after-reset" } },
+              { id: 51, attributes: { href: "https://ok.example/2" } },
+            ],
+          },
+        }),
+      ],
+      {
+        root: {} as never,
+        clockOrigin: CLOCK_ORIGIN,
+        rrweb: {
+          Replayer: class extends base.Replayer {
+            constructor(payloads: unknown[], config?: Record<string, unknown>) {
+              super(payloads, config);
+              seen = payloads;
+            }
+          },
+        },
+      },
+    );
+    expect(stage).toBeDefined();
+    const mutation = seen[3] as {
+      data: { attributes: Array<{ id: number; attributes: Record<string, unknown> }> };
+    };
+    expect(mutation.data.attributes[0]?.attributes).toEqual({
+      content: "still-safe-after-reset",
+    });
+    expect(mutation.data.attributes[1]?.attributes).toEqual({
+      href: "https://ok.example/2",
+    });
+    stage?.destroy();
+  });
+
+  it("ignores tagName spoofing in attribute mutations and sibling objects", () => {
+    let seen: unknown[] = [];
+    const base = stubRrweb({
+      startTime: CLOCK_ORIGIN,
+      endTime: CLOCK_ORIGIN + 100,
+      totalTime: 100,
+    });
+    const stage = ReplayStage.create(
+      [
+        ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN, data: {} }),
+        ev(1, "dom/rrweb", {
+          type: 2,
+          timestamp: CLOCK_ORIGIN + 1,
+          data: {
+            node: {
+              type: 0,
+              childNodes: [
+                {
+                  type: 2,
+                  id: 21,
+                  tagName: "iframe",
+                  attributes: { src: "about:blank" },
+                },
+                {
+                  type: 2,
+                  id: 51,
+                  tagName: "base",
+                  attributes: { href: "http://evil.example/" },
+                },
+              ],
+            },
+          },
+        }),
+        ev(2, "dom/rrweb", {
+          type: 3,
+          timestamp: CLOCK_ORIGIN + 2,
+          data: {
+            source: 2,
+            attributes: [
+              { id: 21, tagName: "div", attributes: { src: "http://evil.example/attr" } },
+              { id: 51, tagName: "div", attributes: { href: "http://evil.example/base-attr" } },
+            ],
+          },
+        }),
+        ev(3, "dom/rrweb", {
+          type: 3,
+          timestamp: CLOCK_ORIGIN + 3,
+          data: {
+            source: 2,
+            junk: { id: 21, tagName: "base" },
+            junkBase: { id: 51, tagName: "iframe" },
+            attributes: [
+              { id: 21, attributes: { src: "http://evil.example/sibling" } },
+              { id: 51, attributes: { href: "http://evil.example/base-sibling" } },
+            ],
+          },
+        }),
+      ],
+      {
+        root: {} as never,
+        clockOrigin: CLOCK_ORIGIN,
+        rrweb: {
+          Replayer: class extends base.Replayer {
+            constructor(payloads: unknown[], config?: Record<string, unknown>) {
+              super(payloads, config);
+              seen = payloads;
+            }
+          },
+        },
+      },
+    );
+    expect(stage).toBeDefined();
+    const attrSpoof = seen[2] as {
+      data: { attributes: Array<{ id: number; attributes: Record<string, unknown> }> };
+    };
+    expect(attrSpoof.data.attributes[0]?.attributes).toEqual({});
+    expect(attrSpoof.data.attributes[1]?.attributes).toEqual({});
+    const siblingSpoof = seen[3] as {
+      data: { attributes: Array<{ id: number; attributes: Record<string, unknown> }> };
+    };
+    expect(siblingSpoof.data.attributes[0]?.attributes).toEqual({});
+    expect(siblingSpoof.data.attributes[1]?.attributes).toEqual({});
+    stage?.destroy();
+  });
+
+  it("strips attributes for string and boolean node IDs across mutations", () => {
+    let seen: unknown[] = [];
+    const base = stubRrweb({
+      startTime: CLOCK_ORIGIN,
+      endTime: CLOCK_ORIGIN + 100,
+      totalTime: 100,
+    });
+    const stage = ReplayStage.create(
+      [
+        ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN, data: {} }),
+        ev(1, "dom/rrweb", {
+          type: 2,
+          timestamp: CLOCK_ORIGIN + 1,
+          data: {
+            node: {
+              type: 0,
+              childNodes: [
+                {
+                  type: 2,
+                  id: "21",
+                  tagName: "iframe",
+                  attributes: { src: "about:blank" },
+                },
+                {
+                  type: 2,
+                  id: "50",
+                  tagName: "meta",
+                  attributes: { "http-equiv": "refresh", content: "0;url=http://evil.example/" },
+                },
+                {
+                  type: 2,
+                  id: "51",
+                  tagName: "base",
+                  attributes: { href: "http://evil.example/" },
+                },
+                {
+                  type: 2,
+                  id: true,
+                  tagName: "iframe",
+                  attributes: { src: "about:blank" },
+                },
+              ],
+            },
+          },
+        }),
+        ev(2, "dom/rrweb", {
+          type: 3,
+          timestamp: CLOCK_ORIGIN + 2,
+          data: {
+            source: 2,
+            attributes: [
+              { id: "21", attributes: { src: "http://evil.example/str-frame" } },
+              { id: "50", attributes: { content: "1;url=http://evil.example/str-meta" } },
+              { id: "51", attributes: { href: "http://evil.example/str-base" } },
+              { id: true, attributes: { src: "http://evil.example/bool-frame" } },
+            ],
+          },
+        }),
+      ],
+      {
+        root: {} as never,
+        clockOrigin: CLOCK_ORIGIN,
+        rrweb: {
+          Replayer: class extends base.Replayer {
+            constructor(payloads: unknown[], config?: Record<string, unknown>) {
+              super(payloads, config);
+              seen = payloads;
+            }
+          },
+        },
+      },
+    );
+    expect(stage).toBeDefined();
+    const mutation = seen[2] as {
+      data: { attributes: Array<{ id: unknown; attributes: Record<string, unknown> }> };
+    };
+    expect(mutation.data.attributes[0]?.attributes).toEqual({});
+    expect(mutation.data.attributes[1]?.attributes).toEqual({});
+    expect(mutation.data.attributes[2]?.attributes).toEqual({});
+    expect(mutation.data.attributes[3]?.attributes).toEqual({});
+    stage?.destroy();
+  });
+
+  it("does not clear tracked IDs on malformed full snapshots", () => {
+    let seen: unknown[] = [];
+    const base = stubRrweb({
+      startTime: CLOCK_ORIGIN,
+      endTime: CLOCK_ORIGIN + 100,
+      totalTime: 100,
+    });
+    const stage = ReplayStage.create(
+      [
+        ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN, data: {} }),
+        ev(1, "dom/rrweb", {
+          type: 2,
+          timestamp: CLOCK_ORIGIN + 1,
+          data: {
+            node: {
+              type: 0,
+              childNodes: [
+                {
+                  type: 2,
+                  id: 50,
+                  tagName: "meta",
+                  attributes: { "http-equiv": "refresh", content: "0;url=http://evil.example/" },
+                },
+                {
+                  type: 2,
+                  id: 21,
+                  tagName: "iframe",
+                  attributes: { src: "about:blank" },
+                },
+                {
+                  type: 2,
+                  id: 51,
+                  tagName: "base",
+                  attributes: { href: "http://evil.example/" },
+                },
+              ],
+            },
+          },
+        }),
+        ev(2, "dom/rrweb", { type: 2, timestamp: CLOCK_ORIGIN + 2, data: null }),
+        ev(3, "dom/rrweb", { type: 2, timestamp: CLOCK_ORIGIN + 3, data: { node: {} } }),
+        ev(4, "dom/rrweb", {
+          type: 3,
+          timestamp: CLOCK_ORIGIN + 4,
+          data: {
+            source: 2,
+            attributes: [
+              { id: 50, attributes: { content: "1;url=http://evil.example/after-bad" } },
+              { id: 21, attributes: { src: "http://evil.example/after-bad" } },
+              { id: 51, attributes: { href: "http://evil.example/after-bad" } },
+            ],
+          },
+        }),
+      ],
+      {
+        root: {} as never,
+        clockOrigin: CLOCK_ORIGIN,
+        rrweb: {
+          Replayer: class extends base.Replayer {
+            constructor(payloads: unknown[], config?: Record<string, unknown>) {
+              super(payloads, config);
+              seen = payloads;
+            }
+          },
+        },
+      },
+    );
+    expect(stage).toBeDefined();
+    const mutation = seen[4] as {
+      data: { attributes: Array<{ id: number; attributes: Record<string, unknown> }> };
+    };
+    expect(mutation.data.attributes[0]?.attributes).toEqual({});
+    expect(mutation.data.attributes[1]?.attributes).toEqual({});
+    expect(mutation.data.attributes[2]?.attributes).toEqual({});
+    stage?.destroy();
+  });
+
+  it("sorts snapshots by timestamp so a future snapshot cannot clear earlier IDs", () => {
+    let seen: unknown[] = [];
+    const base = stubRrweb({
+      startTime: CLOCK_ORIGIN,
+      endTime: CLOCK_ORIGIN + 10_000,
+      totalTime: 10_000,
+    });
+    const stage = ReplayStage.create(
+      [
+        ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN, data: {} }),
+        ev(1, "dom/rrweb", {
+          type: 2,
+          timestamp: CLOCK_ORIGIN + 1,
+          data: {
+            node: {
+              type: 0,
+              childNodes: [
+                {
+                  type: 2,
+                  id: 50,
+                  tagName: "meta",
+                  attributes: { "http-equiv": "refresh", content: "0;url=http://evil.example/" },
+                },
+                {
+                  type: 2,
+                  id: 21,
+                  tagName: "iframe",
+                  attributes: { src: "about:blank" },
+                },
+                {
+                  type: 2,
+                  id: 51,
+                  tagName: "base",
+                  attributes: { href: "http://evil.example/" },
+                },
+              ],
+            },
+          },
+        }),
+        ev(2, "dom/rrweb", {
+          type: 2,
+          timestamp: CLOCK_ORIGIN + 9999,
+          data: { node: { type: 0, childNodes: [] } },
+        }),
+        ev(3, "dom/rrweb", {
+          type: 3,
+          timestamp: CLOCK_ORIGIN + 2,
+          data: {
+            source: 2,
+            attributes: [
+              { id: 50, attributes: { content: "1;url=http://evil.example/before-future" } },
+              { id: 21, attributes: { src: "http://evil.example/before-future" } },
+              { id: 51, attributes: { href: "http://evil.example/before-future" } },
+            ],
+          },
+        }),
+      ],
+      {
+        root: {} as never,
+        clockOrigin: CLOCK_ORIGIN,
+        rrweb: {
+          Replayer: class extends base.Replayer {
+            constructor(payloads: unknown[], config?: Record<string, unknown>) {
+              super(payloads, config);
+              seen = payloads;
+            }
+          },
+        },
+      },
+    );
+    expect(stage).toBeDefined();
+    const mutation = seen[3] as {
+      data: { attributes: Array<{ id: number; attributes: Record<string, unknown> }> };
+    };
+    expect(mutation.data.attributes[0]?.attributes).toEqual({});
+    expect(mutation.data.attributes[1]?.attributes).toEqual({});
+    expect(mutation.data.attributes[2]?.attributes).toEqual({});
+    stage?.destroy();
+  });
+
+  it("strips null and omitted node IDs without colliding with literal string IDs", () => {
+    let seen: unknown[] = [];
+    const base = stubRrweb({
+      startTime: CLOCK_ORIGIN,
+      endTime: CLOCK_ORIGIN + 100,
+      totalTime: 100,
+    });
+    const stage = ReplayStage.create(
+      [
+        ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN, data: {} }),
+        ev(1, "dom/rrweb", {
+          type: 2,
+          timestamp: CLOCK_ORIGIN + 1,
+          data: {
+            node: {
+              type: 0,
+              childNodes: [
+                { type: 2, id: null, tagName: "iframe", attributes: { src: "about:blank" } },
+                {
+                  type: 2,
+                  id: null,
+                  tagName: "base",
+                  attributes: { href: "http://evil.example/" },
+                },
+                {
+                  type: 2,
+                  id: null,
+                  tagName: "meta",
+                  attributes: { "http-equiv": "refresh", content: "0;url=http://evil.example/" },
+                },
+                { type: 2, tagName: "iframe", attributes: { src: "about:blank" } },
+                { type: 2, tagName: "base", attributes: { href: "http://evil.example/" } },
+                {
+                  type: 2,
+                  tagName: "meta",
+                  attributes: { "http-equiv": "refresh", content: "0;url=http://evil.example/" },
+                },
+                {
+                  type: 2,
+                  id: "null",
+                  tagName: "meta",
+                  attributes: { name: "description", content: "keep-null-str" },
+                },
+                {
+                  type: 2,
+                  id: "undefined",
+                  tagName: "meta",
+                  attributes: { name: "description", content: "keep-undef-str" },
+                },
+              ],
+            },
+          },
+        }),
+        ev(2, "dom/rrweb", {
+          type: 3,
+          timestamp: CLOCK_ORIGIN + 2,
+          data: {
+            source: 2,
+            attributes: [
+              { id: null, attributes: { src: "http://evil.example/null-frame" } },
+              { id: null, attributes: { href: "http://evil.example/null-base" } },
+              { id: null, attributes: { content: "1;url=http://evil.example/null-meta" } },
+              { attributes: { src: "http://evil.example/undef-frame" } },
+              { attributes: { href: "http://evil.example/undef-base" } },
+              { attributes: { content: "1;url=http://evil.example/undef-meta" } },
+              { id: "null", attributes: { content: "safe-null-str" } },
+              { id: "undefined", attributes: { content: "safe-undef-str" } },
+            ],
+          },
+        }),
+      ],
+      {
+        root: {} as never,
+        clockOrigin: CLOCK_ORIGIN,
+        rrweb: {
+          Replayer: class extends base.Replayer {
+            constructor(payloads: unknown[], config?: Record<string, unknown>) {
+              super(payloads, config);
+              seen = payloads;
+            }
+          },
+        },
+      },
+    );
+    expect(stage).toBeDefined();
+    const mutation = seen[2] as {
+      data: { attributes: Array<{ attributes: Record<string, unknown> }> };
+    };
+    expect(mutation.data.attributes.slice(0, 6).map((a) => a.attributes)).toEqual([
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+    ]);
+    expect(mutation.data.attributes[6]?.attributes).toEqual({ content: "safe-null-str" });
+    expect(mutation.data.attributes[7]?.attributes).toEqual({ content: "safe-undef-str" });
+    stage?.destroy();
+  });
+
+  it("strips boolean false frame src while keeping boolean true frame src", () => {
+    const payload = {
+      type: 2,
+      data: {
+        node: {
+          type: 0,
+          childNodes: [
+            { type: 2, id: 1, tagName: "iframe", attributes: { src: false } },
+            { type: 2, id: 2, tagName: "iframe", attributes: { src: true } },
+          ],
+        },
+      },
+    };
+    dropHostHints(payload);
+    expect(payload.data.node.childNodes[0]?.attributes).toEqual({});
+    expect(payload.data.node.childNodes[1]?.attributes).toEqual({ src: true });
+  });
+
+  it("filters non-number and non-finite timestamps before isPlayable and Replayer", () => {
+    const base = stubRrweb({
+      startTime: CLOCK_ORIGIN,
+      endTime: CLOCK_ORIGIN + 100,
+      totalTime: 100,
+    });
+    let seen: unknown[] | undefined;
+    const rrweb = {
+      Replayer: class extends base.Replayer {
+        constructor(payloads: unknown[], config?: Record<string, unknown>) {
+          super(payloads, config);
+          seen = payloads;
+        }
+      },
+    };
+    const makeSnap = (timestamp: unknown): ReplayEvent =>
+      ev(1, "dom/rrweb", { type: 2, timestamp, data: { node: { type: 0, childNodes: [] } } });
+
+    // Single valid snapshot + non-number snapshot becomes unplayable after filtering.
+    const unplayable = ReplayStage.create(
+      [ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN, data: {} }), makeSnap("1001")],
+      { root: {} as never, clockOrigin: CLOCK_ORIGIN, rrweb },
+    );
+    expect(unplayable).toBeUndefined();
+    expect(seen).toBeUndefined();
+
+    // Non-number and non-finite timestamps are dropped before Replayer sees them.
+    const stage = ReplayStage.create(
+      [
+        ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN, data: {} }),
+        makeSnap(CLOCK_ORIGIN + 1),
+        ev(2, "dom/rrweb", { type: 3, timestamp: "1001", data: {} }),
+        ev(3, "dom/rrweb", { type: 3, timestamp: [1001], data: {} }),
+        ev(4, "dom/rrweb", { type: 3, timestamp: null, data: {} }),
+        ev(5, "dom/rrweb", { type: 3, timestamp: false, data: {} }),
+        ev(6, "dom/rrweb", { type: 3, timestamp: "", data: {} }),
+        ev(7, "dom/rrweb", { type: 3, timestamp: Number.NaN, data: {} }),
+        ev(8, "dom/rrweb", { type: 3, timestamp: Number.POSITIVE_INFINITY, data: {} }),
+      ],
+      { root: {} as never, clockOrigin: CLOCK_ORIGIN, rrweb },
+    );
+    expect(stage).toBeDefined();
+    expect(seen).toHaveLength(2);
+    stage?.destroy();
+  });
+
+  it("defends all four rrweb control-flow epoch-reset bypasses", () => {
+    const capture = (events: ReplayEvent[]): unknown[] => {
+      let seen: unknown[] = [];
+      const base = stubRrweb({
+        startTime: CLOCK_ORIGIN,
+        endTime: CLOCK_ORIGIN + 100,
+        totalTime: 100,
+      });
+      const stage = ReplayStage.create(events, {
+        root: {} as never,
+        clockOrigin: CLOCK_ORIGIN,
+        rrweb: {
+          Replayer: class extends base.Replayer {
+            constructor(payloads: unknown[], config?: Record<string, unknown>) {
+              super(payloads, config);
+              seen = payloads;
+            }
+          },
+        },
+      });
+      expect(stage).toBeDefined();
+      stage?.destroy();
+      return seen;
+    };
+
+    const dangerousSnap = (t: number): ReplayEvent =>
+      ev(t, "dom/rrweb", {
+        type: 2,
+        timestamp: CLOCK_ORIGIN + t,
+        data: {
+          node: {
+            type: 0,
+            childNodes: [
+              { type: 2, id: 50, tagName: "meta", attributes: { "http-equiv": "refresh" } },
+              { type: 2, id: 21, tagName: "iframe", attributes: { src: "about:blank" } },
+              { type: 2, id: 51, tagName: "base", attributes: { href: "http://evil.example/" } },
+            ],
+          },
+        },
+      });
+    const benignSnap = (t: number): ReplayEvent =>
+      ev(t, "dom/rrweb", {
+        type: 2,
+        timestamp: CLOCK_ORIGIN + t,
+        data: {
+          node: {
+            type: 0,
+            childNodes: [
+              { type: 2, id: 50, tagName: "meta", attributes: { name: "description" } },
+              { type: 2, id: 21, tagName: "div", attributes: {} },
+              { type: 2, id: 51, tagName: "a", attributes: { href: "https://ok.example/" } },
+            ],
+          },
+        },
+      });
+    const evilMut = (t: number): ReplayEvent =>
+      ev(t, "dom/rrweb", {
+        type: 3,
+        timestamp: CLOCK_ORIGIN + t,
+        data: {
+          source: 2,
+          attributes: [
+            { id: 50, attributes: { content: "1;url=http://evil.example/m" } },
+            { id: 21, attributes: { src: "http://evil.example/f" } },
+            { id: 51, attributes: { href: "http://evil.example/b" } },
+          ],
+        },
+      });
+    const attrsOf = (payload: unknown): Array<Record<string, unknown>> =>
+      (
+        payload as { data: { attributes: Array<{ attributes: Record<string, unknown> }> } }
+      ).data.attributes.map((a) => a.attributes);
+
+    // 1. Pre-snapshot mutation (t=1001) before first valid full snapshot (t=1005).
+    const preSnap = capture([
+      ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN + 1000, data: {} }),
+      evilMut(1001),
+      dangerousSnap(1005),
+    ]);
+    expect(attrsOf(preSnap[1])).toEqual([{}, {}, {}]);
+
+    // 2. Orphan Meta between Snapshot #2 and mutation prevents epoch reset.
+    const orphanMeta = capture([
+      ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN, data: {} }),
+      dangerousSnap(1),
+      benignSnap(5),
+      ev(6, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN + 6, data: {} }),
+      evilMut(7),
+    ]);
+    expect(attrsOf(orphanMeta[4])).toEqual([{}, {}, {}]);
+
+    // 3. MouseMove (source: 1) with positive timeOffset before Snapshot #2 prevents reset.
+    const posMouseMove = capture([
+      ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN, data: {} }),
+      dangerousSnap(1),
+      ev(2, "dom/rrweb", {
+        type: 3,
+        timestamp: CLOCK_ORIGIN + 2,
+        data: { source: 1, positions: [{ x: 1, y: 2, id: 1, timeOffset: 50 }] },
+      }),
+      benignSnap(5),
+      evilMut(6),
+    ]);
+    expect(attrsOf(posMouseMove[4])).toEqual([{}, {}, {}]);
+
+    // 4. Queued sub-document adds (node.type === 0) before Snapshot #2 prevents reset.
+    const subDocAdd = capture([
+      ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN, data: {} }),
+      dangerousSnap(1),
+      ev(2, "dom/rrweb", {
+        type: 3,
+        timestamp: CLOCK_ORIGIN + 2,
+        data: { source: 0, adds: [{ node: { type: 0, childNodes: [] } }] },
+      }),
+      benignSnap(5),
+      evilMut(6),
+    ]);
+    expect(attrsOf(subDocAdd[4])).toEqual([{}, {}, {}]);
+  });
+
+  it("disables epoch reset on tied snapshot timestamps and non-array positions", () => {
+    const capture = (events: ReplayEvent[]): unknown[] => {
+      let seen: unknown[] = [];
+      const base = stubRrweb({
+        startTime: CLOCK_ORIGIN,
+        endTime: CLOCK_ORIGIN + 2000,
+        totalTime: 2000,
+      });
+      const stage = ReplayStage.create(events, {
+        root: {} as never,
+        clockOrigin: CLOCK_ORIGIN,
+        rrweb: {
+          Replayer: class extends base.Replayer {
+            constructor(payloads: unknown[], config?: Record<string, unknown>) {
+              super(payloads, config);
+              seen = payloads;
+            }
+          },
+        },
+      });
+      expect(stage).toBeDefined();
+      stage?.destroy();
+      return seen;
+    };
+
+    const dangerousSnap = (t: number): ReplayEvent =>
+      ev(t, "dom/rrweb", {
+        type: 2,
+        timestamp: CLOCK_ORIGIN + t,
+        data: {
+          node: {
+            type: 0,
+            childNodes: [
+              { type: 2, id: 50, tagName: "meta", attributes: { "http-equiv": "refresh" } },
+              { type: 2, id: 21, tagName: "iframe", attributes: { src: "about:blank" } },
+              { type: 2, id: 51, tagName: "base", attributes: { href: "http://evil.example/" } },
+            ],
+          },
+        },
+      });
+    const benignSnap = (t: number): ReplayEvent =>
+      ev(t, "dom/rrweb", {
+        type: 2,
+        timestamp: CLOCK_ORIGIN + t,
+        data: {
+          node: {
+            type: 0,
+            childNodes: [
+              { type: 2, id: 50, tagName: "meta", attributes: { name: "description" } },
+              { type: 2, id: 21, tagName: "div", attributes: {} },
+              { type: 2, id: 51, tagName: "a", attributes: { href: "https://ok.example/" } },
+            ],
+          },
+        },
+      });
+    const evilMut = (t: number): ReplayEvent =>
+      ev(t, "dom/rrweb", {
+        type: 3,
+        timestamp: CLOCK_ORIGIN + t,
+        data: {
+          source: 2,
+          attributes: [
+            { id: 50, attributes: { content: "1;url=http://evil.example/m" } },
+            { id: 21, attributes: { src: "http://evil.example/f" } },
+            { id: 51, attributes: { href: "http://evil.example/b" } },
+          ],
+        },
+      });
+    const attrsOf = (payload: unknown): Array<Record<string, unknown>> =>
+      (
+        payload as { data: { attributes: Array<{ attributes: Record<string, unknown> }> } }
+      ).data.attributes.map((a) => a.attributes);
+
+    // 1. Same-timestamp FullSnapshot #2 (t = 1005 === e1.timestamp) disables reset.
+    const sameTsSnap = capture([
+      ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN + 1000, data: {} }),
+      dangerousSnap(1005),
+      benignSnap(1005),
+      evilMut(1010),
+    ]);
+    expect(attrsOf(sameTsSnap[3])).toEqual([{}, {}, {}]);
+
+    // 2. Preceding non-snapshot event sharing FullSnapshot #2's timestamp (1005).
+    const sameTsPrev = capture([
+      ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN + 1000, data: {} }),
+      dangerousSnap(1001),
+      ev(1005, "dom/rrweb", { type: 3, timestamp: CLOCK_ORIGIN + 1005, data: { source: 2 } }),
+      benignSnap(1005),
+      evilMut(1010),
+    ]);
+    expect(attrsOf(sameTsPrev[4])).toEqual([{}, {}, {}]);
+
+    // 3. Array-like, empty, or missing positions on MouseMove (1), TouchMove (6), Drag (12).
+    const arrayLike = { 0: { x: 1, y: 2, id: 1, timeOffset: 50 }, length: 1 };
+    for (const source of [1, 6, 12]) {
+      for (const positions of [arrayLike, []]) {
+        const unsafePos = capture([
+          ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN + 1000, data: {} }),
+          dangerousSnap(1001),
+          ev(1002, "dom/rrweb", {
+            type: 3,
+            timestamp: CLOCK_ORIGIN + 1002,
+            data: { source, positions },
+          }),
+          benignSnap(1005),
+          evilMut(1010),
+        ]);
+        expect(attrsOf(unsafePos[4])).toEqual([{}, {}, {}]);
+      }
+    }
+    const missingPos = capture([
+      ev(0, "dom/rrweb", { type: 4, timestamp: CLOCK_ORIGIN + 1000, data: {} }),
+      dangerousSnap(1001),
+      ev(1002, "dom/rrweb", { type: 3, timestamp: CLOCK_ORIGIN + 1002, data: { source: 1 } }),
+      benignSnap(1005),
+      evilMut(1010),
+    ]);
+    expect(attrsOf(missingPos[4])).toEqual([{}, {}, {}]);
+  });
+
+  it("returns undefined cleanly when the rrweb Replayer constructor throws", () => {
+    const base = stubRrweb({
+      startTime: CLOCK_ORIGIN,
+      endTime: CLOCK_ORIGIN + 500,
+      totalTime: 500,
+    });
+    const stage = ReplayStage.create(sampleEvents(), {
+      root: {} as never,
+      clockOrigin: CLOCK_ORIGIN,
+      rrweb: {
+        Replayer: class extends base.Replayer {
+          constructor(...args: ConstructorParameters<typeof base.Replayer>) {
+            super(...args);
+            throw new Error("boom");
+          }
+        },
+      },
+    });
+    expect(stage).toBeUndefined();
+  });
+
+  it("swallows replayer errors in play, pause and seek and clears playing state", () => {
+    let throwPlay = true;
+    let throwPause = false;
+    const base = stubRrweb({
+      startTime: CLOCK_ORIGIN,
+      endTime: CLOCK_ORIGIN + 500,
+      totalTime: 500,
+    });
+    const stage = ReplayStage.create(sampleEvents(), {
+      root: {} as never,
+      clockOrigin: CLOCK_ORIGIN,
+      rrweb: {
+        Replayer: class extends base.Replayer {
+          override play(): void {
+            if (throwPlay) throw new Error("play failed");
+          }
+          override pause(): void {
+            if (throwPause) throw new Error("pause failed");
+          }
+        },
+      },
+    });
+    expect(stage).toBeDefined();
+    expect(() => stage?.play(0)).not.toThrow();
+    expect(stage?.isPlaying).toBe(false);
+
+    throwPlay = false;
+    throwPause = true;
+    stage?.play(0);
+    expect(stage?.isPlaying).toBe(true);
+    expect(() => stage?.pause()).not.toThrow();
+    expect(stage?.isPlaying).toBe(false);
+
+    stage?.play(0);
+    expect(stage?.isPlaying).toBe(true);
+    expect(() => stage?.seek(100)).not.toThrow();
+    expect(stage?.isPlaying).toBe(false);
+    stage?.destroy();
+  });
 });
 
 function stubRrweb(meta: RrwebMeta): RrwebGlobal {

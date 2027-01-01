@@ -56,4 +56,66 @@ describe("findingsFrom over the fact goldens", () => {
     expect(findingsFrom(registry, c.facts, c.surface)).toEqual(first);
     expect(JSON.stringify(c.facts)).toBe(before);
   });
+
+  it("ignores prototype-chain detector names and malformed fact values", () => {
+    const spoofed = {
+      ...registry,
+      findings: [
+        {
+          ...registry.findings[0]!,
+          code: "test.proto-tostring",
+          detect: "toString",
+        },
+        {
+          ...registry.findings[0]!,
+          code: "test.proto-ctor",
+          detect: "constructor",
+        },
+      ],
+    };
+    expect(findingsFrom(spoofed, { platform: "linux" }, "cli")).toEqual([]);
+    expect(findingsFrom(registry, null as unknown as DoctorFacts, "cli")).toEqual([]);
+
+    const malformed = {
+      platform: "macos",
+      "install.kind": null,
+      "node.major": null,
+      "app.installed": true,
+      "capabilities.effective": "native-desktop",
+      "helper.running": false,
+      "clients.connected": null,
+      "clients.stale": "claude-desktop",
+      "clients.ownServer": "cursor",
+      "consent.currentVersion": Number.NaN,
+      "consent.recordedVersion": null,
+    } as unknown as DoctorFacts;
+    expect(findingsFrom(registry, malformed, "cli")).toEqual([]);
+
+    const malformedLinux = {
+      platform: "linux",
+      "install.kind": null,
+      "node.major": null,
+      "capabilities.effective": "native-desktop",
+      "desktop.atspiReachable": false,
+      "clients.connected": null,
+      "clients.stale": "claude-desktop",
+    } as unknown as DoctorFacts;
+    expect(findingsFrom(registry, malformedLinux, "cli")).toEqual([]);
+
+    const corruptConsent = {
+      platform: "linux",
+      "consent.currentVersion": 1,
+      "consent.recordedVersion": Number.NaN,
+    } as unknown as DoctorFacts;
+    expect(findingsFrom(registry, corruptConsent, "cli").map((f) => f.code)).toEqual([
+      "consent.pending",
+    ]);
+
+    const nonFiniteNode = {
+      platform: "linux",
+      "install.kind": "npm",
+      "node.major": Number.NEGATIVE_INFINITY,
+    } as unknown as DoctorFacts;
+    expect(findingsFrom(registry, nonFiniteNode, "cli")).toEqual([]);
+  });
 });

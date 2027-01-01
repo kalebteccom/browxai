@@ -1,7 +1,7 @@
 {
   "name": "@browxai/plugin-figma",
   "version": "0.1.2",
-  "description": "Figma canvas-app adapter plugin for browxai: selection, viewport, node move and rectangle create over the `figma.*` page-side global.",
+  "description": "Figma canvas-app adapter plugin for browxai: selection, viewport, node select, node move and rectangle create over the figma.* page-side global.",
   "author": "Kalebtec",
   "license": "MIT",
   "type": "module",
@@ -58,7 +58,6 @@
       "eval",
       "canvas"
     ],
-    "trust": "kalebtec",
     "dependsOn": []
   },
   "engines": {

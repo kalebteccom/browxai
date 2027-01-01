@@ -192,6 +192,72 @@ describe("collectDoctorState + findingsFrom", () => {
     ]);
   });
 
+  it("preserves tri-state service.running when launchctl status is true, false, or unknown", () => {
+    const macosApp = {
+      row: { name: "macos-app", ok: true, warn: true, detail: "no daemon" },
+      app: "/Applications/Browxai.app",
+      launcher: "/Applications/Browxai.app/Contents/MacOS/browxai-launcher",
+      signatureValid: true,
+      loginAgent: "registered" as const,
+      daemonReachable: false,
+    };
+    const collect = (run: () => { status: number | null; stdout: string; stderr: string }) =>
+      collectDoctorState({
+        platform: "darwin",
+        nodeMajor: 22,
+        distCliExists: true,
+        installKind: "app",
+        macosApp,
+        workspaceWritable: true,
+        browserAvailable: true,
+        enabledCapabilities: new Set(["read"]),
+        savedListNarrows: false,
+        desktopRows: [],
+        commandPath: { onPath: true, shadowed: false },
+        env: {},
+        clientSystem: { ...emptyClients, platform: "darwin" },
+        readRecord: () => ({ state: "absent" }),
+        run,
+      });
+
+    const running = collect(() => ({ status: 0, stdout: "\tstate = running\n", stderr: "" }));
+    expect(running.facts["service.running"]).toBe(true);
+    expect(running.facts["service.answering"]).toBe(false);
+    expect(findingsFrom(REGISTRY, running.facts, "cli").map((f) => f.code)).toContain(
+      "service.not-answering",
+    );
+    expect(findingsFrom(REGISTRY, running.facts, "cli").map((f) => f.code)).not.toContain(
+      "service.not-running",
+    );
+
+    const stopped = collect(() => ({ status: 0, stdout: "\tstate = waiting\n", stderr: "" }));
+    expect(stopped.facts["service.running"]).toBe(false);
+    expect(stopped.facts["service.answering"]).toBe(false);
+    expect(findingsFrom(REGISTRY, stopped.facts, "cli").map((f) => f.code)).toContain(
+      "service.not-running",
+    );
+
+    const unprobed = collect(() => ({ status: null, stdout: "", stderr: "" }));
+    expect(unprobed.facts["service.running"]).toBeUndefined();
+    expect(unprobed.facts["service.answering"]).toBe(false);
+    expect(findingsFrom(REGISTRY, unprobed.facts, "cli").map((f) => f.code)).not.toContain(
+      "service.not-running",
+    );
+    expect(findingsFrom(REGISTRY, unprobed.facts, "cli").map((f) => f.code)).not.toContain(
+      "service.not-answering",
+    );
+
+    const unknownState = collect(() => ({
+      status: 0,
+      stdout: "\tstate = something-unexpected\n",
+      stderr: "",
+    }));
+    expect(unknownState.facts["service.running"]).toBeUndefined();
+    expect(findingsFrom(REGISTRY, unknownState.facts, "cli").map((f) => f.code)).not.toContain(
+      "service.not-running",
+    );
+  });
+
   it("attaches finding codes to matching failing or warning check rows", () => {
     const checks: Check[] = [
       { name: "node", ok: false, detail: "v20.0.0", fix: "upgrade" },

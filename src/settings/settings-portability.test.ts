@@ -349,4 +349,34 @@ describe("settings portability contract and golden fixture (RFC 0023 S13/S14)", 
     }
     expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
   });
+
+  it("forwards options.platform consistently through import and adoption gate validation", () => {
+    const winImport = JSON.stringify({
+      version: 2,
+      settings: { "storage.workspace": "C:\\Users\\alice\\browxai-work" },
+    });
+    const imp = planSettingsImport(null, winImport, REGISTRY, { platform: "win32" });
+    expect(imp.ok).toBe(true);
+    if (imp.ok) {
+      expect(imp.gate).toBe("owner");
+      expect(imp.wideningChanges.map((w) => w.id)).toEqual(["storage.workspace"]);
+    }
+    const adopt = planSettingsAdoption(
+      null,
+      { BROWX_WORKSPACE: "C:\\Users\\alice\\browxai-work" },
+      REGISTRY,
+      { platform: "win32" },
+    );
+    expect(adopt.ok).toBe(true);
+    if (adopt.ok) {
+      expect(adopt.adopted).toEqual([{ id: "storage.workspace", env: "BROWX_WORKSPACE" }]);
+      expect(adopt.gate).toBe("owner");
+    }
+  });
+
+  it("refuses oversized settings documents before JSON parsing", () => {
+    const oversized = " ".repeat(8 * 1024 * 1024 + 1) + "{}";
+    expect(exportSettingsText(oversized, REGISTRY)).toEqual({ ok: false, code: "too-large" });
+    expect(planSettingsImport(null, oversized, REGISTRY)).toEqual({ ok: false, code: "too-large" });
+  });
 });

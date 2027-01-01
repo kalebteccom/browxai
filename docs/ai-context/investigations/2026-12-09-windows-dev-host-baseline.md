@@ -1,6 +1,6 @@
 # Windows dev host baseline smoke (2026-12-09)
 
-Baseline verification of `browxai` `origin/main` at commit `a8bdac18` (`a8bdac188ef201886bb589dc1621235bbce720d0`) on the Windows dev host. The source tree was transferred with zero credentials via a temporary `git bundle`, unpacked cleanly into `C:\Projects\Kalebtec\browxai`, and both bundle files were deleted immediately after checkout. No secrets, signing certificates, or authenticated browser profiles were copied to the Windows dev host.
+Baseline verification of `browxai` `origin/main` at commit `a8bdac18` (`a8bdac188ef201886bb589dc1621235bbce720d0`) on the Windows dev host. The source tree was transferred with zero credentials via a temporary `git bundle`, unpacked cleanly into `C:\Projects\browxai`, and both bundle files were deleted immediately after checkout. No secrets, signing certificates, or authenticated browser profiles were copied to the Windows dev host.
 
 ## Environment and toolchain
 
@@ -58,7 +58,7 @@ Because Cargo stops at the first failing crate by default, running plain `cargo 
 ### 2. Node install and TypeScript build
 
 - **Package manager:** `browxai` uses `pnpm@9.0.0` with `pnpm-lock.yaml` (not `npm` / `package-lock.json`). `pnpm install --frozen-lockfile` installed all 909 packages cleanly in `23.4s`.
-- **Pre-build bin shim warning:** `pnpm install` logged a non-fatal warning on Windows: `Failed to create bin at C:\Projects\Kalebtec\browxai\packages\capability-testbed\node_modules\.bin\browxai. ENOENT: no such file or directory, stat 'C:\Projects\Kalebtec\browxai\dist\cli.js.EXE'`. On a fresh checkout before `build`, `dist/cli.js` does not exist yet and `pnpm` attempts to create the Windows `.cmd`/`.ps1` shim for the workspace bin entry.
+- **Pre-build bin shim warning:** `pnpm install` logged a non-fatal warning on Windows: `Failed to create bin at C:\Projects\browxai\packages\capability-testbed\node_modules\.bin\browxai. ENOENT: no such file or directory, stat 'C:\Projects\browxai\dist\cli.js.EXE'`. On a fresh checkout before `build`, `dist/cli.js` does not exist yet and `pnpm` attempts to create the Windows `.cmd`/`.ps1` shim for the workspace bin entry.
 - **`pnpm run build` failure (`package.json`):** `tsc -p tsconfig.build.json` and the `node -e` `findings.json` copy both succeed (exit 0). Execution then fails on `chmod +x dist/cli.js` because `chmod` does not exist in `cmd.exe`.
 - **Post-`chmod` build verification:** Running the remaining steps directly on Windows confirmed all four downstream commands pass:
   - `node -e "import('node:fs').then(fs => fs.copyFileSync('src/doctor/findings.json', 'dist/doctor/findings.json'))"` -> exit 0

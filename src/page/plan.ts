@@ -284,8 +284,8 @@ export function validateDescriptor(
   if (typeof obj.verb !== "string" || !(PLAN_VERBS as readonly string[]).includes(obj.verb)) {
     return { ok: false, error: `execute: descriptor.verb must be one of ${PLAN_VERBS.join("/")}` };
   }
-  if (typeof obj.expiresAt !== "number")
-    return { ok: false, error: "execute: descriptor.expiresAt missing or not a number" };
+  if (typeof obj.expiresAt !== "number" || !Number.isFinite(obj.expiresAt))
+    return { ok: false, error: "execute: descriptor.expiresAt missing or not a finite number" };
   if (typeof obj.args !== "object" || obj.args === null)
     return { ok: false, error: "execute: descriptor.args must be an object" };
   // evidence is informational — present-but-malformed should not block
@@ -331,12 +331,23 @@ function validateForExecute(
     };
   }
   const d = validated.descriptor;
-  if (now > d.expiresAt) {
+  if (!Number.isFinite(d.expiresAt)) {
     return {
       ok: false,
       outcome: {
         ok: false,
-        error: `execute: descriptor expired (${now - d.expiresAt}ms past expiresAt). Re-plan against the current snapshot.`,
+        error: "execute: descriptor.expiresAt missing or not a finite number",
+        reason: "invalid",
+        tokensEstimate: 0,
+      },
+    };
+  }
+  if (!Number.isFinite(now) || now > d.expiresAt) {
+    return {
+      ok: false,
+      outcome: {
+        ok: false,
+        error: `execute: descriptor expired (${Number.isFinite(now) ? `${now - d.expiresAt}ms past expiresAt` : "non-finite clock"}). Re-plan against the current snapshot.`,
         reason: "expired",
         tokensEstimate: 0,
       },

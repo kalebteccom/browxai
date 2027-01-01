@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 
 use windows::core::{Interface, BOOL, PCSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, HWND, LPARAM, POINT, RECT,
+};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
@@ -13,8 +15,13 @@ use windows::Win32::Security::{
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    SAFEARRAY,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+use windows::Win32::System::Ole::{
+    SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
+    SafeArrayUnaccessData,
+};
 use windows::Win32::System::SystemInformation::{GetTickCount, OSVERSIONINFOW};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
@@ -45,7 +52,11 @@ use crate::identity::{
     control_type_name, display_name_from_path, format_aumid, format_hwnd, format_image_path,
     format_windows_version, integrity_is_elevated, parse_hwnd,
 };
-use crate::tree_walk::{match_query_in_tree, materialize_tree_from_walk, RawUiaNode};
+use crate::input::normalized_exe_basename;
+use crate::tree_walk::{
+    match_query_in_tree, materialize_tree_from_walk, RawUiaNode, MAX_UIA_MATCHES,
+    MAX_UIA_TREE_DEPTH,
+};
 
 pub(crate) struct HandleGuard(pub(crate) HANDLE);
 impl Drop for HandleGuard {
@@ -109,25 +120,45 @@ fn token_integrity_rid(process: HANDLE) -> Result<u32, String> {
     let _guard = HandleGuard(token);
 
     let mut needed: u32 = 0;
-    let _ = unsafe { GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut needed) };
-    if needed == 0 {
-        return Err("TokenIntegrityLevel returned zero size.".to_string());
+    // SAFETY: querying required buffer size with null buffer is documented Win32 behavior.
+    let first = unsafe { GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut needed) };
+    if let Err(err) = first {
+        if err.code() != ERROR_INSUFFICIENT_BUFFER.into() {
+            return Err(format!(
+                "GetTokenInformation(TokenIntegrityLevel) size query failed: {err}"
+            ));
+        }
     }
-    let mut buf = vec![0u8; needed as usize];
-    // SAFETY: `buf` holds `needed` bytes for `TOKEN_MANDATORY_LABEL`.
+    if (needed as usize) < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() || needed > 4096 {
+        return Err(format!(
+            "TokenIntegrityLevel returned invalid size {needed}."
+        ));
+    }
+    let words = (needed as usize).div_ceil(std::mem::size_of::<u64>());
+    let mut buf = vec![0u64; words];
+    let byte_cap = (words * std::mem::size_of::<u64>()) as u32;
+    // SAFETY: `buf` is 8-byte aligned and holds at least `needed` bytes for `TOKEN_MANDATORY_LABEL`.
     unsafe {
         GetTokenInformation(
             token,
             TokenIntegrityLevel,
             Some(buf.as_mut_ptr().cast::<c_void>()),
-            needed,
+            byte_cap,
             &mut needed,
         )
     }
     .map_err(|e| format!("GetTokenInformation(TokenIntegrityLevel) failed: {e}"))?;
+    if (needed as usize) < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() || needed > 4096 {
+        return Err(format!(
+            "TokenIntegrityLevel returned invalid size {needed}."
+        ));
+    }
 
     // SAFETY: `buf` contains a populated `TOKEN_MANDATORY_LABEL` and SID pointer.
     let label = unsafe { &*(buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()) };
+    if label.Label.Sid.is_invalid() {
+        return Err("TokenIntegrityLevel returned an invalid SID.".to_string());
+    }
     let count_ptr = unsafe { GetSidSubAuthorityCount(label.Label.Sid) };
     if count_ptr.is_null() {
         return Err("GetSidSubAuthorityCount returned null.".to_string());
@@ -187,6 +218,53 @@ pub fn ensure_not_elevated(target_pid: u32) -> HelperResult<()> {
     Ok(())
 }
 
+const MAX_QUERY_PATH_UTF16: usize = 32_768;
+
+fn query_process_image_path(proc_handle: HANDLE) -> Option<String> {
+    let mut cap = 1024usize;
+    loop {
+        let mut path_buf = vec![0u16; cap];
+        let mut path_len = cap as u32;
+        // SAFETY: writes Win32 drive-letter image path into `path_buf`.
+        match unsafe {
+            QueryFullProcessImageNameW(
+                proc_handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(path_buf.as_mut_ptr()),
+                &mut path_len,
+            )
+        } {
+            Ok(()) => {
+                if path_len == 0 || (path_len as usize) > path_buf.len() {
+                    return None;
+                }
+                return Some(String::from_utf16_lossy(&path_buf[..path_len as usize]));
+            }
+            Err(err) if err.code() == ERROR_INSUFFICIENT_BUFFER.into() => {
+                if cap >= MAX_QUERY_PATH_UTF16 {
+                    return None;
+                }
+                cap = (cap * 2).min(MAX_QUERY_PATH_UTF16);
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Always read the owning process's normalized executable basename via
+/// `QueryFullProcessImageNameW` (independent of AUMID) for G9 system-surface checks.
+pub(crate) fn process_exe_basename(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: query-only process open to read full image path.
+    let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let _guard = HandleGuard(proc_handle);
+    let raw_path = query_process_image_path(proc_handle)?;
+    let base = normalized_exe_basename(&raw_path);
+    (!base.is_empty()).then_some(base)
+}
+
 pub(crate) fn app_identity_for_pid(pid: u32) -> Option<(String, String)> {
     // SAFETY: query-only process open to read AUMID or full image path.
     let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
@@ -195,33 +273,32 @@ pub(crate) fn app_identity_for_pid(pid: u32) -> Option<(String, String)> {
     let mut aumid_len: u32 = 256;
     let mut aumid_buf = vec![0u16; aumid_len as usize];
     // SAFETY: writes up to `aumid_len` UTF-16 code units into `aumid_buf`.
-    let rc = unsafe {
+    let mut rc = unsafe {
         GetApplicationUserModelId(
             proc_handle,
             &mut aumid_len,
             Some(PWSTR(aumid_buf.as_mut_ptr())),
         )
     };
-    if rc.0 == 0 && aumid_len > 1 {
+    if rc == ERROR_INSUFFICIENT_BUFFER && aumid_len > 0 && aumid_len <= 1024 {
+        aumid_buf.resize(aumid_len as usize, 0);
+        // SAFETY: `aumid_buf` now holds `aumid_len` UTF-16 code units.
+        rc = unsafe {
+            GetApplicationUserModelId(
+                proc_handle,
+                &mut aumid_len,
+                Some(PWSTR(aumid_buf.as_mut_ptr())),
+            )
+        };
+    }
+    if rc.0 == 0 && aumid_len > 1 && (aumid_len as usize) <= aumid_buf.len() {
         let aumid = String::from_utf16_lossy(&aumid_buf[..(aumid_len as usize - 1)]);
         if let Ok(id) = format_aumid(&aumid) {
             return Some((id, aumid));
         }
     }
 
-    let mut path_len: u32 = 1024;
-    let mut path_buf = vec![0u16; path_len as usize];
-    // SAFETY: writes Win32 drive-letter image path into `path_buf`.
-    unsafe {
-        QueryFullProcessImageNameW(
-            proc_handle,
-            PROCESS_NAME_WIN32,
-            PWSTR(path_buf.as_mut_ptr()),
-            &mut path_len,
-        )
-    }
-    .ok()?;
-    let raw_path = String::from_utf16_lossy(&path_buf[..path_len as usize]);
+    let raw_path = query_process_image_path(proc_handle)?;
     let identity = format_image_path(&raw_path).ok()?;
     let name = display_name_from_path(&raw_path);
     Some((identity, name))
@@ -249,8 +326,8 @@ pub(crate) fn window_rect(hwnd: HWND) -> NativeRect {
     NativeRect {
         x: f64::from(r.left),
         y: f64::from(r.top),
-        width: f64::from(r.right - r.left).max(0.0),
-        height: f64::from(r.bottom - r.top).max(0.0),
+        width: (f64::from(r.right) - f64::from(r.left)).max(0.0),
+        height: (f64::from(r.bottom) - f64::from(r.top)).max(0.0),
     }
 }
 
@@ -366,6 +443,11 @@ pub fn frontmost_window() -> HelperResult<DesktopForeground> {
 }
 
 pub fn hit_test_point(point: NativePoint) -> HelperResult<DesktopHit> {
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return Err(HelperError::point_not_in_target(
+            "hit-test point coordinates must be finite numbers.",
+        ));
+    }
     let pt = POINT {
         x: point.x.round() as i32,
         y: point.y.round() as i32,
@@ -390,7 +472,7 @@ pub fn hit_test_point(point: NativePoint) -> HelperResult<DesktopHit> {
     })
 }
 
-pub fn human_idle_ms() -> HelperResult<u64> {
+pub(crate) fn last_input_tick() -> HelperResult<Option<u32>> {
     let mut info = LASTINPUTINFO {
         cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,
@@ -398,10 +480,17 @@ pub fn human_idle_ms() -> HelperResult<u64> {
     // SAFETY: `cbSize` is initialized as required by `GetLastInputInfo`.
     let ok = unsafe { GetLastInputInfo(&mut info) }.as_bool();
     if !ok {
-        return Ok(0);
+        return Ok(None);
     }
+    Ok(Some(info.dwTime))
+}
+
+pub fn human_idle_ms() -> HelperResult<u64> {
+    let Some(last_tick) = last_input_tick()? else {
+        return Ok(0);
+    };
     let now = unsafe { GetTickCount() };
-    Ok(u64::from(now.wrapping_sub(info.dwTime)))
+    Ok(u64::from(now.wrapping_sub(last_tick)))
 }
 
 fn create_cache_request(uia: &IUIAutomation) -> HelperResult<IUIAutomationCacheRequest> {
@@ -437,13 +526,70 @@ fn create_cache_request(uia: &IUIAutomation) -> HelperResult<IUIAutomationCacheR
     }
 }
 
+fn element_runtime_id(el: &IUIAutomationElement) -> Option<Vec<i32>> {
+    struct SafeArrayGuard(*mut SAFEARRAY);
+    impl Drop for SafeArrayGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was returned by `IUIAutomationElement::GetRuntimeId`.
+                let _ = unsafe { SafeArrayDestroy(self.0) };
+            }
+        }
+    }
+    struct SafeArrayAccessGuard(*mut SAFEARRAY);
+    impl Drop for SafeArrayAccessGuard {
+        fn drop(&mut self) {
+            // SAFETY: balanced with `SafeArrayAccessData`.
+            let _ = unsafe { SafeArrayUnaccessData(self.0) };
+        }
+    }
+
+    // SAFETY: UIA COM call returning an owned 1D VT_I4 SAFEARRAY.
+    let psa = unsafe { el.GetRuntimeId() }.ok()?;
+    if psa.is_null() {
+        return None;
+    }
+    let _sa_guard = SafeArrayGuard(psa);
+    // SAFETY: `psa` is valid and non-null for the lifetime of `_sa_guard`.
+    let lbound = unsafe { SafeArrayGetLBound(psa, 1) }.ok()?;
+    let ubound = unsafe { SafeArrayGetUBound(psa, 1) }.ok()?;
+    if ubound < lbound {
+        return None;
+    }
+    let count = usize::try_from(ubound.checked_sub(lbound)?.checked_add(1)?).ok()?;
+    if count == 0 || count > 128 {
+        return None;
+    }
+    if unsafe { (*psa).cbElements } as usize != std::mem::size_of::<i32>() {
+        return None;
+    }
+    let mut data_ptr: *mut c_void = std::ptr::null_mut();
+    unsafe { SafeArrayAccessData(psa, &mut data_ptr) }.ok()?;
+    let _access_guard = SafeArrayAccessGuard(psa);
+    if data_ptr.is_null() || !(data_ptr as usize).is_multiple_of(std::mem::align_of::<i32>()) {
+        return None;
+    }
+    // SAFETY: `data_ptr` is aligned, non-null, locked, and holds `count` `i32` elements.
+    let slice = unsafe { std::slice::from_raw_parts(data_ptr.cast::<i32>(), count) };
+    Some(slice.to_vec())
+}
+
 fn extract_raw_uia(
     el: &IUIAutomationElement,
     window_id: &str,
     default_pid: u32,
     depth: u32,
     budget: &mut WalkBudget,
+    visited: &mut HashSet<Vec<i32>>,
 ) -> Option<RawUiaNode> {
+    if depth > MAX_UIA_TREE_DEPTH {
+        return None;
+    }
+    if let Some(rid) = element_runtime_id(el) {
+        if !visited.insert(rid) {
+            return None;
+        }
+    }
     // SAFETY: all cached property getters read from the COM cache built by `ElementFromHandleBuildCache`.
     unsafe {
         let control_type = el.CachedControlType().map(|c| c.0).unwrap_or(50025);
@@ -454,8 +600,8 @@ fn extract_raw_uia(
             .map(|r| NativeRect {
                 x: f64::from(r.left),
                 y: f64::from(r.top),
-                width: f64::from(r.right - r.left).max(0.0),
-                height: f64::from(r.bottom - r.top).max(0.0),
+                width: (f64::from(r.right) - f64::from(r.left)).max(0.0),
+                height: (f64::from(r.bottom) - f64::from(r.top)).max(0.0),
             })
             .unwrap_or(NativeRect {
                 x: 0.0,
@@ -474,7 +620,7 @@ fn extract_raw_uia(
         }
 
         let password_prop = el.CachedIsPassword().map(|b| b.as_bool());
-        let is_password = matches!(password_prop, Ok(true));
+        let mut is_password = matches!(password_prop, Ok(true));
         let may_read_value = matches!(password_prop, Ok(false));
         let is_enabled = el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(true);
         let has_focus = el
@@ -506,30 +652,53 @@ fn extract_raw_uia(
             .and_then(|v| bool::try_from(&v).ok())
             .unwrap_or(false);
 
-        // Security invariant: fail closed on CachedIsPassword(). Only Ok(false)
-        // may query ValuePattern; Err or Ok(true) never touches ValuePattern.
+        // Security invariant: fail closed on CachedIsPassword() AND re-check live
+        // CurrentIsPassword() immediately before and after reading ValuePattern.
+        // Only Ok(false) before and after permits exposing a value.
         let value = if may_read_value && (role == "Edit" || role == "Document") {
-            el.GetCurrentPattern(UIA_ValuePatternId)
-                .ok()
-                .and_then(|u| u.cast::<IUIAutomationValuePattern>().ok())
-                .and_then(|vp| vp.CurrentValue().ok())
-                .map(|b| b.to_string())
+            let live_before_ok = matches!(el.CurrentIsPassword().map(|b| b.as_bool()), Ok(false));
+            if !live_before_ok {
+                is_password = true;
+                None
+            } else {
+                let candidate = el
+                    .GetCurrentPattern(UIA_ValuePatternId)
+                    .ok()
+                    .and_then(|u| u.cast::<IUIAutomationValuePattern>().ok())
+                    .and_then(|vp| vp.CurrentValue().ok())
+                    .map(|b| b.to_string());
+                let live_after_ok =
+                    matches!(el.CurrentIsPassword().map(|b| b.as_bool()), Ok(false));
+                if !live_after_ok {
+                    is_password = true;
+                    None
+                } else {
+                    candidate
+                }
+            }
         } else {
             None
         };
 
         let mut children = Vec::new();
-        if let Ok(arr) = el.GetCachedChildren() {
-            let len = arr.Length().unwrap_or(0);
-            for idx in 0..len {
-                if !budget.can_descend(depth + 1) {
-                    break;
-                }
-                if let Ok(child) = arr.GetElement(idx) {
-                    if let Some(node) =
-                        extract_raw_uia(&child, window_id, default_pid, depth + 1, budget)
-                    {
-                        children.push(node);
+        if depth < MAX_UIA_TREE_DEPTH {
+            if let Ok(arr) = el.GetCachedChildren() {
+                let len = arr.Length().unwrap_or(0);
+                for idx in 0..len {
+                    if !budget.can_descend(depth + 1) {
+                        break;
+                    }
+                    if let Ok(child) = arr.GetElement(idx) {
+                        if let Some(node) = extract_raw_uia(
+                            &child,
+                            window_id,
+                            default_pid,
+                            depth + 1,
+                            budget,
+                            visited,
+                        ) {
+                            children.push(node);
+                        }
                     }
                 }
             }
@@ -554,10 +723,11 @@ fn extract_raw_uia(
     }
 }
 
-pub fn walk_uia_tree(
+fn walk_uia_tree_with_budget(
     pid: u32,
     window_id: &str,
     budget: &DesktopTreeBudget,
+    walk_budget: &mut WalkBudget,
 ) -> HelperResult<DesktopTree> {
     ensure_not_elevated(pid)?;
     let _com = ComGuard::init();
@@ -570,6 +740,7 @@ pub fn walk_uia_tree(
             )
         })?;
     let cache_req = create_cache_request(&uia)?;
+    let mut visited = HashSet::new();
 
     if budget.scope == TreeScope::App {
         let wins = enumerate_windows(pid)?;
@@ -579,7 +750,6 @@ pub fn walk_uia_tree(
                 format!("no open window found for pid {pid}."),
             ));
         }
-        let mut walk_budget = WalkBudget::new(budget);
         let _ = walk_budget.try_visit(0);
         let mut win_raws = Vec::new();
         for w in wins {
@@ -589,7 +759,8 @@ pub fn walk_uia_tree(
             if let Ok(hwnd_val) = parse_hwnd(&w.window_id) {
                 let hwnd = HWND(hwnd_val as *mut c_void);
                 if let Ok(el) = unsafe { uia.ElementFromHandleBuildCache(hwnd, &cache_req) } {
-                    if let Some(node) = extract_raw_uia(&el, &w.window_id, pid, 1, &mut walk_budget)
+                    if let Some(node) =
+                        extract_raw_uia(&el, &w.window_id, pid, 1, walk_budget, &mut visited)
                     {
                         win_raws.push(node);
                     }
@@ -617,7 +788,7 @@ pub fn walk_uia_tree(
             pid,
             children: win_raws,
         };
-        return Ok(materialize_tree_from_walk(&synthetic, &walk_budget));
+        return Ok(materialize_tree_from_walk(&synthetic, walk_budget));
     }
 
     let hwnd_val =
@@ -644,14 +815,23 @@ pub fn walk_uia_tree(
             format!("ElementFromHandleBuildCache({window_id}) failed: {e}"),
         )
     })?;
+    let raw =
+        extract_raw_uia(&el, window_id, pid, 0, walk_budget, &mut visited).ok_or_else(|| {
+            HelperError::refused(
+                DESKTOP_WINDOW_NOT_FOUND,
+                format!("could not walk UIA tree for window {window_id}."),
+            )
+        })?;
+    Ok(materialize_tree_from_walk(&raw, walk_budget))
+}
+
+pub fn walk_uia_tree(
+    pid: u32,
+    window_id: &str,
+    budget: &DesktopTreeBudget,
+) -> HelperResult<DesktopTree> {
     let mut walk_budget = WalkBudget::new(budget);
-    let raw = extract_raw_uia(&el, window_id, pid, 0, &mut walk_budget).ok_or_else(|| {
-        HelperError::refused(
-            DESKTOP_WINDOW_NOT_FOUND,
-            format!("could not walk UIA tree for window {window_id}."),
-        )
-    })?;
-    Ok(materialize_tree_from_walk(&raw, &walk_budget))
+    walk_uia_tree_with_budget(pid, window_id, budget, &mut walk_budget)
 }
 
 pub fn find_uia(query: &DesktopQuery) -> HelperResult<Vec<DesktopMatch>> {
@@ -668,10 +848,23 @@ pub fn find_uia(query: &DesktopQuery) -> HelperResult<Vec<DesktopMatch>> {
         include_hidden: false,
         scope: TreeScope::Window,
     };
+    let mut walk_budget = WalkBudget::new(&budget);
     let mut matches = Vec::new();
     for w in targets {
-        if let Ok(tree) = walk_uia_tree(query.pid, &w.window_id, &budget) {
-            matches.extend(match_query_in_tree(&tree.root, query));
+        if !walk_budget.can_descend(0) || matches.len() >= MAX_UIA_MATCHES {
+            break;
+        }
+        match walk_uia_tree_with_budget(query.pid, &w.window_id, &budget, &mut walk_budget) {
+            Ok(tree) => {
+                let remaining = MAX_UIA_MATCHES - matches.len();
+                matches.extend(
+                    match_query_in_tree(&tree.root, query)
+                        .into_iter()
+                        .take(remaining),
+                );
+            }
+            Err(err) if err.code == DESKTOP_WINDOW_NOT_FOUND => continue,
+            Err(err) => return Err(err),
         }
     }
     Ok(matches)

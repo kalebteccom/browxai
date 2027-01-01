@@ -129,6 +129,7 @@ export function buildNativeHandle(
   release: () => Promise<void>,
   appGuard?: NativeAppGuard,
 ): AndroidNativeHandle {
+  let closePromise: Promise<void> | undefined;
   const handle: AndroidNativeHandle = {
     engine: "android-app",
     platform: "android",
@@ -147,12 +148,19 @@ export function buildNativeHandle(
     videoRecorder: undefined,
     permissions: undefined,
     fileTransfer: undefined,
-    close: async () => {
-      stopNativeDeviceLogs(handle);
-      await stopNativeVideo(handle).catch(() => undefined);
-      await disposeAndroidPinchSession(device).catch(() => undefined);
-      await handle.fileTransfer?.cleanupScratch().catch(() => undefined);
-      await release();
+    close: () => {
+      closePromise ??= (async () => {
+        try {
+          stopNativeDeviceLogs(handle);
+        } catch {
+          /* best-effort log tail teardown */
+        }
+        await stopNativeVideo(handle).catch(() => undefined);
+        await disposeAndroidPinchSession(device).catch(() => undefined);
+        await handle.fileTransfer?.cleanupScratch().catch(() => undefined);
+        await release();
+      })();
+      return closePromise;
     },
   };
   (handle as { deviceLogs?: NativeLogSource }).deviceLogs = androidLogSource(handle);
@@ -172,6 +180,7 @@ export function buildNativeHandle(
  *  the emulator: `device_boot` does that, as its own tool, and closing a session
  *  never shuts a device down. */
 export function buildNativeSession(handle: AndroidNativeHandle): BrowserSession {
+  let closePromise: Promise<void> | undefined;
   return {
     mode: "managed",
     // The device outlives the session. `close()` releases the lease; it does not
@@ -180,11 +189,11 @@ export function buildNativeSession(handle: AndroidNativeHandle): BrowserSession 
     ownsBrowser: false,
     engine: "android-app",
     native: () => handle,
-    close: async () => {
-      stopNativeDeviceLogs(handle);
-      await stopNativeVideo(handle).catch(() => undefined);
-      await disposeAndroidPinchSession(handle.device).catch(() => undefined);
-      await handle.close();
+    close: () => {
+      closePromise ??= (async () => {
+        await handle.close();
+      })();
+      return closePromise;
     },
   };
 }

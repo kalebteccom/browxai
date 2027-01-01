@@ -43,6 +43,7 @@ export function openOperatorTransport(
   void dialOperatorTransport(path, windowsPipeOpts).then(
     ({ stream, alreadyConnected }) => {
       if (handlers.isClosed()) {
+        stream.on("error", () => undefined);
         stream.destroy();
         return;
       }
@@ -69,7 +70,7 @@ export function bindOperatorStream(
 ): void {
   sock.setEncoding("utf8");
   if (alreadyConnected) cb.onReadyToHello();
-  else sock.on("connect", cb.onReadyToHello);
+  else sock.once("connect", cb.onReadyToHello);
   sock.on("data", cb.onData);
   sock.on("error", cb.onError);
   sock.on("close", cb.onClose);

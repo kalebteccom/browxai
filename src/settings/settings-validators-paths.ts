@@ -189,7 +189,7 @@ function resolveOnDiskDirPath(absPath: string): DiskPathResolution {
         probe = parent;
       }
     }
-    if (!followedDangling) return { kind: "not-found" };
+    if (!followedDangling) return { kind: "symlink-loop" };
   }
   return { kind: "symlink-loop" };
 }

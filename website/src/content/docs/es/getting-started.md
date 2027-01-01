@@ -53,12 +53,12 @@ aviso y una línea de registro en cada uso para navegadores, terminales y
 gestores de contraseñas. Las apps en **Apps bloqueadas**, las ventanas de
 Browxai, Ajustes del Sistema y las pantallas de seguridad de macOS nunca se
 abren para un agente. Consulta
-[Desktop app permissions in Browxai.app](/concepts/capabilities-and-safety/#desktop-app-permissions-in-browxaiapp).
+[Desktop app permissions in Browxai.app](/concepts/capabilities-and-safety/#desktop-app-permissions-in-browxaiapp) (en inglés).
 
 Para actualizar una instalación de Homebrew, ejecuta
 `brew upgrade --cask browxai`. Si instalaste desde el zip, descarga la versión
 más reciente y reemplaza la copia en `Aplicaciones`. Consulta
-[The macOS app](/guides/runtime-updates/#the-macos-app) para ver cómo funcionan
+[The macOS app](/guides/runtime-updates/#the-macos-app) (en inglés) para ver cómo funcionan
 las actualizaciones.
 
 ¿Prefieres la línea de comandos en tu Mac? Sigue la
@@ -92,7 +92,7 @@ instalación.
 Si quieres mantener tus clientes en la última versión sin editar sus archivos,
 también puedes instalar un runtime gestionado con
 `npx -y browxai runtime install`: consulta
-[Keep browxai current with a runtime](/guides/runtime-updates/).
+[Keep browxai current with a runtime](/guides/runtime-updates/) (en inglés).
 
 `browxai doctor` revisa este equipo e imprime una línea por área, con el
 siguiente paso debajo de lo que falle. Devuelve 0 cuando todo está en orden.
@@ -293,10 +293,10 @@ Code, ejecuta `claude mcp add --env BROWX_HEADLESS=1 browxai -- browxai`.
 | `BROWX_WORKSPACE`    | Carpeta del espacio de trabajo (por defecto `~/.browxai/`, o `<dir>/.browxai` en las entradas que escribe `browxai init`). Nunca `cwd`.                                           |
 | `BROWX_HEADLESS`     | `1` o `true` ejecuta el navegador en modo headless.                                                                                                                               |
 | `BROWX_CAPABILITIES` | Lista completa de capacidades separadas por comas. Sustituye a las base, así que conserva `read,navigation,action,human` y añade `eval`, `network-body`, `clipboard` o `file-io`. |
-| `BROWX_ENGINE`       | Motor por defecto (`chromium` si no se indica). También `--engine <kind>`. Los valores están en las [FAQ](/reference/faq/).                                                       |
+| `BROWX_ENGINE`       | Motor por defecto (`chromium` si no se indica). También `--engine <kind>`. Los valores están en las [FAQ](/reference/faq/) (en inglés).                                           |
 | `BROWX_ATTACH_CDP`   | Dirección CDP local para conectarte a un Chrome ya abierto (BYOB). También necesita `byob-attach` en `BROWX_CAPABILITIES`: `read,navigation,action,human,byob-attach`.            |
 
-Consulta [CLI and configuration](/reference/tool-reference/cli-and-configuration/)
+Consulta [CLI and configuration](/reference/tool-reference/cli-and-configuration/) (en inglés)
 en la referencia de herramientas para ver todas las claves y variables.
 
 Las capacidades se leen al arrancar el servidor, así que cambiarlas requiere
@@ -322,7 +322,7 @@ ninguna ventana.
 ## Si algo no funciona
 
 Ejecuta `browxai doctor`. Para un mensaje de error concreto, consulta
-[Troubleshooting](/guides/troubleshooting/).
+[Troubleshooting](/guides/troubleshooting/) (en inglés).
 
 ## Dónde seguir
 

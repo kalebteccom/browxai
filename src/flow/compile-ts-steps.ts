@@ -143,7 +143,14 @@ export function lowerFlowSteps(
       const vName = stepVarName(step.id, usedVars);
       stepVars.set(step.id, vName);
       if (policy.mode === "abort") {
-        const inner = lowerReadStep(step, vName, boundToOutput, trackTemplate, resolveLocatorLines);
+        const inner = lowerReadStep(
+          step,
+          vName,
+          boundToOutput,
+          usedVars,
+          trackTemplate,
+          resolveLocatorLines,
+        );
         lines.push(...keep(inner, vName));
       } else {
         if (policy.mode === "continue" && boundToOutput) {
@@ -155,6 +162,7 @@ export function lowerFlowSteps(
           step,
           attemptVar,
           boundToOutput,
+          usedVars,
           trackTemplate,
           resolveLocatorLines,
         );
@@ -434,14 +442,15 @@ function lowerReadStep(
   step: FlowReadStep,
   varName: string,
   boundToOutput: boolean,
+  usedVars: Set<string>,
   lowerTpl: TemplateLowerFn,
   resolveLoc: LocatorResolveFn,
 ): string[] {
   switch (step.read) {
     case "extract":
-      return lowerExtractStep(step, varName, boundToOutput, lowerTpl, resolveLoc);
+      return lowerExtractStep(step, varName, boundToOutput, usedVars, lowerTpl, resolveLoc);
     case "find":
-      return lowerFindStep(step, varName, boundToOutput, lowerTpl);
+      return lowerFindStep(step, varName, boundToOutput, usedVars, lowerTpl);
     case "eval_js": {
       const lines = [
         `// WARNING: eval_js step ${commentSafe(step.id)} runs ungated in Playwright (requires "eval" capability in browxai).`,
@@ -467,9 +476,10 @@ function lowerFindStep(
   step: FlowReadStep,
   varName: string,
   boundToOutput: boolean,
+  usedVars: Set<string>,
   lowerTpl: TemplateLowerFn,
 ): string[] {
-  const locVar = `${varName}_loc`;
+  const locVar = stepVarName(`${step.id}_loc`, usedVars);
   const lines = [
     `// WARNING: find step ${commentSafe(step.id)} has no locator; falling back to getByText.`,
     `const ${locVar} = page.getByText(${lowerTpl(step.query ?? "")}).first();`,
@@ -488,6 +498,7 @@ function lowerExtractStep(
   step: FlowReadStep,
   varName: string,
   boundToOutput: boolean,
+  usedVars: Set<string>,
   lowerTpl: TemplateLowerFn,
   resolveLoc: LocatorResolveFn,
 ): string[] {
@@ -505,7 +516,7 @@ function lowerExtractStep(
 
   let rootExpr = "page";
   if (step.target !== undefined) {
-    const rootVar = `${varName}_root`;
+    const rootVar = stepVarName(`${step.id}_root`, usedVars);
     lines.push(...resolveLoc(step.target, rootVar).lines);
     rootExpr = rootVar;
   } else if (step.scope !== undefined) {
@@ -522,7 +533,7 @@ function lowerExtractStep(
   for (const [key, sub] of Object.entries(props)) {
     const prop = asRecord(sub);
     const type = prop && typeof prop["type"] === "string" ? prop["type"] : undefined;
-    const keyOut = jsString(key);
+    const keyOut = key === "__proto__" ? '["__proto__"]' : jsString(key);
     if (type === "object" || type === "array") {
       lines.push(
         `  ${keyOut}: null, // WARNING: nested ${commentSafe(type)} extract field requires manual lowering.`,

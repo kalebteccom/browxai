@@ -57,4 +57,12 @@ describe("diffDomMaps", () => {
     expect(d.counts).toEqual({ changed: 0, added: 0, removed: 0 });
     expect(d.note).toMatch(/scope did not resolve/);
   });
+
+  it("detects tag replacement at the same structural path", () => {
+    const before: DomMap = { "0/1": node({ tag: "div" }) };
+    const after: DomMap = { "0/1": node({ tag: "button" }) };
+    const d = diffDomMaps(before, after);
+    expect(d.counts).toEqual({ changed: 1, added: 0, removed: 0 });
+    expect(d.changed[0]!.tagDelta).toEqual({ before: "div", after: "button" });
+  });
 });

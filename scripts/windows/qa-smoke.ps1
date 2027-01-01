@@ -133,6 +133,22 @@ function Join-WindowsArgs {
   return ($parts -join " ")
 }
 
+function Assert-SafeCmdBatchArgs {
+  param(
+    [Parameter(Mandatory = $true)][string]$FilePath,
+    [string[]]$Arguments = @()
+  )
+  $metaPattern = '[&|<>^%!"\r\n\0]'
+  if ($FilePath -match $metaPattern) {
+    throw "Refusing to invoke .cmd/.bat shim via cmd.exe because path contains cmd metacharacters: $FilePath (prefer browxai.exe or dist\cli.js)."
+  }
+  foreach ($arg in @($Arguments)) {
+    if ($null -ne $arg -and $arg -match $metaPattern) {
+      throw "Refusing to invoke .cmd/.bat shim via cmd.exe because an argument contains cmd metacharacters (prefer browxai.exe or dist\cli.js)."
+    }
+  }
+}
+
 function Build-RedactionContext {
   $secretValues = @()
   $envVars = [System.Environment]::GetEnvironmentVariables()
@@ -143,7 +159,7 @@ function Build-RedactionContext {
       continue
     }
     if ($key -match '(?i)^BROWX_.*(TOKEN|SECRET|PASSWORD|PASS|KEY|AUTH|COOKIE)' -or
-        $key -match '(?i)(^|_)(TOKEN|SECRET|API_KEY|PASSWORD)$') {
+        $key -match '(?i)(^|_)(TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET|CLIENT_SECRET|API_KEY|PRIVATE_KEY|PASSWORD)$') {
       $secretValues += [PSCustomObject]@{
         Name  = $key
         Value = $val
@@ -180,11 +196,26 @@ function Redact-Text {
     }
   }
 
-  # 2. Scrub inline BROWX_*TOKEN* assignments and bearer/token query strings.
+  # 2. Scrub inline BROWX_*TOKEN* assignments, generic credential keys, and auth/cookie headers.
   $result = [regex]::Replace(
     $result,
     '(?i)(BROWX_[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|KEY)[A-Z0-9_]*\s*[=:]\s*)([^\s''",;}\]]+)',
     '$1<REDACTED_TOKEN>'
+  )
+  $result = [regex]::Replace(
+    $result,
+    '(?i)(\b(?:API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|CLIENT_SECRET|PRIVATE_KEY|AUTH_TOKEN|SESSION_TOKEN)\s*[=:]\s*)(?:([''"])[^''"]*\2|[^\s''",;}\]]+)',
+    '$1<REDACTED_TOKEN>'
+  )
+  $result = [regex]::Replace(
+    $result,
+    '(?i)(\bAuthorization\s*:\s*)(?:(?:Bearer|Basic|Token)\s+)?([^\r\n''",;}\]]+)',
+    '$1<REDACTED_TOKEN>'
+  )
+  $result = [regex]::Replace(
+    $result,
+    '(?i)(\b(?:Set-)?Cookie\s*:\s*)([^\r\n]+)',
+    '$1<REDACTED_COOKIE>'
   )
   $result = [regex]::Replace(
     $result,
@@ -331,6 +362,7 @@ function Invoke-CapturedProcess {
 
   $ext = [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()
   if ($ext -eq ".cmd" -or $ext -eq ".bat") {
+    Assert-SafeCmdBatchArgs -FilePath $FilePath -Arguments $Arguments
     $comSpec = $env:ComSpec
     if ([string]::IsNullOrEmpty($comSpec)) {
       $comSpec = "cmd.exe"
@@ -603,6 +635,11 @@ function Get-WindowsOsInfo {
 
   $buildLabel = $osString
   if (-not [string]::IsNullOrEmpty($currentBuild)) {
+    $buildInt = 0
+    if ([int]::TryParse($currentBuild, [ref]$buildInt) -and $buildInt -ge 22000 -and $productName -match '^Windows 10\b') {
+      # Registry ProductName continues to report "Windows 10 ..." on Windows 11 builds (>= 22000).
+      $productName = $productName -replace '^Windows 10\b', 'Windows 11'
+    }
     $buildNum = $currentBuild
     if (-not [string]::IsNullOrEmpty($ubr)) {
       $buildNum = "$currentBuild.$ubr"
@@ -653,6 +690,7 @@ function Start-McpStdioClient {
   $launchFile = $Target.FilePath
   $ext = [System.IO.Path]::GetExtension($launchFile).ToLowerInvariant()
   if ($ext -eq ".cmd" -or $ext -eq ".bat") {
+    Assert-SafeCmdBatchArgs -FilePath $launchFile -Arguments $fullArgs
     $comSpec = $env:ComSpec
     if ([string]::IsNullOrEmpty($comSpec)) {
       $comSpec = "cmd.exe"

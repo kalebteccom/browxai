@@ -57,18 +57,26 @@ function badStep(error: string): StepOutcome {
 /** Validate + clamp a single pointer step (`down`/`up`/`move`). `move`
  *  floors its delay at GESTURE_CHAIN_MIN_MOVE_MS, warning when it clamps. */
 function validatePointerStep(s: GestureChainStep, i: number, warnings: string[]): StepOutcome {
-  if (typeof s.x !== "number" || typeof s.y !== "number") {
-    return badStep(`gesture_chain: step[${i}] kind="${s.kind}" requires numeric x + y`);
+  if (!Number.isFinite(s.x) || !Number.isFinite(s.y)) {
+    return badStep(`gesture_chain: step[${i}] kind="${s.kind}" requires finite numeric x and y`);
   }
   const clamped: GestureChainStep = { kind: s.kind, x: s.x, y: s.y };
   if (s.pointerId !== undefined) clamped.pointerId = s.pointerId;
   if (s.kind === "move") {
     const ms = typeof s.ms === "number" ? s.ms : GESTURE_CHAIN_MIN_MOVE_MS;
+    if (!Number.isFinite(ms)) {
+      return badStep(`gesture_chain: step[${i}] move ms must be a finite number`);
+    }
     if (ms < GESTURE_CHAIN_MIN_MOVE_MS) {
       warnings.push(
         `gesture_chain: step[${i}] move ms=${ms} floored to ${GESTURE_CHAIN_MIN_MOVE_MS}ms — tighter pacing rarely changes app behaviour and starves the renderer`,
       );
       clamped.ms = GESTURE_CHAIN_MIN_MOVE_MS;
+    } else if (ms > GESTURE_CHAIN_MAX_WAIT_MS) {
+      warnings.push(
+        `gesture_chain: step[${i}] move ms=${ms} clamped to max ${GESTURE_CHAIN_MAX_WAIT_MS}ms — split longer pauses across calls`,
+      );
+      clamped.ms = GESTURE_CHAIN_MAX_WAIT_MS;
     } else {
       clamped.ms = ms;
     }
@@ -76,12 +84,12 @@ function validatePointerStep(s: GestureChainStep, i: number, warnings: string[])
   return { ok: true, step: clamped };
 }
 
-/** Validate + clamp a `wait` step. Refuses negatives; clamps over-long
- *  waits at GESTURE_CHAIN_MAX_WAIT_MS with a warning. */
+/** Validate + clamp a `wait` step. Refuses non-finite and negative waits;
+ *  clamps over-long waits at GESTURE_CHAIN_MAX_WAIT_MS with a warning. */
 function validateWaitStep(s: GestureChainStep, i: number, warnings: string[]): StepOutcome {
   const ms = typeof s.ms === "number" ? s.ms : 0;
-  if (ms < 0) {
-    return badStep(`gesture_chain: step[${i}] wait ms must be non-negative`);
+  if (!Number.isFinite(ms) || ms < 0) {
+    return badStep(`gesture_chain: step[${i}] wait ms must be a finite non-negative number`);
   }
   const clamped: GestureChainStep = { kind: "wait" };
   if (ms > GESTURE_CHAIN_MAX_WAIT_MS) {
@@ -95,13 +103,22 @@ function validateWaitStep(s: GestureChainStep, i: number, warnings: string[]): S
   return { ok: true, step: clamped };
 }
 
-/** Validate a `wheel` step — requires a non-zero delta; carries optional
- *  cursor position. */
+/** Validate a `wheel` step — requires finite non-zero delta; carries optional
+ *  finite cursor position. */
 function validateWheelStep(s: GestureChainStep, i: number): StepOutcome {
   const dx = typeof s.deltaX === "number" ? s.deltaX : 0;
   const dy = typeof s.deltaY === "number" ? s.deltaY : 0;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    return badStep(`gesture_chain: step[${i}] wheel deltaX and deltaY must be finite numbers`);
+  }
   if (dx === 0 && dy === 0) {
     return badStep(`gesture_chain: step[${i}] wheel requires non-zero deltaX or deltaY`);
+  }
+  if (
+    (s.x !== undefined && !Number.isFinite(s.x)) ||
+    (s.y !== undefined && !Number.isFinite(s.y))
+  ) {
+    return badStep(`gesture_chain: step[${i}] wheel x and y must be finite numbers`);
   }
   const clamped: GestureChainStep = { kind: "wheel", deltaX: dx, deltaY: dy };
   if (typeof s.x === "number") clamped.x = s.x;

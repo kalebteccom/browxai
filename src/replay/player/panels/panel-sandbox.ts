@@ -25,7 +25,7 @@
 //      `about:`, see `PLAYER_PAGE_POLICY`, so a navigation of the frame to a
 //      remote, `data:` or `blob:` URL is refused and no request reaches the
 //      host. The browser can still look up and connect to the host name.
-//   4. The runtime in the frame (`./panel-runtime.ts`) removes the network
+//   4. The hardening and runtime scripts (`./panel-harden.ts` and `./panel-runtime.ts`) remove the network
 //      constructors and the beacon, refuses link, frame and embed elements
 //      (checked on the node a call returned), removes every way to set
 //      `integrity` or a script `src`, and shuts the string-to-markup sinks,
@@ -58,6 +58,7 @@
 import type { CaptureTier } from "../../schema.js";
 import { PANEL_CAPTURE_TIERS, type PanelManifest } from "../../panel-manifest.js";
 import { sha256Base64 } from "../../sha256.js";
+import { hardenPanelFrame } from "./panel-harden.js";
 import { panelRuntime } from "./panel-runtime.js";
 
 /** Envelope version on every message between the player and a panel frame. */
@@ -132,8 +133,10 @@ export const PLAYER_PAGE_POLICY = [
   "media-src data: blob:",
   "frame-src about:",
   "form-action 'none'",
+  "base-uri about:",
 ].join("; ");
 
+const HARDEN_SOURCE = hardenPanelFrame.toString();
 const RUNTIME_SOURCE = panelRuntime.toString();
 
 /** Script text goes into a `<script>` element, so a sequence that changes how
@@ -152,12 +155,58 @@ function escapeText(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-/** Matches the player's dark theme, so a panel with no style of its own looks
- *  like the built-in tabs. The panel style comes after it and wins. */
+/** Matches the player's dark theme and adapts to light mode via CSS custom
+ *  properties, so a panel with no style of its own looks like the built-in
+ *  tabs. The panel style comes after it and wins. */
 const BASE_STYLE = `
-:root { color-scheme: dark; }
+:root {
+  color-scheme: light dark;
+  --bg: #0d1013;
+  --panel: #151a1f;
+  --raised: #1f262e;
+  --hover: #1b2229;
+  --current: #162230;
+  --selected: #1d2e42;
+  --press: #24364a;
+  --line: #28323c;
+  --line-soft: #1c232a;
+  --line-control: #687788;
+  --ink: #e6edf3;
+  --fg: var(--ink);
+  --dim: #9aa7b4;
+  --ok: #3fb950;
+  --pass: var(--ok);
+  --warn: #e3b341;
+  --fail: #ff8278;
+  --accent: #6cb6ff;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --text: 13px;
+  --text-small: 12px;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f6f8fa;
+    --panel: #ffffff;
+    --raised: #eef1f4;
+    --hover: #e6ebf0;
+    --current: #e2eefc;
+    --selected: #d0e3fa;
+    --press: #bcd6f5;
+    --line: #d0d7de;
+    --line-soft: #e4e9ee;
+    --line-control: #6f7a85;
+    --ink: #1f2328;
+    --dim: #4a535c;
+    --ok: #1a7f37;
+    --warn: #7d4e00;
+    --fail: #a40e26;
+    --accent: #0550ae;
+  }
+}
 html, body { margin: 0; height: 100%; }
-body { background: #151a1f; color: #e6edf3; font: 13px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+body { background: var(--panel); color: var(--fg); font: var(--text)/1.45 var(--font-sans); }
 #root { min-height: 100%; }
 `;
 
@@ -183,7 +232,11 @@ export function buildPanelDocument({ manifest }: PanelDocumentInput): string {
     seek: points.has("seek-on-select"),
     marker: points.has("playhead-marker"),
   };
-  const runtime = parsed(inertForScript(`(${RUNTIME_SOURCE})(${JSON.stringify(config)});`));
+  const runtime = parsed(
+    inertForScript(
+      `if ((${HARDEN_SOURCE})(${PANEL_CHANNEL})) {\n(${RUNTIME_SOURCE})(${JSON.stringify(config)});\n}`,
+    ),
+  );
   const script = parsed(inertForScript(manifest.entry.script));
   const base = parsed(BASE_STYLE);
   const style =

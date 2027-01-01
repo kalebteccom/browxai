@@ -88,10 +88,6 @@ function boxAt(value: unknown): Box | undefined {
   return { x, y, width, height };
 }
 
-function center(box: Box): { x: number; y: number } {
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-}
-
 function unique(prefix: string, ctx: ExerciseCtx): string {
   return `${prefix}-${ctx.session.replace(/[^A-Za-z0-9._-]/g, "-")}`;
 }
@@ -175,31 +171,47 @@ const start_recording = exercise(async (ctx) => {
   await ctx.goto("/core");
   const flowName = unique("start-recording", ctx);
   const started = dataRecord(await ctx.call("start_recording", { flowName }));
-  await ctx.call("click", { selector: CORE.ping });
-  const verified = await verifyStatusPong(ctx);
-  const ended = dataRecord(await ctx.call("end_recording"));
-  if (stringAt(started, "name") === flowName && verified?.ok === true && numberAt(ended, "stepCount")) {
-    return pass("start_recording armed recording and captured a real click step", {
-      started,
-      verified,
-      ended,
-    });
+  let stopCalled = false;
+  try {
+    await ctx.call("click", { selector: CORE.ping });
+    const verified = await verifyStatusPong(ctx);
+    stopCalled = true;
+    const ended = dataRecord(await ctx.call("end_recording"));
+    if (stringAt(started, "name") === flowName && verified?.ok === true && numberAt(ended, "stepCount")) {
+      return pass("start_recording armed recording and captured a real click step", {
+        started,
+        verified,
+        ended,
+      });
+    }
+    return fail("start_recording did not produce a recorded action flow", { started, verified, ended });
+  } finally {
+    if (!stopCalled) {
+      await ctx.call("end_recording").catch(() => undefined);
+    }
   }
-  return fail("start_recording did not produce a recorded action flow", { started, verified, ended });
 });
 
 const end_recording = exercise(async (ctx) => {
   await ctx.goto("/core");
   const flowName = unique("end-recording", ctx);
   await ctx.call("start_recording", { flowName });
-  await ctx.call("click", { selector: CORE.ping });
-  const verified = await verifyStatusPong(ctx);
-  const ended = dataRecord(await ctx.call("end_recording"));
-  const yaml = stringAt(ended, "yaml");
-  if (ended?.name === flowName && numberAt(ended, "stepCount") && yaml?.includes("click")) {
-    return pass("end_recording emitted YAML for the captured click", { ended, verified });
+  let stopCalled = false;
+  try {
+    await ctx.call("click", { selector: CORE.ping });
+    const verified = await verifyStatusPong(ctx);
+    stopCalled = true;
+    const ended = dataRecord(await ctx.call("end_recording"));
+    const yaml = stringAt(ended, "yaml");
+    if (ended?.name === flowName && numberAt(ended, "stepCount") && yaml?.includes("click")) {
+      return pass("end_recording emitted YAML for the captured click", { ended, verified });
+    }
+    return fail("end_recording did not emit a usable recording draft", { ended, verified });
+  } finally {
+    if (!stopCalled) {
+      await ctx.call("end_recording").catch(() => undefined);
+    }
   }
-  return fail("end_recording did not emit a usable recording draft", { ended, verified });
 });
 
 const record_annotate = exercise(async (ctx) => {
@@ -207,22 +219,30 @@ const record_annotate = exercise(async (ctx) => {
   const flowName = unique("annotated-flow", ctx);
   const note = `annotated ping ${ctx.session}`;
   await ctx.call("start_recording", { flowName });
-  await ctx.call("click", { selector: CORE.ping });
-  const annotation = dataRecord(await ctx.call("record_annotate", { copy: note, arrow: "top" }));
-  const verified = await verifyStatusPong(ctx);
-  const ended = dataRecord(await ctx.call("end_recording"));
-  const yaml = stringAt(ended, "yaml");
-  if (annotation?.ok === true && verified?.ok === true && yaml?.includes(note)) {
-    return pass("record_annotate attached the note to the recorded step", {
+  let stopCalled = false;
+  try {
+    await ctx.call("click", { selector: CORE.ping });
+    const annotation = dataRecord(await ctx.call("record_annotate", { copy: note, arrow: "top" }));
+    const verified = await verifyStatusPong(ctx);
+    stopCalled = true;
+    const ended = dataRecord(await ctx.call("end_recording"));
+    const yaml = stringAt(ended, "yaml");
+    if (annotation?.ok === true && verified?.ok === true && yaml?.includes(note)) {
+      return pass("record_annotate attached the note to the recorded step", {
+        annotation,
+        ended,
+      });
+    }
+    return fail("record_annotate note was not present in the ended recording", {
       annotation,
+      verified,
       ended,
     });
+  } finally {
+    if (!stopCalled) {
+      await ctx.call("end_recording").catch(() => undefined);
+    }
   }
-  return fail("record_annotate note was not present in the ended recording", {
-    annotation,
-    verified,
-    ended,
-  });
 });
 
 const find_feedback = exercise(async (ctx) => {
@@ -246,14 +266,17 @@ async function openAndClosePersistentProfile(
   session: string,
   profile: string,
 ): Promise<JsonRecord | undefined> {
-  const opened = dataRecord(
-    await ctx.client.callTool("open_session", { session, mode: "persistent", profile }),
-  );
-  if (opened?.ok === true) {
-    await ctx.client.callTool("navigate", { session, url: `${ctx.baseUrl}/core` });
+  try {
+    const opened = dataRecord(
+      await ctx.client.callTool("open_session", { session, mode: "persistent", profile }),
+    );
+    if (opened?.ok === true) {
+      await ctx.client.callTool("navigate", { session, url: `${ctx.baseUrl}/core` });
+    }
+    return opened;
+  } finally {
+    await ctx.client.callTool("close_session", { session }).catch(() => undefined);
   }
-  await ctx.client.callTool("close_session", { session });
-  return opened;
 }
 
 const profile_snapshot = exercise(async (ctx) => {

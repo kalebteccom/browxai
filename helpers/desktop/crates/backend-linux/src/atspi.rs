@@ -1,7 +1,10 @@
 //! AT-SPI2 over D-Bus client for Linux accessibility trees, queries, actions,
 //! and editable text (RFC 0016 section 7.1).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use zbus::{Message, OwnedObjectPath, OwnedVariant};
 
@@ -9,14 +12,15 @@ use browxai_desktop_core::budget::{is_secure_role, should_prune, WalkBudget};
 use browxai_desktop_core::{HelperError, HelperResult};
 use browxai_desktop_protocol::{
     DesktopApp, DesktopElementAction, DesktopElementPath, DesktopForeground, DesktopHit,
-    DesktopMatch, DesktopNode, DesktopQuery, DesktopTree, DesktopTreeBudget, DesktopWindow,
-    NativePoint, NativeRect, TreeScope, DESKTOP_APP_HIGH_REACH, DESKTOP_SECURE_FIELD,
-    DESKTOP_WINDOW_NOT_FOUND, LINUX_APP_ACTION_UNSUPPORTED, LINUX_APP_NO_ACCESSIBILITY,
-    LINUX_APP_NO_ATSPI_BUS, LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
+    DesktopMatch, DesktopNode, DesktopQuery, DesktopTree, DesktopTreeBudget, DesktopTruncation,
+    DesktopWindow, NativePoint, NativeRect, TreeScope, TruncationReason, DESKTOP_APP_HIGH_REACH,
+    DESKTOP_POINT_NOT_IN_TARGET, DESKTOP_SECURE_FIELD, DESKTOP_WINDOW_NOT_FOUND,
+    LINUX_APP_ACTION_UNSUPPORTED, LINUX_APP_NO_ACCESSIBILITY, LINUX_APP_NO_ATSPI_BUS,
+    LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
 };
 
-use crate::bus::{is_timeout, Connection};
-use crate::proc::{identity_for_pid, is_protected_linux_system_surface, is_protected_pid};
+use crate::bus::{is_timeout, is_transport_closed, Connection};
+use crate::proc::{identity_for_pid, is_protected_linux_system_surface};
 
 /// Prefix used for AT-SPI2-backed window identifiers on Wayland sessions.
 pub const ATSPI_WINDOW_ID_PREFIX: &str = "atspi:";
@@ -42,22 +46,65 @@ const STATE_SHOWING: u32 = 25; // ATSPI_STATE_SHOWING
 const STATE_VISIBLE: u32 = 30; // ATSPI_STATE_VISIBLE
 
 const MAX_SECURE_FOCUS_SCAN_NODES: usize = 4096;
+const MAX_SECURE_FOCUS_SCAN_TIME: Duration = Duration::from_secs(3);
+const MAX_IDENTIFIER_SCAN_NODES: usize = 4096;
+const MAX_IDENTIFIER_SCAN_TIME: Duration = Duration::from_secs(3);
+const MAX_ELEMENT_INDEX_PATH_LEN: usize = 64;
+const MAX_WINDOW_GEOM_MATCH_DIST: f64 = 64.0;
+const MAX_VALUE_CHARS: i32 = 4096;
+const HARD_MAX_TREE_NODES: u32 = 10_000;
+const HARD_MAX_TREE_DEPTH: u32 = 64;
+const HARD_MAX_TREE_MS: u64 = 15_000;
+const MAX_INSPECTED_NODES_CEILING: usize = 40_000;
 
 type ObjRef = (String, OwnedObjectPath);
 
+struct WalkState {
+    budget: WalkBudget,
+    visited: HashSet<(String, String)>,
+    inspected: usize,
+    max_inspected: usize,
+    hit_inspected_cap: bool,
+}
+
+impl WalkState {
+    fn new(budget: &DesktopTreeBudget) -> Self {
+        let clamped = clamp_tree_budget(budget);
+        let max_inspected = (clamped.max_nodes.max(1) as usize)
+            .saturating_mul(4)
+            .min(MAX_INSPECTED_NODES_CEILING);
+        Self {
+            budget: WalkBudget::new(&clamped),
+            visited: HashSet::new(),
+            inspected: 0,
+            max_inspected,
+            hit_inspected_cap: false,
+        }
+    }
+}
+
 pub struct AtSpiClient {
     conn: Connection,
+    broken: AtomicBool,
 }
 
 impl AtSpiClient {
     #[cfg(test)]
     pub(crate) fn over(conn: Connection) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            broken: AtomicBool::new(false),
+        }
     }
 
-    /// Call `method` on the accessibility bus. The outer `Err` is an unanswered call, which
-    /// every caller must pass on: it ends the whole operation at the first one. The inner
-    /// result is the peer's own answer, which callers may treat as an optional attribute.
+    pub fn is_broken(&self) -> bool {
+        self.broken.load(Ordering::Acquire)
+    }
+
+    /// Call `method` on the accessibility bus. The outer `Err` is an unanswered call or
+    /// fatal transport loss, which every caller must pass on: it ends the whole operation
+    /// at the first one. The inner result is the peer's own answer, which callers may
+    /// treat as an optional attribute.
     fn call<B>(
         &self,
         bus: &str,
@@ -73,6 +120,13 @@ impl AtSpiClient {
             .conn
             .call_method(Some(bus), path, Some(iface), method, body)
         {
+            Err(err) if is_transport_closed(&err) => {
+                self.broken.store(true, Ordering::Release);
+                Err(HelperError::refused(
+                    LINUX_APP_NO_ATSPI_BUS,
+                    format!("AT-SPI2 bus connection lost during {method} on {bus}{path}: {err}"),
+                ))
+            }
             Err(err) if is_timeout(&err) => Err(HelperError::refused(
                 LINUX_APP_NO_ACCESSIBILITY,
                 format!("{method} on {bus}{path} got no reply in time; refusing."),
@@ -121,7 +175,10 @@ impl AtSpiClient {
                 format!("failed to connect to AT-SPI2 bus: {err}"),
             )
         })?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            broken: AtomicBool::new(false),
+        })
     }
 
     /// List accessible applications with their `exe:` identity and PID.
@@ -204,16 +261,7 @@ impl AtSpiClient {
                         win_path.as_str()
                     )),
                 };
-                if let Some(prev) = &active {
-                    if prev.pid != candidate.pid {
-                        return Err(HelperError::refused(
-                            LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
-                            "AT-SPI2 reported STATE_ACTIVE on windows of multiple processes; refusing to guess foreground app (G5).",
-                        ));
-                    }
-                } else {
-                    active = Some(candidate);
-                }
+                merge_active_window(&mut active, candidate)?;
             }
         }
         active.ok_or_else(|| {
@@ -242,8 +290,7 @@ impl AtSpiClient {
         };
         let (app_bus, app_path) = self.find_app_root(fg.pid)?;
         let win_ref = self.find_window_root(&app_bus, app_path.as_str(), focused_id, &[])?;
-        let x = point.x.round() as i32;
-        let y = point.y.round() as i32;
+        let (x, y) = point_to_i32(point)?;
         let hit_ref = self
             .call(
                 &win_ref.0,
@@ -290,6 +337,7 @@ impl AtSpiClient {
         scan_secure_focus(
             win_ref,
             MAX_SECURE_FOCUS_SCAN_NODES,
+            Instant::now() + MAX_SECURE_FOCUS_SCAN_TIME,
             |(bus, path)| self.try_get_states(bus, path.as_str()),
             |(bus, path)| self.get_role_name(bus, path.as_str()),
             |(bus, path)| self.get_children(bus, path.as_str()),
@@ -316,10 +364,26 @@ impl AtSpiClient {
                 continue;
             };
             if windows.iter().any(|(_, p)| p.as_str() == target_path) {
-                if is_protected_pid(pid)
-                    || identity_for_pid(pid)
-                        .as_deref()
-                        .is_some_and(is_protected_linux_system_surface)
+                match crate::proc::check_protected_pid(pid) {
+                    Ok(true) => {
+                        return Err(HelperError::refused(
+                            DESKTOP_APP_HIGH_REACH,
+                            "refusing to capture a protected Linux system or portal surface (G9).",
+                        ));
+                    }
+                    Ok(false) => {}
+                    Err(kind) => {
+                        return Err(HelperError::refused(
+                            DESKTOP_APP_HIGH_REACH,
+                            format!(
+                                "cannot verify executable identity for pid {pid} ({kind:?}); refusing capture (G9)."
+                            ),
+                        ));
+                    }
+                }
+                if identity_for_pid(pid)
+                    .as_deref()
+                    .is_some_and(is_protected_linux_system_surface)
                 {
                     return Err(HelperError::refused(
                         DESKTOP_APP_HIGH_REACH,
@@ -352,7 +416,7 @@ impl AtSpiClient {
                 "ToolkitName",
             )?
             .unwrap_or_else(|| "at-spi".to_string());
-        let mut walk = WalkBudget::new(budget);
+        let mut state = WalkState::new(budget);
 
         let root = match budget.scope {
             TreeScope::Window => {
@@ -366,7 +430,7 @@ impl AtSpiClient {
                     &toolkit,
                     0,
                     true,
-                    &mut walk,
+                    &mut state,
                 )?
                 .ok_or_else(|| {
                     HelperError::refused(
@@ -384,7 +448,7 @@ impl AtSpiClient {
                     &toolkit,
                     0,
                     true,
-                    &mut walk,
+                    &mut state,
                 )?
                 .ok_or_else(|| {
                     HelperError::refused(
@@ -394,11 +458,19 @@ impl AtSpiClient {
                 })?,
         };
 
+        let truncated = state.budget.truncation().or_else(|| {
+            state.hit_inspected_cap.then(|| DesktopTruncation {
+                reason: TruncationReason::Nodes,
+                nodes: state.budget.nodes(),
+                ms: state.budget.elapsed_ms(),
+            })
+        });
+
         Ok(DesktopTree {
             root,
-            nodes: walk.nodes(),
-            ms: walk.elapsed_ms(),
-            truncated: walk.truncation(),
+            nodes: state.budget.nodes(),
+            ms: state.budget.elapsed_ms(),
+            truncated,
         })
     }
 
@@ -455,7 +527,21 @@ impl AtSpiClient {
                 Ok(())
             }
             DesktopElementAction::ScrollToVisible => {
-                let _ = self.call(&bus, obj.as_str(), IFACE_COMPONENT, "ScrollTo", &(0u32,))?;
+                let ok: bool = self
+                    .call(&bus, obj.as_str(), IFACE_COMPONENT, "ScrollTo", &(0u32,))?
+                    .and_then(|r| r.body().deserialize())
+                    .map_err(|err| {
+                        HelperError::refused(
+                            LINUX_APP_ACTION_UNSUPPORTED,
+                            format!("Component.ScrollTo failed: {err}"),
+                        )
+                    })?;
+                if !ok {
+                    return Err(HelperError::refused(
+                        LINUX_APP_ACTION_UNSUPPORTED,
+                        "element refused Component.ScrollTo.",
+                    ));
+                }
                 Ok(())
             }
             other => {
@@ -533,15 +619,29 @@ impl AtSpiClient {
         path: &DesktopElementPath,
         x11_windows: &[DesktopWindow],
     ) -> HelperResult<ObjRef> {
+        if path.index_path.len() > MAX_ELEMENT_INDEX_PATH_LEN {
+            return Err(HelperError::stale_element(format!(
+                "element index_path length {} exceeds maximum {MAX_ELEMENT_INDEX_PATH_LEN}.",
+                path.index_path.len()
+            )));
+        }
         let (app_bus, app_path) = self.find_app_root(path.pid)?;
         let win_ref =
             self.find_window_root(&app_bus, app_path.as_str(), &path.window_id, x11_windows)?;
 
         // Tier-1 identifier re-resolution (RFC 0016 section 3.2): if the caller
-        // supplied an accessible id, resolve by id first and refuse 0 or >1 hits.
+        // supplied an accessible id, resolve by id first and refuse 0, >1, or
+        // truncated/timed-out scans.
         if let Some(target_id) = path.identifier.as_deref() {
-            let mut hits = Vec::new();
-            self.find_by_identifier(&win_ref.0, win_ref.1.as_str(), target_id, 0, &mut hits)?;
+            let hits = scan_by_identifier(
+                win_ref,
+                target_id,
+                browxai_desktop_core::budget::DEFAULT_MAX_DEPTH,
+                MAX_IDENTIFIER_SCAN_NODES,
+                Instant::now() + MAX_IDENTIFIER_SCAN_TIME,
+                |bus, obj_path| self.get_identifier(bus, obj_path),
+                |bus, obj_path| self.try_get_children(bus, obj_path),
+            )?;
             return match hits.len() {
                 0 => Err(HelperError::stale_element(format!(
                     "no element with identifier {target_id:?} in window {}.",
@@ -569,30 +669,6 @@ impl AtSpiClient {
             current = next;
         }
         Ok(current)
-    }
-
-    fn find_by_identifier(
-        &self,
-        bus: &str,
-        path: &str,
-        target_id: &str,
-        depth: u32,
-        hits: &mut Vec<ObjRef>,
-    ) -> HelperResult<()> {
-        if depth > browxai_desktop_core::budget::DEFAULT_MAX_DEPTH || hits.len() > 2 {
-            return Ok(());
-        }
-        if self.get_identifier(bus, path)?.as_deref() == Some(target_id) {
-            if let Ok(obj_path) = OwnedObjectPath::try_from(path) {
-                hits.push((bus.to_string(), obj_path));
-            }
-        }
-        if let Ok(children) = self.try_get_children(bus, path)? {
-            for (cbus, cpath) in children {
-                self.find_by_identifier(&cbus, cpath.as_str(), target_id, depth + 1, hits)?;
-            }
-        }
-        Ok(())
     }
 
     fn find_app_root(&self, pid: u32) -> HelperResult<ObjRef> {
@@ -660,11 +736,16 @@ impl AtSpiClient {
                     best = Some((dist, cand.clone()));
                 }
             }
-            if let Some((_, matched)) = best {
-                return Ok(matched);
+            if let Some((dist, matched)) = best {
+                if dist <= MAX_WINDOW_GEOM_MATCH_DIST {
+                    return Ok(matched);
+                }
             }
         }
-        Ok(windows.into_iter().next().unwrap())
+        Err(HelperError::refused(
+            DESKTOP_WINDOW_NOT_FOUND,
+            format!("no accessible window matched {window_id:?}."),
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -677,15 +758,27 @@ impl AtSpiClient {
         toolkit: &str,
         depth: u32,
         is_root: bool,
-        walk: &mut WalkBudget,
+        state: &mut WalkState,
     ) -> HelperResult<Option<DesktopNode>> {
+        if !state.visited.insert((bus.to_string(), path.to_string())) {
+            return Ok(None);
+        }
+        if state.inspected >= state.max_inspected {
+            state.hit_inspected_cap = true;
+            return Ok(None);
+        }
+        if !state.budget.can_descend(depth) {
+            return Ok(None);
+        }
+        state.inspected += 1;
+
         let states = self.get_states(bus, path)?;
         let rect = self.get_extents(bus, path)?;
         let visible = has_state(&states, STATE_VISIBLE) || has_state(&states, STATE_SHOWING);
-        if !is_root && should_prune(visible, rect, walk.include_hidden()) {
+        if !is_root && should_prune(visible, rect, state.budget.include_hidden()) {
             return Ok(None);
         }
-        if !walk.try_visit(depth) {
+        if !state.budget.try_visit(depth) {
             return Ok(None);
         }
 
@@ -721,8 +814,13 @@ impl AtSpiClient {
 
         let mut children = Vec::new();
         if let Ok(raw_children) = self.try_get_children(bus, path)? {
+            let next_depth = depth.saturating_add(1);
             for (cbus, cpath) in raw_children {
-                if !walk.can_descend(depth + 1) {
+                if state.inspected >= state.max_inspected {
+                    state.hit_inspected_cap = true;
+                    break;
+                }
+                if !state.budget.can_descend(next_depth) {
                     break;
                 }
                 if let Some(child_node) = self.walk_node(
@@ -731,9 +829,9 @@ impl AtSpiClient {
                     pid,
                     window_id,
                     toolkit,
-                    depth + 1,
+                    next_depth,
                     false,
-                    walk,
+                    state,
                 )? {
                     children.push(child_node);
                 }
@@ -903,7 +1001,7 @@ impl AtSpiClient {
             return Ok(None);
         }
         Ok(self
-            .call(bus, path, IFACE_TEXT, "GetText", &(0i32, -1i32))?
+            .call(bus, path, IFACE_TEXT, "GetText", &(0i32, MAX_VALUE_CHARS))?
             .ok()
             .and_then(|r| r.body().deserialize::<String>().ok()))
     }
@@ -929,16 +1027,138 @@ impl AtSpiClient {
     }
 }
 
+fn clamp_tree_budget(budget: &DesktopTreeBudget) -> DesktopTreeBudget {
+    DesktopTreeBudget {
+        max_nodes: budget.max_nodes.min(HARD_MAX_TREE_NODES),
+        max_depth: budget.max_depth.min(HARD_MAX_TREE_DEPTH),
+        max_ms: budget.max_ms.min(HARD_MAX_TREE_MS),
+        include_hidden: budget.include_hidden,
+        scope: budget.scope,
+    }
+}
+
+fn point_to_i32(point: NativePoint) -> HelperResult<(i32, i32)> {
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return Err(HelperError::refused(
+            DESKTOP_POINT_NOT_IN_TARGET,
+            "hitTest coordinates must be finite.",
+        ));
+    }
+    let rx = point.x.round();
+    let ry = point.y.round();
+    if rx < f64::from(i32::MIN)
+        || rx > f64::from(i32::MAX)
+        || ry < f64::from(i32::MIN)
+        || ry > f64::from(i32::MAX)
+    {
+        return Err(HelperError::refused(
+            DESKTOP_POINT_NOT_IN_TARGET,
+            format!("hitTest coordinates ({rx}, {ry}) exceed i32 range."),
+        ));
+    }
+    Ok((rx as i32, ry as i32))
+}
+
+fn merge_active_window(
+    active: &mut Option<DesktopForeground>,
+    candidate: DesktopForeground,
+) -> HelperResult<()> {
+    if let Some(prev) = active.as_ref() {
+        if prev.pid != candidate.pid || prev.focused_window_id != candidate.focused_window_id {
+            return Err(HelperError::refused(
+                LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE,
+                "AT-SPI2 reported STATE_ACTIVE on multiple windows; refusing to guess foreground window (G5).",
+            ));
+        }
+    } else {
+        *active = Some(candidate);
+    }
+    Ok(())
+}
+
+fn scan_by_identifier<FId, FChildren>(
+    root: ObjRef,
+    target_id: &str,
+    max_depth: u32,
+    max_nodes: usize,
+    deadline: Instant,
+    mut get_id: FId,
+    mut get_children: FChildren,
+) -> HelperResult<Vec<ObjRef>>
+where
+    FId: FnMut(&str, &str) -> HelperResult<Option<String>>,
+    FChildren: FnMut(&str, &str) -> HelperResult<HelperResult<Vec<ObjRef>>>,
+{
+    let mut visited: HashSet<(String, String)> = HashSet::new();
+    let mut stack: Vec<(ObjRef, u32)> = vec![(root, 0)];
+    let mut hits = Vec::new();
+    let mut scanned = 0usize;
+
+    while let Some(((bus, obj_path), depth)) = stack.pop() {
+        if hits.len() >= 2 {
+            return Ok(hits);
+        }
+        if !visited.insert((bus.clone(), obj_path.as_str().to_string())) {
+            continue;
+        }
+        if Instant::now() >= deadline {
+            return Err(HelperError::stale_element(format!(
+                "identifier scan for {target_id:?} timed out before proving uniqueness."
+            )));
+        }
+        if scanned >= max_nodes {
+            return Err(HelperError::stale_element(format!(
+                "identifier scan for {target_id:?} exceeded {max_nodes} nodes before proving uniqueness."
+            )));
+        }
+        if depth > max_depth {
+            return Err(HelperError::stale_element(format!(
+                "identifier scan for {target_id:?} exceeded max depth {max_depth} before proving uniqueness."
+            )));
+        }
+        scanned += 1;
+
+        if get_id(&bus, obj_path.as_str())?.as_deref() == Some(target_id) {
+            hits.push((bus.clone(), obj_path.clone()));
+            if hits.len() >= 2 {
+                return Ok(hits);
+            }
+        }
+
+        if let Ok(children) = get_children(&bus, obj_path.as_str())? {
+            let next_depth = depth.saturating_add(1);
+            for child in children.into_iter().rev() {
+                stack.push((child, next_depth));
+            }
+        }
+    }
+    Ok(hits)
+}
+
 fn scan_secure_focus<N>(
     root: N,
     max_nodes: usize,
+    deadline: Instant,
     mut get_states: impl FnMut(&N) -> HelperResult<Vec<u32>>,
     mut get_role: impl FnMut(&N) -> HelperResult<Option<String>>,
     mut get_children: impl FnMut(&N) -> HelperResult<Vec<N>>,
-) -> HelperResult<bool> {
+) -> HelperResult<bool>
+where
+    N: Eq + Hash + Clone,
+{
+    let mut seen = HashSet::new();
     let mut stack = vec![root];
     let mut visited = 0usize;
     while let Some(node) = stack.pop() {
+        if !seen.insert(node.clone()) {
+            continue;
+        }
+        if Instant::now() >= deadline {
+            return Err(HelperError::refused(
+                DESKTOP_SECURE_FIELD,
+                "AT-SPI2 secure-field scan timed out; cannot verify focus is non-secure (G10).",
+            ));
+        }
         if visited >= max_nodes {
             return Err(HelperError::refused(
                 DESKTOP_SECURE_FIELD,
@@ -1111,9 +1331,11 @@ mod tests {
         ];
 
         // Focused text box with an unfocused focusable password sibling is allowed.
+        let deadline = Instant::now() + Duration::from_secs(5);
         let is_secure = scan_secure_focus(
             0usize,
             64,
+            deadline,
             |&i| Ok(nodes[i].states.clone()),
             |&i| Ok(nodes[i].role.map(str::to_string)),
             |&i| Ok(nodes[i].children.clone()),
@@ -1126,6 +1348,7 @@ mod tests {
         let is_secure = scan_secure_focus(
             0usize,
             64,
+            deadline,
             |&i| Ok(nodes[i].states.clone()),
             |&i| Ok(nodes[i].role.map(str::to_string)),
             |&i| Ok(nodes[i].children.clone()),
@@ -1138,6 +1361,7 @@ mod tests {
         let is_secure = scan_secure_focus(
             0usize,
             64,
+            deadline,
             |&i| Ok(nodes[i].states.clone()),
             |&i| Ok(nodes[i].role.map(str::to_string)),
             |&i| Ok(nodes[i].children.clone()),
@@ -1149,11 +1373,13 @@ mod tests {
     #[test]
     fn secure_focus_scan_fails_closed_on_atspi_error_unreadable_role_and_cap() {
         const FOCUSED_BIT: u32 = 1u32 << STATE_FOCUSED;
+        let deadline = Instant::now() + Duration::from_secs(5);
 
         // AT-SPI2 GetState error fails closed.
         let err = scan_secure_focus(
             0usize,
             64,
+            deadline,
             |_| Err(HelperError::refused(LINUX_APP_NO_ACCESSIBILITY, "bus err")),
             |_| Ok(Some("text".into())),
             |_| Ok(vec![]),
@@ -1165,6 +1391,7 @@ mod tests {
         let err = scan_secure_focus(
             0usize,
             64,
+            deadline,
             |_| Ok(vec![0]),
             |_| Ok(Some("frame".into())),
             |_| {
@@ -1181,6 +1408,7 @@ mod tests {
         let err = scan_secure_focus(
             0usize,
             64,
+            deadline,
             |_| Ok(vec![FOCUSED_BIT]),
             |_| Ok(None),
             |_| Ok(vec![]),
@@ -1192,12 +1420,142 @@ mod tests {
         let err = scan_secure_focus(
             0usize,
             2,
+            deadline,
             |_| Ok(vec![0]),
             |_| Ok(Some("panel".into())),
             |&i| Ok(if i < 5 { vec![i + 1] } else { vec![] }),
         )
         .unwrap_err();
         assert_eq!(err.code, DESKTOP_SECURE_FIELD);
+
+        // Cycle completes cleanly without spinning or hitting node cap.
+        let is_secure = scan_secure_focus(
+            0usize,
+            2,
+            deadline,
+            |_| Ok(vec![0]),
+            |_| Ok(Some("panel".into())),
+            |&i| Ok(if i == 0 { vec![1] } else { vec![0] }),
+        )
+        .unwrap();
+        assert!(!is_secure);
+
+        // Expired deadline fails closed with desktop-secure-field.
+        let err = scan_secure_focus(
+            0usize,
+            64,
+            Instant::now(),
+            |_| Ok(vec![0]),
+            |_| Ok(Some("panel".into())),
+            |_| Ok(vec![]),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, DESKTOP_SECURE_FIELD);
+    }
+
+    #[test]
+    fn scan_by_identifier_handles_cycles_ambiguity_and_caps() {
+        let obj = |p: &str| (":1.9".to_string(), OwnedObjectPath::try_from(p).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        // Cycle with a single matching identifier resolves uniquely.
+        let hits = scan_by_identifier(
+            obj("/a"),
+            "target",
+            16,
+            16,
+            deadline,
+            |_, p| Ok((p == "/b").then(|| "target".to_string())),
+            |_, p| match p {
+                "/a" => Ok(Ok(vec![obj("/b")])),
+                "/b" => Ok(Ok(vec![obj("/a")])),
+                _ => Ok(Ok(vec![])),
+            },
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].1.as_str(), "/b");
+
+        // Two matches stop early and return both hits.
+        let hits = scan_by_identifier(
+            obj("/root"),
+            "dup",
+            16,
+            16,
+            deadline,
+            |_, p| Ok((p == "/a" || p == "/b").then(|| "dup".to_string())),
+            |_, p| match p {
+                "/root" => Ok(Ok(vec![obj("/a"), obj("/b"), obj("/c")])),
+                _ => Ok(Ok(vec![])),
+            },
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 2);
+
+        // Node cap fails closed.
+        let err = scan_by_identifier(
+            obj("/0"),
+            "missing",
+            16,
+            2,
+            deadline,
+            |_, _| Ok(None),
+            |_, p| match p {
+                "/0" => Ok(Ok(vec![obj("/1")])),
+                "/1" => Ok(Ok(vec![obj("/2")])),
+                _ => Ok(Ok(vec![])),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, browxai_desktop_protocol::STALE_ELEMENT);
+    }
+
+    #[test]
+    fn merge_active_window_fails_closed_for_same_pid_different_window() {
+        let mut active = None;
+        let win1 = DesktopForeground {
+            pid: 42,
+            identity: Some("exe:/usr/bin/app".into()),
+            focused_window_id: Some("atspi:/win1".into()),
+        };
+        let win2 = DesktopForeground {
+            pid: 42,
+            identity: Some("exe:/usr/bin/app".into()),
+            focused_window_id: Some("atspi:/win2".into()),
+        };
+        merge_active_window(&mut active, win1.clone()).unwrap();
+        merge_active_window(&mut active, win1).unwrap();
+        let err = merge_active_window(&mut active, win2).unwrap_err();
+        assert_eq!(err.code, LINUX_APP_WAYLAND_FOREGROUND_UNAVAILABLE);
+    }
+
+    #[test]
+    fn clamp_tree_budget_and_point_to_i32_enforce_bounds() {
+        let huge = DesktopTreeBudget {
+            max_nodes: u32::MAX,
+            max_depth: u32::MAX,
+            max_ms: u64::MAX,
+            include_hidden: false,
+            scope: TreeScope::Window,
+        };
+        let clamped = clamp_tree_budget(&huge);
+        assert_eq!(clamped.max_nodes, HARD_MAX_TREE_NODES);
+        assert_eq!(clamped.max_depth, HARD_MAX_TREE_DEPTH);
+        assert_eq!(clamped.max_ms, HARD_MAX_TREE_MS);
+
+        assert_eq!(
+            point_to_i32(NativePoint { x: 10.6, y: -2.2 }).unwrap(),
+            (11, -2)
+        );
+        assert_eq!(
+            point_to_i32(NativePoint {
+                x: f64::INFINITY,
+                y: 0.0
+            })
+            .unwrap_err()
+            .code,
+            DESKTOP_POINT_NOT_IN_TARGET
+        );
     }
 
     #[test]

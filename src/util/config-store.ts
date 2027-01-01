@@ -13,11 +13,18 @@
 // `workspace` (root path) is intentionally NOT config — it's the *location*
 // the store itself lives at, resolved before the store exists.
 
-import { existsSync, readFileSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  openSync,
+  readSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
 import { log } from "./logging.js";
 import { invariant } from "./invariant.js";
-import { editConfigFile } from "./config-file-write.js";
+import { editConfigFile, MAX_CONFIG_FILE_BYTES } from "./config-file-write.js";
 import { isToolListMode, parseToolList, TOOL_LIST_MODES, type ToolListMode } from "./tool-list.js";
 import {
   isToolProfile,
@@ -115,25 +122,25 @@ export type ConfigLayer = Partial<Omit<ResolvedConfig, "unstable">> & {
 export type PersistentScope = "user" | "project";
 export type ConfigScope = "defaults" | "env" | PersistentScope | "session";
 
-export const BUILTIN_DEFAULTS: ResolvedConfig = {
-  testAttributes: ["data-testid", "data-test", "data-cy", "data-qa"],
-  capabilities: ["read", "navigation", "action", "human"],
-  confirmRequired: [
+export const BUILTIN_DEFAULTS: ResolvedConfig = Object.freeze({
+  testAttributes: Object.freeze(["data-testid", "data-test", "data-cy", "data-qa"]) as string[],
+  capabilities: Object.freeze(["read", "navigation", "action", "human"]) as string[],
+  confirmRequired: Object.freeze([
     "navigate_off_allowlist",
     "byob_action",
     "native_device_app",
     "native_desktop_app",
-  ],
-  allowedOrigins: [],
-  blockedOrigins: [],
+  ]) as string[],
+  allowedOrigins: Object.freeze<string[]>([]) as string[],
+  blockedOrigins: Object.freeze<string[]>([]) as string[],
   headless: false,
-  hideOverlaySelectors: [],
-  plugins: [],
+  hideOverlaySelectors: Object.freeze<string[]>([]) as string[],
+  plugins: Object.freeze<string[]>([]) as string[],
   toolList: "enabled",
   toolProfile: "full",
   chromiumSandbox: "auto",
-  unstable: {},
-};
+  unstable: Object.freeze({}),
+});
 
 const CONFIG_FILE = "config.json";
 
@@ -146,13 +153,14 @@ export function isHeadlessEnv(value: string | undefined): boolean {
 /** Legacy `BROWX_*` env vars as a low-precedence layer (above defaults). */
 export function envLayer(env: NodeJS.ProcessEnv = process.env): ConfigLayer {
   const layer: ConfigLayer = {};
-  const list = (v?: string) =>
-    v
-      ? v
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-      : undefined;
+  const list = (v?: string) => {
+    if (!v) return undefined;
+    const items = v
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return items.length > 0 ? items : undefined;
+  };
   const ta = list(env.BROWX_TEST_ATTRIBUTES?.trim());
   if (ta) layer.testAttributes = ta;
   const caps = list(env.BROWX_CAPABILITIES?.trim());
@@ -212,18 +220,60 @@ function parsePersisted(raw: unknown): PersistedFile {
     if (layer === undefined) continue;
     if (!layer || typeof layer !== "object" || Array.isArray(layer))
       throw new Error(`"${scope}" is not an object`);
+    const rec = layer as Record<string, unknown>;
     for (const k of LIST_KEYS) {
-      const v = (layer as Record<string, unknown>)[k];
+      const v = rec[k];
       if (v !== undefined && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
         throw new Error(`"${scope}.${k}" is not a list of strings`);
     }
-    const toolList = (layer as Record<string, unknown>).toolList;
+    const confirmRequired = rec.confirmRequired;
+    if (
+      Array.isArray(confirmRequired) &&
+      confirmRequired.some(
+        (x: unknown) => typeof x === "string" && (x !== x.trim() || x.includes(",")),
+      )
+    )
+      throw new Error(
+        `"${scope}.confirmRequired" entries must not contain commas or surrounding whitespace`,
+      );
+    if (rec.headless !== undefined && typeof rec.headless !== "boolean")
+      throw new Error(`"${scope}.headless" is not a boolean`);
+    if (rec.disableWebSecurity !== undefined && typeof rec.disableWebSecurity !== "boolean")
+      throw new Error(`"${scope}.disableWebSecurity" is not a boolean`);
+    if (rec.unstable !== undefined && !isPlainObject(rec.unstable))
+      throw new Error(`"${scope}.unstable" is not an object`);
+    if (
+      rec.actionTimeoutMs !== undefined &&
+      (typeof rec.actionTimeoutMs !== "number" ||
+        !Number.isFinite(rec.actionTimeoutMs) ||
+        rec.actionTimeoutMs <= 0 ||
+        rec.actionTimeoutMs > 3_600_000)
+    )
+      throw new Error(`"${scope}.actionTimeoutMs" is not a finite number in (0, 3600000]`);
+    if (rec.channel !== undefined && typeof rec.channel !== "string")
+      throw new Error(`"${scope}.channel" is not a string`);
+    if (rec.defaultDevice !== undefined && typeof rec.defaultDevice !== "string")
+      throw new Error(`"${scope}.defaultDevice" is not a string`);
+    if (rec.defaultViewport !== undefined) {
+      const vp = rec.defaultViewport;
+      if (
+        !isPlainObject(vp) ||
+        typeof vp.width !== "number" ||
+        !Number.isInteger(vp.width) ||
+        vp.width <= 0 ||
+        typeof vp.height !== "number" ||
+        !Number.isInteger(vp.height) ||
+        vp.height <= 0
+      )
+        throw new Error(`"${scope}.defaultViewport" must have positive integer width and height`);
+    }
+    const toolList = rec.toolList;
     if (toolList !== undefined && !isToolListMode(toolList))
       throw new Error(`"${scope}.toolList" is not one of ${TOOL_LIST_MODES.join(", ")}`);
-    const toolProfile = (layer as Record<string, unknown>).toolProfile;
+    const toolProfile = rec.toolProfile;
     if (toolProfile !== undefined && !isToolProfile(toolProfile))
       throw new Error(`"${scope}.toolProfile" is not one of ${TOOL_PROFILES.join(", ")}`);
-    const chromiumSandbox = (layer as Record<string, unknown>).chromiumSandbox;
+    const chromiumSandbox = rec.chromiumSandbox;
     if (chromiumSandbox !== undefined && !isChromiumSandboxMode(chromiumSandbox))
       throw new Error(
         `"${scope}.chromiumSandbox" is not one of ${CHROMIUM_SANDBOX_MODES.join(", ")}`,
@@ -243,6 +293,53 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
 
+/** Open and read the config file through one descriptor with bounded size,
+ *  regular-file and owner checks. Preserves dotfile symlink following on read
+ *  (writes refuse symlinks via `editConfigFile`). Returns null on ENOENT. */
+function readBoundedConfigFile(path: string): string | null {
+  let fd: number;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT") return null;
+    if (code === "EISDIR") throw new Error("config file is not a regular file");
+    if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) {
+      let isNonFile = false;
+      try {
+        isNonFile = !statSync(path).isFile();
+      } catch {
+        // Original openSync error is more accurate if statSync fails.
+      }
+      if (isNonFile) throw new Error("config file is not a regular file");
+    }
+    throw e;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error("config file is not a regular file");
+    const me = process.getuid?.();
+    if (me !== undefined && st.uid !== me) throw new Error("config file is owned by another user");
+    if (st.size > MAX_CONFIG_FILE_BYTES)
+      throw new Error(`config file is larger than ${MAX_CONFIG_FILE_BYTES} bytes`);
+    const chunks: Buffer[] = [];
+    let total = 0;
+    // cap: stops at EOF or one read past MAX_CONFIG_FILE_BYTES.
+    for (;;) {
+      const chunk = Buffer.alloc(64 * 1024);
+      const n = readSync(fd, chunk, 0, chunk.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_CONFIG_FILE_BYTES)
+        throw new Error(`config file is larger than ${MAX_CONFIG_FILE_BYTES} bytes`);
+      chunks.push(chunk.subarray(0, n));
+    }
+    return Buffer.concat(chunks, total).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** `patch` over `current`: keys replace, `unstable` shallow-merges. Keys of
  *  `current` the patch does not name, known or not, are kept. */
 function mergeLayer(current: ConfigLayer | undefined, patch: ConfigLayer): ConfigLayer {
@@ -251,7 +348,11 @@ function mergeLayer(current: ConfigLayer | undefined, patch: ConfigLayer): Confi
   return {
     ...base,
     ...patch,
-    ...(patch.unstable ? { unstable: { ...unstable, ...patch.unstable } } : {}),
+    ...(isPlainObject(patch.unstable)
+      ? { unstable: { ...unstable, ...patch.unstable } }
+      : patch.unstable !== undefined
+        ? { unstable }
+        : {}),
   };
 }
 
@@ -281,9 +382,10 @@ export class ConfigStore {
    *  tool that can write into the workspace could force that by corrupting the
    *  file. Only the browser-free metadata collector tolerates it. */
   private load(onMalformed: "throw" | "ignore"): void {
-    if (!existsSync(this.filePath)) return;
     try {
-      const raw = JSON.parse(readFileSync(this.filePath, "utf8")) as unknown;
+      const content = readBoundedConfigFile(this.filePath);
+      if (content === null) return;
+      const raw = JSON.parse(content) as unknown;
       this.persisted = parsePersisted(raw);
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
@@ -311,6 +413,7 @@ export class ConfigStore {
   /** Merge one layer onto an accumulator. Arrays replace; unstable shallow-merges. */
   private static apply(acc: ResolvedConfig, layer: ConfigLayer | undefined): ResolvedConfig {
     if (!layer) return acc;
+    const baseUnstable = isPlainObject(acc.unstable) ? acc.unstable : {};
     return {
       testAttributes: layer.testAttributes ?? acc.testAttributes,
       capabilities: layer.capabilities ?? acc.capabilities,
@@ -328,7 +431,9 @@ export class ConfigStore {
       toolList: layer.toolList ?? acc.toolList,
       toolProfile: layer.toolProfile ?? acc.toolProfile,
       chromiumSandbox: layer.chromiumSandbox ?? acc.chromiumSandbox,
-      unstable: layer.unstable ? { ...acc.unstable, ...layer.unstable } : acc.unstable,
+      unstable: isPlainObject(layer.unstable)
+        ? { ...baseUnstable, ...layer.unstable }
+        : baseUnstable,
     };
   }
 

@@ -121,6 +121,7 @@ enum CapabilityPaneAction: Equatable {
     case addPermabanApp
     case removePermabanApp(String)
     case reviewSealState
+    case setAxTreeApp(String, on: Bool)
     case reload
 }
 

@@ -41,6 +41,16 @@ NODE_REL="Contents/Resources/node/bin/node"
 JIT_KEY="com.apple.security.cs.allow-jit"
 # Keep equal to HELPER_ID in release-app.sh.
 HELPER_ID="${BROWXAI_CLOUD_HELPER_IDENTIFIER:-com.kalebtec.browxai-cloud}"
+case "$HELPER_ID" in
+  *$'\n'*)
+    echo "verify-app: BROWXAI_CLOUD_HELPER_IDENTIFIER must not contain a newline" >&2
+    exit 1
+    ;;
+esac
+if ! LC_ALL=C printf '%s' "$HELPER_ID" | LC_ALL=C grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'; then
+  echo "verify-app: BROWXAI_CLOUD_HELPER_IDENTIFIER contains invalid characters" >&2
+  exit 1
+fi
 # Keep equal to DESKTOP_HELPER_* in build-app.sh and release-app.sh.
 DESKTOP_HELPER_ID="com.kalebtec.browxai.desktop-helper"
 DESKTOP_HELPER_APP_REL="Contents/Library/LoginItems/Browxai Desktop Helper.app"
@@ -76,14 +86,49 @@ archs_of() {
 }
 
 # The top-level entitlement keys of one file (optionally for one Mach-O slice),
-# one per line. Empty when it has none.
+# one per line. Empty when it has none. Fails non-zero if raw XML is present but
+# cannot be parsed by plutil.
 entitlement_keys() {
   local f="$1"
   local arch="${2:-}"
+  local xml parsed
   if [ -n "$arch" ]; then
-    codesign -d --arch="$arch" --entitlements - --xml "$f" 2>/dev/null | plutil -p - 2>/dev/null | sed -n 's/^  "\(.*\)" => .*/\1/p'
+    xml="$(codesign -d --arch="$arch" --entitlements - --xml "$f" 2>/dev/null)" || xml=""
   else
-    codesign -d --entitlements - --xml "$f" 2>/dev/null | plutil -p - 2>/dev/null | sed -n 's/^  "\(.*\)" => .*/\1/p'
+    xml="$(codesign -d --entitlements - --xml "$f" 2>/dev/null)" || xml=""
+  fi
+  [ -n "$xml" ] || return 0
+  parsed="$(printf '%s' "$xml" | plutil -p - 2>/dev/null)" || return 1
+  printf '%s\n' "$parsed" | sed -n 's/^  "\(.*\)" => .*/\1/p'
+}
+
+# Check that a designated requirement names an identifier literally, pins the
+# expected Team ID (subject.OU) when known, and does not pin a cdhash.
+check_dr_stability() {
+  local label="$1"
+  local dr="$2"
+  local expected_id="$3"
+  local expected_team="$4"
+  if printf '%s\n' "$dr" | grep -Fq -- "identifier \"$expected_id\""; then
+    ok "$label requirement names the bundle id"
+  else
+    fail "$label requirement does not name the bundle id '$expected_id'"
+  fi
+  if printf '%s\n' "$dr" | grep -q 'certificate leaf\[subject.OU\] = '; then
+    if [ -n "$expected_team" ] && [ "$expected_team" != "not set" ]; then
+      if printf '%s\n' "$dr" | grep -Eq "certificate leaf\[subject\.OU\] = \"?${expected_team}\"?([^0-9A-Za-z]|$)"; then
+        ok "$label requirement names team $expected_team"
+      else
+        fail "$label requirement subject.OU does not match team '$expected_team'"
+      fi
+    else
+      ok "$label requirement names a team"
+    fi
+  else
+    fail "$label requirement does not name a team (an ad-hoc signature pins a code hash instead, and a TCC grant does not survive the next build)"
+  fi
+  if printf '%s\n' "$dr" | grep -q 'cdhash'; then
+    fail "$label requirement pins a cdhash"
   fi
 }
 
@@ -194,16 +239,21 @@ while IFS= read -r f; do
     printf '%s\n' "$d" | grep -q 'flags=.*runtime' || fail "$rel ($arch): hardened runtime flag missing"
     printf '%s\n' "$d" | grep -q '^Timestamp=' || fail "$rel ($arch): no secure timestamp"
     t="$(printf '%s\n' "$d" | sed -n 's/^TeamIdentifier=//p' | head -n 1)"
-    [ "$t" = "$team" ] || fail "$rel ($arch): team '$t' differs from the app's '$team'"
+    [ -n "$t" ] && [ "$t" != "not set" ] && [ "$t" = "$team" ] || fail "$rel ($arch): team '${t:-<empty>}' differs from the app's '${team:-<empty>}'"
   done
   codesign --verify --strict "$f" >/dev/null 2>&1 || fail "$rel: strict verification failed"
 done < <(find "$APP" -type f)
 ok "$checked Mach-O file(s) checked"
 
 step "Gatekeeper"
-assess="$(spctl --assess --type execute --verbose=4 "$APP" 2>&1)"
+spctl_rc=0
+assess="$(spctl --assess --type execute --verbose=4 "$APP" 2>&1)" || spctl_rc=$?
 printf '%s\n' "$assess" | mask
-printf '%s\n' "$assess" | grep -q 'Notarized Developer ID' && ok "spctl: Notarized Developer ID" || fail "spctl did not report Notarized Developer ID"
+if [ "$spctl_rc" -eq 0 ] && printf '%s\n' "$assess" | grep -q 'Notarized Developer ID'; then
+  ok "spctl: Notarized Developer ID"
+else
+  fail "spctl did not accept the app as Notarized Developer ID (exit $spctl_rc)"
+fi
 
 step "Notary ticket"
 if xcrun stapler validate "$APP" 2>&1; then
@@ -218,9 +268,7 @@ if [ -z "$dr" ]; then
   fail "could not read the designated requirement"
 else
   printf '%s\n' "$dr"
-  printf '%s\n' "$dr" | grep -q "identifier \"$BUNDLE_ID\"" && ok "requirement names the bundle id" || fail "requirement does not name the bundle id"
-  printf '%s\n' "$dr" | grep -q 'certificate leaf\[subject.OU\] = ' && ok "requirement names a team" || fail "requirement does not name a team (an ad-hoc signature pins a code hash instead, and a TCC grant does not survive the next build)"
-  printf '%s\n' "$dr" | grep -q 'cdhash' && fail "requirement pins a cdhash"
+  check_dr_stability "app" "$dr" "$BUNDLE_ID" "$team"
   if [ -n "${BROWXAI_DR_BASELINE:-}" ]; then
     if [ -f "$BROWXAI_DR_BASELINE" ]; then
       if [ "$(cat "$BROWXAI_DR_BASELINE")" = "$dr" ]; then
@@ -247,13 +295,26 @@ while IFS= read -r f; do
     continue
   fi
   for arch in $f_archs; do
-    keys="$(entitlement_keys "$f" "$arch")"
+    if ! keys="$(entitlement_keys "$f" "$arch")"; then
+      fail "$rel ($arch): could not parse entitlements XML"
+      ent_bad=1
+      continue
+    fi
     if [ "$f" = "$NODE_BIN" ]; then
       printf '%s (%s) carries: %s\n' "$rel" "$arch" "$(printf '%s' "$keys" | tr '\n' ' ')"
-      printf '%s\n' "$keys" | grep -qx "$JIT_KEY" || {
+      if ! printf '%s\n' "$keys" | grep -qx "$JIT_KEY"; then
         fail "$rel ($arch): $JIT_KEY is missing, and a hardened node cannot run V8's JIT without it"
         ent_bad=1
-      }
+      else
+        JIT_KEY_ESC="${JIT_KEY//./\\.}"
+        jit_xml="$(codesign -d --arch="$arch" --entitlements - --xml "$f" 2>/dev/null || true)"
+        jit_type="$(printf '%s' "$jit_xml" | plutil -type "$JIT_KEY_ESC" - 2>/dev/null || true)"
+        jit_val="$(printf '%s' "$jit_xml" | plutil -extract "$JIT_KEY_ESC" raw -o - - 2>/dev/null || true)"
+        if [ "$jit_type" != "bool" ] || [ "$jit_val" != "true" ]; then
+          fail "$rel ($arch): $JIT_KEY is '${jit_val:-<missing>}' (type '${jit_type:-<missing>}'), expected bool true"
+          ent_bad=1
+        fi
+      fi
       extra="$(printf '%s\n' "$keys" | grep -v '^$' | grep -vx "$JIT_KEY" || true)"
       if [ -n "$extra" ]; then
         fail "$rel ($arch): carries entitlement(s) beyond allow-jit: $(printf '%s' "$extra" | tr '\n' ' '). RFC 0012 allows widening only with a recorded reason, and then this script changes with it."
@@ -281,15 +342,19 @@ else
     fail "helper identifier is '$hid', expected '$HELPER_ID'"
     helper_ok=0
   fi
-  if [ -n "$hteam" ] && [ "$hteam" = "$team" ]; then ok "helper team equals the app's team"; else
-    fail "helper team '$hteam' differs from the app's '$team'"
+  if [ -n "$hteam" ] && [ "$hteam" != "not set" ] && [ "$hteam" = "$team" ]; then ok "helper team equals the app's team"; else
+    fail "helper team '${hteam:-<empty>}' differs from the app's '${team:-<empty>}'"
+    helper_ok=0
+  fi
+  if printf '%s\n' "$hd" | grep -q '^Authority=Developer ID Application:'; then ok "helper signed by a Developer ID Application certificate"; else
+    fail "helper not signed by a Developer ID Application certificate"
     helper_ok=0
   fi
   if codesign --verify --strict --verbose=2 "$HELPER" >/dev/null 2>&1; then ok "helper signature verifies"; else
     fail "helper signature does not verify"
     helper_ok=0
   fi
-  [ -f "$APP/Contents/Resources/bin/browxai-cloud" ] && ok "PATH wrapper present" || fail "Contents/Resources/bin/browxai-cloud is missing, so the cask cannot link the helper onto PATH"
+  [ -f "$APP/Contents/Resources/bin/browxai-cloud" ] && [ -x "$APP/Contents/Resources/bin/browxai-cloud" ] && ok "PATH wrapper present and executable" || fail "Contents/Resources/bin/browxai-cloud is missing or not executable, so the cask cannot link the helper onto PATH"
   manifest="$APP/Contents/Resources/bundled-helpers.json"
   helper_version=""
   if [ "$helper_ok" -eq 1 ]; then
@@ -309,11 +374,21 @@ else
   if [ -f "$manifest" ]; then
     printf 'manifest: %s\n' "$(tr -d '\n ' <"$manifest")"
     if [ -n "$helper_version" ]; then
-      grep -q "\"version\": \"$helper_version\"" "$manifest" && ok "manifest version equals the helper's --version" || fail "manifest version differs from the helper's --version"
+      manifest_version="$(plutil -extract helpers.0.version raw -o - "$manifest" 2>/dev/null || true)"
+      if [ "$manifest_version" = "$helper_version" ]; then
+        ok "manifest version equals the helper's --version"
+      else
+        fail "manifest version '${manifest_version:-<missing>}' differs from the helper's --version '$helper_version'"
+      fi
     fi
     if [ -n "${BROWXAI_CLOUD_HELPER_SHA256:-}" ]; then
       want="$(printf '%s' "$BROWXAI_CLOUD_HELPER_SHA256" | tr 'A-F' 'a-f')"
-      grep -q "\"sourceSha256\": \"$want\"" "$manifest" && ok "manifest source digest equals BROWXAI_CLOUD_HELPER_SHA256" || fail "manifest source digest differs from BROWXAI_CLOUD_HELPER_SHA256"
+      manifest_sha="$(plutil -extract helpers.0.sourceSha256 raw -o - "$manifest" 2>/dev/null || true)"
+      if [ "$manifest_sha" = "$want" ]; then
+        ok "manifest source digest equals BROWXAI_CLOUD_HELPER_SHA256"
+      else
+        fail "manifest source digest '${manifest_sha:-<missing>}' differs from BROWXAI_CLOUD_HELPER_SHA256"
+      fi
     fi
   else
     fail "Contents/Resources/bundled-helpers.json is missing"
@@ -332,25 +407,36 @@ else
   dhid="$(printf '%s\n' "$dhd" | sed -n 's/^Identifier=//p' | head -n 1)"
   dhteam="$(printf '%s\n' "$dhd" | sed -n 's/^TeamIdentifier=//p' | head -n 1)"
   [ "$dhid" = "$DESKTOP_HELPER_ID" ] && ok "desktop helper identifier is $dhid" || fail "desktop helper identifier is '$dhid', expected '$DESKTOP_HELPER_ID'"
-  [ -n "$dhteam" ] && [ "$dhteam" = "$team" ] && ok "desktop helper team equals the app's team" || fail "desktop helper team '$dhteam' differs from the app's '$team'"
+  [ -n "$dhteam" ] && [ "$dhteam" != "not set" ] && [ "$dhteam" = "$team" ] && ok "desktop helper team equals the app's team" || fail "desktop helper team '${dhteam:-<empty>}' differs from the app's '${team:-<empty>}'"
   printf '%s\n' "$dhd" | grep -q 'flags=.*runtime' && ok "desktop helper hardened runtime flag is set" || fail "desktop helper hardened runtime flag is missing"
+  printf '%s\n' "$dhd" | grep -q '^Timestamp=' && ok "desktop helper secure timestamp present" || fail "desktop helper has no secure timestamp"
+  printf '%s\n' "$dhd" | grep -q '^Authority=Developer ID Application:' && ok "desktop helper signed by a Developer ID Application certificate" || fail "desktop helper not signed by a Developer ID Application certificate"
   dh_ent_bad=0
-  for arch in $(archs_of "$DH_BIN" || true); do
-    dh_ents="$(entitlement_keys "$DH_BIN" "$arch")"
-    if [ -n "$dh_ents" ]; then
-      fail "desktop helper ($arch) carries unexpected entitlements: $(printf '%s' "$dh_ents" | tr '\n' ' ')"
-      dh_ent_bad=1
-    fi
-  done
+  dh_archs="$(archs_of "$DH_BIN" || true)"
+  if [ -z "$dh_archs" ]; then
+    fail "lipo cannot read desktop helper architectures for entitlement check"
+    dh_ent_bad=1
+  else
+    for arch in $dh_archs; do
+      if ! dh_ents="$(entitlement_keys "$DH_BIN" "$arch")"; then
+        fail "desktop helper ($arch): could not parse entitlements XML"
+        dh_ent_bad=1
+      elif [ -n "$dh_ents" ]; then
+        fail "desktop helper ($arch) carries unexpected entitlements: $(printf '%s' "$dh_ents" | tr '\n' ' ')"
+        dh_ent_bad=1
+      fi
+    done
+  fi
   [ "$dh_ent_bad" -eq 0 ] && ok "desktop helper carries no entitlements"
   codesign --verify --strict --verbose=2 "$DH_BIN" >/dev/null 2>&1 && ok "desktop helper binary verifies" || fail "desktop helper binary signature failed"
   codesign --verify --strict --verbose=2 "$DH_APP" >/dev/null 2>&1 && ok "desktop helper bundle verifies" || fail "desktop helper bundle signature failed"
-  if [ -n "${BROWXAI_HELPER_DR_BASELINE:-}" ]; then
-    dh_dr="$(codesign -d -r- "$DH_APP" 2>&1 | sed -n 's/^designated => //p')"
-    if [ -z "$dh_dr" ]; then
-      fail "could not read the desktop helper's designated requirement"
-    else
-      printf '%s\n' "$dh_dr"
+  dh_dr="$(codesign -d -r- "$DH_APP" 2>&1 | sed -n 's/^designated => //p')"
+  if [ -z "$dh_dr" ]; then
+    fail "could not read the desktop helper's designated requirement"
+  else
+    printf '%s\n' "$dh_dr"
+    check_dr_stability "desktop helper" "$dh_dr" "$DESKTOP_HELPER_ID" "$team"
+    if [ -n "${BROWXAI_HELPER_DR_BASELINE:-}" ]; then
       if [ -f "$BROWXAI_HELPER_DR_BASELINE" ]; then
         if [ "$(cat "$BROWXAI_HELPER_DR_BASELINE")" = "$dh_dr" ]; then
           ok "desktop helper requirement equals the baseline in BROWXAI_HELPER_DR_BASELINE"

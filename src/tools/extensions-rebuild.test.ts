@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserContext } from "playwright-core";
 import { describe, it, expect, vi } from "vitest";
+import { z } from "zod";
 
 const managed = vi.hoisted(() => ({
   calls: [] as unknown[],
@@ -32,6 +33,7 @@ vi.mock("../session/playwright-post-wire.js", async (importOriginal) => {
 });
 
 import { rebuildPersistentForExtensions, type ExtensionRebuildDeps } from "./extensions-rebuild.js";
+import { registerExtensionsTools } from "./extensions-tools.js";
 import { LaunchChannelRefusal } from "../session/chromium-launch-posture.js";
 import type { SessionEntry } from "../session/registry.js";
 import { drainHarWarnings, newHarRecorderState, startHar, takeHarNotices } from "../page/har.js";
@@ -284,5 +286,165 @@ describe("rebuildPersistentForExtensions, a relaunched browser nobody would clos
       managed.relaunched = null;
       rmSync(ws, { recursive: true, force: true });
     }
+  });
+
+  it("does not abort teardown when unwire throws before relaunch", async () => {
+    managed.calls = [];
+    const { e, close } = entry("chromium");
+    e.unwire = () => {
+      throw new Error("unwire boom");
+    };
+    await expect(rebuildPersistentForExtensions(e, deps)).rejects.toThrow(/stop after/);
+    expect(close).toHaveBeenCalledOnce();
+    expect(e.unwire).toBeUndefined();
+  });
+
+  it("disposes egressGuard on failed relaunch after teardown, and leaves live entry untouched before teardown", async () => {
+    const dispose = vi.fn().mockResolvedValue(undefined);
+    const { e: refused } = entry();
+    refused.egressGuard = { dispose };
+    await expect(rebuildPersistentForExtensions(refused, deps)).rejects.toBeInstanceOf(
+      LaunchChannelRefusal,
+    );
+    expect(dispose).not.toHaveBeenCalled();
+    expect(refused.egressGuard).toBeDefined();
+
+    managed.calls = [];
+    const { e: failed } = entry("chromium");
+    failed.egressGuard = { dispose };
+    await expect(rebuildPersistentForExtensions(failed, deps)).rejects.toThrow(/stop after/);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(failed.egressGuard).toBeUndefined();
+  });
+
+  it("does not splice a relaunched browser onto an entry closed during wireContext", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "browx-ext-midclose-"));
+    try {
+      let open = true;
+      const ctx = Object.assign(new EventEmitter(), {
+        pages: () => [page],
+        addInitScript: vi.fn(async () => {
+          open = false;
+        }),
+        exposeBinding: vi.fn(async () => undefined),
+        clearPermissions: vi.fn(async () => undefined),
+        grantPermissions: vi.fn(async () => undefined),
+        newCDPSession: vi.fn(async () => cdp),
+      });
+      const page = Object.assign(new EventEmitter(), {
+        context: () => ctx,
+        evaluate: vi.fn(async () => undefined),
+        url: () => "about:blank",
+      });
+      const cdp = Object.assign(new EventEmitter(), {
+        send: vi.fn(async () => undefined),
+        detach: vi.fn(async () => undefined),
+      });
+      const relaunchedClose = vi.fn(async () => undefined);
+      const relaunched = {
+        mode: "managed",
+        ownsBrowser: true,
+        engine: "chromium",
+        profileDir: "/ws/profile",
+        playwright: () => ({ page, context: ctx }),
+        cdp: () => cdp,
+        onDead: vi.fn(() => () => undefined),
+        close: relaunchedClose,
+      };
+      managed.relaunched = relaunched;
+
+      const { e } = entry("chromium");
+      const originalSession = e.session;
+      const successorBridge = {
+        attach: vi.fn(async () => undefined),
+        detach: vi.fn(async () => undefined),
+        newTicket: () => "t1",
+        answerHint: () => "hint",
+        humanHint: () => "hint",
+        awaitSignal: vi.fn(),
+        successor: () => successorBridge,
+      };
+      Object.assign(e, {
+        id: "s-mid",
+        mode: "persistent",
+        bridge: { detach: vi.fn(async () => undefined), successor: () => successorBridge },
+        secrets: new SecretRegistry(),
+        dialog: new DialogPolicyState(),
+        permission: new PermissionPolicyState(),
+        notification: new NotificationPolicyState(),
+        fsPicker: new FsPickerPolicyState(),
+        deviceEmulation: newEmulationState(),
+        webDeviceEmulation: new DeviceEmulationState(false),
+        downloads: new DownloadsRegistry(join(ws, "downloads"), ws),
+        workers: { dispose: vi.fn(), installPageWrapper: vi.fn(async () => undefined) },
+      });
+
+      const fullDeps = {
+        caps: { enabled: new Set<string>(["read", "action"]) },
+        configStore: {
+          resolve: () => ({ hideOverlaySelectors: [] }),
+          chromiumSandboxSource: () => "default",
+        },
+        workspace: { root: ws },
+        opts: { headless: false },
+        resolvedConfig: {},
+        isOpen: () => open,
+      } as unknown as ExtensionRebuildDeps;
+
+      await expect(rebuildPersistentForExtensions(e, fullDeps)).rejects.toThrow(
+        /was closed while its browser restarted/,
+      );
+      expect(relaunchedClose).toHaveBeenCalledOnce();
+      expect(e.session).toBe(originalSession);
+      expect(e.dead?.reason).toMatch(/was closed while its browser restarted/);
+      expect(relaunched.onDead).not.toHaveBeenCalled();
+    } finally {
+      managed.relaunched = null;
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("registerExtensionsTools — rollback on refused rebuild", () => {
+  it("restores removed extension and preserves extensions-need-chromium on uninstall refusal", async () => {
+    const handlers: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {};
+    const { e, close } = entry(); // no launchChannel -> LaunchChannelRefusal before teardown
+    Object.assign(e, { id: "s-ext", mode: "persistent" });
+    e.extensions.loaded.push({
+      id: "b",
+      name: "b",
+      version: "1.0.0",
+      path: "/ws/extensions/b",
+      enabled: true,
+    });
+    const host = {
+      z,
+      register: (
+        name: string,
+        _def: unknown,
+        h: (args: Record<string, unknown>) => Promise<unknown>,
+      ) => {
+        handlers[name] = h;
+      },
+      gateCheck: () => null,
+      engineGate: () => null,
+      entryFor: async () => e,
+      caps: { enabled: new Set(["extensions"]) },
+      workspace: { root: "/ws" },
+      configStore: { resolve: () => ({}), chromiumSandboxSource: () => "default" },
+      startOptions: { headless: false },
+      resolvedConfig: {},
+      registry: { peek: () => e },
+    } as unknown as Parameters<typeof registerExtensionsTools>[0];
+    registerExtensionsTools(host);
+    const res = (await handlers.extensions_uninstall!({ id: "a" })) as {
+      content: Array<{ text: string }>;
+    };
+    const body = JSON.parse(res.content[0]!.text) as Record<string, unknown>;
+    expect(close).not.toHaveBeenCalled();
+    expect(body.ok).toBe(false);
+    expect(body.code).toBe("extensions-need-chromium");
+    expect(String(body.error)).not.toMatch(/no longer usable/i);
+    expect(e.extensions.loaded.map((x) => x.id)).toEqual(["a", "b"]);
   });
 });

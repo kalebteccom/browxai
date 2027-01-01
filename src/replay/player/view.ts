@@ -90,6 +90,7 @@ type BannerTone = "alarm" | "note";
 function banner(kind: string, tone: BannerTone, title: string, detail: string): HTMLElement {
   const node = el("div", `banner banner-${tone}`);
   node.dataset.kind = kind;
+  if (tone === "alarm") node.setAttribute("role", "alert");
   node.append(el("strong", "banner-title", title), el("span", "banner-detail", detail));
   return node;
 }
@@ -108,7 +109,7 @@ export function renderBanners(shell: Shell, health: ReplayHealth): void {
         "truncated",
         "alarm",
         "This replay is incomplete.",
-        `Capture stopped at ${formatMs(cut.at)} (${cut.reason}) and ${plural(cut.droppedEvents, "event")} dropped. Nothing after that point was recorded.`,
+        `Capture stopped at ${formatMs(cut.at)} (${cut.reason}) and ${plural(cut.droppedEvents, "event")} ${cut.droppedEvents === 1 ? "was" : "were"} dropped. Nothing after that point was recorded.`,
       ),
     );
   }
@@ -119,7 +120,7 @@ export function renderBanners(shell: Shell, health: ReplayHealth): void {
         "unknown",
         "note",
         "Recorded by a newer browxai.",
-        `This player marks ${plural(health.unknownTypes.length, "event type")} on the timeline without rendering it: ${summary}.`,
+        `This player marks ${plural(health.unknownTypes.length, "event type")} on the timeline without rendering ${health.unknownTypes.length === 1 ? "it" : "them"}: ${summary}.`,
       ),
     );
   }
@@ -139,18 +140,17 @@ export function renderBanners(shell: Shell, health: ReplayHealth): void {
         "digest",
         "alarm",
         "Integrity check failed.",
-        "The event log does not hash to the digest in the manifest. Treat this replay as untrusted.",
+        "The event log or an archive asset does not match the checksum saved with this replay. Treat it as untrusted.",
       ),
     );
   } else if (health.digestVerified === undefined) {
-    out.push(
-      banner(
-        "digest-skipped",
-        "note",
-        "Integrity not checked.",
-        "This log was too large to hash, or this browser cannot hash it here.",
-      ),
-    );
+    const detail =
+      health.digestSkippedReason === "too-large"
+        ? "This log exceeds the browser check limit, so its checksum was not verified."
+        : health.digestSkippedReason === "no-crypto"
+          ? "This browser lacks Web Crypto SHA-256 here and this log exceeds the fallback check limit, so its checksum was not verified."
+          : "This log was too large to hash, or this browser cannot hash it here.";
+    out.push(banner("digest-skipped", "note", "Integrity not checked.", detail));
   }
   shell.banners.replaceChildren(...out);
 }
@@ -171,12 +171,17 @@ export function renderSteps(shell: Shell, model: TimelineModel): void {
     li.dataset.ok = step.ok === undefined ? "unknown" : String(step.ok);
     const row = el("button", "step-row") as HTMLButtonElement;
     row.type = "button";
-    row.append(
+    const verdict = stepLabel(step);
+    const cells = [
       el("span", "step-n", String(step.index + 1)),
       el("span", "step-tool", step.tool),
-      el("span", "step-verdict", stepLabel(step)),
+      el("span", "step-verdict", verdict),
       el("span", "step-t", formatMs(step.after)),
-    );
+    ];
+    cells.forEach((cell, i) => {
+      if (i > 0) row.append(el("span", "sr-only", ", "));
+      row.append(cell);
+    });
     li.append(row);
     return li;
   });

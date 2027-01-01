@@ -123,7 +123,14 @@ printf '%s' "$NODE_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "bad No
 printf '%s' "$NODE_PIN_SHA" | grep -Eq '^[0-9a-f]{64}$' || die "bad SHA-256 pin for linux-$ARCH"
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+WROTE_OUT=0
+cleanup() {
+  rm -rf "$WORK"
+  if [ "$WROTE_OUT" = 1 ] && [ -n "$OUT" ]; then
+    rm -f "$OUT/$ART" "$OUT/$ART.sha256" "$OUT/${TOP}.sbom.cdx.json"
+  fi
+}
+trap cleanup EXIT
 
 if [ -z "$NODE_ARCHIVE" ]; then
   base="https://nodejs.org/dist/v${NODE_VERSION}"
@@ -190,15 +197,140 @@ fi
 
 # --- assemble and pack ----------------------------------------------------------
 
+# Fail closed on unsafe entries in a copy source before `cp -RL` dereferences them:
+# reject dangling/looping links, targets resolving outside the source root,
+# direct or multi-hop cyclic directory symlinks, pathological directory symlink
+# fan-out, and special files (FIFOs, sockets, device nodes). Uses Node so
+# behavior is identical on Linux and macOS.
+reject_external_symlinks() {
+  local dir="$1" label="$2"
+  node -e '
+    const fs = require("fs");
+    const path = require("path");
+    const label = process.argv[2];
+    const MAX_DIR_VISITS = 100000;
+    const MAX_DIR_SYMLINK_EXPANSIONS = 1000;
+    const kindOf = (st) =>
+      st.isFIFO() ? "FIFO"
+      : st.isSocket() ? "socket"
+      : st.isBlockDevice() ? "block device"
+      : st.isCharacterDevice() ? "character device"
+      : "special file";
+    let root;
+    try {
+      root = fs.realpathSync(process.argv[1]);
+      if (!fs.statSync(root).isDirectory()) {
+        console.error(`${label}: not a directory: ${root}`);
+        process.exit(1);
+      }
+    } catch (err) {
+      console.error(`${label}: cannot resolve root ${process.argv[1]}: ${err.code || err.message}`);
+      process.exit(1);
+    }
+    const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+    const inside = (p, base, basePrefix) => p === base || p.startsWith(basePrefix);
+    const ancestors = new Set([root]);
+    const stack = [{ dir: root, entries: null, idx: 0, isRoot: true }];
+    let dirVisits = 0;
+    let symlinkDirExpansions = 0;
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      if (frame.entries === null) {
+        dirVisits += 1;
+        if (dirVisits > MAX_DIR_VISITS) {
+          console.error(`${label}: directory visit limit exceeded (${MAX_DIR_VISITS})`);
+          process.exit(1);
+        }
+        try {
+          frame.entries = fs.readdirSync(frame.dir, { withFileTypes: true });
+        } catch (err) {
+          console.error(`${label}: cannot read directory ${frame.dir}: ${err.code || err.message}`);
+          process.exit(1);
+        }
+      }
+      if (frame.idx >= frame.entries.length) {
+        stack.pop();
+        if (!frame.isRoot) ancestors.delete(frame.dir);
+        continue;
+      }
+      const ent = frame.entries[frame.idx++];
+      const full = path.join(frame.dir, ent.name);
+      let isSym = ent.isSymbolicLink();
+      let isDir = ent.isDirectory();
+      let isFile = ent.isFile();
+      let lst = null;
+      if (!isSym && !isDir && !isFile) {
+        try {
+          lst = fs.lstatSync(full);
+        } catch (err) {
+          console.error(`${label}: cannot stat ${full}: ${err.code || err.message}`);
+          process.exit(1);
+        }
+        isSym = lst.isSymbolicLink();
+        isDir = lst.isDirectory();
+        isFile = lst.isFile();
+      }
+      if (isSym) {
+        let targetReal;
+        try {
+          targetReal = fs.realpathSync(full);
+        } catch (err) {
+          console.error(`${label}: dangling or unresolvable symlink ${full} (${err.code || err.message})`);
+          process.exit(1);
+        }
+        if (!inside(targetReal, root, rootPrefix)) {
+          console.error(`${label}: symlink escapes source root: ${full} -> ${targetReal}`);
+          process.exit(1);
+        }
+        let tst;
+        try {
+          tst = fs.statSync(targetReal);
+        } catch (err) {
+          console.error(`${label}: cannot stat symlink target ${full} -> ${targetReal}: ${err.code || err.message}`);
+          process.exit(1);
+        }
+        if (tst.isDirectory()) {
+          if (ancestors.has(targetReal)) {
+            console.error(`${label}: cyclic directory symlink ${full} -> ${targetReal}`);
+            process.exit(1);
+          }
+          symlinkDirExpansions += 1;
+          if (symlinkDirExpansions > MAX_DIR_SYMLINK_EXPANSIONS) {
+            console.error(`${label}: directory symlink expansion limit exceeded (${MAX_DIR_SYMLINK_EXPANSIONS})`);
+            process.exit(1);
+          }
+          ancestors.add(targetReal);
+          stack.push({ dir: targetReal, entries: null, idx: 0, isRoot: false });
+        } else if (!tst.isFile()) {
+          console.error(`${label}: symlink target is not a regular file or directory (${kindOf(tst)}): ${full} -> ${targetReal}`);
+          process.exit(1);
+        }
+      } else if (isDir) {
+        if (ancestors.has(full)) {
+          console.error(`${label}: cyclic directory path ${full}`);
+          process.exit(1);
+        }
+        ancestors.add(full);
+        stack.push({ dir: full, entries: null, idx: 0, isRoot: false });
+      } else if (!isFile) {
+        console.error(`${label}: rejected special file (${kindOf(lst)}): ${full}`);
+        process.exit(1);
+      }
+    }
+  ' "$dir" "$label" || die "unsafe symlink or special file in $label"
+}
+
 assemble() {
   local stage="$1/$TOP" nm
   mkdir -p "$stage/bin" "$stage/node/bin" "$stage/app/node_modules"
   cp "$SCRIPT_DIR/wrappers/browxai" "$stage/bin/browxai"
   cp "$NODE_BIN" "$stage/node/bin/node"
   cp "$NODE_LICENSE" "$stage/node-LICENSE"
+  reject_external_symlinks "$DIST" "dist"
   cp -RL "$DIST" "$stage/app/dist"
   cp "$SOURCE/package.json" "$stage/app/package.json"
   # -L copies files, not links, so the tree has no symlink whatever pnpm emitted.
+  reject_external_symlinks "$DEPLOY_DIR/node_modules" "node_modules"
   cp -RL "$DEPLOY_DIR/node_modules/." "$stage/app/node_modules/"
   cp "$SOURCE/LICENSE" "$stage/LICENSE"
 
@@ -263,6 +395,172 @@ pack() {
     -C "$1" "$TOP" | gzip -n -9 >"$2"
 }
 
+sha256_check() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd -P -- "$(dirname -- "$1")" && sha256sum -c "$(basename -- "$1")" >/dev/null)
+  else
+    (cd -P -- "$(dirname -- "$1")" && shasum -a 256 -c "$(basename -- "$1")" >/dev/null)
+  fi
+}
+
+verify_sha256_file() {
+  local archive="$1" sha_file="$2" expected_name="$3" actual
+  { [ -f "$archive" ] && [ ! -L "$archive" ]; } || die "missing archive for checksum verification: $archive"
+  { [ -f "$sha_file" ] && [ ! -L "$sha_file" ]; } || die "missing checksum file: $sha_file"
+  actual="$(sha256_of "$archive")"
+  printf '%s' "$actual" | grep -Eq '^[0-9a-f]{64}$' || die "computed invalid SHA-256 for $archive: '$actual'"
+  if ! printf '%s  %s\n' "$actual" "$expected_name" | cmp -s - "$sha_file"; then
+    die "checksum file $sha_file does not match expected format '<sha256>  $expected_name\n' or digest $actual"
+  fi
+  sha256_check "$sha_file" || die "checksum verification command failed for $sha_file"
+}
+
+verify_tarball_structure() {
+  local archive="$1" top="$2" list="$WORK/tar.list" vlist="$WORK/tar.vlist"
+  { [ -f "$archive" ] && [ ! -L "$archive" ]; } || die "missing archive for structural check: $archive"
+  "$TAR" -tzf "$archive" >"$list" || die "tar -tzf failed on $archive"
+  "$TAR" -tvzf "$archive" >"$vlist" || die "tar -tvzf failed on $archive"
+  [ -s "$list" ] || die "archive listing is empty: $archive"
+  node -e '
+    const fs = require("fs");
+    const [listPath, vlistPath, top] = process.argv.slice(1);
+    const rawList = fs.readFileSync(listPath, "utf8");
+    const rawVlist = fs.readFileSync(vlistPath, "utf8");
+    if (!rawList.endsWith("\n") || !rawVlist.endsWith("\n")) {
+      console.error("archive listing is missing trailing newline");
+      process.exit(1);
+    }
+    const listLines = rawList.slice(0, -1).split("\n");
+    const vlistLines = rawVlist.slice(0, -1).split("\n");
+    if (listLines.length === 0 || listLines.length !== vlistLines.length) {
+      console.error(`tar listing line-count mismatch: ${listLines.length} vs ${vlistLines.length}`);
+      process.exit(1);
+    }
+    const verboseRe = /^([drwxsStT-]{10})\s+(\S+)\s+(\d+)\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}(?::\d{2})?) (.*)$/;
+    const seen = new Set();
+    const fileModes = new Map();
+    for (let i = 0; i < listLines.length; i++) {
+      const entry = listLines[i];
+      const vline = vlistLines[i];
+      if (!entry || entry.includes("\r") || vline.includes("\r")) {
+        console.error(`invalid archive entry at line ${i + 1}`);
+        process.exit(1);
+      }
+      if (vline.includes(" link to ")) {
+        console.error(`rejected archive hardlink entry: ${vline}`);
+        process.exit(1);
+      }
+      if (vline[0] !== "-" && vline[0] !== "d") {
+        console.error(`rejected archive entry type (${vline[0] || "empty"}): ${vline}`);
+        process.exit(1);
+      }
+      const m = verboseRe.exec(vline);
+      if (!m) {
+        console.error(`unrecognized tar -tvzf entry: ${vline}`);
+        process.exit(1);
+      }
+      const [, mode, ownerGroup, , , , vname] = m;
+      if (ownerGroup !== "0/0") {
+        console.error(`unexpected archive owner/group (${ownerGroup}): ${vline}`);
+        process.exit(1);
+      }
+      if (vname !== entry) {
+        console.error(`archive listing mismatch at line ${i + 1}: ${JSON.stringify(entry)} vs ${JSON.stringify(vname)}`);
+        process.exit(1);
+      }
+      const norm = entry.endsWith("/") ? entry.slice(0, -1) : entry;
+      if (!norm || norm.startsWith("/")) {
+        console.error(`rejected absolute or empty archive path: ${entry}`);
+        process.exit(1);
+      }
+      const segs = norm.split("/");
+      if (segs.some((s) => s === "" || s === "." || s === "..")) {
+        console.error(`rejected unsafe archive path: ${entry}`);
+        process.exit(1);
+      }
+      if (segs[0] !== top) {
+        console.error(`rejected archive entry outside ${top}/: ${entry}`);
+        process.exit(1);
+      }
+      if (norm === top && mode[0] !== "d") {
+        console.error(`top-level archive entry is not a directory: ${entry}`);
+        process.exit(1);
+      }
+      if (seen.has(norm)) {
+        console.error(`rejected duplicate archive entry: ${entry}`);
+        process.exit(1);
+      }
+      seen.add(norm);
+      if (segs.includes(".bin") || segs.includes(".pnpm")) {
+        console.error(`rejected forbidden pnpm/bin entry in archive: ${entry}`);
+        process.exit(1);
+      }
+      if (norm === `${top}/app/node_modules/.modules.yaml` || norm === `${top}/app/node_modules/.package-lock.json`) {
+        console.error(`rejected forbidden bookkeeping file in archive: ${entry}`);
+        process.exit(1);
+      }
+      fileModes.set(norm, mode);
+    }
+    const requiredFiles = [
+      `${top}/bin/browxai`,
+      `${top}/node/bin/node`,
+      `${top}/node-LICENSE`,
+      `${top}/LICENSE`,
+      `${top}/THIRD_PARTY_NOTICES.md`,
+      `${top}/sbom.cdx.json`,
+      `${top}/app/package.json`,
+      `${top}/app/dist/cli.js`,
+    ];
+    for (const req of requiredFiles) {
+      const mode = fileModes.get(req);
+      if (!mode || mode[0] !== "-") {
+        console.error(`missing required regular file in archive: ${req}`);
+        process.exit(1);
+      }
+    }
+    for (const execFile of [`${top}/bin/browxai`, `${top}/node/bin/node`]) {
+      const mode = fileModes.get(execFile);
+      if (mode !== "-rwxr-xr-x") {
+        console.error(`expected mode -rwxr-xr-x on ${execFile}, got ${mode}`);
+        process.exit(1);
+      }
+    }
+  ' "$list" "$vlist" "$top" || die "archive structural check failed for $archive"
+}
+
+extract_and_smoke() {
+  local archive="$1" sbom_file="$2" top="$3" version="$4" arch="$5" smoke="$6"
+  local ex root bad extra f host got
+  ex="$(mktemp -d "$WORK/verify-extract.XXXXXX")"
+  "$TAR" --no-same-owner --no-same-permissions -xzf "$archive" -C "$ex" \
+    || die "extract check failed for $archive"
+  extra="$(find "$ex" -mindepth 1 -maxdepth 1 ! -name "$top")"
+  [ -z "$extra" ] || die "extract check: unexpected top-level entries in $archive: $extra"
+  root="$ex/$top"
+  [ -d "$root" ] || die "extract check: missing top-level directory $top in $archive"
+  bad="$(find "$ex" -type l)"
+  [ -z "$bad" ] || die "extract check: symlinks found after extracting $archive: $bad"
+  for f in bin/browxai node/bin/node node-LICENSE LICENSE THIRD_PARTY_NOTICES.md sbom.cdx.json app/package.json app/dist/cli.js; do
+    { [ -f "$root/$f" ] && [ ! -L "$root/$f" ]; } || die "extract check: missing regular file $f in extracted $archive"
+  done
+  for f in bin/browxai node/bin/node; do
+    [ -x "$root/$f" ] || die "extract check: $f is not executable after extracting $archive"
+  done
+  cmp -s "$root/sbom.cdx.json" "$sbom_file" \
+    || die "extract check: extracted sbom.cdx.json differs from $sbom_file"
+  if [ "$smoke" = 1 ]; then
+    host="$(uname -s)-$(uname -m)"
+    if { [ "$host" = "Linux-x86_64" ] && [ "$arch" = x64 ]; } || { [ "$host" = "Linux-aarch64" ] && [ "$arch" = arm64 ]; }; then
+      got="$("$root/bin/browxai" --version)" || die "smoke test: extracted bin/browxai --version failed"
+      [ "$got" = "$version" ] || die "smoke test: extracted bin/browxai --version printed '$got', expected '$version'"
+      note "smoke test ok: $got"
+    else
+      note "smoke test skipped: host $host cannot run a linux-$arch Node"
+    fi
+  fi
+  rm -rf "$ex"
+}
+
 mkdir -p "$OUT"
 OUT="$(cd -P -- "$OUT" && pwd -P)"
 assemble "$WORK/stage1"
@@ -275,18 +573,13 @@ if [ "$VERIFY" = 1 ]; then
   note "reproducible: two packs are byte-identical"
 fi
 
-if [ "$SMOKE" = 1 ]; then
-  host="$(uname -s)-$(uname -m)"
-  if { [ "$host" = "Linux-x86_64" ] && [ "$ARCH" = x64 ]; } || { [ "$host" = "Linux-aarch64" ] && [ "$ARCH" = arm64 ]; }; then
-    got="$("$WORK/stage1/$TOP/bin/browxai" --version)" || die "smoke test: bin/browxai --version failed"
-    [ "$got" = "$VERSION" ] || die "smoke test: bin/browxai --version printed '$got', expected '$VERSION'"
-    note "smoke test ok: $got"
-  else
-    note "smoke test skipped: host $host cannot run a linux-$ARCH Node"
-  fi
-fi
-
+WROTE_OUT=1
 cp "$WORK/pack1.tar.gz" "$OUT/$ART"
 printf '%s  %s\n' "$(sha256_of "$OUT/$ART")" "$ART" >"$OUT/$ART.sha256"
 cp "$WORK/stage1/$TOP/sbom.cdx.json" "$OUT/${TOP}.sbom.cdx.json"
+
+verify_sha256_file "$OUT/$ART" "$OUT/$ART.sha256" "$ART"
+verify_tarball_structure "$OUT/$ART" "$TOP"
+extract_and_smoke "$OUT/$ART" "$OUT/${TOP}.sbom.cdx.json" "$TOP" "$VERSION" "$ARCH" "$SMOKE"
+WROTE_OUT=0
 note "wrote $OUT/$ART ($(wc -c <"$OUT/$ART" | tr -d ' ') bytes)"

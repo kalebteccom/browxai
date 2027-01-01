@@ -28,6 +28,12 @@ describe("failedBeforeDispatch", () => {
     "page.goto: Timeout 5000ms exceeded.",
     'anti-wedge timeout: "click" did not complete within 5000ms.',
     "A dialog was raised",
+    [
+      "locator.click: Timeout 5000ms exceeded.",
+      "Call log:",
+      "  - waiting for locator('[data-hint=\"element is not enabled\"]')",
+      found,
+    ].join("\n"),
   ])("does not hold for %s", (message) => {
     expect(failedBeforeDispatch(message)).toBe(false);
   });

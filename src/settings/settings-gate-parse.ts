@@ -152,6 +152,7 @@ function validateDesktopEntryList(
 export function parseSettingsObject(
   raw: unknown,
   specById: ReadonlyMap<string, SettingSpec>,
+  opts?: { readonly platform?: NodeJS.Platform },
 ): { ok: true; doc: ParsedSettingsDoc } | { ok: false; code: string } {
   if (!isObj(raw)) return { ok: false, code: "root-not-object" };
   for (const k of Object.keys(raw).sort()) {
@@ -277,7 +278,7 @@ export function parseSettingsObject(
       if (spec.env === null) return { ok: false, code: "store-only-key" };
       if (!spec.validator || !spec.onInvalid) return { ok: false, code: "unknown-key" };
       const val = raw.settings[id];
-      const check = validateSettingValue(spec.validator, val);
+      const check = validateSettingValue(spec.validator, val, opts);
       if (check.ok) {
         doc.settings[id] = val;
       } else if (spec.onInvalid === "ignore") {

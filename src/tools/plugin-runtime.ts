@@ -3,23 +3,28 @@ import type { z } from "zod";
 
 import { startPluginRuntime } from "../plugin/runtime.js";
 import { toToolInput, type ToolInput } from "../plugin/input-schema.js";
-import type {
-  PluginInputSchema,
-  PluginRecord,
-  PluginToolHandler,
-  PluginToolResponse,
-} from "../plugin/types.js";
+import type { PluginInputSchema, PluginRecord, PluginToolHandler } from "../plugin/types.js";
 import { RUNTIME_API_VERSION } from "../plugin/manifest.js";
 import { capabilityOffReason, type Capability } from "../util/capabilities.js";
 import { isRunningInMacosApp } from "../util/app-context.js";
 import { log } from "../util/logging.js";
 import type { ToolHost, ToolResponse } from "./host.js";
 import { capabilityDisabledHint } from "./capability-hint.js";
-import { HUMAN_HOLD_CAPABILITIES } from "./human-hold.js";
 import { enterHeldCall, heldCallsFor, type HeldCallDeps } from "./human-hold-inflight.js";
 import { activeSecretRegistries, maskToolResponse } from "./host-egress-mask.js";
 import { docsUrl } from "../util/docs-links.js";
 import { errorResult, jsonResult, type TextResponse } from "./json-result.js";
+import {
+  RESERVED_TOOL_NAMES,
+  heldCapabilityOf,
+  isHostZodCompatible,
+  normalizePluginResponse,
+  safeErrorMessage,
+  sanitizeLogText,
+} from "./plugin-runtime-helpers.js";
+
+const MAX_PARSE_ERROR_CHARS = 8_192;
+const TRUNCATED_SUFFIX = "\n… [truncated]";
 
 /** The createServer-owned pieces the plugin runtime needs that the shared
  *  `ToolHost` doesn't surface: the raw MCP server (for plugin-tool
@@ -42,10 +47,10 @@ export interface PluginRuntimeDeps {
  *  metadata, RFC 0004 P2), and the metadata-collector bootstrap
  *  (`tool-metadata.ts`) reads it to derive the rows WITHOUT running the async
  *  plugin loader. Keyed by tool name. */
-export const PLUGIN_INFO_TOOL_CAPABILITY: Readonly<Record<string, Capability>> = {
+export const PLUGIN_INFO_TOOL_CAPABILITY: Readonly<Record<string, Capability>> = Object.freeze({
   plugins_list: "read",
   plugins_info: "read",
-};
+});
 
 /** Name every non-first-party plugin whose entry module was imported, with the
  *  capabilities it declared. One that failed to load is named too, since its code
@@ -57,9 +62,9 @@ export function warnNonFirstPartyPlugins(imported: ReadonlyArray<PluginRecord>):
   if (outside.length === 0) return;
   const lines = outside.map((p) => {
     const caps = p.declaredCapabilities.length
-      ? p.declaredCapabilities.join(", ")
+      ? p.declaredCapabilities.map((c) => sanitizeLogText(c)).join(", ")
       : "none declared";
-    return `  - ${p.manifest.name}@${p.manifest.version} [${p.manifest.trust}] capabilities: ${caps}${p.status === "loaded" ? "" : " (failed to load, but its code may have run)"}`;
+    return `  - ${sanitizeLogText(p.manifest.name)}@${sanitizeLogText(p.manifest.version)} [${sanitizeLogText(p.manifest.trust)}] capabilities: ${caps}${p.status === "loaded" ? "" : " (failed to load, but its code may have run)"}`;
   });
   log.warn(
     `${outside.length} non-first-party plugin(s) loaded in-process with full Node access:\n` +
@@ -129,10 +134,28 @@ export async function wirePluginRuntime(
     },
   };
 
-  const pluginGate = (toolName: string): TextResponse | null => {
-    const declared = pluginToolCapabilities.get(toolName) ?? [];
-    const cap = declared.find((c) => !caps.enabled.has(c));
-    if (cap === undefined) return null; // every declared capability is on, or none declared
+  const pluginGate = (
+    toolName: string,
+    fallbackCaps?: readonly Capability[],
+  ): TextResponse | null => {
+    const declared = pluginToolCapabilities.get(toolName) ?? fallbackCaps;
+    if (declared === undefined) {
+      return jsonResult({
+        ok: false,
+        error: `plugin tool "${toolName}" is disabled: declared capabilities are unavailable`,
+      });
+    }
+    const idx = declared.findIndex(
+      (c) => typeof c !== "string" || c.length === 0 || !caps.enabled.has(c),
+    );
+    if (idx === -1) return null; // every declared capability is on, or none declared
+    const cap = declared[idx];
+    if (typeof cap !== "string" || cap.length === 0) {
+      return jsonResult({
+        ok: false,
+        error: `plugin tool "${toolName}" is disabled: invalid declared capability entry`,
+      });
+    }
     const whyOff = capabilityOffReason(cap, caps);
     return jsonResult({
       ok: false,
@@ -144,10 +167,43 @@ export async function wirePluginRuntime(
     });
   };
 
-  /** The object schema a plugin tool's arguments are parsed with, or undefined
-   *  for a tool that declared none. */
-  const pluginArgSchema = (input: ToolInput | undefined): z.ZodTypeAny | undefined => {
-    if (input === undefined) return undefined;
+  /** Guarded per-call metrics/diagnostics reporting so a throwing hook never
+   *  rejects a completed or refused plugin call. */
+  const recordMetricsAndDiagnostics = (
+    toolName: string,
+    callArgs: unknown,
+    out: ToolResponse,
+    startedAt: number,
+  ): void => {
+    try {
+      noteMetrics(toolName, callArgs, out, startedAt);
+    } catch (e) {
+      log.warn(
+        `plugin runtime: noteMetrics failed for ${sanitizeLogText(toolName)}: ${sanitizeLogText(safeErrorMessage(e))}`,
+      );
+    }
+    try {
+      noteDiagnostics(toolName, callArgs, out, startedAt);
+    } catch (e) {
+      log.warn(
+        `plugin runtime: noteDiagnostics failed for ${sanitizeLogText(toolName)}: ${sanitizeLogText(safeErrorMessage(e))}`,
+      );
+    }
+  };
+
+  const hostUsesZod4 = "_zod" in z.string();
+
+  /** The object schema a plugin tool's arguments are parsed with; tools that
+   *  omit `inputSchema` get an empty object schema so extra keys are stripped. */
+  const pluginArgSchema = (name: string, input: ToolInput | undefined): z.ZodTypeAny => {
+    if (input === undefined) return z.object({});
+    for (const [key, field] of Object.entries(input.shape)) {
+      if (!isHostZodCompatible(field, hostUsesZod4)) {
+        throw new Error(
+          `plugin tool "${name}": inputSchema field "${key}" is not compatible with host zod ${hostUsesZod4 ? 4 : 3}`,
+        );
+      }
+    }
     return input.passthrough ? z.object(input.shape).passthrough() : z.object(input.shape);
   };
 
@@ -158,72 +214,129 @@ export async function wirePluginRuntime(
     capabilities: readonly string[],
     ownerPlugin: string,
   ): void => {
-    // Convert before recording anything: a malformed declaration throws here
-    // and fails the plugin's load, leaving no half-registered tool behind.
+    if (typeof name !== "string" || name.length === 0) {
+      throw new Error("plugin tool registration failed: tool name must be a non-empty string");
+    }
+    if (RESERVED_TOOL_NAMES.has(name)) {
+      throw new Error(`plugin tool "${name}": reserved property name is not allowed`);
+    }
+    if (
+      coreToolNames.has(name) ||
+      Object.hasOwn(PLUGIN_INFO_TOOL_CAPABILITY, name) ||
+      Object.hasOwn(toolHandlers, name) ||
+      pluginToolOwner.has(name)
+    ) {
+      throw new Error(`plugin tool "${name}": collides with an already-registered tool`);
+    }
+    if (def === null || typeof def !== "object" || typeof def.description !== "string") {
+      throw new Error(`plugin tool "${name}": def.description must be a string`);
+    }
+    if (typeof handler !== "function") {
+      throw new Error(`plugin tool "${name}": handler must be a function`);
+    }
+    if (typeof ownerPlugin !== "string" || ownerPlugin.length === 0) {
+      throw new Error(`plugin tool "${name}": ownerPlugin must be a non-empty string`);
+    }
+    if (!Array.isArray(capabilities)) {
+      throw new Error(`plugin tool "${name}": capabilities must be an array of non-empty strings`);
+    }
+    // Materialize sparse arrays before checking so holes cannot bypass validation.
+    const denseCaps = Array.from(capabilities);
+    if (!denseCaps.every((c) => typeof c === "string" && c.length > 0)) {
+      throw new Error(`plugin tool "${name}": capabilities must be an array of non-empty strings`);
+    }
+    // Defensive frozen copy so post-registration mutation of the caller's array
+    // cannot alter the gate or listing.
+    const declaredCaps: readonly Capability[] = Object.freeze([
+      ...new Set(denseCaps),
+    ] as Capability[]);
+    // Convert and verify compatibility before mutating any state: a malformed
+    // declaration throws here and leaves no half-registered tool behind.
     const input = toToolInput(name, def.inputSchema);
-    const argSchema = pluginArgSchema(input);
-    const heldCapability = heldCapabilityOf(capabilities as readonly Capability[]);
-    pluginToolCapabilities.set(name, capabilities as readonly Capability[]);
-    // Every declared capability, since the plugin gate refuses when any one is off.
-    notePluginTool?.(name, capabilities as readonly Capability[]);
-    pluginToolOwner.set(name, ownerPlugin);
-    pluginToolDef.set(name, {
-      description: def.description,
-      ...(input !== undefined ? { inputSchema: input.shape } : {}),
-    });
-    // Plugin tool handler envelope: capability gate → handler → secret mask →
-    // standard metrics + diagnostics wrap. We don't apply the wedge tracker —
-    // plugin tools aren't core page-exercising primitives, so the
-    // session-wedged stamping path is reserved for browser-touching
-    // tools the host owns.
+    const argSchema = pluginArgSchema(name, input);
+    const heldCapability = heldCapabilityOf(declaredCaps);
+    // Plugin tool handler envelope: capability gate → schema parse → await_human
+    // hold → handler → response validation → secret mask → standard metrics +
+    // diagnostics wrap. We don't apply the wedge tracker — plugin tools aren't
+    // core page-exercising primitives, so the session-wedged stamping path is
+    // reserved for browser-touching tools the host owns.
     const wrapped: (args: unknown) => Promise<ToolResponse> = async (args: unknown) => {
       const startedAt = Date.now();
-      const gated = pluginGate(name);
-      if (gated) return gated;
-      // A plugin whose capabilities can drive input refuses while a person
-      // answers an await_human prompt on the session the call names. Its
-      // `api.callTool` calls land on core wrappers, which check again.
-      // The MCP wire parses arguments before dispatch, but `batch`, another
-      // plugin's `api.callTool` and the SDK transports call this directly, so
-      // the declared schema is applied here for every caller.
-      const parsed = argSchema ? argSchema.safeParse(args ?? {}) : undefined;
-      if (parsed && !parsed.success) {
-        return errorResult(
-          `${name}: the arguments do not match the tool's input schema.\n${z.prettifyError(parsed.error)}`,
-        );
-      }
-      // Counted as running until the handler returns, so await_human waits.
-      const admitted = heldCapability
-        ? enterHeldCall(name, args, heldCapability, heldCalls)
-        : { leave: () => undefined };
-      if ("refused" in admitted) return admitted.refused;
-      let inner: PluginToolResponse;
+      let effectiveArgs: unknown = args;
+      let out: ToolResponse;
       try {
-        inner = await handler(parsed ? parsed.data : args);
+        const gated = pluginGate(name, declaredCaps);
+        if (gated) {
+          out = maskToolResponse(gated, liveRegistries());
+          recordMetricsAndDiagnostics(name, args, out, startedAt);
+          return out;
+        }
+        // A plugin whose capabilities can drive input refuses while a person
+        // answers an await_human prompt on the session the call names. Its
+        // `api.callTool` calls land on core wrappers, which check again.
+        // The MCP wire parses arguments before dispatch, but `batch`, another
+        // plugin's `api.callTool` and the SDK transports call this directly, so
+        // the declared schema is applied here for every caller.
+        const parsed = argSchema.safeParse(args === undefined ? {} : args);
+        if (!parsed.success) {
+          const pretty = z.prettifyError(parsed.error);
+          const details =
+            pretty.length > MAX_PARSE_ERROR_CHARS
+              ? `${pretty.slice(0, MAX_PARSE_ERROR_CHARS)}${TRUNCATED_SUFFIX}`
+              : pretty;
+          return maskToolResponse(
+            errorResult(`${name}: the arguments do not match the tool's input schema.\n${details}`),
+            liveRegistries(),
+          );
+        }
+        effectiveArgs = parsed.data;
+        // Counted as running until the handler returns, so await_human waits.
+        const admitted = heldCapability
+          ? enterHeldCall(name, effectiveArgs, heldCapability, heldCalls)
+          : { leave: () => undefined };
+        if ("refused" in admitted) {
+          out = maskToolResponse(admitted.refused, liveRegistries());
+          recordMetricsAndDiagnostics(name, effectiveArgs, out, startedAt);
+          return out;
+        }
+        let inner: unknown;
+        try {
+          inner = await handler(effectiveArgs);
+        } catch (e) {
+          inner = jsonResult({
+            ok: false,
+            error: `plugin tool "${name}" threw: ${safeErrorMessage(e)}`,
+          });
+        } finally {
+          admitted.leave();
+        }
+        // PluginToolResponse content items match ToolResponse structurally, but
+        // plugins are untrusted JS at runtime — validate and strip extra keys
+        // before masking secrets and handing the result to metrics/diagnostics.
+        out = maskToolResponse(normalizePluginResponse(name, inner), liveRegistries());
       } catch (e) {
-        inner = jsonResult({
+        const fallback = jsonResult({
           ok: false,
-          error: `plugin tool "${name}" threw: ${e instanceof Error ? e.message : String(e)}`,
+          error: `plugin tool "${name}" failed: ${safeErrorMessage(e)}`,
         });
-      } finally {
-        admitted.leave();
+        try {
+          out = maskToolResponse(fallback, liveRegistries());
+        } catch {
+          out = jsonResult({
+            ok: false,
+            error: `plugin tool "${name}" failed: [secret masking failed]`,
+          });
+        }
       }
-      // PluginToolResponse content items match ToolResponse exactly — same
-      // shape, kept as parallel types only to draw the API boundary. The text,
-      // a thrown error's message included, is masked for registered secrets
-      // before metrics and diagnostics see it, as core tool results are.
-      const out = maskToolResponse({ content: [...inner.content] }, liveRegistries());
-      noteMetrics(name, args, out, startedAt);
-      noteDiagnostics(name, args, out, startedAt);
+      recordMetricsAndDiagnostics(name, effectiveArgs, out, startedAt);
       return out;
     };
-    toolHandlers[name] = wrapped;
+    // Register with McpServer BEFORE committing any host maps / toolHandlers /
+    // notePluginTool so a throwing registerTool leaves zero dirty state behind.
     // The SDK builds its object schema from `inputSchema` and strips every key
-    // the schema does not name, so the declared fields are what let arguments
-    // reach `wrapped`. The config's schema is a concrete `z.ZodRawShape` so the
-    // SDK's conditional callback type resolves and `wrapped` (args narrowed to
-    // `unknown`, result a `CallToolResult`) matches with no assertion. Mirrors
-    // `host-build.ts`.
+    // the schema does not name; always passing `inputSchema` (even `{}` when
+    // omitted) ensures McpServer always invokes `wrapped(args, extra)` and
+    // never passes RequestHandlerExtra as `args`. Mirrors `host-build.ts`.
     if (input?.passthrough) {
       // `additionalProperties: true`: a raw shape would drop the extra keys, so
       // register a loose object that keeps them.
@@ -232,13 +345,22 @@ export async function wirePluginRuntime(
         { description: def.description, inputSchema: z.object(input.shape).passthrough() },
         wrapped,
       );
-      return;
+    } else {
+      const sdkConfig: { description: string; inputSchema: z.ZodRawShape } = {
+        description: def.description,
+        inputSchema: input !== undefined ? input.shape : {},
+      };
+      server.registerTool(name, sdkConfig, wrapped);
     }
-    const sdkConfig: { description: string; inputSchema?: z.ZodRawShape } = {
+    pluginToolCapabilities.set(name, declaredCaps);
+    pluginToolOwner.set(name, ownerPlugin);
+    pluginToolDef.set(name, {
       description: def.description,
       ...(input !== undefined ? { inputSchema: input.shape } : {}),
-    };
-    server.registerTool(name, sdkConfig, wrapped);
+    });
+    toolHandlers[name] = wrapped;
+    // Every declared capability, since the plugin gate refuses when any one is off.
+    notePluginTool?.(name, declaredCaps);
   };
 
   try {
@@ -249,11 +371,17 @@ export async function wirePluginRuntime(
       host: {
         isCoreTool: (n) => coreToolNames.has(n),
         dispatch: async (n, args) => {
-          const fn = toolHandlers[n];
-          if (!fn) {
+          const fn = Object.hasOwn(toolHandlers, n) ? toolHandlers[n] : undefined;
+          if (typeof fn !== "function") {
             return jsonResult({ ok: false, error: `dispatch: unknown tool "${n}"` });
           }
           const res = await fn(args);
+          if (typeof res !== "object" || res === null || !Array.isArray(res.content)) {
+            return jsonResult({
+              ok: false,
+              error: `dispatch: tool "${n}" returned an invalid response`,
+            });
+          }
           return { content: [...res.content] };
         },
         registerTool: registerPluginTool,
@@ -273,7 +401,9 @@ export async function wirePluginRuntime(
     });
     for (const p of pluginRecords) {
       if (p.status !== "loaded") {
-        log.warn(`plugin runtime: ${p.manifest.name} status=${p.status}: ${p.statusReason ?? ""}`);
+        log.warn(
+          `plugin runtime: ${sanitizeLogText(p.manifest.name)} status=${sanitizeLogText(p.status)}: ${sanitizeLogText(p.statusReason ?? "")}`,
+        );
       }
     }
     warnNonFirstPartyPlugins(pluginRecords.filter((p) => p.imported === true));
@@ -281,7 +411,7 @@ export async function wirePluginRuntime(
     // Cycle errors and only cycle errors abort startup loudly. All other
     // failures get downgraded inside startPluginRuntime to a per-plugin
     // load-error record.
-    log.error(`plugin runtime: fatal: ${e instanceof Error ? e.message : String(e)}`);
+    log.error(`plugin runtime: fatal: ${sanitizeLogText(safeErrorMessage(e))}`);
     throw e;
   }
 
@@ -327,11 +457,12 @@ export async function wirePluginRuntime(
     "plugins_info",
     {
       description:
-        "Dump one plugin's manifest and tool registry: `{name, version, namespace, trust, capabilities, dependsOn, transitiveDeps, status, tools: [{name, description, inputSchema?}]}`, to check what it adds to the running surface. Use `plugins_list` to see every plugin and its status.",
+        "Dump one plugin's manifest and tool registry: `{name, version, namespace, trust, capabilities, dependsOn, transitiveDeps, status, tools: [{name, description, inputFields}]}`, to check what it adds to the running surface. Use `plugins_list` to see every plugin and its status.",
       capability: PLUGIN_INFO_TOOL_CAPABILITY.plugins_info,
       inputSchema: {
         name: z
           .string()
+          .max(256)
           .describe(
             'npm package name of the plugin, e.g. "@browxai/plugin-example". Names come from `plugins_list`.',
           ),
@@ -386,11 +517,4 @@ export async function wirePluginRuntime(
   );
 
   return pluginRecords;
-}
-
-/** The held capability a plugin declared (`native-desktop` first, since it is
- *  held server-wide), or undefined when it declared none. */
-function heldCapabilityOf(capabilities: readonly Capability[]): Capability | undefined {
-  if (capabilities.includes("native-desktop")) return "native-desktop";
-  return capabilities.find((c) => HUMAN_HOLD_CAPABILITIES.has(c));
 }

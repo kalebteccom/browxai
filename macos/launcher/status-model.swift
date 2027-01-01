@@ -26,6 +26,7 @@ let accessibilitySettingsURLString =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 let screenRecordingSettingsURLString =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+let helperFeatureAxTree = "ax-tree"
 
 // MARK: - Launch-mode dispatch
 
@@ -313,6 +314,25 @@ struct HelperHelloSummary: Equatable {
     let accessibility: Bool
     let screenRecording: Bool
     let stopped: Bool
+    let features: [String]
+
+    init(
+        helperVersion: String,
+        accessibility: Bool,
+        screenRecording: Bool,
+        stopped: Bool,
+        features: [String] = []
+    ) {
+        self.helperVersion = helperVersion
+        self.accessibility = accessibility
+        self.screenRecording = screenRecording
+        self.stopped = stopped
+        self.features = features
+    }
+
+    var supportsAxTree: Bool {
+        features.contains(helperFeatureAxTree)
+    }
 }
 
 enum HelperProbeState: Equatable {
@@ -386,12 +406,29 @@ func parseHelperHelloResponse(_ data: Data) -> HelperProbeState {
     } else {
         return .unreachable("unexpected hello payload")
     }
+    let features: [String]
+    if result["features"] == nil {
+        features = []
+    } else if let rawFeatures = result["features"] as? [Any] {
+        var parsedFeatures: [String] = []
+        parsedFeatures.reserveCapacity(rawFeatures.count)
+        for item in rawFeatures {
+            guard let name = item as? String else {
+                return .unreachable("unexpected hello payload")
+            }
+            parsedFeatures.append(name)
+        }
+        features = parsedFeatures
+    } else {
+        return .unreachable("unexpected hello payload")
+    }
     return .reachable(
         HelperHelloSummary(
             helperVersion: helperVersion,
             accessibility: accessibility,
             screenRecording: screenRecording,
-            stopped: stopped
+            stopped: stopped,
+            features: features
         )
     )
 }

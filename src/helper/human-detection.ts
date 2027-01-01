@@ -71,8 +71,10 @@ interface DetectableWait {
   humanKind: string;
   /** End the wait as detected. */
   complete: (d: HumanDetection) => void;
-  ended: Promise<void>;
+  onEnd: Set<() => void>;
+  ended: boolean;
   vetoed: boolean;
+  counting: Promise<DetectionOutcome | null> | null;
 }
 
 /** The registration handle a wait holds. `end()` runs when it ends any way. */
@@ -91,14 +93,23 @@ export class DetectionDesk {
     humanKind: string,
     complete: (d: HumanDetection) => void,
   ): DetectableHandle {
-    let markEnded!: () => void;
-    const ended = new Promise<void>((r) => (markEnded = r));
-    const wait: DetectableWait = { humanKind, complete, ended, vetoed: false };
+    const wait: DetectableWait = {
+      humanKind,
+      complete,
+      onEnd: new Set(),
+      ended: false,
+      vetoed: false,
+      counting: null,
+    };
     this.waits.set(ticket, wait);
     return {
       end: () => {
+        if (wait.ended) return;
+        wait.ended = true;
         if (this.waits.get(ticket) === wait) this.waits.delete(ticket);
-        markEnded();
+        const cbs = [...wait.onEnd];
+        wait.onEnd.clear();
+        for (const cb of cbs) cb();
       },
     };
   }
@@ -130,10 +141,25 @@ export class DetectionDesk {
     }
     if (wait.vetoed) return "vetoed";
     if (opts.countdown) {
-      const outcome = await this.countdown(ticket, wait, detected, opts.stillHolds);
+      if (wait.counting) {
+        const activeOutcome = await wait.counting;
+        if (wait.vetoed) return "vetoed";
+        if (activeOutcome !== null) return activeOutcome;
+        return "no-wait";
+      }
+      const active = this.countdown(ticket, wait, detected, opts.stillHolds);
+      wait.counting = active;
+      let outcome: DetectionOutcome | null;
+      try {
+        outcome = await active;
+      } finally {
+        if (wait.counting === active) wait.counting = null;
+      }
+      if (wait.vetoed) return "vetoed";
       if (outcome !== null) return outcome;
     }
     if (this.waits.get(ticket) !== wait) return "no-wait";
+    if (wait.vetoed) return "vetoed";
     wait.complete(detected);
     return "completed";
   }
@@ -146,10 +172,23 @@ export class DetectionDesk {
     stillHolds?: () => boolean,
   ): Promise<DetectionOutcome | null> {
     if (this.listeners.size === 0) return null;
-    let veto!: () => void;
-    const vetoed = new Promise<"vetoed">((r) => (veto = () => r("vetoed")));
-    let settle!: (o: DetectionOutcome) => void;
-    const outcome = new Promise<DetectionOutcome>((r) => (settle = r));
+    let settled = false;
+    let vetoedSync = false;
+    let resolveVeto!: () => void;
+    const vetoed = new Promise<"vetoed">((r) => (resolveVeto = () => r("vetoed")));
+    let resolveOutcome!: (o: DetectionOutcome) => void;
+    const outcome = new Promise<DetectionOutcome>((r) => (resolveOutcome = r));
+    const settle = (o: DetectionOutcome): void => {
+      if (settled) return;
+      settled = true;
+      resolveOutcome(o);
+    };
+    const veto = (): void => {
+      if (settled) return;
+      vetoedSync = true;
+      wait.vetoed = true;
+      resolveVeto();
+    };
     const pending: PendingDetection = {
       ticket,
       detected: { ...detected },
@@ -167,29 +206,58 @@ export class DetectionDesk {
         });
       }
     }
+    if (vetoedSync || wait.vetoed) {
+      wait.vetoed = true;
+      settle("vetoed");
+      return "vetoed";
+    }
+    if (wait.ended || this.waits.get(ticket) !== wait) {
+      settle("no-wait");
+      return "no-wait";
+    }
     if (!shown) {
       settle("completed");
       return null;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let onEnded!: () => void;
+    const ended = new Promise<"no-wait">((r) => {
+      onEnded = () => r("no-wait");
+      wait.onEnd.add(onEnded);
+    });
     const elapsed = new Promise<"elapsed">((r) => {
       timer = setTimeout(() => r("elapsed"), DETECTION_COUNTDOWN_MS);
     });
-    const ended = wait.ended.then(() => "no-wait" as const);
-    const first = await Promise.race([vetoed, elapsed, ended]);
-    clearTimeout(timer);
-    if (first === "vetoed") {
+    let first: "vetoed" | "elapsed" | "no-wait";
+    try {
+      first = await Promise.race([vetoed, elapsed, ended]);
+    } finally {
+      clearTimeout(timer);
+      wait.onEnd.delete(onEnded);
+    }
+    if (first === "vetoed" || wait.vetoed) {
       wait.vetoed = true;
       settle("vetoed");
       return "vetoed";
     }
-    if (first === "no-wait" || this.waits.get(ticket) !== wait) {
+    if (first === "no-wait" || wait.ended || this.waits.get(ticket) !== wait) {
       settle("no-wait");
       return "no-wait";
     }
-    if (stillHolds && !stillHolds()) {
-      settle("lapsed");
-      return "lapsed";
+    if (stillHolds) {
+      let holds = false;
+      try {
+        holds = stillHolds();
+      } catch (e) {
+        log.warn("browx-bridge: stillHolds check threw; treating detection as lapsed", {
+          error: e instanceof Error ? e.message : String(e),
+        });
+        holds = false;
+      }
+      if (!holds) {
+        settle("lapsed");
+        return "lapsed";
+      }
     }
     settle("completed");
     return null;

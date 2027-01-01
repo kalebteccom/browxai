@@ -19,6 +19,7 @@ import {
 const NAME_PREFIX = "browxai-plugin-";
 /** Same pattern the manifest schema enforces on `browxai.namespace`. */
 const NAMESPACE_RE = /^[a-z][a-z0-9_]*$/;
+const MAX_NAMESPACE_LENGTH = 64;
 /** The first-party scope. A package under it claims the `kalebtec` tier, so a scaffold refuses it. */
 const FIRST_PARTY_SCOPE = "@browxai/";
 
@@ -45,6 +46,9 @@ export function unscopedName(name: string): string {
 export function namespaceProblem(namespace: string): string | undefined {
   if (!NAMESPACE_RE.test(namespace)) {
     return `namespace ${JSON.stringify(namespace)} must match ${String(NAMESPACE_RE)} (lowercase letters, digits and underscores, starting with a letter)`;
+  }
+  if (namespace.length > MAX_NAMESPACE_LENGTH) {
+    return `namespace ${JSON.stringify(namespace)} must be at most ${MAX_NAMESPACE_LENGTH} characters`;
   }
   if (RESERVED_NAMESPACES.has(namespace)) {
     return `namespace ${JSON.stringify(namespace)} is reserved for the core surface`;
@@ -78,10 +82,17 @@ export function planScaffold(name: string, namespaceOverride?: string): Scaffold
       error: `the ${FIRST_PARTY_SCOPE.slice(0, -1)} scope belongs to first-party plugins: pick another name`,
     };
   }
-  if (unscopedName(name) === "~") {
+  const bare = unscopedName(name);
+  if (bare.startsWith("~")) {
     return {
       ok: false,
-      error: `${JSON.stringify(name)} would name a directory "~", which a shell reads as the home directory: pick another name`,
+      error: `${JSON.stringify(name)} would name a directory starting with "~", which a shell reads as the home directory: pick another name`,
+    };
+  }
+  if (bare.startsWith("-")) {
+    return {
+      ok: false,
+      error: `${JSON.stringify(name)} would name a directory starting with "-", which a shell may read as an option: pick another name`,
     };
   }
   const namespace = namespaceOverride ?? deriveNamespace(name);

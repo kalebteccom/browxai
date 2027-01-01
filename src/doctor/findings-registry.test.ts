@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   FindingsRegistryError,
+  loadFindingsRegistry,
   parseFindingsRegistry,
   validateFindingsRegistry,
   type FindingsRegistry,
@@ -108,7 +109,21 @@ describe("doctor findings registry", () => {
       (r) => Object.assign(r.findings[0]!, { severity: "fatal" }),
       /severity/,
     ],
-    ["an unknown detector", (r) => (r.findings[0]!.detect = "nope"), /names no detector/],
+    [
+      "an unknown detector",
+      (r) => Object.assign(r.findings[0]!, { detect: "nope" }),
+      /names no detector/,
+    ],
+    [
+      "a prototype-chain detector name",
+      (r) => Object.assign(r.findings[0]!, { detect: "toString" }),
+      /names no detector/,
+    ],
+    [
+      "a prototype-chain constructor detector name",
+      (r) => Object.assign(r.findings[0]!, { detect: "constructor" }),
+      /names no detector/,
+    ],
     ["a detector used twice", (r) => (r.findings[1]!.detect = r.findings[0]!.detect), /used twice/],
     ["an unknown step", (r) => Object.assign(r.findings[0]!, { step: "later" }), /wizard step/],
     [
@@ -164,6 +179,28 @@ describe("doctor findings registry", () => {
       (r) => r.retired.push({ code: "install.old", replacement: "install.gone" }),
       /retired\[0\]/,
     ],
+    [
+      "a duplicate retired code",
+      (r) =>
+        r.retired.push(
+          { code: "install.old", replacement: null },
+          { code: "install.old", replacement: null },
+        ),
+      /retired\[1\]/,
+    ],
+    [
+      "a retired entry with an unknown field",
+      (r) => r.retired.push({ code: "install.old", replacement: null, extra: 1 } as never),
+      /retired\[0\]/,
+    ],
+    [
+      "a non-string retired replacement even when a live finding has a matching non-string code",
+      (r) => {
+        Object.assign(r.findings[0]!, { code: 123 });
+        r.retired.push({ code: "install.old", replacement: 123 as never });
+      },
+      /retired\[0\]/,
+    ],
   ];
 
   it.each(refused)("refuses %s", (_name, edit, problem) => {
@@ -195,5 +232,25 @@ describe("doctor findings registry", () => {
       'detectors: "cli-build-missing" is used by no finding',
     ]);
     expect(() => parseFindingsRegistry("{")).toThrow(/not JSON/);
+  });
+
+  it("rejects inherited properties on registry objects", () => {
+    const inherited = Object.create(fresh()) as FindingsRegistry;
+    const problems = validateFindingsRegistry(inherited);
+    expect(problems.join("\n")).toMatch(/missing field "version"/);
+
+    const inheritedFix = fresh();
+    inheritedFix.findings[0]!.fix.cli = Object.assign(
+      Object.create({ instruction: "doctor.fix.install-node" }),
+      { extra: 1 },
+    );
+    expect(validateFindingsRegistry(inheritedFix).join("\n")).toMatch(/doctor\.fix\.\*/);
+  });
+
+  it("returns a frozen default registry from loadFindingsRegistry", () => {
+    const loaded = loadFindingsRegistry();
+    expect(Object.isFrozen(loaded)).toBe(true);
+    expect(Object.isFrozen(loaded.findings)).toBe(true);
+    expect(Object.isFrozen(loaded.findings[0])).toBe(true);
   });
 });

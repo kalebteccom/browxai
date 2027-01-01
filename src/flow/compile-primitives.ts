@@ -247,7 +247,7 @@ export function locatorExprFromSelector(selector: string): string {
   if (roleNameMatch) {
     const role = roleNameMatch[1] ?? "";
     const rawName = roleNameMatch[3] ?? roleNameMatch[4] ?? "";
-    const name = rawName.replace(/\\"/g, '"').replace(/\\'/g, "'").replace(/\\\\/g, "\\");
+    const name = rawName.replace(/\\(["'\\])/g, "$1");
     return `page.getByRole(${jsString(role)}, { name: ${jsString(name)} })`;
   }
   const roleOnlyMatch = s.match(/^role=([a-zA-Z][a-zA-Z0-9-]*)$/);

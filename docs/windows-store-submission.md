@@ -13,9 +13,12 @@ decisions D5, D9, D10 and section 8).
   keeps `Name="Kalebtec.Browxai.Placeholder"`, `Publisher="CN=PlaceholderPublisher"`,
   and `Version="0.0.0.0"`. Never commit real Partner Center account credentials or
   private signing material.
-- **Microsoft signs on submission:** We hold no Authenticode signing certificate
-  for `Browxai.App.exe`. Microsoft re-signs the uploaded MSIX package during Store
-  certification.
+- **Store signing vs. RFC 0027 helper signing:** We hold no Authenticode
+  signing certificate for `Browxai.App.exe`. Microsoft re-signs the uploaded
+  MSIX package (and `Browxai.App.exe`) during Store certification. By contrast,
+  `browxai-desktop-helper.exe` is separately Authenticode-signed off-CI on an
+  operator workstation per RFC 0027 (`scripts/windows/release-helper.ps1`) and
+  pinned by SHA-256 before staging.
 - **Zero WebView2 runtime, binaries, or API usage:** `Browxai.App` has zero
   WebView2 API/XAML usage, and its build output and MSIX payload contain zero
   WebView2 binaries (`WebView2Loader.dll`, `Microsoft.Web.WebView2.*.dll`) or
@@ -44,12 +47,37 @@ decisions D5, D9, D10 and section 8).
    - `.NET 10` SDK matching `windows/global.json`
    - Windows 11 SDK 26100 (`MakeAppx.exe` and Windows App Certification Kit)
    - Rust toolchain matching `helpers/desktop/rust-toolchain.toml`
-   - Node.js 22+ and `pnpm` 9
+   - Node.js 22+ and `pnpm` 10.34.10 (matching `package.json` `packageManager`)
 2. A Microsoft Partner Center account protected by phishing-resistant
    multi-factor authentication (no shared login), with the app name reserved once.
    Keep the Store-reserved `Identity Name`, `Publisher` (`CN=...`), and
    `PublisherDisplayName` fixed across all future releases so `StartupTask`,
    `%LOCALAPPDATA%\Browxai\`, and upgrades remain continuous.
+
+## Versioning, startup default, and runtime dependencies
+
+- **Store version rule:** `AppxManifest.xml` `Identity Version` must be 4-part
+  numeric `X.Y.Z.0`, where every part is `0..65535` and the 4th part is strictly
+  `0` for Microsoft Store submissions. `scripts/windows/build-msix-unsigned.ps1`
+  derives `X.Y.Z` from `package.json`, stamps `X.Y.Z.0` into `AppxManifest.xml`,
+  and passes matching `-p:Version`, `-p:AssemblyVersion`, `-p:FileVersion`, and
+  `-p:InformationalVersion` properties to `dotnet build` for `Browxai.App.exe`.
+- **`StartupTask` opt-in default:** `BrowxaiStartupTask` defaults to
+  `Enabled="false"`. Browxai never enables auto-start silently on install; users
+  opt in via the app UI or Windows Settings.
+- **`.NET 10` and `WindowsAppSDK 1.8` runtime dependency status:**
+  `windows/Browxai.App/Browxai.App.csproj` currently sets
+  `<WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>` and builds
+  framework-dependent `.NET 10` (`net10.0-windows10.0.26100.0`).
+  `packaging/windows/Package.appxmanifest.template` already declares the
+  `<PackageDependency Name="Microsoft.WindowsAppRuntime.1.8" MinVersion="8000.616.304.0" ... />`
+  entry for Windows App SDK 1.8. Before uploading to Partner Center, still
+  resolve the `.NET 10` runtime dependency: either document/ship `.NET 10`
+  runtime deployment, or switch to self-contained publishing alongside an
+  updated `ALLOWED_ROOT_DLL_PATTERNS` allowlist in
+  `scripts/windows/verify-msix-payload.mjs`. `build-msix-unsigned.ps1 -ReleaseMode`
+  emits a warning if no `Microsoft.WindowsAppRuntime` `<PackageDependency>` is
+  present in `AppxManifest.xml`.
 
 ## Step 1: Build from a verified release tag (primary path)
 
@@ -129,18 +157,16 @@ pinned official Node.js archive, runs `scripts/windows/verify-msix-payload.mjs`
 with that pinned `node.exe` (refusing any missing file, extra file, symlink or
 reparse point, unallowlisted `.exe`/`.dll`/`.node` binary, WebView2 file,
 signing/secret file, disallowed manifest extension or capability, placeholder
-identity, or SHA-256 mismatch), and packs using absolute-path SDK `MakeAppx.exe`:
-
-```powershell
-& "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.0.26100.0\x64\MakeAppx.exe" `
-  pack /d C:\browxai-release\vX.Y.Z\staged-msix `
-  /p C:\browxai-release\vX.Y.Z\browxai-X.Y.Z-windows-x64-unsigned.msix /nv /o
-```
+identity, or SHA-256 mismatch), and automatically invokes absolute-path SDK
+`MakeAppx.exe pack` (omitting `/nv` when `-ReleaseMode` is set so full semantic
+manifest validation runs). Do not bypass the script with a manual raw
+`MakeAppx.exe` invocation.
 
 ## Step 3: Local pre-submission checks
 
-1. Run the Windows App Certification Kit (WACK) locally against the staged
-   package.
+1. Run the Windows App Certification Kit (WACK) locally against the **packed
+   `.msix` file** (`C:\browxai-release\vX.Y.Z\browxai-X.Y.Z-windows-x64-unsigned.msix`),
+   not the unpacked staging directory.
 2. Optionally sideload with a disposable local test certificate kept **outside**
    the repository and verify the checklist in
    [`docs/ai-context/testing/windows-manual-checks.md`](ai-context/testing/windows-manual-checks.md).
@@ -168,6 +194,27 @@ portal with:
   > or `Program Files`, and embeds no WebView2 runtime.
 
 Expect Partner Center certification review to take hours to several days.
+
+### Partner Center submission checklist
+
+- **Store listing assets & screenshots:**
+  - App logo / tile images (`StoreLogo` 50x50, `Square44x44Logo`, `Square150x150Logo`, plus Store listing 300x300 box art / hero as required)
+  - Desktop screenshots (at least one `1366x768` or higher PNG, `en-US` and `es-ES`)
+  - Accurate short/full description and per-release changelog (`Release notes`)
+- **Data collection & privacy questionnaire:**
+  - Complete the Partner Center Data Collection / Privacy declarations honestly matching `https://browxai.com/privacy`
+  - Confirm local-only MCP architecture (no cloud telemetry, no hidden uploads, no third-party ad SDKs)
+- **IARC age rating:**
+  - Complete the IARC age rating questionnaire for the developer tool category (expect all-ages / Everyone rating)
+- **Category, support URL, and contact email:**
+  - Category: `Developer tools`
+  - Support URL: `https://browxai.com` (or GitHub Issues link)
+  - Contact email: Kalebtec support/security contact matching Partner Center publisher profile
+- **Notes for Certification:**
+  - Local developer tool & MCP tray host; runs strictly as standard user (`asInvoker`, never elevated)
+  - Explains `rescap:runFullTrust` requirement (bundled Node.js daemon, browsers, `adb`, UI Automation helper, owner-only local named pipes)
+  - Notes zero WebView2 runtime/binaries and `StartupTask Enabled="false"` opt-in default
+  - Provides concise non-elevated smoke steps to launch the tray app and verify status / CLI alias (`browxai.exe --version`)
 
 ## Step 5: Record digest and run post-certification QA
 

@@ -260,9 +260,14 @@ export class SecretRegistry {
    *  idempotent. */
   applyMaskInResultText(text: string): string {
     if (this.byName.size === 0 || !text) return text;
-    const hit = this.maskForms().some(
-      (f) => text.includes(f.form) || (f.inJson !== undefined && text.includes(f.inJson)),
-    );
+    // Bypass substring fast path when JSON text contains `\uXXXX` or `\/`
+    // escapes or scientific-notation numbers that could spell a registered value after parse.
+    const needsParse = text.includes("\\u") || text.includes("\\/") || /\de[+-]?\d/i.test(text);
+    const hit =
+      needsParse ||
+      this.maskForms().some(
+        (f) => text.includes(f.form) || (f.inJson !== undefined && text.includes(f.inJson)),
+      );
     if (!hit) return text;
     let parsed: unknown;
     try {
@@ -292,9 +297,7 @@ export class SecretRegistry {
    *  changes from number to string in that case only; every other number
    *  stays a number. */
   private maskJsonNumber(v: number): unknown {
-    const digits = String(v);
-    const hit = this.maskForms().find((f) => digits.includes(f.form));
-    return hit ? `<${hit.name}>` : v;
+    return this.maskDeepNumber(v);
   }
 
   /** Convenience: mask the string fields of an object/array, at any depth.
@@ -345,31 +348,73 @@ export class SecretRegistry {
   private maskValue(root: unknown): unknown {
     if (typeof root === "string") return this.applyMaskInText(root);
     if (typeof root === "number") return this.maskDeepNumber(root);
+    if (typeof root === "bigint") return this.maskBigInt(root);
     if (!root || typeof root !== "object") return root;
 
     const seen = new WeakMap<object, unknown>();
+    const maskBytes = (src: Uint8Array): unknown => {
+      const buf = Buffer.isBuffer(src)
+        ? src
+        : Buffer.from(src.buffer, src.byteOffset, src.byteLength);
+      const text = buf.toString("utf8");
+      if (this.containsAnySecret(text).hit) {
+        const masked = Buffer.from(this.applyMaskInText(text), "utf8");
+        return Buffer.isBuffer(src) ? masked : new Uint8Array(masked);
+      }
+      return Buffer.isBuffer(src) ? Buffer.from(src) : src.slice();
+    };
+    const maskUrl = (src: URL): unknown => {
+      const masked = this.applyMaskInText(src.href);
+      try {
+        return new URL(masked);
+      } catch {
+        return masked;
+      }
+    };
     /** Allocate the masked counterpart of `src` and register it before its
      *  children are walked. */
     const shellFor = (src: object): unknown => {
-      const shell: unknown = Array.isArray(src) ? [] : {};
+      let shell: unknown;
+      if (Array.isArray(src)) shell = [];
+      else if (src instanceof Map) shell = new Map();
+      else if (src instanceof Set) shell = new Set();
+      else if (src instanceof Error) {
+        const copy = new Error(this.applyMaskInText(src.message));
+        copy.name = this.applyMaskInText(src.name);
+        if (src.stack !== undefined) copy.stack = this.applyMaskInText(src.stack);
+        shell = copy;
+      } else shell = {};
       seen.set(src, shell);
       return shell;
     };
-    /** Resolve one child value: mask a string, pass a non-object through, and
-     *  for an object either reuse its already-allocated shell or allocate one
-     *  and queue it for a later pass. */
+    /** Resolve one child value: mask a string/number/bigint/bytes/URL, pass a
+     *  non-object through, and for a container either reuse its
+     *  already-allocated shell or allocate one and queue it for a later pass. */
     const pending: Array<{ src: object; dst: unknown }> = [];
     const childOf = (v: unknown): unknown => {
       if (typeof v === "string") return this.applyMaskInText(v);
       if (typeof v === "number") return this.maskDeepNumber(v);
+      if (typeof v === "bigint") return this.maskBigInt(v);
       if (!v || typeof v !== "object") return v;
       const hit = seen.get(v);
       if (hit !== undefined) return hit;
+      if (v instanceof Uint8Array) {
+        const masked = maskBytes(v);
+        seen.set(v, masked);
+        return masked;
+      }
+      if (v instanceof URL) {
+        const masked = maskUrl(v);
+        seen.set(v, masked);
+        return masked;
+      }
       const shell = shellFor(v);
       pending.push({ src: v, dst: shell });
       return shell;
     };
 
+    if (root instanceof Uint8Array) return maskBytes(root);
+    if (root instanceof URL) return maskUrl(root);
     const out = shellFor(root);
     pending.push({ src: root, dst: out });
     while (pending.length > 0) {
@@ -378,6 +423,19 @@ export class SecretRegistry {
         const arr = dst as unknown[];
         for (const v of src) arr.push(childOf(v));
         continue;
+      }
+      if (src instanceof Map) {
+        const map = dst as Map<unknown, unknown>;
+        for (const [k, v] of src.entries()) map.set(childOf(k), childOf(v));
+        continue;
+      }
+      if (src instanceof Set) {
+        const set = dst as Set<unknown>;
+        for (const v of src.values()) set.add(childOf(v));
+        continue;
+      }
+      if (src instanceof Error && "cause" in src && src.cause !== undefined) {
+        (dst as Error & { cause?: unknown }).cause = childOf(src.cause);
       }
       const rec = dst as Record<string, unknown>;
       for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
@@ -398,17 +456,26 @@ export class SecretRegistry {
     return out;
   }
 
-  /** `applyMaskDeep`'s number rule: only an all-digit registered value of at
-   *  least `DIGIT_VALUE_MIN_LENGTH` characters is looked for in the number's
+  /** `applyMaskDeep`'s number/bigint rule: only an all-digit registered value
+   *  of at least `DIGIT_VALUE_MIN_LENGTH` characters is looked for in the
    *  decimal form. */
-  private maskDeepNumber(v: number): unknown {
-    const digits = String(v);
+  private maskDigits(digits: string): SecretEntry | undefined {
     let hit: SecretEntry | undefined;
     for (const entry of this.byName.values()) {
       const { value } = entry;
       if (value.length < DIGIT_VALUE_MIN_LENGTH || !/^[0-9]+$/.test(value)) continue;
       if (digits.includes(value) && (!hit || value.length > hit.value.length)) hit = entry;
     }
+    return hit;
+  }
+
+  private maskDeepNumber(v: number): unknown {
+    const hit = this.maskDigits(String(v));
+    return hit ? `<${hit.name}>` : v;
+  }
+
+  private maskBigInt(v: bigint): unknown {
+    const hit = this.maskDigits(v.toString());
     return hit ? `<${hit.name}>` : v;
   }
 
@@ -429,7 +496,9 @@ export class SecretRegistry {
     if (this.formsCache) return this.formsCache;
     const forms: MaskForm[] = [];
     for (const { name, value } of this.byName.values()) {
-      for (const form of secretForms(value)) {
+      const tooLarge = value.length > MAX_ENCODED_EXPAND_LEN;
+      const expanded = tooLarge ? [value] : secretForms(value);
+      for (const form of expanded) {
         const inJson = jsonEncoded(form);
         forms.push(inJson === form ? { name, form } : { name, form, inJson });
       }
@@ -443,6 +512,10 @@ export class SecretRegistry {
 /** Shortest all-digit registered value `applyMaskDeep` looks for inside a
  *  number. */
 const DIGIT_VALUE_MIN_LENGTH = 6;
+
+/** Above this length, only the raw literal form is registered so a huge secret
+ *  cannot trigger 25x multi-MB memory amplification during form expansion. */
+const MAX_ENCODED_EXPAND_LEN = 64 * 1024;
 
 /** One string the mask replaces with `<name>`. */
 interface MaskForm {

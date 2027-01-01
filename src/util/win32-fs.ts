@@ -5,7 +5,16 @@
 // operations, case-insensitive env lookups, tilde expansion, and path-prefix
 // containment checks with zero behavior change on macOS and Linux.
 
-import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  openSync,
+  readSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
 import { win32 } from "node:path";
 
 /** Errno codes Windows returns transiently when Defender, Search Indexer, or a
@@ -55,8 +64,14 @@ export function renameSyncWithRetry(from: string, to: string, opts: RenameRetryO
     rename(from, to);
     return;
   }
-  const maxAttempts = Math.max(1, opts.maxAttempts ?? DEFAULT_RENAME_ATTEMPTS);
-  const baseDelayMs = Math.max(0, opts.baseDelayMs ?? DEFAULT_RENAME_BASE_DELAY_MS);
+  const rawMaxAttempts = opts.maxAttempts ?? DEFAULT_RENAME_ATTEMPTS;
+  const maxAttempts = Number.isFinite(rawMaxAttempts)
+    ? Math.max(1, Math.floor(rawMaxAttempts))
+    : DEFAULT_RENAME_ATTEMPTS;
+  const rawBaseDelay = opts.baseDelayMs ?? DEFAULT_RENAME_BASE_DELAY_MS;
+  const baseDelayMs = Number.isFinite(rawBaseDelay)
+    ? Math.max(0, rawBaseDelay)
+    : DEFAULT_RENAME_BASE_DELAY_MS;
   const sleep = opts.sleepSync ?? defaultSleepSync;
 
   // cap: bounded by maxAttempts (default 5).
@@ -277,7 +292,7 @@ function hasControlChar(value: string): boolean {
 }
 
 /** A drive-rooted absolute Windows directory with no reserved characters. */
-const SYSTEM_ROOT_RE = /^[A-Za-z]:\\(?:[^<>:"|?*\r\n]+\\?)*$/;
+const SYSTEM_ROOT_RE = /^[A-Za-z]:\\[^<>:"|?*\\/\r\n]+(?:\\[^<>:"|?*\\/\r\n]+)*$/;
 
 const DEFAULT_WINDOWS_SYSTEM_ROOT = "C:\\Windows";
 
@@ -357,7 +372,7 @@ export function isSafeCmdArg(value: string): boolean {
 }
 
 function quoteCmdToken(token: string): string {
-  return /\s/.test(token) || token.length === 0 ? `"${token}"` : token;
+  return /\s|[,;=]/.test(token) || token.length === 0 ? `"${token}"` : token;
 }
 
 export interface Win32SpawnSpec {
@@ -415,21 +430,55 @@ export interface UnwrapNpmCmdShimDeps {
  * is invoked at all. Returns undefined when the file is not a recognizable
  * Node JS shim or the target script does not exist.
  */
+function readShimBounded(path: string): string | undefined {
+  let fd: number;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+  } catch {
+    return undefined;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_SHIM_BYTES) return undefined;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const remaining = MAX_SHIM_BYTES + 1 - total;
+      const buf = Buffer.allocUnsafe(remaining);
+      const n = readSync(fd, buf, 0, remaining, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_SHIM_BYTES) return undefined;
+      chunks.push(buf.subarray(0, n));
+    }
+    return Buffer.concat(chunks, total).toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function unwrapNpmCmdShim(
   shimPath: string,
   args: readonly string[],
   deps: UnwrapNpmCmdShimDeps = {},
 ): Win32SpawnSpec | undefined {
-  const readFile = deps.readFile ?? ((p: string) => readFileSync(p, "utf8"));
   const exists = deps.exists ?? existsSync;
   const execPath = deps.execPath ?? process.execPath;
-  let content: string;
-  try {
-    content = readFile(shimPath);
-  } catch {
+  let content: string | undefined;
+  if (deps.readFile) {
+    try {
+      content = deps.readFile(shimPath);
+    } catch {
+      return undefined;
+    }
+  } else {
+    content = readShimBounded(shimPath);
+  }
+  if (content === undefined || Buffer.byteLength(content, "utf8") > MAX_SHIM_BYTES) {
     return undefined;
   }
-  if (content.length > MAX_SHIM_BYTES) return undefined;
   const match = NPM_CMD_SHIM_SCRIPT_RE.exec(content);
   if (!match) return undefined;
   const relScript = match[1]!.replace(/\//g, "\\");

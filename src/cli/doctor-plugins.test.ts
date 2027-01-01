@@ -218,6 +218,30 @@ describe("lock health", () => {
     expect(row?.fix).toContain("browxai plugin sync --accept-changed");
   });
 
+  it("✗ rejects empty, short, padded, non-hex, uppercase, and mismatched 64-hex pins", () => {
+    declare({ "plugin-good": {} });
+    install("plugin-good", { namespace: "good" });
+    const actual = sha256OfPackage(join(pluginPaths(root).nodeModulesDir, "plugin-good"));
+    const flipped = (actual[0] === "0" ? "1" : "0") + actual.slice(1);
+    const badPins = [
+      "",
+      "a".repeat(63),
+      "a".repeat(65),
+      ` ${actual} `,
+      `${actual}\n`,
+      "g".repeat(64),
+      actual.toUpperCase(),
+      flipped,
+    ];
+    for (const contentSha256 of badPins) {
+      writeLockFile({ "plugin-good": pinFor("plugin-good", { contentSha256 }) });
+      const checks = run();
+      const row = find(checks, /contentSha256 MISMATCH/);
+      expect(row?.ok, `expected rejection for pin ${JSON.stringify(contentSha256)}`).toBe(false);
+      expect(find(checks, /lock ok/)).toBeUndefined();
+    }
+  });
+
   it("✗ installed + declared plugin missing its lock pin → sync", () => {
     declare({ "plugin-good": {} });
     install("plugin-good", { namespace: "good" });

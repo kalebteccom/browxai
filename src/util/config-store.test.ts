@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   rmSync,
@@ -11,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ConfigWriteError } from "./config-file-write.js";
+import { ConfigWriteError, MAX_CONFIG_FILE_BYTES } from "./config-file-write.js";
 import {
   ConfigStore,
   envLayer,
@@ -96,6 +97,78 @@ describe("ConfigStore precedence", () => {
     // The metadata collector's lenient mode still degrades to defaults.
     writeFileSync(join(dir, "config.json"), "{ not valid json");
     expect(new ConfigStore(dir, {}, { onMalformed: "ignore" }).resolve()).toEqual(BUILTIN_DEFAULTS);
+  });
+
+  it("rejects confirmRequired entries with commas or surrounding whitespace", () => {
+    for (const bad of [
+      " native_device_app",
+      "native_device_app ",
+      "byob_action,native_device_app",
+    ]) {
+      writeFileSync(join(dir, "config.json"), JSON.stringify({ user: { confirmRequired: [bad] } }));
+      expect(() => new ConfigStore(dir, {})).toThrow(/user\.confirmRequired/);
+    }
+  });
+
+  it("validates non-list config keys in persisted layers", () => {
+    const cases: Array<[Record<string, unknown>, RegExp]> = [
+      [{ headless: "true" }, /user\.headless/],
+      [{ disableWebSecurity: "false" }, /user\.disableWebSecurity/],
+      [{ unstable: ["nope"] }, /user\.unstable/],
+      [{ unstable: "nope" }, /user\.unstable/],
+      [{ unstable: null }, /user\.unstable/],
+      [{ actionTimeoutMs: 0 }, /user\.actionTimeoutMs/],
+      [{ actionTimeoutMs: 3_600_001 }, /user\.actionTimeoutMs/],
+      [{ actionTimeoutMs: "5000" }, /user\.actionTimeoutMs/],
+      [{ channel: 123 }, /user\.channel/],
+      [{ defaultDevice: false }, /user\.defaultDevice/],
+      [{ defaultViewport: { width: 0, height: 600 } }, /user\.defaultViewport/],
+      [{ defaultViewport: { width: 800, height: 600.5 } }, /user\.defaultViewport/],
+      [{ defaultViewport: "800x600" }, /user\.defaultViewport/],
+    ];
+    for (const [user, pattern] of cases) {
+      writeFileSync(join(dir, "config.json"), JSON.stringify({ user }));
+      expect(() => new ConfigStore(dir, {})).toThrow(pattern);
+    }
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({
+        user: {
+          actionTimeoutMs: 5_000,
+          defaultViewport: { width: 1280, height: 720 },
+          channel: "chrome",
+          defaultDevice: "iPhone 14",
+        },
+      }),
+    );
+    expect(new ConfigStore(dir, {}).resolve().defaultViewport).toEqual({
+      width: 1280,
+      height: 720,
+    });
+  });
+
+  it("rejects non-regular files and files exceeding MAX_CONFIG_FILE_BYTES on load", () => {
+    mkdirSync(join(dir, "config.json"));
+    expect(() => new ConfigStore(dir, {})).toThrow(/not a regular file/);
+    rmSync(join(dir, "config.json"), { recursive: true, force: true });
+    writeFileSync(join(dir, "config.json"), Buffer.alloc(MAX_CONFIG_FILE_BYTES + 1, 0x20));
+    expect(() => new ConfigStore(dir, {})).toThrow(/larger than/);
+  });
+
+  it("freezes BUILTIN_DEFAULTS and its nested arrays", () => {
+    expect(Object.isFrozen(BUILTIN_DEFAULTS)).toBe(true);
+    expect(Object.isFrozen(BUILTIN_DEFAULTS.capabilities)).toBe(true);
+    expect(Object.isFrozen(BUILTIN_DEFAULTS.confirmRequired)).toBe(true);
+    expect(Object.isFrozen(BUILTIN_DEFAULTS.unstable)).toBe(true);
+    expect(() => {
+      BUILTIN_DEFAULTS.capabilities.push("eval");
+    }).toThrow(TypeError);
+  });
+
+  it("ignores non-plain unstable values in session patches", () => {
+    const s = new ConfigStore(dir, {});
+    const resolved = s.resolve({ unstable: "bad" as unknown as Record<string, unknown> });
+    expect(resolved.unstable).toEqual({});
   });
 
   it("ignores unknown sections in config.json", () => {
@@ -281,6 +354,12 @@ describe("envLayer", () => {
     expect(envLayer({ BROWX_CHANNEL: "" }).channel).toBeUndefined();
     expect(envLayer({}).channel).toBeUndefined();
   });
+
+  it("treats comma-only list env vars as unset instead of empty lists", () => {
+    expect(envLayer({ BROWX_CONFIRM_REQUIRED: "," }).confirmRequired).toBeUndefined();
+    expect(envLayer({ BROWX_CONFIRM_REQUIRED: " , , " }).confirmRequired).toBeUndefined();
+    expect(envLayer({ BROWX_TEST_ATTRIBUTES: "," }).testAttributes).toBeUndefined();
+  });
 });
 
 describe("ConfigStore capability ceiling", () => {
@@ -434,6 +513,11 @@ describe("ConfigStore writes against the file on disk", () => {
     s.setLayer("project", { headless: false });
     expect(statSync(cfg()).mode & 0o777).toBe(0o600);
     expect(readdirSync(dir)).toEqual(["config.json"]);
+  });
+
+  it("refuses a config.json path that is a directory", () => {
+    mkdirSync(cfg());
+    expect(() => new ConfigStore(dir, {})).toThrow("config file is not a regular file");
   });
 });
 
