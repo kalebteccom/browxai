@@ -1050,7 +1050,8 @@ const NAVIGATION_FORMS = [
   ["anchor", "an anchor with an http href, clicked"],
 ] as const;
 
-/** What a navigation panel prints right before it tries to move its frame. */
+/** What a navigation panel posts to the player page right before it tries to move
+ *  its frame. A message outlives the frame. A console line can be lost with it. */
 const NAV_ATTEMPT = "nav-attempt";
 
 /** The forms whose refused navigation still opens a connection to the host. */
@@ -1090,7 +1091,7 @@ function navigationPanel(
   };
   return panelFrom(
     `nav-${id}`,
-    `registerPanel({ mount() { ${target} console.log("${NAV_ATTEMPT}"); ${body[id]} } });`,
+    `registerPanel({ mount() { ${target} parent.postMessage("${NAV_ATTEMPT}", "*"); ${body[id]} } });`,
   );
 }
 
@@ -2470,18 +2471,21 @@ describePlayer("replay player keystone — capture with browxai, review with bro
         ]);
         const { page, done } = await openPlayerPage(url);
         try {
-          const attempted = page.waitForEvent("console", {
-            predicate: (m) => m.text() === NAV_ATTEMPT,
-            timeout: 30_000,
-          });
-          attempted.catch(() => undefined);
+          await page.evaluate((text) => {
+            window.addEventListener("message", (e) => {
+              if (e.data === text) document.documentElement.dataset.navAttempt = "seen";
+            });
+          }, NAV_ATTEMPT);
           await approvePanels(page, 1);
           await page.waitForSelector(`.panel-tab[data-panel-id="nav-${id}"]`, {
             state: "attached",
             timeout: 20_000,
           });
           // The window below starts once the panel's script got to its attempt.
-          await attempted;
+          await page.waitForSelector("html[data-nav-attempt]", {
+            state: "attached",
+            timeout: 30_000,
+          });
           if (HOST_NAME_LEAK_FORMS.has(id)) {
             await leakWindow(leak, NAV_SETTLE_MS);
             // A second connection for the same attempt would follow the first
