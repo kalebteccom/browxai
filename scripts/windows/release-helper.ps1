@@ -298,31 +298,49 @@ function Assert-Pe32PlusAmd64([string]$FilePath, [switch]$RequireAuthenticodeTab
   }
 }
 
-function Assert-NoWeakOrSecretArgs([string[]]$ArgList, [string]$Label) {
-  if ($null -eq $ArgList) {
+function Format-PsSingleQuoted([string]$Value) {
+  return "'" + $Value.Replace("'", "''") + "'"
+}
+
+function Assert-RegularFileTargetIfExists([string]$TargetPath, [string]$Label) {
+  Assert-PathChainNoReparse -TargetPath $TargetPath -Label $Label
+  if (Test-Path -LiteralPath $TargetPath) {
+    $existing = Get-Item -LiteralPath $TargetPath -Force
+    if ($existing.PSIsContainer) {
+      Fail "$Label already exists as a directory: $TargetPath"
+    }
+    if (($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+      Fail "$Label must not be a reparse point or symlink: $TargetPath"
+    }
+  }
+}
+
+function Assert-NoWeakOrSecretArgs([string[]]$ArgList, [string]$Label, [bool]$ForSignTool = $false) {
+  $items = @($ArgList)
+  if ($items.Count -eq 0) {
     return
   }
-  for ($i = 0; $i -lt $ArgList.Length; $i++) {
-    $arg = $ArgList[$i]
+  for ($i = 0; $i -lt $items.Count; $i++) {
+    $arg = $items[$i]
     if ($null -eq $arg -or (Test-ControlChars $arg)) {
       Fail "$Label contains null or control characters."
     }
-    if ($arg -match '(?i)^[/\-](?:p|pass|password)(?:$|:)') {
-      Fail "$Label must not pass cleartext password flags ('$arg'). Use a hardware token, cert store, or cloud HSM."
+    if ($arg -match '(?i)^(?:/|--?)(?:p|pass|password|[^:=\s]*(?:password|secret|token)[^:=\s]*)(?:$|[:=])') {
+      Fail "$Label must not pass cleartext secret/password/token flags ('$arg'). Use a hardware token, cert store, or cloud HSM."
     }
-    if ($arg -match '(?i)^[/\-]t(?:$|:)') {
+    if ($arg -match '(?i)^(?:/|--?)t(?:$|[:=])') {
       Fail "$Label must not use legacy Authenticode SHA-1 timestamp flag '/t'. RFC 3161 '/tr <https-url> /td SHA256' is enforced."
     }
-    if ($arg -match '(?i)^[/\-](?:fd|td)(?:$|:)') {
-      Fail "$Label must not override enforced '/fd SHA256' or '/td SHA256' digest flags."
+    if ($arg -match '(?i)^(?:/|--?)(?:fd|td|[^:=\s]*(?:digest|hash|alg)[^:=\s]*)(?:$|[:=])') {
+      Fail "$Label must not override enforced '/fd SHA256' or '/td SHA256' digest/hash/algorithm flags."
     }
-    if ($arg -match '(?i)^http://') {
+    if ($ForSignTool -and $arg -match '(?i)^(?:/|--?)(?:tr|sha1|f|a|n|s|sm)(?:$|[:=])') {
+      Fail "$Label must not override enforced signtool cert-selection or timestamp flags ('$arg')."
+    }
+    if ($arg -match '(?i)http://') {
       Fail "$Label must not pass plain http:// URLs."
     }
-    if ($arg -match '(?i)^[/\-](?:fd|td|digest|timestamp-digest)[:=](?:sha-?1|md5)$') {
-      Fail "$Label attempts to use a weak hash algorithm (SHA-1/MD5)."
-    }
-    if ($arg -match '(?i)^(?:sha-?1|md5)$' -and $i -gt 0 -and $ArgList[$i - 1] -match '(?i)(?:digest|hash|alg|fd|td)') {
+    if ($arg -match '(?i)^(?:sha-?1|md5)$' -and $i -gt 0 -and $items[$i - 1] -match '(?i)(?:digest|hash|alg|fd|td)') {
       Fail "$Label attempts to specify a weak hash algorithm (SHA-1/MD5)."
     }
   }
@@ -397,9 +415,16 @@ function Resolve-CertStoreSha1Selector([string]$RequestedThumbprint, [bool]$Loca
 }
 
 function Assert-SignedPkcs7Digests([byte[]]$Pkcs7Bytes) {
-  Add-Type -AssemblyName System.Security
+  Add-Type -AssemblyName System.Security.Cryptography.Pkcs
+  if ($null -eq ('System.Formats.Asn1.AsnReader' -as [type])) {
+    Add-Type -AssemblyName System.Formats.Asn1
+  }
   $cms = [System.Security.Cryptography.Pkcs.SignedCms]::new()
-  $cms.Decode($Pkcs7Bytes)
+  try {
+    $cms.Decode($Pkcs7Bytes)
+  } catch {
+    Fail "Failed to decode PKCS#7 Authenticode block: $($_.Exception.Message)"
+  }
   if ($cms.SignerInfos.Count -lt 1) {
     Fail "PKCS#7 Authenticode block contains no SignerInfo entries."
   }
@@ -413,36 +438,83 @@ function Assert-SignedPkcs7Digests([byte[]]$Pkcs7Bytes) {
     Fail "Authenticode file digest algorithm is weak or unsupported: '$fileDigestAlg' (SHA-256+ required)."
   }
 
+  # Verify SpcIndirectDataContent (1.3.6.1.4.1.311.2.1.4) messageDigest.digestAlgorithm.algorithm
+  $spcContentType = $cms.ContentInfo.ContentType.Value
+  if ($spcContentType -ne "1.3.6.1.4.1.311.2.1.4") {
+    Fail "Unexpected Authenticode ContentInfo type '$spcContentType' (expected SpcIndirectDataContent 1.3.6.1.4.1.311.2.1.4)."
+  }
+  try {
+    $spcReader = [System.Formats.Asn1.AsnReader]::new($cms.ContentInfo.Content, [System.Formats.Asn1.AsnEncodingRules]::BER)
+    $spcSeq = $spcReader.ReadSequence()
+    $null = $spcSeq.ReadSequence() # SpcAttributeTypeAndOptionalValue data
+    $digestInfoSeq = $spcSeq.ReadSequence() # DigestInfo messageDigest
+    $digestAlgSeq = $digestInfoSeq.ReadSequence() # AlgorithmIdentifier digestAlgorithm
+    $spcDigestAlgOid = $digestAlgSeq.ReadObjectIdentifier()
+    $null = $digestInfoSeq.ReadOctetString() # digest
+    $digestInfoSeq.ThrowIfNotEmpty()
+    $spcSeq.ThrowIfNotEmpty()
+    $spcReader.ThrowIfNotEmpty()
+  } catch {
+    Fail "Failed to parse SpcIndirectDataContent ASN.1 messageDigest: $($_.Exception.Message)"
+  }
+  if (-not (Test-StrongAlgorithm $spcDigestAlgOid)) {
+    Fail "Authenticode SpcIndirectDataContent messageDigest algorithm is weak or unsupported: '$spcDigestAlgOid' (SHA-256+ required)."
+  }
+
+  # Require RFC 3161 timestamp token ONLY (no CounterSignerInfos fallback).
   $tsDigestAlg = $null
+  $tstImprintAlgOid = $null
   foreach ($attr in $si.UnsignedAttributes) {
     if (($attr.Oid.Value -eq "1.3.6.1.4.1.311.3.3.1" -or $attr.Oid.Value -eq "1.2.840.113549.1.9.16.2.14") -and $attr.Values.Count -gt 0) {
       $tsCms = [System.Security.Cryptography.Pkcs.SignedCms]::new()
-      $tsCms.Decode($attr.Values[0].RawData)
-      if ($tsCms.SignerInfos.Count -gt 0) {
-        $tsSi = $tsCms.SignerInfos[0]
-        $tsDigestAlg = if (-not [string]::IsNullOrWhiteSpace($tsSi.DigestAlgorithm.Value)) {
-          $tsSi.DigestAlgorithm.Value
-        } else {
-          $tsSi.DigestAlgorithm.FriendlyName
-        }
-        break
+      try {
+        $tsCms.Decode($attr.Values[0].RawData)
+      } catch {
+        Fail "Failed to decode RFC 3161 timestamp SignedCms token: $($_.Exception.Message)"
       }
-    }
-  }
-  if (-not $tsDigestAlg -and $si.CounterSignerInfos.Count -gt 0) {
-    $cs = $si.CounterSignerInfos[0]
-    $tsDigestAlg = if (-not [string]::IsNullOrWhiteSpace($cs.DigestAlgorithm.Value)) {
-      $cs.DigestAlgorithm.Value
-    } else {
-      $cs.DigestAlgorithm.FriendlyName
+      if ($tsCms.SignerInfos.Count -lt 1) {
+        Fail "RFC 3161 timestamp token contains no SignerInfo entries."
+      }
+      $tsSi = $tsCms.SignerInfos[0]
+      $tsDigestAlg = if (-not [string]::IsNullOrWhiteSpace($tsSi.DigestAlgorithm.Value)) {
+        $tsSi.DigestAlgorithm.Value
+      } else {
+        $tsSi.DigestAlgorithm.FriendlyName
+      }
+
+      # Verify TSTInfo (1.2.840.113549.1.9.16.1.4) messageImprint.hashAlgorithm.algorithm
+      $tstContentType = $tsCms.ContentInfo.ContentType.Value
+      if ($tstContentType -ne "1.2.840.113549.1.9.16.1.4") {
+        Fail "Unexpected RFC 3161 timestamp ContentInfo type '$tstContentType' (expected id-ct-TSTInfo 1.2.840.113549.1.9.16.1.4)."
+      }
+      try {
+        $tstReader = [System.Formats.Asn1.AsnReader]::new($tsCms.ContentInfo.Content, [System.Formats.Asn1.AsnEncodingRules]::BER)
+        $tstSeq = $tstReader.ReadSequence()
+        $null = $tstSeq.ReadInteger() # version
+        $null = $tstSeq.ReadObjectIdentifier() # policy
+        $imprintSeq = $tstSeq.ReadSequence() # MessageImprint messageImprint
+        $imprintAlgSeq = $imprintSeq.ReadSequence() # AlgorithmIdentifier hashAlgorithm
+        $tstImprintAlgOid = $imprintAlgSeq.ReadObjectIdentifier()
+        $null = $imprintSeq.ReadOctetString() # hashedMessage
+        $imprintSeq.ThrowIfNotEmpty()
+        $tstReader.ThrowIfNotEmpty()
+      } catch {
+        Fail "Failed to parse RFC 3161 TSTInfo ASN.1 messageImprint: $($_.Exception.Message)"
+      }
+      break
     }
   }
   if (-not (Test-StrongAlgorithm $tsDigestAlg)) {
-    Fail "Authenticode timestamp digest algorithm is missing, weak, or unsupported: '$tsDigestAlg' (RFC 3161 SHA-256+ required)."
+    Fail "Authenticode RFC 3161 timestamp digest algorithm is missing, weak, or unsupported: '$tsDigestAlg' (RFC 3161 SHA-256+ required)."
+  }
+  if (-not (Test-StrongAlgorithm $tstImprintAlgOid)) {
+    Fail "Authenticode RFC 3161 TSTInfo messageImprint hash algorithm is missing, weak, or unsupported: '$tstImprintAlgOid' (SHA-256+ required)."
   }
   return @{
     FileDigestAlgorithm = $fileDigestAlg
+    SpcMessageDigestAlgorithm = $spcDigestAlgOid
     TimestampDigestAlgorithm = $tsDigestAlg
+    TimestampImprintAlgorithm = $tstImprintAlgOid
   }
 }
 
@@ -488,6 +560,10 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedSignerSubject) -and (Test-Control
   Fail "-ExpectedSignerSubject must not contain control characters."
 }
 
+if ($OutDir -notmatch '^[A-Za-z]:\\') {
+  Fail "-OutDir must be an absolute local drive path: $OutDir"
+}
+Assert-PathChainNoReparse -TargetPath $OutDir -Label "-OutDir"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Assert-OutsideRepo -RepoRoot $RepoRoot -Candidate $OutDir -Label "-OutDir"
 
@@ -524,27 +600,36 @@ if (-not (Test-ConstantTimeHexEqual $actualUnsignedSha $expectedUnsigned)) {
 }
 
 # 3. Stage copy outside repository tree (never sign in place)
+Assert-PathChainNoReparse -TargetPath $OutDir -Label "-OutDir"
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 Assert-PathChainNoReparse -TargetPath $OutDir -Label "-OutDir"
 $signedPath = Join-Path ([System.IO.Path]::GetFullPath($OutDir)) $SignedAssetName
 $signedShaPath = "$signedPath.sha256"
 Assert-OutsideRepo -RepoRoot $RepoRoot -Candidate $signedPath -Label "signed output"
+Assert-OutsideRepo -RepoRoot $RepoRoot -Candidate $signedShaPath -Label "SHA-256 sidecar"
 if ([string]::Equals($resolvedInputExe, $signedPath, [System.StringComparison]::OrdinalIgnoreCase)) {
   Fail "Refusing to sign -InputExe in place; choose a separate -OutDir."
 }
 
+Assert-RegularFileTargetIfExists -TargetPath $signedPath -Label "signed output"
+Assert-RegularFileTargetIfExists -TargetPath $signedShaPath -Label "SHA-256 sidecar"
+
 $verified = $false
+$stagedCopyCreated = $false
+$selectedLeafSha256 = $null
 try {
   Copy-Item -LiteralPath $resolvedInputExe -Destination $signedPath -Force
+  $stagedCopyCreated = $true
   if ((Get-LowerSha256File $signedPath) -ne $actualUnsignedSha) {
     Fail "Staged copy SHA-256 mismatch prior to signing."
   }
 
   # 4. Perform off-CI Authenticode signing with zero string concatenation / Invoke-Expression
   if ($hasThumbprint) {
-    Assert-NoWeakOrSecretArgs -ArgList $AdditionalSignToolArgs -Label "-AdditionalSignToolArgs"
+    Assert-NoWeakOrSecretArgs -ArgList @($AdditionalSignToolArgs) -Label "-AdditionalSignToolArgs" -ForSignTool $true
     $signTool = Find-SignTool -ExplicitPath $SignToolPath
     $certSelection = Resolve-CertStoreSha1Selector -RequestedThumbprint $CertThumbprint -LocalMachine $UseLocalMachineStore.IsPresent
+    $selectedLeafSha256 = $certSelection.LeafSha256
     $signArgs = @(
       "sign",
       "/fd", "SHA256",
@@ -552,8 +637,12 @@ try {
       "/td", "SHA256",
       "/sha1", $certSelection.StoreSelector
     )
-    if ($null -ne $AdditionalSignToolArgs -and $AdditionalSignToolArgs.Length -gt 0) {
-      $signArgs += $AdditionalSignToolArgs
+    if ($UseLocalMachineStore.IsPresent) {
+      $signArgs += "/sm"
+    }
+    $extraSignArgs = @($AdditionalSignToolArgs)
+    if ($extraSignArgs.Count -gt 0) {
+      $signArgs += $extraSignArgs
     }
     $signArgs += $signedPath
 
@@ -570,14 +659,15 @@ try {
       Fail "External signing command not found: $ExternalSignCommand"
     }
     Assert-PathChainNoReparse -TargetPath $ExternalSignCommand -Label "-ExternalSignCommand"
-    Assert-NoWeakOrSecretArgs -ArgList $ExternalSignArgs -Label "-ExternalSignArgs"
+    $rawExternalArgs = @($ExternalSignArgs)
+    Assert-NoWeakOrSecretArgs -ArgList $rawExternalArgs -Label "-ExternalSignArgs" -ForSignTool $false
 
     $expandedArgs = @()
-    foreach ($arg in $ExternalSignArgs) {
+    foreach ($arg in $rawExternalArgs) {
       $expanded = $arg.Replace("{INPUT}", $resolvedInputExe).Replace("{OUTPUT}", $signedPath).Replace("{TIMESTAMP_URL}", $validatedTimestampUrl)
       $expandedArgs += $expanded
     }
-    if ($expandedArgs.Length -eq 0) {
+    if ($expandedArgs.Count -eq 0) {
       Fail "-ExternalSignArgs must be provided when using -ExternalSignCommand."
     }
 
@@ -633,6 +723,9 @@ try {
   }
 
   $leafSha256 = Get-CertSha256Hex $sig.SignerCertificate.RawData
+  if ($null -ne $selectedLeafSha256 -and -not (Test-ConstantTimeHexEqual $leafSha256 $selectedLeafSha256)) {
+    Fail "Signed binary leaf certificate SHA-256 thumbprint does not match the certificate selected for signing."
+  }
   if ($normalizedAllowlist.Count -gt 0) {
     $matched = $false
     foreach ($allowed in $normalizedAllowlist) {
@@ -661,6 +754,7 @@ try {
   $pkcs7Digests = Assert-SignedPkcs7Digests -Pkcs7Bytes $pkcs7Bytes
 
   # 6. Write sidecar SHA-256 digest file outside repo tree
+  Assert-RegularFileTargetIfExists -TargetPath $signedShaPath -Label "SHA-256 sidecar"
   [System.IO.File]::WriteAllText($signedShaPath, "$signedSha  $SignedAssetName`n", [System.Text.UTF8Encoding]::new($false))
   $verified = $true
 
@@ -671,7 +765,9 @@ try {
   Write-Host "  signerSubject:       $signerSubject"
   Write-Host "  leafThumbprintSha256: $leafSha256"
   Write-Host "  fileDigestAlg:       $($pkcs7Digests.FileDigestAlgorithm)"
+  Write-Host "  spcMessageDigestAlg: $($pkcs7Digests.SpcMessageDigestAlgorithm)"
   Write-Host "  timestampDigestAlg:  $($pkcs7Digests.TimestampDigestAlgorithm)"
+  Write-Host "  timestampImprintAlg: $($pkcs7Digests.TimestampImprintAlgorithm)"
   Write-Host "  sha256File:          $signedShaPath"
 
   $rendererPath = Join-Path $RepoRoot "scripts\render-helper-pins-snippet.mjs"
@@ -699,22 +795,22 @@ try {
     }
   } else {
     Write-Host ""
-    Write-Host "Next step (render HELPER_PINS snippet):"
-    Write-Host "  node scripts/render-helper-pins-snippet.mjs \"
-    Write-Host "    --version `"$Version`" \"
-    Write-Host "    --base-url `"$effectiveBaseUrl`" \"
-    Write-Host "    --win32-x64-signed `"$signedPath`" \"
-    Write-Host "    --win32-x64-unsigned-sha256 `"$actualUnsignedSha`" \"
-    Write-Host "    --win-signer-subject `"$signerSubject`" \"
-    Write-Host "    --win-signer-thumbprint `"$leafSha256`" \"
+    Write-Host "Next step (render HELPER_PINS snippet in PowerShell):"
+    Write-Host "  node scripts/render-helper-pins-snippet.mjs ``"
+    Write-Host "    --version $(Format-PsSingleQuoted $Version) ``"
+    Write-Host "    --base-url $(Format-PsSingleQuoted $effectiveBaseUrl) ``"
+    Write-Host "    --win32-x64-signed $(Format-PsSingleQuoted $signedPath) ``"
+    Write-Host "    --win32-x64-unsigned-sha256 $(Format-PsSingleQuoted $actualUnsignedSha) ``"
+    Write-Host "    --win-signer-subject $(Format-PsSingleQuoted $signerSubject) ``"
+    Write-Host "    --win-signer-thumbprint $(Format-PsSingleQuoted $leafSha256) ``"
     Write-Host "    --win-require-timestamp true"
   }
 } finally {
-  if (-not $verified) {
-    if (Test-Path -LiteralPath $signedPath) {
+  if (-not $verified -and $stagedCopyCreated) {
+    if (Test-Path -LiteralPath $signedPath -PathType Leaf) {
       Remove-Item -LiteralPath $signedPath -Force -ErrorAction SilentlyContinue
     }
-    if (Test-Path -LiteralPath $signedShaPath) {
+    if (Test-Path -LiteralPath $signedShaPath -PathType Leaf) {
       Remove-Item -LiteralPath $signedShaPath -Force -ErrorAction SilentlyContinue
     }
   }

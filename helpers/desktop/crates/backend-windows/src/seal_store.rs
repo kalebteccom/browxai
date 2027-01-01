@@ -2944,7 +2944,8 @@ pub mod win32_seal {
         }
     }
 
-    /// Wrap `plaintext` using the TPM-backed RSA-2048 OAEP-SHA256 key `<base>.wrap`.
+    /// Wrap `plaintext` using the TPM-backed RSA-3072 OAEP-SHA256 key `<base>.wrap`
+    /// (falling back to RSA-2048 on older TPM 2.0 hardware that rejects 3072-bit creation).
     pub fn cng_ksp_wrap_key(base_name: &str, plaintext: &[u8]) -> Result<Vec<u8>, SealStoreError> {
         let prov = open_tpm_provider()?;
         let wrap_name = cng_wrap_key_name(base_name);
@@ -2991,7 +2992,8 @@ pub mod win32_seal {
         Ok(out)
     }
 
-    /// Unwrap `ciphertext` using the TPM-backed RSA-2048 OAEP-SHA256 key `<base>.wrap`.
+    /// Unwrap `ciphertext` using the TPM-backed RSA-3072 (or legacy RSA-2048) OAEP-SHA256
+    /// key `<base>.wrap`.
     pub fn cng_ksp_unwrap_key(
         base_name: &str,
         ciphertext: &[u8],
