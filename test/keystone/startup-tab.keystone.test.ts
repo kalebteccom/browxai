@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { createServer } from "../../src/server.js";
 import { startFixture, type Fixture } from "./fixture.js";
 import { engineGate, gatedDescribe } from "./keystone-gate.js";
+import { useMemoryTmp } from "./support/memory-tmp.js";
 
 const KEYSTONE_TIMEOUT = 180_000;
 const SESSIONS_PER_MODE = 8;
@@ -63,6 +64,12 @@ function isolatedEnv(): { restore: () => void } {
     },
   };
 }
+
+let restoreTmp: () => void = () => undefined;
+beforeAll(() => {
+  restoreTmp = useMemoryTmp();
+});
+afterAll(() => restoreTmp());
 
 async function runFreshSession(
   server: Server,
