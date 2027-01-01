@@ -28,7 +28,7 @@ import {
   resolveDeclaredPlugin,
   type ResolveResult,
 } from "./resolver.js";
-import { pinRefusal } from "./content-pin.js";
+import { inspectPin, renewPins, type PinRenewal } from "./content-pin.js";
 import { inspectLock } from "./lock-store.js";
 import { buildDepGraph, DepGraphCycleError, type DepGraphResult } from "./depgraph.js";
 import type { RuntimeStartOptions } from "./host-hooks.js";
@@ -134,6 +134,7 @@ export function validatePlugins(opts: RuntimeStartOptions): ValidatedPlan {
   // load-error record we'll surface at the end.
   const validResolved = new Map<string, ResolvedManifest>();
   const lockState = inspectLock(paths);
+  const renewals: PinRenewal[] = [];
   const unpinned: string[] = [];
 
   for (const [name, res] of resolved) {
@@ -187,7 +188,8 @@ export function validatePlugins(opts: RuntimeStartOptions): ValidatedPlan {
       });
       continue;
     }
-    const refusal = pinRefusal(lockState, name, res.manifest.path);
+    const { refusal, renewal } = inspectPin(lockState, name, res.manifest.path);
+    if (renewal) renewals.push(renewal);
     if (refusal) {
       earlyDisabled.push({
         manifest: res.manifest,
@@ -203,6 +205,7 @@ export function validatePlugins(opts: RuntimeStartOptions): ValidatedPlan {
     if (!Object.hasOwn(lockState.lock.entries, name)) unpinned.push(name);
     validResolved.set(name, res.manifest);
   }
+  renewPins(paths, renewals);
   if (unpinned.length > 0) {
     log.warn(
       `plugin runtime: no pin in plugins-lock.json for ${unpinned.join(", ")}, so the installed contents were not checked. ` +

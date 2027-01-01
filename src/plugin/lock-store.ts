@@ -34,15 +34,21 @@ export interface LockEntry {
   readonly version: string;
   /** Where the package was installed from (`npm`, `file:./path`, etc.). */
   readonly source: string;
-  /** sha256 over the package's package.json + main entry — the
-   *  reproducibility pin. Mismatch on next install means the underlying
-   *  package contents changed. */
+  /** sha256 over the installed package, the reproducibility pin. Mismatch on
+   *  next install means the underlying package contents changed. */
   readonly contentSha256: string;
+  /** Which algorithm wrote `contentSha256`. Absent in a lock an older browxai
+   *  wrote, which used the first one (`legacy-pin.ts`). */
+  readonly pinVersion?: number;
   /** The registry integrity hash (`sha512-…`) the package manager recorded
    *  for this name and version. Absent for anything not fetched from the
    *  registry under its own name. The `kalebtec` trust tier requires it. */
   readonly integrity?: string;
 }
+
+/** The algorithm `sha256OfPackage` implements. A change to what it hashes takes a
+ *  new number, and `content-pin.ts` has to keep checking the previous one. */
+export const PIN_VERSION = 2;
 
 export interface LockFile {
   /** Version of the lock format itself. Bumped on incompatible change. */

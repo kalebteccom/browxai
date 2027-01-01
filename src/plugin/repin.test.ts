@@ -7,7 +7,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runPlugin } from "./cli.js";
-import { sha256OfPackage, type LockFile } from "./lock-store.js";
+import { legacySha256OfPackage } from "./legacy-pin.js";
+import { PIN_VERSION, sha256OfPackage, type LockFile } from "./lock-store.js";
 
 vi.mock("./pm-runner.js", async (original) => ({
   ...(await original<typeof import("./pm-runner.js")>()),
@@ -117,6 +118,58 @@ describe("re-pinning a changed plugin", () => {
     expect(await runPlugin(["sync"])).toBe(0);
     expect(pin()).toBe(old);
     expect(stderr).not.toContain(old);
+  });
+});
+
+describe("a pin in the older format", () => {
+  const INTEGRITY = "sha512-QUJDREVGR0g=";
+  const entry = () =>
+    (JSON.parse(readFileSync(join(root, "plugins-lock.json"), "utf8")) as LockFile).entries[NAME];
+
+  function installedBefore(integrity?: string): void {
+    installed(NAME);
+    const contentSha256 = legacySha256OfPackage(pkgRoot);
+    writeFileSync(
+      join(root, "plugins-lock.json"),
+      JSON.stringify({
+        lockfileVersion: 1,
+        entries: {
+          [NAME]: {
+            name: NAME,
+            version: "1.0.0",
+            source: NAME,
+            contentSha256,
+            ...(integrity ? { integrity } : {}),
+          },
+        },
+      }),
+    );
+  }
+
+  it.each([[INTEGRITY], [undefined]])(
+    "sync rewrites it without the flag and keeps the integrity (%s)",
+    async (integrity) => {
+      installedBefore(integrity);
+      expect(await runPlugin(["sync"])).toBe(0);
+      expect(entry()?.contentSha256).toBe(sha256OfPackage(pkgRoot));
+      expect(entry()?.pinVersion).toBe(PIN_VERSION);
+      expect(entry()?.integrity).toBe(integrity);
+    },
+  );
+
+  it("install from another spec of the same version records the new source", async () => {
+    installedBefore(INTEGRITY);
+    expect(await runPlugin(["install", `${NAME}@1.0.0`])).toBe(0);
+    expect(entry()?.source).toBe(`${NAME}@1.0.0`);
+    expect(entry()?.pinVersion).toBe(PIN_VERSION);
+  });
+
+  it("sync keeps it and exits 1 when the files changed", async () => {
+    installedBefore(INTEGRITY);
+    const before = entry();
+    writePackage("1.0.0", "export function register(){ /* edited */ }");
+    expect(await runPlugin(["sync"])).toBe(1);
+    expect(entry()).toEqual(before);
   });
 });
 

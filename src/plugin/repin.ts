@@ -7,8 +7,8 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isValidNpmPackageName } from "../util/npm-package-name.js";
 import { isSameOrWithinPath } from "../util/win32-fs.js";
-import { isFileInstall } from "./content-pin.js";
-import { type LockEntry, type LockFile, sha256OfPackage } from "./lock-store.js";
+import { checkPin, isFileInstall } from "./content-pin.js";
+import { type LockEntry, type LockFile, PIN_VERSION, sha256OfPackage } from "./lock-store.js";
 import type { PackageManager } from "./package-manager.js";
 import { packagePathProblem } from "./package-paths.js";
 import { readRegistryIntegrity } from "./registry-integrity.js";
@@ -50,6 +50,7 @@ function pinEntry(
       version,
       source,
       contentSha256,
+      pinVersion: PIN_VERSION,
       ...(integrity ? { integrity } : {}),
     };
   } catch {
@@ -82,6 +83,20 @@ export function repin(
   });
   if (!entry) return { entry: null, held: false };
   const prev = Object.hasOwn(lock.entries, name) ? lock.entries[name] : undefined;
+  const renewed = prev && checkPin(prev, join(paths.nodeModulesDir, name)).renewed;
+  if (prev && renewed !== undefined) {
+    // Same contents under the older algorithm. For the same source only the hash is
+    // replaced, so the recorded integrity, or its absence, carries over.
+    const next =
+      prev.source === entry.source
+        ? { ...prev, contentSha256: renewed, pinVersion: PIN_VERSION }
+        : entry;
+    lock.entries[name] = next;
+    process.stderr.write(
+      `browxai plugin: ${name} matches its older pin, which was rewritten in the current format\n`,
+    );
+    return { entry: next, held: false };
+  }
   if (prev && prev.contentSha256 !== entry.contentSha256) {
     const hashes =
       `  pinned:  ${prev.version} ${prev.contentSha256}\n` +

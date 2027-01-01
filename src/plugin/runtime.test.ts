@@ -3,10 +3,11 @@
 // with miniature plugin packages. No browser, no MCP transport.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sha256OfPackage } from "./lock-store.js";
+import { legacySha256OfPackage } from "./legacy-pin.js";
+import { PIN_VERSION, sha256OfPackage, type LockFile } from "./lock-store.js";
 import { startPluginRuntime, PLUGIN_CALL_GRAPH_VIOLATION } from "./runtime.js";
 import type { PluginInputSchema, PluginToolHandler } from "./types.js";
 
@@ -700,6 +701,36 @@ describe("startPluginRuntime — content pin", () => {
     expect(r.plugins[0]?.statusReason).toContain(pinned);
     expect(r.plugins[0]?.statusReason).toContain(sha256OfPackage(pkgDir()));
     expect(r.plugins[0]?.statusReason).toContain("browxai plugin sync --accept-changed");
+    expect(tamperedRan()).toBe(false);
+  });
+
+  it("loads a plugin that matches a pin in the older format, and rewrites the pin", async () => {
+    installPinned("plugin-a");
+    const lockPath = join(workspaceRoot, "plugins-lock.json");
+    const readEntry = () =>
+      (JSON.parse(readFileSync(lockPath, "utf8")) as LockFile).entries["plugin-a"]!;
+    const older = {
+      ...readEntry(),
+      contentSha256: legacySha256OfPackage(pkgDir()),
+      integrity: "sha512-QUJDREVGR0g=",
+    };
+    const writeOlder = () =>
+      writeFileSync(
+        lockPath,
+        JSON.stringify({ lockfileVersion: 1, entries: { "plugin-a": older } }),
+      );
+    writeOlder();
+    expect((await start()).plugins[0]?.status).toBe("loaded");
+    expect(readEntry()).toEqual({
+      ...older,
+      contentSha256: sha256OfPackage(pkgDir()),
+      pinVersion: PIN_VERSION,
+    });
+
+    writeOlder();
+    tamper();
+    expect((await start()).plugins[0]?.status).toBe("load-error");
+    expect(readEntry()).toEqual(older);
     expect(tamperedRan()).toBe(false);
   });
 
