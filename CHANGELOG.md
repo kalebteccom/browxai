@@ -15,6 +15,7 @@ surface" covers.
 ### Changed
 
 - The pin in `plugins-lock.json` covers every file of the installed plugin and records its format in `pinVersion`. A pin from an older browxai is checked the way it was written. When it matches, the next server start or `browxai plugin sync` rewrites it and keeps the plugin's source, integrity and trust tier, with nothing to accept. After a downgrade, the older browxai reads the new pin as a mismatch and needs `browxai plugin sync --accept-changed`.
+- A plugin whose changed contents were accepted with `--accept-changed` has no registry integrity and no `kalebtec` tier. Remove it and install it again to get both back.
 - An Electron app that replaced its user agent attaches as `engine: "electron"` when the call names that engine and the operator set `BROWX_ATTACH_CLAIM_EXISTING=1`. Without the setting, the session attaches as `chromium` and opens its own tab.
 - `macos-app`: a chord whose character the current keyboard layout can't give without an added modifier refuses with `desktop-key-invalid`. On a French layout that can include `Meta+1`.
 - The points that `double_click` and `drag` return on a desktop engine are in the unit and origin of `coords`: relative to the window, and pixels of its full-resolution screenshot on `macos-app`. They were screen positions.

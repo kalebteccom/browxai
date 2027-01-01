@@ -1515,13 +1515,18 @@ and what the operator is told. They do not contain a plugin that runs.
   and the lock passes. The hash leaves out the plugin's dependencies, and a plugin
   with no lock entry loads unchecked, with a warning. The older hash also left out
   any module `files` does not name, so the first check after an upgrade cannot see
-  a change to one, and the new pin records it as found. A lock file that exists and
-  cannot be read as version 1 stops every plugin from loading. Pinned by
+  a change to one, and the new pin records it as found. That pin keeps the recorded
+  integrity, so a first-party plugin with such a change also keeps its `kalebtec`
+  tier. Removing the plugin and installing it again replaces its files with the
+  registry's. Accepting changed contents with `--accept-changed` drops the integrity,
+  and a later `sync`, `upgrade` or `install` of the same contents does not bring it
+  back. A lock file that exists and cannot be read as version 1 stops every plugin
+  from loading. Pinned by
   `src/plugin/runtime.test.ts`, `src/plugin/content-pin.test.ts` and
   `src/plugin/repin.test.ts`.
 - **A half-registered plugin is taken back.** When registering one of a plugin's
-  tools fails, the tools registered before it are removed from the MCP server and
-  from the dispatch table. Pinned by `src/plugin/runtime.test.ts` and
+  tools fails, the tools registered before it are removed from the MCP server, the
+  dispatch table and the tool listing. Pinned by `src/plugin/runtime.test.ts` and
   `src/tools/plugin-runtime-gate.test.ts`.
 
 ### Linux and server installer (`scripts/install.sh`)
