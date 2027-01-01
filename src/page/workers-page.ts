@@ -226,19 +226,20 @@ declare global {
 // `page.evaluate` bridges for the `ww-*` worker family.
 
 export class WorkersPageChannel {
-  /** True once the page-side wrapper has been installed. */
-  private installed = false;
+  /** Where the page-side wrapper has been installed: a context, or one tab. */
+  private installed = new WeakSet<object>();
 
   /** Install the page-side `Worker` wrapper. Idempotent. Called eagerly at
    *  session creation (under capability `read`) so workers opened by the
    *  initial document are seen — same posture as `WsInteractiveRegistry`. */
-  async installPageWrapper(page: Page): Promise<void> {
-    if (this.installed) return;
-    this.installed = true;
-    await page.context().addInitScript({ content: WORKERS_PAGE_SCRIPT });
+  async installPageWrapper(page: Page, tabOnly = false): Promise<void> {
+    const target = tabOnly ? page : page.context();
+    if (this.installed.has(target)) return;
+    this.installed.add(target);
+    await target.addInitScript({ content: WORKERS_PAGE_SCRIPT });
     // re-inject for the current document — addInitScript only fires on
     // future navigations.
-    for (const p of page.context().pages()) {
+    for (const p of tabOnly ? [page] : page.context().pages()) {
       await boundPageCall(p.evaluate(WORKERS_PAGE_SCRIPT), "workers-page-inject", () => {
         log.warn("workers: timed out injecting init script into existing page; skipping");
       });

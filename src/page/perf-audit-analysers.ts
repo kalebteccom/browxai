@@ -12,6 +12,7 @@
 // (architecture-principles §2) — genuinely exemplary.
 
 import type { TraceEvent } from "./perf.js";
+import { redactUrlForLog } from "../util/url-sanitizer.js";
 import type {
   AuditCategoryAnalyser,
   AuditContext,
@@ -19,6 +20,11 @@ import type {
   AuditRemediation,
   CategoryResult,
 } from "./perf-audit-types.js";
+
+/** A page URL as a report shows it: no userinfo, query or fragment values. */
+function shownUrl(url: string): string {
+  return redactUrlForLog(url, { preserveAssetFilename: true });
+}
 
 /** The audit category registry — the ONE place a category is declared. Each
  *  key is a category name; each value is its analyser. `as const satisfies`
@@ -69,7 +75,7 @@ function renderBlocker(
   if (!url) return null;
   const isBlocker =
     blocking === "blocking" || blocking === "in_body_parser_blocking" || priority === "VeryHigh";
-  return isBlocker ? { url, priority: priority || blocking } : null;
+  return isBlocker ? { url: shownUrl(url), priority: priority || blocking } : null;
 }
 
 export function analyseRenderBlocking(ctx: AuditContext): CategoryResult {
@@ -167,13 +173,14 @@ function pushOversizeImage(
 ): void {
   if (acc.seen.has(url)) return;
   acc.seen.add(url);
+  const shown = shownUrl(url);
   acc.issues.push({
     category: "oversize-images",
     severity: bytes > 2_000_000 ? "high" : "medium",
-    title: `Oversize image: ${url} (${Math.round(bytes / 1024)}KB)`,
-    details: { url, bytes, ...extraDetails },
+    title: `Oversize image: ${shown} (${Math.round(bytes / 1024)}KB)`,
+    details: { url: shown, bytes, ...extraDetails },
   });
-  acc.remediations.push({ category: "oversize-images", action, target: url });
+  acc.remediations.push({ category: "oversize-images", action, target: shown });
 }
 
 /** oversize-images — images > 500KB. */
@@ -346,17 +353,18 @@ export function analyseCacheOpportunities(ctx: AuditContext): CategoryResult {
     if (r.cacheControl && /max-age=\d+/i.test(r.cacheControl)) continue;
     if (seen.has(r.url)) continue;
     seen.add(r.url);
+    const url = shownUrl(r.url);
     issues.push({
       category: "cache-opportunities",
       severity: "medium",
-      title: `Missing/short Cache-Control on static asset: ${r.url}`,
-      details: { url: r.url, cacheControl: r.cacheControl ?? null },
+      title: `Missing/short Cache-Control on static asset: ${url}`,
+      details: { url, cacheControl: r.cacheControl ?? null },
     });
     remediations.push({
       category: "cache-opportunities",
       action:
         "Add Cache-Control: public, max-age=31536000, immutable on content-hashed static assets.",
-      target: r.url,
+      target: url,
     });
   }
   return { issues, remediations };
@@ -381,7 +389,7 @@ export function analyseFontLoading(ctx: AuditContext): CategoryResult {
     if (!["woff", "woff2", "ttf", "otf"].includes(ext)) continue;
     const ts = typeof e.ts === "number" ? e.ts / 1000 : 0;
     const offset = ts - docStartMs;
-    if (offset > 200) fontLoads.push({ url, offsetMs: offset });
+    if (offset > 200) fontLoads.push({ url: shownUrl(url), offsetMs: offset });
   }
   const issues: AuditIssue[] = fontLoads.map((f) => ({
     category: "font-loading" as const,

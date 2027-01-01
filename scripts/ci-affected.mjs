@@ -403,7 +403,9 @@ export function changedFilesFromGit(opts = {}) {
     }
   }
 
-  const diff = runGit(["diff", "--no-renames", "--name-only", `${baseRef}...HEAD`], cwd);
+  // --no-renames lists a moved file under its old path too, so a page moved out of website/ still
+  // sets the website-layout bucket.
+  const diff = runGit(["diff", "--name-only", "--no-renames", `${baseRef}...HEAD`], cwd);
   if (!diff.ok) {
     return { ok: false, reason: `git diff --name-only ${baseRef}...HEAD failed` };
   }

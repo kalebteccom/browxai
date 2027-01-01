@@ -122,6 +122,13 @@ function wdaUrl(env: NodeJS.ProcessEnv): string {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new IosDeviceError("ios-device-wda-url", `BROWX_IOS_WDA_URL is not http. ${fix}`);
   }
+  // `fetch` takes no URL with credentials, and its error would repeat them.
+  if (url.username !== "" || url.password !== "") {
+    throw new IosDeviceError(
+      "ios-device-wda-url",
+      `BROWX_IOS_WDA_URL must not carry a user name or password. ${fix}`,
+    );
+  }
   if (isLoopback(url.hostname)) {
     throw new IosDeviceError(
       "ios-device-wda-url",

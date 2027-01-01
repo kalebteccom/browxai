@@ -84,6 +84,25 @@ function dispatchSwMessage(data: string): boolean {
   return true;
 }
 
+/** `scheme://host` of a URL, or null when it names no host (`about:blank`,
+ *  `data:`, an unparseable string). Unlike `URL.origin` it also tells apart the
+ *  app and extension schemes a service worker can run under. */
+export function originKey(url: string): string | null {
+  try {
+    const u = new URL(url);
+    return u.host ? `${u.protocol}//${u.host}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when there is no tab scope, or `url` is on one of its origins. */
+function inScope(url: string, origins?: ReadonlySet<string>): boolean {
+  if (!origins) return true;
+  const key = originKey(url);
+  return key !== null && origins.has(key);
+}
+
 export class WorkersSwChannel {
   /** SW attachments keyed by CDP sessionId. */
   swAttached = new Map<string, SwAttachment>();
@@ -301,11 +320,12 @@ export class WorkersSwChannel {
   private liveWorkers(
     context: BrowserContext,
     policy?: OriginPolicy,
+    origins?: ReadonlySet<string>,
   ): Array<{ id: string; url: string; worker: Worker }> {
     const byId = new Map<string, { id: string; url: string; worker: Worker }>();
     for (const worker of context.serviceWorkers()) {
       const url = worker.url();
-      if (policy && !isOriginAllowed(url, policy)) continue;
+      if (!inScope(url, origins) || (policy && !isOriginAllowed(url, policy))) continue;
       const id = this.idForUrl(url);
       if (!id) continue;
       this.seenLive.add(id);
@@ -321,8 +341,12 @@ export class WorkersSwChannel {
    *  away, so a stopped SW is no longer live, but a message it posted still
    *  carries its id. An id minted only from the page's message ring is not
    *  listed, because the page can name any URL it likes. */
-  list(context: BrowserContext, policy?: OriginPolicy): WorkerListing[] {
-    const live = this.liveWorkers(context, policy);
+  list(
+    context: BrowserContext,
+    policy?: OriginPolicy,
+    origins?: ReadonlySet<string>,
+  ): WorkerListing[] {
+    const live = this.liveWorkers(context, policy, origins);
     const liveIds = new Set(live.map((w) => w.id));
     const out: WorkerListing[] = live.map(({ id, url }) => ({
       workerId: id,
@@ -332,7 +356,7 @@ export class WorkersSwChannel {
     }));
     for (const [url, id] of this.swIdByUrl) {
       if (liveIds.has(id) || !this.seenLive.has(id)) continue;
-      if (policy && !isOriginAllowed(url, policy)) continue;
+      if (!inScope(url, origins) || (policy && !isOriginAllowed(url, policy))) continue;
       out.push({ workerId: id, type: "service", url, state: "stopped" });
     }
     return out;
@@ -343,8 +367,9 @@ export class WorkersSwChannel {
     context: BrowserContext,
     args: { workerId: string; message: string },
     policy?: OriginPolicy,
+    origins?: ReadonlySet<string>,
   ): Promise<{ ok: boolean; workerId: string; error?: string }> {
-    const hit = this.liveWorkers(context).find((w) => w.id === args.workerId);
+    const hit = this.liveWorkers(context, undefined, origins).find((w) => w.id === args.workerId);
     if (!hit)
       return {
         ok: false,

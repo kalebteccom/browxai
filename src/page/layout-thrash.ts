@@ -17,7 +17,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { PerfTracingState, type TraceEvent } from "./perf.js";
 import { captureBytesInFlight, type CaptureBytesInFlight } from "../util/capture-limits.js";
 import { ensurePrivateParent, writePrivateFile } from "../util/private-write.js";
-import { redactKnownSecrets } from "../util/secret-patterns.js";
+import { mayContainBuiltinSecretInJson, redactKnownSecrets } from "../util/secret-patterns.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { assertWritableWorkspacePath } from "../util/workspace.js";
 
@@ -59,17 +59,11 @@ export interface LayoutThrashOptions {
 const DEFAULT_DURATION_MS = 5_000;
 const MAX_DURATION_MS = 30_000;
 const MAX_ORIGINS = 50;
-// Narrow `sk-` to avoid matching common trace words (`task-`, `mask-`, `disk-`,
-// `desk-`); no lookbehind so JSON-escaped prefixes like `foo\nsk-ant-...` match.
-// `sk-proj-` is covered by the `sk-[A-Za-z0-9_-]{32}` branch.
-const BUILTIN_TOKEN_PREFIX_RE =
-  /cf[ua]t_|sk-(?:ant-[A-Za-z0-9_-]{20}|[A-Za-z0-9_-]{32})|github_pat_|gh[pousr]_|xox[abprs]-|AKIA/;
-
 /** Redact built-in high-confidence token patterns inside decoded JSON strings
  *  and object keys (using `Object.fromEntries` so `__proto__` stays an own data
  *  property). Fast-paths unchanged JSON without parsing. */
 function redactTraceJson(json: string): string {
-  if (!BUILTIN_TOKEN_PREFIX_RE.test(json)) return json;
+  if (!mayContainBuiltinSecretInJson(json)) return json;
   let changed = false;
   const parsed: unknown = JSON.parse(json, (_key, v: unknown) => {
     if (typeof v === "string") {

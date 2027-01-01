@@ -17,6 +17,7 @@ import type { SafariSessionHandle } from "../engine/index.js";
 import { MAX_SIZE_CAP_BYTES } from "./log.js";
 import { readArtifact, zipRead } from "./artifact.js";
 import { SecretRegistry } from "../util/secrets.js";
+import { redactedMarker, type Redactor } from "./redact.js";
 import type { Workspace } from "../util/workspace.js";
 import type { SessionEntry } from "../session/registry.js";
 
@@ -445,6 +446,20 @@ describe("ReplaySession", () => {
           (e.payload as { url?: string }).url === "https://safari.example/page",
       ),
     ).toBe(true);
+  });
+
+  it("adds caller header names to the default dropped headers", async () => {
+    const s = new ReplaySession(stubEntry());
+    await s.start({ tier: "actions", redaction: { headers: ["x-api-key"] } }, ws.workspace);
+    try {
+      const { redactor } = s as unknown as { redactor: Redactor };
+      expect(redactor.headers({ "X-API-Key": "k", authorization: "Bearer abc" })).toEqual({
+        "X-API-Key": redactedMarker("header"),
+        authorization: redactedMarker("header"),
+      });
+    } finally {
+      await s.abort();
+    }
   });
 
   it("sanitizes sessionId in defaultPath against separators, traversal, and Windows chars", () => {

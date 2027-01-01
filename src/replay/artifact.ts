@@ -53,14 +53,35 @@ export class AssetStore {
   private readonly blobs = new Map<string, Buffer>();
   private addCount = 0;
   private rawBytes = 0;
+  private heldBytes = 0;
+  private readonly refused = new Set<string>();
+
+  /** No archive holds more than `archiveBytes`, so bytes past that are not kept. */
+  constructor(private readonly maxBytes = ARTIFACT_LIMITS.archiveBytes) {}
 
   add(data: Uint8Array | string): string {
     const view = typeof data === "string" ? Buffer.from(data, "utf8") : data;
     const digest = sha256(view);
     this.addCount++;
     this.rawBytes += view.byteLength;
-    if (!this.blobs.has(digest)) this.blobs.set(digest, Buffer.from(view));
+    if (this.blobs.has(digest)) return digest;
+    if (this.heldBytes + view.byteLength > this.maxBytes) {
+      this.refused.add(digest);
+    } else {
+      this.blobs.set(digest, Buffer.from(view));
+      this.heldBytes += view.byteLength;
+    }
     return digest;
+  }
+
+  /** Distinct assets that did not fit and were not kept. */
+  get overLimit(): number {
+    return this.refused.size;
+  }
+
+  /** Count what `from` could not keep, for a store rebuilt from it. */
+  carryOverLimit(from: AssetStore): void {
+    for (const digest of from.refused) this.refused.add(digest);
   }
 
   get(digest: string): Buffer | undefined {
@@ -82,9 +103,7 @@ export class AssetStore {
   }
 
   get storedBytes(): number {
-    let total = 0;
-    for (const blob of this.blobs.values()) total += blob.byteLength;
-    return total;
+    return this.heldBytes;
   }
 
   get savedBytes(): number {
@@ -198,7 +217,7 @@ function fittingEntries(
   usedBytes: number,
 ): { entries: ZipEntry[]; dropped: NonNullable<ReplayManifest["dropped"]> } {
   const entries: ZipEntry[] = [];
-  const dropped = { assets: 0, screenshots: 0, video: 0 };
+  const dropped = { assets: input.assets?.overLimit ?? 0, screenshots: 0, video: 0 };
   let total = usedBytes;
   const add = (kind: keyof typeof dropped, name: string, data: Uint8Array): void => {
     const fits =

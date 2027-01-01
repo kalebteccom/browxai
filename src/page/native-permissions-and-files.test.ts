@@ -40,6 +40,7 @@ import {
   buildIosDeviceRefusedPermissionSource,
   buildIosSimulatorPermissionSource,
 } from "../session/native-permissions-wiring.js";
+import { NativeDeviceError } from "../engine/adapters/android-app/device-error.js";
 import { handleNativeGrantPermissions } from "../tools/native-file-tools.js";
 import type { SessionEntry } from "../session/registry.js";
 import {
@@ -190,6 +191,24 @@ describe("native runtime permissions policy and platform mappings", () => {
       "com.acme.ios",
       "data",
     ]);
+  });
+
+  it("grants what it can of a group and fails only when nothing applies", async () => {
+    const declared = "android.permission.ACCESS_COARSE_LOCATION";
+    const handle = makeHandle();
+    const src = buildAndroidPermissionSource(handle, {
+      setRuntimePermission: async (_action, _appId, perm) => {
+        if (perm !== declared) throw new NativeDeviceError("adb-failed", "has not requested");
+      },
+    });
+
+    const res = await src.apply({ action: "grant", permissions: ["geolocation"] });
+    expect(res.applied).toEqual([declared]);
+    expect(res.notApplied).toEqual(["android.permission.ACCESS_FINE_LOCATION"]);
+    expect((await src.apply({ action: "reset", permissions: [] })).applied).toEqual([declared]);
+    await expect(src.apply({ action: "grant", permissions: ["camera"] })).rejects.toThrow(
+      /has not requested/,
+    );
   });
 
   it("tracks granted Android emulator permissions for reset and refuses physical phones", async () => {

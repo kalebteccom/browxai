@@ -1017,51 +1017,88 @@ public sealed class HostCoordinator : IAsyncDisposable, IDisposable
             return;
         }
         var cts = new CancellationTokenSource();
-        _activeFactsCts = cts;
-        ObserveTask(ResolveFactsAndApplyAsync(requestId, appIdentity, cts));
+        var token = cts.Token;
+        var prior = Interlocked.Exchange(ref _activeFactsCts, cts);
+        if (prior is not null)
+        {
+            try
+            {
+                prior.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Ignore race with ReleaseFactsCts disposing prior.
+            }
+        }
+        ObserveTask(ResolveFactsAndApplyAsync(requestId, appIdentity, cts, token));
     }
 
-    private async Task ResolveFactsAndApplyAsync(string requestId, string appIdentity, CancellationTokenSource cts)
+    private async Task ResolveFactsAndApplyAsync(
+        string requestId,
+        string appIdentity,
+        CancellationTokenSource cts,
+        CancellationToken token)
     {
-        if (_promptFlow is null)
+        var queued = false;
+        try
         {
-            return;
-        }
-        var effects = await PromptFactsResolutionCoordinator.ResolveWithTimeoutAsync(
-            _promptFlow,
-            requestId,
-            appIdentity,
-            DesktopAppFactsResolver.ResolveAsync,
-            PromptFactsResolutionCoordinator.DefaultFactsTimeout,
-            cts.Token,
-            dispatchFlowTransition: InvokeOnUiAsync).ConfigureAwait(false);
-        if (cts.IsCancellationRequested || effects.Count == 0)
-        {
-            return;
-        }
-        EnqueueUi(() =>
-        {
-            if (!cts.IsCancellationRequested)
+            if (_promptFlow is null)
             {
-                ApplyPromptEffects(effects);
+                return;
             }
-        });
+            var effects = await PromptFactsResolutionCoordinator.ResolveWithTimeoutAsync(
+                _promptFlow,
+                requestId,
+                appIdentity,
+                DesktopAppFactsResolver.ResolveAsync,
+                PromptFactsResolutionCoordinator.DefaultFactsTimeout,
+                token,
+                dispatchFlowTransition: InvokeOnUiAsync).ConfigureAwait(false);
+            if (token.IsCancellationRequested || effects.Count == 0)
+            {
+                return;
+            }
+            // The callback owns cts from here, so a cancel that arrives before it runs still reaches the token.
+            queued = true;
+            EnqueueUi(() =>
+            {
+                var cancelled = token.IsCancellationRequested;
+                ReleaseFactsCts(cts);
+                if (!cancelled)
+                {
+                    ApplyPromptEffects(effects);
+                }
+            });
+        }
+        finally
+        {
+            if (!queued)
+            {
+                ReleaseFactsCts(cts);
+            }
+        }
+    }
+
+    private void ReleaseFactsCts(CancellationTokenSource cts)
+    {
+        Interlocked.CompareExchange(ref _activeFactsCts, null, cts);
+        cts.Dispose();
     }
 
     private void CancelActiveFactsResolution()
     {
-        if (_activeFactsCts is not null)
+        var cts = Interlocked.Exchange(ref _activeFactsCts, null);
+        if (cts is null)
         {
-            try
-            {
-                _activeFactsCts.Cancel();
-            }
-            catch
-            {
-                // Ignore cancellation race.
-            }
-            _activeFactsCts.Dispose();
-            _activeFactsCts = null;
+            return;
+        }
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore race with ReleaseFactsCts disposing cts.
         }
     }
 

@@ -74,6 +74,8 @@ export interface RefLocatorInputs {
    *  left may fit several elements, so resolution refuses more than one match
    *  where it would otherwise take the first. */
   cut?: true;
+  /** Native only: other nodes carried this test id when the ref was minted. */
+  sharedId?: true;
 }
 
 /** Refs held before the registry starts to forget old ones. */
@@ -208,7 +210,14 @@ export class RefRegistry {
     const read = this.sampling === 0 ? this.read : (this.seenIn.get(ref)?.read ?? 0);
     this.seenIn.delete(ref);
     this.seenIn.set(ref, { tree: this.tree, read });
-    if (locator) this.locatorByRef.set(ref, capInputs(locator, this.cut));
+    if (locator) {
+      // Sticky: scrolling the other rows away does not make the id any less shared.
+      const sharedId = this.locatorByRef.get(ref)?.sharedId;
+      this.locatorByRef.set(
+        ref,
+        capInputs({ ...locator, ...(sharedId && { sharedId }) }, this.cut),
+      );
+    }
     return ref;
   }
 

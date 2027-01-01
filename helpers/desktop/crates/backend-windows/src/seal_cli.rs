@@ -374,6 +374,8 @@ pub struct SealStatusResponse {
     pub tpm_probe_state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<SealKeyStrength>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_key_bits: Option<u32>,
     #[serde(default)]
     pub key_acl_posture: KeyAclPosture,
     pub store_present: bool,
@@ -487,10 +489,10 @@ pub mod win32_cli {
     use crate::pipe::server::current_user_sid;
     use crate::seal_store::win32_seal::{
         acquire_seal_store_mutation_lock, detect_key_acl_posture_for_family,
-        enumerate_tpm_auth_generations, generate_seal_key_bytes, probe_tpm_provider,
-        read_permaban_mirror_verified_with_probe, read_seal_store_verified_with_mirror_with_probe,
-        reset_seal_store_key_family, write_seal_store_next_generation_with_probe,
-        MirrorReadOutcome, TpmProbeResult,
+        detect_wrap_key_bits_for_family, enumerate_tpm_auth_generations, generate_seal_key_bytes,
+        probe_tpm_provider, read_permaban_mirror_verified_with_probe,
+        read_seal_store_verified_with_mirror_with_probe, reset_seal_store_key_family,
+        write_seal_store_next_generation_with_probe, MirrorReadOutcome, TpmProbeResult,
     };
     use crate::seal_store::{
         evaluate_seal_store_read, permaban_mirror_path, SealStoreError, SealStoreReadDecision,
@@ -619,6 +621,11 @@ pub mod win32_cli {
                 } else {
                     (false, None)
                 };
+                let wrap_key_bits = if tpm_available {
+                    detect_wrap_key_bits_for_family(&ctx.pinned_cng_base_name)
+                } else {
+                    None
+                };
                 let mirror_present = permaban_mirror_path(&store_path).exists();
                 let mirror_outcome = read_permaban_mirror_verified_with_probe(
                     &store_path,
@@ -636,6 +643,7 @@ pub mod win32_cli {
                         tpm_available,
                         tpm_probe_state,
                         strength: None,
+                        wrap_key_bits,
                         key_acl_posture,
                         store_present: false,
                         mirror_present,
@@ -661,6 +669,7 @@ pub mod win32_cli {
                             tpm_available,
                             tpm_probe_state,
                             strength: Some(strength),
+                            wrap_key_bits,
                             key_acl_posture,
                             store_present: true,
                             mirror_present,
@@ -678,6 +687,7 @@ pub mod win32_cli {
                             tpm_available,
                             tpm_probe_state,
                             strength: None,
+                            wrap_key_bits,
                             key_acl_posture,
                             store_present: store_path.exists(),
                             mirror_present,
@@ -700,6 +710,7 @@ pub mod win32_cli {
                         tpm_available,
                         tpm_probe_state: resp.tpm_probe_state,
                         strength: resp.strength,
+                        wrap_key_bits,
                         key_acl_posture,
                         store_present: resp.store_present,
                         mirror_present,
@@ -1250,6 +1261,7 @@ pub mod win32_cli {
                 tpm_available: false,
                 tpm_probe_state: "transient-error".to_string(),
                 strength: None,
+                wrap_key_bits: None,
                 key_acl_posture,
                 store_present: false,
                 mirror_present: false,

@@ -375,3 +375,17 @@ describe("plan() — descriptor production from a find() candidate", () => {
     expect(r.descriptor.evidence.warnings.some((w) => /scored confidently/.test(w))).toBe(true);
   });
 });
+
+describe("plan() page text", () => {
+  it("hands its secrets cut to find()", async () => {
+    vi.mocked(find).mockResolvedValue({ candidates: [], warnings: [] });
+    const textCut = { slack: 0, mask: (s: string) => s };
+    await plan({} as never, {} as never, new RefRegistry(), {
+      query: "save",
+      verb: "click",
+      testAttributes: [],
+      textCut,
+    });
+    expect(vi.mocked(find).mock.calls[0]![3]).toMatchObject({ textCut });
+  });
+});

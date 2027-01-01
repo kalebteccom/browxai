@@ -24,11 +24,20 @@ export interface StdioChildOptions {
   readonly cwd?: string;
 }
 
+/** The parent's `BROWX_*` variables, then `env`. On its own the MCP transport
+ *  passes a child only a few system variables. */
+function childEnv(env: Record<string, string> | undefined): Record<string, string> {
+  const own: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env))
+    if (key.startsWith("BROWX_") && value !== undefined) own[key] = value;
+  return { ...own, ...env };
+}
+
 export async function openStdioChildTransport(opts: StdioChildOptions = {}): Promise<SdkTransport> {
   const transport = new StdioClientTransport({
     command: opts.command ?? "browxai",
     args: opts.args ? [...opts.args] : [],
-    env: opts.env,
+    env: childEnv(opts.env),
     cwd: opts.cwd,
     // Surface child stderr to the parent so a misconfiguration is visible.
     stderr: "inherit",

@@ -43,6 +43,16 @@
   .expressive-code .copy button {
     width: 2.75rem;
     height: 2.75rem;
+    /* Opaque: a long line scrolls under the button. */
+    opacity: 1;
+  }
+  .expressive-code .copy button::before {
+    display: none;
+  }
+  /* Flush with the corner, so the 44px button fits a one-line block. */
+  .expressive-code .copy {
+    margin-block-start: calc(-1 * var(--space-1h));
+    inset-inline-end: 1px;
   }
   #starlight__sidebar summary {
     padding-block: var(--space-3);

@@ -28,6 +28,28 @@ export function secretInputNames(inputs: Readonly<Record<string, FlowInputSpec>>
   return names;
 }
 
+const SECRET_PLACEHOLDER_RE = /^<([A-Z][A-Z0-9_]*)>$/;
+
+/** The alias when a whole value is `<NAME>`, as `fill` and `press` substitute it. */
+export function secretPlaceholderName(value: string): string | undefined {
+  return SECRET_PLACEHOLDER_RE.exec(value)?.[1];
+}
+
+/** The values a `select` step's comma-separated `value` names. */
+export function splitSelectValue(value: string): string[] {
+  return value
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+/** Whether a comma-separated `value` gives back exactly these values. A list it
+ *  cannot hold is written as `values`. */
+export function fitsSelectValue(values: readonly string[]): boolean {
+  const back = splitSelectValue(values.join(", "));
+  return back.length === values.length && back.every((v, i) => v === values[i]);
+}
+
 export type FlowInputScalar = string | number | boolean;
 
 export interface FlowInputSpec {

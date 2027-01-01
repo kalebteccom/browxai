@@ -26,6 +26,7 @@ import {
   type Fetched,
   type ArchiveEmitResult,
 } from "./archive-assets.js";
+import { dropBaseHref } from "../util/rewrite-refs.js";
 
 /** Hard ceiling for single-file mode beyond the user's cap. Browsers
  *  routinely struggle to load HTML > ~150 MB into a single document — the
@@ -63,7 +64,7 @@ export function emitArchiveDirectory(
     replacements.push({ rawRef: f.res.rawRef, replacement: `assets/${subdir}/${filename}` });
     resourceCount++;
   }
-  const rewritten = rewriteHtml(html, replacements, warnings);
+  const rewritten = rewriteHtml(dropBaseHref(html, warnings), replacements, warnings);
   // workspace-rooted: `resolved` ⊆ $BROWX_WORKSPACE (resolveWorkspacePath gated it).
   writePrivateFile(join(resolved, "index.html"), rewritten);
   let sizeBytes: number;
@@ -86,7 +87,7 @@ export function emitStreamedArchiveIndex(
 ): ArchiveEmitResult {
   // workspace-rooted: `resolved` ⊆ $BROWX_WORKSPACE (resolveWorkspacePath gated it).
   ensurePrivateDir(resolved);
-  const rewritten = rewriteHtml(html, replacements, warnings);
+  const rewritten = rewriteHtml(dropBaseHref(html, warnings), replacements, warnings);
   writePrivateFile(join(resolved, "index.html"), rewritten);
   let sizeBytes: number;
   try {
@@ -108,8 +109,9 @@ export function emitArchiveSingleFile(
   html: string,
   fetched: Fetched[],
   warnings: string[],
-  maxBytes: number,
+  limits: { maxBytes: number; inCss?: ReadonlySet<string> },
 ): ArchiveEmitResult {
+  const { maxBytes } = limits;
   try {
     if (lstatSync(resolved).isDirectory()) {
       throw new Error(
@@ -121,7 +123,7 @@ export function emitArchiveSingleFile(
   }
   // workspace-rooted: dirname(resolved) is the parent of a $BROWX_WORKSPACE path.
   ensurePrivateParent(dirname(resolved));
-  const inlined = inlineResources(html, fetched, mimeFromKind, { maxBytes }, warnings);
+  const inlined = inlineResources(html, fetched, mimeFromKind, limits, warnings);
   const { resourceCount, droppedCount } = inlined;
   if (inlined.overBudget > 0) warnings.push(overBudgetWarning(inlined.overBudget, maxBytes));
   const rewritten = inlined.html;

@@ -73,6 +73,65 @@ describe("checkProvenance", () => {
     expect(check({ chain: true }).ok).toBe(true);
   });
 
+  it("passes a P-384 signed attestation", () => {
+    expect(check({ curve: "P-384" }).ok).toBe(true);
+  });
+
+  it("fails a tampered or missing DSSE signature", () => {
+    expect(check({ signatures: [{ sig: "ZmFrZQ==", keyid: "" }] })).toMatchObject({
+      ok: false,
+      detail: expect.stringMatching(/DSSE signature failed verification/),
+    });
+    expect(check({ signatures: [] })).toMatchObject({
+      ok: false,
+      detail: expect.stringMatching(/no DSSE signature/),
+    });
+  });
+
+  it("checks the signing certificate validity window against now or Rekor integratedTime", () => {
+    const before = checkProvenance(attestationsDoc({ version: V }), info(), certificateUris, {
+      now: new Date("2025-12-31T23:59:59Z"),
+    });
+    expect(before.ok).toBe(false);
+    expect(before.detail).toMatch(/outside its validity window/);
+
+    const after = checkProvenance(attestationsDoc({ version: V }), info(), certificateUris, {
+      now: new Date("2036-01-02T00:00:00Z"),
+    });
+    expect(after.ok).toBe(false);
+    expect(after.detail).toMatch(/outside its validity window/);
+
+    const shortLived = attestationsDoc({
+      version: V,
+      notBefore: "240101000000Z",
+      notAfter: "240101001000Z",
+      tlogEntries: [
+        { integratedTime: String(Math.floor(Date.parse("2024-01-01T00:05:00Z") / 1000)) },
+      ],
+    });
+    expect(checkProvenance(shortLived, info()).ok).toBe(true);
+
+    const refNow = new Date("2026-06-01T00:00:00Z");
+    const futureTlog = attestationsDoc({
+      version: V,
+      tlogEntries: [{ integratedTime: String(Math.floor((refNow.getTime() + 6 * 60_000) / 1000)) }],
+    });
+    const futureRes = checkProvenance(futureTlog, info(), certificateUris, { now: refNow });
+    expect(futureRes.ok).toBe(false);
+    expect(futureRes.detail).toMatch(/timestamp is in the future/);
+  });
+
+  it("rejects a future Rekor integratedTime even when opts.now is omitted", () => {
+    const farFutureSec = Math.floor((Date.now() + 365 * 24 * 60 * 60_000) / 1000);
+    const futureTlog = attestationsDoc({
+      version: V,
+      tlogEntries: [{ integratedTime: String(farFutureSec) }],
+    });
+    const r = checkProvenance(futureTlog, info());
+    expect(r.ok).toBe(false);
+    expect(r.detail).toMatch(/timestamp is in the future/);
+  });
+
   const mismatches: Array<[string, Partial<ProvenanceShape>, RegExp]> = [
     [
       "another repository",
@@ -210,6 +269,27 @@ describe("pinProvenance", () => {
       r,
     );
     expect(out.detail).toMatch(/not on the registry that serves its tarball/);
+    expect(r.urls).toEqual([]);
+  });
+
+  it("refuses non-https attestationsUrl or tarball URLs before fetching", async () => {
+    const r = registry();
+    const httpAtt = await pinProvenance(
+      info({
+        attestationsUrl: "http://registry.example.test/-/npm/v1/attestations/browxai@0.22.0",
+      }),
+      r,
+    );
+    expect(httpAtt.ok).toBe(false);
+    expect(httpAtt.detail).toMatch(/attestations URL must use https:/);
+    expect(r.urls).toEqual([]);
+
+    const httpTar = await pinProvenance(
+      info({ tarball: "http://registry.example.test/browxai/-/browxai-0.22.0.tgz" }),
+      r,
+    );
+    expect(httpTar.ok).toBe(false);
+    expect(httpTar.detail).toMatch(/tarball URL must use https:/);
     expect(r.urls).toEqual([]);
   });
 

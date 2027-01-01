@@ -15,7 +15,9 @@ import { capRecordText, textCutFor } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { bindingGuard } from "./binding-guard.js";
+import { callerOrigin } from "./binding-scope.js";
 import { contextBindingBudget } from "./context-binding-budget.js";
+import { installSharedBinding, type BindingOwner } from "./shared-binding.js";
 import {
   type NotificationAskHandler,
   type NotificationPolicyMode,
@@ -25,13 +27,16 @@ import {
 } from "./notification-policy.js";
 import { NOTIFICATION_PAGE_SCRIPT } from "./notification-page-script.js";
 
-const syncTokensByState = new WeakMap<NotificationPolicyState, string>();
+/** Keyed by the policy state, or by the context when sessions share it. */
+const syncTokens = new WeakMap<object, string>();
+/** The attached session behind a policy state. */
+const ownerOf = new WeakMap<NotificationPolicyState, BindingOwner>();
 
-function getSyncToken(state: NotificationPolicyState): string {
-  let tok = syncTokensByState.get(state);
+function getSyncToken(key: object): string {
+  let tok = syncTokens.get(key);
   if (!tok) {
     tok = randomBytes(16).toString("hex");
-    syncTokensByState.set(state, tok);
+    syncTokens.set(key, tok);
   }
   return tok;
 }
@@ -59,19 +64,22 @@ export async function attachNotificationPolicy(
   state: NotificationPolicyState,
   askHandler: NotificationAskHandler,
   secrets?: SecretRegistry | null,
+  owner?: BindingOwner,
 ): Promise<void> {
   if (state.hasContext(context)) return;
   state.markContext(context);
+  if (owner) ownerOf.set(state, owner);
 
   try {
     // Over budget a call answers "deny", or never settles; it is never an approval.
-    await contextBindingBudget.installBinding(
+    await installSharedBinding(
+      owner,
       context,
       "__browx_notification_check",
       bindingGuard.wrap(
         "notification_check",
         "decision",
-        async (_source, payload: string) => {
+        async (source, payload: string) => {
           try {
             const o = JSON.parse(payload) as Record<string, unknown>;
             const cut = textCutFor(secrets);
@@ -79,7 +87,7 @@ export async function attachNotificationPolicy(
             const body = capRecordText(scalarText(o.body), cut);
             const icon = capRecordText(scalarText(o.icon), cut);
             const tag = capRecordText(scalarText(o.tag), cut);
-            const origin = capRecordText(o.origin, cut);
+            const origin = capRecordText(callerOrigin(source, o.origin), cut);
             const mode = state.current().mode;
             const ts = Date.now();
             const baseRec: Omit<NotificationRecord, "handledAs"> = {
@@ -136,6 +144,8 @@ export async function attachNotificationPolicy(
           },
         },
       ),
+      // Call through to the browser, as without browxai.
+      () => "allow",
     );
   } catch (err) {
     log.warn(
@@ -156,22 +166,27 @@ export async function attachNotificationPolicy(
     );
     // Seed the sync decision before any page script runs, plus apply to
     // already-attached pages so the wrapper installs on the current document.
-    await contextBindingBudget.installInitScript(
+    // On a shared context the seed is the same for every session and only lets
+    // the constructor go on to the check, which decides; each session then puts
+    // its own decision on its own pages.
+    const contextSeed = syncDecisionSeed(owner ? "allow" : state.current().mode, state, context);
+    const seeded = await contextBindingBudget.installInitScript(
       context,
       "notification:sync-decision",
-      syncDecisionSeed(state.current().mode, state),
+      contextSeed,
     );
-    for (const page of context.pages()) {
+    // An earlier session on a shared context has seeded these pages, and its own
+    // tab holds its own decision by now.
+    for (const page of owner && !seeded ? [] : context.pages()) {
       await boundPageCall(
-        page.evaluate(
-          NOTIFICATION_PAGE_SCRIPT + "\n" + syncDecisionSeed(state.current().mode, state),
-        ),
+        page.evaluate(NOTIFICATION_PAGE_SCRIPT + "\n" + contextSeed),
         "notification-page-inject",
         () => {
           log.warn("session.notification: timed out injecting init script into page; skipping");
         },
       );
     }
+    if (owner) await propagateSyncDecision(context, state);
   } catch (err) {
     log.warn("session.notification: addInitScript failed", {
       error: err instanceof Error ? err.message : String(err),
@@ -186,9 +201,14 @@ function scalarText(v: unknown): unknown {
   return typeof v === "number" || typeof v === "boolean" ? String(v) : v;
 }
 
-function syncDecisionSeed(mode: NotificationPolicyMode, state: NotificationPolicyState): string {
+function syncDecisionSeed(
+  mode: NotificationPolicyMode,
+  state: NotificationPolicyState,
+  context: BrowserContext,
+): string {
   const dec = syncDecisionFor(mode);
-  const tok = getSyncToken(state);
+  // A page seals the first token it sees, so sessions sharing a context share it.
+  const tok = getSyncToken(ownerOf.has(state) ? context : state);
   // Runs after NOTIFICATION_PAGE_SCRIPT on fresh documents to seal the token
   // into closure scope on first call, or updates the already-sealed closure
   // during runtime policy flips via propagateSyncDecision.
@@ -196,6 +216,7 @@ function syncDecisionSeed(mode: NotificationPolicyMode, state: NotificationPolic
 }
 
 /** Push the current policy's sync decision to every live page in the context
+ *  (an attached session: to its own tab and popups)
  *  AND register an additional init-script so future new documents see the
  *  fresh value. Called from `set_notification_policy` so a runtime mode flip
  *  takes effect on the very next constructor call without page reload.
@@ -206,13 +227,19 @@ export async function propagateSyncDecision(
   context: BrowserContext,
   state: NotificationPolicyState,
 ): Promise<void> {
-  const seed = syncDecisionSeed(state.current().mode, state);
+  const seed = syncDecisionSeed(state.current().mode, state, context);
+  const owner = ownerOf.get(state);
   try {
-    await contextBindingBudget.installInitScript(context, "notification:sync-decision", seed);
+    await contextBindingBudget.installInitScript(
+      owner?.tab ?? context,
+      "notification:sync-decision",
+      seed,
+    );
   } catch {
     /* best-effort */
   }
   for (const page of context.pages()) {
+    if (owner && !(await owner.owns(page))) continue;
     await boundPageCall(page.evaluate(seed), "notification-sync-propagate", () => {
       log.warn("session.notification: timed out propagating sync decision to page; skipping");
     });

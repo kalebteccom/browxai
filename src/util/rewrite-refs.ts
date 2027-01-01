@@ -25,8 +25,11 @@ export const MAX_TOTAL_REF_CHARS = 512 * 1024;
 export const MAX_HITS = 2_000_000;
 
 interface Pattern {
-  /** The reference this pattern stands for. One under 4 characters has two. */
+  /** The reference this pattern stands for. */
   ref: string;
+  /** The spelling of `ref` this pattern matches. One under 4 characters has two
+   *  patterns for each spelling. */
+  form: string;
   text: string;
   out: string;
   /** Start offsets found in the HTML, ascending. They can overlap. */
@@ -42,6 +45,30 @@ interface Automaton {
   ends: Int32Array;
   /** Nearest node on the fail chain that ends a pattern, or 0. */
   shorter: Int32Array;
+}
+
+/** The ways `ref` can appear in `outerHTML`: as it is (script and style text),
+ *  and as an attribute value, which older engines write with `<` and `>` bare. */
+function spellings(ref: string): string[] {
+  const attr = ref
+    .replace(/&/g, "&amp;")
+    .replace(/\u00a0/g, "&nbsp;")
+    .replace(/"/g, "&quot;");
+  return [...new Set([ref, attr, attr.replace(/</g, "&lt;").replace(/>/g, "&gt;")])];
+}
+
+function patternsOf(ref: string, replacement: string): Pattern[] {
+  return spellings(ref).flatMap((form): Pattern[] =>
+    ref.length >= 4
+      ? [{ ref, form, text: form, out: replacement, hits: [] }]
+      : [`"`, `'`].map((q) => ({
+          ref,
+          form,
+          text: q + form + q,
+          out: q + replacement + q,
+          hits: [],
+        })),
+  );
 }
 
 /** References within the caps, longest first, so that longer ones win where two
@@ -60,13 +87,14 @@ function patternsFor(replacements: Replacement[]): { patterns: Pattern[]; skippe
     total += rawRef.length;
     kept.set(rawRef, replacement);
   }
-  const patterns = [...kept]
-    .sort(([a], [b]) => b.length - a.length)
-    .flatMap(([ref, out]): Pattern[] =>
-      ref.length >= 4
-        ? [{ ref, text: ref, out, hits: [] }]
-        : [`"`, `'`].map((q) => ({ ref, text: q + ref + q, out: q + out + q, hits: [] })),
-    );
+  // Two references can share a spelling; the one that owns it unescaped wins.
+  const byText = new Map<string, Pattern>();
+  for (const [ref, out] of kept) {
+    for (const p of patternsOf(ref, out)) {
+      if (!byText.has(p.text) || p.form === p.ref) byText.set(p.text, p);
+    }
+  }
+  const patterns = [...byText.values()].sort((a, b) => b.text.length - a.text.length);
   return { patterns, skipped: over.size };
 }
 
@@ -171,52 +199,94 @@ interface Span {
 }
 
 /** The matches of one pattern that no longer reference has claimed. */
-function claimSpans(pattern: Pattern, payload: Uint8Array, taken: Uint8Array): Span[] {
-  const { text, out, hits } = pattern;
+function claimSpans(
+  html: string,
+  pattern: Pattern,
+  payload: Uint8Array,
+  taken: Uint8Array,
+): Span[] {
+  const { ref, text, out, hits } = pattern;
+  // A short reference carries its own quotes.
+  const quoted = ref.length < 4;
   const spans: Span[] = [];
   for (const start of hits) {
     const end = start + text.length;
     if (payload[start] || !isFree(taken, start, end)) continue;
+    if (!quoted && !isDelimited(html, start, end)) continue;
     taken.fill(1, start, end);
     spans.push({ start, end, out });
   }
   return spans;
 }
 
-/** Claims spans reference by reference, longest first. A reference whose spans
- *  would grow the result past `maxChars` is left out whole. Its spans stay
- *  claimed, so a shorter reference cannot rewrite part of its URL. */
+/** What can sit beside a whole reference: an attribute or `url()` quote, a
+ *  paren, a srcset comma, whitespace, or the end of the text. A `&quot;` counts
+ *  too. Without this a short reference rewrites the start of a longer URL. */
+function isDelimited(html: string, start: number, end: number): boolean {
+  const opens =
+    start === 0 || /["'(,\s]/.test(html[start - 1]!) || html.startsWith("&quot;", start - 6);
+  return (
+    opens && (end === html.length || /["'),\s]/.test(html[end]!) || html.startsWith("&quot;", end))
+  );
+}
+
+/** Claims spans spelling by spelling, longest first. One whose spans would grow
+ *  the result past `maxChars` is left out whole. Its spans stay claimed, so a
+ *  shorter reference cannot rewrite part of its URL. */
 function chooseSpans(
   html: string,
   patterns: Pattern[],
   maxChars: number,
 ): { chosen: Span[]; rewritten: string[]; overBudget: string[] } {
-  const byRef = new Map<string, Pattern[]>();
-  for (const p of patterns) byRef.set(p.ref, [...(byRef.get(p.ref) ?? []), p]);
+  const byForm = new Map<string, Pattern[]>();
+  for (const p of patterns) byForm.set(p.form, [...(byForm.get(p.form) ?? []), p]);
   const payload = base64Payloads(html);
   const taken = new Uint8Array(html.length);
   const chosen: Span[] = [];
-  const rewritten: string[] = [];
-  const overBudget: string[] = [];
+  const rewritten = new Set<string>();
+  const overBudget = new Set<string>();
   let length = html.length;
-  for (const [ref, group] of byRef) {
-    const spans = group.flatMap((p) => claimSpans(p, payload, taken));
+  for (const group of byForm.values()) {
+    const spans = group.flatMap((p) => claimSpans(html, p, payload, taken));
     const growth = spans.reduce((sum, s) => sum + s.out.length - (s.end - s.start), 0);
     if (!spans.length) continue;
     if (growth > 0 && length + growth > maxChars) {
-      overBudget.push(ref);
+      overBudget.add(group[0]!.ref);
       continue;
     }
     length += growth;
-    rewritten.push(ref);
+    rewritten.add(group[0]!.ref);
     for (const span of spans) chosen.push(span);
   }
   chosen.sort((a, b) => a.start - b.start);
-  return { chosen, rewritten, overBudget };
+  return {
+    chosen,
+    rewritten: [...rewritten],
+    overBudget: [...overBudget].filter((ref) => !rewritten.has(ref)),
+  };
 }
 
-/** Replace every `rawRef` in `html` with its `replacement`, and push a warning
- *  for whatever a cap left out. Matching is literal: the HTML is not parsed,
+/** Remove `href` from every `<base>` tag of serialized HTML, so relative asset
+ *  paths resolve against the saved file. The pattern only takes the serialized
+ *  `name="value"` form, which keeps it linear. */
+export function dropBaseHref(html: string, warnings: string[]): string {
+  let dropped = false;
+  const out = html.replace(/<base(?: [^\s"'<>/=]+="[^"]*")+>/g, (tag) => {
+    const without = tag.replace(/ href="[^"]*"/, "");
+    dropped ||= without !== tag;
+    return without;
+  });
+  if (dropped) {
+    warnings.push(
+      "The page's <base href> was removed so the asset paths resolve. " +
+        "Relative links that were not rewritten now resolve against the archive folder.",
+    );
+  }
+  return out;
+}
+
+/** Replace every whole `rawRef` in `html` with its `replacement`, and push a
+ *  warning for whatever a cap left out. Matching is literal: the HTML is not parsed,
  *  because the discovery script captured the raw attribute text that appears in
  *  `outerHTML`. A match that starts inside a base64 payload is ignored; one that
  *  starts before a payload and runs into it is a real reference. */

@@ -50,6 +50,31 @@ const READY_TIMEOUT_MS = 5_000;
 const POLL_INTERVAL_MS = 25;
 const KILL_GRACE_MS = 500;
 
+/** Socket directories of helpers that are still connected or shutting down. */
+const liveSockDirs = new Set<string>();
+
+/** Remove every live helper socket directory, synchronously. Runs on process
+ *  exit, when the grace timer and the helper's own exit event no longer fire.
+ *  Exported for the unit test. */
+export function removeLiveSockDirs(): void {
+  for (const dir of liveSockDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* directory already gone or unremovable */
+    }
+  }
+  liveSockDirs.clear();
+}
+
+/** Track `dir` for removal on exit, with one exit listener for all helpers. */
+function trackSockDir(dir: string): void {
+  liveSockDirs.add(dir);
+  if (!process.listeners("exit").includes(removeLiveSockDirs)) {
+    process.once("exit", removeLiveSockDirs);
+  }
+}
+
 export type LinuxDisplaySessionKind = "x11" | "wayland" | "xwayland" | "none";
 
 export interface LinuxDisplaySession {
@@ -289,62 +314,73 @@ export async function connectLinuxHelper(deps: ConnectLinuxDeps = {}): Promise<D
 
   const binary = await resolveVerifiedLinuxHelper(deps);
   const sockDir = mkdtempSync(join(tmpdir(), "browxai-linux-helper-"));
+  trackSockDir(sockDir);
   const socketPath = join(sockDir, "helper.sock");
   let child: ChildProcess | undefined;
   let cleaned = false;
+  let sockDirRemoved = false;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const removeSockDir = (): void => {
+    if (sockDirRemoved) return;
+    sockDirRemoved = true;
+    liveSockDirs.delete(sockDir);
+    try {
+      rmSync(sockDir, { recursive: true, force: true });
+    } catch {
+      /* directory already gone or unremovable */
+    }
+  };
 
   const cleanup = (): void => {
     if (cleaned) return;
     cleaned = true;
     const proc = child;
-    if (proc) {
-      try {
-        if ((proc.exitCode ?? null) === null && (proc.signalCode ?? null) === null) {
-          const onChildExit = (): void => {
-            if (killTimer) {
-              clearTimeout(killTimer);
-              killTimer = undefined;
-            }
-          };
-          proc.once("exit", onChildExit);
-          let killFailed = false;
-          if (!proc.killed) {
-            try {
-              proc.kill("SIGTERM");
-            } catch {
-              killFailed = true;
-              proc.off("exit", onChildExit);
-            }
-          }
-          if (
-            !killFailed &&
-            (proc.exitCode ?? null) === null &&
-            (proc.signalCode ?? null) === null
-          ) {
-            killTimer = setTimeout(() => {
-              killTimer = undefined;
-              try {
-                if ((proc.exitCode ?? null) === null && (proc.signalCode ?? null) === null) {
-                  proc.kill("SIGKILL");
-                }
-              } catch {
-                /* process already gone */
-              }
-            }, KILL_GRACE_MS);
-            killTimer.unref?.();
-          } else {
-            proc.off("exit", onChildExit);
-          }
-        }
-      } catch {
-        /* process already gone */
-      }
+    if (!proc) {
+      removeSockDir();
+      return;
     }
     try {
-      rmSync(sockDir, { recursive: true, force: true });
+      if ((proc.exitCode ?? null) !== null || (proc.signalCode ?? null) !== null) {
+        removeSockDir();
+        return;
+      }
+      const onChildExit = (): void => {
+        if (killTimer) {
+          clearTimeout(killTimer);
+          killTimer = undefined;
+        }
+        removeSockDir();
+      };
+      proc.once("exit", onChildExit);
+      let killFailed = false;
+      if (!proc.killed) {
+        try {
+          proc.kill("SIGTERM");
+        } catch {
+          killFailed = true;
+          proc.off("exit", onChildExit);
+        }
+      }
+      if (!killFailed && (proc.exitCode ?? null) === null && (proc.signalCode ?? null) === null) {
+        killTimer = setTimeout(() => {
+          killTimer = undefined;
+          try {
+            if ((proc.exitCode ?? null) === null && (proc.signalCode ?? null) === null) {
+              proc.kill("SIGKILL");
+            }
+          } catch {
+            /* process already gone */
+          }
+          removeSockDir();
+        }, KILL_GRACE_MS);
+        killTimer.unref?.();
+      } else {
+        proc.off("exit", onChildExit);
+        removeSockDir();
+      }
     } catch {
-      /* directory already gone or unremovable */
+      removeSockDir();
     }
   };
 

@@ -49,7 +49,7 @@ export interface AndroidEmulatorDeps {
    *  because a booting emulator never exits. */
   runEmulator?: (args: readonly string[]) => Promise<string>;
   /** Start an emulator process detached and return immediately. */
-  startEmulator?: (args: readonly string[]) => void;
+  startEmulator?: (args: readonly string[]) => void | Promise<void>;
   /** Injected so the readiness poll is testable without real time. */
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -82,14 +82,14 @@ export function emulatorCandidates(
 export class AndroidEmulatorAdapter {
   private readonly io: AndroidDeviceIO;
   private readonly runEmulator: (args: readonly string[]) => Promise<string>;
-  private readonly startEmulator: (args: readonly string[]) => void;
+  private readonly startEmulator: (args: readonly string[]) => void | Promise<void>;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
 
   constructor(deps: AndroidEmulatorDeps = {}) {
     this.io = deps.io ?? lazyDefaultIO();
     this.runEmulator = deps.runEmulator ?? defaultRunEmulator;
-    this.startEmulator = deps.startEmulator ?? defaultStartEmulator;
+    this.startEmulator = deps.startEmulator ?? startEmulatorDetached;
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = deps.now ?? (() => Date.now());
   }
@@ -163,7 +163,7 @@ export class AndroidEmulatorAdapter {
       );
     }
     const before = new Set((await this.devices({})).map((d) => d.serial));
-    this.startEmulator([
+    await this.startEmulator([
       "-avd",
       avd,
       ...(opts.headless === false ? [] : ["-no-window"]),
@@ -260,26 +260,34 @@ const defaultRunEmulator = async (args: readonly string[]): Promise<string> => {
 
 /** Start the emulator detached. It never exits while running, so it is spawned
  *  with its stdio discarded and unref'd — the server must not hold a handle that
- *  keeps Node alive after the session closes. */
-const defaultStartEmulator = (args: readonly string[]): void => {
-  for (const bin of emulatorCandidates(process.env)) {
-    try {
-      const child = spawn(hostToolCommand(bin), [...args], {
-        detached: true,
-        stdio: "ignore",
-        ...(process.platform === "win32" ? { windowsHide: true } : {}),
-      });
-      child.unref();
-      // `spawn` reports ENOENT asynchronously; a listener keeps it from becoming
-      // an unhandled error event, and the boot poll reports the real failure.
-      child.on("error", () => undefined);
-      return;
-    } catch {
-      continue;
-    }
+ *  keeps Node alive after the session closes. A missing binary arrives as an
+ *  `error` event, so each candidate is awaited until it spawns or fails. */
+export async function startEmulatorDetached(
+  args: readonly string[],
+  spawnFn: typeof spawn = spawn,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  for (const bin of emulatorCandidates(env)) {
+    const started = await new Promise<boolean>((resolve) => {
+      try {
+        const child = spawnFn(hostToolCommand(bin), [...args], {
+          detached: true,
+          stdio: "ignore",
+          ...(process.platform === "win32" ? { windowsHide: true } : {}),
+        });
+        child.on("error", () => resolve(false));
+        child.once("spawn", () => {
+          child.unref();
+          resolve(true);
+        });
+      } catch {
+        resolve(false);
+      }
+    });
+    if (started) return;
   }
   throw new NativeDeviceError(
     "emulator-missing",
     "the Android `emulator` binary was not found on PATH or under $ANDROID_HOME/emulator.",
   );
-};
+}

@@ -9,7 +9,9 @@
 // - a backup (mode 0600, created with O_EXCL and O_NOFOLLOW) is written before anything changes;
 // - the new contents go to a temp file in the same directory (0600, O_EXCL, O_NOFOLLOW), are
 //   synced, take the original file's mode, and replace the file with rename(2) only if the file
-//   still holds the bytes that were read;
+//   still holds the bytes that were read. A file that did not exist is created only if it still
+//   does not. For an existing file, a save by the client between that last comparison and the
+//   rename is overwritten;
 // - only backups with this app's exact name pattern are ever deleted, and only beyond the newest 3.
 // Nothing is created above the file's directory and no other path is written.
 
@@ -100,13 +102,19 @@ private func randomSuffix() -> String {
 }
 
 /// Apply one operation to one client's JSON config. Returns the fixed result line.
+/// `confirmedWrapper` is the launcher the confirmation named; an add or update refuses any other.
 func performMcpJsonOperation(
-    client: McpJsonClient, operation: McpOperation, appContents: URL,
-    home: String = NSHomeDirectory(), now: Date = Date()
+    client: McpJsonClient, operation: McpOperation, confirmedWrapper: String?, appContents: URL,
+    home: String = NSHomeDirectory(), now: Date = Date(), installedBundles: [String]? = nil
 ) -> String {
-    let wrapper = resolvedPackagedWrapper(appContents: appContents)
-    if operation != .remove && wrapper == nil {
-        return mcpJsonEditErrorMessage(.missingLauncher, client: client)
+    var wrapper: String?
+    if operation != .remove {
+        let launcher = mcpLauncher(appContents: appContents, home: home, installedBundles: installedBundles)
+        if let why = mcpLauncherRefusal(launcher) { return why }
+        guard launcher.path == confirmedWrapper else {
+            return "The launcher for \(client.title) changed after you confirmed it. Nothing was changed. Try again."
+        }
+        wrapper = launcher.path
     }
     do {
         let outcome = try applyMcpJsonOperation(
@@ -251,8 +259,13 @@ private func applyMcpJsonOperation(
         unlink(tempPath)
         throw fail(changedMessage)
     }
-    guard rename(tempPath, realPath) == 0 else {
+    // A file that was absent must still be absent: there is no backup to fall back on.
+    let moved = original == nil
+        ? renamex_np(tempPath, realPath, UInt32(RENAME_EXCL)) : rename(tempPath, realPath)
+    guard moved == 0 else {
+        let appeared = original == nil && errno == EEXIST
         unlink(tempPath)
+        if appeared { throw fail(changedMessage) }
         throw fail("\(client.title)'s config could not be updated. Nothing was changed.")
     }
     let dfd = open(realDirectory, O_RDONLY | O_DIRECTORY | O_CLOEXEC)

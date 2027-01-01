@@ -65,7 +65,6 @@ const deps = {
   configStore: { resolve: () => ({}), chromiumSandboxSource: () => "default" },
   workspace: {},
   opts: { headless: false },
-  resolvedConfig: {},
   isOpen: () => true,
 } as unknown as ExtensionRebuildDeps;
 
@@ -88,6 +87,17 @@ describe("rebuildPersistentForExtensions — channel", () => {
       channel: "chromium",
       extensionPaths: ["/ws/extensions/a"],
     });
+  });
+});
+
+describe("rebuildPersistentForExtensions, launch settings", () => {
+  it("relaunches with the headless setting and device the session opened with", async () => {
+    managed.calls = [];
+    const { e } = entry("chromium");
+    const device = { viewport: { width: 640, height: 480 } };
+    Object.assign(e, { launchHeadless: true, launchDevice: device });
+    await expect(rebuildPersistentForExtensions(e, deps)).rejects.toThrow(/stop after/);
+    expect(managed.calls[0]).toMatchObject({ headless: true, device });
   });
 });
 
@@ -270,7 +280,6 @@ describe("rebuildPersistentForExtensions, a relaunched browser nobody would clos
         },
         workspace: { root: ws },
         opts: { headless: false },
-        resolvedConfig: {},
         isOpen: () => true,
       } as unknown as ExtensionRebuildDeps;
 

@@ -3,13 +3,17 @@
 // just before the context closes), and this runs right after.
 //
 // Two rules, both from the replay redactor's posture:
-//   - The `Cookie`, `Set-Cookie` and `Authorization` header values are
+//   - The values of the credential headers that `isSensitiveHeader` names are
 //     dropped (the names stay, with an empty value), and so are the parsed
 //     `request.cookies` / `response.cookies` values Playwright derives from
-//     those headers.
+//     the cookie headers.
 //   - Every other header value, URL, query value, request body, text
 //     response body, WebSocket message and page title is run through the
 //     session's secrets masker, so a registered value becomes `<NAME>`.
+//     Known token formats become `[REDACTED:<kind>]`. The request and
+//     redirect URLs lose their username and password. An entry of `queryString` or `postData.params` with a
+//     credential header's name is emptied; the URL and the body text keep the
+//     value unless the masker matches it.
 // With `content: "attach"` Playwright writes bodies to sidecar files, named by
 // `response.content._file` and `request.postData._file`. A text response body
 // and every request body is masked in its file. WebSocket frames would be a
@@ -17,7 +21,8 @@
 // refused up front, so no archive reaches this module. Without the
 // `network-body` capability the request body (`postData.text` and `postData.params`) is emptied too, since
 // Playwright writes urlencoded form values there even with `content: "omit"`.
-// Base64 bodies are not decoded, the same limit `network_body` documents.
+// An embedded base64 body with a text content type is decoded, masked and encoded
+// again when it is valid UTF-8. Other base64 bodies are kept as recorded.
 
 import {
   closeSync,
@@ -41,14 +46,17 @@ import {
   type SidecarFailure,
 } from "./har-scrub-result.js";
 import type { HarRecorderState } from "./har.js";
-import { DEFAULT_DROPPED_HEADERS } from "../util/sensitive-headers.js";
+import { isSensitiveHeader } from "../util/sensitive-headers.js";
+import { redactKnownSecrets } from "../util/secret-patterns.js";
+import { stripUrlUserinfo } from "../util/url-sanitizer.js";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { PRIVATE_FILE_MODE, tightenMode, writePrivateFile } from "../util/private-write.js";
 
-const DROPPED = new Set(DEFAULT_DROPPED_HEADERS);
-/** Content types whose sidecar file is text, the same test `caches_get` uses. */
-const TEXT_MIME = /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded))|charset=/i;
+/** Content types whose sidecar file is text: everything Playwright's
+ *  `isTextualMimeType` accepts, plus anything that names a charset. */
+const TEXT_MIME =
+  /^(text\/|application\/(json|(x-)?javascript|xml|ecmascript|graphql|x-www-form-urlencoded)|application\/[^;]*\+(json|xml)|image\/svg)|charset=/i;
 
 type Mask = (s: string) => string;
 /** How to mask a body file. `byLine` is set when a registered value holds
@@ -70,9 +78,23 @@ const recs = (v: unknown): Rec[] => (Array.isArray(v) ? v.filter(isRec) : []);
 function scrubNameValues(list: unknown, mask: Mask, dropAll: boolean): void {
   for (const nv of recs(list)) {
     if (typeof nv.value !== "string") continue;
-    const name = typeof nv.name === "string" ? nv.name.toLowerCase() : "";
-    nv.value = dropAll || DROPPED.has(name) ? "" : mask(nv.value);
+    const name = typeof nv.name === "string" ? nv.name : "";
+    nv.value = dropAll || isSensitiveHeader(name) ? "" : mask(nv.value);
   }
+}
+
+function scrubContentText(content: Rec, mask: Mask): void {
+  if (typeof content.text !== "string") return;
+  if (content.encoding !== "base64") {
+    content.text = mask(content.text);
+    return;
+  }
+  if (typeof content.mimeType !== "string" || !TEXT_MIME.test(content.mimeType)) return;
+  const raw = Buffer.from(content.text, "base64");
+  if (!isUtf8(raw)) return;
+  const decoded = raw.toString("utf8");
+  const masked = mask(decoded);
+  if (masked !== decoded) content.text = Buffer.from(masked, "utf8").toString("base64");
 }
 
 function scrubMessage(msg: unknown, mask: Mask, keepBodies: boolean): void {
@@ -80,8 +102,10 @@ function scrubMessage(msg: unknown, mask: Mask, keepBodies: boolean): void {
   scrubNameValues(msg.headers, mask, false);
   scrubNameValues(msg.cookies, mask, true);
   scrubNameValues(msg.queryString, mask, false);
-  if (typeof msg.url === "string") msg.url = mask(msg.url);
-  if (typeof msg.redirectURL === "string") msg.redirectURL = mask(msg.redirectURL);
+  if (typeof msg.url === "string") msg.url = mask(stripUrlUserinfo(msg.url));
+  if (typeof msg.redirectURL === "string") {
+    msg.redirectURL = mask(stripUrlUserinfo(msg.redirectURL));
+  }
   const post = msg.postData;
   if (isRec(post)) {
     if (keepBodies) {
@@ -93,8 +117,12 @@ function scrubMessage(msg: unknown, mask: Mask, keepBodies: boolean): void {
     }
   }
   const content = msg.content;
-  if (isRec(content) && typeof content.text === "string" && content.encoding !== "base64") {
-    content.text = mask(content.text);
+  if (isRec(content)) {
+    if (keepBodies) scrubContentText(content, mask);
+    else {
+      delete content.text;
+      delete content.encoding;
+    }
   }
 }
 
@@ -130,16 +158,17 @@ function allSidecarNames(doc: unknown): string[] {
  *  caller to mask: text response bodies, and request bodies of any type, since
  *  a multipart form or an untyped `fetch` body can carry a password too. */
 export function scrubHarDocument(doc: unknown, mask: Mask, keepBodies = false): string[] {
+  const effective: Mask = (s) => redactKnownSecrets(mask(s));
   const sidecars: string[] = [];
   const log = isRec(doc) ? doc.log : undefined;
   for (const page of recs(isRec(log) ? log.pages : undefined)) {
-    if (typeof page.title === "string") page.title = mask(page.title);
+    if (typeof page.title === "string") page.title = effective(page.title);
   }
   for (const entry of recs(isRec(log) ? log.entries : undefined)) {
-    scrubMessage(entry.request, mask, keepBodies);
-    scrubMessage(entry.response, mask, keepBodies);
+    scrubMessage(entry.request, effective, keepBodies);
+    scrubMessage(entry.response, effective, keepBodies);
     for (const m of recs(entry._webSocketMessages)) {
-      if (typeof m.data === "string") m.data = mask(m.data);
+      if (typeof m.data === "string") m.data = effective(m.data);
     }
     for (const name of [requestSidecar(entry), textResponseSidecar(entry)]) {
       if (name !== null) sidecars.push(name);
@@ -171,9 +200,13 @@ export function scrubHarFile(
   // file stays under BROWX_WORKSPACE.
   const target = resolveWorkspaceWritePath(workspaceRoot, relative(workspaceRoot, harPath), "har");
   if (!existsSync(target)) return { scrubbed: false, reason: "missing" };
-  const mask: Mask = secrets ? (s) => secrets.applyMaskInText(s) : (s) => s;
-  const bodyMask: BodyMask | null =
-    secrets && secrets.size() > 0 ? { text: mask, byLine: secrets.hasNonAsciiValue() } : null;
+  const mask: Mask = secrets
+    ? (s) => redactKnownSecrets(secrets.applyMaskInText(s))
+    : redactKnownSecrets;
+  const bodyMask: BodyMask = {
+    text: mask,
+    byLine: Boolean(secrets && secrets.size() > 0 && secrets.hasNonAsciiValue()),
+  };
   let sidecars: string[];
   let every: string[];
   let ownerOnly: boolean;
@@ -451,16 +484,7 @@ function discardSidecars(
   workspaceRoot: string,
   target: string,
   mask: BodyMask | null,
-): Pick<
-  NonNullable<HarScrubResult["discarded"]>,
-  | "sidecars"
-  | "kept"
-  | "keptUnsure"
-  | "keptUnmasked"
-  | "undeleted"
-  | "notOwnerOnly"
-  | "sidecarsUnlisted"
-> {
+): Omit<NonNullable<HarScrubResult["discarded"]>, "bytes" | "why" | "deleted"> {
   const own = scanSidecarNames(target);
   const unlisted = own.readAll ? {} : { sidecarsUnlisted: true as const };
   if (own.names.size === 0) return { sidecars: 0, ...unlisted };

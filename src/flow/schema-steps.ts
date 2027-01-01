@@ -110,6 +110,30 @@ function validateActionStep(
       message: `action "${step.action}" requires a "$<locator>" target`,
     });
   }
+  if (step.exact !== undefined && step.action !== "chooseOption") {
+    issues.push({
+      code: "unsupported-step-field",
+      path: `${base}.exact`,
+      message: '`exact` applies only to action "chooseOption"',
+    });
+  }
+  if (step.values !== undefined) {
+    if (step.action !== "select" || step.value !== undefined) {
+      issues.push({
+        code: "unsupported-step-field",
+        path: `${base}.values`,
+        message: '`values` applies only to action "select", in place of `value`',
+      });
+    }
+    step.values.forEach((value, i) => {
+      issues.push(
+        ...validateTemplate(value, declaredInputs, `${base}.values[${i}]`, {
+          secretInputs,
+          allowSecret: false,
+        }),
+      );
+    });
+  }
   if (step.value !== undefined) {
     issues.push(
       ...validateTemplate(step.value, declaredInputs, `${base}.value`, {

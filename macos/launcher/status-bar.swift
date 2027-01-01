@@ -554,6 +554,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
             cliClientDetections: lastMcp,
             jsonClientDetections: lastMcpJson,
             wrapperPath: wrapper,
+            launcherInstalled: mcpLauncher(appContents: layout.contents, home: NSHomeDirectory()).path != nil,
             currentSettingsData: wizardSettingsData,
             inheritedCapabilities: splitCapabilityList(ProcessInfo.processInfo.environment["BROWX_CAPABILITIES"])
         )
@@ -1238,17 +1239,22 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     /// The same confirmation flow for a client that keeps its servers in a JSON file.
     private func confirmAndRunMcpJson(_ client: McpJsonClient, _ operation: McpOperation) {
         guard pendingAction == nil else { return }
-        if operation != .remove && packagedWrapperPath() == nil {
-            lastFeedback = ActionFeedback(
-                message: "This build has no packaged launcher to connect. Use the manual setup.")
-            renderCurrentState()
-            return
-        }
-        let text = mcpJsonConfirmationText(client: client, operation: operation)
-        guard confirmMcpChange(title: text.title, body: text.body, operation: operation) else { return }
         let contents = layout.contents
+        var wrapper: String?
+        if operation != .remove {
+            let launcher = mcpLauncher(appContents: contents, home: NSHomeDirectory())
+            if let why = mcpLauncherRefusal(launcher) {
+                lastFeedback = ActionFeedback(message: why)
+                renderCurrentState()
+                return
+            }
+            wrapper = launcher.path
+        }
+        let text = mcpJsonConfirmationText(client: client, operation: operation, wrapperPath: wrapper)
+        guard confirmMcpChange(title: text.title, body: text.body, operation: operation) else { return }
         runAsyncAction(.mcpJsonOperation(client, operation), rereads: [mcpRead()]) {
-            performMcpJsonOperation(client: client, operation: operation, appContents: contents)
+            performMcpJsonOperation(
+                client: client, operation: operation, confirmedWrapper: wrapper, appContents: contents)
         }
     }
 
@@ -1256,25 +1262,22 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
     /// default button. Nothing runs without this confirmation.
     private func confirmAndRunMcp(_ client: McpClient, _ operation: McpOperation) {
         guard pendingAction == nil else { return }
-        guard let tool = findClientBinary(client, home: NSHomeDirectory()) else {
-            lastFeedback = ActionFeedback(
-                message: "\(client.title) was not found on this Mac. Use the manual setup.")
+        let contents = layout.contents
+        let planned: McpPlannedRun
+        switch planMcpOperation(client: client, operation: operation, appContents: contents) {
+        case .refused(let why):
+            lastFeedback = ActionFeedback(message: why)
             renderCurrentState()
             return
-        }
-        let wrapper = packagedWrapperPath()
-        guard let steps = mcpArgvSteps(client: client, operation: operation, wrapperPath: wrapper) else {
-            lastFeedback = ActionFeedback(
-                message: "This build has no packaged launcher to connect. Use the manual setup.")
-            renderCurrentState()
-            return
+        case .ready(let run):
+            planned = run
         }
         let text = mcpConfirmationText(
-            client: client, operation: operation, binaryPath: tool.path, steps: steps)
+            client: client, operation: operation, binaryPath: planned.tool.path, steps: planned.steps)
         guard confirmMcpChange(title: text.title, body: text.body, operation: operation) else { return }
-        let contents = layout.contents
         runAsyncAction(.mcpOperation(client, operation), rereads: [mcpRead()]) {
-            performMcpOperation(client: client, operation: operation, appContents: contents)
+            performMcpOperation(
+                client: client, operation: operation, confirmed: planned, appContents: contents)
         }
     }
 
@@ -1297,7 +1300,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate, NSMenuDelegate
                 finishSetupLine: currentFinishSetupLine(snapshot: snapshot)),
             cards: buildPermissionCards(snapshot, pendingAction: pendingAction),
             snippets: buildMcpSnippets(
-                wrapperPath: packagedWrapperPath(),
+                wrapperPath: mcpLauncher(appContents: layout.contents, home: NSHomeDirectory()).path,
                 commandOnPath: wizardCommandLink?.commandOnPath ?? false),
             mcpCards: buildMcpClientCards(
                 detections: lastMcp, wrapperPath: packagedWrapperPath(), pendingAction: pendingAction)

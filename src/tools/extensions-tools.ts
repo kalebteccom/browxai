@@ -81,7 +81,6 @@ export function registerExtensionsTools(
     workspace,
     configStore,
     startOptions: opts,
-    resolvedConfig,
     registry,
   } = host;
 
@@ -92,7 +91,6 @@ export function registerExtensionsTools(
     configStore,
     workspace,
     opts,
-    resolvedConfig,
     isOpen: (e) => registry.peek(e.id) === e,
   };
 
@@ -101,7 +99,7 @@ export function registerExtensionsTools(
    *  the session can host extensions. */
   const extensionRefusal = (e: SessionEntry, tool: string) => {
     if (e.mode === "persistent" || e.mode === "incognito" || e.mode === "attached") {
-      const headless = !!(opts.headless ?? resolvedConfig.headless);
+      const headless = e.launchHeadless ?? opts.headless ?? configStore.resolve().headless;
       const r = refuseExtensionsIfUnsupported({ mode: e.mode, headless, tool });
       if (r) {
         return jsonResultWithEstimate({ ok: false, error: r.error, hint: r.hint });

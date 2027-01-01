@@ -284,3 +284,39 @@ describe("fs-picker handle map cap", () => {
     expect(handles.has("n3")).toBe(true);
   });
 });
+
+describe("fs-picker callers and handle ids", () => {
+  const frame = (url: string, parent: unknown = null) => ({
+    url: () => url,
+    parentFrame: () => parent,
+  });
+  const main = frame("https://app.test/");
+  const page = { mainFrame: () => main };
+
+  async function attach() {
+    const bindings = new Map<string, Binding>();
+    const state = new FsPickerPolicyState({ mode: "allow" });
+    state.pushResponse("showSaveFilePicker", [{ path: "out/frame.bin" }]);
+    await attachFsPickerPolicy(fakeContext(bindings), state, root, async () => null);
+    const call = async (from: unknown) =>
+      JSON.parse(
+        (await bindings.get("__browx_fs_picker_check")!(
+          { page, frame: from },
+          JSON.stringify({ api: "showSaveFilePicker" }),
+        )) as string,
+      ) as { decision: string; files?: Array<{ handleId: string }> };
+    return { state, call };
+  }
+
+  it("denies a cross-origin frame and keeps the staged file for the page", async () => {
+    const { state, call } = await attach();
+    expect(await call(frame("https://ads.test/", main))).toEqual({ decision: "deny" });
+    expect(state.since(0)).toMatchObject([{ handledAs: "refused" }]);
+    expect((await call(frame("about:blank", main))).decision).toBe("allow");
+  });
+
+  it("hands out ids a page cannot guess", async () => {
+    const { call } = await attach();
+    expect((await call(main)).files![0]!.handleId).toMatch(/^h1-[0-9a-f]{24}$/);
+  });
+});

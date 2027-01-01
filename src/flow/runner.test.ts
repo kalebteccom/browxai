@@ -427,3 +427,43 @@ describe("runFlow", () => {
     expect(plan.derivedCapabilities).toEqual(["navigation", "action", "read", "eval"]);
   });
 });
+
+describe("runFlow chooseOption exactness", () => {
+  it("passes the step's exact to the executor", async () => {
+    const { executor, calls } = createSpyExecutor();
+    await runFlow(
+      {
+        name: "pick",
+        locators: { combo: { selector: "#c", durability: "verified-durable" } },
+        steps: [{ id: "p1", action: "chooseOption", target: "$combo", value: "Eng", exact: false }],
+      },
+      { executor },
+    );
+    expect(calls.find((c) => c.op === "chooseOption")?.args).toMatchObject({ exact: false });
+  });
+});
+
+describe("runFlow select values", () => {
+  const run = async (step: { value?: string; values?: string[] }) => {
+    const { executor, calls } = createSpyExecutor();
+    await runFlow(
+      {
+        name: "pick",
+        locators: { city: { selector: "#c", durability: "verified-durable" } },
+        steps: [{ id: "s1", action: "select", target: "$city", ...step }],
+      },
+      { executor },
+    );
+    return calls.find((c) => c.op === "select")?.args;
+  };
+
+  it("takes `values` as written", async () => {
+    expect(await run({ values: ["Portland, OR", ""] })).toMatchObject({
+      values: ["Portland, OR", ""],
+    });
+  });
+
+  it("still splits a comma-joined `value`", async () => {
+    expect(await run({ value: "us, ca" })).toMatchObject({ values: ["us", "ca"] });
+  });
+});

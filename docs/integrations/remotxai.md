@@ -1,6 +1,10 @@
 # browxai in remotxai sessions: integration design
 
-Status: design, written against browxai v0.11.0. Everything under a
+Status: historical design, originally written against browxai v0.11.0 (some
+details below have since evolved: for example, `notifications/tools/list_changed`
+shipped in `0.27.0` for `browxai bridge` reconnects and in `0.31.0` for lazy
+tool loading; see [`docs/tool-reference.md`](../tool-reference.md) for the
+current tool count and surface). Everything under a
 **Proposed** heading is unbuilt, except the operator socket (Path B in section 3) and the live view on it (section 4), which are built. Everything under
 **Exists** names the file that implements it. Not published to browxai.com: the
 site syncs only the pages listed in `website/scripts/doc-pipeline.mjs`.
@@ -27,16 +31,16 @@ below depends on it.
 
 ## What browxai exposes today
 
-| Surface                    | State  | Where                                                                                                                                                                                                                                                              |
-| -------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| MCP server over stdio      | Exists | `browxai` bin, `src/cli.ts`. 209 core tools registered from `src/tools/*-tools.ts`, plus plugin tools.                                                                                                                                                             |
-| MCP over a Unix socket     | Exists | `browxai serve --socket <path>`, `src/cli/serve.ts`. Several clients share one session registry. Socket is created owner-only (mode 0600). Its `tools/list` returns open schemas with `browxai/<name>` descriptions, so it suits SDK clients, not a model.         |
-| Typed SDK                  | Exists | `createBrowxai()` in `src/sdk/index.ts`, transports `in-process`, `stdio-child`, `socket` (`src/sdk/types.ts`).                                                                                                                                                    |
-| Plugin contract            | Exists | `register(api)` with `registerTool`, `callTool`, `log` (`docs/plugin-authoring.md`, `src/plugin/`). Plugins can add tools. They cannot subscribe to events.                                                                                                        |
-| Events to an outside party | None   | browxai sends no MCP notifications and has no webhook or event socket. Logging is stderr only (`src/util/logging.ts`).                                                                                                                                             |
-| Human-in-the-loop          | Exists | `await_human`, confirm hooks, `approve_actions` (behind `self-approval`) and `list_approvals`. The prompt goes to stderr. The answer comes from a DevTools console context the prompt names. Details in [Approvals and await_human](#3-approvals-and-await_human). |
-| Screencast / live frames   | Exists | Behind `live-view` on the operator socket (`src/helper/operator-view-hub.ts`, section 4). Otherwise `screenshot` (inline image), `screenshot_schedule` / `screenshot_on` (`file-io`), `recordVideo`, `.browx` replay.                                              |
-| Credentials                | Exists | `register_secret` (`secrets`), `get_credential` / `get_totp` (`credentials`), `auth_save` / `auth_load` / `auth_list` / `auth_delete` (`action` / `read`). See [Credentials](#5-credentials-and-secrets).                                                          |
+| Surface                    | State   | Where                                                                                                                                                                                                                                                              |
+| -------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| MCP server over stdio      | Exists  | `browxai` bin, `src/cli.ts`. 209 core tools registered at the v0.11.0 baseline from `src/tools/*-tools.ts`, plus plugin tools (see `docs/tool-reference.md` for current count).                                                                                    |
+| MCP over a Unix socket     | Exists  | `browxai serve --socket <path>`, `src/cli/serve.ts`. Several clients share one session registry. Socket is created owner-only (mode 0600). Its `tools/list` returns open schemas with `browxai/<name>` descriptions, so it suits SDK clients, not a model.         |
+| Typed SDK                  | Exists  | `createBrowxai()` in `src/sdk/index.ts`, transports `in-process`, `stdio-child`, `socket` (`src/sdk/types.ts`).                                                                                                                                                    |
+| Plugin contract            | Exists  | `register(api)` with `registerTool`, `callTool`, `log` (`docs/plugin-authoring.md`, `src/plugin/`). Plugins can add tools. They cannot subscribe to events.                                                                                                        |
+| Events to an outside party | Limited | `notifications/tools/list_changed` ships on `browxai bridge` reconnects (0.27.0) and lazy tool loading (0.31.0); there is no webhook or general event socket. Logging is stderr only (`src/util/logging.ts`).                                                      |
+| Human-in-the-loop          | Exists  | `await_human`, confirm hooks, `approve_actions` (behind `self-approval`) and `list_approvals`. The prompt goes to stderr. The answer comes from a DevTools console context the prompt names. Details in [Approvals and await_human](#3-approvals-and-await_human). |
+| Screencast / live frames   | Exists  | Behind `live-view` on the operator socket (`src/helper/operator-view-hub.ts`, section 4). Otherwise `screenshot` (inline image), `screenshot_schedule` / `screenshot_on` (`file-io`), `recordVideo`, `.browx` replay.                                              |
+| Credentials                | Exists  | `register_secret` (`secrets`), `get_credential` / `get_totp` (`credentials`), `auth_save` / `auth_load` / `auth_list` / `auth_delete` (`action` / `read`). See [Credentials](#5-credentials-and-secrets).                                                          |
 
 Capabilities are resolved once at server start from `BROWX_CAPABILITIES`
 (`src/util/capabilities.ts`). The default set is `read,navigation,action,human`.

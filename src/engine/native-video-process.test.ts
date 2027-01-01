@@ -32,14 +32,14 @@ describe("wrapAndroidScreenrecordLaunchArgs and androidScreenrecordStopArgs", ()
   });
 });
 
-describe("spawnNativeVideoProcess (win32)", () => {
+describe("spawnNativeVideoProcess with adb screenrecord", () => {
   function makeFakeChild() {
     const stdout = Object.assign(new EventEmitter(), { setEncoding: () => undefined });
     const stderr = Object.assign(new EventEmitter(), { setEncoding: () => undefined });
     return Object.assign(new EventEmitter(), {
       stdout,
       stderr,
-      kill: () => true,
+      kill: (_signal?: string): boolean => true,
       unref: () => undefined,
     });
   }
@@ -81,6 +81,29 @@ describe("spawnNativeVideoProcess (win32)", () => {
       },
     ]);
     expect(spawns.some((s) => s.args.includes("pkill"))).toBe(false);
+  });
+
+  it("stops the on-device recorder off Windows too, leaving local adb alone", async () => {
+    const signals: string[] = [];
+    const spawns: Array<readonly string[]> = [];
+    const children: Array<ReturnType<typeof makeFakeChild>> = [];
+    const fakeSpawn = ((_cmd: string, args: readonly string[]) => {
+      spawns.push(args);
+      const child = makeFakeChild();
+      child.kill = (signal?: string) => signals.push(signal ?? "") > 0;
+      children.push(child);
+      if (args.includes("kill")) queueMicrotask(() => children[0]!.emit("close", 0, null));
+      return child as unknown as ChildProcess;
+    }) as unknown as typeof spawn;
+
+    const proc = spawnNativeVideoProcess("adb", ["shell", "screenrecord", "/sdcard/out.mp4"], {
+      platform: "linux",
+      spawn: fakeSpawn,
+    });
+    children[0]!.stdout.emit("data", "12345\n");
+    await proc.stop();
+    expect(spawns[1]).toEqual(["shell", "kill", "-INT", "12345"]);
+    expect(signals).toEqual([]);
   });
 
   it("delivers targeted kill -INT as soon as PID arrives if stop() is called first", async () => {

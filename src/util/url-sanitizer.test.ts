@@ -4,6 +4,7 @@ import {
   sanitizeUrl,
   sanitizeUrlsInText,
   sanitizeUrlsInTextWithSafeEnd,
+  stripUrlUserinfo,
   patterniseSegment,
 } from "./url-sanitizer.js";
 
@@ -179,6 +180,57 @@ describe("sanitizeUrlsInText — url substrings inside free text", () => {
       '{"odd":"https://example.com/a?b=1\\\\\\"","even":"https://example.com/a?b=1\\\\"}',
       '{"odd":"https://example.com/a?…\\"","even":"https://example.com/a?…"}',
     ],
+    [
+      "strips userinfo when password contains closing brackets ), ], or }",
+      [
+        `GET https://${["user", "p)ss"].join(":")}@example.com/path?k=v`,
+        `https://${["user", "p]ss"].join(":")}@example.com/users/12345`,
+        `(https://${["user", "p}ss"].join(":")}@example.com/a?k=1).`,
+      ].join(" "),
+      "GET https://example.com/path?… https://example.com/users/:id (https://example.com/a?…).",
+    ],
+    [
+      "strips userinfo with closing bracket before IPv6 host, invalid port, or multiple @",
+      [
+        `https://${["user", "p)ss"].join(":")}@[::1]:8080/x?k=v`,
+        `https://${["user", "a@b)c"].join(":")}@example.com:99999/p?k=v`,
+      ].join(" "),
+      "https://[::1]:8080/x?… https://example.com:99999/p?…",
+    ],
+    [
+      "preserves JSON-escaping backslash after userinfo with closing bracket",
+      `{"err":"GET https://${["user", "p)ss"].join(":")}@example.com/path?k=v\\" failed"}`,
+      '{"err":"GET https://example.com/path?…\\" failed"}',
+    ],
+    [
+      "sanitizes ftp, sftp, database, cache, and queue connection URIs",
+      [
+        `ftp://${["u", "p1"].join(":")}@ftp.example.com/pub?x=1`,
+        `sftp://${["u", "p2"].join(":")}@sftp.example.com:22/home/12345`,
+        `postgres://${["admin", "p)3"].join(":")}@db.example.com:5432/app?sslmode=require`,
+        `postgresql://${["admin", "p4"].join(":")}@db.example.com:5432/app#frag`,
+        `mysql://${["root", "p5"].join(":")}@127.0.0.1:3306/app?charset=utf8`,
+        `redis://${["", "p6"].join(":")}@redis.example.com:6379/0`,
+        `rediss://${["default", "p7"].join(":")}@redis.example.com:6380/1?tls=1`,
+        `mongodb://${["u", "p8"].join(":")}@mongo.example.com:27017/prod?authSource=admin`,
+        `mongodb+srv://${["u", "p9"].join(":")}@cluster.example.net/prod?retryWrites=true`,
+        `amqp://${["guest", "p10"].join(":")}@mq.example.com:5672/vhost`,
+        `amqps://${["u", "p11"].join(":")}@mq.example.com:5671/vhost?heartbeat=60`,
+      ].join(" "),
+      [
+        "ftp://ftp.example.com/pub?…",
+        "sftp://sftp.example.com:22/home/:id",
+        "postgres://db.example.com:5432/app?…",
+        "postgresql://db.example.com:5432/app#…",
+        "mysql://127.0.0.1:3306/app?…",
+        "redis://redis.example.com:6379/:id",
+        "rediss://redis.example.com:6380/:id?…",
+        "mongodb://mongo.example.com:27017/prod?…",
+        "mongodb+srv://cluster.example.net/prod?…",
+        "amqp://mq.example.com:5672/vhost",
+        "amqps://mq.example.com:5671/vhost?…",
+      ].join(" "),
+    ],
   ])("sanitizeUrlsInText: %s", (_label, input, expected) => {
     expect(sanitizeUrlsInText(input)).toBe(expected);
   });
@@ -197,6 +249,17 @@ describe("sanitizeUrlsInText — url substrings inside free text", () => {
     const afterEsc = sanitizeUrlsInTextWithSafeEnd(input, escIdx + 1);
     expect(afterEsc.text).toBe(full.text);
     expect(afterEsc.safeEnd).toBe(full.text.indexOf('\\"') + 1);
+  });
+
+  it("stripUrlUserinfo strips credentials while keeping queries, with fallback on unparseable URLs", () => {
+    expect(stripUrlUserinfo(`https://${["user", "secret"].join(":")}@app.test/login?pw=1`)).toBe(
+      "https://app.test/login?pw=1",
+    );
+    expect(stripUrlUserinfo("https://app.test/login?pw=1")).toBe("https://app.test/login?pw=1");
+    expect(
+      stripUrlUserinfo(`https://${["user", "p)ss"].join(":")}@app.test:99999/login?pw=1`),
+    ).toBe("https://app.test:99999/login?…");
+    expect(stripUrlUserinfo("")).toBe("");
   });
 });
 

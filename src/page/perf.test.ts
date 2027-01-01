@@ -366,6 +366,24 @@ describe("extractInsights", () => {
   });
 });
 
+describe("extractInsights URLs", () => {
+  it("carry no query values", () => {
+    const url = "https://x/app.css?sig=s3cr3tvalue";
+    const r = extractInsights([
+      {
+        name: "ResourceSendRequest",
+        ts: 1000,
+        args: { data: { requestId: "1", url, renderBlocking: "blocking" } },
+      },
+      { name: "ResourceFinish", ts: 2000, args: { data: { requestId: "1" } } },
+      { name: "largestContentfulPaint::Candidate", ts: 3000, args: { data: { url } } },
+    ]);
+    expect(r.renderBlocking).toHaveLength(1);
+    expect(r.lcpCandidates).toHaveLength(1);
+    expect(JSON.stringify(r)).not.toContain("s3cr3tvalue");
+  });
+});
+
 describe("trace file IO", () => {
   it("writes a chrome-tracing-shaped JSON file and reads it back", () => {
     const root = mkdtempSync(join(tmpdir(), "browx-perf-"));

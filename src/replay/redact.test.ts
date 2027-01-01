@@ -16,26 +16,50 @@ function registryWith(name: string, value: string): SecretRegistry {
 }
 
 describe("header rules", () => {
-  it("drops authorization / proxy-authorization / cookie / set-cookie by default", () => {
-    expect([...DEFAULT_DROPPED_HEADERS]).toEqual([
+  it("drops standard auth, cookie, API key, CSRF, session, cloud, and vendor credential headers by default", () => {
+    for (const h of [
       "authorization",
       "proxy-authorization",
       "cookie",
       "set-cookie",
-    ]);
+      "x-api-key",
+      "api-key",
+      "apikey",
+      "x-auth-token",
+      "x-access-token",
+      "x-csrf-token",
+      "x-xsrf-token",
+      "x-amz-security-token",
+      "x-goog-api-key",
+      "private-token",
+      "cf-access-client-secret",
+      "cf-access-jwt-assertion",
+      "x-session-token",
+      "x-gitlab-token",
+    ]) {
+      expect(DEFAULT_DROPPED_HEADERS).toContain(h);
+    }
     const out = new Redactor().headers({
       Authorization: "Bearer abc",
       "Proxy-Authorization": "Basic dXNlcjpwYXNz",
       Cookie: "sid=1",
       "set-cookie": "sid=2",
+      "X-API-Key": "k1",
+      "X-CSRF-Token": "csrf1",
+      "X-Custom-Auth-Token": "custom1",
       "content-type": "application/json",
+      "x-request-id": "req-1",
     });
     expect(out).toEqual({
       Authorization: redactedMarker("header"),
       "Proxy-Authorization": redactedMarker("header"),
       Cookie: redactedMarker("header"),
       "set-cookie": redactedMarker("header"),
+      "X-API-Key": redactedMarker("header"),
+      "X-CSRF-Token": redactedMarker("header"),
+      "X-Custom-Auth-Token": redactedMarker("header"),
       "content-type": "application/json",
+      "x-request-id": "req-1",
     });
   });
 
@@ -138,5 +162,28 @@ describe("registered secrets", () => {
     const outHdrs = r.headers(hdrs)!;
     expect(Object.prototype.hasOwnProperty.call(outHdrs, "__proto__")).toBe(false);
     expect(outHdrs["x-ok"]).toBe("1");
+  });
+
+  it("redacts unregistered built-in secret patterns in mask and redactEvent while keeping registered <NAME> aliases first", () => {
+    const fakeGh = ["ghp", "FakeGitHubToken0123456789abcdef"].join("_");
+    const fakeStripe = ["sk", "live", "FakeStripeKey0123456789abcdefgh"].join("_");
+    const r = new Redactor({ secrets: registryWith("GH_TOKEN", fakeGh) });
+    const masked = r.mask({ registered: fakeGh, unregistered: [fakeStripe] });
+    expect(masked).toEqual({
+      registered: "<GH_TOKEN>",
+      unregistered: ["[REDACTED:stripe-key]"],
+    });
+
+    const noSecrets = new Redactor();
+    const ev: ReplayEvent = {
+      t: 42,
+      type: "console/message",
+      v: 1,
+      payload: { text: `leaked ${fakeGh} and ${fakeStripe}` },
+    };
+    const out = redactEvent(ev, noSecrets);
+    expect(out.payload).toEqual({
+      text: "leaked [REDACTED:github-token] and [REDACTED:stripe-key]",
+    });
   });
 });

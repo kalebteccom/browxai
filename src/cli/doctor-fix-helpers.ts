@@ -1,13 +1,15 @@
 // Low-level local action helpers for `browxai doctor --fix` (RFC 0024 sections
-// 5.4 and 10, Q8). Handles nested helper containment, stop-marker IO, pinned
+// 5.4 and 10, Q8). Handles the verified helper start, stop-marker IO, pinned
 // macOS URL opens, command-link evaluation/writes, launchctl service restarts,
 // and interactively confirmed client config updates.
 
-import { lstatSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, rmSync, writeFileSync } from "node:fs";
 import {
-  MACOS_DESKTOP_HELPER_APP_REL,
+  launchVerifiedMacosHelper,
   macosHelperSocketPath,
   macosHelperStopMarkerPath,
+  verifyMacosHelperBundle,
+  type MacosCommandRunner,
 } from "../engine/index.js";
 import type { Lang } from "../i18n/locale.js";
 import type { Translator } from "../i18n/translate.js";
@@ -89,6 +91,8 @@ export interface FixContext {
   readonly out: (text: string) => void;
   readonly err: (text: string) => void;
   readonly run: CommandRunner;
+  /** Runs the helper verification and start commands. Tests pass a fake. */
+  readonly helperRun?: MacosCommandRunner;
   readonly confirm: (question: string) => Promise<boolean>;
   readonly evaluateLink: (params: CommandLinkProbeParams) => CommandLinkOutcome;
   readonly writeLink: typeof writeCommandLink;
@@ -103,20 +107,6 @@ export interface FixContext {
 }
 
 export type FixHandler = (ctx: FixContext) => Promise<FixOutcome> | FixOutcome;
-
-/** Verify `childPath` resolves strictly inside `basePath` (symlink-safe boundary check). */
-function resolveNestedHelper(appBundle: string): string | undefined {
-  let realApp: string;
-  let realHelper: string;
-  try {
-    realApp = realpathSync(appBundle);
-    realHelper = realpathSync(`${realApp}/${MACOS_DESKTOP_HELPER_APP_REL}`);
-  } catch {
-    return undefined;
-  }
-  const prefix = realApp.endsWith("/") ? realApp : `${realApp}/`;
-  return realHelper.startsWith(prefix) ? realHelper : undefined;
-}
 
 function clearStopMarkerSafe(socketPath: string): boolean {
   const marker = macosHelperStopMarkerPath(socketPath);
@@ -263,14 +253,22 @@ export async function applyConfirmedClientUpdates(
   return { ok: true, notes };
 }
 
-export function runHelperLaunch(ctx: FixContext, writeStopFirst: boolean): FixOutcome {
+/** Start the helper nested in the app, after the same bundle and signature
+ *  checks a macos-app session makes before it starts it. */
+export async function runHelperLaunch(
+  ctx: FixContext,
+  writeStopFirst: boolean,
+): Promise<FixOutcome> {
   if (ctx.platform !== "darwin" || !ctx.appBundle) {
     return { ok: false, reason: "requires the Browxai macOS app", friendly: true };
   }
-  const helperPath = resolveNestedHelper(ctx.appBundle);
-  if (!helperPath) {
-    return { ok: false, reason: "desktop helper bundle not found inside app", friendly: true };
-  }
+  const helper = {
+    execPath: `${ctx.appBundle}/Contents/Resources/node/bin/node`,
+    ...(ctx.helperRun ? { run: ctx.helperRun } : {}),
+  };
+  // Checked before the stop marker is touched, so a refused helper leaves it alone.
+  const check = await verifyMacosHelperBundle(helper);
+  if (!check.ok) return { ok: false, reason: check.reason, friendly: true };
   const socket = macosHelperSocketPath(ctx.env, ctx.home);
   if (writeStopFirst && !writeStopMarkerSafe(socket)) {
     return { ok: false, reason: "refused to update helper stop marker", friendly: true };
@@ -278,10 +276,12 @@ export function runHelperLaunch(ctx: FixContext, writeStopFirst: boolean): FixOu
   if (!clearStopMarkerSafe(socket)) {
     return { ok: false, reason: "refused to clear unexpected stop marker", friendly: true };
   }
-  const r = ctx.run(OPEN_BIN, ["-g", "-a", helperPath, "--args", "serve", "--managed"]);
-  return r.status === 0
-    ? { ok: true }
-    : { ok: false, reason: r.stderr.trim() || `helper launch exited ${r.status ?? "null"}` };
+  try {
+    await launchVerifiedMacosHelper(helper);
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? e.message : String(e), friendly: true };
+  }
+  return { ok: true };
 }
 
 export function runLauncherAction(ctx: FixContext, verb: "register" | "start"): FixOutcome {

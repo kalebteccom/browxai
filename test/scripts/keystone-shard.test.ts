@@ -1,5 +1,5 @@
 // The pure parts of scripts/keystone-shard.mjs: the duration-balanced
-// assignment, the sha1 fallback for a file the map does not name, and the map
+// assignment, the sha256 fallback for a file the map does not name, and the map
 // checks the architecture test runs against test/keystone/shards.json.
 
 import { createHash } from "node:crypto";
@@ -43,9 +43,9 @@ describe("assignShards", () => {
 });
 
 describe("fallbackShard", () => {
-  it("is the sha1 of the repo path mod the count, 1-based", () => {
+  it("is the sha256 of the repo path mod the count, 1-based", () => {
     const file = "new.keystone.test.ts";
-    const hex = createHash("sha1").update(`test/keystone/${file}`).digest("hex");
+    const hex = createHash("sha256").update(`test/keystone/${file}`).digest("hex");
     expect(fallbackShard(file, 4)).toBe((Number.parseInt(hex.slice(0, 8), 16) % 4) + 1);
     for (const count of [1, 2, 3, 4, 7]) {
       const n = fallbackShard(file, count);

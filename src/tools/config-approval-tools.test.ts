@@ -389,9 +389,10 @@ describe("get_config start-time-only keys", () => {
     expect(cfg.blockedOrigins).toEqual([]);
     expect(cfg.confirmRequired).toEqual(["navigate_off_allowlist", "byob_action"]);
     expect(cfg.testAttributes).toEqual(["data-testid"]);
-    expect(cfg.headless).toBe(false);
-    expect(cfg.defaultDevice).toBeUndefined();
-    expect(cfg.defaultViewport).toEqual({ width: 1280, height: 720 });
+    // Read again for each session that opens, so the saved value is in force.
+    expect(cfg.headless).toBe(true);
+    expect(cfg.defaultDevice).toBe("iPhone 14");
+    expect(cfg.defaultViewport).toEqual({ width: 390, height: 844 });
 
     expect(body.allowedOriginsPendingRestart).toMatchObject({
       active: ["https://live.example"],
@@ -409,14 +410,8 @@ describe("get_config start-time-only keys", () => {
       active: ["data-testid"],
       persisted: ["data-cy"],
     });
-    expect(body.headlessPendingRestart).toMatchObject({ active: false, persisted: true });
-    expect(body.defaultDevicePendingRestart).toMatchObject({
-      active: null,
-      persisted: "iPhone 14",
-    });
-    expect(body.defaultViewportPendingRestart).toMatchObject({
-      active: { width: 1280, height: 720 },
-      persisted: { width: 390, height: 844 },
-    });
+    for (const key of ["headless", "defaultDevice", "defaultViewport"]) {
+      expect(body).not.toHaveProperty(`${key}PendingRestart`);
+    }
   });
 });

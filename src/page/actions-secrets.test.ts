@@ -228,6 +228,9 @@ describe("scoped dispatch goes through the checked element", () => {
           press: async (k: string) => {
             pressed.push(k);
           },
+          type: async (t: string) => {
+            pressed.push(t);
+          },
         },
       },
       secrets: scoped(),
@@ -240,7 +243,7 @@ describe("scoped dispatch goes through the checked element", () => {
 
     focusMoved = false;
     await pressChecked(ctx.page, undefined, m, 1_000);
-    expect(pressed).toEqual(["hunter2"]);
+    expect(pressed.join("")).toBe("hunter2");
   });
 
   it("leaves an unscoped value on the locator path", async () => {
@@ -253,5 +256,58 @@ describe("scoped dispatch goes through the checked element", () => {
     expect(m.bound).toBeUndefined();
     await fillChecked(loc, m, 1_000);
     expect(locTyped).toEqual(["123456"]);
+  });
+});
+
+describe("pressChecked: an alias value longer than one key", () => {
+  const otp = { value: "493021", alias: "OTP" };
+
+  function fakePage(typed: string[], fail?: Error) {
+    return {
+      keyboard: {
+        press: async (k: string) => void typed.push(`press:${k}`),
+        type: async (t: string) => {
+          if (fail) throw fail;
+          typed.push(`type:${t}`);
+        },
+      },
+    } as unknown as Parameters<typeof pressChecked>[0];
+  }
+
+  it("types it, and still presses a literal key or a one-character value", async () => {
+    const typed: string[] = [];
+    await pressChecked(fakePage(typed), undefined, otp, 1000);
+    await pressChecked(fakePage(typed), undefined, { value: "Enter" }, 1000);
+    await pressChecked(fakePage(typed), undefined, { value: "7", alias: "PIN" }, 1000);
+    expect(typed).toEqual(["type:493021", "press:Enter", "press:7"]);
+  });
+
+  it("types into the target with the timeout", async () => {
+    const calls: unknown[] = [];
+    const loc = {
+      pressSequentially: async (t: string, o: unknown) => void calls.push([t, o]),
+    } as unknown as Locator;
+    await pressChecked(fakePage([]), loc, otp, 1000);
+    expect(calls).toEqual([["493021", { timeout: 1000 }]]);
+  });
+
+  it("stops typing a scoped value when the focused frame changes", async () => {
+    const typed: string[] = [];
+    let checks = 0;
+    const bound = {
+      recheck: async () => (++checks > 3 ? "focus moved" : undefined),
+      dispose: async () => undefined,
+    };
+    await expect(pressChecked(fakePage(typed), undefined, { ...otp, bound }, 1000)).rejects.toThrow(
+      "focus moved",
+    );
+    expect(typed).toEqual(["type:4", "type:9"]);
+  });
+
+  it("reports a failure without any of the value", async () => {
+    const fail = new Error(`keyboard.type: Call log: type("493021")`);
+    await expect(pressChecked(fakePage([], fail), undefined, otp, 1000)).rejects.toThrow(
+      /^typing the secret failed$/,
+    );
   });
 });

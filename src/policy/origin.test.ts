@@ -125,6 +125,16 @@ describe("resolveOriginPolicy + isOriginAllowed", () => {
     expect(isOriginAllowed("blob:blob:blob:https://fine.example/a/b", open)).toBe(false);
   });
 
+  it("applies the rules to the URL inside view-source:", () => {
+    const p = resolveOriginPolicy({ BROWX_BLOCKED_ORIGINS: "https://blocked.example" });
+    expect(isOriginAllowed("view-source:https://blocked.example/a", p)).toBe(false);
+    expect(blockedByPattern("view-source:https://blocked.example/a", p)).toBe(
+      "https://blocked.example",
+    );
+    expect(isOriginAllowed("view-source:https://fine.example/", p)).toBe(true);
+    expect(isOriginAllowed("view-source:view-source:https://fine.example/", p)).toBe(false);
+  });
+
   it("blockedByPattern names the matching entry", () => {
     const p = resolveOriginPolicy({
       BROWX_BLOCKED_ORIGINS: "https://a.example,https://*.b.example",

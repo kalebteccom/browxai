@@ -214,3 +214,32 @@ describe("compiled predicate, locator, and extract hardening", () => {
     expect(code).toContain("const step_foo_root_2: unknown =");
   });
 });
+
+describe("compiled chooseOption exactness", () => {
+  it("follows the step's exact, as `browxai run` does", () => {
+    const step: FlowStep = {
+      id: "pick_1",
+      action: "chooseOption",
+      target: "$box",
+      value: "Eng",
+      exact: false,
+    };
+    expect(compileFlowToTs(flow([step])).code).toContain('{ name: "Eng", exact: false }');
+  });
+});
+
+describe("compiled select", () => {
+  it("passes `values` through unsplit", () => {
+    const step: FlowStep = { id: "s1", action: "select", target: "$box", values: ["Portland, OR"] };
+    expect(compileFlowToTs(flow([step])).code).toContain('.selectOption(["Portland, OR"]);');
+  });
+});
+
+describe("compiled secret aliases", () => {
+  it.each<FlowStep>([
+    { id: "f1", action: "fill", target: "$box", value: "<PASSWORD>" },
+    { id: "p1", action: "press", value: "<OTP>" },
+  ])("are refused, as secret inputs are: $action", (step) => {
+    expect(() => compileFlowToTs(flow([step]))).toThrow("secret alias(es)");
+  });
+});

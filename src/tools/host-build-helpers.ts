@@ -19,6 +19,8 @@ import {
 import type { ActionContext } from "../page/actionresult.js";
 import type { ElementSubstrate } from "../page/element-substrate.js";
 import { takeHarNotices } from "../page/har.js";
+import type { RecordingHint } from "../page/recording.js";
+import { refFrameOf } from "../page/ref-frames.js";
 import type { RefRegistry } from "../page/refs.js";
 import type { PluginRecord } from "../plugin/types.js";
 import type { ApprovalStore } from "../policy/confirm.js";
@@ -207,24 +209,41 @@ export function denyConfirmContent(toolName: string, decision: { reason: string 
  *  YAML. Mirrors `buildSelectorHint` for `ref`/`named`; passes through `selector`. */
 export function hintFromTarget(
   e: SessionEntry,
-  target: { ref?: string; selector?: string; named?: string; coords?: { x: number; y: number } },
-): { selectorHint: string; stability?: "high" | "medium" | "low" } | undefined {
+  target: {
+    ref?: string;
+    selector?: string;
+    named?: string;
+    contextRef?: string;
+    coords?: { x: number; y: number };
+  },
+): RecordingHint | undefined {
   if (target.coords) return undefined;
-  if (target.selector) return { selectorHint: target.selector };
+  if (target.selector) {
+    return {
+      selectorHint: target.selector,
+      ...(target.contextRef ? { lostScope: "context" as const } : {}),
+    };
+  }
   let ref = target.ref;
   if (target.named) ref = e.refs.refByNameLookup(target.named);
   if (!ref) return undefined;
+  const hint = hintFromRef(e, ref);
+  return hint && refFrameOf(e.refs, ref) ? { ...hint, lostScope: "frame" } : hint;
+}
+
+function hintFromRef(e: SessionEntry, ref: string): RecordingHint | undefined {
   const inputs = e.refs.locatorOf(ref);
   if (!inputs) return undefined;
   if (inputs.testId) {
     const attr = inputs.testIdAttr ?? "data-testid";
-    return { selectorHint: `[${attr}="${inputs.testId}"]`, stability: "high" };
+    return { selectorHint: `[${attr}=${JSON.stringify(inputs.testId)}]`, stability: "high" };
   }
   if (inputs.cut) {
     return inputs.cssPath ? { selectorHint: inputs.cssPath, stability: "low" } : undefined;
   }
   if (inputs.name) {
-    return { selectorHint: `role=${inputs.role}[name="${inputs.name}"]`, stability: "medium" };
+    const name = JSON.stringify(inputs.name);
+    return { selectorHint: `role=${inputs.role}[name=${name}]`, stability: "medium" };
   }
   return { selectorHint: `role=${inputs.role}`, stability: "low" };
 }

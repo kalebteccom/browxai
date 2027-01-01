@@ -51,14 +51,22 @@ function fakePage() {
     pages: () => [page],
     serviceWorkers: () => serviceWorkers,
   };
+  const tabInitScripts: string[] = [];
+  const frameUrls: string[] = [];
   const page = {
     context: () => ctx,
     evaluate,
+    addInitScript: vi.fn(async ({ content }: { content: string }) => {
+      tabInitScripts.push(content);
+    }),
+    frames: () => frameUrls.map((u) => ({ url: () => u })),
   };
   return {
     page: page as unknown as Parameters<WorkersRegistry["list"]>[0],
     evaluates,
     initScripts,
+    tabInitScripts,
+    frameUrls,
     serviceWorkers,
     enqueueResponse: (fn: (arg: unknown) => unknown) => handlers.push(fn),
   };
@@ -724,5 +732,44 @@ describe("WorkersRegistry: results from a page that replaced __browxWorkers", ()
       ok: false,
       workerId: "ww-1",
     });
+  });
+});
+
+// --- attached sessions ------------------------------------------------------
+
+describe("a registry scoped to its own tab", () => {
+  it("installs the wrapper on that tab, not on the shared context", async () => {
+    const reg = new WorkersRegistry();
+    reg.scopeToTab();
+    const f = fakePage();
+    await reg.installPageWrapper(f.page);
+    expect(f.tabInitScripts).toEqual([WORKERS_PAGE_SCRIPT]);
+    expect(f.initScripts).toEqual([]);
+  });
+
+  it("lists and messages only service workers on the origins of its frames", async () => {
+    const reg = new WorkersRegistry();
+    reg.scopeToTab();
+    const f = fakePage();
+    f.frameUrls.push("https://mine.example/app", "about:blank", "https://frame.example/w");
+    const other = fakeSw("https://other.example/sw.js");
+    f.serviceWorkers.push(
+      other,
+      fakeSw("https://mine.example/sw.js"),
+      fakeSw("https://frame.example/sw.js"),
+    );
+    const out = await reg.list(f.page, CHROMIUM, "service");
+    expect(out.map((w) => w.url)).toEqual([
+      "https://mine.example/sw.js",
+      "https://frame.example/sw.js",
+    ]);
+    for (const workerId of ["sw-1", "sw-2", "sw-3"]) {
+      await reg.sendMessage(f.page, CHROMIUM, { workerId, message: "x" });
+    }
+    expect(other.evaluate).not.toHaveBeenCalled();
+    // A worker listed earlier drops out once the tab has left its origin.
+    f.frameUrls.length = 0;
+    f.serviceWorkers.length = 0;
+    expect(await reg.list(f.page, CHROMIUM, "service")).toEqual([]);
   });
 });

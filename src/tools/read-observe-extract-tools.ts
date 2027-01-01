@@ -278,6 +278,7 @@ export function registerReadObserveExtractTools(host: ToolHost): void {
             scope: args.scope,
             mode: args.mode,
             testAttributes: config.testAttributes,
+            textCut: egressFor(e).textCut(),
           }),
           cfgActionTimeout(),
           "extract",

@@ -2,9 +2,11 @@
 // described via getprop, while non-emulator devices are counted only and never
 // probed.
 
+import { EventEmitter } from "node:events";
+import type { spawn } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import type { AndroidDeviceIO } from "./device.js";
-import { AndroidEmulatorAdapter, emulatorCandidates } from "./emulator.js";
+import { AndroidEmulatorAdapter, emulatorCandidates, startEmulatorDetached } from "./emulator.js";
 
 function fakeIO(devicesOutput: string): { io: AndroidDeviceIO; calls: string[][] } {
   const calls: string[][] = [];
@@ -110,5 +112,32 @@ describe("emulatorCandidates", () => {
       "emulator",
       "/opt/android/emulator/emulator",
     ]);
+  });
+});
+
+describe("startEmulatorDetached", () => {
+  /** A spawn whose child fails with an `error` event unless `runs(bin)`. */
+  function fakeSpawn(runs: (bin: string) => boolean) {
+    const tried: string[] = [];
+    const spawnFn = ((bin: string) => {
+      tried.push(bin);
+      const child = Object.assign(new EventEmitter(), { unref: () => undefined });
+      queueMicrotask(() =>
+        runs(bin) ? child.emit("spawn") : child.emit("error", new Error("spawn ENOENT")),
+      );
+      return child;
+    }) as unknown as typeof spawn;
+    return { spawnFn, tried };
+  }
+
+  it("moves to the SDK copy when the one on PATH is missing", async () => {
+    const { spawnFn, tried } = fakeSpawn((bin) => bin.includes("sdk"));
+    await startEmulatorDetached(["-avd", "a"], spawnFn, { ANDROID_HOME: "/sdk" });
+    expect(tried).toHaveLength(2);
+  });
+
+  it("refuses when no candidate starts", async () => {
+    const { spawnFn } = fakeSpawn(() => false);
+    await expect(startEmulatorDetached([], spawnFn, {})).rejects.toThrow(/emulator-missing/);
   });
 });

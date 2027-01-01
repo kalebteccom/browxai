@@ -423,7 +423,7 @@ function recordPanelSources(log: ReplayLog, ctx: SourceContext, origin: string):
         method: "GET",
         // One header the redaction rules drop, one that carries a registered
         // secret and is masked to its alias: the pane has to tell them apart.
-        headers: { authorization: `Bearer ${SECRET}`, "x-api-key": SECRET, accept: "*/*" },
+        headers: { authorization: `Bearer ${SECRET}`, "x-echo": SECRET, accept: "*/*" },
       },
       type: "XHR",
     }),

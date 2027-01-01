@@ -141,7 +141,8 @@ export interface BrowxaiSdkOptions {
   /** Extra args for the `stdio-child` command. */
   readonly args?: ReadonlyArray<string>;
 
-  /** Environment overrides for the spawned child (stdio-child only). */
+  /** Environment for the spawned child (stdio-child only), laid over the
+   *  parent's `BROWX_*` variables. */
   readonly env?: Record<string, string>;
 
   /**
@@ -167,9 +168,11 @@ export interface BrowxaiSdkOptions {
   readonly capabilities?: ReadonlyArray<Capability>;
 
   /**
-   * Config overrides applied to the in-process server. Same shape as the
-   * MCP `ConfigStore` resolve patch — for the `stdio-child` and `socket`
-   * transports the option is ignored (server-side config wins).
+   * Config overrides applied to the in-process server, with the keys a
+   * `set_config` patch takes. They sit above the saved layers, and the server
+   * environment's policy ceiling still bounds them. An unknown key or a bad
+   * value rejects `createBrowxai()`. Ignored for the `stdio-child` and `socket`
+   * transports (server-side config wins).
    */
   readonly config?: Record<string, unknown>;
 

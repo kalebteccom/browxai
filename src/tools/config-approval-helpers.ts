@@ -17,15 +17,12 @@ export const MAX_APPROVE_SCOPES = 16;
 const MAX_SPARSE_ARRAY_LENGTH = MAX_CONFIG_PATCH_BYTES / 2;
 const FORBIDDEN_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-const START_ONLY_REQUIRED_KEYS = [
+const START_ONLY_KEYS = [
   "allowedOrigins",
   "blockedOrigins",
   "confirmRequired",
   "testAttributes",
-  "headless",
 ] as const;
-
-const START_ONLY_OPTIONAL_KEYS = ["defaultDevice", "defaultViewport"] as const;
 
 export interface ConfigValidationError {
   key: string;
@@ -222,43 +219,23 @@ export function invalidPolicyValues(patch: PatchValidationInput): ConfigValidati
 const pendingRestartNote = (key: string): string =>
   `\`${key}\` was changed via set_config or the environment, but the server reads it once at start. The change applies after you restart the browxai server. The running server enforces \`active\` until then.`;
 
-function applyStartOnlyRequired(
-  liveConfig: Record<string, unknown>,
-  body: Record<string, unknown>,
-  liveResolved: ResolvedConfig,
+/** One `<key>PendingRestart` notice for each start-time key whose saved value
+ *  differs from the one in force. */
+export function startTimePending(
+  live: ResolvedConfig,
   resolved: ResolvedConfig,
-): void {
-  for (const key of START_ONLY_REQUIRED_KEYS) {
-    const active = liveResolved[key] ?? resolved[key];
-    if (active !== undefined) liveConfig[key] = active;
-    if (!sameJson(active, resolved[key])) {
-      body[`${key}PendingRestart`] = {
-        active,
-        persisted: resolved[key],
-        note: pendingRestartNote(key),
-      };
-    }
+): Record<string, unknown> {
+  const pending: Record<string, unknown> = {};
+  for (const key of START_ONLY_KEYS) {
+    const active = live[key] ?? resolved[key];
+    if (sameJson(active, resolved[key])) continue;
+    pending[`${key}PendingRestart`] = {
+      active,
+      persisted: resolved[key],
+      note: pendingRestartNote(key),
+    };
   }
-}
-
-function applyStartOnlyOptional(
-  liveConfig: Record<string, unknown>,
-  body: Record<string, unknown>,
-  liveResolved: ResolvedConfig,
-  resolved: ResolvedConfig,
-): void {
-  for (const key of START_ONLY_OPTIONAL_KEYS) {
-    const active = liveResolved[key];
-    if (active !== undefined) liveConfig[key] = active;
-    else delete liveConfig[key];
-    if (!sameJson(active, resolved[key])) {
-      body[`${key}PendingRestart`] = {
-        active: active ?? null,
-        persisted: resolved[key] ?? null,
-        note: pendingRestartNote(key),
-      };
-    }
-  }
+  return pending;
 }
 
 function applyToolSurfaceNotices(
@@ -330,7 +307,6 @@ export function buildResolvedConfigBody(
       note: "The declared plugins were changed via set_config, the environment or plugins.json, but the server resolves them once at start. The change applies after you restart the browxai server. Plugin tool registration enforces `active` until then.",
     };
   }
-  applyStartOnlyRequired(liveConfig, body, host.resolvedConfig, resolved);
-  applyStartOnlyOptional(liveConfig, body, host.resolvedConfig, resolved);
-  return body;
+  for (const key of START_ONLY_KEYS) liveConfig[key] = host.resolvedConfig[key] ?? resolved[key];
+  return { ...body, ...startTimePending(host.resolvedConfig, resolved) };
 }

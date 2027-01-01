@@ -184,17 +184,29 @@ export function writeTemp(path: string, data: Buffer): string {
     fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW,
     0o600,
   );
+  let closed = false;
   try {
     let offset = 0;
     // cap: each write moves `offset` forward until the buffer is out.
     while (offset < data.length) offset += writeSync(fd, data, offset, data.length - offset);
     fsyncSync(fd);
-  } catch (e) {
+    closed = true;
     closeSync(fd);
-    rmSync(tmp, { force: true });
+  } catch (e) {
+    if (!closed) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* best effort: preserve original error and still remove temp file */
+      }
+    }
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      /* best effort: preserve original error */
+    }
     throw e;
   }
-  closeSync(fd);
   return tmp;
 }
 

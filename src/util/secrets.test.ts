@@ -689,12 +689,55 @@ describe("SecretRegistry.maskSlack", () => {
     expect(r.maskSlack()).toBeGreaterThan("a&b<c>d".length - 1);
   });
 
-  it("follows a re-registration", () => {
+  it("follows a re-registration, still covering the replaced value", () => {
     const r = new SecretRegistry();
-    r.register({ name: "TOKEN", value: "x".repeat(10) });
-    const before = r.maskSlack();
-    r.register({ name: "TOKEN", value: "y".repeat(4) });
-    expect(r.maskSlack()).toBeLessThan(before);
-    expect(r.maskSlack()).toBe(3);
+    r.register({ name: "TOKEN", value: "x".repeat(4) });
+    r.register({ name: "TOKEN", value: "y".repeat(10) });
+    const long = r.maskSlack();
+    expect(long).toBeGreaterThanOrEqual(9);
+    r.register({ name: "TOKEN", value: "z".repeat(4) });
+    expect(r.maskSlack()).toBe(long);
+  });
+});
+
+describe("SecretRegistry: replaced values", () => {
+  it("keeps masking a value after its name is registered again", () => {
+    const r = new SecretRegistry();
+    r.register({ name: "TOKEN", value: "first-value-1234" });
+    r.register({ name: "TOKEN", value: "second-value-5678" });
+    expect(r.applyMaskInText("first-value-1234 second-value-5678")).toBe("<TOKEN> <TOKEN>");
+    expect(r.materialize("<TOKEN>", "https://a.example")).toMatchObject({
+      value: "second-value-5678",
+    });
+  });
+
+  it("keeps masking a replaced value a result holds as a number", () => {
+    const r = new SecretRegistry();
+    r.register({ name: "PIN", value: "1,234.50" });
+    expect(JSON.parse(r.applyMaskInResultText('{"n":1234.5}'))).toEqual({ n: "<PIN>" });
+    r.register({ name: "PIN", value: "9,876.50" });
+    expect(JSON.parse(r.applyMaskInResultText('{"a":1234.5,"b":9876.5,"c":7}'))).toEqual({
+      a: "<PIN>",
+      b: "<PIN>",
+      c: 7,
+    });
+  });
+
+  it("refuses a replacement once the list is full, and drops no mask", () => {
+    const r = new SecretRegistry(2);
+    for (const value of ["value-a", "value-b", "value-c"]) r.register({ name: "OTP", value });
+    r.register({ name: "OTP", value: "value-c" });
+    let message = "";
+    try {
+      r.register({ name: "OTP", value: "value-d" });
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/replaced values/);
+    expect(message).not.toMatch(/value-[a-d]/);
+    expect(r.applyMaskInText("value-a value-b value-c")).toBe("<OTP> <OTP> <OTP>");
+    // Going back to a kept value needs no extra slot.
+    r.register({ name: "OTP", value: "value-a" });
+    expect(r.applyMaskInText("value-a value-b value-c")).toBe("<OTP> <OTP> <OTP>");
   });
 });

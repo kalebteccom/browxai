@@ -4,6 +4,7 @@
 // with explicit stability warnings, runtime locator miss/ambiguity checks, and
 // single-pass template expressions. Pure TypeScript with zero playwright-core imports.
 
+import { splitSelectValue } from "./interpolation.js";
 import type { FlowActionStep, FlowReadStep, FlowStep, NormalizedFlowDocument } from "./schema.js";
 import type { NormalizedFlowLocator } from "./stability.js";
 import {
@@ -384,17 +385,16 @@ function lowerActionStep(
     case "select": {
       const raw = step.value ?? "";
       return withResolvedTarget(step, usedVars, resolveLoc, (locVar) => {
+        if (step.values !== undefined) {
+          return [`await ${locVar}.selectOption([${step.values.map(lowerTpl).join(", ")}]);`];
+        }
         if (raw.includes("{{")) {
           const expr = lowerTpl(raw);
           return [
             `await ${locVar}.selectOption((${expr}).split(",").map((s) => s.trim()).filter((s) => s.length > 0));`,
           ];
         }
-        const opts = raw
-          .split(",")
-          .map((s) => s.trim())
-          .filter((s) => s.length > 0);
-        return [`await ${locVar}.selectOption(${jsJson(opts)});`];
+        return [`await ${locVar}.selectOption(${jsJson(splitSelectValue(raw))});`];
       });
     }
     case "waitFor": {
@@ -420,7 +420,7 @@ function lowerActionStep(
       return withResolvedTarget(step, usedVars, resolveLoc, (locVar) => [
         `await ${locVar}.click();`,
         // The control is open by now, so a failure here is never retried.
-        `await page.getByRole("option", { name: ${lowerTpl(step.value ?? "")}, exact: true }).first().click()` +
+        `await page.getByRole("option", { name: ${lowerTpl(step.value ?? "")}, exact: ${step.exact !== false} }).first().click()` +
           `.catch((err: unknown) => { throw new Error("chooseOption: no option was picked: " + String(err)); });`,
       ]);
   }

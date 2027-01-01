@@ -34,6 +34,53 @@ The Kalebtec UI engineering standard (rules U1 to U6) applies on top, to the sit
 - Public pages show only what a user sets: documented flags, env vars and tool names. No maintainer or operator detail.
 - A change to published copy updates every locale that exists.
 
+## Web design standards
+
+These 25 rules cover every page of the site and every other web UI in this repo. Cite them as W1 to W25. The Look and Layout sections above set the exact tokens.
+
+### Radii and shape
+
+1. Scale border-radius to component size (larger containers get larger radii; compact controls get tighter radii).
+2. Derive inner radius from outer radius minus padding (`inner = max(0, outer - gap)`) so nested corners stay concentric.
+3. Do not make every button, chip, or tag a full pill (`9999px`); reserve pills for rare status/filter cues.
+4. Keep border-radius consistent across components of the same class.
+
+### Spacing and whitespace
+
+5. Prefer the standard spacing scale: `4, 8, 12, 16, 24, 32, 48` px.
+6. Keep spacing inside a group strictly tighter than spacing between distinct groups.
+7. Never let text sit flush against a card, banner, or container edge.
+8. Avoid large dead whitespace that carries no visual or structural purpose.
+
+### Alignment and layout
+
+9. Align headings, body copy, icons, and buttons cleanly on shared baselines and axes.
+10. Standardize icon sizes, stroke weights, and icon-to-label gaps.
+11. Use clear indentation to express menu and navigation hierarchy.
+12. Do not force every piece of content into uniform, equal-sized cards.
+
+### Typography and hierarchy
+
+13. Give every section one clear visual focal point.
+14. Do not bold everything at once; keep weight contrast deliberate.
+15. De-emphasize secondary/metadata text while keeping it crisp and readable (avoid cramped `12px` text everywhere).
+16. Emphasize key metrics and align numeric columns/counters consistently (`tabular-nums`).
+
+### Color and decoration
+
+17. Do not default to purple/blue gradients or neon glow effects.
+18. Do not put a colored pill/badge background behind every icon.
+19. Minimize nested cards (cards inside cards) and stacked/duplicate borders.
+20. Keep shadows soft and subtle; avoid heavy drop shadows.
+21. Never rely on color alone to distinguish states (pair with icon, label, or shape).
+
+### Product identity
+
+22. Avoid generic SaaS landing/dashboard templates.
+23. Let the product's actual job dictate layout, density, and visual style.
+24. Use real content and real structure; never fabricate filler data or fake features.
+25. Keep brand, typography, and interaction patterns consistent across views.
+
 ## Design engineering checks
 
 Fourteen rows a reviewer can verify. Cite the row id in a PR or review. The ids match the shared Kalebtec playbook, so the same id means the same check in every product. Where a script already covers a row, the Enforce column names it. Everything marked review has no script yet.
@@ -64,11 +111,27 @@ Fourteen rows a reviewer can verify. Cite the row id in a PR or review. The ids 
 ### Verifying a UI change
 
 1. Build the site and serve `website/dist`. One browser at a time.
-2. Capture each touched page, plus the home page, at 390 by 844 and 1280 by 800, in light and dark, in every shipped locale. Add 320 when the change touches width-sensitive layout.
+2. Capture each touched page, plus the home page, at 390 by 844, 768 by 1024 and 1280 by 800, in light and dark, in every shipped locale. Add 320 when the change touches width-sensitive layout.
 3. Wait for fonts and images, so no frame is mid-animation. Run `overflow_detect` or `node scripts/check-layout.mjs`, and read each capture against the rows the change touches.
 4. For motion rows, sample at normal speed and again with reduced motion on. For gestures, drive real touch input. A mouse or trackpad run does not count as a touch test.
 5. A view, width, theme, locale or tool that was not run is named as unchecked, never reported as checked.
 6. Keep captures in a scratch directory outside the repo. Do not commit images.
+
+### Browser gate (9 checks)
+
+Reading the code never closes a UI change. Open the built site in a real browser, read screenshots at desktop (1280), tablet (768) and phone (390), and check:
+
+1. Radii and concentric corners
+2. Spacing and padding rhythm
+3. Baseline and axis alignment
+4. Visual focal hierarchy
+5. Restraint on decoration, borders and shadows
+6. Information density and readability
+7. Color contrast and non-color state cues
+8. Responsiveness at the three widths
+9. Product distinctiveness and consistency
+
+Fix any defect the screenshots show and shoot again until clean.
 
 ### PR line
 
@@ -79,7 +142,7 @@ ui-rules checked: yes, <what was checked>
 ui-rules checked: n/a docs only
 ```
 
-`<what was checked>` names pages, widths, themes, locales and row groups. Follow it with `unchecked: <list>` for anything the matrix above left out. Example: `ui-rules checked: yes, /getting-started/ and the home page at 390 and 1280, light and dark, overflow clean, reduced motion on, M1 to M6 and L3; unchecked: 320, touch input`. A UI or copy PR without the line is sent back.
+`<what was checked>` names pages, widths, themes, locales and row groups. Follow it with `unchecked: <list>` for anything the matrix above left out. Example: `ui-rules checked: yes, /getting-started/ and the home page at 390, 768 and 1280, light and dark, overflow clean, reduced motion on, M1 to M6 and L3; unchecked: 320, touch input`. A UI or copy PR without the line is sent back.
 
 ## Checks
 

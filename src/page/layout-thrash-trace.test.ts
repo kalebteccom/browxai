@@ -122,4 +122,18 @@ describe("runLayoutThrashTrace", () => {
       "tick@https://example.test/<API_TOKEN>/[REDACTED:anthropic-key].js:1:2",
     );
   });
+
+  it("redacts newly added built-in patterns (Stripe, PEM) in trace JSON even without a registry", async () => {
+    const fakeStripe = `sk_live_${"FakeStripeKey0123456789abcdefgh"}`;
+    const fakePem = "-----BEGIN PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END PRIVATE KEY-----";
+    const cdp = tracing([
+      { name: "LayoutShift", ph: "I", args: { stripe: fakeStripe, pem: fakePem } },
+    ]);
+    const out = await runLayoutThrashTrace(cdp, ws, "s", { durationMs: 1 });
+    const raw = readFileSync(out.tracePath, "utf8");
+    expect(raw).not.toContain(fakeStripe);
+    expect(raw).not.toContain("MIIEowIBAAKCAQEA");
+    expect(raw).toContain("[REDACTED:stripe-key]");
+    expect(raw).toContain("[REDACTED:private-key]");
+  });
 });

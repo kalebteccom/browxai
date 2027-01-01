@@ -16,7 +16,7 @@ import {
 } from "../engine/registry.js";
 import { openIncognitoSession } from "../session/incognito.js";
 import { resolveDevice } from "../session/device.js";
-import type { BrowserSession } from "../session/types.js";
+import type { BrowserSession, DeviceConfig } from "../session/types.js";
 import type { OpenSpec, SessionMode, SessionRegistry } from "../session/registry.js";
 import { NativeVideoRefusalError } from "../page/video.js";
 import { resolveNativeVideoBasePath } from "../page/native-video.js";
@@ -88,6 +88,8 @@ export interface OpenedSessionState {
   sess: BrowserSession;
   mode: SessionMode;
   channel: string | undefined;
+  headless: boolean;
+  device: DeviceConfig | undefined;
   usesBrowserProfile: boolean;
   nativeVideoBasePath: string | undefined;
   creationReplayHars: ResolvedCreationOptions["creationReplayHars"];
@@ -107,14 +109,12 @@ export async function openSessionForRegistry(
   registry: SessionRegistry,
   desktopRuntime: DesktopPolicyRuntime,
 ): Promise<OpenedSessionState> {
-  const { opts, resolvedConfig, configStore, caps, workspace, serverEngine, serverDefaultMode } =
-    deps;
+  const { opts, configStore, caps, workspace, serverEngine, serverDefaultMode } = deps;
   const operator = deps.operator;
   // The id names the session's `.downloads/<id>` and `.artifacts/<id>`
   // directories, so it must be one plain name. Checked here because any tool
   // with a `session` argument creates its session lazily through this factory.
   assertValidProfileName("session id", id);
-  const headless = opts.headless ?? resolvedConfig.headless;
   // The engine for THIS session: an explicit `open_session({engine})`
   // overrides the server default; omitted => the server engine (legacy). One
   // server can therefore drive sessions on different engines at once.
@@ -161,6 +161,7 @@ export async function openSessionForRegistry(
   // installed Chrome (refused when it is absent), and the per-session
   // spec wins. `chromiumSandbox` has no per-session form: it is operator policy.
   const launchConfig = configStore.resolve();
+  const headless = opts.headless ?? launchConfig.headless;
   const disableWebSecurity = launchConfig.disableWebSecurity === true;
   const channel = spec?.channel ?? launchConfig.channel;
   const chromiumSandbox = launchConfig.chromiumSandbox;
@@ -168,8 +169,8 @@ export async function openSessionForRegistry(
   const backgroundThrottling = spec?.backgroundThrottling;
   // resolve device/viewport: spec overrides config-store defaults.
   const device = resolveDevice({
-    device: spec?.device ?? resolvedConfig.defaultDevice,
-    viewport: spec?.viewport ?? resolvedConfig.defaultViewport,
+    device: spec?.device ?? launchConfig.defaultDevice,
+    viewport: spec?.viewport ?? launchConfig.defaultViewport,
   });
   const hasPageSubInterface = engineEntry(effectiveEngine).capabilities.subInterfaces.has("page");
   const usesBrowserProfile = engineUsesBrowserProfile(effectiveEngine);
@@ -327,6 +328,8 @@ export async function openSessionForRegistry(
     sess,
     mode,
     channel,
+    headless,
+    device,
     usesBrowserProfile,
     nativeVideoBasePath,
     creationReplayHars,

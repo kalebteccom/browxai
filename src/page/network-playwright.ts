@@ -35,6 +35,7 @@ import {
   MAX_BODY_BYTES_TO_PARSE,
 } from "./network.js";
 import { type WsFrame, sanitizeFrame } from "./network-ws.js";
+import { maskedUrl } from "./network-mask.js";
 import { ringMethod, ringUrl } from "./network-types.js";
 import { type OffAllowlistTest, WindowLog, type WindowNetwork } from "./network-window.js";
 
@@ -379,10 +380,13 @@ export class PlaywrightWsBuffer {
     };
   }
 
-  /** Most-recent N frames, optionally filtered by a url substring. */
+  /** Most-recent N frames, optionally filtered by a substring of the url as
+   *  returned, so a filter says nothing about what was redacted from it. */
   recent(limit = 50, urlPattern?: string): { total: number; frames: WsFrame[] } {
     let frames = this.ring;
-    if (urlPattern) frames = frames.filter((f) => f.url.includes(urlPattern));
+    if (urlPattern) {
+      frames = frames.filter((f) => maskedUrl(f.url, this.secrets).includes(urlPattern));
+    }
     return {
       total: frames.length,
       frames: frames.slice(-limit).map((f) => sanitizeFrame(f, this.secrets)),

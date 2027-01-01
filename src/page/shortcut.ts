@@ -99,6 +99,7 @@ const CLEANUP_TRACE = `(() => {
 
 const READ_SELECTION = `(() => {
   var a = document.activeElement;
+  if (a && a.tagName === 'INPUT' && a.type === 'password') return null;
   if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') && typeof a.selectionStart === 'number') {
     return a.value.substring(a.selectionStart, a.selectionEnd) || a.value || '';
   }
@@ -146,6 +147,23 @@ export interface ShortcutResult {
   clipboardNote?: string;
 }
 
+/** Put the page's selection in the session buffer and on the OS clipboard. */
+async function captureSelection(
+  page: Page,
+  op: ClipOp,
+  clipboard: ClipboardBuffer,
+): Promise<NonNullable<ShortcutResult["clipboard"]>> {
+  // READ_SELECTION returns a string by construction, or `null` for a password
+  // field, which the browser itself does not copy from: the session buffer and
+  // the OS clipboard then keep what they held.
+  const raw: unknown = await page.evaluate(READ_SELECTION).catch(() => "");
+  if (raw === null) return { op, capturedChars: 0, osSync: false, osTool: "none" };
+  const sel = typeof raw === "string" ? raw : "";
+  clipboard.set(sel, op);
+  const w = await osClipboardWrite(sel);
+  return { op, capturedChars: sel.length, osSync: w.ok, osTool: w.tool };
+}
+
 export async function runShortcut(
   page: Page,
   refs: RefRegistry,
@@ -188,15 +206,7 @@ export async function runShortcut(
 
   const copyChord = chords.find((c) => classifyChord(c) === "copy" || classifyChord(c) === "cut");
   if (copyChord && opts.clipboardEnabled) {
-    // READ_SELECTION returns a string by construction (see definition above);
-    // narrow before coercion so we don't `[object Object]` if the page eval
-    // ever returns a non-primitive.
-    const raw: unknown = await page.evaluate(READ_SELECTION).catch(() => "");
-    const sel = typeof raw === "string" ? raw : "";
-    const op = classifyChord(copyChord) as ClipOp;
-    opts.clipboard.set(sel, op);
-    const w = await osClipboardWrite(sel);
-    clip = { op, capturedChars: sel.length, osSync: w.ok, osTool: w.tool };
+    clip = await captureSelection(page, classifyChord(copyChord) as ClipOp, opts.clipboard);
   }
 
   const trace = (await page.evaluate(READ_TRACE).catch(() => ({ events: [], active: null }))) as {

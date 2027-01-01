@@ -182,8 +182,11 @@ function writeUserConfigStep(
           platform: system.platform,
         });
       } catch (e) {
+        const { code, message } = e as NodeJS.ErrnoException;
         process.stdout.write(
-          `  ✗ could not write ${plan.path} (${(e as NodeJS.ErrnoException).code ?? "write failed"}): add the entry by hand with:\n${clientInstructions(id, entry, system)}\n\n`,
+          code === "client-config-changed"
+            ? `  ✗ ${message}\n\n`
+            : `  ✗ could not write ${plan.path} (${code ?? "write failed"}): add the entry by hand with:\n${clientInstructions(id, entry, system)}\n\n`,
         );
         return "failed";
       }

@@ -289,10 +289,10 @@
     <value>Elimina o cambia el nombre del otro browxai, o mueve la carpeta de esta instalación antes en tu PATH. Ejecuta browxai doctor --verbose para ver cuál se ejecuta.</value>
   </data>
   <data name="doctor.fix.open-app-advanced" xml:space="preserve">
-    <value>Abre Browxai y ve a Ajustes, Avanzado, para repararlo.</value>
+    <value>Abre Browxai &gt; Ajustes &gt; Avanzado para repararlo.</value>
   </data>
   <data name="doctor.fix.reset-saved-list" xml:space="preserve">
-    <value>Pide a tu herramienta de IA que ejecute reset_config, o elimina la lista de capacidades guardada, y reinicia browxai.</value>
+    <value>Pide a tu herramienta de IA que ejecute reset_config con scope "user" o "project" (o edita el archivo de configuración guardado si es de solo lectura para eliminar la lista de capacidades guardada) y reinicia browxai.</value>
   </data>
   <data name="doctor.fix.install-chrome" xml:space="preserve">
     <value>Instala Google Chrome desde google.com/chrome y vuelve a ejecutar browxai doctor.</value>
@@ -1759,7 +1759,7 @@
     <value>{count} cambios sin guardar</value>
   </data>
   <data name="windows.settings.button.apply" xml:space="preserve">
-    <value>Aplicar cambios</value>
+    <value>Guardar cambios</value>
   </data>
   <data name="windows.settings.button.discard" xml:space="preserve">
     <value>Descartar</value>
@@ -1810,7 +1810,7 @@
     <value>¿Descartar los cambios sin guardar?</value>
   </data>
   <data name="windows.settings.unsaved.body" xml:space="preserve">
-    <value>Tienes cambios sin guardar. Si continúas, se perderán.</value>
+    <value>Se perderán los cambios sin guardar de esta ventana. Los ajustes guardados no cambian.</value>
   </data>
   <data name="windows.settings.unsaved.confirm" xml:space="preserve">
     <value>Descartar cambios</value>
@@ -1828,7 +1828,7 @@
     <value>Guardado. Inicia o reinicia el servicio de Browxai para aplicar estos cambios.</value>
   </data>
   <data name="windows.settings.apply.title" xml:space="preserve">
-    <value>¿Aplicar cambios en los ajustes?</value>
+    <value>¿Guardar cambios en los ajustes?</value>
   </data>
   <data name="windows.settings.apply.subtitle.one" xml:space="preserve">
     <value>Revisa {count} cambio pendiente antes de guardar.</value>
@@ -4078,10 +4078,10 @@
     <value>activar {featureNames} en Ajustes</value>
   </data>
   <data name="settings.capability.auth.cancelled" xml:space="preserve">
-    <value>Cancelaste la verificación, así que {featureNames} sigue desactivado. Sin cambios.</value>
+    <value>Cancelaste la verificación, así que {featureNames} sigue igual.</value>
   </data>
   <data name="settings.capability.auth.failed" xml:space="preserve">
-    <value>La verificación falló, así que {featureNames} sigue desactivado. Sin cambios.</value>
+    <value>La verificación falló, así que {featureNames} sigue igual.</value>
   </data>
   <data name="settings.capability.auth.unavailable" xml:space="preserve">
     <value>Touch ID y contraseña no están disponibles, así que {featureNames} sigue igual.</value>

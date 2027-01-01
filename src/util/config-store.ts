@@ -364,12 +364,15 @@ export class ConfigStore {
   /** Set from `BROWX_CONFIG_READONLY`. The persistent layers still load and
    *  resolve; only writes are refused. */
   readonly readonly: boolean;
+  /** The embedder's `session` layer, held for the life of the process. */
+  private sessionPatch: ConfigLayer | undefined;
 
   constructor(
     workspaceRoot: string,
     env: NodeJS.ProcessEnv = process.env,
-    opts: { onMalformed?: "throw" | "ignore" } = {},
+    opts: { onMalformed?: "throw" | "ignore"; sessionPatch?: ConfigLayer } = {},
   ) {
+    this.sessionPatch = opts.sessionPatch;
     this.workspaceRoot = workspaceRoot;
     this.filePath = join(workspaceRoot, CONFIG_FILE);
     this.env = envLayer(env);
@@ -448,8 +451,8 @@ export class ConfigStore {
    *
    *  `defaults` is NOT in this array: it is the base accumulator, not an
    *  override layer (`getLayer("defaults")` returns the resolved base directly).
-   *  `session` reads `sessionPatch` during `resolve()` but is not held on the
-   *  store, so its `getLayer` view is `{}` — preserved exactly. */
+   *  `session` is the patch passed to `resolve()`, else the one the store was
+   *  built with. */
   private static readonly PRECEDENCE: ReadonlyArray<{
     scope: Exclude<ConfigScope, "defaults">;
     read: (store: ConfigStore, sessionPatch?: ConfigLayer) => ConfigLayer | undefined;
@@ -457,7 +460,7 @@ export class ConfigStore {
     { scope: "env", read: (s) => s.env },
     { scope: "user", read: (s) => s.persisted.user },
     { scope: "project", read: (s) => s.persisted.project },
-    { scope: "session", read: (_s, sessionPatch) => sessionPatch },
+    { scope: "session", read: (s, sessionPatch) => sessionPatch ?? s.sessionPatch },
   ];
 
   /** Resolve the full config. `sessionPatch` is the highest-precedence layer.
@@ -511,7 +514,7 @@ export class ConfigStore {
     return [...(this.env.capabilities ?? BUILTIN_DEFAULTS.capabilities)];
   }
 
-  /** Capabilities a persisted layer names that the ceiling does not allow.
+  /** Capabilities a persisted or session layer names that the ceiling does not allow.
    *  They are dropped from the resolved view; the server warns once at start. */
   droppedCapabilities(): string[] {
     const ceiling = new Set(this.capabilityCeiling());
@@ -519,6 +522,7 @@ export class ConfigStore {
     for (const scope of ["user", "project"] as const) {
       for (const c of this.persisted[scope]?.capabilities ?? []) named.add(c);
     }
+    for (const c of this.sessionPatch?.capabilities ?? []) named.add(c);
     return [...named].filter((c) => !ceiling.has(c));
   }
 
@@ -558,8 +562,7 @@ export class ConfigStore {
   getLayer(scope: ConfigScope): ConfigLayer | ResolvedConfig {
     if (scope === "defaults") return BUILTIN_DEFAULTS;
     const entry = ConfigStore.PRECEDENCE.find((l) => l.scope === scope);
-    // session config isn't held here (it's per open_session), so its raw layer
-    // is `{}`; every other scope returns its stored layer (or `{}` when unset).
+    // every scope returns its stored layer (or `{}` when unset).
     return entry?.read(this) ?? {};
   }
 
@@ -606,7 +609,8 @@ export class ConfigStore {
 export function resolvedToEnv(c: ResolvedConfig): NodeJS.ProcessEnv {
   return {
     BROWX_TEST_ATTRIBUTES: c.testAttributes.join(","),
-    BROWX_CAPABILITIES: c.capabilities.join(","),
+    // A lone comma parses as the empty list.
+    BROWX_CAPABILITIES: c.capabilities.join(",") || ",",
     BROWX_CONFIRM_REQUIRED: c.confirmRequired.join(","),
     BROWX_ALLOWED_ORIGINS: c.allowedOrigins.join(","),
     BROWX_BLOCKED_ORIGINS: c.blockedOrigins.join(","),

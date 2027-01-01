@@ -31,6 +31,23 @@
 //     operator's choice and their legal exposure.
 
 import { log } from "../util/logging.js";
+import { readBoundedText } from "../util/bounded-http.js";
+
+/** The largest provider reply read. A solution token is a few KiB. */
+export const MAX_CAPTCHA_RESPONSE_BYTES = 256 * 1024;
+/** The least time one provider request gets, so the last poll of a wait is not
+ *  cut off as it starts. */
+const MIN_REQUEST_MS = 10_000;
+
+/** The abort signal for one provider request: what is left of the wait. */
+function requestSignal(remainingMs: number): AbortSignal {
+  // 2^31-1 is the longest delay a timer holds.
+  return AbortSignal.timeout(Math.min(Math.max(remainingMs, MIN_REQUEST_MS), 2_147_483_647));
+}
+
+async function readProviderJson(resp: Response): Promise<unknown> {
+  return JSON.parse(await readBoundedText(resp, MAX_CAPTCHA_RESPONSE_BYTES)) as unknown;
+}
 
 /** Provider names this version of the module knows how to talk to. Other
  *  providers can be added without breaking the env-config surface — new
@@ -292,6 +309,7 @@ export async function submitToProvider(
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: submitBody.toString(),
       redirect: "error",
+      signal: requestSignal(config.timeoutMs),
     });
   } catch (err) {
     if (isRedirectError(err)) return redirectFailure(config);
@@ -308,7 +326,7 @@ export async function submitToProvider(
   }
   let submitJson: { status?: number; request?: string; error_text?: string };
   try {
-    submitJson = (await submitResp.json()) as typeof submitJson;
+    submitJson = (await readProviderJson(submitResp)) as typeof submitJson;
   } catch (err) {
     return failureWithHint(
       config.provider,
@@ -358,6 +376,7 @@ async function pollOnce(
         json: "1",
       }).toString(),
       redirect: "error",
+      signal: requestSignal(started + config.timeoutMs - seams.nowFn()),
     });
   } catch (err) {
     // A redirect repeats on every poll, so it ends the wait.
@@ -373,7 +392,7 @@ async function pollOnce(
   }
   let pollJson: { status?: number; request?: string; error_text?: string };
   try {
-    pollJson = (await pollResp.json()) as typeof pollJson;
+    pollJson = (await readProviderJson(pollResp)) as typeof pollJson;
   } catch {
     return null;
   }

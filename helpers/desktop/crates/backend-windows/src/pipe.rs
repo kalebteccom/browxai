@@ -1895,6 +1895,9 @@ pub mod client {
     /// Both threads share an `Arc<HandleGuard>` and `CancelIoEx` wakes the
     /// reader before `join()`, guaranteeing `CloseHandle` NEVER runs while any
     /// thread still references the handle (zero UAF / handle-reuse leak).
+    /// If `writer_thread` remains blocked past the 1s cancel grace window, it
+    /// is detached (retaining its own `Arc` clones) with a stderr diagnostic
+    /// rather than hanging `pipe-connect` indefinitely.
     pub fn relay_verified_pipe_stdio(
         pipe_name: &str,
         expected_server_pid: Option<u32>,
@@ -1991,9 +1994,20 @@ pub mod client {
             }
         });
 
-        // Join BOTH threads BEFORE dropping any HandleGuard (zero UAF).
+        // Join reader first. Only join writer if it signaled completion (or
+        // already exited) inside the 1s cancel grace window so a stuck
+        // synchronous stdin read cannot hang `pipe-connect` indefinitely.
+        // `writer_thread` retains its own `Arc` clones of the pipe and stop-event
+        // handles, so detaching keeps `CloseHandle` safe (zero UAF).
         let _ = reader_thread.join();
-        let _ = writer_thread.join();
+        if writer_done.load(Ordering::Acquire) || writer_thread.is_finished() {
+            let _ = writer_thread.join();
+        } else {
+            eprintln!(
+                "browxai-pipe-connect: writer thread did not finish within 1s after server close; detaching"
+            );
+            drop(writer_thread);
+        }
         if let Ok(mut slot) = writer_thread_handle.lock() {
             *slot = None;
         }

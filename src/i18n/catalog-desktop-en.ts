@@ -259,11 +259,10 @@ export const DESKTOP_EN = {
     "Next, macOS asks for Touch ID, your Apple Watch, or your Mac password.",
   "settings.capability.authReason": "turn on {featureNames} in Settings",
   "settings.capability.auth.cancelled":
-    "You cancelled verification, so {featureNames} stayed off. Nothing changed.",
-  "settings.capability.auth.failed":
-    "Verification failed, so {featureNames} stayed off. Nothing changed.",
+    "You cancelled verification, so {featureNames} stayed unchanged.",
+  "settings.capability.auth.failed": "Verification failed, so {featureNames} stayed unchanged.",
   "settings.capability.auth.unavailable":
-    "Touch ID and password checks are unavailable, so {featureNames} stayed off.",
+    "Touch ID and password checks are unavailable, so {featureNames} stayed unchanged.",
   "settings.capability.button.cancel": "Cancel",
   "settings.capability.button.turnOnRestart": "Turn on and restart",
   "settings.capability.button.turnOffRestart": "Turn off and restart",
@@ -304,7 +303,7 @@ export const DESKTOP_EN = {
   "agent.desktop.highReach":
     '"{identity}" requires your direct approval before an agent can use it ({code}).',
   "agent.desktop.notAllowlisted":
-    "No desktop app was specified and no default app is set ({code}). Specify which app to open.",
+    "That desktop app is not on the allowed desktop apps list, or the list is empty ({code}). Add it to the desktop apps list and restart.",
   "agent.desktop.permabanned":
     '"{identity}" is on the blocked apps list, so {verb} was refused without prompting ({code}).',
   "agent.desktop.persistFailed":
@@ -314,7 +313,7 @@ export const DESKTOP_EN = {
   "agent.desktop.cooldown":
     'Requests for "{identity}" are paused for {minutes} minutes after three recent denials ({code}).',
   "agent.desktop.noTarget":
-    "No target desktop app was specified and no default app is configured ({code}). Pass an app to open.",
+    "Multiple desktop apps are listed and no default app is configured ({code}). Specify which app to open or set a default app.",
 } as const satisfies Readonly<Record<string, string>>;
 
 /** Every desktop prompt, Settings, notice, and agent refusal key. */

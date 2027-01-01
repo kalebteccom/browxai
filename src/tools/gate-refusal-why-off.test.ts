@@ -58,8 +58,8 @@ describe("gate refusal whyOff", () => {
     expect("whyOff" in body).toBe(false);
   });
 
-  it("uses an app-aware hint pointing to Browxai, Capabilities when running inside Browxai.app", () => {
+  it("uses an app-aware hint pointing to Browxai > Capabilities when running inside Browxai.app", () => {
     const body = bodyOf(gateOf(undefined, true)("open_session", ["native-desktop"]));
-    expect(body.hint).toBe("Turn on desktop apps in Browxai, Capabilities.");
+    expect(body.hint).toBe("Turn on desktop apps in Browxai > Capabilities.");
   });
 });

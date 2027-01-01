@@ -14,8 +14,9 @@
 //     "something was taken out".
 
 import { capFramePayload } from "../util/frame-cap.js";
+import { redactKnownSecretsDeep } from "../util/secret-patterns.js";
 import type { SecretRegistry } from "../util/secrets.js";
-import { DEFAULT_DROPPED_HEADERS } from "../util/sensitive-headers.js";
+import { DEFAULT_DROPPED_HEADERS, isSensitiveHeader } from "../util/sensitive-headers.js";
 import type { MaybeRedacted, Redacted, ReplayEvent } from "./schema.js";
 
 export { DEFAULT_DROPPED_HEADERS };
@@ -46,30 +47,29 @@ export function redactedMarker(reason: Redacted["reason"]): Redacted {
 }
 
 export class Redactor {
-  private readonly dropHeaders: ReadonlySet<string>;
+  private readonly dropHeaders: ReadonlySet<string> | null;
   private readonly paths: readonly string[][];
   private readonly dropWholeBody: boolean;
   private readonly secrets: SecretRegistry | null;
 
   constructor(cfg: RedactionConfig = {}) {
-    this.dropHeaders = new Set(
-      (cfg.headers ?? DEFAULT_DROPPED_HEADERS).map((h) => h.toLowerCase()),
-    );
+    this.dropHeaders =
+      cfg.headers !== undefined ? new Set(cfg.headers.map((h) => h.toLowerCase())) : null;
     const paths = cfg.bodyPaths ?? [];
     this.dropWholeBody = paths.includes(ROOT_PATH);
     this.paths = paths.filter((p) => p !== ROOT_PATH).map((p) => p.split("."));
     this.secrets = cfg.secrets ?? null;
   }
 
-  /** Registered-secret masking. Thin pass-through to `SecretRegistry`'s
-   *  `applyMaskDeep` so the codebase keeps exactly one masking
-   *  implementation. `applyMaskDeep` walks an explicit heap stack (no
-   *  recursion, so no call-stack ceiling) with a `WeakMap` cycle-guard, so
-   *  arbitrarily nested inputs — the rrweb DOM stream being the routine
-   *  case — mask correctly without swapping the previous depth-cap leak for a
-   *  RangeError. See `src/util/secrets.ts` for the full rationale. */
+  /** Registered-secret and built-in token masking. Runs `SecretRegistry`'s
+   *  `applyMaskDeep` first so registered `<NAME>` aliases win over generic
+   *  placeholders, then applies `redactKnownSecretsDeep` for unregistered
+   *  high-confidence tokens. Both walks use an explicit heap stack with a
+   *  `WeakMap` cycle guard so arbitrarily nested inputs (such as rrweb DOM
+   *  streams) mask cleanly without overflowing the call stack. */
   mask<T>(value: T): T {
-    return this.secrets ? this.secrets.applyMaskDeep(value) : value;
+    const afterSession = this.secrets ? this.secrets.applyMaskDeep(value) : value;
+    return redactKnownSecretsDeep(afterSession);
   }
 
   /** Whether the registry holds a value right now. Read at the end of a
@@ -85,7 +85,8 @@ export class Redactor {
     const out: Record<string, MaybeRedacted<string>> = {};
     for (const [k, v] of Object.entries(h)) {
       if (k === "__proto__") continue;
-      out[k] = this.dropHeaders.has(k.toLowerCase()) ? redactedMarker("header") : this.mask(v);
+      const drop = this.dropHeaders ? this.dropHeaders.has(k.toLowerCase()) : isSensitiveHeader(k);
+      out[k] = drop ? redactedMarker("header") : this.mask(v);
     }
     return out;
   }

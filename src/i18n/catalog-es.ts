@@ -127,9 +127,9 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Cierra Browxai, arrástralo a Aplicaciones y ábrelo desde allí.",
   "doctor.fix.command-shadowed":
     "Elimina o cambia el nombre del otro browxai, o mueve la carpeta de esta instalación antes en tu PATH. Ejecuta browxai doctor --verbose para ver cuál se ejecuta.",
-  "doctor.fix.open-app-advanced": "Abre Browxai y ve a Ajustes, Avanzado, para repararlo.",
+  "doctor.fix.open-app-advanced": "Abre Browxai > Ajustes > Avanzado para repararlo.",
   "doctor.fix.reset-saved-list":
-    "Pide a tu herramienta de IA que ejecute reset_config, o elimina la lista de capacidades guardada, y reinicia browxai.",
+    'Pide a tu herramienta de IA que ejecute reset_config con scope "user" o "project" (o edita el archivo de configuración guardado si es de solo lectura para eliminar la lista de capacidades guardada) y reinicia browxai.',
   "doctor.fix.install-chrome":
     "Instala Google Chrome desde google.com/chrome y vuelve a ejecutar browxai doctor.",
   "doctor.fix.workspace-writable":
@@ -227,7 +227,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "setup.service.started": "El servidor en segundo plano está en marcha",
   "setup.service.start-confirm": "¿Iniciar el servidor en segundo plano ahora?",
   "setup.service.needs-approval":
-    "Permite Browxai en Configuración del Sistema, Ítems de inicio, y pulsa Enter.",
+    "Permite Browxai en Configuración del Sistema > Ítems de inicio y pulsa Enter.",
   "setup.command.title": "Comando en tu PATH",
   "setup.command.ok": "browxai funciona en esta terminal",
   "setup.command.paste": "Pega esta línea en esta terminal: {line}",
@@ -257,7 +257,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Las acciones que necesitan tu confirmación te lo seguirán preguntando aquí.",
   "setup.permissions.title": "Permisos de escritorio",
   "setup.permissions.macos-terminal":
-    "Permite tu terminal en Configuración del Sistema, Privacidad y seguridad, para Accesibilidad y Grabación de pantalla.",
+    "Permite tu terminal en Configuración del Sistema > Privacidad y seguridad para Accesibilidad y Grabación de pantalla.",
   "setup.permissions.macos-app": "La app Browxai conserva estos permisos entre actualizaciones.",
   "setup.check.title": "Comprobación",
   "setup.check.ok": "Todo parece listo.",
@@ -994,7 +994,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "El modo de solo lectura está activo por {envVar} en tu entorno de inicio. Puedes revisar los ajustes, pero los cambios están desactivados.",
   "windows.settings.pending.summary.one": "{count} cambio sin guardar",
   "windows.settings.pending.summary.other": "{count} cambios sin guardar",
-  "windows.settings.button.apply": "Aplicar cambios",
+  "windows.settings.button.apply": "Guardar cambios",
   "windows.settings.button.discard": "Descartar",
   "windows.settings.pane.overview": "Resumen",
   "windows.settings.pane.health": "Salud",
@@ -1011,7 +1011,8 @@ export const ES: Readonly<Record<MessageKey, string>> = {
   "windows.settings.pane.general": "General",
   "windows.settings.pane.advanced": "Avanzado",
   "windows.settings.unsaved.title": "¿Descartar los cambios sin guardar?",
-  "windows.settings.unsaved.body": "Tienes cambios sin guardar. Si continúas, se perderán.",
+  "windows.settings.unsaved.body":
+    "Se perderán los cambios sin guardar de esta ventana. Los ajustes guardados no cambian.",
   "windows.settings.unsaved.confirm": "Descartar cambios",
   "windows.settings.unsaved.stay": "Seguir editando",
   "windows.settings.saved.live": "Guardado. Los cambios ya están activos.",
@@ -1019,7 +1020,7 @@ export const ES: Readonly<Record<MessageKey, string>> = {
     "Guardado. Browxai reinició su servicio para aplicar estos cambios.",
   "windows.settings.saved.restart-needed":
     "Guardado. Inicia o reinicia el servicio de Browxai para aplicar estos cambios.",
-  "windows.settings.apply.title": "¿Aplicar cambios en los ajustes?",
+  "windows.settings.apply.title": "¿Guardar cambios en los ajustes?",
   "windows.settings.apply.subtitle.one": "Revisa {count} cambio pendiente antes de guardar.",
   "windows.settings.apply.subtitle.other": "Revisa {count} cambios pendientes antes de guardar.",
   "windows.settings.apply.diff-row": "{before} -> {after}",

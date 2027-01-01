@@ -129,6 +129,13 @@ export function resolveExtensionPath(
     );
   }
   const resolved = isAbsolute(raw) ? resolve(raw) : resolve(workspaceRoot, raw);
+  // `--load-extension` is a comma-separated list, so Chromium would read one such
+  // path as two and load neither.
+  if (resolved.includes(",")) {
+    throw new Error(
+      `${tool}: "${resolved}" contains a comma, which Chromium reads as a separator between extensions. Rename the directory.`,
+    );
+  }
   const external = operatorExtensionsDir(workspaceRoot, tool, env);
   if (external !== null && staysInsideRealRoot(external, resolved)) {
     if (resolved === external) {

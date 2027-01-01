@@ -199,6 +199,32 @@ describe("D20 helper pins and installer", () => {
     expect(existsSync(join(home, ".browxai-helpers", "bin", "browxai-desktop-helper"))).toBe(false);
   });
 
+  it("passes an AbortSignal timeout to the fetcher and cancels the body on non-OK HTTP status", async () => {
+    const home = makeTempDir();
+    const payload = Buffer.from("binary-bytes");
+    const pin = makePin(payload);
+    let capturedSignal: AbortSignal | null | undefined;
+    let bodyCancelled = false;
+    await expect(
+      installDesktopHelper({
+        ctx: makeCtx(home),
+        arch: "x64",
+        pins: pinTable(pin),
+        fetcher: (_url, init) => {
+          capturedSignal = init?.signal;
+          const stream = new ReadableStream<Uint8Array>({
+            cancel() {
+              bodyCancelled = true;
+            },
+          });
+          return Promise.resolve(new Response(stream, { status: 502 }));
+        },
+      }),
+    ).rejects.toThrow(/^desktop-helper-digest-mismatch: .*HTTP 502/);
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    expect(bodyCancelled).toBe(true);
+  });
+
   it("refuses a symlink helper directory or workspace overlap", async () => {
     const home = makeTempDir();
     const targetDir = join(home, "real-dir");

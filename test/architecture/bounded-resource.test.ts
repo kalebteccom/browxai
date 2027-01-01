@@ -408,9 +408,15 @@ describe("L7 — the focused-frame walk stops at MAX_FRAME_DEPTH (16)", () => {
         return { ok: true, value: "v" };
       },
     };
-    await materialiseValue({ page, secrets } as unknown as ActionContext, "<S>", "focused");
+    const m = await materialiseValue(
+      { page, secrets } as unknown as ActionContext,
+      "<S>",
+      "focused",
+    );
     expect(descents).toBe(16);
-    expect(seen).toBe("https://frame.test/16");
+    // Past the cap the value goes nowhere: frame 16 does not stand in for a deeper one.
+    expect(m.ok).toBe(false);
+    expect(seen).toBe("");
   });
 });
 

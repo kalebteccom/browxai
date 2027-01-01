@@ -298,6 +298,7 @@ export async function select(ctx: ActionContext, args: SelectArgs): Promise<Acti
   const descriptor: DispatchedAction = {
     type: "select",
     value: args.values.join(", "),
+    values: [...args.values],
     ...refOrSelector(args.target),
   };
   return runInActionWindow(ctx, descriptor, args, async () => {
@@ -381,6 +382,7 @@ export async function chooseOption(
   const descriptor: DispatchedAction = {
     type: "chooseOption",
     value: args.option,
+    ...(args.exact === false ? { exact: false } : {}),
     ...targetDescriptor(args.target),
   };
   return runInActionWindow(ctx, descriptor, args, async () => {

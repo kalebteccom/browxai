@@ -7,6 +7,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 import {
+  ADB_DEVTOOLS_MAX_BYTES,
   CHROME_ANDROID_SOCKET,
   AdbNotInstalledError,
   NoAndroidDeviceError,
@@ -255,6 +256,38 @@ describe("defaultFetcher — ChromeSocketUnreachableError wrapping", () => {
     await expect(defaultFetcher("http://127.0.0.1:9333/json/version")).rejects.toThrow(
       ChromeSocketUnreachableError,
     );
+  });
+
+  it("enforces redirect: error and cancels oversized streaming responses past 1 MiB", async () => {
+    let cancelled = false;
+    let initSeen: RequestInit | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        initSeen = init;
+        const chunk = new Uint8Array(ADB_DEVTOOLS_MAX_BYTES / 2 + 1);
+        let sent = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (sent < 3) {
+              sent += 1;
+              controller.enqueue(chunk);
+            } else {
+              controller.close();
+            }
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }),
+    );
+    await expect(defaultFetcher("http://127.0.0.1:9333/json/version")).rejects.toThrow(
+      /exceeded 1048576 bytes/,
+    );
+    expect(initSeen?.redirect).toBe("error");
+    expect(cancelled).toBe(true);
   });
 });
 

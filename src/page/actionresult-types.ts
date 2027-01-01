@@ -21,6 +21,10 @@ export interface DispatchedAction {
   selector?: string;
   value?: string;
   url?: string;
+  /** `select` only: the values as given. `value` joins them for reading. */
+  values?: string[];
+  /** `chooseOption` only: present when the caller turned exact matching off. */
+  exact?: boolean;
 }
 
 export interface ElementProbe {

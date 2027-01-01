@@ -123,6 +123,7 @@ function catalogReply(
     ...(only === undefined ? {} : { capability: only }),
     note:
       "These tools are registered and callable by name, through the same capability gate as every listed tool. " +
+      "Each summary is only the first sentence; run `browxai tools <name>` (or read docs/tool-reference.md) for the full description and caveats. " +
       "A group with enabled false needs its capability added to BROWX_CAPABILITIES first. " +
       "Pass load with tool names to add them to tools/list now. " +
       "To list the tools the server can run, set BROWX_TOOL_PROFILE=full (or toolProfile to full with set_config) and restart the browxai server. " +

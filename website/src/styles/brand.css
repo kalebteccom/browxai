@@ -138,6 +138,9 @@ main:has(.browx-404) {
   max-width: 1140px;
   margin-inline: auto;
   padding-top: var(--space-2);
+  /* The link padding hangs outside the column, so the first word lines up with the wordmark. */
+  position: relative;
+  inset-inline-start: calc(-1 * var(--space-3));
 }
 .browx-topnav a {
   display: inline-flex;
@@ -201,6 +204,10 @@ starlight-menu-button button:focus-visible,
 .browx-sidebar-llms:focus-visible {
   outline-offset: -2px;
 }
+/* The ring follows the visible chip, not its taller hit area. */
+.browx-copyable:focus-visible {
+  outline-offset: calc(2px - var(--browx-chip-hit));
+}
 
 .browx-wordmark {
   font-family: var(--browx-font-display);
@@ -209,6 +216,7 @@ starlight-menu-button button:focus-visible,
   font-size: clamp(2.5rem, 6vw, 4rem);
   line-height: 0.98;
   margin: 0;
+  color: var(--sl-color-white);
 }
 .browx-wordmark .x {
   color: var(--sl-color-text-accent);

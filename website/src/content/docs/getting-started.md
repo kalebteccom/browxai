@@ -186,9 +186,9 @@ Claude Desktop) and prints the exact command or snippet for each one. It also
 adds browxai to the user-level config of each of Cursor, Codex and Claude
 Desktop it finds, for example `~/.cursor/mcp.json`. It prints the change first.
 A file that exists is merged, and the old copy is kept as
-`<config>.browxai-bak`. Pass `--no-write-user-config` to leave those files
-alone, or `--no-write` to print everything and write nothing. An older
-`--write-user-config` still works and does nothing extra.
+`<config>.browxai-bak`. Pass `--no-write-user-config` to leave those files alone, or `--no-write` to print
+everything and write nothing. `--write-user-config` is accepted as a no-op
+alias for the default behavior.
 
 A file init will not edit (not plain JSON, or one that already has a browxai
 entry) is left as it is. A read or write error on a config makes init exit with

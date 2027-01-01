@@ -2,10 +2,11 @@
 // Split out of `native-video.ts` to keep path resolution separate from the
 // recording lifecycle state machine.
 
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
 import type { NativeVideoSource } from "../engine/native-types.js";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
+import { ensurePrivateParent } from "../util/private-write.js";
 import {
   NativeVideoRefusalError,
   type VideoRecorderState,
@@ -132,9 +133,7 @@ export function resolveNativeVideoBasePath(
   // `resolveWorkspaceWritePath`; `dirname(resolved)` stays inside the
   // workspace root and never touches cwd.
   const parent = dirname(resolved);
-  if (parent && parent !== resolved && !existsSync(parent)) {
-    mkdirSync(parent, { recursive: true });
-  }
+  if (parent && parent !== resolved) ensurePrivateParent(parent);
   return resolved;
 }
 

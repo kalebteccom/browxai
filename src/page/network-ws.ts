@@ -24,6 +24,7 @@ export type { WsFrame } from "./network-types.js";
 export { sanitizeFrame } from "./network-types.js";
 import type { WsFrame } from "./network-types.js";
 import { sanitizeFrame } from "./network-types.js";
+import { maskedUrl } from "./network-mask.js";
 
 export class WsBuffer {
   private urls = new EndpointUrls(() => this.mask());
@@ -115,11 +116,13 @@ export class WsBuffer {
     );
   }
 
-  /** Most-recent N frames, optionally filtered by a url substring. */
+  /** Most-recent N frames, optionally filtered by a substring of the url as
+   *  returned, so a filter says nothing about what was redacted from it. */
   recent(limit = 50, urlPattern?: string): { total: number; frames: WsFrame[] } {
     let frames = this.ring;
-    // filter on the raw url, then sanitize the endpoint on the way out.
-    if (urlPattern) frames = frames.filter((f) => f.url.includes(urlPattern));
+    if (urlPattern) {
+      frames = frames.filter((f) => maskedUrl(f.url, this.secrets).includes(urlPattern));
+    }
     return {
       total: frames.length,
       frames: frames.slice(-limit).map((f) => sanitizeFrame(f, this.secrets)),

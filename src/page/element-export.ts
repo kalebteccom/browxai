@@ -56,6 +56,7 @@ import {
   type ElementExportLocator,
   type ElementExportPage,
 } from "./element-export-discovery.js";
+import { dropBaseHref } from "../util/rewrite-refs.js";
 import {
   ARCHIVE_FETCH_CONCURRENCY,
   PER_RESOURCE_HARD_BYTES,
@@ -66,8 +67,15 @@ import {
   fetchLimitForRemaining,
   inlineResources,
   overBudgetWarning,
-  writeStreamedAsset,
 } from "./archive-assets.js";
+import {
+  applyCss,
+  fetchWithCssFiles,
+  inlineSheets,
+  recordAsset,
+  type CssPhase,
+  type CssSheet,
+} from "./archive-css.js";
 
 // The subtree-discovery + asset-emission helpers (and their types) live in
 // `element-export-discovery.ts`; re-export the public interfaces so callers
@@ -140,15 +148,24 @@ export function defaultElementExportPath(
  */
 type Fetched = { res: DiscoveredResource; r: FetchedResource };
 
-interface FetchPhase {
-  fetched: Fetched[];
-  replacements: Array<{ rawRef: string; replacement: string }>;
-  resourceCount: number;
-  droppedCount: number;
+interface FetchPhase extends CssPhase {
   cspBlocked: number;
   perResourceOversize: number;
   runningBytes: number;
-  budgetExhausted: boolean;
+}
+
+function newPhase(): FetchPhase {
+  return {
+    fetched: [],
+    replacements: [],
+    paths: new Map(),
+    resourceCount: 0,
+    droppedCount: 0,
+    cspBlocked: 0,
+    perResourceOversize: 0,
+    runningBytes: 0,
+    budgetExhausted: false,
+  };
 }
 
 const CSP_HINTS = ["connect-src", "refused to connect", "content security policy"];
@@ -198,17 +215,8 @@ function recordElementEntry(
   phase: FetchPhase,
   assetsRoot: string | undefined,
 ): void {
-  if (!assetsRoot) {
-    phase.fetched.push(classified);
-    return;
-  }
-  const rep = writeStreamedAsset(assetsRoot, classified.res, classified.r);
-  if (rep) {
-    phase.replacements.push(rep);
-    phase.resourceCount++;
-  } else {
-    phase.droppedCount++;
-  }
+  if (assetsRoot) recordAsset(assetsRoot, classified, phase);
+  else phase.fetched.push(classified);
 }
 
 /** Fetch the discovered resources in bounded concurrency batches, applying the
@@ -217,19 +225,10 @@ function recordElementEntry(
 async function fetchElementResources(
   page: ElementExportPage,
   resources: readonly DiscoveredResource[],
+  phase: FetchPhase,
   opts: { maxBytes: number; singleFile: boolean; assetsRoot?: string },
-): Promise<FetchPhase> {
+): Promise<void> {
   const { maxBytes, singleFile, assetsRoot } = opts;
-  const phase: FetchPhase = {
-    fetched: [],
-    replacements: [],
-    resourceCount: 0,
-    droppedCount: 0,
-    cspBlocked: 0,
-    perResourceOversize: 0,
-    runningBytes: 0,
-    budgetExhausted: false,
-  };
   for (let i = 0; i < resources.length; i += ARCHIVE_FETCH_CONCURRENCY) {
     const fetchLimit = fetchLimitForRemaining(maxBytes - phase.runningBytes, singleFile);
     const settled = await Promise.all(
@@ -264,7 +263,6 @@ async function fetchElementResources(
       break;
     }
   }
-  return phase;
 }
 
 /** Push the post-fetch budget/CSP warnings onto the result warnings. */
@@ -305,7 +303,7 @@ function emitDirectory(
   // workspace-rooted: under $BROWX_WORKSPACE (resolveWorkspaceWritePath).
   ensurePrivateDir(resolved);
   const standalone = wrapStandalone(
-    rewriteHtml(discovered.html, phase.replacements, warnings),
+    rewriteHtml(dropBaseHref(discovered.html, warnings), phase.replacements, warnings),
     discovered.css,
     "",
   );
@@ -330,8 +328,9 @@ function emitSingleFile(
   discovered: SubtreeDiscovery,
   fetched: Fetched[],
   warnings: string[],
-  maxBytes: number,
+  limits: { maxBytes: number; inCss: ReadonlySet<string> },
 ): EmitResult {
+  const { maxBytes, inCss } = limits;
   // workspace-rooted: dirname(resolved) is the parent of a BROWX_WORKSPACE-anchored path.
   ensurePrivateParent(dirname(resolved));
   // The wrapper and the page CSS are written around the HTML.
@@ -340,7 +339,7 @@ function emitSingleFile(
     discovered.html,
     fetched,
     mimeFromKind,
-    { maxBytes, overheadBytes: overhead },
+    { maxBytes, overheadBytes: overhead, inCss },
     warnings,
   );
   const { resourceCount, droppedCount } = inlined;
@@ -355,6 +354,36 @@ function emitSingleFile(
     );
   }
   return { resourceCount, droppedCount, sizeBytes };
+}
+
+/** Fetch the subtree's resources and the files its CSS names, then point the
+ *  CSS at them. */
+async function fetchAndStyle(
+  page: ElementExportPage,
+  discovered: SubtreeDiscovery,
+  resources: readonly DiscoveredResource[],
+  opts: { maxBytes: number; maxSizeMb: number; singleFile: boolean; assetsRoot?: string },
+  warnings: string[],
+): Promise<{ phase: FetchPhase; exported: SubtreeDiscovery; inCss: Set<string> }> {
+  const baseUrl = discovered.baseUri ?? "";
+  const sheets: CssSheet[] = discovered.sheets ?? [{ css: discovered.css, baseUrl }];
+  const phase = newPhase();
+  await fetchWithCssFiles(
+    resources,
+    [...sheets, ...inlineSheets(discovered.html, baseUrl)],
+    phase,
+    (batch) => fetchElementResources(page, batch, phase, opts),
+    warnings,
+  );
+  appendFetchWarnings(phase, opts.maxSizeMb, warnings);
+  const styled = applyCss(
+    { html: discovered.html, baseUrl, extra: sheets, assetsRoot: opts.assetsRoot },
+    phase,
+    opts.maxBytes,
+    warnings,
+  );
+  const exported = { ...discovered, html: styled.html, css: styled.css };
+  return { phase, exported, inCss: styled.used };
 }
 
 /** Ensure the locator resolves to a real element; throws a clean message
@@ -420,18 +449,20 @@ export async function elementExport(
     assetsRoot = join(resolved, "assets");
     ensurePrivateDir(assetsRoot);
   }
-  const phase = await fetchElementResources(page, kept, {
-    maxBytes,
-    singleFile: format === "single-file",
-    assetsRoot,
-  });
-  appendFetchWarnings(phase, maxSizeMb, warnings);
+  const singleFile = format === "single-file";
+  const { phase, exported, inCss } = await fetchAndStyle(
+    page,
+    discovered,
+    kept,
+    { maxBytes, maxSizeMb, singleFile, assetsRoot },
+    warnings,
+  );
 
   // 3. Emit the export.
   const emit =
     format === "directory"
-      ? emitDirectory(resolved, discovered, phase, warnings)
-      : emitSingleFile(resolved, discovered, phase.fetched, warnings, maxBytes);
+      ? emitDirectory(resolved, exported, phase, warnings)
+      : emitSingleFile(resolved, exported, phase.fetched, warnings, { maxBytes, inCss });
 
   return {
     ok: true,

@@ -27,7 +27,7 @@
 /* Section labels: small, quiet, sentence case. */
 #starlight__sidebar .group-label .large {
   font-family: var(--browx-font-body);
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
   font-weight: 600;
   color: var(--sl-color-gray-3);
 }

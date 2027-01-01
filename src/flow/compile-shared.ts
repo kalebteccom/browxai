@@ -8,6 +8,7 @@
 import type { Capability } from "../util/capabilities.js";
 import { FlowCompileError, isUnsafeIdentifier } from "./compile-primitives.js";
 import { resolveStepFailurePolicy } from "./failure-policy.js";
+import { secretPlaceholderName } from "./interpolation.js";
 import { validateFlow, type FlowDocument, type NormalizedFlowDocument } from "./schema.js";
 import { assessFlowStaleness, type FlowStalenessAssessment } from "./staleness.js";
 import type { FlowLocatorInput, LocatorContractReport } from "./stability.js";
@@ -111,7 +112,7 @@ function toRawFlowDocument(doc: FlowDocument | NormalizedFlowDocument): FlowDocu
 }
 
 /** Refuse standalone Playwright compilation (`--target ts` or `--target mcp`)
- *  when a flow declares any `type: "secret"` input: raw Playwright scripts have
+ *  when a flow declares any `type: "secret"` input or types a `<NAME>` alias: raw Playwright scripts have
  *  no `SecretRegistry` or `register_secret` runtime and would type literal
  *  `"<ALIAS>"` strings into form fields. */
 export function assertNoSecretInputsForStandaloneTarget(
@@ -121,10 +122,14 @@ export function assertNoSecretInputsForStandaloneTarget(
   const secretNames = Object.entries(flow.inputs)
     .filter(([, spec]) => spec.type === "secret")
     .map(([name]) => name);
+  for (const step of flow.steps) {
+    if (!("action" in step) || (step.action !== "fill" && step.action !== "press")) continue;
+    if (secretPlaceholderName(step.value ?? "") !== undefined) secretNames.push(step.value!);
+  }
   if (secretNames.length === 0) return;
   throw new FlowCompileError(
     "secret-input-requires-daemon",
-    `standalone --target ${target} compilation cannot resolve type "secret" input(s) ` +
+    `standalone --target ${target} compilation cannot resolve type "secret" input(s) or secret alias(es) ` +
       `(${secretNames.join(", ")}): raw Playwright code has no register_secret runtime and ` +
       'would literally type "<ALIAS>" into page inputs. Execute this flow with `browxai run` ' +
       'against a `browxai serve --socket` daemon (with the "secrets" capability enabled), ' +

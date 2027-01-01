@@ -48,11 +48,11 @@ export function capabilityDisabledHint(
     const label = CAPABILITY_LABELS.get(requiredCapability) ?? requiredCapability;
     if (narrowed) {
       return (
-        `Turn on ${label} in Browxai, Capabilities, or add "${requiredCapability}" to your saved ` +
+        `Turn on ${label} in Browxai > Capabilities, or add "${requiredCapability}" to your saved ` +
         "capability list and restart Browxai. (settings.saved-list-narrows)"
       );
     }
-    return `Turn on ${label} in Browxai, Capabilities.`;
+    return `Turn on ${label} in Browxai > Capabilities.`;
   }
 
   const assignment = capabilitiesWith(requiredCapability ?? "<capability>");
@@ -62,8 +62,10 @@ export function capabilityDisabledHint(
     "The variable replaces the default set, so keep the defaults in it, e.g. " +
     `\`BROWX_CAPABILITIES=${assignment}\`. ` +
     "`set_config` cannot enable it: capabilities are read once at server start, and a saved " +
-    "list can only narrow them. If it stays off after a restart, run `reset_config` to clear " +
-    'a saved list that omits it, then check `get_config({scope:"resolved"}).capabilities`, ' +
+    "list can only narrow them. If it stays off after a restart, run " +
+    '`reset_config({scope:"user"})` or `reset_config({scope:"project"})` to clear ' +
+    "a saved list that omits it (or edit `$BROWX_WORKSPACE/config.json` when " +
+    '`BROWX_CONFIG_READONLY=1`), then check `get_config({scope:"resolved"}).capabilities`, ' +
     `which is the set this gate enforces. See ${docsUrl.threatModelConfiguring}.${codeTail}`
   );
 }

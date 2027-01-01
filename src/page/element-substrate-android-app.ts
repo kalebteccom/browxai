@@ -241,6 +241,7 @@ export class NativeElementSubstrate implements ElementSubstrate {
       frameId: stored.frameId,
       bounds: null,
       ...(stored.cut ? { cut: true } : {}),
+      ...(stored.sharedId ? { sharedId: true } : {}),
     };
   }
 }

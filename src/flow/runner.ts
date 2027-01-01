@@ -13,6 +13,7 @@ import {
   resolveFlowInputs,
   secretInputNames,
   type FlowInputScalar,
+  splitSelectValue,
 } from "./interpolation.js";
 import type {
   FlowActionStep,
@@ -213,11 +214,8 @@ async function executeActionStep(
     }
     case "select": {
       const target = await needTarget();
-      const raw = interp(step.value ?? "");
-      const values = raw
-        .split(",")
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0);
+      const values =
+        step.values?.map((value) => interp(value)) ?? splitSelectValue(interp(step.value ?? ""));
       return executor.select({ target, values });
     }
     case "waitFor": {
@@ -240,6 +238,7 @@ async function executeActionStep(
       return executor.chooseOption({
         target: await needTarget(),
         option: interp(step.value ?? ""),
+        ...(step.exact === false ? { exact: false } : {}),
       });
   }
 }

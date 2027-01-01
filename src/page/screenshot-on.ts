@@ -21,10 +21,10 @@
 // unit tests. The real wiring (in server.ts) hooks into Playwright's `Page`
 // event API + the per-session `CDPSession`.
 
-import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import { resolveWorkspaceWritePath } from "../session/storage.js";
 import { safePathId } from "../util/filename-chars.js";
+import { ensurePrivateParent, writePrivateFile } from "../util/private-write.js";
 
 export const TRIGGERS = ["navigation", "console-error", "network-mutation", "dialog"] as const;
 export type Trigger = (typeof TRIGGERS)[number];
@@ -151,7 +151,7 @@ function onScreenshotFire(st: OnWindowState): void {
       const name = `${String(st.i++).padStart(4, "0")}-${ts}.${st.ext}`;
       // $BROWX_WORKSPACE-rooted by construction (resolveWorkspacePath in caller).
       const p = join(st.resolvedDir, name);
-      writeFileSync(p, buf);
+      writePrivateFile(p, buf);
       st.paths.push(p);
       st.capturedAt.push(ts);
     })
@@ -219,7 +219,7 @@ export async function runScreenshotOn(
   // Resolve + create the target dir under $BROWX_WORKSPACE.
   // `resolveWorkspacePath` rejects path escapes before any byte hits disk.
   const resolvedDir = resolveWorkspaceWritePath(workspaceRoot, args.intoDir, "screenshot_on");
-  mkdirSync(resolvedDir, { recursive: true });
+  ensurePrivateParent(resolvedDir);
 
   const fmt: "png" | "jpeg" = args.format ?? "png";
   const ext = fmt === "jpeg" ? "jpg" : "png";

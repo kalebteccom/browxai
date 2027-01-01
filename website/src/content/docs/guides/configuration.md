@@ -196,9 +196,18 @@ export BROWX_AT_REST_KEY_FILE=~/.config/browxai/at-rest.key
 Create the directory first if it doesn't exist. The file must be a regular file
 you own with mode `0600` or tighter, in a directory other users can't write.
 browxai refuses any other key file and stops reading and writing these files
-until it's fixed. It never falls back to plaintext. On Windows the mode isn't
-checked: restrict the file's ACL to your account. There's no variable for a raw
+until it's fixed. It never falls back to plaintext. There's no variable for a raw
 key, because browsers and helpers browxai starts inherit its environment.
+
+On Windows browxai checks the file's ACL. It refuses a key file that grants any
+access to an account other than yours, Administrators or SYSTEM, one in a
+directory other accounts can write, and one whose ACL it can't read. **If you're
+upgrading on Windows**, a key file that inherits wider access stops loading.
+Restrict each current and old key file from a Command Prompt:
+
+```bat
+icacls "%USERPROFILE%\.config\browxai\at-rest.key" /inheritance:r /grant:r "%USERDOMAIN%\%USERNAME%:F"
+```
 
 Then encrypt the files you already have, once:
 

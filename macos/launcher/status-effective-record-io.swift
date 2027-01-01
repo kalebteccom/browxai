@@ -323,7 +323,10 @@ func probeRawGetConfig(
     if done.wait(timeout: .now() + timeout) == .timedOut {
         process.terminate()
         if done.wait(timeout: .now() + 2) == .timedOut {
-            kill(process.processIdentifier, SIGKILL)
+            let pid = process.processIdentifier
+            if pid > 0 {
+                _ = kill(pid, SIGKILL)
+            }
             _ = done.wait(timeout: .now() + 2)
         }
         return nil

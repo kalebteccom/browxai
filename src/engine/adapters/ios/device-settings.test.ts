@@ -68,6 +68,16 @@ describe("deviceSettingsFrom", () => {
     }
   });
 
+  it("refuses credentials in the address without repeating them", () => {
+    // Assembled, so the file holds no URL with a user name and password.
+    const url = new URL("http://192.0.2.10:8100");
+    url.username = "u";
+    url.password = "not-a-real-one";
+    const read = () => deviceSettingsFrom({ ...ENV, BROWX_IOS_WDA_URL: url.href });
+    expect(read).toThrow(/^ios-device-wda-url:/);
+    expect(read).not.toThrow(/not-a-real-one/);
+  });
+
   it("makes a relative bundle path absolute, so it never reads as a flag", () => {
     const s = deviceSettingsFrom({ ...ENV, BROWX_IOS_APP_PATH: "-rf.app" });
     expect(s.appPath?.startsWith("/")).toBe(true);

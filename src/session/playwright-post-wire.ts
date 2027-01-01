@@ -26,14 +26,17 @@ import type { SessionEntry } from "./registry.js";
 import type { BrowserSession } from "./types.js";
 import type { PostWireDeps } from "../engine/registry.js";
 import { attachDialogPolicy } from "./dialog.js";
+import { isOwnedPopup } from "./dialog-attach.js";
 import {
   attachPermissionPolicy,
   applyCdpBaseline as applyPermissionCdpBaseline,
 } from "./permission.js";
 import { attachNotificationPolicy } from "./notification.js";
 import { attachFsPickerPolicy, type FsPickerFile } from "./fs-picker.js";
+import { prepareFsPickerRespondFiles } from "./fs-picker-respond.js";
 import { attachDeviceEmulation } from "./device-emu.js";
 import { reapplyAll as reapplyEmulation } from "./emulation.js";
+import { bindingOwner } from "./shared-binding.js";
 import { attachDownloadCapture } from "../page/downloads.js";
 import { startUntilWatch } from "../page/until-watch.js";
 import { PersistentWatchManager } from "./persistent-watch.js";
@@ -147,6 +150,11 @@ export async function wireContext(
     offs.push(eventSub ? consoleBuf.attachEvents(eventSub) : consoleBuf.attach(page));
   }
 
+  // An attached session shares its context, so each page's calls go to the session
+  // that owns the page, and stop reaching this one once it closes.
+  const owner = entry.mode === "attached" ? bindingOwner(ctx, page) : undefined;
+  if (owner) offs.push(() => owner.release());
+
   // human channel — `__browx` in a CDP isolated world the page cannot reach.
   // An attached session shares its browser context with other sessions, so it
   // wires only its own leased tab.
@@ -207,8 +215,12 @@ export async function wireContext(
       }
     },
     entry.secrets,
+    owner,
   );
-  await applyPermissionCdpBaseline(ctx, entry.permission).catch(() => undefined);
+  // An attached context's grants are not this session's to replace.
+  if (entry.mode !== "attached") {
+    await applyPermissionCdpBaseline(ctx, entry.permission).catch(() => undefined);
+  }
 
   // notification-construction policy — per-context wrapper + binding around
   // `new Notification(...)`. Default `allow` preserves browser default.
@@ -230,6 +242,7 @@ export async function wireContext(
       }
     },
     entry.secrets,
+    owner,
   );
 
   // File System Access picker policy — per-context binding + init-script stubs.
@@ -252,20 +265,28 @@ export async function wireContext(
           data.kind === "fs_picker_respond" &&
           Array.isArray((data.value as { files?: unknown })?.files)
         ) {
-          return (data.value as { files: FsPickerFile[] }).files;
+          const { files } = data.value as { files: FsPickerFile[] };
+          return prepareFsPickerRespondFiles(workspace.root, api, files);
         }
         return null;
-      } catch {
+      } catch (err) {
+        log.warn("session.fs-picker: ask-human ended without a usable answer", {
+          error: err instanceof Error ? err.message : String(err),
+        });
         return null;
       }
     },
     undefined,
     entry.secrets,
+    owner,
   ).catch(() => undefined);
 
   // Per-session download capture — always attach the context listener; when
-  // capture is off it just discards Playwright's temp file.
-  offs.push(attachDownloadCapture(ctx, entry.downloads));
+  // capture is off it just discards Playwright's temp file. An attached session
+  // handles only the downloads of its own tab and that tab's popups.
+  offs.push(
+    attachDownloadCapture(ctx, entry.downloads, entry.mode === "attached" ? { root: page } : {}),
+  );
 
   // resolve overlay selectors fresh per session so a
   // `set_config({hideOverlaySelectors})` applies without a server restart.
@@ -295,13 +316,16 @@ export async function wireContext(
 
   // Per-session device-emulation: attach the synthetic Web Bluetooth/USB/HID
   // catalogs + the per-page reapply of locale/timezone/UA overrides.
-  await attachDeviceEmulation(ctx, entry.webDeviceEmulation, entry.secrets).catch(() => undefined);
+  await attachDeviceEmulation(ctx, entry.webDeviceEmulation, entry.secrets, owner).catch(
+    () => undefined,
+  );
   const onPage = (newPage: Page): void => {
     // Best-effort: a new tab fires here. Create its own CDP session to route
     // locale/timezone/UA overrides. Errors swallowed — re-apply never breaks a
     // navigation.
     (async () => {
       try {
+        if (entry.mode === "attached" && !(await isOwnedPopup(newPage, new Set([page])))) return;
         const newCdp = await ctx.newCDPSession(newPage);
         await reapplyEmulation(ctx, newPage, newCdp, entry.deviceEmulation, {
           attached: entry.mode === "attached",
@@ -325,6 +349,7 @@ export async function wireContext(
 
   // workers — same eager-install posture (capability-gated on `read`): the
   // page-side Worker-constructor wrapper must be live before any document parse.
+  if (entry.mode === "attached") workers.scopeToTab();
   if (caps.enabled.has("read")) {
     await workers.installPageWrapper(page).catch(() => undefined);
   }

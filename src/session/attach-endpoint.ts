@@ -47,14 +47,16 @@ export async function acquireConnection(
     const fresh: ConnectionEntry = { browser: connect(endpoint), refs: 0 };
     entry = fresh;
     connections.set(key, fresh);
-    // Once per connection, however many sessions share it. A failed connect is
-    // handled below, where the caller awaits it.
+    // Once per connection, however many sessions share it. Evict on disconnect
+    // or failed connect immediately so concurrent callers never reuse a failed entry.
     fresh.browser.then(
       (b) =>
         b.once("disconnected", () => {
           if (connections.get(key) === fresh) connections.delete(key);
         }),
-      () => undefined,
+      () => {
+        if (connections.get(key) === fresh) connections.delete(key);
+      },
     );
   }
   entry.refs += 1;
@@ -63,7 +65,7 @@ export async function acquireConnection(
     browser = await entry.browser;
   } catch (err) {
     entry.refs -= 1;
-    if (entry.refs <= 0) connections.delete(key);
+    if (entry.refs <= 0 && connections.get(key) === entry) connections.delete(key);
     throw err;
   }
 

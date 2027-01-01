@@ -61,6 +61,7 @@ export function remaskAssetStore(
       out.add(blob);
     }
   }
+  out.carryOverLimit(assets);
   return { assets: out, digestRemap };
 }
 

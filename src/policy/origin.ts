@@ -88,10 +88,19 @@ function parsePattern(raw: string, variable: string): OriginPattern {
   return { raw, test };
 }
 
+/** The URL the origin rules read. `view-source:` shows another URL's content, so
+ *  the rules apply to that URL. It is peeled here and not in `unwrapOrigin`,
+ *  which secret scopes share. Null for a nested `view-source:`. */
+function policyTarget(parsed: URL): URL | null {
+  if (parsed.protocol !== "view-source:") return unwrapOrigin(parsed);
+  const inner = safeUrl(parsed.href.slice(parsed.protocol.length));
+  return inner && inner.protocol !== "view-source:" ? unwrapOrigin(inner) : null;
+}
+
 /** Returns true iff the URL is *allowed* under the policy (and not blocked). */
 export function isOriginAllowed(url: string | URL, policy: OriginPolicy): boolean {
   const parsed = typeof url === "string" ? safeUrl(url) : url;
-  const target = parsed && unwrapOrigin(parsed);
+  const target = parsed && policyTarget(parsed);
   if (!target) return false; // unparseable URLs aren't trusted
   if (policy.blocked.some((p) => p.test(target))) return false;
   if (policy.allowed.length === 0) return true; // no allowlist = no restriction
@@ -102,7 +111,7 @@ export function isOriginAllowed(url: string | URL, policy: OriginPolicy): boolea
  *  does. Lets a warning or refusal name the entry. */
 export function blockedByPattern(url: string | URL, policy: OriginPolicy): string | null {
   const parsed = typeof url === "string" ? safeUrl(url) : url;
-  const target = parsed && unwrapOrigin(parsed);
+  const target = parsed && policyTarget(parsed);
   if (!target) return null;
   return policy.blocked.find((p) => p.test(target))?.raw ?? null;
 }

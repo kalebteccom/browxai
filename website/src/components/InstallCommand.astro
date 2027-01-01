@@ -136,7 +136,8 @@ const labels = isEs
           if (e.key === "Escape") show("idle");
         };
         const onPointerDown = (e: PointerEvent) => {
-          if (!root?.contains(e.target as Node)) show("idle");
+          const target = e.target as Node;
+          if (!root?.contains(target) && !wrap?.contains(target)) show("idle");
         };
         document.addEventListener("copy", onCopy, true);
         document.addEventListener("keydown", onKey);

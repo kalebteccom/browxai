@@ -58,6 +58,10 @@
   /* Smallest height of a control: 44px at the default root size. */
   --browx-tap: 2.75rem;
 
+  /* Invisible hit area above and below a copyable code chip: 22px of chip plus twice
+     this is one tap target. */
+  --browx-chip-hit: 0.6875rem;
+
   /* Reading rhythm: 1.6 for text, 1.3 for headings that wrap. */
   --sl-line-height: 1.6;
   --sl-line-height-headings: 1.3;

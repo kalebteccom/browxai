@@ -129,6 +129,7 @@ export interface FlowStepExecutor {
   chooseOption(args: {
     readonly target: FlowLocatorTarget;
     readonly option: string;
+    readonly exact?: boolean;
   }): Promise<unknown>;
   goBack(): Promise<unknown>;
   goForward(): Promise<unknown>;

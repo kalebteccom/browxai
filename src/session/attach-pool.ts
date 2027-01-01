@@ -259,7 +259,14 @@ export function acquireTarget(
 ): Promise<AcquiredTarget> {
   const timeoutMs = spec.timeoutMs ?? ATTACH_TARGET_CALL_TIMEOUT_MS;
   return serializePerEndpoint(spec.endpoint, async () => {
-    const reclaimed = leases.reclaimExpired(spec.endpoint);
+    // A source that cannot create targets (an attached Electron app) has only
+    // its pre-existing windows to offer, so it claims them whatever the opt-in.
+    const claimExisting = attachClaimExisting() || source.create === undefined;
+    const ceiling = attachPoolMax();
+    // An idle session loses its lease only when this one could need it: to claim
+    // its tab, or to get under the ceiling. Otherwise a new tab serves.
+    const contended = claimExisting || leases.forEndpoint(spec.endpoint).length >= ceiling;
+    const reclaimed = contended ? leases.reclaimExpired(spec.endpoint) : [];
     if (reclaimed.length > 0) {
       log.warn(
         `attach pool: reclaimed ${reclaimed.length} idle lease(s) on ${redactUrlForLog(spec.endpoint)}: ` +
@@ -267,12 +274,8 @@ export function acquireTarget(
       );
     }
     const held = leases.forEndpoint(spec.endpoint);
-    const ceiling = attachPoolMax();
     if (held.length >= ceiling) throw attachPoolExhausted(spec.endpoint, ceiling, held);
 
-    // A source that cannot create targets (an attached Electron app) has only
-    // its pre-existing windows to offer, so it claims them whatever the opt-in.
-    const claimExisting = attachClaimExisting() || source.create === undefined;
     const taken = new Set(held.map((l) => l.targetId));
     const listed = claimExisting
       ? await withDeadline(source.list(), timeoutMs, "attach-target-list")

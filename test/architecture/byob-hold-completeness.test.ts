@@ -56,6 +56,7 @@ const PINNED_OPTED_IN: Record<string, string> = {
   sessionstorage_get: "returns a sessionStorage value, where apps keep session tokens",
   sessionstorage_list: "returns every sessionStorage value for the origin",
   idb_get: "returns a stored IndexedDB value, where apps keep tokens and user data",
+  caches_get: "returns a cached response, where apps keep tokens and user data",
 };
 
 /** A sample of tools that must be held, written out so a change to the
@@ -95,6 +96,7 @@ const MUST_HOLD = [
   "localstorage_get",
   "sessionstorage_list",
   "idb_get",
+  "caches_get",
   "heap_snapshot",
 ];
 

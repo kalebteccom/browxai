@@ -214,6 +214,51 @@ describe("readCapturedBytes", () => {
   });
 });
 
+describe("attachDownloadCapture in an attached session", () => {
+  function emitter(opener: unknown = null) {
+    const listeners = new Map<string, (arg: unknown) => void>();
+    return {
+      listeners,
+      on: (event: string, cb: (arg: unknown) => void) => listeners.set(event, cb),
+      off: (event: string) => listeners.delete(event),
+      opener: () => Promise.resolve(opener),
+    };
+  }
+
+  it("listens on its own tab and popups, never on the whole context", async () => {
+    const context = emitter();
+    const root = emitter();
+    const theirs = emitter();
+    const popup = emitter(root);
+    const reg = new DownloadsRegistry(tmpdir());
+    const detach = attachDownloadCapture(context as any, reg, { root: root as any });
+    context.listeners.get("page")!(theirs);
+    context.listeners.get("page")!(popup);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(context.listeners.has("download")).toBe(false);
+    expect(theirs.listeners.has("download")).toBe(false);
+    for (const page of [root, popup]) {
+      const cancel = vi.fn(async () => undefined);
+      page.listeners.get("download")!({ cancel });
+      expect(cancel).toHaveBeenCalled();
+    }
+    detach();
+    expect(root.listeners.size + popup.listeners.size + context.listeners.size).toBe(0);
+  });
+
+  it("adds no listener to a popup still being identified at detach", async () => {
+    const context = emitter();
+    const root = emitter();
+    const popup = emitter(root);
+    const reg = new DownloadsRegistry(tmpdir());
+    const detach = attachDownloadCapture(context as any, reg, { root: root as any });
+    context.listeners.get("page")!(popup);
+    detach();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(popup.listeners.size).toBe(0);
+  });
+});
+
 describe("attachDownloadCapture", () => {
   type DownloadListener = (download: unknown) => void;
   function fakeContextAndDownload(suggestedFilename: string, body = "DATA") {

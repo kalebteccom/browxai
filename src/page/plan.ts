@@ -26,6 +26,7 @@
 import { randomUUID } from "node:crypto";
 import type { CDPSession } from "playwright-core";
 import { find, type FindCandidate } from "./find.js";
+import type { TextCut } from "../util/frame-cap.js";
 import type { ElementSubstrate } from "./element-substrate-types.js";
 import type { SnapshotSubstrate } from "./snapshot-substrate.js";
 import type { RefRegistry } from "./refs.js";
@@ -65,6 +66,8 @@ export interface PlanOptions {
   testAttributes: string[];
   /** Capability-aware fallback hints for the underlying `find()` call. */
   fallbackHints?: { coords: boolean; evalJs: boolean };
+  /** Masks page text before the snapshot cuts it. */
+  textCut?: TextCut;
 }
 
 export type PlanOutcome =
@@ -203,6 +206,7 @@ export async function plan(
       // bound the candidate list so evidence.alternatives stays small (we
       // only ever return the top + up to 4 alts).
       maxCandidates: 5,
+      textCut: opts.textCut,
     },
     cdp,
   );

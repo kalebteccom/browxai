@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { safariNavigate, safariClick, safariFill, safariPress } from "./safari-actions.js";
 import { RefRegistry } from "./refs.js";
+import { SecretRegistry } from "../util/secrets.js";
+import { safariSubstrateBundle } from "./substrate-bundle-safari.js";
+import type { SessionEntry } from "../session/registry.js";
 import type { SafariSessionHandle } from "../engine/index.js";
 import type { ActionTarget } from "./locator.js";
 
@@ -129,4 +132,33 @@ describe("Safari element actions (click / fill / press)", () => {
       expect(r.error).toMatch(error);
     },
   );
+});
+
+describe("safari secret aliases", () => {
+  it("refuses a <NAME> alias instead of typing it", async () => {
+    const { handle, calls } = fakeElementHandle("el");
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "PASSWORD", value: "hunter2hunter2" });
+    const target = { selector: "#p" };
+    const filled = await safariFill(handle, new RefRegistry(), target, "<PASSWORD>", secrets);
+    const pressed = await safariPress(handle, new RefRegistry(), target, "<PASSWORD>", secrets);
+    expect(filled.ok).toBe(false);
+    expect(filled.error).toContain("native-secret-unsupported");
+    expect(pressed.ok).toBe(false);
+    expect(calls.cleared).toEqual([]);
+    expect(calls.typed).toEqual([]);
+  });
+
+  it("refuses one through the substrate bundle the engine builds", async () => {
+    const { handle, calls } = fakeElementHandle("el");
+    const secrets = new SecretRegistry();
+    secrets.register({ name: "PASSWORD", value: "hunter2hunter2" });
+    const entry = { session: { safari: () => handle }, refs: new RefRegistry() };
+    const actions = safariSubstrateBundle({ secretsFor: () => secrets }).actions(
+      entry as unknown as SessionEntry,
+    );
+    const filled = await actions.fill({ target: { selector: "#p" }, value: "<PASSWORD>" });
+    expect(filled.error).toContain("native-secret-unsupported");
+    expect(calls.typed).toEqual([]);
+  });
 });

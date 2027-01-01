@@ -59,12 +59,14 @@ export interface SecretEntry {
  */
 export class SecretRegistry {
   private byName = new Map<string, SecretEntry>();
+  /** Values a name held before it was registered again. Masked, never typed. */
+  private replaced: Array<Pick<SecretEntry, "name" | "value">> = [];
   /** Parsed scope origins per scoped name. Absent for an unscoped secret. */
   private originsByName = new Map<string, ScopeOrigin[]>();
   /** Every form a registered value is masked in, longest first. Built on the
    *  first mask after a registration, so the scan never re-encodes values. */
   private formsCache: MaskForm[] | null = null;
-  /** The registered values that read as a number. Built like `formsCache`. */
+  /** The masked values that read as a number. Built like `formsCache`. */
   private numbersCache: NumericValue[] | null = null;
   private warnedOnce = false;
   private cap: number;
@@ -102,6 +104,7 @@ export class SecretRegistry {
           `the server to clear secrets before registering more.`,
       );
     }
+    this.keepMasked(entry);
     this.byName.set(entry.name, { ...entry });
     this.formsCache = null;
     this.numbersCache = null;
@@ -121,6 +124,26 @@ export class SecretRegistry {
     }
   }
 
+  /** Keep the value `next` replaces on the mask. Refuses, changing nothing, when
+   *  that would take the list past the cap. */
+  private keepMasked(next: SecretEntry): void {
+    const held = this.byName.get(next.name);
+    if (!held || held.value === next.value) return;
+    const kept = this.replaced.filter((r) => r.name !== next.name || r.value !== next.value);
+    if (kept.length >= this.cap) {
+      throw new Error(
+        `register_secret: ${this.cap} replaced values are already kept masked, so ` +
+          `"${next.name}" cannot take a new one. Close the session or restart the server.`,
+      );
+    }
+    this.replaced = [...kept, { name: held.name, value: held.value }];
+  }
+
+  /** Every value the mask covers: the registered ones and the replaced ones. */
+  private maskedValues(): Array<Pick<SecretEntry, "name" | "value">> {
+    return [...this.byName.values(), ...this.replaced];
+  }
+
   /** List registered secret names (NEVER values). Useful for the
    *  registration tool's confirmation reply + the per-action warning that
    *  fires when a screenshot's page-text reveals one. */
@@ -135,7 +158,7 @@ export class SecretRegistry {
   /** True when a registered value holds a character outside ASCII, whose UTF-8
    *  bytes a mask over Latin-1 text does not match. */
   hasNonAsciiValue(): boolean {
-    return [...this.byName.values()].some((e) => /[\u0080-\uffff]/.test(e.value));
+    return this.maskedValues().some((e) => /[\u0080-\uffff]/.test(e.value));
   }
 
   /** The longest form the mask matches, less one; 0 when nothing is
@@ -324,7 +347,7 @@ export class SecretRegistry {
 
   /** Every registered value that reads as a number. */
   private numericValues(): NumericValue[] {
-    this.numbersCache ??= [...this.byName.values()].flatMap(({ name, value }) => {
+    this.numbersCache ??= this.maskedValues().flatMap(({ name, value }) => {
       const read = readAsNumber(value);
       return read ? [{ name, ...read }] : [];
     });
@@ -490,9 +513,9 @@ export class SecretRegistry {
   /** `applyMaskDeep`'s number/bigint rule: only an all-digit registered value
    *  of at least `DIGIT_VALUE_MIN_LENGTH` characters is looked for in the
    *  decimal form. */
-  private maskDigits(digits: string): SecretEntry | undefined {
-    let hit: SecretEntry | undefined;
-    for (const entry of this.byName.values()) {
+  private maskDigits(digits: string): Pick<SecretEntry, "name" | "value"> | undefined {
+    let hit: Pick<SecretEntry, "name" | "value"> | undefined;
+    for (const entry of this.maskedValues()) {
       const { value } = entry;
       if (value.length < DIGIT_VALUE_MIN_LENGTH || !/^[0-9]+$/.test(value)) continue;
       if (digits.includes(value) && (!hit || value.length > hit.value.length)) hit = entry;
@@ -526,7 +549,7 @@ export class SecretRegistry {
   private maskForms(): MaskForm[] {
     if (this.formsCache) return this.formsCache;
     const forms: MaskForm[] = [];
-    for (const { name, value } of this.byName.values()) {
+    for (const { name, value } of this.maskedValues()) {
       const tooLarge = value.length > MAX_ENCODED_EXPAND_LEN;
       const expanded = tooLarge ? [value] : secretForms(value);
       for (const form of expanded) {

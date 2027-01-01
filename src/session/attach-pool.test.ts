@@ -123,6 +123,15 @@ describe("acquireTarget by default: a fresh tab per session", () => {
     expect(a.created && b.created).toBe(true);
   });
 
+  it("leaves an idle session its lease, since a new tab takes nothing from it", async () => {
+    vi.stubEnv("BROWX_ATTACH_LEASE_TTL_MS", "1000");
+    const leases = new AttachLeaseTable();
+    leases.claim({ sessionId: "idle", targetId: "T1", endpoint: ENDPOINT, owned: true, now: 0 });
+    const src = source([], [target("T2", fakePage())]);
+    await acquireTarget(leases, src, { sessionId: "b", endpoint: ENDPOINT });
+    expect(leases.get("idle")?.targetId).toBe("T1");
+  });
+
   it.each(["0", "", "yes"])("does not claim with BROWX_ATTACH_CLAIM_EXISTING=%j", async (v) => {
     vi.stubEnv("BROWX_ATTACH_CLAIM_EXISTING", v);
     const leases = new AttachLeaseTable();

@@ -17,6 +17,7 @@
 //   - LCP candidates: which element + when
 
 import type { TraceEvent } from "./perf-trace-io.js";
+import { redactUrlForLog } from "../util/url-sanitizer.js";
 
 /** Insights summary — small, structured, agent-friendly. */
 export interface PerfInsights {
@@ -110,7 +111,7 @@ function handleResourceEvent(
     const blocking = typeof data.renderBlocking === "string" ? data.renderBlocking : "";
     if (url && (blocking === "blocking" || blocking === "in_body_parser_blocking")) {
       acc.sendStartByRequestId.set(requestId, {
-        url,
+        url: redactUrlForLog(url, { preserveAssetFilename: true }),
         tsMs: ts,
         blocking,
         type: typeof data.resourceType === "string" ? data.resourceType : undefined,
@@ -128,7 +129,9 @@ function handleLcpCandidate(acc: InsightsAcc, ts: number, data: Record<string, u
   if (typeof data.size === "number") entry.size = data.size;
   if (typeof data.DOMNodeId === "number") entry.nodeName = `#${String(data.DOMNodeId)}`;
   if (typeof data.nodeName === "string") entry.nodeName = data.nodeName;
-  if (typeof data.url === "string") entry.url = data.url;
+  if (typeof data.url === "string") {
+    entry.url = redactUrlForLog(data.url, { preserveAssetFilename: true });
+  }
   acc.lcpCandidates.push(entry);
 }
 

@@ -6,7 +6,7 @@
 // /get()/put()/delete()/clear() use the request callback shape).
 
 import { describe, it, expect } from "vitest";
-import { idbGet, idbPut } from "./idb-storage.js";
+import { idbClear, idbDelete, idbGet, idbListStores, idbPut } from "./idb-storage.js";
 
 // ---- in-page IDB stub ----------------------------------------------------
 
@@ -214,6 +214,27 @@ function fakePage(initialUrl: string): FakePageHandle {
     const indexedDB = {
       databases: () => idb.databases(),
       open: (name: string) => {
+        // A missing database is created by the open and upgraded first; an
+        // aborted upgrade removes it and fails the request.
+        if (!idb._dbs.has(name)) {
+          const missing = {
+            result: undefined,
+            error: new Error("AbortError"),
+            onsuccess: null as null | (() => void),
+            onerror: null as null | (() => void),
+            onupgradeneeded: null as null | (() => void),
+            transaction: { abort: () => void idb._dbs.delete(name) },
+          };
+          const db = idb.open(name).result;
+          missing.result = db as never;
+          queueMicrotask(() => {
+            missing.onupgradeneeded?.();
+            queueMicrotask(() =>
+              idb._dbs.has(name) ? missing.onsuccess?.() : missing.onerror?.(),
+            );
+          });
+          return missing;
+        }
         const req = idb.open(name);
         // attach `.transaction` to the resolved db lazily
         const db = req.result;
@@ -254,6 +275,25 @@ describe("IndexedDB CRUD", () => {
           "idb_get",
         ),
       ).rejects.toThrow(/does not exist/);
+    });
+  });
+
+  describe("a database that does not exist", () => {
+    const calls = {
+      idb_list_stores: (p: never) => idbListStores(p, { dbName: "typo" }, "idb_list_stores"),
+      idb_get: (p: never) => idbGet(p, { dbName: "typo", storeName: "s", key: 1 }, "idb_get"),
+      idb_put: (p: never) =>
+        idbPut(p, { dbName: "typo", storeName: "s", key: 1, value: 2 }, "idb_put"),
+      idb_delete: (p: never) =>
+        idbDelete(p, { dbName: "typo", storeName: "s", key: 1 }, "idb_delete"),
+      idb_clear: (p: never) => idbClear(p, { dbName: "typo", storeName: "s" }, "idb_clear"),
+    };
+
+    it.each(Object.entries(calls))("%s refuses and creates nothing", async (tool, call) => {
+      const { page, idb } = fakePage("https://example.com/");
+
+      await expect(call(page as never)).rejects.toThrow(`${tool}: database "typo" does not exist`);
+      expect([...idb._dbs.keys()]).toEqual([]);
     });
   });
 

@@ -17,6 +17,10 @@ import type { SafariSessionHandle } from "../engine/index.js";
 import type { RefRegistry } from "./refs.js";
 import type { ActionResult, DispatchedAction, ElementProbe } from "./actionresult.js";
 import { cssSelectorForTarget, type ActionTarget } from "./locator.js";
+import { nativeAliasRefusal } from "./native-secrets.js";
+import type { SecretRegistry } from "../util/secrets.js";
+
+const SAFARI_SECRET_WHY = "the Safari WebDriver path has no secret substitution yet";
 
 const EMPTY_NETWORK = { summary: { total: 0, byType: {}, failed: 0 } };
 const ENVELOPE_NOTE =
@@ -132,8 +136,12 @@ export async function safariFill(
   refs: RefRegistry,
   target: ActionTarget,
   value: string,
+  secrets?: SecretRegistry,
 ): Promise<ActionResult> {
   const descriptor: DispatchedAction = { ...descriptorFor("fill", target), value };
+  // A `<NAME>` alias is refused, never typed into the field as text.
+  const aliasErr = nativeAliasRefusal(secrets, value, "safari", SAFARI_SECRET_WHY);
+  if (aliasErr) return result(descriptor, false, { error: aliasErr });
   const selector = cssSelectorForTarget(refs, target);
   if (!selector) return unaddressable(descriptor);
   const el = await resolveElement(handle, selector);
@@ -153,8 +161,11 @@ export async function safariPress(
   refs: RefRegistry,
   target: ActionTarget,
   key: string,
+  secrets?: SecretRegistry,
 ): Promise<ActionResult> {
   const descriptor: DispatchedAction = { ...descriptorFor("press", target), value: key };
+  const aliasErr = nativeAliasRefusal(secrets, key, "safari", SAFARI_SECRET_WHY);
+  if (aliasErr) return result(descriptor, false, { error: aliasErr });
   const selector = cssSelectorForTarget(refs, target);
   if (!selector) return unaddressable(descriptor);
   const el = await resolveElement(handle, selector);

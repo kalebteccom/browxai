@@ -19,10 +19,11 @@
 //   - Gated by the existing `file-io` capability (no new capability), same as
 //     `upload_file`.
 
+import { randomBytes } from "node:crypto";
 import { trimFilenameEdges } from "../util/filename-edges.js";
 import { readFileSync, statSync, unlinkSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import type { BrowserContext, Download } from "playwright-core";
+import type { BrowserContext, Download, Page } from "playwright-core";
 import { log } from "../util/logging.js";
 import { ensurePrivateDir, PRIVATE_FILE_MODE, tightenMode } from "../util/private-write.js";
 import { assertWriteStaysInside } from "../util/workspace.js";
@@ -30,6 +31,7 @@ import type { Mask } from "../util/frame-cap.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { toDiskName } from "../util/filename-chars.js";
 import { stripControlAndSeparators } from "./asset-export-naming.js";
+import { isOwnedPopup } from "../session/dialog-attach.js";
 import {
   DOWNLOAD_MAX_MB_ENV,
   MAX_CAPTURE_LIMITS_MB,
@@ -267,10 +269,15 @@ export function mimeTypeFromName(name: string): string | undefined {
  *  capture is OFF the artifact is silently deleted; when ON it's persisted and
  *  the registry records it. Errors during capture never propagate — they
  *  surface as warnings on the session's log only. Returns the call that detaches it: a
- *  download still waiting then is given up, as it is when the context closes. */
+ *  download still waiting then is given up, as it is when the context closes.
+ *
+ *  `root` is set for an attached session, which shares its context with the
+ *  person's tabs. Only downloads of `root` and its popups are handled then; any
+ *  other is left alone, neither captured nor cancelled. */
 export function attachDownloadCapture(
   context: BrowserContext,
   registry: DownloadsRegistry,
+  opts: { root?: Page } = {},
 ): () => void {
   // A download waiting on the browser gives its slot back when the context
   // closes, so a stalled download never holds one for good.
@@ -285,11 +292,32 @@ export function attachDownloadCapture(
       });
     });
   };
+  const { root } = opts;
+  // The context hears every tab. An attached session listens on its own pages.
+  const owned = new Set<Page>();
+  let disposed = false;
+  const wire = (page: Page): void => {
+    owned.add(page);
+    page.on("download", onDownload);
+  };
+  const onPage = (page: Page): void => {
+    void isOwnedPopup(page, owned).then((yes) => {
+      if (yes && !disposed) wire(page);
+    });
+  };
+  if (root) {
+    wire(root);
+    context.on("page", onPage);
+  } else {
+    context.on("download", onDownload);
+  }
   context.on("close", onClose);
-  context.on("download", onDownload);
   return () => {
-    context.off("close", onClose);
+    disposed = true;
+    context.off("page", onPage);
     context.off("download", onDownload);
+    context.off("close", onClose);
+    for (const page of owned) page.off("download", onDownload);
     onClose();
   };
 }
@@ -381,7 +409,7 @@ async function persistDownload(
   // Compose final on-disk path. We can't know the id yet (registry assigns
   // it on `record`); use a millisecond+random prefix to disambiguate
   // simultaneous downloads, then we'll record once persisted.
-  const prefix = `${Date.now()}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+  const prefix = `${Date.now()}-${randomBytes(4).toString("hex")}`;
   const target = join(registry.storageDir, `${prefix}-${disk}`);
   // Reject any composed path that doesn't resolve INSIDE storageDir. Defence
   // in depth — sanitiseFilename already strips separators, but if a future

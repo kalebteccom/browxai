@@ -489,6 +489,13 @@ describe("the egress guard in the navigation tools", () => {
     expect((await run(stub, "go_forward")).ok).toBe(true);
   });
 
+  it("refuses a redirect to metadata on an engine with no browser page", async () => {
+    const stub = stubHost({ egress: log(), landsOn: "http://169.254.169.254/latest/" });
+    const body = await run(stub, "navigate", { url: "https://app.example.com/" });
+    expect(body.error).toMatch(/^egress-guard: refused http:\/\/169\.254\.169\.254/);
+    expect(stub.loaded).toContain("about:blank");
+  });
+
   it("looks no name up for an origin the policy denies", async () => {
     const lookup = vi.fn(async () => ["93.184.216.34"]);
     const stub = stubHost({

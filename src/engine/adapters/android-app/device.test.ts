@@ -144,6 +144,31 @@ describe("reads", () => {
   });
 });
 
+describe("screenSize", () => {
+  const displays = [
+    "  Display: mDisplayId=2 (organized)",
+    "    init=640x480 160dpi cur=640x480 app=640x480",
+    "  Display: mDisplayId=0 (organized)",
+    "    init=1080x2220 440dpi cur=2220x1080 app=2154x1080 rng=1080x1014-2220x2148",
+  ].join("\n");
+
+  it("reports the default display's rotated size", async () => {
+    const io = fakeIO({ "window displays": displays, "wm size": "Physical size: 1080x2220" });
+    await expect(new AndroidDevice(SERIAL, io).screenSize()).resolves.toEqual({
+      width: 2220,
+      height: 1080,
+    });
+  });
+
+  it("falls back to `wm size` when the dump cannot be read", async () => {
+    const io = fakeIO({ "window displays": "?", "wm size": "Physical size: 1080x2220" });
+    await expect(new AndroidDevice(SERIAL, io).screenSize()).resolves.toEqual({
+      width: 1080,
+      height: 2220,
+    });
+  });
+});
+
 interface FailureRow {
   label: string;
   answers: Record<string, string | Buffer>;

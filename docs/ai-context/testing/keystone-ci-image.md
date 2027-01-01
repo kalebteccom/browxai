@@ -25,7 +25,11 @@ pull when the tag is missing, so build the image before the `browser.yml` change
   `browser.yml`, `design-audit.yml`, `lighthouse.yml`, and `shots.yml`, and the `playwright-core` pin in `package.json`
   disagree. Bumping the pin therefore forces a rebuild and tag updates in the same commit. The same test fails when the
   Dockerfile's `PNPM_VERSION` default differs from `packageManager`, or when those steps reinstall OS libraries.
-- Rebuild when the base image needs a security refresh. A move of `packageManager` needs no rebuild: `browser.yml` sets
+- The base image is pinned by digest, the same one the Node 26 steps of `gate.yml` use, and the same test fails when
+  the two differ. For a security refresh, take the new index digest of `node:26-bookworm`, change all of them, and rebuild.
+- The image runs as root because the shards write into a workspace that root owns. The comment above `FROM` in the
+  Dockerfile has the reasons.
+- A move of `packageManager` needs no rebuild: `browser.yml` sets
   `COREPACK_HOME` to the host cache, so the shards use the pnpm that the `install` step put there.
 - The `browsers` step and general-agent workflows keep `node:26-bookworm`. `website-layout` and the manual browser-runner
   audits (`design-audit.yml`, `lighthouse.yml`, `shots.yml`) reuse `browxai-ci:node26-pw<version>`.

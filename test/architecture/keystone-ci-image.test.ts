@@ -84,8 +84,11 @@ describe("keystone CI image", () => {
     }
   });
 
-  it("builds the image from a node 26 base with the three browsers' libraries", () => {
-    expect(dockerfile).toMatch(/^FROM node:26-bookworm$/m);
+  it("builds the image from a digest-pinned node 26 base with the three browsers' libraries", () => {
+    const base = /^FROM (node:26-bookworm@sha256:[0-9a-f]{64})$/m.exec(dockerfile)?.[1];
+    expect(base).toBeDefined();
+    // The Node 26 steps of gate.yml run on the same base, so the digests move together.
+    expect(read(".woodpecker/gate.yml")).toContain(`image: ${base}\n`);
     expect(dockerfile).toContain("install-deps chromium firefox webkit");
   });
 });

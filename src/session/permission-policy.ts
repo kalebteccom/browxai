@@ -130,9 +130,9 @@ export const UNHANDLED_PERMISSION_HINT =
  *  `Browser.setPermission` mutates the human's Chrome and is not cleanly
  *  revertable on detach — same posture class as the BYOB emulation warning. */
 export const BYOB_PERMISSION_WARNING =
-  "BYOB caveat: this permission policy is enforced through CDP `Browser.setPermission` " +
-  "on an attached Chrome that browxai does not own. The override stays on that browser " +
-  "after browxai detaches, until the person using it navigates or restarts it.";
+  "BYOB caveat: browxai leaves the permission grants of an attached browser as they are. " +
+  "The policy is applied by in-page wrappers only, so an `allow` does not pre-grant and " +
+  "the browser may still prompt.";
 
 /** Mutable per-session state. The page-side check binding reads `current(name)`
  *  on every request, so a `set_permission_policy` call takes effect on the

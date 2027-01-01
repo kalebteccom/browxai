@@ -269,9 +269,8 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
     "Luego, macOS pedirá Touch ID, tu Apple Watch o tu contraseña del Mac.",
   "settings.capability.authReason": "activar {featureNames} en Ajustes",
   "settings.capability.auth.cancelled":
-    "Cancelaste la verificación, así que {featureNames} sigue desactivado. Sin cambios.",
-  "settings.capability.auth.failed":
-    "La verificación falló, así que {featureNames} sigue desactivado. Sin cambios.",
+    "Cancelaste la verificación, así que {featureNames} sigue igual.",
+  "settings.capability.auth.failed": "La verificación falló, así que {featureNames} sigue igual.",
   "settings.capability.auth.unavailable":
     "Touch ID y contraseña no están disponibles, así que {featureNames} sigue igual.",
   "settings.capability.button.cancel": "Cancelar",
@@ -316,7 +315,7 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "agent.desktop.highReach":
     '"{identity}" requiere tu aprobación directa antes de que un agente pueda usarla ({code}).',
   "agent.desktop.notAllowlisted":
-    "No se indicó ninguna app de escritorio y no hay una app por defecto ({code}). Indica qué app abrir.",
+    "Esa app de escritorio no está en la lista de apps de escritorio permitidas o la lista está vacía ({code}). Añádela y reinicia.",
   "agent.desktop.permabanned":
     '"{identity}" está en la lista de apps bloqueadas, así que se rechazó {verb} sin preguntar ({code}).',
   "agent.desktop.persistFailed":
@@ -326,5 +325,5 @@ export const DESKTOP_ES: Readonly<Record<DesktopMessageKey, string>> = {
   "agent.desktop.cooldown":
     'Las solicitudes para "{identity}" están en pausa durante {minutes} minutos tras tres rechazos recientes ({code}).',
   "agent.desktop.noTarget":
-    "No se indicó una app de escritorio destino y no hay una app por defecto configurada ({code}). Indica una app para abrir.",
+    "Hay varias apps de escritorio en la lista y no hay una app por defecto configurada ({code}). Indica qué app abrir o configura una por defecto.",
 };

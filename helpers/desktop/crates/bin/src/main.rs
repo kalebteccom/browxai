@@ -366,28 +366,100 @@ fn run_with_backend(_socket_path: &str) -> Result<(), String> {
 
 #[cfg(unix)]
 #[allow(dead_code)]
+fn validate_socket_parent_dir(
+    socket_path: &std::path::Path,
+    euid: libc::uid_t,
+) -> Result<(), String> {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+
+    let parent = match socket_path.parent() {
+        Some(p) if p.as_os_str().is_empty() => Path::new("."),
+        Some(p) => p,
+        None => {
+            return Err(format!(
+                "socket path {} has no parent directory",
+                socket_path.display()
+            ));
+        }
+    };
+    let parent_meta = fs::metadata(parent).map_err(|e| {
+        format!(
+            "failed to inspect socket parent directory {}: {e}",
+            parent.display()
+        )
+    })?;
+    if !parent_meta.is_dir() {
+        return Err(format!(
+            "socket parent path {} is not a directory",
+            parent.display()
+        ));
+    }
+    let parent_uid = parent_meta.uid();
+    if parent_uid != euid && parent_uid != 0 {
+        return Err(format!(
+            "refusing socket in parent directory {} owned by unexpected uid {parent_uid}",
+            parent.display()
+        ));
+    }
+    let mode = parent_meta.mode();
+    if (mode & 0o002) != 0 && (mode & 0o1000) == 0 {
+        return Err(format!(
+            "refusing socket in world-writable non-sticky directory {}",
+            parent.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+fn validate_existing_socket_meta(
+    socket_path: &std::path::Path,
+    meta: &std::fs::Metadata,
+    euid: libc::uid_t,
+) -> Result<(), String> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let file_type = meta.file_type();
+    if file_type.is_symlink() {
+        return Err(format!(
+            "refusing to use symlink at socket path {}",
+            socket_path.display()
+        ));
+    }
+    if !file_type.is_socket() {
+        return Err(format!(
+            "refusing to replace non-socket at socket path {}",
+            socket_path.display()
+        ));
+    }
+    if meta.uid() != euid {
+        return Err(format!(
+            "refusing to probe or remove socket {} owned by unexpected uid {}",
+            socket_path.display(),
+            meta.uid()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
 fn serve_unix_socket<B: DesktopBackend>(socket_path: &str, backend: &B) -> Result<(), String> {
     use std::fs;
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
 
     let path = Path::new(socket_path);
+    // SAFETY: `geteuid` has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    validate_socket_parent_dir(path, euid)?;
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            let file_type = meta.file_type();
-            if file_type.is_symlink() {
-                return Err(format!(
-                    "refusing to use symlink at socket path {}",
-                    path.display()
-                ));
-            }
-            if !file_type.is_socket() {
-                return Err(format!(
-                    "refusing to replace non-socket at socket path {}",
-                    path.display()
-                ));
-            }
+            validate_existing_socket_meta(path, &meta, euid)?;
             if UnixStream::connect(path).is_ok() {
                 return Err(format!(
                     "socket {} is already in use by a live listener",
@@ -448,7 +520,8 @@ struct UmaskGuard(libc::mode_t);
 impl UmaskGuard {
     fn restrict_private() -> Self {
         // SAFETY: `umask` is safe to call and returns the previous mask.
-        let prev = unsafe { libc::umask(0o077) };
+        // Mask `0o177` ensures bound Unix sockets are created with mode `0o600`.
+        let prev = unsafe { libc::umask(0o177) };
         Self(prev)
     }
 }
@@ -725,6 +798,59 @@ mod tests {
                 err.contains(&format!("exceeded {MAX_REQUEST_BYTES} bytes")),
                 "got: {err}"
             );
+        }
+
+        #[test]
+        fn socket_parent_dir_and_existing_meta_guards_enforce_ownership_and_mode() {
+            use std::fs;
+            use std::os::unix::fs::PermissionsExt;
+
+            // SAFETY: `geteuid` has no preconditions.
+            let euid = unsafe { libc::geteuid() };
+            let dir = std::env::temp_dir().join(format!(
+                "browxai-sock-guard-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&dir).expect("create temp dir");
+            let sock = dir.join("helper.sock");
+
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+            assert!(validate_socket_parent_dir(&sock, euid).is_ok());
+
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).expect("chmod 0777");
+            let err = validate_socket_parent_dir(&sock, euid)
+                .expect_err("world-writable non-sticky dir must be refused");
+            assert!(err.contains("world-writable"), "got: {err}");
+
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o1777)).expect("chmod 1777");
+            assert!(validate_socket_parent_dir(&sock, euid).is_ok());
+
+            if euid != 0 {
+                let wrong_uid = euid.saturating_add(1);
+                let err = validate_socket_parent_dir(&sock, wrong_uid)
+                    .expect_err("unexpected parent owner must be refused");
+                assert!(err.contains("unexpected uid"), "got: {err}");
+            }
+
+            let regular = dir.join("regular");
+            fs::write(&regular, b"x").expect("write regular file");
+            let reg_meta = fs::symlink_metadata(&regular).expect("stat regular");
+            let err = validate_existing_socket_meta(&regular, &reg_meta, euid)
+                .expect_err("non-socket must be refused");
+            assert!(err.contains("non-socket"), "got: {err}");
+
+            let link = dir.join("link.sock");
+            std::os::unix::fs::symlink(&regular, &link).expect("symlink");
+            let link_meta = fs::symlink_metadata(&link).expect("stat symlink");
+            let err = validate_existing_socket_meta(&link, &link_meta, euid)
+                .expect_err("symlink must be refused");
+            assert!(err.contains("symlink"), "got: {err}");
+
+            let _ = fs::remove_dir_all(&dir);
         }
     }
 }

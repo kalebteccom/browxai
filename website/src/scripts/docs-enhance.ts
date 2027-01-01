@@ -14,6 +14,7 @@ const text =
         copyAria: "Copiar",
         copied: "Copiado",
         failed: "Error al copiar",
+        failedHint: "Seleccionado. Pulsa Ctrl+C / Cmd+C",
         failedStatus: "No se pudo copiar. El texto quedó seleccionado. Pulsa Ctrl+C o Cmd+C.",
         table: "Tabla",
         of: "de",
@@ -23,6 +24,7 @@ const text =
         copyAria: "Copy",
         copied: "Copied",
         failed: "Copy failed",
+        failedHint: "Selected. Press Ctrl+C / Cmd+C",
         failedStatus: "Copy failed. The text is selected. Press Ctrl+C or Cmd+C.",
         table: "Table",
         of: "of",
@@ -34,6 +36,7 @@ live.setAttribute("role", "status");
 document.body.append(live);
 
 let active: HTMLElement | undefined;
+let hintEl: HTMLElement | undefined;
 let timer = 0;
 let liveRaf = 0;
 let detachFailed: (() => void) | undefined;
@@ -44,6 +47,8 @@ const clearActive = (clearLive = true) => {
   liveRaf = 0;
   detachFailed?.();
   detachFailed = undefined;
+  hintEl?.remove();
+  hintEl = undefined;
   if (active) delete active.dataset.copyState;
   active = undefined;
   if (clearLive) live.textContent = "";
@@ -70,13 +75,20 @@ const flash = (el: HTMLElement, state: "copied" | "failed") => {
     timer = window.setTimeout(() => clearActive(true), 1600);
     return;
   }
+  const hint = document.createElement("span");
+  hint.className = "browx-copy-hint";
+  hint.setAttribute("aria-hidden", "true");
+  hint.textContent = text.failedHint;
+  el.after(hint);
+  hintEl = hint;
   const onCopy = () => clearActive(true);
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") clearActive(true);
   };
   const onBlur = () => clearActive(true);
   const onPointerDown = (e: PointerEvent) => {
-    if (!el.contains(e.target as Node)) clearActive(true);
+    const target = e.target as Node;
+    if (!el.contains(target) && !hint.contains(target)) clearActive(true);
   };
   document.addEventListener("copy", onCopy, true);
   document.addEventListener("keydown", onKey);

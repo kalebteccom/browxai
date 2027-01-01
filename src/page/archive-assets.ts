@@ -20,6 +20,8 @@ export interface DiscoveredResource {
   /** Original attribute text the discovery script saw — used to rewrite the
    *  HTML to point at the asset sidecar in directory mode. */
   rawRef: string;
+  /** Named only by a style sheet, so the HTML is never rewritten for it. */
+  cssOnly?: boolean;
 }
 
 /** Per-resource hard ceiling in MB and bytes. Enforced inside the page BEFORE
@@ -105,7 +107,7 @@ export function buildFetchScript(url: string, maxBytes: number = PER_RESOURCE_HA
     for (var i = 0; i < bytes.length; i += CHUNK) {
       parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK)));
     }
-    return { ok: true, base64: btoa(parts.join('')), contentType: ct, bytes: bytes.length };
+    return { ok: true, base64: btoa(parts.join('')), contentType: ct, bytes: bytes.length, url: r.url };
   } catch (e) {
     return { ok: false, error: (e && e.message) ? String(e.message) : String(e) };
   }
@@ -120,6 +122,8 @@ export interface FetchedResource {
   status?: number;
   tooLarge?: boolean;
   error?: string;
+  /** The response URL, after redirects. */
+  url?: string;
 }
 
 /** Write one accepted resource directly into `<assetsRoot>/<subdir>/<file>` so
@@ -322,15 +326,27 @@ export function subdirForKind(kind: DiscoveredResource["kind"]): string {
  *  writers of `page_archive` and `element_export`. */
 export function inlineResources<K extends string>(
   html: string,
-  fetched: ReadonlyArray<{ res: { rawRef: string; kind: K }; r: FetchedResource }>,
+  fetched: ReadonlyArray<{
+    res: { rawRef: string; kind: K; url?: string; cssOnly?: boolean };
+    r: FetchedResource;
+  }>,
   mimeFor: (kind: K) => string,
-  limits: { maxBytes: number; overheadBytes?: number },
+  limits: { maxBytes: number; overheadBytes?: number; inCss?: ReadonlySet<string> },
   warnings: string[],
 ): { html: string; resourceCount: number; droppedCount: number; overBudget: number } {
-  const { maxBytes, overheadBytes = 0 } = limits;
+  const { maxBytes, overheadBytes = 0, inCss } = limits;
+  const usedByCss = (url?: string): boolean => !!url && !!inCss?.has(url.split("#")[0]!);
+  const cssRefs = new Set<string>();
   let droppedCount = 0;
+  let cssOnlyCount = 0;
   const replacements: Array<{ rawRef: string; replacement: string }> = [];
   for (const f of fetched) {
+    if (f.res.cssOnly) {
+      if (usedByCss(f.res.url)) cssOnlyCount++;
+      else droppedCount++;
+      continue;
+    }
+    if (usedByCss(f.res.url)) cssRefs.add(f.res.rawRef);
     const dataUrl = f.r.ok ? inlineDataUrl(f.r, mimeFor(f.res.kind)) : null;
     if (!dataUrl || !f.r.base64) {
       droppedCount++;
@@ -345,8 +361,10 @@ export function inlineResources<K extends string>(
     const set = new Set(refs);
     return replacements.filter((r) => set.has(r.rawRef)).length;
   };
-  const resourceCount = countIn(out.rewritten);
-  const overBudget = countIn(out.overBudget);
+  // A resource a style sheet uses is included even if the HTML never names it.
+  const included = [...new Set([...out.rewritten, ...cssRefs])];
+  const resourceCount = countIn(included);
+  const overBudget = countIn(out.overBudget.filter((ref) => !cssRefs.has(ref)));
   const notFound = replacements.length - resourceCount - overBudget;
   if (notFound > 0) {
     warnings.push(
@@ -355,7 +373,7 @@ export function inlineResources<K extends string>(
   }
   return {
     html: out.html,
-    resourceCount,
+    resourceCount: resourceCount + cssOnlyCount,
     droppedCount: droppedCount + overBudget + notFound,
     overBudget,
   };

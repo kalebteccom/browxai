@@ -16,7 +16,9 @@ import { capRecordText, textCutFor } from "../util/frame-cap.js";
 import { log } from "../util/logging.js";
 import type { SecretRegistry } from "../util/secrets.js";
 import { bindingGuard, peekPayloadToken } from "./binding-guard.js";
+import { callerOrigin } from "./binding-scope.js";
 import { contextBindingBudget } from "./context-binding-budget.js";
+import { installSharedBinding, type BindingOwner } from "./shared-binding.js";
 import {
   SUPPORTED_PERMISSIONS,
   type PermissionAskHandler,
@@ -43,6 +45,7 @@ export async function attachPermissionPolicy(
   state: PermissionPolicyState,
   askHandler: PermissionAskHandler,
   secrets?: SecretRegistry | null,
+  owner?: BindingOwner,
 ): Promise<void> {
   if (state.hasContext(context)) return;
   state.markContext(context);
@@ -52,12 +55,11 @@ export async function attachPermissionPolicy(
   // bubble back to the page as a rejected promise; the wrapper script catches
   // and falls back to "allow" (CDP backstop still enforces).
   try {
-    const checkHandler = async (_source: unknown, payload: string): Promise<string> => {
+    const checkHandler = async (source: unknown, payload: string): Promise<string> => {
       try {
         const o = JSON.parse(payload) as { permission?: unknown; origin?: unknown };
         const name = o.permission;
-        // The page sends the origin, and can send any string: cut it for the record.
-        const origin = capRecordText(o.origin, textCutFor(secrets));
+        const origin = capRecordText(callerOrigin(source, o.origin), textCutFor(secrets));
         const cdpName =
           typeof name === "string" && SUPPORTED_PERMISSIONS.includes(name as SupportedPermission)
             ? (name as SupportedPermission)
@@ -94,7 +96,8 @@ export async function attachPermissionPolicy(
       }
     };
     // Over budget a call answers "deny", or never settles; it is never an approval.
-    await contextBindingBudget.installBinding(
+    await installSharedBinding(
+      owner,
       context,
       "__browx_permission_check",
       bindingGuard.wrap("permission_check", "decision", checkHandler, {
@@ -113,8 +116,11 @@ export async function attachPermissionPolicy(
           return "deny";
         },
       }),
+      // Call through: the browser asks the person, as it does without browxai.
+      () => "allow",
     );
-    await contextBindingBudget.installBinding(
+    await installSharedBinding(
+      owner,
       context,
       "__browx_permission_observe",
       bindingGuard.wrap("permission_observe", "observe", (_source, _payload: string) => {

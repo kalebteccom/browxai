@@ -60,7 +60,6 @@ import {
   exportedBytes,
   fetchLimitForRemaining,
   mimeFromKind,
-  writeStreamedAsset,
   type DiscoveredResource,
   type FetchedResource,
   type Fetched,
@@ -70,6 +69,13 @@ import {
   emitStreamedArchiveIndex,
   SINGLE_FILE_SOFT_WARN_MB,
 } from "./archive-emit.js";
+import {
+  applyCss,
+  fetchWithCssFiles,
+  inlineSheets,
+  recordAsset,
+  type CssPhase,
+} from "./archive-css.js";
 
 // The asset-naming + fetch + rewrite helpers (and their types) live in
 // `archive-assets.ts`; re-export `DiscoveredResource` so callers that imported
@@ -159,7 +165,8 @@ const DISCOVERY_SCRIPT = `(() => {
   var resources = [];
   var seen = Object.create(null);
   function push(raw, kind) {
-    if (!raw) return;
+    // A fragment alone points into this document.
+    if (!raw || raw.charAt(0) === '#') return;
     var a = abs(raw);
     if (!a) return;
     // skip non-fetchable schemes — data:/blob:/about:/javascript: etc.
@@ -181,16 +188,19 @@ const DISCOVERY_SCRIPT = `(() => {
       if (first) push(first, 'image');
     }
   }
-  // <link rel="stylesheet|icon|preload|prefetch">
+  // <link rel="stylesheet|icon|preload|prefetch|modulepreload|manifest">.
+  // Other relations (canonical, alternate, next) name pages, not files.
   var links = document.querySelectorAll('link[href]');
   for (var i = 0; i < links.length; i++) {
     var el = links[i];
     var rel = (el.getAttribute('rel') || '').toLowerCase();
     var href = el.getAttribute('href');
     if (!href) continue;
+    if (!/(^|\\s)(stylesheet|preload|prefetch|modulepreload|manifest|\\S*icon)(\\s|$)/.test(rel)) continue;
     var kind = 'other';
     if (rel.indexOf('stylesheet') !== -1) kind = 'stylesheet';
     else if (rel.indexOf('icon') !== -1) kind = 'image';
+    else if (rel.indexOf('modulepreload') !== -1) kind = 'script';
     else if (rel.indexOf('preload') !== -1 || rel.indexOf('prefetch') !== -1) {
       var as = (el.getAttribute('as') || '').toLowerCase();
       if (as === 'font') kind = 'font';
@@ -288,16 +298,26 @@ export async function pageArchive(
     assetsRoot = join(resolved, "assets");
     ensurePrivateDir(assetsRoot);
   }
-  const phase = await fetchArchiveResources(page, kept, {
-    maxBytes,
-    singleFile: format === "single-file",
-    assetsRoot,
-  });
+  const phase = newPhase();
+  const opts = { maxBytes, singleFile: format === "single-file", assetsRoot };
+  await fetchWithCssFiles(
+    kept,
+    inlineSheets(discovered.html, discovered.baseUri),
+    phase,
+    (batch) => fetchArchiveResources(page, batch, phase, opts),
+    warnings,
+  );
   appendArchiveWarnings(phase, maxSizeMb, warnings);
+  const { html, used } = applyCss(
+    { html: discovered.html, baseUrl: discovered.baseUri, assetsRoot },
+    phase,
+    maxBytes,
+    warnings,
+  );
   const emit =
     format === "directory"
-      ? emitStreamedArchiveIndex(resolved, discovered.html, phase.replacements, phase, warnings)
-      : emitArchiveSingleFile(resolved, discovered.html, phase.fetched, warnings, maxBytes);
+      ? emitStreamedArchiveIndex(resolved, html, phase.replacements, phase, warnings)
+      : emitArchiveSingleFile(resolved, html, phase.fetched, warnings, { maxBytes, inCss: used });
 
   return {
     ok: true,
@@ -310,15 +330,24 @@ export async function pageArchive(
   };
 }
 
-interface ArchiveFetchPhase {
-  fetched: Fetched[];
-  replacements: Array<{ rawRef: string; replacement: string }>;
-  resourceCount: number;
-  droppedCount: number;
+interface ArchiveFetchPhase extends CssPhase {
   cspBlocked: number;
   perResourceOversize: number;
   runningBytes: number;
-  budgetExhausted: boolean;
+}
+
+function newPhase(): ArchiveFetchPhase {
+  return {
+    fetched: [],
+    replacements: [],
+    paths: new Map(),
+    resourceCount: 0,
+    droppedCount: 0,
+    cspBlocked: 0,
+    perResourceOversize: 0,
+    runningBytes: 0,
+    budgetExhausted: false,
+  };
 }
 
 const ARCHIVE_CSP_HINTS = ["connect-src", "refused to connect", "content security policy"];
@@ -370,17 +399,8 @@ function recordArchiveEntry(
   phase: ArchiveFetchPhase,
   assetsRoot: string | undefined,
 ): void {
-  if (!assetsRoot) {
-    phase.fetched.push(classified);
-    return;
-  }
-  const rep = writeStreamedAsset(assetsRoot, classified.res, classified.r);
-  if (rep) {
-    phase.replacements.push(rep);
-    phase.resourceCount++;
-  } else {
-    phase.droppedCount++;
-  }
+  if (assetsRoot) recordAsset(assetsRoot, classified, phase);
+  else phase.fetched.push(classified);
 }
 
 /** Fetch the discovered resources in bounded concurrency batches, applying the
@@ -389,19 +409,10 @@ function recordArchiveEntry(
 async function fetchArchiveResources(
   page: ArchivePage,
   resources: readonly DiscoveredResource[],
+  phase: ArchiveFetchPhase,
   opts: { maxBytes: number; singleFile: boolean; assetsRoot?: string },
-): Promise<ArchiveFetchPhase> {
+): Promise<void> {
   const { maxBytes, singleFile, assetsRoot } = opts;
-  const phase: ArchiveFetchPhase = {
-    fetched: [],
-    replacements: [],
-    resourceCount: 0,
-    droppedCount: 0,
-    cspBlocked: 0,
-    perResourceOversize: 0,
-    runningBytes: 0,
-    budgetExhausted: false,
-  };
   for (let i = 0; i < resources.length; i += ARCHIVE_FETCH_CONCURRENCY) {
     const fetchLimit = fetchLimitForRemaining(maxBytes - phase.runningBytes, singleFile);
     const settled = await Promise.all(
@@ -436,7 +447,6 @@ async function fetchArchiveResources(
       break;
     }
   }
-  return phase;
 }
 
 /** Push the post-fetch budget/CSP warnings onto the result warnings. */

@@ -6,6 +6,9 @@ import type { EngineKind } from "../engine/index.js";
 export interface StartOptions {
   attachCdp?: string;
   headless?: boolean;
+  /** An embedder's config patch, the top config layer for this process. The
+   *  environment's policy ceiling still bounds it. */
+  config?: Record<string, unknown>;
   /** Browser engine for sessions this server launches. Defaults to
    *  `"chromium"`. All eight kinds are wired today (see src/engine/); a
    *  future-declared engine without an adapter is rejected at the launch path

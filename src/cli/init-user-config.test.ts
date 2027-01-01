@@ -294,6 +294,19 @@ function apply(plan: AddPlan, io: UserConfigIo = {}): void {
 }
 
 describe("applyUserConfig", () => {
+  it("refuses a file that changed after the plan, and leaves it as it is", () => {
+    const path = join(home, ".cursor", "mcp.json");
+    mkdirSync(join(home, ".cursor"), { recursive: true });
+    writeFileSync(path, "{}\n");
+    const plan = planUserConfig("cursor", ENTRY, sys);
+    if (plan.kind !== "add") throw new Error("expected add");
+    writeFileSync(path, '{ "theme": "dark" }\n');
+
+    expect(() => applyUserConfig(plan, { sync: () => {} })).toThrow("changed since it was read");
+    expect(readFileSync(path, "utf8")).toBe('{ "theme": "dark" }\n');
+    expect(existsSync(`${path}.browxai-bak`)).toBe(false);
+  });
+
   it("flushes the backup and the new file to disk, each before its rename", () => {
     const path = join(home, ".cursor", "mcp.json");
     mkdirSync(join(home, ".cursor"));
@@ -468,7 +481,7 @@ describe("applyUserConfig", () => {
     mkdirSync(join(home, ".cursor"));
     const bytes = Buffer.from([0xff, 0xfe, 0x00, 0x7b]);
     writeFileSync(path, bytes);
-    apply({ kind: "add", path, before: "", after: "{}\n" });
+    apply({ kind: "add", path, before: bytes.toString("utf8"), after: "{}\n" });
     expect(readFileSync(`${path}.browxai-bak`).equals(bytes)).toBe(true);
   });
 

@@ -29,6 +29,7 @@ import { spawnNativeVideoProcess } from "../../native-video-process.js";
 import {
   clearAppArgs,
   deepLinkArgs,
+  displaysArgs,
   dumpHierarchyArgs,
   forceStopArgs,
   foregroundArgs,
@@ -40,6 +41,7 @@ import {
   listPackagesArgs,
   logcatArgs,
   motionEventArgs,
+  parseCurrentDisplaySize,
   parseForeground,
   parsePackages,
   parsePidof,
@@ -232,8 +234,10 @@ export class AndroidDevice {
     return parseForeground(await this.io.text(foregroundArgs(this.serial)));
   }
 
-  /** The display size UiAutomator bounds are expressed in. */
+  /** The display size UiAutomator bounds are expressed in, which follows rotation. */
   async screenSize(): Promise<{ width: number; height: number }> {
+    const current = parseCurrentDisplaySize(await this.io.text(displaysArgs(this.serial)));
+    if (current) return current;
     const size = parseScreenSize(await this.io.text(screenSizeArgs(this.serial)));
     if (!size)
       throw new NativeDeviceError("native-screen-size-unknown", "`wm size` returned no size");

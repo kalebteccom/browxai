@@ -56,5 +56,6 @@ The footgun map for agents, one line each (full detail: [Agent guidance](https:/
 
 ## Optional
 
+- [Primeros pasos (Español)](https://browxai.com/es/getting-started.md): Spanish getting started guide
 - [GitHub repository](https://github.com/kalebteccom/browxai): source, issues, and releases (MIT)
 - [npm package](https://www.npmjs.com/package/browxai): `npm install -g browxai`

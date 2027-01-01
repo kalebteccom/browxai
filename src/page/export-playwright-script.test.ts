@@ -61,8 +61,12 @@ describe("export_playwright_script — lowering", () => {
     expect(r.stats.handled).toBe(3);
     expect(r.stats.unhandled).toBe(0);
     expect(r.source).toContain(`await page.goto("https://app.example.com/login");`);
-    expect(r.source).toContain(`await page.locator("[data-testid=\\"username\\"]").fill("alice");`);
-    expect(r.source).toContain(`await page.getByRole("button", { name: "Sign in" }).click();`);
+    expect(r.source).toContain(
+      `await page.locator("[data-testid=\\"username\\"]").first().fill("alice");`,
+    );
+    expect(r.source).toContain(
+      `await page.getByRole("button", { name: "Sign in" }).first().click();`,
+    );
     expect(parseCheck(r.source).ok).toBe(true);
   });
 
@@ -80,18 +84,20 @@ describe("export_playwright_script — lowering", () => {
     ]);
     expect(r.stats.fragile).toBe(1);
     expect(r.source).toContain("// TODO: fragile selector");
-    expect(r.source).toContain(`await page.getByRole("button").click();`);
+    expect(r.source).toContain(`await page.getByRole("button").first().click();`);
     expect(parseCheck(r.source).ok).toBe(true);
   });
 
   it("lowers role+name, attribute, and role-only locators correctly", () => {
-    expect(locatorExprFromHint('[data-testid="x"]')).toBe(`page.locator("[data-testid=\\"x\\"]")`);
-    expect(locatorExprFromHint('role=button[name="OK"]')).toBe(
-      `page.getByRole("button", { name: "OK" })`,
+    expect(locatorExprFromHint('[data-testid="x"]')).toBe(
+      `page.locator("[data-testid=\\"x\\"]").first()`,
     );
-    expect(locatorExprFromHint("role=textbox")).toBe(`page.getByRole("textbox")`);
+    expect(locatorExprFromHint('role=button[name="OK"]')).toBe(
+      `page.getByRole("button", { name: "OK" }).first()`,
+    );
+    expect(locatorExprFromHint("role=textbox")).toBe(`page.getByRole("textbox").first()`);
     // Fall-through — anything else is wrapped as a raw locator.
-    expect(locatorExprFromHint(".some-class")).toBe(`page.locator(".some-class")`);
+    expect(locatorExprFromHint(".some-class")).toBe(`page.locator(".some-class").first()`);
   });
 
   it("lowers select, press (with + without target), and waitFor", () => {
@@ -115,7 +121,7 @@ describe("export_playwright_script — lowering", () => {
       ts: 0,
     });
     expect(pressTargeted.lines).toEqual([
-      `await page.locator("[data-testid=\\"search\\"]").press("Enter");`,
+      `await page.locator("[data-testid=\\"search\\"]").first().press("Enter");`,
     ]);
 
     const sel = lowerStep({
@@ -128,7 +134,7 @@ describe("export_playwright_script — lowering", () => {
       ts: 0,
     });
     expect(sel.lines).toEqual([
-      `await page.locator("[data-testid=\\"picker\\"]").selectOption(["a", "b"]);`,
+      `await page.locator("[data-testid=\\"picker\\"]").first().selectOption(["a", "b"]);`,
     ]);
 
     const waitText = lowerStep({
@@ -152,7 +158,7 @@ describe("export_playwright_script — lowering", () => {
       ts: 0,
     });
     expect(waitTarget.lines).toEqual([
-      `await page.getByRole("alert", { name: "Saved" }).waitFor({ state: "visible" });`,
+      `await page.getByRole("alert", { name: "Saved" }).first().waitFor({ state: "visible" });`,
     ]);
   });
 
@@ -169,7 +175,7 @@ describe("export_playwright_script — lowering", () => {
     const r = lowerTraceToSpec(snap!.name, snap!.steps);
     expect(r.stats.steps).toBe(2);
     expect(r.source).toContain(`await page.goto("https://a.example.com");`);
-    expect(r.source).toContain(`await page.locator("[data-testid=\\"go\\"]").click();`);
+    expect(r.source).toContain(`await page.locator("[data-testid=\\"go\\"]").first().click();`);
     // The recording is still active after inspect() — caller didn't end it.
     expect(rec.active()).toBe(true);
   });
@@ -203,7 +209,9 @@ describe("export_playwright_script — recorded reads", () => {
     ]);
     expect(r.stats).toEqual({ steps: 1, handled: 1, unhandled: 0, fragile: 0 });
     expect(r.source).toContain(`// find("the reply button")`);
-    expect(r.source).toContain(`const button_reply = page.getByRole("button", { name: "Reply" });`);
+    expect(r.source).toContain(
+      `const button_reply = page.getByRole("button", { name: "Reply" }).first();`,
+    );
     expect(r.source).toContain(`void [button_reply];`);
     expect(parseCheck(r.source).ok).toBe(true);
   });
@@ -214,8 +222,8 @@ describe("export_playwright_script — recorded reads", () => {
       readStep("find-1", { type: "find", query: "the row" }, hint),
       readStep("find-2", { type: "find", query: "the row again" }, hint),
     ]);
-    expect(r.source).toContain(`const row = page.locator("[data-testid=\\"row\\"]");`);
-    expect(r.source).toContain(`const row_2 = page.locator("[data-testid=\\"row\\"]");`);
+    expect(r.source).toContain(`const row = page.locator("[data-testid=\\"row\\"]").first();`);
+    expect(r.source).toContain(`const row_2 = page.locator("[data-testid=\\"row\\"]").first();`);
     expect(parseCheck(r.source).ok).toBe(true);
   });
 
@@ -506,7 +514,83 @@ describe("export_playwright_script: secret redaction before disk write", () => {
     expect(onDisk).not.toContain(SECRET);
     expect(onDisk).not.toContain(QUOTED_SECRET);
     expect(onDisk).toContain("<API_KEY>");
-    expect(onDisk).toContain("<QUOTED_PW>");
+    expect(onDisk).toContain(".fill(process.env.QUOTED_PW!);");
     expect(parseCheck(onDisk).ok).toBe(true);
+  });
+
+  it.each([
+    [undefined, true],
+    [false, false],
+  ])("lowers chooseOption with the caller's exact (%s)", (exact, lowered) => {
+    const r = lowerStep({
+      id: "chooseOption-1",
+      kind: "action",
+      action: {
+        type: "chooseOption",
+        ref: "e1",
+        value: "Male",
+        ...(exact === false ? { exact } : {}),
+      },
+      url: "https://x.example.com",
+      selectorHint: '[data-testid="sex"]',
+      ts: 0,
+    });
+    expect(r.lines.join("\n")).toContain(`{ name: "Male", exact: ${lowered} }`);
+  });
+
+  it.each(['[data-testid="row"]', 'role=button[name="Go"]', "role=button", "#go"])(
+    "narrows %s to the first match, as the recorded action did",
+    (hint) => {
+      expect(locatorExprFromHint(hint).endsWith(".first()")).toBe(true);
+    },
+  );
+
+  it("exports a select value holding a comma as one value", () => {
+    const r = lowerStep({
+      id: "select-1",
+      kind: "action",
+      action: { type: "select", ref: "e1", value: "Portland, OR", values: ["Portland, OR"] },
+      url: "https://x.example.com",
+      selectorHint: '[data-testid="city"]',
+      ts: 0,
+    });
+    expect(r.lines.join("\n")).toContain('selectOption(["Portland, OR"])');
+  });
+
+  it("marks a step scoped to an iframe as unhandled, with no page locator", () => {
+    const r = lowerTraceToSpec("framed", [
+      {
+        id: "click-1",
+        kind: "action",
+        action: { type: "click", ref: "e1" },
+        url: "https://x.example.com",
+        selectorHint: 'role=button[name="Pay"]',
+        lostScope: "frame",
+        ts: 0,
+      },
+    ]);
+    expect(r.stats.unhandled).toBe(1);
+    expect(r.source).toContain("// TODO: the click target was inside an iframe");
+    expect(r.source).not.toContain("page.getByRole");
+  });
+
+  it("reads recorded secret aliases from the environment", () => {
+    const step = (id: string, type: string, value: string) => ({
+      id,
+      kind: "action" as const,
+      action: { type, ref: "e1", value },
+      url: "https://x.example.com",
+      selectorHint: '[data-testid="f"]',
+      ts: 0,
+    });
+    const r = lowerTraceToSpec("login", [
+      step("fill-1", "fill", "<PASSWORD>"),
+      step("press-2", "press", "<OTP>"),
+    ]);
+    expect(r.source).toContain(".fill(process.env.PASSWORD!);");
+    expect(r.source).toContain(".pressSequentially(process.env.OTP!);");
+    expect(r.source).toContain("// PASSWORD, OTP.");
+    expect(r.source).not.toContain('"<PASSWORD>"');
+    expect(parseCheck(r.source).ok).toBe(true);
   });
 });

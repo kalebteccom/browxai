@@ -84,6 +84,24 @@ describe.skipIf(process.platform === "win32")("socket files in a temp directory"
     expect(existsSync(path)).toBe(false);
   });
 
+  it("refuses a socket owned by another user before probing or unlinking", async () => {
+    const path = await staleSocket();
+    let holderCalled = false;
+    const otherUid = (process.getuid?.() ?? 0) + 1;
+    await expect(
+      removeStaleSocket(
+        path,
+        () => {
+          holderCalled = true;
+          return Promise.resolve(undefined);
+        },
+        { uid: otherUid },
+      ),
+    ).rejects.toThrow(/owned by another user/);
+    expect(holderCalled).toBe(false);
+    expect(existsSync(path)).toBe(true);
+  });
+
   it("keeps a socket that refuses connections while a process holds it", async () => {
     const path = await staleSocket();
     const held = removeStaleSocket(path, () => Promise.resolve(4242));

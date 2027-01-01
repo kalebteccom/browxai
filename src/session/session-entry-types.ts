@@ -9,7 +9,7 @@
 // when the session lifecycle changes. Keeping them apart stops a field-add from
 // recompiling the lifecycle and vice-versa.
 
-import type { BrowserSession } from "./types.js";
+import type { BrowserSession, DeviceConfig } from "./types.js";
 import type { EngineKind } from "../engine/types.js";
 import type { RefRegistry } from "../page/refs.js";
 import type { FulfilScope } from "../page/fulfil-policy.js";
@@ -95,6 +95,11 @@ export interface SessionCore {
    *  else config `channel` / `BROWX_CHANNEL`), so the `extensions_*` rebuild
    *  relaunches on the same browser. Undefined when no channel was set. */
   launchChannel?: string;
+  /** Headless setting and device the session launched with. The
+   *  `extensions_*` rebuild relaunches with them, so a later `set_config`
+   *  only reaches sessions opened after it. */
+  launchHeadless?: boolean;
+  launchDevice?: DeviceConfig;
   /** Aborted when the session begins tearing down (`close_session` /
    *  `close_sessions` / server shutdown) so long-running loops such as
    *  `screenshot_schedule` stop immediately. */

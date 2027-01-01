@@ -24,12 +24,12 @@ import { SafariEventSubstrate, type EventSubstrate } from "./event-substrate.js"
  *  the Safari-native WebDriver-Classic + BiDi handle, present on every safari
  *  session by construction (the safari `BrowserSession` always supplies it). Takes
  *  the per-server `SubstrateDeps` to honour the standardized `makeSubstrates(deps)`
- *  contract, but ignores them: every Safari selector reads the Safari-native handle,
- *  not the Playwright `ctxFor`/`describeTarget`/`save` deps. */
-export function safariSubstrateBundle(_deps: SubstrateDeps): SubstrateBundle {
+ *  contract, but reads only `secretsFor`: every Safari selector reads the
+ *  Safari-native handle, not the Playwright `ctxFor`/`describeTarget`/`save` deps. */
+export function safariSubstrateBundle(deps?: Pick<SubstrateDeps, "secretsFor">): SubstrateBundle {
   return {
     actions: (e: SessionEntry): ActionSubstrate =>
-      new SafariActionSubstrate(e.session.safari!(), e.refs),
+      new SafariActionSubstrate(e.session.safari!(), e.refs, deps?.secretsFor?.(e)),
     capture: (e: SessionEntry): CaptureSubstrate => new SafariCaptureSubstrate(e.session.safari!()),
     storage: (e: SessionEntry): StorageSubstrate => new SafariStorageSubstrate(e.session.safari!()),
     script: (e: SessionEntry): ScriptSubstrate => new SafariScriptSubstrate(e.session.safari!()),

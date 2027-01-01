@@ -232,6 +232,14 @@ describe("buildEvalJsCapture", () => {
   });
 });
 
+describe("buildEvalJsCapture built-in token patterns", () => {
+  it("redacts a token in the expression head, as the args record does", () => {
+    const token = `ghp_${"A1b2".repeat(9)}`;
+    const cap = buildEvalJsCapture("eval_js", { expr: `send("${token}")` }, null);
+    expect(cap?.exprHead).toBe('send("[REDACTED:github-token]")');
+  });
+});
+
 describe("redactArgs and buildEvalJsCapture mask before they cut", () => {
   const A = "alphaSecretValue0123456789abcd";
   const B = "bravoSecretValue0123456789wxyz";

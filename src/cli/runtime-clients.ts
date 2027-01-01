@@ -68,7 +68,8 @@ export function profileTargets(
     .map(([name, id]) => ({ id, path: join(dir, name), profileDir: dir }));
 }
 
-export type Rewrite = { after: string; names: string[] } | { error: string };
+/** `unread` names the tables that mention browxai in a shape the scan cannot read. */
+export type Rewrite = { after: string; names: string[]; unread?: string[] } | { error: string };
 
 type Entry = { command?: unknown; args?: unknown; [k: string]: unknown };
 
@@ -111,6 +112,7 @@ export function rewriteJson(text: string, shim: string): Rewrite {
 export function rewriteCodexToml(text: string, shim: string): Rewrite {
   const lines = text.split("\n");
   const names: string[] = [];
+  const unread: string[] = [];
   let i = 0;
   while (i < lines.length) {
     const header = /^\s*\[\s*mcp_servers\s*\.\s*"?([\w-]+)"?\s*\]\s*$/.exec(lines[i]!);
@@ -118,29 +120,38 @@ export function rewriteCodexToml(text: string, shim: string): Rewrite {
     if (!header) continue;
     const start = i;
     while (i < lines.length && !/^\s*\[/.test(lines[i]!)) i++;
-    if (rewriteCodexTable(lines, start, i, shim)) names.push(header[1]!);
+    const table = [header[1]!, ...lines.slice(start, i)].join("\n");
+    const found = rewriteCodexTable(lines, start, i, shim);
+    if (found === "rewritten") names.push(header[1]!);
+    else if (found === "unread" && /browxai/i.test(table)) unread.push(header[1]!);
   }
-  return { after: names.length ? lines.join("\n") : text, names };
+  const after = names.length ? lines.join("\n") : text;
+  return unread.length ? { after, names, unread } : { after, names };
 }
 
-function rewriteCodexTable(lines: string[], from: number, to: number, shim: string): boolean {
+function rewriteCodexTable(
+  lines: string[],
+  from: number,
+  to: number,
+  shim: string,
+): "rewritten" | "unread" | "other" {
   let cmdAt = -1;
   let argsAt = -1;
   for (let j = from; j < to; j++) {
     if (/^\s*command\s*=/.test(lines[j]!)) cmdAt = j;
     if (/^\s*args\s*=/.test(lines[j]!)) argsAt = j;
   }
-  if (cmdAt < 0) return false;
+  if (cmdAt < 0) return "other";
   const command = tomlValue(lines[cmdAt]!);
   const args = argsAt < 0 ? [] : tomlValue(lines[argsAt]!);
-  if (typeof command !== "string" || !stringArray(args)) return false;
+  if (typeof command !== "string" || !stringArray(args)) return "unread";
   const rest = launcherArgs(command, args);
-  if (!rest) return false;
+  if (!rest) return "other";
   lines[cmdAt] = `command = ${JSON.stringify(shim)}`;
   const argsLine = `args = [${rest.map((a) => JSON.stringify(a)).join(", ")}]`;
   if (argsAt >= 0) lines[argsAt] = argsLine;
   else lines.splice(cmdAt + 1, 0, argsLine);
-  return true;
+  return "rewritten";
 }
 
 /** The value of a `key = value` line when it is a plain string or a one-line array of them. */
@@ -240,8 +251,10 @@ function writeOne(t: ClientTarget, before: string, shim: string, deps: WriteDeps
     deps.out(`  ✗ ${t.path}: ${r.error}. Edit its browxai entries by hand.\n`);
     return true;
   }
+  const unread = r.unread?.join(", ");
+  if (unread) deps.out(`  ✗ ${t.path}: can't read the table for ${unread}. Edit it by hand.\n`);
   if (r.names.length === 0) {
-    deps.out(`  ✓ ${t.path}: no entry names an installed browxai\n`);
+    if (!unread) deps.out(`  ✓ ${t.path}: no entry names an installed browxai\n`);
     return true;
   }
   deps.out(`Change to ${t.path}:\n\n${lineDiff(before, r.after, t.path)}\n\n`);

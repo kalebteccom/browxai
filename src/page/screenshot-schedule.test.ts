@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -117,6 +117,10 @@ describe("runSchedule — happy paths", () => {
     expect(r.warnings).toEqual([]);
     expect(r.intoDir).toBe(join(WS, "shots/run-a"));
     for (const p of r.paths) expect(existsSync(p)).toBe(true);
+    if (process.platform !== "win32") {
+      expect(statSync(r.paths[0]!).mode & 0o777).toBe(0o600);
+      expect(statSync(r.intoDir).mode & 0o777).toBe(0o700);
+    }
     // capturedAt should be roughly 0, 200, 400 (virtual clock is exact).
     expect(r.capturedAt[0]).toBe(0);
     expect(r.capturedAt[1]).toBe(200);

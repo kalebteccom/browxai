@@ -204,6 +204,39 @@ export function resolveAssetExportDir(
 
 // ---------- body fetch -------------------------------------------------------
 
+/** Page-side fetch for `fetchBodyBytes`. It stops reading once the body passes
+ *  `maxBytes`, so an oversized or endless response is never held whole. */
+export async function fetchCappedInPage(args: {
+  url: string;
+  maxBytes: number;
+}): Promise<{ ok: true; base64: string; mimeType?: string } | { ok: false; error: string }> {
+  try {
+    const res = await fetch(args.url);
+    // A response a page wrapper built without a stream is read whole, then checked.
+    const whole = res.body ? undefined : new Uint8Array(await res.arrayBuffer());
+    const reader = (res.body ?? new Response(whole).body)?.getReader();
+    // Encode as base64 inside the page so the bridge marshalling is
+    // string-only (avoids the structured-clone size cliff on big buffers).
+    let bin = "";
+    let total = 0;
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > args.maxBytes) {
+        await reader.cancel();
+        return { ok: false, error: `body exceeds ${args.maxBytes} bytes` };
+      }
+      for (let i = 0; i < value.length; i += 0x8000) {
+        bin += String.fromCharCode(...value.subarray(i, i + 0x8000));
+      }
+    }
+    return { ok: true, base64: btoa(bin), mimeType: res.headers.get("content-type") ?? undefined };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 /** Try CDP `Network.getResponseBody` first; on "not available" fall back to
  *  an in-page `fetch()` against the original URL. Returns the bytes (decoded)
  *  + the effective content-type, or an `{ error }` envelope when both attempts
@@ -240,27 +273,10 @@ export async function fetchBodyBytes(
   // Fallback: in-page `fetch()`. CORS caveat — cross-origin URLs without
   // permissive headers will throw; we report it as a drop, not a crash.
   try {
-    const result = await page.evaluate(async (url) => {
-      try {
-        const res = await fetch(url);
-        const buf = await res.arrayBuffer();
-        const arr = new Uint8Array(buf);
-        // Encode as base64 inside the page so the bridge marshalling is
-        // string-only (avoids the structured-clone size cliff on big buffers).
-        let bin = "";
-        const chunk = 0x8000;
-        for (let i = 0; i < arr.length; i += chunk) {
-          bin += String.fromCharCode(...arr.subarray(i, Math.min(i + chunk, arr.length)));
-        }
-        return {
-          ok: true as const,
-          base64: btoa(bin),
-          mimeType: res.headers.get("content-type") ?? undefined,
-        };
-      } catch (e) {
-        return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
-      }
-    }, entry.url);
+    const result = await page.evaluate(fetchCappedInPage, {
+      url: entry.url,
+      maxBytes: SINGLE_BODY_MAX_BYTES,
+    });
     if (!result.ok) return { ok: false, error: `in-page fetch failed: ${result.error}` };
     const out: { ok: true; bytes: Buffer; mimeType?: string } = {
       ok: true,

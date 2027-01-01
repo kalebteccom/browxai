@@ -1,4 +1,5 @@
 import { findByRef, serialise } from "../page/snapshot.js";
+import { refFrameOf } from "../page/ref-frames.js";
 import { composeSnapshotForFrame } from "../page/compose.js";
 import { find } from "../page/find.js";
 import { listFrames, resolveFrameById, MAIN_FRAME_ID } from "../page/frames.js";
@@ -92,6 +93,24 @@ function scopeAndSerialise(
     ? serialise(root, { maxNodes: opts.maxNodes, omit: opts.omit, maskText: mask })
     : "(empty a11y tree)";
   return { body: mask(rawBody), scopeWarnings };
+}
+
+/** The recorder keeps the query and the locator the top candidate resolved to,
+ *  which is what a named locator lowers from on export. The URL the query ran
+ *  against is read through the target port: a no-Page engine has no `page()`. */
+async function recordFind(
+  e: SessionEntry,
+  target: TargetSubstrate,
+  query: string,
+  top: Awaited<ReturnType<typeof find>>["candidates"][number] | undefined,
+): Promise<void> {
+  const url = await target.url().catch(() => "");
+  const hint = top && {
+    selectorHint: top.selectorHint,
+    stability: top.stability,
+    ...(refFrameOf(e.refs, top.ref) ? { lostScope: "frame" as const } : {}),
+  };
+  e.recorder.recordRead({ type: "find", query }, url, hint);
 }
 
 /**
@@ -341,19 +360,7 @@ export function registerReadObserveDomTools(host: ToolHost): void {
       } catch (err) {
         return jsonErrorContent({ query, ...failureResult(err) }, safeEgress(e));
       }
-      // The recorder keeps the query and the locator the top candidate
-      // resolved to — that pair is what a named locator lowers from on export.
-      const top = result.candidates[0];
-      e.recorder.recordRead(
-        { type: "find", query },
-        // The URL the query ran against, read through the target port. Before the
-        // port a no-Page engine recorded "" here, because the only URL source was
-        // a `page()` that throws.
-        await targetFor(e)
-          .url()
-          .catch(() => ""),
-        top ? { selectorHint: top.selectorHint, stability: top.stability } : undefined,
-      );
+      await recordFind(e, targetFor(e), query, result.candidates[0]);
       // egress masking. `find()` returns candidate `name` / `testId` /
       // `selectorHint` / `context.rowText` — all string evidence that could
       // echo a registered secret if the page rendered it (e.g. an

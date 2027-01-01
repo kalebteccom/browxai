@@ -67,7 +67,7 @@
   color: var(--sl-color-white);
 }
 .browx-iso-server-d {
-  font-size: 0.8rem;
+  font-size: 0.8125rem;
   color: var(--sl-color-gray-3);
 }
 .browx-iso-fan {
@@ -105,10 +105,13 @@
 }
 .browx-iso-trait {
   font-family: var(--browx-font-body);
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
   color: var(--sl-color-gray-3);
 }
 @container (max-width: 34rem) {
+  .browx-iso-server {
+    max-width: none;
+  }
   .browx-iso-fan {
     height: 1.4rem;
     width: 2px;

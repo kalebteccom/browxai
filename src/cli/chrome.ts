@@ -285,10 +285,14 @@ export async function terminateChromeProcess(
   }
 
   kill(pid, "SIGTERM");
-  // Give it a beat. If it is still alive, SIGKILL, after checking again that
-  // the PID still belongs to that Chrome: it may have exited in the meantime
-  // and its number been handed to another process.
-  await wait(800);
+  // Poll up to 5s so it can flush cookies and release its profile. If it is
+  // still alive, SIGKILL, after checking again that the PID still belongs to
+  // that Chrome: it may have exited in the meantime and its number been handed
+  // to another process.
+  for (let waited = 0; waited < 5000; waited += 100) {
+    if (!alive(pid)) return;
+    await wait(100);
+  }
   if (alive(pid)) {
     if (isOurChrome()) kill(pid, "SIGKILL");
     else

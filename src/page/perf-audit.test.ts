@@ -247,3 +247,33 @@ describe("enforceSummaryBudget — token-cap truncation", () => {
     expect(out.summary.score).toBe(100);
   });
 });
+
+describe("report URLs", () => {
+  it("carry no userinfo or query values", () => {
+    const userinfo = ["u", "pw"].join(":");
+    const url = (name: string) => `https://${userinfo}@x/${name}?sig=s3cr3tvalue`;
+    const ctx: AuditContext = {
+      trace: [
+        {
+          name: "ResourceSendRequest",
+          ts: 100,
+          args: { data: { url: url("a.css"), priority: "VeryHigh" } },
+        },
+        { name: "ResourceFinish", ts: 900_000, args: { data: { url: url("f.woff2") } } },
+      ],
+      responses: [
+        { url: url("hero.png"), status: 200, mimeType: "image/png", encodedDataLength: 900_000 },
+      ],
+    };
+    const out = JSON.stringify([
+      analyseRenderBlocking(ctx),
+      analyseOversizeImages(ctx),
+      analyseCacheOpportunities(ctx),
+      analyseFontLoading(ctx),
+    ]);
+    expect(out).toContain("https://x/hero.png?");
+    expect(out).toContain("https://x/a.css?");
+    expect(out).toContain("https://x/f.woff2?");
+    expect(out).not.toMatch(/s3cr3tvalue|u:pw/);
+  });
+});

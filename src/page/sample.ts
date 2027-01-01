@@ -7,6 +7,7 @@
 // supplies the fixed in-page rAF / interval loop.
 
 import type { Locator, Page } from "playwright-core";
+import { withDeadline } from "../util/deadline.js";
 import { locatorFor, type ActionTarget } from "./locator.js";
 import type { RefRegistry } from "./refs.js";
 
@@ -230,6 +231,9 @@ function windowSampler(p: SamplerParams): Promise<Array<{ tMs: number; value: nu
   });
 }
 
+/** Time past the sampling window before the call gives up on the page. */
+const SETTLE_MS = 5_000;
+
 export async function sampleMetric(
   page: Page,
   refs: RefRegistry,
@@ -247,7 +251,7 @@ export async function sampleMetric(
   }
 
   const params = { metric: args.metric, durationMs, everyFrame, intervalMs, maxSeries: MAX_SERIES };
-  let series: Array<{ tMs: number; value: number }>;
+  let run: Promise<Array<{ tMs: number; value: number }>>;
   if (args.target) {
     let loc: Locator;
     try {
@@ -255,10 +259,13 @@ export async function sampleMetric(
     } catch (e) {
       throw new Error(`sample: ${e instanceof Error ? e.message : String(e)}`);
     }
-    series = await loc.evaluate(elementSampler as never, params);
+    run = loc.evaluate(elementSampler as never, params);
   } else {
-    series = await page.evaluate(windowSampler as never, params);
+    run = page.evaluate(windowSampler as never, params);
   }
+  // The sampler ends on a page timer or animation frame, which a hidden tab or a
+  // stopped clock never fires, so the wait is bounded here too.
+  const series = await withDeadline(run, durationMs + SETTLE_MS, "sample");
 
   // `summary` is always cheap to compute and included. The full `series` is
   // omitted when the caller asked for `summary:true` OR (caller unset) the

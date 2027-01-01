@@ -5,7 +5,7 @@
 // resolver, the coercion rules, and the failure shapes, all pure-tree so
 // they run under vitest without Playwright.
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import type { Page } from "playwright-core";
 import {
   validateSchema,
@@ -985,5 +985,18 @@ describe("extract hardening — malformed schemas, non-finite numbers, empty fal
     expect(out.evidence.partialMisses).toContain(
       '(root): collection "div.row" matched 2123 elements; capped at 2000',
     );
+  });
+});
+
+describe("extract() page text", () => {
+  it("hands its secrets cut to the snapshot", async () => {
+    const compose = vi.fn(emptySubstrate.compose);
+    const textCut = { slack: 0, mask: (s: string) => s };
+    await extract(noPage, { ...emptySubstrate, compose }, {} as never, {
+      schema: { type: "object", properties: { x: { type: "string" } } },
+      testAttributes: [],
+      textCut,
+    });
+    expect(compose).toHaveBeenCalledWith(expect.anything(), [], { textCut });
   });
 });

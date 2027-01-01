@@ -230,3 +230,16 @@ describe("reapplyAll — persistence across new pages / reconnect", () => {
 });
 
 // --- BYOB warning ---------------------------------------------------------
+
+describe("applyPermissions that is refused", () => {
+  it("a refused grant leaves the last recorded one", async () => {
+    const state = newEmulationState();
+    const grantPermissions = vi.fn(async (p: string[]) => {
+      if (p.includes("bogus")) throw new Error("unknown permission");
+    });
+    const ctx = { grantPermissions } as unknown as BrowserContext;
+    await applyPermissions(ctx, state, ["geolocation"]);
+    await expect(applyPermissions(ctx, state, ["bogus"])).rejects.toThrow();
+    expect(state.permissions.get("")).toEqual(["geolocation"]);
+  });
+});

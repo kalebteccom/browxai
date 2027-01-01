@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -152,6 +152,9 @@ describe("native video argv and workspace path helpers", () => {
   it("resolves workspace-rooted .mp4/.mov base and segment paths and strictly rejects other extensions and traversal", () => {
     const base = resolveNativeVideoBasePath(ws, "mob-1", "videos/demo.mp4", "open_session");
     expect(base).toBe(join(ws, "videos/demo.mp4"));
+    if (process.platform !== "win32") {
+      expect(statSync(join(ws, "videos")).mode & 0o777).toBe(0o700);
+    }
     expect(segmentPathFor(ws, base, 0)).toBe(base);
     expect(segmentPathFor(ws, base, 1)).toBe(join(ws, "videos/demo-seg001.mp4"));
     expect(segmentPathFor(ws, base, 12)).toBe(join(ws, "videos/demo-seg012.mp4"));

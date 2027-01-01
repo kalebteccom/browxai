@@ -385,6 +385,15 @@ describe("confirmLanding", () => {
     }
   });
 
+  it("checks a view-source: redirect against the wrapped origin", async () => {
+    const decision = await confirmLanding(
+      "view-source:https://site.example/go",
+      "view-source:https://ads.example.com/landing",
+      ctx({ policy, isByob: false }),
+    );
+    expect(decision.ok).toBe(false);
+  });
+
   it("does not re-check a landing on about:blank", async () => {
     const decision = await confirmLanding(
       "https://on.example/go",

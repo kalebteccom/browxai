@@ -5,9 +5,10 @@
 // parts of the field mapping. Whether a real WebDriverAgent answers those
 // endpoints is the simulator-gated keystone's claim, not this file's.
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   DEFAULT_WDA_URL,
+  WDA_MAX_RESPONSE_BYTES,
   WdaClient,
   WdaCommandError,
   WdaUnreachableError,
@@ -420,5 +421,40 @@ describe("WdaClient.typeSecretChunk", () => {
     const err = (await client.typeSecretChunk(chunk).catch((e: unknown) => e)) as Error;
     expect(err).toBeInstanceOf(WdaUnreachableError);
     expect(err.message).not.toContain(chunk);
+  });
+});
+
+describe("defaultHttp redirect and byte-cap hardening", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("passes redirect: error and cancels responses exceeding 16 MiB", async () => {
+    let initSeen: RequestInit | undefined;
+    let cancelled = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        initSeen = init;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(1024));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-length": String(WDA_MAX_RESPONSE_BYTES + 1) },
+        });
+      }),
+    );
+    const http = defaultHttp(5_000);
+    await expect(http(`${DEFAULT_WDA_URL}/status`, { method: "GET" })).rejects.toThrow(
+      /exceeded 16777216 bytes/,
+    );
+    expect(initSeen?.redirect).toBe("error");
+    expect(cancelled).toBe(true);
   });
 });

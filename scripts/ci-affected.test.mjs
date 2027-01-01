@@ -561,6 +561,19 @@ describe("changedFilesFromGit and fail-open behavior", () => {
       stdio: ["ignore", "pipe", "pipe"],
     });
   });
+
+  it("lists a renamed file under its old path too", () => {
+    const { dir, git, writeAndCommit } = makeTempRepo();
+    const page = "website/src/content/docs/guides/moved.md";
+    writeAndCommit(page, "# A page\n\nLong enough to count as a rename.\n", "add page");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("mv", page, "moved.md");
+    git("commit", "-m", "move page");
+
+    const res = evaluateAffected({ cwd: dir });
+    expect(res.files).toEqual(["moved.md", page]);
+    expect(needsAnyBucket(res, ["website-layout"])).toBe(true);
+  });
 });
 
 describe("runCli", () => {

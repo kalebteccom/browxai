@@ -60,12 +60,19 @@ describe("parseIpv6", () => {
     expect(parseIpv6(host)).toEqual(want);
   });
 
-  it.each(["1:2:3", "1::2::3", "::ffff:1.2.3", "::ffff:0x7f.0.0.1", "gggg::1", "example.com"])(
-    "refuses %s",
-    (host) => {
-      expect(parseIpv6(host)).toBeNull();
-    },
-  );
+  it.each([
+    "1:2:3",
+    "1::2::3",
+    "::ffff:1.2.3",
+    "::ffff:0x7f.0.0.1",
+    "gggg::1",
+    "example.com",
+    "[::1",
+    "::1]",
+  ])("refuses %s", (host) => {
+    expect(parseIpv6(host)).toBeNull();
+    expect(isIpLiteral(host)).toBe(false);
+  });
 });
 
 describe("hostClass: always refused", () => {
