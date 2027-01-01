@@ -21,9 +21,11 @@ pull when the tag is missing, so build the image before the `browser.yml` change
 
 ## Keeping it in step
 
-- `test/architecture/keystone-ci-image.test.ts` fails when the Dockerfile's `PLAYWRIGHT_VERSION` default, the tag in
-  `browser.yml` and the `playwright-core` pin in `package.json` disagree. Bumping the pin therefore forces a rebuild and a tag
-  change in the same commit. The same test fails when the Dockerfile's `PNPM_VERSION` default differs from `packageManager`.
+- `test/architecture/keystone-ci-image.test.ts` fails when the Dockerfile's `PLAYWRIGHT_VERSION` default, the tags in
+  `browser.yml`, `design-audit.yml`, `lighthouse.yml`, and `shots.yml`, and the `playwright-core` pin in `package.json`
+  disagree. Bumping the pin therefore forces a rebuild and tag updates in the same commit. The same test fails when the
+  Dockerfile's `PNPM_VERSION` default differs from `packageManager`, or when those steps reinstall OS libraries.
 - Rebuild when the base image needs a security refresh. A move of `packageManager` needs no rebuild: `browser.yml` sets
   `COREPACK_HOME` to the host cache, so the shards use the pnpm that the `install` step put there.
-- The `browsers` step and the other workflows keep `node:26-bookworm`. `website-layout` reuses `browxai-ci:node26-pw<version>`.
+- The `browsers` step and general-agent workflows keep `node:26-bookworm`. `website-layout` and the manual browser-runner
+  audits (`design-audit.yml`, `lighthouse.yml`, `shots.yml`) reuse `browxai-ci:node26-pw<version>`.

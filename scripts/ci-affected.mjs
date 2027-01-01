@@ -6,7 +6,7 @@
 // branch and can miss earlier commits in the same PR).
 //
 // Usage:
-//   node scripts/ci-affected.mjs needs <code|desktop|desktop-deps|android-helper|website-layout|github-workflows> [...]
+//   node scripts/ci-affected.mjs needs <code|desktop|desktop-deps|desktop-rust|android-helper|website-layout|github-workflows> [...]
 //     Exit 0: at least one requested bucket is needed (or fail-open triggered).
 //     Exit 1: none of the requested buckets are needed (safe to skip step).
 //     Exit 2: invalid CLI arguments (never treated as skip by callers).
@@ -15,13 +15,17 @@
 //
 // Buckets:
 //   code              unit tests, browser keystones, static-1, package-contents.
-//                     Any file that is not docs/website/markdown (isNonCodeFile)
-//                     and not a macOS app source (isMacosAppSource) sets it.
+//                     Any file that is not docs/website/markdown (isNonCodeFile),
+//                     not a macOS app source (isMacosAppSource), and not a desktop
+//                     Cargo lockfile (isDesktopCargoLock) sets it.
 //   desktop           desktop helper builds and keystones (isDesktopFile). macOS
 //                     app sources do not set it; other macos/ paths do.
 //   desktop-deps      Cargo dependency/audit/deny checks for helpers/desktop
 //                     (isDesktopDepsFile). Daily live RustSec checks stay in
 //                     advisory-check.yml.
+//   desktop-rust      Rust helper workspace files under helpers/desktop/ compiled
+//                     by helper-check-windows (isDesktopRustFile). TS-only desktop
+//                     changes leave it false.
 // macOS app sources (isMacosAppSource) set no bucket, so a PR touching only
 // them skips every `needs` check.
 //   android-helper    helpers/android build (isAndroidHelperFile).
@@ -38,6 +42,7 @@ export const VALID_BUCKETS = Object.freeze([
   "code",
   "desktop",
   "desktop-deps",
+  "desktop-rust",
   "android-helper",
   "website-layout",
   "github-workflows",
@@ -164,6 +169,31 @@ export function isDesktopFile(rawFile) {
   return false;
 }
 
+/**
+ * Desktop helper Cargo lockfiles that no JS/TS unit test, browser keystone,
+ * static JS check, or package build reads. They still trigger `desktop`,
+ * `desktop-deps`, and `desktop-rust`, while leaving `code` false.
+ */
+export function isDesktopCargoLock(rawFile) {
+  const p = normalizePath(rawFile);
+  if (!p || /(?:^|\/)\.\.(?:\/|$)/.test(p)) return false;
+  return /^helpers\/desktop\/(?:.*\/)?Cargo\.lock$/.test(p);
+}
+
+/**
+ * Desktop helper Rust workspace files compiled by `helper-check-windows`
+ * (`cargo check` / `cargo clippy` for `x86_64-pc-windows-msvc`). TS-only
+ * desktop changes (adapters, CLI, fixtures, keystones, macos/ wrappers)
+ * leave this false so `helper-check-windows` can skip.
+ */
+export function isDesktopRustFile(rawFile) {
+  const p = normalizePath(rawFile);
+  if (!p) return false;
+  if (p.startsWith("helpers/desktop/")) return true;
+  if (p === ".woodpecker/desktop.yml") return true;
+  return false;
+}
+
 /** Desktop helper Cargo manifest, lockfile, audit/deny policy, and toolchain paths. */
 export function isDesktopDepsFile(rawFile) {
   const p = normalizePath(rawFile);
@@ -217,6 +247,7 @@ function makeFailOpen(reason, files = []) {
     code: true,
     desktop: true,
     desktopDeps: true,
+    desktopRust: true,
     androidHelper: true,
     websiteLayout: true,
     githubWorkflows: true,
@@ -246,14 +277,18 @@ export function classifyFiles(rawFiles) {
   let code = false;
   let desktop = false;
   let desktopDeps = false;
+  let desktopRust = false;
   let androidHelper = false;
   let websiteLayout = false;
   let githubWorkflows = false;
 
   for (const file of files) {
-    if (!isNonCodeFile(file) && !isMacosAppSource(file)) code = true;
+    if (!isNonCodeFile(file) && !isMacosAppSource(file) && !isDesktopCargoLock(file)) {
+      code = true;
+    }
     if (isDesktopFile(file)) desktop = true;
     if (isDesktopDepsFile(file)) desktopDeps = true;
+    if (isDesktopRustFile(file)) desktopRust = true;
     if (isAndroidHelperFile(file)) androidHelper = true;
     if (isWebsiteLayoutFile(file)) websiteLayout = true;
     if (isGithubWorkflowFile(file)) githubWorkflows = true;
@@ -265,6 +300,7 @@ export function classifyFiles(rawFiles) {
   if (code) buckets.push("code");
   if (desktop) buckets.push("desktop");
   if (desktopDeps) buckets.push("desktop-deps");
+  if (desktopRust) buckets.push("desktop-rust");
   if (androidHelper) buckets.push("android-helper");
   if (websiteLayout) buckets.push("website-layout");
   if (githubWorkflows) buckets.push("github-workflows");
@@ -275,6 +311,7 @@ export function classifyFiles(rawFiles) {
     code,
     desktop,
     desktopDeps,
+    desktopRust,
     androidHelper,
     websiteLayout,
     githubWorkflows,
@@ -344,7 +381,7 @@ export function changedFilesFromGit(opts = {}) {
     }
   }
 
-  const diff = runGit(["diff", "--name-only", `${baseRef}...HEAD`], cwd);
+  const diff = runGit(["diff", "--no-renames", "--name-only", `${baseRef}...HEAD`], cwd);
   if (!diff.ok) {
     return { ok: false, reason: `git diff --name-only ${baseRef}...HEAD failed` };
   }
@@ -377,6 +414,7 @@ export function needsAnyBucket(result, requested) {
     if (bucket === "code" && result.code) return true;
     if (bucket === "desktop" && result.desktop) return true;
     if (bucket === "desktop-deps" && result.desktopDeps) return true;
+    if (bucket === "desktop-rust" && result.desktopRust) return true;
     if (bucket === "android-helper" && result.androidHelper) return true;
     if (bucket === "website-layout" && result.websiteLayout) return true;
     if (bucket === "github-workflows" && result.githubWorkflows) return true;

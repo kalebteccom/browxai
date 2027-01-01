@@ -17,7 +17,8 @@ steps:
   # (1) Install and build the docs site, and fetch the browser build the cache volume holds for playwright-core.
   - &step
     name: build
-    image: node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
+    # Reuse the prebuilt keystone CI image on the browser-runner host: Node 26, corepack, pnpm, and Playwright OS libraries are already baked in (deploy/ci/keystone.Dockerfile).
+    image: browxai-ci:node26-pw1.65.1
     depends_on: []
     volumes:
       - /home/gitops/cache/browxai/pnpm-store:/pnpm-store
@@ -30,7 +31,6 @@ steps:
       PLAYWRIGHT_BROWSERS_PATH: /playwright-browsers
       npm_config_store_dir: /pnpm-store
     commands:
-      - command -v corepack >/dev/null || npm install --global corepack
       - corepack enable
       - bash scripts/gate-slot.sh pnpm install --frozen-lockfile
       - bash scripts/gate-slot.sh pnpm docs:build
@@ -45,9 +45,6 @@ steps:
     name: fence-test
     depends_on: [build, tools]
     commands:
-      - command -v corepack >/dev/null || npm install --global corepack
-      - corepack enable
-      - bash scripts/gate-slot.sh pnpm exec playwright-core install-deps chromium
       - "bash scripts/design-audit/fence.sh .audit > .audit/wrapper.path"
       - 'node scripts/design-audit/fence-test.mjs .audit/tools "$(cat .audit/wrapper.path)" .audit/themes'
   # (4) Serve website/dist on 127.0.0.1:4322 (brotli or gzip and the Cache-Control rules of website/public/_headers, like Netlify; scripts/lighthouse/serve.mjs), run Lighthouse 3 times per page and preset (36 runs, about 15 to 25 minutes on a quiet box), print the block.
@@ -61,7 +58,4 @@ steps:
       npm_config_store_dir: /pnpm-store
       GATE_STEP_BUDGET_SECS: "3300"
     commands:
-      - command -v corepack >/dev/null || npm install --global corepack
-      - corepack enable
-      - bash scripts/gate-slot.sh pnpm exec playwright-core install-deps chromium
       - bash scripts/gate-slot.sh bash scripts/lighthouse/run-audit.sh .audit
