@@ -64,6 +64,8 @@ export interface ToolListing {
   isListed: (tool: string) => boolean;
   /** Record the capabilities a plugin declared for one of its tools (empty for none). */
   notePluginTool: (tool: string, capabilities: readonly Capability[]) => void;
+  /** Undo `notePluginTool` for a tool that was unregistered. */
+  forgetPluginTool: (tool: string) => void;
   /** Whether the call-time gate lets this tool run: its capability is on, or for a
    *  plugin tool every capability it declared is on, as the plugin gate requires.
    *  Independent of the `toolList` mode and the profile. */
@@ -106,6 +108,10 @@ export function createToolListing(
     isListed,
     notePluginTool: (tool, capabilities) => {
       pluginTools.set(tool, [...capabilities]);
+    },
+    forgetPluginTool: (tool) => {
+      pluginTools.delete(tool);
+      loaded.delete(tool);
     },
     isRunnable,
     isLoaded: (tool) => loaded.has(tool),

@@ -15,7 +15,7 @@ import type { PluginRecord } from "../plugin/types.js";
 import { log } from "../util/logging.js";
 import { SecretRegistry } from "../util/secrets.js";
 import { resolveCapabilities, type Capability } from "../util/capabilities.js";
-import { createToolListing } from "../util/tool-list.js";
+import { createToolListing, type ToolListing } from "../util/tool-list.js";
 import "./tool-metadata.js";
 
 type Handler = (args: unknown) => Promise<ToolResponse>;
@@ -71,9 +71,7 @@ vi.mock("../plugin/runtime.js", () => ({
 
 const { wirePluginRuntime } = await import("./plugin-runtime.js");
 
-async function wire(
-  notePluginTool?: (tool: string, capabilities: readonly Capability[]) => void,
-): Promise<Record<string, Handler>> {
+async function wire(listing?: ToolListing): Promise<Record<string, Handler>> {
   vi.spyOn(log, "info").mockImplementation(() => undefined);
   vi.spyOn(log, "warn").mockImplementation(() => undefined);
   const toolHandlers: Record<string, Handler> = {};
@@ -91,7 +89,7 @@ async function wire(
     server: new McpServer({ name: "gate-test", version: "0.0.0" }),
     noteMetrics: () => undefined,
     noteDiagnostics: () => undefined,
-    ...(notePluginTool ? { notePluginTool } : {}),
+    ...(listing ? { listing } : {}),
   });
   return toolHandlers;
 }
@@ -139,7 +137,7 @@ describe("plugin tool listing", () => {
       resolveCapabilities({ BROWX_CAPABILITIES: "read,navigation,action,human" }),
       "core",
     );
-    await wire(listing.notePluginTool);
+    await wire(listing);
     expect(listing.isRunnable("one.echo")).toBe(true);
     expect(listing.isRunnable("two.echo")).toBe(false);
     expect(listing.isListed("two.echo")).toBe(false);
@@ -375,6 +373,11 @@ describe("plugin runtime hardening", () => {
     };
     vi.spyOn(log, "info").mockImplementation(() => undefined);
     vi.spyOn(log, "warn").mockImplementation(() => undefined);
+    const listing = createToolListing(
+      "enabled",
+      resolveCapabilities({ BROWX_CAPABILITIES: "read" }),
+      "core",
+    );
     const core = async () => ({ content: [] });
     const toolHandlers: Record<string, Handler> = { core_tool: core };
     const host = {
@@ -391,8 +394,11 @@ describe("plugin runtime hardening", () => {
       server,
       noteMetrics: () => undefined,
       noteDiagnostics: () => undefined,
+      listing,
     });
     expect(ownerAfter).toBeUndefined();
+    expect(listing.isListed("rb.one")).toBe(false);
+    expect(listing.isListed("rb.two")).toBe(true);
     expect(Object.keys(toolHandlers).sort()).toEqual(["core_tool", "rb.two"]);
     expect(toolHandlers.core_tool).toBe(core);
     const onServer = (server as unknown as { _registeredTools: Record<string, unknown> })
@@ -440,7 +446,7 @@ describe("plugin runtime hardening", () => {
       server,
       noteMetrics: () => undefined,
       noteDiagnostics: () => undefined,
-      notePluginTool,
+      listing: { notePluginTool, forgetPluginTool: vi.fn() },
     });
     expect(caught).toBeInstanceOf(Error);
     expect(Object.hasOwn(toolHandlers, "fail.tool")).toBe(false);
@@ -651,8 +657,11 @@ describe("plugin runtime hardening", () => {
       server: new McpServer({ name: "caps-copy-test", version: "0.0.0" }),
       noteMetrics: () => undefined,
       noteDiagnostics: () => undefined,
-      notePluginTool: (_name, caps) => {
-        noted.push(caps);
+      listing: {
+        notePluginTool: (_name, caps) => {
+          noted.push(caps);
+        },
+        forgetPluginTool: () => undefined,
       },
     });
     const body = bodyOf(await toolHandlers["mut.tool"]!({}));

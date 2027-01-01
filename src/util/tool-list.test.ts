@@ -39,6 +39,14 @@ describe("createToolListing", () => {
     expect(on.isListed("network_body")).toBe(false);
   });
 
+  it("forgets a plugin tool that was unregistered", () => {
+    const listing = createToolListing("enabled", caps(), "core");
+    listing.notePluginTool("ns_thing", ["read"]);
+    expect(listing.isListed("ns_thing")).toBe(true);
+    listing.forgetPluginTool("ns_thing");
+    expect(listing.isListed("ns_thing")).toBe(false);
+  });
+
   it("applies the declared capability of a plugin tool", () => {
     const listing = createToolListing("enabled", caps());
     listing.notePluginTool("ns_read_thing", ["read"]);

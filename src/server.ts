@@ -369,7 +369,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
     server,
     noteMetrics: host.noteMetrics,
     noteDiagnostics: host.noteDiagnostics,
-    notePluginTool: listing.notePluginTool,
+    listing,
   });
 
   // The discovery tool registers last, so it sees plugin tools too. The `full`

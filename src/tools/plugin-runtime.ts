@@ -8,6 +8,7 @@ import { RUNTIME_API_VERSION } from "../plugin/manifest.js";
 import { capabilityOffReason, type Capability } from "../util/capabilities.js";
 import { isRunningInMacosApp } from "../util/app-context.js";
 import { log } from "../util/logging.js";
+import type { ToolListing } from "../util/tool-list.js";
 import type { ToolHost, ToolResponse } from "./host.js";
 import { capabilityDisabledHint } from "./capability-hint.js";
 import { enterHeldCall, heldCallsFor, type HeldCallDeps } from "./human-hold-inflight.js";
@@ -36,7 +37,7 @@ export interface PluginRuntimeDeps {
   noteDiagnostics: (toolName: string, args: unknown, res: ToolResponse, startedAt: number) => void;
   /** Told the capabilities each plugin tool declared, so the default `toolList: "enabled"`
    *  listing can leave out the plugin tools the server cannot run. */
-  notePluginTool?: (toolName: string, capabilities: readonly Capability[]) => void;
+  listing?: Pick<ToolListing, "notePluginTool" | "forgetPluginTool">;
   /** Override app-context detection for capability hints. Defaults to `isRunningInMacosApp()`. */
   runningInApp?: boolean;
 }
@@ -100,7 +101,7 @@ export async function wirePluginRuntime(
   // registry is only read when `secrets` is on.
   const liveRegistries = () =>
     caps.enabled.has("secrets") ? activeSecretRegistries(true, host.registry.list()) : [];
-  const { server, noteMetrics, noteDiagnostics, notePluginTool } = deps;
+  const { server, noteMetrics, noteDiagnostics, listing } = deps;
   const runningInApp = deps.runningInApp ?? isRunningInMacosApp();
 
   let pluginRecords: ReadonlyArray<PluginRecord> = [];
@@ -334,7 +335,7 @@ export async function wirePluginRuntime(
       return out;
     };
     // Register with McpServer BEFORE committing any host maps / toolHandlers /
-    // notePluginTool so a throwing registerTool leaves zero dirty state behind.
+    // the listing so a throwing registerTool leaves zero dirty state behind.
     // The SDK builds its object schema from `inputSchema` and strips every key
     // the schema does not name; always passing `inputSchema` (even `{}` when
     // omitted) ensures McpServer always invokes `wrapped(args, extra)` and
@@ -364,11 +365,11 @@ export async function wirePluginRuntime(
     });
     toolHandlers[name] = wrapped;
     // Every declared capability, since the plugin gate refuses when any one is off.
-    notePluginTool?.(name, declaredCaps);
+    listing?.notePluginTool(name, declaredCaps);
   };
 
-  /** Take back a tool `registerPluginTool` registered, on the MCP server and in
-   *  every host map. Any other name, a core tool included, is left alone. */
+  /** Take back a tool `registerPluginTool` registered: on the MCP server, in every
+   *  host map and in the listing. Any other name, a core tool included, is left alone. */
   const unregisterPluginTool = (name: string): void => {
     if (!pluginToolOwner.has(name)) return;
     // The host maps go first: they decide whether a call runs.
@@ -376,6 +377,7 @@ export async function wirePluginRuntime(
     pluginToolCapabilities.delete(name);
     pluginToolOwner.delete(name);
     pluginToolDef.delete(name);
+    listing?.forgetPluginTool(name);
     const handle = pluginToolHandle.get(name);
     pluginToolHandle.delete(name);
     handle?.remove();
