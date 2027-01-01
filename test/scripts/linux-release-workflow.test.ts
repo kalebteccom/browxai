@@ -83,11 +83,24 @@ describe("release.yml Linux jobs", () => {
       "manifest-sha256: ${{ steps.manifest.outputs.sha256 }}",
     );
     expect(job("attest-linux-release")).toContain("name: linux-attested");
+    expect(job("attest-linux-release")).toContain('grep -qxF "DEFAULT_VERSION=\\"${v}\\""');
+    expect(job("attest-linux-release")).toContain(
+      'grep -qxF "DEFAULT_SHA256_$(printf \'%s\' "${arch}" | tr a-z A-Z)=\\"${want}\\""',
+    );
+    expect(job("attest-linux-release")).toContain("find . -type l -print -quit");
+    expect(job("attest-linux-release")).toContain(
+      "find . -mindepth 1 ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum",
+    );
+    expect(job("attest-linux-release")).not.toContain("sha256sum -- *");
     const text = job("publish-linux-release");
     expect(text).toContain("name: linux-attested");
     expect(text).toContain(
       "EXPECTED_MANIFEST: ${{ needs.attest-linux-release.outputs.manifest-sha256 }}",
     );
+    expect(text).toContain(
+      "find . -mindepth 1 ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum",
+    );
+    expect(text).not.toContain("sha256sum -- *");
     expect(text).toContain("sha256sum -c");
     // The manifest check comes before the upload step.
     expect(text.indexOf("EXPECTED_MANIFEST")).toBeLessThan(
@@ -149,6 +162,10 @@ describe("release.yml Linux jobs", () => {
     expect(text).toContain("runner: ubuntu-24.04-arm\n");
     expect(text).toContain("--verify-reproducible");
     expect(text).not.toContain("cache: pnpm");
+    const symlinkCheck = text.indexOf("find . -type l -print -quit");
+    const copy = text.indexOf('cp -R . "${GITHUB_WORKSPACE}/"');
+    expect(symlinkCheck).toBeGreaterThan(0);
+    expect(copy).toBeGreaterThan(symlinkCheck);
   });
 
   it("checks the exact asset names that scripts/install.sh downloads", () => {

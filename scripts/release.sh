@@ -21,6 +21,8 @@ die() {
 step() { printf '\n\033[1m==> %s\033[0m\n' "$1"; }
 
 PKG_VERSION="$(node -p "require('./package.json').version")"
+printf '%s' "$PKG_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' ||
+  die "package.json version '$PKG_VERSION' is not strict semver (expected X.Y.Z or X.Y.Z-prerelease)"
 TAG="${1:-v$PKG_VERSION}"
 [ "$TAG" = "v$PKG_VERSION" ] || die "tag $TAG does not match package.json version $PKG_VERSION"
 
@@ -32,6 +34,7 @@ BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 [ -z "$(git status --porcelain)" ] || die "working tree is dirty — commit or stash first"
 
 git fetch --quiet origin main
+git rev-parse --verify "@{u}" >/dev/null 2>&1 || die "no upstream tracking branch set for $BRANCH"
 LOCAL="$(git rev-parse @)"
 REMOTE="$(git rev-parse "@{u}")"
 [ "$LOCAL" = "$REMOTE" ] || die "local main and origin/main differ — pull or push first"
@@ -46,19 +49,25 @@ git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1 && TAG_
 
 if [ "$TAG_LOCAL" = true ] || [ "$TAG_REMOTE" = true ]; then
   PKG_NAME="$(node -p "require('./package.json').name")"
-  if npm view "$PKG_NAME@$PKG_VERSION" version >/dev/null 2>&1; then
+  if view_out="$(npm view "$PKG_NAME@$PKG_VERSION" version 2>&1)" && [ -n "$view_out" ]; then
     die "$PKG_NAME@$PKG_VERSION is already published — bump the version, never retag a released one"
+  elif ! printf '%s\n' "$view_out" | grep -qE "(npm (error|ERR!) code E404|404 Not Found)"; then
+    die "registry existence check failed for $PKG_NAME@$PKG_VERSION: $view_out"
   fi
   printf '\033[33mtag %s exists but %s@%s is NOT on the registry — the previous run never published.\033[0m\n' \
     "$TAG" "$PKG_NAME" "$PKG_VERSION"
-  read -r -p "Delete the dead tag and re-cut it here? [y/N] " retag
-  [ "$retag" = "y" ] || die "aborted — bump the version, or delete the tag yourself"
-  [ "$TAG_LOCAL" = true ] && git tag -d "$TAG"
-  [ "$TAG_REMOTE" = true ] && git push --delete origin "$TAG"
+  if [ "${DRY_RUN:-}" = "1" ]; then
+    printf '\033[33mDRY_RUN — leaving existing tag %s untouched.\033[0m\n' "$TAG"
+  else
+    read -r -p "Delete the dead tag and re-cut it here? [y/N] " retag
+    [ "$retag" = "y" ] || die "aborted — bump the version, or delete the tag yourself"
+    [ "$TAG_LOCAL" = true ] && git tag -d "$TAG"
+    [ "$TAG_REMOTE" = true ] && git push --delete origin "$TAG"
+  fi
 fi
 
-grep -q "^## v${PKG_VERSION} " CHANGELOG.md ||
-  die "CHANGELOG.md has no '## v$PKG_VERSION' section — promote '## Unreleased' first"
+node scripts/changelog-section.mjs "$TAG" >/dev/null ||
+  die "CHANGELOG.md has no non-empty '## [$PKG_VERSION]' section — promote '## Unreleased' first"
 
 grep -q "^## Unreleased" CHANGELOG.md &&
   printf '\033[33mnote: CHANGELOG.md still has an "## Unreleased" section — fine if it is empty\033[0m\n'
@@ -68,11 +77,12 @@ grep -q "^## Unreleased" CHANGELOG.md &&
 step "Signing"
 git config --get user.signingkey >/dev/null || die "no user.signingkey configured — cannot sign the tag"
 printf 'signing format: %s\n' "$(git config --get gpg.format || echo openpgp)"
-git tag -s "$TAG-signing-probe" -m probe >/dev/null 2>&1 || {
-  git tag -d "$TAG-signing-probe" >/dev/null 2>&1 || true
+PROBE_TAG="$TAG-signing-probe-$$"
+git tag -s "$PROBE_TAG" -m probe >/dev/null 2>&1 || {
+  git tag -d "$PROBE_TAG" >/dev/null 2>&1 || true
   die "signing probe failed — is your SSH/GPG agent unlocked? (1Password users: approve the prompt)"
 }
-git tag -d "$TAG-signing-probe" >/dev/null
+git tag -d "$PROBE_TAG" >/dev/null
 
 step "Quality gate (RELEASING.md step 1)"
 pnpm typecheck
@@ -82,8 +92,19 @@ pnpm test
 pnpm build
 pnpm audit --prod --audit-level=high
 
-step "Keystone — a hard prerequisite, real browsers"
-pnpm test:keystone
+step "Keystone — a hard prerequisite, real browsers (shards 1 to 4)"
+failed_shards=""
+for shard in 1 2 3 4; do
+  list="$(node scripts/keystone-shard.mjs "$shard" --count 4)"
+  [ -n "$list" ] || die "keystone shard $shard has no files"
+  files=()
+  while IFS= read -r file; do
+    [ -n "$file" ] && files+=("$file")
+  done <<< "$list"
+  printf '\n--- keystone shard %s (%d files) ---\n' "$shard" "${#files[@]}"
+  BROWX_REQUIRE_BROWSER=1 BROWX_CHANNEL=chromium pnpm test:keystone "${files[@]}" || failed_shards="$failed_shards $shard"
+done
+[ -z "$failed_shards" ] || die "keystone shards failed:$failed_shards"
 
 step "Docs site"
 pnpm docs:build
@@ -119,18 +140,21 @@ read -r -p "Proceed? [y/N] " go
 git tag -s "$TAG" -m "$TAG"
 # This tag only: --tags would push every local v* and helpers-v* tag, and each one
 # starts a release.
-git push origin main "refs/tags/$TAG"
+git push --atomic origin main "refs/tags/$TAG"
 
 step "Pushed. What happens next"
 cat <<EOF
 1. Watch the run:      gh run watch --exit-status \$(gh run list --workflow=release.yml --limit 1 --json databaseId -q '.[0].databaseId')
 2. To stop the release, cancel the run before its 'publish' job starts:
      gh run cancel <run-id>
-3. Verify from a clean machine:
+3. GitHub Release:     created automatically by the 'create-release' job from CHANGELOG.md, with sbom.cdx.json attached.
+4. Verify from a clean machine (wait ~8m for npm registry propagation after publish):
      npm install browxai@$PKG_VERSION
      npm audit signatures
-4. Cut the GitHub Release from $TAG, pasting the CHANGELOG section.
-   The workflow attaches sbom.cdx.json.
-     gh release create $TAG --title "$TAG" --notes-file <(awk '/^## v${PKG_VERSION} /{f=1;next}/^## v/{f=0}f' CHANGELOG.md)
-5. Restart any running browxai MCP daemons — they hold the old dist/ in memory.
+5. For stable tags, verify Linux release file provenance:
+     gh attestation verify browxai-$PKG_VERSION-linux-x64.tar.gz \\
+       --repo kalebteccom/browxai \\
+       --signer-workflow kalebteccom/browxai/.github/workflows/release.yml \\
+       --source-ref refs/tags/$TAG
+6. Restart any running browxai MCP daemons — they hold the old dist/ in memory.
 EOF

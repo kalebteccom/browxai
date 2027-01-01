@@ -38,6 +38,29 @@ describe("scripts/macos/build-app.sh", () => {
   });
 });
 
+describe("scripts/macos/release-app.sh", () => {
+  const script = shellCode(read("scripts/macos/release-app.sh"));
+
+  it("hardens umask, input validation, symlink probes, signing verification, notarization, and zip checks", () => {
+    expect(script).toMatch(/^umask 022$/m);
+    expect(script).toContain("grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'");
+    expect(script).toContain('while [ ! -e "$probe" ] && [ ! -L "$probe" ]; do');
+    expect(script).toContain('WANT_ID="$want" awk');
+    expect(script).toContain('ENVIRON["WANT_ID"]');
+    expect(script).not.toContain('awk -v n="\\"$want\\""');
+    expect(script).toContain("--wait --timeout 15m");
+    const nestedStart = script.indexOf("Signing nested bundles, deepest first");
+    const nestedEnd = script.indexOf("Signing the app");
+    expect(nestedStart).toBeGreaterThan(0);
+    expect(nestedEnd).toBeGreaterThan(nestedStart);
+    expect(script.slice(nestedStart, nestedEnd)).toContain(
+      'codesign --verify --strict --verbose=2 "$b"',
+    );
+    expect(script).toContain('unzip -tq "$OUT_DIR/$ZIP_NAME"');
+    expect(script).toContain('shasum -a 256 -c "$ZIP_NAME.sha256"');
+  });
+});
+
 describe("macos/desktop-helper", () => {
   it("honours the unsigned-peer override only in a dev build with no Team ID", () => {
     const peerAuth = read("macos/desktop-helper/peer-auth.swift");
