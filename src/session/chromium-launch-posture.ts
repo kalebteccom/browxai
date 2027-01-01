@@ -168,3 +168,46 @@ export function automationSwitchOptions(env: NodeJS.ProcessEnv = process.env): {
   if (v === "1" || v === "true") return {};
   return { ignoreDefaultArgs: ["--enable-automation"] };
 }
+
+/** Chromium flag Playwright passes by default on macOS to avoid Keychain prompts. */
+export const MOCK_KEYCHAIN_FLAG = "--use-mock-keychain";
+
+export interface ChromiumIgnoreArgsContext {
+  readonly mode: "persistent" | "ephemeral";
+  readonly channel?: string;
+  readonly headless?: boolean;
+  readonly platform?: NodeJS.Platform;
+  readonly env?: NodeJS.ProcessEnv;
+}
+
+function isCiEnv(env: NodeJS.ProcessEnv): boolean {
+  const ci = env.CI?.trim() ?? "";
+  return ci !== "" && ci !== "0" && ci.toLowerCase() !== "false";
+}
+
+/** Playwright `ignoreDefaultArgs` options for a Chromium launch.
+ *  Always applies `automationSwitchOptions(ctx.env)`. On macOS persistent launches
+ *  of an installed browser channel in headed mode outside CI, also drops
+ *  `--use-mock-keychain` so Chrome uses the real macOS Keychain:
+ *  - preserves Keychain-encrypted cookies created by `browxai chrome login` or real Chrome;
+ *  - preserves Touch ID and iCloud Keychain passkeys in signed Google Chrome.
+ *  Linux (`--password-store=basic`), ephemeral sessions, bundled unsigned Chromium
+ *  (which triggers Keychain Access modals), headless runs (including omitted
+ *  `headless`, which defaults to true in Playwright), and CI keep Playwright's default. */
+export function chromiumIgnoreDefaultArgsOptions(ctx: ChromiumIgnoreArgsContext): {
+  ignoreDefaultArgs?: string[];
+} {
+  const env = ctx.env ?? process.env;
+  const ignore = [...(automationSwitchOptions(env).ignoreDefaultArgs ?? [])];
+  const platform = ctx.platform ?? process.platform;
+  if (
+    platform === "darwin" &&
+    ctx.mode === "persistent" &&
+    Boolean(ctx.channel) &&
+    ctx.headless === false &&
+    !isCiEnv(env)
+  ) {
+    ignore.push(MOCK_KEYCHAIN_FLAG);
+  }
+  return ignore.length > 0 ? { ignoreDefaultArgs: ignore } : {};
+}

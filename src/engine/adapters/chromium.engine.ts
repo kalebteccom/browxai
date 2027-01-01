@@ -20,7 +20,7 @@ import {
   finalizeIncognitoSession,
 } from "../../session/launch-options.js";
 import {
-  automationSwitchOptions,
+  chromiumIgnoreDefaultArgsOptions,
   launchWithChannelPlan,
   planChromiumChannel,
 } from "../../session/chromium-launch-posture.js";
@@ -59,6 +59,7 @@ async function makeChromiumAdapter(opts: SessionOptions): Promise<BrowserSession
   const withSandbox = (session: BrowserSession): BrowserSession =>
     sandbox ? { ...session, chromiumSandbox: sandbox } : session;
   if (mode === "incognito") {
+    const incogLaunchOptions = buildIncognitoLaunchOptions("chromium", opts);
     const adapter = new PlaywrightChromiumAdapter();
     const { browser, context, page, cdp } = await launchWithChannelPlan(plan, (channelOption) =>
       launchWithSandboxPlan(
@@ -66,8 +67,12 @@ async function makeChromiumAdapter(opts: SessionOptions): Promise<BrowserSession
         (sandboxOption) =>
           adapter.launchEphemeral({
             launchOptions: {
-              ...buildIncognitoLaunchOptions("chromium", opts),
-              ...automationSwitchOptions(),
+              ...incogLaunchOptions,
+              ...chromiumIgnoreDefaultArgsOptions({
+                mode: "ephemeral",
+                channel: channelOption.channel,
+                headless: incogLaunchOptions.headless,
+              }),
               ...channelOption,
               ...sandboxOption,
             },
@@ -89,7 +94,11 @@ async function makeChromiumAdapter(opts: SessionOptions): Promise<BrowserSession
           options: {
             ...options,
             ...(chromiumArgs.length ? { args: chromiumArgs } : {}),
-            ...automationSwitchOptions(),
+            ...chromiumIgnoreDefaultArgsOptions({
+              mode: "persistent",
+              channel: channelOption.channel,
+              headless: options.headless,
+            }),
             ...channelOption,
             ...sandboxOption,
           },

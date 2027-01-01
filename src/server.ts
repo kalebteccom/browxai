@@ -276,6 +276,13 @@ export async function createServer(opts: StartOptions = {}): Promise<{
 
   const server = new McpServer({ name: NAME, version: VERSION }, { capabilities: { tools: {} } });
 
+  // An initialized MCP client (or `browxai serve --socket` daemon) without a TTY
+  // stderr cannot answer a DevTools confirm ticket during an in-flight call, and
+  // browxai does not yet implement MCP `elicitInput`. In-process callers such as
+  // keystone tests never complete `initialize`, so they keep the DevTools path.
+  const hasInteractiveConfirmHost = (): boolean =>
+    (!server.server.getClientVersion() && !opts.daemonSocket) || process.stderr.isTTY === true;
+
   // Side-table of handler functions, populated as we register each tool. Lets
   // the `batch` tool dispatch a whitelist of inner calls without going through
   // the MCP transport. Each handler accepts the inner tool's args and returns
@@ -313,6 +320,7 @@ export async function createServer(opts: StartOptions = {}): Promise<{
     startOptions: opts,
     describeTarget,
     asTarget,
+    hasInteractiveConfirmHost,
   });
 
   registerReadObserveDomTools(host);

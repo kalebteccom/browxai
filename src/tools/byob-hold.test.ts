@@ -181,6 +181,35 @@ describe("holdAttached", () => {
     const r = await holdAttached("click", {}, deps({}, { bridge: null }));
     expect(String(bodyOf(r!).error)).toMatch(/^policy: byob: this session has no human channel/);
   });
+
+  it("forwards AbortSignal to confirmByobAction and awaitSignal", async () => {
+    const seenSignals: Array<AbortSignal | undefined> = [];
+    const bridge = {
+      humanChannelAvailable: () => true,
+      newTicket: () => "t-sig",
+      answerHint: (s: string) => s,
+      awaitSignal: async (
+        _k: string,
+        _ms: number,
+        _t: string,
+        _prompt: { tool: string },
+        opts?: { signal?: AbortSignal },
+      ) => {
+        seenSignals.push(opts?.signal);
+        return { data: { value: true } };
+      },
+    };
+    const ac = new AbortController();
+    const r = await holdAttached(
+      "click",
+      {},
+      deps({}, { bridge: bridge as never }),
+      undefined,
+      ac.signal,
+    );
+    expect(r).toBeNull();
+    expect(seenSignals).toEqual([ac.signal]);
+  });
 });
 
 /** A real host over one stub session, with a log of what ran. */
@@ -327,5 +356,56 @@ describe("register wrapper — capability gate, then engine gate, then hold, the
     await noAttach.call("hold_probe_no_attach");
     expect(noHook.resolved() + noAttach.resolved()).toBe(0);
     expect(noHook.ran.concat(noAttach.ran)).toEqual(["hold_probe_no_hook", "hold_probe_no_attach"]);
+  });
+
+  it("forwards ToolCallContext.signal from the register wrapper into awaitSignal", async () => {
+    const seenSignals: Array<AbortSignal | undefined> = [];
+    const toolHandlers: Record<
+      string,
+      (args: unknown, ctx?: { signal?: AbortSignal }) => Promise<ToolResponse>
+    > = {};
+    const bridge = {
+      humanChannelAvailable: () => true,
+      newTicket: () => "t-wrap",
+      answerHint: (s: string) => s,
+      awaitSignal: async (
+        _k: string,
+        _ms: number,
+        _t: string,
+        _prompt: { tool: string },
+        opts?: { signal?: AbortSignal },
+      ) => {
+        seenSignals.push(opts?.signal);
+        return { data: { value: true } };
+      },
+    };
+    const entry = {
+      id: "s1",
+      mode: "attached" as const,
+      bridge,
+      session: { engine: "chromium" },
+    };
+    const host = buildHost({
+      server: { registerTool: () => undefined },
+      toolHandlers,
+      registry: { list: () => [], peek: () => undefined, get: async () => entry },
+      config: { testAttributes: [] },
+      caps: { enabled: new Set(ATTACH) },
+      confirmHooks: new Set<ConfirmHook>(["byob_action"]),
+      originPolicy: { allowed: [], blocked: [] },
+      approvals: new ApprovalStore(),
+      diagnostics: { enabled: false },
+      pluginRecords: () => [],
+    } as unknown as HostDeps);
+    host.register(
+      "hold_probe_signal",
+      { description: "hold probe", capability: "action" },
+      async () => OK,
+    );
+    const ac = new AbortController();
+    expect(bodyOf(await toolHandlers.hold_probe_signal!({}, { signal: ac.signal }))).toEqual({
+      ok: true,
+    });
+    expect(seenSignals).toEqual([ac.signal]);
   });
 });

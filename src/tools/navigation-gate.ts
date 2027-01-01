@@ -217,6 +217,7 @@ export async function checkLanding(
   navigation: { changed: boolean; to: string } | undefined,
   deadlineMs: number,
   since = Date.now(),
+  signal?: AbortSignal,
 ): Promise<ToolResponse | null> {
   const landed = navigation?.changed ? navigation.to : undefined;
   const how = requested ? "redirected to" : "landed on";
@@ -237,7 +238,7 @@ export async function checkLanding(
       return navigationRefusal(deps, tool, landed, await resetNote());
     }
   }
-  const after = await confirmLanding(requested, landed, host.confirmCtxFor(e));
+  const after = await confirmLanding(requested, landed, host.confirmCtxFor(e), signal);
   if (after.ok) return null;
   const where = inBrowser ? await resetNote() : ` (${how} ${landed}; the page stays there)`;
   return host.denyContent(tool, { reason: `${after.reason}${where}` });

@@ -78,6 +78,7 @@ export function buildHost(deps: HostDeps): ToolHost {
     startOptions,
     describeTarget,
     asTarget,
+    hasInteractiveConfirmHost,
   } = deps;
   const runningInApp = deps.runningInApp ?? isRunningInMacosApp();
 
@@ -92,6 +93,7 @@ export function buildHost(deps: HostDeps): ToolHost {
     isByob: e.mode === "attached",
     approvals,
     sessionId: e.id,
+    ...(hasInteractiveConfirmHost ? { hasInteractiveConfirmHost } : {}),
   });
 
   /** Structured refusal shape shared by `gateCheck`'s primary and compound

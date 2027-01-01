@@ -17,7 +17,7 @@
 
 import { blockedByPattern, isOriginAllowed, type OriginPolicy } from "./origin.js";
 import type { ConfirmHook } from "../util/capabilities.js";
-import type { BrowxBridge } from "../helper/bridge.js";
+import { HUMAN_CANCELLED, type BrowxBridge } from "../helper/bridge.js";
 import type {
   OperatorGrant,
   OperatorPrompt,
@@ -44,6 +44,11 @@ export interface ConfirmContext {
   /** The session the call runs in. A session-scoped operator grant is stored
    *  and matched under it. */
   sessionId?: string;
+  /** False when an initialized MCP host cannot show DevTools confirm tickets
+   *  during an in-flight tool call (no TTY stderr; browxai does not yet
+   *  implement MCP `elicitInput`). Undefined keeps the DevTools isolated-world
+   *  path for in-process callers and tests. */
+  hasInteractiveConfirmHost?: () => boolean;
 }
 
 /**
@@ -200,6 +205,7 @@ export function isConfirmDenial(decision: ConfirmDecision): boolean {
 export async function confirmNavigation(
   url: string,
   ctx: ConfirmContext,
+  signal?: AbortSignal,
 ): Promise<ConfirmDecision> {
   if (isOriginAllowed(url, ctx.policy)) {
     return { ok: true, reason: "on-allowlist", asked: false };
@@ -220,13 +226,20 @@ export async function confirmNavigation(
   if (ctx.approvals?.consume("navigate_off_allowlist", ctx.sessionId)) {
     return { ok: true, reason: "pre-approved", asked: false };
   }
-  return askHuman(ctx, "off-allowlist", `confirm navigate (off-allowlist): ${shown}`, {
-    kind: "approval",
-    scope: "navigate_off_allowlist",
-    tool: "navigate",
-    summary: `navigate to ${url} (off the allowed-origins list)`,
-    grantable: "navigate_off_allowlist",
-  });
+  return askHuman(
+    ctx,
+    "off-allowlist",
+    `confirm navigate (off-allowlist): ${shown}`,
+    {
+      kind: "approval",
+      scope: "navigate_off_allowlist",
+      tool: "navigate",
+      summary: `navigate to ${url} (off the allowed-origins list)`,
+      grantable: "navigate_off_allowlist",
+    },
+    undefined,
+    signal,
+  );
 }
 
 /**
@@ -240,11 +253,12 @@ export async function confirmLanding(
   requested: string,
   landed: string,
   ctx: ConfirmContext,
+  signal?: AbortSignal,
 ): Promise<ConfirmDecision> {
   if (landed === "about:blank" || originOf(requested) === originOf(landed)) {
     return { ok: true, reason: "landed on requested origin", asked: false };
   }
-  return confirmNavigation(landed, ctx);
+  return confirmNavigation(landed, ctx, signal);
 }
 
 function originOf(url: string): string | null {
@@ -266,6 +280,7 @@ function originOf(url: string): string | null {
 export async function confirmByobAction(
   toolName: string,
   ctx: ConfirmContext,
+  signal?: AbortSignal,
 ): Promise<ConfirmDecision> {
   if (!ctx.isByob) return { ok: true, reason: "not byob", asked: false };
   if (!ctx.hooks.has("byob_action")) {
@@ -274,13 +289,20 @@ export async function confirmByobAction(
   if (ctx.approvals?.consume("byob_action", ctx.sessionId)) {
     return { ok: true, reason: "pre-approved", asked: false };
   }
-  return askHuman(ctx, "byob", `confirm byob ${toolName}`, {
-    kind: "approval",
-    scope: "byob_action",
-    tool: toolName,
-    summary: `${toolName} on an attached browser`,
-    grantable: "byob_action",
-  });
+  return askHuman(
+    ctx,
+    "byob",
+    `confirm byob ${toolName}`,
+    {
+      kind: "approval",
+      scope: "byob_action",
+      tool: toolName,
+      summary: `${toolName} on an attached browser`,
+      grantable: "byob_action",
+    },
+    undefined,
+    signal,
+  );
 }
 
 /** One never-grantable hold: the hook, where the action lands, and the list the
@@ -506,9 +528,29 @@ interface AskBound {
   failure: (err: unknown) => string;
 }
 
+/** Actionable next steps when an initialized MCP client has no operator channel
+ *  and cannot see a DevTools ticket during an in-flight tool call. */
+function noInteractiveChannelHint(operator: OperatorPrompt): string {
+  if (operator.kind !== "approval") {
+    return "Enable operator-channel (Browxai app or daemon), or run with a TTY stderr to read the DevTools ticket.";
+  }
+  if (operator.scope === "byob_action") {
+    return 'Enable operator-channel (Browxai app or daemon), remove "byob_action" from BROWX_CONFIRM_REQUIRED, or add "self-approval" to BROWX_CAPABILITIES and call approve_actions({ scopes: ["byob_action"], ttlSeconds }).';
+  }
+  if (
+    operator.scope === "native_device_app" ||
+    operator.scope === "native_desktop_app" ||
+    operator.scope === "native_secret_type"
+  ) {
+    return "Enable operator-channel (Browxai app or daemon) to approve this action.";
+  }
+  return `Enable operator-channel (Browxai app or daemon), or remove "${operator.scope}" from BROWX_CONFIRM_REQUIRED.`;
+}
+
 /** Block on the human channel for a yes/no. Fails closed when the session has
  *  no bridge or no human channel (an engine without CDP and no operator
- *  channel): nothing the page can reach may stand in for the human. */
+ *  channel), or when an initialized MCP host has no interactive channel to show
+ *  the DevTools ticket: nothing the page can reach may stand in for the human. */
 async function askHuman(
   ctx: ConfirmContext,
   label: string,
@@ -516,6 +558,7 @@ async function askHuman(
   prompt: string,
   operator: OperatorPrompt,
   bound?: AskBound,
+  signal?: AbortSignal,
 ): Promise<ConfirmDecision> {
   if (!ctx.bridge || !ctx.bridge.humanChannelAvailable()) {
     return {
@@ -524,11 +567,20 @@ async function askHuman(
       asked: false,
     };
   }
+  if (ctx.bridge.usesOperatorChannel?.() !== true && ctx.hasInteractiveConfirmHost?.() === false) {
+    return {
+      ok: false,
+      reason: `${label}: blocked because this MCP client has no interactive confirm channel (no operator-channel and stderr is not a TTY), so the action did not run. ${noInteractiveChannelHint(operator)}`,
+      asked: false,
+    };
+  }
   const ticket = ctx.bridge.newTicket();
   log.info(`${prompt} → ${ctx.bridge.answerHint(`__browx.confirm(true, "${ticket}")`)}`);
   try {
     const waitMs = bound?.waitMs ?? CONFIRM_WAIT_MS;
-    const sig = await ctx.bridge.awaitSignal("respond", waitMs, ticket, operator);
+    const sig = await (signal
+      ? ctx.bridge.awaitSignal("respond", waitMs, ticket, operator, { signal })
+      : ctx.bridge.awaitSignal("respond", waitMs, ticket, operator));
     const value =
       sig.data && typeof sig.data === "object" && "value" in (sig.data as Record<string, unknown>)
         ? (sig.data as { value: unknown }).value
@@ -558,10 +610,18 @@ async function askHuman(
       ...(sig.remember !== undefined ? { remember: sig.remember } : {}),
     };
   } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    if (signal?.aborted || message.startsWith(`${HUMAN_CANCELLED}:`)) {
+      return {
+        ok: false,
+        reason: `${HUMAN_CANCELLED}: confirm prompt cancelled before a person answered, so the action did not run.`,
+        asked: true,
+      };
+    }
     if (bound) return { ok: false, reason: bound.failure(e), asked: true };
     return {
       ok: false,
-      reason: `confirm prompt timed out or failed (${e instanceof Error ? e.message : String(e)}), so the action did not run. Ask the operator to answer the prompt, then call again.`,
+      reason: `confirm prompt timed out or failed (${message}), so the action did not run. Ask the operator to answer the prompt, then call again.`,
       asked: true,
     };
   }
