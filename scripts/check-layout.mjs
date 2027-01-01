@@ -78,13 +78,17 @@ const TOL = 1;
 // A text link is as wide as its words, so its width floor is the WCAG 2.5.8 minimum.
 const LINK_MIN = 24;
 
+export const DEFAULT_MAX_WORKERS = 2;
+export const IDLE_TIMEOUT_MS = 2_000;
+const DIAG_TIMEOUT_MS = 2_000;
+
 export function parseArgs(argv) {
   const o = {
     base: null,
     json: null,
     allow: DEFAULT_ALLOW,
     pages: PAGES,
-    workers: Math.min(8, availableParallelism()),
+    workers: Math.min(DEFAULT_MAX_WORKERS, availableParallelism()),
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -98,6 +102,10 @@ export function parseArgs(argv) {
       console.error(`unknown argument: ${a}`);
       process.exit(2);
     }
+  }
+  if (!Number.isInteger(o.workers) || o.workers < 1) {
+    console.error(`invalid --workers value: ${o.workers}`);
+    process.exit(2);
   }
   if (!o.base) {
     console.error(
@@ -121,19 +129,92 @@ async function openNav(page) {
   );
 }
 
-async function openSearch(page) {
-  // Starlight renders the button disabled and enables it once its click handler is on.
-  await page.click("site-search button[data-open-modal]:enabled", STATE_WAIT);
-  // Pagefind loads its input after the page is idle, and each result on its own.
-  await page.fill("dialog[open] input", "agent", STATE_WAIT);
-  // Locator waits retry from the driver, so a loaded host that delays the page's own
-  // timers cannot hide a list that has already arrived.
-  const results = page.locator("dialog[open] .pagefind-ui__results");
-  await results.locator(".pagefind-ui__result-link").first().waitFor(STATE_WAIT);
-  await results
-    .locator(".pagefind-ui__loading")
-    .first()
-    .waitFor({ ...STATE_WAIT, state: "detached" });
+// Starlight's Search.astro schedules PagefindUI import and mount inside
+// requestIdleCallback(cb) without a timeout option. Under CI CPU contention,
+// Chromium can starve an untimed idle callback past STATE_WAIT. Bound only
+// untimed calls (matching docs-enhance.ts's 2 s ceiling) and preserve explicit
+// timeouts untouched.
+export function boundUntimedIdleCallback(timeoutMs) {
+  if (typeof window.requestIdleCallback !== "function") return;
+  const orig = window.requestIdleCallback;
+  window.requestIdleCallback = function requestIdleCallback(cb, options) {
+    const bounded =
+      options == null
+        ? { timeout: timeoutMs }
+        : typeof options === "object" && options.timeout == null
+          ? { ...options, timeout: timeoutMs }
+          : options;
+    return orig.call(window, cb, bounded);
+  };
+}
+
+async function searchDiagnostic(page, diag) {
+  let state = {};
+  let timer;
+  try {
+    const evalState = page.evaluate(() => ({
+      readyState: document.readyState,
+      dialogOpen: Boolean(document.querySelector("dialog[open]")),
+      inputCount: document.querySelectorAll("site-search input").length,
+    }));
+    // Prevent an unhandled rejection if the timeout wins before evaluate settles.
+    evalState.catch(() => {});
+    state = await Promise.race([
+      evalState,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("diagnostic timeout")), DIAG_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    // Preserve the original failure if the page cannot be evaluated.
+  } finally {
+    clearTimeout(timer);
+  }
+  const parts = [];
+  if (state.readyState) parts.push(`readyState=${state.readyState}`);
+  if (typeof state.dialogOpen === "boolean") parts.push(`dialogOpen=${state.dialogOpen}`);
+  if (typeof state.inputCount === "number") parts.push(`inputCount=${state.inputCount}`);
+  if (diag?.pageErrors?.length) parts.push(`pageErrors=[${diag.pageErrors.join("; ")}]`);
+  if (diag?.failedRequests?.length)
+    parts.push(`failedRequests=[${diag.failedRequests.join("; ")}]`);
+  return parts.join(" ");
+}
+
+export async function openSearch(page, diag) {
+  let stage = "enable";
+  try {
+    // Starlight enables the button synchronously before Pagefind mounts its input.
+    const openBtn = page.locator("site-search button[data-open-modal]:enabled");
+    await openBtn.waitFor(STATE_WAIT);
+    stage = "mount";
+    // Wait for Pagefind to mount inside the closed dialog before clicking so the
+    // modal's backdrop blur does not compete with initialization and openModal()
+    // focuses the mounted input cleanly.
+    await page.locator("site-search input").waitFor({ ...STATE_WAIT, state: "attached" });
+    stage = "click";
+    await openBtn.click(STATE_WAIT);
+    stage = "dialog";
+    const dialog = page.locator("dialog[open]");
+    await dialog.waitFor({ ...STATE_WAIT, state: "visible" });
+    stage = "fill";
+    await dialog.locator("input").fill("agent", STATE_WAIT);
+    stage = "results";
+    // Locator waits retry from the driver, so a loaded host that delays the page's own
+    // timers cannot hide a list that has already arrived.
+    const results = dialog.locator(".pagefind-ui__results");
+    await results.locator(".pagefind-ui__result-link").first().waitFor(STATE_WAIT);
+    stage = "loading";
+    await results
+      .locator(".pagefind-ui__loading")
+      .first()
+      .waitFor({ ...STATE_WAIT, state: "detached" });
+  } catch (e) {
+    const first = String(e?.message ?? e).split("\n")[0];
+    const info = await searchDiagnostic(page, diag);
+    throw new Error(info ? `[${stage}] ${first} (${info})` : `[${stage}] ${first}`, {
+      cause: e,
+    });
+  }
 }
 
 // ---- Runner ----------------------------------------------------------------
@@ -153,14 +234,14 @@ async function runJob(browser, base, path, kind) {
   const page = await ctx.newPage();
   const hits = [];
   const vps = touch ? TOUCH : DESKTOP;
-  const load = async () => {
-    await page.goto(base + path, { waitUntil: "load" });
-    await page.evaluate(() => document.fonts.ready);
+  const load = async (target = page) => {
+    await target.goto(base + path, { waitUntil: "load" });
+    await target.evaluate(() => document.fonts.ready);
   };
-  const measure = async (v, theme, variant, scenario) => {
-    await page.setViewportSize({ width: v.w, height: v.h });
-    await page.emulateMedia({ colorScheme: theme });
-    const res = await page.evaluate(audit, {
+  const measure = async (v, theme, variant, scenario, target = page) => {
+    await target.setViewportSize({ width: v.w, height: v.h });
+    await target.emulateMedia({ colorScheme: theme });
+    const res = await target.evaluate(audit, {
       theme,
       phone: Math.min(v.w, v.h) <= 430,
       scenario,
@@ -292,11 +373,46 @@ async function runJob(browser, base, path, kind) {
       if (!(await reach(v, "nav", () => openNav(page)))) continue;
       for (const t of THEMES) await measure(v, t, "base", "nav");
     }
-    for (const v of vps) {
-      await page.setViewportSize({ width: v.w, height: v.h });
-      await load();
-      if (!(await reach(v, "search", () => openSearch(page)))) continue;
-      for (const t of THEMES) await measure(v, t, "base", "search");
+    let searchPage = null;
+    try {
+      searchPage = await ctx.newPage();
+      await searchPage.addInitScript(boundUntimedIdleCallback, IDLE_TIMEOUT_MS);
+      const searchDiag = { pageErrors: [], failedRequests: [] };
+      const pushDiag = (list, entry) => {
+        if (list.length < 3)
+          list.push(
+            String(entry ?? "")
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 160),
+          );
+      };
+      let navSeq = 0;
+      const reqNav = new WeakMap();
+      searchPage.on("request", (req) => reqNav.set(req, navSeq));
+      searchPage.on("pageerror", (err) => pushDiag(searchDiag.pageErrors, err?.message ?? err));
+      searchPage.on("requestfailed", (req) => {
+        if (reqNav.get(req) !== navSeq) return;
+        pushDiag(
+          searchDiag.failedRequests,
+          `${req.method()} ${req.url()} (${req.failure()?.errorText ?? "failed"})`,
+        );
+      });
+      searchPage.on("response", (res) => {
+        if (res.status() >= 400 && reqNav.get(res.request()) === navSeq)
+          pushDiag(searchDiag.failedRequests, `${res.status()} ${res.url()}`);
+      });
+      for (const v of vps) {
+        await searchPage.setViewportSize({ width: v.w, height: v.h });
+        navSeq++;
+        searchDiag.pageErrors.length = 0;
+        searchDiag.failedRequests.length = 0;
+        await load(searchPage);
+        if (!(await reach(v, "search", () => openSearch(searchPage, searchDiag)))) continue;
+        for (const t of THEMES) await measure(v, t, "base", "search", searchPage);
+      }
+    } finally {
+      await searchPage?.close().catch(() => {});
     }
   }
 
