@@ -150,6 +150,10 @@ pin and exit 1. Audit the package, then accept the new contents:
 browxai plugin sync --accept-changed
 ```
 
+Accepted contents lose the registry integrity, and with it the `kalebtec` tier.
+Another `sync`, `upgrade` or `install` of the same contents does not restore it.
+To restore it, run `browxai plugin remove` and install the plugin again.
+
 A `file:` install is pinned again without the flag. The hash covers every file
 in the installed package. The plugin's own dependencies (`node_modules`) are not
 covered. A package with a link that leads out of it, or into `node_modules`,

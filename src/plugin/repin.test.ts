@@ -68,6 +68,26 @@ function installed(source: string): string {
   return contentSha256;
 }
 
+const INTEGRITY = "sha512-QUJDREVGR0g=";
+
+/** The package manager's lockfile, naming the registry tarball of 1.0.0. */
+function writeManagerLock(): void {
+  mkdirSync(join(root, "plugins"), { recursive: true });
+  writeFileSync(
+    join(root, "plugins", "package-lock.json"),
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        [`node_modules/${NAME}`]: {
+          version: "1.0.0",
+          resolved: `https://registry.npmjs.org/${NAME}/-/${NAME}-1.0.0.tgz`,
+          integrity: INTEGRITY,
+        },
+      },
+    }),
+  );
+}
+
 const pin = (): string | undefined =>
   (JSON.parse(readFileSync(join(root, "plugins-lock.json"), "utf8")) as LockFile).entries[NAME]
     ?.contentSha256;
@@ -121,8 +141,36 @@ describe("re-pinning a changed plugin", () => {
   });
 });
 
+describe("the integrity of a pin whose contents did not change", () => {
+  const entry = () =>
+    (JSON.parse(readFileSync(join(root, "plugins-lock.json"), "utf8")) as LockFile).entries[NAME];
+
+  it("is recorded at the first install and kept by a plain sync", async () => {
+    writePackage("1.0.0", "export function register(){}");
+    writeManagerLock();
+    expect(await runPlugin(["install", NAME])).toBe(0);
+    expect(entry()?.integrity).toBe(INTEGRITY);
+    expect(await runPlugin(["sync"])).toBe(0);
+    expect(entry()?.integrity).toBe(INTEGRITY);
+  });
+
+  it.each([["sync"], ["upgrade"], ["install", NAME], ["install", `${NAME}@1.0.0`]])(
+    "stays absent after --accept-changed, then %s %s",
+    async (...args) => {
+      writePackage("1.0.0", "export function register(){}");
+      writeManagerLock();
+      expect(await runPlugin(["install", NAME])).toBe(0);
+      const changed = writePackage("1.0.0", "export function register(){ /* audited */ }");
+      expect(await runPlugin(["sync", "--accept-changed"])).toBe(0);
+      expect(entry()?.integrity).toBeUndefined();
+      expect(await runPlugin(args.filter((a) => a !== undefined))).toBe(0);
+      expect(entry()?.contentSha256).toBe(changed);
+      expect(entry()?.integrity).toBeUndefined();
+    },
+  );
+});
+
 describe("a pin in the older format", () => {
-  const INTEGRITY = "sha512-QUJDREVGR0g=";
   const entry = () =>
     (JSON.parse(readFileSync(join(root, "plugins-lock.json"), "utf8")) as LockFile).entries[NAME];
 
@@ -150,6 +198,7 @@ describe("a pin in the older format", () => {
     "sync rewrites it without the flag and keeps the integrity (%s)",
     async (integrity) => {
       installedBefore(integrity);
+      writeManagerLock();
       expect(await runPlugin(["sync"])).toBe(0);
       expect(entry()?.contentSha256).toBe(sha256OfPackage(pkgRoot));
       expect(entry()?.pinVersion).toBe(PIN_VERSION);
@@ -157,12 +206,17 @@ describe("a pin in the older format", () => {
     },
   );
 
-  it("install from another spec of the same version records the new source", async () => {
-    installedBefore(INTEGRITY);
-    expect(await runPlugin(["install", `${NAME}@1.0.0`])).toBe(0);
-    expect(entry()?.source).toBe(`${NAME}@1.0.0`);
-    expect(entry()?.pinVersion).toBe(PIN_VERSION);
-  });
+  it.each([[INTEGRITY], [undefined]])(
+    "install from another spec records the new source and keeps the integrity (%s)",
+    async (integrity) => {
+      installedBefore(integrity);
+      writeManagerLock();
+      expect(await runPlugin(["install", `${NAME}@1.0.0`])).toBe(0);
+      expect(entry()?.source).toBe(`${NAME}@1.0.0`);
+      expect(entry()?.pinVersion).toBe(PIN_VERSION);
+      expect(entry()?.integrity).toBe(integrity);
+    },
+  );
 
   it("sync keeps it and exits 1 when the files changed", async () => {
     installedBefore(INTEGRITY);

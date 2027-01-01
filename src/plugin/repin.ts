@@ -84,20 +84,21 @@ export function repin(
   if (!entry) return { entry: null, held: false };
   const prev = Object.hasOwn(lock.entries, name) ? lock.entries[name] : undefined;
   const renewed = prev && checkPin(prev, join(paths.nodeModulesDir, name)).renewed;
-  if (prev && renewed !== undefined) {
-    // Same contents under the older algorithm. For the same source only the hash is
-    // replaced, so the recorded integrity, or its absence, carries over.
-    const next =
-      prev.source === entry.source
-        ? { ...prev, contentSha256: renewed, pinVersion: PIN_VERSION }
-        : entry;
+  if (prev && (renewed !== undefined || prev.contentSha256 === entry.contentSha256)) {
+    // The same contents, and so the same version. The package manager's lockfile still
+    // names the registry tarball after an edit the operator accepted, so the integrity,
+    // or its absence, comes from the entry and never from that lockfile.
+    const { integrity: _fromManager, ...rest } = entry;
+    const next: LockEntry = prev.integrity ? { ...rest, integrity: prev.integrity } : rest;
     lock.entries[name] = next;
-    process.stderr.write(
-      `browxai plugin: ${name} matches its older pin, which was rewritten in the current format\n`,
-    );
+    if (renewed !== undefined) {
+      process.stderr.write(
+        `browxai plugin: ${name} matches its older pin, which was rewritten in the current format\n`,
+      );
+    }
     return { entry: next, held: false };
   }
-  if (prev && prev.contentSha256 !== entry.contentSha256) {
+  if (prev) {
     const hashes =
       `  pinned:  ${prev.version} ${prev.contentSha256}\n` +
       `  on disk: ${entry.version} ${entry.contentSha256}\n`;
