@@ -349,12 +349,8 @@ export function registerStorageStateCookiesTools(
         if (scopeRef) return scopeRef;
         const sg = subInterfaceGate("cookies_delete", "storage", e);
         if (sg) return sg;
-        const effectiveDomain =
-          e.mode === "attached" && domain === undefined && url !== undefined
-            ? new URL(url).hostname
-            : domain;
         const r = await withDeadline(
-          storageFor(e).cookiesDelete({ name, url, domain: effectiveDomain, path }),
+          storageFor(e).cookiesDelete({ name, url, domain, path }),
           cfgActionTimeout(),
           "cookies_delete",
         );
