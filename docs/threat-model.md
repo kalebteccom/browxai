@@ -1527,7 +1527,8 @@ and what the operator is told. They do not contain a plugin that runs.
   back. An integrity is recorded only when the copy the package manager installed was
   not on disk before that run or changed during it, so a deleted lock or a version
   edited by hand does not bring it back either. pnpm runs with
-  `modules-cache-max-age=0`, so removing a plugin also deletes its copy in `.pnpm`. browxai 0.37.0 and older kept the integrity of contents accepted with
+  `modules-cache-max-age=0`, so removing a plugin also deletes its copy in `.pnpm`
+  unless another installed package depends on it. browxai 0.37.0 and older kept the integrity of contents accepted with
   `--accept-changed`. Their lock does not say which those were, so such a plugin
   keeps its `kalebtec` tier after an upgrade until it is removed and installed
   again. A lock file that exists and cannot be read as version 1 stops every plugin
