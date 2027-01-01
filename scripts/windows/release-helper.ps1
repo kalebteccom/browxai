@@ -342,7 +342,7 @@ function Assert-NoWeakOrSecretArgs([string[]]$ArgList, [string]$Label, [bool]$Fo
         Fail "$Label must not override enforced signtool cert-selection or timestamp flags ('$arg')."
       }
     } else {
-      if ($arg -match '(?i)^(?:/|--?)(?:fd|td|h|[^:=\s]*(?:digest|hash|alg)[^:=\s]*)[:=](.+)$') {
+      if ($arg -match '(?i)^(?:/|--?)(?:fd|td|h|[^:=\s]*(?:digest|hash|alg)[^:=\s]*)[:=](.*)$') {
         $algValue = $Matches[1].Trim()
         if ($algValue -notmatch '(?i)^sha-?(?:256|384|512)$') {
           Fail "$Label specifies a weak or unsupported hash algorithm ('$arg'; SHA-256/384/512 required)."
@@ -776,8 +776,15 @@ try {
 
   # 6. Write sidecar SHA-256 digest file outside repo tree
   Assert-RegularFileTargetIfExists -TargetPath $signedShaPath -Label "SHA-256 sidecar"
+  $shaBytes = [System.Text.UTF8Encoding]::new($false).GetBytes("$signedSha  $SignedAssetName`n")
+  $shaStream = [System.IO.File]::Open($signedShaPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
   $sidecarWritten = $true
-  [System.IO.File]::WriteAllText($signedShaPath, "$signedSha  $SignedAssetName`n", [System.Text.UTF8Encoding]::new($false))
+  try {
+    $shaStream.Write($shaBytes, 0, $shaBytes.Length)
+    $shaStream.Flush()
+  } finally {
+    $shaStream.Dispose()
+  }
   $verified = $true
 
   Write-Host "release-helper: verified signed binary"
