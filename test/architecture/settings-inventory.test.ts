@@ -112,6 +112,11 @@ const HELPER_RELEASE_TPM_GUARD_SCRIPTS = new Set([
   "scripts/render-helper-pins-format.mjs",
 ]);
 
+// Release script that invokes `pnpm test:keystone` with the test-only control
+// `BROWX_REQUIRE_BROWSER=1`. Still scanned for all other `BROWX_*` tokens and
+// dynamic env construction.
+const RELEASE_KEYSTONE_ENV_SCRIPTS = new Set(["scripts/release.sh"]);
+
 function nonTestSourceFiles(roots: readonly string[]): string[] {
   const out: string[] = [];
   for (const r of roots) {
@@ -224,6 +229,9 @@ describe("settings registry inventory", () => {
       const text = readFileSync(full, "utf8").replace(WILDCARD_ENV_RE, "");
       for (const m of text.matchAll(/BROWX_[A-Z0-9_]+/g)) {
         if (m[0] === "BROWX_REQUIRE_LIVE_TPM" && HELPER_RELEASE_TPM_GUARD_SCRIPTS.has(relPath)) {
+          continue;
+        }
+        if (m[0] === "BROWX_REQUIRE_BROWSER" && RELEASE_KEYSTONE_ENV_SCRIPTS.has(relPath)) {
           continue;
         }
         found.add(m[0]);

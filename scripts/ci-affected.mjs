@@ -49,6 +49,7 @@ export const VALID_BUCKETS = Object.freeze([
 ]);
 
 const GIT_TIMEOUT_MS = 15_000;
+const GIT_FETCH_TIMEOUT_MS = 60_000;
 const BASE_REF = "origin/main";
 const MAIN_REFSPEC = "+refs/heads/main:refs/remotes/origin/main";
 
@@ -322,13 +323,13 @@ export function classifyFiles(rawFiles) {
   };
 }
 
-function defaultRunGit(args, cwd) {
+function defaultRunGit(args, cwd, timeoutMs = GIT_TIMEOUT_MS) {
   try {
     const stdout = execFileSync("git", args, {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: GIT_TIMEOUT_MS,
+      timeout: timeoutMs,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     });
     return { ok: true, stdout };
@@ -342,20 +343,40 @@ function defaultRunGit(args, cwd) {
 
 /**
  * Resolve changed files against `origin/main...HEAD`, fetching or deepening a
- * shallow clone when needed. Returns `{ ok: false, reason }` on any git failure
- * so callers fail open.
+ * shallow clone when needed. In CI partial clones (e.g. Woodpecker's
+ * `--filter=tree:0`), clears `remote.origin.partialclonefilter` before fetching
+ * so deepened commits include trees and blobs for downstream `git clone file://`
+ * consumers such as TruffleHog. Returns `{ ok: false, reason }` on any git
+ * failure so callers fail open.
  */
 export function changedFilesFromGit(opts = {}) {
   const cwd = opts.cwd ?? process.cwd();
   const runGit = opts.runGit ?? defaultRunGit;
+  const runFetch =
+    runGit === defaultRunGit
+      ? (args) => defaultRunGit(args, cwd, GIT_FETCH_TIMEOUT_MS)
+      : (args) => runGit(args, cwd);
   const baseRef = opts.baseRef ?? BASE_REF;
+  const disablePartialCloneFilter = Boolean(
+    opts.disablePartialCloneFilter ?? (process.env.CI || process.env.WOODPECKER),
+  );
+  let partialFilterCleared = false;
+  const clearPartialCloneFilter = () => {
+    if (!disablePartialCloneFilter || partialFilterCleared) return;
+    partialFilterCleared = true;
+    const filter = runGit(["config", "--get", "remote.origin.partialclonefilter"], cwd);
+    if (filter.ok && filter.stdout.trim()) {
+      runGit(["config", "--unset-all", "remote.origin.partialclonefilter"], cwd);
+    }
+  };
 
   let baseCheck = runGit(["rev-parse", "--verify", "--quiet", baseRef], cwd);
   if (!baseCheck.ok) {
+    clearPartialCloneFilter();
     // Shallow Woodpecker clones often omit origin/main; fetch it with bounded depth.
-    const fetched = runGit(["fetch", "--no-tags", "--depth=50", "origin", MAIN_REFSPEC], cwd);
+    const fetched = runFetch(["fetch", "--no-tags", "--depth=50", "origin", MAIN_REFSPEC]);
     if (!fetched.ok) {
-      runGit(["fetch", "--no-tags", "origin", MAIN_REFSPEC], cwd);
+      runFetch(["fetch", "--no-tags", "origin", MAIN_REFSPEC]);
     }
     baseCheck = runGit(["rev-parse", "--verify", "--quiet", baseRef], cwd);
     if (!baseCheck.ok) {
@@ -365,14 +386,15 @@ export function changedFilesFromGit(opts = {}) {
 
   let mergeBase = runGit(["merge-base", baseRef, "HEAD"], cwd);
   if (!mergeBase.ok) {
+    clearPartialCloneFilter();
     // Deepen shallow histories to find the fork point.
-    runGit(["fetch", "--no-tags", "--deepen=200", "origin"], cwd);
-    runGit(["fetch", "--no-tags", "--deepen=200", "origin", MAIN_REFSPEC], cwd);
+    runFetch(["fetch", "--no-tags", "--deepen=200", "origin"]);
+    runFetch(["fetch", "--no-tags", "--deepen=200", "origin", MAIN_REFSPEC]);
     mergeBase = runGit(["merge-base", baseRef, "HEAD"], cwd);
     if (!mergeBase.ok) {
       const shallow = runGit(["rev-parse", "--is-shallow-repository"], cwd);
       if (shallow.ok && shallow.stdout.trim() === "true") {
-        runGit(["fetch", "--no-tags", "--unshallow", "origin"], cwd);
+        runFetch(["fetch", "--no-tags", "--unshallow", "origin"]);
         mergeBase = runGit(["merge-base", baseRef, "HEAD"], cwd);
       }
     }

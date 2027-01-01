@@ -140,6 +140,11 @@ describe("zero signing secrets, certificates, or Partner Center credentials", ()
         ) {
           continue;
         }
+        // Off-CI operator-workstation Authenticode signing script (RFC 0027 Slice HS1);
+        // never invoked in CI, still scanned for all secret/PFX/Partner Center patterns.
+        if (relPath === "scripts/windows/release-helper.ps1" && label === "signtool invocation") {
+          continue;
+        }
         expect(text, `${label} found in ${relPath}`).not.toMatch(re);
       }
     }

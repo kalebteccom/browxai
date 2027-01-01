@@ -511,6 +511,56 @@ describe("changedFilesFromGit and fail-open behavior", () => {
     expect(res.code).toBe(true);
     expect(res.websiteLayout).toBe(true);
   });
+
+  it("clears remote.origin.partialclonefilter before fetching so downstream file:// clones succeed", () => {
+    const originDir = mkdtempSync(join(tmpdir(), "browxai-ci-partial-origin-"));
+    const workDir = mkdtempSync(join(tmpdir(), "browxai-ci-partial-work-"));
+    const cloneDir = mkdtempSync(join(tmpdir(), "browxai-ci-partial-clone-"));
+    tempDirs.push(originDir, workDir, cloneDir);
+    const run = (cwd, ...args) =>
+      execFileSync("git", args, {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.invalid",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.invalid",
+        },
+      });
+    run(originDir, "init", "-b", "main");
+    run(originDir, "config", "uploadpack.allowfilter", "true");
+    run(originDir, "config", "uploadpack.allowanysha1inwant", "true");
+    mkdirSync(join(originDir, "a/b"), { recursive: true });
+    writeFileSync(join(originDir, "a/b/base.txt"), "base\n");
+    run(originDir, "add", ".");
+    run(originDir, "commit", "-m", "base");
+    run(originDir, "checkout", "-b", "feat");
+    writeFileSync(join(originDir, "a/b/feat1.txt"), "feat1\n");
+    run(originDir, "add", ".");
+    run(originDir, "commit", "-m", "feat1");
+    writeFileSync(join(originDir, "a/b/feat2.txt"), "feat2\n");
+    run(originDir, "add", ".");
+    run(originDir, "commit", "-m", "feat2");
+    const featHead = run(originDir, "rev-parse", "HEAD").trim();
+    run(originDir, "checkout", "main");
+
+    run(workDir, "init", "-b", "feat");
+    run(workDir, "remote", "add", "origin", `file://${originDir}`);
+    run(workDir, "fetch", "--no-tags", "--depth=1", "--filter=tree:0", "origin", `+${featHead}:`);
+    run(workDir, "reset", "--hard", featHead);
+
+    const res = changedFilesFromGit({ cwd: workDir, disablePartialCloneFilter: true });
+    expect(res.ok).toBe(true);
+    expect(res.files).toEqual(["a/b/feat1.txt", "a/b/feat2.txt"]);
+
+    rmSync(cloneDir, { recursive: true, force: true });
+    execFileSync("git", ["clone", "--no-local", `file://${workDir}`, cloneDir], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  });
 });
 
 describe("runCli", () => {

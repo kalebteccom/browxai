@@ -55,9 +55,9 @@ describe("release workflow keystone gate", () => {
     expect(build).toContain('all_shards+=("${shard}")');
     expect(build).not.toContain("all_shards=(1 2 3 4)");
     expect(build).toContain("MAX_PARALLEL=2");
-    expect(build).toContain('TMPDIR="${log_dir}/tmp-${shard}" BROWX_REQUIRE_BROWSER=1 \\');
+    expect(build).toContain('TMPDIR="${log_dir}/tmp-${shard}" \\');
     expect(build).toContain(
-      'pnpm test:keystone "${files[@]}" > "${log_dir}/shard-${shard}.log" 2>&1 || rc=$?',
+      'BROWX_REQUIRE_BROWSER=1 pnpm test:keystone "${files[@]}" > "${log_dir}/shard-${shard}.log" 2>&1 || rc=$?',
     );
     expect(build).toContain('if [ "${rc}" != "0" ]; then');
     expect(build).toContain('failed="${failed} ${shard}"');
@@ -108,7 +108,7 @@ describe("release workflow dist handover", () => {
       const check = text.indexOf(
         "EXPECTED_MANIFEST: ${{ needs.reproducibility.outputs.dist-manifest-sha256 }}",
       );
-      const symlinkCheck = text.indexOf('find . -type l -print -quit');
+      const symlinkCheck = text.indexOf("find . -type l -print -quit");
       const copy = text.indexOf('cp -R . "${GITHUB_WORKSPACE}/"');
       expect(text, name).toContain("path: ${{ runner.temp }}/release-dist");
       expect(text, name).not.toMatch(/^ +path: \.\/$/m);

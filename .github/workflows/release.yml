@@ -158,8 +158,8 @@ jobs:
             mapfile -t files < "${log_dir}/shard-${shard}.list"
             mkdir -p "${log_dir}/tmp-${shard}"
             local rc=0
-            TMPDIR="${log_dir}/tmp-${shard}" BROWX_REQUIRE_BROWSER=1 \
-              pnpm test:keystone "${files[@]}" > "${log_dir}/shard-${shard}.log" 2>&1 || rc=$?
+            TMPDIR="${log_dir}/tmp-${shard}" \
+              BROWX_REQUIRE_BROWSER=1 pnpm test:keystone "${files[@]}" > "${log_dir}/shard-${shard}.log" 2>&1 || rc=$?
             printf '%s\n' "${rc}" > "${log_dir}/shard-${shard}.rc"
           }
           for shard in "${all_shards[@]}"; do

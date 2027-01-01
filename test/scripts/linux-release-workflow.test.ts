@@ -83,7 +83,9 @@ describe("release.yml Linux jobs", () => {
       "manifest-sha256: ${{ steps.manifest.outputs.sha256 }}",
     );
     expect(job("attest-linux-release")).toContain("name: linux-attested");
-    expect(job("attest-linux-release")).toContain('if [ "$(ls -1A | LC_ALL=C sort)" != "${expected}" ]; then');
+    expect(job("attest-linux-release")).toContain(
+      'if [ "$(ls -1A | LC_ALL=C sort)" != "${expected}" ]; then',
+    );
     expect(job("attest-linux-release")).toContain("ls -1A >&2");
     expect(job("attest-linux-release")).not.toMatch(/ls -1(?!A)/);
     expect(job("attest-linux-release")).toContain('grep -qxF "DEFAULT_VERSION=\\"${v}\\""');
