@@ -64,6 +64,8 @@ export class SecretRegistry {
   /** Every form a registered value is masked in, longest first. Built on the
    *  first mask after a registration, so the scan never re-encodes values. */
   private formsCache: MaskForm[] | null = null;
+  /** The registered values that read as a number. Built like `formsCache`. */
+  private numbersCache: NumericValue[] | null = null;
   private warnedOnce = false;
   private cap: number;
 
@@ -102,6 +104,7 @@ export class SecretRegistry {
     }
     this.byName.set(entry.name, { ...entry });
     this.formsCache = null;
+    this.numbersCache = null;
     if (origins) this.originsByName.set(entry.name, origins);
     else this.originsByName.delete(entry.name);
     if (!this.warnedOnce) {
@@ -267,7 +270,8 @@ export class SecretRegistry {
       needsParse ||
       this.maskForms().some(
         (f) => text.includes(f.form) || (f.inJson !== undefined && text.includes(f.inJson)),
-      );
+      ) ||
+      this.numericValues().some((n) => n.spellings.some((s) => text.includes(s)));
     if (!hit) return text;
     let parsed: unknown;
     try {
@@ -304,13 +308,27 @@ export class SecretRegistry {
    *  point or a sign in it. This is the last pass before the result leaves, so
    *  it has no `DIGIT_VALUE_MIN_LENGTH`: an ordinary count that equals a short
    *  value is masked too. The number is compared as JavaScript prints it and as
-   *  the document wrote it, which differ for `1.50` and past 2^53. */
+   *  the document wrote it, which differ for `1.50` and past 2^53.
+   *
+   *  A page or a parser can also turn the value into a number before it gets
+   *  here, and `012345`, `1.50` and `1,234.56` then read 12345, 1.5 and 1234.56.
+   *  So a number equal to a registered value read as a number is masked too. */
   private maskJsonNumber(v: number, source?: string): unknown {
     const digits = String(v);
     const hit = this.maskForms().find(
       (f) => digits.includes(f.form) || (source !== undefined && source.includes(f.form)),
     );
-    return hit ? `<${hit.name}>` : v;
+    const name = hit?.name ?? this.numericValues().find((n) => n.number === v)?.name;
+    return name === undefined ? v : `<${name}>`;
+  }
+
+  /** Every registered value that reads as a number. */
+  private numericValues(): NumericValue[] {
+    this.numbersCache ??= [...this.byName.values()].flatMap(({ name, value }) => {
+      const read = readAsNumber(value);
+      return read ? [{ name, ...read }] : [];
+    });
+    return this.numbersCache;
   }
 
   /** Convenience: mask the string fields of an object/array, at any depth.
@@ -529,6 +547,32 @@ const DIGIT_VALUE_MIN_LENGTH = 6;
 /** Above this length, only the raw literal form is registered so a huge secret
  *  cannot trigger 25x multi-MB memory amplification during form expansion. */
 const MAX_ENCODED_EXPAND_LEN = 64 * 1024;
+
+/** A registered value read as a number. */
+interface NumericValue {
+  name: string;
+  number: number;
+  /** How a JSON document can write `number` without an exponent. */
+  spellings: string[];
+}
+
+/** A decimal number as a person types one: a sign, commas between digits, a
+ *  fraction, an exponent. */
+const TYPED_NUMBER = /^[+-]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+
+/** No number worth reading is longer, and a registered value can be megabytes. */
+const MAX_NUMBER_CHARS = 400;
+
+/** `value` as `Number()` reads it once its grouping commas are gone, or undefined
+ *  when it is not a finite decimal number. */
+function readAsNumber(value: string): Omit<NumericValue, "name"> | undefined {
+  if (value.length > MAX_NUMBER_CHARS) return undefined;
+  const plain = value.trim();
+  if (!TYPED_NUMBER.test(plain)) return undefined;
+  const digits = plain.replaceAll(",", "");
+  const number = Number(digits);
+  return Number.isFinite(number) ? { number, spellings: [String(number), digits] } : undefined;
+}
 
 /** One string the mask replaces with `<name>`. */
 interface MaskForm {

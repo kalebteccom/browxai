@@ -546,6 +546,36 @@ describe("SecretRegistry.applyMaskDeep — recursive object/array masking", () =
     expect(r.applyMaskInResultText(masked)).toBe(masked);
   });
 
+  it.each([
+    ["012345", "12345"],
+    ["1.50", "1.5"],
+    ["1,234.56", "1234.56"],
+    ["+34600111222", "34600111222"],
+    ["12345678901234567890", "12345678901234567000"],
+    ["1,000,000,000,000,000,000,000", "1e+21"],
+    ["1,000,000,000,000,000,000,000", "1000000000000000000000"],
+  ])("masks %s where a result holds it as the number %s", (value, number) => {
+    const r = new SecretRegistry();
+    r.register({ name: "NUM", value });
+    expect(JSON.parse(r.applyMaskInResultText(`{"n":${number},"other":7}`))).toEqual({
+      n: "<NUM>",
+      other: 7,
+    });
+  });
+
+  it("matches a value read as a number only as the whole number", () => {
+    const r = new SecretRegistry();
+    r.register({ name: "PRICE", value: "1.50" });
+    r.register({ name: "CODE", value: "0x1F" });
+    const text = '{"a":21.5,"b":1.52,"c":31}';
+    expect(JSON.parse(r.applyMaskInResultText(text))).toEqual({ a: 21.5, b: 1.52, c: 31 });
+    r.register({ name: "PRICE", value: "2.50" });
+    expect(JSON.parse(r.applyMaskInResultText('{"a":1.5,"b":2.5}'))).toEqual({
+      a: 1.5,
+      b: "<PRICE>",
+    });
+  });
+
   it("masks a JSON number by the digits the document wrote", () => {
     const r = new SecretRegistry();
     r.register({ name: "PRICE", value: "1.50" });

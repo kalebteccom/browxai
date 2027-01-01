@@ -2991,7 +2991,9 @@ that JSON encoding changed is caught and the document stays valid. Such a
 number is replaced as a whole by the string `"<NAME>"`, so its type changes
 from number to string; other numbers stay numbers. This applies to a value of
 any length, with a decimal point or a sign in it too, so a short registered
-value such as `200` also masks an ordinary count that contains it. A result with no
+value such as `200` also masks an ordinary count that contains it. A number
+equal to a registered value read as a number is masked as well: `12345` for
+`012345`, `1.5` for `1.50`, `1234.56` for `1,234.56`. A result with no
 registered value in it is returned untouched without being parsed, so
 already-masked sinks cost one substring scan. Image items are not touched.
 This pass covers every session's registered values, and it runs only when
