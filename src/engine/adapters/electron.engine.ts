@@ -23,9 +23,10 @@
 //
 // ATTACH IS SHARED. `makeAdapter`'s byob branch calls the SAME
 // `attachByobDesktop` the chromium engine calls; the engine the session ends up
-// on is whatever `profileAttachedBrowser` read off the protocol. So selecting
-// `browserType: "electron"` is a hint about the default session MODE, never a
-// claim the attach lane trusts over `Browser.getVersion`.
+// on is whatever `profileAttachedBrowser` read off the protocol. Selecting
+// `browserType: "electron"` sets the default session MODE. It changes the engine
+// of an endpoint that reads as Chromium only when the operator set
+// `BROWX_ATTACH_CLAIM_EXISTING` (`resolveAttachProfile`).
 
 import type { BrowserSession, SessionOptions } from "../../session/types.js";
 import { registerEngine } from "../registry.js";

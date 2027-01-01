@@ -319,9 +319,12 @@ export function engineStartTimeoutMs(kind: EngineKind): number | undefined {
   return REGISTRY.get(kind)?.startTimeoutMs;
 }
 
-/** Whether an explicit `opts.browserType` overrides a chromium UA fallback
- *  when profiling an attached CDP endpoint (e.g., an Electron app whose custom
- *  `app.userAgentFallback` erases the `Electron/<ver>` marker). */
+/** Whether the declared engine differs from a Chromium answer in the one way the
+ *  attach lane can act on: an Electron app whose custom `app.userAgentFallback`
+ *  erases the `Electron/<ver>` marker reads as Chromium. A real Chrome gives the
+ *  same answer, and `declared` can come from a tool call, so a true result is a
+ *  question for the operator's setting. `resolveAttachProfile` in
+ *  `session/byob-attach.ts` applies it, with `attachClaimExisting()`. */
 export function declaredBrowserOverridesProfile(
   declared: EngineKind | undefined,
   detected: "chromium" | "electron",

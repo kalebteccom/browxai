@@ -36,6 +36,7 @@ import { declaredBrowserOverridesProfile } from "../engine/registry.js";
 import { acquireConnection, browserTargetSource } from "./attach-endpoint.js";
 import {
   acquireTarget,
+  attachClaimExisting,
   attachLeases,
   attachTargetGone,
   releaseTarget,
@@ -250,6 +251,28 @@ function declaredElectronProfile(): AttachedBrowserProfile {
   };
 }
 
+/** The profile an attach runs with: what the protocol reported, except for an
+ *  endpoint that reads as Chromium while the session asked for `electron`.
+ *
+ *  The declared electron profile has no way to create a tab, so the pool binds
+ *  the session to one that is already open. `engine` is an `open_session`
+ *  argument and the endpoint may be the operator's Chrome, so that profile is
+ *  used only with the operator's `BROWX_ATTACH_CLAIM_EXISTING`. Without it the
+ *  session keeps the detected profile and opens its own tab. */
+export function resolveAttachProfile(
+  declared: SessionOptions["browserType"],
+  detected: AttachedBrowserProfile,
+): AttachedBrowserProfile {
+  if (!declaredBrowserOverridesProfile(declared, detected.engine)) return detected;
+  if (attachClaimExisting()) return declaredElectronProfile();
+  log.warn(
+    `session.byob: an electron session was requested, but the endpoint reports ${detected.engine}, so ` +
+      `the session attaches as ${detected.engine} and opens its own tab. For an Electron app that ` +
+      "replaced its user agent, set BROWX_ATTACH_CLAIM_EXISTING=1 in the server's environment.",
+  );
+  return detected;
+}
+
 /** Build the not-owned (BYOB) `BrowserSession` both attach lanes return. The
  *  android lane and the chromium lane leased their target differently (adb
  *  forward versus a loopback CDP endpoint), but the session object they hand back
@@ -410,8 +433,9 @@ export function assertByobAttach(opts: SessionOptions & { attachCdp?: string }):
  *
  *  ONE lane, two engines. The chromium and electron engine modules both route
  *  their `makeAdapter` byob branch here, and the session's engine is whatever
- *  `profileAttachedBrowser` read off `Browser.getVersion` — the declared
- *  `browserType` is a default, the protocol is the authority. So an operator who
+ *  `profileAttachedBrowser` read off `Browser.getVersion`. The declared
+ *  `browserType` changes that answer in one case only, and only when the operator
+ *  allowed claiming open tabs (`resolveAttachProfile`). So an operator who
  *  points `BROWX_ATTACH_CDP` at their Slack gets an electron session with
  *  electron's refusals whether or not they said so, and one who points it at
  *  Chrome gets the byte-identical chromium path they had before: the profile is
@@ -435,10 +459,10 @@ export async function attachByobDesktop(
   let cdp: CDPSession;
   let profile: AttachedBrowserProfile;
   try {
-    profile = await profileAttachedBrowser(connection.browser);
-    if (declaredBrowserOverridesProfile(opts.browserType, profile.engine)) {
-      profile = declaredElectronProfile();
-    }
+    profile = resolveAttachProfile(
+      opts.browserType,
+      await profileAttachedBrowser(connection.browser),
+    );
     log.warn(profile.warning);
     log.info("session.byob: attaching", { endpoint: redactUrlForLog(endpoint), ...profile.detail });
     const source = browserTargetSource(connection.browser, {

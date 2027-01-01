@@ -19,12 +19,9 @@
 // THE LIMIT, written down. An app that overrides its default user agent
 // (`app.userAgentFallback = …`) erases the marker, and this returns `chromium`
 // for it. That is the safe direction to be wrong in: the operator gets today's
-// behaviour. The attach pool still refuses structurally when
-// `Target.createTarget` turns out to be unavailable; forcing the engine on a
-// custom-UA app via `open_session` requires `byob-attach` support (it currently
-// trusts `profileAttachedBrowser` over the caller's hint). Probing by CALLING
-// `Target.createTarget`
-// would be the stronger oracle and is rejected on purpose: on real Chrome it
+// behaviour. Naming `engine: "electron"` for such an app takes effect only with
+// the operator's `BROWX_ATTACH_CLAIM_EXISTING=1` (`resolveAttachProfile` in
+// `session/byob-attach.ts`). Probing by CALLING `Target.createTarget` would be the stronger oracle and is rejected on purpose: on real Chrome it
 // succeeds, and succeeding means opening an unwanted tab in the operator's
 // browser to learn something.
 
