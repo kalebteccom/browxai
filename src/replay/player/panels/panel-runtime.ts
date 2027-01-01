@@ -86,12 +86,12 @@ export function panelRuntime(config: PanelRuntimeConfig): void {
     if (proto === null) return;
     const found = Object.getOwnPropertyDescriptor(proto, key);
     if (found === undefined || found.set === undefined) return;
+    const getter = read(found, "get");
     Object.defineProperty(proto, key, {
       configurable: false,
       enumerable: found.enumerable === true,
       // The getter is kept as the browser defined it and is called on its own object.
-      // eslint-disable-next-line @typescript-eslint/unbound-method
-      get: found.get,
+      ...(typeof getter === "function" ? { get: getter as () => unknown } : {}),
       set: unavailable(`setting ${key}`),
     });
   };
@@ -199,14 +199,14 @@ export function panelRuntime(config: PanelRuntimeConfig): void {
       templateProto === null
         ? undefined
         : Object.getOwnPropertyDescriptor(templateProto, "content");
-    if (templateProto !== null && content?.get !== undefined) {
-      // eslint-disable-next-line @typescript-eslint/unbound-method
-      const getContent = content.get;
+    const rawGetContent = content === undefined ? undefined : read(content, "get");
+    if (templateProto !== null && content !== undefined && typeof rawGetContent === "function") {
+      const getContent = rawGetContent as (this: unknown) => unknown;
       Object.defineProperty(templateProto, "content", {
         configurable: false,
         enumerable: content.enumerable === true,
         get(this: unknown): unknown {
-          const fragment = getContent.call(this) as unknown;
+          const fragment = getContent.call(this);
           for (const el of elementsIn(fragment)) if (isUnwanted(el)) el.remove();
           return fragment;
         },

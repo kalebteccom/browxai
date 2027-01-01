@@ -107,31 +107,35 @@ export class PlaywrightNetworkTap {
     this.log = new WindowLog(secrets, isOffAllowlist);
   }
 
-  // eslint-disable-next-line @typescript-eslint/require-await
-  async open(): Promise<void> {
-    this.log = new WindowLog(this.secrets, this.isOffAllowlist);
+  open(): Promise<void> {
+    try {
+      this.log = new WindowLog(this.secrets, this.isOffAllowlist);
 
-    const onRequest = (req: Request) => {
-      this.log.request(req, {
-        method: req.method(),
-        url: req.url(),
-        type: cdpTypeFromPlaywright(req.resourceType()),
-      });
-    };
-    const onResponse = (res: Response) => {
-      const detail = this.log.responded(res.request(), res.status());
-      if (detail) this.log.probe(detail, probeMutationPlaywright(res, detail));
-    };
-    const onFailed = (req: Request) => this.log.failed(req);
+      const onRequest = (req: Request) => {
+        this.log.request(req, {
+          method: req.method(),
+          url: req.url(),
+          type: cdpTypeFromPlaywright(req.resourceType()),
+        });
+      };
+      const onResponse = (res: Response) => {
+        const detail = this.log.responded(res.request(), res.status());
+        if (detail) this.log.probe(detail, probeMutationPlaywright(res, detail));
+      };
+      const onFailed = (req: Request) => this.log.failed(req);
 
-    this.context.on("request", onRequest);
-    this.context.on("response", onResponse);
-    this.context.on("requestfailed", onFailed);
-    this.listeners = [
-      () => this.context.off("request", onRequest),
-      () => this.context.off("response", onResponse),
-      () => this.context.off("requestfailed", onFailed),
-    ];
+      this.context.on("request", onRequest);
+      this.context.on("response", onResponse);
+      this.context.on("requestfailed", onFailed);
+      this.listeners = [
+        () => this.context.off("request", onRequest),
+        () => this.context.off("response", onResponse),
+        () => this.context.off("requestfailed", onFailed),
+      ];
+      return Promise.resolve();
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
   }
 
   async close(): Promise<WindowNetwork> {
@@ -170,55 +174,59 @@ export class PlaywrightNetworkBuffer {
     this.secrets = secrets;
   }
 
-  // eslint-disable-next-line @typescript-eslint/require-await
-  async attach(): Promise<void> {
-    if (this.enabled) return;
-    this.enabled = true;
-    this.context.on("request", (req: Request) => {
-      this.ids.set(req, nextPwRequestId());
-    });
-    this.context.on("response", (res: Response) => {
-      const req = res.request();
-      const id = this.ids.get(req) ?? nextPwRequestId();
-      const entry: NetworkEntry = {
-        method: ringMethod(req.method(), this.secrets),
-        ...ringUrl(req.url(), this.secrets),
-        status: res.status(),
-        type: cdpTypeFromPlaywright(req.resourceType()),
-        ms: 0,
-        requestId: id,
-      };
-      const mime = res.headers()["content-type"];
-      if (mime) entry.mimeType = mime;
-      this.push(entry);
-      // keep the response reachable for `network_body` (bounded). The body is
-      // read when asked for, never here.
-      this.remember(id, res);
-    });
-    this.context.on("requestfinished", (req: Request) => {
-      const id = this.ids.get(req);
-      if (!id) return;
-      const entry = this.ring.find((e) => e.requestId === id);
-      if (!entry) return;
-      void req
-        .sizes()
-        .then((s) => {
-          if (typeof s.responseBodySize === "number" && s.responseBodySize >= 0)
-            entry.bytes = s.responseBodySize;
-        })
-        .catch(() => undefined);
-    });
-    this.context.on("requestfailed", (req: Request) => {
-      const id = this.ids.get(req) ?? nextPwRequestId();
-      this.push({
-        method: ringMethod(req.method(), this.secrets),
-        ...ringUrl(req.url(), this.secrets),
-        type: cdpTypeFromPlaywright(req.resourceType()),
-        failed: true,
-        ms: 0,
-        requestId: id,
+  attach(): Promise<void> {
+    if (this.enabled) return Promise.resolve();
+    try {
+      this.enabled = true;
+      this.context.on("request", (req: Request) => {
+        this.ids.set(req, nextPwRequestId());
       });
-    });
+      this.context.on("response", (res: Response) => {
+        const req = res.request();
+        const id = this.ids.get(req) ?? nextPwRequestId();
+        const entry: NetworkEntry = {
+          method: ringMethod(req.method(), this.secrets),
+          ...ringUrl(req.url(), this.secrets),
+          status: res.status(),
+          type: cdpTypeFromPlaywright(req.resourceType()),
+          ms: 0,
+          requestId: id,
+        };
+        const mime = res.headers()["content-type"];
+        if (mime) entry.mimeType = mime;
+        this.push(entry);
+        // keep the response reachable for `network_body` (bounded). The body is
+        // read when asked for, never here.
+        this.remember(id, res);
+      });
+      this.context.on("requestfinished", (req: Request) => {
+        const id = this.ids.get(req);
+        if (!id) return;
+        const entry = this.ring.find((e) => e.requestId === id);
+        if (!entry) return;
+        void req
+          .sizes()
+          .then((s) => {
+            if (typeof s.responseBodySize === "number" && s.responseBodySize >= 0)
+              entry.bytes = s.responseBodySize;
+          })
+          .catch(() => undefined);
+      });
+      this.context.on("requestfailed", (req: Request) => {
+        const id = this.ids.get(req) ?? nextPwRequestId();
+        this.push({
+          method: ringMethod(req.method(), this.secrets),
+          ...ringUrl(req.url(), this.secrets),
+          type: cdpTypeFromPlaywright(req.resourceType()),
+          failed: true,
+          ms: 0,
+          requestId: id,
+        });
+      });
+      return Promise.resolve();
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
   }
 
   private remember(id: string, res: Response): void {
@@ -334,24 +342,28 @@ export class PlaywrightWsBuffer {
     if (this.ring.length > this.cap) this.ring.shift();
   }
 
-  // eslint-disable-next-line @typescript-eslint/require-await
-  async attach(): Promise<void> {
-    if (this.enabled) return;
-    this.enabled = true;
-    this.page.on("websocket", (ws: WebSocket) => {
-      // Cut once per socket: every frame of the ring holds this string.
-      const url = capEndpointUrl(ws.url(), this.mask());
-      // Playwright surfaces text frames as strings and binary frames as Buffers.
-      // We only stringify; binary payloads become their utf-8 lossy form (the CDP
-      // path likewise carries `payloadData` as the protocol delivered it). Opcode
-      // 1 (text) / 2 (binary) is inferred from the payload runtime type.
-      ws.on("framesent", (data: { payload: string | Buffer }) =>
-        this.push(this.frame(url, "sent", data.payload)),
-      );
-      ws.on("framereceived", (data: { payload: string | Buffer }) =>
-        this.push(this.frame(url, "recv", data.payload)),
-      );
-    });
+  attach(): Promise<void> {
+    if (this.enabled) return Promise.resolve();
+    try {
+      this.enabled = true;
+      this.page.on("websocket", (ws: WebSocket) => {
+        // Cut once per socket: every frame of the ring holds this string.
+        const url = capEndpointUrl(ws.url(), this.mask());
+        // Playwright surfaces text frames as strings and binary frames as Buffers.
+        // We only stringify; binary payloads become their utf-8 lossy form (the CDP
+        // path likewise carries `payloadData` as the protocol delivered it). Opcode
+        // 1 (text) / 2 (binary) is inferred from the payload runtime type.
+        ws.on("framesent", (data: { payload: string | Buffer }) =>
+          this.push(this.frame(url, "sent", data.payload)),
+        );
+        ws.on("framereceived", (data: { payload: string | Buffer }) =>
+          this.push(this.frame(url, "recv", data.payload)),
+        );
+      });
+      return Promise.resolve();
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
   }
 
   private frame(url: string, dir: "sent" | "recv", payload: string | Buffer): WsFrame {
