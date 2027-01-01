@@ -9,8 +9,9 @@
 // own version, and loads `dist/lazy.js` only on `tools/list`, the way browxai loads
 // code lazily. The registry serves their packuments (with `time`, `dist-tags` and
 // `deprecated`) and tarballs, and each version's provenance attestations for the
-// real tarball's sha512, so the provenance pin runs over HTTP as it does against
-// npm. It can't sign, so `npm audit signatures` is replaced by a stub here; its
+// real tarball's sha512, so the provenance pin runs over HTTPS as it does against
+// npm, with a self-signed certificate that this process and npm are told to trust.
+// It can't sign packages, so `npm audit signatures` is replaced by a stub here; its
 // runner contract is unit-tested in src/cli/runtime-npm.test.ts.
 //
 // Steps: install gets A; a server started through the launcher stays up on A; B,
@@ -34,12 +35,13 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as tls from "node:tls";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { attestationsDoc } from "../../src/cli/__fixtures__/provenance.js";
+import { attestationsDoc, loopbackTls } from "../../src/cli/__fixtures__/provenance.js";
 import { fakeAgent, testUid } from "../../src/cli/__fixtures__/runtime-tree.js";
 import type { AutoClock } from "../../src/cli/runtime-auto.js";
 import { readJournal } from "../../src/cli/runtime-journal.js";
@@ -112,6 +114,12 @@ interface Published {
 
 let tmp: string;
 let home: string;
+/** Node 22.19 and 24.5 added these; the pinned @types/node predates them. */
+const trust = tls as unknown as {
+  getCACertificates(type: "default"): string[];
+  setDefaultCACertificates(certs: string[]): void;
+};
+let defaultCAs: string[] | undefined;
 let server: Server;
 let base: string;
 let npmEnv: NodeJS.ProcessEnv;
@@ -263,7 +271,14 @@ describeRuntime("browxai runtime against a loopback npm registry", () => {
     tmp = realpathSync(mkdtempSync(join(tmpdir(), "browxai-runtime-ks-")));
     home = join(tmp, "home");
     mkdirSync(home);
-    server = createServer((req, res) => {
+    // The provenance pin refuses a registry that isn't HTTPS. `fetch` in this
+    // process trusts the certificate through the default CAs, npm through `cafile`.
+    const pair = loopbackTls();
+    const caFile = join(tmp, "registry-ca.pem");
+    writeFileSync(caFile, pair.cert);
+    defaultCAs = trust.getCACertificates("default");
+    trust.setDefaultCACertificates([...defaultCAs, pair.cert]);
+    server = createServer(pair, (req, res) => {
       const url = decodeURIComponent(req.url ?? "");
       if (url === "/browxai") {
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
@@ -290,11 +305,12 @@ describeRuntime("browxai runtime against a loopback npm registry", () => {
       res.end('{"error":"not found"}');
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    base = `https://127.0.0.1:${(server.address() as AddressInfo).port}/`;
     npmEnv = {
       PATH: process.env.PATH,
       HOME: home,
       npm_config_registry: base,
+      npm_config_cafile: caFile,
       npm_config_cache: join(tmp, "npm-cache"),
       npm_config_userconfig: join(tmp, "npmrc"),
       npm_config_globalconfig: join(tmp, "npmrc-global"),
@@ -304,6 +320,7 @@ describeRuntime("browxai runtime against a loopback npm registry", () => {
 
   afterAll(async () => {
     held?.kill("SIGKILL");
+    if (defaultCAs) trust.setDefaultCACertificates(defaultCAs);
     await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
     if (tmp) rmSync(tmp, { recursive: true, force: true });
   });

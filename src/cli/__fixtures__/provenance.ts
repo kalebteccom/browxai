@@ -72,26 +72,44 @@ export interface FakeCertificateOptions {
 
 /** A DER certificate whose subject alternative name is the URI `uri`. */
 export function fakeCertificate(uri: string, opts: FakeCertificateOptions = {}): Buffer {
+  return certificateFor(tlv(0x86, Buffer.from(uri)), seq(), opts);
+}
+
+const FIXTURE_NAME = seq(tlv(0x31, seq(oid("2.5.4.3"), tlv(0x0c, Buffer.from("fixture")))));
+
+/** A self-signed TLS certificate for 127.0.0.1 and its key, both PEM, made in
+ *  memory for a loopback HTTPS server. */
+export function loopbackTls(): { cert: string; key: string } {
+  const der = certificateFor(tlv(0x87, Buffer.from([127, 0, 0, 1])), FIXTURE_NAME);
+  const body = der.toString("base64").match(/.{1,64}/g)!;
+  return {
+    cert: ["-----BEGIN CERTIFICATE-----", ...body, "-----END CERTIFICATE-----", ""].join("\n"),
+    key: keyForCurve("P-256").privateKey.export({ type: "pkcs8", format: "pem" }) as string,
+  };
+}
+
+/** A certificate signed by the fixture key, with one subject alternative name. */
+function certificateFor(
+  altName: Buffer,
+  subject: Buffer,
+  opts: FakeCertificateOptions = {},
+): Buffer {
   const curve = opts.curve ?? "P-256";
   const key = keyForCurve(curve);
   const sigAlg =
     curve === "P-384" ? seq(oid("1.2.840.10045.4.3.3")) : seq(oid("1.2.840.10045.4.3.2"));
   const hashAlg = curve === "P-384" ? "sha384" : "sha256";
-  const san = seq(
-    oid("2.5.29.17"),
-    tlv(0x01, Buffer.from([0xff])),
-    tlv(0x04, seq(tlv(0x86, Buffer.from(uri)))),
-  );
+  const san = seq(oid("2.5.29.17"), tlv(0x01, Buffer.from([0xff])), tlv(0x04, seq(altName)));
   const tbs = seq(
     tlv(0xa0, tlv(0x02, Buffer.from([2]))),
     tlv(0x02, Buffer.from([1])),
     sigAlg,
-    seq(tlv(0x31, seq(oid("2.5.4.3"), tlv(0x0c, Buffer.from("fixture"))))),
+    FIXTURE_NAME,
     seq(
       tlv(0x17, Buffer.from(opts.notBefore ?? "260101000000Z")),
       tlv(0x17, Buffer.from(opts.notAfter ?? "360101000000Z")),
     ),
-    seq(),
+    subject,
     key.publicKey.export({ type: "spki", format: "der" }),
     tlv(0xa3, seq(san)),
   );

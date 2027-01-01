@@ -69,13 +69,14 @@ export const INIT_USAGE =
   "  --verbose                 also print where this install, its launcher and\n" +
   "                            node are\n";
 
-/** Create `path` with `data`, or return false when something is already there.
- *  A symlink to a missing file is there too. `lstat` sees it on every platform,
- *  where the exclusive flag alone follows it on Windows. */
-function writeIfAbsent(path: string, data: string): boolean {
-  if (lstatSync(path, { throwIfNoEntry: false })) return false;
+/** Create the workspace's `.mcp.json` at `mcpPath`, or return false when
+ *  something is already there. A symlink to a missing file is there too.
+ *  `lstat` sees it on every platform, where the exclusive flag alone follows
+ *  it on Windows. */
+function writeMcpJsonIfAbsent(mcpPath: string, data: string): boolean {
+  if (lstatSync(mcpPath, { throwIfNoEntry: false })) return false;
   try {
-    writeFileSync(path, data, { encoding: "utf8", flag: "wx" });
+    writeFileSync(mcpPath, data, { encoding: "utf8", flag: "wx" });
     return true;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
@@ -171,7 +172,7 @@ export async function runInit(args: string[], deps: InitDeps = {}): Promise<numb
       process.stdout.write(`  ✓ ${browxDir} already exists\n`);
     }
     const mcpPath = joinForPlatform(system.platform, workspace, ".mcp.json");
-    if (writeIfAbsent(mcpPath, mcpJsonText + "\n")) {
+    if (writeMcpJsonIfAbsent(mcpPath, mcpJsonText + "\n")) {
       process.stdout.write(`  ✓ wrote ${mcpPath} (workspace-scope MCP config)\n`);
     } else {
       process.stdout.write(

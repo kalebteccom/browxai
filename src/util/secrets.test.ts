@@ -569,10 +569,13 @@ describe("SecretRegistry.applyMaskDeep — recursive object/array masking", () =
     r.register({ name: "CODE", value: "0x1F" });
     const text = '{"a":21.5,"b":1.52,"c":31}';
     expect(JSON.parse(r.applyMaskInResultText(text))).toEqual({ a: 21.5, b: 1.52, c: 31 });
+    // The replaced value stays masked, and both still match only as whole numbers.
     r.register({ name: "PRICE", value: "2.50" });
-    expect(JSON.parse(r.applyMaskInResultText('{"a":1.5,"b":2.5}'))).toEqual({
-      a: 1.5,
+    expect(JSON.parse(r.applyMaskInResultText('{"a":1.5,"b":2.5,"c":21.5,"d":2.52}'))).toEqual({
+      a: "<PRICE>",
       b: "<PRICE>",
+      c: 21.5,
+      d: 2.52,
     });
   });
 
